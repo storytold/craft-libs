@@ -15,7 +15,7 @@ use craft_pdf::interpret::{
 use kurbo::{Affine, BezPath, Rect};
 use std::sync::Arc;
 
-const TINY_GLYF: &[u8] = include_bytes!("../../../fonts-build/tests/fixture/subset/Tiny-glyf.ttf");
+pub(super) const TINY_GLYF: &[u8] = include_bytes!("../../../fonts-build/tests/fixture/subset/Tiny-glyf.ttf");
 
 /// The glyph indexes drawn, in order.
 #[derive(Default)]
@@ -38,13 +38,13 @@ impl Device<'_> for Glyphs {
 }
 
 /// The fixture's glyph for `c`.
-fn glyph(c: char) -> u16 {
+pub(super) fn glyph(c: char) -> u16 {
     let face = ttf_parser::Face::parse(TINY_GLYF, 0).unwrap();
     face.glyph_index(c).unwrap_or_else(|| panic!("the fixture covers {c:?}")).0
 }
 
 /// The fixture's own vertical form of 「.
-fn vertical_bracket() -> u16 {
+pub(super) fn vertical_bracket() -> u16 {
     let face = ttf_parser::Face::parse(TINY_GLYF, 0).unwrap();
     face.glyph_index_by_name("uni300C.vert").expect("the fixture has a vertical 「").0
 }
@@ -116,7 +116,7 @@ fn lookup(from: u16, to: u16, subtable: Subtable) -> Vec<u8> {
 }
 
 /// A `cmap` table whose one subtable (Windows Unicode BMP, format 4) maps `character` to `glyph`.
-fn cmap(character: char, glyph: u16) -> Vec<u8> {
+pub(super) fn cmap(character: char, glyph: u16) -> Vec<u8> {
     let code = u16::try_from(u32::from(character)).unwrap();
     // Two segments: the character, and the closing 0xFFFF one.
     let subtable = u16s(&[4, 32, 0, 4, 4, 1, 0, code, 0xFFFF, 0, code, 0xFFFF, glyph.wrapping_sub(code), 1, 0, 0]);
@@ -124,7 +124,7 @@ fn cmap(character: char, glyph: u16) -> Vec<u8> {
 }
 
 /// The font file `font` with its table `tag` replaced by `table` (or added, or, for `None`, removed).
-fn with_table(font: &[u8], tag: &[u8; 4], table: Option<&[u8]>) -> Vec<u8> {
+pub(super) fn with_table(font: &[u8], tag: &[u8; 4], table: Option<&[u8]>) -> Vec<u8> {
     let count = usize::from(u16::from_be_bytes([font[4], font[5]]));
     let mut tables: Vec<([u8; 4], Vec<u8>)> = (0..count)
         .map(|i| {

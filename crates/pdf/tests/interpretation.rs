@@ -8,6 +8,11 @@
 #[path = "interpretation/vertical_forms.rs"]
 mod vertical_forms;
 
+// A character a non-embedded Type 0 font's substitute lacks is drawn by a further face.
+#[cfg(feature = "interpret")]
+#[path = "interpretation/further_faces.rs"]
+mod further_faces;
+
 #[cfg(feature = "interpret")]
 mod device {
     use craft_pdf::interpret::{
