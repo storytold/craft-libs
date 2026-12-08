@@ -707,8 +707,10 @@ impl R<'_> {
             Some((tslot.0 + tcr.frame_at(off), tcr))
         });
         let audio_rate = d.rational(pid::AUDIO_SAMPLING_RATE).filter(|r| r.1 > 0 && r.0 > 0).map(|r| (r.0 / r.1) as u32).or_else(|| summary_rate(d));
-        // A SampleRate that isn't a whole number a second is a picture rate, not the media's.
-        let mut rate_known = audio_rate.is_some() || file_rate.1 == 1;
+        // A SampleRate that isn't a whole number a second is a picture rate, not the media's. A
+        // whole one may be stored unreduced, such as 88200/2.
+        let whole_rate = (file_rate.0 > 0 && file_rate.1 > 0 && file_rate.0 % file_rate.1 == 0).then(|| (file_rate.0 / file_rate.1) as u32);
+        let mut rate_known = audio_rate.is_some() || whole_rate.is_some();
         let mut s = Source {
             key,
             name: mob.string(pid::MOB_NAME).unwrap_or_default(),
@@ -720,7 +722,7 @@ impl R<'_> {
             width: d.u32(pid::STORED_WIDTH).unwrap_or(0),
             height: if matches!(layout, 1 | 3) { stored_h.saturating_mul(2) } else { stored_h },
             frame_rate: if seg_kind == CKind::Picture { fr } else { FrameRate::FPS_25 },
-            sample_rate: audio_rate.unwrap_or(file_rate.0 as u32),
+            sample_rate: audio_rate.or(whole_rate).unwrap_or(file_rate.0 as u32),
             bits: d.u32(pid::QUANTIZATION_BITS).unwrap_or(16).clamp(8, 32) as u16,
             length,
             offset: Tick::ZERO,

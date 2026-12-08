@@ -626,6 +626,21 @@ fn a_picture_rate_sample_rate_is_not_an_audio_rate() {
     assert!(report.to_string().contains("48 kHz assumed"), "{report}");
 }
 
+/// A whole SampleRate stored unreduced, such as 88200/2, is that many samples a second.
+#[test]
+fn an_unreduced_whole_sample_rate_is_an_audio_rate() {
+    let mut root = picture_clocked_sound(44_100);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.props.retain(|(p, _)| *p != pid::AUDIO_SAMPLING_RATE);
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(88_200, 2)));
+    let (doc, report) = read_with_report(&root);
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(doc.sources[0].sample_rate, 44_100);
+    assert_eq!(doc.compositions[0].sample_rate, 44_100);
+}
+
 /// With no rate anywhere the edit still reads at 48 kHz, and the report says it was assumed.
 #[test]
 fn an_assumed_sample_rate_is_reported() {
