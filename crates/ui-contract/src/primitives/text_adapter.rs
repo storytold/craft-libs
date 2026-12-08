@@ -682,8 +682,7 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
     let in_closing_dialog = focused_before && crate::runtime::focus::escape_reaches_dialog(ctx);
     let leaves = !clear && !in_closing_dialog && (keep || input.options.enter_leaves || crate::runtime::env::Env::of(input.ui).escape_leaves_fields);
     // A part that restores its value on Escape takes Escape with nothing typed too (after steps), and leaves.
-    let restores =
-        input.options.restore_on_escape && !clear && !keep && !keep_on_escape && !in_closing_dialog && input.enabled && !input.read_only;
+    let restores = input.options.restore_on_escape && !clear && !keep && !keep_on_escape && !in_closing_dialog && input.enabled && !input.read_only;
     state.escape_restores = restores;
     let leaves = leaves || restores;
     let takes_escape =

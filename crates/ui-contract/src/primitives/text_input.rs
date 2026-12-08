@@ -82,11 +82,9 @@ pub struct TextOptions {
     /// Escape puts back the value the part had when it took the focus, undoing typed values that applied as they were
     /// typed and steps alike, and the part gives up the focus: an options bar's field, where tool settings have no
     /// undo. Ignored with `EscapeRule::Clear`, `EscapeRule::Keep` or `keep_on_escape`, on a disabled or read-only part,
-    /// and in a dialog that Escape closes (the dialog's Cancel discards its edits).
+    /// and in a dialog that Escape closes (the dialog's Cancel discards its edits). On a read-only part and in such a
+    /// dialog an Enter also keeps the focus, even with `enter_leaves`, as a plain field's does.
     pub restore_on_escape: bool,
-    /// Enter commits the text as usual and the part then gives up the focus, so the keys that follow reach what is
-    /// around it again (an options bar's field). Ignored on a read-only part, which keeps the focus.
-    pub leave_on_submit: bool,
     /// Enter in text the codec does not read ends the edit as leaving the field does: the typing run is cancelled
     /// (`CancelReason::Refused`) and the part shows its value again. Off, the text stays for the user to correct.
     pub cancel_rejected_submit: bool,
@@ -261,7 +259,6 @@ impl Default for TextOptions {
             edit_target: None,
             keep_on_escape: false,
             restore_on_escape: false,
-            leave_on_submit: false,
             cancel_rejected_submit: false,
             mono: false,
             role: TypeRole::Body,

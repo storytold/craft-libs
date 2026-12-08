@@ -1219,12 +1219,6 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
     if was_focused && !menu_open && (!out.focused || left_for_part) {
         state.at_focus = None;
     }
-    if end.submitted && part.options.leave_on_submit && !read_only && out.focused {
-        // Enter ended the edit: the field lets the focus go once the scopes have run, so the next keys are the app's.
-        // The visit ends in this pass too, so a focus that comes back in the next records its own value.
-        crate::runtime::focus::surrender_after_scopes(&ctx, widget);
-        state.at_focus = None;
-    }
     if end.escaped && keeps_escape && !state.invalid {
         // The same Escape goes on to the enclosing scope in this pass, which still finds this focused stop; the field
         // lets focus go once the scopes have run.
@@ -1232,8 +1226,13 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
         crate::runtime::focus::surrender_after_scopes(&ctx, widget);
     }
     // An Enter the run took (it committed, or found nothing to commit) ends the edit; a rejected one is not submitted.
-    if end.submitted && part.options.enter_leaves {
+    // The visit ends in this pass too, so a focus that comes back in the next records its own value. A part that
+    // restores on Escape (an options bar's field) keeps the focus on Enter where its Escape is off: read-only (no edit
+    // to end) and in a dialog that Escape closes (the dialog keeps today's keys), as a plain field does.
+    let bar_stays = part.options.restore_on_escape && (read_only || (out.focused && crate::runtime::focus::escape_reaches_dialog(&ctx)));
+    if end.submitted && part.options.enter_leaves && !bar_stays {
         crate::runtime::focus::apply(&ctx, vec![crate::runtime::focus::Act::Surrender(widget)]);
+        state.at_focus = None;
     }
     if end.refused {
         crate::runtime::frame::refuse(&ctx);

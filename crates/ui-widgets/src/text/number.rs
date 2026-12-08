@@ -150,7 +150,8 @@ pub enum NumberKeys {
     /// An options bar's field, whose values take effect as they change and have no undo: Escape puts back the value
     /// the field had when it took the focus (past typed values that applied as they were typed, and past arrow, wheel
     /// and Page key steps) and leaves the field; Enter commits and leaves the field, so the next keys are the app's
-    /// again. Tab and a click elsewhere commit as usual. In a dialog that Escape closes, Escape stays the dialog's.
+    /// again (`TextOptions::enter_leaves`). Tab and a click elsewhere commit as usual. In a dialog that Escape closes the
+    /// field keeps a plain field's keys: Escape stays the dialog's and Enter keeps the focus.
     Bar,
 }
 
@@ -585,11 +586,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.options.inline = inline;
         self.options.arrows_from_end = inline;
         self.options.select_on_focus |= inline;
-        self.options.enter_leaves |= inline;
         self.precision = env.get();
         let bar = self.keys.unwrap_or_else(|| env.get()) == NumberKeys::Bar;
+        self.options.enter_leaves |= inline || bar;
         self.options.restore_on_escape = bar;
-        self.options.leave_on_submit = bar;
         if let Some(lengths) = self.lengths {
             self.scale = env.units().length_scale(lengths).unwrap_or(1.0);
         }
