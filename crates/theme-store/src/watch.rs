@@ -163,9 +163,9 @@ pub enum OpOutput {
     Imported {
         /// The stored id; for an import as copy, the new one.
         id: ThemeId,
-        /// The library held the same theme already, and nothing was written for it ([`Imported::already`]).
+        /// The library held the same theme already, and nothing was written for it ([`Imported::already`](crate::Imported::already)).
         already: bool,
-        /// The library icon pack the theme names that the library lacks ([`Imported::missing_pack`]).
+        /// The library icon pack the theme names that the library lacks ([`Imported::missing_pack`](crate::Imported::missing_pack)).
         missing_pack: Option<IconPackId>,
     },
     /// The stored pack id; for an import as copy, the new one.

@@ -333,40 +333,7 @@ impl Component for ListRow<'_> {
                 focusable = true;
             }
         }
-        let side = cx.style.sizes.icon;
-        for (at, (trailing, slot)) in self.trailing.iter().zip(&placed.items).enumerate() {
-            let Some(slot) = slot else { continue };
-            let shape = Rect::from_center_size(slot.center(), Vec2::splat(side));
-            match &trailing.item {
-                TrailingItem::Text { name: None, .. } | TrailingItem::Hosted(_) => {}
-                TrailingItem::Text { name: Some(name), short: Some(_), .. } if placed.short => {
-                    cx.part(TRAILING_ICON.at(at as u64), shape).tooltip(name.clone());
-                }
-                TrailingItem::Text { name: Some(name), .. } => {
-                    cx.part(TRAILING_TEXT.at(at as u64), *slot).tooltip(name.clone());
-                }
-                TrailingItem::Icon { name, .. } => {
-                    cx.part(TRAILING_ICON.at(at as u64), shape).tooltip(name.clone());
-                }
-                TrailingItem::Part { part, face, name, enabled, .. } => {
-                    // A text face takes its whole slot; the other faces the icon square in it.
-                    let shape = if matches!(face, TrailingFace::Strong(_)) { *slot } else { shape };
-                    let key = part.part();
-                    if self.drag_at(RowDragSpot::Trailing(*part)).is_some() {
-                        cx.part(key, shape)
-                            .sense(Sense::CLICK | Sense::DRAG | Sense::PICKS_ITEM)
-                            .pointer_only("A drag handle is a pointer target; a click on it is a click on the row")
-                            .tooltip(name.clone());
-                    } else if *enabled {
-                        let name = self.part_name(*part, name, &cx.words::<ListWords>(), cx.resolved.label);
-                        cx.part(key, shape).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(name);
-                        focusable = true;
-                    } else {
-                        cx.part(key, shape).tooltip(name.clone());
-                    }
-                }
-            }
-        }
+        focusable |= self.trailing_parts(&placed, cx);
         if focusable {
             cx.roving(Roving::new(NavShape::Flat));
         }
@@ -1079,6 +1046,46 @@ impl ListRow<'_> {
     /// Disabled state and shows no hover.
     pub(super) fn toggle_closed(&self, toggle: &ToggleCell) -> bool {
         self.closed_toggles.contains(&toggle.column)
+    }
+
+    /// The trailing items' parts; whether one takes key focus.
+    fn trailing_parts(&self, placed: &Placed, cx: &mut PartsCx<'_, Self>) -> bool {
+        let mut focusable = false;
+        let side = cx.style.sizes.icon;
+        for (at, (trailing, slot)) in self.trailing.iter().zip(&placed.items).enumerate() {
+            let Some(slot) = slot else { continue };
+            let shape = Rect::from_center_size(slot.center(), Vec2::splat(side));
+            match &trailing.item {
+                TrailingItem::Text { name: None, .. } | TrailingItem::Hosted(_) => {}
+                TrailingItem::Text { name: Some(name), short: Some(_), .. } if placed.short => {
+                    cx.part(TRAILING_ICON.at(at as u64), shape).tooltip(name.clone());
+                }
+                TrailingItem::Text { name: Some(name), .. } => {
+                    cx.part(TRAILING_TEXT.at(at as u64), *slot).tooltip(name.clone());
+                }
+                TrailingItem::Icon { name, .. } => {
+                    cx.part(TRAILING_ICON.at(at as u64), shape).tooltip(name.clone());
+                }
+                TrailingItem::Part { part, face, name, enabled, .. } => {
+                    // A text face takes its whole slot; the other faces the icon square in it.
+                    let shape = if matches!(face, TrailingFace::Strong(_)) { *slot } else { shape };
+                    let key = part.part();
+                    if self.drag_at(RowDragSpot::Trailing(*part)).is_some() {
+                        cx.part(key, shape)
+                            .sense(Sense::CLICK | Sense::DRAG | Sense::PICKS_ITEM)
+                            .pointer_only("A drag handle is a pointer target; a click on it is a click on the row")
+                            .tooltip(name.clone());
+                    } else if *enabled {
+                        let name = self.part_name(*part, name, &cx.words::<ListWords>(), cx.resolved.label);
+                        cx.part(key, shape).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(name);
+                        focusable = true;
+                    } else {
+                        cx.part(key, shape).tooltip(name.clone());
+                    }
+                }
+            }
+        }
+        focusable
     }
 
     /// The parts of the row's toggle cells: their flags, held state, inactive state and tooltip with the toggle's key.
