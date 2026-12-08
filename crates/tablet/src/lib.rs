@@ -11,7 +11,7 @@
 //!   the app's window supplies pressure, tilt, rotation, an airbrush's finger wheel, the eraser end and the pen's
 //!   buttons, polled once per frame.
 //!
-//! - **egui apps** ([`egui::Tablet`], feature `egui`): one call starts the reader that fits the window, and each frame
+//! - **egui apps** (`egui::Tablet`, feature `egui`): one call starts the reader that fits the window, and each frame
 //!   gets the pen's pressure as a touch force, the pen's moves and presses on native Wayland, and a sample callback.
 //!
 //! The `unsafe` platform calls those need live in `craft-appkit` and `craft-win32`; this crate has none.
