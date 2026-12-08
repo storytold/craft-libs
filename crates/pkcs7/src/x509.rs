@@ -38,6 +38,9 @@ impl Name {
     /// order, each with the same attribute types. PrintableString and UTF8String values compare
     /// after case folding and insignificant-space handling (RFC 4518, without its Unicode
     /// normalization), so the name written in the other string type or case is still this name.
+    /// Case folding is one character to one character, with a final sigma folded to sigma; folds
+    /// that make more than one character, such as "ß" to "ss", are not made, so names that differ
+    /// only by one of those do not match.
     /// A domainComponent compares without regard to ASCII case (RFC 5280 §7.3). Other values
     /// compare by their encoding.
     pub fn same_as(&self, other: &[u8]) -> bool {
