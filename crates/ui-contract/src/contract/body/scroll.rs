@@ -307,7 +307,9 @@ impl<'b> BodyHooks<'b> {
         if !crate::runtime::drag::running(ctx) || reorder::edge_step_taken(ctx) {
             return None;
         }
-        let pos = crate::runtime::pointer::frame(ctx).pos?;
+        // The step of the body under a running drag's pointer: a memoized view around it runs while the drag is over it
+        // (`lazy::pointer_reaches`), so the read is no input of the view's.
+        let pos = crate::runtime::pointer::with_frame(ctx, |frame, _| frame.and_then(|frame| frame.pos))?;
         let view = self.shown_view(scroll, rect_of(self.last.view?));
         if !view.contains(pos) {
             return None;

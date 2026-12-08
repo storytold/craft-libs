@@ -2,12 +2,12 @@
 //! parent, moving with the parent when it is raised, and a replayed frame keeps it there.
 
 use craft_ui::contract::{ContainerProps, MemoView, Mount, Overlay, Props as _, ShowContainer as _, Sizing};
-use craft_ui::testing::{Frames, trial};
+use craft_ui::testing::{Frames, in_audit_run, trial};
 use craft_ui_test_kit::body::Slab;
 use egui::{LayerId, Pos2, Rect, Sense, Ui, Vec2};
 use std::cell::Cell;
 
-/// The runs of the view, and the layers of the two windows and the mark, as its last run showed them.
+/// The runs of the view (not the audit's), and the layers of the two windows and the mark, as its last run showed them.
 type Seen = (u32, Option<LayerId>, Option<LayerId>, Option<LayerId>);
 
 thread_local! {
@@ -30,7 +30,9 @@ fn floats(_: &mut u32, ui: &mut Ui) {
     let mark =
         a.and_then(|a| window(ui, "mark", Overlay::tooltip().above(a).placed(Rect::from_min_size(Pos2::new(30.0, 30.0), Vec2::new(60.0, 30.0)))));
     let b = window(ui, "b", Overlay::floating().placed(Rect::from_min_size(Pos2::new(120.0, 60.0), Vec2::new(200.0, 150.0))));
-    SEEN.with(|seen| seen.set((seen.get().0 + 1, a, mark, b)));
+    // A run of the replay audit is no run of the view's own: it counts none, as the framework's counters do.
+    let run = u32::from(!in_audit_run(ui.ctx()));
+    SEEN.with(|seen| seen.set((seen.get().0 + run, a, mark, b)));
 }
 
 /// The place of each of `layers` in egui's order, bottom first.
