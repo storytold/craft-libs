@@ -579,6 +579,10 @@ fn sample_desktop(images: &[Snapshot], at: Pos2) -> Result<Option<Srgba>, String
 /// The colour of `image` under `at` (points of the viewport), converted with `back` when the monitor is not sRGB.
 fn sample_frame(image: &egui::ColorImage, pixels_per_point: f32, at: Pos2, back: Option<&Transform>) -> Option<Srgba> {
     let [w, h] = image.size;
+    // A point left of or above the frame, or not a number, would cast to pixel 0; it is outside.
+    if !(at.x >= 0.0 && at.y >= 0.0) {
+        return None;
+    }
     let (x, y) = ((at.x * pixels_per_point) as usize, (at.y * pixels_per_point) as usize);
     if x >= w || y >= h {
         return None;
@@ -589,4 +593,25 @@ fn sample_frame(image: &egui::ColorImage, pixels_per_point: f32, at: Pos2, back:
         back.apply(&mut rgb, 3).ok()?;
     }
     Some(Srgba::from_rgb_array(rgb.map(|v| v.clamp(0.0, 1.0))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The app's frame is in physical pixels: a point at a display scale of 2 reads the pixel at twice its
+    /// coordinates, not the one at its point coordinates, and a point off the frame or not a number reads nothing.
+    #[test]
+    fn the_pixel_under_a_point_is_sampled_at_the_display_scale() {
+        let marked = Color32::from_rgb(10, 20, 30);
+        let mut image = egui::ColorImage::filled([4, 2], Color32::BLACK);
+        image.pixels[4 + 3] = marked;
+        let at = Pos2::new(1.6, 0.6);
+        let scaled = sample_frame(&image, 2.0, at, None).expect("a point inside the frame");
+        assert_eq!(scaled, Srgba::from_rgb_array([10.0, 20.0, 30.0].map(|v: f32| v / 255.0)), "pixel (3, 1) at scale 2");
+        assert_ne!(sample_frame(&image, 1.0, at, None), Some(scaled), "at scale 1 the same point reads another pixel");
+        for outside in [Pos2::new(-0.1, 0.0), Pos2::new(2.0, 0.0), Pos2::new(0.0, 1.0), Pos2::new(f32::NAN, 0.0)] {
+            assert_eq!(sample_frame(&image, 2.0, outside, None), None, "{outside:?}");
+        }
+    }
 }
