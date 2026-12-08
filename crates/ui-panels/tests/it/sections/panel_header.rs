@@ -19,6 +19,30 @@ fn title_note_remains_accessible_when_the_row_is_narrow() {
     assert!(fixture.texts().iter().any(|run| run.text.contains('·')), "the note is painted even when it is cut");
 }
 
+/// Guards two header menus sharing one name: each title row's menu button is named after its own title, so the
+/// names differ and each starts with the title the row shows.
+#[trial]
+fn each_header_menu_is_named_after_its_title() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::sections::{HeaderAction, TitleRow};
+    let titles = ["Output maps", "Texture sets"];
+    let mut fixture = Fixture::new(move |ui| {
+        for title in titles {
+            TitleRow::new(title).actions([HeaderAction::Menu]).show(ui);
+        }
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let names: Vec<String> = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .filter_map(|button| tree.name_of(button.node).map(str::to_owned))
+        .filter(|name| titles.iter().any(|title| name.starts_with(title) && name.len() > title.len()))
+        .collect();
+    assert_eq!(names.len(), titles.len(), "each row's menu button starts with its own title: {names:?}");
+    assert_ne!(names[0], names[1], "the two menus have different names");
+}
+
 #[trial]
 fn framed_actions_leave_command_parts_as_tall_as_the_row() {
     use craft_ui::contract::Show as _;

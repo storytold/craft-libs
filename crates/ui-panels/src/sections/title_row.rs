@@ -638,7 +638,7 @@ impl Component for TitleRow<'_> {
         for (at, action) in self.actions.iter().enumerate() {
             let (icon, label) = match action {
                 HeaderAction::Close => ("close", words.close.clone()),
-                HeaderAction::Menu => ("more", words.menu.clone()),
+                HeaderAction::Menu => ("more", Label::from(words.menu_of(cx.resolved.label))),
                 HeaderAction::Float => ("float", words.float.clone()),
             };
             let button = IconButton::new(IconId::new(icon)).label(label);
