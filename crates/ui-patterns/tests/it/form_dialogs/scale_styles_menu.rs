@@ -2,6 +2,7 @@ use craft_behavior::PixelSize;
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog as _};
 use craft_ui::patterns::form_dialogs::{HostedImageSize, ImageSize, ImageSizeValues};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, trial};
 use serde_json::json;
 use std::{cell::RefCell, rc::Rc};
@@ -29,7 +30,9 @@ fn image_size_options_toggle_scale_styles_with_dimensions_unlinked() {
     let fields = || host.borrow().get_by_id::<HostedImageSize>(id).unwrap().json_fields().unwrap();
     assert_eq!(fields()["scaleStyles"], json!(true));
     fixture.click(&item).idle(3);
-    open_options(&mut fixture);
+    let gear = fixture.by_label("Image Size options").expect("the Image Size options button");
+    fixture.access(AccessActionKind::Focus, &gear).idle(2);
+    fixture.key(egui::Key::Space, egui::Modifiers::NONE).idle(3);
     let item = fixture.by_label("Scale Styles").expect("the unchecked menu row");
     assert!(fixture.by_role(Role::MENU_ITEM_CHECK_BOX).iter().any(|target| target.node == item.node));
     assert_eq!(fields()["scaleStyles"], json!(false));
