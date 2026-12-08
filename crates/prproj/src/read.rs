@@ -1160,7 +1160,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             || !(0.001..=1000.0).contains(&speed)
             || source_out < source_in
             || source_out > Tick::MAX
-            || source_in.0 as f64 + (end.0 - start.0) as f64 * speed > Tick::MAX.0 as f64
+            || !source_end_fits(source_in, end.0 - start.0, speed)
         {
             Some("unsupported playback speed or source range")
         } else {
@@ -1504,3 +1504,12 @@ mod picture_tests;
 mod reference_tests;
 #[cfg(test)]
 mod unit_tests;
+
+/// Whether a clip's source end stays within [`Tick::MAX`], computed as the importer computes it:
+/// craft-timeline's `TrackItem::source_out` adds the scaled duration, rounded to a tick, to
+/// `source_in`. A floating-point sum loses single ticks near the limit, so it is not used.
+fn source_end_fits(source_in: Tick, duration: i64, speed: f64) -> bool {
+    let scaled = (duration as f64 * speed.abs()).round();
+    // `as` saturates, so the bound is checked before the conversion
+    scaled <= Tick::MAX.0 as f64 && source_in.0.checked_add(scaled as i64).is_some_and(|end| end <= Tick::MAX.0)
+}

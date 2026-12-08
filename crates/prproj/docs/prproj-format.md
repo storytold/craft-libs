@@ -64,7 +64,8 @@ with the clips they join.
 
 Skipped with a warning naming the clip (the rest of the track keeps its positions): nonpositive
 timeline length, speed not finite or outside 0.001–1000, an out point before the in point, or a
-source range that the stored ticks imply past the tick bounds. A stored tick that is itself
+source range that the stored ticks imply past the tick bounds (its end computed as the importer
+computes it: the in point plus the speed-scaled length rounded to a tick). A stored tick that is itself
 outside the bounds, or not an integer, is an error for the whole read, not a skipped clip. A clip slipped before its source's first frame (a negative in
 point) starts at the source start, with a warning; a range stored wholly before the source start
 (both points negative, from an older project) keeps its length. The whole graph, skipped clips'
@@ -119,7 +120,8 @@ A project with bins or panel items but no sequence is still a document; one with
 
 `MarkerOwner/Markers@ObjectRef` → markers object, whose `Markers` entries point
 (`Second@ObjectRef`) to `Marker` objects holding one `DVAMarker` JSON record: `mStartTime.ticks`,
-`mDuration.ticks` (numbers or strings), `mName`, `mComment`, `mType` (`Comment`, `Chapter`,
+`mDuration.ticks` (numbers or strings; absent is zero, and a stored time that is not an integer
+makes the record unreadable), `mName`, `mComment`, `mType` (`Comment`, `Chapter`,
 `Segmentation`, `WebLink`, `FlashCuePoint`), `mLocation` (the URL) and `mCuePointList`, whose
 `mValue` JSON may hold `color` as `0xAABBGGRR`.
 

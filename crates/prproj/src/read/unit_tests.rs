@@ -143,6 +143,8 @@ fn unsupported_clips_are_skipped_without_losing_supported_neighbors() {
         mixed_support_fixture(4 * TPS, "-5", "<OutPoint>-10</OutPoint>", "1"),
         mixed_support_fixture(4 * TPS, &Tick::MAX.0.to_string(), "", "1"),
         mixed_support_fixture(4 * TPS, &(Tick::MAX.0 - TPS).to_string(), "", "1000"),
+        // one tick ending a tick past the limit: a floating-point sum would lose that tick
+        mixed_support_fixture(3 * TPS + 1, &Tick::MAX.0.to_string(), &format!("<OutPoint>{}</OutPoint>", Tick::MAX.0), "1"),
     ];
     for (index, xml) in cases.iter().enumerate() {
         let result = std::panic::catch_unwind(|| read_test(xml.as_bytes())).unwrap();
@@ -678,7 +680,9 @@ fn master_clip_markers_are_read_once_however_often_the_media_is_cut() {
     let (tree, report) = read_test(xml.as_bytes()).unwrap();
     let items = &tree.sequences[0].tracks[0].items;
     assert_eq!(items.iter().map(|i| i.media_markers.len()).collect::<Vec<_>>(), [2, 0]);
-    assert_eq!(report.entries.iter().filter(|e| e.message.contains("camera.mov: a marker could not be read")).count(), 1, "{report:?}");
+    // identical warnings merge into one entry with a count: sum the counts
+    let unreadable: u32 = report.entries.iter().filter(|e| e.message.contains("camera.mov: a marker could not be read")).map(|e| e.count).sum();
+    assert_eq!(unreadable, 1, "{report:?}");
     assert!(items[0].media_markers.iter().any(|m| m.url == "https://example.com"));
 }
 #[test]
@@ -733,6 +737,20 @@ fn more_markers_than_the_limit_are_truncated_with_a_warning() {
     let (tree, report) = read_test(xml.as_bytes()).unwrap();
     assert_eq!(tree.sequences[0].markers.len(), 10_000);
     assert!(report.mentions("more than 10000 markers"), "{report:?}");
+}
+#[test]
+fn a_marker_whose_stored_time_cannot_be_read_is_skipped_and_reported() {
+    // m-chapter's start and m-comment's duration are stored but unreadable; m-web and the
+    // rest stay. An absent time (m-web's duration) is still zero.
+    let xml = marker_fixture()
+        .replace(r#"mStartTime&quot;:{&quot;ticks&quot;:0}"#, r#"mStartTime&quot;:{&quot;ticks&quot;:&quot;bad&quot;}"#)
+        .replace(r#"mDuration&quot;:{&quot;ticks&quot;:254016000000}"#, r#"mDuration&quot;:{&quot;ticks&quot;:1.5}"#);
+    let (tree, report) = read_test(xml.as_bytes()).unwrap();
+    let names: Vec<&str> = tree.sequences[0].markers.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["web"], "{report:?}");
+    let unreadable: u32 = report.entries.iter().filter(|e| e.message.contains("a marker could not be read")).map(|e| e.count).sum();
+    assert_eq!(unreadable, 3, "the two unreadable times and the record that is not JSON: {report:?}");
+    assert_eq!(tree.sequences[0].markers[0].duration, Tick::ZERO);
 }
 #[test]
 fn hostile_marker_records_never_panic_or_escape_bounds() {

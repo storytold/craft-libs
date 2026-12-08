@@ -113,13 +113,16 @@ fn color(value: u64) -> [u8; 3] {
 fn record(json: &str) -> Option<(Marker, bool)> {
     let root: Value = serde_json::from_str(json).ok()?;
     let m = root.get("DVAMarker")?;
+    // an absent time is zero; a stored one that cannot be read makes the record unreadable, so
+    // the caller's skipped-marker warning says so instead of placing it at zero
     let ticks = |key: &str| -> Option<i64> {
-        let t = m.get(key)?.get("ticks")?;
+        let Some(stored) = m.get(key) else { return Some(0) };
+        let t = stored.get("ticks")?;
         t.as_i64().or_else(|| t.as_str()?.trim().parse().ok())
     };
     let text = |key: &str| m.get(key).and_then(Value::as_str).unwrap_or("").to_string();
-    let start = ticks("mStartTime").unwrap_or(0).clamp(0, Tick::MAX.0);
-    let duration = ticks("mDuration").unwrap_or(0).clamp(0, Tick::MAX.0 - start);
+    let start = ticks("mStartTime")?.clamp(0, Tick::MAX.0);
+    let duration = ticks("mDuration")?.clamp(0, Tick::MAX.0 - start);
     let kind = match m.get("mType").and_then(Value::as_str).unwrap_or("Comment") {
         "Chapter" => MarkerKind::Chapter,
         "Segmentation" => MarkerKind::Segmentation,
