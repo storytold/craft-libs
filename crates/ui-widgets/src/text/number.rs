@@ -332,6 +332,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     precision: NumberPrecision,
     options: TextOptions,
     positive_only: bool,
+    /// A typed number outside the range stays a draft until it is committed (`zero_and_negative_clamp`).
+    outside_waits: bool,
     scrub: bool,
     /// The popup slider's track length, read from the tokens in parts: a drag on its chevron moves the value as far
     /// as a drag on the slider would.
@@ -428,6 +430,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             precision: NumberPrecision::Standard,
             options: TextOptions::default(),
             positive_only: false,
+            outside_waits: false,
             scrub: false,
             track: 0.0,
             picked: None,
@@ -494,10 +497,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// Zoom typing that holds a zero or negative entry to the range's low end, as any other entry outside it, instead
-    /// of rejecting it.
+    /// of rejecting it. An entry outside the range applies on commit only, so the `0` of `0.25` does not zoom.
     #[must_use]
     pub(super) fn zero_and_negative_clamp(mut self) -> Self {
         self.positive_only = false;
+        self.outside_waits = true;
         self
     }
 
@@ -780,6 +784,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             whole_only: self.whole_only,
             mixed,
             positive_only: self.positive_only,
+            outside_waits: self.outside_waits,
             names,
             affixes: self.affixes(env),
             scale: self.scale,
