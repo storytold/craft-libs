@@ -227,11 +227,18 @@ fn a_rows_hover_text_shows_on_the_field_and_paints_no_line() {
 /// A row with a line under it and no hover text stays as it was: the line paints, and no tooltip carries it.
 #[trial]
 fn a_row_with_a_help_line_keeps_it_on_the_page_only() {
-    let fixture = window();
+    let mut fixture = window();
     let row = fixture.by_label("Brush tip outline").expect("the row with a line");
-    assert_ne!(fixture.tree().description_of(row.node), Some(TIP), "its control carries no hover text");
+    assert_eq!(fixture.tree().description_of(row.node), Some(HELP), "its line is what the row carries accessibly");
     assert!(fixture.texts().iter().any(|run| run.text == HELP), "its line paints");
-    assert!(!shown_tips(&fixture).iter().any(|text| text == HELP), "a line under a row is not a tooltip");
+    assert!(!shown_tips(&fixture).iter().any(|text| text == HELP), "a line under a row is not a tooltip at rest");
+    // Hover the row: only a row's own hover text may turn into a tooltip, so its line must never appear as one.
+    fixture.frame(vec![moved(row.rect.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    fixture.idle(2);
+    assert!(!shown_tips(&fixture).iter().any(|text| text == HELP), "hovering the row does not turn its line into a tooltip");
+    assert_eq!(fixture.tree().description_of(row.node), Some(HELP), "and hovering leaves the line as the description it was");
 }
 
 /// A plain row gains nothing on hover.
