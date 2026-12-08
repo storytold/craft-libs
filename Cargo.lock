@@ -3576,6 +3576,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-naming"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "craft-nest"
 version = "0.1.0"
 dependencies = [
