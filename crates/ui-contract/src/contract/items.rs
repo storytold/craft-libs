@@ -75,7 +75,7 @@ pub use header::{RowToggle, put_toggle_names};
 pub use press::item_part_open;
 #[doc(hidden)]
 pub use request::lead_position;
-pub use request::{cancel_rename, request_rename};
+pub use request::{cancel_rename, commit_rename, request_rename};
 
 use drag::Drags;
 use header::Header;

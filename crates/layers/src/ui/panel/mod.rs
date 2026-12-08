@@ -38,7 +38,7 @@ use craft_ui::runtime::env::{Env, Label, with_env};
 use craft_ui::runtime::memory::Remember as _;
 use egui::{Rect, Response, Ui};
 
-use body::{LayerRows, ToggleSweeps, reveal_plan, show_body, start_rename};
+use body::{LayerRows, ToggleSweeps, commit_typed_rename, reveal_plan, show_body, start_rename};
 use context::{HostCell, HostDrop, HostDrops, PanelContext, ThumbHost, TrailingCell};
 use footer::show_footer;
 use menu::{OpenMenu, RowMenu, show_row_menus};
@@ -242,6 +242,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
     rename: Option<LayerRowKey<T::Id>>,
+    commit_rename: bool,
     document: Option<u64>,
     look: LayerRowLook,
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
@@ -330,6 +331,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             label_colors: None,
             reveal: None,
             rename: None,
+            commit_rename: false,
             document: None,
             look: LayerRowLook::default(),
             drops: None,
@@ -509,6 +511,15 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Ends an open rename this pass with the name typed in its field, as Enter does, even when its row is no longer
+    /// shown: the app calls it in the pass a change of its own hides the renamed row (closing the sub-rows that hold
+    /// it), and again until [`LayersOutput::requests_taken`], so the typed name is kept rather than dropped. Without
+    /// it a rename whose row leaves the list ends with no rename. With no rename open it does nothing.
+    pub fn commit_rename(mut self) -> Self {
+        self.commit_rename = true;
+        self
+    }
+
     /// Draws the panel over the available rect: the filter bar and [`BlendRows`] in the header, the
     /// rows, the footer. Events are reported in that order.
     pub fn show(self, ui: &mut Ui) -> LayersOutput<T::Id> {
@@ -532,6 +543,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             label_colors,
             reveal,
             rename,
+            commit_rename,
             document,
             look,
             drops,
@@ -653,6 +665,9 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             let plan = reveal_plan(tree, reveal.clone());
             let rows = LayerRows::new(stack, tracked, &filter, &plan.opened());
             let session = stack.memory::<Session<T::Id>>();
+            if commit_rename {
+                commit_typed_rename::<T::Id>(ui, list);
+            }
             if let Some(row) = rename.as_ref() {
                 start_rename(ui, list, row);
             }

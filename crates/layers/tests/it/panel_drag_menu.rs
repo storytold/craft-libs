@@ -347,14 +347,17 @@ struct Host {
     asked: Vec<(Option<LayerRowKey<u32>>, Option<LayerPart>)>,
     anchor: Option<Rect>,
     rename: Option<LayerRowKey<u32>>,
+    /// The host's `commit_rename` request, kept until the panel takes it.
+    commit: bool,
 }
 
 fn host_rig(tree: FakeLayers) -> (Fixture, Rc<RefCell<Host>>) {
-    let host = Rc::new(RefCell::new(Host { tree: Tracked::new(tree), events: Vec::new(), asked: Vec::new(), anchor: None, rename: None }));
+    let host =
+        Rc::new(RefCell::new(Host { tree: Tracked::new(tree), events: Vec::new(), asked: Vec::new(), anchor: None, rename: None, commit: false }));
     let shared = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shared.borrow_mut();
-        let Host { tree, events, asked, anchor, rename } = &mut *host;
+        let Host { tree, events, asked, anchor, rename, commit } = &mut *host;
         let asked = RefCell::new(asked);
         let mut panel = LayersPanel::new(tree).row_menu(|target| {
             asked.borrow_mut().push((target.row.clone(), target.part));
@@ -363,9 +366,13 @@ fn host_rig(tree: FakeLayers) -> (Fixture, Rc<RefCell<Host>>) {
         if let Some(row) = rename.clone() {
             panel = panel.start_rename(row);
         }
+        if *commit {
+            panel = panel.commit_rename();
+        }
         let out = panel.show(ui);
         if out.requests_taken {
             *rename = None;
+            *commit = false;
         }
         events.extend(out.events);
         *anchor = out.menu_anchor;
@@ -394,6 +401,45 @@ fn a_rename_draft_for_a_row_that_is_no_longer_listed_ends_without_committing() {
     let events = std::mem::take(&mut host.borrow_mut().events);
     assert!(fixture.by_label("Title").is_none(), "the row is no longer listed");
     assert!(!events.iter().any(|event| matches!(event, LayersEvent::Rename { .. })), "the draft commits nothing: {events:?}");
+}
+
+/// A host that closes the effect stack holding a row being renamed commits the typed name first (`commit_rename`): the
+/// rename ends with the typed name although the row is no longer shown, where without the commit it ends with none.
+#[trial]
+fn a_host_commit_keeps_the_typed_name_of_a_row_its_change_hides() {
+    for commit in [true, false] {
+        let tree = FakeLayers::stacks();
+        let rust = tree.layers.iter().find(|layer| layer.info.name == "Rust").map(|layer| layer.id).expect("the Rust layer");
+        let (mut fixture, host) = host_rig(tree);
+        let levels = LayerRowKey::Effects(rust, Some(0));
+        host.borrow_mut().rename = Some(levels.clone());
+        fixture.settle();
+        fixture.type_text("Contrast");
+        fixture.settle();
+        assert!(host.borrow().rename.is_none(), "the panel took the rename request");
+        host.borrow_mut().events.clear();
+        {
+            let mut host = host.borrow_mut();
+            host.tree.layer_mut(rust).effects_open = false;
+            host.commit = commit;
+        }
+        fixture.settle();
+        fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+        let events = std::mem::take(&mut host.borrow_mut().events);
+        assert!(fixture.by_label("Contrast").is_none() && fixture.by_label("Levels").is_none(), "the stack is closed");
+        let renamed: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                LayersEvent::Rename { row, text, .. } => Some((row.clone(), text.clone())),
+                _ => None,
+            })
+            .collect();
+        if commit {
+            assert_eq!(renamed, [(levels.clone(), String::from("Contrast"))], "the commit keeps the typed name: {events:?}");
+        } else {
+            assert!(renamed.is_empty(), "without the commit the hidden row's draft ends with no rename: {events:?}");
+        }
+    }
 }
 
 /// A click on the empty add-mask slot opens the row menu for the layer's mask and selects nothing; the panel reports

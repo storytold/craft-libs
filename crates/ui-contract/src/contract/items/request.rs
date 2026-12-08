@@ -5,13 +5,33 @@ use crate::runtime::egui::memory as store;
 use crate::runtime::inputs::{self, Input};
 use egui::{Context, Id};
 
-/// The rename requests not yet taken: the collection and the key to rename.
-struct RenameRequests<K>(Vec<(Id, Option<K>)>);
+/// What a rename request asks of a collection.
+enum Ask<K> {
+    /// Open the rename field of this item.
+    Start(K),
+    /// End the open rename without a rename.
+    Cancel,
+    /// End the open rename with the typed name.
+    Commit,
+}
+
+/// The rename requests not yet taken, per collection.
+struct RenameRequests<K>(Vec<(Id, Ask<K>)>);
 
 impl<K> Default for RenameRequests<K> {
     fn default() -> Self {
         RenameRequests(Vec::new())
     }
+}
+
+/// Applies `change` to the pending requests, unless the pass only measures, and wakes the collection to take them.
+fn post<K: Send + Sync + 'static>(ctx: &Context, effect: &str, change: impl FnOnce(&mut Vec<(Id, Ask<K>)>)) {
+    if !crate::runtime::measure::effect(ctx, effect) {
+        return;
+    }
+    store::Service::<RenameRequests<K>>::run(ctx, |requests| change(&mut requests.0));
+    inputs::bump(ctx, Input::Requests);
+    crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
 }
 
 /// Asks the collection `collection` (the id it is built with, `Props::id`) to start renaming the item `key`. At its
@@ -20,52 +40,66 @@ impl<K> Default for RenameRequests<K> {
 /// collection that cannot rename the item, is dropped and not retried; open the item's group first. A second
 /// request for the same collection replaces the first.
 pub fn request_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id, key: &K) {
-    if !crate::runtime::measure::effect(ctx, "request_rename") {
-        return;
-    }
-    store::Service::<RenameRequests<K>>::run(ctx, |requests| {
-        requests.0.retain(|(id, _)| *id != collection);
-        requests.0.push((collection, Some(key.clone())));
+    post::<K>(ctx, "request_rename", |requests| {
+        requests.retain(|(id, _)| *id != collection);
+        requests.push((collection, Ask::Start(key.clone())));
     });
-    inputs::bump(ctx, Input::Requests);
-    crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
 }
 
 /// Cancels the collection's rename and withdraws any start it has not taken yet. A later start replaces this request.
 pub fn cancel_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) {
-    if !crate::runtime::measure::effect(ctx, "cancel_rename") {
-        return;
-    }
-    store::Service::<RenameRequests<K>>::run(ctx, |requests| {
-        requests.0.retain(|(id, _)| *id != collection);
-        requests.0.push((collection, None));
+    post::<K>(ctx, "cancel_rename", |requests| {
+        requests.retain(|(id, _)| *id != collection);
+        requests.push((collection, Ask::Cancel));
     });
-    inputs::bump(ctx, Input::Requests);
-    crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
+}
+
+/// Ends the collection's open rename with the name typed in its field, as Enter does, at its next item step: before
+/// the step that ends a rename whose item is no longer shown without one. A host calls it before a change of its own
+/// that hides or replaces the renamed item, such as closing the group that holds it, so the typed name is kept. With
+/// no rename open, or a typed name that is the item's own, it does nothing. A start not taken yet stays and opens
+/// after the commit; a pending cancel is replaced.
+pub fn commit_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) {
+    post::<K>(ctx, "commit_rename", |requests| {
+        requests.retain(|(id, ask)| *id != collection || matches!(ask, Ask::Start(_)));
+        requests.push((collection, Ask::Commit));
+    });
 }
 
 pub(super) fn take_cancel_rename<K: Send + Sync + 'static>(ctx: &Context, collection: Id) -> bool {
-    crate::runtime::replay::note_input(ctx, Input::Requests);
-    store::Service::<RenameRequests<K>>::run(ctx, |requests| {
-        let Some(at) = requests.0.iter().position(|(id, key)| *id == collection && key.is_none()) else { return false };
-        requests.0.remove(at);
-        true
-    })
+    take::<K>(ctx, collection, |ask| matches!(ask, Ask::Cancel)).is_some()
+}
+
+pub(super) fn take_commit_rename<K: Send + Sync + 'static>(ctx: &Context, collection: Id) -> bool {
+    take::<K>(ctx, collection, |ask| matches!(ask, Ask::Commit)).is_some()
 }
 
 /// The rename request addressed to `collection`, once.
 pub(super) fn take_rename<K: Send + Sync + 'static>(ctx: &Context, collection: Id) -> Option<K> {
+    match take::<K>(ctx, collection, |ask| matches!(ask, Ask::Start(_)))? {
+        Ask::Start(key) => Some(key),
+        Ask::Cancel | Ask::Commit => None,
+    }
+}
+
+/// Removes and returns the first request to `collection` that `kind` accepts.
+fn take<K: Send + Sync + 'static>(ctx: &Context, collection: Id, kind: impl Fn(&Ask<K>) -> bool) -> Option<Ask<K>> {
     crate::runtime::replay::note_input(ctx, Input::Requests);
     store::Service::<RenameRequests<K>>::run(ctx, |requests| {
-        let at = requests.0.iter().position(|(id, _)| *id == collection)?;
-        requests.0.remove(at).1
+        let at = requests.0.iter().position(|(id, ask)| *id == collection && kind(ask))?;
+        Some(requests.0.remove(at).1)
     })
 }
 
 /// The rename request addressed to `collection`, left in place for the pass's own step to take. L-154's kept row
 /// covers a requested rename too, so a row the filter excludes is still listed while its rename starts.
 pub(super) fn peek_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) -> Option<K> {
-    store::Service::<RenameRequests<K>>::run(ctx, |requests| requests.0.iter().find(|(id, _)| *id == collection).and_then(|(_, key)| key.clone()))
+    store::Service::<RenameRequests<K>>::run(ctx, |requests| {
+        requests.0.iter().find_map(|(id, ask)| match ask {
+            Ask::Start(key) if *id == collection => Some(key.clone()),
+            _ => None,
+        })
+    })
 }
 
 /// The lead's position as the item step left it at the end of its last pass.

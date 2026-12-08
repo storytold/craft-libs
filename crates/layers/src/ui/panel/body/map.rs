@@ -2,7 +2,7 @@
 
 use craft_behavior::{ColumnKey, DropOperation, EditEvent, Mixed, SelectionChange};
 use craft_keymap::Mods;
-use craft_ui::contract::{CollectionEvent, OpenChange, request_rename};
+use craft_ui::contract::{CollectionEvent, OpenChange, commit_rename, request_rename};
 use craft_ui::list::{RowEvent, ThumbTarget};
 use craft_ui::runtime::env::Label;
 use egui::{Rect, Ui};
@@ -297,4 +297,9 @@ fn toggle_events<Id: Clone + PartialEq>(
 /// Opens the rename field of the row `row` in the list `list`; the list drops a request for a row it does not show.
 pub(in crate::ui::panel) fn start_rename<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ui: &Ui, list: egui::Id, row: &LayerRowKey<K>) {
     request_rename(ui.ctx(), list, row);
+}
+
+/// Ends the open rename in the list `list` with its typed name; nothing while no rename is open.
+pub(in crate::ui::panel) fn commit_typed_rename<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ui: &Ui, list: egui::Id) {
+    commit_rename::<LayerRowKey<K>>(ui.ctx(), list);
 }

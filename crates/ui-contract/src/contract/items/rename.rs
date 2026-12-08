@@ -53,6 +53,21 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             return;
         }
+        // A host's commit (`commit_rename`) ends the rename with the typed name, as Enter does, even when the item is
+        // no longer shown: it is taken before the step that would end such a rename without one.
+        if request::take_commit_rename::<C::Key>(&cx.core.ctx, cx.core.id)
+            && let Some(key) = self.renaming.key.take()
+        {
+            let name = self.index_of(&key).and_then(|at| self.rename_name(comp, at));
+            let draft = std::mem::take(&mut self.renaming.draft);
+            if self.renaming.proposed || name.as_deref() != Some(draft.as_str()) {
+                let before = Mixed::Same(Rename { key: key.clone(), name: name.unwrap_or_default() });
+                let after = Rename { key, name: draft };
+                self.events.push(CollectionEvent::Rename(EditEvent::commit(self.renaming.gesture, before, after)));
+            }
+            self.renaming = Renaming::default();
+            self.ended_rename = true;
+        }
         let Some(key) = request::take_rename::<C::Key>(&cx.core.ctx, cx.core.id) else { return };
         // An item in a closed group has no editor, so the request opens no rename and leaves the lead where it is.
         if let Some(at) = self.index_of(&key)
