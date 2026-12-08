@@ -38,9 +38,10 @@ impl Name {
     /// order, each with the same attribute types. PrintableString and UTF8String values compare
     /// after case folding and insignificant-space handling (RFC 4518, without its Unicode
     /// normalization), so the name written in the other string type or case is still this name.
-    /// Case folding is one character to one character, with a final sigma folded to sigma; folds
-    /// that make more than one character, such as "ß" to "ss", are not made, so names that differ
-    /// only by one of those do not match.
+    /// Case folding lowercases each character on its own (`char::to_lowercase`, which can give
+    /// more than one character, as "İ" gives "i" and a combining dot above), with a final sigma
+    /// folded to sigma. It is not full Unicode case folding: folds such as "ß" to "ss" are not
+    /// made, so names that differ only by one of those do not match.
     /// A domainComponent compares without regard to ASCII case (RFC 5280 §7.3). Other values
     /// compare by their encoding.
     pub fn same_as(&self, other: &[u8]) -> bool {
@@ -135,10 +136,11 @@ pub(crate) fn is_name(raw: &[u8]) -> bool {
     prepared(raw).is_some()
 }
 
-/// RFC 4518 §2.3 case folding one character at a time, and §2.6.1 insignificant space handling.
-/// A final sigma folds to sigma, as RFC 3454 B.2 folds it; `str::to_lowercase` would make a
-/// word-final capital sigma `ς`, so "ΟΣ" and "οσ" would differ. Folds that make more than one
-/// character, such as "ß" to "ss", are not made.
+/// RFC 4518 §2.3 case folding, approximated by lowercasing each character on its own
+/// (`char::to_lowercase`, which can give more than one character), and §2.6.1 insignificant
+/// space handling. A final sigma folds to sigma, as RFC 3454 B.2 folds it; `str::to_lowercase`
+/// would make a word-final capital sigma `ς`, so "ΟΣ" and "οσ" would differ. This is not full
+/// Unicode case folding: folds such as "ß" to "ss" are not made.
 fn fold(s: &str) -> String {
     let word = |w: &str| w.chars().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect::<String>();
     s.split_whitespace().map(word).collect::<Vec<_>>().join(" ")
