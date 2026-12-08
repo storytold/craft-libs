@@ -94,6 +94,26 @@ fn font(fixture: &mut Fixture) -> String {
     fixture.data().value("font", String::new()).clone()
 }
 
+/// The press-and-browse gesture on the chevron: the press opens the list while the button stays down, the pointer
+/// browses the rows it moves over, and the release over an option puts its text in the field and closes the list.
+#[trial]
+fn a_press_on_the_chevron_opens_the_list_and_the_release_over_an_option_picks_it() {
+    use craft_ui::testing::pointer::{press, release};
+    let mut fixture = Fixture::story(&Story::new("combo_list", combo));
+    fixture.settle();
+    let chevron = fixture.by_label("Options").expect("the chevron").rect;
+    fixture.frame(vec![moved(chevron.center())]);
+    fixture.frame(vec![press(chevron.center())]);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "the press on the chevron opens the list while the button is still down");
+    let garamond = fixture.by_label("Garamond").expect("the Garamond row").rect;
+    fixture.frame(vec![moved(garamond.center())]);
+    fixture.frame(vec![release(garamond.center())]);
+    fixture.settle();
+    assert_eq!(font(&mut fixture), "Garamond", "the release over Garamond picks it");
+    assert!(!list_open(&mut fixture), "and the list closes");
+}
+
 fn list_open(fixture: &mut Fixture) -> bool {
     !fixture.by_role(Role::LIST_BOX).is_empty()
 }
