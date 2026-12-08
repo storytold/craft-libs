@@ -78,10 +78,14 @@ as a complete tile with a header-shaped suffix. The [published XCF format
 description](https://developer.gimp.org/core/standards/xcf/#pixel-data-levels-of-detail-hierarchy)
 defines contiguous primary tiles and gives unused mip levels no role in
 decoding pixel data. The reader therefore uses the primary extent in this
-ambiguous case. A gap before the next primary tile receives no exception, and
-independently bounded hierarchy, level, and drawable records remain excluded.
-Successful decoding cannot establish how an ambiguous file was originally
-written.
+ambiguous case. A gap before the next primary tile receives no exception.
+
+Each pixel read excludes its own hierarchy and level framing. Layer reads
+also exclude the current layer record. Channel and mask reads exclude their
+current channel record, and mask reads also exclude the owning layer record.
+This is a local boundary check: bytes in unrelated drawable records can
+still be returned if they fall within a declared tile extent. Successful
+decoding cannot establish how an ambiguous file was originally written.
 
 ## Limits
 
