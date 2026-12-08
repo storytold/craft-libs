@@ -55,7 +55,9 @@ pub(super) struct LassoCursor<'a> {
 }
 
 /// The arrow with its tip on the point the outline starts from, the lasso icon below and right of it and the
-/// operation's badge beside the icon: the latched one while an outline is open, else the live modifiers'.
+/// operation's badge beside the icon: the caller's display operation while an outline is open, else the live
+/// modifiers'. Between Alt straight-segment clicks, the Lasso can supply Intersect for a New outline over an
+/// existing selection. The outline still commits as New.
 /// Under the canvas's precise cursor, the crosshair with the badge. Over the selection, the cursors of [`cursor_over`].
 /// Elsewhere, with no outline open, Cmd hands the press to the Move tool, so it shows that tool's cursor (the arrow
 /// with the Move icon), and Cmd+Alt the move-duplicate cursor; over a layer with no pixels to cut the lasso icon stays.
@@ -286,8 +288,9 @@ impl LassoTool {
         self.outline_operation() == Some(SelectionOperation::New)
     }
 
-    /// The operation the open outline latched at its first press, whatever is held now (the cursor's badge and the
-    /// commit agree); `None` while no outline is open.
+    /// The operation latched at the first press and used when the outline commits, whatever is held now.
+    /// Between Alt straight-segment clicks, the non-precise cursor shows Intersect for a New outline when a
+    /// selection exists. Returns `None` while no outline is open.
     pub fn outline_operation(&self) -> Option<SelectionOperation> {
         self.draft.is_open().then_some(self.operation)
     }
