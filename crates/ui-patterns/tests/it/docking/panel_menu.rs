@@ -5,12 +5,13 @@ use craft_behavior::Axis;
 use craft_behavior::PartKey;
 use craft_behavior::dock::{Action, Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, ShowContainer as _, Tracked};
-use craft_ui::docking::{DockConfig, DockPanels, PanelSpec, PanelSpecs, WindowMenuRows};
+use craft_ui::docking::{DockConfig, DockPanels, HidePanels, PanelKey, PanelSpec, PanelSpecs, WindowMenuRows};
 use craft_ui::menu::{Menu, PanelRow};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Event, Key, Modifiers, PointerButton, Ui, Vec2};
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -232,8 +233,19 @@ fn collapsed_dock(config: DockConfig) -> (Fixture, Rc<RefCell<Arc<Workspace<usiz
 fn collapsed_dock_of<S: PanelSpecs<usize> + PlainData + 'static, H: DockPanels<usize> + 'static>(
     config: DockConfig,
     specs: S,
-    mut host: H,
+    host: H,
 ) -> (Fixture, Rc<RefCell<Arc<Workspace<usize>>>>) {
+    collapsed_dock_keeping(config, specs, host, None)
+}
+
+/// [`collapsed_dock_of`] with the host hiding every panel except those in `keep`, when given.
+fn collapsed_dock_keeping<S: PanelSpecs<usize> + PlainData + 'static, H: DockPanels<usize> + 'static>(
+    config: DockConfig,
+    specs: S,
+    mut host: H,
+    keep: Option<BTreeSet<PanelKey>>,
+) -> (Fixture, Rc<RefCell<Arc<Workspace<usize>>>>) {
+    let keep = keep.map(Tracked::new);
     let mut iconic = Column::new(vec![Group::new(vec![2, 3], 0), Group::new(vec![4], 0)]);
     iconic.iconic = true;
     let dock = Node::dock(DockEdge::Start, vec![iconic]);
@@ -242,7 +254,11 @@ fn collapsed_dock_of<S: PanelSpecs<usize> + PlainData + 'static, H: DockPanels<u
     let (held, specs) = (Rc::clone(&workspace), Tracked::new(specs));
     let mut fixture = Fixture::new(move |ui| {
         let mut shown = held.borrow().clone();
-        DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut host, config.clone()).show(ui);
+        let mut area = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut host, config.clone());
+        if let Some(keep) = keep.as_ref() {
+            area = area.hide(HidePanels::Except(keep));
+        }
+        area.show(ui);
         *held.borrow_mut() = shown;
     });
     fixture.room(Vec2::new(1200.0, 600.0)).settle();
@@ -356,6 +372,20 @@ fn close_tab_group_in_the_icon_menu_needs_every_panel_of_the_group_to_close() {
     right_click(&mut fixture, &icon);
     assert!(!disabled(&fixture, "Close"), "panel 3 may close");
     assert!(disabled(&fixture, "Close Tab Group"), "panel 2 of the group may not close");
+}
+
+/// Close Tab Group in an icon's menu counts the panels of the group the host hides: with panel 2, which may not close,
+/// hidden, the row stays disabled, as closing the group would fail on panel 2.
+#[trial]
+fn close_tab_group_in_the_icon_menu_counts_the_hidden_panels_of_the_group() {
+    let keep = BTreeSet::from([PanelKey::of(&1usize), PanelKey::of(&3usize), PanelKey::of(&4usize)]);
+    let (mut fixture, workspace) = collapsed_dock_keeping(DockConfig::default(), SecondStays, Bare, Some(keep));
+    assert!(fixture.by_label("Panel 2").is_none(), "the host hides panel 2");
+    let icon = fixture.by_label("Panel 3").expect("the icon of the first group's shown panel");
+    right_click(&mut fixture, &icon);
+    assert!(!disabled(&fixture, "Close"), "panel 3 may close");
+    assert!(disabled(&fixture, "Close Tab Group"), "hidden panel 2 of the group may not close");
+    assert_eq!(panels_of(&workspace), vec![2, 3, 4, 1], "opening the menu changed no layout");
 }
 
 /// Floats panel 2 through the panel menu of the second group.

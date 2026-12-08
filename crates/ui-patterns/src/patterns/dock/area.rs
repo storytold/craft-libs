@@ -512,6 +512,8 @@ struct Scene<'s, P> {
     sizes: DockSizes,
     config: &'s DockConfig,
     layout: &'s Layout<P>,
+    /// The workspace's layout before the hidden-panel prune: the panels a close of a group acts on, hidden ones included.
+    unpruned: &'s Layout<P>,
     specs: &'s HashMap<P, PanelSpec>,
     /// The spec of a panel the specs do not name.
     unnamed: &'s PanelSpec,
@@ -1145,6 +1147,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         sizes,
         config,
         layout,
+        unpruned: current.layout(),
         specs,
         unnamed,
         permissions: rights,
@@ -1437,8 +1440,9 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
 
 /// The dock's rows at the top of the menu of `panel`'s icon in a collapsed column: Close and Close Tab Group when the
 /// config shows them. Close shows where the host's `show_dock_menu_command` shows it and is enabled when the panel may
-/// close; Close Tab Group is enabled when every panel of the group may close. The icon menu is outside the group's
-/// command scope, so they are item rows that [`Pass::pick`] runs as the commands.
+/// close; Close Tab Group is enabled when every panel of the group may close, the panels the host hides included, as
+/// the workspace closes the whole group. The icon menu is outside the group's command scope, so they are item rows that
+/// [`Pass::pick`] runs as the commands.
 fn icon_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
     let mut rows = Vec::new();
     if !scene.config.close_menu_items {
@@ -1446,7 +1450,7 @@ fn icon_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockP
     }
     let row = |item: GroupItem, label: &str, enabled: bool| PanelRow::Item(Entry::new(item, Label::from(label.to_owned())).enabled(enabled));
     let group_closes = scene
-        .layout
+        .unpruned
         .closed_by(&Action::close_group(panel.clone()))
         .is_ok_and(|members| !members.is_empty() && members.iter().all(|member| scene.permissions(member).closable));
     if panels.show_dock_menu_command(panel, DockCommands::ClosePanel) {
