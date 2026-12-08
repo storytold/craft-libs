@@ -161,6 +161,8 @@ pub(super) struct Ruled<V> {
     pub(super) whole_only: bool,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
+    /// A typed number outside the range is not applied as typed; it waits for the commit.
+    pub(super) outside_waits: bool,
     pub(super) names: Vec<(u32, String)>,
     /// The unit written before and after the number in the text itself (the status zoom's "100%", the inline look's
     /// "720 pt"): shown, typed over and read back with the number.
@@ -185,6 +187,7 @@ impl<V> Clone for Ruled<V> {
             whole_only: self.whole_only,
             mixed: self.mixed,
             positive_only: self.positive_only,
+            outside_waits: self.outside_waits,
             names: self.names.clone(),
             affixes: self.affixes.clone(),
             scale: self.scale,
@@ -235,6 +238,12 @@ impl<V: NumberValue> Ruled<V> {
             Some((before, after)) if !text.is_empty() => format!("{before}{text}{after}"),
             _ => text,
         }
+    }
+
+    /// A typed number outside the range in a field whose such entries wait for the commit (`outside_waits`).
+    fn waits(&self, text: &str) -> bool {
+        self.outside_waits
+            && matches!(self.inner.parse(self.unwritten(text), &None), Ok(Some(number)) if !(self.rule.low..=self.rule.high).contains(&number))
     }
 
     /// `text` without the unit written around it, where it is there. A suffix that is only the end of a longer unit
@@ -313,7 +322,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     fn applies_as_typed(&self, text: &str) -> bool {
-        if self.commit_typed {
+        if self.commit_typed || self.waits(text) {
             return false;
         }
         let text = self.unwritten(text);
@@ -324,6 +333,11 @@ impl<V: NumberValue> Codec for Ruled<V> {
             _ => text,
         };
         !self.snap && !self.defer_plain && !self.mixed && is_plain(plain) && matches!(self.inner.parse(text, &None), Ok(Some(_)))
+    }
+
+    /// A waiting entry stays as typed, so the commit after a Tab or a held press still clamps it and reports the range.
+    fn rewrites(&self, text: &str) -> bool {
+        !self.waits(text)
     }
 
     fn filter(&self, c: char) -> bool {

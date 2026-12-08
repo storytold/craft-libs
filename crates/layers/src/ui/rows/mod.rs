@@ -100,8 +100,8 @@ pub struct BlendRows<'a> {
     /// Whether the Lock and Fill row shows; the default is true.
     #[prop]
     locks: bool,
-    /// Keeps the disabled percent fields out of the keyboard path, for a lone Background layer; the default is false.
-    #[prop]
+    /// Keeps disabled percent fields out of the keyboard path for a lone Background layer.
+    #[prop(vis = "pub(super)")]
     background_percent_hover_only: bool,
 }
 

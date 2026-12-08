@@ -398,3 +398,60 @@ fn shutting_down_thumbnails_releases_result_leases_and_preserves_cached_leases()
         }
     }
 }
+
+/// A mark in `ctx`'s memory that goes when the context is freed.
+fn freed_watch(ctx: &Context) -> Weak<()> {
+    let mark = Arc::new(());
+    let watch = Arc::downgrade(&mark);
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("freed watch"), mark));
+    watch
+}
+
+/// A job that makes no picture.
+fn blank(_: &Cancel) -> LoadResult {
+    Ok(LoadedPicture::Blank)
+}
+
+/// The loader's queue lives in the context's memory and holds the context only while its jobs are queued or running,
+/// so a context whose jobs have ended is freed when the app drops it.
+#[trial]
+fn a_context_whose_loader_jobs_ended_is_freed_when_dropped() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (loader, jobs) = loader_with(&ctx, 1, 16);
+    let watch = freed_watch(&ctx);
+    let ask = || loader.request(&ctx, &1, Revision::new(1), Priority::VISIBLE, || blank);
+    frame(&mut frames, || {
+        ask();
+    });
+    jobs.run_all();
+    let state = Cell::new(TextureState::Missing);
+    frame(&mut frames, || state.set(ask()));
+    assert_eq!(state.into_inner(), TextureState::Empty, "the job's answer is stored");
+    drop((loader, jobs, ctx, frames));
+    assert!(watch.upgrade().is_none(), "the context is freed");
+}
+
+/// The first job to end takes the queue's hold on the context as it asks for a pass, and that pass holds the context
+/// again while a job still runs, so the job that ends after it asks for a pass too.
+#[trial]
+fn each_loader_job_that_ends_asks_for_a_pass() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (loader, jobs) = loader_with(&ctx, 2, 16);
+    let ask = |key: u32| loader.request(&ctx, &key, Revision::new(1), Priority::VISIBLE, || blank);
+    frames.idle(3, |_| {
+        ask(1);
+        ask(2);
+    });
+    assert!(!frames.repaint_requested(), "nothing asks for a pass while the jobs wait");
+    assert!(jobs.run_next(), "the first job runs");
+    assert!(frames.repaint_requested(), "the first job to end asks for a pass");
+    frames.idle(2, |_| {
+        ask(1);
+        ask(2);
+    });
+    assert!(!frames.repaint_requested(), "after the pass that takes its answer and egui's own follow-up, nothing asks for more");
+    assert!(jobs.run_next(), "the second job runs");
+    assert!(frames.repaint_requested(), "the job that ends after that pass asks for one too");
+}

@@ -127,6 +127,8 @@ struct Index {
     faces: Vec<Face>,
     infos: Arc<[FaceInfo]>,
     families: Arc<[String]>,
+    /// `families` without private families and families with only hidden faces ([`Catalog::listed_families`]).
+    listed: Arc<[String]>,
     by_family: HashMap<String, Vec<usize>>,
     aliases: HashMap<String, Vec<Alias>>,
     postscript: HashMap<String, usize>,
@@ -140,9 +142,12 @@ struct Index {
 impl Index {
     /// Added faces first: a document's or the app's own face wins over an installed face of the
     /// same family and style. Among scanned duplicates the font store's face wins, so a store
-    /// font copied into the OS font folder stays the store's wherever the folders sort.
+    /// font copied into the OS font folder stays the store's wherever the folders sort, then a
+    /// face the platform lists wins over a hidden one ([`FaceInfo::is_hidden`]).
     fn build(added: &[Face], scanned: &[Face]) -> Self {
         let all: Vec<&Face> = added.iter().chain(scanned).collect();
+        // How a scanned face ranks among its versions: lower wins.
+        let rank = |f: &Face| (f.info.source != Source::Store, f.info.hidden);
         // The positions in `all` of each face's versions, the listed one first.
         let mut groups: HashMap<_, Vec<usize>> = HashMap::new();
         for (i, f) in all.iter().enumerate() {
@@ -154,9 +159,8 @@ impl Index {
                 }
                 Entry::Occupied(mut e) => {
                     let group = e.get_mut();
-                    let store_first =
-                        group.first().is_some_and(|held| *held >= added.len() && all.get(*held).is_some_and(|h| h.info.source != Source::Store));
-                    if store_first && f.info.source == Source::Store {
+                    let outranked = group.first().is_some_and(|held| *held >= added.len() && all.get(*held).is_some_and(|h| rank(f) < rank(h)));
+                    if outranked {
                         group.insert(0, i);
                     } else {
                         group.push(i);
@@ -215,8 +219,12 @@ impl Index {
             });
         }
         families.sort_by_cached_key(|f| (f.to_lowercase(), f.clone()));
+        // A family is listed when any copy of any of its faces is, the versions left out of `faces` included.
+        let shown: HashSet<String> = all.iter().filter(|f| !f.info.hidden).map(|f| f.info.family.to_ascii_lowercase()).collect();
+        let listed: Arc<[String]> = families.iter().filter(|f| !is_private_family(f) && shown.contains(&f.to_ascii_lowercase())).cloned().collect();
         let infos: Arc<[FaceInfo]> = faces.iter().map(|f| f.info.clone()).collect();
-        let mut index = Self { faces, infos, families: families.into(), by_family, aliases, postscript, versions, signatures: HashMap::new() };
+        let mut index =
+            Self { faces, infos, families: families.into(), listed, by_family, aliases, postscript, versions, signatures: HashMap::new() };
         index.signatures = index.family_signatures();
         index
     }
@@ -412,6 +420,8 @@ struct Config {
     /// Folders a link inside is followed from only when it leads inside one of them ([`Catalog::set_confined_dirs`]).
     confined_dirs: Vec<PathBuf>,
     listers: Vec<Lister>,
+    /// Listers that name every font the platform lists as available ([`Catalog::with_complete_lister`]).
+    complete_listers: Vec<Lister>,
     font_service: bool,
     /// Scans on Windows read the fonts the registry lists, and change checks compare them ([`Catalog::with_registry`]).
     registry: bool,
@@ -525,6 +535,7 @@ impl Catalog {
                 app_dirs: Vec::new(),
                 confined_dirs: Vec::new(),
                 listers: Vec::new(),
+                complete_listers: Vec::new(),
                 font_service: cfg!(feature = "system"),
                 registry: cfg!(feature = "system"),
             }),
@@ -583,6 +594,18 @@ impl Catalog {
     #[must_use]
     pub fn with_lister(self, lister: Lister) -> Self {
         self.write_config().listers.push(lister);
+        self
+    }
+
+    /// [`Catalog::with_lister`] for a lister that names every font the platform lists as available, such as
+    /// CoreText's `CTFontManagerCopyAvailableFontURLs` on macOS. Each scan then marks the system faces found in the
+    /// font folders that no lister or font service named as hidden ([`FaceInfo::is_hidden`]): fonts the system keeps
+    /// for documents only, and fonts the user turned off. [`Catalog::listed_families`] leaves them out, while
+    /// [`Catalog::resolve`], [`Catalog::styles`] and the other lookups still find them, so a document that names one
+    /// still draws with it. A scan in which the complete listers name no file marks no face hidden.
+    #[must_use]
+    pub fn with_complete_lister(self, lister: Lister) -> Self {
+        self.write_config().complete_listers.push(lister);
         self
     }
 
@@ -858,6 +881,13 @@ impl Catalog {
         Arc::clone(&self.snapshot().families)
     }
 
+    /// The families font lists show, sorted ignoring case: [`Catalog::families`] without private families
+    /// ([`is_private_family`]) and without families whose every face is hidden ([`FaceInfo::is_hidden`]). Lookups
+    /// still find the families left out.
+    pub fn listed_families(&self) -> Arc<[String]> {
+        Arc::clone(&self.snapshot().listed)
+    }
+
     /// Every face, added faces first.
     pub fn faces(&self) -> Arc<[FaceInfo]> {
         Arc::clone(&self.snapshot().infos)
@@ -1095,9 +1125,9 @@ impl Catalog {
 
     fn scan_now(&self, refresh: bool) {
         let mut state = lock(&self.scan);
-        let (app_dirs, confined_dirs, listers, service, registry) = {
+        let (app_dirs, confined_dirs, listers, complete_listers, service, registry) = {
             let c = self.read_config();
-            (c.app_dirs.clone(), c.confined_dirs.clone(), c.listers.clone(), c.font_service, c.registry)
+            (c.app_dirs.clone(), c.confined_dirs.clone(), c.listers.clone(), c.complete_listers.clone(), c.font_service, c.registry)
         };
         let ignore_case = self.env.os == Os::Windows;
         let mut roots: Vec<(PathBuf, Source)> = font_dirs(&self.env).into_iter().map(|d| (d, Source::System)).collect();
@@ -1116,12 +1146,19 @@ impl Catalog {
         for lister in &listers {
             named.extend(lister());
         }
+        let complete: Vec<PathBuf> = complete_listers.iter().flat_map(|lister| lister()).collect();
+        // Without a complete list (none set, or the platform listed nothing) no face is hidden.
+        let hide_unnamed = !complete.is_empty();
+        named.extend(complete);
 
         let mut walk = Walk {
             ignore_case,
             confined: Vec::new(),
             seen_dirs: HashSet::new(),
             seen_files: HashSet::new(),
+            named_files: HashSet::new(),
+            named_dirs: HashSet::new(),
+            named_roots: Vec::new(),
             entries: 0,
             dirs: Vec::new(),
             files: Vec::new(),
@@ -1130,7 +1167,7 @@ impl Catalog {
         let mut store_dirs = Vec::new();
         for (root, source) in &roots {
             let first = walk.dirs.len();
-            walk.dir(root, *source, 0);
+            walk.dir(root, *source, 0, false);
             if *source == Source::Store {
                 store_dirs.extend(walk.dirs.iter().skip(first).cloned());
             }
@@ -1138,7 +1175,9 @@ impl Catalog {
         let mut parents = HashSet::new();
         for file in named {
             if file.is_dir() {
-                walk.dir(&file, Source::System, 0);
+                let key = walk.key(&file);
+                walk.named_roots.push(key);
+                walk.dir(&file, Source::System, 0, true);
                 continue;
             }
             if let Some(parent) = file.parent()
@@ -1146,33 +1185,41 @@ impl Catalog {
             {
                 walk.dirs.push((parent.to_path_buf(), modified(parent)));
             }
-            walk.file(file, Source::System, true);
+            walk.file(file, Source::System, true, true);
         }
 
         let mut files = HashMap::new();
         let mut read = false;
-        for (path, source, by_name) in walk.files {
+        // A cached file whose faces became hidden or listed.
+        let mut relisted = false;
+        let walked = std::mem::take(&mut walk.files);
+        for (path, key, source, by_name) in walked {
             let Ok(meta) = std::fs::metadata(&path) else { continue };
             // Only regular files: opening a FIFO named like a font blocks until something writes to it.
             if !meta.is_file() {
                 continue;
             }
+            let hidden = hide_unnamed && source == Source::System && !walk.is_named(&key);
             let (len, mtime) = (meta.len(), meta.modified().ok());
             let cached = state.files.remove(&path).filter(|c| c.len == len && c.modified == mtime);
             read |= cached.is_none();
             let mut faces = match cached {
-                Some(c) => c.faces,
+                Some(c) => {
+                    relisted |= c.faces.iter().any(|f| f.info.hidden != hidden);
+                    c.faces
+                }
                 None if by_name || scan::is_font_file(&path) || crate::suitcase::is_suitcase(&path) => scan::file_faces(&path, MAX_SCAN_READ, source),
                 None => continue,
             };
             for f in &mut faces {
                 f.info.source = source;
+                f.info.hidden = hidden;
             }
             files.insert(path, Cached { len, modified: mtime, faces });
         }
-        // A rescan that read no file and lost none keeps the index and its generation, so the caches keyed on the
-        // generation (the picker's family infos and samples) stay.
-        let unchanged = !read && state.files.is_empty() && self.generation.load(Ordering::Acquire) > 0;
+        // A rescan that read no file, lost none and hid or listed none keeps the index and its generation, so the
+        // caches keyed on the generation (the picker's family infos and samples) stay.
+        let unchanged = !read && !relisted && state.files.is_empty() && self.generation.load(Ordering::Acquire) > 0;
         if !unchanged {
             let mut by_path: Vec<(&PathBuf, &Cached)> = files.iter().collect();
             by_path.sort_by(|a, b| a.0.cmp(b.0));
@@ -1211,10 +1258,17 @@ struct Walk {
     confined: Vec<PathBuf>,
     seen_dirs: HashSet<PathBuf>,
     seen_files: HashSet<PathBuf>,
+    /// The keys of the files a lister or the font service named or that were found in a folder one named, also those
+    /// the folder walk found first.
+    named_files: HashSet<PathBuf>,
+    /// The keys of the folders listed as part of a folder a lister or the font service named.
+    named_dirs: HashSet<PathBuf>,
+    /// The keys of the folders a lister or the font service named.
+    named_roots: Vec<PathBuf>,
     entries: usize,
     dirs: Vec<(PathBuf, Option<SystemTime>)>,
-    /// Each file with where it was found and whether a lister named it.
-    files: Vec<(PathBuf, Source, bool)>,
+    /// Each file with its key, where it was found and whether a lister named it.
+    files: Vec<(PathBuf, PathBuf, Source, bool)>,
 }
 
 impl Walk {
@@ -1228,18 +1282,28 @@ impl Walk {
         self.confined.iter().any(|dir| key.starts_with(dir))
     }
 
-    fn dir(&mut self, dir: &Path, source: Source, depth: usize) {
+    /// Walks `dir` and its subfolders. With `named` (a folder a lister or the font service named) every file found in
+    /// it counts as named, a link's target outside the folder included, and a folder the walk of the font folders
+    /// already listed is listed again to mark its files.
+    fn dir(&mut self, dir: &Path, source: Source, depth: usize, named: bool) {
         let key = self.key(dir);
         let confined = self.confined(&key);
-        if !self.seen_dirs.insert(key) {
+        let new = self.seen_dirs.insert(key.clone());
+        let newly_named = named && self.named_dirs.insert(key);
+        if !new && !newly_named {
             return;
         }
         // Stamped before it is listed: a font installed meanwhile changes it after this.
-        self.dirs.push((dir.to_path_buf(), modified(dir)));
+        if new {
+            self.dirs.push((dir.to_path_buf(), modified(dir)));
+        }
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         let mut paths: Vec<(PathBuf, bool)> = Vec::new();
         for e in entries.flatten() {
-            self.entries += 1;
+            // Listing a folder again to mark its files counts nothing more toward the limit.
+            if new {
+                self.entries += 1;
+            }
             if self.entries > MAX_ENTRIES {
                 break;
             }
@@ -1255,19 +1319,29 @@ impl Walk {
         for (path, is_dir) in paths {
             if is_dir {
                 if depth < MAX_DEPTH {
-                    self.dir(&path, source, depth + 1);
+                    self.dir(&path, source, depth + 1, named);
                 }
             } else {
-                self.file(path, source, false);
+                self.file(path, source, false, named);
             }
         }
     }
 
-    fn file(&mut self, path: PathBuf, source: Source, by_name: bool) {
+    /// Records the file at `path` once. `by_name` is a file a lister named, read whatever its name; `named` is one
+    /// found in a folder a lister named.
+    fn file(&mut self, path: PathBuf, source: Source, by_name: bool, named: bool) {
         let key = self.key(&path);
-        if self.seen_files.insert(key) {
-            self.files.push((path, source, by_name));
+        if by_name || named {
+            self.named_files.insert(key.clone());
         }
+        if self.seen_files.insert(key.clone()) {
+            self.files.push((path, key, source, by_name));
+        }
+    }
+
+    /// Whether a lister or the font service named the file with `key`, a folder it was found in or a folder holding it.
+    fn is_named(&self, key: &Path) -> bool {
+        self.named_files.contains(key) || self.named_roots.iter().any(|dir| key.starts_with(dir))
     }
 }
 

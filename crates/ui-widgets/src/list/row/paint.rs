@@ -278,7 +278,7 @@ impl ListRow<'_> {
                         let shown = draw.layout(&run, room.width());
                         let x = draw.text_x(room, &run, &shown);
                         draw.galley(Pos2::new(x, room.top()), &shown);
-                        name = Rect::from_x_y_ranges(x..=x + shown.size().x, band.y_range());
+                        name = Rect::from_x_y_ranges(x..=x + shown.size().x, room.y_range());
                         if self.underline == LabelUnderline::Dashed {
                             // The line runs under the shown (elided) text only.
                             let y = room.top() + shown.size().y;
@@ -299,7 +299,7 @@ impl ListRow<'_> {
                     } else {
                         let shown = draw.text(room, &run);
                         let x = draw.text_x(room, &run, &shown);
-                        name = Rect::from_x_y_ranges(x..=x + shown.size().x, band.y_range());
+                        name = Rect::from_x_y_ranges(x..=x + shown.size().x, room.y_range());
                     }
                 }
             }
