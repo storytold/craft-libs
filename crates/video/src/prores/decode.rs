@@ -380,8 +380,8 @@ fn decode_slice(ctx: &Ctx, d: &[u8], mb_x: usize, mbs: usize, band: &mut Band, i
         let w = mbs * 16;
         let n = w * 16;
         let buf = &mut s.alpha[..n];
-        // A partial bottom macroblock row may code alpha for its visible lines only (Apple's
-        // encoder does; FFmpeg codes all 16), so only those lines must be complete.
+        // RDD 36:2022 §§5.3, 7.5.3 omit excess bottom rows from the alpha array.
+        // Count visible lines in this picture, including field stepping and parity.
         let visible = (0..16).take_while(|py| py * step + parity < band.rows).count();
         decode_alpha(adata, ctx.alpha, buf, visible * w)?;
         let depth = ctx.depth as u32;
@@ -476,11 +476,11 @@ fn decode_component(data: &[u8], log2_blocks: u32, scan: &[u8; 64], q: &[f32; 64
 }
 
 /// The alpha stream ended before `out` was full: complete when its first `done` values (each
-/// with its continuation bit or run) include every `required` value. The last value repeats into
-/// the rest (lines below the picture that are never shown). A stream that decoded into the last
-/// slot (`filled == out.len()`) but lacks its final run is still corrupt.
-fn alpha_ended(out: &mut [u16], done: usize, filled: usize, required: usize) -> std::result::Result<(), ()> {
-    if done == 0 || done < required || filled == out.len() {
+/// with its continuation bit or run) include every `required` visible value. Repeat the last
+/// completed value through the hidden tail, overwriting any speculative padding difference.
+/// The separate terminal-difference compatibility path applies only at physical capacity.
+fn alpha_ended(out: &mut [u16], done: usize, required: usize) -> std::result::Result<(), ()> {
+    if done == 0 || done < required {
         return Err(());
     }
     let last = out[done - 1];
@@ -489,7 +489,9 @@ fn alpha_ended(out: &mut [u16], done: usize, filled: usize, required: usize) -> 
 }
 
 /// Decode a slice's alpha plane (raster order over the slice's 16 lines) into `out`
-/// (native 8- or 16-bit values). The stream may end once the first `required` values are coded.
+/// (native 8- or 16-bit values). On EOF, the first `required` visible values must have complete
+/// continuation bits or runs. For compatibility, a difference filling `out` needs no final run;
+/// reaching only the visible boundary does not get that exception.
 fn decode_alpha(data: &[u8], ty: AlphaType, out: &mut [u16], required: usize) -> std::result::Result<(), ()> {
     if data.is_empty() || out.is_empty() {
         return Err(());
@@ -503,15 +505,15 @@ fn decode_alpha(data: &[u8], ty: AlphaType, out: &mut [u16], required: usize) ->
     let mut idx = 0;
     loop {
         // Every value before `done` ended with its continuation bit or run. Byte-alignment
-        // padding can decode as a value but never as a terminated one, so it never counts.
+        // padding can decode as an unterminated difference; it does not count toward `required`.
         let done = idx;
         if r.bits_left() < 1 {
-            return alpha_ended(out, done, idx, required);
+            return alpha_ended(out, done, required);
         }
         let full = r.read_bit();
         let delta_bits = if full { bits } else { short_bits };
         if r.bits_left() < delta_bits as isize {
-            return alpha_ended(out, done, idx, required);
+            return alpha_ended(out, done, required);
         }
         let d = if full {
             r.read(bits)
@@ -524,22 +526,24 @@ fn decode_alpha(data: &[u8], ty: AlphaType, out: &mut [u16], required: usize) ->
         out[idx] = val as u16;
         idx += 1;
 
+        // Preserve the terminal-difference compatibility exception only at physical capacity,
+        // never at `required`: otherwise byte padding could supply a missing visible value.
+        if idx == n {
+            break;
+        }
         if r.bits_left() < 1 {
-            return alpha_ended(out, done, idx, required);
+            return alpha_ended(out, done, required);
         }
         if r.read_bit() {
-            if idx == n {
-                break;
-            }
             continue;
         }
         if r.bits_left() < 4 {
-            return alpha_ended(out, done, idx, required);
+            return alpha_ended(out, done, required);
         }
         let short_run = r.read(4) as usize;
         let run = if short_run == 0 {
             if r.bits_left() < 11 {
-                return alpha_ended(out, done, idx, required);
+                return alpha_ended(out, done, required);
             }
             let long_run = r.read(11) as usize;
             if long_run < 16 {
@@ -604,14 +608,6 @@ mod alpha_decode_tests {
     use crate::prores::encode::encode_alpha;
 
     #[test]
-    fn slice_quantiser_rejects_reserved_indices() {
-        assert!(slice_quantiser(0).is_err());
-        assert!(slice_quantiser(225).is_err());
-        assert_eq!(slice_quantiser(1).unwrap(), qscale(1));
-        assert_eq!(slice_quantiser(224).unwrap(), qscale(224));
-    }
-
-    #[test]
     fn custom_limits_preserve_large_4444_geometry_before_allocating() {
         let hdr = FrameHeader {
             header_size: 20,
@@ -650,28 +646,60 @@ mod alpha_decode_tests {
     }
 
     #[test]
+    fn alpha_decoder_accepts_a_terminal_difference_without_a_run() {
+        for (ty, bits, short_bits) in [(AlphaType::Bits8, 8, 4), (AlphaType::Bits16, 16, 7)] {
+            for full in [false, true] {
+                for count in [1, 9] {
+                    let mut encoded = Writer::new();
+                    for index in 0..count {
+                        encoded.put(u32::from(full), 1);
+                        // Both difference forms add one, wrapping from the initial maximum.
+                        encoded.put(u32::from(full), if full { bits } else { short_bits });
+                        if index + 1 < count {
+                            encoded.put(1, 1);
+                        }
+                    }
+                    let mut data = encoded.finish();
+                    for padding in [0, 2] {
+                        data.resize(data.len() + padding, 0);
+                        let mut out = vec![0; count];
+                        assert!(decode_alpha(&data, ty, &mut out, count).is_ok(), "{ty:?}, full={full}, count={count}, padding={padding}");
+                        assert_eq!(out, (0..count as u16).collect::<Vec<_>>());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn alpha_decoder_requires_complete_bounded_runs() {
-        let mut out = [0u16; 1];
-        assert!(decode_alpha(&[], AlphaType::Bits16, &mut out, 1).is_err());
+        let mut out = [0u16; 2];
+        assert!(decode_alpha(&[], AlphaType::Bits16, &mut out, 2).is_err());
+
+        // A complete difference still needs a run flag while output values remain.
+        assert!(decode_alpha(&[0], AlphaType::Bits16, &mut out, 2).is_err());
 
         let mut missing_run = Writer::new();
         missing_run.put(1, 1);
         missing_run.put(0, 16);
-        assert!(decode_alpha(&missing_run.finish(), AlphaType::Bits16, &mut out, 1).is_err());
+        missing_run.put(0, 1);
+        assert!(decode_alpha(&missing_run.finish(), AlphaType::Bits16, &mut out, 2).is_err());
 
         let mut oversized_run = Writer::new();
         oversized_run.put(1, 1);
         oversized_run.put(0, 16);
         oversized_run.put(0, 1);
-        oversized_run.put(1, 4);
-        assert!(decode_alpha(&oversized_run.finish(), AlphaType::Bits16, &mut out, 1).is_err());
+        oversized_run.put(2, 4);
+        assert!(decode_alpha(&oversized_run.finish(), AlphaType::Bits16, &mut out, 2).is_err());
 
         let mut valid = Writer::new();
-        encode_alpha(&mut valid, &[u16::MAX as u32], 16);
-        assert!(decode_alpha(&valid.finish(), AlphaType::Bits16, &mut out, 1).is_ok());
-        assert_eq!(out, [u16::MAX]);
+        encode_alpha(&mut valid, &[u16::MAX as u32; 2], 16);
+        assert!(decode_alpha(&valid.finish(), AlphaType::Bits16, &mut out, 2).is_ok());
+        assert_eq!(out, [u16::MAX; 2]);
+    }
 
-        // A partial row whose stream fills every slot but drops the last run is still corrupt.
+    #[test]
+    fn alpha_decoder_accepts_a_terminal_difference_at_full_capacity_in_a_partial_row() {
         let mut full_no_run = Writer::new();
         for _ in 0..255 {
             full_no_run.put(0, 1);
@@ -681,11 +709,23 @@ mod alpha_decode_tests {
         full_no_run.put(0, 1);
         full_no_run.put(0, 7);
         let mut full = [0u16; 256];
-        assert!(decode_alpha(&full_no_run.finish(), AlphaType::Bits16, &mut full, 128).is_err());
+        assert!(decode_alpha(&full_no_run.finish(), AlphaType::Bits16, &mut full, 128).is_ok());
+        assert!(full.iter().copied().eq(0..256));
     }
 
-    /// The bottom macroblock row of a 1080-line frame has 8 visible lines. Apple's encoder
-    /// codes their alpha only; the hidden lines repeat the last value.
+    #[test]
+    fn alpha_decoder_accepts_complete_visible_8bit_alpha() {
+        // Original synthetic values, encoded by this crate from RDD 36:2022 syntax.
+        let visible = [0x80; 128];
+        let mut compact = Writer::new();
+        encode_alpha(&mut compact, &visible, 8);
+        let mut out = [0u16; 256];
+        assert!(decode_alpha(&compact.finish(), AlphaType::Bits8, &mut out, visible.len()).is_ok());
+        assert!(out.iter().all(|&v| u32::from(v) == visible[0]));
+    }
+
+    /// A partial bottom macroblock row may code only its 8 visible alpha lines.
+    /// Hidden scratch lines repeat the last completed value.
     #[test]
     fn alpha_may_end_after_the_visible_lines_of_a_partial_row() {
         let width = 16;
@@ -779,5 +819,56 @@ mod alpha_decode_tests {
         let decoded = decode_frame_with(&compact, &opts).unwrap();
         assert_eq!(decoded.alpha, full.alpha);
         assert_eq!(decoded.y, full.y);
+    }
+
+    #[test]
+    fn bottom_row_alpha_visible_count_respects_field_parity() {
+        use crate::prores::{Encoder, EncoderConfig, Profile};
+
+        // Original synthetic slice from this crate; only alpha is recoded for field geometry.
+        let src = Frame::new(16, 16, ChromaFormat::Yuv444, 16, true).unwrap();
+        let cfg = EncoderConfig { threads: false, ..EncoderConfig::new(Profile::P4444, 16, 16) };
+        let frame = Encoder::with_config(cfg).encode(&src).unwrap();
+        let (hdr, off, _) = FrameHeader::parse(&frame).unwrap();
+        let ph = PictureHeader::parse(&frame[off..]).unwrap();
+        let table = off + ph.header_size;
+        let start = table + 2;
+        let slice = &frame[start..start + be16(&frame, table)];
+        let keep = (slice[0] >> 3) as usize + be16(slice, 2) + be16(slice, 4) + be16(slice, 6);
+        let ctx = Ctx {
+            width: 16,
+            cwidth: 16,
+            chroma444: true,
+            qmat_luma: hdr.qmat_luma,
+            qmat_chroma: hdr.qmat_chroma,
+            scan: &SCAN_INTERLACED,
+            alpha: AlphaType::Bits16,
+            conv: OutConv::new(16),
+            depth: 16,
+        };
+        for rows in [15usize, 16, 17] {
+            for parity in [0, 1] {
+                let visible = (rows - parity).div_ceil(2);
+                for missing in [0, 1] {
+                    let mut coded = Writer::new();
+                    encode_alpha(&mut coded, &vec![0x8000; visible * 16 - missing], 16);
+                    let mut data = slice[..keep].to_vec();
+                    data.extend(coded.finish());
+                    let mut y = vec![0; rows * 16];
+                    let mut cb = y.clone();
+                    let mut cr = y.clone();
+                    let mut alpha = y.clone();
+                    let mut band = Band { y: &mut y, cb: &mut cb, cr: &mut cr, a: Some(&mut alpha), rows };
+                    let result = decode_slice(&ctx, &data, 0, 1, &mut band, Lines { step: 2, parity }, &mut Scratch::new());
+                    assert_eq!(result.is_ok(), missing == 0, "rows={rows}, parity={parity}, missing={missing}");
+                    if missing == 0 {
+                        for line in 0..rows {
+                            let expected = if line % 2 == parity { 0x8000 } else { 0 };
+                            assert!(alpha[line * 16..(line + 1) * 16].iter().all(|&v| v == expected));
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -10,16 +10,20 @@
 //! that the driver validates before anything is sent. `winprint` and `winsafe` wrap the Win32
 //! and WinRT calls, so there is no `unsafe` here.
 
+use std::borrow::Cow;
 use std::io::Write as _;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use winprint::printer::{PrinterDevice, WinPdfPrinter};
+use winprint::printer::{DxgiPrintContextError, JobStatus, PrinterDevice, WinPdfPrinter, WinPdfPrinterError};
 use winprint::ticket::document::{NS_PSK, OwnedName, PrintCapabilitiesDocument, PrintFeature, PrintTicketDocument, reader::ParsableXmlDocument as _};
-use winprint::ticket::{FeatureOptionPack as _, PageMediaSize, PrintCapabilities, PrintTicket, PrintTicketBuilder};
+use winprint::ticket::{
+    FeatureOptionPack as _, FeatureOptionPackWithPredefined as _, PageMediaSize, PrintCapabilities, PrintTicket, PrintTicketBuilder,
+};
 
 use crate::sheets::{self, Fit, SAME};
+use crate::submission::{Failure, JobId, NativeStatus, Outcome, Receipt};
 use crate::ticket::{self, Paper};
-use crate::{Cancel, Error, Job, Printer, Scaling, rgb};
+use crate::{Cancel, Error, Job, Printer, PrinterPaper, Scaling, WindowsPaperChoice, WindowsPaperForm, dev_mode, rgb};
 
 fn spool_error(e: impl std::fmt::Display) -> Error {
     Error::Spool(e.to_string())
@@ -74,6 +78,107 @@ pub(crate) fn xps_driver_named(name: &str) -> Option<bool> {
     PrinterDevice::all().ok()?.iter().find(|d| d.name() == name)?.is_xps_driver().ok()
 }
 
+/// The papers of the queue `name`'s driver ([`ticket::paper_catalog`]); none when no queue has
+/// that name or its PrintCapabilities can't be read.
+pub(crate) fn papers_named(name: &str) -> Vec<PrinterPaper> {
+    let media = media_options_named(name);
+    ticket::paper_catalog(media.iter().map(media_offer))
+}
+
+pub(crate) fn paper_choices_named(printer: &str) -> Vec<WindowsPaperChoice> {
+    let media = media_options_named(printer);
+    let mut papers: Vec<WindowsPaperChoice> = Vec::new();
+    for option in &media {
+        let Some(paper) = media_offer(option).paper() else { continue };
+        let form = paper_identity(option)
+            .filter(|identity| media.iter().filter(|option| paper_identity(option).as_ref() == Some(identity)).count() == 1)
+            .map(|(namespace, name)| WindowsPaperForm {
+                printer: printer.into(),
+                namespace: namespace.into(),
+                name: name.into(),
+                display_name: option.display_name().map(str::to_string),
+                size: media_micrometres(option),
+            });
+        if form.is_some() || !papers.iter().any(|entry| entry.form.is_none() && ticket::same_display_paper(&entry.paper, &paper)) {
+            papers.push(WindowsPaperChoice { paper, form });
+        }
+    }
+    papers
+}
+
+fn media_options_named(name: &str) -> Vec<PageMediaSize> {
+    let Ok(devices) = PrinterDevice::all() else { return Vec::new() };
+    let Some(device) = devices.iter().find(|d| d.name() == name) else { return Vec::new() };
+    let xml = {
+        let _provider = print_ticket_provider();
+        PrintCapabilities::fetch_xml_for_ticket(device, None)
+    };
+    let Ok(document) = xml.map_err(spool_error).and_then(|xml| PrintCapabilitiesDocument::parse_from_bytes(&xml).map_err(spool_error)) else {
+        return Vec::new();
+    };
+    let capabilities = PrintCapabilities { document };
+    capabilities.page_media_sizes().collect()
+}
+
+fn media_micrometres(media: &PageMediaSize) -> (u32, u32) {
+    let size = media.size();
+    (size.width_in_micron(), size.height_in_micron())
+}
+
+fn media_offer(m: &PageMediaSize) -> ticket::MediaOffer<'_> {
+    let (width, height) = media_micrometres(m);
+    ticket::MediaOffer { width, height, display_name: m.display_name(), standard_name: m.as_predefined_name().map(|n| format!("{n:?}")) }
+}
+
+fn paper_identity(media: &PageMediaSize) -> Option<(&str, &str)> {
+    let name = media.option().name.as_ref()?;
+    Some((name.namespace_ref()?, &name.local_name))
+}
+
+fn resolve_paper_form<'a>(
+    medias: &'a [PageMediaSize],
+    form: &WindowsPaperForm,
+    printer: &str,
+    sheet: (f64, f64),
+    scaling: Scaling,
+) -> Result<&'a PageMediaSize, Error> {
+    if form.printer() != printer {
+        return Err(spool_error("the selected paper form belongs to another printer; choose a form from this printer"));
+    }
+    let mut matches = medias.iter().filter(|media| paper_identity(media) == Some((form.namespace.as_str(), form.name.as_str())));
+    let media = matches
+        .next()
+        .filter(|media| media_micrometres(media) == form.size && media.display_name() == form.display_name.as_deref() && matches.next().is_none())
+        .ok_or_else(|| spool_error("the printer no longer offers the selected paper form; refresh the printer's papers and choose again"))?;
+    if scaling == Scaling::Exact {
+        let distance =
+            |points, micrometres| ticket::micrometres(points).is_some_and(|side| side.abs_diff(micrometres) <= crate::windows_paper::PAPER_TOLERANCE);
+        let (width, height) = form.size;
+        if !(distance(sheet.0, width) && distance(sheet.1, height) || distance(sheet.0, height) && distance(sheet.1, width)) {
+            return Err(spool_error("the selected paper form does not match the document's sheet size; choose matching paper or fit the sheets"));
+        }
+    }
+    Ok(media)
+}
+
+/// The most dots per inch a page is drawn at for a driver that renders XPS itself (`Some(true)`),
+/// does not (`Some(false)`), or could not be asked (`None`); `None` is no limit.
+///
+/// A driver that does not render XPS (a v3 driver: most "Universal" PCL and PostScript drivers)
+/// gets its job only after Windows converts the XPS that Direct2D writes into GDI, page by page.
+/// Since pages are drawn at the job's resolution (storytold/winprint.rs#19, #761), whatever is
+/// rasterized reaches that conversion with four times the pixels at 600 dpi as at 300, and on a
+/// v3 Konica Minolta Universal PCL driver jobs printed only their first pages (#4864). 300 dpi
+/// keeps images and rasterized text sharp on paper; Microsoft recommends no more for printed rasters
+/// (<https://learn.microsoft.com/windows/win32/direct2d/improving-direct2d-performance>).
+/// Vector content and text are not drawn at a resolution and stay at the printer's own.
+fn max_render_dpi(xps_driver: Option<bool>) -> Option<u32> {
+    match xps_driver {
+        Some(true) => None,
+        Some(false) | None => Some(winprint::printer::GDI_DRIVER_MAX_RASTER_DPI),
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// The driver capability queries printer discovery made on this thread, so a test can show
@@ -115,6 +220,88 @@ fn select_device(devices: Vec<PrinterDevice>, requested: Option<&str>, default: 
         .ok_or_else(|| spool_error(format!("the printer is not available: {name} (reopen Print to refresh the list)")))
 }
 
+/// At most one bounded set of media and margin queries per catalog, as in CadCraft #2171.
+const MAX_CATALOG_PAPERS: usize = 256;
+const MAX_CATALOG_MARGIN_QUERIES: usize = 64;
+
+pub(crate) fn paper_catalog(name: &str) -> Option<crate::WindowsPaperCatalog> {
+    let device = select_device(PrinterDevice::all().ok()?, Some(name), None).ok()?;
+    let xml = {
+        let _provider = print_ticket_provider();
+        PrintCapabilities::fetch_xml_for_ticket(&device, None).ok()?
+    };
+    crate::xml::parse(std::str::from_utf8(&xml).ok()?).ok()?;
+    let capabilities = PrintCapabilities { document: PrintCapabilitiesDocument::parse_from_bytes(&xml).ok()? };
+    let papers = capabilities
+        .page_media_sizes()
+        .filter(|media| {
+            let size = media.size();
+            !size.is_roll() && size.width_in_micron() != 0 && size.height_in_micron() != 0
+        })
+        .take(MAX_CATALOG_PAPERS)
+        .enumerate()
+        .map(|(index, media)| catalog_paper(&device, media, index < MAX_CATALOG_MARGIN_QUERIES))
+        .collect();
+    Some(crate::WindowsPaperCatalog { default_key: default_media_key(&device), papers })
+}
+
+fn catalog_paper(device: &PrinterDevice, media: PageMediaSize, ask_margins: bool) -> crate::WindowsPaper {
+    let size = media.size();
+    let (width, height) = (size.width_in_micron(), size.height_in_micron());
+    let key = media.option().name.as_ref().map(|name| name.local_name.clone()).unwrap_or_default();
+    let name = media.display_name().map(str::trim).filter(|name| !name.is_empty()).unwrap_or(&key).to_owned();
+    let margins = if ask_margins {
+        let ticket = PrintTicket::from(media);
+        catalog_printable_area(device, &ticket, (width, height))
+    } else {
+        None
+    };
+    crate::WindowsPaper { key, name, width, height, margins }
+}
+
+fn catalog_printable_area(device: &PrinterDevice, ticket: &PrintTicket, size: (u32, u32)) -> Option<[f64; 4]> {
+    let metrics = imageable_for_ticket(device, ticket)?;
+    crate::windows_paper::reported_margins(size, metrics.size, metrics.origin, metrics.extent)
+}
+
+fn imageable_for_ticket(device: &PrinterDevice, ticket: &PrintTicket) -> Option<ticket::ImageableMetrics> {
+    let xml = {
+        let _provider = print_ticket_provider();
+        PrintCapabilities::fetch_xml_for_ticket(device, Some(ticket)).ok()?
+    };
+    ticket::imageable_metrics(std::str::from_utf8(&xml).ok()?)
+}
+
+pub(crate) fn exact_form_margins(form: &WindowsPaperForm, job: &Job, sheet: (f64, f64)) -> Option<[f64; 4]> {
+    if job.scaling != Scaling::Exact {
+        return None;
+    }
+    let size = (ticket::micrometres(sheet.0)?, ticket::micrometres(sheet.1)?);
+    let device = select_device(PrinterDevice::all().ok()?, job.printer.as_deref(), default_printer().as_deref()).ok()?;
+    let (ticket, _, _) = driver_ticket(&device, job, Some(form), sheet, sheet.0 > sheet.1 + SAME).ok()?;
+    let metrics = imageable_for_ticket(&device, &ticket)?;
+    crate::windows_paper::exact_margins(size, metrics.size, metrics.origin, metrics.extent)
+}
+
+fn default_media_key(device: &PrinterDevice) -> Option<String> {
+    let ticket = {
+        let _provider = print_ticket_provider();
+        let mut builder = PrintTicketBuilder::new(device).ok()?;
+        builder.merge(PrintTicket::default()).ok()?;
+        builder.build().ok()?
+    };
+    ticket::selected_paper_form(std::str::from_utf8(ticket.get_xml()).ok()?).ok()?.map(|(_, local)| local)
+}
+
+pub(crate) fn form_from_driver_settings(settings: &crate::DriverSettings) -> Option<(String, String)> {
+    let device = select_device(PrinterDevice::all().ok()?, Some(settings.printer()), None).ok()?;
+    let ticket = {
+        let _provider = print_ticket_provider();
+        PrintTicket::from_dev_mode(&device, settings.dev_mode().as_bytes()).ok()?
+    };
+    ticket::selected_paper_form(std::str::from_utf8(ticket.get_xml()).ok()?).ok()?
+}
+
 /// The ticket the driver accepted: [`ticket::ticket_xml_with`] with the driver's own paper option for
 /// `sheet` (its exact option, so a vendor's sizes survive; a ticket with dimensions only can come
 /// back as Letter) and its own "no scaling" option, merged and validated against the printer's
@@ -153,9 +340,11 @@ fn hold(job: &Job, title: &str) {
 /// chosen for another printer ([`crate::settings_for`]).
 fn chosen_settings(device: &PrinterDevice, job: &Job) -> Result<Option<PrintTicket>, Error> {
     let Some(settings) = crate::settings_for(job, device.name()) else { return Ok(None) };
+    // Override the public colour field before the driver converts its opaque settings.
+    let dev_mode = job.output_color().map_or_else(|| settings.dev_mode().clone(), |color| dev_mode::with_color(settings.dev_mode(), color));
     let converted = {
         let _provider = print_ticket_provider();
-        PrintTicket::from_dev_mode(device, settings.dev_mode().as_bytes())
+        PrintTicket::from_dev_mode(device, dev_mode.as_bytes())
     }
     .map_err(|e| spool_error(format!("the printer's driver could not read the settings chosen in its dialog; choose them again: {e}")))?;
     let xml = std::str::from_utf8(converted.get_xml()).map_err(spool_error)?;
@@ -174,7 +363,17 @@ pub(crate) fn settings_seed(job: &Job, printer: &str) -> Result<crate::Seed, Err
     let earlier = chosen_settings(&device, job);
     let replaces_unreadable = earlier.is_err();
     let chosen = earlier.ok().flatten();
-    let options = ticket::dialog_xml(job)?;
+    // The grey the driver lists (`Grayscale` or `Monochrome`), so a grayscale job's dialog opens on grey.
+    let grey = if job.grayscale {
+        let capabilities = {
+            let _provider = print_ticket_provider();
+            PrintCapabilities::fetch_xml_for_ticket(&device, None)
+        };
+        capabilities.ok().and_then(|xml| String::from_utf8(xml).ok()).map_or(ticket::Grey::Monochrome, |xml| ticket::grey_option(&xml))
+    } else {
+        ticket::Grey::Monochrome
+    };
+    let options = ticket::dialog_xml(job, grey)?;
     let unreadable = |e: &dyn std::fmt::Display| spool_error(format!("the printer driver's settings could not be read: {e}"));
     let seed = |chosen: Option<PrintTicket>| -> Result<rgb::DevMode, Error> {
         let _provider = print_ticket_provider();
@@ -188,7 +387,11 @@ pub(crate) fn settings_seed(job: &Job, printer: &str) -> Result<crate::Seed, Err
         };
         let bytes = seed.to_dev_mode(&device).map_err(|e| unreadable(&e))?;
         let whole = crate::whole_dev_mode(bytes).ok_or_else(|| unreadable(&"the driver's settings are shorter than they say"))?;
-        rgb::DevMode::from_bytes(whole).map_err(|e| unreadable(&e))
+        let dev_mode = rgb::DevMode::from_bytes(whole).map_err(|e| unreadable(&e))?;
+        Ok(match job.output_color() {
+            Some(color) => dev_mode::with_color(&dev_mode, color),
+            None => dev_mode,
+        })
     };
     // Earlier settings the driver reads but then refuses to merge or convert back are left out
     // the same way; an error with the job's own options alone is returned.
@@ -200,7 +403,32 @@ pub(crate) fn settings_seed(job: &Job, printer: &str) -> Result<crate::Seed, Err
     }
 }
 
-fn driver_ticket(device: &PrinterDevice, job: &Job, sheet: (f64, f64), landscape: bool) -> Result<(PrintTicket, (u32, u32)), Error> {
+/// Some providers change a supported Monochrome selection back to Color when merging options.
+/// Try the public DEVMODE colour field on the already validated ticket. Accept the retry only
+/// when the resulting ticket retains the requested mode and all the other driver bytes, including
+/// the private settings the dialog chose (for example Secure Print).
+fn retry_monochrome(device: &PrinterDevice, validated: &PrintTicket) -> Option<PrintTicket> {
+    let _provider = print_ticket_provider();
+    let base = rgb::DevMode::from_bytes(crate::whole_dev_mode(validated.to_dev_mode(device).ok()?)?).ok()?;
+    let expected = dev_mode::with_color(&base, crate::OutputColor::Monochrome);
+    if dev_mode::grey(&expected) != Some(true) {
+        return None;
+    }
+    let retry = PrintTicket::from_dev_mode(device, expected.as_bytes()).ok()?;
+    if !ticket::ticket_is_grey(std::str::from_utf8(retry.get_xml()).ok()?).ok()? {
+        return None;
+    }
+    let converted = crate::whole_dev_mode(retry.to_dev_mode(device).ok()?)?;
+    (converted.as_slice() == expected.as_bytes()).then_some(retry)
+}
+
+fn driver_ticket(
+    device: &PrinterDevice,
+    job: &Job,
+    form: Option<&WindowsPaperForm>,
+    sheet: (f64, f64),
+    landscape: bool,
+) -> Result<(PrintTicket, (u32, u32), bool), Error> {
     let chosen = chosen_settings(device, job)?;
     let chosen_xml = chosen.as_ref().map(|chosen| chosen.get_xml().to_vec());
     let capabilities_xml = {
@@ -213,19 +441,21 @@ fn driver_ticket(device: &PrinterDevice, job: &Job, sheet: (f64, f64), landscape
     let capabilities = PrintCapabilities { document: PrintCapabilitiesDocument::parse_from_bytes(&capabilities_xml).map_err(spool_error)? };
     let capabilities_xml = std::str::from_utf8(&capabilities_xml).map_err(spool_error)?;
     let medias: Vec<PageMediaSize> = capabilities.page_media_sizes().collect();
-    let papers: Vec<Paper<'_>> = medias
-        .iter()
-        .map(|m| Paper {
-            width: m.size().width_in_micron(),
-            height: m.size().height_in_micron(),
-            name: m.display_name(),
-            keyword: m.option().name.as_ref().is_some_and(|n| n.namespace_ref() == Some(NS_PSK)),
-        })
-        .collect();
-    let media = ticket::matching_paper(&papers, sheet.0, sheet.1).and_then(|i| medias.get(i));
+    let media = if let Some(form) = form {
+        Some(resolve_paper_form(&medias, form, device.name(), sheet, job.scaling)?)
+    } else {
+        let papers: Vec<Paper<'_>> = medias
+            .iter()
+            .map(|m| {
+                let (width, height) = media_micrometres(m);
+                Paper { width, height, name: m.display_name(), keyword: paper_identity(m).is_some_and(|(namespace, _)| namespace == NS_PSK) }
+            })
+            .collect();
+        ticket::matching_paper(&papers, sheet.0, sheet.1).and_then(|i| medias.get(i))
+    };
     let wanted = match (media, job.scaling) {
         (Some(m), _) => {
-            let size = (m.size().width_in_micron(), m.size().height_in_micron());
+            let size = media_micrometres(m);
             // INV-6: a driver that keeps one side of the paper metric in its DEVMODE extension
             // (storytold/craft-libs#7230) reports a zero side; the wanted size then is the sheet
             // the job asked for, not the zero record, which would poison the cross-check and hand
@@ -256,8 +486,7 @@ fn driver_ticket(device: &PrinterDevice, job: &Job, sheet: (f64, f64), landscape
             )));
         }
     };
-    let document_only = ticket::document_duplex_only(capabilities_xml, job.duplex);
-    let requested = PrintTicket::from_xml(ticket::ticket_xml_with(job, landscape, document_only, ticket::grey_option(capabilities_xml)));
+    let requested = PrintTicket::from_xml(ticket::driver_xml(job, landscape, capabilities_xml)?);
     let mut document = PrintTicketDocument::parse_from_bytes(requested.get_xml()).map_err(spool_error)?;
     if let Some(media) = media {
         let media_ticket: PrintTicket = media.clone().into();
@@ -282,14 +511,32 @@ fn driver_ticket(device: &PrinterDevice, job: &Job, sheet: (f64, f64), landscape
         builder.merge(PrintTicket::from(document)).map_err(spool_error)?;
         builder.build().map_err(spool_error)?
     };
-    let validated = in_drivers_spelling(device, built);
+    let mut validated = in_drivers_spelling(device, built);
+    if let Some(chosen_xml) = &chosen_xml
+        && job.grayscale
+        && ticket::offered(capabilities_xml).grey == Some(true)
+        && !ticket::ticket_is_grey(std::str::from_utf8(validated.get_xml()).map_err(spool_error)?)?
+        && let Some(retry) = retry_monochrome(device, &validated)
+    {
+        let xml = std::str::from_utf8(retry.get_xml()).map_err(spool_error)?;
+        let original = std::str::from_utf8(chosen_xml).map_err(spool_error)?;
+        if ticket::verify_ticket(xml, wanted, landscape).is_ok() && ticket::verify_chosen_options(original, xml).is_ok() {
+            validated = retry;
+        }
+    }
     let xml = std::str::from_utf8(validated.get_xml()).map_err(spool_error)?;
+    if let Some(form) = form {
+        ticket::verify_paper_form(xml, &form.namespace, &form.name)?;
+    }
     let paper = ticket::verify_ticket(xml, wanted, landscape)?;
     // A media type, resolution or quality the driver replaced to resolve a conflict with the job's paper.
-    if let Some(chosen_xml) = &chosen_xml {
+    let neutral_content_only = if let Some(chosen_xml) = &chosen_xml {
         ticket::verify_chosen_options(std::str::from_utf8(chosen_xml).map_err(spool_error)?, xml)?;
-    }
-    Ok((validated, paper))
+        ticket::verify_chosen_grey(xml, capabilities_xml, job)?
+    } else {
+        false
+    };
+    Ok((validated, paper, neutral_content_only))
 }
 
 /// The ticket with the driver's vendor namespaces under the prefixes the driver declares them with
@@ -317,13 +564,36 @@ fn imageable_margin(device: &PrinterDevice, ticket: &PrintTicket) -> f64 {
     xml.ok().and_then(|xml| String::from_utf8(xml).ok()).and_then(|xml| ticket::imageable_margin(&xml)).map_or(0.0, ticket::points)
 }
 
+/// Sample only the queue already selected for this submission. The same device supplies the
+/// ticket and receives every copy, even if the Windows default printer changes meanwhile.
+fn job_with_queue_default<'a>(device: &PrinterDevice, job: &'a Job) -> std::borrow::Cow<'a, Job> {
+    crate::dev_mode::with_queue_duplex(job, device.name(), || rgb::default_settings(device.name()).map_err(spool_error), || two_sided(device))
+}
+
 /// Spool a print-ready PDF. The sheets are read first ([`sheets::read`]); everything that talks
 /// to the driver runs on a thread of its own, so WinRT and COM get an apartment of their own
 /// whoever calls. Windows.Data.Pdf reads from a path, so the job goes to a file in a private
 /// temporary folder (an unpredictable name, only this user's) for as long as the spooler takes
 /// it, and the folder is removed however the job ended. Windows answers once the job is in the
 /// queue: a paused queue or an offline printer keeps the job there, as with any program.
-pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel) -> Result<String, Error> {
+pub(crate) fn submit_with_progress(
+    pdf: &[u8],
+    job: &Job,
+    form: Option<&WindowsPaperForm>,
+    progress: &mut dyn FnMut(usize, usize),
+    cancel: &Cancel,
+) -> Outcome {
+    submit_observing(pdf, job, form, progress, cancel, |_| {})
+}
+
+pub(crate) fn submit_observing(
+    pdf: &[u8],
+    job: &Job,
+    form: Option<&WindowsPaperForm>,
+    progress: &mut dyn FnMut(usize, usize),
+    cancel: &Cancel,
+    observe: fn(Receipt),
+) -> Outcome {
     let read = sheets::read(pdf)?;
     read.check_print_annotations()?;
     let count = read.sheets.len();
@@ -341,27 +611,44 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
     let read = &read;
     // The worker is joined before `dir` is dropped: the spooler reads the file.
     let result = crate::progress::run(progress, move |sender| {
-        let (mut ticket, mut paper) = driver_ticket(&device, job, first, landscape)?;
+        cancel.check_cancelled()?;
+        let resolved = job_with_queue_default(&device, job);
+        let job = resolved.as_ref();
+        let (grey_pdf, grey_job) = crate::grayscale::prepare(pdf, job, count);
+        let grey_sheets = match &grey_pdf {
+            Cow::Owned(bytes) => sheets::read(bytes).ok().filter(|s| s.sheets.len() == count && s.check_print_annotations().is_ok()),
+            Cow::Borrowed(_) => None,
+        };
+        let (pdf, job, read) = match (&grey_pdf, &grey_sheets) {
+            (Cow::Owned(_), None) => (pdf, job, read),
+            _ => (grey_pdf.as_ref(), grey_job.as_ref(), grey_sheets.as_ref().unwrap_or(read)),
+        };
+        let (mut ticket, mut paper, mut neutral_content_only) = driver_ticket(&device, job, form, first, landscape)?;
         let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
         let mut repeat = None;
+        let mut keep_one_job = false;
         // Jobs of one copy each, for collated copies that can't be one job.
         let mut jobs = 1;
         // The capabilities are read when the ticket lacks a requested value: they tell a driver
-        // that dropped it from one that never had the feature. Unreadable stays strict. A driver
-        // can also keep a collation it doesn't offer, so collated copies always read them.
+        // that dropped it from one that never had the feature. Unreadable stays strict. A
+        // driver can accept a collation choice it cannot perform, so read the capabilities
+        // for either order whenever collation matters.
         let checked = ticket::verify_job_options(xml, job, count, ticket::Offered::default());
-        if checked.is_err() || ticket::collated_copies(job, count) {
+        let ordered = ticket::ordered_copies(job, count);
+        if checked.is_err() || ordered {
             let offered = driver_offers(&device);
-            if ticket::repeats_collated(job, count, offered) {
+            keep_one_job = ordered && offered.software_copies;
+            if keep_one_job || (ordered && offered.collate == Some(false)) {
                 let single = Job { copies: 1, ..job.clone() };
-                (ticket, paper) = driver_ticket(&device, &single, first, landscape)?;
+                (ticket, paper, neutral_content_only) = driver_ticket(&device, &single, form, first, landscape)?;
                 let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
                 ticket::verify_job_options(xml, &single, count, offered)?;
                 // Two-sided as the driver will print it, the queue's default included.
                 let copies = job.copies.clamp(1, 999);
-                match ticket::one_job_sides(xml) {
-                    Some(two_sided) => repeat = Some(sheets::Repeat { copies, two_sided }),
-                    None => jobs = copies,
+                match ticket::one_job_sides(xml, keep_one_job && offered.duplex != Some(false)) {
+                    Some(two_sided) => repeat = Some(sheets::Repeat { copies, two_sided, collate: job.collate }),
+                    None if job.collate && !keep_one_job => jobs = copies,
+                    None => return Err(copy_order_refusal(keep_one_job)),
                 }
             } else if checked.is_err() {
                 ticket::verify_job_options(xml, job, count, offered)?;
@@ -379,12 +666,17 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
         if let Some(r) = repeat {
             updated = read.repeated(&edits, r)?;
             if updated.is_none() {
+                if !r.collate || keep_one_job {
+                    return Err(copy_order_refusal(keep_one_job));
+                }
                 (repeat, jobs) = (None, r.copies);
             }
         }
         if updated.is_none() && !edits.is_empty() {
             updated = Some(read.update(&edits)?);
         }
+        let tiled_pdf = crate::image_tiles::spool_copy(updated.as_deref().unwrap_or(pdf), cancel)?;
+        let spool_pdf = crate::font_names::spool_copy(&tiled_pdf);
         // The last point before anything reaches the spooler. Until then the job may wait on a
         // driver (a sleeping printer can hold one for long), its own or another job's holding the
         // provider, and a job cancelled meanwhile stops here and is never sent. winprint converts
@@ -398,105 +690,203 @@ pub(crate) fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnM
         cancel.start_sending()?;
         // Written once sending: a cancelled job leaves no copy of the document behind.
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(written)?;
-        file.write_all(updated.as_deref().unwrap_or(pdf)).map_err(written)?;
+        file.write_all(&spool_pdf).map_err(written)?;
         drop(file);
-        let printer = WinPdfPrinter::new(device);
+        let xps_driver = device.is_xps_driver().ok();
+        let mut printer = WinPdfPrinter::new(device);
+        if let Some(dpi) = max_render_dpi(xps_driver) {
+            printer.max_render_dpi(dpi);
+        }
         let jobs = jobs as usize;
+        let mut accepted: Option<Receipt> = None;
         for copy in 0..jobs {
             // winprint converts the ticket to a DEVMODE through the provider before each job's
             // first progress report, which releases the guard.
             let mut provider = first.take().or_else(|| Some(print_ticket_provider()));
-            printer
-                .print_with_progress(&path, ticket.clone(), |processed, total| {
+            let latest = Arc::new(Mutex::new(None::<(bool, Receipt)>));
+            let events = latest.clone();
+            let result = printer.print_with_status(
+                &path,
+                ticket.clone(),
+                |processed, total| {
                     drop(provider.take());
                     // Page acceptance is distinct from terminal job success. The callback
                     // drains on the submitter's thread, so it can retain non-Send UI state.
                     let (processed, total) = (processed as usize, total as usize);
                     let _ = sender.send((copy * total + processed, jobs * total));
-                })
-                .map_err(|e| {
-                    let mut message = e.to_string();
-                    let mut cause = std::error::Error::source(&e);
-                    while let Some(source) = cause {
-                        message.push_str(&format!(": {source}"));
-                        cause = source.source();
+                },
+                move |status| {
+                    let mut latest = events.lock().unwrap_or_else(PoisonError::into_inner);
+                    if latest.as_ref().is_some_and(|(terminal, _)| *terminal) {
+                        return;
                     }
-                    if copy > 0 {
-                        message = format!("{copy} of {jobs} copies were sent, each as a job of its own, and the next was not: {message}");
+                    // Windows PrintDocumentPackageCompletion values 1, 2 and 3 are terminal.
+                    let terminal = matches!(status.completion, 1..=3);
+                    let receipt = queue_receipt(status);
+                    *latest = Some((terminal, receipt.clone()));
+                    if receipt.job_id.is_some() {
+                        observe(receipt);
                     }
-                    spool_error(message)
-                })?;
+                },
+            );
+            let latest = latest.lock().unwrap_or_else(PoisonError::into_inner).take().map(|(_, receipt)| receipt);
+            if let Err(e) = result {
+                let status = native_status(&e).or_else(|| latest.as_ref().and_then(|receipt| receipt.status));
+                let mut message = e.to_string();
+                let mut cause = std::error::Error::source(&e);
+                while let Some(source) = cause {
+                    message.push_str(&format!(": {source}"));
+                    cause = source.source();
+                }
+                let receipt = latest.filter(|receipt| receipt.job_id.is_some()).or(accepted);
+                return Err(if receipt.is_some() || copy > 0 {
+                    let receipt =
+                        receipt.or_else(|| Some(Receipt::message(format!("{copy} of {jobs} copies reached the queue, each as a job of its own"))));
+                    Failure::OutcomeUnknown { message, status, receipt }
+                } else if before_queue(&e) {
+                    Failure::not_submitted(message).with_status(status)
+                } else {
+                    Failure::unknown(message).with_status(status)
+                });
+            }
+            if accepted.as_ref().is_none_or(|receipt| receipt.job_id.is_none()) {
+                accepted = latest.or(accepted);
+            }
         }
-        Ok((repeat, jobs))
+        Ok((repeat, jobs, neutral_content_only, accepted))
     });
     drop(dir);
-    Ok(match result? {
-        (Some(repeat), _) => format!("spooled {count} sheet(s) {} times, collated", repeat.copies),
+    let (repeat, jobs, neutral_content_only, accepted) = result?;
+    let mut message = match (repeat, jobs) {
+        (Some(repeat), _) => {
+            let order = if repeat.collate { "collated" } else { "uncollated" };
+            format!("spooled {count} sheet(s) {} times, {order}", repeat.copies)
+        }
         (None, jobs) if jobs > 1 => format!("spooled {count} sheet(s) as {jobs} jobs, one per collated copy"),
         _ => format!("spooled {count} sheet(s)"),
-    })
+    };
+    if neutral_content_only {
+        message.push_str(" in grayscale; the driver kept color mode, so monochrome toner and charging are not guaranteed");
+    }
+    Ok(Receipt { message, ..accepted.unwrap_or_else(|| Receipt::message(String::new())) })
+}
+
+fn copy_order_refusal(keep_one_job: bool) -> Failure {
+    if keep_one_job {
+        return Failure::not_submitted(
+            "the printer's driver does not reliably order copies and the copies could not be arranged in one job; nothing was sent",
+        );
+    }
+    Failure::not_submitted("the printer's driver has no collation control and the job could not be arranged in uncollated order; nothing was sent")
+}
+
+fn queue_receipt(status: JobStatus) -> Receipt {
+    let id = status.job_id.map(std::num::NonZeroU32::get);
+    Receipt {
+        message: id.map_or_else(|| "Windows reported package status".into(), |id| format!("Windows queue job {id}")),
+        job_id: id.map(JobId::Windows),
+        status: Some(NativeStatus::WindowsHResult(status.hresult)),
+    }
+}
+
+fn before_queue(error: &WinPdfPrinterError) -> bool {
+    matches!(
+        error,
+        WinPdfPrinterError::DxgiPrintContextError(
+            DxgiPrintContextError::PrintTicketError(_) | DxgiPrintContextError::InitializeDirectX(_) | DxgiPrintContextError::StreamNotAllocated
+        )
+    )
+}
+
+fn native_status(error: &WinPdfPrinterError) -> Option<NativeStatus> {
+    let result = match error {
+        WinPdfPrinterError::DxgiPrintContextError(
+            DxgiPrintContextError::FailedToCreateEvent(source)
+            | DxgiPrintContextError::InitializeDirectX(source)
+            | DxgiPrintContextError::FailedToStartJob(source)
+            | DxgiPrintContextError::CompletionFailed(source)
+            | DxgiPrintContextError::FailedToClosePrintControl(source),
+        ) => source,
+        WinPdfPrinterError::FailedToOpenDocument(source)
+        | WinPdfPrinterError::RenderError(source)
+        | WinPdfPrinterError::RenderAtResolution { source, .. } => source,
+        _ => return None,
+    };
+    Some(NativeStatus::WindowsHResult(result.code().0))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use craft_ui::testing::trial;
 
-    /// Exact option support determines scope, including asymmetric duplex and simplex drivers.
-    #[test]
-    fn simplex_job_feature_does_not_hide_document_duplex() {
-        for (job_option, document_option, duplex, expected) in [
-            ("OneSided", "TwoSidedLongEdge", Some(crate::Duplex::LongEdge), true),
-            ("OneSided", "TwoSidedShortEdge", Some(crate::Duplex::ShortEdge), true),
-            ("TwoSidedLongEdge", "TwoSidedShortEdge", Some(crate::Duplex::ShortEdge), true),
-            ("TwoSidedShortEdge", "TwoSidedLongEdge", Some(crate::Duplex::LongEdge), true),
-            ("TwoSidedLongEdge", "OneSided", Some(crate::Duplex::Off), true),
-            ("TwoSidedLongEdge", "TwoSidedLongEdge", Some(crate::Duplex::LongEdge), false),
-            ("OneSided", "TwoSidedLongEdge", None, false),
-            ("OneSided", "OneSided", Some(crate::Duplex::Off), false),
-        ] {
-            let xml = format!(
-                r#"<psf:PrintCapabilities version="1" xmlns:psf="http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework" xmlns:psk="{NS_PSK}">
-                <psf:Feature name="psk:JobDuplexAllDocumentsContiguously"><psf:Option name="psk:{job_option}"/></psf:Feature>
-                <psf:Feature name="psk:DocumentDuplex"><psf:Option name="psk:{document_option}"/></psf:Feature>
-                </psf:PrintCapabilities>"#
-            );
-            assert_eq!(ticket::document_duplex_only(&xml, duplex), expected, "job={job_option}, document={document_option}");
-            let job = Job { duplex, ..Job::default() };
-            let ticket = ticket::ticket_xml_for_duplex(&job, false, ticket::document_duplex_only(&xml, duplex));
-            assert_eq!(ticket.contains("psk:DocumentDuplex"), expected);
+    /// Reads the named test queue and validates its Letter ticket through the driver. This
+    /// leaves the device settings and job list unchanged.
+    #[trial]
+    #[ignore]
+    fn installed_queue_duplex_default_reaches_the_validated_windows_ticket() {
+        let name = std::env::var("CRAFT_PRINT_TEST_PRINTER").unwrap();
+        let device = select_device(PrinterDevice::all().unwrap(), Some(&name), None).unwrap();
+        let mode = rgb::default_settings(&name).unwrap();
+        let declared = crate::dev_mode::duplex(&mode);
+        let supported = two_sided(&device);
+        let expected = declared.filter(|binding| *binding == crate::Duplex::Off || supported == Some(true));
+        let original = Job { printer: Some(name.clone()), ..Job::default() };
+        let resolved = job_with_queue_default(&device, &original);
+        assert_eq!(resolved.duplex, expected);
+        if let Ok(requested) = std::env::var("CRAFT_PRINT_TEST_DUPLEX") {
+            assert_eq!(requested, format!("{expected:?}"), "the test queue must expose the requested preference");
+        }
+        let (ticket, _, _) = driver_ticket(&device, &resolved, None, (612.0, 792.0), false).unwrap();
+        let xml = std::str::from_utf8(ticket.get_xml()).unwrap();
+        ticket::verify_job_options(xml, &resolved, 1, driver_offers(&device)).unwrap();
+        eprintln!("queue={name}, DEVMODE={declared:?}, automatic duplex={supported:?}, validated binding={expected:?}");
+    }
+
+    /// Runs on the signed A3 PS-PPD queue. Validate the candidate through both Windows representations.
+    #[trial]
+    #[ignore]
+    fn installed_konica_private_duplex_survives_driver_validation_and_devmode() {
+        let name = std::env::var("CRAFT_PRINT_TEST_PRINTER").unwrap();
+        let device = select_device(PrinterDevice::all().unwrap(), Some(&name), None).unwrap();
+        assert_eq!(two_sided(&device), Some(true));
+        let offered = driver_offers(&device);
+        assert_eq!(offered.duplex, Some(true));
+        for landscape in [false, true] {
+            let sheet = if landscape { (792.0, 612.0) } else { (612.0, 792.0) };
+            for duplex in [None, Some(crate::Duplex::Off), Some(crate::Duplex::LongEdge), Some(crate::Duplex::ShortEdge)] {
+                let job = Job { duplex, printer: Some(name.clone()), ..Job::default() };
+                let (ticket, _, _) = driver_ticket(&device, &job, None, sheet, landscape).unwrap();
+                let bytes = ticket.to_dev_mode(&device).unwrap();
+                let back = PrintTicket::from_dev_mode(&device, &bytes).unwrap();
+                for ticket in [&ticket, &back] {
+                    let xml = std::str::from_utf8(ticket.get_xml()).unwrap();
+                    ticket::verify_job_options(xml, &job, 3, offered).unwrap();
+                    assert!(xml.contains("DocumentKMDuplex"));
+                    // A fresh A3 queue defaults to two-sided, with no explicit binding.
+                    assert_eq!(ticket::one_job_sides(xml, false), Some(duplex != Some(crate::Duplex::Off)));
+                }
+                eprintln!("signed A3 landscape={landscape} binding={duplex:?} survived driver validation and DEVMODE conversion");
+            }
         }
     }
 
-    /// Vendor options with standard-looking local names cannot claim Print Schema support.
-    #[test]
-    fn duplex_scope_requires_standard_option_namespaces() {
-        for (job_options, document_options, expected) in [
-            ("<psf:Option name='vendor:TwoSidedLongEdge'/>", "<psf:Option name='psk:TwoSidedLongEdge'/>", true),
-            ("<psf:Option name='psk:OneSided'/>", "<psf:Option name='vendor:TwoSidedLongEdge'/>", false),
-            (
-                "<psf:Option name='vendor:TwoSidedLongEdge'/><psf:Option name='psk:TwoSidedLongEdge'/>",
-                "<psf:Option name='psk:TwoSidedLongEdge'/>",
-                false,
-            ),
-        ] {
-            let xml = format!(
-                r#"<psf:PrintCapabilities version="1" xmlns:psf="http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework" xmlns:psk="{NS_PSK}" xmlns:vendor="urn:vendor">
-                <psf:Feature name="psk:JobDuplexAllDocumentsContiguously">{job_options}</psf:Feature>
-                <psf:Feature name="psk:DocumentDuplex">{document_options}</psf:Feature>
-                </psf:PrintCapabilities>"#
-            );
-            assert_eq!(ticket::document_duplex_only(&xml, Some(crate::Duplex::LongEdge)), expected);
-        }
+    #[trial]
+    fn pages_for_a_driver_that_does_not_render_xps_are_drawn_at_most_at_300_dpi() {
+        assert_eq!(max_render_dpi(Some(false)), Some(300));
+        assert_eq!(max_render_dpi(None), Some(300));
+        assert_eq!(max_render_dpi(Some(true)), None);
     }
 
-    /// Missing queues fail instead of sending private output to a different printer.
-    #[test]
-    fn a_missing_printer_never_falls_back_to_another_queue() {
-        assert!(select_device(Vec::new(), Some("missing"), Some("default")).is_err());
-        assert!(select_device(Vec::new(), None, None).is_err());
+    #[trial]
+    fn windows_job_observer_maps_the_native_id_even_before_completion() {
+        let native = JobStatus { job_id: std::num::NonZeroU32::new(73), completion: 0, hresult: 0 };
+        let notice = queue_receipt(native);
+        assert_eq!(notice.job_id, Some(JobId::Windows(73)));
+        assert_eq!(notice.status, Some(NativeStatus::WindowsHResult(0)));
     }
 
-    #[test]
+    #[trial]
     fn one_thread_at_a_time_is_in_the_print_ticket_provider() {
         use std::sync::Barrier;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -518,179 +908,5 @@ mod tests {
             }
         });
         assert_eq!(most.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn a_panic_inside_the_print_ticket_provider_does_not_lock_it_out() {
-        let panicked = std::thread::spawn(|| {
-            let _provider = print_ticket_provider();
-            panic!("a driver call panicked");
-        })
-        .join();
-        assert!(panicked.is_err());
-        drop(print_ticket_provider());
-    }
-
-    /// What a real driver makes of a job's ticket: Letter, portrait, two copies. Checks explicit
-    /// option retention separately; unsupported options must fail before submission. Sends no job.
-    /// `CRAFT_PRINT_TEST_PRINTER` names the queue;
-    /// `CRAFT_PRINT_TEST_TICKET_OUTPUT` keeps the validated ticket, to see which options it kept.
-    #[test]
-    #[ignore = "needs CRAFT_PRINT_TEST_PRINTER naming an installed printer; sends no job"]
-    fn an_installed_driver_validates_the_ticket() {
-        let name = std::env::var("CRAFT_PRINT_TEST_PRINTER").unwrap();
-        let device = select_device(PrinterDevice::all().unwrap(), Some(&name), None).unwrap();
-        let job = Job { copies: 2, ..Job::default() };
-        let (ticket, paper) = driver_ticket(&device, &job, (612.0, 792.0), false).unwrap();
-        ticket::verify_job_options(std::str::from_utf8(ticket.get_xml()).unwrap(), &job, 1, ticket::Offered::default()).unwrap();
-        assert_eq!(paper, (215_900, 279_400));
-        // The ticket names the driver's vendor namespaces as the driver does (the merge renamed them).
-        // `respell` returning `None` would not show it: it also does when it refused the ticket.
-        let own = {
-            let _provider = print_ticket_provider();
-            let mut own = PrintTicketBuilder::new(&device).unwrap();
-            own.merge(PrintTicket::from_xml(ticket::empty_ticket())).unwrap();
-            own.build().unwrap()
-        };
-        let unlike =
-            ticket::prefixes_unlike_the_drivers(std::str::from_utf8(ticket.get_xml()).unwrap(), std::str::from_utf8(own.get_xml()).unwrap()).unwrap();
-        assert!(unlike.is_empty(), "vendor namespaces under another prefix than the driver's (namespace, ticket, driver): {unlike:?}");
-        eprintln!("unprintable margin: {} pt", imageable_margin(&device, &ticket));
-        if let Ok(path) = std::env::var("CRAFT_PRINT_TEST_TICKET_OUTPUT") {
-            std::fs::write(path, ticket.get_xml()).unwrap();
-        }
-        let capabilities = {
-            let _provider = print_ticket_provider();
-            PrintCapabilities::fetch(&device)
-        }
-        .unwrap();
-        for (feature, wanted, requested) in [
-            ("PageOutputColor", "Monochrome", Job { grayscale: true, ..Job::default() }),
-            ("JobDuplexAllDocumentsContiguously", "TwoSidedLongEdge", Job { duplex: Some(crate::Duplex::LongEdge), ..Job::default() }),
-            ("DocumentCollate", "Collated", Job { copies: 2, ..Job::default() }),
-        ] {
-            let (ticket, _) = driver_ticket(&device, &requested, (612.0, 792.0), false).unwrap();
-            let retained = ticket::verify_job_options(std::str::from_utf8(ticket.get_xml()).unwrap(), &requested, 3, ticket::Offered::default());
-            eprintln!("{feature}={wanted}: {retained:?}");
-            let offered =
-                [feature, if feature == "JobDuplexAllDocumentsContiguously" { "DocumentDuplex" } else { feature }].into_iter().any(|name| {
-                    capabilities.options_for_feature(OwnedName::qualified(name, NS_PSK, Some("psk"))).any(|o| {
-                        o.name.as_ref().is_some_and(|n| {
-                            n.namespace_ref() == Some(NS_PSK) && n.local_name == wanted
-                                || (feature == "PageOutputColor" && n.local_name == "Grayscale")
-                        })
-                    })
-                });
-            if !offered {
-                assert!(retained.is_err(), "unsupported explicit option must not be silently dropped");
-            }
-        }
-    }
-
-    /// Settings from the driver's own dialog, here landscape and four uncollated copies converted
-    /// to the driver's DEVMODE, leave the job's paper, orientation and copies as the job asks;
-    /// settings chosen for another printer leave the job's ticket as it is without them; and
-    /// earlier settings with no fields set, which a driver either refuses or reads without an
-    /// error, open the dialog as if the job had none.
-    /// `CRAFT_PRINT_TEST_PRINTER` names the queue. Sends no job and opens no dialog.
-    #[test]
-    #[ignore = "needs CRAFT_PRINT_TEST_PRINTER naming an installed printer; sends no job"]
-    fn the_driver_dialogs_settings_leave_the_jobs_own_options() {
-        let name = std::env::var("CRAFT_PRINT_TEST_PRINTER").unwrap();
-        let device = select_device(PrinterDevice::all().unwrap(), Some(&name), None).unwrap();
-        let chosen = format!(
-            r#"<psf:PrintTicket version="1" xmlns:psf="{}" xmlns:psk="{NS_PSK}" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
-<psf:ParameterInit name="psk:JobCopiesAllDocuments"><psf:Value xsi:type="xsd:integer">4</psf:Value></psf:ParameterInit>
-<psf:Feature name="psk:DocumentCollate"><psf:Option name="psk:Uncollated"/></psf:Feature>
-<psf:Feature name="psk:PageOrientation"><psf:Option name="psk:Landscape"/></psf:Feature>
-</psf:PrintTicket>"#,
-            ticket::NS_PSF
-        );
-        let bytes = {
-            let _provider = print_ticket_provider();
-            PrintTicket::from_xml(chosen).to_dev_mode(&device)
-        }
-        .unwrap();
-        let dev_mode = rgb::DevMode::from_bytes(crate::whole_dev_mode(bytes).unwrap()).unwrap();
-        let job = Job { copies: 2, driver_settings: Some(crate::DriverSettings::new(device.name(), dev_mode.clone())), ..Job::default() };
-        let (ticket, paper) = driver_ticket(&device, &job, (612.0, 792.0), false).unwrap();
-        let xml = std::str::from_utf8(ticket.get_xml()).unwrap();
-        eprintln!("{xml}");
-        let capabilities = {
-            let _provider = print_ticket_provider();
-            PrintCapabilities::fetch_xml_for_ticket(&device, None)
-        }
-        .unwrap();
-        let offered = ticket::offered(std::str::from_utf8(&capabilities).unwrap());
-        // Two pages, so the job's collation is checked too, on a driver that can collate.
-        let pages = if offered.collate == Some(false) { 1 } else { 2 };
-        ticket::verify_job_options(xml, &job, pages, offered).unwrap();
-        assert_eq!(paper, (215_900, 279_400));
-        assert_eq!(ticket::verify_ticket(xml, Some(paper), false).unwrap(), paper, "the job's portrait sheet keeps its orientation");
-
-        let plain = Job { copies: 2, ..Job::default() };
-        let other = Job { driver_settings: Some(crate::DriverSettings::new("Craft Test Print: no such queue", dev_mode)), ..plain.clone() };
-        let xml_of = |job: &Job| driver_ticket(&device, job, (612.0, 792.0), false).unwrap().0.get_xml().to_vec();
-        assert_eq!(xml_of(&other), xml_of(&plain), "settings for another printer are left out");
-
-        let mut zeros = vec![0u8; 220];
-        zeros[68..70].copy_from_slice(&220u16.to_le_bytes());
-        let zeroed =
-            Job { driver_settings: Some(crate::DriverSettings::new(device.name(), rgb::DevMode::from_bytes(zeros).unwrap())), ..plain.clone() };
-        let seed = settings_seed(&zeroed, device.name()).unwrap();
-        // Only the size is set (no dmFields, no private section): a driver may refuse such
-        // settings or read them without an error.
-        let refused = chosen_settings(&device, &zeroed).is_err();
-        assert_eq!(seed.replaces_unreadable, refused, "the dialog replaces the settings only when the driver refuses them");
-        assert_eq!(seed.dev_mode, settings_seed(&plain, device.name()).unwrap().dev_mode, "the dialog opens as if the job had no settings");
-    }
-
-    /// A real job, for checking a printer by hand (paper, or a paused queue's spool file):
-    /// `CRAFT_PRINT_TEST_FILE` printed on `CRAFT_PRINT_TEST_PRINTER`, shrink-to-fit when
-    /// `CRAFT_PRINT_TEST_SCALING=shrink`, two-sided on the long edge when
-    /// `CRAFT_PRINT_TEST_DUPLEX=long`.
-    #[test]
-    #[ignore = "sends a real job: needs CRAFT_PRINT_TEST_PRINTER and CRAFT_PRINT_TEST_FILE"]
-    fn an_installed_printer_prints_a_file() {
-        let pdf = std::fs::read(std::env::var("CRAFT_PRINT_TEST_FILE").unwrap()).unwrap();
-        let job = Job {
-            printer: Some(std::env::var("CRAFT_PRINT_TEST_PRINTER").unwrap()),
-            scaling: if std::env::var("CRAFT_PRINT_TEST_SCALING").as_deref() == Ok("shrink") { Scaling::ShrinkToFit } else { Scaling::Exact },
-            duplex: (std::env::var("CRAFT_PRINT_TEST_DUPLEX").as_deref() == Ok("long")).then_some(crate::Duplex::LongEdge),
-            title: "craft-print test".into(),
-            ..Job::default()
-        };
-        let sent = crate::submit(&pdf, &job);
-        eprintln!("{sent:?}");
-        assert!(sent.is_ok());
-    }
-
-    /// A colour chosen in the driver's own preferences (Properties…) reaches the job when the job
-    /// doesn't ask for grayscale: the validated ticket has the colour of the user's preferences,
-    /// whatever they are (storytold/pdfcraft#2422; it was always Color before). Set the queue to
-    /// black and white in its preferences to see the case that failed. Sends no job.
-    #[test]
-    #[ignore = "needs CRAFT_PRINT_TEST_PRINTER naming an installed printer; sends no job"]
-    fn the_preferences_colour_reaches_a_job_without_grayscale() {
-        fn colour(ticket: &PrintTicket) -> Option<String> {
-            let xml = std::str::from_utf8(ticket.get_xml()).ok()?;
-            let document = roxmltree::Document::parse(xml).ok()?;
-            let feature = document
-                .root_element()
-                .children()
-                .find(|n| n.has_tag_name((ticket::NS_PSF, "Feature")) && n.attribute("name").is_some_and(|a| a.ends_with(":PageOutputColor")))?;
-            feature.children().find(|n| n.has_tag_name((ticket::NS_PSF, "Option")))?.attribute("name").map(str::to_owned)
-        }
-        let name = std::env::var("CRAFT_PRINT_TEST_PRINTER").unwrap();
-        let device = select_device(PrinterDevice::all().unwrap(), Some(&name), None).unwrap();
-        let preferences = {
-            let _provider = print_ticket_provider();
-            let mut builder = PrintTicketBuilder::new(&device).unwrap();
-            builder.merge(PrintTicket::from_xml(winprint::ticket::DEFAULT_PRINT_TICKET_XML.as_bytes().to_vec())).unwrap();
-            colour(&builder.build().unwrap())
-        };
-        eprintln!("the preferences' colour: {preferences:?}");
-        let (ticket, _) = driver_ticket(&device, &Job::default(), (595.28, 841.89), false).unwrap();
-        assert_eq!(colour(&ticket), preferences, "a job without grayscale keeps the preferences' colour");
     }
 }

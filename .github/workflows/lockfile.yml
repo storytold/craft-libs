@@ -9,6 +9,12 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  # A pull request and main each have one group, so a newer push cancels the queued or running run
+  # it supersedes; manual runs get a group of their own and always finish.
+  group: lockfile-${{ (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
 permissions:
   contents: read
 
