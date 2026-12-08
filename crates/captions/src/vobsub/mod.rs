@@ -16,10 +16,11 @@
 //! `.idx` are not applied (also with a warning).
 //!
 //! A clean-room implementation from public descriptions of the format: the subpicture unit's
-//! layout and run-length coding as US 5,721,720 and US 5,758,007 describe them, MPUCoder's
-//! DVD-Video information pages, ITU-T H.222.0 | ISO/IEC 13818-1 for the program stream, and the
-//! Matroska codec specifications (`S_VOBSUB`) for the pairing of the two files. The unit encoder
-//! and decoder come from DiscCraft (see the crate README).
+//! layout and run-length coding as US 5,721,720 and US 5,758,007 describe them (and its even
+//! size as US 6,070,236 does), MPUCoder's DVD-Video information pages, ITU-T H.222.0 | ISO/IEC
+//! 13818-1 for the program stream, and the Matroska codec specifications (`S_VOBSUB`) for the
+//! pairing of the two files. The unit encoder and decoder come from DiscCraft (see the crate
+//! README).
 
 mod idx;
 mod ps;
@@ -202,11 +203,13 @@ fn search_bounds(entries: &[IdxEntry]) -> Vec<u64> {
 
 /// Writes a VobSub pair: every unit encoded ([`encode_spu`]) and written to the `.sub` program
 /// stream in time order (streams interleaved), and the `.idx` that indexes them, its times to the
-/// nearest millisecond. Returns the `.idx` text and the `.sub` bytes.
+/// nearest millisecond. Returns the `.idx` text and the `.sub` bytes. Each stream needs a stream
+/// number of its own, 0 to 31.
 pub fn write_pair(vobsub: &VobSub) -> Result<(String, Vec<u8>)> {
     let mut encoded = Vec::new();
+    let mut numbers = BTreeSet::new();
     for (s, stream) in vobsub.streams.iter().enumerate() {
-        if stream.index >= 32 {
+        if stream.index >= 32 || !numbers.insert(stream.index) {
             return Err(Error::Invalid("subpicture stream number"));
         }
         for (p, picture) in stream.pictures.iter().enumerate() {

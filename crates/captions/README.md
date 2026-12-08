@@ -193,13 +193,18 @@ Optional feature `vobsub`, module `vobsub`.
   its display area, the palette entry and contrast of each pixel value, the forced flag and the
   start and stop delays of its display control sequences. The encoder writes one sequence that
   sets everything and starts the display, and a second one that stops it; units are at most
-  `MAX_ENCODED_SIZE` (53,220) bytes, DVD-Video's limit. The decoder takes the values in force
+  `MAX_ENCODED_SIZE` (53,220) bytes, DVD-Video's limit, and an even number of bytes (an odd
+  one ends with a second end command). The decoder takes the values in force
   after the unit's last sequence, accepts every run-length code the forms allow and cuts a run
   at the end of its line.
 - `parse_idx` and `Idx::to_text` read and write the `.idx` index: `size`, the 16-colour
-  `palette`, each `id` (language and stream number) and its `timestamp` / `filepos` lines.
+  `palette`, each `id` (language and stream number) and its `timestamp` / `filepos` lines. A
+  stream number has one stream: a second `id` line for it continues the first.
 - `scan_sub` finds the units of every subpicture stream in a `.sub` file or any DVD program
-  stream, joining units that span packets; `write_sub` writes them in 2048-byte packs.
+  stream, joining units that span packets; `write_sub` writes them in 2048-byte packs. As in a
+  `.sub` cut from a disc, there are no packs between units: the system clock reference jumps
+  from one unit to the next, so packs of units more than 0.7 s apart are further apart than
+  H.222.0 §2.7.1 allows in a complete program stream.
 - `read_pair` and `write_pair` handle both files (`VobSub`). Each `.idx` entry takes the first
   unit of its stream at its `filepos`, or after it but before the next larger `filepos` of a
   later entry, that no earlier entry took. `VobSub::track` gives a stream as
@@ -222,10 +227,14 @@ Sources:
 - US 5,758,007 A (Toshiba, published 1998-05-26), *Image information encoding/decoding system*:
   the unit header, pixel data and display control sequence table, start and stop times relative
   to the unit's time stamp, and the display control commands.
+- US 6,070,236 A (Deutsche Thomson-Brandt, published 2000-05-30), *Apparatus for processing a
+  sequence of control commands…*: DVD-Video's rule that a unit is an even number of bytes, met
+  by repeating the end command.
 - dvd.sourceforge.net, *spu_notes* (June 2000): private stream 1 sub-stream ids `0x20`-`0x3F`,
   the command codes and their parameters.
 - MPUCoder, *DVD-Video information* (www.mpucoder.com/DVD/, read 2026-11-08 for DiscCraft).
-- ITU-T H.222.0 | ISO/IEC 13818-1: program stream packs (§2.5.3) and PES packets (§2.4.3.6).
+- ITU-T H.222.0 | ISO/IEC 13818-1: program stream packs (§2.5.3), PES packets and their
+  `PTS_DTS_flags` (§2.4.3.6, §2.4.3.7) and the spacing of clock references (§2.7.1).
 - Matroska codec specifications, `S_VOBSUB` (matroska.org, read 2026-12-01): the pairing of the
   `.idx` and `.sub` files and their `size`, `palette`, `id`, `timestamp` and `filepos` lines.
 

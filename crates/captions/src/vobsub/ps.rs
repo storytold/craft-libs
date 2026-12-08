@@ -46,9 +46,9 @@ struct Open {
 }
 
 /// Finds the subpicture units of every subpicture stream in a program stream (a `.sub` file, or a
-/// DVD `.vob`), in stream order. Other streams are skipped; bytes that are not a start code are
-/// skipped to the next one. A unit cut off by the end of the data, or by a new unit of its stream,
-/// is dropped with a warning.
+/// DVD `.vob`), in stream order. Other streams are skipped, as is a packet whose PES header is
+/// malformed; bytes that are not a start code are skipped to the next one. A unit cut off by the
+/// end of the data, or by a new unit of its stream, is dropped with a warning.
 pub fn scan_sub(data: &[u8]) -> Result<(Vec<SubUnit>, Vec<String>)> {
     if data.len() > crate::MAX_INPUT {
         return Err(Error::TooLarge("subpicture file"));
@@ -107,16 +107,18 @@ fn find_start_code(data: &[u8], from: usize) -> Option<usize> {
 }
 
 /// The time stamp and the payload after the PES header of an MPEG-2 private stream 1 packet;
-/// `None` for a packet whose header is too short for the time stamps it declares.
+/// `None` for a packet whose `PTS_DTS_flags` are `01`, which H.222.0 §2.4.3.7 forbids, or whose
+/// header is too short for the time stamps it declares.
 fn private_payload(packet: &[u8]) -> Option<(Option<Tick>, &[u8])> {
     let &[flags, pts_dts, header_length] = packet.get(..3)? else { return None };
     if flags & 0xC0 != 0x80 {
         return None;
     }
     let stamps = match pts_dts >> 6 {
+        0 => 0,
         2 => 5,
         3 => 10,
-        _ => 0,
+        _ => return None,
     };
     if usize::from(header_length) < stamps {
         return None;
@@ -184,6 +186,12 @@ fn unit_size(have: &[u8], more: &[u8]) -> Option<usize> {
 /// the system header. Returns the stream and each unit's pack position (its `.idx` `filepos`).
 /// Units are written in the order given; streams are numbered 0 to 31. A stream that would be
 /// larger than [`MAX_INPUT`](crate::MAX_INPUT), which [`scan_sub`] reads, is refused.
+///
+/// The stream holds the units' packs only, as a `.sub` cut from a disc does: the system clock
+/// reference rises through a unit's packs, then jumps to shortly before the next unit's time. So
+/// where units are more than 0.7 s apart, two successive packs' clocks are too (H.222.0 §2.7.1
+/// asks at most 0.7 s of a complete program stream, which would take a padding pack for every
+/// 0.7 s without a unit).
 pub fn write_sub(units: &[(u8, Tick, &[u8])]) -> Result<(Vec<u8>, Vec<u64>)> {
     let mut out = Vec::new();
     let mut positions = Vec::with_capacity(units.len());

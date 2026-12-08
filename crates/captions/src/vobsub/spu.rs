@@ -191,7 +191,8 @@ fn finish(unit: &[u8], table: usize, state: State) -> Result<Spu> {
 
 /// Encodes a subpicture unit: the picture, then one control sequence at [`Spu::start`] that sets
 /// the colours, contrast, area and pixel data addresses and starts the display (forced or not),
-/// and, with [`Spu::stop`], a second one that stops it.
+/// and, with [`Spu::stop`], a second one that stops it. A unit is an even number of bytes, as
+/// DVD-Video requires: when the sequences end on an odd count, one more end command follows them.
 pub fn encode_spu(spu: &Spu) -> Result<Vec<u8>> {
     validate(spu)?;
     let w = usize::from(spu.width);
@@ -204,7 +205,9 @@ pub fn encode_spu(spu: &Spu) -> Result<Vec<u8>> {
     let first = bottom_offset + bottom.len();
     let first_len = 24;
     let second = first + first_len;
-    let total = if spu.stop.is_some() { second + 6 } else { second };
+    let end = if spu.stop.is_some() { second + 6 } else { second };
+    // DVD-Video units are an even number of bytes: an odd one ends with a second end command.
+    let total = end + end % 2;
     if total > MAX_ENCODED_SIZE {
         return Err(Error::TooLarge("subpicture unit"));
     }
@@ -245,6 +248,7 @@ pub fn encode_spu(spu: &Spu) -> Result<Vec<u8>> {
         out.push(CMD_STOP);
         out.push(CMD_END);
     }
+    out.resize(total, CMD_END);
     Ok(out)
 }
 
