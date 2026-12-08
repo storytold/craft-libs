@@ -7,7 +7,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
-use craft_ui::menu::{Menu, MenuItem, MenuRow, ValueMark, menu_rows};
+use craft_ui::menu::{ContextMenuShortcuts, Menu, MenuIcons, MenuItem, MenuRow, MenuShortcutType, ValueMark, menu_rows};
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
 use craft_ui::runtime::env::{Scale, with_env};
@@ -567,4 +567,176 @@ fn a_menu_row_stands_a_menu_row_high() {
     let (standard, menu, control) = (row(&[]), row(&[("size.row.menu", 44.0)]), row(&[("size.control.md", 44.0)]));
     assert!(menu > standard + 10.0, "a taller menu row raises the row: {standard} then {menu}");
     assert!((control - menu).abs() < 0.5, "a row follows the control height when the app sets no menu row: {control} and {menu}");
+}
+
+/// The texts painted beside a row's label: the shortcut a row shows.
+fn beside(fixture: &Fixture, label: &str) -> Vec<String> {
+    let row = fixture.by_label(label).unwrap_or_else(|| panic!("the row {label} shows")).rect;
+    other_runs(fixture, row, label).into_iter().map(|(text, _)| text).collect()
+}
+
+/// The shortcut texts the rows show under the root value `shortcuts`: Copy of a menu a right click on "Target" opens,
+/// Paste of its submenu, and Cut of a menu a click on "Tools" opens.
+fn shown_shortcuts(shortcuts: ContextMenuShortcuts) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(shortcuts);
+            },
+            |ui| {
+                ui.horizontal(|ui| {
+                    let target = Button::new("Target").show(ui);
+                    Menu::context("Edit", &target).show(ui, |ui, _| {
+                        MenuItem::new("Copy").shortcut("Ctrl+C").show(ui);
+                        Menu::submenu_row(ui, "More", |ui, _| {
+                            MenuItem::new("Paste").shortcut("Ctrl+V").show(ui);
+                        });
+                    });
+                    let tools = Button::new("Tools").show(ui);
+                    Menu::new("Tools menu").opened_by(&tools, Trigger::Click).show(ui, |ui, _| {
+                        MenuItem::new("Cut").shortcut("Ctrl+X").show(ui);
+                    });
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let tools = fixture.by_label("Tools").expect("the tools button");
+    fixture.click(&tools).settle();
+    let in_click = beside(&fixture, "Cut");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    let at = fixture.by_label("Target").expect("the target").center();
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.settle();
+    let in_context = beside(&fixture, "Copy");
+    let more = fixture.by_label("More").expect("the submenu row").center();
+    fixture.frame(vec![pointer::moved(more)]);
+    fixture.advance(1.0);
+    fixture.settle();
+    let in_submenu = beside(&fixture, "Paste");
+    (in_context, in_submenu, in_click)
+}
+
+/// An app that hides a context menu's shortcuts (`ContextMenuShortcuts::Hidden`, FilmCraft's) gets none on the rows of
+/// a menu a right click opens, nor on its submenu's, while a menu a click opens keeps them; by default all show.
+#[trial]
+fn hidden_context_menu_shortcuts_leave_a_right_click_menu_without_them_and_keep_a_click_menus() {
+    let (context, submenu, click) = shown_shortcuts(ContextMenuShortcuts::Shown);
+    assert!(context.iter().any(|text| text == "Ctrl+C"), "by default a context menu row shows its shortcut: {context:?}");
+    assert!(submenu.iter().any(|text| text == "Ctrl+V"), "and so does its submenu's: {submenu:?}");
+    assert!(click.iter().any(|text| text == "Ctrl+X"), "as a click menu's row does: {click:?}");
+    let (context, submenu, click) = shown_shortcuts(ContextMenuShortcuts::Hidden);
+    assert!(context.is_empty(), "hidden, a context menu row shows no shortcut: {context:?}");
+    assert!(submenu.is_empty(), "nor does its submenu's: {submenu:?}");
+    assert!(click.iter().any(|text| text == "Ctrl+X"), "a click menu's row keeps its shortcut: {click:?}");
+}
+
+/// The heights of the label "Copy" and its shortcut "Ctrl+C" in an open click menu under the root value `shortcuts`.
+fn label_and_shortcut_heights(shortcuts: MenuShortcutType) -> (f32, f32) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(shortcuts);
+            },
+            |ui| {
+                let opener = Button::new("Edit").show(ui);
+                Menu::new("Edit menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("Copy").shortcut("Ctrl+C").show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Edit").expect("the opener");
+    fixture.click(&opener).settle();
+    let label = run(&fixture, "Copy").expect("the label");
+    let shortcut = run(&fixture, "Ctrl+C").expect("the shortcut");
+    (label.height(), shortcut.height())
+}
+
+/// By default a menu row's shortcut reads in the smaller caption a `Kbd` takes elsewhere.
+#[trial]
+fn a_menu_rows_shortcut_reads_smaller_than_its_label_by_default() {
+    let (label, shortcut) = label_and_shortcut_heights(MenuShortcutType::Caption);
+    assert!(shortcut < label - 0.5, "the shortcut is the smaller caption: label {label}, shortcut {shortcut}");
+}
+
+/// Under `MenuShortcutType::Label` (FilmCraft's) a menu row's shortcut reads at its label's size, as a native menu's
+/// does.
+#[trial]
+fn a_label_type_menu_shortcut_and_label_share_one_text_size() {
+    let (label, shortcut) = label_and_shortcut_heights(MenuShortcutType::Label);
+    assert!((label - shortcut).abs() < 0.5, "one text size: label {label}, shortcut {shortcut}");
+}
+
+/// Where the labels "New" (a row naming an icon) and "Rulers" (a checked row) of an open click menu start under the
+/// root value `icons`.
+fn label_starts(icons: MenuIcons) -> (f32, f32) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(icons);
+            },
+            |ui| {
+                let opener = Button::new("File").show(ui);
+                Menu::new("File menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("New").icon(craft_behavior::IconId::new("image")).show(ui);
+                    MenuItem::new("Rulers").icon(craft_behavior::IconId::new("image")).check(true).show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("File").expect("the opener");
+    fixture.click(&opener).settle();
+    let start = |text: &str| run(&fixture, text).unwrap_or_else(|| panic!("the label {text} shows")).left();
+    (start("New"), start("Rulers"))
+}
+
+/// An app whose menus show no icons (`MenuIcons::Hidden`, FilmCraft's) reserves no icon slot: with a row that has both
+/// a check and an icon, the lead column holds two slots while icons show and one, the mark's, while they are hidden, so
+/// every row's label starts nearer the menu's edge and the labels still line up after the mark.
+#[trial]
+fn hidden_menu_icons_drop_the_icon_column_and_keep_the_mark_column() {
+    let (new_shown, rulers_shown) = label_starts(MenuIcons::Shown);
+    let (new_hidden, rulers_hidden) = label_starts(MenuIcons::Hidden);
+    assert!(new_hidden < new_shown, "hidden, the icon column is gone: {new_hidden} against {new_shown}");
+    assert!(rulers_hidden < rulers_shown, "and every row's label moves with it: {rulers_hidden} against {rulers_shown}");
+    assert!((new_hidden - rulers_hidden).abs() < 0.5, "the labels still line up: {new_hidden} against {rulers_hidden}");
+}
+
+/// Where the label "Cut" of an open iconless click menu starts, with a check row ("Enable") beside it or a plain one.
+fn cut_start(checkable: bool) -> f32 {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(MenuIcons::Hidden);
+            },
+            |ui| {
+                let opener = Button::new("Clip").show(ui);
+                Menu::new("Clip menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("Cut").show(ui);
+                    let enable = MenuItem::new("Enable");
+                    if checkable { enable.check(false) } else { enable }.show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Clip").expect("the opener");
+    fixture.click(&opener).settle();
+    run(&fixture, "Cut").expect("the label Cut shows").left()
+}
+
+/// A menu none of whose rows can be checked reserves no mark column: its labels start nearer the menu's edge than
+/// beside a check row, unchecked as it may be (FilmCraft's menus only mark the rows that can be checked).
+#[trial]
+fn a_menu_without_check_rows_reserves_no_mark_column() {
+    let (plain, beside_check) = (cut_start(false), cut_start(true));
+    assert!(plain < beside_check, "with no check row the label starts nearer the edge: {plain} against {beside_check}");
 }

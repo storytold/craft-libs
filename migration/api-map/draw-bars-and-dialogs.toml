@@ -660,6 +660,7 @@ name = "PenMode"
 old = "craft_draw::ui::pen::PenMode"
 new = "craft_draw::ui::pen::PenMode"
 status = "same"
+note = "`Corners` draws corner anchors without pulling handles."
 
 [[setter]]
 type = "PathOptionsPopover"

@@ -10,6 +10,7 @@ use crate::list::ThumbAspect;
 use crate::primitives::{FacePaint, IconSpec};
 use craft_behavior::IconId;
 use std::fmt;
+use std::sync::Arc;
 
 /// The shape of a grid cell's thumbnail.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
@@ -51,16 +52,20 @@ pub enum PresetTiles {
     /// library panel.
     #[default]
     Thumbnails,
+    /// Framed cards at the card thumbnail and the browser's zoom, each name (in the body type) and caption under its
+    /// picture at the reading start (`CardText::Library`): a library whose pictures show what the presets hold
+    /// (graphics templates).
+    Cards,
     /// Small bare chips, as a palette in a popover shows them: each picture a small thumbnail on its short edge, no
     /// captions (the name stays the tooltip and the accessible name), group headers a text row high, and no zoom.
     Chips,
 }
 
-/// The thumbnail presentation for list rows in a preset browser.
+/// How the list view shows its rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum PresetListStyle {
-    /// Size list thumbnails from the browser zoom.
+    /// Size list thumbnails from the browser zoom, under folder rows that open and close: a library panel.
     #[default]
     Zoom,
     /// Show names without thumbnail slots.
@@ -68,6 +73,10 @@ pub enum PresetListStyle {
     /// Keep thumbnails and set the list row height in whole points.
     /// The existing thumbnail size limits clamp the height.
     ThumbnailRows(u16),
+    /// The presets' names alone, with no room for a thumbnail, each group always open under its title in the caption
+    /// role and the muted ink, which takes no focus: a list of settings presets with no pictures (an export preset
+    /// menu).
+    Names,
 }
 
 /// What the thumbnail painter is told about the cell it paints.
@@ -147,6 +156,14 @@ pub struct PresetRow<K> {
     /// The name the browser's Find also matches, beside the label: a library item's stored name beside its shown,
     /// translated name.
     pub search_name: Option<String>,
+    /// Extra texts the browser's search matches, never shown.
+    pub keywords: Vec<String>,
+    /// List view: the row's state in the mark column; `None` when the row has no mark.
+    pub mark: Option<bool>,
+    /// List view: a muted trailing text; the grid ignores it.
+    pub tag: Option<String>,
+    /// The row's script name: the browser writes it as the list row's automation key; a row without one has no key.
+    pub automation_key: Option<Arc<str>>,
 }
 
 /// What the row menu of a browser or picker shows.
@@ -178,6 +195,10 @@ impl<K> PresetRow<K> {
             accessible_name: None,
             trailing: Vec::new(),
             search_name: None,
+            keywords: Vec::new(),
+            mark: None,
+            tag: None,
+            automation_key: None,
         }
     }
 
@@ -237,6 +258,34 @@ impl<K> PresetRow<K> {
     #[must_use]
     pub fn accessible_name(mut self, name: impl Into<String>) -> Self {
         self.accessible_name = Some(name.into());
+        self
+    }
+
+    /// Adds texts the browser's search matches besides the label; they are never shown.
+    #[must_use]
+    pub fn keywords<S: Into<String>>(mut self, words: impl IntoIterator<Item = S>) -> Self {
+        self.keywords = words.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Sets the row's state in the list view's mark column.
+    #[must_use]
+    pub fn mark(mut self, on: bool) -> Self {
+        self.mark = Some(on);
+        self
+    }
+
+    /// Sets a muted trailing text shown in list view.
+    #[must_use]
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tag = Some(tag.into());
+        self
+    }
+
+    /// Sets the row's script name, which the browser gives the list row as its automation key.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
         self
     }
 

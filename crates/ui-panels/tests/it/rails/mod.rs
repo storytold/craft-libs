@@ -8,11 +8,12 @@ pub(crate) mod work;
 
 use craft_behavior::{GesturePhase, Mixed, PartKey};
 use craft_ui::contract::overlay::{PlacementChange, PlacementKind};
-use craft_ui::contract::{Props as _, Role, Show as _};
+use craft_ui::contract::{Props as _, Role, Show as _, Tracked};
 use craft_ui::docking::{FloatingGroup, GroupDrag};
-use craft_ui::rails::{FlyoutButton, RailTool};
+use craft_ui::rails::{FlyoutButton, FlyoutReleaseAway, LastUsed, RailTool, ToolRail, ToolSlot};
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::runtime::drag;
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, press, secondary};
@@ -111,6 +112,72 @@ fn dragging_a_press_away_opens_the_flyout_and_releasing_over_a_row_picks_it() {
     dragged.fixture.frame(vec![craft_ui::testing::pointer::moved(row.center())]);
     dragged.fixture.release_at(row.center()).idle(2);
     assert_eq!(*dragged.selected.borrow(), [REDO], "releasing over Redo picks it and nothing else");
+}
+
+/// Under `FlyoutReleaseAway::StaysOpen` (FilmCraft's) a flyout opened by dragging the press away stays open when that
+/// press is released over neither the flyout nor the button: only a release over the bar or a row ends it, and the
+/// release picks and fires nothing. The default closes it (photocraft#17831; `rails::extras`).
+#[trial]
+fn a_dragged_open_flyout_released_elsewhere_stays_open() {
+    let mut dragged = rig(true);
+    let mut root = RootEnv::default();
+    root.values.set(FlyoutReleaseAway::StaysOpen);
+    dragged.fixture.root(root);
+    let target = button(&dragged);
+    let away = Vec2::new(target.rect.width() * 1.5, 0.0);
+    dragged.fixture.drag_hold_at(target.center(), away);
+    dragged.fixture.idle(2);
+    let flyout = dragged.fixture.by_role(Role::MENU).first().expect("a press dragged off the button opens the flyout").rect;
+    let _ = fired(&dragged);
+    // Under the button and past the flyout's bottom: over no row, no bar and not the button.
+    let elsewhere = Pos2::new(target.rect.center().x, flyout.bottom().max(target.rect.bottom()) + target.rect.height());
+    assert!(!flyout.contains(elsewhere) && !target.rect.contains(elsewhere), "{elsewhere:?} is off the flyout {flyout:?} and the button");
+    dragged.fixture.frame(vec![moved(elsewhere)]);
+    dragged.fixture.release_at(elsewhere).idle(2);
+    assert!(!dragged.fixture.by_role(Role::MENU).is_empty(), "a release elsewhere leaves the flyout open");
+    assert_eq!(fired(&dragged), 0, "a release elsewhere fires nothing");
+    assert!(dragged.selected.borrow().is_empty(), "a release elsewhere selects no tool");
+}
+
+/// A rail keyed `tools` names each slot's button by the tool it shows, `tools.<tool>`, and with a flyout open each of
+/// its rows `tools.select.<tool>`; a group's tool the button does not show has no key on the rail.
+#[trial]
+fn a_keyed_rail_names_its_slots_and_flyout_rows() {
+    // The rail's keys need a `ToolRail`, which `rig` (a lone `FlyoutButton`) does not show; built as `locate.rs` does.
+    let keyed = |ids: &[u8]| -> Vec<RailTool<u8>> {
+        tools(ids)
+            .into_iter()
+            .map(|tool| {
+                let name = match tool.id {
+                    UNDO => "Undo",
+                    REDO => "Redo",
+                    _ => "Cut",
+                };
+                tool.key(name)
+            })
+            .collect()
+    };
+    let slots = Tracked::new(vec![ToolSlot::new(0, keyed(&[UNDO, REDO])), ToolSlot::new(1, keyed(&[CUT]))]);
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ToolRail::new("Tools", &slots, &UNDO, &last).automation_key("tools").show_rail(ui, |_, _| {});
+    });
+    fixture.settle();
+    let undo = fixture.by_label("Undo").expect("the first slot shows Undo");
+    let cut = fixture.by_label("Cut").expect("the second slot shows Cut");
+    assert_eq!(fixture.tree().find_key("tools.Undo"), vec![undo.node], "a slot's button is keyed by the tool it shows");
+    assert_eq!(fixture.tree().find_key("tools.Cut"), vec![cut.node], "every slot's button is keyed");
+    assert!(fixture.tree().find_key("tools.Redo").is_empty(), "a group's tool the button does not show has no key on the rail");
+
+    fixture.press(&undo);
+    fixture.advance(HELD);
+    fixture.idle(3);
+    assert!(!fixture.by_role(Role::MENU).is_empty(), "a held press opens the flyout");
+    let redo = fixture.by_label("Redo").expect("the flyout lists Redo");
+    assert_eq!(fixture.tree().find_key("tools.select.Redo"), vec![redo.node], "the hidden tool's row is keyed under `select`");
+    let undo_row = fixture.tree().find_key("tools.select.Undo");
+    assert_eq!(undo_row.len(), 1, "the shown tool's row is keyed under `select` too");
+    assert_ne!(undo_row[0], undo.node, "the shown tool's row is its own node, apart from the slot's button");
 }
 
 /// The flyout marks only the shown tool, with a check, as the reference application's tool flyouts do: the other

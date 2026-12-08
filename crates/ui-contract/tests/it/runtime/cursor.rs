@@ -143,6 +143,7 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
         PaintedCursor::Locator,
         PaintedCursor::arrow(false),
         PaintedCursor::arrow(true),
+        PaintedCursor::BlackArrow,
         PaintedCursor::path_text(true, false),
         PaintedCursor::pointer_tool(PointerGlyph::Crosshair, IconId::new("crop")),
         PaintedCursor::pointer_tool(PointerGlyph::Arrow, IconId::new("paint_bucket")),
@@ -272,6 +273,48 @@ fn tinted_theme(pinned: bool) -> Arc<ThemeDef> {
     Arc::new(format::parse(json.as_bytes()).expect("the trial's theme parses").theme)
 }
 
+/// A library theme that draws its icons from the built-in set `pack` (`craft.lucide`, ...).
+fn pack_theme(pack: &str) -> Arc<ThemeDef> {
+    let json = format!(
+        r##"{{
+            "schema": "craft-design-theme", "schema_version": 1,
+            "id": "trial.cursor-pack", "name": "Cursor pack", "icon_pack": "craft.{pack}",
+            "seeds": {{
+                "neutral": "#535353", "accent": "#78ADF6",
+                "status": {{ "good": "#85DC6A", "warn": "#E8B046", "bad": "#FF8080", "info": "#78ADF6" }}
+            }}
+        }}"##
+    );
+    Arc::new(format::parse(json.as_bytes()).expect("the trial's theme parses").theme)
+}
+
+/// A pen pointer puts the nib of the theme's own drawing of the pen on the hotspot, in every icon set: the sets draw
+/// the nib in different corners, so the corner the tool names is only the fallback (craft-libs#4106).
+#[trial]
+fn a_pen_pointer_puts_the_nib_of_every_icon_set_on_the_hotspot() {
+    // The tool names the bottom left corner, as the pen tools do.
+    let corner = Vec2::new(0.0, 24.0);
+    for pack in ["lucide", "phosphor", "carbon", "tabler"] {
+        for scale in [1.0, 2.0] {
+            let mut frames = frames(linux(), scale);
+            frames.root(RootEnv::new().library_theme(pack_theme(pack)).mode(ModeChoice::Dark));
+            for icon in ["pen_tool", "pen_curvature"] {
+                let image = painted(&mut frames, PaintedCursor::tool(IconId::new(icon), corner, None)).image.unwrap();
+                let [hx, hy] = image.hotspot.map(i32::from);
+                // Within a device pixel and a half of the hotspot, so a nib drawn a halo off still counts.
+                let reach = (1.5 * scale).ceil() as i32;
+                let inked = (-reach..=reach).any(|dy| {
+                    (-reach..=reach).any(|dx| {
+                        let (x, y) = (hx + dx, hy + dy);
+                        x >= 0 && y >= 0 && x < i32::from(image.size[0]) && y < i32::from(image.size[1]) && pixel(&image, x, y)[3] > 0
+                    })
+                });
+                assert!(inked, "{pack} {icon} at {scale}: the drawing touches the hotspot");
+            }
+        }
+    }
+}
+
 /// A painted pointer is drawn in `overlay.cursor`: a theme that pins it gets a tool's icon and the pointer's own marks
 /// in the pin, with no pixel in `overlay.stroke`, and a theme that does not gets them in `overlay.stroke`, which the
 /// cursor colour follows.
@@ -363,6 +406,14 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
         PaintedCursor::Crosshair,
         PaintedCursor::PreciseCrosshair,
         PaintedCursor::tool(IconId::new("brush"), Vec2::new(4.0, 20.0), None),
+        // The other pointers, a themed brush ring and the badges an accent coloured before (photocraft#21093).
+        PaintedCursor::strokes(vec![vec![Pos2::new(-8.0, 0.0), Pos2::new(8.0, 0.0)], vec![Pos2::new(4.0, 4.0), Pos2::new(6.0, 4.0)]]),
+        PaintedCursor::Move,
+        PaintedCursor::resize(Vec2::X),
+        PaintedCursor::zoom(false),
+        PaintedCursor::NotAllowed,
+        PaintedCursor::circle(12.0).marked(true, Some(CursorBadge::Add)),
+        PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, IconId::new("brush"), Some(CursorBadge::Copy)),
     ] {
         let image = painted(&mut frames, cursor.clone()).image.unwrap();
         let pixels = || image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 0);
@@ -381,6 +432,23 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
             assert!(arm[3] > 200 && arm[0] < 30, "the precise crosshair's arm is black: {arm:?}");
         }
     }
+}
+
+/// The black arrow keeps black on a white edge under a theme whose cursor colour is white, where the plain arrow
+/// follows the theme; it has the plain arrow's shape and its tip on the same hotspot (photocraft#19884).
+#[trial]
+fn the_black_arrow_stays_black_under_a_light_cursor_theme() {
+    let mut frames = frames(linux(), 2.0);
+    frames.root(RootEnv::new().library_theme(tinted_theme(true)).mode(ModeChoice::Dark));
+    let themed = painted(&mut frames, PaintedCursor::arrow(false)).image.unwrap();
+    let black = painted(&mut frames, PaintedCursor::BlackArrow).image.unwrap();
+    let count = |image: &CustomCursorImage, dark: bool| {
+        image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 200 && p[..3].iter().all(|&c| if dark { c < 30 } else { c > 225 })).count()
+    };
+    assert!(count(&black, true) > count(&black, false), "the black arrow's body is black");
+    assert!(count(&black, false) > 0, "the black arrow's edge is white");
+    assert!(count(&themed, false) > count(&themed, true), "the plain arrow takes the theme's white cursor colour");
+    assert_eq!((black.size, black.hotspot), (themed.size, themed.hotspot), "the same arrow, tip on the same hotspot");
 }
 
 /// An unchanged pointer hands the window the same image, so the integration uploads it to the OS once; a new size or
@@ -777,4 +845,36 @@ fn a_pointer_keeps_its_size_at_every_zoom_unless_it_follows_the_zoom() {
     assert!(width(2.0, true, PaintedCursor::Hand) > base * 1.5, "on, the painted pointer grows with the zoom");
     let tip = PaintedCursor::circle(20.0);
     assert!((width(2.0, false, tip.clone()) - width(2.0, true, tip)).abs() < 0.5, "a painted brush tip keeps the canvas's size");
+}
+
+/// Where the window takes no image, a pointer drawn as two-point strokes (a crosshair's arms, a dotted frame's dashes)
+/// is painted with ink along every stroke: closed, egui folds a two-point line onto itself and nothing shows
+/// (photocraft#21267).
+#[trial]
+fn two_point_strokes_are_painted_where_the_window_takes_no_image() {
+    let mut frames = frames(linux().backend(Backend::Wayland), 2.0);
+    let arms = vec![vec![Pos2::new(-8.0, 0.0), Pos2::new(8.0, 0.0)], vec![Pos2::new(0.0, -8.0), Pos2::new(0.0, 8.0)]];
+    frames.frame_in_viewport(ViewportId::ROOT, vec![moved(AT)], |ui| {
+        cursor::request(ui.ctx(), Cursor::Painted(PaintedCursor::strokes(arms.clone())), CursorPriority::Tool);
+    });
+    let mut paint = frames.take_paint().expect("the frames record their paint");
+    assert!(frames.cursor_image().is_none(), "Wayland at 2 paints the pointer");
+    paint.textures_delta.clear();
+    let meshes = frames.ctx.tessellate(paint.shapes, paint.pixels_per_point);
+    // Whether a painted triangle covers `at` (points): a collapsed stroke leaves only triangles with no area.
+    let covered = |at: Pos2| {
+        let side = |a: Pos2, b: Pos2| (b - a).x * (at - a).y - (b - a).y * (at - a).x;
+        meshes.iter().any(|primitive| {
+            let egui::epaint::Primitive::Mesh(mesh) = &primitive.primitive else { return false };
+            mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
+                let [a, b, c] = [0, 1, 2].map(|i| mesh.vertices[tri[i] as usize].pos);
+                let [ab, bc, ca] = [side(a, b), side(b, c), side(c, a)];
+                let area = ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() > f32::EPSILON;
+                area && ((ab >= 0.0 && bc >= 0.0 && ca >= 0.0) || (ab <= 0.0 && bc <= 0.0 && ca <= 0.0))
+            })
+        })
+    };
+    for end in [Vec2::new(6.0, 0.0), Vec2::new(-6.0, 0.0), Vec2::new(0.0, 6.0), Vec2::new(0.0, -6.0)] {
+        assert!(covered(AT + end), "the arm toward {end:?} is painted");
+    }
 }
