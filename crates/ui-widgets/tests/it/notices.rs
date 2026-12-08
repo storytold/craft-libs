@@ -470,3 +470,36 @@ fn context_free_notices_wait_for_show_and_use_the_silenced_keys_at_delivery() {
     assert_eq!(actions.borrow().len(), 1);
     assert!(!reported.borrow().iter().any(|(id, _)| *id == second), "a consumed post is never delivered later");
 }
+
+/// A notice posted with its own timeout lasts that long instead of the center's: a shorter one leaves before a notice on
+/// the center's timeout, a longer one stays after it.
+#[trial]
+fn a_notice_with_its_own_timeout_outlasts_or_leaves_before_the_centers() {
+    use craft_ui::runtime::toast;
+    let center = NoticeCenter::new();
+    let sender = center.clone();
+    let delivered = Rc::new(RefCell::new(Vec::<(NoticeId, ToastId)>::new()));
+    let listed = delivered.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        listed.borrow_mut().extend(center.clone().show(ui).delivered.iter().copied());
+        ToastStack::show(ui, &WindowKey::main(), ui.max_rect());
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).motion(craft_behavior::MotionMode::Off).settle();
+
+    let default = f64::from(toast::TIMEOUT);
+    let short = sender.enqueue(PostedNotice::new("Layer renamed").timeout(Some(toast::TIMEOUT / 3.0)));
+    let plain = sender.enqueue(PostedNotice::new("Project saved"));
+    let long = sender.enqueue(PostedNotice::new("Resources changed on disk").timeout(Some(toast::TIMEOUT * 3.0)));
+    fixture.settle();
+    let toast_of = |id: NoticeId| delivered.borrow().iter().find(|(posted, _)| *posted == id).map(|&(_, toast)| toast).expect("delivered");
+    let (short, plain, long) = (toast_of(short), toast_of(plain), toast_of(long));
+    let expired = |fixture: &Fixture, toast: ToastId| !toast::cards(fixture.ctx(), &WindowKey::main()).iter().any(|card| card.id == toast);
+
+    fixture.advance(default / 2.0).frame(Vec::new()).settle();
+    assert!(expired(&fixture, short), "the shorter notice left before the center's timeout");
+    assert!(!expired(&fixture, plain) && !expired(&fixture, long), "the others still show");
+
+    fixture.advance(default).frame(Vec::new()).settle();
+    assert!(expired(&fixture, plain), "the plain notice left at the center's timeout");
+    assert!(!expired(&fixture, long), "the longer notice stays past it");
+}

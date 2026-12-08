@@ -35,6 +35,9 @@ pub struct PostedNotice {
     /// Stays until dismissed, whatever the center's timeout (an error the user must read).
     #[prop(flag)]
     sticky: bool,
+    /// Seconds the notice shows before it hides by itself, in place of the center's timeout; `None` takes the
+    /// center's own. A sticky notice ignores it.
+    timeout: Option<f32>,
     /// How far the job has got, between 0 and 1: the card shows a progress bar and the percentage.
     #[prop(quantity = "fraction done")]
     progress: Option<f32>,
@@ -55,10 +58,19 @@ impl PostedNotice {
             tone: Tone::Neutral,
             dismiss_key: None,
             sticky: false,
+            timeout: None,
             progress: None,
             action: None,
             message: None,
         }
+    }
+
+    /// Hides the notice after `seconds` in place of the center's timeout, as a plain notice and an error last
+    /// differently long; `None` takes the center's. A sticky notice stays whatever this says.
+    #[must_use]
+    pub fn timeout(mut self, seconds: Option<f32>) -> Self {
+        self.timeout = seconds;
+        self
     }
 }
 
@@ -233,7 +245,7 @@ impl NoticeCenter {
             return None;
         }
         let politeness = if notice.tone == Tone::Bad { Politeness::Assertive } else { Politeness::Polite };
-        let timeout = if notice.sticky { None } else { self.timeout };
+        let timeout = if notice.sticky { None } else { notice.timeout.or(self.timeout) };
         let message = notice.message.clone().map_or(Label::Empty, Label::from);
         let mut card = Toast::new(message).title(notice.title.clone()).lines(notice.lines.clone());
         card = card.tone(notice.tone).timeout(timeout).politeness(politeness);
