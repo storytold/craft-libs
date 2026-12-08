@@ -562,6 +562,125 @@ fn added_font_files_read_again_share_the_added_face_limit() {
     assert_eq!(cat.generation(), generation, "a file with every face is not read again");
 }
 
+/// A file read again only for room it was waiting for keeps its faces when the read finds fewer, and the faces it keeps
+/// still count toward [`Limits::max_added_faces`] for the other files read again in the same scan.
+#[test]
+fn a_file_read_again_for_room_that_keeps_its_faces_still_counts_them() {
+    let root = temp("in-place-added-retry");
+    let _remove = RemoveOnDrop(root.clone());
+    let faces = |family, fs_type, instances: Vec<(&'static str, f64)>| font(&Spec { fs_type, instances, ..spec(family, "Regular", 400) });
+    let (a, b, c) = (root.join("elsewhere/A.ttf"), root.join("elsewhere/B.ttf"), root.join("elsewhere/C.ttf"));
+    write(&a, faces("Alpha Sans", 0, vec![("Bold", 700.0)]));
+    write(&b, faces("Beta Sans", 0, vec![]));
+    write(&c, faces("Gamma Sans", 0, vec![]));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    let limits = Limits { max_added_faces: 4, ..Limits::default() };
+    cat.add_file(&a, Source::Document, &limits).unwrap();
+    cat.add_file(&b, Source::Document, &limits).unwrap();
+    cat.add_file(&c, Source::User, &limits).unwrap();
+
+    // A gains a face it has no room for; then room opens.
+    let three = faces("Alpha Sans", 8, vec![("Bold", 700.0), ("Black", 900.0)]);
+    let probe = root.join("elsewhere/Probe.ttf");
+    write(&probe, &three);
+    assert_eq!(read_faces(&probe, Source::Document).len(), 3);
+    rewrite_in_place(&a, &three, Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.styles("Alpha Sans").len(), 2, "no room for the third face");
+    assert_eq!(cat.remove_added(Source::User), 1);
+
+    // A, with the same size and modification time, now reads one face; B gains two.
+    let mut one = faces("Alpha Sans", 8, vec![]);
+    assert!(one.len() <= three.len());
+    one.resize(three.len(), 0);
+    rewrite_in_place(&a, &one, Duration::ZERO);
+    rewrite_in_place(&b, &faces("Beta Sans", 8, vec![("Bold", 700.0), ("Black", 900.0)]), Duration::from_secs(2));
+    cat.rescan();
+    let (alpha, beta) = (cat.styles("Alpha Sans").len(), cat.styles("Beta Sans").len());
+    assert_eq!(alpha, 2, "the file read again for room keeps its faces");
+    assert!(alpha + beta <= 4, "the added faces stay within max_added_faces: {alpha} + {beta}");
+}
+
+/// An added collection that fills its share of [`Limits::max_added_faces`] gets back a font a partial save left out
+/// before it keeps a named instance the save added to another of its fonts.
+#[test]
+fn an_added_collection_gets_back_its_fonts_before_new_named_instances() {
+    let root = temp("in-place-added-collection-instances");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("elsewhere/Draft.ttc");
+    let sans = font(&spec("Draft Sans", "Regular", 400));
+    let serif = font(&spec("Draft Serif", "Regular", 400));
+    write(&file, collection(&[sans, serif.clone()]));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    cat.add_file(&file, Source::Document, &Limits { max_added_faces: 2, ..Limits::default() }).unwrap();
+
+    let variable = font(&Spec { instances: vec![("Bold", 700.0)], ..spec("Draft Sans", "Regular", 400) });
+    let unreadable = font(&Spec { outlines: false, ..spec("Draft Serif", "Regular", 400) });
+    rewrite_in_place(&file, &collection(&[variable.clone(), unreadable]), Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.family("Draft Serif"), None, "the font the partial save left out is gone");
+
+    rewrite_in_place(&file, &collection(&[variable, serif]), Duration::from_secs(4));
+    cat.rescan();
+    assert_eq!(cat.family("Draft Serif").as_deref(), Some("Draft Serif"), "the completed file's second font is back");
+    assert_eq!(cat.styles("Draft Sans").len() + cat.styles("Draft Serif").len(), 2, "the added faces stay within max_added_faces");
+}
+
+/// A file added twice for the same source is read again for each time it was added, so removing the source removes as
+/// many faces as before the file was saved again.
+#[test]
+fn a_file_added_twice_is_read_again_for_each_time() {
+    let root = temp("in-place-added-twice");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("elsewhere/Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    cat.add_file(&file, Source::Document, &Limits::default()).unwrap();
+    cat.add_file(&file, Source::Document, &Limits::default()).unwrap();
+
+    rewrite_in_place(&file, &font(&Spec { fs_type: 8, ..spec("Draft Sans", "Regular", 400) }), Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.styles("Draft Sans")[0].fs_type, 8, "the file was read again");
+    assert_eq!(cat.remove_added(Source::Document), 2, "each time the file was added still has its face");
+
+    // Added once with one of a collection's fonts and once with both, each time keeps as many faces as it had.
+    let collected = root.join("elsewhere/Draft.ttc");
+    let sans = font(&spec("Draft Sans", "Regular", 400));
+    write(&collected, collection(&[sans.clone(), font(&spec("Draft Serif", "Regular", 400))]));
+    cat.add_file(&collected, Source::Document, &Limits { max_faces_per_file: 1, max_added_faces: 3, ..Limits::default() }).unwrap();
+    cat.add_file(&collected, Source::Document, &Limits { max_faces_per_file: 2, max_added_faces: 3, ..Limits::default() }).unwrap();
+    let serif = font(&Spec { fs_type: 8, ..spec("Draft Serif", "Regular", 400) });
+    rewrite_in_place(&collected, &collection(&[sans, serif]), Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.styles("Draft Serif").first().map(|s| s.fs_type), Some(8), "the second font was read again and kept");
+    assert_eq!(cat.remove_added(Source::Document), 3);
+}
+
+/// A scan does not open an added font's path once it names a FIFO, which would block the scan until something writes
+/// to it, and the file keeps its faces. [`Catalog::add_file`] refuses the FIFO without opening it.
+#[cfg(unix)]
+#[test]
+fn a_rescan_does_not_open_an_added_font_path_that_is_now_a_fifo() {
+    let root = temp("in-place-added-fifo");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("elsewhere/Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    cat.add_file(&file, Source::Document, &Limits::default()).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status().is_ok_and(|s| s.success());
+    assert!(made, "mkfifo made the FIFO");
+    // Opening the FIFO would block here; the gate's timeout ends a hang.
+    cat.rescan();
+    assert_eq!(cat.styles("Draft Sans").len(), 1, "the added face stays");
+    let added = cat.add_file(&file, Source::Document, &Limits::default());
+    assert!(matches!(added, Err(FontFileError::NotAFont)), "add_file refuses a FIFO as not a font");
+}
+
 /// Removes a test's folder when dropped, also when the test fails.
 struct RemoveOnDrop(PathBuf);
 

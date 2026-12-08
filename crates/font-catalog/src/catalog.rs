@@ -462,7 +462,7 @@ struct Added {
 }
 
 /// The limits a file added with [`Catalog::add_file`] was admitted under, which a scan that reads it again keeps.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct AddedFile {
     /// How many fonts (collection indexes) of the file were admitted.
     fonts: usize,
@@ -472,6 +472,8 @@ struct AddedFile {
     max_added_faces: usize,
     /// The last read of the file left out faces to stay within `max_added_faces`.
     left_out: bool,
+    /// How many faces each time [`Catalog::add_file`] added the file added, in order.
+    copies: Vec<usize>,
 }
 
 /// The bytes of fonts added as bytes.
@@ -562,6 +564,34 @@ fn keep_fonts(faces: &mut Vec<Face>, fonts: usize) {
     }
 }
 
+/// The size of the file the faces were read from, as the read found it; `None` when it wasn't recorded.
+fn read_size(faces: &[Face]) -> Option<u64> {
+    faces.iter().filter_map(|f| f.info.file_bytes).max()
+}
+
+/// Keeps at most `n` of a file's faces, in their order: each font's own face first, then named instances.
+fn keep_faces(faces: &mut Vec<Face>, n: usize) {
+    if faces.len() <= n {
+        return;
+    }
+    let mut keep: Vec<bool> = faces.iter().map(|f| f.info.variations.is_empty()).collect();
+    let mut kept = 0;
+    for k in &mut keep {
+        if *k {
+            *k = kept < n;
+            kept += usize::from(*k);
+        }
+    }
+    for (k, f) in keep.iter_mut().zip(faces.iter()) {
+        if !f.info.variations.is_empty() && kept < n {
+            *k = true;
+            kept += 1;
+        }
+    }
+    let mut keep = keep.into_iter();
+    faces.retain(|_| keep.next().unwrap_or(false));
+}
+
 /// Reads again the faces added from a file ([`Catalog::add_file`]) whose file changed size or modification time since
 /// they were read, as a scan reads a file, so they carry the new file's names and flags and their family's signature
 /// changes. The file is read within the [`Limits`] it was added with ([`AddedFile`]): it keeps at most as many fonts
@@ -570,61 +600,108 @@ fn keep_fonts(faces: &mut Vec<Face>, fonts: usize) {
 /// faces as it had when its new faces hold that many; faces beyond those are added only while the added faces stay
 /// within its `max_added_faces`, counted after every file read again in the same scan has given up the faces it lost.
 /// A file that left out faces for that limit is read again by a later scan that has room for them, even when the file
-/// did not change. A file that can't be read, or that holds no font now (one being written), keeps its faces and its
-/// stamp, so a later scan tries again. Returns whether any file was read again.
+/// did not change. A file that keeps fewer faces than it holds keeps each font's own face before named instances. A
+/// file added more than once is read once, and its new faces replace the faces of each time it was added. A file that
+/// can't be read, that holds no font now (one being written), whose path no longer names a regular file, or that grew
+/// past its `max_file_bytes` while it was read, keeps its faces and its stamp, so a later scan tries again. Returns
+/// whether any file was read again.
 fn refresh_added_files(added: &mut Added) -> bool {
     type Key = (PathBuf, Source);
-    let key = |f: &Face| f.info.path.clone().filter(|_| f.info.blob.is_none()).map(|p| (p, f.info.source));
+    /// A file read again.
+    struct Read {
+        key: Key,
+        /// Its faces now.
+        new: Vec<Face>,
+        /// How many faces each time it was added had, in order.
+        old: Vec<usize>,
+        /// Its stamp changed.
+        changed: bool,
+    }
+    fn key(f: &Face) -> Option<(&Path, Source)> {
+        f.info.path.as_deref().filter(|_| f.info.blob.is_none()).map(|p| (p, f.info.source))
+    }
     let Added { faces, static_faces, files, .. } = added;
     // The added faces Limits::max_added_faces counts.
     let counted = faces.len() - *static_faces;
-    // Each file read again: its faces now, how many faces it had, and whether its stamp changed.
-    let mut read: Vec<(Key, Vec<Face>, usize, bool)> = Vec::new();
-    let mut seen: HashSet<Key> = HashSet::new();
+    // Each added file in the order of its first face, with that face's stamp, and how many faces it has.
+    let mut order: Vec<((&Path, Source), u64)> = Vec::new();
+    let mut counts: HashMap<(&Path, Source), usize> = HashMap::new();
     for f in faces.iter() {
         let Some(k) = key(f) else { continue };
-        if !seen.insert(k.clone()) {
-            continue;
-        }
-        let old = faces.iter().filter(|g| key(g).as_ref() == Some(&k)).count();
-        let file = files.get(&k).copied().unwrap_or(AddedFile {
-            fonts: faces.iter().filter(|g| key(g).as_ref() == Some(&k)).map(|g| g.info.index).collect::<HashSet<_>>().len(),
-            max_file_bytes: MAX_SCAN_READ,
-            max_added_faces: usize::MAX,
-            left_out: false,
-        });
-        let Some(stamp) = FileStamp::now(&k.0) else { continue };
-        let changed = stamp.hash() != f.file_stamp;
+        *counts.entry(k).or_insert_with(|| {
+            order.push((k, f.file_stamp));
+            0
+        }) += 1;
+    }
+    let mut read: Vec<Read> = Vec::new();
+    for ((path, source), file_stamp) in order {
+        let k: Key = (path.to_path_buf(), source);
+        let had = counts.get(&(path, source)).copied().unwrap_or(0);
+        let file = match files.get(&k) {
+            Some(file) => file.clone(),
+            None => AddedFile {
+                fonts: faces.iter().filter(|g| key(g) == Some((path, source))).map(|g| g.info.index).collect::<HashSet<_>>().len(),
+                max_file_bytes: MAX_SCAN_READ,
+                max_added_faces: usize::MAX,
+                left_out: false,
+                copies: vec![had],
+            },
+        };
+        // A path that now names a FIFO or a device keeps its faces: opening a FIFO waits for a writer.
+        let Some(meta) = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file) else { continue };
+        let stamp = FileStamp::of(&meta);
+        let changed = stamp.hash() != file_stamp;
         if !(changed || file.left_out && counted < file.max_added_faces) || stamp.len > file.max_file_bytes {
             continue;
         }
-        let mut new = scan::file_faces(&k.0, file.max_file_bytes, k.1);
+        let mut new = scan::file_faces(path, file.max_file_bytes, source);
         keep_fonts(&mut new, file.fonts);
-        if new.is_empty() {
+        // A file that grew past its limit after the check above keeps its faces too.
+        if new.is_empty() || read_size(&new).is_some_and(|s| s > file.max_file_bytes) {
             continue;
         }
         let stamp = stamp.hash();
         for g in &mut new {
             g.file_stamp = stamp;
         }
-        read.push((k, new, old, changed));
+        // Each time the file was added keeps its own count; counts that don't add up to its faces are taken as one.
+        let old = if file.copies.iter().sum::<usize>() == had { file.copies } else { vec![had] };
+        read.push(Read { key: k, new, old, changed });
     }
-    // Every file keeps up to as many faces as it had; then, in order, files get the faces beyond those that fit.
-    let mut total = counted - read.iter().map(|(_, new, old, _)| old - new.len().min(*old)).sum::<usize>();
-    let mut fresh: HashMap<Key, Vec<Face>> = HashMap::new();
-    for (k, mut new, old, changed) in read {
+    // Each time a file was added keeps up to as many faces as it had; then, in order, they get the faces beyond those
+    // that fit. Only a file whose faces are replaced gives up the faces it lost.
+    let lost = |r: &Read| r.old.iter().map(|o| o - r.new.len().min(*o)).sum::<usize>();
+    let mut total = counted - read.iter().filter(|r| r.changed).map(lost).sum::<usize>();
+    let mut fresh: HashMap<Key, Vec<Vec<Face>>> = HashMap::new();
+    for Read { key: k, new, old, changed } in read {
         let all = new.len();
         let file = files.get_mut(&k);
+        // An unchanged file that now reads fewer faces than it had keeps its faces.
+        if !changed && old.iter().any(|o| all < *o) {
+            if let Some(file) = file {
+                file.left_out = false;
+            }
+            continue;
+        }
         let limit = file.as_ref().map_or(usize::MAX, |f| f.max_added_faces);
-        let extra = all.saturating_sub(old).min(limit.saturating_sub(total));
-        new.truncate(all.min(old) + extra);
-        total += extra;
-        if let Some(file) = file {
-            file.left_out = new.len() < all;
+        let mut copies: Vec<Vec<Face>> = Vec::with_capacity(old.len());
+        for o in &old {
+            let extra = all.saturating_sub(*o).min(limit.saturating_sub(total));
+            let mut copy = new.clone();
+            keep_faces(&mut copy, all.min(*o) + extra);
+            total += extra;
+            copies.push(copy);
         }
         // An unchanged file read again for room it was waiting for, that got none, keeps its faces.
-        if changed || new.len() > old {
-            fresh.insert(k, new);
+        let replaced = changed || copies.iter().zip(&old).any(|(c, o)| c.len() > *o);
+        if let Some(file) = file {
+            file.left_out = copies.iter().any(|c| c.len() < all);
+            if replaced {
+                file.copies = copies.iter().map(Vec::len).collect();
+            }
+        }
+        if replaced {
+            fresh.insert(k, copies);
         }
     }
     if fresh.is_empty() {
@@ -632,10 +709,10 @@ fn refresh_added_files(added: &mut Added) -> bool {
     }
     let mut out = Vec::with_capacity(faces.len());
     for f in std::mem::take(faces) {
-        match key(&f).and_then(|k| fresh.get_mut(&k)) {
-            // The file's new faces take the place of its first old face (the vector is empty after), and its other old
-            // faces go.
-            Some(new) => out.append(new),
+        match key(&f).and_then(|(p, s)| fresh.get_mut(&(p.to_path_buf(), s))) {
+            // The file's new faces, for each time it was added, take the place of its first old face (the list is empty
+            // after), and its other old faces go.
+            Some(copies) => out.extend(std::mem::take(copies).into_iter().flatten()),
             None => out.push(f),
         }
     }
@@ -1181,12 +1258,21 @@ impl Catalog {
     /// Returns the faces added. Like [`Catalog::add_bytes`], it doesn't scan.
     pub fn add_file(&self, path: &Path, source: Source, limits: &Limits) -> Result<Vec<FaceInfo>, FontFileError> {
         // Stamped before it is read: a file saved again meanwhile changes its stamp after this, so a scan reads it again.
-        let stamp = FileStamp::of(&std::fs::metadata(path)?);
+        let meta = std::fs::metadata(path)?;
+        // A FIFO or a device isn't a font, and opening a FIFO waits for a writer.
+        if !meta.is_file() {
+            return Err(FontFileError::NotAFont);
+        }
+        let stamp = FileStamp::of(&meta);
         let size = stamp.len;
         if size > limits.max_file_bytes {
             return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
         }
         let mut faces = scan::file_faces(path, limits.max_file_bytes, source);
+        // The file can grow between the check above and the read.
+        if let Some(size) = read_size(&faces).filter(|s| *s > limits.max_file_bytes) {
+            return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
+        }
         keep_fonts(&mut faces, limits.max_faces_per_file as usize);
         if faces.is_empty() {
             return Err(FontFileError::NotAFont);
@@ -1200,12 +1286,15 @@ impl Catalog {
             return Err(FontFileError::TooManyFaces { max: limits.max_added_faces });
         }
         let fonts = faces.iter().map(|f| f.info.index).collect::<HashSet<_>>().len();
-        let file = AddedFile { fonts, max_file_bytes: limits.max_file_bytes, max_added_faces: limits.max_added_faces, left_out: false };
+        let n = faces.len();
+        let file =
+            AddedFile { fonts, max_file_bytes: limits.max_file_bytes, max_added_faces: limits.max_added_faces, left_out: false, copies: vec![n] };
         // The same file added again keeps the larger of the limits it was added with.
         added
             .files
             .entry((path.to_path_buf(), source))
             .and_modify(|f| {
+                f.copies.push(n);
                 f.fonts = f.fonts.max(file.fonts);
                 f.max_file_bytes = f.max_file_bytes.max(file.max_file_bytes);
                 f.max_added_faces = f.max_added_faces.max(file.max_added_faces);
