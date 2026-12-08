@@ -2,10 +2,10 @@
 
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::Field;
-use craft_ui::testing::pointer::{moved, wheel_lines};
+use craft_ui::testing::pointer::{moved, press, release, wheel_lines};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
-use egui::{Key, Modifiers, vec2};
+use egui::{Key, Modifiers, Pos2, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -85,4 +85,58 @@ fn an_omitted_or_invalid_scrub_rate_uses_the_field_step() {
         scrub_caption(&mut fixture);
         assert_eq!(value.get(), Some(30.50), "the fallback rate for {rate:?} is 0.01 per point");
     }
+}
+
+/// An opacity field from 20, one step per point, whose caption scrubs it; `truncate` turns on `truncate_scrubbed`.
+fn opacity_field(truncate: bool) -> (Fixture, Rc<Cell<Option<f64>>>) {
+    let value = Rc::new(Cell::new(Some(20.0)));
+    let shown = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Opacity").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let mut current = shown.get();
+            let field = NumberField::new("Opacity", Bind::bound(&mut current)).range(0.0..=100.0).step(1.0).fixed_decimals(0).scrub_by_label();
+            if truncate { field.truncate_scrubbed() } else { field }.show(ui);
+            shown.set(current);
+        });
+    });
+    fixture.settle();
+    (fixture, value)
+}
+
+/// Scrubs the caption of `fixture` through `segments`, each a modifier held while the pointer moves right by its
+/// points, and releases; the field's value after.
+fn scrub_segments(fixture: &mut Fixture, value: &Cell<Option<f64>>, segments: &[(Modifiers, f32)]) -> f64 {
+    let from = fixture.texts().iter().find(|text| text.text == "Opacity").expect("the visible scrub caption").rect.center();
+    fixture.frame(vec![moved(from)]);
+    fixture.frame(vec![press(from)]);
+    let mut x = 0.0;
+    for &(mods, by) in segments {
+        fixture.hold(mods);
+        for _ in 0..4 {
+            x += by / 4.0;
+            fixture.frame(vec![moved(from + vec2(x, 0.0))]);
+        }
+    }
+    fixture.frame(vec![release(Pos2::new(from.x + x, from.y))]);
+    fixture.hold(Modifiers::NONE).settle();
+    value.get().expect("the field holds a value")
+}
+
+/// With `truncate_scrubbed`, the half step an Alt scrub leaves is dropped, not rounded up: Alt +5 points from 20 keeps
+/// 20, and Alt +15 then plain +1 ends one below the rounding field (photocraft#19750). A field without it still rounds.
+#[trial]
+fn a_truncating_scrub_drops_the_fine_fraction_instead_of_rounding_it_up() {
+    let alt_half = [(Modifiers::ALT, 5.0)];
+    let (mut fixture, value) = opacity_field(false);
+    let rounded = scrub_segments(&mut fixture, &value, &alt_half);
+    assert!(rounded > 20.0, "a field that rounds takes the half step up: {rounded}");
+    let (mut fixture, value) = opacity_field(true);
+    assert_eq!(scrub_segments(&mut fixture, &value, &alt_half), 20.0, "the half step is dropped");
+
+    let alt_then_plain = [(Modifiers::ALT, 15.0), (Modifiers::NONE, 1.0)];
+    let (mut fixture, value) = opacity_field(false);
+    let rounded = scrub_segments(&mut fixture, &value, &alt_then_plain);
+    let (mut fixture, value) = opacity_field(true);
+    let truncated = scrub_segments(&mut fixture, &value, &alt_then_plain);
+    assert_eq!(truncated, rounded - 1.0, "the fine segment's half step is not rounded into the plain one: {truncated} vs {rounded}");
 }
