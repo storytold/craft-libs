@@ -1,5 +1,6 @@
 //! Precision-preserving, tile-sized source delivery. No profile/transfer conversion
-//! or indexed expansion is performed; the existing f32 APIs retain their behavior.
+//! or indexed expansion is performed. The f32 APIs retain their sample conversion
+//! but share the source framing checks, which can reject previously accepted input.
 use crate::{Channel, Error, Precision, Result, TILE, Xcf, invalid, props, tiles};
 
 mod effect_masks;
@@ -121,6 +122,13 @@ pub struct SourceDrawable {
 }
 
 /// Borrowed interleaved source bytes, valid only during this tile's callback.
+/// Whether the samples were read from the source or synthesized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileOrigin {
+    Stored,
+    SynthesizedZero,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SourceTile<'a> {
     /// Coordinates within the drawable, before its layer offset is applied.
@@ -129,6 +137,8 @@ pub struct SourceTile<'a> {
     pub width: u32,
     pub height: u32,
     pub drawable: SourceDrawable,
+    /// A level with a zero first tile pointer yields synthesized zero tiles.
+    pub origin: TileOrigin,
     pub data: &'a [u8],
 }
 impl SourceTile<'_> {
@@ -335,6 +345,9 @@ impl Xcf<'_> {
                 if hierarchy == 0 || end > cursor.b.len() || (hierarchy < cursor.pos && end > owner.mask) {
                     return Err(invalid("mask hierarchy header is outside the file or overlaps its record"));
                 }
+                if hierarchy < owner.source_record.end && end > owner.source_record.start {
+                    return Err(invalid("mask hierarchy header overlaps its owner record"));
+                }
                 let mut header = cursor.at(hierarchy);
                 if (header.u32()?, header.u32()?) != (owner.width, owner.height) || header.u32()? as usize != self.image.precision.bytes {
                     return Err(invalid("mask hierarchy layout does not match its one-component owner extent"));
@@ -416,8 +429,12 @@ impl Xcf<'_> {
                     false
                 }
             };
-            if selection && dimensions != (self.image.width, self.image.height) {
-                return Err(invalid("selection dimensions do not match the canvas"));
+            if owner.is_none() && dimensions != (self.image.width, self.image.height) {
+                return Err(invalid(if selection {
+                    "selection dimensions do not match the canvas"
+                } else {
+                    "channel dimensions do not match the canvas"
+                }));
             }
             let hierarchy = cursor.ptr()?;
             self.channel_effects_tail(&mut cursor, hierarchy, keep_going, None)?;
@@ -580,14 +597,7 @@ impl Xcf<'_> {
 
     // Header starts are hard boundaries, even when tile records precede them.
     // Both pixel APIs must use the same slice to avoid decoding framing as samples.
-    pub(super) fn tile_input(
-        &self,
-        head: &HierarchyHead,
-        start: usize,
-        next: Option<usize>,
-        raw_bytes: usize,
-        excluded: &[std::ops::Range<usize>],
-    ) -> Result<&[u8]> {
+    pub(super) fn tile_input(&self, head: &HierarchyHead, start: usize, next: Option<usize>, excluded: &[std::ops::Range<usize>]) -> Result<&[u8]> {
         if head.header.contains(&start) {
             return Err(invalid("a tile pointer is inside its hierarchy header"));
         }
@@ -599,20 +609,6 @@ impl Xcf<'_> {
             end = end.min(head.level);
         }
         for &(begin, stop) in head.dummy_headers.iter().flatten() {
-            // Dummy levels are inert. Pixel bytes inside a complete nonfinal
-            // uncompressed tile can coincidentally resemble a dummy header;
-            // require the next primary pointer at the computed tile end. A
-            // gap is not evidence that the bytes before it are all samples.
-            // At exact adjacency this deliberately prefers the primary tile's
-            // sample extent, including a header-shaped suffix. The same bytes
-            // could instead be a short tile followed by inert framing; this
-            // compatibility policy cannot establish which interpretation was
-            // intended. See the README's raw-tile ambiguity policy.
-            if self.image.compression == crate::Compression::None
-                && next.is_some_and(|next| start.checked_add(raw_bytes).is_some_and(|end| end == next && start < begin && begin < end))
-            {
-                continue;
-            }
             if (begin..stop).contains(&start) {
                 return Err(invalid("a tile pointer is inside a dummy-level header"));
             }
@@ -666,10 +662,28 @@ impl Xcf<'_> {
         if overlaps(head.level, level.pos) {
             return Err(invalid("a level table overlaps its source record"));
         }
-        // An unused mip pointer cannot claim bytes in the drawable record or
-        // the primary table, even when adjacent pixels match its fields.
+        // Resolve unused mip candidates for the entire level. A candidate
+        // inside a complete nonfinal raw tile cannot become a boundary for
+        // the next tile even if its header-shaped suffix crosses that pointer.
+        let across = head.width.div_ceil(TILE) as usize;
         for candidate in &mut head.dummy_headers {
-            if candidate.is_some_and(|(start, end)| (start < level.pos && end > head.level) || overlaps(start, end)) {
+            let Some((start, end)) = *candidate else { continue };
+            if (start < level.pos && end > head.level) || overlaps(start, end) {
+                *candidate = None;
+                continue;
+            }
+            if self.image.compression != crate::Compression::None {
+                continue;
+            }
+            let after = offsets.partition_point(|&offset| offset <= start);
+            let Some(((index, &tile), &next)) = after.checked_sub(1).and_then(|i| offsets.get(i).map(|at| (i, at))).zip(offsets.get(after)) else {
+                continue;
+            };
+            let x = (index % across) as u32 * TILE;
+            let y = (index / across) as u32 * TILE;
+            let width = (head.width - x).min(TILE) as usize;
+            let height = (head.height - y).min(TILE) as usize;
+            if tile < start && tile.checked_add(width * height * head.bpp) == Some(next) {
                 *candidate = None;
             }
         }
@@ -723,10 +737,9 @@ impl Xcf<'_> {
             let y = (index / across) as u32 * TILE;
             let width = (head.width - x).min(TILE);
             let height = (head.height - y).min(TILE);
-            let raw = if let Some(&start) = offsets.get(index) {
-                let input =
-                    self.tile_input(&head, start, offsets.get(index + 1).copied(), width as usize * height as usize * head.bpp, excluded_source)?;
-                tiles::decode(input, self.image.compression, head.bpp, width as usize * height as usize)?
+            let (raw, origin) = if let Some(&start) = offsets.get(index) {
+                let input = self.tile_input(&head, start, offsets.get(index + 1).copied(), excluded_source)?;
+                (tiles::decode(input, self.image.compression, head.bpp, width as usize * height as usize)?, TileOrigin::Stored)
             } else {
                 let length = (width as usize)
                     .checked_mul(height as usize)
@@ -735,9 +748,9 @@ impl Xcf<'_> {
                 let mut raw = Vec::new();
                 raw.try_reserve_exact(length).map_err(|_| invalid("not enough memory for a source tile"))?;
                 raw.resize(length, 0);
-                raw
+                (raw, TileOrigin::SynthesizedZero)
             };
-            visit(SourceTile { x, y, width, height, drawable, data: &raw })?;
+            visit(SourceTile { x, y, width, height, drawable, origin, data: &raw })?;
         }
         if !keep_going() {
             return Err(Error::Cancelled);

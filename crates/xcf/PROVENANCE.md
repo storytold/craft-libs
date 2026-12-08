@@ -145,7 +145,9 @@ limits header and Pango's markup implementation. The retrieved excerpts are
 distinct from requests for which the response evidence is incomplete.
 The excerpts establish implementation-source exposure. They do not establish
 which lines of the shared parser were influenced or whether any code was copied.
-The inherited text-direction handling needs an independent clean-room review.
+The text-direction branches introduced in this part of the stack need an
+independent clean-room review. The retained records do not establish who wrote
+those branches or what material the author had seen.
 
 In the attributed corpus revision
 above, the GIMP 3.2.6 file `gimp/text-unicode-fixed-markup.xcf` contains a

@@ -83,12 +83,21 @@ pub struct Config<'a> {
     pub forms: Vec<Value<'a>>,
 }
 
+// Quoted form heads are retained but have no typed meaning.
+fn property_symbol<'a>(values: &'a [Value<'_>]) -> std::result::Result<Option<&'a str>, FieldError> {
+    let head = values.first().ok_or(FieldError::ExpectedScalar)?;
+    if matches!(head, Value::Atom { quoted: true, .. }) {
+        return Ok(None);
+    }
+    head.text().map(Some)
+}
+
 impl Config<'_> {
     pub fn field(&self, name: &str) -> std::result::Result<Option<&[Value<'_>]>, FieldError> {
         let mut found = None;
         for form in &self.forms {
             let values = form.list()?;
-            if values.first().ok_or(FieldError::ExpectedScalar)?.text()?.eq_ignore_ascii_case(name) {
+            if property_symbol(values)?.is_some_and(|symbol| symbol.eq_ignore_ascii_case(name)) {
                 if found.is_some() {
                     return Err(FieldError::Duplicate);
                 }
@@ -352,6 +361,7 @@ impl<'a> Parser<'a, '_> {
     }
     fn quoted(&mut self, require_quote: bool) -> ReadResult<Vec<u8>> {
         let mut output = Vec::new();
+        let mut retain = true;
         loop {
             self.tick()?;
             let Some(&byte) = self.bytes.get(self.at) else {
@@ -390,7 +400,14 @@ impl<'a> Parser<'a, '_> {
                 }
                 byte => byte,
             };
-            self.budget.retain(&mut output, byte)?;
+            // Legacy typed text ends at the first decoded NUL. Still
+            // scan every escape for errors and cancellation.
+            if !require_quote && byte == 0 {
+                retain = false;
+            }
+            if retain {
+                self.budget.retain(&mut output, byte)?;
+            }
         }
     }
     fn value(&mut self, depth: usize) -> ReadResult<Value<'a>> {
@@ -521,7 +538,7 @@ fn direction(config: &Config<'_>, keep: &dyn Fn() -> bool) -> ReadResult<(Direct
             return Err(Failure::Cancelled);
         }
         let values = form.list()?;
-        let name = values.first().ok_or(FieldError::ExpectedScalar)?.text()?;
+        let Some(name) = property_symbol(values)? else { continue };
         if !name.eq_ignore_ascii_case("base-direction") && !name.eq_ignore_ascii_case("base-dir-auto") {
             continue;
         }
@@ -718,18 +735,8 @@ pub fn gdyntext<'a>(
         let content = fields.first().copied().ok_or(Failure::Stop(StopReason::Malformed))?;
         let before = budget.retained_left;
         let mut parser = Parser { bytes: content, source_offset: 0, at: 0, checked_at: 0, nodes: 0, limits, budget, keep_going };
-        let mut decoded = parser.quoted(false)?;
-        for (index, byte) in decoded.iter().enumerate() {
-            if index.is_multiple_of(256) {
-                parser.check()?;
-            }
-            if *byte == 0 {
-                // Keep the allocated bytes charged: only the typed value ends
-                // here, while raw/lexical fields and their spans remain complete.
-                decoded.truncate(index);
-                break;
-            }
-        }
+        let decoded = parser.quoted(false)?;
+        parser.check()?;
         let decoded_storage = before - parser.budget.retained_left;
         let (text, encoding) = match String::from_utf8(decoded) {
             Ok(text) => (text, LegacyEncoding::Utf8),

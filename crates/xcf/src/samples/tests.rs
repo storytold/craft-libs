@@ -18,6 +18,7 @@ fn f32_source_tile(data: &[u8], order: SampleOrder) -> SourceTile<'_> {
             sample_order: order,
             transfer_is_assumed: false,
         },
+        origin: TileOrigin::Stored,
         data,
     }
 }
@@ -356,35 +357,26 @@ fn historical_mask_question_preserves_the_metadata_for_an_explicit_retry() {
 }
 
 #[test]
-fn saved_selection_must_match_canvas_before_any_callback() {
-    let mut source = Source::gray(150, 1, vec![10]);
-    source.channel = Some(vec![128]);
-    let mut bytes = source.write();
-    // Keep the channel record and its hierarchy mutually consistent at 1x1;
-    // only the independently framed canvas changes to 2x2.
-    let image_start = 14;
-    bytes[image_start..image_start + 4].copy_from_slice(&2u32.to_be_bytes());
-    bytes[image_start + 4..image_start + 8].copy_from_slice(&2u32.to_be_bytes());
-    let reader = Xcf::parse(&bytes).unwrap();
-    let mut budget = 1;
-    let error =
-        reader.visit_channel_tiles(0, SampleOptions::default(), &mut budget, GO, |_| panic!("invalid selection cannot publish samples")).unwrap_err();
-    assert!(error.to_string().contains("selection dimensions"));
-    assert_eq!(budget, 1);
-    // An ordinary auxiliary channel need not cover the canvas.
-    let ptr = reader.channels[0];
-    drop(reader);
-    let prop = ptr + 8 + 4 + "Selection".len() + 1;
-    bytes[prop..prop + 4].copy_from_slice(&3u32.to_be_bytes()); // Active channel, not selection.
-    let reader = Xcf::parse(&bytes).unwrap();
-    let (channel, drawable) = reader
-        .visit_channel_tiles(0, SampleOptions::default(), &mut budget, GO, |tile| {
-            assert_eq!(tile.sample(0)?, SourceSample::U8(128));
+fn every_saved_channel_must_match_canvas_before_any_callback() {
+    for selection in [true, false] {
+        let mut source = Source::gray(150, 1, vec![10]);
+        source.channel = Some(vec![128]);
+        source.channel_selection = selection;
+        let mut bytes = source.write();
+        // The record and hierarchy both declare 1x1; only the canvas is 2x2.
+        bytes[14..18].copy_from_slice(&2u32.to_be_bytes());
+        bytes[18..22].copy_from_slice(&2u32.to_be_bytes());
+        let reader = Xcf::parse(&bytes).unwrap();
+        let mut budget = 1;
+        let mut delivered = false;
+        let result = reader.visit_channel_tiles(0, SampleOptions::default(), &mut budget, GO, |_| {
+            delivered = true;
             Ok(())
-        })
-        .unwrap();
-    assert!(!channel.selection);
-    assert_eq!((drawable.width, drawable.height), (1, 1));
+        });
+        assert!(result.unwrap_err().to_string().contains("dimensions do not match the canvas"));
+        assert!(!delivered);
+        assert_eq!(budget, 1);
+    }
 }
 
 #[test]
@@ -487,8 +479,18 @@ fn opaque_rgb_and_indexed_source_components_are_not_synthesized_or_expanded() {
 
 #[test]
 fn zero_first_tile_delivers_bounded_zero_source_tiles_without_following_later_bytes() {
-    let mut source = Source::gray(150, 1, vec![7; 65]);
+    let mut source = Source::gray(150, 1, vec![0; 65]);
     source.width = 65;
+    let stored = source.write();
+    Xcf::parse(&stored)
+        .unwrap()
+        .visit_layer_tiles(0, SampleOptions::default(), &mut 65, GO, |tile| {
+            assert_eq!(tile.origin, TileOrigin::Stored);
+            assert!(tile.data.iter().all(|v| *v == 0));
+            Ok(())
+        })
+        .unwrap();
+    source.data.fill(7);
     let mut bytes = source.write();
     let parsed = Xcf::parse(&bytes).unwrap();
     let mut hierarchy = parsed.c.at(parsed.image.layers[0].hierarchy);
@@ -501,6 +503,7 @@ fn zero_first_tile_delivers_bounded_zero_source_tiles_without_following_later_by
     let mut seen = Vec::new();
     reader
         .visit_layer_tiles(0, SampleOptions::default(), &mut budget, GO, |tile| {
+            assert_eq!(tile.origin, TileOrigin::SynthesizedZero);
             assert!(tile.data.iter().all(|v| *v == 0));
             seen.push((tile.x, tile.width, tile.data.len()));
             Ok(())
@@ -1912,11 +1915,15 @@ mod selection_roles;
 
 #[test]
 fn mask_transfer_requires_a_disjoint_addressable_hierarchy_and_a_complete_tail() {
-    for placement in ["forward", "backward", "overlap", "eof", "no-tail"] {
+    for placement in ["forward", "backward", "overlap", "eof", "no-tail", "wrong-width", "wrong-bpp"] {
         let mut source = Source::gray(650, 4, [0.25f32, 0.75].into_iter().flat_map(f32::to_be_bytes).collect());
         source.kind = 3;
         source.channels = 2;
         source.floating = true;
+        let extent = if placement == "overlap" { 4 } else { 1 };
+        source.width = extent;
+        source.height = extent;
+        source.data = source.data.repeat((extent * extent) as usize);
         let mut file = W { out: source.write(), wide: true };
         let reader = Xcf::parse(&file.out).unwrap();
         let layer = reader.layer_sources[0];
@@ -1941,14 +1948,14 @@ fn mask_transfer_requires_a_disjoint_addressable_hierarchy_and_a_complete_tail()
             hierarchy(&mut file, 1, 1, 4, &0f32.to_be_bytes(), Compression::None)
         } else {
             // Reserve a prefix for a fixed header that would cross the mask start.
-            file.u32(1);
+            file.u32(extent);
             file.out.len() - 4
         };
         let mask = file.out.len();
         file.patch(target_slot, mask);
         file.patch(mask_slot, mask);
-        file.u32(1);
-        file.u32(1);
+        file.u32(extent);
+        file.u32(extent);
         file.u32(0);
         file.end();
         let hierarchy_slot = file.slot();
@@ -1958,13 +1965,15 @@ fn mask_transfer_requires_a_disjoint_addressable_hierarchy_and_a_complete_tail()
         let hierarchy = match placement {
             "backward" | "overlap" => backward,
             "eof" => file.out.len(),
+            "wrong-width" => hierarchy(&mut file, 2, 1, 4, &[0; 8], Compression::None),
+            "wrong-bpp" => hierarchy(&mut file, 1, 1, 1, &[0], Compression::None),
             _ => hierarchy(&mut file, 1, 1, 4, &0f32.to_be_bytes(), Compression::None),
         };
         let confirmed = matches!(placement, "forward" | "backward");
         file.patch(hierarchy_slot, hierarchy);
         let reader = Xcf::parse(&file.out).unwrap();
         let info = reader
-            .visit_layer_tiles(0, SampleOptions::default(), &mut 8, GO, |tile| {
+            .visit_layer_tiles(0, SampleOptions::default(), &mut (source.data.len()), GO, |tile| {
                 assert_eq!(tile.sample(0)?, SourceSample::F32(0.25));
                 Ok(())
             })
@@ -1972,12 +1981,18 @@ fn mask_transfer_requires_a_disjoint_addressable_hierarchy_and_a_complete_tail()
             .unwrap();
         assert_eq!(info.transfer_is_assumed, !confirmed, "{placement}");
         assert_eq!(info.precision.transfer, if confirmed { Transfer::Linear } else { Transfer::Nonlinear });
-        let visit = reader.visit_layer_mask_tiles(0, SampleOptions::default(), &mut 4, GO, |tile| {
+        let visit = reader.visit_layer_mask_tiles(0, SampleOptions::default(), &mut ((extent * extent * 4) as usize), GO, |tile| {
             assert_eq!(tile.sample(0)?, SourceSample::F32(0.0));
             Ok(())
         });
         if confirmed {
             assert!(visit.unwrap().is_some());
+            let owner = &reader.image.layers[0];
+            assert!(reader.confirm_mask_record(owner, GO).is_ok());
+            let mut overlapping_owner = owner.clone();
+            overlapping_owner.source_record = hierarchy..hierarchy + 20;
+            assert!(matches!(reader.confirm_mask_record(&overlapping_owner, GO),
+                Err(Error::Invalid(message)) if message.contains("owner record")));
         } else {
             assert!(visit.is_err(), "{placement}");
         }
@@ -2120,4 +2135,54 @@ fn layer_mask_pixels_exclude_the_owner_record_but_allow_adjacent_tiles() {
             }
         }
     }
+}
+
+#[test]
+fn raw_tile_suffix_does_not_define_framing_for_the_next_primary_tile() {
+    let version = 11;
+    let mut source = Source::gray(150, 1, vec![0]);
+    source.version = version;
+    let mut file = W { out: source.write(), wide: true };
+    let hierarchy = file.out.len();
+    for word in [128, 1, 1] {
+        file.u32(word);
+    }
+    let level_slot = file.slot();
+    let dummy_slot = file.slot();
+    file.ptr(0);
+    let level = file.out.len();
+    file.patch(level_slot, level);
+    file.u32(128);
+    file.u32(1);
+    let first_slot = file.slot();
+    let second_slot = file.slot();
+    file.ptr(0);
+    let first = file.out.len();
+    file.patch(first_slot, first);
+    file.patch(second_slot, first + 64);
+    file.patch(dummy_slot, first + 60);
+    let mut expected = [33u8; 128];
+    expected[60..64].copy_from_slice(&64u32.to_be_bytes());
+    expected[64..72].fill(0);
+    file.out.extend(expected);
+    let reader = Xcf::parse(&file.out).unwrap();
+    let legacy = reader.hierarchy(hierarchy, 1, false, &mut 512, GO).unwrap();
+    assert_eq!(legacy.data, expected.map(|v| f32::from(v) / 255.0));
+    let target = VisitTarget {
+        pointer: hierarchy,
+        channels: 1,
+        indexed: false,
+        dimensions: Some((128, 1)),
+        coverage: false,
+        transfer_is_assumed: false,
+        excluded_source: &[],
+    };
+    let mut delivered = Vec::new();
+    reader
+        .visit_hierarchy(target, SampleOptions::default(), &mut 128, GO, |tile| {
+            delivered.extend_from_slice(tile.data);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(delivered, expected);
 }

@@ -395,7 +395,7 @@ pub struct Guide {
 }
 
 /// A layer structure, with its properties as GIMP wrote them.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Layer {
     /// The size its pixels are declared to have.
     pub width: u32,
@@ -459,6 +459,74 @@ pub struct Layer {
     mask: usize,
     // Original pointer-list position; optional effect inventory does not rescan properties.
     effect_source: usize,
+}
+
+impl PartialEq for Layer {
+    fn eq(&self, other: &Self) -> bool {
+        // Source framing protects reads and does not describe the layer value.
+        let Self {
+            width,
+            height,
+            layer_type,
+            name,
+            floating_selection,
+            floating_target,
+            opacity,
+            mode,
+            visible,
+            lock_alpha,
+            lock_content,
+            lock_position,
+            apply_mask,
+            x,
+            y,
+            text,
+            vector,
+            link,
+            group,
+            expanded,
+            item_path,
+            color_tag,
+            composite_mode,
+            composite_space,
+            blend_space,
+            clipped,
+            effects,
+            hierarchy,
+            mask,
+            source_record: _,
+            effect_source: _,
+        } = self;
+        *width == other.width
+            && *height == other.height
+            && *layer_type == other.layer_type
+            && *name == other.name
+            && *floating_selection == other.floating_selection
+            && *floating_target == other.floating_target
+            && *opacity == other.opacity
+            && *mode == other.mode
+            && *visible == other.visible
+            && *lock_alpha == other.lock_alpha
+            && *lock_content == other.lock_content
+            && *lock_position == other.lock_position
+            && *apply_mask == other.apply_mask
+            && *x == other.x
+            && *y == other.y
+            && *text == other.text
+            && *vector == other.vector
+            && *link == other.link
+            && *group == other.group
+            && *expanded == other.expanded
+            && *item_path == other.item_path
+            && *color_tag == other.color_tag
+            && *composite_mode == other.composite_mode
+            && *composite_space == other.composite_space
+            && *blend_space == other.blend_space
+            && *clipped == other.clipped
+            && *effects == other.effects
+            && *hierarchy == other.hierarchy
+            && *mask == other.mask
+    }
 }
 
 impl Layer {
@@ -773,7 +841,11 @@ impl<'a> Xcf<'a> {
         budget.cancel_safe(|budget| {
             let retained = budget.retained_remaining();
             let properties = self.image_properties(
-                records::Limits { records: limits.properties, string_bytes: limits.name_bytes, payload_bytes: limits.payload_bytes },
+                records::Limits {
+                    records: limits.properties,
+                    string_bytes: records::Limits::default().string_bytes,
+                    payload_bytes: limits.payload_bytes,
+                },
                 budget,
                 keep_going,
             )?;
@@ -923,7 +995,7 @@ impl<'a> Xcf<'a> {
             }
             let (tx, ty) = (i % across, i / across);
             let (tw, th) = ((w as usize - tx * side).min(side), (h as usize - ty * side).min(side));
-            let input = self.tile_input(&head, at, tiles.get(i + 1).copied(), tw * th * bpp, excluded)?;
+            let input = self.tile_input(&head, at, tiles.get(i + 1).copied(), excluded)?;
             let raw = tiles::decode(input, self.image.compression, bpp, tw * th)?;
             for (py, row) in raw.chunks_exact(tw * bpp).enumerate() {
                 let start = (ty * side + py) * stride + tx * side * channels;

@@ -372,3 +372,36 @@ fn direction_scan_cancels_after_parse_and_refunds_discarded_storage() {
     let retry = gimp(raw.as_bytes(), 0, Limits::default(), &mut budget, &|| true).unwrap();
     assert_eq!(retry.records[0].text(), Ok(Some("allocated")));
 }
+
+#[test]
+fn quoted_form_heads_do_not_participate_in_typed_properties() {
+    let raw = br#"("text" "decoy") (TEXT "real") ("base-direction" sideways) (BASE-DIRECTION rtl)"#;
+    let scan = gimp(raw, 0, Limits::default(), &mut Budget::default(), &|| true).unwrap();
+    let record = &scan.records[0];
+    assert_eq!(record.text().unwrap(), Some("real"));
+    assert_eq!(record.base_direction, Some(Direction::Rtl));
+    assert_eq!(record.config().unwrap().forms.len(), 4);
+}
+
+#[test]
+fn legacy_text_does_not_retain_bytes_after_its_escaped_terminator() {
+    let short = super::tests::legacy_bytes("\\351", "iso8859");
+    let mut budget = Budget::default();
+    let before = budget.retained_remaining();
+    let scan = gdyntext(&short, 0, Limits::default(), &mut budget, &|| true).unwrap();
+    assert_eq!(scan.records[0].text().unwrap(), Some("é"));
+    let needed = before - budget.retained_remaining();
+
+    let lexical = format!("\\351\\000{}", "x".repeat(8192));
+    let long = super::tests::legacy_bytes(&lexical, "iso8859");
+    let mut budget = Budget::new(1 << 20, needed);
+    let scan = gdyntext(&long, 0, Limits::default(), &mut budget, &|| true).unwrap();
+    assert_eq!(scan.records[0].text().unwrap(), Some("é"));
+    assert_eq!(budget.retained_remaining(), 0);
+    assert_eq!(scan.records[0].legacy_field_bytes(0), Some(lexical.as_bytes()));
+
+    let invalid = super::tests::legacy_bytes("\\351\\000suffix\\", "iso8859");
+    let scan = gdyntext(&invalid, 0, Limits::default(), &mut Budget::default(), &|| true).unwrap();
+    assert!(scan.records.is_empty());
+    assert!(scan.stopped.is_some());
+}
