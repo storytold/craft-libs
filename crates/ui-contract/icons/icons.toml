@@ -2375,3 +2375,8 @@ phosphor = "cylinder"
 name = "pen"
 directional = false
 phosphor = "pen"
+
+[[icon]]
+name = "graph"
+directional = false
+phosphor = "graph"
