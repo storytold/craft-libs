@@ -14,6 +14,8 @@ path = "src/lib.rs"
 [[bin]]
 name = "craft"
 path = "src/main.rs"
+# The `craft` facade library documents to `doc/craft/`; the binary must not overwrite it.
+doc = false
 
 [package.metadata.craft]
 # `craft new` points a new plug-in at the SDK of the checkout this tool was built from.
