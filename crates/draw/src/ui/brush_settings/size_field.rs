@@ -78,10 +78,15 @@ impl<'a> BrushSizeField<'a> {
         };
         // A single-size brush has no logarithmic span, even though the row is disabled.
         let scale = if max > 1.0 { scale.unwrap_or(SliderScale::Log) } else { SliderScale::Linear };
-        // The field's own pixel reader, which also takes the number a typed entry starts with ("12abc" is 12).
-        let reader = Env::of(ui).units().reader(Some(UnitKind::Pixels));
+        // The field's own pixel reader, which also takes the number a typed entry starts with ("12abc" is 12). A
+        // length in a unit the field does not take ("3 mm") is refused, not read as that many pixels.
+        let units = Env::of(ui).units();
+        let reader = units.reader(Some(UnitKind::Pixels));
         let prefixes = reader.clone();
-        let codec = NumberCodec::new(reader, 0).or_parse(move |text| leading_number(text, &prefixes));
+        let codec = NumberCodec::new(reader, 0).or_parse(move |text| {
+            let other_unit = units.document_reader(UnitKind::Pixels, 1.0, 72.0, 72.0).read(text, None).is_ok();
+            if other_unit { None } else { leading_number(text, &prefixes) }
+        });
         let field =
             SliderField::new(label, diameter, 1.0..=max).scale(scale).step(1.0).truncate_typed().unit_kind(UnitKind::Pixels).number_codec(codec);
         // A size-limited but available brush still shows its value while disabled.

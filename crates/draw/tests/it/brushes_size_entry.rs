@@ -110,6 +110,17 @@ fn brushes_size_a_number_start_too_long_to_read_is_refused_whole() {
 }
 
 #[trial]
+fn brushes_size_a_length_in_another_unit_is_refused_not_read_as_pixels() {
+    for typed in ["3 mm", "2in", "12 pt"] {
+        let (mut fixture, host) = fixture(false);
+        enter(&mut fixture, typed);
+        let host = host.borrow();
+        assert_eq!(host.rejected, 1, "{typed}");
+        assert_eq!(host.diameter, 45.0, "{typed}: the size stays");
+    }
+}
+
+#[trial]
 fn brushes_size_valid_and_leading_number_entries_are_not_reported() {
     for (typed, kept) in [("120", 120.0), ("5000", 5000.0), ("12abc", 12.0), ("1,234abc", 1234.0)] {
         let (mut fixture, host) = fixture(false);
