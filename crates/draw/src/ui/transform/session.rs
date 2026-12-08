@@ -173,6 +173,23 @@ struct TransformDraft<W> {
     warp: Option<W>,
 }
 
+fn same_preset_box(state: &BoxState, rested: &BoxState) -> bool {
+    if state.pivot != rested.pivot {
+        return false;
+    }
+    // Rotation and the projective scale operate in document coordinates. Allow roundoff at that
+    // magnitude, capped relative to the shortest edge so a far-away narrow box can still change.
+    let magnitude = rested.quad.iter().chain([&rested.pivot]).map(|p| p.x.abs().max(p.y.abs())).fold(0.0, f64::max);
+    let shortest_edge = (0..4).map(|i| rested.quad[i].distance(rested.quad[(i + 1) % 4])).fold(f64::INFINITY, f64::min);
+    let tolerance = (16.0 * f64::EPSILON * magnitude).min(1e-8 * shortest_edge);
+    tolerance.is_finite()
+        && state
+            .quad
+            .iter()
+            .zip(rested.quad)
+            .all(|(corner, rested)| (corner.x - rested.x).abs() <= tolerance && (corner.y - rested.y).abs() <= tolerance)
+}
+
 /// The draft of one Free Transform: the source frame, the box and its V skew, the app's warp in
 /// the Warp phase, the mode and interpolation, and the session's undo steps.
 ///
@@ -468,7 +485,9 @@ impl<W: TransformWarp> TransformSession<W> {
             self.record_rest();
             self.grouped_presets = true;
         }
-        self.draft.state = state;
+        // Repeated presets can leave roundoff at the starting corners. Restore the original bits
+        // so a completed no-op leaves the existing Redo branch available.
+        self.draft.state = if same_preset_box(&state, &self.rested.state) { self.rested.state } else { state };
         self.changed = self.draft != self.rested;
         self.revision += 1;
     }

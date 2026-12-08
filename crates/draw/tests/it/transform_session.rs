@@ -344,3 +344,40 @@ fn a_grouped_preset_run_returning_to_its_start_creates_no_step() {
     assert!(s.redo());
     assert_eq!(*s.state(), start.moved(doc(8.0, 0.0)));
 }
+
+#[trial]
+fn four_grouped_quarter_turns_restore_the_exact_box_and_keep_the_redo_branch() {
+    let mut s = TransformSession::<()>::new(Rect::new(0.0, 0.0, 200.0, 100.0));
+    let start = *s.state();
+    let moved = start.moved(doc(8.0, 0.0));
+    s.apply(TransformEdit::Box(set(moved)), 0.0);
+    s.settle(0.0, false);
+    assert!(s.undo() && s.can_redo());
+
+    for time in [1.0, 2.0, 3.0] {
+        s.apply_grouped_preset(TransformPreset::Rotate90Clockwise);
+        s.settle(time, false);
+        assert_ne!(*s.state(), start);
+        assert!(s.can_undo() && !s.can_redo());
+    }
+    s.apply_grouped_preset(TransformPreset::Rotate90Clockwise);
+    s.settle(4.0, false);
+
+    assert_eq!(*s.state(), start);
+    assert!(!s.can_undo() && s.can_redo());
+    assert!(s.redo());
+    assert_eq!(*s.state(), moved);
+}
+
+#[trial]
+fn grouped_quarter_turn_keeps_a_real_change_on_a_small_translated_box() {
+    let x = 1e15;
+    let mut s = TransformSession::<()>::new(Rect::new(x, 0.0, x + 0.5, 1.0));
+    let start = *s.state();
+    s.apply_grouped_preset(TransformPreset::Rotate90Clockwise);
+    s.settle(1.0, false);
+
+    assert_ne!(*s.state(), start);
+    assert!(s.can_undo() && s.undo());
+    assert_eq!(*s.state(), start);
+}
