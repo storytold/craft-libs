@@ -14,6 +14,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   frame's content cell is a plain white placeholder, and a filled one carries `LayerInfo::thumb_badge`. A frame
   targeted as a whole is marked on its shape cell (storytold/photocraft#20356).
 
+### craft-ui-widgets: document tabs that shrink before they overflow
+
+- New `DocumentTabLook::Fitting`: the default look's tabs, fitted as PhotoCraft asks. Titles stay whole while they
+  fit; short of room the widest tabs shrink first, the shown tab keeping its width, each title cut at its end with an
+  ellipsis and a modified tab's `*` kept after it. A tab shrinks no further than its title's first ten letters and the
+  ellipsis; then the last tabs go to the overflow menu, and the first of them peeks out, cut off, before the overflow
+  button, where a click shows it. `TabKind::peeks_in` says whether a strip does this. The other looks are unchanged.
+
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,

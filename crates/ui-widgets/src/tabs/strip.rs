@@ -30,7 +30,7 @@ use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
-use craft_behavior::fit::{FitItem, fit_items};
+use craft_behavior::fit::{FitItem, TabFit, fit_items};
 use craft_behavior::{
     Flow, HitLevel, HitPriority, IconId, Insets, ItemLayout, ItemSource, Metrics, NavShape, PartKey, PressPhase, ScrollPos, Selection,
     SelectionChange, Sense,
@@ -51,6 +51,17 @@ const ENDS: &str = "ends";
 /// One contextual tab fading out: `GHOST.at(position among the tabs fading out)`, a part with no sense that its face
 /// is painted on.
 const GHOST: PartKey = PartKey::new("ghost");
+
+/// The hidden tab that peeks out before the overflow button ([`DocumentTabLook::Fitting`](super::DocumentTabLook)):
+/// the part of it in sight, which a click shows.
+const PEEK: PartKey = PartKey::new("peek");
+
+/// The whole of the tab that peeks out, its title uncut: a part with no sense that its face is painted on, cut to
+/// `PEEK`.
+const PEEK_FACE: PartKey = PartKey::new("peek-face");
+
+/// Why the tab that peeks out takes no focus: the overflow menu lists it.
+const PEEK_REASON: &str = "Alt+Down opens the overflow menu, which lists the tab that peeks out";
 
 /// A tab dragged away from every strip and released: the tabs the drag carried and where the pointer was. A tool rail
 /// reports a group torn off a flyout as one too, its slot as both `keys` and `grabbed`.
@@ -196,6 +207,22 @@ struct Report {
     /// The slot (distance from the start edge and width) of each contextual tab fading out, in the order
     /// `StyleCx::exiting` lists them; `None` for one that has no room in the row.
     ghosts: Vec<Option<(f32, f32)>>,
+    /// The hidden tab that peeks out between the shown tabs and the overflow button, where the strip's look has one.
+    peek: Option<Peek>,
+}
+
+/// A hidden tab that peeks out after the shown tabs, cut off by the overflow button.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Peek {
+    /// The tab's position in the source.
+    index: usize,
+    /// Its distance from the start edge.
+    start: f32,
+    /// The width of it in sight, up to the overflow button.
+    width: f32,
+    /// Its whole width, its title uncut, and at least a button's width past the overflow button, so it always shows
+    /// cut off.
+    extent: f32,
 }
 
 /// The room a contextual tab fading out keeps in the fit until its exit ends: the slot's place among the tabs
@@ -256,6 +283,8 @@ struct Fitting {
     ghosts: Vec<Reserved>,
     /// How many contextual tabs are fading out, those without a slot included.
     departed: usize,
+    /// Overflowing, the first hidden tab peeks out before the overflow button ([`TabKind::peeks_in`]).
+    peeks: bool,
 }
 
 /// The item layout of a tab strip: the tabs in one row, each as wide as it measures itself, fitted to the width by
@@ -341,14 +370,16 @@ impl StripLayout {
     /// Places the tabs the fit keeps from the start edge; the others are not listed as visible, so they are not built.
     /// The end items take their room at the end edge first, and the tabs fit in what is left. The overflow button is
     /// as wide as the row is high. A contextual tab fading out takes part in the fit at the place it left, as a tab
-    /// of its width, so the row holds still until its exit ends.
+    /// of its width, so the row holds still until its exit ends. Where the strip peeks, overflowing tabs keep room
+    /// before the button for half the narrowest a tab becomes (at least the button's width), where the first hidden
+    /// tab after the shown ones peeks out, or the first hidden tab when none follows them.
     fn refit(&mut self) {
         let count = self.ideal.len();
         let (ends_room, ends) = self.fit_ends();
         let StripLayout { ideal, min, width, height, tab_gap, even, fitting, shown, left, wide, report, measuring, .. } = self;
         let tab_gap = *tab_gap;
         let widest = if *even { ideal.iter().copied().fold(0.0, f32::max) } else { 0.0 };
-        let Fitting { selected, mode, align, kept, ghosts, departed, .. } = &*fitting;
+        let Fitting { selected, mode, align, kept, ghosts, departed, peeks, .. } = &*fitting;
         let mut lane = Vec::with_capacity(count + ghosts.len());
         for at in 0..=count {
             lane.extend(ghosts.iter().enumerate().filter(|(_, ghost)| ghost.before == at).map(|(k, _)| Lane::Ghost(k)));
@@ -376,7 +407,14 @@ impl StripLayout {
         let selected = lane.iter().position(|place| matches!(*place, Lane::Tab(at) if at == *selected)).unwrap_or(usize::MAX);
         let minimum = min.iter().copied().fold(0.0, f32::max);
         let available = (*width - ends_room).max(0.0) + tab_gap;
-        let mut fit = mode.fit(&padded, selected, &held, available, minimum + tab_gap, *height);
+        let peek_room = if *peeks { (minimum / 2.0).max(*height) } else { 0.0 };
+        let mut fit = mode.fit(&padded, selected, &held, available, minimum + tab_gap, *height + peek_room);
+        // The shown tab's whole title comes before the peek: where the peek's room would cut it, the peek takes only
+        // what is left.
+        let cut = |fit: &TabFit| fit.shown.iter().any(|&(at, extent)| at == selected && padded.get(at).is_some_and(|&whole| extent + 0.5 < whole));
+        if peek_room > 0.0 && cut(&fit) {
+            fit = mode.fit(&padded, selected, &held, available, minimum + tab_gap, *height);
+        }
         if let Some(first) = fitting.first
             && !fit.overflow.is_empty()
             && ghosts.is_empty()
@@ -435,9 +473,24 @@ impl StripLayout {
                 _ => None,
             })
             .collect();
+        let button = fit.overflow_width.min(*height);
+        let peek = if *peeks {
+            let last = placed.iter().map(|&(index, ..)| index).max();
+            let index = hidden.iter().copied().find(|&index| last.is_some_and(|last| index > last)).or_else(|| hidden.first().copied());
+            let start = if placed.is_empty() { tabs_start } else { at + tab_gap };
+            let room = *width - ends_room - button - start;
+            index.filter(|_| room > 0.5).map(|index| Peek {
+                index,
+                start,
+                width: room,
+                extent: ideal.get(index).copied().unwrap_or(0.0).max(room + *height),
+            })
+        } else {
+            None
+        };
         if !*measuring {
             *report.lock().unwrap_or_else(PoisonError::into_inner) =
-                Report { hidden, tabs_start, tabs_end: at, overflow: fit.overflow_width, placed, ends, ends_room, ghosts: slots };
+                Report { hidden, tabs_start, tabs_end: at, overflow: button, placed, ends, ends_room, ghosts: slots, peek };
         }
     }
 }
@@ -600,9 +653,10 @@ impl<K> TabEntryKeys<'_, K> {
 /// asks for the tab's context menu.
 ///
 /// The `kind` picks the rules: document and text tabs keep whole titles and send the rest to an overflow menu of
-/// every tab; panel tabs shrink before they overflow and the menu lists the hidden ones. The shown tab is always
-/// visible. A tab dragged out of the strip and released where no other strip, dock or drop target takes it is
-/// reported as `torn_off`.
+/// every tab; panel tabs shrink before they overflow and the menu lists the hidden ones; document tabs under
+/// [`DocumentTabLook::Fitting`](super::DocumentTabLook::Fitting) shrink before they overflow, and the first hidden tab
+/// peeks out before the overflow button. The shown tab is always visible. A tab dragged out of the strip and released
+/// where no other strip, dock or drop target takes it is reported as `torn_off`.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(collection, overlay, probe(TabStrip<'static, usize>))]
 pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> {
@@ -878,14 +932,15 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         self.report.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// The part of the row no tab, no overflow button and no end item takes, in screen space.
+    /// The part of the row no tab, no tab that peeks out, no overflow button and no end item takes, in screen space.
     fn empty_room(&self, content: Rect, rtl: bool) -> Rect {
         let report = self.report();
         // Tabs packed to the end leave their room before them.
         if report.tabs_start > 0.0 {
             return Flow::new(content, rtl).take_start(report.tabs_start).0;
         }
-        let rest = Flow::new(content, rtl).take_end(report.ends_room).1.take_start(report.tabs_end).1;
+        let taken = report.peek.map_or(report.tabs_end, |peek| peek.start + peek.width);
+        let rest = Flow::new(content, rtl).take_end(report.ends_room).1.take_start(taken).1;
         let rest = match (report.overflow > 0.0, self.kind.overflow_place()) {
             (false, _) => rest,
             (true, OverflowPlace::StripEnd) => rest.take_end(report.overflow).1,
@@ -1085,6 +1140,20 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
                 let _ = cx.part(GHOST.at(at as u64), flow.span(start, width));
             }
         }
+        // The tab that peeks out is no tab of the row: its face is painted whole and cut to the part in sight, and a
+        // click on that part shows it. The keyboard reaches it through the overflow menu.
+        if let Some(peek) = report.peek {
+            let name = self.texts.borrow().get(peek.index).map(|(_, text)| text.clone()).unwrap_or_default();
+            let _ = cx.part(PEEK_FACE, flow.span(peek.start, peek.extent));
+            let _ = cx
+                .part(PEEK, flow.span(peek.start, peek.width))
+                .sense(Sense::CLICK)
+                .priority(HitPriority::new(HitLevel::Edge, 0))
+                .over()
+                .exact_hit()
+                .tooltip(name)
+                .pointer_only(PEEK_REASON);
+        }
     }
 
     /// A drag or a double click that starts on the empty room is reported; a drag of this strip's tabs that no target
@@ -1108,6 +1177,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             {
                 cx.fire(command.clone(), source);
             }
+        }
+        if let Some(peek) = self.report().peek
+            && cx.part_activated(PEEK).is_some()
+        {
+            self.picked = self.texts.borrow().get(peek.index).map(|(key, _)| key.clone());
         }
         self.track_leaving(cx);
         self.follow_shown(cx);
@@ -1171,13 +1245,19 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
         }
     }
 
-    /// The overflow button and each end item are buttons named by their labels and announce the menus they open.
+    /// The overflow button and each end item are buttons named by their labels and announce the menus they open; the
+    /// tab that peeks out is a button named by its tab's name.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if self.more.is_some() {
             let node = access.node(OVERFLOW, Role::BUTTON);
             node.name = Name::Text(cx.words::<StripWords>().more.as_str().to_owned());
             node.automation_key("more");
             node.has_popup(PopupKind::Menu);
+        }
+        if let Some(peek) = self.report().peek
+            && let Some((_, text)) = self.texts.borrow().get(peek.index)
+        {
+            access.node(PEEK, Role::BUTTON).name = Name::Text(text.clone());
         }
         for slot in self.report().ends {
             let Some(end) = self.trailing.get(slot.item) else { continue };
@@ -1189,7 +1269,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
         }
     }
 
-    /// The end items' faces, the sliding underline of a ribbon strip, the tabs fading out, and the overflow button.
+    /// The end items' faces, the sliding underline of a ribbon strip, the tabs fading out, the tab that peeks out, and
+    /// the overflow button.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let report = self.report();
         for slot in &report.ends {
@@ -1201,6 +1282,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             self.paint_underline(ui, cx, &report);
         }
         self.paint_ghosts(ui, &report);
+        if let Some(peek) = report.peek
+            && let Some((_, text)) = self.texts.borrow().get(peek.index)
+        {
+            let tab = Collection::dress(self, Tab::new(text.clone()).closable(false), &RowState::default());
+            let sight = Flow::new(cx.core.content_rect, cx.flow.is_rtl()).span(peek.start, peek.width);
+            ui.clipped(sight, |ui| ui.face_faded(PEEK_FACE, tab, 1.0));
+        }
         if self.more.is_some() {
             ui.face(OVERFLOW, IconButton::new(IconId::new("more")).label(cx.words::<StripWords>().more.clone()));
         }
@@ -1308,6 +1396,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
             gap: cx.tokens.space.gap.inline,
             ghosts,
             departed,
+            peeks: self.kind.peeks_in(look),
         };
         let gap = tab_gap(self.kind, self.width, look, cx.tokens);
         let measuring = crate::runtime::measure::active(cx.frame_ctx());

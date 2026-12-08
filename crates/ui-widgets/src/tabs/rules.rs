@@ -24,6 +24,14 @@ pub enum DocumentTabLook {
     /// divider, the shown tab's label in the text colour and underlined, a tab under the pointer in the text colour,
     /// as a panel tab in [`PanelTabLook::Underline`] is.
     Underline,
+    /// PhotoCraft's tabs: [`Whole`](Self::Whole)'s look, with tabs that shrink before they overflow. Whole titles while
+    /// they fit; short of room the widest tabs shrink first, the shown tab keeping its width, each title cut at its
+    /// end with an ellipsis, so the name before its view (" @ 50% (Layer 1, RGB/8)") stays longest, and a modified
+    /// tab's `*` stays after the cut title. A tab shrinks no further than its title's first letters and the ellipsis;
+    /// then the last tabs go to the overflow menu, and the first of them peeks out between the shown tabs and the
+    /// overflow button, cut off, as a sign that more tabs are there: a click on it shows it, as a pick from the menu
+    /// does.
+    Fitting,
 }
 
 /// The kind of tab that shows a dialog's row of categories app-wide (a tabbed form dialog's pages). An app sets it
@@ -152,7 +160,8 @@ impl PanelTabLook {
 #[non_exhaustive]
 pub enum TabKind {
     /// Document tabs: whole titles, a close button on every closable tab, every document in the overflow menu. An app
-    /// may give them PdfCraft's look ([`DocumentTabLook::Shrinking`]).
+    /// may give them PdfCraft's look ([`DocumentTabLook::Shrinking`]) or tabs that shrink before they overflow
+    /// ([`DocumentTabLook::Fitting`]).
     #[default]
     Document,
     /// Panel tabs: tabs shrink to their first letters before they overflow, only the hidden tabs in the overflow menu,
@@ -269,9 +278,22 @@ impl TabKind {
     }
 
     /// How tab widths are fitted under the app's document tab look: [`DocumentTabLook::Shrinking`] shrinks document
-    /// tabs as panel tabs do; every other kind and look is [`TabKind::fit_mode`].
+    /// tabs as panel tabs do, [`DocumentTabLook::Fitting`] shrinks them around the shown tab, which keeps its width;
+    /// every other kind and look is [`TabKind::fit_mode`].
     pub fn fit_mode_in(self, look: DocumentTabLook) -> FitMode {
-        if self.shrinks_in(look) { FitMode::Shrink { keep_selected: self.keeps_active_width() } } else { self.fit_mode() }
+        if self.shrinks_in(look) {
+            FitMode::Shrink { keep_selected: self.keeps_active_width() }
+        } else if self.peeks_in(look) {
+            FitMode::Shrink { keep_selected: true }
+        } else {
+            self.fit_mode()
+        }
+    }
+
+    /// Whether these are document tabs under [`DocumentTabLook::Fitting`]: overflowing, the first hidden tab peeks out
+    /// before the overflow button.
+    pub fn peeks_in(self, look: DocumentTabLook) -> bool {
+        self == Self::Document && look == DocumentTabLook::Fitting
     }
 
     /// How tab widths are fitted under the app's document tab look and the strip's panel tab look: panel tabs in a
