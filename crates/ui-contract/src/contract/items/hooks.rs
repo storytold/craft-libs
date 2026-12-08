@@ -290,6 +290,13 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.offset = offset;
         let swallowed = self.scrolls && middle_scroll(cx.core, comp.items(), &mut self.offset);
         self.offset = self.offset.clamp(0.0, self.max_offset(view));
+        // The span of the body below the rows a control in it asked to show in the last pass, taken once, in the real run.
+        if self.scrolls && !self.in_view && !cx.core.memory.is_peek() && !crate::runtime::measure::active(&cx.core.ctx) {
+            let asked = cx.core.memory.session::<TailReveal>(sub(cx.core.id, "tail_reveal")).0.take();
+            if let Some((top, bottom)) = asked {
+                self.revealing = Some(super::Revealing::Tail(top, bottom));
+            }
+        }
         let header_held = self.header_step(cx);
         self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(rect.width()));
         self.open_lead(comp);
@@ -419,7 +426,18 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let known = self.known(comp, false);
         let known_at_read = self.known(comp, true);
         let declared = self.offset;
+        let tail_span = match self.revealing {
+            Some(super::Revealing::Tail(top, bottom)) => Some((top, bottom)),
+            _ => None,
+        };
         let revealed = self.place_reveal(comp, ui, (id, cx.core.env, &base_env), (&mut layout, &known), rect);
+        // The part of the body's span the rows' view now shows goes on to the scroll owner around the collection, as
+        // a descendant's reveal does.
+        if let Some((top, bottom)) = tail_span {
+            let start = rect.min.y + self.tail_top(comp, &ctx, id, &layout) - self.offset as f32;
+            let span = Rect::from_x_y_ranges(rect.x_range(), (start + top)..=(start + bottom));
+            cx.core.reveal = Some(span.intersect(rect));
+        }
         // The parts (the scroll bar's thumb among them) stand at the offset before the reveal moved it: the next pass
         // declares them where the rows now are, and a memoized view around the rows runs it instead of replaying this.
         if self.offset != declared {
@@ -509,6 +527,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // Where the body below the rows starts in an empty collection: under the empty state, as step 5 sized it.
         let empty_height = if self.source.is_empty() { (self.content.y - Self::tail_height(comp, &ctx, id)).max(0.0) } else { 0.0 };
         let tail_area = self.clear_of_bar(rows_rect, scroll_bar_look(&env.tokens).thickness, rtl);
+        // A sizing pass keeps nothing, so it leaves the body's reveals queued.
+        let peek = cx.core.memory.is_peek();
+        let mut tail_asked: Option<(f32, f32)> = None;
         let place_rows = |ui: &mut Ui| {
             // The body parts and paint under the rows, in the rows' space: before the rows, so the rows stack over them.
             crate::primitives::sensing::place_body_parts(ui, id, false);
@@ -751,7 +772,16 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 tail_ui.set_clip_rect(clip);
                 let installed = Env::install_for(&tail_ui, base_env.derive_local(|_| {}));
                 let before = Self::tail_height(comp, &ctx, id);
+                // The reveals the body's controls ask of the collection, their scroll owner, are placed by the next
+                // pass as a span of the body (`Revealing::Tail`): the rows that scroll in above it are measured first,
+                // so their heights do not push it back out of view.
+                let queued = (!peek).then(|| crate::contract::steps::rect_reveal_count(&ctx, id));
                 comp.show_tail_body(&mut tail_ui);
+                if let Some(queued) = queued
+                    && let Some(asked) = crate::contract::steps::take_rect_reveals_from(&ctx, id, queued).pop()
+                {
+                    tail_asked = Some((asked.min.y - below.min.y, asked.max.y - below.min.y));
+                }
                 let height = tail_ui.min_rect().height();
                 Env::restore(&ctx, installed);
                 rows::record_measure(&ctx, id, super::measure::tail_id(id), Vec2::new(below.width(), height));
@@ -776,6 +806,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 place(ui);
             }
         });
+        if let Some(asked) = tail_asked {
+            eprintln!("DIAG the_after_body_scrolls_with_the_presets_and_its_stops_follow_them: tail asked {asked:?} at offset {}", self.offset);
+            *cx.core.memory.session::<TailReveal>(sub(id, "tail_reveal")) = TailReveal(Some(asked));
+            crate::runtime::egui::repaint::request(&ctx);
+        }
         if self.header.fit.is_some() {
             self.header.apply_fit(ui, &cx.core.env, fit_widest);
             self.take_column_events();
@@ -1000,6 +1035,11 @@ fn middle_mark(ui: &Ui, env: &Env, scroll: &MiddleScroll, rect: Rect) {
         ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).extend(mark);
     }
 }
+
+/// The span of the body below the rows a control in it asked the collection to show, top and bottom down from the
+/// body's top: kept from the pass that showed the body to the next one, which places it (`Revealing::Tail`).
+#[derive(Clone, Copy, Default)]
+struct TailReveal(Option<(f32, f32)>);
 
 /// The env an item row shows under: the rows' env `base` with the row's item, its row group `row` and its item facts.
 fn row_env(base: &Env, row: Id, facts: ItemFacts) -> Env {

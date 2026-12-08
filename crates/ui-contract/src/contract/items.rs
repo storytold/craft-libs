@@ -276,8 +276,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     drags: Drags<C::Key>,
     /// The row a key move brought to the lead in a collection without its own scroll: the page's scroll owner shows it.
     page_reveal: Option<usize>,
-    /// The row this pass scrolls into view, placed before the rows are built (`place_reveal`).
-    revealing: Option<usize>,
+    /// What this pass scrolls into view, placed before the rows are built (`place_reveal`).
+    revealing: Option<Revealing>,
     /// The row an AccessKit Scroll Into View brings into the collection's own view this pass: once placed, its visible
     /// piece goes to the scroll owner around the collection (`content`), as a scroll body passes a reveal on.
     reveal_around: Option<usize>,
@@ -288,6 +288,16 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// The item rows that declare their `ROW` part this pass: the hash of the row's key, the row and its rect in the
     /// rows' view.
     row_parts: Vec<(u64, usize, Rect)>,
+}
+
+/// What a pass scrolls into the collection's own view (`ItemsHooks::place_reveal`).
+#[derive(Clone, Copy, Debug)]
+enum Revealing {
+    /// The row at this index.
+    Row(usize),
+    /// A span of the body below the rows (`Collection::show_tail_body`) that a control in it asked to show: its top
+    /// and bottom, down from the body's top.
+    Tail(f32, f32),
 }
 
 /// The primary-ness, click count, position in the layout's coordinates and scroll offset of a press on a row.
