@@ -262,7 +262,7 @@ impl<'a> PrintPanel<'a> {
                         let button = Button::new(words.properties.clone()).enabled(queue).id_salt("properties").show(ui);
                         settings_clicked |= clicked(&button);
                     }
-                    if layout == PrintPanelLayout::PrinterOnly && driver != DriverControls::None {
+                    if layout == PrintPanelLayout::PrinterOnly && driver == DriverControls::Page {
                         let button = Button::new(words.setup.clone()).id_salt("setup").show(ui);
                         settings_clicked |= clicked(&button);
                     }

@@ -9,6 +9,7 @@ use syn::{Attribute, DeriveInput, Field, GenericArgument, Ident, LitStr, Meta, P
 #[derive(Default)]
 struct Prop {
     into: bool,
+    optional: bool,
     flag: bool,
     boxed: bool,
     /// The trait-object bounds of a `boxed = ".."` option, for a field whose type is an alias of the box.
@@ -37,6 +38,8 @@ fn parse_prop(attr: &Attribute) -> syn::Result<Prop> {
     attr.parse_nested_meta(|meta| {
         if meta.path.is_ident("into") {
             prop.into = true;
+        } else if meta.path.is_ident("optional") {
+            prop.optional = true;
         } else if meta.path.is_ident("flag") {
             prop.flag = true;
         } else if meta.path.is_ident("boxed") {
@@ -62,7 +65,7 @@ fn parse_prop(attr: &Attribute) -> syn::Result<Prop> {
             read_quantity(&meta)?;
         } else {
             return Err(meta.error(
-                "unknown `prop` option; expected `into`, `flag`, `boxed`, `boxed = \"..\"`, `name = \"..\"`, `func = \"..\"`, `vis = \"..\"` or `quantity = \"..\"`",
+                "unknown `prop` option; expected `into`, `optional`, `flag`, `boxed`, `boxed = \"..\"`, `name = \"..\"`, `func = \"..\"`, `vis = \"..\"` or `quantity = \"..\"`",
             ));
         }
         Ok(())
@@ -92,7 +95,12 @@ fn setter(field: &Field, attr: &Attribute) -> syn::Result<TokenStream> {
     let name = prop.name.as_ref().unwrap_or(field_name);
     let vis = prop.vis.as_ref().map_or_else(|| quote!(pub), |vis| quote!(#vis));
     let ty = &field.ty;
-    let (parameter, stored) = if prop.flag {
+    if prop.optional && (wrapped(ty, "Option").is_none() || prop.into || prop.flag || prop.boxed || prop.func.is_some()) {
+        return Err(syn::Error::new_spanned(ty, "`optional` is for an Option field and takes no conversion"));
+    }
+    let (parameter, stored) = if prop.optional {
+        (quote!(value: #ty), quote!(value))
+    } else if prop.flag {
         if prop.into || !is_named(ty, "bool") {
             return Err(syn::Error::new_spanned(ty, "`flag` is for a `bool` field and takes no `into`"));
         }
@@ -165,6 +173,11 @@ const COLLECTION: &[Forwarded] = &[
         "A double click on this column of a renamable row opens its rename editor; elsewhere on the row it activates.",
     ),
     ("slow_click_rename", "bool", "A plain click on the label of the only selected row, with no second click following, opens its rename editor."),
+    (
+        "label_double_click_rename",
+        "bool",
+        "A double click on the label of a renamable row opens its rename editor; elsewhere on the row it activates, on the release.",
+    ),
     ("columns", "::std::vec::Vec<$ui::contract::ColumnSpec>", "The columns."),
     (
         "sort",

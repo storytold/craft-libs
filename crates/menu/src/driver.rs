@@ -23,8 +23,11 @@ pub enum Event {
     /// equivalent the app's key handling doesn't know ([`crate::Item::layout_shortcut`]): the
     /// item's command.
     Click(CommandRef),
-    /// A key equivalent was pressed: the shortcut, to be handled as the key press it was.
+    /// A key equivalent was pressed: the shortcut, to be handled as the key press it was. No key-up
+    /// of it reaches egui, so the driver adds the release too.
     Key(Chord),
+    /// A held key equivalent repeated: the shortcut, to be handled as the auto-repeat it was, with its release too.
+    Repeat(Chord),
     /// An item whose shortcut a text field handles itself (Edit › Copy, Undo) was clicked while a
     /// text field has the keys: the shortcut, to be handled as a press and release of it.
     Tap(Chord),
@@ -200,6 +203,10 @@ pub trait Backend {
     }
     /// Close the open native menu, if there is one.
     fn cancel_tracking(&mut self) {}
+    /// Whether a system panel has the keys: the Edit menu then holds the [`crate::Standard`] text items.
+    fn system_panel_has_keys(&self) -> bool {
+        false
+    }
     /// Keep the driver's [`Dispatch`]: the backend's menu event handler turns every chosen item
     /// into an [`Event`] through [`Dispatch::chosen`]. [`NativeMenu::new`] calls it once.
     fn attach(&mut self, dispatch: Dispatch);
@@ -286,6 +293,8 @@ pub struct NativeMenu {
     /// The menus last laid out, before the gate greyed anything, and the gate they were last
     /// synced with: a gate change re-syncs them without laying them out again.
     bar: Option<MenuBar>,
+    text_items: Vec<Node>,
+    panel_keys: bool,
     synced_gate: Option<Gate>,
     /// The commands whose items were check items in a layout so far: they stay check items, so
     /// that `checked` going from `Some` to `None` doesn't rebuild the menus.
@@ -312,6 +321,8 @@ impl NativeMenu {
             rules_revision: None,
             dispatch,
             bar: None,
+            text_items: Vec::new(),
+            panel_keys: false,
             synced_gate: None,
             checkable: HashSet::new(),
             opened: false,
@@ -392,12 +403,19 @@ impl NativeMenu {
     /// backend reports no menu open again, so a backend that wrongly keeps reporting one open costs one click, not
     /// every click. The filter asks for the menu to close here, on the call after the click.
     ///
-    /// AppKit takes only the key-down: winit still delivers the key-up (it forwards key-ups while
-    /// ⌘ is held). So a key equivalent adds just its press, ahead of its key-up when that is
-    /// already queued. Adding a made-up release as well sends two key-ups; in PhotoCraft, which
-    /// reads a ⌘V release without a press as an image paste, that made ⌘V paste three times.
+    /// AppKit takes only the key-down. winit forwards the key-up, but egui-winit passes on only the
+    /// key-ups of key-downs it delivered itself, so egui never sees it. A key equivalent is
+    /// therefore a tap, its press and its release: with the press alone the runtime kept the key
+    /// held and read the next press of the same shortcut as a repeat, which runs nothing (#3895). A
+    /// key-up already queued stands for the release, so there are never two; in PhotoCraft, which
+    /// reads a ⌘V release without a press as an image paste, two made ⌘V paste three times.
     /// ⌘C, ⌘X and ⌘V follow [`ClipboardKeys`].
     pub fn poll(&mut self, ctx: &egui::Context) {
+        let panel_keys = self.backend.system_panel_has_keys();
+        if panel_keys != self.panel_keys {
+            self.panel_keys = panel_keys;
+            self.push();
+        }
         let host = WindowHost::of(ctx);
         let root = egui::ViewportId::ROOT;
         if host.take_menu_close(root) {
@@ -408,8 +426,8 @@ impl NativeMenu {
         host.menu_open(root, self.backend.tracking());
         for e in self.backend.drain() {
             match e {
-                Event::Key(chord) => self.add_key(&host, &chord, false),
-                Event::Tap(chord) => self.add_key(&host, &chord, true),
+                Event::Key(chord) | Event::Tap(chord) => self.add_key(&host, &chord, false),
+                Event::Repeat(chord) => self.add_key(&host, &chord, true),
                 Event::Click(command) => self.clicks.push(command),
                 Event::Handled(_) => {}
                 // A menu opening changes nothing the menus show, so it does not re-sync them.
@@ -427,9 +445,11 @@ impl NativeMenu {
         std::mem::take(&mut self.opened)
     }
 
-    /// `tap`: a press and its release, for a click that stands for the key (no key-up follows). A press that goes to
-    /// another window than the one with the keys is a tap too: its key-up reaches the window with the keys.
-    fn add_key(&mut self, host: &WindowHost, chord: &Chord, tap: bool) {
+    /// A press of `chord` and its release: no key-up follows a key equivalent ([`NativeMenu::poll`]) or a click
+    /// that stands for the key. A `repeat` is the auto-repeat of a held key equivalent: a repeat press and its
+    /// release, so the key stage's repeat rules apply to it.
+    fn add_key(&mut self, host: &WindowHost, chord: &Chord, repeat: bool) {
+        let tap = if repeat { KeyEquivalent::Repeat(*chord) } else { KeyEquivalent::Tap(*chord) };
         let clipboard = self.clipboard == ClipboardKeys::Egui && chord.mods == Mods::CMD && !self.gate.recording_shortcut;
         let key_window = host.key_window();
         let (equivalent, to) = match chord.key {
@@ -439,11 +459,10 @@ impl NativeMenu {
                 self.paste = true;
                 return;
             }
-            _ if self.gate.recording_shortcut => (if tap { KeyEquivalent::Tap(*chord) } else { KeyEquivalent::Press(*chord) }, key_window),
-            _ => {
-                let to = host.key_equivalent_window();
-                (if tap || to != key_window { KeyEquivalent::Tap(*chord) } else { KeyEquivalent::Press(*chord) }, to)
-            }
+            // While a shortcut is recorded the press goes to the window with the keys, for the recorder; else to the
+            // window the equivalent belongs to (a tool window's own shortcuts).
+            _ if self.gate.recording_shortcut => (tap, key_window),
+            _ => (tap, host.key_equivalent_window()),
         };
         host.key_equivalent(to, equivalent);
     }
@@ -453,8 +472,11 @@ impl NativeMenu {
     /// [`Builtin::Minimize`] (minimizes the window) and [`Builtin::Quit`] (craft-quit's
     /// [`craft_quit::on_menu_event`] asks the window to close, so the app's close decision runs) are run here and left out. A ⌘V from the menu
     /// ([`ClipboardKeys::Egui`]) is asked of eframe here too.
+    /// Each pass drains only the clicks still queued, so a second pass cannot replay them. Dropped window input
+    /// discards application commands while Quit and Minimize still run.
     pub fn take_clicks(&mut self, ctx: &egui::Context) -> Vec<CommandRef> {
-        if std::mem::take(&mut self.paste) {
+        let dropped = matches!(craft_ui::runtime::frame::window_input(ctx), craft_ui::runtime::frame::WindowInput::Dropped);
+        if std::mem::take(&mut self.paste) && !dropped {
             ctx.send_viewport_cmd_to(WindowHost::of(ctx).key_window(), egui::ViewportCommand::RequestPaste);
         }
         let mut out = Vec::new();
@@ -469,7 +491,8 @@ impl NativeMenu {
                 Some(Builtin::Quit) => {
                     craft_quit::on_menu_event(ctx, craft_quit::QUIT_MENU_ID);
                 }
-                _ => out.push(command),
+                _ if !dropped => out.push(command),
+                _ => {}
             }
         }
         out
@@ -518,6 +541,7 @@ impl NativeMenu {
     fn keep(&mut self, layout: Layout) -> Vec<Clash> {
         self.dirty = false;
         self.bar = Some(layout.bar);
+        self.text_items = layout.text_items;
         if layout.clashes == self.clashes {
             return Vec::new();
         }
@@ -528,7 +552,15 @@ impl NativeMenu {
     /// Sync the backend with the kept menus, greyed by the gate.
     fn push(&mut self) {
         if let Some(bar) = &self.bar {
-            self.backend.sync(&self.gate.grey(&self.rules, bar));
+            let mut bar = self.gate.grey(&self.rules, bar);
+            if self.panel_keys {
+                for menu in &mut bar.to_mut().menus {
+                    if menu.role == crate::MenuRole::Edit {
+                        menu.children.clone_from(&self.text_items);
+                    }
+                }
+            }
+            self.backend.sync(&bar);
         }
         self.synced_gate = Some(self.gate);
     }

@@ -13,7 +13,7 @@ use crate::runtime::shift::Shift;
 use craft_behavior::OwnerClass;
 use craft_behavior::overlay::Side;
 use egui::emath::TSTransform;
-use egui::{Context, Id, IdMap, IdSet, Pos2, Rect, Ui, ViewportId};
+use egui::{Context, Id, IdMap, Pos2, Rect, Ui, ViewportId};
 use smallvec::SmallVec;
 
 /// A modal's backdrop.
@@ -136,6 +136,8 @@ pub enum OpenFilter {
     Keys,
     /// Modal layers that wait for the user's answer: every modal layer except a progress window.
     Asks,
+    /// Every modal layer, one contained in a region (an embedded shell's) included.
+    AnyModal,
 }
 
 /// One shown egui layer.
@@ -340,7 +342,7 @@ pub(crate) struct Persist {
     /// A popup stands over a modal layer here, as of the last finished pass.
     popup_over_modal: bool,
     /// The layers that first showed while the primary button was held, until that press ends.
-    held_open: IdSet,
+    held_open: IdMap<HeldOpen>,
     /// The root frame and pass each shown layer first ran its body in, and for a layer of this window that shows in a
     /// popup window of its own, the pass it first asked for it in; gone with the layer's last entry.
     appeared: IdMap<(u64, u64)>,
@@ -409,6 +411,15 @@ pub fn request_close(ctx: &Context, id: Id, why: CloseReason) {
         return;
     }
     push_close(ctx, id, why, false);
+}
+
+/// Queues a close of the layer `id` that waits for its owner however long the owner does not run: for a layer whose
+/// owner may not run in the next frames, such as a popup of a panel that hides in the same pass.
+pub fn request_close_when_shown(ctx: &Context, id: Id, why: CloseReason) {
+    if !crate::runtime::measure::effect(ctx, "overlay::request_close_when_shown") {
+        return;
+    }
+    push_close(ctx, id, why, true);
 }
 
 /// Queues a close of every popup layer of the running viewport shown last frame that a command closes
@@ -491,6 +502,7 @@ pub fn any_open(ctx: &Context, filter: OpenFilter) -> bool {
             OpenFilter::Modal => entry.blocks_window(),
             OpenFilter::Keys => entry.takes_keys(),
             OpenFilter::Asks => entry.blocks_window() && entry.role != LayerRole::Progress,
+            OpenFilter::AnyModal => entry.rank.is_modal(),
         })
     })
 }
@@ -499,6 +511,19 @@ pub fn any_open(ctx: &Context, filter: OpenFilter) -> bool {
 /// window of a dock is not.
 pub(crate) fn popup_or_modal_open(ctx: &Context) -> bool {
     with_pass(ctx, |pass| pass.last.iter().any(|entry| !entry.exiting && entry.rank.takes_keys()))
+}
+
+/// The popups of the running viewport shown last frame, not exiting: menus, lists and dropdowns; not modals, floating
+/// windows or bars. Each one's id, the rect it was opened from (its own rect for a float) and its rect, in screen space.
+pub fn open_popups(ctx: &Context) -> Vec<(Id, Rect, Rect)> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
+    with_pass(ctx, |pass| {
+        pass.last
+            .iter()
+            .filter(|entry| !entry.exiting && entry.rank == Rank::Popup)
+            .map(|entry| (entry.id, entry.anchor.unwrap_or(entry.rect), entry.rect))
+            .collect()
+    })
 }
 
 /// The popups and modals of the running viewport shown last frame: whether a modal is among them, and the screen rect of
@@ -656,20 +681,26 @@ pub(crate) fn begin_layer(ctx: &Context, id: Id, tier: Tier, exiting: bool, side
             pass.sides.push((id, side));
         }
     });
-    let (down, released) = pointer::with_pass_raw(ctx, |read| {
+    let (down, released, at, slop) = pointer::with_pass_raw(ctx, |read| {
         let released = read.frame.as_ref().filter(|frame| frame.release == Some(craft_behavior::PointerButton::Primary)).map(|frame| frame.pos);
-        (read.primary_down, released)
+        (read.primary_down, released, read.frame.as_ref().and_then(|frame| frame.pos), read.frame.as_ref().map(|frame| frame.slop))
     });
+    let origin = if new && down { pointer::held_press_origin(ctx).or(at) } else { None };
     let release = with_persist(ctx, pass::current_viewport(ctx), |persist| {
         if exiting {
             return None;
         }
         // A layer that first shows while the primary button is held was opened by that press.
         if new && down {
-            persist.held_open.insert(id);
+            persist.held_open.insert(id, HeldOpen { origin, moved: false });
+        }
+        // The opening press counts as a drag once the pointer went past the slop from where it went down, even if it
+        // came back: as a native menu, only such a press's release picks the row under it.
+        if let (Some(held), Some(at), Some(slop)) = (persist.held_open.get_mut(&id), at, slop) {
+            held.moved |= held.origin.is_none_or(|origin| origin.distance(at) > slop);
         }
         match released {
-            Some(at) => persist.held_open.contains(&id).then_some(at).flatten(),
+            Some(at) => persist.held_open.get(&id).filter(|held| held.moved).and(at),
             None => {
                 if !down {
                     persist.held_open.remove(&id);
@@ -739,6 +770,13 @@ fn family_in(ctx: &Context, viewport: ViewportId, id: Id) -> Vec<Id> {
         }
     }
     out
+}
+
+/// The press that opened a layer while it is held: where it went down and whether it has gone past the slop since.
+#[derive(Clone, Copy, Debug)]
+struct HeldOpen {
+    origin: Option<Pos2>,
+    moved: bool,
 }
 
 /// Records that a primary press landed outside the layer `id`, its anchor and its family in this pass.
@@ -1368,6 +1406,13 @@ pub(crate) fn layer_under(ctx: &Context, at: Pos2) -> Option<Under> {
 /// modal's tier or a lower one: egui puts the listed layers above the unlisted ones of their tier. `None` before
 /// `end_pass`, without such a modal, and for any other layer the order does not list. egui reads its own modal and area
 /// order from the last pass until the pass ends, and a layer that first shows in this pass is not in that order yet.
+/// Whether `layer`, egui's modal layer as of the last pass, is an overlay layer that this pass shows no modal over:
+/// the overlay showed it last pass and ordered no modal now, so the modal closed in this pass and egui's record of it
+/// is a pass old.
+pub(crate) fn modal_closed_this_pass(ctx: &Context, layer: Layer) -> bool {
+    with_pass(ctx, |pass| pass.modal_order.is_none() && pass.last.iter().any(|entry| !entry.window && entry.layer == layer))
+}
+
 pub(crate) fn below_pass_modal(ctx: &Context, layer: Layer) -> Option<bool> {
     with_pass(ctx, |pass| {
         let (top, order) = pass.modal_order.as_ref()?;

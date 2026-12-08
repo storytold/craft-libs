@@ -4,10 +4,10 @@
 use std::cell::RefCell;
 
 use craft_imaging::ui::histogram::paint::{rgb_heights, rgb_mesh, tone_heights};
-use craft_imaging::ui::histogram::{Blend, ChannelColor, Histogram, HistogramData, HistogramScale, LevelRange};
+use craft_imaging::ui::histogram::{Blend, ChannelColor, Histogram, HistogramAxis, HistogramData, HistogramScale, LevelRange};
 use craft_ui::contract::{Bind, Show as _};
-use craft_ui::testing::{Frames, pointer, trial};
-use egui::{Color32, Mesh, Pos2, Rect, Ui, Vec2, pos2};
+use craft_ui::testing::{Fixture, Frames, pointer, trial};
+use egui::{Color32, Mesh, Pos2, Rect, Shape, Ui, Vec2, pos2};
 
 const PLOT: Vec2 = Vec2::new(256.0, 100.0);
 const TOLERANCE: f32 = 1e-5;
@@ -51,10 +51,48 @@ fn the_typical_scale_runs_spikes_off_the_top() {
 fn crossing_channels_keep_the_overlap_colour_under_both() {
     let rect = rect();
     let colors = [Color32::from_rgb(255, 0, 0), Color32::from_rgb(0, 255, 0), Color32::from_rgb(0, 0, 255)];
-    let mesh = rgb_mesh(rect, &[vec![0.9, 0.9, 0.1, 0.1], vec![0.1, 0.1, 0.9, 0.9], flat(4, 0.0)], &colors, Blend::Add);
+    let mesh = rgb_mesh(rect, &[vec![0.9, 0.9, 0.1, 0.1], vec![0.1, 0.1, 0.9, 0.9], flat(4, 0.0)], &colors, Blend::Add, HistogramAxis::LevelsAcross);
     for x in [0.1, 0.3, 0.5, 0.7, 0.9] {
         let point = pos2(rect.left() + x * rect.width(), rect.bottom() - 0.05 * rect.height());
         assert_eq!(color_at(&mesh, point), Some(Color32::from_rgb(255, 255, 0)), "x = {x}");
+    }
+}
+
+#[trial]
+fn levels_up_runs_the_bins_bottom_to_top_with_counts_to_the_right() {
+    for axis in [HistogramAxis::LevelsAcross, HistogramAxis::LevelsUp] {
+        let mut fixture = Fixture::new(move |ui| {
+            let data = HistogramData::tone(&[1_u32, 1, 10, 10], ChannelColor::Red);
+            Histogram::new("Histogram", &data).axis(axis).show(ui);
+        });
+        fixture.settle();
+        let rect = fixture.by_label("Histogram").expect("histogram").rect;
+        let shapes = fixture.frame_shapes();
+        let mesh = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Mesh(mesh) => Some(mesh),
+                _ => None,
+            })
+            .max_by_key(|mesh| mesh.vertices.len())
+            .expect("histogram mesh");
+        let reach = |fraction: f32| {
+            let coordinate = match axis {
+                HistogramAxis::LevelsAcross => rect.left() + fraction * rect.width(),
+                HistogramAxis::LevelsUp => rect.bottom() - fraction * rect.height(),
+            };
+            mesh.vertices
+                .iter()
+                .filter_map(|vertex| {
+                    let (along, count) = match axis {
+                        HistogramAxis::LevelsAcross => (vertex.pos.x, rect.bottom() - vertex.pos.y),
+                        HistogramAxis::LevelsUp => (vertex.pos.y, vertex.pos.x - rect.left()),
+                    };
+                    ((along - coordinate).abs() < 0.1).then_some(count)
+                })
+                .fold(0.0f32, f32::max)
+        };
+        assert!(reach(0.875) > reach(0.125), "larger counts extend further along the count axis");
     }
 }
 
