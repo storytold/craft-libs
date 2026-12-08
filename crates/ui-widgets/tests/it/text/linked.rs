@@ -239,6 +239,34 @@ fn captions_beside_the_fields_join_the_groups_label_column() {
     }
 }
 
+/// In a cell too narrow for the group's label column beside a field's least, a caption keeps its own width beside the
+/// field instead of stacking above it: the field stays on the caption's line, at its full height.
+#[trial]
+fn a_caption_too_wide_for_its_cell_keeps_its_own_width_beside_the_field() {
+    let mut fixture = Fixture::new(|ui| {
+        ui.allocate_ui(egui::vec2(180.0, 400.0), |ui| {
+            FieldGroup::new("Canvas").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                LinkedFields::new("Size", Bind::given(same(20.0, 10.0)), Bind::given(true))
+                    .captions(["W", "H"])
+                    .layout(LinkedLayout::Column)
+                    .sizing(Sizing::FillWidth)
+                    .show(ui);
+                Field::new("Background colour").show(ui, |ui, _| {
+                    NumberField::new("Background colour", Bind::given(Some(1.0))).show(ui);
+                });
+            });
+        });
+    });
+    fixture.settle();
+    let field = fixture.by_label("W").expect("the W field").rect;
+    let caption = fixture.texts().iter().find(|run| run.text == "W").map(|run| run.rect).expect("the W caption is painted");
+    let edge = fixture.by_label("Background colour").expect("the colour field").rect.min.x;
+    assert!(field.min.x < edge, "the cell has no room for the group's column: {field:?} {edge}");
+    assert!(field.min.x >= caption.max.x, "the field sits after its caption: {field:?} {caption:?}");
+    assert!(field.min.y < caption.max.y && caption.min.y < field.max.y, "the caption and the field share a line: {caption:?} {field:?}");
+    assert!(field.height() >= caption.height(), "the field keeps its height: {field:?}");
+}
+
 fn numbers(parts: Parts) -> [f64; 2] {
     parts.map(|part| match part {
         Mixed::Same(Some(value)) => value,

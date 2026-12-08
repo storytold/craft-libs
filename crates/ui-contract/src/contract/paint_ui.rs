@@ -177,8 +177,9 @@ impl PaintUi<'_> {
 
     /// `labelled`, with a beside label that joins the label column of the group around the composite: in a field
     /// group, or any container whose labelled rows share a label column, the label takes that column's width, so the
-    /// child starts at the group's control edge when `rect` starts at the row's start. Elsewhere it is `labelled`. The
-    /// composite measures the label's room with [`MeasureCx::label_column`](super::MeasureCx::label_column).
+    /// child starts at the group's control edge when `rect` starts at the row's start. Where `rect` is too narrow for
+    /// the column, the gap and the child's least, and outside a group, it is `labelled`. The composite measures the
+    /// label's room with [`MeasureCx::label_column`](super::MeasureCx::label_column).
     pub fn labelled_in_column<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C) -> C::Output {
         self.labelled_by(key, rect, label, side, child, true)
     }
@@ -194,6 +195,14 @@ impl PaintUi<'_> {
         let at = LeafLabel { id, owner: self.id, parent, row: rect, egui_cell: false, text: &label, side: &side, under: &under };
         let ctx = self.ui.ctx().clone();
         layout_memory::boundary(&ctx, true, || {
+            // A label joins the group's column only where the column, the gap and the child's least fit `rect`; in a
+            // narrower cell it keeps its own width, so it is never pushed above a child that fits beside it.
+            let shared = shared && side.layout == label::FieldLayout::Beside && {
+                let plain = crate::contract::cx::Under::new(under.enabled, under.size);
+                let column = label::caption_column(&*self.ui, &env, id.with("label"), &label, &side, &plain);
+                let least = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Min, Some(&under)).x;
+                column + label::label_gap(&env) + least <= rect.width()
+            };
             let placed = if shared {
                 label::leaf(&mut *self.ui, &env, &at, &mut child, None)
             } else {
