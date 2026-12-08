@@ -30,7 +30,7 @@ use craft_ui::contract::{
     ReorderMove, ReorderRule, Show as _, ShowCollection as _, Sizing,
 };
 use craft_ui::list::{ThumbAspect, ToggleState};
-use craft_ui::primitives::textures::{Priority, TextureState, ThumbPaint, ThumbRequest, ThumbnailOptions, Thumbnails, fit_rect, texture_side};
+use craft_ui::primitives::textures::{Priority, TextureState, ThumbPaint, ThumbRequest, ThumbnailOptions, Thumbnails, texture_side};
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::runtime::drag::OsFile;
 use craft_ui::runtime::env::{Env, Label};
@@ -39,7 +39,7 @@ use craft_ui::tile_grid::{
     CaptionPlace, GridEvent, GridZoom, PictureEdge, TailRow, ThumbnailSlider, Tile, TileActionPlace, TileGrid, TileGroup, TileMark, TilePartEvent,
     TileZoom,
 };
-use egui::{Id, Pos2, Response, Ui, vec2};
+use egui::{Id, Pos2, Response, Ui};
 
 /// The thumbnail zoom: 0.5 to 1.5 of the card thumbnail in steps of 0.25, 1 by default (PdfCraft's
 /// `THUMBNAIL_ZOOM_RANGE` and its minus and plus step). The size row's [`ThumbnailSlider`] and the grid's zoom keys
@@ -437,7 +437,8 @@ impl<'a> PageThumbnails<'a> {
         // cells are the grid's portrait frame), and the strip's cell is the card thumbnail times the zoom, so the zoomed
         // side is what bounds a strip card's height at any zoom.
         let factor = zoom.as_deref().copied().filter(|zoom| zoom.is_finite() && *zoom > 0.0).unwrap_or(1.0) as f32;
-        let side = env.tokens.tokens().size.thumb.card * if organize { 1.0 } else { factor };
+        let card = TileGrid::<usize>::new(label.clone()).cell_picture_side(ui);
+        let side = card * if organize { 1.0 } else { factor };
         let limit = ratio_limit(side);
         let range = if organize { ORGANIZE_ZOOM } else { THUMBNAIL_ZOOM };
         let grid_zoom = match zoom {
@@ -527,7 +528,7 @@ impl<'a> PageThumbnails<'a> {
                 // missing or failed) there is the page's shape too; the strip's frame is the whole cell, which it fills.
                 let shown = match state {
                     TextureState::Ready(_) | TextureState::Loading { stand_in: Some(_), .. } => rect,
-                    _ if organize => fit_rect(rect, vec2(aspect_of(source, page, limit), 1.0)),
+                    _ if organize => page_aspect(source, page, limit).fit_in(rect),
                     _ => rect,
                 };
                 thumbs.paint(cx, shown, &state, &ThumbPaint::default().paper(paper));

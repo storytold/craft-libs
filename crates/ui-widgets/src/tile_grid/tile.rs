@@ -17,7 +17,7 @@ use crate::contract::{
 };
 use crate::display::{Badge, Picture};
 use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ToggleState};
-use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, StrokePlace, StrokeWidth, TextRun, Wrap, fit_rect};
+use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, StrokePlace, StrokeWidth, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{Label, Units};
 use crate::style::{
@@ -1589,7 +1589,7 @@ impl Tile<'_> {
     /// The rect a band tile's frame hugs: the page the picture shows (the picture fitted into its cell); any other tile's whole picture.
     fn framed_page(&self, picture: Rect) -> Rect {
         match (self.action_place, self.first.is_some() || self.picture.is_some()) {
-            (TileActionPlace::Band, true) => fit_rect(picture, Vec2::new(self.aspect.of(1.0), 1.0)),
+            (TileActionPlace::Band, true) => self.aspect.fit_in(picture),
             _ => picture,
         }
     }
