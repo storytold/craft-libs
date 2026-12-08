@@ -215,7 +215,7 @@ impl Encoder {
     }
 
     /// Code zero-bit mantissas as zeros instead of dither.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "eac3-encode"))]
     pub(crate) fn without_dither(mut self) -> Self {
         self.dither = false;
         self
