@@ -27,6 +27,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let marked = (0..rows.len()).find(|at| held(*at));
         let name = cx.label();
         let list = cx.id.with("presets");
+        let heading = cx.env.get::<crate::pickers::PickListHeading>();
         let events = ui.show(popup, Overlay::dropdown().list(list), |ui, _| {
             let selection = marked.map_or_else(Selection::default, |at| Selection::new(vec![at], Some(at), Some(at)));
             let source = Presets { rows, labels: &labels };
@@ -37,7 +38,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                     if rows[*at].is_separator() {
                         ListRow::separator()
                     } else if rows[*at].is_heading() {
-                        ListRow::new(labels[*at].clone()).heading()
+                        heading.row(labels[*at].clone())
                     } else {
                         ListRow::new(labels[*at].clone()).enabled(rows[*at].is_enabled()).option().check(marked == Some(*at))
                     }

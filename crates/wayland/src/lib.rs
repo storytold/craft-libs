@@ -1,11 +1,16 @@
-//! The Wayland surface call that needs `unsafe`, behind a safe API: unmapping a window while it and its connection
-//! stay open. Linux only; the crate is empty elsewhere.
+//! The Wayland calls that need `unsafe`, behind a safe API: unmapping a window while it and its connection stay open
+//! ([`unmap_window`]), and reading pen tablet events on the window's own connection ([`spawn_tablet`]). Linux only; the
+//! crate is empty elsewhere.
 //!
 //! This is one of the crates that may allow `unsafe`; the design-lint rule `contract/unsafe-allow` names it. Every
 //! block says why it is sound.
 #![warn(missing_docs)]
 #![cfg(target_os = "linux")]
 #![allow(unsafe_code)]
+
+mod tablet;
+
+pub use tablet::{Capability, Tablet, TabletEvent, ToolType, spawn_tablet, surface_id};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_backend::client::WaylandError;

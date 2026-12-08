@@ -51,7 +51,8 @@ fn in_a_floating_window(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 /// A docked column of a tool rail at the window edge shown as a card (`DockConfig::column_cards`), at each rail density
 /// and one or two steps: inset on its outer, top and bottom sides, where the dock's background shows, with its bar and
 /// its rail on the rounded panel card. The column is wider than its steps by the inset. Beside block tabs
-/// (`PanelTabLook::Block`, VectorCraft's) its bar is a square `surface.canvas` strip across the card's top.
+/// (`PanelTabLook::Block`, VectorCraft's) its bar is a `surface.canvas` strip across the card's top, rounded at the
+/// card's top corners.
 #[story(DockColumn<'static, u8>, covers = [], drive = Drive::Never)]
 fn a_tool_rail_card(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let density = *data.choice("density", RailDensity::Dense, &[("Regular", RailDensity::Regular), ("Dense", RailDensity::Dense)]);

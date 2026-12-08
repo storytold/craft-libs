@@ -189,7 +189,13 @@ impl<'a> RangeSlider<'a> {
 
     /// The track in `rect` for thumbs of `style`, less the room of the mark labels.
     fn along(&self, rect: Rect, style: &RangeSliderStyle, flow: Flow) -> Along {
-        Along { area: self.marks.area(rect, &style.track), flow, thumb: style.thumb_width }
+        Along {
+            area: self.marks.area(rect, &style.track, craft_behavior::Axis::X, flow.is_rtl()),
+            flow,
+            thumb: style.thumb_width,
+            across: style.thumb_height,
+            axis: craft_behavior::Axis::X,
+        }
     }
 
     /// The ends the next interaction starts from: the binding's, each mixed or not; both mixed without one.
@@ -266,7 +272,7 @@ impl Component for RangeSlider<'_> {
             handle: track::handle(cx),
             ring: ThumbRing::new(cx),
             thumb_width: cx.tokens.size.handle.sm,
-            thumb_height: track::knob_size(cx).y,
+            thumb_height: track::knob_size(cx, craft_behavior::Axis::X).y,
             length,
             bar_height: cx.tokens.size.handle.sm,
             series: std::array::from_fn(|i| cx.track_fill(cx.color(cx.tokens.color.data.series[i]))),
@@ -274,10 +280,10 @@ impl Component for RangeSlider<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
+        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         let height = if self.form == RangeSliderForm::Axis { cx.style.track.thickness } else { cx.icon() };
         let labels = self.marks.least_width(&self.track_scale());
-        Vec2::new(cx.style.length.max(labels), height + self.marks.below(&cx.style.track))
+        Vec2::new(cx.style.length.max(labels), height + self.marks.below(&cx.style.track, craft_behavior::Axis::X))
     }
 
     /// The vertical wheel only while focused or armed (`Sense::WHEEL_Y_FOCUSED`), which no scope frees, since a wheel
@@ -291,13 +297,13 @@ impl Component for RangeSlider<'_> {
         if self.form == RangeSliderForm::Axis {
             return;
         }
-        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
+        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         let scale = self.track_scale();
         let along = self.along(rect, cx.style, cx.flow);
         let pair = cx.value().cloned().unwrap_or((Mixed::Mixed, Mixed::Mixed));
         let (lower, upper) = self.shown(&scale, &pair);
         if self.form == RangeSliderForm::Span {
-            let xs = [lower, upper].map(|value| along.x(scale.position(value)));
+            let xs = [lower, upper].map(|value| along.at(scale.position(value)));
             let bar = Rect::from_x_y_ranges(xs[0].min(xs[1])..=xs[0].max(xs[1]), along.area.y_range());
             for (key, rect) in [(TRACK, bar), (UPPER, along.thumb_rect(scale.position(upper)))] {
                 let part = cx.part(key, rect).sense(Sense::DRAG | Sense::TAKE_FOCUS).focus_shape(FocusShape::Rect).value_part().focusable();
@@ -337,11 +343,11 @@ impl Component for RangeSlider<'_> {
         let marks = &self.marks;
         let snap = |position: f64| marks.snapped(&scale, length, position);
         // Thumbs follow the pointer's position along the track, in positions 0 to 1.
-        let travel = Travel { track: along.travel().min..along.travel().max, units: 0.0..=1.0, rtl };
+        let travel = Travel { track: along.travel().min..along.travel().max, units: 0.0..=1.0, rtl, axis: craft_behavior::Axis::X };
         let pick = along.pick(true);
         let thumbs_at = |pair: &Pair| {
             let (lower, upper) = self.shown(&scale, pair);
-            [lower, upper].map(|value| along.x(scale.position(value)))
+            [lower, upper].map(|value| along.at(scale.position(value)))
         };
         let press_at = |pair: &Pair, x: f32| pick.press(&thumbs_at(pair), x);
         // The ends a press gives: the thumb it moves, kept between the other thumb and the end of the range, or both
@@ -565,7 +571,7 @@ impl Component for RangeSlider<'_> {
             if self.form == RangeSliderForm::Axis {
                 track::paint(&draw, &style.track, along, cx.resolve(&style.track.unfilled), None);
             } else {
-                let xs = [lower, upper].map(|value| along.x(scale.position(value)));
+                let xs = [lower, upper].map(|value| along.at(scale.position(value)));
                 let bar = Rect::from_center_size(
                     Pos2::new((xs[0] + xs[1]) / 2.0, along.area.center().y),
                     Vec2::new((xs[1] - xs[0]).abs(), style.bar_height),
@@ -589,7 +595,7 @@ impl Component for RangeSlider<'_> {
         };
         let draw = ui.draw();
         let thumbs = [(LOWER, lower, &pair.0), (UPPER, upper, &pair.1)]
-            .map(|(key, value, end)| (key, Pos2::new(along.x(scale.position(value)), along.area.center().y), end.same().is_some()));
+            .map(|(key, value, end)| (key, Pos2::new(along.at(scale.position(value)), along.area.center().y), end.same().is_some()));
         if !faced {
             let reach = |centre: Pos2| (centre.x - flow.start_x()).abs();
             let both = thumbs[0].2 && thumbs[1].2;

@@ -4,7 +4,7 @@ use super::DockSizes;
 use crate::contract::SizeLimits;
 use crate::primitives::IconSpec;
 use crate::rails::RailDensity;
-use crate::runtime::commands::CommandRef;
+use crate::runtime::commands::{CommandRef, CommandScope};
 use crate::runtime::env::Label;
 use craft_host::target::WindowKind;
 use craft_theme::Srgba;
@@ -159,6 +159,17 @@ impl DockGrid {
         let most = self.most.max(1);
         (1..=most).find(|steps| height(self.width(*steps)) <= room + WIDTH_SLACK).unwrap_or(most)
     }
+
+    /// The fewest columns more than `steps` at which `height`, the content's height at a width
+    /// ([`width`](Self::width)), fits `room`; the most columns when none fits. The height need not fall as the width
+    /// grows, so counts at or below `steps` are not tried.
+    pub fn steps_above_for_height(self, steps: u16, room: f32, mut height: impl FnMut(f32) -> f32) -> u16 {
+        let most = self.most.max(1);
+        if steps >= most {
+            return most;
+        }
+        (steps + 1..=most).find(|steps| height(self.width(*steps)) <= room + WIDTH_SLACK).unwrap_or(most)
+    }
 }
 
 /// How far a width or height may pass the room and still fit it: the rounding of laid-out sizes.
@@ -272,6 +283,9 @@ pub struct PanelSpec {
     /// the group's spacing, which framework components expect. An app moves onto the framework panel by panel by
     /// clearing it on each panel it ports.
     pub host_body: bool,
+    /// The command scope the panel's body is an instance of: the scope's bindings match while focus is inside the
+    /// body, as they do inside any container of the scope. `None` leaves the body in its group's scope.
+    pub command_scope: Option<CommandScope>,
 }
 
 impl PanelSpec {
@@ -296,7 +310,15 @@ impl PanelSpec {
             swatch: None,
             documents: Vec::new(),
             host_body: false,
+            command_scope: None,
         }
+    }
+
+    /// The command scope the panel's body is an instance of.
+    #[must_use]
+    pub fn command_scope(mut self, scope: Option<CommandScope>) -> Self {
+        self.command_scope = scope;
+        self
     }
 
     /// Shows `n` after the panel's name on its tab.

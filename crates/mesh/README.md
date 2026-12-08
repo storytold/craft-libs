@@ -6,7 +6,7 @@ a `Scene` into bytes. One Cargo feature per format, all on by default.
 | Feature | Format | Read | Write | Dependency |
 |---|---|---|---|---|
 | `stl` | STL, binary and ASCII | yes | binary and ASCII | none |
-| `obj` | Wavefront OBJ with MTL | yes | OBJ and MTL | none |
+| `obj` | Wavefront OBJ with MTL | yes | OBJ and MTL | `rayon` on native targets (large files are read on several threads) |
 | `ply` | PLY, ASCII and both binary byte orders | yes | no (no app writes PLY) | none |
 | `gltf` | glTF 2.0 (`.gltf`) and GLB | yes | GLB | `serde_json` (a dependency with every feature) |
 | `threemf` | 3MF, core and materials extension | yes | no | `craft-opc`, `craft-xml` |
