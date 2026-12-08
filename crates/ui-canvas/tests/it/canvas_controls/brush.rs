@@ -181,12 +181,34 @@ pub(crate) mod small_tip_rules {
     }
 
     #[trial]
+    fn a_soft_tip_is_small_by_its_diameter_not_by_its_normal_ring() {
+        // A soft tip's Normal ring at 0.34 of the diameter: 1 unit at zoom 4 is 4 points across, so its ring stays an
+        // outline though the ring alone is under 3 points; at zoom 2 the tip is 2 points and shows inside the arms.
+        let (normal_radius, zoom) = (0.34, 4.0);
+        let soft = BrushTip::round(1.0, normal_radius);
+        match paint(BrushCursor::new(&soft), &normal(), &view(zoom), false, None) {
+            PaintedCursor::Circle { radius, .. } => {
+                assert!(radius < PaintedCursor::SMALL_TIP / 2.0, "the ring alone is under the limit: {radius}");
+                assert!((f64::from(radius) - normal_radius * zoom).abs() < 0.01, "the Normal ring as drawn, not resized: {radius}");
+            }
+            other => panic!("a 4-point soft tip keeps its circle, not {other:?}"),
+        }
+        small_tip(&paint(BrushCursor::new(&soft), &normal(), &view(2.0), false, None));
+    }
+
+    #[trial]
     fn a_small_shaped_tip_shows_inside_the_arms_and_a_large_one_keeps_its_outline() {
         let square = TipRings::new(vec![vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]]);
         let tip = |diameter: f64| BrushTip::new(diameter, BrushTipOutline::traced(square.clone(), square.clone()));
         let (extent, ring) = small_tip(&paint(BrushCursor::new(&tip(2.0)), &normal(), &view(1.0), false, None));
         assert!((extent - 2f32.sqrt()).abs() < 0.01 && (ring - extent).abs() < 0.01, "{extent} {ring}");
         assert!(matches!(paint(BrushCursor::new(&tip(8.0)), &normal(), &view(1.0), false, None), PaintedCursor::Outline { .. }));
+        // A traced tip with no ring to draw (none, or a single point) shows the least dot, however wide the tip.
+        for rings in [vec![], vec![vec![[0.25, 0.0]]]] {
+            let blank = BrushTip::new(4.0, BrushTipOutline::traced(TipRings::new(rings.clone()), TipRings::new(rings.clone())));
+            let (extent, ring) = small_tip(&paint(BrushCursor::new(&blank), &normal(), &view(1.0), false, None));
+            assert!((extent - PaintedCursor::SMALL_TIP_DOT).abs() < 0.01 && (ring - extent).abs() < 0.01, "{rings:?}: the dot, {extent} {ring}");
+        }
     }
 
     #[trial]
