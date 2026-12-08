@@ -556,6 +556,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         .label(label)
     }
 
+    /// The card thumbnail's side at zoom 1, from the style in the env of `ui`: what a grid with no thumbnail size and
+    /// no content cells takes as its picture side, whatever its other settings.
+    pub fn card_picture_side(ui: &Ui) -> f32 {
+        let env = crate::runtime::env::Env::of(ui);
+        StyleCx::of_env(ui.ctx(), &env).tokens.size.thumb.card
+    }
+
     /// The side of a card's picture at the grid's zoom, from its style in the env of `ui`: the side a host asks its
     /// pictures at, so a thumbnail is made at the size the cells show it.
     pub fn cell_picture_side(&self, ui: &Ui) -> f32 {

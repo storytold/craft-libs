@@ -437,7 +437,7 @@ impl<'a> PageThumbnails<'a> {
         // cells are the grid's portrait frame), and the strip's cell is the card thumbnail times the zoom, so the zoomed
         // side is what bounds a strip card's height at any zoom.
         let factor = zoom.as_deref().copied().filter(|zoom| zoom.is_finite() && *zoom > 0.0).unwrap_or(1.0) as f32;
-        let card = TileGrid::<usize>::new(label.clone()).cell_picture_side(ui);
+        let card = TileGrid::<usize>::card_picture_side(ui);
         let side = card * if organize { 1.0 } else { factor };
         let limit = ratio_limit(side);
         let range = if organize { ORGANIZE_ZOOM } else { THUMBNAIL_ZOOM };

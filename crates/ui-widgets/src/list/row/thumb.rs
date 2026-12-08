@@ -38,10 +38,10 @@ impl ThumbAspect {
         self.0 * height
     }
 
-    /// The rect inside `cell` that shows a picture of this aspect whole, as large as fits and centred; `cell` itself
-    /// for a cell with no width.
+    /// The rect inside `cell` that shows a picture of this aspect whole, as large as fits and centred; empty at the
+    /// centre for a cell with no width.
     pub fn fit_in(self, cell: Rect) -> Rect {
-        crate::primitives::fit_rect(cell, egui::Vec2::new(cell.width(), self.high(cell.width())))
+        crate::primitives::fit_rect(cell, egui::Vec2::new(self.of(cell.height()), cell.height()))
     }
 }
 

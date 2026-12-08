@@ -3277,15 +3277,23 @@ fn plain_log_lists_lay_their_rows_on_the_panel_with_no_well() {
     assert!(plain.iter().all(|count| *count == 0), "the plain look lays no well under either list: {plain:?}");
 }
 
-/// A page shape fits whole and centred inside its cell; a cell with no width is returned as it is.
+/// A page shape fits whole and centred inside its cell, touching one axis, at the aspect's ratio; a cell with no width
+/// leaves an empty rect at its centre.
 #[trial]
 fn thumb_aspect_fits_its_page_inside_a_cell() {
     use craft_ui::list::ThumbAspect;
     let cell = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(200.0, 100.0));
-    let wide = ThumbAspect::from_ratio(4.0).fit_in(cell);
-    assert_eq!((wide.width(), wide.height(), wide.center()), (200.0, 50.0, cell.center()));
-    let tall = ThumbAspect::from_ratio(0.5).fit_in(cell);
-    assert_eq!((tall.width(), tall.height(), tall.center()), (50.0, 100.0, cell.center()));
-    let empty = egui::Rect::from_min_size(egui::pos2(1.0, 2.0), Vec2::ZERO);
-    assert_eq!(ThumbAspect::SQUARE.fit_in(empty), empty);
+    for ratio in [4.0_f32, 0.5, 2.0, 1.0, 0.1, 30.0] {
+        let fitted = ThumbAspect::from_ratio(ratio).fit_in(cell);
+        let tol = 1e-3;
+        assert!(cell.expand(tol).contains_rect(fitted), "ratio {ratio}: {fitted:?} is inside {cell:?}");
+        assert!((fitted.center() - cell.center()).length() < tol, "ratio {ratio}: centred");
+        assert!((fitted.width() / fitted.height() - ratio).abs() < ratio * tol, "ratio {ratio}: has the aspect's ratio");
+        let touches = (fitted.width() - cell.width()).abs() < tol || (fitted.height() - cell.height()).abs() < tol;
+        assert!(touches, "ratio {ratio}: touches one axis of the cell");
+    }
+    let squeezed = egui::Rect::from_center_size(egui::pos2(5.0, 7.0), Vec2::new(0.0, 100.0));
+    let none = ThumbAspect::SQUARE.fit_in(squeezed);
+    assert!(none.width() <= 0.0 && none.height() <= 0.0, "no width, nothing shown: {none:?}");
+    assert!((none.center() - squeezed.center()).length() < 1e-3, "and it sits at the cell's centre");
 }
