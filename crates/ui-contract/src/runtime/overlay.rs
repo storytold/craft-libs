@@ -329,8 +329,8 @@ pub(crate) struct Persist {
     stack: Vec<Id>,
     /// A press the modal drop removed, for the window host to raise the modal's window.
     dropped_press: bool,
-    /// The screen rects a press may land in without closing the top menu family: the family and its anchors. `None`
-    /// when the top layer does not absorb outside presses.
+    /// The screen rects a press may land in without closing the top absorbing menu chain. `None` when the top layer
+    /// does not absorb outside presses.
     absorb_zone: Option<Vec<Rect>>,
     /// An outside press the input hook recorded for the running pass (and removed, for a primary one).
     outside_press: Option<Pos2>,
@@ -856,8 +856,8 @@ pub(crate) fn closed_by_activation(ctx: &Context, id: Id) -> bool {
     with_pass(ctx, |pass| pass.activated.iter().any(|(component, closes)| closes.contains(&id) && !pass.claimed.contains(component)))
 }
 
-/// The input hook: keeps the first press of any button that lands outside the top menu family, its anchors and its
-/// parents for the layers' dismissal, and removes the primary ones, so nothing below the menu sees them
+/// The input hook: keeps the first press of any button that lands outside the top absorbing menu chain for the
+/// layers' dismissal, and removes the primary ones, so nothing below the menu sees them
 /// (`Outside::Absorb`). A secondary or middle press goes on to what it lands on: a right-click on another part closes
 /// the menu and opens that part's menu. The record is for the layers open when the press was made: a layer that appears
 /// in this pass was not, and its dismissal reads none of it (`opening`). Returns whether it removed one.
@@ -885,6 +885,17 @@ pub(crate) fn absorb_presses(ctx: &Context, input: &mut crate::runtime::egui::in
 pub(crate) fn absorbed_press(ctx: &Context) -> Option<Pos2> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Press);
     absorbed_press_raw(ctx)
+}
+
+/// Whether the recorded press is outside `id`'s own absorbing chain. The top chain's outside press can still be
+/// inside an ancestor chain, when a non-absorbing popover separates them. Use the previous pass's entries, whose
+/// geometry the input hook judged, even if a descendant has already closed in this pass.
+pub(crate) fn absorbed_press_outside(ctx: &Context, id: Id) -> bool {
+    let Some(pos) = absorbed_press(ctx) else { return false };
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
+    with_pass(ctx, |pass| {
+        pass.last.iter().find(|entry| entry.id == id).is_some_and(|entry| !absorb_zone(entry, &pass.last).iter().any(|rect| rect.contains(pos)))
+    })
 }
 
 /// `absorbed_press` without noting the read: for the pointer's begin hook, which moves `Input::Press` by it.
