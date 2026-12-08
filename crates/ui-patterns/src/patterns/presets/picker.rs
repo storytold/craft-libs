@@ -957,8 +957,8 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
     }
 
     fn parts(&mut self, rect: egui::Rect, cx: &mut PartsCx<'_, Self>) {
-        // A card's end parts take their slots first, and the face elides short of them. An inert reset senses the
-        // press and does nothing with it, as a disabled button does.
+        // A card's end parts take their slots first, and the face elides short of them. An inert reset (the value is
+        // at its default) paints disabled and takes neither the pointer nor the focus, as an inactive chevron does.
         let reset_name = cx.words::<ParamDialogWords>().reset.clone();
         let mut flow = cx.flow;
         let mut slots = Vec::new();
@@ -977,7 +977,7 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
             if takes_press {
                 declared.sense(Sense::CLICK | Sense::FOCUS).focusable();
             } else {
-                declared.sense(Sense::CLICK).inactive(true);
+                declared.inactive(true);
             }
         }
         if self.edit_face {
