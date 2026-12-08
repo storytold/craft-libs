@@ -1477,10 +1477,7 @@ impl Component for Tile<'_> {
             let (ring, halo, gap) = (state.resolve(&style.ring_width), state.resolve(&style.halo_width), state.resolve(&style.ring_gap));
             let round = UiTokens::corner(state.resolve(&style.ring_radius));
             // A band tile's frame hugs the page the picture shows (the picture fitted into its cell), not the cell.
-            let framed_page = match (self.action_place, self.first.is_some() || self.picture.is_some()) {
-                (TileActionPlace::Band, true) => fit_rect(picture, Vec2::new(self.aspect.of(1.0), 1.0)),
-                _ => picture,
-            };
+            let framed_page = self.framed_page(picture);
             let draw = ui.draw();
             let outside = |inset: f32, width: f32, color: StyleColor| {
                 let edge = PaintShape::Rect(framed_page.expand(inset), round);
@@ -1589,6 +1586,14 @@ impl Component for Tile<'_> {
 }
 
 impl Tile<'_> {
+    /// The rect a band tile's frame hugs: the page the picture shows (the picture fitted into its cell); any other tile's whole picture.
+    fn framed_page(&self, picture: Rect) -> Rect {
+        match (self.action_place, self.first.is_some() || self.picture.is_some()) {
+            (TileActionPlace::Band, true) => fit_rect(picture, Vec2::new(self.aspect.of(1.0), 1.0)),
+            _ => picture,
+        }
+    }
+
     fn name_run<'a>(&self, style: &TileStyle, label: &'a str, rtl: bool, placed: &Placed) -> Option<(Rect, TextRun<'a>)> {
         if let Some(action) = &self.summary_action {
             let picture = placed.picture;
