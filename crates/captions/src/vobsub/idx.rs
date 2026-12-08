@@ -24,7 +24,7 @@ pub struct Idx {
     pub height: u16,
     /// The sixteen colours (`palette`), as red, green, blue.
     pub palette: [[u8; 3]; 16],
-    /// The language streams, in file order.
+    /// The language streams, one per stream number, in the order of their first `id` lines.
     pub streams: Vec<IdxStream>,
     /// Lines that were skipped or settings that were not applied.
     pub warnings: Vec<String>,
@@ -50,7 +50,8 @@ pub struct IdxEntry {
 /// Parses a `.idx` file. Unknown settings (scaling, alignment, fading and the like, which are a
 /// player's display preferences) are ignored; a `time offset` or `delay` that is not zero is not
 /// applied, nor is an `org` (picture origin) other than `0, 0`; each is noted in
-/// [`Idx::warnings`].
+/// [`Idx::warnings`]. There is one stream per stream number: an `id` line for a number that
+/// already has one continues that stream (its language stays the first line's), with a warning.
 pub fn parse_idx(bytes: &[u8]) -> Result<Idx> {
     if bytes.len() > crate::MAX_INPUT {
         return Err(Error::TooLarge("index file"));
@@ -63,6 +64,8 @@ pub fn parse_idx(bytes: &[u8]) -> Result<Idx> {
     let mut idx = Idx::default();
     let mut has_size = false;
     let mut entries = 0usize;
+    // The stream the `timestamp` lines belong to: the one the last `id` line named.
+    let mut current: Option<usize> = None;
     for (n, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -100,10 +103,16 @@ pub fn parse_idx(bytes: &[u8]) -> Result<Idx> {
                     .find_map(|v| v.trim().parse::<u8>().ok())
                     .filter(|&i| i < 32);
                 let Some(index) = index else { return Err(syntax(n, "id without an index from 0 to 31")) };
-                idx.streams.push(IdxStream { language, index, entries: Vec::new() });
+                if let Some(i) = idx.streams.iter().position(|s| s.index == index) {
+                    warn(&mut idx.warnings, || format!("line {}: stream {index} was declared before; its timestamps continue it", n + 1));
+                    current = Some(i);
+                } else {
+                    current = Some(idx.streams.len());
+                    idx.streams.push(IdxStream { language, index, entries: Vec::new() });
+                }
             }
             "timestamp" => {
-                let Some(stream) = idx.streams.last_mut() else {
+                let Some(stream) = current.and_then(|i| idx.streams.get_mut(i)) else {
                     warn(&mut idx.warnings, || format!("line {}: a timestamp before any id line was skipped", n + 1));
                     continue;
                 };

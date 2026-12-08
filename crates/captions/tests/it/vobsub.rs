@@ -74,6 +74,9 @@ proptest! {
             stop,
         };
         let bytes = encode_spu(&unit).expect("encodes");
+        // DVD-Video units are an even number of bytes, the size in their header.
+        prop_assert!(bytes.len().is_multiple_of(2), "{} bytes", bytes.len());
+        prop_assert_eq!(usize::from(u16::from_be_bytes([bytes[0], bytes[1]])), bytes.len());
         prop_assert_eq!(decode_spu(&bytes).expect("decodes"), unit);
     }
 }
@@ -99,6 +102,19 @@ fn colour_and_contrast_changes_per_pixel_are_refused() {
     // The first command after the sequence's delay and next offset.
     bytes[table + 4] = 0x07;
     assert!(matches!(decode_spu(&bytes), Err(Error::Unsupported(_))));
+}
+
+#[test]
+fn a_control_sequence_without_its_end_command_is_refused() {
+    // A stop delay of 0xFF00: the stop sequence starts with the byte of the end command.
+    let unit = Spu { stop: Some(0xFF00), ..spu(0, 0, 8, 2, 37) };
+    let mut bytes = encode_spu(&unit).expect("encodes");
+    assert_eq!(decode_spu(&bytes).expect("decodes"), unit);
+    // The start sequence is 24 bytes and ends with its end command: make that a second start.
+    let end = usize::from(u16::from_be_bytes([bytes[2], bytes[3]])) + 23;
+    assert_eq!(&bytes[end..end + 2], &[0xFF, 0xFF]);
+    bytes[end] = 0x01;
+    assert!(matches!(decode_spu(&bytes), Err(Error::Truncated(_))));
 }
 
 fn palette() -> [[u8; 3]; 16] {
@@ -192,6 +208,28 @@ fn a_hand_written_idx_reads_its_streams_and_reports_what_it_does_not_apply() {
 }
 
 #[test]
+fn a_stream_number_has_one_stream() {
+    let mut text = String::from("# VobSub index file, v7 (do not modify this line!)\nsize: 720x480\n");
+    text += "id: en, index: 0\ntimestamp: 00:00:01:000, filepos: 000000000\n";
+    text += "id: ja, index: 3\ntimestamp: 00:00:02:000, filepos: 000000800\n";
+    text += "id: de, index: 0\ntimestamp: 00:00:03:000, filepos: 000001000\n";
+    // Many more declarations of the same numbers, without timestamps.
+    for i in 0..10_000 {
+        text += &format!("id: --, index: {}\n", i % 32);
+    }
+    let idx = parse_idx(text.as_bytes()).expect("parses");
+    assert_eq!(idx.streams.len(), 32);
+    let first = &idx.streams[0];
+    assert_eq!((first.language.as_str(), first.index), ("en", 0));
+    let times: Vec<Tick> = first.entries.iter().map(|e| e.time).collect();
+    assert_eq!(times, [ms(1000), ms(3000)], "the second declaration of stream 0 continues it");
+    // A pair whose streams share a number does not write.
+    let mut pair = sample_pair();
+    pair.streams[1].index = pair.streams[0].index;
+    assert!(matches!(write_pair(&pair), Err(Error::Invalid(_))));
+}
+
+#[test]
 fn units_missing_from_the_sub_or_not_decodable_are_skipped_with_a_warning() {
     let pair = sample_pair();
     let (idx, mut sub) = write_pair(&pair).expect("writes");
@@ -224,6 +262,22 @@ fn pes(pts_90k: u64, payload: &[u8]) -> Vec<u8> {
     out.push(0x20);
     out.extend_from_slice(payload);
     out
+}
+
+#[test]
+fn a_packet_with_the_forbidden_time_stamp_flags_does_not_continue_a_unit() {
+    let big = encode_spu(&sample_pair().streams[0].pictures[1].spu).expect("encodes");
+    let (mut sub, _) = craft_captions::vobsub::write_sub(&[(0, ms(1000), &big)]).expect("writes");
+    assert_eq!(scan_sub(&sub).expect("scans").0.len(), 1);
+    // The second pack's packet continues the unit. After the pack header, its PES header's start
+    // code, length and first flags byte comes the byte that starts with PTS_DTS_flags.
+    let flags = 2048 + 14 + 7;
+    assert_eq!(sub[flags], 0x00);
+    // '01', which H.222.0 forbids: the packet is not read, so the unit is cut off.
+    sub[flags] = 0x40;
+    let (units, warnings) = scan_sub(&sub).expect("scans");
+    assert!(units.is_empty(), "{} units", units.len());
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
 }
 
 #[test]
