@@ -407,6 +407,21 @@ fn malformed_first_config_form_does_not_spend_retention_on_the_suffix() {
 }
 
 #[test]
+fn invalid_list_heads_keep_later_arguments_at_the_exact_storage_limit() {
+    let unlisted = effect(26, &[("config", 6, text_value("not-a-list")), ("later", 1, 7u32.to_be_bytes().to_vec())]);
+    let mut budget = Budget::new(2048, 1 << 20);
+    Reader::new(&unlisted, 26).read(OWNER, 8, &mut budget, &|| true).unwrap();
+    let retained = 2048 - budget.remaining_storage();
+    for raw in [r#"("x")"#, "(1)"] {
+        let bytes = effect(26, &[("config", 6, text_value(raw)), ("later", 1, 7u32.to_be_bytes().to_vec())]);
+        let mut budget = Budget::new(retained, 1 << 20);
+        let parsed = Reader::new(&bytes, 26).read(OWNER, 8, &mut budget, &|| true).unwrap().record;
+        assert!(matches!(&parsed.arguments[0].value, ArgumentValue::Invalid { message, .. } if message.contains("named lists")));
+        assert!(matches!(parsed.arguments[1].value, ArgumentValue::Int(7)));
+    }
+}
+
+#[test]
 fn operation_version_preserves_absence_empty_and_unknown_constraints() {
     for version in [22, 26] {
         for (wire, expected) in

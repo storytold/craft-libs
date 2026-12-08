@@ -163,7 +163,6 @@ impl<'a> Reader<'a, '_> {
             if depth == 1 && items.is_empty() && matches!(self.peek(), Some('"' | '(')) {
                 return Err("effect configuration must contain named lists".into());
             }
-            reserve(&mut items, 1, self.budget)?;
             let item = match self.peek() {
                 Some('(') => {
                     self.advance('(')?;
@@ -177,6 +176,7 @@ impl<'a> Reader<'a, '_> {
             if (depth == 0 && item.head().is_none()) || (depth == 1 && items.is_empty() && !matches!(item, ConfigExpr::Symbol(_))) {
                 return Err("effect configuration must contain named lists".into());
             }
+            reserve(&mut items, 1, self.budget)?;
             items.push(item);
         }
     }

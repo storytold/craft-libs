@@ -150,6 +150,55 @@ fn shell_quoting_comments_and_escapes_only_change_literal_bytes() {
 }
 
 #[test]
+fn whitespace_cannot_join_an_assignment_across_shell_words() {
+    for raw in ["gain text =hello", "gain text\t=hello", "gain 'text' =hello"] {
+        assert!(parse(raw, SCHEMA, &mut Budget::default(), &|| true).is_err(), "{raw:?}");
+    }
+    for raw in ["gain text=hello", "gain 'text=hello'", "gain 'text'=hello"] {
+        assert_eq!(read(raw).nodes[0].properties[0].literal, "hello");
+    }
+    assert_eq!(read("gain text= n=1").nodes[0].properties[0].literal, "");
+}
+
+#[test]
+fn unquoted_keyframe_openers_are_rejected_even_after_empty_quotes() {
+    for raw in ["gain n= ''{ 0=0 1=1 } invert-linear", "gain n= \"\"{ 0=0 1=1 } invert-linear"] {
+        assert!(parse(raw, &[], &mut Budget::default(), &|| true).is_err(), "{raw:?}");
+    }
+    for raw in ["gain text='{'", r"gain text=\{"] {
+        assert_eq!(read(raw).nodes[0].properties[0].literal, "{");
+    }
+}
+
+#[test]
+fn comments_use_the_character_before_a_continuation() {
+    let same = read("over aux=[#note\n invert-linear]");
+    let continued = read("over aux=[\\\n#note\n invert-linear]");
+    assert_eq!(continued.nodes, same.nodes);
+    assert_eq!(continued.diagnostics, same.diagnostics);
+    assert_eq!(continued.output, same.output);
+    let comment = read("over aux=[ \\\n# ignored\n invert-linear]");
+    assert_eq!(comment.nodes.iter().map(|node| node.operation.as_str()).collect::<Vec<_>>(), ["invert-linear", "over"]);
+    assert_eq!(read("color value=\\\n#abc").nodes[0].properties[0].literal, "#abc");
+}
+
+#[test]
+fn growth_charges_the_capacity_reported_after_reservation() {
+    let mut budget = Budget::new(24, 1024);
+    charge_growth(&mut budget, 0, 2, 8).unwrap();
+    charge_growth(&mut budget, 2, 3, 8).unwrap();
+    assert_eq!(budget.remaining_storage(), 0);
+    assert!(matches!(charge_growth(&mut budget, 3, 4, 8), Err(Error::Limit(Limit::Storage))));
+
+    let mut budget = Budget::new(32, 1024);
+    let mut values = Vec::<u64>::new();
+    reserve(&mut values, 1, &mut budget).unwrap();
+    let mut text = String::new();
+    character(&mut text, '\u{3bb}', &mut budget).unwrap();
+    assert_eq!(32 - budget.remaining_storage(), values.capacity() * std::mem::size_of::<u64>() + text.capacity());
+}
+
+#[test]
 fn syntax_caps_have_small_exact_boundary_controls() {
     assert_eq!(read(&"invert-linear ".repeat(64)).nodes.len(), 64);
     assert!(parse(&"invert-linear ".repeat(65), SCHEMA, &mut Budget::default(), &|| true).is_err());

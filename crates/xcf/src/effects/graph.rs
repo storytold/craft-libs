@@ -186,10 +186,15 @@ fn reserve<T>(values: &mut Vec<T>, additional: usize, budget: &mut Budget) -> Re
     let needed = values.len().checked_add(additional).ok_or(Error::Limit(Limit::Storage))?;
     if needed > values.capacity() {
         let capacity = needed.max(values.capacity().saturating_mul(2));
-        let bytes = capacity.saturating_sub(values.capacity()).checked_mul(std::mem::size_of::<T>()).ok_or(Error::Limit(Limit::Storage))?;
-        budget.retained = budget.retained.checked_sub(bytes).ok_or(Error::Limit(Limit::Storage))?;
+        charge_growth(budget, values.capacity(), capacity, std::mem::size_of::<T>())?;
         values.try_reserve_exact(capacity.saturating_sub(values.len())).map_err(|_| Error::Limit(Limit::Storage))?;
+        charge_growth(budget, capacity, values.capacity(), std::mem::size_of::<T>())?;
     }
+    Ok(())
+}
+fn charge_growth(budget: &mut Budget, before: usize, after: usize, slot_size: usize) -> Result<()> {
+    let bytes = after.saturating_sub(before).checked_mul(slot_size).ok_or(Error::Limit(Limit::Storage))?;
+    budget.retained = budget.retained.checked_sub(bytes).ok_or(Error::Limit(Limit::Storage))?;
     Ok(())
 }
 fn push<T>(values: &mut Vec<T>, value: T, budget: &mut Budget) -> Result<()> {
@@ -201,8 +206,9 @@ fn character(out: &mut String, ch: char, budget: &mut Budget) -> Result<()> {
     let needed = out.len().checked_add(ch.len_utf8()).ok_or(Error::Limit(Limit::Storage))?;
     if needed > out.capacity() {
         let capacity = needed.max(out.capacity().saturating_mul(2));
-        budget.retained = budget.retained.checked_sub(capacity.saturating_sub(out.capacity())).ok_or(Error::Limit(Limit::Storage))?;
+        charge_growth(budget, out.capacity(), capacity, 1)?;
         out.try_reserve_exact(capacity.saturating_sub(out.len())).map_err(|_| Error::Limit(Limit::Storage))?;
+        charge_growth(budget, capacity, out.capacity(), 1)?;
     }
     out.push(ch);
     Ok(())
@@ -279,6 +285,7 @@ fn tokenize(raw: &str, budget: &mut Budget, keep_going: &dyn Fn() -> bool) -> Re
     let mut at = 0;
     let mut next_check = 0;
     let mut expect_value = false;
+    let mut separated = true;
     let next = |at| raw.get(at..).and_then(|text| text.chars().next());
     while let Some(ch) = next(at) {
         if at >= next_check {
@@ -296,10 +303,11 @@ fn tokenize(raw: &str, budget: &mut Budget, keep_going: &dyn Fn() -> bool) -> Re
                 token(&mut tokens, Token::Word(String::new()), budget)?;
                 expect_value = false;
             }
+            separated = true;
             at += ch.len_utf8();
             continue;
         }
-        if !expect_value && ch == '#' && (at == 0 || raw.as_bytes().get(at - 1).is_some_and(u8::is_ascii_whitespace)) {
+        if !expect_value && ch == '#' && separated {
             while next(at).is_some_and(|ch| ch != '\n') {
                 if at >= next_check {
                     check(keep_going)?;
@@ -310,6 +318,9 @@ fn tokenize(raw: &str, budget: &mut Budget, keep_going: &dyn Fn() -> bool) -> Re
             continue;
         }
         if ch == '[' || !expect_value && matches!(ch, '=' | ']') {
+            if ch == '=' && separated {
+                return Err(invalid("graph assignment separator must follow its name in the same word"));
+            }
             token(
                 &mut tokens,
                 match ch {
@@ -320,6 +331,7 @@ fn tokenize(raw: &str, budget: &mut Budget, keep_going: &dyn Fn() -> bool) -> Re
                 budget,
             )?;
             expect_value = ch == '=';
+            separated = false;
             at += 1;
             continue;
         }
@@ -341,7 +353,7 @@ fn tokenize(raw: &str, budget: &mut Budget, keep_going: &dyn Fn() -> bool) -> Re
             {
                 break;
             }
-            if ch == '{' && (!started || decoded_equal && !decoded_value) {
+            if ch == '{' && (word.is_empty() || decoded_equal && !decoded_value) {
                 return Err(invalid("graph keyframe syntax is unsupported"));
             }
             if matches!(ch, '\'' | '"') {
@@ -405,6 +417,7 @@ fn tokenize(raw: &str, budget: &mut Budget, keep_going: &dyn Fn() -> bool) -> Re
             }
             token(&mut tokens, Token::Close, budget)?;
         }
+        separated = false;
     }
     if expect_value {
         token(&mut tokens, Token::Word(String::new()), budget)?;

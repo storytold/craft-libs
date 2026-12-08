@@ -176,9 +176,9 @@ pub enum LegacyEncoding {
 /// unmodified XLFD request. No font is loaded or native unit conversion applied.
 #[derive(Debug)]
 pub struct Legacy<'a> {
-    /// Compatibility string views of the eight fields. Explicit Latin-1
-    /// lexical text is converted as before. Unavailable text, rotation or font string
-    /// views use an empty slot; use [TextRecord::legacy_field_bytes] and
+    /// Compatibility string views of the eight fields. Explicit Latin-1 lexical text is converted
+    /// as before. Unavailable text, rotation, layer alignment or font views use an empty slot.
+    /// Use [TextRecord::legacy_field_bytes] and
     /// [TextRecord::legacy_field_str] for exact source access.
     pub fields: Vec<Cow<'a, str>>,
     pub spans: Vec<Span>,
@@ -772,8 +772,8 @@ pub fn gdyntext<'a>(
                     Cow::Owned(String::from_utf8(output).map_err(|_| Failure::Stop(StopReason::Malformed))?)
                 }
                 // The decoded text already passed validation. Its lexical bytes,
-                // inactive rotation, and an unusable font request remain available through the spans.
-                Err(_) if matches!(index, 0 | 3 | 7) => Cow::Borrowed(""),
+                // inactive rotation, unused alignment and an unusable font request remain available through the spans.
+                Err(_) if matches!(index, 0 | 3 | 6 | 7) => Cow::Borrowed(""),
                 Err(_) => return Err(StopReason::Malformed.into()),
             };
             parser.budget.retain(&mut stored_fields, field)?;
@@ -888,6 +888,27 @@ mod tests {
             assert_eq!(record.direction, Direction::Auto);
         }
         let raw = legacy_bytes("caf\\351", "unknown");
+        let scan = gdyntext(&raw, 0, Limits::default(), &mut super::super::Budget::default(), &|| true).unwrap();
+        assert!(scan.records.is_empty());
+        assert_eq!(scan.stopped.unwrap().reason, super::super::StopReason::Malformed);
+    }
+
+    #[test]
+    fn an_unavailable_legacy_alignment_view_preserves_its_bytes_and_text() {
+        let mut raw = legacy_bytes("hello", "iso8859");
+        let alignment = raw.windows(3).rposition(|bytes| bytes == b"{0}").unwrap() + 1;
+        let read = |bytes: &[u8]| {
+            let scan = gdyntext(bytes, 0, Limits::default(), &mut super::super::Budget::default(), &|| true).unwrap();
+            let record = scan.records.first().expect("unavailable display-only alignment should keep the record");
+            let Source::Gdyntext(legacy) = &record.source else { panic!("legacy record expected") };
+            assert_eq!(record.text().unwrap(), Some("hello"));
+            assert_eq!(record.legacy_field_bytes(6), Some(&bytes[alignment..alignment + 1]));
+            legacy.fields[6].to_string()
+        };
+        assert_eq!(read(&raw), "0");
+        raw[alignment] = 0xff;
+        assert_eq!(read(&raw), "");
+        raw[alignment] = 0;
         let scan = gdyntext(&raw, 0, Limits::default(), &mut super::super::Budget::default(), &|| true).unwrap();
         assert!(scan.records.is_empty());
         assert_eq!(scan.stopped.unwrap().reason, super::super::StopReason::Malformed);
