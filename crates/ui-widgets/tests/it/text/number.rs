@@ -384,11 +384,15 @@ fn a_whole_only_field_rounds_a_typed_fraction_and_reports_it() {
     assert_eq!(whole_typed(Some(region_host("en")), "42"), (Some(42.0), None), "a whole number in range reports nothing");
 }
 
-/// A field that refuses a typed decimal separator ignores "." and ",": "5.5" typed is 55, with nothing to report. A pasted "33,6" still reads whole and rounds to 34 with the alert, and a field that takes
-/// fractions keeps the separator it is typed.
+/// A field that refuses a typed decimal separator ignores ".", "," and the Arabic "\u{66b}": "5.5" typed is 55, with
+/// nothing to report. A pasted "33,6" still reads whole and rounds to 34 with the alert, and a field that does not
+/// refuse it keeps the separator it is typed. The refusal is the option's, not `whole_only`'s: a fractional field that
+/// opts in drops the typed separator too.
 #[trial]
 fn a_field_that_refuses_a_typed_decimal_ignores_it() {
-    for (tag, text, kept) in [("en", "5.5", 55.0), ("de", "5,5", 55.0), ("de", "5.5", 55.0), ("en", "5,5", 55.0), ("en", "7.", 7.0)] {
+    for (tag, text, kept) in
+        [("en", "5.5", 55.0), ("de", "5,5", 55.0), ("de", "5.5", 55.0), ("en", "5,5", 55.0), ("en", "7.", 7.0), ("ar-EG", "5\u{66b}5", 55.0)]
+    {
         assert_eq!(whole_entered(Some(region_host(tag)), text, false, true, true), (Some(kept), None), "{text} typed under {tag}");
     }
     let (value, alert) = whole_entered(Some(region_host("de")), "33,6", true, true, true);

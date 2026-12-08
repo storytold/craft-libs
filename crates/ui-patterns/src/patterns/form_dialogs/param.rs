@@ -1369,7 +1369,8 @@ impl Param {
     /// alert. Not implied by `whole_only`: a whole-only row without this takes the typed separator and rounds it. It
     /// applies to a plain number row, one shown in a shared unit ([`Param::number_in_units`]) and a range row with a
     /// popup slider; a row with a unit menu of its own ([`Param::number_with_units`]) does not take it, as it does not
-    /// take [`Param::whole_only`].
+    /// take [`Param::whole_only`], and neither does a range row without a popup slider (a `SliderField`). A popup
+    /// range row does not wire `whole_only`, so the rounding of a pasted fraction above holds for number rows only.
     #[must_use]
     pub fn refuse_typed_decimal(mut self) -> Self {
         self.options.get_or_insert_default().refuse_typed_decimal = true;

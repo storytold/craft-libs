@@ -283,10 +283,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// field, so an enclosing dialog's default button waits until the host has shown its alert.
     #[prop]
     whole_only: bool,
-    /// Typing takes no decimal separator: ".", "," and the Arabic decimal separator (U+066B) are all refused, whatever
-    /// the locale writes, and a typed one never reaches the text, so it neither replaces the selection nor moves the caret (`TextOptions::refuse_keys`). Pasted
-    /// and composed text keeps its separator, so with [`whole_only`](Self::whole_only) a pasted fraction still rounds on
-    /// commit with the range alert. Off by default, and not implied by `whole_only`.
+    /// Typing takes no decimal separator: all of ".", "," and the Arabic decimal separator (U+066B) are refused, whatever
+    /// the locale writes, and a typed one never reaches the text, so it neither replaces the selection nor moves the
+    /// caret (`TextOptions::refuse_keys`). Pasted and composed text keeps its separator, so with
+    /// [`whole_only`](Self::whole_only) a pasted fraction still rounds on commit with the range alert. Off by default,
+    /// and not implied by `whole_only`.
     #[prop]
     refuse_typed_decimal: bool,
     /// An empty field means automatic: it shows the "Auto" word as its placeholder.

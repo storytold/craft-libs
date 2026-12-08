@@ -8,8 +8,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `NumberField::refuse_typed_decimal` and `Param::refuse_typed_decimal` make a number field ignore a typed ".", "," or
   Arabic decimal separator, whatever the locale writes. Pasted text keeps its separator, so with `whole_only` a pasted
-  "33,6" still rounds to 34 with the range alert. It is opt-in and not implied by `whole_only`, which still takes a typed
-  fraction and rounds it on commit.
+  "33,6" under a German locale still rounds to 34 with the range alert. It is opt-in and not implied by `whole_only`,
+  which still takes a typed fraction and rounds it on commit.
 
 ### craft-win32: displays and their colour profiles
 

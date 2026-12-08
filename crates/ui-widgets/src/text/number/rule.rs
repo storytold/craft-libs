@@ -328,8 +328,8 @@ impl<V: NumberValue> Codec for Ruled<V> {
         self.inner.filter(c) || (!self.names.is_empty() && c.is_alphabetic())
     }
 
-    /// A field that refuses a typed decimal separator takes no "." or "," (or the Arabic one), whichever the locale
-    /// writes; a pasted fraction keeps its separator.
+    /// A field that refuses a typed decimal separator takes none of ".", "," and U+066B (the Arabic one), whatever the
+    /// locale writes; a pasted fraction keeps its separator.
     fn key_rule(&self, c: char) -> bool {
         !(self.refuse_typed_decimal && matches!(c, '.' | ',' | '\u{66b}')) && self.inner.key_rule(c)
     }
