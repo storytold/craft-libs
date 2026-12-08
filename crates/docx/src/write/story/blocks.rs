@@ -10,6 +10,10 @@ impl Writer<'_> {
             w.raw("<w:p>");
             w.raw(&run);
             w.raw("</w:p>");
+        } else if depth == 0
+            && let Some(id) = self.trailing_para_id.take()
+        {
+            w.empty("w:p", &[("w14:paraId", id.as_str()), ("w14:textId", "77777777")]);
         } else {
             w.raw("<w:p/>");
         }
