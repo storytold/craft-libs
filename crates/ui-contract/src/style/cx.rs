@@ -424,6 +424,7 @@ impl<'a> StyleCx<'a> {
             Ink::OnDark => c.on_strong,
             Ink::Accent => self.tokens.color.accent.text,
             Ink::Muted => c.muted,
+            Ink::Tone(tone) => tone.ink(self.tokens),
         })
     }
 

@@ -318,6 +318,7 @@ pub fn ink_color(tokens: &UiTokens, ink: super::key::Ink) -> Color32 {
         super::key::Ink::OnDark => text.on_strong,
         super::key::Ink::Accent => tokens.color.accent.text,
         super::key::Ink::Muted => text.muted,
+        super::key::Ink::Tone(tone) => tone.ink(tokens),
     })
 }
 

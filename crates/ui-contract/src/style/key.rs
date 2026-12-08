@@ -4,6 +4,7 @@
 use crate::runtime::env::Scale;
 use craft_host::target::Os;
 use craft_i18n::Direction;
+use craft_theme::variant::Tone;
 use std::hash::{Hash, Hasher};
 
 /// A `'static` key of the instance inputs a style depends on: unique per component type, so two components that
@@ -24,6 +25,9 @@ pub enum Ink {
     /// The secondary text colour on panels and sunken surfaces: a glyph that marks its neighbour without drawing the
     /// eye, such as a sampler's eyedropper beside its swatch.
     Muted,
+    /// The text colour of a status or accent tone on panels and sunken surfaces: a glyph that says what its row is in
+    /// (a warning mark on an issues tab, an accent mark on a running job). The neutral tone reads as `OnPanel`.
+    Tone(Tone),
 }
 
 /// The key of everything a style depends on besides its own key: tokens, direction, scale, the OS, the window's
