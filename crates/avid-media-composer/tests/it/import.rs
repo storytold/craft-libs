@@ -208,3 +208,35 @@ fn a_damaged_bin_fails_or_imports_without_panicking() {
         }
     }
 }
+
+#[test]
+fn one_edit_rate_written_as_two_decimals_is_one_rate() {
+    let mut w = Writer::default();
+    let m = master(&mut w, 1, "Master", 100, true, 0);
+    // 24 per second written as 240 × 10⁻¹ inside a sequence that writes it as 24.
+    let v = w.source_clip(&common(PICTURE, (240, -1), None, 0), 20, m, 1, 10);
+    let seq = w.sequence(&common(PICTURE, (24, 0), None, 0), &[v]);
+    let a = w.source_clip(&common(SOUND, (96, 0), None, 0), 80, m, 1, 40);
+    let tracks = [Track { number: 1, component: seq }, Track { number: 1, component: a }];
+    let sub = w.mob(&common(0, (24, 0), Some("Sub"), 0), 20, &tracks, 1, 2, id(2));
+    w.member(sub, true);
+    let (p, report) = run(&w.finish());
+    let ItemKind::Subclip { range, .. } = &named(&p, "Sub").kind else { panic!("{report:?}") };
+    assert_eq!(*range, TimeRange::new(frames(10), frames(20)));
+}
+
+#[test]
+fn a_master_track_that_repeats_components_is_refused_rather_than_walked_forever() {
+    let mut w = Writer::default();
+    // Each level lists the one below sixteen times, so the walk grows sixteenfold per level
+    // while its depth stays small.
+    let mut c = w.filler(&common(PICTURE, (24, 0), None, 0), 1);
+    for _ in 0..4 {
+        c = w.sequence(&common(PICTURE, (24, 0), None, 0), &[c; 16]);
+    }
+    let tracks = [Track { number: 1, component: c }];
+    let m = w.mob(&common(0, (24, 0), Some("Master"), 0), 100, &tracks, 2, 0, id(1));
+    w.member(m, true);
+    let err = import(&w.finish(), &opts(), &mut Report::default()).expect_err("refused");
+    assert!(err.to_string().contains("components"), "{err}");
+}

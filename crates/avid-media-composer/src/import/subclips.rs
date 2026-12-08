@@ -10,7 +10,9 @@ use craft_timeline::interchange::{ItemKind, Label};
 use craft_timeline::time::{Tick, TimeRange};
 use serde_json::{Value, json};
 
-use super::{EDGECODE, Imp, MAX_DEPTH, MAX_TRACKS, PICTURE, SOUND, TIMECODE, bad, ext, hex, integer, kind_name, mob_name, ticks, user_columns};
+use super::{
+    EDGECODE, Imp, MAX_DEPTH, MAX_TRACKS, PICTURE, SOUND, TIMECODE, bad, edit_rate, ext, hex, integer, kind_name, mob_name, ticks, user_columns,
+};
 use crate::Result;
 use crate::bin::{Decoded, Mob};
 
@@ -34,7 +36,7 @@ impl Imp<'_, '_> {
     /// One placed subclip as a range of a master in this bin.
     pub(super) fn subclip(&mut self, mob: &Mob<'_>) -> Result<()> {
         let name = mob_name(mob)?;
-        let rate = mob.common.rate.rational()?;
+        let rate = edit_rate(mob.common.rate)?;
         let source = self.single_source(mob)?;
         let attributes = self.attributes.read(mob.common.attributes)?;
         let (start_attr, end_attr) = (integer(&attributes, "_START"), integer(&attributes, "_END"));
@@ -150,13 +152,13 @@ impl Imp<'_, '_> {
                     return Err(bad("a track's media kind or length is inconsistent"));
                 }
                 let id = id.ok_or_else(|| bad("its source has no full identity"))?;
-                Ok((id, *track, i64::from(*start), i64::from(*length), common.rate.rational()?))
+                Ok((id, *track, i64::from(*start), i64::from(*length), edit_rate(common.rate)?))
             }
             // A sequence is as long as its children together, so a single child keeps its length.
             Decoded::Sequence { common, components } => {
                 let [child] = components.as_slice() else { return Err(bad("a track is not a single source range")) };
                 let leaf = self.leaf(&self.bin.decode(*child)?, kind, depth + 1)?;
-                if common.media_kind != kind || common.rate.rational()? != leaf.4 {
+                if common.media_kind != kind || edit_rate(common.rate)? != leaf.4 {
                     return Err(bad("a track's timing or media kind is inconsistent"));
                 }
                 Ok(leaf)

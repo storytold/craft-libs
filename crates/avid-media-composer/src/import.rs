@@ -42,6 +42,9 @@ const MAX_TRACKS: usize = 64;
 const MAX_REFERENCES: usize = 64;
 /// Deepest nesting followed inside one track.
 const MAX_DEPTH: usize = 16;
+/// Components a master track's walk may visit. A sequence can list one component many times, so
+/// depth alone does not bound the walk.
+const MAX_VISITS: usize = 4096;
 /// Attribute entries and bytes expanded for the whole bin.
 const MAX_ATTRIBUTES: usize = 1_000_000;
 const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024 * 1024;
@@ -99,7 +102,12 @@ pub fn import_with_checkpoint(bytes: &[u8], opts: &ImportOptions<'_>, report: &m
             return Err(bad("a bin member is listed twice"));
         }
         match bin.decode(member.object_index) {
-            Ok(Decoded::Mob(mob)) if member.user_placed => placed.push(mob),
+            Ok(Decoded::Mob(mut mob)) if member.user_placed => {
+                // Every import path refuses a mob with more than MAX_TRACKS tracks, so one more is
+                // all it needs to keep: the bin is read whole before any master is imported.
+                mob.tracks.truncate(MAX_TRACKS + 1);
+                placed.push(mob);
+            }
             // An item this reader cannot decode is reported, and the rest of the bin imported.
             _ if member.user_placed => unreadable += 1,
             // A source mob is optional evidence: one this reader cannot decode leaves its
@@ -227,6 +235,10 @@ impl Attributes<'_, '_> {
         if depth > MAX_DEPTH || !self.visiting.insert(reference) {
             return Err(bad("cyclic or excessively nested attributes"));
         }
+        // Spent: refuse before decoding, so each later clip does not parse the object again.
+        if self.entries_left == 0 || self.bytes_left == 0 {
+            return Err(bad("the bin has more attributes than the import reads"));
+        }
         let Decoded::Attributes { entries } = self.bin.decode(reference)? else {
             return Err(bad("an attribute reference does not reach attributes"));
         };
@@ -329,7 +341,7 @@ impl Imp<'_, '_> {
                 [&l.utf8, &l.posix, &l.path].into_iter().flatten().map(|t| t.value.to_string()).find(|p| !p.is_empty() && p.len() <= MAX_TEXT);
         }
         if let Some(p) = &d.pcm
-            && let Ok((n, den)) = p.rate.rational()
+            && let Ok((n, den)) = edit_rate(p.rate)
             && den == 1
             && let Ok(rate) = u32::try_from(n)
         {
@@ -349,7 +361,7 @@ impl Imp<'_, '_> {
         if mob.tracks.len() > MAX_TRACKS {
             return Err(bad(format!("master \"{name}\" has more than {MAX_TRACKS} tracks")));
         }
-        let rate = mob.common.rate.rational()?;
+        let rate = edit_rate(mob.common.rate)?;
         let (duration, quantized) = ticks(i64::from(mob.length), rate)?;
         self.quantized += usize::from(quantized);
         let attributes = self.attributes.read(mob.common.attributes)?;
@@ -382,7 +394,8 @@ impl Imp<'_, '_> {
             };
             kinds.insert(kind);
             let mut refs = Vec::new();
-            self.references(&component, &mut refs, 0)?;
+            let mut visits = MAX_VISITS;
+            self.references(&component, &mut refs, 0, &mut visits)?;
             let mut sources = Vec::new();
             let mut stream = None;
             for (source_id, source_track, start, length) in refs {
@@ -442,7 +455,7 @@ impl Imp<'_, '_> {
             return Ok(*extent);
         }
         let Decoded::Mob(mob) = self.bin.decode(self.unplaced_object(id)?)? else { return Err(bad("its master is not a mob")) };
-        Ok(ticks(i64::from(mob.length), mob.common.rate.rational()?)?.0)
+        Ok(ticks(i64::from(mob.length), edit_rate(mob.common.rate)?)?.0)
     }
 
     fn unplaced_object(&self, id: [u8; 32]) -> Result<u32> {
@@ -469,10 +482,11 @@ impl Imp<'_, '_> {
     }
 
     /// The source clips a master track plays: itself, or the clips of a sequence, in order.
-    fn references(&self, c: &Decoded<'_>, out: &mut Vec<([u8; 32], u16, i32, i32)>, depth: usize) -> Result<()> {
+    fn references(&self, c: &Decoded<'_>, out: &mut Vec<([u8; 32], u16, i32, i32)>, depth: usize, visits: &mut usize) -> Result<()> {
         if depth > MAX_DEPTH {
             return Err(bad("a master track nests too deeply"));
         }
+        *visits = visits.checked_sub(1).ok_or_else(|| bad(format!("a master track has more than {MAX_VISITS} components")))?;
         match c {
             Decoded::SourceClip { id: Some(id), track, start, length, .. } => {
                 if out.len() >= MAX_REFERENCES {
@@ -482,7 +496,7 @@ impl Imp<'_, '_> {
             }
             Decoded::Sequence { components, .. } => {
                 for r in components {
-                    self.references(&self.bin.decode(*r)?, out, depth + 1)?;
+                    self.references(&self.bin.decode(*r)?, out, depth + 1, visits)?;
                 }
             }
             _ => {}
@@ -513,6 +527,18 @@ fn kind_name(kind: u16) -> Value {
     }
 }
 
+/// An edit rate as a fraction in lowest terms. A bin can record one rate as different decimals
+/// (24 as mantissa 24 or as 240 with exponent -1), and `DecimalRate::rational` keeps the
+/// decimal's denominator, so rates are compared and tested for being whole only in this form.
+fn edit_rate(rate: bin::DecimalRate) -> Result<(i64, i64)> {
+    let (num, den) = rate.rational()?;
+    let (mut a, mut b) = (num, den);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    Ok((num / a, den / a))
+}
+
 /// `count` edit units at `rate` in ticks, rounded down, and whether that dropped a fraction.
 fn ticks(count: i64, (num, den): (i64, i64)) -> Result<(Tick, bool)> {
     if count < 0 {
@@ -535,4 +561,18 @@ fn ext(value: Value) -> Ext {
     let mut outer = serde_json::Map::new();
     outer.insert(EXT_KEY.to_string(), value);
     Some(Value::Object(outer).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::edit_rate;
+    use crate::bin::DecimalRate;
+
+    #[test]
+    fn a_whole_rate_written_with_a_decimal_exponent_is_whole() {
+        // 48 kHz as a PCM descriptor can record it: 480000 × 10⁻¹.
+        let written = edit_rate(DecimalRate { mantissa: 480_000, exponent: -1 }).unwrap();
+        assert_eq!(written.1, 1);
+        assert_eq!(written, edit_rate(DecimalRate { mantissa: 48, exponent: 3 }).unwrap());
+    }
 }
