@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-scraft-format: recording identity on session sources (breaking)
+
+- `Source` gains three optional fields, absent in existing sessions and not written when empty: `media_identity`
+  (the new `MediaIdentity`: a managed WAV's Broadcast Wave UMID, or an MXF file package with its AAF slot, MXF track
+  and material package), `original_media_identity` (the input's identity kept as provenance when a new file is
+  written, as bundle export now does), and `reference` (the new `SourceReference`: linked in place, the content digest
+  of the last verified file, and a resolved location that is never saved). Bundle export clears `reference`, since the
+  bundle's WAV is a new managed file.
+- `FileFormat` gains `Mxf`, set by hosts for audio read from an MXF file. A session holding one declares format
+  version 3 (`Session::FORMAT_VERSION` is now 3), so older readers refuse it by version.
+- Breaking: code that builds a `Source` with a struct literal must add the three fields (SoundCraft, about eight places,
+  at its next pin). No exhaustive `match` on `FileFormat` breaks there. Part of storytold/soundcraft#1946.
+
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,
