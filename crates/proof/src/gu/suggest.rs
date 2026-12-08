@@ -17,19 +17,21 @@ pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
     let Some(fixed) = crate::vowel_letters::compose(word, crate::vowel_letters::GUJARATI) else {
         return crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT);
     };
-    let mut out = crate::affix_suggest::suggest_in(d, &fixed, max, &Tuning::DEFAULT);
+    // The ranking leaves out the fixed spelling, not the word as typed, which OCONV can give back:
+    // ask for one more and drop the typed word before the limit, so it takes no slot.
+    let input = word.trim();
+    let mut out = crate::affix_suggest::suggest_in(d, &fixed, max.saturating_add(1), &Tuning::DEFAULT);
+    out.retain(|s| s != input);
     let fixed = fixed.trim();
     let one_word = !fixed.is_empty() && fixed.chars().count() <= crate::affix_suggest::MAX_LETTERS && !fixed.contains(char::is_whitespace);
     if max > 0 && one_word && d.check(fixed) && d.can_suggest(fixed) {
         let shown = d.output(fixed).into_owned();
-        if shown != word.trim() {
+        if shown != input {
             out.retain(|s| *s != shown);
             out.insert(0, shown);
-            out.truncate(max);
         }
     }
-    // The ranking left out the fixed spelling, not the word as typed, which OCONV can give back.
-    out.retain(|s| s != word.trim());
+    out.truncate(max);
     out
 }
 
@@ -127,6 +129,12 @@ mod tests {
         assert_eq!(suggest_in(&d, "ઘરઅો", 1), ["ઘરઔ"]);
         let d = AffixDict::from_hunspell("SET UTF-8\nREP 1\nREP ઘરઓ ઘરઔ\nOCONV 1\nOCONV ઔ અો\n", "1\nઘરઔ\n", &[]).unwrap();
         assert!(!suggest_in(&d, "ઘરઅો", 8).contains(&"ઘરઅો".into()));
+        // A ranked word shown as the typed one takes no slot either: two asked for, two given.
+        let d = AffixDict::from_hunspell("SET UTF-8\nREP 2\nREP ઘરઓ ઘરઔ\nREP ઘરઓ ઘરએ\nOCONV 1\nOCONV ઔ અો\n", "3\nઘરઓ\nઘરઔ\nઘરએ\n", &[]).unwrap();
+        let s = suggest_in(&d, "ઘરઅો", 2);
+        assert_eq!(s.len(), 2, "{s:?}");
+        assert_eq!(s.first().map(String::as_str), Some("ઘરઓ"), "{s:?}");
+        assert!(!s.contains(&"ઘરઅો".into()), "{s:?}");
         let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nઘરઓ ગામ\n", &[]).unwrap();
         assert!(d.check("ઘરઓ ગામ"));
         assert!(suggest_in(&d, "ઘરઅો ગામ", 8).is_empty());
