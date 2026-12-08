@@ -13,6 +13,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `FindPattern::try_find_all` says when the backtracking engine gave up (`RegexError::TooComplex`); `find_all` keeps
   the matches found until then.
 - `(?R)` is refused (`RegexError::Recursion`): both engines read it as the CRLF flag and matched something else.
+  In an extended-mode (`(?x)`) comment it is text, as before.
+- An expression the backtracking engine refuses gets the same `RegexError` as the same mistake without look-around
+  (`BadEscape`, `UnclosedGroup`, `BadGroupName`, …), not `Unsupported`.
 - `\K` and `\G` are refused (`RegexError::Unsupported`), so a replacement never gets empty groups for a match that
   depends on where the search started.
 - Words: `find.regexRecursion` and `find.regexTooComplex`; `find.regexUnsupported` now says "This kind of

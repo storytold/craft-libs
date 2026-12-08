@@ -82,3 +82,32 @@ fn recursion_is_refused_and_runaway_backtracking_is_reported() {
     assert_eq!(runaway.try_find_all(&text, 10).unwrap_err(), FindError::Regex(crate::find::RegexError::TooComplex));
     assert!(compile(r"a(?=a)", regex).try_find_all(&text, 10).is_ok_and(|found| !found.is_empty()));
 }
+
+// An expression the backtracking engine refuses names what is wrong with it, as the linear-time
+// engine does for the same mistake without look-around.
+#[trial]
+fn a_refusal_after_look_around_says_what_is_wrong() {
+    let regex = FindOptions { regex: true, ..Default::default() };
+    let kind = |query: &str| match FindPattern::compile(query, &regex) {
+        Err(FindError::Regex(kind)) => kind,
+        other => panic!("{query:?} is not refused as an expression: {other:?}"),
+    };
+    for mistake in [r"(?P<>x)", r"x(?Z)", "x\\", r"x\q", r"[z-a]", r"(x", r"[x"] {
+        let alone = kind(mistake);
+        assert_ne!(alone, crate::find::RegexError::Unsupported, "{mistake}");
+        assert_eq!(kind(&format!("(?=a){mistake}")), alone, "{mistake} after a look-ahead");
+    }
+}
+
+// `(?R)` in an extended-mode comment is text, as both engines read it; once the mode ends, it is
+// recursion again.
+#[trial]
+fn recursion_in_an_extended_mode_comment_is_text() {
+    let regex = FindOptions { regex: true, ..Default::default() };
+    for commented in ["(?x)a # (?R)", "(?x)a(?=b) # (?R)", "(?xi)a # (?R)\nb"] {
+        assert!(FindPattern::compile(commented, &regex).is_ok(), "{commented:?}");
+    }
+    for live in ["(?x)a (?-x)# (?R)", "(?x:a)# (?R)", "(?x)a(?-x:#(?R))"] {
+        assert_eq!(FindPattern::compile(live, &regex).unwrap_err(), FindError::Regex(crate::find::RegexError::Recursion), "{live:?}");
+    }
+}

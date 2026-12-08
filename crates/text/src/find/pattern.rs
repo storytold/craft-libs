@@ -127,12 +127,20 @@ pub enum RegexError {
 impl RegexError {
     /// The kind of `pattern`'s refusal.
     fn of(pattern: &str, error: &regex::Error) -> RegexError {
-        use regex_syntax::ast::ErrorKind as Ast;
         if matches!(error, regex::Error::CompiledTooBig(_)) {
             return RegexError::TooBig;
         }
         match regex_syntax::ParserBuilder::new().build().parse(pattern) {
-            Err(regex_syntax::Error::Parse(parse)) => match parse.kind() {
+            Err(error) => RegexError::of_syntax(&error),
+            Ok(_) => RegexError::Invalid,
+        }
+    }
+
+    /// The kind of a refusal by regex-syntax's parser.
+    fn of_syntax(error: &regex_syntax::Error) -> RegexError {
+        use regex_syntax::ast::ErrorKind as Ast;
+        match error {
+            regex_syntax::Error::Parse(parse) => match parse.kind() {
                 Ast::GroupUnclosed => RegexError::UnclosedGroup,
                 Ast::GroupUnopened => RegexError::UnopenedGroup,
                 Ast::ClassUnclosed => RegexError::UnclosedClass,
@@ -161,6 +169,46 @@ impl RegexError {
                 | Ast::FlagUnexpectedEof
                 | Ast::FlagUnrecognized => RegexError::BadFlag,
                 Ast::NestLimitExceeded(_) | Ast::CaptureLimitExceeded => RegexError::TooBig,
+                _ => RegexError::Invalid,
+            },
+            _ => RegexError::Invalid,
+        }
+    }
+
+    /// The kind of the backtracking engine's refusal of `pattern` (as given to it), in the words
+    /// the linear-time engine's refusals use.
+    fn of_backtracking(pattern: &str, error: &fancy_regex::Error) -> RegexError {
+        use fancy_regex::{CompileError as C, Error, ParseError as P};
+        match error {
+            Error::ParseError(at, kind) => match kind {
+                P::UnclosedOpenParen => RegexError::UnclosedGroup,
+                // Also a class holding what is not a character; at the end, it is unclosed.
+                P::InvalidClass if *at >= pattern.len() => RegexError::UnclosedClass,
+                P::TargetNotRepeatable => RegexError::NothingToRepeat,
+                P::InvalidRepeat => RegexError::BadRepetition,
+                P::TrailingBackslash | P::InvalidEscape(_) | P::UnclosedUnicodeName | P::InvalidHex | P::InvalidCodepointValue => {
+                    RegexError::BadEscape
+                }
+                P::InvalidGroupName | P::InvalidGroupNameBackref(_) => RegexError::BadGroupName,
+                P::InvalidBackref => RegexError::Unsupported,
+                P::UnknownFlag(_) => RegexError::BadFlag,
+                P::RecursionExceeded => RegexError::TooBig,
+                _ => RegexError::Invalid,
+            },
+            Error::CompileError(compile) => match compile.as_ref() {
+                // A piece the backtracking engine hands to the linear-time one.
+                C::InnerError(inner) if inner.size_limit().is_some() => RegexError::TooBig,
+                C::InnerError(inner) => inner.syntax_error().map_or(RegexError::Invalid, RegexError::of_syntax),
+                C::InvalidGroupName | C::InvalidGroupNameBackref(_) => RegexError::BadGroupName,
+                C::PatternTooComplex => RegexError::TooBig,
+                C::InvalidBackref(_)
+                | C::NamedBackrefOnly
+                | C::LookBehindNotConst
+                | C::VariableLookBehindRequiresFeature
+                | C::FeatureNotYetSupported(_)
+                | C::SubroutineCallTargetNotFound(..)
+                | C::LeftRecursiveSubroutineCall(_)
+                | C::NeverEndingRecursion => RegexError::Unsupported,
                 _ => RegexError::Invalid,
             },
             _ => RegexError::Invalid,
@@ -471,7 +519,7 @@ fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty:
             return Err(FindError::Regex(RegexError::Unsupported));
         }
         let built = fancy_regex::RegexBuilder::new(&pattern).backtrack_limit(BACKTRACK_LIMIT).build();
-        built.map(Engine::Backtracking).map_err(|_| FindError::Regex(RegexError::Unsupported))
+        built.map(Engine::Backtracking).map_err(|error| FindError::Regex(RegexError::of_backtracking(&pattern, &error)))
     };
     let regex = match regex::RegexBuilder::new(&pattern).case_insensitive(case_insensitive).build() {
         Ok(regex) => Engine::Linear(regex),
@@ -530,6 +578,10 @@ impl Marks {
         let mut marks = Marks::default();
         // Classes nest (`[a[b]]`); a `]` right after `[` or `[^` is a literal.
         let mut depth = 0usize;
+        // Whether extended mode (`(?x)`) is on, where `#` starts a comment to the end of the line;
+        // a group's flags end with it, so the mode outside each open group is kept.
+        let mut extended = false;
+        let mut outside: Vec<bool> = Vec::new();
         let mut chars = pattern.char_indices().peekable();
         while let Some((i, c)) = chars.next() {
             match c {
@@ -550,12 +602,40 @@ impl Marks {
                     }
                 }
                 ']' if depth > 0 => depth -= 1,
-                '(' if depth == 0 && pattern.get(i..).is_some_and(|rest| rest.starts_with("(?R)")) => marks.recursion = true,
+                _ if depth > 0 => {}
+                '#' if extended => while chars.next_if(|(_, n)| *n != '\n').is_some() {},
+                '(' => {
+                    let rest = pattern.get(i + 1..).unwrap_or_default();
+                    marks.recursion |= rest.starts_with("?R)");
+                    let flags = rest.strip_prefix('?').map(|f| f.split(|c: char| !c.is_ascii_alphabetic() && c != '-').next().unwrap_or_default());
+                    let close = flags.and_then(|f| rest.get(1 + f.len()..)).and_then(|r| r.chars().next());
+                    match (flags, close) {
+                        // `(?x)`: the flags change the group around it; read on past them.
+                        (Some(flags), Some(')')) => {
+                            extended = with_flags(flags, extended);
+                            chars.nth(flags.len() + 1);
+                        }
+                        // `(?x:…)`: the flags hold inside the group.
+                        (Some(flags), Some(':')) => {
+                            outside.push(extended);
+                            extended = with_flags(flags, extended);
+                            chars.nth(flags.len() + 1);
+                        }
+                        _ => outside.push(extended),
+                    }
+                }
+                ')' => extended = outside.pop().unwrap_or(extended),
                 _ => {}
             }
         }
         marks
     }
+}
+
+/// Whether extended mode is on after the flags `flags` (`xi`, `-x`, `i-x`), from `extended`.
+fn with_flags(flags: &str, extended: bool) -> bool {
+    let (on, off) = flags.split_once('-').unwrap_or((flags, ""));
+    !off.contains('x') && (extended || on.contains('x'))
 }
 
 /// What a `^` code stands for in Find what.
