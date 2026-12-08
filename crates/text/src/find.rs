@@ -7,9 +7,10 @@
 //!   digit, `^?` any character, …), Word's wildcards (`?`, `*`, `[a-z]`, `{n,m}`, `@`, `<`, `>`,
 //!   `( )`) and regular expressions. Wildcards and expressions compile to a linear-time engine,
 //!   so no pattern can backtrack catastrophically; only an expression with look-around
-//!   (`(?=…)`, `(?!…)`, `(?<=…)`, `(?<!…)`) or back-references (`\1`, `\k<name>`) compiles to a
-//!   backtracking engine, stopped after [`BACKTRACK_LIMIT`] steps
-//!   ([`FindPattern::try_find_all`] reports it). `(?R)` (recursion) is refused.
+//!   (`(?=…)`, `(?!…)`, `(?<=…)`, `(?<!…)`) or back-references (`\1`, `\k<name>`, `(?P=name)`)
+//!   compiles to a backtracking engine, stopped after [`BACKTRACK_LIMIT`] steps in the search for
+//!   any one match ([`FindPattern::try_find_all`] and [`FindPattern::try_find_page`] report it).
+//!   `(?R)` (recursion) and subroutine calls are refused.
 //! - [`parse_replacement`] and [`expand_replacement`] read and expand Replace with text: `^&`
 //!   (the text found), `^c` (the clipboard), `\1`–`\9` with wildcards, `$n` and `${name}` with an
 //!   expression.
