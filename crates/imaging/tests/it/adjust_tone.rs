@@ -199,3 +199,19 @@ fn smooth_is_an_icon_button_that_still_smooths_the_drawn_curve() {
     let roughness = |map: &[f32]| map.windows(2).map(|pair| (pair[1] - pair[0]).abs()).sum::<f32>();
     assert!(roughness(map) < roughness(&bumpy), "a click on Smooth smooths the drawn curve");
 }
+
+/// A disabled Curves panel ignores its host's Smooth press, as its own Smooth icon would (#9220).
+#[trial]
+fn a_disabled_panel_ignores_a_footer_smooth_press() {
+    use craft_imaging::ui::adjust::CurvesMode;
+    let bumpy: Vec<f32> = (0..=255).map(|level| (level as f32 + if level % 2 == 0 { 12.0 } else { -12.0 }).clamp(0.0, 255.0)).collect();
+    let channels = rgb();
+    let curves = Rc::new(RefCell::new(ToneCurves { curves: vec![Curve::Map(bumpy.clone()); channels.len()], mode: CurvesMode::Pencil }));
+    let shown = Rc::clone(&curves);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = CurvesPanel::new("Curves", Bind::bound(&mut *shown.borrow_mut()), rgb()).enabled(false).footer_smooth(true).show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 700.0));
+    fixture.settle();
+    assert!(curves.borrow().curves[0] == Curve::Map(bumpy), "a disabled panel leaves the drawn curve as it was");
+}

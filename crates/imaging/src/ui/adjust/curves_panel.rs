@@ -416,7 +416,8 @@ impl<'a> CurvesPanel<'a> {
                     }
                 }
                 smooth = match footer_smooth {
-                    Some(pressed) => pressed && can_smooth(&value, channel),
+                    // A disabled panel takes no press, as its own icon would not.
+                    Some(pressed) => pressed && enabled && ui.is_enabled() && can_smooth(&value, channel),
                     None => clicked(
                         &IconButton::new(IconId::new("curve_smooth"))
                             .label(words.smooth.clone())

@@ -239,7 +239,8 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
 
     /// Adds a footer button after OK and Cancel for the editor (Curves' Smooth, [`CurvesPanel::smooth_button`](super::CurvesPanel::smooth_button)):
     /// `button(ui, value, channel)` builds it each pass, so its enabled state follows the value and the shown channel.
-    /// It keeps the dialog open; its press reaches the editor in the next pass as [`AdjustDialogCx::pressed`].
+    /// It keeps the dialog open, whatever its role (a `Cancel` role still closes: use OK and Cancel's own); its press
+    /// reaches the editor in the next pass as [`AdjustDialogCx::pressed`].
     #[must_use]
     pub fn footer_button(mut self, button: impl Fn(&Ui, &V, usize) -> FooterButton + Send + 'static) -> Self {
         self.footer.push(Box::new(button));
@@ -369,7 +370,8 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
         } = self;
         // The request to select a point is this pass's alone: a rerun of the pass in the frame finds none.
         let (canvas, select_point, pressed_last) = (*canvas, select_point.take(), pressed.take());
-        let buttons: Vec<FooterButton> = footer.iter().map(|button| button(ui, value, *channel)).collect();
+        // The editor's buttons stay open whatever they were built as, so their press reaches the editor.
+        let buttons: Vec<FooterButton> = footer.iter().map(|button| button(ui, value, *channel).stays_open(true)).collect();
         let (context, resizable, remember) = (*context, *resizable, remember.clone());
         // What the editor, Reset and the form's undo change in this pass is the dialog's edit.
         let before = value.clone();
