@@ -1,5 +1,6 @@
-//! A pen reading in degrees, as AppKit, Windows Ink and WinTab report it (W3C Pointer Events convention: +x tilts to
-//! the right, +y towards the user, rotation clockwise), clamped and made into a [`Sample`].
+//! A pen reading in degrees, as AppKit and WinTab report it and as the Wayland pointer mapper reads it (W3C Pointer
+//! Events convention: +x tilts to the right, +y towards the user, rotation clockwise), clamped and made into a
+//! [`Sample`]. Windows Ink keeps only the barrel button and the eraser end and does not use it.
 
 use crate::Sample;
 

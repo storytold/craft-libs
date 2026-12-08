@@ -10,7 +10,8 @@
 //! - **WinTab** (`wintab`, feature `wintab`): with Windows Ink disabled for the tablet, a WinTab 1.4 system context on
 //!   the app's window supplies pressure, tilt, rotation and the eraser end, polled once per frame.
 //!
-//! The `unsafe` platform calls those need live in `craft-appkit` and `craft-win32`; this crate has none.
+//! The `unsafe` platform calls those need live in `craft-appkit` (macOS), in `craft-win32` (the Windows Ink hooks) and in
+//! the `wintab` crate (WinTab); this crate has none.
 //!
 //! [`spawn_pen`] opens a second, pure-Rust X connection (x11rb's `RustConnection`, no libxcb),
 //! selects XInput2 raw events on the root window and reports the pen's pressure, tilt, barrel
@@ -27,8 +28,12 @@
 //!
 //! [`pen`] is the pure mapping from XInput2 valuators to samples, [`xi`] the one to pressure
 //! alone, [`wayland`] the one from tablet v2 tool events to pen events, [`appkit`] the one from `NSEvent` fields and
-//! [`windows_ink`] the one from pointer messages; all of them build everywhere. [`spawn`], [`spawn_pen`] and
-//! [`spawn_wayland_pen`] are Linux only: elsewhere they return [`Error::Unsupported`].
+//! [`windows_ink`] the one from pointer messages; all of them build everywhere. [`spawn`], [`spawn_pen`],
+//! [`spawn_wayland_pen`] and [`spawn_wayland_pointer`] are Linux only: elsewhere they return [`Error::Unsupported`].
+//!
+//! [`spawn_wayland_pointer`] reads the same Wayland tablet v2 events as ordered pointer actions (moves, presses,
+//! releases and leaves, see [`wayland::pointer`]) instead of [`spawn_wayland_pen`]'s per-frame state, and lets the app
+//! choose the pen's cursor with [`WaylandPointer::set_cursor`].
 
 use std::sync::Arc;
 
@@ -212,6 +217,9 @@ impl WaylandPointer {
 /// reader keeps `window` alive until it stops, `on_closed` runs once when it ends, and it returns an error and starts
 /// nothing for a window that is not a native Wayland window or a compositor without the tablet protocol. Without the
 /// `wayland` feature it returns [`Error::Unavailable`] on Linux, and [`Error::Unsupported`] elsewhere.
+///
+/// `wake` and `on_closed` must not wait on the thread that drops the [`WaylandPointer`]: dropping it joins the reader
+/// thread, and `wake` runs on that thread.
 pub fn spawn_wayland_pointer<W>(
     thread_name: &str,
     window: Arc<W>,

@@ -1,8 +1,13 @@
 craft-tablet
 ============
 
-Pen input from a drawing tablet on X11 and Xwayland, where winit reports the pen as a plain mouse.
-`spawn_pen` reads XInput2 raw events on a second, pure-Rust X connection (no libxcb) in a thread of
+Pen input from a drawing tablet where winit drops it: on X11 and Xwayland, where winit reports the pen as a plain
+mouse, on native Wayland, and on macOS and Windows, where winit drops the pen's pressure, tilt, rotation, barrel
+button or eraser end. On macOS an AppKit event monitor (`macos::Monitor`) reads the tablet fields of each event, on
+Windows the Windows Ink pointer messages (`windows_ink::Monitor`) give the barrel button and the eraser end, and with
+the `wintab` feature a WinTab 1.4 context gives pressure, tilt, rotation and the eraser end.
+
+On X11 and Xwayland, `spawn_pen` reads XInput2 raw events on a second, pure-Rust X connection (no libxcb) in a thread of
 its own and reports each pen event as a `Sample` (pressure 0..=1, tilt and barrel rotation in
 radians, an airbrush's finger wheel, and whether the eraser end is in use), or `None` when another
 pointer moves. `spawn` reports the pressure alone. `pen` is the pure mapping from XInput2
@@ -20,7 +25,11 @@ returned `WaylandPen` stops the reader. Each update carries the tool's protocol 
 once. The Wayland reader is behind the `wayland` feature, which links libwayland-client; without it
 `spawn_wayland_pen` returns `Error::Unavailable` and the X reader builds without Wayland development files.
 
-Linux only: elsewhere `spawn`, `spawn_pen` and `spawn_wayland_pen` return `Error::Unsupported`.
+`spawn_wayland_pointer` reads the same events as ordered pointer actions instead of per-frame state: moves with their
+`Sample`, presses, releases and leaves, so a tap within one frame still arrives as a press and a release. The app takes
+them with `WaylandPointer::drain` after `wake` runs, and chooses the pen's cursor with `WaylandPointer::set_cursor`.
+
+Linux only: elsewhere `spawn`, `spawn_pen`, `spawn_wayland_pen` and `spawn_wayland_pointer` return `Error::Unsupported`.
 
 ```no_run
 craft_tablet::spawn("my-app-tablet", |pressure| println!("pen: {pressure:?}"), || println!("X closed"))
