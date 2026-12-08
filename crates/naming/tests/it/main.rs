@@ -98,13 +98,23 @@ fn number_folder_and_metadata_tokens() {
     assert_eq!(expand_tokens("{seq}|{seq:2}", &p, 7, 3), "007|07");
 }
 
-/// A token repeated many times with a long value is cut at the expansion cap, not multiplied into gigabytes.
+/// A token repeated many times with a long value is cut at the expansion cap, not multiplied into
+/// gigabytes, and expansion stops there: with a one-byte prefix the cut falls inside a character, and
+/// the tags after it are not expanded any more (each would copy the whole value).
 #[test]
 fn token_expansion_stops_at_the_output_cap() {
     let mut p = NameInput::sample();
     p.title = "é".repeat(100_000);
     let out = expand_tokens(&"{title}".repeat(10_000), &p, 1, 1);
     assert!(out.len() <= MAX_EXPANDED_BYTES && out.len() > MAX_EXPANDED_BYTES - 2, "{}", out.len());
+    let calls = std::cell::Cell::new(0usize);
+    let counted = |name: &str, _: Option<&str>, _: &str| {
+        calls.set(calls.get() + 1);
+        (name == "big").then(|| "é".repeat(100_000))
+    };
+    let out = craft_naming::expand_tokens_with(&format!("a{}", "{big}".repeat(10_000)), &p, 1, 1, &counted);
+    assert!(out.len() <= MAX_EXPANDED_BYTES && out.len() > MAX_EXPANDED_BYTES - 4, "{}", out.len());
+    assert!(calls.get() < 20, "expansion went on after the cap: {} tags expanded", calls.get());
     p.title = "Harbour".into();
     assert_eq!(expand_tokens("a-{title}-b", &p, 1, 1), "a-Harbour-b", "ordinary templates are unchanged");
 }
@@ -229,4 +239,58 @@ fn typed_text_joins_the_parts_and_an_empty_result_keeps_the_original_name() {
     // one huge typed part is cut, not copied whole
     let huge = name_from_parts(&[NamePart::Text("é".repeat(1 << 20))], input, 1, 0, "");
     assert!(huge.len() <= MAX_EXPANDED_BYTES, "{}", huge.len());
+}
+
+/// A value of dots and spaces can't become a `..` level or name once trimmed.
+#[test]
+fn dots_and_spaces_never_make_a_parent_level() {
+    let mut p = NameInput::sample();
+    for title in [". .. .", " .. ", ". . .", "..", " . "] {
+        p.title = title.into();
+        let levels = expand_folder("x/{title}", &p, 1);
+        assert!(levels.iter().all(|l| l != ".." && l != "."), "{title:?} gave {levels:?}");
+        let name = expand("{title}", &p, 1);
+        assert!(!name.starts_with('.'), "{title:?} gave {name:?}");
+    }
+}
+
+/// An input without a date gives nothing for `{date}`, like every other missing value.
+#[test]
+fn a_missing_date_expands_to_nothing() {
+    let p = NameInput::new("IMG_0042.CR3");
+    assert_eq!(expand_tokens("{date}|{date:%Y-%m}", &p, 1, 1), "|");
+    assert_eq!(expand("{date}_{name}", &p, 1), "_IMG_0042.CR3");
+}
+
+/// A Windows device name (`CON`, `nul`, `LPT1`, also before a dot) becomes an ordinary name, in a
+/// file name and in a folder level; names that only start like one stay as they are.
+#[test]
+fn windows_device_names_become_ordinary_names() {
+    let mut p = NameInput::new("IMG_0042.CR3");
+    for title in ["CON", "nul", "Aux", "LPT1", "com9", "CON.backup", "prn ", "COM\u{b9}"] {
+        p.title = title.into();
+        let name = expand("{title}", &p, 1);
+        let base = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+        assert_ne!(base, title.split('.').next().unwrap().trim_end().to_ascii_uppercase(), "{title:?} gave {name:?}");
+        assert!(name.to_ascii_uppercase().starts_with(&title.trim_end().split('.').next().unwrap().to_ascii_uppercase()), "{name:?} keeps the text");
+        let levels = expand_folder("{title}", &p, 1);
+        assert_ne!(levels[0].to_ascii_uppercase(), title.trim_end().to_ascii_uppercase(), "{title:?} gave {levels:?}");
+    }
+    for ordinary in ["CONTACT", "console", "COM10", "LPT", "Nullarbor", "auxiliary"] {
+        p.title = ordinary.into();
+        assert_eq!(expand("{title}", &p, 1), format!("{ordinary}.CR3"));
+    }
+}
+
+/// The extension asked for is kept as it is, even one that spells a device name; the device check
+/// is for the part before the first dot.
+#[test]
+fn an_extension_is_kept_even_when_it_spells_a_device_name() {
+    let input = &shoot(1)[0];
+    let parts = [NamePart::Text("photo".into())];
+    for ext in ["aux", ".con", "NUL", "lpt1"] {
+        let name = name_from_parts(&parts, input, 1, 0, ext);
+        assert!(name.ends_with(ext.trim_start_matches('.')), "{ext:?} gave {name:?}");
+    }
+    assert!(name_from_parts(&[NamePart::Text("CON".into())], input, 1, 0, "aux").starts_with("CON-."), "the stem is still protected");
 }

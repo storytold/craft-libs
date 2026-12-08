@@ -80,8 +80,30 @@ pub fn replace_reserved(s: &str) -> String {
     s.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '-' } else { c }).collect()
 }
 
+/// Whether Windows takes `base` (a name up to its first dot) for a device: `CON`, `PRN`, `AUX`,
+/// `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9` (also with a superscript 1, 2 or 3), in any case and with
+/// trailing spaces.
+fn is_device_name(base: &str) -> bool {
+    let b = base.trim_end().to_ascii_uppercase();
+    if matches!(b.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    match b.strip_prefix("COM").or_else(|| b.strip_prefix("LPT")) {
+        Some(n) => matches!(n, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}"),
+        None => false,
+    }
+}
+
+/// `s` made a safe name: reserved characters replaced, dots and whitespace trimmed at both ends,
+/// and a Windows device name (`CON`, `con.backup`, `LPT1`) given a `-` after its device part so it
+/// stays an ordinary file.
 fn sanitize(s: &str) -> String {
-    replace_reserved(s).trim().trim_matches('.').trim().to_string()
+    let mut out = replace_reserved(s).trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
+    let base_len = out.find('.').unwrap_or(out.len());
+    if is_device_name(&out[..base_len]) {
+        out.insert(out[..base_len].trim_end().len(), '-');
+    }
+    out
 }
 
 /// `%Y%m%d`-style formatting of an ISO local time. `%B` / `%b` are the English month name
@@ -243,13 +265,15 @@ pub fn expand(template: &str, input: &NameInput, seq: usize) -> String {
 pub const MAX_EXPANDED_BYTES: usize = 1 << 20;
 
 /// `s` appended to `out`, cut at a character boundary where `out` would pass [`MAX_EXPANDED_BYTES`].
-fn push_capped(out: &mut String, s: &str) {
+/// `false` when it was cut: the expansion is full and stops.
+fn push_capped(out: &mut String, s: &str) -> bool {
     let room = MAX_EXPANDED_BYTES.saturating_sub(out.len());
     let mut n = s.len().min(room);
     while !s.is_char_boundary(n) {
         n -= 1;
     }
     out.push_str(&s[..n]);
+    n == s.len()
 }
 
 /// The template's tokens replaced for `input` (no extension added, nothing sanitized). A bare
@@ -271,14 +295,12 @@ pub fn expand_tokens_with(template: &str, input: &NameInput, seq: usize, seq_wid
     let mut out = String::new();
     let mut rest = template;
     while let Some(i) = rest.find('{') {
-        if out.len() >= MAX_EXPANDED_BYTES {
+        if out.len() >= MAX_EXPANDED_BYTES || !push_capped(&mut out, &rest[..i]) {
             return out;
         }
-        push_capped(&mut out, &rest[..i]);
         let Some(j) = rest[i..].find('}') else {
             push_capped(&mut out, &rest[i..]);
-            rest = "";
-            break;
+            return out;
         };
         let tok = &rest[i + 1..i + j];
         let (name, arg) = tok.split_once(':').map(|(a, b)| (a, Some(b))).unwrap_or((tok, None));
@@ -295,6 +317,7 @@ pub fn expand_tokens_with(template: &str, input: &NameInput, seq: usize, seq_wid
                     let w: usize = arg.and_then(|a| a.parse().ok()).unwrap_or(seq_width).min(9);
                     format!("{seq:0w$}")
                 }
+                "date" if input.date.is_empty() => String::new(),
                 "date" => format_date(&input.date, arg.unwrap_or("%Y%m%d")),
                 "folder" => input.folder.clone(),
                 "camera" => input.camera.clone(),
@@ -307,7 +330,9 @@ pub fn expand_tokens_with(template: &str, input: &NameInput, seq: usize, seq_wid
                 _ => format!("{{{tok}}}"),
             },
         };
-        push_capped(&mut out, &v);
+        if !push_capped(&mut out, &v) {
+            return out;
+        }
         rest = &rest[i + j + 1..];
     }
     push_capped(&mut out, rest);
