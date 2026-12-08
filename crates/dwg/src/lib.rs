@@ -1802,6 +1802,37 @@ mod native {
             doc
         }
 
+        /// The binary DXF acadrust writes starts with the sentinel (which ends in a null) and the
+        /// two-byte group code 0 before `SECTION`, three nulls after the Ctrl-Z byte, which is the
+        /// pattern `add_header_vars_binary` looks for: a header variable missing from the HEADER
+        /// section of the writer's real bytes is added back there, once (review on #4975).
+        #[test]
+        fn binary_dxf_gets_a_missing_header_variable_back() {
+            let mut doc = acadrust::CadDocument::new();
+            doc.header.fillet_radius = 2.5;
+            let mut written = Vec::new();
+            acadrust::DxfWriter::new_binary(&doc).write_to_writer(&mut written).unwrap();
+            assert!(written.starts_with(b"AutoCAD Binary DXF\r\n\x1a\0\0\0SECTION\0\x02\0HEADER\0"), "the writer's own start");
+            // The variable as the writer writes it: group 9, name, code 40, a double.
+            let mut var = vec![9u8, 0];
+            var.extend_from_slice(b"$FILLETRAD\0");
+            var.extend_from_slice(&40u16.to_le_bytes());
+            var.extend_from_slice(&2.5f64.to_le_bytes());
+            let at = written.windows(var.len()).position(|w| w == var.as_slice()).expect("the writer writes $FILLETRAD");
+            let mut without = written.clone();
+            without.drain(at..at + var.len());
+            assert!(!without.windows(var.len()).any(|w| w == var.as_slice()));
+            let back = add_header_vars_binary(without, &doc.header);
+            assert_eq!(back.windows(var.len()).filter(|w| *w == var.as_slice()).count(), 1, "added back once");
+            let endsec = back.windows(9).position(|w| w == b"\0\0ENDSEC\0".as_slice()).unwrap();
+            let added = back.windows(var.len()).position(|w| w == var.as_slice()).unwrap();
+            assert!(added < endsec, "inside the HEADER section");
+            assert_eq!(back.len(), written.len(), "the same bytes, the variable at the section's end");
+            // Nothing is added again, to the writer's own output either.
+            assert_eq!(add_header_vars_binary(back.clone(), &doc.header), back);
+            assert_eq!(add_header_vars_binary(written.clone(), &doc.header), written);
+        }
+
         /// Overlapping whole-table ranges can't make the merge pass visit more than its budget (#1934).
         #[test]
         fn merge_work_is_bounded_by_the_cell_budget() {
