@@ -659,3 +659,26 @@ fn a_window_floated_from_a_torn_off_group_follows_the_held_press_and_docks_on_re
     assert!(floated.changes.borrow().is_empty(), "with no press held the window reports no move");
     assert_eq!(floated.rect.get(), Some(put), "with no press held the window stays where it was put");
 }
+
+/// Guards a greyed current tool showing as chosen: the slot of the current tool is pressed while the tool's command is
+/// enabled and not while it is disabled.
+#[trial]
+fn a_rail_does_not_mark_a_disabled_current_tool() {
+    use craft_ui::contract::Tracked;
+    use craft_ui::rails::{LastUsed, ToolRail, ToolSlot};
+    use craft_ui::runtime::commands::CommandState;
+    let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[CUT]))]);
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ToolRail::new("Tools", &slots, &CUT, &last).show_rail(ui, |_, _| {});
+    });
+    fixture.room(Vec2::new(300.0, 600.0)).settle();
+    let pressed = |fixture: &Fixture| {
+        let slot = fixture.by_role(Role::BUTTON).into_iter().next().expect("the slot's button");
+        fixture.tree().toggled_of(slot.node) == Some(Mixed::Same(true))
+    };
+    fixture.command_state(EditCommands::Cut, CommandState::new().enabled(true)).settle();
+    assert!(pressed(&fixture), "the usable current tool's slot is pressed");
+    fixture.command_state(EditCommands::Cut, CommandState::new().enabled(false)).settle();
+    assert!(!pressed(&fixture), "a disabled current tool's slot is not");
+}

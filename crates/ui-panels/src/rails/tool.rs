@@ -619,7 +619,7 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
         };
         let tools: Vec<&RailTool<T>> = slot.tools.iter().collect();
         let Some(shown) = shown_tool(current, slot.id, &tools, last_used, enabled) else { return Vec::new() };
-        let selected = slot.tools.iter().any(|tool| tool.id == *current);
+        let selected = slot.tools.iter().any(|tool| tool.id == *current && enabled(tool));
         let mut button = FlyoutButton::new(&slot.tools, &shown.id)
             .id_salt("extra-tools")
             .label(label.clone())
@@ -699,7 +699,8 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
         Cow::Owned(tools.iter().map(|tool| (*tool).clone()).collect())
     };
     let shown = shown_tool(current, slot.id, &tools, last_used, enabled)?;
-    let selected = tools.iter().any(|tool| tool.id == *current);
+    // A slot shows as selected only while the current tool can be used: a greyed current tool is no choice.
+    let selected = tools.iter().enumerate().any(|(at, tool)| tool.id == *current && on(at));
     let mut button = FlyoutButton::new(&owned, &shown.id)
         .id_salt(("slot", slot.id))
         .selected(selected)
