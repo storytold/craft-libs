@@ -2138,6 +2138,11 @@ pub fn held_down<S: CommandSet + PartialEq>(ctx: &Context, at: Id, around: &Comm
     })
 }
 
+/// Whether `key` holds down a momentary or tool command: its press fired one and its release has not come yet.
+pub(crate) fn holds_key(ctx: &Context, key: craft_keymap::Key) -> bool {
+    with(ctx, |board| board.held.iter().any(|held| held.key == key))
+}
+
 /// The command of set `S` that `chord` runs at `at` (a canvas that is an instance of a scope itself) inside `around`:
 /// the lookup for a key that automation holds, so it starts what the real key starts. The key is matched as the key
 /// stage matches a press with `at` in focus (the viewport's layout, the keymap's scopes, panel fallthrough), on its
