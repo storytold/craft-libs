@@ -140,12 +140,7 @@ fn strip_caption(window: &w::HWND, fullscreen: bool) -> bool {
     let style = window.style();
     let key = Hwnd::of(window).0;
     let opengl = draws_through_opengl(window);
-    // Windows destroyed without passing through `handler` (not routed) leave their entries; a handle Windows hands out
-    // again must not inherit one.
-    let removed = stripped_by_us(|ours| {
-        ours.retain(|held, _| craft_win32::handle(*held).IsWindow());
-        ours.get(&key).copied()
-    });
+    let removed = stripped_by_us(|ours| ours.get(&key).copied());
     if let (Some(removed), false) = (removed, opengl) {
         if crate::borderless::with_caption(style.raw(), opengl, removed.raw(), fullscreen).is_none() {
             // In full screen the bits wait for the window to leave it; otherwise winit has put them back already.
@@ -163,8 +158,12 @@ fn strip_caption(window: &w::HWND, fullscreen: bool) -> bool {
     if crate::borderless::without_caption(style.raw(), opengl).is_none() {
         return false;
     }
+    // The entry is kept only on a window that `handler` sees destroyed, routed or not (`answer` leaves an unrouted
+    // window's other messages to it), so a handle Windows hands out again never inherits one. The procedure goes on
+    // before the style changes; a window it cannot go on (another thread's) is still stripped, without an entry.
+    let tracked = craft_win32::subclass(key, handler);
     let stripped = restyle(window, style, style & !(co::WS::CAPTION | co::WS::BORDER));
-    if stripped {
+    if stripped && tracked {
         stripped_by_us(|ours| ours.insert(key, style & (co::WS::CAPTION | co::WS::BORDER)));
     }
     stripped
