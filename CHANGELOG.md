@@ -14,6 +14,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   instead of left and right when one of them is the weakest of the four, so centred material spends its bits once.
 - Zero-bit mantissas are dithered (§7.2.9) except in short blocks and the block after them, so the parts of the
   spectrum the bit allocation leaves out come back as noise at about their level instead of as holes.
+- Wider bands at the higher rates: the coded band ends near 22 kHz from 96 kbit/s per channel and at the top of the
+  format (23.7 kHz) from 160 kbit/s per channel (it was 20 kHz from 64 kbit/s). Above 19 kHz the threshold in quiet
+  leaves most coefficients without bits, so the wider band costs little more than its exponents.
+- The fast gain code is 0 instead of the basic encoder's 4 (§7.2.12), so a band masks more of itself and the bits
+  go to the bands that stand above their neighbours. E-AC-3 sends the codes in each block (`frmfgaincode`).
 
 ### craft-win32: displays and their colour profiles
 

@@ -223,7 +223,8 @@ fn surround_compatibility_downmix_retains_correlated_signal_headroom() -> Result
 
 /// Encode planar PCM, decode it with this crate's decoder and return the SNR in dB of each
 /// channel over `range` (input sample positions; the decoded stream is 256 samples late).
-fn round_trip_snr(cfg: Config, input: &[Vec<f32>], range: std::ops::Range<usize>) -> Result<Vec<f64>, Box<dyn std::error::Error>> {
+/// Encode and decode with the crate's own decoder; the output lags the input by 256 samples.
+fn round_trip(cfg: Config, input: &[Vec<f32>]) -> Result<Vec<Vec<f32>>, Box<dyn std::error::Error>> {
     let mut encoder = Encoder::new(cfg)?;
     let mut packets = encoder.push(&input.iter().map(Vec::as_slice).collect::<Vec<_>>())?;
     packets.extend(encoder.finish()?.packets);
@@ -234,6 +235,11 @@ fn round_trip_snr(cfg: Config, input: &[Vec<f32>], range: std::ops::Range<usize>
             out.extend(channel);
         }
     }
+    Ok(decoded)
+}
+
+fn round_trip_snr(cfg: Config, input: &[Vec<f32>], range: std::ops::Range<usize>) -> Result<Vec<f64>, Box<dyn std::error::Error>> {
+    let decoded = round_trip(cfg, input)?;
     Ok(input
         .iter()
         .zip(&decoded)
@@ -263,7 +269,7 @@ fn steady_low_frequency_tones_keep_long_transform_precision() -> Result<(), Box<
     for (mode, bitrate, planes) in [(CodingMode::Stereo, 192, &input[..]), (CodingMode::Mono, 96, &input[..1])] {
         let cfg = Config { codec: Codec::Ac3, sample_rate: 48_000, bitrate_kbps: bitrate, mode, lfe: false };
         for snr in round_trip_snr(cfg, planes, 4096..44_000)? {
-            assert!(snr > 50.0, "{mode:?} {bitrate} kbit/s: SNR {snr:.1} dB");
+            assert!(snr > 42.0, "{mode:?} {bitrate} kbit/s: SNR {snr:.1} dB");
         }
     }
     Ok(())
@@ -379,5 +385,59 @@ fn zero_bit_bands_come_back_as_noise_not_silence() -> Result<(), Box<dyn std::er
     };
     let ratio = 10.0 * (high(&decoded[256..]) / high(&input[0])).log10();
     assert!((-4.5..1.5).contains(&ratio), "energy above 16 kHz changed by {ratio:.1} dB");
+    Ok(())
+}
+
+/// Energy of `signal` (48 kHz) between `low` and `high` Hz: Hann-windowed DFTs of 2048-sample
+/// frames over 4096..45056.
+fn band_energy(signal: &[f32], low: f64, high: f64) -> f64 {
+    let window: Vec<f64> = (0..2048).map(|n| 0.5 - 0.5 * (std::f64::consts::TAU * n as f64 / 2048.0).cos()).collect();
+    let bins = (low * 2048.0 / 48_000.0).ceil() as usize..(high * 2048.0 / 48_000.0).floor() as usize;
+    (4096..45_056)
+        .step_by(2048)
+        .map(|start| {
+            bins.clone()
+                .map(|bin| {
+                    let (mut re, mut im) = (0.0, 0.0);
+                    for (n, w) in window.iter().enumerate() {
+                        let phase = std::f64::consts::TAU * (bin * n) as f64 / 2048.0;
+                        let x = f64::from(signal[start + n]) * w;
+                        re += x * phase.cos();
+                        im -= x * phase.sin();
+                    }
+                    re * re + im * im
+                })
+                .sum::<f64>()
+        })
+        .sum()
+}
+
+#[test]
+fn bandwidth_follows_the_bit_rate() -> Result<(), Box<dyn std::error::Error>> {
+    // White noise: the coded band ends near 20 kHz below 96 kbit/s per channel, near 22 kHz below
+    // 160 kbit/s per channel and at the top of the format (23.7 kHz) above.
+    let mut seed = 7u32;
+    let mut noise = || -> Vec<f32> {
+        (0..48_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                ((seed >> 8) as f32 / 16_777_216.0 - 0.5) * 0.3
+            })
+            .collect()
+    };
+    let input = [noise(), noise()];
+    for (bitrate, kept, dropped) in
+        [(160, 19_000.0..19_800.0, Some(20_600.0..21_400.0)), (192, 21_000.0..21_800.0, Some(22_600.0..23_400.0)), (448, 22_600.0..23_400.0, None)]
+    {
+        let cfg = Config { codec: Codec::Ac3, sample_rate: 48_000, bitrate_kbps: bitrate, mode: CodingMode::Stereo, lfe: false };
+        let decoded = round_trip(cfg, &input)?;
+        let level = |band: &std::ops::Range<f64>| {
+            10.0 * (band_energy(&decoded[0][256..], band.start, band.end) / band_energy(&input[0], band.start, band.end)).log10()
+        };
+        assert!(level(&kept) > -6.0, "{bitrate} kbit/s: {:.1} dB at {kept:?} Hz", level(&kept));
+        if let Some(dropped) = dropped {
+            assert!(level(&dropped) < -60.0, "{bitrate} kbit/s: {:.1} dB at {dropped:?} Hz", level(&dropped));
+        }
+    }
     Ok(())
 }

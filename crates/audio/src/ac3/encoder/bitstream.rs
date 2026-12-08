@@ -181,6 +181,11 @@ struct Channel {
     end: usize,
 }
 
+/// The fast gain code of every channel (§7.2.12 gives 4 to a basic encoder). The smallest
+/// fast gain lets a band's own energy mask more of itself, which spends the bits on the bands that
+/// stand above their neighbours.
+const FAST_GAIN_CODE: usize = 0;
+
 fn channels(spectra: &[Vec<[f32; 256]>], nf: usize, bandwidth: usize, short: &[bool; 6]) -> Vec<Channel> {
     spectra
         .iter()
@@ -267,12 +272,18 @@ fn syncframe(
     }
     let nf = super::super::NFCHANS[acmod as usize];
     let per_channel = config.bitrate_kbps / config.mode.channels() as u32;
+    // Above 19 kHz the threshold in quiet takes most bits away, so a wider band costs little more
+    // than its exponents and is reproduced as dithered noise of the right level.
     let cutoff = if per_channel < 48 {
         12_000
     } else if per_channel < 64 {
         16_000
-    } else {
+    } else if per_channel < 96 {
         20_000
+    } else if per_channel < 160 {
+        22_000
+    } else {
+        24_000
     };
     let target_bin = (cutoff * 512 / config.sample_rate).min(253) as usize;
     let max_bw = target_bin.saturating_sub(73) / 3;
@@ -336,7 +347,7 @@ fn serialize(
                         let params = AllocParams {
                             start: 0,
                             end: channel.end,
-                            fgain: super::super::FASTGAIN[4],
+                            fgain: super::super::FASTGAIN[FAST_GAIN_CODE],
                             snroffset: (snr as i32 - 240) * 4,
                             leak: None,
                             dba: None,
@@ -526,13 +537,20 @@ fn block_header(
             w.put(snr / 16, 6);
             for _ in channels {
                 w.put(snr % 16, 4);
-                w.put(4, 3);
+                w.put(FAST_GAIN_CODE as u32, 3);
             }
         }
         w.flag(false); // delta allocation
-    } else if stream_type == 0 {
-        w.flag(false);
-    } // convsnroffste
+    } else {
+        // fgaincode and the codes in every block (a block without them falls back to code 4)
+        w.flag(true);
+        for _ in channels {
+            w.put(FAST_GAIN_CODE as u32, 3);
+        }
+        if stream_type == 0 {
+            w.flag(false); // convsnroffste
+        }
+    }
 }
 
 fn ac3_header(w: &mut Writer, config: Config, acmod: u8, lfe: bool, words: usize) {
@@ -596,7 +614,9 @@ fn eac3_header(w: &mut Writer, config: Config, acmod: u8, lfe: bool, stream_type
     w.flag(false);
     w.flag(true);
     w.flag(true); // transproce, blkswe, dithflage
-    w.put(0, 5); // bamode, frmfgaincode, dbaflde, skipflde, spxattene
+    w.flag(false); // bamode
+    w.flag(true); // frmfgaincode
+    w.put(0, 3); // dbaflde, skipflde, spxattene
     if acmod > 1 {
         w.flag(false);
         for _ in 1..6 {
