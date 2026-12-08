@@ -331,7 +331,8 @@ impl Panel<'_> {
         }
         self.taken = shown.action.or(self.taken);
         if let Some(rows) = self.menu.as_mut() {
-            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu.clone());
+            let title = cx.env.resolve(&cx.label());
+            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu_of(title.as_str()));
         }
     }
 }
