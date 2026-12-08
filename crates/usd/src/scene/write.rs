@@ -128,15 +128,18 @@ fn arc_list(arcs: &[UsdArc]) -> String {
     }
 }
 
-/// An attribute or relationship line (and its `timeSamples` line) at `pad`.
+/// An attribute or relationship line (and an attribute's `timeSamples` line) at `pad`.
 fn usda_attr(s: &mut String, a: &UsdAttr, pad: &str) {
-    let decl = if a.type_name == "rel" {
+    let rel = a.type_name == "rel";
+    let decl = if rel {
         format!("rel {}", a.name)
     } else {
         format!("{}{} {}", if a.uniform { "uniform " } else { "" }, a.type_name, a.name)
     };
+    // A relationship cannot carry time samples: they are left out, as the `.usdc` writer does.
+    let samples: &[(f64, UsdValue)] = if rel { &[] } else { &a.samples };
     // A samples-only attribute still gets a declaration (with no default) for its metadata.
-    let has_default = a.connect.is_some() || a.value.is_some() || a.samples.is_empty() || a.interpolation.is_some();
+    let has_default = a.connect.is_some() || a.value.is_some() || samples.is_empty() || a.interpolation.is_some();
     if has_default {
         s.push_str(pad);
         s.push_str(&decl);
@@ -151,9 +154,9 @@ fn usda_attr(s: &mut String, a: &UsdAttr, pad: &str) {
         }
         s.push('\n');
     }
-    if !a.samples.is_empty() {
+    if !samples.is_empty() {
         let _ = writeln!(s, "{pad}{decl}.timeSamples = {{");
-        for (t, v) in &a.samples {
+        for (t, v) in samples {
             let _ = write!(s, "{pad}    {t}: ");
             usda_value(s, v);
             s.push_str(",\n");

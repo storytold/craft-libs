@@ -97,6 +97,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `UsdValue` gains `Bool`, `Float`, `Vec3d`, `Quatf` (real part first) and `Matrix4d` (rows), and
   `UsdAttr::with_samples` writes an attribute's `timeSamples`, to `.usda` and `.usdc`.
+  A relationship cannot carry time samples: both writers leave out samples on a `rel`.
   `UsdLayer` can carry `startTimeCode`, `endTimeCode` and `timeCodesPerSecond`.
 - `UsdPrim` gains a `specifier` (`UsdPrim::over`), `references` and `payloads` (`UsdArc`) and
   `variant_sets` (`UsdVariantSet`, `UsdVariant`), written to `.usda` and `.usdc` (references and
@@ -109,9 +110,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Readers keep the time samples: `Prop::samples` holds `(time code, value)` in file order.
   Value-block samples (`None`) are dropped.
   `Prop::value` is unchanged (the default, else the first sample).
-- Source-compatible for code that builds these types with their constructors; code that matches
 - The `.usdc` reader charges its read budget for path values (relationship targets, connections,
   path vectors) before copying them.
+- Source-compatible for code that builds these types with their constructors; code that matches
   `UsdValue` exhaustively or builds `UsdPrim`, `UsdAttr`, `UsdLayer` or `Prop` by struct
   literal needs the new variants and fields.
 

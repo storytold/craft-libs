@@ -211,7 +211,8 @@ pub struct UsdAttr {
     pub connect: Option<String>,
     pub interpolation: Option<String>,
     /// Time samples `(time code, value)`, in increasing time order; written as the attribute's
-    /// `timeSamples` (beside its default `value`, when it has one).
+    /// `timeSamples` (beside its default `value`, when it has one). A relationship cannot carry
+    /// time samples, so both writers leave them out for type `"rel"`.
     pub samples: Vec<(f64, UsdValue)>,
 }
 
