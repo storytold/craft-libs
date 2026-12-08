@@ -344,6 +344,30 @@ fn a_window_without_a_position_records_its_size_and_state() {
     }
 }
 
+/// A window the platform reports no scale for takes the scale of the monitor under its corner, found from its rects at
+/// zoom 1. At zoom 2 a window at (600, 100) points is at (1200, 200) at zoom 1, on the first of two monitors at scale 1,
+/// and is recorded there at scale 1, not on the scale-2 monitor that starts at 1920 pixels.
+#[trial]
+fn a_window_without_its_own_scale_is_recorded_on_the_monitor_under_it_at_any_interface_zoom() {
+    use craft_behavior::{Monitor, MonitorKey};
+    let system = Arc::new(FakeSystem::new());
+    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let second = Monitor::new(MonitorKey::new("second", [2880, 1800]), [1920, 0], [2880, 1800], 2.0);
+    system.set_monitors(vec![first.clone(), second]);
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system).placement(store.clone()));
+    windows.root_env(RootEnv::default().scale(Scale::new(2.0)));
+    let at = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(400.0, 300.0));
+    windows.root_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), ..ViewportInfo::default() });
+    (0..3).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
+    let stored = main_entry(&store).expect("the recorded placement");
+    assert_eq!(
+        (stored.scale, stored.position_px, stored.monitor),
+        (first.scale, Some([1200, 200]), Some(first.key)),
+        "recorded on the monitor under the corner at zoom 1"
+    );
+}
+
 /// photocraft#20682: the placement store's file write syncs the file to the disk, which held the UI thread 10-400 ms
 /// once a second while the window was being resized. The write runs on a thread of its own: a changed placement reaches
 /// the file, and the store learns that it did, without a pass waiting for the disk.

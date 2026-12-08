@@ -52,7 +52,9 @@ pub(super) fn record_placement(ctx: &Context, viewport: ViewportId, key: &str, f
     if unchanged {
         return;
     }
-    let at_zoom_1 = viewports::Facts { inner: Some(inner * zoom), outer: facts.outer.map(|outer| outer * zoom), ..facts };
+    // `zoom` tells `scale_of` the rects are at zoom 1 already, so a window with no scale of its own finds its monitor
+    // from them as they are.
+    let at_zoom_1 = viewports::Facts { inner: Some(inner * zoom), outer: facts.outer.map(|outer| outer * zoom), zoom: Some(1.0), ..facts };
     if let Some(mut next) = placement_of(ctx, &at_zoom_1, saved_placement(ctx, key)) {
         next.zoom = zoom;
         save_placement(ctx, key, &next);
