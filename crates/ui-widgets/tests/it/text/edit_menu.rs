@@ -2,11 +2,15 @@
 //! the open menu takes Escape and gives the field back its typing run; a picked row and an Edit command fired from
 //! elsewhere (a menu bar, the palette) both reach the focused field through the same command route.
 
+use craft_behavior::EditPolicy;
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::commands::{EditCommands, FireSource, fire};
+use craft_ui::runtime::focus::{FocusTarget, request};
+use craft_ui::runtime::windows::root_close_requested;
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::TextField;
-use egui::{Id, Key, Modifiers};
+use craft_ui_test_kit::windows::Windows;
+use egui::{Event, Id, Key, Modifiers, Rect, ViewportCommand, ViewportEvent, ViewportId, ViewportInfo};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -225,6 +229,47 @@ fn the_edit_menu_offers_cut_copy_and_delete_only_with_a_selection() {
     for row in selection_rows {
         assert!(!disabled(&rig, row), "{row} is enabled with a selection");
     }
+}
+
+/// A field's typed text not yet committed while its edit menu holds the focus: a close of the minimized window puts
+/// the close off, restores the window and commits the text before the close is asked again.
+#[trial]
+fn a_close_while_the_edit_menu_is_open_commits_the_fields_draft_first() {
+    let text = RefCell::new(String::new());
+    let field = Cell::new(None::<(Id, Rect)>);
+    let mut show = |ui: &mut egui::Ui| {
+        let out = TextField::new("Name", Bind::bound(&mut *text.borrow_mut()).policy(EditPolicy::OnCommit)).show(ui);
+        field.set(Some((out.response.id, out.response.rect)));
+    };
+    let windows = Windows::new();
+    for _ in 0..2 {
+        windows.frame(Vec::new(), Vec::new(), &mut show);
+    }
+    let (id, rect) = field.get().expect("the field showed");
+    request(&windows.ctx, FocusTarget::Id(id));
+    for _ in 0..2 {
+        windows.frame(Vec::new(), Vec::new(), &mut show);
+    }
+    windows.frame(vec![Event::Text("typed".into())], Vec::new(), &mut show);
+    let at = rect.center();
+    windows.frame(vec![pointer::moved(at), pointer::secondary(at, true)], Vec::new(), &mut show);
+    windows.frame(vec![pointer::secondary(at, false)], Vec::new(), &mut show);
+    for _ in 0..3 {
+        windows.frame(Vec::new(), Vec::new(), &mut show);
+    }
+    windows.root_info(ViewportInfo { minimized: Some(true), events: vec![ViewportEvent::Close], ..ViewportInfo::default() });
+    windows.frame(Vec::new(), Vec::new(), &mut show);
+    assert!(text.borrow().is_empty(), "the typed text is not committed while the edit menu is open");
+    assert!(!root_close_requested(&windows.ctx), "a close that finds a draft under the edit menu is put off");
+    let out = windows.frame(Vec::new(), Vec::new(), &mut show);
+    assert!(
+        out.commands.iter().any(|(viewport, command)| *viewport == ViewportId::ROOT && *command == ViewportCommand::Minimized(false)),
+        "the put-off close restores the minimized window"
+    );
+    windows.root_info(ViewportInfo::default());
+    windows.frame(Vec::new(), Vec::new(), &mut show);
+    assert_eq!(*text.borrow(), "typed", "the restored window's pass committed the typed text");
+    assert!(root_close_requested(&windows.ctx), "the close is asked again once the text committed");
 }
 
 /// A Shift-click in the room around the text extends the selection from its anchor, as a Shift-click on the text does,
