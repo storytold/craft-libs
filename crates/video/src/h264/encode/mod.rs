@@ -49,7 +49,7 @@ use std::sync::Arc;
 pub use ratecontrol::{FrameStat, PassStats};
 
 use cabac::CostTable;
-use deblock::{BandPlane, DeblockParams, deblock_band};
+use deblock::{BandPlane, DeblockParams, deblock_band, deblock_band_mbaff};
 use lookahead::{Complexity, LowRes, Motion, TreeFrame};
 use mbinfo::MbInfo;
 use nal::{NAL_AUD, NAL_IDR, NAL_PPS, NAL_SEI, NAL_SLICE, NAL_SPS, Pps, SliceHeader, SliceType, Sps, Vui};
@@ -163,6 +163,28 @@ pub enum FieldOrder {
     BottomFirst,
 }
 
+/// How the frames of an interlaced stream ([`EncoderConfig::interlaced`]) are coded.
+///
+/// An MBAFF frame (macroblock-adaptive frame/field coding, `mb_adaptive_frame_field_flag` 1) is one frame picture
+/// whose macroblocks are coded in pairs, two macroblocks one above the other, each pair either as two frame
+/// macroblocks or as two field macroblocks (the pair's lines of one field each), whichever costs less in squared error
+/// and bits: still and slowly moving parts of the picture keep the detail of frame coding while moving parts are
+/// coded as fields. A field pair is two field pictures, the second field predicted from the first too, which codes
+/// fast motion over the whole picture best. MBAFF needs CABAC: with [`Profile::Baseline`] every mode codes as
+/// [`InterlacedCoding::PictureAdaptive`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum InterlacedCoding {
+    /// A frame whose fields show different moments of motion over much of the picture (more than one in six of its
+    /// blocks combed) is a field pair, every other frame an MBAFF frame. The best of both, and the default.
+    #[default]
+    PictureAndMacroblockAdaptive,
+    /// Every frame is an MBAFF frame.
+    MacroblockAdaptive,
+    /// Without MBAFF: each frame is one frame picture (every macroblock a frame macroblock) or a field pair, whichever
+    /// suits the whole frame (field pairs when more than one in fifteen of its blocks is combed).
+    PictureAdaptive,
+}
+
 #[derive(Clone, Debug)]
 pub struct EncoderConfig {
     pub width: u32,
@@ -209,20 +231,27 @@ pub struct EncoderConfig {
     /// and this crate's version by default): an application sets its own.
     pub writer: String,
     /// Interlaced video (1080i, 576i, 480i…): each input frame holds two fields, shown in this
-    /// order, in an interlaced sequence (`frame_mbs_only_flag` 0, no MBAFF). Each frame is coded
-    /// either as one frame picture or as a pair of field pictures (`field_pic_flag` 1, the first
-    /// shown first), whichever suits it: frames whose fields show different moments of motion over
-    /// a good part of the picture as field pairs, progressive, still and mostly still frames as
-    /// frame pictures. A P frame and the B-frames before it are coded alike; references of either
-    /// kind serve pictures of both. Both fields of a pair share the frame's type, except that the
-    /// second field of an I frame is predicted from the first, and a predicted field refers to the
-    /// two most recent reference fields of its list. One [`Packet`] carries the whole frame, and
+    /// order, in an interlaced sequence (`frame_mbs_only_flag` 0). Each frame is coded either as a
+    /// pair of field pictures (`field_pic_flag` 1, the first shown first) or as one frame picture,
+    /// as [`EncoderConfig::interlaced_coding`] decides: by default frames whose fields show
+    /// different moments of motion over much of the picture as field pairs and the others as MBAFF
+    /// frames (`mb_adaptive_frame_field_flag` 1), whose macroblock pairs are each coded as two frame
+    /// or two field macroblocks, whichever costs less; with
+    /// [`InterlacedCoding::PictureAdaptive`] (and with [`Profile::Baseline`]) the frame pictures are
+    /// plain frame pictures. A P frame and the B-frames before it are coded alike; references of
+    /// either kind serve pictures of both. Both fields of a pair share the frame's type, except that
+    /// the second field of an I frame is predicted from the first, and a predicted field refers to
+    /// the two most recent reference fields of its list. One [`Packet`] carries the whole frame, and
     /// every picture carries a picture timing SEI whose `pic_struct` gives the field order of a
     /// frame picture (3 or 4) or says which field a field picture is (1 or 2, D.2.3). With
-    /// [`EncoderConfig::intra_only`] every frame is a frame picture. The coded height must be a
-    /// whole number of macroblock pairs, and the level is kept within 2.1 to 4.1 (Table A-4 allows
-    /// interlaced coding there). `None` (the default): progressive.
+    /// [`EncoderConfig::intra_only`] every frame is a frame picture (an MBAFF frame unless the coding
+    /// is picture-adaptive). The coded height must be a whole number of macroblock pairs, and the
+    /// level is kept within 2.1 to 4.1 (Table A-4 allows interlaced coding there). `None` (the
+    /// default): progressive.
     pub interlaced: Option<FieldOrder>,
+    /// How interlaced frames are coded (ignored for progressive video): field pairs and MBAFF
+    /// frames (the default), MBAFF frames only, or field pairs and frame pictures without MBAFF.
+    pub interlaced_coding: InterlacedCoding,
 }
 
 impl EncoderConfig {
@@ -253,6 +282,7 @@ impl EncoderConfig {
             intra_only: false,
             writer: format!("craft-h264enc {}", env!("CARGO_PKG_VERSION")),
             interlaced: None,
+            interlaced_coding: InterlacedCoding::default(),
         }
     }
 
@@ -578,6 +608,11 @@ struct Core<P> {
     field_pool: Vec<Frame<P>>,
     /// The tuning of field pictures (the height of one field) when interlaced frames are coded as field pairs.
     fparams: Option<EncParams>,
+    /// Frame pictures are MBAFF frames, whose pairs choose their structure as `pair_mode` says.
+    mbaff: bool,
+    pair_mode: slice::PairMode,
+    /// Frames are coded as field pairs when more than one in this many of their blocks is combed; never for `None`.
+    field_pair_blocks: Option<u64>,
     /// Reference frames planned so far: numbers them in decoding order (both fields of a frame share one).
     ref_frames: u32,
     hpel_pool: Vec<[picture::Plane<P>; 3]>,
@@ -651,8 +686,20 @@ impl<P: Pixel> Core<P> {
         };
         let level = self.sps.level_idc;
         let depth = if self.depth.bits == 8 { String::new() } else { format!(" bitdepth={}", self.depth.bits) };
+        let interlaced = match c.interlaced {
+            None => String::new(),
+            Some(order) => {
+                let order = if order == FieldOrder::BottomFirst { "bff" } else { "tff" };
+                let coding = match (self.mbaff, self.field_pair_blocks.is_some()) {
+                    (true, true) => "paff+mbaff",
+                    (true, false) => "mbaff",
+                    (false, _) => "paff",
+                };
+                format!(" interlaced={order} coding={coding}")
+            }
+        };
         format!(
-            "{rate}{pass} profile={profile} level={}.{}{depth} preset={preset} keyint={} bframes={} refs={} cabac={} 8x8dct={} slices={} aq={:.2} scenecut={}",
+            "{rate}{pass} profile={profile} level={}.{}{depth}{interlaced} preset={preset} keyint={} bframes={} refs={} cabac={} 8x8dct={} slices={} aq={:.2} scenecut={}",
             level / 10,
             level % 10,
             c.keyint,
@@ -763,6 +810,16 @@ impl<P: Pixel> Core<P> {
             }
             (RateControl::Cbr { kbps: target_kbps } | RateControl::Vbr { target_kbps, .. }, _) => RcKind::Abr { kbps: *target_kbps },
         };
+        // MBAFF needs CABAC: Baseline streams keep picture-adaptive coding.
+        let coding = if cabac { cfg.interlaced_coding } else { InterlacedCoding::PictureAdaptive };
+        let mbaff = cfg.interlaced.is_some() && coding != InterlacedCoding::PictureAdaptive;
+        // (Measured on 1080i at 8 and 25 Mbit/s: fast motion combs one block in two to four and codes best as field
+        // pairs; a slow pan, one in six to fifteen, and frames with a moving part code better as MBAFF frames.)
+        let field_pair_blocks = match coding {
+            InterlacedCoding::PictureAndMacroblockAdaptive => Some(6),
+            InterlacedCoding::MacroblockAdaptive => None,
+            InterlacedCoding::PictureAdaptive => Some(15),
+        };
         let (profile_idc, constraint) = match cfg.profile {
             Profile::Baseline => (66u8, 0xC0u8), // constraint_set0 + set1 => Constrained Baseline
             Profile::Main => (77, 0x40),
@@ -792,6 +849,7 @@ impl<P: Pixel> Core<P> {
             max_num_ref_frames: max_refs as u32,
             bit_depth: cfg.bit_depth,
             interlaced: cfg.interlaced.is_some(),
+            mbaff,
             vui: Vui {
                 sar: cfg.sar,
                 video_full_range: cfg.color.full_range,
@@ -883,6 +941,9 @@ impl<P: Pixel> Core<P> {
             frame_pool: Vec::new(),
             field_pool: Vec::new(),
             fparams,
+            mbaff,
+            pair_mode: slice::PairMode::Trial,
+            field_pair_blocks,
             ref_frames: 0,
             hpel_pool: Vec::new(),
             mbs_pool: Vec::new(),
@@ -956,7 +1017,7 @@ impl<P: Pixel> Core<P> {
         let (mbw, mbh, strength, shift) = (self.params.mbw, self.params.mbh, self.cfg.aq_strength, self.depth.shift);
         // An interlaced frame may be coded as two fields: they are measured for AQ too, and how much the fields
         // differ decides which (`Self::field_coded`).
-        let fields = if self.fparams.is_some() { Some(self.split_fields(&src)) } else { None };
+        let fields = if self.field_pairs() { Some(self.split_fields(&src)) } else { None };
         let (w, h) = (self.cfg.width as usize, self.cfg.height as usize);
         let prev = self.prev_lowres.take();
         let tree = self.tree_strength > 0.0;
@@ -1284,21 +1345,26 @@ impl<P: Pixel> Core<P> {
         self.bref_lowres = None;
     }
 
+    /// Whether interlaced frames may be coded as field pairs (not with [`InterlacedCoding::MacroblockAdaptive`]).
+    fn field_pairs(&self) -> bool {
+        self.fparams.is_some() && self.field_pair_blocks.is_some()
+    }
+
     /// Whether interlaced frames are coded as field pairs rather than frame pictures: when more than one in fifteen
-    /// of their blocks is combed (`lookahead::combed_blocks`), that is, where the two fields show different moments
-    /// of motion over enough of the picture. Progressive frames, still ones and ones that move in a small part
-    /// only code better whole. (Measured on 1080i: fast motion combs one block in three or four, a slow pan one in
-    /// seven to thirteen, a mostly still picture with a small moving part one in sixteen to thirty, progressive
-    /// footage with heavy grain one in a hundred.)
+    /// of their blocks is combed (`lookahead::combed_blocks`), one in six when the frame pictures are MBAFF frames,
+    /// that is, where the two fields show different moments of motion over enough of the picture. Progressive
+    /// frames, still ones and ones that move in a small part only code better whole. (Measured on 1080i: fast motion
+    /// combs one block in two to four, a slow pan one in six to fifteen, a mostly still picture with a small moving
+    /// part one in sixteen to thirty, progressive footage with heavy grain one in a hundred.)
     fn field_coded<'i>(&self, frames: impl IntoIterator<Item = &'i Input<P>>) -> bool
     where
         P: 'i,
     {
-        if self.fparams.is_none() {
+        if !self.field_pairs() {
             return false;
         }
         let (combed, blocks) = frames.into_iter().fold((0u64, 0u64), |(c, b), i| (c + i.combed.0, b + i.combed.1));
-        combed * 15 > blocks
+        self.field_pair_blocks.is_some_and(|n| combed * n > blocks)
     }
 
     fn import(&mut self, f: Source) -> Result<Frame<P>, Error> {
@@ -1682,8 +1748,12 @@ impl<P: Pixel> Core<P> {
             self.start_idr();
             self.ref_lowres.clear();
         }
-        if self.fparams.is_some() {
+        if self.fparams.is_some() || self.mbaff {
             self.prepare_refs(fields);
+            // the field macroblocks of an MBAFF frame refer to fields
+            if self.mbaff && !fields {
+                self.prepare_refs(true);
+            }
         }
         // A frame refers to the frames around it like its first picture does. The order counts of an interlaced
         // frame's fields are two apart when it is coded as two pictures.
@@ -1773,6 +1843,21 @@ impl<P: Pixel> Core<P> {
     fn take_hpel(&mut self, len: usize) -> Option<[Plane<P>; 3]> {
         let i = self.hpel_pool.iter().position(|h| h[0].data.len() == len)?;
         Some(self.hpel_pool.swap_remove(i))
+    }
+
+    /// Whether a picture is coded as an MBAFF frame: a frame picture of an encoder that codes them so.
+    fn mbaff_job(&self, j: &Job<P>) -> bool {
+        self.mbaff && j.parity.is_none()
+    }
+
+    /// The reference lists of an MBAFF frame's field macroblocks from its frame lists, per parity of the macroblock
+    /// (8.4.2.1): each frame as its field of the macroblock's parity, then its other field. The fields of every
+    /// reference frame are in the DPB ([`Self::prepare_refs`]).
+    fn field_lists<'r>(&'r self, l0: &[&RefPic<P>], l1: &[&RefPic<P>]) -> [[Vec<&'r RefPic<P>>; 2]; 2] {
+        let field = |pair: u32, parity: u8| self.dpb.iter().find(|r| r.pair == pair && r.parity == Some(parity));
+        std::array::from_fn(|p| {
+            [l0, l1].map(|l| l.iter().flat_map(|f| [field(f.pair, p as u8), field(f.pair, p as u8 ^ 1)]).flatten().take(MAX_REFS).collect())
+        })
     }
 
     /// The field shown first: 0 (top) or 1 (bottom).
@@ -1880,22 +1965,31 @@ impl<P: Pixel> Core<P> {
             let this = self;
             let fencs: Vec<FrameEnc<P>> = jobs
                 .iter()
-                .map(|j| FrameEnc {
-                    p: this.params_of(j.parity),
-                    qt: &this.qt,
-                    cost_tab: &this.cost_tab,
-                    st: j.hdr.slice_type,
-                    src: &j.src,
-                    l0: j.l0.iter().filter_map(|&i| this.dpb.get(i)).collect(),
-                    l1: j.l1.iter().filter_map(|&i| this.dpb.get(i)).collect(),
-                    parity: j.parity,
-                    qp: j.qp,
-                    aq: &j.aq,
-                    hdr: j.hdr.clone(),
-                    nal_ref_idc: j.nal_ref_idc,
-                    nal_type: if j.idr { NAL_IDR } else { NAL_SLICE },
-                    cabac_table: if j.hdr.slice_type == SliceType::I { &this.cabac_i } else { &this.cabac_pb },
-                    lam: &this.lam,
+                .map(|j| {
+                    let l0: Vec<&RefPic<P>> = j.l0.iter().filter_map(|&i| this.dpb.get(i)).collect();
+                    let l1: Vec<&RefPic<P>> = j.l1.iter().filter_map(|&i| this.dpb.get(i)).collect();
+                    let mbaff = this.mbaff_job(j);
+                    let fl = if mbaff { this.field_lists(&l0, &l1) } else { Default::default() };
+                    FrameEnc {
+                        p: this.params_of(j.parity),
+                        qt: &this.qt,
+                        cost_tab: &this.cost_tab,
+                        st: j.hdr.slice_type,
+                        src: &j.src,
+                        l0,
+                        l1,
+                        parity: j.parity,
+                        qp: j.qp,
+                        aq: &j.aq,
+                        hdr: j.hdr.clone(),
+                        nal_ref_idc: j.nal_ref_idc,
+                        nal_type: if j.idr { NAL_IDR } else { NAL_SLICE },
+                        cabac_table: if j.hdr.slice_type == SliceType::I { &this.cabac_i } else { &this.cabac_pb },
+                        lam: &this.lam,
+                        mbaff,
+                        fl,
+                        pair_mode: this.pair_mode,
+                    }
                 })
                 .collect();
             let ids = |list: &[usize]| {
@@ -1905,15 +1999,26 @@ impl<P: Pixel> Core<P> {
                 }
                 a
             };
+            let field_ids = |fl: &[Vec<&RefPic<P>>; 2]| -> [[i32; MAX_REFS]; 2] {
+                std::array::from_fn(|l| {
+                    let mut a = [-1i32; MAX_REFS];
+                    for (d, r) in a.iter_mut().zip(&fl[l]) {
+                        *d = r.id as i32;
+                    }
+                    a
+                })
+            };
             let dps: Vec<DeblockParams> = jobs
                 .iter()
-                .map(|j| DeblockParams {
+                .zip(&fencs)
+                .map(|(j, fe)| DeblockParams {
                     alpha_offset: 0,
                     beta_offset: 0,
                     chroma_qp_offset: this.params.chroma_qp_offset,
                     ref_ids: [ids(&j.l0), ids(&j.l1)],
                     depth: this.depth,
                     field: j.parity.is_some(),
+                    field_ref_ids: [field_ids(&fe.fl[0]), field_ids(&fe.fl[1])],
                 })
                 .collect();
             let deblock: Vec<bool> = jobs.iter().map(|j| j.nal_ref_idc != 0 || capture).collect();
@@ -1921,7 +2026,12 @@ impl<P: Pixel> Core<P> {
             let mut tasks: Vec<Task<P>> = Vec::new();
             for (pi, (rec, mbs)) in bufs.iter_mut().enumerate() {
                 let mbh = mbhs[pi];
-                let bounds: Vec<(usize, usize)> = (0..n).map(|s| (s * mbh / n, (s + 1) * mbh / n)).filter(|(a, b)| b > a).collect();
+                // An MBAFF frame's slices hold whole macroblock pairs.
+                let bounds: Vec<(usize, usize)> = if fencs[pi].mbaff {
+                    (0..n).map(|s| (s * (mbh / 2) / n * 2, (s + 1) * (mbh / 2) / n * 2)).filter(|(a, b)| b > a).collect()
+                } else {
+                    (0..n).map(|s| (s * mbh / n, (s + 1) * mbh / n)).filter(|(a, b)| b > a).collect()
+                };
                 let ys = rec.y.stride;
                 let cs = rec.u.stride;
                 let mut yrest = &mut rec.y.data[LUMA_PAD * ys..];
@@ -1949,7 +2059,11 @@ impl<P: Pixel> Core<P> {
                     let mut by = BandPlane { data: y, stride: ys, pad: LUMA_PAD };
                     let mut bu = BandPlane { data: u, stride: cs, pad: CHROMA_PAD };
                     let mut bv = BandPlane { data: v, stride: cs, pad: CHROMA_PAD };
-                    deblock_band(&mut by, &mut bu, &mut bv, m, mbw, r1 - r0, &dps[pi]);
+                    if fencs[pi].mbaff {
+                        deblock_band_mbaff(&mut by, &mut bu, &mut bv, m, mbw, r1 - r0, &dps[pi]);
+                    } else {
+                        deblock_band(&mut by, &mut bu, &mut bv, m, mbw, r1 - r0, &dps[pi]);
+                    }
                 }
                 (pi, k, out)
             };
@@ -2725,6 +2839,107 @@ mod tests {
             gap(&with),
             gap(&without)
         );
+    }
+
+    /// An interlaced frame of a moving and a still half: in the left half the fields show different moments of a
+    /// picture moving right and down, the right half is one still picture of fine detail.
+    fn half_moving_woven(w: usize, h: usize, t: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let pat = |x: f64, y: f64| {
+            128.0 + 50.0 * (x / 7.0).sin() * (y / 5.0).cos() + if (x.floor() as i64 / 12 + y.floor() as i64 / 8) % 2 == 0 { 25.0 } else { -25.0 }
+        };
+        let y = (0..w * h)
+            .map(|i| {
+                let (x, r) = (i % w, i / w);
+                let s = if x < w / 2 { (2 * t + r % 2) as f64 } else { 0.0 };
+                pat(x as f64 - 3.0 * s, r as f64 - 2.0 * s).clamp(0.0, 255.0) as u8
+            })
+            .collect();
+        let c = |k: f64| {
+            (0..w * h / 4)
+                .map(|i| {
+                    let (x, r) = (i % (w / 2), i / (w / 2));
+                    let s = if x < w / 4 { (2 * t + r % 2) as f64 } else { 0.0 };
+                    (128.0 + 30.0 * ((x as f64 - 1.5 * s) / (5.0 + k)).sin() + 20.0 * ((r as f64 - s) / 6.0).cos()).clamp(0.0, 255.0) as u8
+                })
+                .collect()
+        };
+        (y, c(0.0), c(2.0))
+    }
+
+    /// MBAFF frames of frame pairs only, field pairs only, or each pair's structure chosen by its cost, the top or
+    /// the bottom field first, with B references and two slices: craft-video's decoder reproduces the reconstruction
+    /// exactly. The chosen structures follow the picture: mostly field pairs where it moves, frame pairs where it is
+    /// still.
+    #[test]
+    fn mbaff_frames_decode_to_the_reconstruction() {
+        let (w, h) = (96usize, 96usize);
+        for mode in [slice::PairMode::Frame, slice::PairMode::Field, slice::PairMode::Trial] {
+            for order in [FieldOrder::TopFirst, FieldOrder::BottomFirst] {
+                let mut cfg = EncoderConfig::new(w as u32, h as u32, 25, 1);
+                cfg.bframes = 3;
+                cfg.keyint = 12;
+                cfg.scenecut = false;
+                cfg.rate = RateControl::Qp(28);
+                cfg.threads = 2;
+                cfg.slices = 2;
+                cfg.interlaced = Some(order);
+                cfg.interlaced_coding = InterlacedCoding::MacroblockAdaptive;
+                let mut core = Core::<u8>::new_with_extra_motion_search_starts(cfg, true).unwrap();
+                core.pair_mode = mode;
+                core.set_recon_capture(true);
+                let mut packets = Vec::new();
+                // field macroblocks of the moving and of the still half, and all macroblocks of each, of the reference
+                // frames coded
+                let (mut seen, mut field, mut all) = (Vec::new(), [0usize; 2], [0usize; 2]);
+                for t in 0..14 {
+                    let (y, u, v) = half_moving_woven(w, h, t);
+                    packets
+                        .extend(core.try_encode(Source::Eight(&YuvFrame { y: &y, u: &u, v: &v, y_stride: w, uv_stride: w / 2 }), t as i64).unwrap());
+                    let new: Vec<&RefPic<u8>> =
+                        core.dpb.iter().filter(|r| r.parity.is_none() && !r.mbs.is_empty() && !seen.contains(&r.id)).collect();
+                    for r in new {
+                        seen.push(r.id);
+                        for (i, m) in r.mbs.iter().enumerate() {
+                            let still = usize::from(i % core.params.mbw >= core.params.mbw / 2);
+                            all[still] += 1;
+                            field[still] += usize::from(m.field);
+                        }
+                    }
+                }
+                packets.extend(core.flush());
+                assert!(all[0] > 0 && all[0] == all[1], "{mode:?} {order:?}: MBAFF reference frames seen");
+                match mode {
+                    slice::PairMode::Frame => assert_eq!(field, [0, 0], "{order:?}: frame pairs only"),
+                    slice::PairMode::Field => assert_eq!(field, all, "{order:?}: field pairs only"),
+                    // (still pairs coded as two skipped macroblocks keep the structure of the pair to their left)
+                    slice::PairMode::Trial => assert!(
+                        field[0] * 2 > all[0] && field[1] * 2 < all[1] && field[0] > 2 * field[1],
+                        "{order:?}: field macroblocks {} of {} moving, {} of {} still",
+                        field[0],
+                        all[0],
+                        field[1],
+                        all[1]
+                    ),
+                }
+                let mut recon = core.take_recon();
+                recon.sort_by_key(|r| r.pts);
+                assert_eq!(recon.len(), 14);
+                #[cfg(feature = "h264-decode")]
+                {
+                    let stream: Vec<u8> = packets.iter().flat_map(|p| p.data.iter().copied()).collect();
+                    let mut dec = crate::h264::decode::Decoder::new();
+                    let mut pics = dec.decode(&stream, 0).unwrap();
+                    pics.extend(dec.flush());
+                    assert_eq!(pics.len(), recon.len());
+                    for (i, (p, r)) in pics.iter().zip(&recon).enumerate() {
+                        assert!(
+                            p.y == r.y && p.u == r.u && p.v == r.v,
+                            "{mode:?} {order:?}: picture {i} decodes differently from the reconstruction"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// A recycled `MbInfo` buffer must come back as all-default entries, whatever the previous picture left in it.

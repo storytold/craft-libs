@@ -9,13 +9,13 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
     /// Spatial direct prediction (§8.4.1.2.2) with direct_8x8_inference. Returns per-8x8 refs and mvs.
     fn direct_spatial(&self, mx: usize, my: usize) -> ([[i8; 4]; 2], [[Mv; 4]; 2]) {
         let cur = MbInfo::default();
-        let nb = MvNb { cur: &cur, mask: 0, mx, my };
+        let nb = MvNb { cur: &cur, mask: 0 };
         let mut refs = [-1i8; 2];
         let mut mvp = [Mv::ZERO; 2];
         for l in 0..2 {
             let a = self.nb_part(nb, -1, 0, l).map_or(-1, |v| v.0);
             let b = self.nb_part(nb, 0, -1, l).map_or(-1, |v| v.0);
-            let c = self.nb_part(nb, 4, -1, l).or_else(|| self.nb_part(nb, -1, -1, l)).map_or(-1, |v| v.0);
+            let c = self.nb_part(nb, 16, -1, l).or_else(|| self.nb_part(nb, -1, -1, l)).map_or(-1, |v| v.0);
             let minp = |x: i8, y: i8| if x >= 0 && y >= 0 { x.min(y) } else { x.max(y) };
             refs[l] = minp(a, minp(b, c));
         }
@@ -29,18 +29,34 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
                 }
             }
         }
+        // The co-located picture is the first picture of list 1, of this one's structure (a B-frame takes the structure
+        // of the frame after it; a reference made over from the other structure has no co-located macroblocks): for
+        // an MBAFF frame the frame, for its field macroblocks too (Table 8-6).
         let Some(l1) = self.f.l1.first() else { return ([[0; 4]; 2], [[Mv::ZERO; 4]; 2]) };
-        // The co-located macroblock, in a picture of this one's structure (a B-frame takes the structure of the
-        // frame after it); a reference made over from the other structure has none.
-        let col = l1.mbs.get(my * self.f.p.mbw + mx).copied().unwrap_or_default();
+        let mbw = self.f.p.mbw;
+        let col_of = |row: usize| l1.mbs.get(row * mbw + mx).copied().unwrap_or_default();
+        // Without MBAFF the co-located macroblock is this one's, its 4x4 block at each quadrant's corner (with
+        // direct_8x8_inference). In an MBAFF frame Table 8-8 maps between frame and field macroblock pairs (AFRM to
+        // AFRM): a frame macroblock over a field pair takes the pair's bottom macroblock (its fields' order counts are
+        // the frame's, so topAbsDiffPOC is never below bottomAbsDiffPOC, 8-182), rows 0-1 or 2-3 of 4x4 blocks for a
+        // top or bottom macroblock; a field macroblock over a frame pair takes the top macroblock for its upper
+        // quadrants and the bottom one for its lower ones, rows 0 and 2.
+        let col_field = self.f.mbaff && col_of(2 * (my / 2)).field;
         let mut out_ref = [[-1i8; 4]; 2];
         let mut out_mv = [[Mv::ZERO; 4]; 2];
         for q in 0..4 {
-            let corner = [0usize, 3, 12, 15][q];
+            let (xcol, ycol) = (12 * (q & 1), 12 * (q >> 1));
+            let (row, ym) = match (self.f.mbaff, self.cur.fmb, col_field) {
+                (true, false, true) => (2 * (my / 2) + 1, 8 * (my % 2) + 4 * (ycol / 8)),
+                (true, true, false) => (2 * (my / 2) + ycol / 8, (2 * ycol) % 16),
+                _ => (my, ycol),
+            };
+            let col = col_of(row);
+            let (blk, b8) = ((ym / 4) * 4 + xcol / 4, (ym / 8) * 2 + xcol / 8);
             let col_zero = if col.kind.is_intra() {
                 false
             } else {
-                let (rc, mvc) = if col.ref_idx[0][q] >= 0 { (col.ref_idx[0][q], col.mv[0][corner]) } else { (col.ref_idx[1][q], col.mv[1][corner]) };
+                let (rc, mvc) = if col.ref_idx[0][b8] >= 0 { (col.ref_idx[0][b8], col.mv[0][blk]) } else { (col.ref_idx[1][b8], col.mv[1][blk]) };
                 rc == 0 && mvc.x.abs() <= 1 && mvc.y.abs() <= 1
             };
             for l in 0..2 {
@@ -58,18 +74,17 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
     /// the motion vector predictors in decoding order from the chosen directions. With `beat`, a
     /// candidate whose cost does not come below it is `None` before its residual is coded.
     fn b_partition(&self, m: &MbCtx<'_, P>, part: Part, lam: u32, seeds: [(Mv, i8); 2], beat: Option<u64>) -> Option<Box<Cand<P>>> {
-        let MbCtx { mx, my, qp, src, .. } = *m;
-        let f = self.f;
-        let lists = [&f.l0[..], &f.l1[..]];
+        let MbCtx { qp, src, .. } = *m;
+        let lists = self.lists();
         if lists.iter().any(|l| l.is_empty()) {
             return None;
         }
-        let (px, py) = (mx * 16, my * 16);
+        let (px, py) = self.origin();
         let mut mvs = [[Mv::ZERO; 4]; 2];
         let mut prefs = [[0i8; 4]; 2];
         for l in 0..2 {
             // each partition on the reference the list's 16x16 search chose
-            let s = self.search_part(lists[l], &PartSearch { mx, my, part, list: l, lam, seed: seeds[l].0, only: Some(seeds[l].1) }, src, &[]);
+            let s = self.search_part(lists[l], &PartSearch { part, list: l, lam, seed: seeds[l].0, only: Some(seeds[l].1) }, src, &[]);
             mvs[l] = s.mvs;
             prefs[l] = s.refs;
         }
@@ -129,7 +144,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             for l in 0..2 {
                 if dirs[pi] == 2 || dirs[pi] as usize == l {
                     let mvp = self.mvp(
-                        MvNb { cur: &info, mask, mx, my },
+                        MvNb { cur: &info, mask },
                         PartGeom { x: (x / 4) as i32, y: (y / 4) as i32, w: (w / 4) as i32, shape: Self::shape_of(part, pi) },
                         l,
                         prefs[l][pi],
@@ -166,13 +181,13 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
 
     pub(super) fn analyse_b(&self, mx: usize, my: usize, qp: u8, av: Avail, e: &MbEdges<P>, src: &Src<P>) -> Box<Cand<P>> {
         let f = self.f;
+        let lists = self.lists();
         // B slices always have both references; without them the macroblock is coded intra.
-        if f.l0.is_empty() || f.l1.is_empty() {
+        if lists[0].is_empty() || lists[1].is_empty() {
             return self.analyse_intra(&MbCtx { mx, my, qp, av, e, src }, u64::MAX);
         }
-        let lists = [&f.l0[..], &f.l1[..]];
         let lam = f.lam.sad[qp as usize];
-        let (px, py) = (mx * 16, my * 16);
+        let (px, py) = self.origin();
         // --- direct
         let (dref, dmv) = self.direct_spatial(mx, my);
         let mut direct_ok = true;
@@ -241,7 +256,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         let mut res = [(Mv::ZERO, Mv::ZERO, u32::MAX); 2];
         let mut rref = [0i8; 2];
         for l in 0..2 {
-            let s = self.search_part(lists[l], &PartSearch { mx, my, part: Part::P16x16, list: l, lam, seed: dmv[l][0], only: None }, src, &[]);
+            let s = self.search_part(lists[l], &PartSearch { part: Part::P16x16, list: l, lam, seed: dmv[l][0], only: None }, src, &[]);
             res[l] = (s.mvs[0], s.mvps[0], s.cost);
             rref[l] = s.refs[0].max(0);
         }

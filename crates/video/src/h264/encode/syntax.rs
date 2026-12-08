@@ -82,15 +82,25 @@ impl MbCode {
 
 /// Neighbour context for entropy coding one macroblock.
 pub struct NbCtx<'a> {
+    /// mbAddrA and mbAddrB (6.4.11.1): the macroblocks holding the luma samples left of and above the macroblock's
+    /// top-left one. Every location above the macroblock is in `top`, in its bottom row of 4x4 blocks.
     pub left: Option<&'a MbInfo>,
     pub top: Option<&'a MbInfo>,
+    /// The macroblock holding the luma samples left of each row of 4x4 blocks (x = -1, y = 4r), and the row of 4x4
+    /// blocks they are in there: `left` and r itself except in an MBAFF frame next to a pair of the other structure.
+    pub left4: [Option<(&'a MbInfo, u8)>; 4],
+    /// The same for the two rows of chroma 4x4 blocks.
+    pub leftc: [Option<(&'a MbInfo, u8)>; 2],
     pub cur: &'a MbInfo,
     pub slice_type: SliceType,
     pub prev_dqp_nz: bool,
     pub t8x8_mode: bool,
-    /// A field picture: field-coded significance contexts.
+    /// A field picture or a field macroblock: field-coded significance contexts.
     pub field: bool,
-    /// num_ref_idx_lX_active per list.
+    /// An MBAFF frame: a neighbour of the other structure (`MbInfo::field` against `cur`'s) has its vertical vector
+    /// differences and reference indices scaled in the contexts (9.3.3.1.1.6, 9.3.3.1.1.7).
+    pub mbaff: bool,
+    /// num_ref_idx_lX_active per list (twice the frame's for a field macroblock of an MBAFF frame).
     pub num_ref: [u8; 2],
 }
 
@@ -105,7 +115,7 @@ impl NbCtx<'_> {
     pub fn luma_nnz(&self, raster: usize, left: bool) -> Option<u8> {
         let (x, y) = (raster & 3, raster >> 2);
         if left {
-            if x > 0 { Some(self.cur.nnz[raster - 1]) } else { self.left.map(|m| m.nnz[y * 4 + 3]) }
+            if x > 0 { Some(self.cur.nnz[raster - 1]) } else { self.left4[y].map(|(m, r)| m.nnz[r as usize * 4 + 3]) }
         } else if y > 0 {
             Some(self.cur.nnz[raster - 4])
         } else {
@@ -117,11 +127,16 @@ impl NbCtx<'_> {
     pub fn chroma_nnz(&self, c: usize, b: usize, left: bool) -> Option<u8> {
         let (x, y) = (b & 1, b >> 1);
         if left {
-            if x > 0 { Some(self.cur.nnz_c[c * 4 + b - 1]) } else { self.left.map(|m| m.nnz_c[c * 4 + y * 2 + 1]) }
+            if x > 0 { Some(self.cur.nnz_c[c * 4 + b - 1]) } else { self.leftc[y].map(|(m, r)| m.nnz_c[c * 4 + r as usize * 2 + 1]) }
         } else if y > 0 {
             Some(self.cur.nnz_c[c * 4 + b - 2])
         } else {
             self.top.map(|m| m.nnz_c[c * 4 + 2 + x])
         }
+    }
+    /// Whether neighbour `m` is a field macroblock next to a frame one or the other way round (MBAFF).
+    #[inline]
+    pub fn other_structure(&self, m: &MbInfo) -> bool {
+        self.mbaff && m.field != self.cur.field
     }
 }

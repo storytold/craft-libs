@@ -6,18 +6,22 @@ use super::{
 impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
     // ------------------------------------------------------------------ intra
 
-    fn pred_intra_mode(&self, mx: usize, my: usize, av: Avail, local: &[i8; 16], bx: usize, by: usize) -> u8 {
+    /// The predicted Intra4x4/8x8 mode of the block at 4x4 position (`bx`, `by`) (8.3.1.1, 8.3.2.1): the lower of the
+    /// modes of the blocks left of and above it (`local` within the macroblock, the neighbour's 4x4 block holding the
+    /// neighbouring sample otherwise, 6.4.11.4), DC when either is not available.
+    fn pred_intra_mode(&self, _mx: usize, _my: usize, av: Avail, local: &[i8; 16], bx: usize, by: usize) -> u8 {
+        let nb = |xn: i32, yn: i32| self.locate(xn, yn, 16, self.cur.fmb).map(|(i, xw, yw)| self.mbs[i].imodes[(yw / 4) * 4 + xw / 4]);
         let a = if bx > 0 {
             Some(local[by * 4 + bx - 1])
         } else if av.left {
-            Some(self.mb(mx - 1, my).imodes[by * 4 + 3])
+            nb(-1, 4 * by as i32)
         } else {
             None
         };
         let b = if by > 0 {
             Some(local[(by - 1) * 4 + bx])
         } else if av.top {
-            Some(self.mb(mx, my - 1).imodes[12 + bx])
+            nb(4 * bx as i32, -1)
         } else {
             None
         };
@@ -62,7 +66,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
         }
         for k in 0..16 {
-            c.code.luma_dc[k] = dcl[self.f.p.scan4[k]] as i16;
+            c.code.luma_dc[k] = dcl[self.scan4()[k]] as i16;
         }
         let ac_any = coefs.iter().any(|t| t[1..].iter().any(|&v| v != 0));
         let dcq = dequant_luma_dc(&dcl, qt, qp);
@@ -72,7 +76,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             let mut t = coefs[blk];
             let mut scan = [0i16; 16];
             for k in 1..16 {
-                scan[k] = t[self.f.p.scan4[k]] as i16;
+                scan[k] = t[self.scan4()[k]] as i16;
             }
             c.code.luma4[blk] = if ac_any { scan } else { [0; 16] };
             let nz = if ac_any { scan.iter().filter(|&&v| v != 0).count() as u8 } else { 0 };
@@ -267,7 +271,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
             let mut scan = [0i16; 16];
             for k in 0..16 {
-                scan[k] = t[self.f.p.scan4[k]] as i16;
+                scan[k] = t[self.scan4()[k]] as i16;
             }
             c.code.luma4[blk] = scan;
             c.info.nnz[by * 4 + bx] = nz as u8;
@@ -352,7 +356,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             let nz = self.quant_luma8(&mut t, qp, Deadzone::INTRA);
             let mut scan = [0i16; 64];
             for k in 0..64 {
-                scan[k] = t[self.f.p.scan8[k]] as i16;
+                scan[k] = t[self.scan8()[k]] as i16;
             }
             c.code.luma8[b8] = scan;
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {

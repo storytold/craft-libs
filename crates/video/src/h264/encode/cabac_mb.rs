@@ -12,6 +12,13 @@ pub fn write_skip_flag<S: BinSink>(s: &mut S, nb: &NbCtx, skip: bool) {
     s.decision(base + cond(nb.left) + cond(nb.top), skip as u32);
 }
 
+/// mb_field_decoding_flag of an MBAFF pair (9.3.3.1.1.2): its context counts the left and the above pair (their top
+/// macroblocks, when available) that are field pairs.
+pub fn write_field_flag<S: BinSink>(s: &mut S, left: Option<&MbInfo>, above: Option<&MbInfo>, field: bool) {
+    let cond = |m: Option<&MbInfo>| m.is_some_and(|m| m.field) as usize;
+    s.decision(70 + cond(left) + cond(above), field as u32);
+}
+
 fn eg_bypass<S: BinSink>(s: &mut S, mut v: u32, mut k: u32) {
     loop {
         if v >= (1 << k) {
@@ -149,11 +156,17 @@ fn write_mvd<S: BinSink>(s: &mut S, comp: usize, v: i32, sum: u32) {
 }
 
 /// Sum of |mvd| of neighbours A and B for the 4x4 block at raster `r` (current MB info already holds earlier partitions).
+/// In an MBAFF frame a vertical difference of a neighbour of the other structure counts twice for a frame macroblock
+/// and half for a field one (9-15, 9-16).
 fn mvd_sum(nb: &NbCtx, r: usize, list: usize, comp: usize) -> u32 {
     let (x, y) = (r & 3, r >> 2);
-    let a = if x > 0 { nb.cur.mvd[list][r - 1][comp] } else { nb.left.map_or(0, |m| m.mvd[list][y * 4 + 3][comp]) };
-    let b = if y > 0 { nb.cur.mvd[list][r - 4][comp] } else { nb.top.map_or(0, |m| m.mvd[list][12 + x][comp]) };
-    a as u32 + b as u32
+    let scaled = |m: &MbInfo, blk: usize| {
+        let v = m.mvd[list][blk][comp] as u32;
+        if comp == 1 && nb.other_structure(m) { if nb.cur.field { v / 2 } else { v * 2 } } else { v }
+    };
+    let a = if x > 0 { nb.cur.mvd[list][r - 1][comp] as u32 } else { nb.left4[y].map_or(0, |(m, row)| scaled(m, row as usize * 4 + 3)) };
+    let b = if y > 0 { nb.cur.mvd[list][r - 4][comp] as u32 } else { nb.top.map_or(0, |m| scaled(m, 12 + x)) };
+    a + b
 }
 
 fn write_cbp<S: BinSink>(s: &mut S, nb: &NbCtx, cbp: u8) {
@@ -170,10 +183,13 @@ fn write_cbp<S: BinSink>(s: &mut S, nb: &NbCtx, cbp: u8) {
                 }
             }
         };
+        // the left neighbour's 8x8 block holding the samples left of rows 0 and 8 (6.4.11.2)
+        let left8 = |row4: usize| nb.left4[row4].map(|(m, r)| (m, (r as usize / 2) * 2 + 1));
+        let lcond = |row4: usize| left8(row4).map_or(0, |(m, idx)| cond(Some(m), idx, false));
         let (ca, cb) = match b8 {
-            0 => (cond(nb.left, 1, false), cond(nb.top, 2, false)),
+            0 => (lcond(0), cond(nb.top, 2, false)),
             1 => (cond(None, 0, true), cond(nb.top, 3, false)),
-            2 => (cond(nb.left, 3, false), cond(None, 0, true)),
+            2 => (lcond(2), cond(None, 0, true)),
             _ => (cond(None, 2, true), cond(None, 1, true)),
         };
         s.decision(73 + ca + 2 * cb, ((cbp >> b8) & 1) as u32);
@@ -348,14 +364,17 @@ fn write_chroma_pred_mode<S: BinSink>(s: &mut S, nb: &NbCtx, c: &MbCode) {
 
 /// ref_idx_lX (9.3.3.1.1.6, unary) of the partition whose top-left 4x4 block is at raster `r`.
 fn write_ref_idx<S: BinSink>(s: &mut S, nb: &NbCtx, r: usize, list: usize, v: u32) {
-    // A neighbour counts when it is an inter partition of this list with a reference index above 0;
-    // skipped and direct-predicted macroblocks count as 0.
+    // A neighbour counts when it is an inter partition of this list with a reference index above 0 (above 1 for a
+    // field macroblock next to a frame one in an MBAFF frame, 9-12); skipped and direct-predicted macroblocks count
+    // as 0.
     let cond = |m: Option<&MbInfo>, blk: usize| -> usize {
-        m.is_some_and(|m| !m.kind.is_intra() && !matches!(m.kind, MbKind::PSkip | MbKind::BSkip | MbKind::BDirect) && m.ref_at(list, blk) > 0)
-            as usize
+        m.is_some_and(|m| {
+            let zero = if nb.other_structure(m) && !nb.cur.field { 1 } else { 0 };
+            !m.kind.is_intra() && !matches!(m.kind, MbKind::PSkip | MbKind::BSkip | MbKind::BDirect) && m.ref_at(list, blk) > zero
+        }) as usize
     };
     let (x, y) = (r & 3, r >> 2);
-    let a = if x > 0 { cond(Some(nb.cur), r - 1) } else { cond(nb.left, y * 4 + 3) };
+    let a = if x > 0 { cond(Some(nb.cur), r - 1) } else { nb.left4[y].map_or(0, |(m, row)| cond(Some(m), row as usize * 4 + 3)) };
     let b = if y > 0 { cond(Some(nb.cur), r - 4) } else { cond(nb.top, 12 + x) };
     s.decision(54 + a + 2 * b, (v > 0) as u32);
     if v > 0 {

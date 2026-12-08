@@ -44,9 +44,12 @@ pub struct Sps {
     pub max_num_ref_frames: u32,
     /// BitDepthY = BitDepthC (8 to 10).
     pub bit_depth: u8,
-    /// Interlaced frames coded as frame pictures: `frame_mbs_only_flag` 0 without MBAFF, the
-    /// height in macroblock pairs, the cropping in units of 4 lines, and `pic_struct_present_flag`.
+    /// Interlaced frames: `frame_mbs_only_flag` 0, the height in macroblock pairs, the cropping in units of 4 lines,
+    /// and `pic_struct_present_flag`.
     pub interlaced: bool,
+    /// `mb_adaptive_frame_field_flag` (with `interlaced`): frame pictures are MBAFF frames, each macroblock pair coded
+    /// as two frame or two field macroblocks.
+    pub mbaff: bool,
     pub vui: Vui,
 }
 
@@ -74,7 +77,7 @@ impl Sps {
         w.write_ue(if self.interlaced { self.height_mbs / 2 - 1 } else { self.height_mbs - 1 });
         w.write_bit(!self.interlaced); // frame_mbs_only_flag
         if self.interlaced {
-            w.write_bit(false); // mb_adaptive_frame_field_flag
+            w.write_bit(self.mbaff); // mb_adaptive_frame_field_flag
         }
         w.write_bit(true); // direct_8x8_inference_flag (required with frame_mbs_only_flag 0)
         let crop = self.crop_right > 0 || self.crop_bottom > 0;

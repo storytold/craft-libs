@@ -36,7 +36,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         }
         let mut scan = [0i16; 16];
         for k in 1..16 {
-            scan[k] = t[self.f.p.scan4[k]] as i16;
+            scan[k] = t[self.scan4()[k]] as i16;
         }
         (dc, t, scan)
     }
@@ -150,7 +150,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
             let mut scan = [0i16; 16];
             for k in 0..16 {
-                scan[k] = t[self.f.p.scan4[k]] as i16;
+                scan[k] = t[self.scan4()[k]] as i16;
             }
             score8[blk / 4] += decimate_score(&scan);
             c.code.luma4[blk] = scan;
@@ -214,7 +214,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             self.quant_luma8(&mut t, qp, dz);
             let mut scan = [0i16; 64];
             for k in 0..64 {
-                scan[k] = t[self.f.p.scan8[k]] as i16;
+                scan[k] = t[self.scan8()[k]] as i16;
             }
             score[b8] = decimate_score(&scan);
             c.code.luma8[b8] = scan;

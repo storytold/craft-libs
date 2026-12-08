@@ -229,13 +229,13 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
     /// Search each partition of `ps.part` for list `ps.list` sequentially (mvp depends on earlier partitions) on
     /// every reference of `refs`: each partition takes the reference whose cost, with its ref_idx bits, is lowest.
     pub(super) fn search_part(&self, refs: &[&RefPic<P>], ps: &PartSearch, src: &Src<P>, candidates: &[Mv]) -> PartResult {
-        let PartSearch { mx, my, part, list, lam, seed, only } = *ps;
-        let (px, py) = (mx * 16, my * 16);
+        let PartSearch { part, list, lam, seed, only, .. } = *ps;
+        let (px, py) = self.origin();
         let mut info = MbInfo::default();
         let mut res = PartResult { refs: [-1; 4], mvs: [Mv::ZERO; 4], mvps: [Mv::ZERO; 4], cost: 0 };
         for p in 0..part.count() {
             let (x, y, w, h) = part.rect(p);
-            let nb = MvNb { cur: &info, mask: Self::mask_of(part, p), mx, my };
+            let nb = MvNb { cur: &info, mask: Self::mask_of(part, p) };
             let geom = PartGeom { x: (x / 4) as i32, y: (y / 4) as i32, w: (w / 4) as i32, shape: Self::shape_of(part, p) };
             let blk = SearchBlock { x: px + x, y: py + y, w, h, src: &src.y[y * 16 + x..], sstride: 16 };
             let (starts, nstarts) = search_starts(seed, res.mvs[0], candidates);
@@ -273,11 +273,12 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
 
     pub(super) fn analyse_p(&self, mx: usize, my: usize, qp: u8, av: Avail, e: &MbEdges<P>, src: &Src<P>) -> Box<Cand<P>> {
         let f = self.f;
+        let l0 = self.lists()[0];
         // P slices always have a reference; without one the macroblock is coded intra.
-        let Some(&r) = f.l0.first() else { return self.analyse_intra(&MbCtx { mx, my, qp, av, e, src }, u64::MAX) };
+        let Some(&r) = l0.first() else { return self.analyse_intra(&MbCtx { mx, my, qp, av, e, src }, u64::MAX) };
         let lam = f.lam.sad[qp as usize];
-        let (px, py) = (mx * 16, my * 16);
-        let skip_mv = self.pskip_mv(mx, my);
+        let (px, py) = self.origin();
+        let skip_mv = self.pskip_mv();
         let skip_ok = self.mv_ok(px, py, 16, 16, skip_mv);
         // --- try P_Skip early
         let mut skip_pred = None;
@@ -317,7 +318,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
                 cands.push(colo.mv[0][0]);
             }
         }
-        let s16 = self.search_part(&f.l0, &PartSearch { mx, my, part: Part::P16x16, list: 0, lam, seed: skip_mv, only: None }, src, &cands);
+        let s16 = self.search_part(l0, &PartSearch { part: Part::P16x16, list: 0, lam, seed: skip_mv, only: None }, src, &cands);
         // The partitions are searched on the reference the 16x16 search chose: most of what a choice per
         // partition gains for a fraction of the time.
         let mut best_part = Part::P16x16;
@@ -330,7 +331,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
                     if part != Part::P8x8 && best_part == Part::P16x16 {
                         continue;
                     }
-                    let s = self.search_part(&f.l0, &PartSearch { mx, my, part, list: 0, lam, seed: s16.mvs[0], only: Some(s16.refs[0]) }, src, &[]);
+                    let s = self.search_part(l0, &PartSearch { part, list: 0, lam, seed: s16.mvs[0], only: Some(s16.refs[0]) }, src, &[]);
                     let extra = match part {
                         Part::P8x8 => 10,
                         _ => 3,
@@ -360,7 +361,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             pv = c;
         } else {
             for p in 0..best_part.count() {
-                let rp = f.l0.get(best_refs[p].max(0) as usize).copied().unwrap_or(r);
+                let rp = l0.get(best_refs[p].max(0) as usize).copied().unwrap_or(r);
                 self.pred_block(rp, (px, py), best_part.rect(p), best_mvs[p], PredOut { y: &mut py_, u: &mut pu, v: &mut pv });
             }
         }

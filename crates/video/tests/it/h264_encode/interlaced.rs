@@ -1,8 +1,9 @@
-//! Interlaced output (`EncoderConfig::interlaced`): every frame coded as one frame picture or as a pair of field
-//! pictures, the first shown first, whichever suits it, each picture with a picture timing SEI giving the field order
-//! or saying which field it is. ffmpeg (an external oracle) decodes them with no errors, bit-identical to the
-//! encoder's reconstruction, and reports the field order of the stream and of every frame; craft-video's own decoder
-//! gives the same pictures, each of the structure it was coded in.
+//! Interlaced output (`EncoderConfig::interlaced`), each picture with a picture timing SEI giving the field order or
+//! saying which field it is: every frame a pair of field pictures, the first shown first, or one frame picture, an
+//! MBAFF frame (each macroblock pair coded as two frame or two field macroblocks) unless the coding is
+//! picture-adaptive only (`InterlacedCoding`). ffmpeg (an external oracle) decodes them with no errors, bit-identical
+//! to the encoder's reconstruction, and reports the field order of the stream and of every frame; craft-video's own
+//! decoder gives the same pictures, each of the structure it was coded in.
 
 use super::common;
 
@@ -31,13 +32,20 @@ fn progressive(w: usize, h: usize, t: usize) -> Yuv {
     synth(w, h, 2 * t)
 }
 
-fn run(name: &str, (w, h): (usize, usize), order: FieldOrder, expected_order: &str) {
-    run_frames(name, (w, h), order, expected_order, (0..8).map(|t| woven(w, h, t)).collect());
+fn run(name: &str, (w, h): (usize, usize), order: FieldOrder, expected_order: &str, coding: InterlacedCoding) {
+    run_frames(name, (w, h), order, expected_order, (0..8).map(|t| woven(w, h, t)).collect(), |c| c.interlaced_coding = coding);
 }
 
-/// Encode `frames` as interlaced video and check the stream with ffmpeg, ffprobe and craft-video's decoder.
-/// Returns the packets, or nothing without ffmpeg.
-fn run_frames(name: &str, (w, h): (usize, usize), order: FieldOrder, expected_order: &str, frames: Vec<Yuv>) -> Vec<Packet> {
+/// Encode `frames` as interlaced video (29.97 frames a second unless `setup` says otherwise) and check the stream
+/// with ffmpeg, ffprobe and craft-video's decoder. Returns the packets, or nothing without ffmpeg.
+fn run_frames(
+    name: &str,
+    (w, h): (usize, usize),
+    order: FieldOrder,
+    expected_order: &str,
+    frames: Vec<Yuv>,
+    setup: impl Fn(&mut EncoderConfig),
+) -> Vec<Packet> {
     let (Some(_), Some(ffprobe)) = (ffmpeg(), ffprobe()) else {
         eprintln!("ffmpeg / ffprobe not found; skipping");
         return Vec::new();
@@ -49,6 +57,7 @@ fn run_frames(name: &str, (w, h): (usize, usize), order: FieldOrder, expected_or
     cfg.threads = 4;
     cfg.slices = 2;
     cfg.interlaced = Some(order);
+    setup(&mut cfg);
     let mut enc = Encoder::new(cfg).unwrap();
     enc.set_recon_capture(true);
     let mut packets = Vec::new();
@@ -210,6 +219,7 @@ fn check_field_pairs(order: FieldOrder) {
     cfg.rate = RateControl::Qp(30);
     cfg.slices = 2;
     cfg.interlaced = Some(order);
+    cfg.interlaced_coding = InterlacedCoding::PictureAdaptive;
     let mut enc = Encoder::new(cfg).unwrap();
     let mut packets = Vec::new();
     for t in 0..12 {
@@ -247,18 +257,21 @@ fn bottom_first_frames_are_two_field_pictures_bottom_first() {
     check_field_pairs(FieldOrder::BottomFirst);
 }
 
-/// Frames whose two fields show different moments cost fewer bits coded as field pairs than as progressive frames,
-/// at the same quantiser and no worse quality.
+/// Frames whose two fields show different moments cost fewer bits coded as field pairs, or as MBAFF frames, than as
+/// progressive frames, at the same quantiser and no worse quality.
 #[test]
-fn moving_interlaced_frames_cost_fewer_bits_as_field_pairs() {
+fn moving_interlaced_frames_cost_fewer_bits_as_field_pairs_or_mbaff_frames() {
     let (w, h) = (352, 288);
     let frames: Vec<Yuv> = (0..8).map(|t| woven(w, h, t)).collect();
-    let encode = |interlaced: Option<FieldOrder>| {
+    let encode = |interlaced: Option<(FieldOrder, InterlacedCoding)>| {
         let mut cfg = EncoderConfig::new(w as u32, h as u32, 30_000, 1001);
         cfg.rate = RateControl::Qp(28);
         cfg.keyint = 8;
         cfg.scenecut = false;
-        cfg.interlaced = interlaced;
+        cfg.interlaced = interlaced.map(|i| i.0);
+        if let Some((_, coding)) = interlaced {
+            cfg.interlaced_coding = coding;
+        }
         let mut enc = Encoder::new(cfg).unwrap();
         enc.set_recon_capture(true);
         let mut bytes = 0;
@@ -272,10 +285,12 @@ fn moving_interlaced_frames_cost_fewer_bits_as_field_pairs() {
         let src: Vec<u8> = frames.iter().flat_map(|f| f.y.iter().copied()).collect();
         (bytes, psnr(&y, &src))
     };
-    let (field_bytes, field_psnr) = encode(Some(FieldOrder::TopFirst));
     let (frame_bytes, frame_psnr) = encode(None);
-    assert!(field_bytes * 10 < frame_bytes * 9, "field pairs {field_bytes} bytes, frames {frame_bytes} bytes");
-    assert!(field_psnr > frame_psnr - 0.2, "field pairs {field_psnr:.2} dB, frames {frame_psnr:.2} dB");
+    for (coding, what) in [(InterlacedCoding::PictureAdaptive, "field pairs"), (InterlacedCoding::MacroblockAdaptive, "MBAFF frames")] {
+        let (bytes, psnr) = encode(Some((FieldOrder::TopFirst, coding)));
+        assert!(bytes * 10 < frame_bytes * 9, "{what} {bytes} bytes, frames {frame_bytes} bytes");
+        assert!(psnr > frame_psnr - 0.2, "{what} {psnr:.2} dB, frames {frame_psnr:.2} dB");
+    }
 }
 
 /// The number of frames of `packets` coded as frame pictures and as field pairs.
@@ -286,13 +301,20 @@ fn structures(packets: &[Packet]) -> (usize, usize) {
 }
 
 /// Progressive footage in an interlaced stream (film or slides on a 1080i disc): the fields of a frame show one
-/// moment, so every frame is one frame picture.
+/// moment, so every frame is one frame picture, picture-adaptive or MBAFF.
 fn check_progressive(order: FieldOrder, expected_order: &str) {
     let (w, h) = (352, 288);
-    let frames = (0..9).map(|t| progressive(w, h, t)).collect();
-    let packets = run_frames(&format!("progressive_{expected_order}"), (w, h), order, expected_order, frames);
-    if !packets.is_empty() {
-        assert_eq!(structures(&packets), (9, 0), "frame pictures, field pairs");
+    for (coding, what) in [
+        (InterlacedCoding::PictureAdaptive, "paff"),
+        (InterlacedCoding::MacroblockAdaptive, "mbaff"),
+        (InterlacedCoding::PictureAndMacroblockAdaptive, "paff_mbaff"),
+    ] {
+        let frames = (0..9).map(|t| progressive(w, h, t)).collect();
+        let packets =
+            run_frames(&format!("progressive_{what}_{expected_order}"), (w, h), order, expected_order, frames, |c| c.interlaced_coding = coding);
+        if !packets.is_empty() {
+            assert_eq!(structures(&packets), (9, 0), "{what}: frame pictures, field pairs");
+        }
     }
 }
 
@@ -306,32 +328,122 @@ fn progressive_frames_in_a_bottom_first_stream_are_frame_pictures() {
     check_progressive(FieldOrder::BottomFirst, "bb");
 }
 
-/// A stream that switches between progressive and moving interlaced footage mixes frame pictures and field pairs,
-/// each referring to pictures of the other kind, and decodes bit-identically in ffmpeg and craft-video's decoder.
+/// A stream that switches between progressive and moving interlaced footage mixes frame pictures (MBAFF frames by
+/// default) and field pairs, each referring to pictures of the other kind, and decodes bit-identically in ffmpeg and
+/// craft-video's decoder.
 #[test]
 fn a_stream_switching_between_progressive_and_interlaced_footage_mixes_frames_and_field_pairs() {
     let (w, h) = (352, 288);
     for (order, expected_order) in [(FieldOrder::TopFirst, "tt"), (FieldOrder::BottomFirst, "bb")] {
-        let frames = (0..24).map(|t| if (t / 6) % 2 == 0 { progressive(w, h, t) } else { woven(w, h, t) }).collect();
-        let packets = run_frames(&format!("mixed_{expected_order}"), (w, h), order, expected_order, frames);
-        if packets.is_empty() {
-            return;
+        for (coding, what) in [(InterlacedCoding::PictureAdaptive, "paff"), (InterlacedCoding::PictureAndMacroblockAdaptive, "paff_mbaff")] {
+            let frames = (0..24).map(|t| if (t / 6) % 2 == 0 { progressive(w, h, t) } else { woven(w, h, t) }).collect();
+            let packets = run_frames(&format!("mixed_{what}_{expected_order}"), (w, h), order, expected_order, frames, |c| {
+                c.interlaced_coding = coding;
+            });
+            if packets.is_empty() {
+                return;
+            }
+            let (frame_pictures, field_pairs) = structures(&packets);
+            assert!(frame_pictures >= 6 && field_pairs >= 6, "{what}: {frame_pictures} frame pictures, {field_pairs} field pairs");
         }
-        let (frame_pictures, field_pairs) = structures(&packets);
-        assert!(frame_pictures >= 6 && field_pairs >= 6, "{frame_pictures} frame pictures, {field_pairs} field pairs");
     }
 }
 
 /// 576i, the top field first (PAL DV and broadcast).
 #[test]
 fn interlaced_576_top_field_first() {
-    run("576i_tff", (720, 576), FieldOrder::TopFirst, "tt");
+    run("576i_tff", (720, 576), FieldOrder::TopFirst, "tt", InterlacedCoding::PictureAdaptive);
+    run("576i_tff_mbaff", (720, 576), FieldOrder::TopFirst, "tt", InterlacedCoding::MacroblockAdaptive);
 }
 
 /// 1080i, the bottom field first: 1088 coded lines cropped to 1080 in units of 4 lines.
 #[test]
 fn interlaced_1080_bottom_field_first() {
-    run("1080i_bff", (1920, 1080), FieldOrder::BottomFirst, "bb");
+    run("1080i_bff", (1920, 1080), FieldOrder::BottomFirst, "bb", InterlacedCoding::PictureAdaptive);
+    run("1080i_bff_mbaff", (1920, 1080), FieldOrder::BottomFirst, "bb", InterlacedCoding::MacroblockAdaptive);
+}
+
+/// 1080i at 25 frames a second, the top field first, and 1440 x 1080 (anamorphic HDV) at 29.97, the bottom field
+/// first, with the default coding (field pairs for the moving frames, MBAFF frames for the progressive ones), one
+/// slice and four, B references and all.
+#[test]
+fn mbaff_1080_25_and_1440_29_97() {
+    let frames = |w, h| (0..10).map(|t| if t < 5 { woven(w, h, t) } else { progressive(w, h, t) }).collect::<Vec<_>>();
+    run_frames("1080i25_tff_mbaff", (1920, 1080), FieldOrder::TopFirst, "tt", frames(1920, 1080), |c| {
+        (c.fps_num, c.fps_den, c.slices) = (25, 1, 1);
+    });
+    run_frames("1440i_bff_mbaff", (1440, 1080), FieldOrder::BottomFirst, "bb", frames(1440, 1080), |c| c.slices = 4);
+}
+
+/// Intra-only MBAFF frames (each frame an IDR frame picture of frame and field macroblock pairs).
+#[test]
+fn intra_only_mbaff_frames() {
+    let (w, h) = (352, 288);
+    let frames = (0..4).map(|t| if t % 2 == 0 { woven(w, h, t) } else { progressive(w, h, t) }).collect();
+    let packets = run_frames("intra_mbaff_tt", (w, h), FieldOrder::TopFirst, "tt", frames, |c| {
+        c.intra_only = true;
+        c.bframes = 0;
+    });
+    if !packets.is_empty() {
+        assert!(packets.iter().all(|p| p.keyframe));
+        assert_eq!(structures(&packets), (4, 0), "frame pictures, field pairs");
+    }
+}
+
+/// The sequence parameter set of an interlaced stream: `frame_mbs_only_flag` 0, and `mb_adaptive_frame_field_flag`
+/// 1 with MBAFF (by default), 0 for picture-adaptive coding and for Baseline, which has no MBAFF.
+#[test]
+fn mbaff_is_signalled_in_the_sequence_parameter_set() {
+    let (w, h) = (352, 288);
+    for (profile, coding, want) in [
+        (Profile::High, None, true),
+        (Profile::Main, None, true),
+        (Profile::High, Some(InterlacedCoding::MacroblockAdaptive), true),
+        (Profile::High, Some(InterlacedCoding::PictureAdaptive), false),
+        (Profile::Baseline, Some(InterlacedCoding::MacroblockAdaptive), false),
+    ] {
+        let mut cfg = EncoderConfig::new(w as u32, h as u32, 25, 1);
+        cfg.profile = profile;
+        cfg.bframes = 0;
+        cfg.interlaced = Some(FieldOrder::TopFirst);
+        if let Some(coding) = coding {
+            cfg.interlaced_coding = coding;
+        }
+        let mut enc = Encoder::new(cfg).unwrap();
+        let mut packets = enc.encode(&synth(w, h, 0).frame(), 0).unwrap();
+        packets.extend(enc.flush());
+        assert_eq!(
+            sps_frame_field_flags(&packets[0].data),
+            (false, want),
+            "{profile:?} {coding:?}: frame_mbs_only_flag, mb_adaptive_frame_field_flag"
+        );
+    }
+}
+
+/// `frame_mbs_only_flag` and `mb_adaptive_frame_field_flag` of the first sequence parameter set of `stream`.
+fn sps_frame_field_flags(stream: &[u8]) -> (bool, bool) {
+    let nal = annexb_nals(stream).into_iter().find(|n| n[0] & 0x1f == 7).unwrap();
+    let rbsp = unescape_rbsp(&nal[1..]);
+    let mut r = BitReader::new(&rbsp);
+    let profile = r.read_bits(8).unwrap();
+    r.read_bits(16).unwrap(); // constraint flags, level_idc
+    r.read_ue().unwrap(); // seq_parameter_set_id
+    if matches!(profile, 100 | 110 | 122 | 244) {
+        r.read_ue().unwrap(); // chroma_format_idc 1 (4:2:0)
+        r.read_ue().unwrap();
+        r.read_ue().unwrap();
+        r.read_bits(2).unwrap(); // no transform bypass, no scaling matrices
+    }
+    r.read_ue().unwrap(); // log2_max_frame_num_minus4
+    assert_eq!(r.read_ue().unwrap(), 0, "pic_order_cnt_type");
+    r.read_ue().unwrap(); // log2_max_pic_order_cnt_lsb_minus4
+    r.read_ue().unwrap(); // max_num_ref_frames
+    r.read_flag().unwrap(); // gaps_in_frame_num_value_allowed_flag
+    r.read_ue().unwrap(); // pic_width_in_mbs_minus1
+    r.read_ue().unwrap(); // pic_height_in_map_units_minus1
+    let frame_mbs_only = r.read_flag().unwrap();
+    let mbaff = !frame_mbs_only && r.read_flag().unwrap();
+    (frame_mbs_only, mbaff)
 }
 
 /// An interlaced picture must be whole macroblock pairs high.
