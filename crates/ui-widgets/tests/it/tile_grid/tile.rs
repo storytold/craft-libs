@@ -284,6 +284,27 @@ fn a_selected_band_tile_is_outlined() {
     assert!(edges(true) > edges(false), "selected {} against unselected {}", edges(true), edges(false));
 }
 
+/// A band tile whose picture cell holds no page (no area, or not finite) frames nothing, so no ring or halo is stroked
+/// as a stray outline at a corner of the window; a cell with an area frames its fitted page.
+#[trial]
+fn a_band_tile_with_no_page_area_frames_nothing() {
+    use craft_ui::list::ThumbAspect;
+    let tile = Tile::new("Page 1").thumb(ThumbAspect::from_ratio(0.75), |_, _| {}).action_place(craft_ui::tile_grid::TileActionPlace::Band);
+    let nan = f32::NAN;
+    let none = [
+        Rect::EVERYTHING,
+        Rect::from_min_max(egui::pos2(nan, 1.0), egui::pos2(5.0, nan)),
+        Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(0.0, 100.0)),
+        Rect::from_min_max(egui::pos2(50.0, 60.0), egui::pos2(10.0, 20.0)),
+    ];
+    for cell in none {
+        assert_eq!(tile.framed_page(cell), None, "{cell:?}: no page, no frame");
+    }
+    let cell = Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(200.0, 100.0));
+    let page = tile.framed_page(cell).expect("a cell with an area frames its page");
+    assert!(cell.expand(1e-3).contains_rect(page) && page.width() > 0.0, "the page lies inside the cell: {page:?}");
+}
+
 /// A framed picture shows its edge at rest, where an open one shows none, and its selection ring has rounded corners,
 /// where an open one's is square.
 #[trial]

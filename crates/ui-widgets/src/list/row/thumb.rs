@@ -42,24 +42,56 @@ impl ThumbAspect {
     }
 
     /// The rect inside `cell` that shows a picture of this aspect whole, as large as fits and centred. A cell with no
-    /// width or no height leaves an empty rect at its centre. A cell with a non-finite edge, size or centre (unbounded,
-    /// half-open, NaN or too large to measure) has no size to fit, so it leaves an empty rect at its finite minimum corner, or at
-    /// the origin when that is not finite either: no NaN or infinity ever comes out.
+    /// width or no height (or a negative one) leaves an empty rect at its centre. A cell unbounded on one axis only is
+    /// fitted by the other, anchored at the unbounded axis's finite edge; one unbounded on both, or one NaN, has no
+    /// size to fit and leaves an empty rect at its finite centre, else at its finite minimum corner, else at the
+    /// origin. No NaN or infinity ever comes out, even for a finite cell too large to measure.
     pub fn fit_in(self, cell: Rect) -> Rect {
-        let sound = |rect: Rect| {
-            [rect.min.x, rect.min.y, rect.max.x, rect.max.y, rect.width(), rect.height(), rect.center().x, rect.center().y]
-                .iter()
-                .all(|v| v.is_finite())
+        let (xs, ys) = ((cell.min.x, cell.max.x), (cell.min.y, cell.max.y));
+        let empty = |at: egui::Pos2| Rect::from_min_max(at, at);
+        let middle = egui::pos2(Self::middle(xs), Self::middle(ys));
+        let ratio = self.of(UNIT_HEIGHT);
+        let fit = |width: f32, height: f32| {
+            let scale = (width / ratio).min(height / UNIT_HEIGHT);
+            (ratio * scale, UNIT_HEIGHT * scale)
         };
-        if sound(cell) {
-            let fitted = crate::primitives::fit_rect(cell, egui::Vec2::new(self.of(UNIT_HEIGHT), UNIT_HEIGHT));
-            if sound(fitted) {
-                return fitted;
-            }
+        let both = |(lo, hi): (f32, f32)| lo.is_finite() && hi.is_finite();
+        let size = |(lo, hi): (f32, f32)| hi - lo;
+        let (width, height) = match (both(xs), both(ys)) {
+            (true, true) => fit(size(xs), size(ys)),
+            (true, false) => (size(xs), size(xs) / ratio),
+            (false, true) => (size(ys) * ratio, size(ys)),
+            (false, false) => return empty(middle),
+        };
+        if !(width > 0.0 && height > 0.0 && width.is_finite() && height.is_finite()) {
+            return empty(middle);
         }
-        let finite = |edge: f32| if edge.is_finite() { edge } else { 0.0 };
-        let corner = egui::pos2(finite(cell.min.x), finite(cell.min.y));
-        Rect::from_min_max(corner, corner)
+        // The anchor of an unbounded axis is its finite edge: the minimum when there is one, else the maximum.
+        let start = |(lo, hi): (f32, f32), span: f32, whole: bool| {
+            if whole {
+                Self::middle((lo, hi)) - span / 2.0
+            } else if lo.is_finite() {
+                lo
+            } else if hi.is_finite() {
+                hi - span
+            } else {
+                -span / 2.0
+            }
+        };
+        let min = egui::pos2(start(xs, width, both(xs)), start(ys, height, both(ys)));
+        let fitted = Rect::from_min_size(min, egui::Vec2::new(width, height));
+        let sound = [fitted.min.x, fitted.min.y, fitted.max.x, fitted.max.y, fitted.width(), fitted.height(), fitted.center().x, fitted.center().y];
+        if sound.iter().all(|v| v.is_finite()) { fitted } else { empty(middle) }
+    }
+
+    /// The middle of the span `(lo, hi)` without overflowing; a half-bounded span's finite end, an unbounded one's 0.
+    fn middle((lo, hi): (f32, f32)) -> f32 {
+        match (lo.is_finite(), hi.is_finite()) {
+            (true, true) => lo / 2.0 + hi / 2.0,
+            (true, false) => lo,
+            (false, true) => hi,
+            (false, false) => 0.0,
+        }
     }
 }
 

@@ -1477,22 +1477,12 @@ impl Component for Tile<'_> {
             let (ring, halo, gap) = (state.resolve(&style.ring_width), state.resolve(&style.halo_width), state.resolve(&style.ring_gap));
             let round = UiTokens::corner(state.resolve(&style.ring_radius));
             // A band tile's frame hugs the page the picture shows (the picture fitted into its cell), not the cell.
-            let framed_page = self.framed_page(picture);
-            let draw = ui.draw();
-            let outside = |inset: f32, width: f32, color: StyleColor| {
-                let edge = PaintShape::Rect(framed_page.expand(inset), round);
-                draw.stroke_placed(&edge, StrokePlace::Outside, DataWidth::points(width), color);
-            };
-            if halo > 0.0 {
-                outside(gap + ring, halo, style.halo);
-            }
-            if ring > 0.0 {
-                outside(gap, ring, state.resolve(&style.ring));
-            }
+            let strokes = [(halo, gap + ring, style.halo), (ring, gap, state.resolve(&style.ring))];
+            stroke_frame(ui, self.framed_page(picture), round, strokes);
             // A band tile's selection fill covers the whole tile, picture included: no well over it.
             if self.action_place != TileActionPlace::Band {
                 if let Some(paper) = self.paper {
-                    draw.data_fill(&PaintShape::Rect(picture, flat), paper);
+                    ui.draw().data_fill(&PaintShape::Rect(picture, flat), paper);
                 } else if style.sizes.card {
                     ui.draw().surface(picture, SurfaceKind::Sunken, Corners::All);
                 } else {
@@ -1585,13 +1575,27 @@ impl Component for Tile<'_> {
     }
 }
 
+/// Strokes `(width, inset, color)` rings outside `page`, innermost last; a page with no area (`None`) frames nothing.
+fn stroke_frame(ui: &mut PaintUi<'_>, page: Option<Rect>, round: CornerRadius, strokes: [(f32, f32, StyleColor); 2]) {
+    let Some(page) = page else { return };
+    let draw = ui.draw();
+    for (width, inset, color) in strokes.into_iter().filter(|(width, ..)| *width > 0.0) {
+        let edge = PaintShape::Rect(page.expand(inset), round);
+        draw.stroke_placed(&edge, StrokePlace::Outside, DataWidth::points(width), color);
+    }
+}
+
 impl Tile<'_> {
-    /// The rect a band tile's frame hugs: the page the picture shows (the picture fitted into its cell); any other tile's whole picture.
-    fn framed_page(&self, picture: Rect) -> Rect {
-        match (self.action_place, self.first.is_some() || self.picture.is_some()) {
+    /// The rect a band tile's frame hugs: the page the picture shows (the picture fitted into its cell); any other tile's
+    /// whole picture. `None` when that rect has no area (or is not finite), so nothing is framed.
+    #[must_use]
+    pub fn framed_page(&self, picture: Rect) -> Option<Rect> {
+        let page = match (self.action_place, self.first.is_some() || self.picture.is_some()) {
             (TileActionPlace::Band, true) => self.aspect.fit_in(picture),
             _ => picture,
-        }
+        };
+        let sized = page.width().is_finite() && page.height().is_finite() && page.width() > 0.0 && page.height() > 0.0;
+        sized.then_some(page)
     }
 
     fn name_run<'a>(&self, style: &TileStyle, label: &'a str, rtl: bool, placed: &Placed) -> Option<(Rect, TextRun<'a>)> {
