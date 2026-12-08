@@ -22,7 +22,19 @@ const SUBCLASS_ID: usize = 0x4352_5733;
 /// procedure. It runs on the thread that owns the window. A destroyed window sends it `WM_NCDESTROY` last.
 pub type Handler = fn(window: &w::HWND, message: co::WM, wparam: usize, lparam: isize) -> Option<isize>;
 
-static HANDLERS: LazyLock<Mutex<HashMap<isize, Handler>>> = LazyLock::new(Default::default);
+#[derive(Default)]
+struct Callbacks {
+    handler: Option<Handler>,
+    destroy: Vec<DestroyObserver>,
+    destroying: bool,
+}
+
+struct DestroyObserver {
+    key: &'static str,
+    callback: fn(isize),
+}
+
+static SUBCLASSES: LazyLock<Mutex<HashMap<isize, Callbacks>>> = LazyLock::new(Default::default);
 
 /// The window handle with the raw value `raw`, from `HWND::ptr() as isize` or a platform handle. A value that names
 /// no live window only makes calls on the handle fail.
@@ -41,19 +53,59 @@ pub fn raw(window: &w::HWND) -> isize {
 /// subclassed (a window subclassed before keeps its first handler). The subclass ends with the window. The window
 /// must belong to the calling thread.
 pub fn subclass(raw: isize, handler: Handler) -> bool {
-    if handlers(|handlers| handlers.contains_key(&raw)) {
-        return true;
-    }
+    register(raw, |callbacks| {
+        callbacks.handler.get_or_insert(handler);
+        true
+    })
+}
+
+/// Installs `handler` using the calling thread's window. Returns true when it installs the handler.
+/// A window with an existing message handler keeps that handler.
+pub fn try_subclass(raw: isize, handler: Handler) -> bool {
+    register(raw, |callbacks| {
+        if callbacks.handler.is_some() {
+            return false;
+        }
+        callbacks.handler = Some(handler);
+        true
+    })
+}
+
+/// Calls `callback` with the window handle when the window receives `WM_NCDESTROY`.
+/// The window must belong to the calling thread. Use a distinct `key` for each callback.
+/// The first callback registered for a key stays installed. Callbacks run in registration
+/// order before the handler registered with [`subclass`] receives `WM_NCDESTROY`.
+pub fn on_window_destroy(raw: isize, key: &'static str, callback: fn(isize)) -> bool {
+    register(raw, |callbacks| {
+        if !callbacks.destroy.iter().any(|observer| observer.key == key) {
+            callbacks.destroy.push(DestroyObserver { key, callback });
+        }
+        true
+    })
+}
+
+fn register(raw: isize, add: impl FnOnce(&mut Callbacks) -> bool) -> bool {
     let window = handle(raw);
+    if window.GetWindowThreadProcessId().0 != w::GetCurrentThreadId() {
+        return false;
+    }
+    if !subclasses(|subclasses| subclasses.contains_key(&raw)) && !install_subclass(&window) {
+        return false;
+    }
+    subclasses(|subclasses| {
+        let callbacks = subclasses.entry(raw).or_default();
+        if callbacks.destroying {
+            return false;
+        }
+        add(callbacks)
+    })
+}
+
+fn install_subclass(window: &w::HWND) -> bool {
     // SAFETY: `procedure` is a plain function with the `SUBCLASSPROC` signature that outlives every window, and the
     // reference data is unused. Comctl32 calls it on the thread that owns the window; for another thread's window
     // `SetWindowSubclass` fails.
-    let set = unsafe { window.SetWindowSubclass(procedure, SUBCLASS_ID, 0) };
-    if set.is_err() {
-        return false;
-    }
-    handlers(|handlers| handlers.insert(raw, handler));
-    true
+    unsafe { window.SetWindowSubclass(procedure, SUBCLASS_ID, 0) }.is_ok()
 }
 
 /// Copies the records of the enhanced metafile the clipboard holds (`CF_ENHMETAFILE`) into `buffer`, and returns how
@@ -82,23 +134,35 @@ pub fn clipboard_enhmetafile_bits(buffer: Option<&mut [u8]>) -> Option<u32> {
     Some(unsafe { GetEnhMetaFileBits(handle, size, data) })
 }
 
-fn handlers<R>(f: impl FnOnce(&mut HashMap<isize, Handler>) -> R) -> R {
-    f(&mut HANDLERS.lock().unwrap_or_else(PoisonError::into_inner))
+fn subclasses<R>(f: impl FnOnce(&mut HashMap<isize, Callbacks>) -> R) -> R {
+    f(&mut SUBCLASSES.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 extern "system" fn procedure(window: w::HWND, message: co::WM, wparam: usize, lparam: isize, _id: usize, _data: usize) -> isize {
     let key = raw(&window);
-    let handler = handlers(|handlers| handlers.get(&key).copied());
-    if let Some(answer) = handler.and_then(|handler| handler(&window, message, wparam, lparam)) {
-        return answer;
+    let (handler, destroy) = subclasses(|subclasses| {
+        let Some(callbacks) = subclasses.get_mut(&key) else {
+            return (None, None);
+        };
+        let destroy = (message == co::WM::NCDESTROY && !callbacks.destroying).then(|| {
+            callbacks.destroying = true;
+            std::mem::take(&mut callbacks.destroy)
+        });
+        (callbacks.handler, destroy)
+    });
+    if let Some(callbacks) = &destroy {
+        for observer in callbacks {
+            (observer.callback)(key);
+        }
     }
-    // SAFETY: the message and its parameters are the ones the system delivered to this procedure, passed on
-    // unchanged to the next procedure of the chain.
-    let result = unsafe { window.DefSubclassProc(msg::Wm::new(message, wparam, lparam)) };
-    if message == co::WM::NCDESTROY {
-        handlers(|handlers| handlers.remove(&key));
-        // The window ends with this message, so a failed removal leaves nothing to clean up.
+    let result = handler.and_then(|handler| handler(&window, message, wparam, lparam)).unwrap_or_else(|| {
+        // SAFETY: the message and its parameters are the ones the system delivered to this procedure, passed on
+        // unchanged to the next procedure of the chain.
+        unsafe { window.DefSubclassProc(msg::Wm::new(message, wparam, lparam)) }
+    });
+    if destroy.is_some() {
         let _ = window.RemoveWindowSubclass(procedure, SUBCLASS_ID);
+        subclasses(|subclasses| subclasses.remove(&key));
     }
     result
 }
