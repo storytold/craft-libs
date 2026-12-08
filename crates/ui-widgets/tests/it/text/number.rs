@@ -394,6 +394,55 @@ fn a_drag_from_the_slider_chevron_moves_the_value_and_its_release_closes_the_sli
     assert!(fixture.by_role(Role::SLIDER).is_empty(), "the release closed the slider");
 }
 
+/// How the popup slider is closed after a click near its track's end raised the value.
+#[derive(Clone, Copy, Debug)]
+enum SliderClose {
+    Escape,
+    Enter,
+    Outside,
+}
+
+/// A field over 0 to 100 whose popup slider is one edit (`popup_slider_escape_restores`).
+fn with_restoring_slider(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+    NumberField::new("Opacity", data.bind("value", Some(50.0)))
+        .range(0.0..=100.0)
+        .popup_slider(0.0..=100.0)
+        .popup_slider_escape_restores(true)
+        .show(ui)
+        .into()
+}
+
+/// With `popup_slider_escape_restores`, a click on the chevron opens the slider and a click on its track sets the
+/// value and leaves it open; Escape then closes it and puts back the value from before it opened, Enter and a press
+/// outside close it and keep the value.
+#[trial]
+fn a_restoring_popup_slider_keeps_its_value_on_enter_or_outside_and_escape_puts_back_the_value_before_it_opened() {
+    use craft_ui::contract::Role;
+    for close in [SliderClose::Escape, SliderClose::Enter, SliderClose::Outside] {
+        let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_restoring", with_restoring_slider));
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        fixture.click(&chevron).settle();
+        let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+        fixture.click_at(egui::pos2(track.left() + track.width() * 0.9, track.center().y)).settle();
+        let set = fixture.data().value("value", Some(50.0)).expect("a value");
+        assert!(set > 50.0, "{close:?}: the track click raised the value: {set}");
+        assert!(!fixture.by_role(Role::SLIDER).is_empty(), "{close:?}: the slider stays open after a track click");
+        match close {
+            SliderClose::Escape => fixture.key(egui::Key::Escape, egui::Modifiers::NONE),
+            SliderClose::Enter => fixture.key(egui::Key::Enter, egui::Modifiers::NONE),
+            SliderClose::Outside => fixture.click_at(egui::pos2(track.left() - 200.0, track.bottom() + 200.0)),
+        };
+        fixture.settle();
+        assert!(fixture.by_role(Role::SLIDER).is_empty(), "{close:?} closes the slider");
+        let after = *fixture.data().value("value", Some(50.0));
+        match close {
+            SliderClose::Escape => assert_eq!(after, Some(50.0), "Escape puts back the value from before the slider opened"),
+            SliderClose::Enter | SliderClose::Outside => assert_eq!(after, Some(set), "{close:?} keeps the slider's value"),
+        }
+    }
+}
+
 /// A glyph label inside the field is a scrub handle at the field's start: it lies before the text without
 /// overlapping it, and a drag on it scrubs the value, in edit too.
 #[trial]

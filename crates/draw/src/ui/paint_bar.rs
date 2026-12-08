@@ -525,6 +525,8 @@ impl<M: Value> Pass<'_, M> {
                 .leading_plus_absolute(leading_plus_absolute)
                 .unit_kind(UnitKind::Percent)
                 .range(range.clone())
+                .popup_slider(range.clone())
+                .popup_slider_escape_restores(true)
                 .commit_decimals(0)
                 .whole_percent_typing(whole)
                 .scrub_by_label();

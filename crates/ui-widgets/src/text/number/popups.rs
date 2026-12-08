@@ -2,13 +2,15 @@
 
 use super::NumberField;
 use super::value::{NumberPick, NumberValue};
+use crate::contract::overlay::Dismiss;
 use crate::contract::{
     Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Show as _, ShowCollection as _, WordSetCx as _,
 };
 use crate::list::{List, ListRow};
 use crate::runtime::env::Label;
+use crate::runtime::overlay::CloseReason;
 use crate::value_drag::Slider;
-use craft_behavior::{DisplayOrder, ItemSource, Selection};
+use craft_behavior::{CancelReason, DisplayOrder, EditEvent, GesturePhase, ItemSource, Selection};
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
@@ -69,15 +71,38 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let name = cx.label();
         let step = self.step.filter(|_| self.snap_popup_slider).map(|step| self.to_stored(step));
         let (rule, scale) = (self.rule(), self.scale);
-        let edit = ui.show(popup, Overlay::popover(), |ui, _| {
+        let restores = self.popup_slider_escape_restores;
+        // With `popup_slider_escape_restores`, Enter closes the slider as a press outside does, keeping the value.
+        let overlay = if restores { Overlay::popover().dismiss(Dismiss::new().focus_left(true).enter(true)) } else { Overlay::popover() };
+        let edit = ui.show(popup, overlay, |ui, _| {
             let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
             match step {
                 Some(step) => slider.step(step).show(ui),
                 None => slider.show(ui),
             }
         });
-        if let Some(edit) = edit {
-            cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = V::of_number(rule.settle(*value * scale) / scale));
+        let to_field = |value: f64| V::of_number(rule.settle(value * scale) / scale);
+        if !restores {
+            if let Some(edit) = edit {
+                cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = to_field(*value));
+            }
+            return;
+        }
+        // While the slider is open its changes are proposals of one gesture: Escape cancels it, putting back the value
+        // from before the slider opened, and any other close (Enter, a press outside, the focus leaving) commits it.
+        for event in edit.iter().flat_map(|edit| edit.events.iter()) {
+            match event {
+                EditEvent::Update { value, .. } => cx.propose(to_field(*value)),
+                EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => cx.propose(to_field(*after)),
+                _ => {}
+            }
+        }
+        if matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
+            match ui.closing(popup) {
+                Some(CloseReason::Escape) => cx.cancel(CancelReason::Escape),
+                Some(_) => cx.commit(),
+                None => {}
+            }
         }
     }
 }
