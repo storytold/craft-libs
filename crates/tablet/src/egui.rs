@@ -6,10 +6,13 @@
 //!   The compositor then stops moving the pointer with the pen, so its moves and presses become the window's pointer
 //!   input here, and the pen shows the cursor the UI last asked for.
 //! - **macOS:** the AppKit event monitor ([`crate::macos::Monitor`]).
-//! - **Windows:** winit already reports a Windows Ink pen's pressure as a touch force; the pointer hooks
-//!   ([`crate::windows_ink::Monitor`]) add the barrel button and the eraser end, read through
-//!   [`crate::windows_ink::is_barrel_button_down`] and [`crate::windows_ink::take_pen_end`]. With
-//!   [`Options::wintab`] (feature `wintab`), a WinTab context reads tablets whose driver has Windows Ink off.
+//! - **Windows:** the pointer hooks ([`crate::windows_ink::Monitor`]) read each Windows Ink pen message's samples
+//!   (pressure, tilt, rotation, eraser end, every coalesced frame) and add the barrel button and the eraser end, read
+//!   through [`crate::windows_ink::take_barrel`] and [`crate::windows_ink::take_pen_end`]. winit's own touch force for
+//!   the pen is dropped from the frame's input while [`Options::touch_force`] is on: it gives every coalesced frame
+//!   the newest pressure and none to a pen in contact that reports no pressure, so the force apps read is this
+//!   crate's, as on the other platforms. With [`Options::wintab`] (feature `wintab`), a WinTab context reads tablets
+//!   whose driver has Windows Ink off; the samples then come from it.
 //!
 //! Each sample goes to [`Options::sink`] when the app has its own pen state, and, unless [`Options::touch_force`] is
 //! off, into the frame's input as an `egui::Event::Touch` whose `force` is the pen's pressure: the event canvases
@@ -205,7 +208,25 @@ impl Tablet {
     where
         W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
     {
-        match crate::windows_ink::Monitor::install() {
+        #[cfg(feature = "wintab")]
+        let wintab = self.start_wintab(ctx, &window, options);
+        #[cfg(not(feature = "wintab"))]
+        let wintab = {
+            let _ = (&window, options);
+            false
+        };
+        // With WinTab reading the pen, the driver's mouse messages would end each of its samples.
+        let installed = if wintab {
+            crate::windows_ink::Monitor::install()
+        } else {
+            let feed = self.feed.clone();
+            let ctx = ctx.clone();
+            crate::windows_ink::Monitor::install_with(move |sample| {
+                feed.set(sample);
+                ctx.request_repaint();
+            })
+        };
+        match installed {
             Ok(monitor) => {
                 if !monitor.tracks_leave() {
                     log::warn!("tablet: the WH_CALLWNDPROC hook did not install, so the pen leaving the window may be missed");
@@ -214,12 +235,19 @@ impl Tablet {
             }
             Err(e) => log::warn!("tablet: {e}"),
         }
-        #[cfg(feature = "wintab")]
+    }
+
+    #[cfg(all(windows, feature = "wintab"))]
+    /// Starts the WinTab reader when the options ask for it; true when it runs.
+    fn start_wintab<W>(&mut self, ctx: &egui::Context, window: &Arc<W>, options: &Options) -> bool
+    where
+        W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
+    {
         if options.wintab {
             use raw_window_handle::RawWindowHandle;
             let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|w| w.as_raw()) else {
                 log::warn!("tablet: WinTab needs a Win32 window");
-                return;
+                return false;
             };
             let ctx = ctx.clone();
             match crate::wintab::install(handle.hwnd.get(), &options.name, Box::new(move || ctx.request_repaint())) {
@@ -230,8 +258,7 @@ impl Tablet {
                 Err(e) => log::warn!("tablet: WinTab: {e}"),
             }
         }
-        #[cfg(not(feature = "wintab"))]
-        let _ = (ctx, window, options);
+        self.wintab
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -254,6 +281,8 @@ impl Tablet {
             crate::wintab::poll(raw.focused, &|sample| feed.set(sample));
         }
         if self.touch_force {
+            #[cfg(windows)]
+            drop_pen_force(raw, crate::windows_ink::pen_pointer_id());
             add_force(&self.feed, raw, ctx.input(|i| i.pointer.latest_pos()));
         }
     }
@@ -275,6 +304,21 @@ fn add_force(feed: &Feed, raw: &mut egui::RawInput, last_pos: Option<egui::Pos2>
         .or(last_pos)
         .unwrap_or(egui::Pos2::ZERO);
     raw.events.push(egui::Event::Touch { device_id: PEN_DEVICE, id: egui::TouchId(0), phase: egui::TouchPhase::Move, pos, force: Some(force) });
+}
+
+/// Takes the force off the touches winit made from the Windows Ink pen `pen` (a touch's id is its pointer id), so the
+/// frame's only pen force is the one [`add_force`] adds.
+#[cfg(any(windows, test))]
+fn drop_pen_force(raw: &mut egui::RawInput, pen: Option<u32>) {
+    let Some(pen) = pen else { return };
+    for event in &mut raw.events {
+        if let egui::Event::Touch { device_id, id, force, .. } = event
+            && *device_id != PEN_DEVICE
+            && *id == egui::TouchId(u64::from(pen))
+        {
+            *force = None;
+        }
+    }
 }
 
 #[cfg(any(all(target_os = "linux", feature = "wayland"), test))]
@@ -528,6 +572,28 @@ mod tests {
         feed.set(pen(0.5));
         add_force(&feed, &mut raw, Some(egui::pos2(1.0, 2.0)));
         assert!(matches!(raw.events.last(), Some(egui::Event::Touch { pos, .. }) if *pos == egui::pos2(1.0, 2.0)), "where the pointer last was");
+    }
+
+    /// Windows: the pen's touches from winit lose their force, so the frame's pen force is the reader's alone; a
+    /// finger's keeps its own.
+    #[test]
+    fn the_frames_pen_force_is_the_readers_alone() {
+        let touch = |id: u64, force: f32| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(id),
+            phase: egui::TouchPhase::Move,
+            pos: egui::pos2(3.0, 4.0),
+            force: Some(force),
+        };
+        let feed = Feed::default();
+        feed.set(pen(0.2));
+        let mut raw = egui::RawInput { events: vec![touch(7, 0.9), touch(9, 0.5)], ..Default::default() };
+        drop_pen_force(&mut raw, Some(7));
+        add_force(&feed, &mut raw, None);
+        assert_eq!(forces(&raw), [0.5, 0.2], "the finger's and the reader's");
+        let mut raw = egui::RawInput { events: vec![touch(7, 0.9)], ..Default::default() };
+        drop_pen_force(&mut raw, None);
+        assert_eq!(forces(&raw), [0.9], "no pen in range");
     }
 
     #[test]

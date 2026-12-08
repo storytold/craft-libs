@@ -48,7 +48,7 @@ impl Degrees {
 
 /// Runs a user callback with a sample without letting a panic unwind into the platform's event loop: an unwind through
 /// an Objective-C block or a Win32 hook would abort the process or silently stop input.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) fn deliver(callback: &dyn Fn(Option<Sample>), sample: Option<Sample>) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(sample)));
 }

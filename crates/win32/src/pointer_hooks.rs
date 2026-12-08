@@ -6,14 +6,17 @@
 //! message taken from the queue) and `WH_CALLWNDPROC` the sent ones, where Windows documents `WM_POINTERENTER` and
 //! `WM_POINTERLEAVE`.
 //!
+//! [`pen_frames`] reads a pen's pressure, tilt, rotation, flags and the frames the system coalesced into one message;
+//! [`message_extra_info`] tells a real mouse's message from one Windows made from a pen or a touch.
+//!
 //! Moved from PhotoCraft (storytold/photocraft `crates/tablet/src/windows.rs`).
 
 use std::cell::Cell;
 
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::Input::Pointer::{GetPointerPenInfo, POINTER_PEN_INFO};
+use windows_sys::Win32::UI::Input::Pointer::{GetPointerPenInfo, GetPointerPenInfoHistory, GetPointerType, POINTER_PEN_INFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CWPSTRUCT, CallNextHookEx, HHOOK, MSG, SetWindowsHookExW, UnhookWindowsHookEx, WH_CALLWNDPROC, WH_GETMESSAGE,
+    CWPSTRUCT, CallNextHookEx, GetMessageExtraInfo, HHOOK, MSG, PT_PEN, SetWindowsHookExW, UnhookWindowsHookEx, WH_CALLWNDPROC, WH_GETMESSAGE,
 };
 
 /// Gets a message the thread takes from its queue: `(message, wparam, lparam)`.
@@ -26,6 +29,8 @@ thread_local! {
     /// The handlers of this thread's hooks. The hooks are thread-specific, so they only run on the thread that set
     /// these.
     static HANDLERS: Cell<Option<(PostedHandler, SentHandler)>> = const { Cell::new(None) };
+    /// How many [`PointerHooks`] are live on this thread: the last one dropped clears [`HANDLERS`].
+    static INSTALLS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Why [`PointerHooks::install`] did not install the hooks.
@@ -52,31 +57,30 @@ type HookProc = unsafe extern "system" fn(i32, usize, isize) -> isize;
 impl PointerHooks {
     /// Installs both hooks on the calling thread. `posted` gets every message the thread takes from its queue and
     /// `sent` every message sent to its windows, on this thread, before the window procedure; neither may panic (a
-    /// panic in a hook aborts the process). A second install on the same thread replaces the handlers.
+    /// panic in a hook aborts the process). A second install on the same thread replaces the handlers until every
+    /// install on the thread is dropped; a failed install leaves the previous handlers in place.
     ///
     /// Only a failed `WH_GETMESSAGE` hook is an error; without `WH_CALLWNDPROC` ([`PointerHooks::sees_sent`]) the
     /// sent messages are missed.
     pub fn install(posted: PostedHandler, sent: SentHandler) -> Result<Self, HookError> {
-        HANDLERS.with(|h| h.set(Some((posted, sent))));
         // SAFETY: GetCurrentThreadId has no preconditions.
         let thread_id = unsafe { GetCurrentThreadId() };
-        let hooks = Self::install_with(|id_hook, proc_| {
+        Self::install_with(posted, sent, |id_hook, proc_| {
             // SAFETY: installs a thread-specific hook on the calling thread (no module handle needed) with one of this
             // module's `extern "system"` callbacks.
             unsafe { SetWindowsHookExW(id_hook, Some(proc_), std::ptr::null_mut(), thread_id) }
-        });
-        if hooks.is_err() {
-            HANDLERS.with(|h| h.set(None));
-        }
-        hooks
+        })
     }
 
     /// [`PointerHooks::install`] with the hook installer passed in, so tests can fail one hook.
-    fn install_with(mut set_hook: impl FnMut(i32, HookProc) -> HHOOK) -> Result<Self, HookError> {
+    fn install_with(posted: PostedHandler, sent: SentHandler, mut set_hook: impl FnMut(i32, HookProc) -> HHOOK) -> Result<Self, HookError> {
+        let previous = HANDLERS.replace(Some((posted, sent)));
         let get_msg = set_hook(WH_GETMESSAGE, get_msg_proc);
         if get_msg.is_null() {
+            HANDLERS.set(previous);
             return Err(HookError);
         }
+        INSTALLS.set(INSTALLS.get() + 1);
         Ok(Self { hooks: [get_msg, set_hook(WH_CALLWNDPROC, call_wnd_proc)] })
     }
 
@@ -97,7 +101,12 @@ impl Drop for PointerHooks {
                 }
             }
         }
-        HANDLERS.with(|h| h.set(None));
+        // Another live install on this thread still needs the handlers.
+        let installs = INSTALLS.get().saturating_sub(1);
+        INSTALLS.set(installs);
+        if installs == 0 {
+            HANDLERS.set(None);
+        }
     }
 }
 
@@ -109,6 +118,86 @@ pub fn pen_flags(pointer_id: u32) -> Option<u32> {
     // not write out of bounds.
     let ok = unsafe { GetPointerPenInfo(pointer_id, &mut info) } != 0;
     ok.then_some(info.penFlags)
+}
+
+/// Most frames [`pen_frames`] reads for one message. Windows keeps a bounded history itself; this caps the buffer a
+/// broken `historyCount` could ask for.
+pub const HISTORY_CAP: u32 = 256;
+
+/// One frame of a pen's `POINTER_PEN_INFO`, as Windows reports it.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PenFrame {
+    /// `pointerInfo.pointerFlags` (`POINTER_FLAG_*`).
+    pub pointer_flags: u32,
+    /// `pointerInfo.ButtonChangeType` (`POINTER_CHANGE_*`).
+    pub button_change_type: i32,
+    /// `pointerInfo.dwTime`, in milliseconds (wraps).
+    pub time: u32,
+    /// `penFlags` (`PEN_FLAG_*`).
+    pub pen_flags: u32,
+    /// `penMask` (`PEN_MASK_*`): which of the fields below the pen reports.
+    pub pen_mask: u32,
+    /// 0..=1024.
+    pub pressure: u32,
+    /// Degrees clockwise, 0..=359.
+    pub rotation: u32,
+    /// Degrees, -90..=90, positive to the right.
+    pub tilt_x: i32,
+    /// Degrees, -90..=90, positive towards the user.
+    pub tilt_y: i32,
+}
+
+impl From<&POINTER_PEN_INFO> for PenFrame {
+    fn from(p: &POINTER_PEN_INFO) -> Self {
+        Self {
+            pointer_flags: p.pointerInfo.pointerFlags,
+            button_change_type: p.pointerInfo.ButtonChangeType,
+            time: p.pointerInfo.dwTime,
+            pen_flags: p.penFlags,
+            pen_mask: p.penMask,
+            pressure: p.pressure,
+            rotation: p.rotation,
+            tilt_x: p.tiltX,
+            tilt_y: p.tiltY,
+        }
+    }
+}
+
+/// The frames of a pen's current pointer message, newest first: the message's own and those the system coalesced
+/// into it (`GetPointerPenInfoHistory`), at most [`HISTORY_CAP`]. Empty when the pointer is not a pen
+/// (`GetPointerType` is not `PT_PEN`: a mouse, a finger) or is gone.
+pub fn pen_frames(pointer_id: u32) -> Vec<PenFrame> {
+    let mut kind = 0;
+    // SAFETY: `kind` is a stack `POINTER_INPUT_TYPE` that outlives the call; an unknown id makes the call fail.
+    if unsafe { GetPointerType(pointer_id, &mut kind) } == 0 || kind != PT_PEN {
+        return Vec::new();
+    }
+    let mut info = POINTER_PEN_INFO::default();
+    // SAFETY: as in `pen_flags`.
+    if unsafe { GetPointerPenInfo(pointer_id, &mut info) } == 0 {
+        return Vec::new();
+    }
+    let mut count = info.pointerInfo.historyCount.clamp(1, HISTORY_CAP);
+    if count > 1 {
+        let mut history = vec![POINTER_PEN_INFO::default(); count as usize];
+        // SAFETY: `history` holds `count` entries and `count` says so; the call writes at most that many and stores
+        // in `count` how many the history has, which can be more than it wrote.
+        if unsafe { GetPointerPenInfoHistory(pointer_id, &mut count, history.as_mut_ptr()) } != 0 {
+            history.truncate(count as usize);
+            if !history.is_empty() {
+                return history.iter().map(PenFrame::from).collect();
+            }
+        }
+    }
+    vec![PenFrame::from(&info)]
+}
+
+/// `GetMessageExtraInfo`: the extra information of the message the thread last took from its queue. A mouse message
+/// Windows made from a pen or a touch carries `MI_WP_SIGNATURE` in it.
+pub fn message_extra_info() -> isize {
+    // SAFETY: GetMessageExtraInfo has no preconditions.
+    unsafe { GetMessageExtraInfo() }
 }
 
 /// `WH_GETMESSAGE`: the posted messages, as the thread takes them from its queue.
@@ -144,7 +233,7 @@ mod tests {
     #[test]
     fn a_failed_sent_hook_keeps_the_posted_hook() {
         let mut installed = Vec::new();
-        let hooks = PointerHooks::install_with(|id_hook, proc_| {
+        let hooks = PointerHooks::install_with(posted_a, sent, |id_hook, proc_| {
             installed.push(id_hook);
             if id_hook == WH_CALLWNDPROC {
                 return std::ptr::null_mut();
@@ -161,7 +250,7 @@ mod tests {
     #[test]
     fn a_failed_posted_hook_is_an_error() {
         let mut installed = Vec::new();
-        let r = PointerHooks::install_with(|id_hook, _| {
+        let r = PointerHooks::install_with(posted_a, sent, |id_hook, _| {
             installed.push(id_hook);
             std::ptr::null_mut()
         });
@@ -172,5 +261,44 @@ mod tests {
     #[test]
     fn an_unknown_pointer_is_not_a_pen() {
         assert_eq!(pen_flags(0xFFFF), None);
+        assert!(pen_frames(0xFFFF).is_empty());
+    }
+
+    thread_local! {
+        static CALLED: Cell<char> = const { Cell::new(' ') };
+    }
+
+    fn posted_a(_: u32, _: usize, _: isize) {
+        CALLED.set('a');
+    }
+    fn posted_b(_: u32, _: usize, _: isize) {
+        CALLED.set('b');
+    }
+    fn sent(_: u32, _: usize) {}
+
+    /// Which posted handler the thread's hooks call now, if any.
+    fn handlers() -> Option<char> {
+        CALLED.set(' ');
+        HANDLERS.get().map(|(posted, _)| posted(0, 0, 0)).map(|()| CALLED.get())
+    }
+
+    /// Dropping one of two installs on a thread keeps the hooks of the other working (#6783 review).
+    #[test]
+    fn the_handlers_outlive_all_but_the_last_install() {
+        let a = PointerHooks::install(posted_a, sent).expect("hooks install on a test thread");
+        let b = PointerHooks::install(posted_b, sent).expect("a second install");
+        drop(a);
+        assert_eq!(handlers(), Some('b'), "b is still installed");
+        drop(b);
+        assert_eq!(handlers(), None);
+    }
+
+    #[test]
+    fn a_failed_install_keeps_the_live_handlers() {
+        let a = PointerHooks::install(posted_a, sent).expect("hooks install on a test thread");
+        assert!(PointerHooks::install_with(posted_b, sent, |_, _| std::ptr::null_mut()).is_err());
+        assert_eq!(handlers(), Some('a'));
+        drop(a);
+        assert_eq!(handlers(), None);
     }
 }
