@@ -8,7 +8,7 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DragPreview, DropMark, DropOperation, DropTarget, Edit as _, EditResponse, Focus as _, MeasureCx,
     Meta as _, Name, Outcome, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
-use craft_ui::primitives::{Glyph, IconSpec, PaintShape, StrokeWidth, WellFill};
+use craft_ui::primitives::{Glyph, IconSpec, MixedMark, PaintShape, StrokeWidth};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens};
@@ -69,6 +69,7 @@ pub struct PairWell {
     label: Label,
     paint: Mixed<Paint>,
     ring: bool,
+    mixed_mark: MixedMark,
 }
 
 impl PairWell {
@@ -79,13 +80,13 @@ impl PairWell {
             Mixed::Same(color) => Mixed::Same(Paint::Solid(color)),
             Mixed::Mixed => Mixed::Mixed,
         };
-        Self { label: label.into(), paint, ring: false }
+        Self { label: label.into(), paint, ring: false, mixed_mark: MixedMark::default() }
     }
 
     /// A well named `label` showing any paint through `paint_well`; `Mixed::Mixed` for a selection whose paints differ.
     /// A ring well clips the face to its band; the popover picker starts from the solid colour or the first stop.
     pub fn paint(label: impl Into<Label>, paint: impl Into<Mixed<Paint>>) -> Self {
-        Self { label: label.into(), paint: paint.into(), ring: false }
+        Self { label: label.into(), paint: paint.into(), ring: false, mixed_mark: MixedMark::default() }
     }
 
     /// Draws the well as a ring (a stroke, as DesignCraft's stroke well) instead of a filled square. The middle shows
@@ -93,6 +94,13 @@ impl PairWell {
     #[must_use]
     pub fn ring(mut self, ring: bool) -> Self {
         self.ring = ring;
+        self
+    }
+
+    /// The mark the well shows while its paint is `Mixed`: the dash (the default), or a question mark.
+    #[must_use]
+    pub fn mixed_mark(mut self, mark: MixedMark) -> Self {
+        self.mixed_mark = mark;
         self
     }
 }
@@ -640,7 +648,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                         };
                         paint_well(ui, cx, at, paint, &look);
                     }
-                    None => ui.draw().swatch_well(at, style.radius, WellFill::Mixed),
+                    None => ui.draw().swatch_well(at, style.radius, shown.mixed_mark.fill()),
                 }
                 // A ring well draws its own outlines.
                 if shown.paint.same().is_none() || !shown.ring {

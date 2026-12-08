@@ -62,7 +62,10 @@ impl CxCore<'_> {
     /// The state set of the scroll bar `bar` (`PartsCx::scroll`): its thumb's, hovered while the pointer is anywhere
     /// on the bar or the bar's track is pressed, so the bar shows at its full thickness then.
     pub fn scroll_bar_state(&self, bar: PartKey) -> StateSet {
-        let on_bar = self.part_if_declared(bar).is_some_and(|track| track.hovered || track.pressed());
+        let on_bar = self.part_if_declared(bar).is_some_and(|track| track.hovered || track.pressed())
+            || [super::THUMB_START, super::THUMB_END]
+                .into_iter()
+                .any(|index| self.part_if_declared(bar.at(index)).is_some_and(|end| end.hovered || end.pressed()));
         self.part_state_lit(bar.at(super::THUMB), on_bar)
     }
 

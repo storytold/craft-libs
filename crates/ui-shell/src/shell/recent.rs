@@ -1,5 +1,6 @@
 //! The start screen's data: recent files, templates, the view and sort the recent files show in, and the sort.
 
+use craft_behavior::IconId;
 use craft_i18n::Collator;
 use std::cmp::Ordering;
 use std::path::PathBuf;
@@ -29,12 +30,14 @@ pub struct RecentFile {
     pub created: Option<i64>,
     /// A note the app gives ("12 pages · 2.4 MB"), shown in place of the age line.
     pub note: Option<String>,
+    /// The glyph of the file's kind on its row (FilmCraft's project glyph); the generic file glyph without it.
+    pub icon: Option<IconId>,
 }
 
 impl RecentFile {
     /// A recent file at `path` shown as `name`, with no dates.
     pub fn new(path: impl Into<PathBuf>, name: impl Into<String>) -> Self {
-        RecentFile { path: path.into(), name: name.into(), opened: None, created: None, note: None }
+        RecentFile { path: path.into(), name: name.into(), opened: None, created: None, note: None, icon: None }
     }
 
     /// This file last opened at `opened`, in seconds since the Unix epoch.
@@ -48,6 +51,13 @@ impl RecentFile {
     #[must_use]
     pub fn created(mut self, created: i64) -> Self {
         self.created = Some(created);
+        self
+    }
+
+    /// This file's row shows `icon`, the glyph of its kind, in place of the generic file glyph.
+    #[must_use]
+    pub fn icon(mut self, icon: IconId) -> Self {
+        self.icon = Some(icon);
         self
     }
 
@@ -72,12 +82,21 @@ pub struct Template {
     /// The width and height of the page the template makes, in any one unit: its card shows the page
     /// (`Tile::page`), as New Document's presets do, in place of the template's thumbnail.
     pub page: Option<(f64, f64)>,
+    /// What the template makes, shown as its card's tooltip and part of its accessible name. Empty for none.
+    pub description: String,
 }
 
 impl Template {
     /// A template `id` named `name`, with `detail` under the name.
     pub fn new(id: impl Into<String>, name: impl Into<String>, detail: impl Into<String>) -> Self {
-        Template { id: id.into(), name: name.into(), detail: detail.into(), page: None }
+        Template { id: id.into(), name: name.into(), detail: detail.into(), page: None, description: String::new() }
+    }
+
+    /// This template's card carries `text` as its description: a tooltip and part of its accessible name.
+    #[must_use]
+    pub fn description(mut self, text: impl Into<String>) -> Self {
+        self.description = text.into();
+        self
     }
 
     /// This template makes a `width` by `height` page, which its card shows.

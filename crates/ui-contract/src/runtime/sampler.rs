@@ -7,7 +7,8 @@
 //! ⌘-click), each a button with the modifiers it needs, its drag included. Every other press stays blocked. Focus,
 //! keys and Escape stay with the dialog. One registration holds per app (the latest; the controls of one pass add
 //! up), for the root frame it is made in and the next, and only while the modal layer that made it is the top modal: a
-//! modal opened over it blocks the canvas again.
+//! modal opened over it blocks the canvas again, unless it keeps the same canvas, and then the covers of both leave
+//! the canvas clear.
 //!
 //! One test answers a pointer input (`Hole::answers`): the point lies in the canvas and no layer lies over the
 //! canvas's own layer there (the dialog, a popup above it, a floating panel). The input hook keeps the events the
@@ -163,6 +164,9 @@ impl Hole {
 struct Registry {
     /// The dialog's part: the canvas a modal body keeps, its reach and that modal.
     body: Option<(u64, Armed)>,
+    /// Every modal body's own part, each with the root frame it was last made in: `(made, modal, canvas)`. A modal
+    /// under the top one that keeps the same canvas leaves it clear too.
+    kept: SmallVec<[(u64, Id, Id); 2]>,
     /// The host's part: the canvas whose tool the host runs and the gestures the tool takes. It holds only beside a
     /// body part for the same canvas, whatever order the two are made in.
     tool: Option<(u64, Id, Reach)>,
@@ -181,13 +185,41 @@ pub(crate) fn register(ctx: &Context, canvas: Id, reach: Reach) {
     }
     let now = pass::root_frame_nr(ctx);
     let Some(modal) = overlay::modal_drawing(ctx) else { return };
+    // A modal under the top one runs its body first: it keeps the top modal's live registration in place, and only
+    // notes that it keeps `canvas` too.
+    let held = Service::<Registry>::run(ctx, |registry| registry.body.as_ref().filter(|(made, _)| made + 1 >= now).map(|(_, held)| held.modal));
+    let under_top = held.is_some_and(|held| held != modal && overlay::is_top_modal(ctx, held) && !overlay::is_top_modal(ctx, modal));
     Service::<Registry>::run(ctx, |registry| {
+        registry.kept.retain(|(made, held, _)| *held != modal && *made + 1 >= now);
+        registry.kept.push((now, modal, canvas));
+        if under_top {
+            return;
+        }
         let reach = match registry.body.take() {
             Some((made, held)) if made == now && held.canvas == canvas && held.modal == modal => held.reach.join(reach),
             _ => reach,
         };
         registry.body = Some((now, Armed { canvas, reach, modal }));
     });
+}
+
+/// Whether the modal layer `modal` kept `canvas` open in this root frame or the last.
+fn keeps(ctx: &Context, modal: Id, canvas: Id) -> bool {
+    let now = pass::root_frame_nr(ctx);
+    Service::<Registry>::run(ctx, |registry| registry.kept.iter().any(|(made, held, kept)| *made + 1 >= now && *held == modal && *kept == canvas))
+}
+
+/// The modal layers in `viewport` whose covers leave the armed canvas clear, top first: the top modal that made the
+/// registration, and under it each modal that keeps the same canvas, down to the first that does not. A Color Picker
+/// opened from a dialog that keeps the canvas leaves the canvas clear of both covers.
+fn clear_modals(ctx: &Context, viewport: ViewportId, armed: &Armed) -> SmallVec<[overlay::TopModal; 2]> {
+    overlay::modals_in(ctx, viewport)
+        .into_iter()
+        .rev()
+        .enumerate()
+        .take_while(|(at, shown)| if *at == 0 { shown.id == armed.modal } else { keeps(ctx, shown.id, armed.canvas) })
+        .map(|(_, shown)| shown)
+        .collect()
 }
 
 /// The canvas host's entry (`ToolHost`): passes `gesture` on `canvas`, the canvas whose tool the host runs. It takes
@@ -262,8 +294,9 @@ pub(crate) fn hole_of_pass(ctx: &Context) -> Option<Hole> {
         return hole;
     }
     let hole = open_hole(ctx).filter(|hole| hole.viewport == viewport).map(|mut hole| {
-        let scrim = overlay::top_modal_in(ctx, viewport).and_then(|top| top.cover);
-        hole.covers = areas::rects_over(ctx, hole.layer, scrim);
+        let scrims: SmallVec<[Layer; 2]> =
+            armed(ctx).map_or_else(SmallVec::new, |armed| clear_modals(ctx, viewport, &armed).into_iter().filter_map(|shown| shown.cover).collect());
+        hole.covers = areas::rects_over(ctx, hole.layer, &scrims);
         hole
     });
     PerViewport::<Seen>::with(ctx, viewport, |seen| {
@@ -313,10 +346,19 @@ pub(crate) fn wheel_allowed(ctx: &Context, at: Pos2) -> bool {
 }
 
 /// The canvas rect the cover of the modal layer `modal`, shown in `viewport`, leaves clear: the canvas, when that
-/// layer made the registration.
+/// layer made the registration, or keeps the same canvas under a stack of modals that each keep it.
 pub(crate) fn through(ctx: &Context, viewport: ViewportId, modal: Id) -> Option<Rect> {
-    let hole = open_hole(ctx)?;
-    (armed(ctx)?.modal == modal && hole.viewport == viewport).then_some(hole.rect)
+    let hole = open_hole(ctx).filter(|hole| hole.viewport == viewport)?;
+    let armed = armed(ctx)?;
+    (armed.modal == modal || clear_modals(ctx, viewport, &armed).iter().any(|shown| shown.id == modal)).then_some(hole.rect)
+}
+
+/// The canvas rect the modal covers in `viewport` leave clear, with the cover layers of every modal that leaves it
+/// clear: a rect inside the canvas is under none of those covers.
+pub(crate) fn clear_covers(ctx: &Context, viewport: ViewportId) -> Option<(Rect, SmallVec<[Layer; 2]>)> {
+    let hole = open_hole(ctx).filter(|hole| hole.viewport == viewport)?;
+    let armed = armed(ctx)?;
+    Some((hole.rect, clear_modals(ctx, viewport, &armed).into_iter().filter_map(|shown| shown.cover).collect()))
 }
 
 /// The input hook's step for the canvas a modal keeps open, on the events of any viewport. It follows where the
