@@ -34,7 +34,7 @@ mod rule;
 mod value;
 
 pub use rule::NumberStepper;
-use rule::{Rule, Ruled, in_f32_range, key_scale, round_to};
+use rule::{Rule, Ruled, in_f32_range, key_scale, round_to, truncate_to};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
 /// The step of an arrow press, the wheel and a scrub when the field sets none.
@@ -273,6 +273,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// and -2.5 is -2. The range alert still reports the number as typed.
     #[prop(flag)]
     truncate_typed: bool,
+    /// A scrubbed value is cut toward zero to the scrub's decimals instead of rounded, so a fine (Alt) scrub that moved
+    /// half a step leaves the value where it was rather than rounding it up a step. Applies to the field, label and
+    /// popup-slider scrubs; the default rounds.
+    #[prop(flag)]
+    truncate_scrubbed: bool,
     /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
     /// decimals of its own shows none when this is 0 ("10%").
     #[prop]
@@ -410,6 +415,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             snap_typed: false,
             round_trip_f32: false,
             truncate_typed: false,
+            truncate_scrubbed: false,
             automatic: false,
             mixed_word: false,
             derived: false,
@@ -1147,10 +1153,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // Rounded to the field's decimals, and to the step's where the step needs more, so a scrubbed value carries no
         // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
         // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
-        // moves by a share of it.
+        // moves by a share of it. With `truncate_scrubbed` the fraction past those decimals is dropped instead.
         let decimals = self.decimals().max(decimals_for_step(rule.step));
         let scale = self.scale;
         let exact = self.round_trip_f32;
+        let truncate = self.truncate_scrubbed;
         let range = self.range.clone();
         let fallback = if exact { in_f32_range(0.0, range.as_ref())? } else { 0.0 };
         let mut scrub = Scrub::new(
@@ -1160,7 +1167,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 V::of_number(if exact {
                     in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
                 } else {
-                    rule.settle(round_to(number, decimals)) / scale
+                    rule.settle(if truncate { truncate_to(number, decimals) } else { round_to(number, decimals) }) / scale
                 })
             },
         )

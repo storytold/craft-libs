@@ -115,7 +115,7 @@ pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
 /// `value` cut toward zero to `decimals` decimal places. A value already at that precision stays: 1.15 scaled by 100 is
 /// a hair under 115 in binary, and is still 1.15, while 1.159 is 1.15 and 2.5 at no decimals is 2. Only a few units of
 /// the last place count as "already there", so a fraction just past the precision is still cut at many decimals.
-fn truncate_to(value: f64, decimals: usize) -> f64 {
+pub(super) fn truncate_to(value: f64, decimals: usize) -> f64 {
     let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(0));
     let scaled = value * scale;
     let nearest = scaled.round();
