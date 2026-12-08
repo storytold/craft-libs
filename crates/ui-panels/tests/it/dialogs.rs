@@ -1873,11 +1873,12 @@ impl StackDialog for FolderChoice {
     }
 }
 
-/// A dialog the host opens from a button's click takes the focus, keeps it inside on Tab, and gives it back to the
+/// A dialog the host opens from a focused button takes the focus, keeps it inside on Tab, and gives it back to the
 /// button when it closes, by Escape or by its Cancel.
 #[trial]
 fn a_dialog_the_host_opens_returns_the_focus_to_its_opener() {
     use craft_ui::buttons::Button;
+    use craft_ui::testing::focus::AccessActionKind;
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
@@ -1889,15 +1890,36 @@ fn a_dialog_the_host_opens_returns_the_focus_to_its_opener() {
     });
     fixture.settle();
     let opener = fixture.by_label(FOLDER_OPENER).expect("the opener shows");
+    // Any control of the dialog counts, its title bar's close button too: the focused node lies below the dialog's node.
     let inside = |fixture: &Fixture| {
-        let focused = fixture.tree().focused_key();
-        [FOLDER_START, FOLDER_CANCEL].iter().filter_map(|label| fixture.by_label(label)).any(|button| button.node == focused)
+        let tree = fixture.tree();
+        let dialogs: Vec<_> = fixture.by_role(Role::DIALOG).into_iter().map(|dialog| dialog.node).collect();
+        let mut at = tree.parent_of_key(tree.focused_key());
+        while let Some(key) = at {
+            if dialogs.contains(&key) {
+                return true;
+            }
+            at = tree.parent_of_key(key);
+        }
+        false
     };
     for by_cancel in [false, true] {
-        fixture.click(&opener).settle();
-        assert!(host.borrow().is_open::<FolderChoice>(), "by_cancel {by_cancel}: the click opens the dialog");
+        // A press on a button moves no focus (its sense holds no `TAKE_FOCUS`): the opener takes the focus as assistive
+        // technology and the keyboard give it, and Enter opens the dialog from it.
+        fixture.access(AccessActionKind::Focus, &opener).idle(2);
+        assert_eq!(fixture.tree().focused_key(), opener.node, "by_cancel {by_cancel}: the opener has the focus");
+        fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+        assert!(host.borrow().is_open::<FolderChoice>(), "by_cancel {by_cancel}: Enter on the opener opens the dialog");
         assert!(inside(&fixture), "by_cancel {by_cancel}: a control inside the dialog has the focus");
         fixture.key(egui::Key::Tab, Modifiers::NONE).idle(2);
+        let tree = fixture.tree();
+        let focused = tree.focused_key();
+        eprintln!(
+            "DIAG a_dialog_the_host_opens_returns_the_focus_to_its_opener: by_cancel {by_cancel} after Tab focus on {:?} ({:?}), dialogs {}",
+            tree.name_of(focused),
+            tree.role_of(focused),
+            fixture.by_role(Role::DIALOG).len()
+        );
         assert!(inside(&fixture), "by_cancel {by_cancel}: Tab keeps the focus inside the dialog");
         if by_cancel {
             let cancel = fixture.by_label(FOLDER_CANCEL).expect("Cancel shows");
