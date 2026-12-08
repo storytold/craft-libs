@@ -186,7 +186,8 @@ fn sample_track(width: u16, height: u16) -> BitmapTrack {
     }
 }
 
-/// The frame `track` shows at time `t` over black, as RGB bytes.
+/// The frame `track` shows at time `t` over black, as RGB bytes: its pictures drawn in order, each
+/// pixel blended over the frame by its alpha.
 fn render(track: &BitmapTrack, t: Tick) -> Vec<u8> {
     let (width, height) = (usize::from(track.width), usize::from(track.height));
     let mut frame = vec![0u8; width * height * 3];
@@ -196,8 +197,10 @@ fn render(track: &BitmapTrack, t: Tick) -> Vec<u8> {
             for column in 0..b.width {
                 let Some(c) = b.color(column, row).filter(|c| c.a > 0) else { continue };
                 let i = ((usize::from(b.y) + usize::from(row)) * width + usize::from(b.x) + usize::from(column)) * 3;
-                let mix = |v: u8| ((u16::from(v) * u16::from(c.a) + 127) / 255) as u8;
-                frame[i..i + 3].copy_from_slice(&[mix(c.r), mix(c.g), mix(c.b)]);
+                let a = u32::from(c.a);
+                let mix = |v: u8, under: u8| ((u32::from(v) * a + u32::from(under) * (255 - a) + 127) / 255) as u8;
+                let (r, g, b) = (mix(c.r, frame[i]), mix(c.g, frame[i + 1]), mix(c.b, frame[i + 2]));
+                frame[i..i + 3].copy_from_slice(&[r, g, b]);
             }
         }
     }
@@ -222,6 +225,33 @@ fn a_track_written_and_read_back_shows_the_same_pictures_at_the_same_times() {
         let (worst, lit) = compare(&render(&back, b.start), &render(&track, b.start));
         assert!(worst <= 2 && lit > 0, "colours differ by up to {worst}");
     }
+}
+
+#[test]
+fn pictures_that_overlap_are_drawn_over_one_another() {
+    // Rows of opaque white and of translucent grey, then over their lower right quarter a picture
+    // whose pixels are transparent, opaque red and translucent blue in turn.
+    let under = Bitmap {
+        x: 0,
+        y: 0,
+        width: 32,
+        height: 16,
+        pixels: (0..32 * 16).map(|i| 1 + (i / 32 % 2) as u8).collect(),
+        palette: vec![Rgba::TRANSPARENT, Rgba::new(255, 255, 255, 255), Rgba::new(128, 128, 128, 100)],
+    };
+    let over = Bitmap {
+        x: 16,
+        y: 8,
+        width: 32,
+        height: 16,
+        pixels: (0..32 * 16).map(|i| (i % 3) as u8).collect(),
+        palette: vec![Rgba::TRANSPARENT, Rgba::new(200, 40, 60, 255), Rgba::new(20, 60, 230, 128)],
+    };
+    let cue = BitmapCue { start: ms(1000), end: Some(ms(2000)), forced: false, bitmaps: vec![under, over] };
+    let track = BitmapTrack { width: 64, height: 32, cues: vec![cue], language: None, warnings: Vec::new() };
+    let back = read(&write(&track, None).expect("writes")).expect("reads");
+    let (worst, lit) = compare(&render(&back, ms(1000)), &render(&track, ms(1000)));
+    assert!(worst <= 2 && lit > 0, "colours differ by up to {worst}");
 }
 
 fn seg(pts: i64, data: Vec<u8>) -> TimedSegment {

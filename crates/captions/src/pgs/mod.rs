@@ -34,6 +34,7 @@ pub use segment::{
 
 use crate::bitmap::{BitmapCue, BitmapTrack, Rgba, tick_from_90k, tick_to_90k, warn};
 use crate::time::Tick;
+use std::collections::HashMap;
 
 /// What went wrong reading or writing presentation graphics.
 #[non_exhaustive]
@@ -259,9 +260,11 @@ pub fn read_with(data: &[u8], matrix: Option<ColorMatrix>) -> Result<BitmapTrack
 }
 
 /// Encodes a bitmap track as a `.sup` file on its frame, through [`encode_subtitles`]: a cue's
-/// pictures become one object (their bounding box, on a transparent background) whose palette is
-/// theirs joined, at most 255 colours in all; the colours go to Y, Cr, Cb through `matrix`
-/// (`None`: by the track's height, as [`read`] does). Cues without pictures are left out.
+/// pictures become one object (their bounding box, on a transparent background, the pictures
+/// drawn over one another in order) whose palette is theirs joined, plus a colour for each blend
+/// of a translucent pixel over a visible one, at most 255 colours in all; the colours go to Y,
+/// Cr, Cb through `matrix` (`None`: by the track's height, as [`read`] does). Cues without
+/// pictures are left out.
 pub fn write(track: &BitmapTrack, matrix: Option<ColorMatrix>) -> Result<Vec<u8>> {
     let matrix = matrix.unwrap_or_else(|| ColorMatrix::for_height(track.height));
     let subtitles: Vec<Subtitle> = track.cues.iter().filter(|c| !c.bitmaps.is_empty()).map(|c| subtitle(c, matrix)).collect::<Result<_>>()?;
@@ -282,6 +285,8 @@ fn subtitle(cue: &BitmapCue, matrix: ColorMatrix) -> Result<Subtitle> {
     let single = cue.bitmaps.len() == 1;
     // One picture keeps its indices; several share a palette after a transparent entry 0.
     let mut palette: Vec<Rgba> = if single { Vec::new() } else { vec![Rgba::TRANSPARENT] };
+    // The entries added for blends of one picture's pixels over another's, by colour.
+    let mut blends: HashMap<Rgba, u8> = HashMap::new();
     let mut pixels = vec![0u8; usize::from(width) * usize::from(height)];
     for b in &cue.bitmaps {
         let base = palette.len();
@@ -295,11 +300,50 @@ fn subtitle(cue: &BitmapCue, matrix: ColorMatrix) -> Result<Subtitle> {
             let start = (dy + row) * usize::from(width) + dx;
             if let Some(out) = pixels.get_mut(start..start + line.len()) {
                 for (o, &p) in out.iter_mut().zip(line) {
-                    *o = (base + usize::from(p)) as u8;
+                    let index = base + usize::from(p);
+                    *o = if single { index as u8 } else { draw(&mut palette, &mut blends, index, *o)? };
                 }
             }
         }
     }
     let palette = palette.iter().enumerate().map(|(i, &c)| PaletteEntry::from_rgba(i as u8, c, matrix)).collect();
     Ok(Subtitle { start: cue.start, end: cue.end, x: left, y: top, width, height, pixels, palette, forced: cue.forced })
+}
+
+/// The entry for the colour at `index` drawn over the colour at `under`: `index` where it covers
+/// what is under it, `under` where it is transparent, and otherwise an entry for their blend,
+/// added to `palette` the first time.
+fn draw(palette: &mut Vec<Rgba>, blends: &mut HashMap<Rgba, u8>, index: usize, under: u8) -> Result<u8> {
+    let color = |i: usize| palette.get(i).copied().unwrap_or(Rgba::TRANSPARENT);
+    let (top, bottom) = (color(index), color(usize::from(under)));
+    let drawn = over(top, bottom);
+    if drawn == top {
+        return Ok(index as u8);
+    }
+    if drawn == bottom {
+        return Ok(under);
+    }
+    if let Some(&entry) = blends.get(&drawn) {
+        return Ok(entry);
+    }
+    let entry = u8::try_from(palette.len()).map_err(|_| Error::TooLarge("palette"))?;
+    palette.push(drawn);
+    blends.insert(drawn, entry);
+    Ok(entry)
+}
+
+/// `top` drawn over `bottom`, both with straight alpha (Porter and Duff's "over", 1984).
+fn over(top: Rgba, bottom: Rgba) -> Rgba {
+    if top.a == 255 || bottom.a == 0 {
+        return top;
+    }
+    if top.a == 0 {
+        return bottom;
+    }
+    // Each colour weighted by its share of the result's alpha, in 255ths.
+    let top_share = u32::from(top.a) * 255;
+    let bottom_share = u32::from(bottom.a) * (255 - u32::from(top.a));
+    let total = top_share + bottom_share;
+    let mix = |t: u8, b: u8| ((u32::from(t) * top_share + u32::from(b) * bottom_share + total / 2) / total) as u8;
+    Rgba::new(mix(top.r, bottom.r), mix(top.g, bottom.g), mix(top.b, bottom.b), ((total + 127) / 255) as u8)
 }

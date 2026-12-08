@@ -254,8 +254,10 @@ Optional feature `pgs`, module `pgs`.
 - `write` encodes a `BitmapTrack` as a `.sup` file through `encode_subtitles`: each cue is an
   epoch of its own (composition, window, palette, object and end segment at its start; a
   composition without objects, the window and an end segment at its end), its pictures joined
-  into one object on a transparent background with at most 255 colours. `encode_subtitles`
-  takes `Subtitle`s whose palettes are already Y, Cr, Cb.
+  into one object on a transparent background with at most 255 colours. The pictures are drawn
+  over one another in order (Porter and Duff's "over" on straight alpha): a transparent pixel
+  leaves the one beneath it, and a translucent pixel over a visible one becomes their blend, a
+  colour of its own. `encode_subtitles` takes `Subtitle`s whose palettes are already Y, Cr, Cb.
 - `pcs`, `wds`, `pds`, `ods` and `end` build segments and `parse_segment` reads one; `ods`
   splits an object into fragments of at most `MAX_SEGMENT_BODY` (65,519) bytes, so each segment
   fits a PES packet with a PTS and a DTS. `rle_encode` and `rle_decode` code an object's
