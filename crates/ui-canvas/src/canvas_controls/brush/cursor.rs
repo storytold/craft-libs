@@ -99,7 +99,7 @@ impl BrushCursorOptions {
 ///    an outline. With [`inner_ring`](Self::inner_ring) a second ring is added. Either is drawn at
 ///    [`BrushCursorOptions::outline_weight`].
 /// 6. A circle or an outline narrower than [`PaintedCursor::SMALL_TIP`] across (its farthest point nearer than half
-///    that to the hotspot): a [`SmallTip`](PaintedCursor::SmallTip), the outline (at least a
+///    that to the hotspot) of a tip whose diameter on screen is also under it: a [`SmallTip`](PaintedCursor::SmallTip), the outline (at least a
 ///    [`SMALL_TIP_DOT`](PaintedCursor::SMALL_TIP_DOT) dot) inside four crosshair arms that leave it clear, as the
 ///    reference application shows a tip too small to read (photocraft#13602). A non-finite outline: the crosshair.
 ///
@@ -278,7 +278,10 @@ impl<'a> BrushCursor<'a> {
         if !finite || !extent.is_finite() {
             return self.crosshair();
         }
-        if extent < PaintedCursor::SMALL_TIP / 2.0 {
+        // The tip's own size decides, not only the ring: a soft tip's Normal ring lies well inside a tip that is
+        // readable on screen.
+        let reach = extent.max(semi_major(unit_axes));
+        if reach < PaintedCursor::SMALL_TIP / 2.0 {
             return small_tip(rings, extent).weighted(options.outline_weight).marked(false, self.badge).toned(self.tone);
         }
         let mut rings = rings;

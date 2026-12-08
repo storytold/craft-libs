@@ -181,6 +181,18 @@ pub(crate) mod small_tip_rules {
     }
 
     #[trial]
+    fn a_soft_tip_is_small_by_its_diameter_not_by_its_normal_ring() {
+        // A soft tip's Normal ring at 0.34 of the diameter: 1 unit at zoom 4 is 4 points across, so its ring stays an
+        // outline though the ring alone is under 3 points; at zoom 2 the tip is 2 points and shows inside the arms.
+        let soft = BrushTip::round(1.0, 0.34);
+        match paint(BrushCursor::new(&soft), &normal(), &view(4.0), false, None) {
+            PaintedCursor::Circle { radius, .. } => assert!(radius < PaintedCursor::SMALL_TIP / 2.0, "the ring itself: {radius}"),
+            other => panic!("a 4-point soft tip keeps its circle, not {other:?}"),
+        }
+        small_tip(&paint(BrushCursor::new(&soft), &normal(), &view(2.0), false, None));
+    }
+
+    #[trial]
     fn a_small_shaped_tip_shows_inside_the_arms_and_a_large_one_keeps_its_outline() {
         let square = TipRings::new(vec![vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]]);
         let tip = |diameter: f64| BrushTip::new(diameter, BrushTipOutline::traced(square.clone(), square.clone()));
