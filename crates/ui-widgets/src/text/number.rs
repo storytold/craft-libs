@@ -283,6 +283,12 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// field, so an enclosing dialog's default button waits until the host has shown its alert.
     #[prop]
     whole_only: bool,
+    /// Typing takes no decimal separator, "." or "," (or the Arabic one), whichever the locale writes: a typed one never
+    /// reaches the text, so it neither replaces the selection nor moves the caret (`TextOptions::refuse_keys`). Pasted
+    /// and composed text keeps its separator, so with [`whole_only`](Self::whole_only) a pasted fraction still rounds on
+    /// commit with the range alert. Off by default, and not implied by `whole_only`.
+    #[prop]
+    refuse_typed_decimal: bool,
     /// An empty field means automatic: it shows the "Auto" word as its placeholder.
     #[prop]
     automatic: bool,
@@ -415,6 +421,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             derived: false,
             commit_decimals: None,
             whole_only: false,
+            refuse_typed_decimal: false,
             fixed_decimals: None,
             explicit_plus: false,
             leading_plus_absolute: false,
@@ -778,6 +785,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             truncate: self.truncate_typed,
             decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
+            refuse_typed_decimal: self.refuse_typed_decimal,
             mixed,
             positive_only: self.positive_only,
             names,
@@ -1083,7 +1091,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let text = placed.text;
         // The look's alignment, face and role were set by `settle`.
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
-        self.options.refuse_keys = self.whole_percent_typing || self.whole_only;
+        self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal;
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));

@@ -158,6 +158,8 @@ pub(super) struct Ruled<V> {
     pub(super) decimals: Option<usize>,
     /// A typed number with a fraction is held like one past the range (`NumberField::whole_only`).
     pub(super) whole_only: bool,
+    /// A typed decimal separator never reaches the text (`NumberField::refuse_typed_decimal`).
+    pub(super) refuse_typed_decimal: bool,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
     pub(super) names: Vec<(u32, String)>,
@@ -181,6 +183,7 @@ impl<V> Clone for Ruled<V> {
             truncate: self.truncate,
             decimals: self.decimals,
             whole_only: self.whole_only,
+            refuse_typed_decimal: self.refuse_typed_decimal,
             mixed: self.mixed,
             positive_only: self.positive_only,
             names: self.names.clone(),
@@ -325,10 +328,10 @@ impl<V: NumberValue> Codec for Ruled<V> {
         self.inner.filter(c) || (!self.names.is_empty() && c.is_alphabetic())
     }
 
-    /// A whole-only field takes no typed decimal separator, "." or "," (or the Arabic one), whichever the locale writes;
-    /// a pasted fraction keeps its separator and rounds on commit.
+    /// A field that refuses a typed decimal separator takes no "." or "," (or the Arabic one), whichever the locale
+    /// writes; a pasted fraction keeps its separator.
     fn key_rule(&self, c: char) -> bool {
-        !(self.whole_only && matches!(c, '.' | ',' | '\u{66b}')) && self.inner.key_rule(c)
+        !(self.refuse_typed_decimal && matches!(c, '.' | ',' | '\u{66b}')) && self.inner.key_rule(c)
     }
 
     fn normalise(&self, text: &str, v: &V) -> String {

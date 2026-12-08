@@ -1612,8 +1612,7 @@ fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
     let typed_enter = |fixture: &mut Fixture, text: &str| {
         let field = fixture.by_label("Opacity").expect("the opacity row has a field");
         fixture.click(&field).settle();
-        // Pasted: a typed "." never reaches a whole-only field, a pasted fraction reaches the commit.
-        fixture.key(Key::A, Modifiers::COMMAND).frame(vec![egui::Event::Paste(text.into())]);
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
         fixture.key(Key::Enter, Modifiers::NONE).settle();
     };
     let opacity_of = |answered: &Answered| answered.borrow().as_ref().and_then(|fields| fields.number("opacity"));
@@ -1643,6 +1642,35 @@ fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
     fixture.settle();
     typed_enter(&mut fixture, "20.5");
     assert_eq!((opacity_of(&answered), alerts.get()), (Some(20.5), 0), "a row that is not whole-only answers the fraction");
+}
+
+// A whole-only row that also refuses a typed decimal drops the "." as typed ("2.5" is 25, no alert); a pasted fraction
+// still reaches the commit, rounds and raises the alert.
+#[trial]
+fn a_whole_only_row_that_refuses_a_typed_decimal_ignores_it_and_rounds_a_paste() {
+    let opacity_of = |answered: &Answered| answered.borrow().as_ref().and_then(|fields| fields.number("opacity"));
+    let enter_with = |fixture: &mut Fixture, entry: &dyn Fn(&mut Fixture)| {
+        let field = fixture.by_label("Opacity").expect("the opacity row has a field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        entry(fixture);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+    };
+    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal());
+    fixture.settle();
+    enter_with(&mut fixture, &|fixture| {
+        fixture.type_text("2.5");
+    });
+    assert_eq!((opacity_of(&answered), alerts.get()), (Some(25.0), 0), "a typed point is ignored");
+
+    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal());
+    fixture.settle();
+    enter_with(&mut fixture, &|fixture| {
+        fixture.frame(vec![egui::Event::Paste("20.5".into())]);
+    });
+    assert_eq!((alerts.get(), answered.borrow().is_none()), (1, true), "a pasted fraction raises the alert");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(opacity_of(&answered), Some(21.0), "and the next Enter answers it rounded");
 }
 
 // Shift+Enter in a row's field confirms the dialog with the typed value.

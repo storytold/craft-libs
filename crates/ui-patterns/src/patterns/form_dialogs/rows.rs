@@ -1208,6 +1208,9 @@ impl<'p> Pass<'p> {
             if option.whole_only() {
                 field = field.whole_only(true);
             }
+            if option.refuses_typed_decimal() {
+                field = field.refuse_typed_decimal(true);
+            }
             let shown = field.show(ui);
             self.alert(shown.out_of_range);
             self.unparsed |= shown.edit.unparsed;
@@ -1251,6 +1254,9 @@ impl<'p> Pass<'p> {
                 }
                 if option.whole_only() {
                     field = field.whole_only(true);
+                }
+                if option.refuses_typed_decimal() {
+                    field = field.refuse_typed_decimal(true);
                 }
                 let shown = field.show(ui);
                 self.alert(shown.out_of_range);

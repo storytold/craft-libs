@@ -702,6 +702,8 @@ pub(crate) struct RowOptions {
     step_arrows: Option<StepArrows>,
     /// A number row takes whole numbers only ([`Param::whole_only`]).
     whole_only: bool,
+    /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
+    refuse_typed_decimal: bool,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
     keep_decimals: bool,
     /// An uncaptioned read-only row is the dialog's content, not a note ([`Param::content_line`]).
@@ -779,6 +781,11 @@ impl RowOptions {
     /// Whether a number row takes whole numbers only.
     pub(crate) fn whole_only(&self) -> bool {
         self.whole_only
+    }
+
+    /// Whether a number row ignores a typed decimal separator.
+    pub(crate) fn refuses_typed_decimal(&self) -> bool {
+        self.refuse_typed_decimal
     }
 
     /// Whether a number row writes every decimal of its step, zeros included.
@@ -1354,6 +1361,15 @@ impl Param {
     #[must_use]
     pub fn whole_only(mut self) -> Self {
         self.options.get_or_insert_default().whole_only = true;
+        self
+    }
+
+    /// The `Number` row ignores a typed "." or "," (`NumberField::refuse_typed_decimal`), as it ignores a typed letter.
+    /// A pasted fraction keeps its separator, so with [`Param::whole_only`] it still rounds on commit with the range
+    /// alert. Not implied by `whole_only`: a whole-only row without this takes the typed separator and rounds it.
+    #[must_use]
+    pub fn refuse_typed_decimal(mut self) -> Self {
+        self.options.get_or_insert_default().refuse_typed_decimal = true;
         self
     }
 
