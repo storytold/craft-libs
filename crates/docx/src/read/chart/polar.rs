@@ -1,6 +1,6 @@
 use super::canvas::{Rect, clip_text, fill, point_segments, stroke, text, text_w, widest};
 use super::format::format_value;
-use super::model::{DataLabel, Kind, LabelPos, POINT_LINE_W, Series};
+use super::model::{DataLabel, Kind, LabelPos, Series};
 use super::plot::{Axes, has_values};
 use super::{Chart, FRAC_PI_2, GAP, GRID, GraphicItem, LINE, LINE_W, PathSeg, Rgb, ShapeKind, TAU, TEXT, TextAlign};
 
@@ -35,21 +35,19 @@ pub(super) fn pie(out: &mut Vec<GraphicItem>, c: &Chart, area: Rect) {
         segs.push(PathSeg::Close);
         // A slice with its own `a:noFill`, or in a series with one, is left empty (Word).
         // A slice hidden by its own `a:noFill` keeps only a line of its own. Any other empty
-        // slice (a series with `a:noFill`) is outlined as `bars()` outlines a hollow bar: in
-        // its own or the series' visible line, else the varied accent when the series gives a
-        // width.
+        // slice (a series with `a:noFill`) is outlined as `bars()` outlines a hollow bar
+        // (`Series::empty_point_line`).
         let filled = s.fills(i);
-        if filled {
-            fill(out, segs, c.point_colour(0, i));
+        let line = if filled {
+            fill(out, segs.clone(), c.point_colour(0, i));
+            None
         } else if s.hidden_point(i) {
-            if let Some((col, w)) = s.hidden_point_line(i) {
-                stroke(out, segs, col, w);
-            }
+            s.hidden_point_line(i)
         } else {
-            let own = s.outlines.get(i).copied().flatten();
-            if let Some(col) = own.or_else(|| (s.line && s.line_w.is_some()).then(|| c.point_colour(0, i))) {
-                stroke(out, segs, col, s.line_w.unwrap_or(POINT_LINE_W));
-            }
+            s.empty_point_line(i, || c.point_colour(0, i))
+        };
+        if let Some((col, w)) = line {
+            stroke(out, segs, col, w);
         }
         if let Some(text) = label_of(s, i) {
             // Halfway across the ring (pie: two thirds out from the centre). On an empty slice

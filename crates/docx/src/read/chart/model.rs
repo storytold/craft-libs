@@ -162,6 +162,10 @@ pub(super) struct PointFmt {
     pub(super) line: Option<Rgb>,
     /// The width of that line in points (`c:spPr/a:ln/@w`), when the point gives one.
     pub(super) line_w: Option<f32>,
+    /// Whether the point has an `a:ln` of its own, and whether that turns its line off
+    /// (`a:ln/a:noFill`). Either way it replaces the series line.
+    pub(super) own_ln: bool,
+    pub(super) ln_off: bool,
     pub(super) marker: Option<Rgb>,
 }
 
@@ -241,6 +245,29 @@ impl Series {
     pub(super) fn hidden_point_line(&self, i: usize) -> Option<(Rgb, f32)> {
         let p = self.points.get(i).filter(|p| p.no_fill && p.fill.is_none())?;
         Some((p.line?, p.line_w.or(self.line_w).unwrap_or(POINT_LINE_W)))
+    }
+
+    /// The outline of point `i` when it is empty but not hidden by its own `a:noFill` (a bar or
+    /// slice in a series with `a:noFill`), as `(colour, width)`. The point's own `a:ln` replaces
+    /// the series': a line turned off (`a:noFill`) draws nothing; a line without a colour takes
+    /// `auto` (the varied accent), but only when the point or the series gives a width, as no
+    /// `a:ln` at all draws nothing. The width is the point's, else the series', else
+    /// [`POINT_LINE_W`].
+    pub(super) fn empty_point_line(&self, i: usize, auto: impl FnOnce() -> Rgb) -> Option<(Rgb, f32)> {
+        let own = self.points.get(i).filter(|p| p.own_ln);
+        if own.is_some_and(|p| p.ln_off) || (own.is_none() && !self.line) {
+            return None;
+        }
+        let point_w = own.and_then(|p| p.line_w);
+        let colour = match own {
+            Some(p) => p.line,
+            None => self.outlines.get(i).copied().flatten(),
+        };
+        let w = point_w.or(self.line_w);
+        match colour {
+            Some(col) => Some((col, w.unwrap_or(POINT_LINE_W))),
+            None => w.map(|w| (auto(), w)),
+        }
     }
 
     /// Whether point `i` is hidden by its own `a:noFill`.
