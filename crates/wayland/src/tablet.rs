@@ -194,7 +194,8 @@ pub enum Cursor {
     Default,
     /// No cursor (the app draws its own, a brush outline for example).
     Hidden,
-    /// A cursor shape from `wp_cursor_shape_v1`.
+    /// A cursor shape from `wp_cursor_shape_v1`. A shape newer than the version the reader binds (version 1, so
+    /// `DndAsk` and `AllResize`) shows as the default arrow.
     Shape(Shape),
 }
 
@@ -226,7 +227,7 @@ impl Cursors {
             }
             match (wanted, &t.shape) {
                 (Cursor::Default, Some(device)) => device.set_shape(serial, Shape::Default),
-                (Cursor::Shape(shape), Some(device)) => device.set_shape(serial, shape),
+                (Cursor::Shape(shape), Some(device)) => device.set_shape(serial, shape_at(shape, device.version())),
                 (Cursor::Hidden, Some(_)) => t.tool.set_cursor(serial, None, 0, 0),
                 // Without the cursor-shape protocol a hidden cursor could not be shown again, so none is hidden: the
                 // compositor keeps its default cursor.
@@ -235,6 +236,20 @@ impl Cursors {
             t.shown = Some(wanted);
         }
     }
+}
+
+/// The values of the shapes `wp_cursor_shape_device_v1` version 1 offers, `default` (1) to `zoom_out` (34).
+const SHAPES_V1: std::ops::RangeInclusive<u32> = 1..=34;
+
+/// `shape` if a cursor-shape device of `version` offers it, else the default arrow, which every version offers. Version
+/// 2 adds `dnd_ask` and `all_resize`; a shape the bindings know from a later version is not sent to a device that may
+/// not know it, since an unknown shape is a protocol error that ends the connection.
+fn shape_at(shape: Shape, version: u32) -> Shape {
+    let offered = match shape {
+        Shape::DndAsk | Shape::AllResize => version >= 2,
+        _ => SHAPES_V1.contains(&u32::from(shape)),
+    };
+    if offered { shape } else { Shape::Default }
 }
 
 /// A running tablet reader. Dropping it stops the reader thread and waits for it to end.
@@ -1039,14 +1054,23 @@ mod tests {
             fn request(
                 state: &mut Self,
                 _: &Client,
-                _: &WpCursorShapeDeviceV1,
+                device: &WpCursorShapeDeviceV1,
                 request: wp_cursor_shape_device_v1::Request,
                 _: &(),
                 _: &DisplayHandle,
                 _: &mut DataInit<'_, Self>,
             ) {
                 if let wp_cursor_shape_device_v1::Request::SetShape { shape: wayland_server::WEnum::Value(shape), .. } = request {
-                    state.cursors.lock().unwrap_or_else(PoisonError::into_inner).push(format!("{shape:?}"));
+                    // Version 2 added `dnd_ask` and `all_resize`: a real compositor ends the connection when an older
+                    // device gets one, so they are recorded as such.
+                    use wp_cursor_shape_device_v1::Shape;
+                    let since_v2 = matches!(shape, Shape::DndAsk | Shape::AllResize);
+                    let seen = if since_v2 && wayland_server::Resource::version(device) < 2 {
+                        format!("{shape:?}, not in version {}", wayland_server::Resource::version(device))
+                    } else {
+                        format!("{shape:?}")
+                    };
+                    state.cursors.lock().unwrap_or_else(PoisonError::into_inner).push(seen);
                 }
             }
         }
@@ -1308,6 +1332,17 @@ mod tests {
         let _ = compositor.join();
     }
 
+    #[test]
+    fn a_shape_newer_than_the_device_falls_back_to_the_arrow() {
+        for shape in [Shape::DndAsk, Shape::AllResize] {
+            assert_eq!(shape_at(shape, 1), Shape::Default, "{shape:?}");
+            assert_eq!(shape_at(shape, 2), shape, "{shape:?}");
+        }
+        for shape in [Shape::Default, Shape::Crosshair, Shape::ZoomOut] {
+            assert_eq!(shape_at(shape, 1), shape, "{shape:?}");
+        }
+    }
+
     /// The arrow at proximity in, then the cursors the app asks for, each sent once.
     #[test]
     fn set_cursor_reaches_a_tool_over_the_window() {
@@ -1343,6 +1378,11 @@ mod tests {
         tablet.set_cursor(Cursor::Shape(Shape::Crosshair));
         tablet.set_cursor(Cursor::Hidden);
         assert_eq!(wait_for(3), ["Default", "Crosshair", "hidden"], "each change once");
+        // The compositor's device is version 1: the version 2 shapes show as the arrow.
+        tablet.set_cursor(Cursor::Shape(Shape::DndAsk));
+        tablet.set_cursor(Cursor::Shape(Shape::AllResize));
+        tablet.set_cursor(Cursor::Shape(Shape::Crosshair));
+        assert_eq!(wait_for(6), ["Default", "Crosshair", "hidden", "Default", "Default", "Crosshair"]);
         drop(tablet);
         stop_server.store(true, Ordering::SeqCst);
         let _ = compositor.join();
