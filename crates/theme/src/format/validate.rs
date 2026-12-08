@@ -38,6 +38,7 @@ impl ThemeDef {
             }
         });
         c.references(self);
+        c.resolved_opaque(self);
         if c.errors.is_empty() { Ok(()) } else { Err(FormatErrors(c.errors)) }
     }
 
@@ -127,6 +128,25 @@ impl Check {
         for (&token, colour) in &pins.colors {
             if token.is_opaque_surface() && colour.a() < 255 {
                 self.at(token.path(), |c| c.fail(ErrorKind::NotOpaque));
+            }
+        }
+    }
+
+    /// Reports a resolved opaque surface that is translucent through a reference, at its path.
+    fn resolved_opaque(&mut self, t: &ThemeDef) {
+        let apps = std::iter::once(None).chain(t.apps.keys().map(Some));
+        for app in apps {
+            for mode in [Mode::Light, Mode::Dark] {
+                if t.variants.mode_for(mode) != mode { continue; }
+                for contrast in [Contrast::Standard, Contrast::High] {
+                    let appearance = Appearance { mode, contrast, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
+                    let resolved = resolve::resolve(t, appearance, app);
+                    for &token in ColorToken::ALL {
+                        if token.is_opaque_surface() && resolved.tokens.color.get(token).a() < 255 {
+                            self.at(token.path(), |c| c.fail(ErrorKind::NotOpaque));
+                        }
+                    }
+                }
             }
         }
     }

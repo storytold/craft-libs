@@ -35,7 +35,7 @@ pub enum WellFill {
     Mixed,
     /// The mixed mark as a question mark in `text.muted`: the values differ.
     Question,
-    /// The No Color diagonal in `line.swatch_none`.
+    /// The No Color fill in `surface.swatch_none` and its diagonal in `line.swatch_none`.
     None,
     /// The sunken well with no mark: the base of a swatch icon.
     Empty,
@@ -777,7 +777,7 @@ impl<'a> Draw<'a> {
 
     /// Paints the well of a colour swatch over `well` with corners `radius`: the colour, over a checkerboard where it is
     /// translucent; else the empty well in `surface.sunken`, with a `text.muted` dash for `Mixed` or question mark for
-    /// `Question`, a `line.swatch_none` diagonal from the bottom start to the top end for `None`, and nothing for `Empty`. An `Option<Srgba>` is a
+    /// `Question`, the `surface.swatch_none` fill and a `line.swatch_none` diagonal from the bottom start to the top end for `None`, and nothing for `Empty`. An `Option<Srgba>` is a
     /// colour or, for `None` (no colour of its own, or a mixed one), the dash. `Swatch`, swatch icons and the paint
     /// chip paint their wells with it and add their own edges.
     pub fn swatch_well(&self, well: Rect, radius: CornerRadius, fill: impl Into<WellFill>) {

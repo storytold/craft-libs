@@ -403,8 +403,9 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
 /// room of its [`popup_mark`](Self::popup_mark) after it.
 ///
 /// - Look: a solid paint fills the chip over the checkerboard (alpha shows); a gradient is a
-///   start-to-end ramp through its stops; No Color is white with a red diagonal from bottom start
-///   to top end; a pattern tiles its texture at 1:1; a picture is stretched.
+///   start-to-end ramp through its stops; No Color is `surface.swatch_none` (white by default) with a
+///   `line.swatch_none` diagonal (red by default) from bottom start to top end; a pattern tiles its
+///   texture at 1:1; a picture is stretched.
 /// - Click, Enter or Space opens a popover under the chip: a segmented No Color / Solid / Gradient / Pattern /
 ///   Picture switch (No Color unless [`none_allowed`](Self::none_allowed) is off; Gradient, Pattern and Picture only
 ///   when the host gave their editor), then the Compact `ColorPicker` (Solid, with the screen eyedropper) or the
