@@ -116,19 +116,23 @@ fn is_cp1256_arabic(b: u8) -> bool {
 }
 
 /// Korean CP949 (EUC-KR/UHC, the default of Korean Windows and public-data CSVs) when every byte
-/// pair is valid CP949 and at least 90% of the non-ASCII characters are Hangul. Western and Arabic
-/// single-byte text almost always leaves an invalid pair or decodes to Hanja, so it falls through.
+/// pair is valid CP949, at least 90% of the non-ASCII characters are Hangul and some two of them are
+/// adjacent. A Western accent pair can read as a lone syllable (`AÇÃO` as `A플O`) however often it
+/// repeats, while Korean words are mostly longer than one syllable.
 fn decode_cp949(bytes: &[u8]) -> Option<String> {
     let text = encoding_rs::EUC_KR.decode_without_bom_handling_and_without_replacement(bytes)?;
-    let (mut hangul, mut other) = (0usize, 0usize);
-    for c in text.chars().filter(|c| !c.is_ascii()) {
-        if matches!(c, '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}') {
+    let (mut hangul, mut other, mut adjacent, mut previous) = (0usize, 0usize, false, false);
+    for c in text.chars() {
+        let current = matches!(c, '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}');
+        adjacent |= previous && current;
+        previous = current;
+        if current {
             hangul += 1;
-        } else {
+        } else if !c.is_ascii() {
             other += 1;
         }
     }
-    (hangul >= 2 && hangul >= other * 9).then(|| text.into_owned())
+    (adjacent && hangul >= other * 9).then(|| text.into_owned())
 }
 
 /// Decodes the bytes of a text file with BOM-aware UTF-8 and UTF-16 handling. Without a BOM, valid UTF-8 is kept.
@@ -198,12 +202,14 @@ mod tests {
     fn korean_cp949_csv_reads_as_hangul() {
         // "연번,시설명,구분\n1,갯골근린공원,체육광장\n" as saved by Korean Excel (CP949).
         let cp949 = [
-            0xBF, 0xAC, 0xB9, 0xF8, b',', 0xBD, 0xC3, 0xBC, 0xB3, 0xB8, 0xED, b',', 0xB1, 0xB8, 0xBA, 0xD0, b'\n', b'1', b',', 0xB0, 0xB9,
-            0xB0, 0xF1, 0xB1, 0xD9, 0xB8, 0xB0, 0xB0, 0xF8, 0xBF, 0xF8, b',', 0xC3, 0xBC, 0xC0, 0xB0, 0xB1, 0xA4, 0xC0, 0xE5, b'\n',
+            0xBF, 0xAC, 0xB9, 0xF8, b',', 0xBD, 0xC3, 0xBC, 0xB3, 0xB8, 0xED, b',', 0xB1, 0xB8, 0xBA, 0xD0, b'\n', b'1', b',', 0xB0, 0xB9, 0xB0,
+            0xF1, 0xB1, 0xD9, 0xB8, 0xB0, 0xB0, 0xF8, 0xBF, 0xF8, b',', 0xC3, 0xBC, 0xC0, 0xB0, 0xB1, 0xA4, 0xC0, 0xE5, b'\n',
         ];
         assert_eq!(decode_text(&cp949), "연번,시설명,구분\n1,갯골근린공원,체육광장\n");
-        // A single Hangul-looking pair in Western text is not enough evidence.
-        assert_eq!(decode_text(&[b'A', 0xC7, 0xC3, b'O']), "AÇÃO");
+        // Lone Hangul-looking pairs in Western text are not evidence, however many there are.
+        assert_eq!(decode_text(b"A\xC7\xC3O\nA\xC7\xC3O\n"), "AÇÃO\nAÇÃO\n");
+        // ASCII backslash and tilde stay themselves beside Hangul.
+        assert_eq!(decode_text(b"\xBF\xAC\xB9\xF8,C:\\a,1~2"), "연번,C:\\a,1~2");
     }
 
     #[test]
