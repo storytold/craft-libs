@@ -147,6 +147,42 @@ impl AppId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The app's display name when it is a suite app, else its id.
+    pub fn display_name(&self) -> String {
+        suite_app_name(self).map_or_else(|| self.0.to_string(), str::to_owned)
+    }
+}
+
+/// The suite's apps: the public Craft apps that have or will have a framework UI, as `(id, display name)`. The one
+/// list every app picker, scope list and app-icon list reads.
+pub const SUITE_APPS: [(&str, &str); 16] = [
+    ("photocraft", "PhotoCraft"),
+    ("filmcraft", "FilmCraft"),
+    ("pdfcraft", "PDFCraft"),
+    ("deckcraft", "DeckCraft"),
+    ("lightcraft", "LightCraft"),
+    ("materialcraft", "MaterialCraft"),
+    ("vectorcraft", "VectorCraft"),
+    ("wordcraft", "WordCraft"),
+    ("designcraft", "DesignCraft"),
+    ("cadcraft", "CADCraft"),
+    ("effectcraft", "EffectCraft"),
+    ("figcraft", "FigCraft"),
+    ("gridcraft", "GridCraft"),
+    ("soundcraft", "SoundCraft"),
+    ("texturecraft", "TextureCraft"),
+    ("themecraft", "ThemeCraft"),
+];
+
+/// The suite's apps with their display names, in [`SUITE_APPS`] order.
+pub fn suite_apps() -> Vec<(AppId, &'static str)> {
+    SUITE_APPS.iter().map(|(id, name)| (AppId::parse(id).expect("a suite app id is well formed"), *name)).collect()
+}
+
+/// The display name of the suite app `id`, if it is one.
+pub fn suite_app_name(id: &AppId) -> Option<&'static str> {
+    SUITE_APPS.iter().find(|(app, _)| *app == id.as_str()).map(|(_, name)| *name)
 }
 
 impl fmt::Debug for AppId {
@@ -277,6 +313,14 @@ impl<'de> serde::Deserialize<'de> for AppId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suite_apps_parse_and_are_unique() {
+        let apps = suite_apps();
+        let ids: std::collections::BTreeSet<_> = apps.iter().map(|(id, _)| id.clone()).collect();
+        assert_eq!(ids.len(), SUITE_APPS.len());
+        assert_eq!(suite_app_name(&AppId::parse("pdfcraft").unwrap()), Some("PDFCraft"));
+    }
 
     #[test]
     fn windows_device_names_are_refused_for_user_ids() {

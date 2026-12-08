@@ -447,10 +447,15 @@ struct CommandsKey<'a> {
 /// The app the gallery runs as, which the App icons panel lists with the icon the app ships.
 fn running_app(host: &Host) -> Vec<SuiteApp> {
     let shipped = host.app_icon().and_then(AppIconArt::of_source).map(Arc::new);
+    let mut apps = SuiteApp::suite();
     match AppId::parse(&host.app().id) {
-        Ok(id) => vec![SuiteApp::new(id, host.app().name, shipped)],
-        Err(_) => Vec::new(),
+        Ok(id) => match apps.iter_mut().find(|app| app.id == id) {
+            Some(app) => app.shipped = shipped,
+            None => apps.push(SuiteApp::new(id, host.app().name, shipped)),
+        },
+        Err(_) => {}
     }
+    apps
 }
 
 /// The host the gallery's stories and theme workspace use, before its file service is chosen.

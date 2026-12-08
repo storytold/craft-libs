@@ -265,6 +265,11 @@ impl SuiteApp {
     pub fn new(id: AppId, name: impl Into<String>, shipped: Option<Arc<AppIconArt>>) -> Self {
         SuiteApp { id, name: name.into(), shipped }
     }
+
+    /// Every app of the suite ([`craft_theme::suite_apps`]), shipping no icon.
+    pub fn suite() -> Vec<SuiteApp> {
+        craft_theme::suite_apps().into_iter().map(|(id, name)| SuiteApp::new(id, name, None)).collect()
+    }
 }
 
 impl ThemeWorkspace {

@@ -521,8 +521,11 @@ Issues row's Show outlines the places of its pair.
 
 An edit writes to the scope (`Scope`: an app or all apps, and standard or high contrast). All Apps writes the theme's
 values, which every app shows; one app writes that app's section. Theme › Scope picks it, Theme › Remove App Values
-deletes the section's values, and Theme › Use in All Apps puts the theme in the suite's light and dark slots by its
-variants (agents: `themeWorkspace.use {theme, app?, mode?}`, which also writes one app's own choice or one mode). The mode link (`ModeLink`, the sun and moon icons joined) makes an edit write every mode or only the mode shown. Theme › Variants sets Light
+deletes the section's values. Scope lists every suite app (`craft_theme::suite_apps`, the one list the Scope menu, Use in and the App icons panel read), whether or not the theme has a section for it; the first edit under an app adds its section. Theme › Use in ▸ All Apps, or one app, makes the shown theme the choice of all apps or of that app, for every mode the theme has: All Apps writes the suite's light and dark slots and clears the same slots from each app's own choice; an app writes only that app's entry in `selection.json`. Built-in themes work the same, so a user can go back to one. The Library rows offer the same menu from their More button. Use in turns Show in apps on for a library theme. Agents: `themeWorkspace.use {theme, app?, mode?}`, which also writes one mode.
+
+**Show in apps.** Each library theme has a Show in apps / Hide in apps state (`shown` in `selection.json`), set with the eye icon on its Library row. Only shown themes, and the themes in use, appear in the apps' Appearance menus and pages; built-ins are always shown. A copy starts hidden. Hiding or deleting a theme that the suite or an app uses is refused with the store's reason, shown under the row. A row also lists who uses the theme (All, an app's name, or a count).
+
+The mode link (`ModeLink`, the sun and moon icons joined) makes an edit write every mode or only the mode shown. Theme › Variants sets Light
 and Dark, Light Only or Dark Only.
 
 ### Issues and Fix Contrast

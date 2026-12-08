@@ -47,7 +47,7 @@ fn a_replaced_app_icon_shows_in_the_preview_while_the_root_keeps_the_library_set
     settings_store.set(settings);
     let suite = SuiteClient::new(SuiteWatch::inline(store, || {}));
     let files = Arc::new(ScriptedFiles::answering([Picked::Contents(vec![("square.svg".to_owned(), SQUARE.as_bytes().to_vec())])]));
-    let host = Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).files(files.clone()).build();
+    let host = Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: "0" }).files(files.clone()).build();
     let gallery = Rc::new(RefCell::new(Gallery::with_host(Catalog::linked(), Persisted::new(settings_store, &report), suite, Arc::new(host))));
     let mut fixture = app_fixture(Rc::clone(&gallery));
     fixture.room(egui::vec2(1400.0, 900.0)).settle();
@@ -56,22 +56,23 @@ fn a_replaced_app_icon_shows_in_the_preview_while_the_root_keeps_the_library_set
         let item = crate::menus::menu_item(&fixture, name);
         fixture.click(&item).settle();
     }
-    assert!(says(&fixture, "Trial (shipped)"), "the running app shows the icon it ships");
+    assert!(says(&fixture, "FilmCraft"), "the App icons panel lists the suite apps, not only the running one");
+    assert!(says(&fixture, "PhotoCraft (shipped)"), "the running app shows the icon it ships");
 
     // The app's source cell picks its icon; the Inspector then shows it with Replace….
-    let cell = fixture.by_label("Trial").expect("the running app's source cell");
+    let cell = fixture.by_label("PhotoCraft").expect("the running app's source cell");
     fixture.access(AccessActionKind::ScrollIntoView, &cell).settle();
-    let cell = fixture.by_label("Trial").expect("the running app's source cell");
+    let cell = fixture.by_label("PhotoCraft").expect("the running app's source cell");
     fixture.click(&cell).settle();
     let replace = fixture.by_label("Replace…").expect("Replace… in the Inspector on the picked app");
     fixture.access(AccessActionKind::ScrollIntoView, &replace).settle();
     let replace = fixture.by_label("Replace…").expect("Replace… in the Inspector on the picked app");
     fixture.click(&replace).settle();
     assert_eq!(files.requests().len(), 1, "Replace… asked for a file");
-    assert!(says(&fixture, "Trial (replaced)"), "the preview follows the replace");
+    assert!(says(&fixture, "PhotoCraft (replaced)"), "the preview follows the replace");
     let library = Arc::clone(gallery.borrow().viewer().env.loaded_app_icon_sets());
     let aurora = library.get(&AppIconSetId::parse_user("aurora").unwrap()).expect("the library's set");
-    assert!(aurora.get("trial").is_none(), "the root keeps the library's set without the draft's icon");
+    assert!(aurora.get("photocraft").is_none(), "the root keeps the library's set without the draft's icon");
 
     // Animations of the clicks end before the frames are idle.
     for _ in 0..30 {

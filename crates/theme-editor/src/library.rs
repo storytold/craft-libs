@@ -1,6 +1,7 @@
 //! The Library panel: three tiles (Themes, Icon sets, App-icon sets) to drill into, each level listing its files with
-//! what each can do (Open, Use in All Apps, Delete), the library's file problems, and the notices of a suite choice
-//! another app blocked. A theme shows the thumbnail of its two modes, its base and a mark for the suite's choice.
+//! what each can do (Open, Use in, Show in apps, Delete), the library's file problems, and the notices of a suite choice
+//! another app blocked. A theme shows the thumbnail of its two modes, its base, who uses it and whether the apps list
+//! it; the built-in themes are read-only rows (Open, Use in) before the library's.
 //!
 //! The panel reads a [`LibraryState`] the host keeps current and sends [`LibraryAction`]s out. The host's
 //! [`LibraryHost`] runs them on the suite client: Delete asks for confirmation on the window's dialog host, then sends
@@ -12,7 +13,7 @@ use crate::listing::{ThemeList, ThemeOrigin};
 use crate::thumbnail::{Specimen, Specimens};
 use craft_behavior::{IconId, keyed};
 use craft_theme::code::base_code;
-use craft_theme::{AppIconSetId, IconPackId, SuiteChoice, ThemeId, Variants};
+use craft_theme::{AppIconSetId, AppId, IconPackId, ThemeId};
 use craft_theme_store::{AppIconsEntry, FileId, Op, PackEntry, Scope, SelectionChange, Snapshot, StoreError, SuiteClient};
 use craft_ui::bars::BreadcrumbBar;
 use craft_ui::buttons::{Button, IconButton};
@@ -24,6 +25,7 @@ use craft_ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, Prompt, 
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow, RowEvent, ThumbSize, TrailingFace, TrailingPart};
+use craft_ui::menu::Menu;
 use craft_ui::runtime::commands::{FireSource, fire};
 use craft_ui::sections::{DialogRole, FooterButton, Section};
 use craft_ui::style::TypeRole;
@@ -37,8 +39,10 @@ use std::sync::Arc;
 pub enum LibraryAction {
     /// Open the library theme for editing.
     Open(ThemeId),
-    /// Make the theme the suite's choice for the modes it has.
-    Use(ThemeId),
+    /// Make the theme the choice of all apps or of one app (`scope`), for the modes it has.
+    Use(ThemeId, Scope),
+    /// Show the library theme in the apps' Appearance menus, or hide it there.
+    ShowInApps(ThemeId, bool),
     /// Delete the library file, after a confirmation.
     Delete(FileId),
     /// Send the change another app's choice blocked again.
@@ -54,8 +58,6 @@ pub enum LibraryAction {
 pub struct LibraryState {
     #[plain_data(assume = "a snapshot never changes; a new one replaces it")]
     snapshot: Option<Arc<Snapshot>>,
-    #[plain_data(assume = "a value type of plain fields")]
-    shown: SuiteChoice,
     #[plain_data(assume = "ids and text")]
     refused: Vec<(FileId, String)>,
     conflict: bool,
@@ -74,6 +76,12 @@ struct ThemeRow {
     /// The code of the theme's base (`⊂ artcraft`).
     base: Option<String>,
     specimen: Option<Arc<Specimen>>,
+    /// A built-in theme: read-only, always shown in apps.
+    builtin: bool,
+    /// The apps list the theme in their Appearance menus.
+    in_apps: bool,
+    /// Who uses the theme: all apps, or the apps with their own choice of it.
+    used_by: Vec<Scope>,
 }
 
 /// Which level of the Library the panel shows.
@@ -169,8 +177,8 @@ struct Item {
 }
 
 const OPEN: TrailingPart = TrailingPart::new(0);
-const USE: TrailingPart = TrailingPart::new(1);
 const DELETE: TrailingPart = TrailingPart::new(2);
+const SHOW: TrailingPart = TrailingPart::new(1);
 
 fn packs_of(snapshot: &Snapshot) -> Vec<Item> {
     snapshot
@@ -198,16 +206,21 @@ fn sets_of(snapshot: &Snapshot) -> Vec<Item> {
         .collect()
 }
 
-/// The marks of the modes the suite takes `id` for.
-fn suite_marks(shown: &SuiteChoice, id: &ThemeId) -> Vec<Mark> {
-    let mut marks = Vec::new();
-    if shown.theme_light.as_ref() == Some(id) {
-        marks.push(Mark::Light);
-    }
-    if shown.theme_dark.as_ref() == Some(id) {
-        marks.push(Mark::Dark);
-    }
-    marks
+/// The words of who uses a theme: `All`, the app's name, or a count; the tooltip names them all.
+fn used_by_words(users: &[Scope]) -> (String, String) {
+    let name = |scope: &Scope| match scope {
+        Scope::Suite => "All apps".to_owned(),
+        Scope::App(app) => app.display_name(),
+    };
+    let all = users.iter().map(name).collect::<Vec<_>>().join(", ");
+    let apps = users.iter().filter(|scope| matches!(scope, Scope::App(_))).count();
+    let short = match (users.contains(&Scope::Suite), apps) {
+        (true, 0) => "All".to_owned(),
+        (true, count) => format!("All +{count}"),
+        (false, 1) => users.iter().map(name).next().unwrap_or_default(),
+        (false, count) => format!("{count} apps"),
+    };
+    (short, format!("Used by {all}"))
 }
 
 /// The panel's body: the notices, then the tiles or the level drilled into, scrolling vertically.
@@ -282,49 +295,74 @@ fn themes(ui: &mut Ui, state: &LibraryState, actions: &mut Outbox<'_, LibraryAct
     }
     let rows: Vec<u64> = (0..state.themes.len() as u64).collect();
     let source = keyed(&rows, |at: &u64| *at);
-    let events = List::<u64>::new("Themes")
-        .natural_height(true)
-        .select(SelectMode::None)
-        .activate(ActivateOn::Click)
-        .show_items(ui, &source, &mut |key, _| {
+    let out = List::<u64>::new("Themes").natural_height(true).select(SelectMode::None).activate(ActivateOn::Click).row_menu().show_items(
+        ui,
+        &source,
+        &mut |key, _| {
             let theme = &state.themes[*key as usize];
-            let marks = suite_marks(&state.shown, &theme.id);
             let mut based = theme.base.iter().flat_map(|base| [Coded::new([Mark::Base], base.clone())]).collect::<Vec<_>>();
-            based.push(Coded::new(marks, ""));
+            based.push(Coded::new([], ""));
             let specimen = theme.specimen.clone();
-            let row = ListRow::new(theme.name.clone())
-                .thumb(ThumbSize::Medium, move |cx, rect| {
-                    if let Some(specimen) = &specimen {
-                        specimen.paint(cx, rect);
-                    }
-                })
-                .trailing_part(OPEN, TrailingFace::Icon(IconId::new("open").into()), format!("Open {}", theme.name))
-                .trailing_part(USE, TrailingFace::Strong("Use".into()), format!("Use {} in All Apps", theme.name))
-                .trailing_part(DELETE, TrailingFace::Icon(IconId::new("trash").into()), format!("Delete {}", theme.name));
+            let row = ListRow::new(theme.name.clone()).thumb(ThumbSize::Medium, move |cx, rect| {
+                if let Some(specimen) = &specimen {
+                    specimen.paint(cx, rect);
+                }
+            });
+            let row = row.trailing_part(OPEN, TrailingFace::Icon(IconId::new("open").into()), format!("Open {}", theme.name));
+            let row = match theme.builtin {
+                true => row.trailing_icon(IconId::new("lock"), "Built-in"),
+                false => {
+                    let (icon, tip) = match theme.in_apps {
+                        true => ("eye", format!("Hide {} in apps", theme.name)),
+                        false => ("eye_off", format!("Show {} in apps", theme.name)),
+                    };
+                    row.trailing_part(SHOW, TrailingFace::Icon(IconId::new(icon).into()), tip).trailing_part(
+                        DELETE,
+                        TrailingFace::Icon(IconId::new("trash").into()),
+                        format!("Delete {}", theme.name),
+                    )
+                }
+            };
+            let row = match theme.used_by.is_empty() {
+                true => row,
+                false => {
+                    let (words, tip) = used_by_words(&theme.used_by);
+                    row.trailing_named(words, tip)
+                }
+            };
             let row = based.iter().fold(row, |row, coded| match coded.text.is_empty() {
                 true => coded.on_row(row),
                 false => coded.on_row(row).trailing_named(coded.text.clone(), "base"),
             });
             below_refusal(row, state, &FileId::Theme(theme.id.clone()))
-        })
-        .events;
-    for event in events {
+        },
+    );
+    for event in &out.events {
         match event {
-            CollectionEvent::Activate(key) => actions.send(LibraryAction::Open(state.themes[key as usize].id.clone())),
+            CollectionEvent::Activate(key) => actions.send(LibraryAction::Open(state.themes[*key as usize].id.clone())),
             CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) => {
-                let id = state.themes[key as usize].id.clone();
-                match part {
-                    OPEN => actions.send(LibraryAction::Open(id)),
-                    USE => {
-                        let _ = fire(ui.ctx(), WorkspaceCommands::use_in_all_apps(&id), FireSource::Pointer);
-                    }
+                let theme = &state.themes[*key as usize];
+                match *part {
+                    OPEN => actions.send(LibraryAction::Open(theme.id.clone())),
+                    SHOW => actions.send(LibraryAction::ShowInApps(theme.id.clone(), !theme.in_apps)),
                     DELETE => {
-                        let _ = fire(ui.ctx(), WorkspaceCommands::delete_from_library(&id), FireSource::Pointer);
+                        let _ = fire(ui.ctx(), WorkspaceCommands::delete_from_library(&theme.id), FireSource::Pointer);
                     }
                     _ => {}
                 }
             }
             _ => {}
+        }
+    }
+    if let Some(request) = &out.menu {
+        let theme = &state.themes[request.key as usize];
+        let apps = craft_theme::suite_apps();
+        let entries: Vec<Entry<Option<AppId>>> = [Entry::heading("Use in"), Entry::new(None, "All Apps")]
+            .into_iter()
+            .chain(apps.iter().map(|(id, name)| Entry::new(Some(id.clone()), *name)))
+            .collect();
+        if let Some(app) = Menu::context("Use in", &out.response).pick(ui, &entries).picked {
+            let _ = fire(ui.ctx(), WorkspaceCommands::use_in(Some(&theme.id), app.as_ref()), FireSource::Pointer);
         }
     }
 }
@@ -481,6 +519,8 @@ pub struct LibraryHost {
     asked: Option<DeleteDialog>,
     /// Delete requests in flight, by request.
     deleting: BTreeMap<u64, FileId>,
+    /// Show in apps requests in flight, by request.
+    showing: BTreeMap<u64, FileId>,
     refused: Vec<(FileId, String)>,
 }
 
@@ -494,18 +534,20 @@ impl LibraryHost {
     pub fn run(&mut self, action: LibraryAction, client: &mut SuiteClient, unsaved: &dyn Fn(&ThemeId) -> Unsaved) -> Option<ThemeId> {
         match action {
             LibraryAction::Open(id) => return Some(id),
-            LibraryAction::Use(id) => {
-                let variants = client.snapshot().index.iter().find(|entry| entry.id == id).map(|entry| entry.theme.variants);
-                let light = SelectionChange::theme_light(id.clone());
-                let dark = SelectionChange::theme_dark(id);
-                client.change(
-                    Scope::Suite,
-                    match variants {
-                        Some(Variants::LightOnly) => light,
-                        Some(Variants::DarkOnly) => dark,
-                        _ => light.then(dark),
-                    },
-                );
+            LibraryAction::Use(id, scope) => {
+                let variants = craft_theme::builtins()
+                    .iter()
+                    .find(|theme| theme.id == id)
+                    .map(|theme| theme.variants)
+                    .or_else(|| client.snapshot().index.iter().find(|entry| entry.id == id).map(|entry| entry.theme.variants));
+                if let Some(variants) = variants {
+                    client.change(scope, SelectionChange::use_theme(id, variants));
+                }
+            }
+            LibraryAction::ShowInApps(id, shown) => {
+                let request = client.show_in_apps(id.clone(), shown);
+                self.refused.retain(|(held, _)| *held != FileId::Theme(id.clone()));
+                self.showing.insert(request, FileId::Theme(id));
             }
             LibraryAction::Delete(id) => {
                 let name = name_of(client.snapshot(), &id);
@@ -568,6 +610,15 @@ impl LibraryHost {
             }
             landed.push((id, result.as_ref().map(|_| ()).map_err(Clone::clone)));
         }
+        let requests: Vec<u64> = self.showing.keys().copied().collect();
+        for request in requests {
+            let Some(result) = snapshot.result(request) else { continue };
+            let Some(id) = self.showing.remove(&request) else { continue };
+            self.refused.retain(|(held, _)| *held != id);
+            if let Err(error) = result {
+                self.refused.push((id, refusal_words(error)));
+            }
+        }
         landed
     }
 
@@ -584,18 +635,24 @@ impl LibraryHost {
         };
         self.refused.retain(|(id, _)| present(id));
         let specimens = Specimens::of_list(list, &state.specimens);
-        let themes = list
-            .iter()
-            .filter(|listed| matches!(listed.origin, ThemeOrigin::Library(_)))
+        let accepted = client.accepted();
+        let in_apps = accepted.shown_in_apps();
+        // The library's themes first, then the read-only built-ins.
+        let library = list.iter().filter(|listed| matches!(listed.origin, ThemeOrigin::Library(_)));
+        let builtins = list.iter().filter(|listed| matches!(listed.origin, ThemeOrigin::Builtin));
+        let themes = library
+            .chain(builtins)
             .map(|listed| ThemeRow {
                 id: listed.id.clone(),
                 name: listed.name.clone(),
                 base: listed.theme.based_on.as_ref().map(|base| base_code(base.id.as_str())),
                 specimen: specimens.get(listed.id.as_str()).cloned(),
+                builtin: matches!(listed.origin, ThemeOrigin::Builtin),
+                in_apps: in_apps.contains(&listed.id),
+                used_by: accepted.users(&listed.id),
             })
             .collect();
         **state = LibraryState {
-            shown: client.shown(&Scope::Suite),
             refused: self.refused.clone(),
             conflict: client.conflict().is_some(),
             failure: client.failure().map(|(_, _, error)| error.to_string()),

@@ -1,5 +1,5 @@
 //! The Library panel over a library folder read by an inline watch: the tiles and the drill-in, a theme's base and
-//! the suite's marks, Open, the delete question with unsaved changes, the store's refusal under the row, and a store
+//! who uses it, Open, the delete question with unsaved changes, the store's refusal under the row, and a store
 //! change reaching the list without a refresh on idle frames.
 
 use craft_theme::{Appearance, Contrast, Mode, Size, TextSize, ThemeId};
@@ -157,11 +157,11 @@ fn the_themes_level_lists_each_theme_with_its_base_and_the_suite_marks_and_back_
 
     panel.click("Themes");
     assert!(panel.says("mine") && panel.says("artcraft") && panel.fixture.by_label("based on").is_some(), "the theme with its base code");
-    assert!(panel.fixture.by_label("light").is_none(), "the suite takes no library theme yet");
+    assert!(!panel.says("All"), "the suite takes no library theme yet");
 
     panel.window.borrow_mut().suite.change(Scope::Suite, SelectionChange::theme_light(id("mine")));
     panel.rescan();
-    assert!(panel.fixture.by_label("light").is_some() && panel.fixture.by_label("dark").is_none(), "the suite's light theme is marked");
+    assert!(panel.says("All"), "the suite's use is shown");
 
     panel.click("Back");
     assert!(!panel.says("artcraft") && panel.says("Icon sets"), "back to the tiles");

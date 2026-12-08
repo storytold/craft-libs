@@ -531,9 +531,11 @@ fn drill_into(fixture: &mut Fixture, title: &str) {
 fn the_library_panel_lists_the_themes_the_pack_and_the_app_icon_set() {
     let tmp = tempfile::tempdir().unwrap();
     let (_gallery, mut fixture) = library_panel(tmp.path());
-    for (level, labels) in
-        [("Themes", &["Open Spare", "Delete Spare"][..]), ("Icon sets", &["Delete rounded"]), ("App-icon sets", &["Delete aurora"])]
-    {
+    for (level, labels) in [
+        ("Themes", &["Open Spare", "Delete Spare", "Show Spare in apps", "Open Studio"][..]),
+        ("Icon sets", &["Delete rounded"]),
+        ("App-icon sets", &["Delete aurora"]),
+    ] {
         drill_into(&mut fixture, level);
         for label in labels {
             reach(&mut fixture, label);
@@ -573,27 +575,93 @@ fn delete_is_confirmed_and_refused_while_the_suite_uses_the_file() {
     assert!(fixture.by_label("Open Spare").is_none());
 }
 
+/// `selection.json` as the store wrote it.
+fn selection(dir: &Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(dir.join("selection.json")).expect("selection.json");
+    serde_json::from_str(&text).unwrap()
+}
+
 /// The suite selection's light and dark themes as `selection.json` holds them.
 fn suite_slots(dir: &Path) -> [Option<String>; 2] {
-    let text = std::fs::read_to_string(dir.join("selection.json")).expect("selection.json");
-    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let value = selection(dir);
     ["light", "dark"].map(|mode| value["suite"]["theme"][mode].as_str().map(str::to_owned))
 }
 
-/// Use in apps sets the suite's slots the theme has modes for.
+/// Picks `app` ("All Apps" or an app's name) from the Use in menu of the row `theme` in the Themes level.
+fn use_in(fixture: &mut Fixture, theme: &str, app: &str) {
+    // The More button shows once the pointer is over its row.
+    let open = reach(fixture, &format!("Open {theme}"));
+    let at = fixture.target(open).unwrap().rect.center();
+    fixture.frame(vec![pointer::moved(egui::pos2(at.x - 120.0, at.y))]).settle();
+    let more = fixture.by_label(&format!("More ({theme})")).unwrap_or_else(|| panic!("the row of {theme} has a More button"));
+    let more = fixture.target(more.node).unwrap();
+    fixture.click(&more).settle();
+    let entry = fixture.by_label(app).unwrap_or_else(|| panic!("the Use in menu lists {app}"));
+    fixture.click(&entry).settle();
+    fixture.settle();
+}
+
+/// Use in All Apps sets the suite's slots the theme has modes for, on a library theme and on a built-in.
 #[trial]
-fn use_in_apps_changes_the_suite_selection_slots_of_the_themes_modes() {
+fn use_in_all_apps_sets_the_slots_of_the_themes_modes_for_library_and_built_in_themes() {
     let tmp = tempfile::tempdir().unwrap();
     let (_gallery, mut fixture) = library_panel(tmp.path());
     drill_into(&mut fixture, "Themes");
-    click_label(&mut fixture, "Use Spare in All Apps");
+    use_in(&mut fixture, "Spare", "All Apps");
+    assert_eq!(suite_slots(tmp.path()), [Some("spare".to_owned()), Some("spare".to_owned())], "both modes");
+    use_in(&mut fixture, "Mine", "All Apps");
+    assert_eq!(suite_slots(tmp.path()), [Some("spare".to_owned()), Some("mine".to_owned())], "a dark-only theme sets the dark slot");
+    use_in(&mut fixture, "Studio", "All Apps");
+    assert_eq!(suite_slots(tmp.path())[1].as_deref(), Some("craft.studio"), "a built-in goes back in all apps");
+}
+
+/// Use in one app writes only that app's entry, and turns the theme's Show in apps on.
+#[trial]
+fn use_in_one_app_writes_only_that_apps_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_gallery, mut fixture) = library_panel(tmp.path());
+    let before = suite_slots(tmp.path());
+    drill_into(&mut fixture, "Themes");
+    use_in(&mut fixture, "Spare", "PhotoCraft");
+    let value = selection(tmp.path());
+    assert_eq!(suite_slots(tmp.path()), before, "the suite is unchanged");
+    assert_eq!(value["apps"]["photocraft"]["theme"]["light"], "spare");
+    assert_eq!(value["apps"]["photocraft"]["theme"]["dark"], "spare");
+    assert_eq!(value["apps"].as_object().map(|apps| apps.len()), Some(1), "no other app has an entry");
+    assert!(value["shown"].as_array().is_some_and(|shown| shown.iter().any(|id| id == "spare")), "Use shows the theme in apps");
+}
+
+/// The Show toggle of a row changes `shown`; hiding a theme an app uses is refused at its row.
+#[trial]
+fn the_show_toggle_changes_shown_and_hiding_a_theme_in_use_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_gallery, mut fixture) = library_panel(tmp.path());
+    let shown =
+        |dir: &Path| selection(dir)["shown"].as_array().map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_owned)).collect::<Vec<_>>());
+    drill_into(&mut fixture, "Themes");
+    click_label(&mut fixture, "Show Spare in apps");
     fixture.settle();
-    let chosen = suite_slots(tmp.path());
-    assert_eq!(chosen, [Some("spare".to_owned()), Some("spare".to_owned())], "both modes");
-    click_label(&mut fixture, "Use Mine in All Apps");
+    assert_eq!(shown(tmp.path()).unwrap_or_default().contains(&"spare".to_owned()), true, "shown");
+    click_label(&mut fixture, "Hide Spare in apps");
     fixture.settle();
-    let chosen = suite_slots(tmp.path());
-    assert_eq!(chosen, [Some("spare".to_owned()), Some("mine".to_owned())], "a dark-only theme sets the dark slot");
+    assert_eq!(shown(tmp.path()).unwrap_or_default().contains(&"spare".to_owned()), false, "hidden again");
+    use_in(&mut fixture, "Spare", "PhotoCraft");
+    click_label(&mut fixture, "Hide Spare in apps");
+    fixture.settle();
+    let reason = craft_theme_store::StoreError::InUse(craft_theme_store::FileId::Theme(ThemeId::parse_user("spare").unwrap())).to_string();
+    reach(&mut fixture, &reason);
+    assert!(shown(tmp.path()).unwrap_or_default().contains(&"spare".to_owned()), "still shown");
+}
+
+/// Scope lists every suite app on a theme with no app sections.
+#[trial]
+fn scope_offers_every_suite_app_on_a_fresh_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (gallery, _fixture) = library_panel(tmp.path());
+    let apps = gallery.borrow().viewer().theme_apps();
+    for (id, _) in craft_theme::suite_apps() {
+        assert!(apps.contains(&id), "{id} is offered");
+    }
 }
 
 /// Open shows the library theme as the document.
