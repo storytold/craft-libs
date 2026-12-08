@@ -548,14 +548,20 @@ impl<'a> Canvas<'a> {
     fn apply_page_key(&self, view: &mut CanvasView, key: PageKey, document: Size, bounds: Option<ViewTarget>) -> bool {
         let before = *view;
         let moved = key.apply(view, document);
+        // End deliberately leaves an already-visible bottom-right corner where it is.
+        if key == PageKey::End && !moved {
+            return false;
+        }
         if matches!(key, PageKey::Start | PageKey::End) {
             // Ordinary Home/End can coincide with an explicit limit placement for a fitting image.
             // Clamp before storing them; the idle clamp cannot recover which command produced that view.
             *view = clamped_scroll_bounds(*view, bounds, &self.navigation);
             return *view != before;
         }
-        if matches!(key, PageKey::Scroll(_)) {
+        if moved && matches!(key, PageKey::Scroll(_)) {
             self.limit_scroll(view);
+            *view = clamped_scroll_bounds(*view, bounds, &self.navigation);
+            return *view != before;
         }
         moved
     }
@@ -671,6 +677,11 @@ impl<'a> Canvas<'a> {
         // press and steps the clock by zero, so it navigates only by its own input. A tool's hand pan is not counted
         // here: it is reported on `ToolHostResponse::pan`.
         let mut navigated = view != at_start;
+        // Active navigation leaves an explicit corner's idle exception, even when its
+        // movement is within the one-point settling tolerance used by at_limit.
+        if navigated {
+            view = clamped_scroll_bounds(view, self.scroll_bounds(cx), &self.navigation);
+        }
         // As its body's scroll owner the canvas shows a control focus arrives at, and applies the page keys a focused
         // control leaves as its own.
         if let Some(by) = cx.take_reveal(area) {
@@ -1295,9 +1306,9 @@ impl ToolPass {
     }
 
     /// `view` as the canvas keeps it: inside the document's scroll bounds with Overscroll off. The tool host passes a
-    /// tool's view through it.
-    pub(crate) fn clamped(&self, view: CanvasView) -> CanvasView {
-        clamped(view, self.scroll_bounds, &self.navigation)
+    /// tool's view through it. An actual pan resumes ordinary bounds rather than retaining a corner jump.
+    pub(crate) fn clamped(&self, view: CanvasView, panned: bool) -> CanvasView {
+        if panned { clamped_scroll_bounds(view, self.scroll_bounds, &self.navigation) } else { clamped(view, self.scroll_bounds, &self.navigation) }
     }
 
     /// Hides the pointer for this pass while it is over the canvas, over every other request, links and the tool's

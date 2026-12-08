@@ -1,12 +1,13 @@
 //! Home and End corner jumps, including the explicit Ctrl/Cmd overscroll endpoints.
 
 use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{CanvasView, Granularity, MoveMods, NavMove};
-use craft_ui::canvas::{Canvas, NavigationOptions, PageKey};
+use craft_behavior::{CancelReason, CanvasView, Granularity, MoveMods, NavMove};
+use craft_ui::canvas::{Canvas, CanvasTool, NavigationOptions, PageKey, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, tool_pass};
 use craft_ui::contract::ShowContainer as _;
+use craft_ui::primitives::Draw;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Rect, pos2, vec2};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const DOCUMENT: Size = Size::new(3000.0, 2000.0);
@@ -79,8 +80,10 @@ fn ctrl_corner_jumps_keep_a_fitting_rotated_image_fully_visible() {
             assert!(corners.iter().all(|corner| initial.rect.contains(initial.to_screen(*corner))), "the whole projected image initially fits");
             fixture.key(Key::Tab, Modifiers::NONE);
             for key in [Key::Home, Key::End] {
+                let before = view.get();
                 fixture.key(key, Modifiers::CTRL | Modifiers::COMMAND).idle(3);
                 let next = view.get();
+                assert_ne!(next.center, before.center, "{key:?} changes the rotated corner placement");
                 for corner in corners {
                     let at = next.to_screen(corner);
                     assert!(
@@ -169,7 +172,7 @@ fn canvas_keeps_ctrl_corner_jumps_across_idle_passes_with_overscroll_on_and_off(
 }
 
 #[trial]
-fn ordinary_home_and_end_restore_a_fitting_image_after_either_ctrl_corner_jump() {
+fn ordinary_home_restores_a_fit_and_end_keeps_a_visible_corner_after_ctrl_jumps() {
     let document = Size::new(40.0, 40.0);
     for limit in [Key::Home, Key::End] {
         for ordinary in [Key::Home, Key::End] {
@@ -192,11 +195,130 @@ fn ordinary_home_and_end_restore_a_fitting_image_after_either_ctrl_corner_jump()
             fixture.idle(3);
             assert_eq!(view.get(), jumped, "idle passes preserve the explicit corner jump");
             fixture.key(ordinary, Modifiers::NONE).idle(3);
-            let centered = view.get();
-            assert_eq!(centered.center, Point::new(20.0, 20.0), "ordinary {ordinary:?} after Ctrl/Cmd {limit:?} restores the fitting-image clamp");
-            assert_eq!(centered.zoom, 1.0);
+            let next = view.get();
+            if ordinary == Key::End && jumped.rect.contains(jumped.to_screen(Point::new(document.width, document.height))) {
+                assert_eq!(next, jumped, "ordinary End preserves the already-visible bottom-right corner");
+            } else {
+                assert_eq!(next.center, Point::new(20.0, 20.0), "ordinary {ordinary:?} after Ctrl/Cmd {limit:?} restores the fitting-image clamp");
+            }
+            assert_eq!(next.zoom, 1.0);
             fixture.idle(3);
-            assert_eq!(view.get(), centered, "the normal centered result remains settled");
+            assert_eq!(view.get(), next, "the ordinary result remains settled");
         }
     }
+}
+
+fn retained_corner_fixture(document: Size) -> (Fixture, Rc<Cell<CanvasView>>) {
+    let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::new(document.width / 2.0, document.height / 2.0), 1.0)));
+    let shown = Rc::clone(&view);
+    let mut options = NavigationOptions::default();
+    options.overscroll = false;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let canvas = Canvas::new("Document").document(document).navigation(options).view(given).show(ui, |_, _| {});
+        shown.set(canvas.output.view.unwrap_or(given));
+    });
+    fixture.room(vec2(500.0, 500.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::End, Modifiers::CTRL | Modifiers::COMMAND).idle(3);
+    (fixture, view)
+}
+
+#[trial]
+fn ordinary_end_preserves_a_visible_retained_corner_on_fitting_and_single_axis_images() {
+    for document in [Size::new(40.0, 40.0), Size::new(1000.0, 40.0), Size::new(40.0, 1000.0), Size::new(1000.0, 1000.0)] {
+        let (mut fixture, view) = retained_corner_fixture(document);
+        let jumped = view.get();
+        assert!(jumped.rect.contains(jumped.to_screen(Point::new(document.width, document.height))));
+        fixture.key(Key::End, Modifiers::NONE).idle(3);
+        assert_eq!(view.get(), jumped, "End leaves the visible corner in place for {document:?}");
+    }
+}
+
+#[trial]
+fn a_one_point_pan_leaves_the_retained_corner_tolerance_and_uses_normal_bounds() {
+    let document = Size::new(1000.0, 1000.0);
+    let (mut fixture, view) = retained_corner_fixture(document);
+    let jumped = view.get();
+    fixture.idle(3);
+    assert_eq!(view.get(), jumped, "idle passes retain the deliberate jump");
+    fixture
+        .frame(vec![
+            pointer::moved(jumped.rect.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(-1.0, 0.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ])
+        .idle(3);
+    let panned = view.get();
+    let expected = Point::new(document.width - f64::from(panned.rect.width()) / 2.0, document.height - f64::from(panned.rect.height()) / 2.0);
+    assert_eq!(panned.center, expected, "a real pan restores ordinary document-edge bounds even inside the endpoint tolerance");
+    fixture.idle(3);
+    assert_eq!(view.get(), panned, "the ordinary clamped result stays settled");
+}
+
+struct RequestedPan(Rc<Cell<Option<CanvasView>>>);
+
+impl CanvasTool for RequestedPan {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        if let Some(view) = self.0.take() {
+            cx.pan_view(view, false);
+        }
+    }
+
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Ignored
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the requested pan")
+    }
+}
+
+#[trial]
+fn a_tool_pan_leaves_the_retained_corner_but_a_zero_pan_and_idle_do_not() {
+    let document = Size::new(1000.0, 1000.0);
+    let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::new(500.0, 500.0), 1.0)));
+    let requested = Rc::new(Cell::new(None));
+    let tool = RefCell::new(RequestedPan(Rc::clone(&requested)));
+    let shown = Rc::clone(&view);
+    let mut options = NavigationOptions::default();
+    options.overscroll = false;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let mut reply = None;
+        let canvas = Canvas::new("Document").document(document).navigation(options).view(given).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()));
+            }
+        });
+        shown.set(reply.unwrap_or_default().view.or(canvas.output.view).unwrap_or(given));
+    });
+    fixture.room(vec2(500.0, 500.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::End, Modifiers::CTRL | Modifiers::COMMAND).idle(3);
+    let jumped = view.get();
+    requested.set(Some(jumped));
+    fixture.idle(3);
+    assert_eq!(view.get(), jumped, "a zero-distance tool pan keeps the explicit placement");
+    let mut panned = jumped;
+    panned.center.x += 1.0;
+    requested.set(Some(panned));
+    fixture.idle(3);
+    let next = view.get();
+    let expected = Point::new(document.width - f64::from(next.rect.width()) / 2.0, document.height - f64::from(next.rect.height()) / 2.0);
+    assert_eq!(next.center, expected, "a real tool pan uses ordinary bounds within the endpoint tolerance");
+    fixture.idle(3);
+    assert_eq!(view.get(), next, "idle keeps the clamped result");
 }
