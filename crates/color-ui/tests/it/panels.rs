@@ -898,10 +898,14 @@ fn spectrum_rect(color: Srgba) -> egui::Rect {
 /// which one takes a click where the two overlap.
 fn front_well_after_activating_the_background(layout: ColorPanelLayout) -> (bool, bool, Well) {
     let state = Rc::new(RefCell::new(ColorPanelState::default()));
-    let held = Rc::clone(&state);
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let (held, seen) = (Rc::clone(&state), Rc::clone(&clicks));
     let mut fixture = Fixture::new(move |ui| {
         let mut current = *held.borrow();
-        let _ = ColorPanel::new(Bind::bound(&mut current), [RED, BLUE]).layout(layout).show(ui);
+        let output = ColorPanel::new(Bind::bound(&mut current), [RED, BLUE]).layout(layout).show(ui);
+        if let Some(well) = output.pair.as_ref().and_then(|pair| pair.clicked) {
+            seen.borrow_mut().push(well);
+        }
         *held.borrow_mut() = current;
     });
     fixture.room(COLOR_ROOM).settle();
@@ -911,6 +915,7 @@ fn front_well_after_activating_the_background(layout: ColorPanelLayout) -> (bool
     assert!(!fore.contains(corner), "the corner clicked {corner:?} is outside the foreground well {fore:?}");
     fixture.click_at(corner);
     fixture.settle();
+    assert_eq!(clicks.borrow().as_slice(), &[Well::Secondary], "the corner click reports the background well in {layout:?}");
     let activated = state.borrow().background;
 
     let fill = |color: Srgba| egui::Color32::from_rgb((color.r * 255.0) as u8, (color.g * 255.0) as u8, (color.b * 255.0) as u8);
@@ -926,9 +931,13 @@ fn front_well_after_activating_the_background(layout: ColorPanelLayout) -> (bool
 
     let overlap = fore.intersect(back);
     assert!(overlap.is_positive(), "the wells overlap: {fore:?} {back:?}");
+    clicks.borrow_mut().clear();
     fixture.click_at(overlap.center());
     fixture.settle();
-    let hit = if state.borrow().background { Well::Secondary } else { Well::Primary };
+    let clicks = clicks.borrow();
+    assert_eq!(clicks.len(), 1, "the overlap click reports exactly one well in {layout:?}: {clicks:?}");
+    let hit = clicks[0];
+    assert_eq!(state.borrow().background, hit == Well::Secondary, "the overlap click edits the reported well in {layout:?}");
     (activated, back_in_front, hit)
 }
 
