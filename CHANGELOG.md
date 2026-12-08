@@ -13,7 +13,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `FindPattern::try_find_all` and `FindPattern::try_find_page` say when the backtracking engine gave up
   (`RegexError::TooComplex`); `find_all` and `find_page` keep the matches found until then.
 - `(?R)` is refused (`RegexError::Recursion`): both engines read it as the CRLF flag and matched something else.
-  In an extended-mode (`(?x)`) comment it is text, as before.
+  It is read from each engine's own parse, so in an extended-mode (`(?x)`) comment or a class it is text, as before.
 - An expression the backtracking engine refuses gets the same `RegexError` as the same mistake without look-around
   (`BadEscape`, `UnclosedGroup`, `UnopenedGroup`, `BadGroupName`, …), not `Unsupported`; it refuses what the
   linear-time engine refuses though fancy-regex would take it: a repeated group name, a name that is not one (`1`)
