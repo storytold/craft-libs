@@ -238,7 +238,12 @@ fn on_demand_fields_open_on_a_thumb_double_click_and_close_on_commit_escape_or_b
 
     // Enter on a focused thumb opens them; Escape drops the draft and closes them.
     let gamma = thumb(&fixture, gamma_name);
-    fixture.click(&gamma).key(Key::Enter, Modifiers::NONE).settle();
+    fixture.click(&gamma).settle();
+    eprintln!(
+        "DIAG on_demand_fields_open_on_a_thumb_double_click_and_close_on_commit_escape_or_blur: focused after the gamma click = {:?}",
+        fixture.tree().name_of(fixture.tree().focused_key())
+    );
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert!(named(&fixture, gamma_name) > 0, "Enter on a thumb opens the fields");
     assert!(focus_in_field(&fixture, gamma_name), "the focus is in the gamma field");
     fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Escape, Modifiers::NONE).settle();
