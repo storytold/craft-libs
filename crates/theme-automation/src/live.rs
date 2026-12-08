@@ -5,7 +5,7 @@
 //! session or reports an error; a session that went headless stays headless.
 //!
 //! The lookup is the framework's, shared by every Craft app (`craft_control::agents::Live`); this module supplies
-//! ThemeCraft's parts: its saved settings, its window client ([`Bridge`]) and its headless session ([`Headless`]).
+//! ThemeCraft's parts: its saved settings, its window client (`Bridge`) and its headless session ([`Headless`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
