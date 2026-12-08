@@ -1196,12 +1196,6 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         }
         // Enter reaches the row only when a thumb opens (`keys`); on any other thumb it stays for the host. The pass
         // has already turned its `Activate` intent into the keyed activation.
-        if rules.thumbs[thumb].opens {
-            eprintln!(
-                "DIAG on_demand_fields_open_on_a_thumb_double_click_and_close_on_commit_escape_or_blur: focused thumb {thumb}, activation {:?}, running {running}",
-                cx.activation()
-            );
-        }
         if rules.thumbs[thumb].opens && !running && cx.activation().is_some_and(|activation| activation.by_key) {
             opened = Some(thumb);
         }
