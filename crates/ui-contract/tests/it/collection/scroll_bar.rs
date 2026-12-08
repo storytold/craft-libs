@@ -38,9 +38,12 @@ fn track_of(shapes: &[Shape], lane: f32) -> Rect {
     rects.first().copied().unwrap_or(Rect::NOTHING)
 }
 
-/// The thumb of the bar: the shorter of the two.
+/// The thumb of the bar: the shorter of the two. A bar that paints a track alone has no thumb.
 fn thumb_of(shapes: &[Shape], lane: f32) -> Rect {
     let mut rects = bar_rects(shapes, lane);
+    if rects.len() < 2 {
+        return Rect::NOTHING;
+    }
     rects.sort_by_key(|rect| (rect.height() * 1000.0) as i64);
     rects.first().copied().unwrap_or(Rect::NOTHING)
 }
@@ -104,6 +107,8 @@ fn the_bar_of_a_list_keeps_its_width_at_rest_and_under_the_pointer() {
     frames.frame(vec![pointer::moved(rest_track.center())], &mut show);
     let hover = frames.frame_shapes(&mut show);
     let (hover_track, hover_thumb) = (track_of(&hover, lane.get()), thumb_of(&hover, lane.get()));
+    assert!((hover_track.width() - lane.get()).abs() < SLACK, "the track keeps the lane's width under the pointer: {hover_track:?}");
+    assert!((hover_thumb.width() - lane.get()).abs() < SLACK, "the thumb keeps the lane's width under the pointer: {hover_thumb:?}");
     assert!(
         (hover_thumb.width() - hover_track.width()).abs() < SLACK,
         "the thumb fills the track under the pointer: {hover_thumb:?} in {hover_track:?}"

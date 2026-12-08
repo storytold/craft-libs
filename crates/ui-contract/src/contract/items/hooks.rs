@@ -225,9 +225,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         } else if self.content_sized(comp) || self.from_content.0 {
             size.x
         } else {
-            // A width that fills the room takes the bar's lane out of the room: the lane is inside the collection's
-            // rect, beside the rows.
-            crate::layout::body::fill_size(ui, place, id, Axis::X, size.x, (self.room.x - self.lane).max(0.0), true, weight) + self.lane
+            // The bar's lane is inside the collection's rect: the rows take the room less the lane, and the rect keeps
+            // the room it was given.
+            crate::layout::body::fill_size(ui, place, id, Axis::X, size.x, self.room.x, true, weight)
         };
         // A collection that fills the height takes it by the fill rule: in a body that shares its height, its share.
         let height = match (self.scrolls && self.room.y.is_finite(), sizing) {
@@ -305,7 +305,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             overflow: self.overflow,
             content: self.content,
             offset: ScrollPos { x: self.offset_x, y: along },
-            rows,
+            clear: self.clear_of_lane(rows, cx.core.flow.is_rtl()),
             max_y: extent - f64::from(rows.height()),
             zooms: comp.zooms(),
         };
@@ -908,7 +908,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             && self.scrolls
             && let Some(by) = self.header.reveal_x(part, cx.core.flow.is_rtl())
         {
-            let max = self.max_offset_x(self.rows_rect(cx).width());
+            // The rows scroll sideways as far as their content runs past the lane's clear.
+            let max = self.max_offset_x(self.clear_of_lane(self.rows_rect(cx), cx.core.flow.is_rtl()).width());
             self.offset_x = (self.offset_x + by).clamp(0.0, max);
             crate::runtime::egui::repaint::request(&cx.core.ctx);
         }
@@ -1064,8 +1065,8 @@ struct RowsWheel {
     overflow: Axis,
     content: Vec2,
     offset: ScrollPos,
-    /// The rows' rect, below the header row.
-    rows: Rect,
+    /// The rows' view in the lane's clear: the rows scroll sideways as far as their content runs past it.
+    clear: Rect,
     /// The largest offset along y.
     max_y: f64,
     /// The collection takes the zoom chord of the wheel (`Collection::zooms`).
@@ -1084,7 +1085,7 @@ fn register_wheel(core: &CxCore<'_>, sense: Sense, rows: &RowsWheel) {
         }
     } else if rows.scrolls {
         // The wheel over the header scrolls the rows (Shift sideways).
-        let view = rows.rows;
+        let view = rows.clear;
         let (vertical, horizontal) = (rows.overflow == Axis::Y, rows.content.x > view.width());
         let max = Vec2::new((rows.content.x - view.width()).max(0.0), rows.max_y as f32);
         let offset = Vec2::new(rows.offset.x as f32, rows.offset.y as f32);
@@ -1661,12 +1662,17 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         };
         let props = comp.items();
         let row = props.row_height.of(scx);
-        // The rows' height at the width they take: the estimate that decides whether the bar shows.
+        // The rows run past the viewport they show in: the room less the header's band, or the height the rows are
+        // capped at. The bar shows when they do, and the estimate is the rows' height at the width they take.
+        let header_height = self.header.height;
+        let viewport = |cap: Option<f32>| (room.y - header_height).min(cap.unwrap_or(f32::INFINITY));
         let estimate = |layout: &C::ItemLayout| {
             let floor = rows_height(layout, self.source.len(), props.min_rows, row);
             let cap = props.max_rows.map(|rows| rows_height(layout, self.source.len(), rows, row).max(floor));
-            let height = (layout.content_size().y as f32).max(floor);
-            cap.map_or(height, |cap| height.min(cap)) + self.header.height
+            // The room before the first row, which the rows scroll into.
+            let lead = if props.lead_room && layout.shown(0) { layout.rect(0, ScrollPos::default()).height() } else { 0.0 };
+            let content = (layout.content_size().y as f32).max(floor) + lead;
+            content > viewport(cap)
         };
         // The width the rows take for a bar's lane of `lane` points: the collection's width less the lane, so no row's
         // highlight runs under it. Where the rows' own widths set the collection's width, the lane is beside them.
@@ -1696,7 +1702,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 laid_out_at = rows_width;
                 layout = comp.item_layout_in_room(Some(layout), &*self.source, Vec2::new(rows_width, room.y), item, scx);
             }
-            let decided = if lane > 0.0 && estimate(&layout) > room.y { lane.min(room.x) } else { 0.0 };
+            let decided = if lane > 0.0 && estimate(&layout) { lane.min(room.x) } else { 0.0 };
             if decided == lane_used {
                 break;
             }
