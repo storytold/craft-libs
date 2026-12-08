@@ -31,6 +31,7 @@ use craft_ui::primitives::{IconSpec, TextKey, TextOptions, TextRun};
 use craft_ui::runtime::edit::PreviewWatch;
 use craft_ui::runtime::env::{EnvView, Label, Word};
 use craft_ui::runtime::memory::StageAccess;
+use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::style::{ComponentStyle, Metrics, Stateful, States, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_ui::text::{Adornment, FieldStyle, place, reserve};
 use egui::{Rect, Response, Vec2};
@@ -1636,6 +1637,13 @@ impl Component for FontPicker<'_> {
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         if self.catalog.is_ready() {
             rows::popup(self, ui, cx);
+            // The Library list takes Escape before the text adapter can restore the selected family.
+            if self.kind == FontPickerKind::Library
+                && ui.closing(cx.popup(POPUP)) == Some(CloseReason::Escape)
+                && cx.text(&text_key()).is_some_and(|text| text.draft.is_some() && !text.composing)
+            {
+                cx.set_draft(None);
+            }
         }
     }
 

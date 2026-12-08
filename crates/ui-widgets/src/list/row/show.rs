@@ -31,7 +31,7 @@ pub(super) const TOGGLE: PartKey = PartKey::new("toggle");
 pub(super) const TEXT_CELL: PartKey = PartKey::new("text-cell");
 pub(super) const TOGGLE_CELL: PartKey = PartKey::new("toggle-cell");
 const LABEL_CELL: PartKey = PartKey::new("label-cell");
-const DISCLOSURE: PartKey = PartKey::new("disclosure");
+pub(super) const DISCLOSURE: PartKey = PartKey::new("disclosure");
 
 pub(super) const LINK: PartKey = PartKey::new("link");
 const PROGRESS: PartKey = PartKey::new("progress");
@@ -142,6 +142,8 @@ impl Component for ListRow<'_> {
             cell: TextLook::new(role, ink(base)),
             cell_muted: TextLook::new(role, ink(muted)),
 
+            toggle_box: c(colors.line.control_edge),
+            toggle_box_fill: c(colors.surface.sunken),
             time: c(colors.accent.text),
             thumb_frame: c(colors.line.frame),
             separator: crate::display::divider::SeparatorRule::of(cx),
@@ -160,7 +162,7 @@ impl Component for ListRow<'_> {
             return Vec2::ZERO;
         }
         let above = self.room_above(sizes);
-        let height = sizes.height(self.thumb, self.thumb_scale, self.detail_line());
+        let height = self.height(sizes);
         let rtl = cx.env.direction().is_rtl();
         // A collection measures a row's height at the row's width (`Proposal::Width`), which offers no room of its own.
         let offered = match cx.proposal {
@@ -426,7 +428,9 @@ impl Component for ListRow<'_> {
             if let (PressPhase::DragStart { start, .. }, Some(payload)) = (phase, self.drag_at(RowDragSpot::Thumb(target)))
                 && start.button == PointerButton::Primary
             {
-                let preview = DragPreview::frame(self.thumb_size(&cx.style.sizes), None);
+                // The ghost takes the dragged thumbnail's own slot: a fitted extra keeps its picture's shape.
+                let size = self.thumb_sizes(&cx.style.sizes).get(at).copied().unwrap_or_else(|| self.thumb_size(&cx.style.sizes));
+                let preview = DragPreview::frame(size, None);
                 crate::runtime::drag::start(&cx.ctx, cx.id, &cx.env, payload.clone(), Vec::new(), preview);
                 self.event = Some(RowEvent::PartDrag(RowDragSpot::Thumb(target)));
             } else if let Some(source) = cx.part_activated(target.part()) {
