@@ -121,7 +121,28 @@ pub struct FaceInfo {
 
 /// The file version recorded by the catalog. `FaceInfo` equality compares the face's metadata.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct IndexedStamp(pub(crate) Option<u64>);
+pub(crate) enum IndexedStamp {
+    #[default]
+    Unknown,
+    Changed(u64),
+    Verified(u64),
+}
+
+impl IndexedStamp {
+    pub(crate) fn observed(self) -> Option<u64> {
+        match self {
+            Self::Unknown => None,
+            Self::Changed(stamp) | Self::Verified(stamp) => Some(stamp),
+        }
+    }
+
+    pub(crate) fn for_fallback(self) -> Option<u64> {
+        match self {
+            Self::Verified(stamp) => Some(stamp),
+            Self::Unknown | Self::Changed(_) => None,
+        }
+    }
+}
 
 impl PartialEq for IndexedStamp {
     fn eq(&self, _: &Self) -> bool {

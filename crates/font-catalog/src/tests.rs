@@ -1086,6 +1086,23 @@ fn a_read_rejects_a_file_replaced_after_its_stamp_was_checked() {
 }
 
 #[test]
+fn parsing_a_replacement_file_does_not_assign_the_earlier_version_for_fallback() {
+    use crate::catalog::FileStamp;
+    let root = temp("parse-replaced-before-open");
+    let _remove = RemoveOnDrop(root.clone());
+    let path = root.join("Draft.ttc");
+    let draft = font(&spec("Draft Sans", "Regular", 400));
+    write(&path, collection(std::slice::from_ref(&draft)));
+    let earlier = FileStamp::now(&path).unwrap();
+    write(&path, collection(&[font(&spec("Other Sans", "Regular", 400)), draft]));
+    let mut faces = crate::scan::file_faces(&path, Limits::default().max_file_bytes, Source::App);
+    earlier.record_parse(&path, &mut faces);
+
+    assert_eq!(faces[0].info.family, "Other Sans");
+    assert!(faces[0].info.indexed_stamp.for_fallback().is_none());
+}
+
+#[test]
 fn shape_plan_cache_reuses_and_evicts_plans() {
     let data = font(&spec("Test", "Regular", 400));
     let face = harfrust::FontRef::from_index(&data, 0).unwrap();

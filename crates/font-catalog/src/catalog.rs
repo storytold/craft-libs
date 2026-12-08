@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
-use crate::scan::{self, Face, FaceInfo, Source, norm, style_italic, style_weight, style_width};
+use crate::scan::{self, Face, FaceInfo, IndexedStamp, Source, norm, style_italic, style_weight, style_width};
 use crate::{FaceData, FontEnv, Os, font_dirs, font_store_dir};
 
 /// Lists font files that the platform's font service knows outside the font folders. Called by
@@ -245,7 +245,7 @@ impl Index {
                 let mut h = DefaultHasher::new();
                 for f in faces.iter().filter_map(|i| self.face(*i)) {
                     let i = &f.info;
-                    (&i.family, &i.style, &i.postscript_name, &i.path, i.index, i.blob, i.source, i.italic, i.indexed_stamp.0).hash(&mut h);
+                    (&i.family, &i.style, &i.postscript_name, &i.path, i.index, i.blob, i.source, i.italic, i.indexed_stamp.observed()).hash(&mut h);
                     (i.weight.to_bits(), i.width.to_bits()).hash(&mut h);
                     for (tag, value) in &i.variations {
                         (tag, value.to_bits()).hash(&mut h);
@@ -267,16 +267,13 @@ impl Index {
     }
 
     fn file_stamp(&self, face: &FaceInfo) -> Option<u64> {
-        let mut stamps = self
-            .faces
+        let expected = face.indexed_stamp.for_fallback()?;
+        self.faces
             .iter()
             .map(|f| &f.info)
             .chain(self.versions.values().flatten())
-            .filter(|info| *info == face)
-            .filter_map(|info| info.indexed_stamp.0)
-            .filter(|stamp| face.indexed_stamp.0.is_none_or(|expected| *stamp == expected));
-        let stamp = stamps.next()?;
-        stamps.all(|other| other == stamp).then_some(stamp)
+            .any(|info| info == face && info.indexed_stamp.for_fallback() == Some(expected))
+            .then_some(expected)
     }
 
     /// The family `name` names: a family name ignoring ASCII case, else any family name of a face
@@ -566,6 +563,17 @@ pub(crate) struct FileStamp {
 }
 
 impl FileStamp {
+    pub(crate) fn record_parse(self, path: &Path, faces: &mut [Face]) {
+        if faces.is_empty() {
+            return;
+        }
+        let stamp = self.hash();
+        let indexed = if Self::now(path) == Some(self) { IndexedStamp::Verified(stamp) } else { IndexedStamp::Changed(stamp) };
+        for face in faces {
+            face.info.indexed_stamp = indexed;
+        }
+    }
+
     fn of(meta: &std::fs::Metadata) -> Self {
         Self { len: meta.len(), modified: meta.modified().ok() }
     }
@@ -651,12 +659,12 @@ fn refresh_added_files(added: &mut Added) -> bool {
     // The added faces Limits::max_added_faces counts.
     let counted = faces.len() - *static_faces;
     // Each added file in the order of its first face, with that face's stamp, and how many faces it has.
-    let mut order: Vec<((&Path, Source), Option<u64>)> = Vec::new();
+    let mut order: Vec<((&Path, Source), IndexedStamp)> = Vec::new();
     let mut counts: HashMap<(&Path, Source), usize> = HashMap::new();
     for f in faces.iter() {
         let Some(k) = key(f) else { continue };
         *counts.entry(k).or_insert_with(|| {
-            order.push((k, f.info.indexed_stamp.0));
+            order.push((k, f.info.indexed_stamp));
             0
         }) += 1;
     }
@@ -677,7 +685,7 @@ fn refresh_added_files(added: &mut Added) -> bool {
         // A path that now names a FIFO or a device keeps its faces: opening a FIFO waits for a writer.
         let Some(meta) = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file) else { continue };
         let stamp = FileStamp::of(&meta);
-        let changed = Some(stamp.hash()) != file_stamp;
+        let changed = Some(stamp.hash()) != file_stamp.observed() || file_stamp.for_fallback().is_none();
         if !(changed || file.left_out && counted < file.max_added_faces) || stamp.len > file.max_file_bytes {
             continue;
         }
@@ -687,10 +695,7 @@ fn refresh_added_files(added: &mut Added) -> bool {
         if new.is_empty() || read_size(&new).is_some_and(|s| s > file.max_file_bytes) {
             continue;
         }
-        let stamp = stamp.hash();
-        for g in &mut new {
-            g.info.indexed_stamp.0 = Some(stamp);
-        }
+        stamp.record_parse(path, &mut new);
         // Each time the file was added keeps its own count; counts that don't add up to its faces are taken as one.
         let old = if file.copies.iter().sum::<usize>() == had { file.copies } else { vec![had] };
         read.push(Read { key: k, new, old, changed });
@@ -763,15 +768,11 @@ fn refresh_added_files(added: &mut Added) -> bool {
 /// `source` as their source. Empty when it isn't a font.
 pub fn read_faces(path: &Path, source: Source) -> Vec<FaceInfo> {
     let stamp = FileStamp::now(path);
-    let faces = scan::file_faces(path, MAX_SCAN_READ, source);
-    let indexed_stamp = stamp.filter(|expected| !faces.is_empty() && FileStamp::now(path) == Some(*expected)).map(|stamp| stamp.hash());
-    faces
-        .into_iter()
-        .map(|mut face| {
-            face.info.indexed_stamp.0 = indexed_stamp;
-            face.info
-        })
-        .collect()
+    let mut faces = scan::file_faces(path, MAX_SCAN_READ, source);
+    if let Some(stamp) = stamp {
+        stamp.record_parse(path, &mut faces);
+    }
+    faces.into_iter().map(|face| face.info).collect()
 }
 
 impl Catalog {
@@ -1340,10 +1341,7 @@ impl Catalog {
         if faces.is_empty() {
             return Err(FontFileError::NotAFont);
         }
-        let file_stamp = stamp.hash();
-        for f in &mut faces {
-            f.info.indexed_stamp.0 = Some(file_stamp);
-        }
+        stamp.record_parse(path, &mut faces);
         let mut added = lock(&self.added);
         if added.faces.len() - added.static_faces + faces.len() > limits.max_added_faces {
             return Err(FontFileError::TooManyFaces { max: limits.max_added_faces });
@@ -1477,17 +1475,21 @@ impl Catalog {
             }
             let stamp = FileStamp::of(&meta);
             let (len, mtime) = (stamp.len, stamp.modified);
-            let cached = state.files.remove(&path).filter(|c| c.len == len && c.modified == mtime);
+            let cached = state.files.remove(&path).filter(|c| {
+                c.len == len && c.modified == mtime && c.faces.first().is_none_or(|face| face.info.indexed_stamp.for_fallback().is_some())
+            });
             read |= cached.is_none();
             let mut faces = match cached {
                 Some(c) => c.faces,
-                None if by_name || scan::is_font_file(&path) || crate::suitcase::is_suitcase(&path) => scan::file_faces(&path, MAX_SCAN_READ, source),
+                None if by_name || scan::is_font_file(&path) || crate::suitcase::is_suitcase(&path) => {
+                    let mut faces = scan::file_faces(&path, MAX_SCAN_READ, source);
+                    stamp.record_parse(&path, &mut faces);
+                    faces
+                }
                 None => continue,
             };
-            let file_stamp = stamp.hash();
             for f in &mut faces {
                 f.info.source = source;
-                f.info.indexed_stamp.0 = Some(file_stamp);
             }
             // Also a file with no faces: one read while it was being written is read again once it changes.
             stamped.push((source == Source::System && !first, path.clone(), stamp));
