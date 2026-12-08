@@ -201,12 +201,12 @@ fn changing_the_edit_target_records_an_equal_link_without_editing_values() {
 /// In a field group, captions beside the fields take the group's label column: the linked fields start where the
 /// control of a field with a longer label does, and a field with a shorter label starts where the fields do, in a row
 /// that fills the width as well as directly in the group, in an inspector and in a form (whose captions draw a colon).
-/// The link stays after the fields.
+/// The link stays after the fields, or in the gutter layout before the captions, each caption against its field.
 #[trial]
 fn captions_beside_the_fields_join_the_groups_label_column() {
     let cases = [(["W", "H"], "Background"), (["Width", "Height"], "X")];
     for ((captions, other), scheme) in cases.into_iter().flat_map(|case| [(case, LabelScheme::Inspector), (case, LabelScheme::Form)]) {
-        for layout in [LinkedLayout::Column, LinkedLayout::Columns] {
+        for layout in [LinkedLayout::Column, LinkedLayout::Columns, LinkedLayout::Gutter] {
             for in_row in [false, true] {
                 let mut fixture = Fixture::new(move |ui| {
                     FieldGroup::new("Canvas").labels(scheme).show(ui, |ui, _| {
@@ -233,7 +233,13 @@ fn captions_beside_the_fields_join_the_groups_label_column() {
                 let case = format!("{captions:?} with {other:?}, {scheme:?}, {layout:?}, in a row {in_row}");
                 assert!((first.min.x - edge).abs() <= 0.5, "{case}: the first field starts at the group's control edge: {first:?} {edge}");
                 let link = rect("Maintain aspect ratio");
-                assert!(link.min.x >= first.max.x, "{case}: the link stays after the fields: {link:?} {first:?}");
+                if layout == LinkedLayout::Gutter {
+                    let caption = fixture.texts().iter().find(|run| run.text == captions[0]).map(|run| run.rect).expect("the caption is painted");
+                    assert!(link.max.x <= caption.min.x, "{case}: the link comes before the caption: {link:?} {caption:?}");
+                    assert!(first.min.x - caption.max.x < 12.0, "{case}: the caption sits against its field: {caption:?} {first:?}");
+                } else {
+                    assert!(link.min.x >= first.max.x, "{case}: the link stays after the fields: {link:?} {first:?}");
+                }
             }
         }
     }

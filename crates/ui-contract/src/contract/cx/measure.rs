@@ -187,11 +187,12 @@ impl<C: Component> MeasureCx<'_, C> {
         crate::contract::measure_under(child, self.ui, Some(id), proposal, Some(&under))
     }
 
-    /// The width the label `label` with `side` takes beside a child that `PaintUi::labelled_in_column` shows: the label
-    /// column of the group around the composite, which a measuring run reports the label to, or the label's own width
-    /// where no column is shared. The gap after it is the composite's to add.
-    pub fn label_column(&self, key: impl Hash + Debug, label: &Label, side: &crate::contract::SideLabel) -> f32 {
-        crate::contract::label::caption_column(self.ui, self.scope, self.id.with(key).with("label"), label, side, &self.under())
+    /// The width the label `label` with `side` takes beside a child that `PaintUi::labelled_in_column` shows (`lead`
+    /// 0) or `PaintUi::labelled_in_column_after` shows with `lead` points kept free before it: the label column of the
+    /// group around the composite, which a measuring run reports the lead and the label to, or the lead and the
+    /// label's own width where no column is shared. The gap after it is the composite's to add.
+    pub fn label_column(&self, key: impl Hash + Debug, label: &Label, side: &crate::contract::SideLabel, lead: f32) -> f32 {
+        crate::contract::label::caption_column(self.ui, self.scope, self.id.with(key).with("label"), label, side, &self.under(), lead).0
     }
 
     fn under(&self) -> crate::contract::cx::Under {

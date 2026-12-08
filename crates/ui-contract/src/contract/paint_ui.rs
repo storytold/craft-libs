@@ -172,7 +172,7 @@ impl PaintUi<'_> {
     /// label scope, scrub and the reset dot. The child gets the width the label leaves and its own height at the top
     /// of that rect, as in a labelled container's body, so the label lines up with its baseline on either path.
     pub fn labelled<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C) -> C::Output {
-        self.labelled_by(key, rect, label, side, child, false)
+        self.labelled_by(key, rect, label, side, child, Column::Own)
     }
 
     /// `labelled`, with a beside label that joins the label column of the group around the composite: in a field
@@ -181,28 +181,64 @@ impl PaintUi<'_> {
     /// the column, the gap and the child's least, and outside a group, it is `labelled`. The composite measures the
     /// label's room with [`MeasureCx::label_column`](super::MeasureCx::label_column).
     pub fn labelled_in_column<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C) -> C::Output {
-        self.labelled_by(key, rect, label, side, child, true)
+        self.labelled_by(key, rect, label, side, child, Column::Shared)
     }
 
-    /// The label step of `labelled`; `shared`: the label reads the group's label column instead of its own width.
-    fn labelled_by<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C, shared: bool) -> C::Output {
+    /// `labelled_in_column`, with the first `lead` points of the label column kept free for a control the composite
+    /// draws there (a link beside a pair of fields): the label sits against the child, and the column the group shares
+    /// is at least `lead` and the label wide, so the child still starts at the group's control edge. Where `rect` is too
+    /// narrow for that, the label takes `lead` and its own width. The composite measures the room with
+    /// [`MeasureCx::label_column`](super::MeasureCx::label_column) at the same `lead`.
+    pub fn labelled_in_column_after<C: Show>(
+        &mut self,
+        key: impl Hash + Debug,
+        rect: Rect,
+        lead: f32,
+        label: Label,
+        side: SideLabel,
+        child: C,
+    ) -> C::Output {
+        self.labelled_by(key, rect, label, side, child, Column::After(lead))
+    }
+
+    /// The label step of `labelled`, with the label column `column` says.
+    fn labelled_by<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C, column: Column) -> C::Output {
         let id = self.id.with(key);
         let env = Env::of(self.ui);
         let mut child = child;
         let under = label::leaf_under(&env, &side, &child, (self.enabled, self.size));
+        let beside = side.layout == label::FieldLayout::Beside;
+        // A label joins the group's column only where the column, the gap and the child's least fit `rect`; in a
+        // narrower cell it keeps its own width, so it is never pushed above a child that fits beside it.
+        let (shared, row) = match column {
+            Column::Shared | Column::After(_) if beside => {
+                let lead = if let Column::After(lead) = column { lead } else { 0.0 };
+                let plain = crate::contract::cx::Under::new(under.enabled, under.size);
+                let (width, own) = label::caption_column(&*self.ui, &env, id.with("label"), &label, &side, &plain, lead);
+                let least = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Min, Some(&under)).x;
+                let fits = width + label::label_gap(&env) + least <= rect.width();
+                match column {
+                    Column::After(_) => {
+                        // The label at its own width against the child, past the lead and the column's free room.
+                        let skip = (if fits { width } else { lead + own } - own).max(0.0);
+                        let mut row = rect;
+                        if env.direction.is_rtl() {
+                            row.max.x -= skip;
+                        } else {
+                            row.min.x += skip;
+                        }
+                        (false, row)
+                    }
+                    _ => (fits, rect),
+                }
+            }
+            _ => (false, rect),
+        };
         // Without a node of its own the composite leaves the label to the node its own `Ui` sits under.
         let parent = self.node.then_some(self.id);
-        let at = LeafLabel { id, owner: self.id, parent, row: rect, egui_cell: false, text: &label, side: &side, under: &under };
+        let at = LeafLabel { id, owner: self.id, parent, row, egui_cell: false, text: &label, side: &side, under: &under };
         let ctx = self.ui.ctx().clone();
         layout_memory::boundary(&ctx, true, || {
-            // A label joins the group's column only where the column, the gap and the child's least fit `rect`; in a
-            // narrower cell it keeps its own width, so it is never pushed above a child that fits beside it.
-            let shared = shared && side.layout == label::FieldLayout::Beside && {
-                let plain = crate::contract::cx::Under::new(under.enabled, under.size);
-                let column = label::caption_column(&*self.ui, &env, id.with("label"), &label, &side, &plain);
-                let least = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Min, Some(&under)).x;
-                column + label::label_gap(&env) + least <= rect.width()
-            };
             let placed = if shared {
                 label::leaf(&mut *self.ui, &env, &at, &mut child, None)
             } else {
@@ -348,4 +384,15 @@ impl PaintUi<'_> {
     pub fn content_painter<C: ContentPainter>(&self, cx: &Cx<'_, C>) -> ContentPainterCx<'_> {
         ContentPainterCx::new(self.ui.painter().with_clip_rect(cx.core.rect.intersect(self.ui.clip_rect())), self.env, self.ink).data(self.data)
     }
+}
+
+/// The label column `PaintUi::labelled_by` gives a label.
+#[derive(Clone, Copy)]
+enum Column {
+    /// Its own width (`labelled`).
+    Own,
+    /// The group's shared column (`labelled_in_column`).
+    Shared,
+    /// The group's shared column with its first points kept free (`labelled_in_column_after`).
+    After(f32),
 }

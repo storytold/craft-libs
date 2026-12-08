@@ -7,11 +7,12 @@ use crate::runtime::env::{Env, Label};
 use crate::runtime::words::CommonWords;
 use egui::{Id, Ui};
 
-/// The width of the label column `text` with `side` takes beside its control, measured in `ui` under `under` as the
-/// label step measures the label: the column of the group around, which the label reports its width to, or the
-/// label's own width where it shares none (no group, a field's control, an inline form without a shared column). A
-/// label not beside its control takes its own width.
-pub(crate) fn caption_column(ui: &Ui, env: &Env, id: Id, text: &Label, side: &SideLabel, under: &Under) -> f32 {
+/// The width of the label column `text` with `side` takes beside its control with `lead` points kept free before it,
+/// measured in `ui` under `under` as the label step measures the label, and the label's own width: the column of the
+/// group around, which the label and its lead report their width to, or the lead and the label's own width where it
+/// shares none (no group, a field's control, an inline form without a shared column). A label not beside its control
+/// takes the lead and its own width.
+pub(crate) fn caption_column(ui: &Ui, env: &Env, id: Id, text: &Label, side: &SideLabel, under: &Under, lead: f32) -> (f32, f32) {
     let mut leaf = LabelLeaf::new(side.kind.shown(text).clone(), 0.0);
     leaf.named = !side.content_only(false);
     match &side.kind {
@@ -34,10 +35,11 @@ pub(crate) fn caption_column(ui: &Ui, env: &Env, id: Id, text: &Label, side: &Si
     }
     let own = crate::contract::run::measure_under(&mut leaf, ui, Some(id), craft_behavior::Proposal::Ideal, Some(under)).x;
     if side.layout != FieldLayout::Beside {
-        return own;
+        return (lead + own, own);
     }
     // As the label step decides a beside label's column: an inline form shares none unless it asks for one.
     let key = if leaf.glyph.is_some() { crate::layout::GLYPHS } else { crate::layout::LABELS };
     let shared = env.values.get::<LabelScheme>() != LabelScheme::Inline || env.values.get::<CaptionColumn>().shared();
-    crate::layout::ambient_width(ui.ctx(), &key, own).filter(|width| shared && *width > 0.0).unwrap_or(own)
+    let width = crate::layout::ambient_width(ui.ctx(), &key, lead + own).filter(|width| shared && *width > 0.0).unwrap_or(lead + own);
+    (width, own)
 }
