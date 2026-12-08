@@ -44,6 +44,17 @@ pub enum SliderFieldLayout {
     Inline,
 }
 
+/// What a slider field does with keyboard focus when a primary click or drag on its slider ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AfterSlider {
+    /// Focus stays where the press left it: on the slider.
+    #[default]
+    Stay,
+    /// The number field takes focus, so typing or an arrow key continues from the value just set. Useful in dialogs.
+    FocusNumber,
+}
+
 /// The decimals a slider field's number field shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -195,9 +206,9 @@ pub struct SliderField<'a> {
     /// ([`NumberField::select_on_focus`]): a click on the value selects it, a drag across it keeps the range.
     #[prop(flag)]
     select_on_focus: bool,
-    /// Give the number field keyboard focus when a primary click or drag on the slider ends. Useful in dialogs.
-    #[prop(flag)]
-    focus_after_slider: bool,
+    /// What takes keyboard focus when a primary click or drag on the slider ends ([`AfterSlider`]).
+    #[prop]
+    after_slider: AfterSlider,
     /// The number field writes a positive value with its sign ([`NumberField::explicit_plus`]), and a value that
     /// rounds to zero unsigned: the slider and its field show that value the same way.
     #[prop(flag)]
@@ -283,7 +294,7 @@ impl<'a> SliderField<'a> {
             short: false,
             typed_range: None,
             select_on_focus: false,
-            focus_after_slider: false,
+            after_slider: AfterSlider::Stay,
             explicit_plus: false,
             truncate_typed: false,
             edit_target: None,
@@ -689,11 +700,12 @@ impl Component for SliderField<'_> {
         let bind = self.value.reborrow();
         let field_view = look.field(&name, shown, Some(bind.check_of()), look.length_scale(&cx.env));
         let edit_target = self.edit_target;
-        let can_focus = self.focus_after_slider && cx.resolved.enabled && !cx.resolved.read_only;
+        let hands_off = self.after_slider == AfterSlider::FocusNumber;
+        let can_focus = hands_off && cx.resolved.enabled && !cx.resolved.read_only;
         // Only a field that hands focus on keeps the slot: the others never set a request, so they skip it. The key
         // follows the flag, not `can_focus`, so toggling enabled or read-only does not change the number field's edit
         // target (which would cancel its state).
-        let field_view = if self.focus_after_slider {
+        let field_view = if hands_off {
             let (requested, revision) = with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
                 let requested = focus.requested_for.take().is_some_and(|(target, slider)| {
                     target == edit_target && press_state(&cx.core.ctx).press.is_none() && is_focused(&cx.core.ctx, slider)

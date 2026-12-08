@@ -5,7 +5,7 @@ use std::{cell::Cell, rc::Rc};
 
 use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _, TooltipSpec};
 use craft_ui::display::Text;
-use craft_ui::form::{Field, SliderField, SliderFieldLayout};
+use craft_ui::form::{AfterSlider, Field, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::Direction;
 use craft_ui::testing::focus::AccessActionKind;
@@ -159,7 +159,7 @@ fn slider_pointer_focus_can_hand_off_to_the_number_field() {
         let mut value = 20.0;
         let mut fixture = Fixture::new(move |ui| {
             let slider = SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0);
-            let slider = if handoff { slider.focus_after_slider() } else { slider };
+            let slider = if handoff { slider.after_slider(AfterSlider::FocusNumber) } else { slider };
             slider.step(1.0).show(ui);
         });
         fixture.settle();
@@ -181,7 +181,7 @@ fn tab_after_a_slider_release_cancels_the_handoff() {
     let mut value = 20.0;
     let mut other_value = Some(5.0);
     let mut fixture = Fixture::new(move |ui| {
-        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).focus_after_slider().show(ui);
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).after_slider(AfterSlider::FocusNumber).show(ui);
         NumberField::new("Other", Bind::bound(&mut other_value)).show(ui);
     });
     fixture.settle();
@@ -199,7 +199,7 @@ fn a_pointer_press_after_slider_release_cancels_the_handoff() {
     let mut value = 20.0;
     let mut next = 5.0;
     let mut fixture = Fixture::new(move |ui| {
-        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).focus_after_slider().show(ui);
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).after_slider(AfterSlider::FocusNumber).show(ui);
         SliderField::new("Other", Bind::bound(&mut next), 0.0..=100.0).show(ui);
     });
     fixture.settle();
@@ -221,7 +221,7 @@ fn an_inert_slider_discards_its_pending_number_field_focus() {
     let mut fixture = Fixture::new(move |ui| {
         SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0)
             .layout(SliderFieldLayout::Inline)
-            .focus_after_slider()
+            .after_slider(AfterSlider::FocusNumber)
             .read_only(shown.get())
             .show(ui);
     });
@@ -246,7 +246,7 @@ fn toggling_read_only_keeps_a_handoff_fields_typed_text() {
         let mut value = 20.0;
         let mut fixture = Fixture::new(move |ui| {
             let field = SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).layout(SliderFieldLayout::Stacked);
-            let field = if handoff { field.focus_after_slider() } else { field };
+            let field = if handoff { field.after_slider(AfterSlider::FocusNumber) } else { field };
             field.read_only(shown.get()).show(ui);
         });
         fixture.settle();
@@ -377,7 +377,7 @@ fn changing_a_slider_fields_edit_target_clears_the_old_draft_with_equal_values()
             let mut value = model.get();
             fn field(value: &mut f64, layout: SliderFieldLayout, current: usize, handoff: bool) -> SliderField<'_> {
                 let field = SliderField::new("Size", Bind::bound(value), 0.0..=100.0).layout(layout).edit_target(current);
-                if handoff { field.focus_after_slider() } else { field }
+                if handoff { field.after_slider(AfterSlider::FocusNumber) } else { field }
             }
             if matches!(layout, SliderFieldLayout::Inline) {
                 Field::new("Size").show(ui, |ui, _| field(&mut value, layout, current, handoff).show(ui));
@@ -401,6 +401,35 @@ fn changing_a_slider_fields_edit_target_clears_the_old_draft_with_equal_values()
 
         fixture.key(Key::A, Modifiers::COMMAND).type_text("5+8").key(Key::Enter, Modifiers::NONE).settle();
         assert_eq!((values[0].get(), values[1].get()), (20.0, 13.0), "the next value goes to the new target ({layout:?})");
+    }
+}
+
+/// An unrelated host refresh (a repaint with other values shown) keeps a slider field's Undo history, with or without the
+/// handoff: only an explicit slider release or a change of edit target starts a fresh text session.
+#[trial]
+fn an_unrelated_host_refresh_keeps_a_slider_fields_undo_history() {
+    for handoff in [false, true] {
+        let other = Rc::new(Cell::new(0));
+        let shown = other.clone();
+        let mut value = 20.0;
+        let mut fixture = Fixture::new(move |ui| {
+            Text::new(format!("refresh {}", shown.get())).show(ui);
+            let field = SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).layout(SliderFieldLayout::Stacked).edit_target(1);
+            let field = if handoff { field.after_slider(AfterSlider::FocusNumber) } else { field };
+            field.show(ui);
+        });
+        fixture.settle();
+        let caption = label(&fixture);
+        fixture.click(&caption).key(Key::A, Modifiers::COMMAND).type_text("9+9").settle();
+        // Advance the manual clock so the editor seals this typing group in its history.
+        fixture.advance(2.0).settle();
+        fixture.type_text("+1").advance(2.0).settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "the typed text shows (handoff {handoff})");
+        other.set(1);
+        fixture.settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "the refresh keeps the draft (handoff {handoff})");
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "9+9"), "Undo still steps back through the history (handoff {handoff})");
     }
 }
 

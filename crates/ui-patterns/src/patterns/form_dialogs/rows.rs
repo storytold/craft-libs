@@ -19,7 +19,7 @@ use crate::contract::{
     Remember as _, Sampler as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, Validity, WrapWidth, clicked,
 };
 use crate::display::{Divider, Shade, Text};
-use crate::form::{Field, FieldGroup, Help, SliderField, SliderFieldLayout};
+use crate::form::{AfterSlider, Field, FieldGroup, Help, SliderField, SliderFieldLayout};
 
 use crate::layout_components::{Row, Stack};
 
@@ -183,6 +183,7 @@ pub struct ParamRows<'a> {
     preview_colors: &'a [(String, Srgba)],
     field_refusals: &'a [(String, Label)],
     sliders: SliderFieldLayout,
+    after_slider: AfterSlider,
     labels: Option<LabelScheme>,
     gap: Option<Gap>,
     heading: Option<Label>,
@@ -217,6 +218,7 @@ impl<'a> ParamRows<'a> {
             preview_colors: &[],
             field_refusals: &[],
             sliders: SliderFieldLayout::Inline,
+            after_slider: AfterSlider::Stay,
             labels: None,
             gap: None,
             heading: None,
@@ -250,6 +252,13 @@ impl<'a> ParamRows<'a> {
     /// under them.
     pub fn sliders(mut self, layout: SliderFieldLayout) -> Self {
         self.sliders = layout;
+        self
+    }
+
+    /// What takes focus when a click or drag on a range row's slider ends: [`AfterSlider::Stay`] (the default) leaves it on
+    /// the slider, [`AfterSlider::FocusNumber`] hands it to the row's number field, as a dialog does.
+    pub fn after_slider(mut self, after: AfterSlider) -> Self {
+        self.after_slider = after;
         self
     }
 
@@ -319,6 +328,7 @@ impl<'a> ParamRows<'a> {
             preview_colors,
             field_refusals,
             sliders,
+            after_slider,
             labels,
             gap,
             heading,
@@ -334,6 +344,7 @@ impl<'a> ParamRows<'a> {
         pass.previews = preview_colors;
         pass.refusals = field_refusals;
         pass.sliders = sliders;
+        pass.after_slider = after_slider;
         pass.radios = radios;
         pass.shaded = labels == Some(LabelScheme::Inline);
         pass.heading = heading.map(|heading| plain(&heading).as_str().to_owned());
@@ -476,6 +487,8 @@ struct Pass<'p> {
     refusals: &'p [(String, Label)],
     /// How range rows arrange their slider and number field (`ParamRows::sliders`).
     sliders: SliderFieldLayout,
+    /// What takes focus when a range row's slider is released (`ParamRows::after_slider`).
+    after_slider: AfterSlider,
     /// How a document dialog's radio rows arrange their options (`ParamRows::radios`).
     radios: RadioLayout,
     /// The pass's edits of the whole values, lifted from the rows' controls.
@@ -681,6 +694,7 @@ impl<'p> Pass<'p> {
             previews: &[],
             refusals: &[],
             sliders: SliderFieldLayout::Inline,
+            after_slider: AfterSlider::Stay,
             radios: RadioLayout::Line,
             events: EditEvents::new(),
             unparsed: false,
@@ -1067,11 +1081,12 @@ impl<'p> Pass<'p> {
             return;
         }
         let layout = self.sliders;
+        let after = self.after_slider;
         let default = line.param.default_value().and_then(number_of);
         let short = option.short_slider();
         let mut show = |ui: &mut Ui| {
             let mut slider =
-                SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout).focus_after_slider();
+                SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout).after_slider(after);
             if let Some(key) = &line.automation_key {
                 slider = slider.automation_key(key.clone());
             }
