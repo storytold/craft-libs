@@ -47,15 +47,19 @@ fn cfg(profile: Profile, preset: Preset, rate: RateControl) -> EncoderConfig {
 
 /// Pinned on this crate's encoder. FilmCraft's copy, which these tests come from, pinned
 /// 0x6223db8241eb7da1, 0x721d6e683f965bf1, 0x777291d54c75c320 and 0x72ff5e78a3f0e46e; this encoder
-/// gives exactly those with the 16x16 search's extra start candidates (skip, zero and co-located
+/// gave exactly those with the 16x16 search's extra start candidates (skip, zero and co-located
 /// vectors) left out and FilmCraft's writer name in the SEI (whose size the bitrate modes count).
+/// The two bitrate cases have changed since, with the one-pass rate control's spread over the GOP (#5350), and the
+/// High cases with rate-distortion optimised quantisation and intra size decisions, and the High VBR case again with
+/// one-pass P and B-frames measured against their references. The Balanced and Quality cases have changed with the
+/// macroblock tree, and the High ones again with B-frames kept as references.
 #[test]
 fn coded_slices_are_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x1641_6fcb_1180_8977u64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x4d7f_6862_4134_8043),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x92f8_b094_7cdb_c363u64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x5e1f_6de3_d84e_e5e4),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x6dae_85ee_6ec3_7bf7),
-        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x47a8_004e_fb1a_6a17),
+        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xb447_51a5_4bc3_e384),
     ];
     let got: Vec<u64> = cases.iter().map(|(_, c, _)| slices_hash(c.clone(), 20)).collect();
     for ((name, _, _), got) in cases.iter().zip(&got) {
@@ -66,13 +70,17 @@ fn coded_slices_are_pinned() {
     }
 }
 
+/// FilmCraft's configuration (its writer name, the 16x16 search without the extra starts). The High cases no longer give
+/// FilmCraft's own values (0x6223db8241eb7da1, 0x721d6e683f965bf1): rate-distortion optimised quantisation and intra
+/// size decisions changed them, and the macroblock tree and B-frames kept as references the Balanced and Quality ones
+/// again.
 #[test]
 fn filmcraft_writer_keeps_shared_search_decisions_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x6223_db82_41eb_7da1u64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x721d_6e68_3f96_5bf1),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x7978_ca26_d8c2_37bdu64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xdc3c_dbd6_c65b_abf7),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x7772_91d5_4c75_c320),
-        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x72ff_5e78_a3f0_e46e),
+        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xd28f_9b62_d405_dc59),
     ];
     let got: Vec<u64> = cases
         .iter()

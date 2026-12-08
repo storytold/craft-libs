@@ -79,6 +79,42 @@ impl CabacEncoder {
         self.put_byte();
     }
 
+    /// The encoder's state, to come back to with [`Self::reset`] after coding something on trial. The last byte
+    /// written may still take a carry: the mark keeps it.
+    pub fn mark(&self) -> CabacMark {
+        let from = self.buf.len().saturating_sub(1);
+        self.mark_from(from)
+    }
+
+    /// The encoder's state with its output from byte `from` on (from a [`CabacMark`] taken earlier: what was coded
+    /// since, to come back to).
+    pub fn mark_from(&self, from: usize) -> CabacMark {
+        let from = from.min(self.buf.len());
+        CabacMark {
+            ctx: self.ctx.clone(),
+            low: self.low,
+            range: self.range,
+            queue: self.queue,
+            outstanding: self.outstanding,
+            from,
+            tail: self.buf[from..].to_vec(),
+        }
+    }
+
+    /// Go back to the state of `m` (taken from this encoder, with nothing before its `from` changed since).
+    pub fn reset(&mut self, m: &CabacMark) {
+        self.buf.truncate(m.from);
+        self.buf.extend_from_slice(&m.tail);
+        self.ctx = m.ctx.clone();
+        (self.low, self.range, self.queue, self.outstanding) = (m.low, m.range, m.queue, m.outstanding);
+    }
+
+    /// The information coded so far in bits, fractions included (the coding interval's share): the difference
+    /// between two points is what was coded between them.
+    pub fn bits(&self) -> f64 {
+        8.0 * (self.buf.len() + self.outstanding) as f64 + f64::from(self.queue) - f64::from(self.range.max(1)).log2()
+    }
+
     /// Terminate with end_of_slice_flag = 1 and flush; returns the RBSP bytes (with rbsp trailing bits).
     pub fn finish(mut self) -> Vec<u8> {
         self.terminate(1);
@@ -93,6 +129,19 @@ impl CabacEncoder {
         self.buf.extend(std::iter::repeat_n(0xff, self.outstanding));
         self.buf
     }
+}
+
+/// A [`CabacEncoder`] state to come back to (see [`CabacEncoder::mark`]).
+#[derive(Clone)]
+pub struct CabacMark {
+    ctx: Contexts,
+    low: u32,
+    range: u32,
+    queue: i32,
+    outstanding: usize,
+    /// The output from this byte on.
+    pub from: usize,
+    tail: Vec<u8>,
 }
 
 impl BinSink for CabacEncoder {

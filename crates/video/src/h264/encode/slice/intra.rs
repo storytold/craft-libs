@@ -1,24 +1,27 @@
 use super::{
-    Avail, BLK4_XY, Cand, Deadzone, Edge4, Edge8, MbCtx, MbEdges, MbKind, Pixel, RASTER_TO_BLK4, SliceEnc, Src, ZIGZAG4, ZIGZAG8, cavlc,
-    dequant_luma_dc, dequant4, dequant8, fdct4, fdct8, filter8, idct4, idct8, mode_available, pred_chroma, pred4x4, pred8x8, pred16x16,
-    quant_luma_dc, quant4, quant8, satd,
+    Avail, BLK4_XY, Cand, Deadzone, Edge4, Edge8, MbCtx, MbEdges, MbKind, Pixel, RASTER_TO_BLK4, SliceEnc, SliceType, Src, cavlc, dequant_luma_dc,
+    dequant4, dequant8, fdct4, fdct8, filter8, idct4, idct8, mode_available, pred_chroma, pred4x4, pred8x8, pred16x16, quant_luma_dc, sa8d8, satd,
 };
 
 impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
     // ------------------------------------------------------------------ intra
 
-    fn pred_intra_mode(&self, mx: usize, my: usize, av: Avail, local: &[i8; 16], bx: usize, by: usize) -> u8 {
+    /// The predicted Intra4x4/8x8 mode of the block at 4x4 position (`bx`, `by`) (8.3.1.1, 8.3.2.1): the lower of the
+    /// modes of the blocks left of and above it (`local` within the macroblock, the neighbour's 4x4 block holding the
+    /// neighbouring sample otherwise, 6.4.11.4), DC when either is not available.
+    fn pred_intra_mode(&self, _mx: usize, _my: usize, av: Avail, local: &[i8; 16], bx: usize, by: usize) -> u8 {
+        let nb = |xn: i32, yn: i32| self.locate(xn, yn, 16, self.cur.fmb).map(|(i, xw, yw)| self.mbs[i].imodes[(yw / 4) * 4 + xw / 4]);
         let a = if bx > 0 {
             Some(local[by * 4 + bx - 1])
         } else if av.left {
-            Some(self.mb(mx - 1, my).imodes[by * 4 + 3])
+            nb(-1, 4 * by as i32)
         } else {
             None
         };
         let b = if by > 0 {
             Some(local[(by - 1) * 4 + bx])
         } else if av.top {
-            Some(self.mb(mx, my - 1).imodes[12 + bx])
+            nb(4 * bx as i32, -1)
         } else {
             None
         };
@@ -48,7 +51,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
             let mut t = fdct4(&d);
             dc[by * 4 + bx] = t[0];
-            quant4(&mut t, qt, qp, Deadzone::INTRA, true);
+            self.quant_luma_ac4(&mut t, qp, Deadzone::INTRA);
             if self.f.p.cavlc_clamp {
                 for v in t.iter_mut() {
                     *v = (*v).clamp(-cavlc::MAX_LEVEL, cavlc::MAX_LEVEL);
@@ -63,7 +66,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
         }
         for k in 0..16 {
-            c.code.luma_dc[k] = dcl[ZIGZAG4[k]] as i16;
+            c.code.luma_dc[k] = dcl[self.scan4()[k]] as i16;
         }
         let ac_any = coefs.iter().any(|t| t[1..].iter().any(|&v| v != 0));
         let dcq = dequant_luma_dc(&dcl, qt, qp);
@@ -73,7 +76,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             let mut t = coefs[blk];
             let mut scan = [0i16; 16];
             for k in 1..16 {
-                scan[k] = t[ZIGZAG4[k]] as i16;
+                scan[k] = t[self.scan4()[k]] as i16;
             }
             c.code.luma4[blk] = if ac_any { scan } else { [0; 16] };
             let nz = if ac_any { scan.iter().filter(|&&v| v != 0).count() as u8 } else { 0 };
@@ -260,7 +263,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
                 d[i] = srcb[i].get() - p[i].get();
             }
             let mut t = fdct4(&d);
-            let nz = quant4(&mut t, qt, qp, Deadzone::INTRA, false);
+            let nz = self.quant_luma4(&mut t, qp, Deadzone::INTRA);
             if self.f.p.cavlc_clamp {
                 for v in t.iter_mut() {
                     *v = (*v).clamp(-cavlc::MAX_LEVEL, cavlc::MAX_LEVEL);
@@ -268,7 +271,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
             let mut scan = [0i16; 16];
             for k in 0..16 {
-                scan[k] = t[ZIGZAG4[k]] as i16;
+                scan[k] = t[self.scan4()[k]] as i16;
             }
             c.code.luma4[blk] = scan;
             c.info.nnz[by * 4 + bx] = nz as u8;
@@ -325,7 +328,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
                 let mut p = [P::default(); 64];
                 pred8x8(mode, &fe, self.f.p.depth, &mut p);
                 let bits = if mode == pm { 1 } else { 4 };
-                let cost = satd(&srcb, 8, &p, 8, 8, 8) + ((lam * bits) >> 8);
+                let cost = sa8d8(&srcb, 8, &p, 8) + ((lam * bits) >> 8);
                 if cost < best.0 {
                     best = (cost, mode, p);
                 }
@@ -350,10 +353,10 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
                 d[i] = srcb[i].get() - p[i].get();
             }
             let mut t = fdct8(&d);
-            let nz = quant8(&mut t, qt, qp, Deadzone::INTRA);
+            let nz = self.quant_luma8(&mut t, qp, Deadzone::INTRA);
             let mut scan = [0i16; 64];
             for k in 0..64 {
-                scan[k] = t[ZIGZAG8[k]] as i16;
+                scan[k] = t[self.scan8()[k]] as i16;
             }
             c.code.luma8[b8] = scan;
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
@@ -386,6 +389,48 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         c.code.t8x8 = true;
         c.info.t8x8 = true;
         Some(total)
+    }
+
+    /// The intra candidate of an I slice: Intra 16x16 (`c16`, coded), 8x8 and 4x4 are each coded in full, chroma with
+    /// mode `cmode` and prediction `pred`, and the one with the lowest SSD + lambda * bits (CABAC-estimated) is kept.
+    /// Their SATD costs measure the 8x8 transform badly: they chose Intra 8x8 for one macroblock in seven where its
+    /// coded cost was lowest for one in three, and on 1080p natural footage intra-only streams gained 0.26 dB at the
+    /// same size.
+    fn intra_rd(&self, m: &MbCtx<'_, P>, c16: Box<Cand<P>>, cmode: u8, pred: (&[P; 64], &[P; 64])) -> Box<Cand<P>> {
+        let MbCtx { mx, my, qp, src, .. } = *m;
+        let p = self.f.p;
+        let cost16 = c16.cost;
+        let finish = |mut c: Box<Cand<P>>, cost: u64| {
+            c.cost = cost;
+            c.code.chroma_mode = cmode;
+            c.info.chroma_mode = cmode;
+            let cbpc = self.code_chroma(src, pred.0, pred.1, qp, true, &mut c);
+            c.code.cbp = (c.code.cbp & 15) | (cbpc << 4);
+            c
+        };
+        let mut best = (self.rd_cost(mx, my, &c16, src, qp), c16);
+        let mut nxn = Vec::with_capacity(2);
+        if p.i8x8 && p.t8x8 {
+            let mut c = Cand::new();
+            if let Some(cost) = self.intra8x8(m, &mut c, u64::MAX) {
+                nxn.push(finish(c, cost));
+            }
+        }
+        if p.i4x4 {
+            let mut c = Cand::new();
+            if let Some(cost) = self.intra4x4(m, &mut c, u64::MAX) {
+                nxn.push(finish(c, cost));
+            }
+        }
+        for c in nxn {
+            let j = self.rd_cost(mx, my, &c, src, qp);
+            if j < best.0 {
+                best = (j, c);
+            }
+        }
+        let mut c = best.1;
+        c.cost = c.cost.min(cost16);
+        c
     }
 
     /// Full intra analysis; returns the best coded intra candidate. `inter_cost` lets P/B skip expensive modes.
@@ -433,6 +478,9 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         let try_nxn = p.i4x4 && (inter_cost == u64::MAX || cost16 < inter_cost + inter_cost / 4 || p.always_intra);
         if !try_nxn {
             return mk16();
+        }
+        if self.f.st == SliceType::I && p.rdoq {
+            return self.intra_rd(m, mk16(), cmode, (&pu, &pv));
         }
         let limit = cost16.min(inter_cost.saturating_add(inter_cost / 8));
         let mut limit = if p.rd { cost16 + cost16 / 4 } else { limit };

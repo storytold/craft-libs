@@ -9,13 +9,13 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
     /// Spatial direct prediction (§8.4.1.2.2) with direct_8x8_inference. Returns per-8x8 refs and mvs.
     fn direct_spatial(&self, mx: usize, my: usize) -> ([[i8; 4]; 2], [[Mv; 4]; 2]) {
         let cur = MbInfo::default();
-        let nb = MvNb { cur: &cur, mask: 0, mx, my };
+        let nb = MvNb { cur: &cur, mask: 0 };
         let mut refs = [-1i8; 2];
         let mut mvp = [Mv::ZERO; 2];
         for l in 0..2 {
             let a = self.nb_part(nb, -1, 0, l).map_or(-1, |v| v.0);
             let b = self.nb_part(nb, 0, -1, l).map_or(-1, |v| v.0);
-            let c = self.nb_part(nb, 4, -1, l).or_else(|| self.nb_part(nb, -1, -1, l)).map_or(-1, |v| v.0);
+            let c = self.nb_part(nb, 16, -1, l).or_else(|| self.nb_part(nb, -1, -1, l)).map_or(-1, |v| v.0);
             let minp = |x: i8, y: i8| if x >= 0 && y >= 0 { x.min(y) } else { x.max(y) };
             refs[l] = minp(a, minp(b, c));
         }
@@ -29,16 +29,34 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
                 }
             }
         }
-        let Some(l1) = self.f.l1 else { return ([[0; 4]; 2], [[Mv::ZERO; 4]; 2]) };
-        let col = &l1.mbs[my * self.f.p.mbw + mx];
+        // The co-located picture is the first picture of list 1, of this one's structure (a B-frame takes the structure
+        // of the frame after it; a reference made over from the other structure has no co-located macroblocks): for
+        // an MBAFF frame the frame, for its field macroblocks too (Table 8-6).
+        let Some(l1) = self.f.l1.first() else { return ([[0; 4]; 2], [[Mv::ZERO; 4]; 2]) };
+        let mbw = self.f.p.mbw;
+        let col_of = |row: usize| l1.mbs.get(row * mbw + mx).copied().unwrap_or_default();
+        // Without MBAFF the co-located macroblock is this one's, its 4x4 block at each quadrant's corner (with
+        // direct_8x8_inference). In an MBAFF frame Table 8-8 maps between frame and field macroblock pairs (AFRM to
+        // AFRM): a frame macroblock over a field pair takes the pair's bottom macroblock (its fields' order counts are
+        // the frame's, so topAbsDiffPOC is never below bottomAbsDiffPOC, 8-182), rows 0-1 or 2-3 of 4x4 blocks for a
+        // top or bottom macroblock; a field macroblock over a frame pair takes the top macroblock for its upper
+        // quadrants and the bottom one for its lower ones, rows 0 and 2.
+        let col_field = self.f.mbaff && col_of(2 * (my / 2)).field;
         let mut out_ref = [[-1i8; 4]; 2];
         let mut out_mv = [[Mv::ZERO; 4]; 2];
         for q in 0..4 {
-            let corner = [0usize, 3, 12, 15][q];
+            let (xcol, ycol) = (12 * (q & 1), 12 * (q >> 1));
+            let (row, ym) = match (self.f.mbaff, self.cur.fmb, col_field) {
+                (true, false, true) => (2 * (my / 2) + 1, 8 * (my % 2) + 4 * (ycol / 8)),
+                (true, true, false) => (2 * (my / 2) + ycol / 8, (2 * ycol) % 16),
+                _ => (my, ycol),
+            };
+            let col = col_of(row);
+            let (blk, b8) = ((ym / 4) * 4 + xcol / 4, (ym / 8) * 2 + xcol / 8);
             let col_zero = if col.kind.is_intra() {
                 false
             } else {
-                let (rc, mvc) = if col.ref_idx[0][q] >= 0 { (col.ref_idx[0][q], col.mv[0][corner]) } else { (col.ref_idx[1][q], col.mv[1][corner]) };
+                let (rc, mvc) = if col.ref_idx[0][b8] >= 0 { (col.ref_idx[0][b8], col.mv[0][blk]) } else { (col.ref_idx[1][b8], col.mv[1][blk]) };
                 rc == 0 && mvc.x.abs() <= 1 && mvc.y.abs() <= 1
             };
             for l in 0..2 {
@@ -51,24 +69,32 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         (out_ref, out_mv)
     }
 
-    /// B 16x8 / 8x16 candidate: search each partition in both lists, choose L0/L1/Bi per partition, then derive
+    /// B 16x8 / 8x16 candidate: search each partition in both lists (on the reference of `seeds`, the 16x16
+    /// search's vector and reference index of each list), choose L0/L1/Bi per partition, then derive
     /// the motion vector predictors in decoding order from the chosen directions. With `beat`, a
     /// candidate whose cost does not come below it is `None` before its residual is coded.
-    fn b_partition(&self, m: &MbCtx<'_, P>, part: Part, lam: u32, seeds: [Mv; 2], beat: Option<u64>) -> Option<Box<Cand<P>>> {
-        let MbCtx { mx, my, qp, src, .. } = *m;
-        let f = self.f;
-        let rp = [f.l0?, f.l1?];
-        let (px, py) = (mx * 16, my * 16);
+    fn b_partition(&self, m: &MbCtx<'_, P>, part: Part, lam: u32, seeds: [(Mv, i8); 2], beat: Option<u64>) -> Option<Box<Cand<P>>> {
+        let MbCtx { qp, src, .. } = *m;
+        let lists = self.lists();
+        if lists.iter().any(|l| l.is_empty()) {
+            return None;
+        }
+        let (px, py) = self.origin();
         let mut mvs = [[Mv::ZERO; 4]; 2];
+        let mut prefs = [[0i8; 4]; 2];
         for l in 0..2 {
-            mvs[l] = self.search_part(rp[l], &PartSearch { mx, my, part, list: l, lam, seed: seeds[l] }, src, &[]).0;
+            // each partition on the reference the list's 16x16 search chose
+            let s = self.search_part(lists[l], &PartSearch { part, list: l, lam, seed: seeds[l].0, only: Some(seeds[l].1) }, src, &[]);
+            mvs[l] = s.mvs;
+            prefs[l] = s.refs;
         }
         let mut preds =
             [([P::default(); 256], [P::default(); 64], [P::default(); 64]), ([P::default(); 256], [P::default(); 64], [P::default(); 64])];
         for l in 0..2 {
             let (a, b, c) = &mut preds[l];
             for pi in 0..2 {
-                self.pred_block(rp[l], (px, py), part.rect(pi), mvs[l][pi], PredOut { y: a, u: b, v: c });
+                let rp = lists[l][prefs[l][pi].max(0) as usize];
+                self.pred_block(rp, (px, py), part.rect(pi), mvs[l][pi], PredOut { y: a, u: b, v: c });
             }
         }
         let mut bi = preds[0];
@@ -118,14 +144,14 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             for l in 0..2 {
                 if dirs[pi] == 2 || dirs[pi] as usize == l {
                     let mvp = self.mvp(
-                        MvNb { cur: &info, mask, mx, my },
+                        MvNb { cur: &info, mask },
                         PartGeom { x: (x / 4) as i32, y: (y / 4) as i32, w: (w / 4) as i32, shape: Self::shape_of(part, pi) },
                         l,
-                        0,
+                        prefs[l][pi],
                     );
                     let mv = mvs[l][pi];
                     mvds[l][pi] = Mv::new(mv.x as i32 - mvp.x as i32, mv.y as i32 - mvp.y as i32);
-                    refs[l][pi] = 0;
+                    refs[l][pi] = prefs[l][pi];
                     fmvs[l][pi] = mv;
                 }
             }
@@ -155,10 +181,13 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
 
     pub(super) fn analyse_b(&self, mx: usize, my: usize, qp: u8, av: Avail, e: &MbEdges<P>, src: &Src<P>) -> Box<Cand<P>> {
         let f = self.f;
+        let lists = self.lists();
         // B slices always have both references; without them the macroblock is coded intra.
-        let (Some(r0), Some(r1)) = (f.l0, f.l1) else { return self.analyse_intra(&MbCtx { mx, my, qp, av, e, src }, u64::MAX) };
+        if lists[0].is_empty() || lists[1].is_empty() {
+            return self.analyse_intra(&MbCtx { mx, my, qp, av, e, src }, u64::MAX);
+        }
         let lam = f.lam.sad[qp as usize];
-        let (px, py) = (mx * 16, my * 16);
+        let (px, py) = self.origin();
         // --- direct
         let (dref, dmv) = self.direct_spatial(mx, my);
         let mut direct_ok = true;
@@ -181,6 +210,8 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             for q in 0..4 {
                 let rect = Part::P8x8.rect(q);
                 let (u0, u1) = (dref[0][q] >= 0, dref[1][q] >= 0);
+                let (r0, r1) =
+                    (lists[0][(dref[0][q].max(0) as usize).min(lists[0].len() - 1)], lists[1][(dref[1][q].max(0) as usize).min(lists[1].len() - 1)]);
                 if u0 {
                     self.pred_block(r0, (px, py), rect, dmv[0][q], PredOut { y: &mut y, u: &mut u, v: &mut v });
                 }
@@ -223,21 +254,23 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         }
         // --- L0 / L1 16x16
         let mut res = [(Mv::ZERO, Mv::ZERO, u32::MAX); 2];
-        for (l, rp) in [(0usize, r0), (1usize, r1)] {
-            let (m, p, c) = self.search_part(rp, &PartSearch { mx, my, part: Part::P16x16, list: l, lam, seed: dmv[l][0] }, src, &[]);
-            res[l] = (m[0], p[0], c);
+        let mut rref = [0i8; 2];
+        for l in 0..2 {
+            let s = self.search_part(lists[l], &PartSearch { part: Part::P16x16, list: l, lam, seed: dmv[l][0], only: None }, src, &[]);
+            res[l] = (s.mvs[0], s.mvps[0], s.cost);
+            rref[l] = s.refs[0].max(0);
         }
         let mut preds =
             [([P::default(); 256], [P::default(); 64], [P::default(); 64]), ([P::default(); 256], [P::default(); 64], [P::default(); 64])];
-        for (l, rp) in [(0usize, r0), (1usize, r1)] {
+        for l in 0..2 {
             let (a, b, c) = &mut preds[l];
-            self.pred_block(rp, (px, py), (0, 0, 16, 16), res[l].0, PredOut { y: a, u: b, v: c });
+            self.pred_block(lists[l][rref[l] as usize], (px, py), (0, 0, 16, 16), res[l].0, PredOut { y: a, u: b, v: c });
         }
         let mut bi = preds[0];
         avg_into(&mut bi.0, &preds[1].0);
         avg_into(&mut bi.1, &preds[1].1);
         avg_into(&mut bi.2, &preds[1].2);
-        let bits = |l: usize| mv_bits(res[l].0, res[l].1);
+        let bits = |l: usize| mv_bits(res[l].0, res[l].1) + Self::ref_bits(rref[l] as usize, lists[l].len());
         let costs = [
             res[0].2 as u64 + ((lam * 3) >> 8) as u64,
             res[1].2 as u64 + ((lam * 3) >> 8) as u64,
@@ -253,7 +286,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         let mut mvds = [[Mv::ZERO; 4]; 2];
         for l in 0..2 {
             if dir == 2 || dir == l {
-                refs[l] = [0; 4];
+                refs[l] = [rref[l]; 4];
                 mvs[l] = [res[l].0; 4];
                 mvds[l][0] = Mv::new(res[l].0.x as i32 - res[l].1.x as i32, res[l].0.y as i32 - res[l].1.y as i32);
             }
@@ -289,7 +322,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             for part in [Part::P16x8, Part::P8x16] {
                 // Without RD only the cost decides, so a losing candidate's residual is not coded.
                 let beat = (!f.p.rd).then_some(best.cost);
-                if let Some(c) = self.b_partition(&MbCtx { mx, my, qp, av, e, src }, part, lam, [res[0].0, res[1].0], beat) {
+                if let Some(c) = self.b_partition(&MbCtx { mx, my, qp, av, e, src }, part, lam, [(res[0].0, rref[0]), (res[1].0, rref[1])], beat) {
                     let better = if f.p.rd { self.rd_cost(mx, my, &c, src, qp) < self.rd_cost(mx, my, &best, src, qp) } else { c.cost < best.cost };
                     if better {
                         best = c;

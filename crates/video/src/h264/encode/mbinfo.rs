@@ -95,6 +95,9 @@ pub struct MbInfo {
     pub mv: [[Mv; 16]; 2],
     /// |mvd| components per 4x4 per list, clamped to 127.
     pub mvd: [[[u8; 2]; 16]; 2],
+    /// A field macroblock of an MBAFF frame (its pair is a field pair): its vectors are in field units and its
+    /// reference indices name fields.
+    pub field: bool,
 }
 
 impl Default for MbInfo {
@@ -113,6 +116,7 @@ impl Default for MbInfo {
             ref_idx: [[-1; 4]; 2],
             mv: [[Mv::ZERO; 16]; 2],
             mvd: [[[0; 2]; 16]; 2],
+            field: false,
         }
     }
 }
