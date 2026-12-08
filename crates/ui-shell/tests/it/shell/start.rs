@@ -892,6 +892,19 @@ fn recent_cards_can_badge_the_extension() {
     }
 }
 
+/// Badged cards drop the extension from the name, so Name orders them by what they show.
+#[trial]
+fn badged_cards_order_by_the_name_shown() {
+    let files: Vec<RecentFile> = ["Report 2.psd", "Report.psd"].into_iter().map(|name| RecentFile::new(format!("/tmp/work/{name}"), name)).collect();
+    let (mut view, mut sort) = (RecentView::Grid, RecentSort::Name);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files).recent_type_badges().show(ui);
+    });
+    fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+    let (report, second) = (run(&fixture, "Report"), run(&fixture, "Report 2"));
+    assert!(report.right() <= second.left(), "ascending by the name shown: {report:?} {second:?}");
+}
+
 /// The textured meshes a frame paints inside `within`: each one's texture and texture coordinates.
 fn textures_in(shapes: &[egui::Shape], within: egui::Rect, out: &mut Vec<(egui::TextureId, Vec<[u32; 2]>)>) {
     for shape in shapes {

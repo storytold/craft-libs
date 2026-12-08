@@ -189,8 +189,8 @@ pub fn sort_recent(files: &mut [RecentFile], sort: RecentSort, collator: &Collat
     }
 }
 
-/// Name order for a table that shows each name without its extension (`RecentRows::Columns`): by that name as
-/// `collator` orders it, then by the extension, then by the path.
+/// Name order for a view that shows each name without its extension (`RecentRows::Columns`, a grid with
+/// `recent_type_badges`): by that name as `collator` orders it, then by the extension, then by the path.
 pub(super) fn sort_by_shown_name(files: &mut [RecentFile], collator: &Collator) {
     files.sort_by(|a, b| {
         let ((a_name, a_extension), (b_name, b_extension)) = (a.name_and_extension(), b.name_and_extension());

@@ -884,8 +884,13 @@ impl StartScreen<'_> {
                     let current_view = view.borrow_mut().reborrow().read(cx).and_then(|held| held.same().copied()).unwrap_or_default();
                     let current_sort = sort.borrow_mut().reborrow().read(cx).and_then(|held| held.same().copied()).unwrap_or_default();
                     let mut files: Vec<RecentFile> = recent.iter().take(max_recent).cloned().collect();
-                    // The table shows names without their extensions, so its Name order goes by what it shows.
-                    if (current_view, current_sort, page.recent_rows) == (RecentView::List, RecentSort::Name, RecentRows::Columns) {
+                    // Badged cards and the table show names without their extensions, so their Name order goes by what
+                    // they show.
+                    let drops_extensions = match current_view {
+                        RecentView::Grid => page.recent_type_badges,
+                        RecentView::List => page.recent_rows == RecentRows::Columns,
+                    };
+                    if current_sort == RecentSort::Name && drops_extensions {
                         sort_by_shown_name(&mut files, &collator);
                     } else {
                         sort_recent(&mut files, current_sort, &collator);
