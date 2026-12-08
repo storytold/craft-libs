@@ -80,7 +80,7 @@ impl Outcome for CropBarOutput {
 ///
 /// - Order (Photoshop's): the preset list ([`CropPresetList`]: Selection when offered, Ratio, W x H x Resolution, the
 ///   ratio presets, the size presets, the user's presets, Front Image, a rule, New Crop Preset…, Delete Crop
-///   Preset…); the W and H ratio fields (0 to 99,999 with 3 decimals) with the swap button between them, or in
+///   Preset…); the W and H ratio fields (1 to 300,000 with 3 decimals) with the swap button between them, or in
 ///   W × H × Resolution mode the W, H and Resolution fields with the px/in or px/cm select; Clear; the labelled
 ///   Straighten toggle (pressed while armed); the frame's angle is edited on the canvas; the overlay menu ([`CropOverlayMenu`]); the gear popover
 ///   ([`CropOptionsMenu`]); the Delete Cropped Pixels check box; Fill and its select; the help button when a help
