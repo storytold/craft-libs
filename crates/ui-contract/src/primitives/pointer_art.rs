@@ -30,7 +30,7 @@ pub enum DrawingCursorLook {
     /// Every pointer in black and white, none in an accent: black selection arrow, white direct-selection arrow and
     /// hand, a cross with an open centre, and the precise painting crosshair, tool icons and drawn strokes in black on
     /// a white halo; the other pointers in white on a black halo. Badges take their pointer's colours; a brush ring
-    /// toned by its backdrop keeps its tone and its badge is white on black.
+    /// toned by its backdrop keeps its tone, its badge in the ring's colour over an opaque halo.
     Monochrome,
 }
 
@@ -52,20 +52,20 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         PaintedCursor::Circle { tone, .. } | PaintedCursor::Outline { tone, .. } => *tone,
         _ => RingTone::Themed,
     };
-    // The pointer's own colours, which its badges take too, also on a ring toned by its backdrop.
-    let themed = if monochrome {
-        // design: allow[raw-colour/const](the monochrome drawing cursor uses fixed black and white for contrast over arbitrary artwork)
-        if black { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }
-    } else {
-        (crate::style::rgba_color(overlay.cursor), crate::style::rgba_color(overlay.halo))
-    };
+    let themed = (crate::style::rgba_color(overlay.cursor), crate::style::rgba_color(overlay.halo));
     let (fill, halo) = match tone {
         // design: allow[raw-colour/const](a brush ring toned by its backdrop is black or white for contrast over the artwork under it)
         RingTone::Dark => (Color32::BLACK, Color32::from_white_alpha(TONED_HALO_ALPHA)),
         // design: allow[raw-colour/const](a brush ring toned by its backdrop is black or white for contrast over the artwork under it)
         RingTone::Light => (Color32::WHITE, Color32::from_black_alpha(TONED_HALO_ALPHA)),
+        _ if monochrome => {
+            // design: allow[raw-colour/const](the monochrome drawing cursor uses fixed black and white for contrast over arbitrary artwork)
+            if black { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }
+        }
         _ => themed,
     };
+    // Monochrome badges take the pointer's own black and white; on a toned ring, its core over its halo made opaque.
+    let themed = if monochrome { (fill, halo.to_opaque()) } else { themed };
     let mut pen = Pen {
         art: RefCell::new(Art::default()),
         fill,
