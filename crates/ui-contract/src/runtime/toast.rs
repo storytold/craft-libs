@@ -31,12 +31,21 @@ const ENDS_KEPT: usize = 32;
 pub struct ToastAction {
     /// The action's text.
     pub label: Label,
+    /// The action's part name under the card's key: its script name is `<card key>.<part>`.
+    pub part: Option<&'static str>,
 }
 
 impl ToastAction {
     /// An action named `label`.
     pub fn new(label: impl Into<Label>) -> Self {
-        ToastAction { label: label.into() }
+        ToastAction { label: label.into(), part: None }
+    }
+
+    /// Names the action's part under the card's key ([`Toast::automation_key`]).
+    #[must_use]
+    pub fn part(mut self, part: &'static str) -> Self {
+        self.part = Some(part);
+        self
     }
 }
 
@@ -51,6 +60,17 @@ pub enum ToastEnd {
     Expired,
     /// The cap removed the card to make room for a newer one.
     Dropped,
+}
+
+/// What a toast is for, which decides how its card is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ToastKind {
+    /// A passing message (saved, exported): the inverse toast card, its actions as links and a close glyph.
+    #[default]
+    Passing,
+    /// A notice that asks the user to decide: a floating card with its actions and a Close as buttons.
+    Decision,
 }
 
 /// A message the user sees for a while.
@@ -73,6 +93,10 @@ pub struct Toast {
     pub actions: Vec<ToastAction>,
     /// The fraction done, `0..=1`; a card with progress has no timer and is never the one the cap drops.
     pub progress: Option<f32>,
+    /// The card's script name: the card is `key`, a named action `<key>.<part>` and the close `<key>.close`.
+    pub automation_key: Option<std::sync::Arc<str>>,
+    /// What the toast is for: a passing message or a decision.
+    pub kind: ToastKind,
 }
 
 impl Toast {
@@ -87,7 +111,23 @@ impl Toast {
             lines: Vec::new(),
             actions: Vec::new(),
             progress: None,
+            automation_key: None,
+            kind: ToastKind::Passing,
         }
+    }
+
+    /// Sets what the toast is for; a decision is drawn as a card with button actions and a Close.
+    #[must_use]
+    pub fn kind(mut self, kind: ToastKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// Sets the card's script name; its named actions and its close are parts under it.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// Sets the tone the card reads in.

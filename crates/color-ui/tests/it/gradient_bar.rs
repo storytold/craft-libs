@@ -207,6 +207,23 @@ fn a_double_click_on_a_colour_stop_requests_its_colour() {
     assert!(rect.center().y >= marker.rect.top(), "the picker anchor is not above the marker");
 }
 
+/// The pointer drifting while the second press of a double click is held asks for the stop's color and leaves the
+/// stop where it was; the next drag moves it again.
+#[trial]
+fn a_double_click_that_drifts_requests_the_color_and_leaves_the_stop_in_place() {
+    let mut rig = rig(three(), StopRules::default(), false);
+    let marker = rig.marker("Color stop 2 of 3");
+    let locations = |rig: &Rig| rig.stops.borrow().color.iter().map(|s| s.location).collect::<Vec<_>>();
+    let before = locations(&rig);
+    rig.seen.borrow_mut().events.clear();
+    rig.fixture.click(&marker).drag(&marker, Vec2::new(30.0, 0.0)).settle();
+    assert_eq!(rig.seen.borrow().requested.len(), 1, "the second press asks for the color");
+    assert_eq!(locations(&rig), before, "the drift moves no stop");
+    assert!(rig.seen.borrow().events.is_empty(), "no edit: {:?}", rig.seen.borrow().events);
+    rig.fixture.advance(1.0).drag(&marker, Vec2::new(30.0, 0.0)).settle();
+    assert!(locations(&rig)[1] > before[1], "a drag of its own moves the stop: {:?}", locations(&rig));
+}
+
 #[trial]
 fn a_drag_past_a_neighbour_is_one_gesture_and_the_selection_follows_the_stop() {
     let mut rig = rig(three(), StopRules::default(), false);
