@@ -222,8 +222,15 @@ pub(crate) struct ResetFact {
     pub default: Option<String>,
 }
 
+/// The open scopes, and how many controls (nodes that are no static display) have registered, in a scope or outside
+/// every scope, since the context started: a region shows controls when the count grows while it runs.
 #[derive(Default)]
-pub(crate) struct Stack(Vec<Scope>);
+pub(crate) struct Stack(Vec<Scope>, usize);
+
+/// How many controls have registered so far ([`Stack`]): read before and after a region runs.
+pub(crate) fn controls_registered(ctx: &Context) -> usize {
+    pass_state::with::<Stack, _>(ctx, |stack| stack.1)
+}
 
 /// How many label and merge scopes are open around the running code.
 pub(crate) fn depth(ctx: &Context) -> usize {
@@ -297,6 +304,9 @@ pub(crate) fn label_target(ctx: &Context, id: Id, child: Id) {
 /// drops it when the component reports a node and passes it on (`leave`) when it reports none.
 pub(crate) fn register(ctx: &Context, mut node: ScopeNode) {
     let unnamed: Vec<Finding> = pass_state::with::<Stack, _>(ctx, |stack| {
+        if !node.display {
+            stack.1 = stack.1.wrapping_add(1);
+        }
         let Some(scope) = stack.0.last_mut() else { return node.unnamed.take().into_iter().collect() };
         let mut unnamed = Vec::new();
         if let Some(at) = scope.open.iter().rposition(|open| open.id == node.id) {
@@ -756,8 +766,8 @@ pub(crate) fn carried_name(ctx: &Context, container: Id) -> Option<String> {
     store::peek_clone::<String>(ctx, carried_slot(container))
 }
 
-/// `container` shows controls of its own beside its label's one control (its end region's): its node keeps the label
-/// as its name too, so the group of them is named. Called after the label scope closed.
+/// `container` shows controls of its own beside its label's one control (its end region registered some): its node
+/// keeps the label as its name too, so the group of them is named. Called after the label scope closed.
 pub(crate) fn name_the_container(ctx: &Context, container: Id) {
     let _ = store::take::<String>(ctx, carried_slot(container));
 }

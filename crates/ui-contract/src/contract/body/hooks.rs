@@ -660,9 +660,12 @@ impl BodyHooks<'_> {
         self.close_label(&mut plan);
         // The end region's controls are not the label's: the real run shows them once the label scope closed, as the
         // measuring run did before it opened.
+        // An end region that shows no control (a field's that only keeps its column group's trailing width) leaves
+        // the label naming the one control alone.
         if plan.real && plan.is_open && props.end.is_some() {
+            let before = scope::controls_registered(&plan.ctx);
             self.end_step(pass, ui, &mut plan);
-            if props.label.is_some() {
+            if props.label.is_some() && scope::controls_registered(&plan.ctx) != before {
                 scope::name_the_container(&plan.ctx, plan.id);
             }
         }
