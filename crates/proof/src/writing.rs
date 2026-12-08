@@ -5,6 +5,19 @@
 //! All checks operate directly on `&str` and [`ProofLang`] with conservative
 //! guards so numbers, URLs, contractions, measurements, emoticons, list
 //! markers, and inline code stay quiet.
+//!
+//! References (clean-room compilation from standard public grammar, orthography,
+//! and style manuals — no copyleft rule sets):
+//! - English: *Merriam-Webster's Dictionary of English Usage*, *Chicago Manual of
+//!   Style*, *Garner's Modern English Usage*, and Strunk & White, *The Elements
+//!   of Style* (paronyms/homophones such as there/their, its/it's, than/then,
+//!   affect/effect, and wordy phrases).
+//! - Portuguese: *Acordo Ortográfico da Língua Portuguesa (1990)*, *VOLP*
+//!   (Academia Brasileira de Letras), Evanildo Bechara (*Moderna Gramática
+//!   Portuguesa*), and Celso Cunha & Lindley Cintra (*Nova Gramática do
+//!   Português Contemporâneo*).
+//! - Spanish: *Real Academia Española (RAE)* & *ASALE* (*Ortografía de la
+//!   lengua española*, *Diccionario panhispánico de dudas*) and *FundéuRAE*.
 
 use std::ops::Range;
 
@@ -105,13 +118,6 @@ const PT_PATTERNS: &[ContextualPattern] = &[
         message: "Use o advérbio de intensidade \"mais\" em \"cada vez mais\".",
     },
     ContextualPattern {
-        needle: "muito mas",
-        target_sub: "mas",
-        replacement: "mais",
-        message: "Use \"mais\" (intensidade ou quantidade) após \"muito\".",
-    },
-    ContextualPattern { needle: "bem mas", target_sub: "mas", replacement: "mais", message: "Use \"mais\" (intensidade) após \"bem\"." },
-    ContextualPattern {
         needle: "o mas importante",
         target_sub: "mas",
         replacement: "mais",
@@ -129,8 +135,6 @@ const PT_PATTERNS: &[ContextualPattern] = &[
         replacement: "mais",
         message: "Use \"mais\" para comparação ou intensidade antes de \"fácil\".",
     },
-    ContextualPattern { needle: "mas tarde", target_sub: "mas", replacement: "mais", message: "Use \"mais\" na expressão \"mais tarde\"." },
-    ContextualPattern { needle: "mas cedo", target_sub: "mas", replacement: "mais", message: "Use \"mais\" na expressão \"mais cedo\"." },
     ContextualPattern {
         needle: "mal humor",
         target_sub: "mal",
@@ -154,24 +158,6 @@ const PT_PATTERNS: &[ContextualPattern] = &[
         target_sub: "mau",
         replacement: "mal",
         message: "Use o advérbio \"mal\" (oposto de \"bem\") com o verbo \"passar\".",
-    },
-    ContextualPattern {
-        needle: "a anos",
-        target_sub: "a",
-        replacement: "há",
-        message: "Use o verbo \"há\" para indicar tempo decorrido (\"há anos\").",
-    },
-    ContextualPattern {
-        needle: "a meses",
-        target_sub: "a",
-        replacement: "há",
-        message: "Use o verbo \"há\" para indicar tempo decorrido (\"há meses\").",
-    },
-    ContextualPattern {
-        needle: "a dias",
-        target_sub: "a",
-        replacement: "há",
-        message: "Use o verbo \"há\" para indicar tempo decorrido (\"há dias\").",
     },
     ContextualPattern {
         needle: "a muito tempo",
@@ -269,12 +255,6 @@ const ES_PATTERNS: &[ContextualPattern] = &[
         message: "Use el adverbio de lugar \"ahí\" en la expresión \"por ahí\".",
     },
     ContextualPattern { needle: "de hay", target_sub: "hay", replacement: "ahí", message: "Use el adverbio \"ahí\" en \"de ahí\"." },
-    ContextualPattern {
-        needle: "ahí que",
-        target_sub: "ahí",
-        replacement: "hay",
-        message: "Use la forma verbal \"hay\" en la perífrasis \"hay que\".",
-    },
     ContextualPattern { needle: "ahí muchos", target_sub: "ahí", replacement: "hay", message: "Use el verbo \"hay\" (haber) antes de \"muchos\"." },
     ContextualPattern { needle: "ahí muchas", target_sub: "ahí", replacement: "hay", message: "Use el verbo \"hay\" (haber) antes de \"muchas\"." },
     ContextualPattern {
@@ -545,6 +525,10 @@ fn check_balanced_delimiters(text: &str, url_spans: &[Range<usize>], group: Lang
     }
 
     for (unclosed, idx) in stack {
+        // Multi-paragraph quotations open each paragraph with a quote mark and close only on the final paragraph.
+        if matches!(unclosed, '“' | '«') && text.get(..idx).is_some_and(|before| before.trim().is_empty()) {
+            continue;
+        }
         out.push(unclosed_issue(unclosed, idx, group, lang));
     }
 }
@@ -638,12 +622,15 @@ fn check_balanced_straight_double_quotes(text: &str, url_spans: &[Range<usize>],
     if positions.len() % 2 == 1
         && let Some(&last_idx) = positions.last()
     {
-        let message = match group {
-            LangGroup::Pt => "Há uma aspa dupla sem par correspondente neste parágrafo.".to_owned(),
-            LangGroup::Es => "Falta una comilla doble de cierre o apertura en este párrafo.".to_owned(),
-            LangGroup::En => "Unmatched straight double quotation mark in this paragraph.".to_owned(),
-        };
-        out.push(Issue { start: last_idx, end: last_idx.saturating_add(1), kind: IssueKind::Grammar, message, suggestions: Vec::new(), lang });
+        let is_paragraph_start_quote = positions.len() == 1 && text.get(..last_idx).is_some_and(|before| before.trim().is_empty());
+        if !is_paragraph_start_quote {
+            let message = match group {
+                LangGroup::Pt => "Há uma aspa dupla sem par correspondente neste parágrafo.".to_owned(),
+                LangGroup::Es => "Falta una comilla doble de cierre o apertura en este párrafo.".to_owned(),
+                LangGroup::En => "Unmatched straight double quotation mark in this paragraph.".to_owned(),
+            };
+            out.push(Issue { start: last_idx, end: last_idx.saturating_add(1), kind: IssueKind::Grammar, message, suggestions: Vec::new(), lang });
+        }
     }
 }
 
@@ -849,9 +836,15 @@ fn check_contextual(
             let end = start + pattern.needle.len();
             let skip_pt_future =
                 group == LangGroup::Pt && pattern.target_sub == "a" && pattern.replacement == "há" && preceded_by_word(&folded.lower, start, "daqui");
-            let skip_temporal_then = group == LangGroup::En && pattern.needle == "better then" && !followed_by_comparison_target(&folded.lower, end);
+            let skip_temporal_then = group == LangGroup::En
+                && matches!(pattern.needle, "better then" | "more then" | "other then")
+                && !followed_by_comparison_target(&folded.lower, end);
+            let skip_hyphenated_a = group == LangGroup::En
+                && pattern.needle == "its a"
+                && folded.lower.get(end..).is_some_and(|rest| rest.starts_with('-'));
             if !skip_pt_future
                 && !skip_temporal_then
+                && !skip_hyphenated_a
                 && has_word_boundaries(&folded.lower, start, end)
                 && let Some(sub_rel) = pattern.needle.find(pattern.target_sub)
             {
@@ -1018,7 +1011,7 @@ mod tests {
         let en = check_grammar_in(en_text, ProofLang::En);
         assert_eq!(spans(en_text, &en), [("Their", vec!["There".into()]), ("then", vec!["than".into()]), ("it's", vec!["its".into()])]);
 
-        let pt_text = "Ficou cada vez mas claro a anos onde estava, mas não sei o porque. Ele foi porque?";
+        let pt_text = "Ficou cada vez mas claro a muito tempo onde estava, mas não sei o porque. Ele foi porque?";
         let pt = check_grammar_in(pt_text, ProofLang::Pt);
         assert_eq!(
             spans(pt_text, &pt),
@@ -1128,5 +1121,24 @@ mod tests {
         let mismatched = format!("{}{}", "[".repeat(50), ")".repeat(50));
         let delim_issues = check(&mismatched, ProofLang::En);
         assert_eq!(delim_issues.len(), 100);
+    }
+
+    #[test]
+    fn suppresses_p2_false_positives_and_multiparagraph_quotes() {
+        for (sample, lang) in [
+            ("Trabalhei muito mas não consegui.", ProofLang::Pt),
+            ("Ele canta bem mas não dança.", ProofLang::Pt),
+            ("Chegou, mas tarde demais.", ProofLang::Pt),
+            ("Ele veio mas tarde.", ProofLang::Pt),
+            ("Isso equivale a meses de trabalho.", ProofLang::Pt),
+            ("Levou a anos de estudo.", ProofLang::Pt),
+            ("Fue ahí que lo vi.", ProofLang::Es),
+            ("“First paragraph of a long quoted speech.", ProofLang::En),
+            ("\"First paragraph of a long quoted speech.", ProofLang::En),
+            ("Its a-list cast.", ProofLang::En),
+        ] {
+            let found = check(sample, lang);
+            assert!(found.is_empty(), "expected no false positives for {sample:?}, got {found:?}");
+        }
     }
 }

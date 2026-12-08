@@ -91,6 +91,7 @@ fn png_with_exif(png: &[u8], exif: &[u8]) -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "tiff")]
 fn tiff_with_orientation(data: &[u8], w: u32, h: u32, o: u16) -> Vec<u8> {
     use tiff::encoder::{TiffEncoder, colortype::Gray8};
     let mut cursor = std::io::Cursor::new(Vec::new());
@@ -305,6 +306,7 @@ fn extra_samples_turn_with_the_image() {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_opens_upright_for_every_orientation() {
     let (w, h) = (4, 7);
     let up = exact_scene(w, h);
@@ -396,6 +398,7 @@ fn export_writes_orientation_1_and_keeps_pixels() {
         Format::Jpeg,
         #[cfg(feature = "webp")]
         Format::WebP,
+        #[cfg(feature = "tiff")]
         Format::Tiff,
     ] {
         let bytes = encode(&stale, format, &EncodeOptions { jpeg_quality: 100, ..Default::default() }).unwrap();
@@ -633,9 +636,12 @@ fn limits_apply_to_the_upright_size() {
     let flipped = decode_with(&jpeg_with_exif(&jpeg, &exif(3, false, false)), &opts).unwrap();
     assert_eq!(flipped.dimensions(), (32, 16));
     // The same holds for a TIFF, whose orientation lives in its own IFD0.
-    let tiff = tiff_with_orientation(&[7; 32 * 16], 32, 16, 8);
-    assert!(matches!(decode_with(&tiff, &opts), Err(CodecError::LimitExceeded(_))));
-    assert_eq!(decode_with(&tiff, &DecodeOptions::default()).unwrap().dimensions(), (16, 32));
+    #[cfg(feature = "tiff")]
+    {
+        let tiff = tiff_with_orientation(&[7; 32 * 16], 32, 16, 8);
+        assert!(matches!(decode_with(&tiff, &opts), Err(CodecError::LimitExceeded(_))));
+        assert_eq!(decode_with(&tiff, &DecodeOptions::default()).unwrap().dimensions(), (16, 32));
+    }
 }
 
 #[test]
@@ -673,6 +679,7 @@ fn feature_config_probe_size_matches_decode() {
     let probed = [
         Format::Png,
         Format::Jpeg,
+        #[cfg(feature = "tiff")]
         Format::Tiff,
         #[cfg(feature = "webp")]
         Format::WebP,

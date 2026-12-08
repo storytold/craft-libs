@@ -231,6 +231,8 @@ fn box_mean(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
         }
         out
     });
+    // The vertical bands no longer borrow the horizontal pass.
+    drop(tmp);
     let mut out = vec![0.0f32; w * h];
     for (b, band) in bands.iter().enumerate() {
         let (x0, x1) = (b * BAND, ((b + 1) * BAND).min(w));
@@ -285,7 +287,7 @@ fn guided_fast(i: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> 
     let ii: Vec<f32> = si.iter().map(|a| a * a).collect();
     let mip = box_mean(&ip, sw, sh, rs);
     let mii = box_mean(&ii, sw, sh, rs);
-    let a: Vec<f32> = (0..sw * sh).map(|k| (mip[k] - mi[k] * mp[k]) / (mii[k] - mi[k] * mi[k] + eps)).collect();
+    let a: Vec<f32> = (0..sw * sh).map(|k| (mip[k] - mi[k] * mp[k]) / ((mii[k] - mi[k] * mi[k]).max(0.0) + eps)).collect();
     let b: Vec<f32> = (0..sw * sh).map(|k| mp[k] - a[k] * mi[k]).collect();
     let (ma, mb) = (box_mean(&a, sw, sh, rs), box_mean(&b, sw, sh, rs));
     let mut out = vec![0.0f32; w * h];
@@ -306,14 +308,21 @@ fn guided_fast(i: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> 
 fn guided(i: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
     let mi = box_mean(i, w, h, r);
     let mp = box_mean(p, w, h, r);
-    let ip: Vec<f32> = i.iter().zip(p).map(|(a, b)| a * b).collect();
-    let ii: Vec<f32> = i.iter().map(|a| a * a).collect();
-    let mip = box_mean(&ip, w, h, r);
-    let mii = box_mean(&ii, w, h, r);
-    let a: Vec<f32> = (0..w * h).map(|k| (mip[k] - mi[k] * mp[k]) / (mii[k] - mi[k] * mi[k] + eps)).collect();
+    let mip = {
+        let ip: Vec<f32> = i.iter().zip(p).map(|(a, b)| a * b).collect();
+        box_mean(&ip, w, h, r)
+    };
+    let mii = {
+        let ii: Vec<f32> = i.iter().map(|a| a * a).collect();
+        box_mean(&ii, w, h, r)
+    };
+    let a: Vec<f32> = (0..w * h).map(|k| (mip[k] - mi[k] * mp[k]) / ((mii[k] - mi[k] * mi[k]).max(0.0) + eps)).collect();
     let b: Vec<f32> = (0..w * h).map(|k| mp[k] - a[k] * mi[k]).collect();
+    drop((mi, mp, mip, mii));
     let ma = box_mean(&a, w, h, r);
+    drop(a);
     let mb = box_mean(&b, w, h, r);
+    drop(b);
     (0..w * h).map(|k| ma[k] * i[k] + mb[k]).collect()
 }
 
@@ -482,8 +491,18 @@ pub fn white_balance_gains(temperature: f32, tint: f32) -> [f32; 3] {
 /// Runs the Camera Raw pipeline on straight RGBA pixels (`w × h`, display-encoded RGB).
 /// `float` keeps values above 1 (32-bit documents). `inputs` are the job's scale, grain seed and encoding.
 pub fn develop(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &DevelopInputs, float: bool) {
+    develop_until(px, w, h, p, inputs, float, &|| false);
+}
+
+/// [`develop`], asking `stop` before each stage: a preview whose settings are no longer wanted ends
+/// early. Returns `false` when `stop` ended it, with `px` left part-way and not to be shown; `true`
+/// when every stage ran, with `px` as [`develop`] makes it.
+pub fn develop_until(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &DevelopInputs, float: bool, stop: &dyn Fn() -> bool) -> bool {
     if px.is_empty() || p.is_identity() {
-        return;
+        return true;
+    }
+    if stop() {
+        return false;
     }
     // 1. White balance + exposure in linear light.
     if let Some(g) = per_pixel::gains(p) {
@@ -492,6 +511,9 @@ pub fn develop(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &
                 *q = balance(*q, g);
             }
         });
+    }
+    if stop() {
+        return false;
     }
     // 1b. Calibration: the primaries turned and purer or greyer, and the shadows tinted, in
     // linear light (the camera's primaries are what Camera Raw's panel calibrates).
@@ -511,18 +533,27 @@ pub fn develop(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &
             }
         });
     }
+    if stop() {
+        return false;
+    }
     // 2. Dehaze.
     if let Some(d) = Dehaze::new(p, w, h) {
         dehaze(px, w, h, &d);
+    }
+    if stop() {
+        return false;
     }
     // 3. Tone. Highlights and Shadows: a local Laplacian filter (see `local_tone`).
     if p.highlights != 0.0 || p.shadows != 0.0 {
         local_tone::apply(px, w, h, p.shadows, p.highlights, Encoding::of(inputs.encoding_gamma));
     }
+    if stop() {
+        return false;
+    }
     if !local_tone_neutral(p) && [p.contrast, p.texture, p.clarity].iter().any(|v| *v != 0.0) {
         let l: Vec<f32> = px.iter().map(|q| luma([q[0], q[1], q[2]]).max(0.0)).collect();
         let lc: Vec<f32> = l.iter().map(|v| v.min(1.0)).collect();
-        let clarity = Clarity::new(p, w, h);
+        let clarity = Clarity::new(p, inputs, w, h);
         let texture = Texture::new(p, inputs, w, h);
         let clar = clarity.as_ref().map(|c| guided_fast(&lc, &lc, w, h, c.radius, spatial::CLARITY_EPS));
         let tex = texture.as_ref().map(|t| box_means(&lc, w, h, &t.radii));
@@ -543,12 +574,18 @@ pub fn develop(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &
             }
         });
     }
+    if stop() {
+        return false;
+    }
     // 3b. Whites and Blacks: global curves adapted to the image's black and white points.
     if p.whites != 0.0 || p.blacks != 0.0 {
         let enc = Encoding::of(inputs.encoding_gamma);
         let (bp, wp) = luminance_points(px, w, h, enc, |q| q);
         let (xw, xb) = whites_blacks::amounts(p.whites.clamp(-100.0, 100.0), p.blacks.clamp(-100.0, 100.0), bp, wp);
         whites_blacks::apply(px, w, xw, xb, enc);
+    }
+    if stop() {
+        return false;
     }
     // 4–7: per-pixel colour stages.
     let need_color = p.vibrance != 0.0 || p.saturation != 0.0 || !curves_neutral(p) || !hsl_neutral(p) || !grade_neutral(p);
@@ -628,13 +665,22 @@ pub fn develop(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &
             }
         });
     }
+    if stop() {
+        return false;
+    }
     // 8. Detail.
     if let Some(d) = Detail::new(p, inputs) {
         detail(px, w, h, &d);
     }
+    if stop() {
+        return false;
+    }
     // 9. Effects.
     if p.vignette_amount != 0.0 {
         vignette(px, w, h, p);
+    }
+    if stop() {
+        return false;
     }
     if p.grain_amount > 0.0 {
         let Grain { cell, roughness: rough, amount: amt, seed, scale: pscale } = Grain::new(p, inputs);
@@ -658,6 +704,7 @@ pub fn develop(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &
             }
         }
     }
+    true
 }
 
 /// The end of stage 3 on one pixel: Contrast (strength `k_con`) on the luminance `lv` that
@@ -697,6 +744,40 @@ fn balance(mut q: [f32; 4], g: [f32; 3]) -> [f32; 4] {
 pub fn quantile_rank(len: usize, q: f32) -> usize {
     let last = len.saturating_sub(1);
     ((last as f32 * q).round() as usize).min(last)
+}
+
+#[cfg(test)]
+#[test]
+fn a_develop_told_to_stop_ends_at_the_next_stage() {
+    use std::cell::Cell;
+    let (w, h) = (24, 16);
+    let picture: Vec<[f32; 4]> = (0..w * h).map(|i| [(i % w) as f32 / w as f32, (i / w) as f32 / h as f32, 0.4, 1.0]).collect();
+    let p = CameraRaw { exposure: 0.5, shadows: 40.0, clarity: 30.0, vignette_amount: -20.0, ..CameraRaw::default() };
+    let inputs = DevelopInputs::default();
+    let mut whole = picture.clone();
+    develop(&mut whole, w, h, &p, &inputs, false);
+
+    let asks = Cell::new(0);
+    let mut kept = picture.clone();
+    assert!(
+        develop_until(&mut kept, w, h, &p, &inputs, false, &|| {
+            asks.set(asks.get() + 1);
+            false
+        }),
+        "a develop never told to stop finishes"
+    );
+    assert_eq!(kept, whole, "and makes what develop makes");
+    let stages = asks.get();
+    assert!(stages > 2, "it asks between its stages, not only at the start: {stages}");
+
+    asks.set(0);
+    let mut stopped = picture.clone();
+    let told = || {
+        asks.set(asks.get() + 1);
+        asks.get() >= 2
+    };
+    assert!(!develop_until(&mut stopped, w, h, &p, &inputs, false, &told), "a develop told to stop says it did not finish");
+    assert_eq!(asks.get(), 2, "and asks nothing more once told: the later stages do not run");
 }
 
 #[cfg(test)]
@@ -846,12 +927,13 @@ fn sharpening_detail(detail: f32) -> f32 {
 fn detail(px: &mut [[f32; 4]], w: usize, h: usize, d: &Detail) {
     // Work in Y + chroma (BT.709 luma, B−Y, R−Y).
     let mut y: Vec<f32> = px.iter().map(|q| luma([q[0], q[1], q[2]])).collect();
+    // Run the guided filter before allocating chroma. Both chroma planes still use the original luminance.
+    let luminance = d.luminance.as_ref().map(|n| (guided(&y, &y, w, h, n.radius, n.eps), n.keep));
     let mut cb: Vec<f32> = px.iter().zip(&y).map(|(q, l)| q[2] - l).collect();
     let mut cr: Vec<f32> = px.iter().zip(&y).map(|(q, l)| q[0] - l).collect();
-    if let Some(n) = &d.luminance {
-        let smooth = guided(&y, &y, w, h, n.radius, n.eps);
+    if let Some((smooth, keep)) = luminance {
         for i in 0..w * h {
-            y[i] = smooth[i] + (y[i] - smooth[i]) * n.keep;
+            y[i] = smooth[i] + (y[i] - smooth[i]) * keep;
         }
     }
     if let Some(c) = &d.color {

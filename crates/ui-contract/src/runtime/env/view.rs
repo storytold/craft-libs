@@ -2,7 +2,7 @@
 
 use super::app_values::EnvValue;
 use super::label::Label;
-use super::units::{PointSize, UnitWords, Units, ZoomPrecision};
+use super::units::Units;
 use super::values::{MotionPolicy, Scale};
 use super::{Held, ItemFacts, Scoped};
 use crate::runtime::commands::CommandChain;
@@ -14,14 +14,20 @@ use craft_theme::Mode;
 use egui::Id;
 use std::sync::Arc;
 
-/// What component code sees: everything in `Env` except tokens, size, enabled, read-only, arena, transform
-/// and `ids_stable`.
+/// What component code sees: everything in `Env` except tokens, size, enabled, read-only, arena and `ids_stable`. Of
+/// the transforms around it, it sees only their scale (`view_scale`), so it measures for the zoom it shows at.
 #[derive(Clone, Copy)]
 pub struct EnvView<'a> {
     pub(super) scoped: &'a Scoped,
 }
 
 impl<'a> EnvView<'a> {
+    /// The product of the `ContainerProps::transform` scales around the scope, 1.0 outside them and in a layer opened
+    /// inside them.
+    pub fn view_scale(&self) -> f32 {
+        self.scoped.view_scale
+    }
+
     /// The footer a `FooterSlot` under this scope places, if a container offers one.
     pub(crate) fn footer_slot(&self) -> Option<super::FooterSlotOf> {
         self.scoped.footer_slot
@@ -126,13 +132,13 @@ impl<'a> EnvView<'a> {
     /// The platform and the running viewport's window facts: the OS, the capabilities and the window's kind,
     /// chrome, state, insets and focus.
     pub fn shell(&self) -> &'a ShellInfo {
-        crate::runtime::replay::note_input(&self.scoped.ctx, crate::runtime::inputs::Input::Shell);
+        crate::runtime::replay::note_env_input(&self.scoped.owner, crate::runtime::inputs::Input::Shell);
         &self.scoped.shell
     }
 
     /// The keyboard layout: which character each key position types, for text that names a key.
     pub fn keyboard_layout(&self) -> &'a craft_keymap::Layout {
-        crate::runtime::replay::note_input(&self.scoped.ctx, crate::runtime::inputs::Input::Keyboard);
+        crate::runtime::replay::note_env_input(&self.scoped.owner, crate::runtime::inputs::Input::Keyboard);
         &self.scoped.keyboard
     }
 
@@ -168,8 +174,7 @@ impl<'a> EnvView<'a> {
 
     /// The scope's number format and unit words, to read and write numbers with their unit.
     pub fn units(&self) -> Units {
-        Units::new(self.scoped.format.clone(), self.words::<UnitWords>(), self.scoped.words.clone(), self.scoped.values.get::<PointSize>())
-            .with_zoom_precision(self.scoped.values.get::<ZoomPrecision>())
+        self.scoped.shared_units()
     }
 
     /// How long ago `seconds` was, in the scope's language and digits: "Just now", "3 minutes ago", "Yesterday".

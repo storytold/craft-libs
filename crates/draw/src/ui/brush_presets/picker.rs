@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::hash::Hash;
 
-use craft_behavior::{Codec as _, EditEvent, EditEvents, IconId, Mixed, NumberCodec, Value};
+use craft_behavior::{Codec as _, EditEvent, EditEvents, IconId, Mixed, NumberCodec, Selection, Value};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     Bind, BodyCx, EditResponse, MemoProps, MemoView, Outbox, Outcome, Props as _, Remember as _, SaveKey, Show as _, ShowContainer as _, TooltipSpec,
@@ -15,7 +15,8 @@ use craft_ui::form::SliderField;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::patterns::presets::{
-    CellShape, PickerField, PresetBrowser, PresetEvent, PresetFooterOptions, PresetPicker, PresetSource, PresetState, PresetView,
+    CellShape, PickerField, PresetBrowser, PresetEvent, PresetFooterOptions, PresetPicker, PresetRow, PresetRowMenu, PresetSource, PresetState,
+    PresetView,
 };
 use craft_ui::primitives::{FacePaint, IconSpec};
 use craft_ui::runtime::env::{Env, Label, UnitKind};
@@ -30,6 +31,9 @@ use crate::ui::brush_settings::{BrushSizeField, TipAngle, TipEllipse};
 
 /// The largest diameter the picker's Size row allows until the app sets its engine's limit.
 const DEFAULT_MAX_DIAMETER: f64 = 5000.0;
+
+/// The most height the recent row takes: one row of tiles, which scrolls past that.
+const RECENT_ROOM: f32 = 96.0;
 
 /// The brush values the picker's head edits, given by the app each pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui::contract::MemoProps)]
@@ -97,7 +101,7 @@ pub enum GearSection {
     Preset,
     /// The Brush Name, Brush Stroke and Brush Tip boxes.
     Parts,
-    /// Show Search Bar.
+    /// Show Search Bar and Show Recent Brushes.
     View,
     /// Import Brushes… (with [`BrushPresetPicker::import`]).
     Library,
@@ -110,7 +114,8 @@ pub enum GearSection {
 pub type GearRows = fn(&mut Ui, GearSection);
 
 /// The picker's state, kept by the host while the app runs: the browser's view (search, open groups, scale), the
-/// parts the presets show and whether the search field shows. [`settings`](Self::settings) is what persists.
+/// parts the presets show, whether the search field and the recent row show, and the recently used presets.
+/// [`settings`](Self::settings) is what persists; the recent presets are for the running session only.
 #[derive(Clone, Debug, craft_ui::contract::PlainData)]
 #[non_exhaustive]
 pub struct BrushPickerState<K> {
@@ -120,6 +125,17 @@ pub struct BrushPickerState<K> {
     pub parts: BrushCardParts,
     /// The gear's Show Search Bar.
     pub search: bool,
+    /// The gear's Show Recent Brushes: the row of recently used presets under the search field.
+    pub recent_row: bool,
+    /// The recently used presets, newest first, at most [`RECENT_MAX`](Self::RECENT_MAX); kept by
+    /// [`note_recent`](Self::note_recent).
+    pub recent: Vec<K>,
+    /// While the pointer is on the open picker's recent row: the row keeps its order, so its tiles do not move under
+    /// the pointer.
+    holding: bool,
+    /// The presets picked while `holding`, oldest first: they go to the front of `recent` in that order once the hold
+    /// ends.
+    held: Vec<K>,
 }
 
 impl<K> Default for BrushPickerState<K> {
@@ -129,15 +145,92 @@ impl<K> Default for BrushPickerState<K> {
 }
 
 impl<K> BrushPickerState<K> {
-    /// Every part on, the search field shown, scale 1, an empty search.
+    /// Every part on, the search field and the recent row shown, scale 1, an empty search, no recent preset.
     pub fn new() -> Self {
-        Self { browser: PresetState::new(), parts: BrushCardParts::ALL, search: true }
+        Self {
+            browser: PresetState::new(),
+            parts: BrushCardParts::ALL,
+            search: true,
+            recent_row: true,
+            recent: Vec::new(),
+            holding: false,
+            held: Vec::new(),
+        }
+    }
+}
+
+impl<K: Clone + PartialEq> BrushPickerState<K> {
+    /// How many presets the recent row keeps.
+    pub const RECENT_MAX: usize = 8;
+
+    /// Notes the preset the brush now comes from, `current`: it goes to the front of [`recent`](Self::recent),
+    /// moving there when it was in the row already, and the row keeps at most [`RECENT_MAX`](Self::RECENT_MAX). A
+    /// preset `exists` no longer holds leaves the row. While the pointer is on the open picker's recent row the row
+    /// keeps its order and `current` waits until the pointer leaves it. Returns whether the state changed. The picker
+    /// notes its own picks; the host calls this once per frame too, so a preset chosen elsewhere (a panel, a key)
+    /// joins the row.
+    pub fn note_recent(&mut self, current: Option<&K>, exists: impl Fn(&K) -> bool) -> bool {
+        let (recent, held) = (self.recent.clone(), self.held.clone());
+        self.recent.retain(|key| exists(key));
+        self.held.retain(|key| exists(key));
+        if let Some(key) = current.filter(|key| exists(key)) {
+            if self.holding {
+                if self.held.last() != Some(key) {
+                    self.held.retain(|k| k != key);
+                    self.held.push(key.clone());
+                    let over = self.held.len().saturating_sub(Self::RECENT_MAX);
+                    self.held.drain(..over);
+                }
+            } else {
+                to_front(&mut self.recent, key);
+            }
+        }
+        self.recent.truncate(Self::RECENT_MAX);
+        self.recent != recent || self.held != held
+    }
+
+    /// Ends a hold of the recent row (the pointer left it, or the picker closed): every preset picked during it goes
+    /// to the front in the order it was picked. Returns whether the state changed. The picker ends its holds itself;
+    /// a host that closes the picker without showing it again calls this.
+    pub fn release_recent(&mut self) -> bool {
+        if !self.holding {
+            return false;
+        }
+        self.holding = false;
+        for key in std::mem::take(&mut self.held) {
+            to_front(&mut self.recent, &key);
+        }
+        self.recent.truncate(Self::RECENT_MAX);
+        true
+    }
+
+    /// Starts a hold while `on` (the pointer is on the open picker's recent row), else ends one.
+    fn hold_recent(&mut self, on: bool) {
+        if on {
+            self.holding = true;
+        } else {
+            let _ = self.release_recent();
+        }
+    }
+}
+
+/// Puts `key` first in `list`, dropping an equal entry.
+fn to_front<K: Clone + PartialEq>(list: &mut Vec<K>, key: &K) {
+    if list.first() != Some(key) {
+        list.retain(|k| k != key);
+        list.insert(0, key.clone());
     }
 }
 
 impl<K: Eq + Hash> PartialEq for BrushPickerState<K> {
     fn eq(&self, other: &Self) -> bool {
-        self.browser == other.browser && self.parts == other.parts && self.search == other.search
+        self.browser == other.browser
+            && self.parts == other.parts
+            && self.search == other.search
+            && self.recent_row == other.recent_row
+            && self.recent == other.recent
+            && self.holding == other.holding
+            && self.held == other.held
     }
 }
 
@@ -168,8 +261,8 @@ pub struct BrushPresetPickerOutput<K> {
     pub open: bool,
     /// The picks, in the order they happened.
     pub picks: Vec<BrushPick<K>>,
-    /// The persisted view when the user changed it this pass (a part box, Show Search Bar, the scale): the app saves
-    /// it.
+    /// The persisted view when the user changed it this pass (a part box, Show Search Bar, Show Recent Brushes, the
+    /// scale): the app saves it.
     pub settings: Option<BrushPickerSettings>,
 }
 
@@ -232,9 +325,14 @@ impl Opened {
 /// - **Search row.** The browser's search field (any letter case, groups open while filtering) unless Show Search
 ///   Bar is off, then at its reading end the Brush Settings and New Brush Preset buttons and the gear. The popover
 ///   opens with the focus in the search field, so typing filters the presets.
+/// - **Recent row.** Under the search row while Show Recent Brushes is on, one row of the recently used presets'
+///   tips, newest first ([`BrushPickerState::recent`]), drawn from [`recent_source`](Self::recent_source) (else the
+///   picker's source). A click picks and keeps the picker open, a double click or Enter picks and closes it, as in the
+///   presets below. While the pointer is on the row its tiles keep their places; a preset picked there moves to the
+///   front once the pointer leaves the row or the picker closes.
 /// - **Gear menu.** New Brush Preset…; Rename Brush… (opens the name field on the current preset) and Delete Brush…
 ///   (enabled with a current preset); the Brush Name, Brush Stroke and Brush Tip boxes (at least one stays on); Show
-///   Search Bar; Import Brushes… with [`import`](Self::import). The app adds its own rows to each section with
+///   Search Bar and Show Recent Brushes; Import Brushes… with [`import`](Self::import). The app adds its own rows to each section with
 ///   [`gear_rows`](Self::gear_rows).
 /// - **Presets.** The browser, with the scale slider (0.15 to 2.0) in its footer. The tip alone is a grid with the
 ///   size as each caption; the name or the stroke is a list, with the stroke band while the stroke shows. A click
@@ -275,17 +373,22 @@ pub struct BrushPresetPicker<'a, K: Value + Eq + Hash + MemoProps> {
     /// Whether the picker takes input: off disables its field, its head and its popover. It is enabled by default.
     #[prop]
     enabled: bool,
-    /// App rows drawn under the head.
-    #[prop(name = "rows", boxed = "FnOnce(&mut Ui) + 'a")]
+    /// App rows drawn under the head. The head may draw them more than once in a pass (its measuring run, then the
+    /// visible one), so the callback keeps its captured values for each call.
+    #[prop(name = "rows", boxed = "FnMut(&mut Ui) + 'a")]
     app_rows: Option<AppRows<'a>>,
     /// Paints the brush's current tip on the chip, as the app's engine draws it (its falloff, angle and roundness, a
     /// sampled tip's shape); without it the chip shows the picked preset's tip.
     #[prop]
     tip: Option<FacePaint>,
+    /// The presets the recent row takes its tiles from: the picker's presets built to show the tip alone, so the row
+    /// shows tips whatever parts the presets below show. Without it the row takes the picker's source.
+    #[prop]
+    recent_source: Option<&'a PresetSource<'a, K>>,
 }
 
-/// The app's own rows of the picker's gear menu.
-type AppRows<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
+/// The app's rows under the picker's head.
+type AppRows<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
 impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
     /// A picker named `label` over the presets of `source` (build each row with [`brush_row`](super::brush_row)),
@@ -312,6 +415,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             enabled: true,
             app_rows: None,
             tip: None,
+            recent_source: None,
         }
     }
 
@@ -339,6 +443,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             enabled,
             mut app_rows,
             tip: tip_paint,
+            recent_source,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<BrushPresetWords>();
@@ -357,6 +462,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             let mut browser = before.browser.clone();
             let next_parts = Cell::new(parts);
             let next_search = Cell::new(before.search);
+            let next_recent_row = Cell::new(before.recent_row);
+            let on_recent = Cell::new(false);
             let tool_picks: RefCell<Vec<BrushPick<K>>> = RefCell::new(Vec::new());
             let (mut diameter, mut hardness, mut tip) = (EditEvents::new(), EditEvents::new(), EditEvents::new());
             let mut out_of_range = None;
@@ -368,7 +475,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 for edits in sent {
                     (diameter, hardness, tip, out_of_range) = (edits.diameter, edits.hardness, edits.tip, edits.out_of_range);
                 }
-                if let Some(rows) = app_rows.take() {
+                if let Some(rows) = app_rows.as_mut() {
                     rows(ui);
                 }
             };
@@ -380,6 +487,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                     held: held.clone(),
                     parts,
                     search: before.search,
+                    recent_row: before.recent_row,
                     import,
                     browser_id,
                     gear_rows,
@@ -390,7 +498,42 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                     *tool_picks.borrow_mut() = run.picks;
                     next_parts.set(run.parts);
                     next_search.set(run.search);
+                    next_recent_row.set(run.recent_row);
                 }
+            };
+            // The recent row under the search row: its picks join the browser's, so the picker picks and closes as
+            // for a preset below.
+            let recent_keys = if compact || !before.recent_row { Vec::new() } else { before.recent.clone() };
+            let recent_id = browser_id.with("recent");
+            let band = |ui: &mut Ui| {
+                let all = recent_source.unwrap_or(source).rows(ui.ctx(), &env);
+                let rows: Vec<PresetRow<K>> = recent_keys
+                    .iter()
+                    .filter_map(|key| all.iter().find(|row| !row.is_group() && row.key == *key))
+                    .map(|row| {
+                        let mut row = row.clone();
+                        row.depth = 0;
+                        row
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    return Vec::new();
+                }
+                let listed = PresetSource::listed(&rows);
+                let mut view = PresetState::new();
+                let mut row = PresetBrowser::new(words.recent.clone(), Bind::bound(&mut view), &listed)
+                    .browser_id(recent_id)
+                    .view_lock(PresetView::Grid)
+                    .cell_shape(CellShape::Square)
+                    .row_menu(PresetRowMenu::Off)
+                    .max_rows(1)
+                    .room_height(RECENT_ROOM);
+                if let Some(key) = held.clone() {
+                    row = row.selection(Bind::given(Selection::single(key)));
+                }
+                let out = row.show(ui);
+                on_recent.set(out.response.contains_pointer());
+                out.events.into_iter().filter(|event| matches!(event, PresetEvent::Select { .. } | PresetEvent::Activate { .. })).collect()
             };
             let mut picker = PresetPicker::new(words.picker.clone(), current.reborrowed(), source, Bind::bound(&mut browser))
                 .field(PickerField::Chip)
@@ -402,11 +545,13 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 .toolbar(true)
                 .search(before.search)
                 .keep_open()
+                .stays_under_modal()
                 .thumb_range(BRUSH_THUMBS)
                 .footer(PresetFooterOptions::new().new_group(false))
                 .browser_id(browser_id)
                 .head(head)
-                .tools(tools);
+                .tools(tools)
+                .band(band);
             if let Some(key) = resizable.clone() {
                 picker = picker.resizable(key);
             }
@@ -422,7 +567,20 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 picks.insert(0, if out.closed { BrushPick::Activate(key) } else { BrushPick::Select(key) });
             }
             picks.extend(picks_of(std::mem::take(&mut out.events)));
-            let after = BrushPickerState { browser, parts: next_parts.get(), search: next_search.get() };
+            let mut after = BrushPickerState {
+                browser,
+                parts: next_parts.get(),
+                search: next_search.get(),
+                recent_row: next_recent_row.get(),
+                recent: before.recent.clone(),
+                holding: before.holding,
+                held: before.held.clone(),
+            };
+            // The row holds its order while the pointer is on it in the open picker, then notes the preset picked.
+            after.hold_recent(out.open && on_recent.get());
+            let rows = source.rows(ui.ctx(), &env);
+            let now = out.picked.clone().or_else(|| held.clone());
+            let _ = after.note_recent(now.as_ref(), |key| rows.iter().any(|row| !row.is_group() && row.key == *key));
             let mut settings = None;
             if after != before {
                 let event = EditEvent::set(Mixed::Same(before.clone()), after.clone(), name.clone(), None);
@@ -510,6 +668,7 @@ struct ToolsProps<'a, K: 'static> {
     held: Option<K>,
     parts: BrushCardParts,
     search: bool,
+    recent_row: bool,
     import: bool,
     browser_id: egui::Id,
     #[memo_props(hash = "a fn pointer: its address names the code, which captures nothing")]
@@ -517,22 +676,25 @@ struct ToolsProps<'a, K: 'static> {
     sent: Outbox<'a, ToolsRun<K>>,
 }
 
-/// What a run of the search row's tools reports: the picks, and the parts and Show Search Bar as the gear left them.
+/// What a run of the search row's tools reports: the picks, and the parts, Show Search Bar and Show Recent Brushes as
+/// the gear left them.
 struct ToolsRun<K> {
     picks: Vec<BrushPick<K>>,
     parts: BrushCardParts,
     search: bool,
+    recent_row: bool,
 }
 
 /// The Brush Settings and New Brush Preset buttons and the gear menu. A memoized view: it runs while its menu is
 /// open, and replays while nothing it shows changes.
 fn tools_view<K: Value + Eq + Hash + MemoProps>(props: &mut ToolsProps<'_, K>, ui: &mut Ui) {
     let words = Env::of(ui).words::<BrushPresetWords>();
-    let ToolsProps { has_current, ref held, parts, search, import, browser_id, gear_rows, .. } = *props;
+    let ToolsProps { has_current, ref held, parts, search, recent_row, import, browser_id, gear_rows, .. } = *props;
     let held = held.clone();
     let mut picks = Vec::new();
     let next_parts = Cell::new(parts);
     let next_search = Cell::new(search);
+    let next_recent_row = Cell::new(recent_row);
     Row::new().show(ui, |ui, _| {
         let icon = |name: &'static str| IconSpec::svg(IconId::new(name));
         let settings = IconButton::new(icon("adjustments")).label(words.settings.clone()).tooltip(words.settings.clone()).show(ui);
@@ -585,6 +747,10 @@ fn tools_view<K: Value + Eq + Hash + MemoProps>(props: &mut ToolsProps<'_, K>, u
             if MenuItem::new(words.search_bar.clone()).check(shown).keep_open(true).show(ui).ran {
                 next_search.set(!shown);
             }
+            let recent_shown = next_recent_row.get();
+            if MenuItem::new(words.recent_row.clone()).check(recent_shown).keep_open(true).show(ui).ran {
+                next_recent_row.set(!recent_shown);
+            }
             app_rows(ui, GearSection::View);
             Divider::horizontal().show(ui);
             if import && MenuItem::new(words.menu_import.clone()).show(ui).ran {
@@ -597,7 +763,7 @@ fn tools_view<K: Value + Eq + Hash + MemoProps>(props: &mut ToolsProps<'_, K>, u
             }
         });
     });
-    props.sent.send(ToolsRun { picks, parts: next_parts.get(), search: next_search.get() });
+    props.sent.send(ToolsRun { picks, parts: next_parts.get(), search: next_search.get(), recent_row: next_recent_row.get() });
 }
 
 /// Keeps what Escape goes back to while the popover is open and returns the values Escape sets back, if any.
@@ -631,4 +797,25 @@ fn escape_revert<K>(
         *opened = None;
     }
     reverted
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::BrushPickerState;
+    use craft_ui::testing::trial;
+
+    /// While the pointer is on the recent row the row keeps its order; once the hold ends, every preset picked
+    /// during it goes to the front in the order it was picked.
+    #[trial]
+    fn a_hold_keeps_the_order_until_it_ends() {
+        let mut state = BrushPickerState::<u32>::new();
+        state.recent = vec![1, 2, 3];
+        state.hold_recent(true);
+        assert!(state.note_recent(Some(&3), |_| true));
+        assert!(state.note_recent(Some(&2), |_| true));
+        assert_eq!(state.recent, vec![1, 2, 3], "the row keeps its order during the hold");
+        state.hold_recent(false);
+        assert_eq!(state.recent, vec![2, 3, 1], "both picks count, the last one first");
+        assert!(!state.release_recent(), "the hold has ended");
+    }
 }

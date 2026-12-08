@@ -238,7 +238,13 @@ pub(super) fn run(fixture: &mut Fixture, plan: Plan, variant: usize) {
         Plan::Activate => activate(fixture, variant, &activation_target(fixture)),
         Plan::Step => step(fixture, variant, &target),
         Plan::Drag(grip) => {
-            let pressed = fixture.root_id().and_then(|id| fixture.part(id, grip.part)).unwrap_or(target);
+            // A pointer-only part has no access node: its place is the one the sensing step recorded.
+            let pressed = fixture
+                .root_id()
+                .and_then(|id| {
+                    fixture.part(id, grip.part).or_else(|| fixture.part_rect(id, grip.part).map(|rect| Target { node: target.node, rect }))
+                })
+                .unwrap_or(target);
             let pressed = fixture.visible(&pressed).unwrap_or(pressed);
             drag(fixture, pressed.center(), grip.toward, variant == 1);
         }

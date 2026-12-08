@@ -96,7 +96,7 @@ impl<T: Settings> Profiles<T> {
         {
             std::fs::remove_file(old_path)?;
         }
-        craft_atomic::atomic_write(&path, text.as_bytes())?;
+        craft_atomic::atomic_write(&path, text.as_bytes()).or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
         Ok(())
     }
 
@@ -134,7 +134,8 @@ impl<T: Settings> Profiles<T> {
             .find(|candidate| !taken.contains(&candidate.to_lowercase()))
             .unwrap_or(base);
         std::fs::create_dir_all(dir)?;
-        craft_atomic::atomic_write(&file_path(dir, &name), text.as_bytes())?;
+        craft_atomic::atomic_write(&file_path(dir, &name), text.as_bytes())
+            .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
         Ok(name)
     }
 
