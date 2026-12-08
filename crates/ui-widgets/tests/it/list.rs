@@ -2241,6 +2241,74 @@ fn fitted_thumbnails_keep_their_shape_and_stand_the_row_by_the_picture() {
     assert!(near(shift, (square.width() + 2.0) / 2.0), "a clipped thumbnail moves right by half its box: {shift}");
 }
 
+/// `thumb_scale` scales fitted thumbnails as it does others: scaled to nothing a fitted thumbnail is not drawn, and a
+/// larger scale draws a larger picture in a taller row.
+#[trial]
+fn thumb_scale_scales_fitted_thumbnails() {
+    use craft_ui::list::{ThumbAspect, ThumbSize};
+    const ROWS: [&str; 3] = ["Hidden", "Plain", "Doubled"];
+    const SCALES: [f32; 3] = [0.0, 1.0, 2.0];
+    let pictures = Rc::new(RefCell::new(vec![egui::Rect::NOTHING; ROWS.len()]));
+    let painted = pictures.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..ROWS.len()).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Layers").show_items(ui, &source, &mut |key, _| {
+            let at = *key;
+            let paint = painted.clone();
+            ListRow::new(ROWS[at])
+                .thumb(ThumbSize::Small, move |_, rect| paint.borrow_mut()[at] = rect)
+                .thumb_fit(ThumbAspect::SQUARE)
+                .thumb_scale(SCALES[at])
+        });
+    });
+    fixture.room(Vec2::new(400.0, 600.0));
+    fixture.settle();
+    let pictures = pictures.borrow();
+    let height = |name: &str| fixture.by_label(name).expect("the row").rect.height();
+    assert!(pictures[0] == egui::Rect::NOTHING || pictures[0].area() <= 0.0, "a fitted thumbnail scaled to nothing is not drawn: {:?}", pictures[0]);
+    assert!(pictures[1].area() > 0.0, "a fitted thumbnail at scale 1 is drawn: {:?}", pictures[1]);
+    assert!(pictures[2].width() > pictures[1].width(), "a larger scale draws a wider picture: {:?} {:?}", pictures[2], pictures[1]);
+    assert!(height("Doubled") > height("Plain"), "a larger scale stands the row taller");
+}
+
+/// The ghost of a dragged extra fitted thumbnail takes that thumbnail's own shape, not the first thumbnail's.
+#[trial]
+fn a_dragged_extra_thumbnail_ghost_takes_its_own_shape() {
+    use craft_ui::list::{RowDragSpot, ThumbAspect, ThumbSize, ThumbTarget};
+    let mask = Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+    let painted = mask.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Layers").show_items(ui, &source, &mut |key, _| {
+            let painted = painted.clone();
+            ListRow::new(NAMES[*key])
+                .thumb(ThumbSize::Large, |_, _| {})
+                .thumb_fit(ThumbAspect::new(8, 3))
+                .extra_thumb_fit(ThumbAspect::SQUARE, move |_, rect| painted.set(rect))
+                .part_drag(RowDragSpot::Thumb(ThumbTarget::Extra(0)), 7_u32)
+        });
+    });
+    fixture.room(Vec2::new(400.0, 200.0));
+    fixture.settle();
+    let from = mask.get().center();
+    let by = Vec2::new(60.0, 30.0);
+    fixture.drag_hold_at(from, by);
+    let at = from + by;
+    let shapes = fixture.frame_shapes();
+    let ghost = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Rect(rect) if !rect.stroke.is_empty() && (rect.rect.center() - at).length() < 1.0 => Some(rect.rect),
+            _ => None,
+        })
+        .expect("the drag paints a ghost frame at the pointer");
+    let near = |a: f32, b: f32| (a - b).abs() <= 2.0;
+    assert!(near(ghost.width(), ghost.height()), "the ghost of the square mask is square, not the wide first picture's shape: {ghost:?}");
+    assert!(near(ghost.width(), mask.get().width() + 2.0), "the ghost is the mask's slot: {ghost:?} {:?}", mask.get());
+}
+
 /// A row whose label comes from styled spans draws its match, and nothing else of the label, on the highlight, and the
 /// joined text names the row. A row that dropped the spans would draw the label as one plain span.
 #[trial]

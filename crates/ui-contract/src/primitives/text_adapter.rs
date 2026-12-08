@@ -207,6 +207,8 @@ pub(crate) struct AdapterIn<'a> {
     /// Where a click that brought the focus in this pass was, for a part that puts its caret there
     /// (`TextOptions::pointer_caret_on_focus`) while the press itself went to the component.
     pub caret_at: Option<Pos2>,
+    /// A press went down on one of the component's step parts (`TextOptions::step_parts`) this pass.
+    pub step_press: bool,
     pub ink: egui::Color32,
     pub intents: &'a mut Intents,
     /// A list the component opened on the text is shown (a dropdown, the completions): Escape is the list's, except
@@ -890,12 +892,21 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         input.options.commit_before_step
             && wheel::peek(ctx, input.id).is_some_and(|share| share.scroll != egui::Vec2::ZERO || share.lines != egui::Vec2::ZERO)
     };
+    // On a part that opts in, the other step sources apply the draft first as well: a press on a step part
+    // (`step_parts`) and an AccessKit Increment or Decrement, the Forward or Back move no Left or Right key gave.
+    let other_steps = || {
+        input.options.commit_before_step
+            && (input.step_press || {
+                let mut intents = input.intents.clone();
+                std::iter::from_fn(|| intents.take_keyed_move()).any(|(mv, _, keyed)| !keyed && matches!(mv, NavMove::Forward | NavMove::Back))
+            })
+    };
     let stepped = shown.focused
         && !input.read_only
         && !input.options.multiline()
         && state.preedit.is_none()
         && state.draft.is_some()
-        && (key_steps() || wheel_steps());
+        && (key_steps() || wheel_steps() || other_steps());
     // `entered` is any Enter; which chord submits a multi-line text is decided here, from the held modifiers. Under
     // `Enter` the widget broke no line on a submitting chord (`text_edit::show` gives it Shift+Enter alone).
     let submit_key = input.options.submit_key;

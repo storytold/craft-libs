@@ -957,6 +957,67 @@ fn a_wheel_notch_and_a_presets_field_step_from_a_typed_draft() {
     assert!(from_typed(value.get()), "Down steps from the typed 50: {:?}", value.get());
 }
 
+/// On a field that keeps typed numbers until it commits (`commit_typed`), every step source applies the typed draft
+/// first, as the arrow keys do: a press on a step half and an AccessKit Increment step from the typed value. A draft
+/// that does not parse stays, and neither they nor a wheel notch change the value under it.
+#[trial]
+fn step_halves_and_access_steps_apply_a_typed_draft_and_refuse_an_invalid_one() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::testing::pointer::{moved, press, release, wheel_lines};
+    use craft_ui::text::StepArrows;
+    use std::rc::Rc;
+    let rig = |typed: &str| {
+        let value = Rc::new(Cell::new(Some(100.0)));
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let (held, shown_id) = (value.clone(), id.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let out = NumberField::new("Size", Bind::bound(&mut now))
+                .id_salt("size")
+                .range(0.0..=1000.0)
+                .commit_typed(true)
+                .step_arrows(StepArrows::Leading)
+                .show(ui);
+            shown_id.set(out.response.id);
+            held.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        assert_eq!(value.get(), Some(100.0), "the typed text waits in the draft");
+        let up = fixture.part_rect(id.get(), NumberField::STEP_UP).expect("the up step half").center();
+        (fixture, field, up, value)
+    };
+    // Closer to the typed 50 than to the 100 applied before it, and moved from it.
+    let from_typed = |value: Option<f64>| value.is_some_and(|value| value != 50.0 && (value - 50.0).abs() < (value - 100.0).abs());
+
+    let (mut fixture, _, up, value) = rig("50");
+    fixture.frame(vec![moved(up)]);
+    fixture.frame(vec![press(up)]);
+    fixture.frame(vec![release(up)]).settle();
+    assert!(from_typed(value.get()), "the up half steps from the typed 50: {:?}", value.get());
+
+    let (mut fixture, field, _, value) = rig("50");
+    fixture.access(AccessActionKind::Increment, &field).settle();
+    assert!(from_typed(value.get()), "an AccessKit Increment steps from the typed 50: {:?}", value.get());
+
+    let (mut fixture, field, up, value) = rig("abc");
+    fixture.frame(vec![moved(up)]);
+    fixture.frame(vec![press(up)]);
+    fixture.frame(vec![release(up)]).settle();
+    assert_eq!(value.get(), Some(100.0), "the up half does not step under an invalid draft");
+    fixture.access(AccessActionKind::Increment, &field).settle();
+    assert_eq!(value.get(), Some(100.0), "an AccessKit Increment does not step under an invalid draft");
+    fixture.frame(vec![moved(field.rect.center())]);
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(value.get(), Some(100.0), "a wheel notch does not step under an invalid draft");
+    assert!(fixture.texts().iter().any(|text| text.text == "abc"), "the invalid draft stays");
+}
+
 /// The inline scrub underline follows the installed face's descent, not the bottom of its line box.
 #[trial]
 fn an_inline_scrub_underline_sits_at_the_fonts_descent() {

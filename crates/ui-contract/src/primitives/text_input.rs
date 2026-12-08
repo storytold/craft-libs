@@ -108,10 +108,14 @@ pub struct TextOptions {
     /// Typing one of these characters commits the draft, as Enter does without submitting; the character is not
     /// inserted. Pasted and composed text is not typing.
     pub commit_on: &'static [char],
-    /// Apply a pending draft before a routed value step (an Arrow or Page key, or a wheel notch), without claiming
-    /// Alt+Arrow for fine steps. A part that steps its value (`steps_value`) applies it before a key step anyway; without
-    /// this its wheel steps the applied value and leaves the draft open.
+    /// Apply a pending draft before a routed value step (an Arrow or Page key, a wheel notch, an AccessKit Increment or
+    /// Decrement, or a press on one of `step_parts`), without claiming Alt+Arrow for fine steps. A part that steps its
+    /// value (`steps_value`) applies it before a key step anyway; without this its wheel steps the applied value and
+    /// leaves the draft open.
     pub commit_before_step: bool,
+    /// The parts of the component whose press steps the value (a number field's step halves): with
+    /// `commit_before_step`, a press that goes down on one applies a pending draft first, as a step key does.
+    pub step_parts: &'static [PartKey],
     /// A typed character the codec's `takes_key` refuses is taken out before it reaches the text, so it neither
     /// replaces the selection nor moves the caret; it goes silently, without refusing the pass, so the app plays no
     /// alert. Off, the character replaces the
@@ -271,6 +275,7 @@ impl Default for TextOptions {
             replace_selection: None,
             commit_on: &[],
             commit_before_step: false,
+            step_parts: &[],
             refuse_keys: false,
             enabled: true,
             steps_value: false,

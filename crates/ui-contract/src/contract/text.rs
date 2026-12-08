@@ -867,6 +867,11 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         .map(|press| press.origin)
         .filter(|at| core.visible.contains(*at));
     let by_pointer = by_pointer || (decl.options.pointer_caret_on_focus && press.is_some());
+    // A press that went down this pass on a part that steps the value (`TextOptions::step_parts`).
+    let step_press = core
+        .results
+        .iter()
+        .any(|(&(key, _), result)| decl.options.step_parts.contains(&key) && matches!(result.press.phase, craft_behavior::PressPhase::Down { .. }));
     let caret_at =
         (scrubs && arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
     let by_pointer = by_pointer || caret_at.is_some();
@@ -896,6 +901,7 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             keeps_selection: held || returns_here,
             press,
             caret_at,
+            step_press,
             ink,
             intents: &mut core.intents,
             list_open,

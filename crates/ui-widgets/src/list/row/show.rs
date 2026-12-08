@@ -428,7 +428,9 @@ impl Component for ListRow<'_> {
             if let (PressPhase::DragStart { start, .. }, Some(payload)) = (phase, self.drag_at(RowDragSpot::Thumb(target)))
                 && start.button == PointerButton::Primary
             {
-                let preview = DragPreview::frame(self.thumb_size(&cx.style.sizes), None);
+                // The ghost takes the dragged thumbnail's own slot: a fitted extra keeps its picture's shape.
+                let size = self.thumb_sizes(&cx.style.sizes).get(at).copied().unwrap_or_else(|| self.thumb_size(&cx.style.sizes));
+                let preview = DragPreview::frame(size, None);
                 crate::runtime::drag::start(&cx.ctx, cx.id, &cx.env, payload.clone(), Vec::new(), preview);
                 self.event = Some(RowEvent::PartDrag(RowDragSpot::Thumb(target)));
             } else if let Some(source) = cx.part_activated(target.part()) {

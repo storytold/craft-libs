@@ -157,19 +157,20 @@ impl Sizes {
         }
     }
 
-    /// The side of the square box a fitted thumbnail of `thumb` fits its picture into, inside the frame: a token
-    /// side, or for a custom size the entered height less the room around the box and the frame.
-    fn fit_side(&self, thumb: ThumbSize) -> f32 {
+    /// The side of the square box a fitted thumbnail of `thumb` scaled by `scale` fits its picture into, inside the
+    /// frame: a token side, or for a custom size the scaled entered height less the room around the box and the frame.
+    fn fit_side(&self, thumb: ThumbSize, scale: f32) -> f32 {
+        let scale = scale.max(0.0);
         match thumb {
-            ThumbSize::Custom(points) => (points.length() - self.fit_pad - 2.0 * self.thumb_frame).max(0.0),
-            _ => thumb.pick(self.fits),
+            ThumbSize::Custom(points) => (points.length() * scale - self.fit_pad - 2.0 * self.thumb_frame).max(0.0),
+            _ => thumb.pick(self.fits) * scale,
         }
     }
 
-    /// The slot of a fitted thumbnail of `thumb` whose picture has `aspect`: the picture's longer side is the box's
-    /// side, its shorter side follows in whole points (at least one), and the frame hugs it.
-    fn fitted(&self, thumb: ThumbSize, aspect: ThumbAspect) -> Vec2 {
-        let side = self.fit_side(thumb);
+    /// The slot of a fitted thumbnail of `thumb` scaled by `scale` whose picture has `aspect`: the picture's longer
+    /// side is the box's side, its shorter side follows in whole points (at least one), and the frame hugs it.
+    fn fitted(&self, thumb: ThumbSize, aspect: ThumbAspect, scale: f32) -> Vec2 {
+        let side = self.fit_side(thumb, scale);
         if side <= 0.0 {
             return Vec2::ZERO;
         }
@@ -178,13 +179,15 @@ impl Sizes {
         picture + Vec2::splat(2.0 * self.thumb_frame)
     }
 
-    /// The height of a row whose fitted thumbnails stand `high` with their frames, or the box itself when `box_high`:
-    /// that and the room around it, at least the row height; a custom size is the row's height itself.
-    fn fitted_height(&self, thumb: ThumbSize, high: f32, box_high: bool, detail: bool) -> f32 {
+    /// The height of a row whose fitted thumbnails of `thumb` scaled by `scale` stand `high` with their frames, or the
+    /// box itself when `box_high`: that and the room around it, at least the row height; a custom size is the row's
+    /// scaled height itself, and a size scaled to nothing the row height.
+    fn fitted_height(&self, thumb: ThumbSize, scale: f32, high: f32, box_high: bool, detail: bool) -> f32 {
         let base = match thumb {
-            ThumbSize::Custom(points) => points.length().max(self.label_line),
+            ThumbSize::Custom(points) => (points.length() * scale.max(0.0)).max(self.label_line),
             ThumbSize::None => self.row,
-            _ if box_high => (self.fit_side(thumb) + 2.0 * self.thumb_frame + self.fit_pad).max(self.row),
+            _ if self.fit_side(thumb, scale) <= 0.0 => self.row,
+            _ if box_high => (self.fit_side(thumb, scale) + 2.0 * self.thumb_frame + self.fit_pad).max(self.row),
             _ => (high + self.fit_pad).max(self.row),
         };
         if detail { base.max(self.label_line + self.detail_line + self.gap) } else { base }
@@ -330,7 +333,7 @@ impl ListRow<'_> {
 
     /// Whether the leading part holds thumbnails; without a first thumbnail or a thumbnail side none are placed.
     pub(super) fn shows_thumbs(&self, sizes: &Sizes) -> bool {
-        let side = if self.fit.is_some() { sizes.fit_side(self.thumb) } else { self.thumb_side(sizes) };
+        let side = if self.fit.is_some() { sizes.fit_side(self.thumb, self.thumb_scale) } else { self.thumb_side(sizes) };
         self.first.is_some() && side > 0.0
     }
 
@@ -345,14 +348,14 @@ impl ListRow<'_> {
             return sizes.height(self.thumb, self.thumb_scale, self.detail_line());
         }
         let high = self.thumb_sizes(sizes).iter().map(|size| size.y).fold(0.0, f32::max);
-        sizes.fitted_height(self.thumb, high, self.fit_box_high, self.detail_line())
+        sizes.fitted_height(self.thumb, self.thumb_scale, high, self.fit_box_high, self.detail_line())
     }
 
     /// The slot sizes of the first thumbnail and each extra one, in order, frames included.
-    fn thumb_sizes(&self, sizes: &Sizes) -> Vec<Vec2> {
+    pub(super) fn thumb_sizes(&self, sizes: &Sizes) -> Vec<Vec2> {
         let first = self.thumb_size(sizes);
         let extra = |thumb: &Thumb<'_>| match self.fit {
-            Some(fit) => sizes.fitted(self.thumb, thumb.aspect.unwrap_or(fit)),
+            Some(fit) => sizes.fitted(self.thumb, thumb.aspect.unwrap_or(fit), self.thumb_scale),
             None => first,
         };
         std::iter::once(first).chain(self.extras.iter().map(extra)).collect()
@@ -426,7 +429,7 @@ impl ListRow<'_> {
     /// The width and height of this row's first thumbnail, frame included.
     pub(super) fn thumb_size(&self, sizes: &Sizes) -> Vec2 {
         if let Some(fit) = self.fit {
-            return sizes.fitted(self.thumb, fit);
+            return sizes.fitted(self.thumb, fit, self.thumb_scale);
         }
         let side = self.thumb_side(sizes);
         Vec2::new(sizes.thumb_width(side, self.thumb_aspect), side)
@@ -690,7 +693,7 @@ impl ListRow<'_> {
         let marker = match () {
             _ if !self.clipped => 0.0,
             // A fitted thumbnail moves right by half its box, its frame included, and the clip arrow stands in that room.
-            _ if self.fit.is_some() => ((sizes.fit_side(self.thumb) + 2.0 * sizes.thumb_frame) / 2.0).floor().max(sizes.icon),
+            _ if self.fit.is_some() => ((sizes.fit_side(self.thumb, self.thumb_scale) + 2.0 * sizes.thumb_frame) / 2.0).floor().max(sizes.icon),
             _ => sizes.icon,
         };
         let check = if self.check.is_some() { sizes.icon + sizes.gap } else { 0.0 };
