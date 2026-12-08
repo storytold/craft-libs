@@ -1209,6 +1209,33 @@ fn the_magnetic_lasso_shows_the_width_circle_under_the_precise_cursor() {
     }
 }
 
+// Under the precise cursor the width circle carries a centre mark on the hotspot and no operation badge; at the
+// minimum width the pointer is four dots round the hotspot instead (photocraft#19898).
+#[trial]
+fn the_magnetic_lasso_precise_cursor_marks_its_centre_and_shows_dots_at_width_one() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    let (mut rig, _) = magnetic();
+    let over = rig.canvas().center();
+    let ctx = rig.fixture().ctx().clone();
+    rig.fixture().frame(vec![pointer::moved(over)]);
+    craft_ui::runtime::windows::WindowHost::of(&ctx).set_caps_lock(Some(true));
+    let cursor_at = |rig: &mut Rig<MagneticLassoTool<Circle>>, width: f32| {
+        rig.tool_mut().tool().settings_mut().width = width;
+        rig.fixture().frame(vec![pointer::moved(over + egui::vec2(width, 0.0))]);
+        rig.fixture().frame(Vec::new());
+        craft_ui::runtime::cursor::current(&ctx)
+    };
+    let circle = cursor_at(&mut rig, 10.0);
+    assert!(
+        matches!(circle, Some(Cursor::Painted(PaintedCursor::Circle { centre: true, badge: None, .. }))),
+        "width 10: a marked circle without a badge, {circle:?}"
+    );
+    for width in [1.0, 1.3] {
+        let dots = cursor_at(&mut rig, width);
+        assert_eq!(dots, Some(Cursor::Painted(PaintedCursor::FourDots)), "width {width}");
+    }
+}
+
 // The Lasso and the Polygonal Lasso follow the canvas's precise cursor too (Other Cursors > Precise, swapped by Caps
 // Lock): the crosshair, its centre the point the outline takes, while it is on; the arrow with the lasso icon otherwise.
 // Before, Caps Lock left the arrow and icon in place.
@@ -1564,6 +1591,10 @@ fn a_polygonal_lasso_alt_drag_shows_the_lasso_icon() {
         down(&mut rig, (200.0, 150.0), Mods::ALT);
         drag_to(&mut rig, (220.0, 170.0), Mods::ALT);
         assert_eq!(shown(cursor_now(&mut rig)), (if lasso { ToolIcon::Lasso.icon() } else { polygon() }, badge), "{what}: Alt with the button down");
+        if lasso {
+            drag_to(&mut rig, (101.0, 101.0), Mods::ALT);
+            assert_eq!(shown(cursor_now(&mut rig)), (ToolIcon::Lasso.icon(), badge), "{what}: over the first vertex");
+        }
         up(&mut rig, (220.0, 170.0), Mods::ALT);
         assert!(matches!(rig.tool().phase(), SelectPhase::Outline { .. }), "{what}: the outline stays open");
         assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: after the release");

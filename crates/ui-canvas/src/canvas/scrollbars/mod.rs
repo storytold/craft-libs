@@ -24,8 +24,8 @@ use super::tools::{CoveredEdges, uncovered_view, with_whole_rect};
 use super::words::CanvasWords;
 use crate::contract::overlay::{Anchor, Place};
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Name, Outcome, Overlay, OverlayUi, Overlays as _, PaintUi,
-    PartsCx, Pointer as _, Props as _, Remember as _, Role, Show as _, THUMB, WordSetCx as _,
+    Access, Bind, BindMut, Common, Component, Cx, END_ARROW, Edit as _, EditResponse, MeasureCx, Name, Outcome, Overlay, OverlayUi, Overlays as _,
+    PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, START_ARROW, Show as _, THUMB, WordSetCx as _,
 };
 use crate::display::Text;
 use crate::primitives::{Draw, PaintShape, ScrollBar, StrokeWidth};
@@ -45,8 +45,6 @@ use std::ops::{Deref, Range};
 const HORIZONTAL: PartKey = PartKey::new("horizontal");
 const CORNER: PartKey = PartKey::new("corner");
 const VERTICAL: PartKey = PartKey::new("vertical");
-const START_ARROW: u64 = 1;
-const END_ARROW: u64 = 2;
 /// Distance of a line step in device pixels, like the canvas's scroll wheel.
 const ARROW_STEP_PIXELS: f64 = 16.0;
 const ARROW_HOLD_DELAY: f64 = 0.4;
@@ -747,6 +745,7 @@ impl Component for CanvasScrollbars<'_> {
                 _ => {}
             }
             let range = match phase {
+                PressPhase::Cancel { .. } => continue,
                 // The thumb follows the pointer from the press, over the extent it was pressed at, so it stays under the
                 // pointer: past a track's end the view waits until the pointer comes back to the thumb. A click with
                 // no drag changes nothing: neither a held press nor a release supplies a thumb movement.

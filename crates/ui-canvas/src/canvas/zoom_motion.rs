@@ -9,10 +9,23 @@ use super::frame_step;
 use super::navigate::{PanRest, TouchpadGlide, WheelNavigation};
 use crate::runtime::frame;
 use crate::runtime::memory::{global, with_session};
+use crate::runtime::motion::{MotionSpec, spec};
 use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, ZoomScheme};
 use egui::{Context, Id, Pos2, Rect, Vec2};
+
+/// One ease a tool asked for ([`ToolContext::ease_view`](super::ToolContext::ease_view)): no other ease on the same
+/// canvas has the same token, so the tool tells its own ease from one that replaced it toward the same view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EaseToken(u64);
+
+impl EaseToken {
+    /// The token of the canvas's ease number `n`: the tool host counts the eases its tools asked for.
+    pub(crate) fn numbered(n: u64) -> Self {
+        EaseToken(n)
+    }
+}
 
 /// How far the app's view may differ from the zoom anchor, in document units, before the anchor is dropped.
 const ANCHOR_TOLERANCE: f64 = 0.01;
@@ -20,7 +33,7 @@ const ANCHOR_TOLERANCE: f64 = 0.01;
 /// A zoom easing from the view drawn last pass to the app's new view.
 ///
 /// The canvas calls [`begin`](Self::begin) when a zoom starts, feeds [`target`](Self::target) to
-/// `Animate::anim("zoom", target, spec::MOVE)` every pass and passes the answer to [`shown`](Self::shown), which
+/// `Animate::anim("zoom", target, self.spec())` every pass and passes the answer to [`shown`](Self::shown), which
 /// returns the view to draw. A new zoom while one runs starts from the view in between.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ZoomAnimation {
@@ -40,6 +53,10 @@ struct Run {
     goal: Option<(f64, Point)>,
     /// The view drawn last pass: where an ease restarts from.
     shown: CanvasView,
+    /// The token of the tool's ease this is, if a tool asked for it.
+    token: Option<EaseToken>,
+    /// A zoom step (a Zoom tool click, Zoom In, Zoom Out, 100%): it runs on [`spec::ZOOM_STEP`], not [`spec::MOVE`].
+    step: bool,
 }
 
 impl ZoomAnimation {
@@ -54,7 +71,7 @@ impl ZoomAnimation {
     pub fn begin(&mut self, from: &CanvasView, anchor: Option<(Point, Pos2)>, progress: f32) {
         let from = self.run.map_or(*from, |run| run.shown);
         self.generation = self.generation.wrapping_add(1);
-        self.run = Some(Run { from, anchor, base: progress, goal: None, shown: from });
+        self.run = Some(Run { from, anchor, base: progress, goal: None, shown: from, token: None, step: false });
     }
 
     /// The view to draw this pass for the app's `target`, at the owner's `progress`. A target the anchor no longer
@@ -103,6 +120,30 @@ impl ZoomAnimation {
         }
     }
 
+    /// Names the ease just begun with a tool's `token`.
+    pub(crate) fn own(&mut self, token: Option<EaseToken>) {
+        if let Some(run) = self.run.as_mut() {
+            run.token = token;
+        }
+    }
+
+    /// Marks the ease just begun as a zoom step, which speeds up and stops at its zoom, or as another ease.
+    pub(crate) fn as_step(&mut self, step: bool) {
+        if let Some(run) = self.run.as_mut() {
+            run.step = step;
+        }
+    }
+
+    /// The motion the owner's progress runs on: [`spec::ZOOM_STEP`] while a zoom step eases, else [`spec::MOVE`].
+    pub fn spec(&self) -> MotionSpec {
+        if self.run.is_some_and(|run| run.step) { spec::ZOOM_STEP } else { spec::MOVE }
+    }
+
+    /// While a tool's ease runs, its token.
+    pub(crate) fn token(&self) -> Option<EaseToken> {
+        self.run.and_then(|run| run.token)
+    }
+
     /// Whether a zoom is easing.
     pub fn running(&self) -> bool {
         self.run.is_some()
@@ -122,8 +163,9 @@ impl ZoomAnimation {
 /// What a view change asks of a canvas's zoom ease, from outside the canvas's own pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Steer {
-    /// Ease from `from` (the view drawn when the change was asked for) to the canvas's next view, keeping the anchor.
-    Ease { from: CanvasView, anchor: Option<(Point, Pos2)> },
+    /// Ease from `from` (the view drawn when the change was asked for) to the canvas's next view, keeping the anchor;
+    /// a zoom `step` speeds up and stops at its zoom.
+    Ease { from: CanvasView, anchor: Option<(Point, Pos2)>, token: Option<EaseToken>, step: bool },
     /// The view jumped (a tool's pan): the ease stops at the next view.
     Stop,
 }

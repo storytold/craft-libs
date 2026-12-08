@@ -4,12 +4,13 @@
 use super::model::{PrefValue, PreferencesModel, RowKind, RowSpec};
 use super::page::PreferencesLayout;
 use crate::buttons::Button;
-use crate::choice::{Checkbox, Segmented, Swatch};
-use crate::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, clicked};
+use crate::choice::{Checkbox, Segmented, Swatch, SwatchFace};
+use crate::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use crate::display::{Shade, Text};
 use crate::form::{Field, Help};
 use crate::layout_components::{Row, Stack};
 use crate::pickers::Select;
+use crate::primitives::ContentPainterCx;
 use crate::runtime::env::{Label, LengthUnits, UnitKind, Units};
 use crate::runtime::requests::ColorRequest;
 use crate::style::TypeRole;
@@ -34,12 +35,38 @@ pub(super) struct ShownRow {
 #[derive(Clone, Debug)]
 pub(super) enum Kind {
     Bool(bool),
-    Choice { value: String, options: Vec<Entry<String>>, unit: Option<UnitKind> },
+    Choice {
+        value: String,
+        options: Vec<Entry<String>>,
+        unit: Option<UnitKind>,
+        /// Each option's colour, by id ([`RowKind::colors`]).
+        colors: Vec<(String, Rgba)>,
+    },
     Color(Rgba),
-    Int { value: i64, range: RangeInclusive<i64>, unit: Option<UnitKind>, unit_text: Option<Label> },
-    Float { value: f64, range: RangeInclusive<f64>, decimals: u8, step: Option<f64>, unit: Option<UnitKind>, unit_text: Option<Label> },
-    Length { value: f64, range: RangeInclusive<f64>, lengths: LengthUnits },
-    Text { value: String, placeholder: Option<Label> },
+    Int {
+        value: i64,
+        range: RangeInclusive<i64>,
+        unit: Option<UnitKind>,
+        unit_text: Option<Label>,
+    },
+    Float {
+        value: f64,
+        range: RangeInclusive<f64>,
+        decimals: u8,
+        step: Option<f64>,
+        unit: Option<UnitKind>,
+        unit_text: Option<Label>,
+        unit_choice: Option<ShownUnits>,
+    },
+    Length {
+        value: f64,
+        range: RangeInclusive<f64>,
+        lengths: LengthUnits,
+    },
+    Text {
+        value: String,
+        placeholder: Option<Label>,
+    },
     Custom,
     CustomRows,
 }
@@ -48,28 +75,28 @@ impl ShownRow {
     pub fn of(row: &RowSpec<'_>) -> Self {
         let kind = match &row.kind {
             RowKind::Bool(value) => Kind::Bool(*value),
-            RowKind::Choice { value, options, unit } => Kind::Choice {
+            RowKind::Choice { value, options, unit, colors } => Kind::Choice {
                 unit: *unit,
                 value: (*value).to_owned(),
-                options: options
-                    .iter()
-                    .map(|option| match option.value() {
-                        Some(id) => Entry::new((*id).to_owned(), option.label().clone()).enabled(option.is_enabled()),
-                        None => Entry::separator(),
-                    })
-                    .collect(),
+                options: owned_options(options),
+                colors: colors.iter().map(|(id, color)| ((*id).to_owned(), *color)).collect(),
             },
             RowKind::Color(color) => Kind::Color(*color),
             RowKind::Int { value, range, unit, unit_text } => {
                 Kind::Int { value: *value, range: range.clone(), unit: *unit, unit_text: unit_text.map(|text| Label::from(text.to_owned())) }
             }
-            RowKind::Float { value, range, decimals, unit, unit_text } => Kind::Float {
+            RowKind::Float { value, range, decimals, unit, unit_text, unit_choice } => Kind::Float {
                 value: *value,
                 range: range.clone(),
                 decimals: *decimals,
                 step: row.step,
                 unit: *unit,
                 unit_text: unit_text.map(|text| Label::from(text.to_owned())),
+                unit_choice: unit_choice.as_ref().map(|choice| ShownUnits {
+                    key: choice.key.to_owned(),
+                    value: choice.value.to_owned(),
+                    options: owned_options(&choice.options),
+                }),
             },
             RowKind::Length { value, range, lengths } => Kind::Length { value: *value, range: range.clone(), lengths: *lengths },
             RowKind::Text(text) => Kind::Text { value: (*text).to_owned(), placeholder: row.placeholder.map(|text| Label::from(text.to_owned())) },
@@ -85,6 +112,25 @@ impl ShownRow {
             kind,
         }
     }
+}
+
+/// A number row's unit drop-down ([`RowKind::unit_choice`]), copied from the host's model.
+#[derive(Clone, Debug)]
+pub(super) struct ShownUnits {
+    pub key: String,
+    pub value: String,
+    pub options: Vec<Entry<String>>,
+}
+
+/// `options` with owned ids.
+fn owned_options(options: &[Entry<&str>]) -> Vec<Entry<String>> {
+    options
+        .iter()
+        .map(|option| match option.value() {
+            Some(id) => Entry::new((*id).to_owned(), option.label().clone()).enabled(option.is_enabled()),
+            None => Entry::separator(),
+        })
+        .collect()
 }
 
 /// What a pass of rows asks of the host: the values the rows edited, in order, and the colour row whose swatch was
@@ -148,7 +194,7 @@ fn help_line(ui: &mut Ui, help: &Option<Label>) {
 }
 
 /// The field a row's control stands in: named by the row, with its help.
-fn field_of(row: &ShownRow) -> Field<'_> {
+fn field_of(row: &ShownRow) -> Field<'static> {
     let field = Field::new(row.label.clone()).id_salt(row.key.as_str()).enabled(row.enabled);
     match &row.help {
         Some(help) => field.help(Help::Text(help.clone())),
@@ -156,16 +202,19 @@ fn field_of(row: &ShownRow) -> Field<'_> {
     }
 }
 
-/// Shows `row` as `layout` lays rows out and records what it edited in `out`.
+/// Shows `row` as `layout` lays rows out and records what it edited in `out`. Under a window keyed `owner`, the row's
+/// control is keyed `<owner>.<row key>` (a colour row's hex field `<owner>.<row key>.hex`).
 pub(super) fn show_row<H: PreferencesModel + ?Sized>(
     ui: &mut Ui,
     host: &mut H,
     row: &ShownRow,
     units: &Units,
-    layout: PreferencesLayout,
+    (layout, owner): (PreferencesLayout, Option<&str>),
     out: &mut RowsOut,
 ) {
     let key = row.key.as_str();
+    let control_key = owner.map(|owner| crate::runtime::access::part_key(owner, key));
+    let control_key = control_key.as_deref();
     let label = &row.label;
     let cards = layout == PreferencesLayout::Cards;
     let field = || field_of(row);
@@ -178,11 +227,11 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
         Kind::Bool(value) => {
             let mut next = None;
             field().layout(FieldLayout::After).show(ui, |ui, _| {
-                next = Checkbox::new(Bind::given(*value)).show(ui).events.landed().cloned();
+                next = keyed(Checkbox::new(Bind::given(*value)), control_key).show(ui).events.landed().cloned();
             });
             record(next.map(PrefValue::Bool));
         }
-        Kind::Choice { value, options, unit } => {
+        Kind::Choice { value, options, unit, colors } => {
             let mut next = None;
             let counted: Vec<Entry<String>>;
             let options = match unit {
@@ -195,9 +244,19 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
             let segments = as_segments(options, *unit, row.pills, cards);
             control(ui, row, cards, |ui| {
                 next = if segments {
-                    Segmented::new(label.clone(), Bind::given(value.clone()), options).show(ui).value().cloned()
+                    keyed(Segmented::new(label.clone(), Bind::given(value.clone()), options), control_key).show(ui).value().cloned()
+                } else if colors.is_empty() {
+                    keyed(Select::new(label.clone(), Bind::given(value.clone()), options), control_key).show(ui).events.landed().cloned()
                 } else {
-                    Select::new(label.clone(), Bind::given(value.clone()), options).show(ui).events.landed().cloned()
+                    // A choice among colours: each option's swatch before its name, the box as wide as its widest
+                    // option.
+                    let swatch = |id: &String, cx: &ContentPainterCx, rect: egui::Rect| {
+                        if let Some((_, color)) = colors.iter().find(|(option, _)| option == id) {
+                            SwatchFace::new(Srgba::from(*color)).paint(cx, rect);
+                        }
+                    };
+                    let select = Select::new(label.clone(), Bind::given(value.clone()), options).picture(swatch).sizing(Sizing::Content);
+                    keyed(select, control_key).show(ui).events.landed().cloned()
                 };
             });
             record(next.map(PrefValue::Choice));
@@ -207,25 +266,41 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
             control(ui, row, cards, |ui| {
                 let shown =
                     number(units, label, *value as f64, *unit, unit_text.as_ref(), 0).range(*range.start() as f64..=*range.end() as f64).step(1.0);
-                next = shown.show(ui).edit.events.landed().cloned().flatten();
+                next = keyed(shown, control_key).show(ui).edit.events.landed().cloned().flatten();
             });
             record(next.map(|v| PrefValue::Int(v.round() as i64)));
         }
-        Kind::Float { value, range, decimals, step, unit, unit_text } => {
+        Kind::Float { value, range, decimals, step, unit, unit_text, unit_choice } => {
             let mut next = None;
+            let mut next_unit = None;
             control(ui, row, cards, |ui| {
-                let shown = number(units, label, *value, *unit, unit_text.as_ref(), usize::from(*decimals))
-                    .range(range.clone())
-                    .step(step.unwrap_or_else(|| step_for(range, *decimals)));
-                next = shown.show(ui).edit.events.landed().cloned().flatten();
+                let (unit, unit_text) = if unit_choice.is_some() { (None, None) } else { (*unit, unit_text.as_ref()) };
+                let shown = || {
+                    number(units, label, *value, unit, unit_text, usize::from(*decimals))
+                        .range(range.clone())
+                        .step(step.unwrap_or_else(|| step_for(range, *decimals)))
+                };
+                let Some(choice) = unit_choice else {
+                    next = keyed(shown(), control_key).show(ui).edit.events.landed().cloned().flatten();
+                    return;
+                };
+                Row::new().show(ui, |ui, _| {
+                    next = keyed(shown(), control_key).show(ui).edit.events.landed().cloned().flatten();
+                    let unit_key = owner.map(|owner| crate::runtime::access::part_key(owner, &choice.key));
+                    let select = Select::new(label.clone(), Bind::given(choice.value.clone()), &choice.options).id_salt("unit");
+                    next_unit = keyed(select, unit_key.as_deref()).show(ui).events.landed().cloned();
+                });
             });
             record(next.map(PrefValue::Float));
+            if let (Some(choice), Some(unit)) = (unit_choice, next_unit) {
+                out.edits.push((choice.key.clone(), PrefValue::Choice(unit)));
+            }
         }
         Kind::Length { value, range, lengths } => {
             let mut next = None;
             field().show(ui, |ui, _| {
                 let shown = NumberField::length(label.clone(), Bind::given(Some(*value)), *lengths).range(range.clone());
-                next = shown.show(ui).edit.events.landed().cloned().flatten();
+                next = keyed(shown, control_key).show(ui).edit.events.landed().cloned().flatten();
             });
             record(next.map(PrefValue::Float));
         }
@@ -236,7 +311,7 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
                 if let Some(placeholder) = placeholder {
                     field = field.placeholder(placeholder.clone());
                 }
-                next = field.show(ui).events.landed().cloned();
+                next = keyed(field, control_key).show(ui).events.landed().cloned();
             });
             record(next.map(PrefValue::Text));
         }
@@ -244,9 +319,11 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
             let mut next = None;
             let mut ask = None;
             let mut pair = |ui: &mut Ui| {
-                let swatch = Swatch::new(label.clone(), Srgba::from(*color)).picker(key).id_salt("choose").show(ui);
+                let swatch = keyed(Swatch::new(label.clone(), Srgba::from(*color)).picker(key).id_salt("choose"), control_key).show(ui);
                 ask = swatch.pick_color;
-                next = HexField::hex(label.clone(), Bind::given(*color)).id_salt("hex").show(ui).events.landed().cloned();
+                let hex = HexField::hex(label.clone(), Bind::given(*color)).id_salt("hex");
+                let hex_key = control_key.map(|control| crate::runtime::access::part_key(control, "hex"));
+                next = keyed(hex, hex_key.as_deref()).show(ui).events.landed().cloned();
             };
             // A card's line holds the swatch and the hex field after the label; a field holds them in a row.
             control(ui, row, cards, |ui| {
@@ -278,6 +355,14 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
     }
 }
 
+/// `component` keyed `key` when there is one.
+fn keyed<T: crate::contract::Props>(component: T, key: Option<&str>) -> T {
+    match key {
+        Some(key) => component.automation_key(key.to_owned()),
+        None => component,
+    }
+}
+
 /// Shows a row's control, drawn by `body`: on one line after the row's label on a card (`cards`), else in the row's field.
 fn control(ui: &mut Ui, row: &ShownRow, cards: bool, body: impl FnOnce(&mut Ui)) {
     if cards {
@@ -306,7 +391,12 @@ fn inline(ui: &mut Ui, row: &ShownRow, control: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// The Reset Section button of a page. Returns whether it was pressed.
-pub(super) fn reset_button(ui: &mut Ui, label: Label) -> bool {
-    clicked(&Button::new(label).id_salt("reset").show(ui))
+/// The Reset Section button of a page, keyed `key` when the page has one. Returns whether it was pressed.
+pub(super) fn reset_button(ui: &mut Ui, label: Label, key: Option<String>) -> bool {
+    let button = Button::new(label).id_salt("reset");
+    let button = match key {
+        Some(key) => button.automation_key(key),
+        None => button,
+    };
+    clicked(&button.show(ui))
 }

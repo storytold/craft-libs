@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-win32: displays and their colour profiles
+
+- `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,
+  name (the monitor's, or the display adapter's when Windows lists no monitor or names it blank), frame in physical
+  pixels and ICC profile file: the one Windows Color System associates with the monitor (in the current user's scope
+  first when the monitor uses per-user profiles, then system-wide), else the one GDI colour-manages the display with.
+  A failed Windows Color System lookup is reported in `profile_error` instead of falling back to another profile. A
+  display whose monitor Windows doesn't list gets the GDI profile without a lookup, even if the monitor has an
+  association. A display that has no association and no profile from GDI has `profile: None` and no
+  `profile_error`. It runs in the process, so apps no longer need a script host to read the monitor profile
+  (storytold/photocraft#20947).
+
 ### craft-ui-contract: inert components
 
 - New `Component::inert` method, `false` by default, so existing components are unchanged. A component that returns
@@ -52,6 +64,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `unsaved.yes` and `unsaved.no`. Apps drop those calls. `CloseAnswer` and `CloseScope` are re-exported from
   `craft_ui::dialog`.
 
+### craft-idml
+
+- `TransparencySetting` reads and writes Inner Shadow, Outer Glow, Inner Glow, Bevel and Emboss and Satin
+  (`InnerShadowValues`, `OuterGlowValues`, `InnerGlowValues`, `BevelAndEmbossValues`, `SatinValues`), so they are no
+  longer lost. A `TransparencySetting` written as a struct literal adds `inner_shadow`, `outer_glow`, `inner_glow`,
+  `bevel_and_emboss` and `satin`, or ends with `..Default::default()`.
+
 ### craft-cdr
 
 - Text of versions 7 to 15 reads as `Object::Text`, with its paragraphs, runs, fonts, sizes and colors. A match on
@@ -82,6 +101,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `WindowSpec::transparent` and its builder set whether a window is transparent where its content draws nothing.
   `WindowSpec::popup` sets it, so a popup's rounded corners show the windows behind it. On X11 without a compositing
   window manager the corners stay opaque.
+
+### egui paste with copied files
+
+- Repinned egui at `c4550042e06a4bb43b2c453464b21e247e295dff` (storytold/egui#103), `craft::egui_fork::REV`. A
+  paste shortcut whose clipboard holds neither text nor an image (only a file list, as a file copied in Windows
+  Explorer, or on Wayland only a `text/uri-list`) now sends an empty `Event::Paste` instead of nothing, so an app can read the files itself
+  (storytold/photocraft#21741). Text and image pastes are unchanged; `TextEdit` ignores an empty paste.
+- craft-ui-contract reads that empty paste as a paste with no text, so `keys::textless_paste` is true for it.
 
 ### egui window surfaces
 

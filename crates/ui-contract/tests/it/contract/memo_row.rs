@@ -4,11 +4,13 @@
 
 use craft_ui::contract::{MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout::BodyLayout;
-use craft_ui::testing::layout::in_region;
+use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, MemoRun, last_frame_memo_runs, last_pass_memo_runs, trial};
 use craft_ui_test_kit::contract::{Panel, Probe, Seen};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A view that shows one probe `width` wide.
 #[derive(MemoProps)]
@@ -454,4 +456,62 @@ fn a_memoized_view_that_fills_nothing_replays_when_the_share_changes() {
     let (runs, [before, after]) = plain_view_when_the_share_changes();
     assert!((before - after - 50.0).abs() < 0.5, "the panel's share shrinks by 50: {before} then {after}");
     assert!(!runs.is_empty() && runs.iter().all(|run| *run == MemoRun::Replayed), "the view replays in every call: {runs:?}");
+}
+
+/// A view whose value changes in every frame while its layout stays: a row of `VALUED_LEAVES` blocks of one size.
+#[derive(MemoProps)]
+struct Valued {
+    value: u32,
+}
+
+const VALUED_LEAVES: usize = 3;
+
+fn valued(props: &mut Valued, ui: &mut Ui) {
+    let _ = props.value;
+    VALUED_MEASURES.with(|measures| {
+        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+            for _ in 0..VALUED_LEAVES {
+                Block::new(Vec2::new(60.0, 20.0)).counted(measures).show(ui);
+            }
+        });
+    });
+}
+
+thread_local! {
+    /// The measures of the `Valued` view's blocks.
+    static VALUED_MEASURES: Arc<AtomicUsize> = Arc::default();
+}
+
+/// How many times the blocks of a settled `Valued` view measure in the frame that brings it a new value, with and
+/// without a layout version that holds.
+fn valued_measures(layout: Option<u64>) -> usize {
+    let mut frames = Frames::new();
+    let frame = |frames: &mut Frames, value: u32| {
+        frames.frame(vec![], |ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 40.0)), |ui| {
+                let view = MemoView::new("view", Valued { value }, valued);
+                let view = match layout {
+                    Some(layout) => view.layout_version(layout),
+                    None => view,
+                };
+                let _ = view.show(ui);
+            });
+        });
+    };
+    for _ in 0..10 {
+        frame(&mut frames, 0);
+    }
+    VALUED_MEASURES.with(|measures| measures.store(0, Ordering::Relaxed));
+    frame(&mut frames, 1);
+    VALUED_MEASURES.with(|measures| measures.load(Ordering::Relaxed))
+}
+
+/// A view given a layout version that holds takes the measures of its last run when its value changes, where the
+/// view's key alone measures the body again first: its blocks measure fewer times in that frame.
+#[trial]
+fn a_layout_version_that_holds_keeps_the_measures_when_the_value_changes() {
+    let keyed = valued_measures(None);
+    let held = valued_measures(Some(7));
+    assert!(held >= VALUED_LEAVES, "the real run measures every block: {held}");
+    assert!(held < keyed, "the held layout version skips the measuring run: {held} measures against {keyed} under the key alone");
 }
