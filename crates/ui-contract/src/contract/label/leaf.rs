@@ -1,7 +1,6 @@
 //! The side label as a leaf component: its node, press state, reset dot and colon.
 
-use super::props::{AfterInk, CaptionInk, FieldLayout, Glyph, GlyphColon, LabelKind, LabelScheme, LinkLabelInk, LinkLabelUnderline};
-use super::step::LabelIn;
+use super::props::{AfterInk, CaptionInk, FieldLayout, Glyph, GlyphColon, LabelKind, LabelScheme, LinkLabelInk, LinkLabelUnderline, SideLabel};
 use crate::contract::InBar;
 use crate::contract::{Component, Props};
 use crate::contract::{Cx, MeasureCx, PaintUi, PartsCx, Styled as _};
@@ -448,13 +447,13 @@ impl Component for LabelLeaf {
 /// The colon a beside label draws after its shown text in a form (`LabelScheme::Form`), unless that text ends in one:
 /// a text label's, in a bar a glyph text's as well ("X:"), and under `GlyphColon::Form` a glyph caption's. An
 /// inspector's labels draw none. The label's node and the control keep the name as given.
-pub(super) fn colon(env: &Env, input: &LabelIn<'_>) -> Option<String> {
-    if input.side.layout != FieldLayout::Beside || env.values.get::<LabelScheme>() == LabelScheme::Inspector {
+pub(super) fn colon(env: &Env, side: &SideLabel, text: &Label) -> Option<String> {
+    if side.layout != FieldLayout::Beside || env.values.get::<LabelScheme>() == LabelScheme::Inspector {
         return None;
     }
-    let text = match &input.side.kind {
+    let text = match &side.kind {
         LabelKind::Text | LabelKind::Short(_) if env.values.get::<super::props::CaptionColon>() == super::props::CaptionColon::Bare => return None,
-        LabelKind::Text | LabelKind::Short(_) => env.view().resolve(input.side.kind.shown(input.text)),
+        LabelKind::Text | LabelKind::Short(_) => env.view().resolve(side.kind.shown(text)),
         LabelKind::Glyph(glyph) if env.values.get::<InBar>().0 || (glyph.caption && env.values.get::<GlyphColon>() == GlyphColon::Form) => {
             match glyph.resolved(env.view()) {
                 Glyph::Text(text) => text,
