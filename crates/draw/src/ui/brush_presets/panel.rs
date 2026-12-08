@@ -11,7 +11,9 @@ use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::drag::DropZone;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::sections::FooterAction;
+use craft_ui::text::RangeAlert;
 use craft_ui::tile_grid::TileZoom;
+use craft_ui::value_drag::SliderScale;
 use egui::{Response, Ui};
 
 use super::picker::BrushPick;
@@ -37,6 +39,13 @@ pub struct BrushesPanel<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'st
     state: Bind<'a, PresetState<K>>,
     diameter: Bind<'a, f64>,
     max_size: f64,
+    /// Whether the host's current tool has a size. Only the Size row is disabled and cleared;
+    /// preset browsing and search remain available.
+    #[prop]
+    size_available: bool,
+    /// How the Size slider's track spreads the sizes ([`BrushSizeField::scale`]); a log track without it.
+    #[prop]
+    size_scale: Option<SliderScale>,
     /// The selected preset, which the host keeps.
     #[prop]
     selected: Option<K>,
@@ -67,6 +76,10 @@ pub struct BrushesPanelOutput<K> {
     pub response: Response,
     /// The Size field's edit.
     pub diameter: EditResponse<f64>,
+    /// A size typed outside 1 to the maximum and clamped, in the pass it committed. The host shows the range alert.
+    pub size_out_of_range: Option<RangeAlert>,
+    /// Enter committed Size text that is not a number, in that pass; the size stays. The host may say so.
+    pub size_rejected: bool,
     /// The picks, in the order they happened.
     pub picks: Vec<BrushPick<K>>,
 }
@@ -98,6 +111,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
             selected: None,
             drop_zone: None,
             import: false,
+            size_available: true,
+            size_scale: None,
             delete_keys: true,
             label_double_click_rename: false,
             settings: false,
@@ -118,11 +133,19 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
             delete_keys,
             label_double_click_rename,
             settings,
+            size_available,
+            size_scale,
         } = self;
         let words = Env::of(ui).words::<BrushPresetWords>();
         let shown = Stack::new().label(label.clone()).fill().show(ui, |ui, _| {
             let mut picks = Vec::new();
-            let mut size_row = |ui: &mut Ui| BrushSizeField::new(words.size.clone(), diameter.reborrowed(), max_size).show(ui).edit;
+            let mut size_row = |ui: &mut Ui| {
+                let mut field = BrushSizeField::new(words.size.clone(), diameter.reborrowed(), max_size).available(size_available);
+                if let Some(scale) = size_scale {
+                    field = field.scale(scale);
+                }
+                field.show(ui)
+            };
             let size = if settings {
                 let mut size = None;
                 let _ = Row::new().fill_width().show(ui, |ui, _| {
@@ -163,9 +186,12 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
             (size, picks)
         });
         let response = shown.output;
-        let (diameter, picks) = shown.inner.unwrap_or_default();
-        let diameter = diameter.unwrap_or_else(|| EditResponse::lifted(response.clone(), EditEvents::new(), None));
-        BrushesPanelOutput { response, diameter, picks }
+        let (size, picks) = shown.inner.unwrap_or_default();
+        let (diameter, size_out_of_range, size_rejected) = match size {
+            Some(size) => (size.edit, size.out_of_range, size.rejected),
+            None => (EditResponse::lifted(response.clone(), EditEvents::new(), None), None, false),
+        };
+        BrushesPanelOutput { response, diameter, size_out_of_range, size_rejected, picks }
     }
 }
 

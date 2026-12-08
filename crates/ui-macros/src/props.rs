@@ -178,6 +178,11 @@ const COLLECTION: &[Forwarded] = &[
         "bool",
         "A double click on the label of a renamable row opens its rename editor; elsewhere on the row it activates, on the release.",
     ),
+    (
+        "rename_on_name_only",
+        "bool",
+        "A double click on the rename column renames only on the row's painted name; elsewhere in the column it activates.",
+    ),
     ("columns", "::std::vec::Vec<$ui::contract::ColumnSpec>", "The columns."),
     (
         "sort",
