@@ -2465,9 +2465,10 @@ fn a_deferred_selection_survives_a_truncated_ime_commit_across_a_same_field_pres
         let at = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
         let (anchor, focus) = if backwards { (3, 2) } else { (2, 3) };
         let mut events = vec![
+            // A press defers later events: commit first, leaving only the access requests to replay.
+            Event::Ime(egui::ImeEvent::Commit("ab".into())),
             Event::PointerMoved(at),
             Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
-            Event::Ime(egui::ImeEvent::Commit("ab".into())),
         ];
         events.extend(select(&fixture, id, anchor, focus));
         events.extend(request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Y")));
