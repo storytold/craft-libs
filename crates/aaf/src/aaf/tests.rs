@@ -543,6 +543,61 @@ fn sound_source_offsets_use_audio_sample_rate_on_disk() {
     assert_eq!(clip.start, craft_timeline::FrameRate::FPS_25.tick_of(10));
 }
 
+/// A sound-only edit of 44.1 kHz media whose sound slots are clocked at 25 fps and which carries
+/// no sample-rate tag, as editors other than FilmCraft write it.
+fn picture_clocked_sound(media_rate: u32) -> Obj {
+    let mut doc = crate::testdoc::sound_only(None);
+    doc.sources[0].sample_rate = media_rate;
+    doc.compositions[0].sample_rate = 25;
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    comp.props.retain(|(p, _)| *p != pid::MOB_USER_COMMENTS);
+    root
+}
+
+fn read_with_report(root: &Obj) -> (Document, Report) {
+    let mut report = Report::default();
+    let doc = read(&store::write(root, craft_cfb::Version::V4).unwrap(), &mut report).unwrap();
+    (doc, report)
+}
+
+#[test]
+fn sound_slots_at_the_picture_rate_take_the_sample_rate_of_their_media() {
+    let (doc, report) = read_with_report(&picture_clocked_sound(44_100));
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(doc.compositions[0].sample_rate, 44_100);
+}
+
+/// A WAVE descriptor has no AudioSamplingRate: its summary, the media file's own header, says the
+/// rate, even when its SampleRate is the picture rate.
+#[test]
+fn a_wave_summary_gives_the_media_sample_rate() {
+    let mut root = picture_clocked_sound(44_100);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.class = cls::WAVE_DESCRIPTOR;
+    d.props.retain(|(p, _)| {
+        ![pid::AUDIO_SAMPLING_RATE, pid::CHANNELS, pid::QUANTIZATION_BITS, pid::BLOCK_ALIGN, pid::AVERAGE_BPS, pid::LOCKED].contains(p)
+    });
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(25, 1)));
+    d.set(pid::FILE_LENGTH, Value::Data(2500i64.to_le_bytes().to_vec()));
+    d.set(pid::WAVE_SUMMARY, Value::Data(craft_audio::essence_pcm::wav_header(0, 2, 96_000, 24)));
+    let (doc, report) = read_with_report(&root);
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(doc.sources[0].sample_rate, 96_000);
+    assert_eq!(doc.compositions[0].sample_rate, 96_000);
+}
+
+/// With no rate anywhere the edit still reads at 48 kHz, and the report says it was assumed.
+#[test]
+fn an_assumed_sample_rate_is_reported() {
+    let (doc, report) = read_with_report(&picture_clocked_sound(25));
+    assert_eq!(doc.compositions[0].sample_rate, 48_000);
+    assert!(report.to_string().contains("48 kHz assumed"), "{report}");
+}
+
 #[test]
 fn flattened_selectors_and_nested_scopes_are_reported() {
     for (class, property, message) in

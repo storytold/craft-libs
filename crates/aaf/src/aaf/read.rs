@@ -286,7 +286,7 @@ impl R<'_> {
                 }
                 kind @ (DataKind::Picture | DataKind::Sound) => {
                     let ckind = if kind == DataKind::Picture { CKind::Picture } else { CKind::Sound };
-                    if ckind == CKind::Sound && sample_rate == 0 && er.1 == 1 && er.0 >= 8000 {
+                    if ckind == CKind::Sound && sample_rate == 0 && er.1 == 1 && er.0 >= i64::from(MIN_AUDIO_RATE) {
                         sample_rate = er.0 as u32;
                     }
                     // Premiere Pro writes every video track into one slot: a nested scope with a
@@ -347,8 +347,14 @@ impl R<'_> {
         }
         comp.width = width;
         comp.height = height;
+        if sample_rate == 0 {
+            // sound slots clocked at the picture rate: the rate of the media the clips play
+            sample_rate = media_rate(&comp, &self.doc.sources).unwrap_or(0);
+        }
         if sample_rate > 0 {
             comp.sample_rate = sample_rate;
+        } else if comp.tracks.iter().any(|t| t.kind == CKind::Sound) {
+            self.report.info(format!("no audio sample rate found for \"{}\"; 48 kHz assumed", comp.name));
         }
         comp
     }
@@ -711,6 +717,7 @@ impl R<'_> {
                 .rational(pid::AUDIO_SAMPLING_RATE)
                 .filter(|r| r.1 > 0 && r.0 > 0)
                 .map(|r| (r.0 / r.1) as u32)
+                .or_else(|| summary_rate(d))
                 .unwrap_or(file_rate.0 as u32),
             bits: d.u32(pid::QUANTIZATION_BITS).unwrap_or(16).clamp(8, 32) as u16,
             length,
@@ -844,6 +851,39 @@ fn find_class(seg: &Obj, class: Auid) -> Option<&Obj> {
     }
     seg.objs(pid::COMPONENTS).iter().find_map(|c| find_class(c, class))
 }
+
+/// The sample rate in a WAVE or AIFC descriptor's summary: the header of the media file, which
+/// these descriptors carry instead of a sound descriptor's AudioSamplingRate.
+fn summary_rate(d: &Obj) -> Option<u32> {
+    let header = if d.class == cls::WAVE_DESCRIPTOR {
+        d.data(pid::WAVE_SUMMARY).and_then(craft_audio::essence_pcm::parse_wav)
+    } else if d.class == cls::AIFC_DESCRIPTOR {
+        d.data(pid::AIFC_SUMMARY).and_then(craft_audio::essence_pcm::parse_aiff)
+    } else {
+        None
+    };
+    header.map(|(_, _, rate, _)| rate).filter(|r| *r > 0)
+}
+
+/// The sample rate most of a composition's sound clips play at, when any is an audio rate.
+fn media_rate(comp: &Composition, sources: &[Source]) -> Option<u32> {
+    let mut counts: HashMap<u32, usize> = HashMap::new();
+    for t in comp.tracks.iter().filter(|t| t.kind == CKind::Sound) {
+        for item in &t.items {
+            if let CItem::Clip(c) = item
+                && let Some(s) = sources.get(c.source)
+                && s.kind == CKind::Sound
+                && s.sample_rate >= MIN_AUDIO_RATE
+            {
+                *counts.entry(s.sample_rate).or_default() += 1;
+            }
+        }
+    }
+    counts.into_iter().max_by_key(|&(rate, n)| (n, rate)).map(|(rate, _)| rate)
+}
+
+/// The lowest rate read as an audio sample rate rather than a picture edit rate.
+const MIN_AUDIO_RATE: u32 = 8000;
 
 fn markers_of(seg: &Obj, rate: (i64, i64)) -> Vec<CMarker> {
     let events: Vec<&Obj> = if seg.class == cls::SEQUENCE { seg.objs(pid::COMPONENTS).iter().collect() } else { vec![seg] };
