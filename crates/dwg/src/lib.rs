@@ -177,13 +177,17 @@ mod native {
     /// before a DWG is written the strings after `1001 CADCRAFT` are made the style's object xdata.
     ///
     /// A DWG's EED string is at most 255 bytes in its code page before R2007, and acadrust writes
-    /// an application's block only when it is under 32 767 bytes, silently leaving it out
-    /// otherwise. So each string is re-split by its encoded length (the strings are joined when
+    /// an application's block only when it is at most 32 767 bytes, silently leaving it out
+    /// otherwise. A DWG before AutoCAD 2004 has no table styles (its writer leaves them out), so
+    /// nothing is checked or stored for one. So each string is re-split by its encoded length (the strings are joined when
     /// read, so the split points don't matter), and a block that would not be written is an error.
     fn table_style_xdata_from_dxf(doc: &mut acadrust::CadDocument) -> Result<(), String> {
         use acadrust::io::dxf::code_page::{dwg_code_page_index, encode_legacy_string, encoding_from_dwg_code_page};
         use acadrust::objects::ObjectType;
         use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        if doc.version < MIN_DWG_VERSION {
+            return Ok(());
+        }
         let wide = doc.version >= acadrust::DxfVersion::AC1021;
         let encoding = encoding_from_dwg_code_page(dwg_code_page_index(&doc.header.code_page));
         let mut records = Vec::new();
@@ -193,7 +197,7 @@ mod native {
             let mut ours = false;
             let mut record = ExtendedDataRecord::new(CADCRAFT_APP);
             let mut size = 0usize;
-            for (code, value) in codes {
+            'codes: for (code, value) in codes {
                 match code {
                     1001 => ours = value.trim() == CADCRAFT_APP,
                     1000 if ours => {
@@ -212,6 +216,10 @@ mod native {
                             // A character that alone is over the limit cannot happen (an escape is 7 bytes).
                             let (chunk, tail) = rest.split_at(end.max(rest.chars().next().map_or(0, char::len_utf8)));
                             size += if wide { 3 + 2 * chunk.encode_utf16().count() } else { 4 + bytes };
+                            // Past the limit the block is an error: stop building it.
+                            if size > usize::from(i16::MAX.unsigned_abs()) {
+                                break 'codes;
+                            }
                             record.add_value(XDataValue::String(chunk.to_string()));
                             rest = tail;
                         }
@@ -219,9 +227,9 @@ mod native {
                     _ => {}
                 }
             }
-            if size >= usize::from(i16::MAX.unsigned_abs()) {
+            if size > usize::from(i16::MAX.unsigned_abs()) {
                 return Err(format!(
-                    "DWG: the custom cell styles of table style \"{}\" take {size} bytes, more than the {} a DWG can keep for one object; \
+                    "DWG: the custom cell styles of table style \"{}\" take more than the {} bytes a DWG can keep for one object; \
                      remove some cell styles or shorten their names",
                     s.name,
                     i16::MAX
@@ -280,8 +288,35 @@ mod native {
                             writer.set_encoding(encoding);
                         }
                         writer.write_string(1001, CADCRAFT_APP)?;
+                        let encoding = (doc.version < acadrust::DxfVersion::AC1021)
+                            .then(|| acadrust::io::dxf::code_page::encoding_from_code_page(&doc.header.code_page))
+                            .flatten();
                         for &v in values {
-                            writer.write_xrecord_string(1000, v)?;
+                            // A group 1000 holds at most 255 bytes as written (escapes and the code
+                            // page included): a longer string is split, and the pieces join again.
+                            let mut rest: &str = v;
+                            while !rest.is_empty() {
+                                let (mut end, mut bytes) = (0, 0);
+                                for ch in rest.chars() {
+                                    let mut buf = [0u8; 4];
+                                    let escaped: &str = match ch {
+                                        '^' => "^ ",
+                                        '\r' => "^M",
+                                        '\n' => "^J",
+                                        '\t' => "^I",
+                                        _ => ch.encode_utf8(&mut buf),
+                                    };
+                                    let n = encoding.map_or(escaped.len(), |e| acadrust::io::dxf::code_page::encode_legacy_string(escaped, e).len());
+                                    if bytes + n > 255 && end > 0 {
+                                        break;
+                                    }
+                                    bytes += n;
+                                    end += ch.len_utf8();
+                                }
+                                let (chunk, tail) = rest.split_at(end);
+                                writer.write_xrecord_string(1000, chunk)?;
+                                rest = tail;
+                            }
                         }
                     }
                     style = value.trim_ascii() == b"TABLESTYLE";
@@ -371,6 +406,54 @@ mod native {
             assert!(err.contains("Costs"), "{version:?}: {err:?}");
             assert!(doc.object_xdata.is_empty(), "{version:?}: nothing is stored for a style that cannot be written");
         }
+    }
+
+    /// A block of exactly 32 767 bytes is kept; one more byte is an error; before AutoCAD 2004 (no
+    /// table styles in the DWG) nothing is checked (review on #4972).
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_size_limit_is_inclusive_and_only_for_versions_with_table_styles() {
+        // 126 strings of 255 bytes at 4 bytes of overhead each, and one of 129 or 130 bytes.
+        let strings = |last: usize| {
+            let mut v = vec!["x".repeat(255); 126];
+            v.push("x".repeat(last));
+            v
+        };
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1018, &strings(129));
+        assert!(table_style_xdata_from_dxf(&mut doc).is_ok(), "32 767 bytes fit");
+        assert!(!doc.object_xdata.is_empty());
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1018, &strings(130));
+        assert!(table_style_xdata_from_dxf(&mut doc).is_err(), "32 768 bytes don't");
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1015, &strings(130));
+        assert!(table_style_xdata_from_dxf(&mut doc).is_ok(), "R2000 writes no table styles");
+        assert!(doc.object_xdata.is_empty());
+    }
+
+    /// A string over 255 bytes (R2007 and later keep them whole) is written to the DXF as groups
+    /// of at most 255 bytes that join to the string, after one `1001 CADCRAFT` (review on #4972).
+    #[cfg(test)]
+    #[test]
+    fn long_table_style_strings_are_split_into_groups_of_255_bytes() -> acadrust::Result<()> {
+        use acadrust::objects::{ObjectType, TableStyle};
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        let long = format!("{}^{}", "a".repeat(300), "é".repeat(200));
+        let mut doc = acadrust::CadDocument::new();
+        doc.version = acadrust::DxfVersion::AC1032;
+        let mut style = TableStyle::new("Costs");
+        style.handle = acadrust::Handle::new(0x2A);
+        doc.objects.insert(style.handle, ObjectType::TableStyle(style));
+        let mut record = ExtendedDataRecord::new(CADCRAFT_APP);
+        record.add_value(XDataValue::String(long.clone()));
+        doc.set_object_xdata_record(acadrust::Handle::new(0x2A), record);
+        let mut out = CappedWriter { buf: b"  0\r\nTABLESTYLE\r\n  5\r\n2A\r\n  0\r\nENDSEC\r\n".to_vec(), limit: 1 << 20, exceeded: false };
+        table_style_xdata_to_dxf(&doc, &mut out)?;
+        let text = String::from_utf8(out.buf).map_err(|e| std::io::Error::other(e.to_string()))?;
+        assert_eq!(text.matches("1001\r\nCADCRAFT\r\n").count(), 1);
+        let groups: Vec<&str> = text.split("1000\r\n").skip(1).map(|g| g.split("\r\n").next().unwrap_or_default()).collect();
+        assert!(groups.len() > 1);
+        assert!(groups.iter().all(|g| g.len() <= 255), "{:?}", groups.iter().map(|g| g.len()).collect::<Vec<_>>());
+        assert_eq!(groups.concat().replace("^ ", "^"), long);
+        Ok(())
     }
 
     /// acadrust 0.6.6's ASCII writer treats a caret followed by a literal space as already
