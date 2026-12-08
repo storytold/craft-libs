@@ -189,7 +189,7 @@ pub struct SliderField<'a> {
     /// rounds to zero unsigned: the slider and its field show that value the same way.
     #[prop(flag)]
     explicit_plus: bool,
-    /// Previews rounded whole numbers in the numeric child; see [NumberField::live_whole_input].
+    /// Previews rounded whole numbers in the numeric child. See [NumberField::live_whole_input].
     #[prop(flag)]
     live_whole_input: bool,
     /// A typed value is cut toward zero to the typed decimals instead of rounded ([`NumberField::truncate_typed`]): 2.5

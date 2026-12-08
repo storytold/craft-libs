@@ -344,25 +344,34 @@ impl Parse<'_> {
         if text.is_empty() || text == "." {
             return Err(NotAValue);
         }
-        if self.reader.scientific_notation && matches!(self.peek(), Some('e' | 'E')) {
-            let mut exponent = self.at + 1;
-            let sign = self.chars.get(exponent).copied().filter(|c| matches!(c, '+' | '-'));
-            exponent += usize::from(sign.is_some());
-            // A unit can start with 'e'. Only consume the marker when it starts an exponent.
-            if self.chars.get(exponent).is_some_and(|c| digit(*c).is_some()) {
-                text.push('e');
-                text.extend(sign);
-                while let Some(d) = self.chars.get(exponent).and_then(|c| craft_i18n::decimal_digit(*c)) {
-                    if *set.get_or_insert(d.set) != d.set {
-                        return Err(NotAValue);
-                    }
-                    text.push(d.ascii());
-                    exponent += 1;
-                }
-                self.at = exponent;
-            }
+        if self.reader.scientific_notation
+            && matches!(self.peek(), Some('e' | 'E'))
+            && let Some(set) = set
+        {
+            self.append_exponent(&mut text, set)?;
         }
         text.parse().map_err(|_| NotAValue)
+    }
+
+    fn append_exponent(&mut self, text: &mut String, set: char) -> Result<(), NotAValue> {
+        let mut at = self.at + 1;
+        let sign = self.chars.get(at).copied().filter(|c| matches!(c, '+' | '-'));
+        at += usize::from(sign.is_some());
+        // A unit can start with 'e'. Only consume the marker when it starts an exponent.
+        if !self.chars.get(at).is_some_and(|c| digit(*c).is_some()) {
+            return Ok(());
+        }
+        text.push('e');
+        text.extend(sign);
+        while let Some(d) = self.chars.get(at).and_then(|c| craft_i18n::decimal_digit(*c)) {
+            if d.set != set {
+                return Err(NotAValue);
+            }
+            text.push(d.ascii());
+            at += 1;
+        }
+        self.at = at;
+        Ok(())
     }
 }
 
