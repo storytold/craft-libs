@@ -97,22 +97,22 @@ pub fn partial_pixel(mode: FillMode, dst: [f32; 4], src: [f32; 4], fill: f32, hd
     if da <= 0.0 {
         return Some(src.map(|v| v * f));
     }
-    let mut cs = [src[0] / sa, src[1] / sa, src[2] / sa];
-    let mut cb = [dst[0] / da, dst[1] / da, dst[2] / da];
-    if !mode.supports_hdr() {
-        cs = cs.map(|v| v.clamp(0.0, 1.0));
-        cb = cb.map(|v| v.clamp(0.0, 1.0));
-    }
     let blend = if mode == FillMode::HardMix {
         // Near full Fill the small denominator magnifies rounding at the Hard Mix threshold.
+        let remaining = 1.0 - f64::from(f);
         std::array::from_fn(|i| {
-            let backdrop = f64::from(cb[i]);
-            let source = f64::from(cs[i]);
-            let remaining = 1.0 - f64::from(f);
+            let backdrop = (f64::from(dst[i]) / f64::from(da)).clamp(0.0, 1.0);
+            let source = (f64::from(src[i]) / f64::from(sa)).clamp(0.0, 1.0);
             let residual = backdrop + source - 1.0;
             (residual / remaining + (1.0 - source)).clamp(0.0, 1.0) as f32
         })
     } else {
+        let mut cs = [src[0] / sa, src[1] / sa, src[2] / sa];
+        let mut cb = [dst[0] / da, dst[1] / da, dst[2] / da];
+        if !mode.supports_hdr() {
+            cs = cs.map(|v| v.clamp(0.0, 1.0));
+            cb = cb.map(|v| v.clamp(0.0, 1.0));
+        }
         let neutral = match mode {
             FillMode::ColorBurn | FillMode::LinearBurn => 1.0,
             FillMode::VividLight | FillMode::LinearLight => 0.5,

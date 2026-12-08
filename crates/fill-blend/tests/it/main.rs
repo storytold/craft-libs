@@ -145,6 +145,14 @@ fn hard_mix_preserves_the_residual_near_full_fill() {
 }
 
 #[test]
+fn hard_mix_keeps_unpremultiplication_precision_at_the_threshold() {
+    let fill = f32::from_bits(1.0_f32.to_bits() - 1);
+    let backdrop = [0.15, 0.15, 0.15, 0.75];
+    let source = [0.6, 0.6, 0.6, 0.75];
+    close(partial_pixel(FillMode::HardMix, backdrop, source, fill, false).unwrap(), reference(FillMode::HardMix, backdrop, source, fill, false));
+}
+
+#[test]
 fn full_fill_delegates_to_the_host_and_zero_fill_keeps_the_backdrop() {
     let dst = [0.3, 0.35, 0.2, 0.5];
     let src = [0.35, 0.1, 0.3, 0.5];
