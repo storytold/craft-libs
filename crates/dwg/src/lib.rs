@@ -904,10 +904,12 @@ mod native {
     /// out, entry and object, though its DXF reader and DWG writer handle them; without them a DWG
     /// saved by CADCraft lets AutoCAD's PURGE remove a dynamic block's representations after a
     /// round trip through an older version. Each goes back (groups after the DXF Reference's
-    /// common object groups: 70 version, 340 block record) with its entry in its dictionary, which
-    /// must be in the text without xdata; one whose handle is already there is left alone. A name that
-    /// isn't a plain DXF name, or a key with a line break, is left out, and so is what would take the
-    /// text past `limit` bytes. The OBJECTS section is indexed once.
+    /// common object groups: 70 version, 340 block record) with its entry in its dictionary (before
+    /// the dictionary's xdata, when it has any: entries come before the 1001 groups); one whose
+    /// handle is already there, or already restored by this call, is left alone. A name that isn't a
+    /// plain DXF name, or a key with a line break, is left out, and so is what would take the text
+    /// past `limit` bytes (a later, smaller one still goes back). A key is written in the drawing's
+    /// code page before AC1021, as the MTEXT text is. The OBJECTS section is indexed once.
     fn add_purge_preventers(mut dxf: Vec<u8>, doc: &acadrust::CadDocument, limit: usize) -> Vec<u8> {
         use acadrust::objects::{DynamicBlockData, ObjectType};
         let preventer = |name: &str| {
@@ -937,17 +939,33 @@ mod native {
         let Some(objects_end) = find(&dxf, b"  0\r\nENDSEC\r\n", objects) else { return dxf };
         let index = ObjectIndex::of(&dxf, objects, objects_end);
         // (where, groups): dictionary entries, then the objects at the section's end.
-        let mut inserts: Vec<(usize, String)> = Vec::new();
+        let mut inserts: Vec<(usize, Vec<u8>)> = Vec::new();
+        let mut restored = std::collections::HashSet::new();
         let mut records = String::new();
         let mut added = 0usize;
         let hex = |h: acadrust::Handle| format!("{:X}", h.value());
         for (dict, key, p) in found {
             let DynamicBlockData::Representation(r) = &p.data else { continue };
-            if index.handles.contains(&hex(p.handle)) {
+            let handle = hex(p.handle);
+            // Two keys naming one preventer restore it once, under the first.
+            if index.handles.contains(&handle) || restored.contains(&handle) {
                 continue;
             }
-            let Some(&(end, false)) = index.dictionaries.get(&hex(dict)) else { continue };
-            let entry = format!("  3\r\n{key}\r\n360\r\n{}\r\n", hex(p.handle));
+            let Some(&at) = index.dictionaries.get(&hex(dict)) else { continue };
+            let mut entry = Vec::new();
+            {
+                use acadrust::io::dxf::{DxfStreamWriter, DxfTextWriter};
+                let mut writer = DxfTextWriter::new(&mut entry);
+                if doc.version < acadrust::DxfVersion::AC1021
+                    && let Some(encoding) = acadrust::io::dxf::code_page::encoding_from_code_page(&doc.header.code_page)
+                {
+                    writer.set_encoding(encoding);
+                }
+                if writer.write_string(3, key).is_err() {
+                    continue;
+                }
+            }
+            entry.extend_from_slice(format!("360\r\n{handle}\r\n").as_bytes());
             let reactors: String = p.reactors.iter().map(|h| format!("330\r\n{}\r\n", hex(*h))).collect();
             let reactors = if reactors.is_empty() { String::new() } else { format!("102\r\n{{ACAD_REACTORS\r\n{reactors}102\r\n}}\r\n") };
             let record = format!(
@@ -960,39 +978,41 @@ mod native {
             );
             let grown = added.saturating_add(entry.len()).saturating_add(record.len());
             if dxf.len().saturating_add(grown) > limit {
-                break;
+                continue;
             }
             added = grown;
-            inserts.push((end, entry));
+            restored.insert(handle);
+            inserts.push((at, entry));
             records.push_str(&record);
         }
         // First among insertions at the same place (stable sort; one spliced later goes before it):
         // an entry for the section's last dictionary stays in it, ahead of the new objects.
-        inserts.insert(0, (objects_end, records));
+        inserts.insert(0, (objects_end, records.into_bytes()));
         inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
         for (at, text) in inserts {
-            dxf.splice(at..at, text.into_bytes());
+            dxf.splice(at..at, text);
         }
         dxf
     }
 
     /// The records of an ASCII DXF's OBJECTS section, read once: every record's own handle, and
-    /// for each DICTIONARY where its record ends and whether it carries xdata (upper-case hex).
+    /// for each DICTIONARY where a new entry goes: at the start of its xdata (its first 1001
+    /// group) when it has any, else at the end of its record (upper-case hex).
     struct ObjectIndex {
         handles: std::collections::HashSet<String>,
-        dictionaries: std::collections::HashMap<String, (usize, bool)>,
+        dictionaries: std::collections::HashMap<String, usize>,
     }
 
     impl ObjectIndex {
         /// Index the records between `from` and `to` (the section's `ENDSEC` record).
         fn of(dxf: &[u8], from: usize, to: usize) -> ObjectIndex {
             let mut index = ObjectIndex { handles: Default::default(), dictionaries: Default::default() };
-            // The record being read: (kind, own handle, has xdata).
-            let mut open: Option<(String, Option<String>, bool)> = None;
-            let close = |open: Option<(String, Option<String>, bool)>, end: usize, index: &mut ObjectIndex| {
+            // The record being read: (kind, own handle, where its xdata starts).
+            let mut open: Option<(String, Option<String>, Option<usize>)> = None;
+            let close = |open: Option<(String, Option<String>, Option<usize>)>, end: usize, index: &mut ObjectIndex| {
                 if let Some((kind, Some(h), xdata)) = open {
                     if kind == "DICTIONARY" {
-                        index.dictionaries.entry(h.clone()).or_insert((end, xdata));
+                        index.dictionaries.entry(h.clone()).or_insert(xdata.unwrap_or(end));
                     }
                     index.handles.insert(h);
                 }
@@ -1011,7 +1031,7 @@ mod native {
                 match String::from_utf8_lossy(code).trim() {
                     "0" => {
                         close(open.take(), from + at, &mut index);
-                        open = Some((value, None, false));
+                        open = Some((value, None, None));
                     }
                     "5" => {
                         if let Some((_, h @ None, _)) = &mut open {
@@ -1020,7 +1040,7 @@ mod native {
                     }
                     "1001" => {
                         if let Some((_, _, x)) = &mut open {
-                            *x = true;
+                            x.get_or_insert(from + at);
                         }
                     }
                     _ => {}
@@ -1923,7 +1943,46 @@ mod native {
             let text = String::from_utf8_lossy(&out);
             let section = text.find("  0\r\nSECTION\r\n  2\r\nOBJECTS\r\n").ok_or("OBJECTS section")?;
             let record = text.find(&format!("  0\r\n{NAME}\r\n")).ok_or("restored record")?;
-            assert!(record > section, "the record is in the OBJECTS section");
+            let end = text[section..].find("  0\r\nENDSEC\r\n").ok_or("end of the OBJECTS section")? + section;
+            assert!(section < record && record < end, "the record is inside the OBJECTS section");
+            let entry = text.find("  3\r\nAcDbDynamicBlockRoundTripPurgePreventer\r\n360\r\n").ok_or("dictionary entry")?;
+            assert!(section < entry && entry < record, "the entry is in a dictionary, ahead of the new record");
+            Ok(())
+        }
+
+        /// A dictionary that carries xdata gets its entry before the xdata (the 1001 groups come
+        /// last in a record) and the preventer's record in the section (review on #4974).
+        #[test]
+        fn a_dictionary_with_xdata_gets_its_entry_before_the_xdata() -> Result<(), Box<dyn std::error::Error>> {
+            let (doc, dxf) = source(NAME)?;
+            let text = String::from_utf8(dxf)?;
+            // Mark the model space's extension dictionary as carrying xdata, after its entries.
+            let xd = doc.block_records.get("*Model_Space").and_then(|b| doc.extension_dictionary_handle(b.handle)).ok_or("extension dictionary")?;
+            let head = format!("  0\r\nDICTIONARY\r\n  5\r\n{:X}\r\n", xd.value());
+            let start = text.find(&head).ok_or("the dictionary")?;
+            let end = text[start + head.len()..].find("  0\r\n").ok_or("its end")? + start + head.len();
+            let marked = format!("{}1001\r\nCADCRAFT\r\n1000\r\nx\r\n{}", &text[..end], &text[end..]);
+            let out = String::from_utf8(super::add_purge_preventers(marked.into_bytes(), &doc, usize::MAX))?;
+            let entry = out.find("  3\r\nAcDbDynamicBlockRoundTripPurgePreventer\r\n360\r\n").ok_or("the entry is restored")?;
+            let xdata = out[start..].find("1001\r\nCADCRAFT").ok_or("the xdata")? + start;
+            assert!(start < entry && entry < xdata, "the entry comes before the dictionary's xdata");
+            assert_eq!(out.matches(&format!("  0\r\n{NAME}\r\n")).count(), 1);
+            Ok(())
+        }
+
+        /// Two keys naming one preventer restore it once; a smaller preventer after one that is
+        /// too big for the limit still goes back (review on #4974).
+        #[test]
+        fn one_preventer_is_restored_once_under_two_keys() -> Result<(), Box<dyn std::error::Error>> {
+            let (mut doc, _) = source(NAME)?;
+            let ms = doc.block_records.get("*Model_Space").and_then(|b| doc.extension_dictionary_handle(b.handle)).ok_or("extension dictionary")?;
+            let Some(ObjectType::Dictionary(d)) = doc.objects.get_mut(&ms) else { return Err("dictionary".into()) };
+            let (_, h) = d.entries.last().cloned().ok_or("entry")?;
+            d.entries.push(("AcDbDynamicBlockSecondKey".into(), h));
+            let mut dxf = Vec::new();
+            acadrust::DxfWriter::new(&doc).write_to_writer(&mut dxf)?;
+            let out = super::add_purge_preventers(dxf, &doc, usize::MAX);
+            assert_eq!(count(&out, &format!("  0\r\n{NAME}\r\n")), 1);
             Ok(())
         }
 
