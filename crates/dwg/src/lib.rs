@@ -2147,8 +2147,32 @@ mod native {
 
         const NAME: &str = "ACDB_DYNAMICBLOCKPURGEPREVENTER_VERSION";
 
+        /// acadrust's DXF of `doc`, as an acadrust that leaves the purge preventer's record out writes
+        /// it: acadrust 0.6.9 writes the record itself, so it is cut out here, and these tests hold for
+        /// either version of the writer.
+        fn dxf_without_preventer(doc: &CadDocument) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            let mut dxf = Vec::new();
+            acadrust::DxfWriter::new(doc).write_to_writer(&mut dxf)?;
+            let head = format!("  0\r\n{NAME}\r\n");
+            let Some(start) = dxf.windows(head.len()).position(|w| w == head.as_bytes()) else { return Ok(dxf) };
+            let from = start + head.len();
+            let end = dxf[from..].windows(5).position(|w| w == b"  0\r\n").map_or(dxf.len(), |n| from + n);
+            let record = String::from_utf8_lossy(&dxf[start..end]).into_owned();
+            dxf.drain(start..end);
+            // Its dictionary entries (`3` key, `360` handle) go too, as acadrust 0.6.6 leaves them out.
+            let handle = record.split("\r\n").skip_while(|l| l.trim() != "5").nth(1).ok_or("the record's handle")?.to_string();
+            let mut text = String::from_utf8(dxf)?;
+            let tail = format!("360\r\n{handle}\r\n");
+            while let Some(at) = text.find(&tail) {
+                let key_start = text[..at].trim_end_matches("\r\n").rfind("\r\n").ok_or("the entry's key")? + 2;
+                let group = text[..key_start - 2].rfind("\r\n").map_or(0, |n| n + 2);
+                text.replace_range(group..at + tail.len(), "");
+            }
+            Ok(text.into_bytes())
+        }
+
         /// A document whose model space extension dictionary holds a purge preventer named `name`,
-        /// and acadrust's DXF of it (which leaves the preventer out).
+        /// and its DXF without the preventer's record.
         fn source(name: &str) -> Result<(CadDocument, Vec<u8>), Box<dyn std::error::Error>> {
             let mut doc = CadDocument::with_version(DxfVersion::AC1032);
             let ms = doc.block_records.get("*Model_Space").ok_or("model space")?.handle;
@@ -2162,8 +2186,7 @@ mod native {
             doc.objects.insert(h, ObjectType::DynamicBlock(p));
             let Some(ObjectType::Dictionary(d)) = doc.objects.get_mut(&xd) else { return Err("extension dictionary".into()) };
             d.entries.push(("AcDbDynamicBlockRoundTripPurgePreventer".into(), h));
-            let mut dxf = Vec::new();
-            acadrust::DxfWriter::new(&doc).write_to_writer(&mut dxf)?;
+            let dxf = dxf_without_preventer(&doc)?;
             Ok((doc, dxf))
         }
 
@@ -2176,7 +2199,7 @@ mod native {
         #[test]
         fn a_preventer_goes_back_once() -> Result<(), Box<dyn std::error::Error>> {
             let (doc, dxf) = source(NAME)?;
-            assert_eq!(count(&dxf, &format!("  0\r\n{NAME}\r\n")), 0, "acadrust's DXF leaves it out");
+            assert_eq!(count(&dxf, &format!("  0\r\n{NAME}\r\n")), 0, "the record is out");
             let once = super::add_purge_preventers(dxf, &doc, usize::MAX);
             assert_eq!(count(&once, &format!("  0\r\n{NAME}\r\n")), 1);
             assert_eq!(count(&once, "AcDbDynamicBlockRoundTripPurgePreventer"), 1);
@@ -2186,14 +2209,24 @@ mod native {
             Ok(())
         }
 
+        /// A DXF that has the record already (acadrust 0.6.9 writes it) keeps it once.
+        #[test]
+        fn a_record_acadrust_wrote_is_not_added_again() -> Result<(), Box<dyn std::error::Error>> {
+            let (doc, _) = source(NAME)?;
+            let mut dxf = Vec::new();
+            acadrust::DxfWriter::new(&doc).write_to_writer(&mut dxf)?;
+            let out = super::add_purge_preventers(dxf, &doc, usize::MAX);
+            assert_eq!(count(&out, &format!("  0\r\n{NAME}\r\n")), 1);
+            Ok(())
+        }
+
         /// A layer named OBJECTS (its group 2 comes before the OBJECTS section's) doesn't take the
         /// restored records: they go into the OBJECTS section.
         #[test]
         fn a_layer_named_objects_is_not_the_objects_section() -> Result<(), Box<dyn std::error::Error>> {
             let (mut doc, _) = source(NAME)?;
             doc.layers.add(acadrust::tables::Layer::new("OBJECTS"))?;
-            let mut dxf = Vec::new();
-            acadrust::DxfWriter::new(&doc).write_to_writer(&mut dxf)?;
+            let dxf = dxf_without_preventer(&doc)?;
             let out = super::add_purge_preventers(dxf, &doc, usize::MAX);
             let text = String::from_utf8_lossy(&out);
             let section = text.find("  0\r\nSECTION\r\n  2\r\nOBJECTS\r\n").ok_or("OBJECTS section")?;
@@ -2234,8 +2267,7 @@ mod native {
             let Some(ObjectType::Dictionary(d)) = doc.objects.get_mut(&ms) else { return Err("dictionary".into()) };
             let (_, h) = d.entries.last().cloned().ok_or("entry")?;
             d.entries.push(("AcDbDynamicBlockSecondKey".into(), h));
-            let mut dxf = Vec::new();
-            acadrust::DxfWriter::new(&doc).write_to_writer(&mut dxf)?;
+            let dxf = dxf_without_preventer(&doc)?;
             let out = super::add_purge_preventers(dxf, &doc, usize::MAX);
             assert_eq!(count(&out, &format!("  0\r\n{NAME}\r\n")), 1);
             Ok(())
