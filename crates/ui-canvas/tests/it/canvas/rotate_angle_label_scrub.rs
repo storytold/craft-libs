@@ -2,12 +2,15 @@
 
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
+use craft_host::{AppInfo, Host};
+use craft_i18n::{Format, I18n};
 use craft_ui::canvas::NavigateBar;
 use craft_ui::contract::Bind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 fn bar(start: f64, ppp: f32) -> (Fixture, Rc<Cell<CanvasView>>) {
     let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::new(25.0, 17.0), 0.75).rotation(start)));
@@ -68,10 +71,17 @@ fn rotation_label_stops_at_both_signed_endpoints_without_wrapping() {
 
 #[trial]
 fn rotation_field_preserves_main_commit_rules_and_signed_endpoints() {
-    let (mut fixture, view) = bar(0.0, 1.0);
-    for (text, expected) in [("12.5", 13.0), ("-12.5", -13.0), ("+20", 20.0), ("-180", -180.0), ("180", 180.0)] {
-        let field = fixture.by_label("Rotation Angle").expect("the angle field");
-        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
-        assert_eq!(view.get().rotation, expected, "{text}: label scrubbing preserves current main's commit rules");
+    for (tag, positive, negative) in [("en-US", "12.5", "-12.5"), ("de-DE", "12,5", "-12,5")] {
+        let (mut fixture, view) = bar(0.0, 1.0);
+        let (i18n, problems) = I18n::from_owned(Vec::new(), &["en"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        i18n.set_format(Format::from_tag(tag));
+        let app = AppInfo { id: "rotate-angle-test", name: "Rotate Angle test", version: "0" };
+        fixture.host(Arc::new(Host::builder(app).i18n(Arc::new(i18n)).build())).settle();
+        for (text, expected) in [(positive, 13.0), (negative, -13.0), ("+20", 20.0), ("-180", -180.0), ("180", 180.0)] {
+            let field = fixture.by_label("Rotation Angle").expect("the angle field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(view.get().rotation, expected, "{tag}, {text}: label scrubbing preserves the existing commit rules");
+        }
     }
 }
