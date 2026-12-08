@@ -107,3 +107,23 @@ fn noise_reduction_on_a_proxy_keeps_the_detail_the_full_size_develop_keeps() {
         assert!(err < 1.0 / 255.0, "proxy {name} noise reduction is off by {err} (effect {effect})");
     }
 }
+
+#[test]
+fn faint_luminance_noise_reduction_on_a_near_flat_proxy_stays_finite() {
+    // A weak filter on a small proxy has a tiny `eps`; rounding in the variance must not cancel it.
+    let p = settings(|p| p.noise_luminance = 2.796_176_7);
+    let inputs = DevelopInputs { pixel_scale: 0.125, ..DevelopInputs::default() };
+    let (w, h) = (64, 48);
+    for step in 0..400u32 {
+        let v = 0.2 + step as f32 * 0.009;
+        // Values a few ulps apart: a patch that is flat to f32 rounding.
+        let mut px: Vec<[f32; 4]> = (0..w * h)
+            .map(|i| {
+                let u = f32::from_bits(v.to_bits() + ((i as u32).wrapping_mul(2_654_435_761) >> 30));
+                [u, u, u, 1.0]
+            })
+            .collect();
+        develop(&mut px, w, h, &p, &inputs, true);
+        assert!(px.iter().all(|q| q.iter().all(|c| c.is_finite())), "a near-flat {v} proxy develops to NaN");
+    }
+}
