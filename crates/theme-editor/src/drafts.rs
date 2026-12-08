@@ -163,7 +163,7 @@ impl Drafts {
     /// The drafts in the recovery folder `dir`.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(dir: impl Into<PathBuf>) -> std::io::Result<Drafts> {
-        Ok(Drafts::over(Backend::Recovery(craft_platform::autosave::RecoveryStore::open(dir)?)))
+        Ok(Drafts::over(Backend::Recovery(Box::new(craft_platform::autosave::RecoveryStore::open(dir)?))))
     }
 
     /// The drafts in one item of the settings kept in `dir` of `files`: the way the web keeps them, in browser

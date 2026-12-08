@@ -3,8 +3,7 @@
 use serde_json::{Map, Number, Value};
 
 use super::keys::{
-    ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, PILL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS,
-    TOP_ORDER, VARIANTS, WELLS, WIDTH, spelling,
+    ACCENT, BEVEL, DISTINCT, FLAT, FULL, NEUTRAL, PILL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS, Spelled, TOP_ORDER, WIDTH,
 };
 use super::{Embedded, ErrorKind, FormatError, FormatErrors, MAX_SHARED_THEME_BYTES, MAX_THEME_BYTES, SCHEMA, SCHEMA_VERSION, ThemeFile};
 use crate::edit::{ShapeField, ShapeValue};
@@ -78,8 +77,8 @@ fn update(raw: &mut Map<String, Value>, t: &ThemeDef) {
             }
         }
     }
-    raw.insert("variants".to_owned(), spelling(&VARIANTS, t.variants).expect("every variant is spelled").into());
-    raw.insert("contrast_intent".to_owned(), spelling(&CONTRAST_INTENT, t.contrast_intent).expect("every intent is spelled").into());
+    raw.insert("variants".to_owned(), t.variants.spelling().into());
+    raw.insert("contrast_intent".to_owned(), t.contrast_intent.spelling().into());
     for (key, id) in [("icon_pack", t.icon_pack.as_ref().map(|id| id.as_str())), ("app_icons", t.app_icons.as_ref().map(|id| id.as_str()))] {
         match id {
             None => raw.remove(key),
@@ -169,8 +168,8 @@ pub fn shape_json(field: ShapeField, value: &ShapeValue) -> Value {
         }
         ShapeValue::ButtonRadius(Some(r)) => length(r),
         ShapeValue::Edge(Some(e)) => edge(e),
-        ShapeValue::Knob(Some(k)) => spelling(&KNOB, k).expect("every knob is spelled").into(),
-        ShapeValue::Wells(Some(w)) => spelling(&WELLS, w).expect("every well shape is spelled").into(),
+        ShapeValue::Knob(Some(k)) => k.spelling().into(),
+        ShapeValue::Wells(Some(w)) => w.spelling().into(),
     }
 }
 
@@ -180,7 +179,7 @@ fn update_app(app: &mut Map<String, Value>, o: &AppOverrides) {
             app.remove("controls");
         }
         crate::values::ControlDerivation::Distinct => {
-            app.insert("controls".to_owned(), spelling(&CONTROLS, o.controls).expect("distinct is spelled").into());
+            app.insert("controls".to_owned(), DISTINCT.into());
         }
     }
     mode_maps(app, &o.pins);

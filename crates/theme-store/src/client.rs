@@ -222,7 +222,7 @@ impl SuiteClient {
         let accepted = &self.snapshot.accepted;
         let Pending { scope, change, .. } = pending;
         match result {
-            Some(Err(StoreError::Conflict { disk, scope, mine })) => self.conflict = Some((disk, scope, mine)),
+            Some(Err(StoreError::Conflict { disk, scope, mine })) => self.conflict = Some((*disk, scope, mine)),
             Some(Err(error)) => self.failure = Some((scope, change, error)),
             // More than RESULTS_KEPT other results arrived between two syncs. The accepted
             // state is the only evidence left: a change it doesn't show may have failed.

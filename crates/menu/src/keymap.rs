@@ -114,7 +114,7 @@ pub fn apply_state(bar: &mut Tracked<MenuBar>, mut state: impl FnMut(&CommandRef
                 it.kind = kind;
                 if label != it.label {
                     // The model's label is kept while a title shows, and cleared when it is back.
-                    let base = it.base_label.take().unwrap_or_else(|| std::mem::replace(&mut it.label, String::new()));
+                    let base = it.base_label.take().unwrap_or_else(|| std::mem::take(&mut it.label));
                     it.base_label = (label != base).then_some(base);
                     it.label = label;
                 }

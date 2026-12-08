@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 
 use super::keys::{
     ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, PILL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS,
-    TOP_ORDER, VARIANTS, WELLS, WIDTH,
+    VARIANTS, WELLS, WIDTH,
 };
 use super::{MAX_THEME_BYTES, SCHEMA, SCHEMA_VERSION};
 use crate::edit::{Seed, ShapeField};
@@ -19,10 +19,7 @@ const OPAQUE_HEX: &str = "^#[0-9a-fA-F]{6}$";
 /// Keys the parser does not know are allowed everywhere except inside colour maps, as in the parser. A `null` value
 /// is the same as an absent key.
 pub fn schema() -> Value {
-    let mut properties = Map::new();
-    for key in TOP_ORDER {
-        properties.insert(key.to_owned(), top_property(key));
-    }
+    let properties = top_properties();
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "Craft theme file",
@@ -48,34 +45,50 @@ fn nullable(schema: Value) -> Value {
     json!({ "anyOf": [schema, { "type": "null" }] })
 }
 
-fn top_property(key: &str) -> Value {
-    match key {
-        "schema" => json!({ "const": SCHEMA }),
-        "schema_version" => json!({ "type": "integer", "minimum": 1, "maximum": SCHEMA_VERSION }),
-        "id" => reference("id"),
-        "name" | "author" | "description" => nullable(json!({ "type": "string" })),
-        "version" => nullable(reference("version")),
-        "based_on" => nullable(json!({
-            "type": "object",
-            "properties": { "id": reference("id"), "version": nullable(reference("version")) },
-            "required": ["id"],
-        })),
-        "variants" => nullable(names(&VARIANTS)),
-        "contrast_intent" => nullable(names(&CONTRAST_INTENT)),
-        "icon_pack" | "app_icons" => nullable(reference("id")),
-        "seeds" => reference("seeds"),
-        "shape" => nullable(reference("shape")),
-        "light" | "dark" => nullable(reference("modePinsWithSeeds")),
-        "high_contrast" => nullable(reference("modeMaps")),
-        "apps" => nullable(json!({ "type": "object", "propertyNames": reference("id"), "additionalProperties": reference("app") })),
-        "embedded" => nullable(json!({
-            "type": "object",
-            "description": "An icon pack and an app-icon set, each a whole file of its own format; only in a shared file.",
-            "properties": { "icon_pack": { "type": "object" }, "app_icons": { "type": "object" } },
-            "additionalProperties": false,
-        })),
-        other => unreachable!("TOP_ORDER key {other} has no schema"),
-    }
+/// The top-level keys' schemas; `every_top_level_key_is_in_the_schema` holds them to [`TOP_ORDER`](super::keys::TOP_ORDER).
+fn top_properties() -> Map<String, Value> {
+    let text = || nullable(json!({ "type": "string" }));
+    let pins = || nullable(reference("modePinsWithSeeds"));
+    let set = || nullable(reference("id"));
+    [
+        ("schema", json!({ "const": SCHEMA })),
+        ("schema_version", json!({ "type": "integer", "minimum": 1, "maximum": SCHEMA_VERSION })),
+        ("id", reference("id")),
+        ("name", text()),
+        ("version", nullable(reference("version"))),
+        (
+            "based_on",
+            nullable(json!({
+                "type": "object",
+                "properties": { "id": reference("id"), "version": nullable(reference("version")) },
+                "required": ["id"],
+            })),
+        ),
+        ("author", text()),
+        ("description", text()),
+        ("variants", nullable(names(&VARIANTS))),
+        ("contrast_intent", nullable(names(&CONTRAST_INTENT))),
+        ("icon_pack", set()),
+        ("app_icons", set()),
+        ("seeds", reference("seeds")),
+        ("shape", nullable(reference("shape"))),
+        ("light", pins()),
+        ("dark", pins()),
+        ("high_contrast", nullable(reference("modeMaps"))),
+        ("apps", nullable(json!({ "type": "object", "propertyNames": reference("id"), "additionalProperties": reference("app") }))),
+        (
+            "embedded",
+            nullable(json!({
+                "type": "object",
+                "description": "An icon pack and an app-icon set, each a whole file of its own format; only in a shared file.",
+                "properties": { "icon_pack": { "type": "object" }, "app_icons": { "type": "object" } },
+                "additionalProperties": false,
+            })),
+        ),
+    ]
+    .into_iter()
+    .map(|(key, schema)| (key.to_owned(), schema))
+    .collect()
 }
 
 /// With `variants` limited to `only`, the `mode` map stays empty.

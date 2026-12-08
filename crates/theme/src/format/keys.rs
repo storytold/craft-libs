@@ -50,32 +50,63 @@ pub(super) const FLAT: &str = "flat";
 pub(super) const BEVEL: &str = "bevel";
 pub(super) const WIDTH: &str = "width";
 
-/// `variants`: which modes a theme has.
-pub const VARIANTS: [(&str, Variants); 3] = [("both", Variants::Both), ("light", Variants::LightOnly), ("dark", Variants::DarkOnly)];
-/// `contrast_intent`: standard, or a theme meant to be low contrast.
-pub const CONTRAST_INTENT: [(&str, ContrastIntent); 2] = [("standard", ContrastIntent::Standard), ("low", ContrastIntent::Low)];
-/// `shape.knob`.
-pub const KNOB: [(&str, KnobShape); 2] = [("round", KnobShape::Round), ("tab", KnobShape::Tab)];
-/// `shape.wells`.
-pub const WELLS: [(&str, WellShape); 2] = [("square", WellShape::Square), ("round", WellShape::Round)];
+/// A value a theme file spells as one word; every value has a spelling.
+pub trait Spelled: Copy {
+    /// How a theme file spells `self`.
+    fn spelling(self) -> &'static str;
+}
+
+/// A public table of a type's spellings and the type's [`Spelled`] impl, from one list: the impl's `match` is
+/// exhaustive, so a value without a spelling does not compile.
+macro_rules! spelled {
+    ($(#[$doc:meta])* $table:ident: $ty:ty { $($name:literal => $value:path),+ $(,)? }) => {
+        $(#[$doc])*
+        pub const $table: [(&str, $ty); [$($name),+].len()] = [$(($name, $value)),+];
+
+        impl Spelled for $ty {
+            fn spelling(self) -> &'static str {
+                match self {
+                    $($value => $name),+
+                }
+            }
+        }
+    };
+}
+
+spelled! {
+    /// `variants`: which modes a theme has.
+    VARIANTS: Variants { "both" => Variants::Both, "light" => Variants::LightOnly, "dark" => Variants::DarkOnly }
+}
+spelled! {
+    /// `contrast_intent`: standard, or a theme meant to be low contrast.
+    CONTRAST_INTENT: ContrastIntent { "standard" => ContrastIntent::Standard, "low" => ContrastIntent::Low }
+}
+spelled! {
+    /// `shape.knob`.
+    KNOB: KnobShape { "round" => KnobShape::Round, "tab" => KnobShape::Tab }
+}
+spelled! {
+    /// `shape.wells`.
+    WELLS: WellShape { "square" => WellShape::Square, "round" => WellShape::Round }
+}
+spelled! {
+    /// The keys of `shape`, in the order a file lists them.
+    SHAPE_FIELDS: ShapeField {
+        "radius" => ShapeField::Radius,
+        "radius_offset" => ShapeField::RadiusOffset,
+        "button_radius" => ShapeField::ButtonRadius,
+        "edge" => ShapeField::Edge,
+        "knob" => ShapeField::Knob,
+        "wells" => ShapeField::Wells,
+    }
+}
+
+/// `apps.<id>.controls` when distinct.
+pub(super) const DISTINCT: &str = "distinct";
 /// `apps.<id>.controls`: absent is `Preserve`.
-pub const CONTROLS: [(&str, ControlDerivation); 1] = [("distinct", ControlDerivation::Distinct)];
-/// The keys of `shape`, in the order a file lists them.
-pub const SHAPE_FIELDS: [(&str, ShapeField); 6] = [
-    ("radius", ShapeField::Radius),
-    ("radius_offset", ShapeField::RadiusOffset),
-    ("button_radius", ShapeField::ButtonRadius),
-    ("edge", ShapeField::Edge),
-    ("knob", ShapeField::Knob),
-    ("wells", ShapeField::Wells),
-];
+pub const CONTROLS: [(&str, ControlDerivation); 1] = [(DISTINCT, ControlDerivation::Distinct)];
 
 /// The value a spelling names.
 pub fn lookup<T: Copy>(table: &[(&str, T)], spelling: &str) -> Option<T> {
     table.iter().find(|(name, _)| *name == spelling).map(|&(_, v)| v)
-}
-
-/// The spelling of a value; every value of a table's type is in it, except the default `CONTROLS` leaves out.
-pub fn spelling<T: Copy + PartialEq>(table: &[(&'static str, T)], value: T) -> Option<&'static str> {
-    table.iter().find(|&&(_, v)| v == value).map(|&(name, _)| name)
 }

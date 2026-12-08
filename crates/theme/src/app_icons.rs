@@ -304,7 +304,7 @@ impl Slot {
         png.height == side
             && match self {
                 Slot::Master => (MIN_PNG_MASTER_SIDE..=MAX_PNG_MASTER_SIDE).contains(&side),
-                Slot::Small(size) => side % size.px() == 0 && (1..=MAX_SMALL_SCALE).contains(&(side / size.px())),
+                Slot::Small(size) => side.is_multiple_of(size.px()) && (1..=MAX_SMALL_SCALE).contains(&(side / size.px())),
             }
     }
 

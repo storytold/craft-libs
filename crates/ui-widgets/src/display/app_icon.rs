@@ -176,7 +176,7 @@ impl Component for AppIcon {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let side = cx.style.side;
-        if !(side > 0.0) {
+        if side.is_nan() || side <= 0.0 {
             return;
         }
         let Some(art) = self.art(&cx.env) else {
@@ -184,7 +184,7 @@ impl Component for AppIcon {
             return;
         };
         let pixels = (side * cx.ctx.pixels_per_point()).round();
-        if !(pixels >= 1.0) {
+        if pixels.is_nan() || pixels < 1.0 {
             return;
         }
         // A side past the raster cap is refused when rasterising; the saturating cast keeps that refusal.
@@ -195,7 +195,7 @@ impl Component for AppIcon {
         // Keyed by content, not by instance: every place that shows this icon at this size shares one raster.
         let key = (Id::NULL, hasher.finish());
         let job = || {
-            let id = cx.resolved.id.clone();
+            let id = cx.resolved.id;
             move |_: &_| match art.rasterise(drawing, pixels) {
                 Some(image) => Ok(LoadedPicture::Image(image)),
                 None => {

@@ -7,9 +7,11 @@ use craft_ui_test_kit::body::Slab;
 use egui::{LayerId, Pos2, Rect, Sense, Ui, Vec2};
 use std::cell::Cell;
 
+/// The runs of the view, and the layers of the two windows and the mark, as its last run showed them.
+type Seen = (u32, Option<LayerId>, Option<LayerId>, Option<LayerId>);
+
 thread_local! {
-    /// The runs of the view, and the layers of the two windows and the mark, as its last run showed them.
-    static SEEN: Cell<(u32, Option<LayerId>, Option<LayerId>, Option<LayerId>)> = const { Cell::new((0, None, None, None)) };
+    static SEEN: Cell<Seen> = const { Cell::new((0, None, None, None)) };
 }
 
 /// A window at `rect` named `salt`, holding a block; the layer it shows on.

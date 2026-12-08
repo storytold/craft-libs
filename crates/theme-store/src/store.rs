@@ -85,7 +85,7 @@ pub enum StoreError {
     /// and offer to apply the user's choice on top of it.
     Conflict {
         /// The state now on disk.
-        disk: Accepted,
+        disk: Box<Accepted>,
         /// Whose choice the change was for.
         scope: Scope,
         /// The change that wasn't applied; "Apply mine" sends it again with `disk` as base.
@@ -731,7 +731,7 @@ impl Store {
         let disk = self.read_for_write(base)?;
         let Some(merged) = merge_scoped(base, &disk.accepted, &scope, &change) else {
             self.accepted = disk.accepted.clone();
-            return Err(StoreError::Conflict { disk: disk.accepted, scope, mine: change });
+            return Err(StoreError::Conflict { disk: Box::new(disk.accepted), scope, mine: change });
         };
         if merged == disk.accepted {
             self.accepted = disk.accepted.clone();

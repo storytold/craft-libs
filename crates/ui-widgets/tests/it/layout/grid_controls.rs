@@ -19,7 +19,7 @@ fn a_controls_column_is_that_many_control_heights_wide() {
         let mut cell = 0.0;
         let mut button = 0.0;
         Grid::new(&COLUMNS).fill_width().show(ui, |ui, _| {
-            cell = Stack::new().fill_width().show(ui, |ui, _| {}).output.rect.width();
+            cell = Stack::new().fill_width().show(ui, |_, _| {}).output.rect.width();
             button = Button::new("Apply").show(ui).rect.height();
         });
         out.set((cell, button));

@@ -655,8 +655,8 @@ struct SeedRow<'a> {
 
 /// What the user did in a seed row.
 enum SeedInput {
-    /// The well's colour moved.
-    Picked(EditEvents<PickedColor>),
+    /// The well's colour moved; boxed, as the events are large beside the other inputs.
+    Picked(Box<EditEvents<PickedColor>>),
     /// The row's button was clicked.
     Selected,
     /// The clear-overrides button was clicked.
@@ -673,7 +673,7 @@ fn seed_row(props: &mut SeedRow<'_>, ui: &mut Ui) {
             if let Some(picked) = picked.inner
                 && !picked.events.is_empty()
             {
-                input.send(SeedInput::Picked(picked.events));
+                input.send(SeedInput::Picked(Box::new(picked.events)));
             }
             if *locked {
                 Icon::new(IconId::new("lock").into()).tooltip(crate::words::SEEDS_LOCKED).show(ui);

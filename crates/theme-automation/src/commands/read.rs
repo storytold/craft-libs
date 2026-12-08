@@ -3,7 +3,7 @@
 use craft_theme::code::{self, SourceKind};
 use craft_theme::edit::Scope;
 use craft_theme::edit::{Key, Seed, base_diff, read};
-use craft_theme::format::keys::{CONTRAST_INTENT, KNOB, SHAPE_FIELDS, VARIANTS, WELLS, spelling};
+use craft_theme::format::keys::{CONTRAST_INTENT, KNOB, SHAPE_FIELDS, Spelled, VARIANTS, WELLS};
 use craft_theme::report::issue_groups;
 use craft_theme::{AppId, ColorToken, Contrast, SUITE_DEFAULT, ThemeDef, ThemeId, builtins, format, where_it_shows};
 use serde_json::{Map, Value, json};
@@ -129,7 +129,7 @@ pub(super) fn library_list(host: &mut dyn Host, _params: &Map<String, Value>) ->
                 "name": theme.name,
                 "origin": listed.origin.as_str(),
                 "basedOn": theme.based_on.as_ref().map(|on| on.id.as_str().to_owned()),
-                "variants": spelling(&VARIANTS, theme.variants),
+                "variants": theme.variants.spelling(),
                 "version": theme.version,
                 "issues": issue_count(theme),
                 "shown": theme.id.is_builtin() || shown.contains(&theme.id),

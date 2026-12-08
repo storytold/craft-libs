@@ -217,7 +217,7 @@ fn app_keys_read_write_diff_and_revert() {
     ];
     let mut draft = saved.clone();
     for edit in &edits {
-        assert_eq!(read(&apply(&draft, edit).unwrap(), &edit.key()).is_some(), true);
+        assert!(read(&apply(&draft, edit).unwrap(), &edit.key()).is_some());
         draft = apply(&draft, edit).unwrap();
     }
     let changes = diff(&saved, &draft);

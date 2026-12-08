@@ -177,7 +177,8 @@ pub const SUITE_APPS: [(&str, &str); 16] = [
 
 /// The suite's apps with their display names, in [`SUITE_APPS`] order.
 pub fn suite_apps() -> Vec<(AppId, &'static str)> {
-    SUITE_APPS.iter().map(|(id, name)| (AppId::parse(id).expect("a suite app id is well formed"), *name)).collect()
+    // `suite_apps_parse_and_are_unique` checks the ids' form.
+    SUITE_APPS.iter().map(|(id, name)| (AppId(Arc::from(*id)), *name)).collect()
 }
 
 /// The display name of the suite app `id`, if it is one.
@@ -317,6 +318,9 @@ mod tests {
     #[test]
     fn suite_apps_parse_and_are_unique() {
         let apps = suite_apps();
+        for (id, _) in &apps {
+            assert_eq!(AppId::parse(id.as_str()).as_ref(), Ok(id));
+        }
         let ids: std::collections::BTreeSet<_> = apps.iter().map(|(id, _)| id.clone()).collect();
         assert_eq!(ids.len(), SUITE_APPS.len());
         assert_eq!(suite_app_name(&AppId::parse("pdfcraft").unwrap()), Some("PDFCraft"));

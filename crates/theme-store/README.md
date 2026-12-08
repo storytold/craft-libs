@@ -22,7 +22,7 @@ let shown = store.accepted().suite.with_defaults(&app_defaults);
 let base = store.accepted().clone();
 match store.update(&base, SelectionChange::pick_theme(&picked)) {
     Ok(accepted) => { /* show accepted.suite.with_defaults(&app_defaults) */ }
-    Err(StoreError::Conflict { disk, mine }) => { /* "Changed in another Craft app"; "Apply mine" sends `mine` with `disk` as base */ }
+    Err(StoreError::Conflict { disk, mine, .. }) => { /* "Changed in another Craft app"; "Apply mine" sends `mine` with `disk` as base */ }
     Err(e) => { /* back to store.accepted(), show e with Retry */ }
 }
 ```

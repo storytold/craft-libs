@@ -3,7 +3,7 @@
 
 use craft_theme::code::{self, SourceInput};
 use craft_theme::edit::{Key, Meta, Seed, ShapeValue, Value as ThemeValue};
-use craft_theme::format::keys::{CONTRAST_INTENT, SHAPE_FIELDS, VARIANTS, lookup, spelling};
+use craft_theme::format::keys::{CONTRAST_INTENT, SHAPE_FIELDS, Spelled, VARIANTS, lookup};
 use craft_theme::{AppIconSetId, AppId, ColorToken, Contrast, ControlDerivation, IconPackId, Mode, Rgba};
 use serde_json::{Map, Value, json};
 
@@ -263,7 +263,7 @@ pub fn contrast_code(contrast: Contrast) -> &'static str {
 /// with its mode, `high` for high contrast and the app (`text.normal dark high photocraft`), `shape.<field>` with the
 /// app for an app's own shape.
 pub fn key_code(key: &Key) -> String {
-    let shape = |field| format!("shape.{}", spelling(&SHAPE_FIELDS, field).unwrap_or_default());
+    let shape = |field: craft_theme::edit::ShapeField| format!("shape.{}", field.spelling());
     match key {
         Key::Name => "name".to_owned(),
         Key::Author => "author".to_owned(),
@@ -297,8 +297,8 @@ pub fn value_json(value: Option<&ThemeValue>) -> Value {
     let Some(value) = value else { return Value::Null };
     match value {
         ThemeValue::Name(text) | ThemeValue::Text(text) => json!(text),
-        ThemeValue::Variants(variants) => json!(spelling(&VARIANTS, *variants)),
-        ThemeValue::ContrastIntent(intent) => json!(spelling(&CONTRAST_INTENT, *intent)),
+        ThemeValue::Variants(variants) => json!(variants.spelling()),
+        ThemeValue::ContrastIntent(intent) => json!(intent.spelling()),
         ThemeValue::IconPack(pack) => json!(pack.to_string()),
         ThemeValue::AppIcons(set) => json!(set.to_string()),
         ThemeValue::Color(color) => json!(color.to_hex()),

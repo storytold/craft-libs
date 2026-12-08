@@ -206,7 +206,9 @@ fn a_followed_pack_parses_each_drawing_at_its_first_lookup_and_keeps_its_pack_fo
     let square = std::str::from_utf8(SQUARE).unwrap_or_default();
     let def = pack_def(&[("close", square), ("chevron_left", NOT_SVG), ("chevron_right", LEFT_BAR)]);
     let packs = IconPacks::follow(&Arc::default(), def.iter());
-    let Some(pack) = packs.iter().next() else { panic!("the pack is followed") };
+    let pack = packs.iter().next();
+    assert!(pack.is_some(), "the pack is followed");
+    let Some(pack) = pack else { return };
     assert_eq!(drawings_checked(pack), 0, "following parses no drawing");
     assert!(pack.draws("close"));
     assert_eq!(drawings_checked(pack), 1, "a lookup parses only the drawing it names");
@@ -247,7 +249,7 @@ fn a_scope_with_its_own_packs_draws_the_draft_while_the_root_keeps_the_library_p
         *seen.borrow_mut() = (key(&inherits), key(&own));
     };
     frames.frame(Vec::new(), show);
-    let (from_library, from_draft) = seen.borrow().clone();
+    let (from_library, from_draft) = *seen.borrow();
     assert_eq!(from_library, library.iter().next().map(|pack| pack.key()), "a scope without packs draws the library pack");
     assert_eq!(from_draft, draft.iter().next().map(|pack| pack.key()), "a scope with its own packs draws the draft");
     assert_ne!(from_library, from_draft);

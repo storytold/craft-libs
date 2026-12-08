@@ -478,7 +478,8 @@ impl<'a> DocumentCx<'a> {
 
 /// A new theme on its way to its place: the file and its text, and the session whose draft it took (Save As).
 struct Made {
-    file: ThemeFile,
+    // Boxed: a theme file is large, and the enums that carry a `Made` stay small.
+    file: Box<ThemeFile>,
     text: String,
     from: Option<SessionKey>,
     /// The name of the copy, when the document it was made from stays shown and a note says where the copy went.
@@ -1624,7 +1625,7 @@ fn outside(made: Made, sessions: &Sessions) -> (ThemeFile, Option<SessionKey>) {
     if let Some(session) = from.as_ref().and_then(|from| sessions.get(from)) {
         session.embed_drafts(&mut file);
     }
-    (file, from)
+    (*file, from)
 }
 
 /// A shorter-lived copy of `cx`, for a step inside a step.
@@ -1635,7 +1636,7 @@ fn reborrow<'b>(cx: &'b mut DocumentCx<'_>) -> DocumentCx<'b> {
 /// A new theme `file` as text, from the session `from`.
 fn made(file: ThemeFile, from: Option<SessionKey>) -> Result<Made, format::FormatErrors> {
     let text = format::write(&file)?;
-    Ok(Made { file, text, from, kept: None })
+    Ok(Made { file: Box::new(file), text, from, kept: None })
 }
 
 /// Closes the document `key`: its session and draft record go, and the host shows another in its place.

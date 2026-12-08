@@ -33,8 +33,6 @@ use std::sync::Arc;
 /// The sizes an app's row shows its icon at, in points: the sizes an OS lists apps at.
 const ROW_ICON: u16 = 32;
 
-/// The glyphs of a drawing the set holds and of one generated from the source.
-
 /// The mark of an app the set draws and of one that shows the icon it ships.
 pub(crate) const REPLACED: &str = "replaced";
 pub(crate) const SHIPPED: &str = "shipped";

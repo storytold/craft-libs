@@ -641,13 +641,22 @@ impl fmt::Display for SlotPath<'_> {
 
 impl PartialEq<str> for SlotPath<'_> {
     fn eq(&self, other: &str) -> bool {
-        self.to_string() == other
+        /// Takes each piece written off the front of `rest`, failing at the first piece that differs.
+        struct Rest<'s>(&'s str);
+        impl fmt::Write for Rest<'_> {
+            fn write_str(&mut self, piece: &str) -> fmt::Result {
+                self.0 = self.0.strip_prefix(piece).ok_or(fmt::Error)?;
+                Ok(())
+            }
+        }
+        let mut rest = Rest(other);
+        fmt::write(&mut rest, format_args!("{self}")).is_ok() && rest.0.is_empty()
     }
 }
 
 impl PartialEq<&str> for SlotPath<'_> {
     fn eq(&self, other: &&str) -> bool {
-        self.to_string() == *other
+        <Self as PartialEq<str>>::eq(self, other)
     }
 }
 

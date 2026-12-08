@@ -25,8 +25,9 @@ enum Origin {
 
 /// The record store behind [`Drafts`](super::Drafts).
 pub(super) enum Backend {
+    // Boxed: the recovery store is large beside the settings box.
     #[cfg(not(target_arch = "wasm32"))]
-    Recovery(RecoveryStore),
+    Recovery(Box<RecoveryStore>),
     Settings(SettingsBox),
 }
 

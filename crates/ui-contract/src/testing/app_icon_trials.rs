@@ -1,6 +1,11 @@
 //! Trials of app icons: which drawing shows at a size and that each kind of drawing rasterises, and which icon an env
 //! shows: the entry of the app-icon set its theme names for the host's app, else the app's shipped icon, in a theme
 //! scope as at the root, with idle frames doing no icon work.
+#![allow(
+    clippy::panic,
+    clippy::expect_used,
+    reason = "trial code: clippy.toml allows panic and expect in tests, and trials are compiled into the library"
+)]
 
 use crate::primitives::app_icon_art::{icons_built, master_decodes};
 use crate::runtime::env::{Env, RootEnv, ThemeScope};

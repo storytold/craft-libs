@@ -37,7 +37,7 @@ pub use schema::schema;
 /// One `shape` field's value as a theme file spells it (`"tab"` for `knob`, `{"bevel": {"width": 2}}` for `edge`), read
 /// by the parser's own path; null takes the Size preset's value. Errors carry the field's key as their path.
 pub fn shape_value(field: crate::edit::ShapeField, value: &Value) -> Result<crate::edit::ShapeValue, FormatErrors> {
-    let key = keys::spelling(&keys::SHAPE_FIELDS, field).unwrap_or_default();
+    let key = keys::Spelled::spelling(field);
     let mut p = Parser::new();
     p.at(key, |p| p.shape_value(field, Some(value))).ok_or(FormatErrors(p.errors))
 }
