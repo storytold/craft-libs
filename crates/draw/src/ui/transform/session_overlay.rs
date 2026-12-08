@@ -175,6 +175,7 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
             .reach(self.reach)
             .rotate_zone(self.rotate_zone)
             .own_context_menu(self.reach == TransformReach::Box)
+            .snapped_by_tool()
             .id_source(self.id);
         if let Some(mods) = self.mods {
             tbox = tbox.mods(mods);

@@ -3,8 +3,8 @@
 use super::words::BarWords;
 use crate::buttons::IconButton;
 use crate::contract::{
-    Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, EndRegion, Gap, InBar, NoValue, Outcome, Pad, Politeness,
-    Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, EndRegion, Gap, HeaderRegion, InBar, NoValue, Outcome, Pad,
+    PadEdges, Politeness, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::layout::RowAlign;
 use crate::layout_components::Row;
@@ -28,6 +28,18 @@ pub enum BarLook {
     OverPicture,
 }
 
+/// A group of a bar shown with [`Bar::show_middle_drops`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BarGroup {
+    /// The group at the start edge, on the first line.
+    Start,
+    /// The group between the others, on a centred line of its own when the three do not fit one line.
+    Middle,
+    /// The group at the end edge, on the first line.
+    End,
+}
+
 /// The edge around a bar's chrome surface.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -49,6 +61,9 @@ pub enum BarBackgroundPress {
     PassThrough,
     /// Owns the initiating press through drag and release without taking keyboard focus.
     Absorb,
+    /// Takes a click on the bar's bare surface, where no member takes it, without taking keyboard focus: the click is
+    /// [`BarOutput::surface_clicked`] (a status bar whose host dismisses its message).
+    Click,
 }
 
 /// The trailing group's content.
@@ -100,6 +115,9 @@ pub struct BarOutput {
     pub committed: bool,
     /// The cancel button was clicked.
     pub cancelled: bool,
+    /// The bar's own surface was clicked, where no member took the click; only a bar that takes such clicks
+    /// ([`BarBackgroundPress::Click`]) reports one.
+    pub surface_clicked: bool,
 }
 
 impl Outcome for BarOutput {
@@ -153,7 +171,11 @@ pub struct Bar<'a> {
     commit_cancel: Option<(Label, Label)>,
     committed: bool,
     cancelled: bool,
+    /// The bar's own surface was clicked this pass (`BodyCx::surface_clicked`).
+    surface_clicked: bool,
     trailing: Option<TrailingFn<'a>>,
+    /// The group at the reading start, outside the scroll.
+    leading: Option<TrailingFn<'a>>,
 }
 
 impl<'a> Bar<'a> {
@@ -206,7 +228,9 @@ impl<'a> Bar<'a> {
             commit_cancel: None,
             committed: false,
             cancelled: false,
+            surface_clicked: false,
             trailing: None,
+            leading: None,
         }
         .label(label)
     }
@@ -215,7 +239,10 @@ impl<'a> Bar<'a> {
     #[must_use]
     pub fn rows(mut self, rows: NonZeroU8) -> Self {
         if rows.get() > 1 {
+            // Each row fits the bar's width, its members shrinking as a one-row bar's do, so a row that fills the bar
+            // spans it: a bar that scrolled along x would offer its rows no width and each would take its content's.
             self.props = self.props.layout(BodyLayout::stack());
+            self.props.scroll = None;
         }
         self
     }
@@ -236,6 +263,49 @@ impl<'a> Bar<'a> {
     pub fn wrap(mut self) -> Self {
         self.props.layout = self.props.layout.clone().wrap(true);
         self.props.scroll = None;
+        self
+    }
+
+    /// Shows the bar as three groups in reading order, each filled by `group`: [`BarGroup::Start`] at the start edge,
+    /// [`BarGroup::End`] at the end edge and [`BarGroup::Middle`] in the room between them, on one line while the three
+    /// fit it at the widths they ask for. When they do not, the start and end groups keep the first line and the middle
+    /// group takes a line of its own under it, centred: a monitor keeps its time readouts on one line and moves its
+    /// view choices under them in a narrow panel. The fit is the groups' own widths against the bar's room
+    /// ([`fits_one_line`](crate::layout::fits_one_line)), found when the bar measures.
+    pub fn show_middle_drops(mut self, ui: &mut Ui, mut group: impl FnMut(&mut Ui, BarGroup)) -> BarOutput {
+        self.props = self.props.layout(BodyLayout::stack());
+        self.props.scroll = None;
+        let gap = self.props.body_gap;
+        let part = move |ui: &mut Ui, group: &mut dyn FnMut(&mut Ui, BarGroup), which: BarGroup| {
+            Row::new().gap(gap).show(ui, |ui, _| group(ui, which));
+        };
+        self.show(ui, |ui, cx| {
+            let fits = crate::layout::fits_one_line(ui, cx.id.with("middle_drops"), |ui| {
+                Row::new().gap(gap).show(ui, |ui, _| {
+                    for which in [BarGroup::Start, BarGroup::Middle, BarGroup::End] {
+                        part(ui, &mut group, which);
+                    }
+                });
+            });
+            let first: &[BarGroup] = if fits { &[BarGroup::Start, BarGroup::Middle, BarGroup::End] } else { &[BarGroup::Start, BarGroup::End] };
+            Row::new().fill_width().gap(gap).align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                for which in first {
+                    part(ui, &mut group, *which);
+                }
+            });
+            if !fits {
+                Row::new().fill_width().gap(gap).align(RowAlign::Center).show(ui, |ui, _| part(ui, &mut group, BarGroup::Middle));
+            }
+        })
+        .output
+    }
+
+    /// Stands the bar between a picture and what lies under it in the picture's own panel, as a monitor's controls row
+    /// does: the kind's pad at its sides only, so the row sits close under the picture and over the time strip below
+    /// it, and the picture keeps the height.
+    #[must_use]
+    pub fn under_picture(mut self) -> Self {
+        self.props = self.props.pad_edges(PadEdges::Inline);
         self
     }
 
@@ -271,6 +341,14 @@ impl<'a> Bar<'a> {
         self
     }
 
+    /// Applies the kind's padding to `edges` only: a bar of several rows set in a container that gives it a pad of its
+    /// own above and under it (a media bin's header) keeps the kind's padding at its ends alone.
+    #[must_use]
+    pub fn pad_edges(mut self, edges: PadEdges) -> Self {
+        self.props = self.props.pad_edges(edges);
+        self
+    }
+
     /// Paints `kind` behind the bar instead of the chrome: a bar that floats on its own, as a canvas's task bar does,
     /// is a floating surface with its corners and shadow. The over-picture look keeps its scrim.
     #[must_use]
@@ -295,6 +373,16 @@ impl<'a> Bar<'a> {
     pub fn commit_cancel(mut self, commit: impl Into<Label>, cancel: impl Into<Label>) -> Self {
         self.commit_cancel = Some((commit.into(), cancel.into()));
         self.props = self.props.end(EndRegion::new().gap(Gap::Stack)).command_scope(BarCommands::SCOPE);
+        self
+    }
+
+    /// Starts the bar with a group of controls that stays at the reading start, outside the scroll, as
+    /// [`trailing`](Self::trailing) does at the end; the group gets the bar's body context and runs before the body in
+    /// a measuring run.
+    #[must_use]
+    pub fn leading(mut self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        self.leading = Some(Box::new(group));
+        self.props = self.props.header(HeaderRegion::new().inline(true));
         self
     }
 
@@ -341,11 +429,14 @@ impl Component for Bar<'_> {
         BarStyle { metrics: Metrics::new(), surface }
     }
 
+    /// The bar's own surface, where no member takes a press: a bar of `BarBackgroundPress::Click` reads a click there
+    /// as `BarOutput::surface_clicked`.
     fn sense(&self) -> Sense {
         // `sensing::background_shape` ranks below members; its press machine keeps ownership outside the rect.
         match self.background_press {
             BarBackgroundPress::PassThrough => Sense::empty(),
             BarBackgroundPress::Absorb => Sense::CLICK | Sense::DRAG | Sense::KEEP_FOCUS,
+            BarBackgroundPress::Click => Sense::SURFACE,
         }
     }
 
@@ -389,11 +480,23 @@ impl Component for Bar<'_> {
                 BarCommands::Cancel => self.cancelled = true,
             }
         }
-        BarOutput { response: cx.response.clone(), committed: self.committed, cancelled: self.cancelled }
+        BarOutput { response: cx.response.clone(), committed: self.committed, cancelled: self.cancelled, surface_clicked: self.surface_clicked }
     }
 }
 
 impl Container for Bar<'_> {
+    fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        if let Some(group) = &mut self.leading {
+            // The inline header measures the group as one horizontal row, like the end region.
+            Row::new().show(ui, |ui, _| group(ui, cx));
+        }
+    }
+
+    /// Reads the surface click once the members ran: a press a member took is none.
+    fn body_end(&mut self, _ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        self.surface_clicked |= cx.surface_clicked();
+    }
+
     /// The cancel button and the commit button, then the trailing group, on one row as the body's members are, so a
     /// rule in the group is as tall as the row.
     fn end(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
