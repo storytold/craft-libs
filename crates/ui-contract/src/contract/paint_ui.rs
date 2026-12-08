@@ -3,7 +3,7 @@
 
 use super::label::{self, LeafLabel};
 use super::run::{self, FaceSource, ShowAt};
-use super::{ContentPainter, Cx, Show, TipFn};
+use super::{BodyCx, ContentPainter, Cx, Inner, Show, ShowContainer, TipFn};
 use super::{InsideLabel, SideLabel};
 use crate::primitives::sensing::PartResults;
 use crate::primitives::text_adapter;
@@ -69,10 +69,13 @@ impl PaintUi<'_> {
         )
         .text_direction(self.env.text_direction)
         .data(self.data)
+        .owned_by(self.id)
     }
 
     /// Shows the selection part `part` (`PartsCx::selectable_text`): `run` in `rect`, painted as `Draw::text`
-    /// paints it, with the selection behind its characters; a line wider than `rect` is cut at its edge. A part step 7 did not declare (a face, an inert
+    /// paints it, with the selection behind its characters; a line wider than `rect` is cut at its edge. A run that
+    /// elides (shown so while nothing selects in it; the part declares the whole line) records its full text as
+    /// `Draw::text` does, the tooltip and name while it is cut. A part step 7 did not declare (a face, an inert
     /// component) paints as plain text.
     pub fn selectable_text(&mut self, part: impl Into<PartRef>, rect: Rect, run: &TextRun<'_>) {
         let part = part.into();
@@ -81,7 +84,14 @@ impl PaintUi<'_> {
             return;
         }
         let (layout, at) = self.draw().place_text(rect, run);
-        self.record.borrow_mut().baseline.get_or_insert(at.y + layout.first_baseline);
+        {
+            let mut record = self.record.borrow_mut();
+            record.baseline.get_or_insert(at.y + layout.first_baseline);
+            if layout.elided && record.elided.is_none() {
+                record.elided = Some(layout.full().to_owned());
+            }
+        }
+        crate::primitives::text::note_painted(self.ui.ctx(), &layout);
         let widget = super::text::selection_id(self.id, part);
         let ink = crate::style::ink_color(&self.env.tokens, self.ink);
         text_adapter::show_selectable(
@@ -91,11 +101,12 @@ impl PaintUi<'_> {
     }
 
     /// The content-paint API for painting `part`: as [`draw`](Self::draw), and when the part was declared
-    /// [`inactive`](super::PartBuilder::inactive) its data colours use the theme's disabled fill.
+    /// [`inactive`](super::PartBuilder::inactive) its data colours use the theme's disabled fill. A run it cuts is the
+    /// part's, so the cut text is not the component's tooltip.
     pub fn draw_part(&self, part: impl Into<PartRef>) -> Draw<'_> {
         let part = part.into();
         let inactive = self.results.get(&(part.key, part.index)).is_some_and(|result| result.inactive);
-        let draw = self.draw();
+        let draw = self.draw().for_part();
         if inactive { draw.data(DataMode::Inactive) } else { draw }
     }
 
@@ -192,9 +203,30 @@ impl PaintUi<'_> {
         })
     }
 
+    /// Shows a container component with its `body` at a physical rect, with id `cx.key(key)`: the container runs as
+    /// [`ShowContainer::show_at`] runs it, so a body function written for an egui `Ui` (a field group of labelled
+    /// fields) serves a composite that paints through `PaintUi` too. The container's `Ui` is pinned left to right, as
+    /// [`child`](Self::child)'s is.
+    pub fn container<C: ShowContainer, R>(
+        &mut self,
+        key: impl Hash + Debug,
+        rect: Rect,
+        container: C,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
+    ) -> Inner<C::Output, R> {
+        let id = self.id.with(key);
+        self.in_kids(None, |kids, _| super::Props::id(container, id).show_at(kids, rect, body))
+    }
+
     /// Shows `child` at `rect` under the composite's `enabled` and `size`, and `inside`, the inside label of the side
     /// label the child is the control of.
     fn child_with<C: Show>(&mut self, id: Id, rect: Rect, child: C, tip: Option<TipFn<'_>>, inside: Option<Arc<InsideLabel>>) -> C::Output {
+        self.in_kids(inside, |kids, env| run::show_leaf(&mut Some(super::Props::id(child, id)), kids, (ShowAt::Rect(rect), env), tip))
+    }
+
+    /// Runs `show` in the children's `Ui`, with the env it installs there: the composite's `enabled` and `size`, and
+    /// `inside`, the inside label of the side label the child is the control of.
+    fn in_kids<R>(&mut self, inside: Option<Arc<InsideLabel>>, show: impl FnOnce(&mut Ui, Env) -> R) -> R {
         let scope = sub(self.id, "children");
         let parent = &mut *self.ui;
         // The kids' `Ui` holds no entry of its own: they inherit the env of the composite's `Ui`.
@@ -219,8 +251,7 @@ impl PaintUi<'_> {
         let installed = Env::install_for(kids, env.clone());
         // The child sits in a rect its owner chose, and the owner's own measure answers for it: no body's transcript
         // holds it.
-        let output =
-            layout_memory::boundary(&ctx, true, || run::show_leaf(&mut Some(super::Props::id(child, id)), kids, (ShowAt::Rect(rect), env), tip));
+        let output = layout_memory::boundary(&ctx, true, || show(kids, env));
         Env::restore(&ctx, installed);
         output
     }

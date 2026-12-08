@@ -1,19 +1,20 @@
 //! Popups: the dismissal rules, and the wheel and keys of an open popup list.
 
 use crate::overlay::kit::{Leaf, Opened, Opener, Seen};
-use craft_behavior::{DisplayOrder, ItemSource};
+use craft_behavior::{DisplayOrder, EditEvent, ItemSource};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{
     Bind, CollectionEvent, Overlay, Props as _, Role, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger, clicked,
+    request_rename,
 };
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
-use craft_ui::list::{List, ListRow};
+use craft_ui::list::{List, ListRow, RowEvent};
 use craft_ui::popover::{Popover, PopupList, PopupListKind};
 use craft_ui::testing::pointer::{self, click, moved, press, release};
 use craft_ui::testing::{Fixture, Frames, trial};
 use craft_ui::text::{NumberField, TextField};
-use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
+use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -345,24 +346,9 @@ fn the_wheel_over_an_open_popup_list_scrolls_the_list_and_not_the_surface_below(
     open.set(false);
     fixture.settle();
     let on_page = fixture.by_label("Page 4").expect("the page shows its buttons").rect.center();
-    eprintln!(
-        "DIAG popover::popup::the_wheel_over_an_open_popup_list_scrolls_the_list_and_not_the_surface_below: after the close still animating {}",
-        fixture.repaint_requested()
-    );
     fixture.frame(vec![pointer::moved(on_page)]);
     fixture.frame(vec![pointer::wheel(-60.0)]);
-    eprintln!(
-        "DIAG popover::popup::the_wheel_over_an_open_popup_list_scrolls_the_list_and_not_the_surface_below: after the wheel Open {:?} (was {:?}) Page 4 {:?} (was {on_page:?})",
-        fixture.by_label("Open").map(|shown| shown.rect.min.y),
-        opener.min.y,
-        fixture.by_label("Page 4").map(|shown| shown.rect.center())
-    );
     fixture.settle();
-    eprintln!(
-        "DIAG popover::popup::the_wheel_over_an_open_popup_list_scrolls_the_list_and_not_the_surface_below: settled Open {:?} list open {}",
-        fixture.by_label("Open").map(|shown| shown.rect.min.y),
-        open.get()
-    );
     assert!(fixture.by_label("Open").is_none_or(|shown| shown.rect.min.y < opener.min.y - 1.0), "the wheel over the page scrolls it");
 }
 
@@ -377,27 +363,79 @@ fn a_resting_pointer_leaves_the_lead_where_the_keys_moved_it() {
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     fixture.key(Key::Space, Modifiers::NONE).settle();
     assert!(open.get(), "Space on the focused opener opens the list");
-    eprintln!(
-        "DIAG popover::popup::a_resting_pointer_leaves_the_lead_where_the_keys_moved_it: after Space focused {:?} stop {:?} opener {:?}",
-        fixture.focused(),
-        fixture.focused_stop(),
-        fixture.by_label("Open").map(|shown| shown.node)
-    );
     let rest = fixture.by_label(&row(3)).expect("the list shows its fourth row").rect.center();
     fixture.frame(vec![pointer::moved(rest)]).settle();
     fixture.key(Key::End, Modifiers::NONE).settle();
-    eprintln!(
-        "DIAG popover::popup::a_resting_pointer_leaves_the_lead_where_the_keys_moved_it: after End focused {:?} stop {:?} last row shown {} first row shown {}",
-        fixture.focused(),
-        fixture.focused_stop(),
-        fixture.by_label(&row(ROWS - 1)).is_some(),
-        fixture.by_label(&row(0)).is_some()
-    );
     fixture.key(Key::Enter, Modifiers::NONE).settle();
-    eprintln!(
-        "DIAG popover::popup::a_resting_pointer_leaves_the_lead_where_the_keys_moved_it: after Enter open {} activated {:?}",
-        open.get(),
-        activated.borrow()
-    );
     assert_eq!(*activated.borrow(), [ROWS - 1], "Enter picks the row End went to, not the one under the resting pointer");
+}
+
+/// The events a popup list's rig records.
+type Events = Rc<RefCell<Vec<CollectionEvent<usize, RowEvent>>>>;
+
+/// An open popup list whose rows rename, opened from a focused button: the fixture, whether the popup is open, what
+/// the list reported and the list's id.
+fn renaming_popup() -> (Fixture, Rc<Cell<bool>>, Events, Id) {
+    let open = Rc::new(Cell::new(false));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (held, seen) = (Rc::clone(&open), Rc::clone(&events));
+    let list = Id::NULL.with("renaming rows");
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show_at(ui, OPENER);
+        if clicked(&opener) {
+            held.set(true);
+        }
+        let mut shown = held.get();
+        PopupList::new("Rows", Bind::bound(&mut shown)).opened_by(&opener).list(list).show(ui, |ui, _| {
+            let out = List::<usize>::options("Rows").id(list).rename(true).show_items(ui, &Rows, &mut |at, _| ListRow::new(row(*at)).option());
+            seen.borrow_mut().extend(out.events);
+        });
+        held.set(shown);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert!(open.get(), "Space on the focused opener opens the list");
+    (fixture, open, events, list)
+}
+
+/// The rows a list's events activated, and the names its renames committed.
+fn activated_and_renamed(events: &[CollectionEvent<usize, RowEvent>]) -> (Vec<usize>, Vec<String>) {
+    let activated = events.iter().filter_map(|event| if let CollectionEvent::Activate(at) = event { Some(*at) } else { None }).collect();
+    let renamed = events
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(after.name.clone()),
+            _ => None,
+        })
+        .collect();
+    (activated, renamed)
+}
+
+/// The Enter that ends a rename in a popup list's row is the rename's: it commits a typed name, or ends an untyped one,
+/// and activates no row, so the popup stays open. Enter after the rename picks the lead row again.
+#[trial]
+fn enter_that_ends_a_rename_in_a_popup_list_activates_no_row() {
+    let (mut fixture, open, events, list) = renaming_popup();
+    request_rename(fixture.ctx(), list, &1_usize);
+    fixture.settle();
+    fixture.type_text("Renamed");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let (activated, renamed) = activated_and_renamed(&events.borrow());
+    assert_eq!(renamed, ["Renamed"], "Enter commits the typed name");
+    assert!(activated.is_empty(), "the Enter that commits the rename activates no row: {activated:?}");
+    assert!(open.get(), "the popup stays open after the rename");
+
+    events.borrow_mut().clear();
+    request_rename(fixture.ctx(), list, &2_usize);
+    fixture.settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let (activated, renamed) = activated_and_renamed(&events.borrow());
+    assert!(renamed.is_empty(), "Enter on the unchanged name commits nothing: {renamed:?}");
+    assert!(activated.is_empty(), "the Enter that ends an untyped rename activates no row: {activated:?}");
+    assert!(open.get(), "the popup stays open after the untyped rename");
+
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let (activated, _) = activated_and_renamed(&events.borrow());
+    assert_eq!(activated, [2], "Enter with no rename running activates the lead row");
 }
