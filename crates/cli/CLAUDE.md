@@ -13,5 +13,5 @@ Library `craft_cli` plus the thin `craft` binary. Native only. Read `README.md` 
 Gotchas:
 
 - The gate rejects a wasm memory or table with no declared maximum. The scaffold sets the memory maximum with linker flags. A test removes that file and expects the rejection.
-- `tests/e2e.rs` shares one `CARGO_TARGET_DIR` for every plugin it builds, so the SDK compiles once.
+- `tests/e2e.rs` shares one `CARGO_TARGET_DIR` for every plugin it builds, so the SDK compiles once. CI uses nextest (one process per test), so a fixture that tests share needs a file lock, as `everything()` has.
 - A manifest `format` contribution needs `fs.picked`. No template scaffolds one.

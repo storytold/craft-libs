@@ -47,15 +47,28 @@ fn ok(out: &Output) -> String {
     text(&out.stdout)
 }
 
-/// A plugin with all four kinds, created and built once for the whole file.
+/// A plugin with all four kinds, created and built once per test run. nextest gives each test its
+/// own process, so the `OnceLock` is not enough: the first process to take the file lock builds,
+/// and the others reuse that build instead of deleting the folder it is working in.
 fn everything() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
+        let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        std::fs::create_dir_all(tmp).unwrap();
+        let lock = std::fs::File::create(tmp.join("everything.lock")).unwrap();
+        lock.lock().unwrap();
+
+        let run = std::env::var("NEXTEST_RUN_ID").unwrap_or_else(|_| std::process::id().to_string());
+        let built_by = tmp.join("everything.run");
+        let dir = tmp.join("e2e/everything/everything");
+        if std::fs::read_to_string(&built_by).is_ok_and(|id| id == run) {
+            return dir;
+        }
         let parent = work_dir("everything");
         ok(&craft(&["new", "everything", "--kind", "command,hook,effect,panel"], &parent));
-        let dir = parent.join("everything");
         let built = ok(&craft(&["build"], &dir));
         assert!(built.contains("gate:         ACCEPTED"), "{built}");
+        std::fs::write(built_by, run).unwrap();
         dir
     })
 }
