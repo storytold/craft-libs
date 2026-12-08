@@ -10,6 +10,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::{Dismiss, Outside};
 use craft_ui::contract::{Bind, Role, SaveKey, Show as _, ShowContainer as _, clicked};
 use craft_ui::layout_components::Stack;
+use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::style::SurfaceKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::TextField;
@@ -190,4 +191,39 @@ fn a_hex_code_typed_is_applied_when_another_widget_takes_the_focus() {
     assert_eq!(host.edits.len(), 1, "the focus leaving the hex field applies its code once: {:?}", host.edits);
     assert_eq!(host.edits[0].color.to_rgba(), typed.to_rgba(), "the edit is the typed colour");
     assert_eq!(host.color.color.to_rgba(), typed.to_rgba(), "the bound colour takes the typed code");
+}
+
+/// A window popover says how it closed: Escape as Escape, its Close button as a request, so a caller that keeps a pick
+/// waiting across Escape can still close on Close.
+#[trial]
+fn a_window_popover_tells_escape_from_its_close_button() {
+    let closes = Rc::new(RefCell::new(Vec::new()));
+    let seen = closes.clone();
+    let (mut color, mut open) = (PickedColor::rgb(Srgba::rgb(0.2, 0.4, 0.6)), false);
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Fill").show(ui);
+        if clicked(&opener) {
+            open = !open;
+        }
+        let out = ColorPopover::new("Fill", Bind::bound(&mut color)).kind(ColorPopoverKind::Window).anchor(&opener, Bind::bound(&mut open)).show(ui);
+        seen.borrow_mut().extend(out.closed);
+    });
+    fixture.room(vec2(1000.0, 700.0));
+    fixture.settle();
+
+    open_well(&mut fixture, "Fill");
+    assert!(window(&fixture).is_some(), "the button opens the window");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(window(&fixture).is_none(), "Escape closes the window");
+    assert_eq!(closes.borrow().as_slice(), [CloseReason::Escape], "the close is reported once, as Escape");
+
+    open_well(&mut fixture, "Fill");
+    let close = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Close"))
+        .expect("the window's title row shows its Close button");
+    fixture.click(&close).idle(4);
+    assert!(window(&fixture).is_none(), "the Close button closes the window");
+    assert_eq!(closes.borrow().as_slice(), [CloseReason::Escape, CloseReason::Requested], "the Close button is reported as a request");
 }

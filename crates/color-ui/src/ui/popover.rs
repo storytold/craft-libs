@@ -9,6 +9,7 @@ use craft_ui::contract::{Bind, Outcome, Pattern, Props as _, Remember as _, Save
 use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::Label;
+use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::sections::{HeaderAction, HeaderStrength, TitleRow};
 use egui::{Response, Ui};
 
@@ -69,6 +70,10 @@ pub struct ColorPopoverOutput {
     pub screen_pick: Option<ScreenPickGesture>,
     /// Whether the popover is open after this pass.
     pub open: bool,
+    /// How the popover closed in this pass, `None` while it stays open: `Escape` for Escape, `Requested` for a
+    /// [`ColorPopoverKind::Window`]'s Close button, `Outside` for a press outside. A caller that keeps a pick waiting
+    /// across Escape still closes on Close. A click on the well, or the caller writing `false`, reports none.
+    pub closed: Option<CloseReason>,
     /// A press outside the popover was seen this pass.
     pub pressed_outside: bool,
     /// The picker's compare block restored the current colour this pass.
@@ -192,6 +197,7 @@ impl<'a> ColorPopover<'a> {
                 events: EditEvents::new(),
                 screen_pick: None,
                 open: false,
+                closed: None,
                 pressed_outside: false,
                 restored: false,
                 space: None,
@@ -253,16 +259,17 @@ fn popover(
         }
         shown
     });
-    let (open, pressed_outside) = (shown.output.open, shown.output.pressed_outside);
+    let (open, closed, pressed_outside) = (shown.output.open, shown.output.closed, shown.output.pressed_outside);
     match shown.inner {
         Some(ColorPickerOutput { events, screen_pick, restored, space, model, .. }) => {
-            ColorPopoverOutput { response: opener.clone(), events, screen_pick, open, pressed_outside, restored, space, model }
+            ColorPopoverOutput { response: opener.clone(), events, screen_pick, open, closed, pressed_outside, restored, space, model }
         }
         None => ColorPopoverOutput {
             response: opener.clone(),
             events: EditEvents::new(),
             screen_pick: None,
             open,
+            closed,
             pressed_outside,
             restored: false,
             space: None,
