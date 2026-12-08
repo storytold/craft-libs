@@ -177,3 +177,25 @@ fn parts_are_placed_in_the_callers_order_not_largest_first() {
     assert_eq!(out.placed.iter().map(|p| p.index).collect::<Vec<_>>(), [0]);
     assert_eq!(out.unplaced, [1]);
 }
+
+#[test]
+fn a_thin_arm_keeps_its_cells() {
+    // A 0.1-high arm along the top of a 10 × 10 body, then a 10 × 10 square, on 1 mm cells: the
+    // arm is a tenth of a cell, so a mask that counts covered area loses it and the square lands
+    // across it. Every cell a part touches must count.
+    let mut arm = BezPath::new();
+    for (i, p) in [(0.0, 10.0), (30.0, 10.0), (30.0, 10.1), (10.0, 10.1), (10.0, 20.0), (0.0, 20.0)].into_iter().enumerate() {
+        if i == 0 { arm.move_to(p) } else { arm.line_to(p) }
+    }
+    arm.close_path();
+    let arm = [arm];
+    let square = [Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1)];
+    let parts = [Part::new(&arm, arm[0].bounding_box()), Part::new(&square, square[0].bounding_box())];
+    let out = pack(&parts, Rect::new(0.0, 0.0, 30.0, 30.0), &Options::new(1.0)).expect("within the limits");
+    let at = |i: usize| out.placed.iter().find(|p| p.index == i).map(|p| p.affine);
+    let (Some(a), Some(s)) = (at(0), at(1)) else { panic!("both placed: unplaced {:?}", out.unplaced) };
+    let arm_box = (a * Rect::new(10.0, 10.0, 30.0, 10.1).to_path(0.1)).bounding_box();
+    let square_box = (s * square[0].clone()).bounding_box();
+    let cross = arm_box.intersect(square_box);
+    assert!(cross.width() <= 1e-9 || cross.height() <= 1e-9, "the square {square_box:?} is across the arm {arm_box:?}");
+}

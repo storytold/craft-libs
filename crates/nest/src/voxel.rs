@@ -284,7 +284,7 @@ fn prepare(part: &Part<'_>, angles: &[f64], cell: f64, radius: usize, budget: &m
         for path in &rotated {
             draw(&mut pixmap, &paint, path, rb, cell, transform);
         }
-        let Some(solid) = solid(&pixmap) else {
+        let Some(solid) = solid(&pixmap, &rotated, rb, cell) else {
             continue;
         };
         let rim = radius.saturating_mul(2);
@@ -380,24 +380,92 @@ fn push(builder: &mut PathBuilder, el: PathEl, rb: Rect) {
     }
 }
 
-fn solid(pixmap: &Pixmap) -> Option<Solid> {
+fn solid(pixmap: &Pixmap, paths: &[BezPath], rb: Rect, cell: f64) -> Option<Solid> {
     let w = pixmap.width() as usize;
     let h = pixmap.height() as usize;
-    let data = pixmap.data();
-    let mut cells = Vec::with_capacity(w * h);
-    let mut area = 0;
-    let (pixels, _) = data.as_chunks::<4>();
-    for pixel in pixels {
-        let on = pixel.get(3).is_some_and(|a| *a > 0);
-        if on {
-            area += 1;
-        }
-        cells.push(on);
+    let (pixels, _) = pixmap.data().as_chunks::<4>();
+    let mut cells: Vec<bool> = pixels.iter().map(|pixel| pixel.get(3).is_some_and(|a| *a > 0)).collect();
+    // The fill samples coverage, so a feature thinner than its samples (a 0.1-cell arm) leaves
+    // no cell on. Mark every cell an outline runs through as well, so the mask covers the part.
+    let to_grid = |p: Point| Point::new(snap((p.x - rb.x0) / cell), snap((p.y - rb.y0) / cell));
+    for path in paths {
+        let mut last = None;
+        let mut first = None;
+        kurbo::flatten(path, cell * 0.01, |el| match el {
+            PathEl::MoveTo(p) => {
+                last = Some(to_grid(p));
+                first = last;
+            }
+            PathEl::LineTo(p) => {
+                let p = to_grid(p);
+                if let Some(a) = last {
+                    mark_segment(&mut cells, w, h, a, p);
+                }
+                last = Some(p);
+            }
+            PathEl::ClosePath => {
+                if let (Some(a), Some(b)) = (last, first) {
+                    mark_segment(&mut cells, w, h, a, b);
+                }
+                last = first;
+            }
+            _ => {}
+        });
     }
+    let area = cells.iter().filter(|c| **c).count();
     if area == 0 {
         return None;
     }
     Some(Solid { w, h, cells, area })
+}
+
+/// Rounds grid coordinates within rounding noise of a cell line onto it, so an edge on a cell line
+/// (a quarter turn leaves noise) does not mark the cell beside it.
+fn snap(v: f64) -> f64 {
+    let r = v.round();
+    if (v - r).abs() < 1e-6 { r } else { v }
+}
+
+/// Marks the cells whose open interior the segment `a`–`b` (in cells) passes through. A segment
+/// along a cell line marks nothing: the fill decides those cells.
+fn mark_segment(cells: &mut [bool], w: usize, h: usize, a: Point, b: Point) {
+    if ![a.x, a.y, b.x, b.y].iter().all(|v| v.is_finite()) {
+        return;
+    }
+    let (wf, hf) = (w as f64, h as f64);
+    let mut mark_rows = |col: f64, y0: f64, y1: f64| {
+        let (lo, hi) = (y0.min(y1).max(0.0), y0.max(y1).min(hf));
+        let rows = if lo < hi {
+            lo.floor()..hi.ceil()
+        } else if lo == hi && lo.fract() != 0.0 {
+            lo.floor()..lo.floor() + 1.0
+        } else {
+            return;
+        };
+        let mut row = rows.start;
+        while row < rows.end {
+            if let Some(c) = cells.get_mut(row as usize * w + col as usize) {
+                *c = true;
+            }
+            row += 1.0;
+        }
+    };
+    if a.x == b.x {
+        if a.x.fract() != 0.0 && a.x > 0.0 && a.x < wf {
+            mark_rows(a.x.floor(), a.y, b.y);
+        }
+        return;
+    }
+    let (p, q) = if a.x < b.x { (a, b) } else { (b, a) };
+    let slope = (q.y - p.y) / (q.x - p.x);
+    let mut col = p.x.max(0.0).floor();
+    while col < q.x.min(wf) {
+        let (x0, x1) = (p.x.max(col), q.x.min(col + 1.0));
+        if x0 < x1 {
+            mark_rows(col, p.y + (x0 - p.x) * slope, p.y + (x1 - p.x) * slope);
+        }
+        col += 1.0;
+    }
 }
 
 fn inflate(solid: &Solid, radius: usize) -> Inflated {
