@@ -105,10 +105,12 @@ fn a_refusal_after_look_around_says_what_is_wrong() {
 #[trial]
 fn recursion_in_an_extended_mode_comment_is_text() {
     let regex = FindOptions { regex: true, ..Default::default() };
-    for commented in ["(?x)a # (?R)", "(?x)a(?=b) # (?R)", "(?xi)a # (?R)\nb"] {
+    // In a class: after white space before `^` and `]`, and past a comment holding a `]`.
+    for commented in ["(?x)a # (?R)", "(?x)a(?=b) # (?R)", "(?xi)a # (?R)\nb", "(?x)[ ^ ](?R)]", "(?x)[a # ] (?R)\nb]"] {
         assert!(FindPattern::compile(commented, &regex).is_ok(), "{commented:?}");
     }
-    for live in ["(?x)a (?-x)# (?R)", "(?x:a)# (?R)", "(?x)a(?-x:#(?R))"] {
+    // Also where a flag group follows white space, and after a look-around.
+    for live in ["(?x)a (?-x)# (?R)", "(?x:a)# (?R)", "(?x)a(?-x:#(?R))", "(?x)( ?-x:# (?R))", "(?=a)a(?R)", "(?x)(?=a)( ?-x:# (?R))"] {
         assert_eq!(FindPattern::compile(live, &regex).unwrap_err(), FindError::Regex(crate::find::RegexError::Recursion), "{live:?}");
     }
 }

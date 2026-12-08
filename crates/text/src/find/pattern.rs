@@ -526,17 +526,18 @@ fn advance(needle: &[char], prefix: &[usize], mut matched: usize, c: char) -> us
 fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty: FindPattern) -> Result<FindPattern, FindError> {
     // Word's wildcard search always matches case.
     let case_insensitive = !options.match_case && (!options.wildcards || options.regex);
-    let marks = if options.regex { Marks::of(&pattern) } else { Marks::default() };
-    if marks.recursion {
-        return Err(FindError::Regex(RegexError::Recursion));
-    }
     let backtracking = |pattern: &str| {
         let flags = if case_insensitive { "(?i)" } else { "" };
         let pattern = format!("{flags}{pattern}");
         // What the engine reads but this search does not support, read from the engine's own
         // parse, which skips `(?x)` comments.
-        if let Some(kind) = fancy_regex::Expr::parse_tree(&pattern).ok().and_then(|tree| refusal(&tree.expr)) {
-            return Err(FindError::Regex(kind));
+        if let Ok(tree) = fancy_regex::Expr::parse_tree(&pattern) {
+            if options.regex && backtracking_recursion(&pattern) {
+                return Err(FindError::Regex(RegexError::Recursion));
+            }
+            if let Some(kind) = refusal(&tree.expr) {
+                return Err(FindError::Regex(kind));
+            }
         }
         let built = fancy_regex::RegexBuilder::new(&pattern).backtrack_limit(BACKTRACK_LIMIT).max_prog_size(MAX_PROGRAM).build();
         let regex = built.map_err(|error| FindError::Regex(RegexError::of_backtracking(&pattern, &error)))?;
@@ -549,13 +550,14 @@ fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty:
         Ok(Engine::Backtracking(regex))
     };
     let regex = match regex::RegexBuilder::new(&pattern).case_insensitive(case_insensitive).build() {
+        Ok(_) if options.regex && linear_recursion(&pattern) => return Err(FindError::Regex(RegexError::Recursion)),
         Ok(regex) => Engine::Linear(regex),
         Err(_) if options.wildcards && !options.regex => return Err(FindError::Wildcards(WildcardError::Refused)),
         Err(error) => match RegexError::of(&pattern, &error) {
             // Look-around and back-references: the backtracking engine, with its step limit.
             RegexError::Unsupported => backtracking(&pattern)?,
             // regex-syntax reads `\k<name>` as an unknown escape, not a back-reference.
-            RegexError::BadEscape if marks.named_reference => backtracking(&pattern)?,
+            RegexError::BadEscape if named_reference(&pattern) => backtracking(&pattern)?,
             kind => return Err(FindError::Regex(kind)),
         },
     };
@@ -608,78 +610,58 @@ fn is_group_name(name: &str) -> bool {
         && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '[' | ']'))
 }
 
-/// What an expression holds outside its classes, unescaped, that decides its engine.
-#[derive(Debug, Default)]
-struct Marks {
-    /// `(?R)`, PCRE's recursion of the whole expression.
-    recursion: bool,
-    /// `\k<name>`, `\k{name}` or `\k'name'`: a named back-reference.
-    named_reference: bool,
-}
-
-impl Marks {
-    fn of(pattern: &str) -> Marks {
-        let mut marks = Marks::default();
-        // Classes nest (`[a[b]]`); a `]` right after `[` or `[^` is a literal.
-        let mut depth = 0usize;
-        // Whether extended mode (`(?x)`) is on, where `#` starts a comment to the end of the line;
-        // a group's flags end with it, so the mode outside each open group is kept.
-        let mut extended = false;
-        let mut outside: Vec<bool> = Vec::new();
-        let mut chars = pattern.char_indices().peekable();
-        while let Some((i, c)) = chars.next() {
-            match c {
-                '\\' => {
-                    let next = chars.next().map(|(_, n)| n);
-                    if depth == 0 {
-                        let after = chars.peek().map(|(_, a)| *a);
-                        marks.named_reference |= next == Some('k') && matches!(after, Some('<' | '{' | '\''));
-                    }
-                }
-                '[' => {
-                    depth += 1;
-                    if chars.peek().is_some_and(|(_, n)| *n == '^') {
-                        chars.next();
-                    }
-                    if chars.peek().is_some_and(|(_, n)| *n == ']') {
-                        chars.next();
-                    }
-                }
-                ']' if depth > 0 => depth -= 1,
-                _ if depth > 0 => {}
-                '#' if extended => while chars.next_if(|(_, n)| *n != '\n').is_some() {},
-                '(' => {
-                    let rest = pattern.get(i + 1..).unwrap_or_default();
-                    marks.recursion |= rest.starts_with("?R)");
-                    let flags = rest.strip_prefix('?').map(|f| f.split(|c: char| !c.is_ascii_alphabetic() && c != '-').next().unwrap_or_default());
-                    let close = flags.and_then(|f| rest.get(1 + f.len()..)).and_then(|r| r.chars().next());
-                    match (flags, close) {
-                        // `(?x)`: the flags change the group around it; read on past them.
-                        (Some(flags), Some(')')) => {
-                            extended = with_flags(flags, extended);
-                            chars.nth(flags.len() + 1);
-                        }
-                        // `(?x:…)`: the flags hold inside the group.
-                        (Some(flags), Some(':')) => {
-                            outside.push(extended);
-                            extended = with_flags(flags, extended);
-                            chars.nth(flags.len() + 1);
-                        }
-                        _ => outside.push(extended),
-                    }
-                }
-                ')' => extended = outside.pop().unwrap_or(extended),
-                _ => {}
+/// Whether the linear-time engine reads `(?R)`, PCRE's recursion of the whole expression, in
+/// `pattern` (which it takes): a flag group whose only flag is `R`, the CRLF flag to it. Read from
+/// its own parse, which skips `(?x)` white space and comments, classes and escapes.
+fn linear_recursion(pattern: &str) -> bool {
+    use regex_syntax::ast::{Ast, Flag, FlagsItemKind, Visitor};
+    struct Recursion;
+    impl Visitor for Recursion {
+        type Output = ();
+        type Err = ();
+        fn finish(self) -> Result<(), ()> {
+            Ok(())
+        }
+        fn visit_pre(&mut self, ast: &Ast) -> Result<(), ()> {
+            match ast {
+                Ast::Flags(set) if matches!(set.flags.items.as_slice(), [item] if item.kind == FlagsItemKind::Flag(Flag::CRLF)) => Err(()),
+                _ => Ok(()),
             }
         }
-        marks
     }
+    regex_syntax::ast::parse::Parser::new().parse(pattern).is_ok_and(|ast| regex_syntax::ast::visit(&ast, Recursion).is_err())
 }
 
-/// Whether extended mode is on after the flags `flags` (`xi`, `-x`, `i-x`), from `extended`.
-fn with_flags(flags: &str, extended: bool) -> bool {
-    let (on, off) = flags.split_once('-').unwrap_or((flags, ""));
-    !off.contains('x') && (extended || on.contains('x'))
+/// Whether the backtracking engine reads `(?R)` in `pattern` (which it parses). Its parse keeps no
+/// trace of a flag group, so each `R` in turn is made an unknown flag: the parse then refuses it
+/// as a flag group's first flag exactly when the `R` was one, and it was the only one when a `)`
+/// follows it.
+fn backtracking_recursion(pattern: &str) -> bool {
+    use fancy_regex::{Error, ParseError};
+    pattern.match_indices('R').any(|(at, _)| {
+        let (before, after) = (pattern.get(..at).unwrap_or_default(), pattern.get(at + 1..).unwrap_or_default());
+        let probe = format!("{before}Q{after}");
+        let first_flag = match fancy_regex::Expr::parse_tree(&probe) {
+            Err(Error::ParseError(_, ParseError::UnknownFlag(flags))) => flags.chars().filter(|c| !c.is_whitespace()).eq("(?Q".chars()),
+            _ => false,
+        };
+        first_flag && after.trim_start().starts_with(')')
+    })
+}
+
+/// Whether the linear-time engine's refusal of `pattern` is at a named back-reference, `\k<name>`
+/// (also `\k{name}` or `\k'name'`), which the backtracking engine reads.
+fn named_reference(pattern: &str) -> bool {
+    use regex_syntax::ast::ErrorKind;
+    let Err(error) = regex_syntax::ast::parse::Parser::new().parse(pattern) else {
+        return false;
+    };
+    let at = error.span().start.offset;
+    let rest = pattern.get(at..).unwrap_or_default();
+    match error.kind() {
+        ErrorKind::EscapeUnrecognized => rest.strip_prefix(r"\k").is_some_and(|name| name.starts_with(['<', '{', '\''])),
+        _ => false,
+    }
 }
 
 /// What a `^` code stands for in Find what.
