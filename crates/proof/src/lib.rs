@@ -720,7 +720,7 @@ fn grammar_in(text: &str, lang: ProofLang, capital_first: bool) -> Vec<Issue> {
         ProofLang::En => grammar_en(text, capital_first),
         ProofLang::EnGb | ProofLang::EnAu | ProofLang::EnCa => grammar_en(text, capital_first).into_iter().map(|i| Issue { lang, ..i }).collect(),
         ProofLang::Pack(locale) if locale.primary() == "fr" => fr::grammar::check_in(text, lang),
-        ProofLang::Pack(locale) if matches!(locale.primary(), "nb" | "nn") => no::grammar::check_in(text, lang),
+        ProofLang::Pack(locale) if matches!(locale.primary(), "nb" | "nn") => no::grammar::check_in(text, lang, capital_first),
         // `pt-pt` shares Portuguese's rules, its issues in its own language.
         _ => language(lang.built_in())
             .map_or_else(Vec::new, |l| (l.grammar)(text, lang, capital_first).into_iter().map(|i| Issue { lang, ..i }).collect()),

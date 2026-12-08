@@ -53,6 +53,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A style tier: `IssueKind::Style` and `check_style_in`, a problem kind and entry point of their own that
   `check_text`/`check_text_with`/`check_grammar_in` never return, so a check under it is optional and off by default
   without a feature flag of its own — a caller opts in by calling `check_style_in` itself.
+  Breaking for callers: `IssueKind` has a new `Style` variant, so an exhaustive `match` over `Spelling` and `Grammar`
+  needs a `Style` arm or a wildcard, even if the caller never calls `check_style_in`.
 - Norwegian style refinements (`no::style`, both varieties, through `check_style_in`): a handful of English
   loanwords with one clear, invariant Norwegian alternative (`email`/`e-mail` → `e-post`, `deadline` → `frist`,
   `feedback` → `tilbakemelding`, `password` → `passord`). Loanwords that inflect in use (`laste ned`) or that

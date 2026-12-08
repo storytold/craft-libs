@@ -10,7 +10,7 @@ fn nn() -> ProofLang {
 
 /// Each issue as the text it covers and its first suggestion.
 fn marks(text: &str, lang: ProofLang) -> Vec<(String, String)> {
-    check_in(text, lang)
+    check_in(text, lang, false)
         .into_iter()
         .map(|i| (text.get(i.start..i.end).unwrap().to_string(), i.suggestions.first().cloned().unwrap_or_default()))
         .collect()
@@ -108,7 +108,7 @@ fn the_genitive_has_no_apostrophe_except_after_s_x_z() {
 #[test]
 fn og_joins_two_verbs_in_the_same_form() {
     assert!(fixes("De sitter å prater om været.", nb(), "å", "og"));
-    assert!(fixes("Han gikk å tenker på det.", nb(), "å", "og"));
+    assert!(fixes("Han går å tenker på det.", nb(), "å", "og"));
     assert!(fixes("Dei sit å snakkar om vêret.", nn(), "å", "og"));
     for text in ["De sitter og prater om været.", "Hun begynte å lese.", "Han gikk for å handle.", "De går å heller lete i morgen."] {
         quiet(text, nb());
@@ -123,12 +123,13 @@ fn a_pronoun_ending_a_prepositional_phrase_takes_the_object_form() {
     for text in ["Han bor sammen med de andre.", "Vi er på du.", "Hun snakket med han.", "Fra du var liten, har du lest."] {
         quiet(text, nb());
     }
-    // Nynorsk's own pronouns: `de` (you-all, subject) takes `dykk`, `ho` (she) takes `henne`.
+    // Nynorsk's own pronoun: `de` (you-all, subject) takes `dykk`.
     assert!(fixes("Han bur saman med de.", nn(), "de", "dykk"));
-    assert!(fixes("Pakken ligg med ho, ikkje deg.", nn(), "ho", "henne"));
+    // Nynorsk writes `ho` as the object too.
+    quiet("Pakken ligg med ho, ikkje deg.", nn());
     // Nynorsk's own spellings of `uten`/`fra` are prepositions too.
     assert!(fixes("Ho dreg utan de.", nn(), "de", "dykk"));
-    assert!(fixes("Pakken kom frå ho.", nn(), "ho", "henne"));
+    assert!(fixes("Pakken kom frå de.", nn(), "de", "dykk"));
     for text in ["Han bur saman med dykk.", "Han bur saman med han.", "Vi er på du.", "Han bur saman med dei."] {
         quiet(text, nn());
     }
@@ -197,11 +198,11 @@ fn sentences_start_with_a_capital_after_their_end() {
 #[test]
 fn messages_follow_the_variety_and_issues_keep_their_language() {
     let text = "Det er er feil på Mandag.";
-    let (b, n) = (check_in(text, nb()), check_in(text, nn()));
+    let (b, n) = (check_in(text, nb(), false), check_in(text, nn(), false));
     assert_eq!(b.iter().map(|i| (i.start, i.end)).collect::<Vec<_>>(), n.iter().map(|i| (i.start, i.end)).collect::<Vec<_>>());
     assert!(b.iter().zip(&n).any(|(x, y)| x.message != y.message), "Nynorsk text gets Nynorsk messages");
     assert!(b.iter().all(|i| i.lang == nb()) && n.iter().all(|i| i.lang == nn()));
-    assert!(check_in(text, ProofLang::from_tag(Some("sv-SE"))).is_empty());
+    assert!(check_in(text, ProofLang::from_tag(Some("sv-SE")), false).is_empty());
 }
 
 #[test]
@@ -216,7 +217,7 @@ fn older_norwegian_tags_reach_the_norwegian_rules() {
 /// dictionary.
 fn joined(text: &str, lang: ProofLang) -> Vec<(String, String)> {
     let d = super::test_dict::dictionary();
-    check_in_with(text, lang, &d)
+    check_in_with(text, lang, &d, false)
         .into_iter()
         .map(|i| (text.get(i.start..i.end).unwrap().to_string(), i.suggestions.first().cloned().unwrap_or_default()))
         .collect()
@@ -252,18 +253,18 @@ fn særskriving_stays_quiet_where_two_words_are_a_phrase() {
         "Vi spilte fot balll i går.",
     ] {
         let d = super::test_dict::dictionary();
-        let split: Vec<Issue> = check_in_with(text, nb(), &d).into_iter().filter(|i| i.message.starts_with("Sammensatt")).collect();
+        let split: Vec<Issue> = check_in_with(text, nb(), &d, false).into_iter().filter(|i| i.message.starts_with("Sammensatt")).collect();
         assert!(split.is_empty(), "{text}: {split:?}");
     }
     // Without a dictionary the rule is off.
-    assert!(check_in_with("Vi spilte fot ball i går.", nb(), &AffixDict::default()).is_empty());
+    assert!(check_in_with("Vi spilte fot ball i går.", nb(), &AffixDict::default(), false).is_empty());
 }
 
 /// Each `å`/`og` issue (the ones whose fix is `å`, `og` or an infinitive) as the text it covers
 /// and its fix, against the test dictionary.
 fn aa_og(text: &str, lang: ProofLang) -> Vec<(String, String)> {
     let d = super::test_dict::dictionary();
-    check_in_with(text, lang, &d)
+    check_in_with(text, lang, &d, false)
         .into_iter()
         .filter(|i| i.message.contains("«å»") || i.message.contains("«og»"))
         .map(|i| (text.get(i.start..i.end).unwrap().to_string(), i.suggestions.first().cloned().unwrap_or_default()))
@@ -278,7 +279,8 @@ fn an_infinitive_takes_aa_not_og() {
         assert_eq!(aa_og(text, lang), [("og".to_string(), "å".to_string())], "{text}");
     }
     // The form alone is enough without a dictionary.
-    assert!(fixes("Jeg liker og danse.", nb(), "og", "å"));
+    let bare = check_in_with("Jeg liker og danse.", nb(), &AffixDict::default(), false);
+    assert!(bare.iter().any(|i| i.suggestions.first().map(String::as_str) == Some("å")), "{bare:?}");
     for text in ["Han prøver og feiler.", "Jeg liker og hater det.", "Vi stemte for og imot.", "Jeg liker kaffe og te."] {
         assert!(aa_og(text, nb()).is_empty(), "{text}: {:?}", aa_og(text, nb()));
     }
@@ -300,7 +302,7 @@ fn the_verb_after_aa_is_an_infinitive() {
         assert!(aa_og(text, nb()).is_empty(), "{text}: {:?}", aa_og(text, nb()));
     }
     // Without a dictionary the finite form can't be told from other words.
-    assert!(check_in_with("Hun begynte å leser boka.", nb(), &AffixDict::default()).is_empty());
+    assert!(check_in_with("Hun begynte å leser boka.", nb(), &AffixDict::default(), false).is_empty());
 }
 
 #[test]
@@ -325,13 +327,13 @@ fn a_missing_aa_before_an_infinitive() {
     for text in ["Jeg liker kaffe.", "Jeg liker hage.", "Hun kan lese.", "Vi lar dem danse."] {
         assert!(aa_og(text, nb()).is_empty(), "{text}: {:?}", aa_og(text, nb()));
     }
-    assert!(check_in_with("Vi begynte danse.", nb(), &AffixDict::default()).is_empty());
+    assert!(check_in_with("Vi begynte danse.", nb(), &AffixDict::default(), false).is_empty());
 }
 
 /// Each agreement issue as the text it covers and its suggestions, against the test dictionary.
 fn agreement(text: &str, lang: ProofLang) -> Vec<(String, Vec<String>)> {
     let d = super::test_dict::dictionary();
-    check_in_with(text, lang, &d)
+    check_in_with(text, lang, &d, false)
         .into_iter()
         .filter(|i| i.message.contains("kjønn") || i.message.contains("samsvar") || i.message.contains("ubestemt form"))
         .map(|i| (text.get(i.start..i.end).unwrap().to_string(), i.suggestions))
@@ -350,14 +352,17 @@ fn the_indefinite_article_takes_the_gender_of_its_noun() {
         let found = agreement(text, lang);
         assert!(found.iter().any(|(c, f)| c == covered && f.first().map(String::as_str) == Some(fix)), "{text}: {found:?}");
     }
-    // Nynorsk: the definite form doesn't tell `ein` from `ei`, so both are offered.
-    let found = agreement("Dei såg eit bil.", nn());
-    assert!(found.iter().any(|(_, f)| f.contains(&"ein bil".to_string()) && f.contains(&"ei bil".to_string())), "{found:?}");
+    // `bil` is masculine: it has no feminine `-a` form, so `ei bil` is wrong in both varieties.
+    assert_eq!(agreement("Dei såg eit bil.", nn()), [("eit bil".to_string(), vec!["ein bil".to_string()])]);
+    assert_eq!(agreement("Dei såg ei bil.", nn()), [("ei bil".to_string(), vec!["ein bil".to_string()])]);
+    assert_eq!(agreement("Hun så ei bil.", nb()), [("ei bil".to_string(), vec!["en bil".to_string()])]);
+    // `bok` has `boka`: both `en bok` and `ei bok` stand, and a neuter article is offered both.
+    assert_eq!(agreement("Hun leste et bok.", nb()), [("et bok".to_string(), vec!["en bok".to_string(), "ei bok".to_string()])]);
     // A noun of both genders or none, and a present-tense verb after `en` ("one").
     for text in ["Vi kjøpte et hus.", "Det er en bil.", "Det var et bad.", "Det var en bad.", "Som en bor i byen, vet en det."] {
         assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
     }
-    assert!(check_in_with("Vi kjøpte en hus.", nb(), &AffixDict::default()).is_empty());
+    assert!(check_in_with("Vi kjøpte en hus.", nb(), &AffixDict::default(), false).is_empty());
     // A present-tense verb isn't a noun, even if its "en"/"et" pattern would otherwise match.
     assert!(agreement("Vi så et hopper i hagen.", nb()).is_empty());
     // A function word after the article isn't a noun either.
@@ -440,4 +445,520 @@ fn a_prenominal_possessive_agrees_with_its_noun() {
     for text in ["Min bil er fin.", "Sitt hus er stort.", "Sine biler er fine.", "Sin er fin.", "Sitt flere er stort.", "Sitt hopper er stort."] {
         assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
     }
+}
+
+// Regression tests from the review of the PR.
+
+#[test]
+fn a_repeated_word_across_a_line_break_is_left_alone() {
+    quiet("Navn\nnavn på avsender", nb());
+    assert!(fixes("Dette er er bra.", nb(), "er er", "er"));
+}
+
+#[test]
+fn bokmal_ei_is_not_told_against_a_common_gender_noun() {
+    for text in ["Hun leste ei bok.", "Hun leste ei ny bok."] {
+        assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
+    }
+    assert!(agreement("Ho las ei ny bok.", nn()).is_empty(), "{:?}", agreement("Ho las ei ny bok.", nn()));
+    // A neuter noun still rejects it, and so does the neuter article against a common one.
+    assert!(!agreement("Hun spiste ei eple.", nb()).is_empty());
+}
+
+#[test]
+fn a_possessive_before_a_noun_with_one_form_for_singular_and_plural_is_left_alone() {
+    quiet("De solgte sine hus.", nb());
+    let found = agreement("Hun er kjent for sin romaner.", nb());
+    assert!(found.iter().any(|(c, f)| c == "sin" && f.first().map(String::as_str) == Some("sine")), "{found:?}");
+}
+
+#[test]
+fn a_definite_noun_in_e_is_recovered_after_an_indefinite_article() {
+    let found = agreement("Hun spiste et eplet.", nb());
+    assert!(found.iter().any(|(c, f)| c == "et eplet" && f.first().map(String::as_str) == Some("et eple")), "{found:?}");
+    assert!(!agreement("Vi kjøpte et huset.", nb()).is_empty());
+}
+
+#[test]
+fn a_past_tense_after_an_article_is_not_a_definite_noun() {
+    for text in ["Hvis en kastet ballen, kunne de se det.", "Et kastet anker sank."] {
+        assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
+    }
+}
+
+#[test]
+fn og_is_only_offered_for_a_present_tense_after_a_present_verb_of_position() {
+    assert!(aa_og("Han gikk å tenker på det.", nb()).is_empty(), "{:?}", aa_og("Han gikk å tenker på det.", nb()));
+    assert_eq!(aa_og("Han går å tenker på det.", nb()), [("å".to_string(), "og".to_string())]);
+}
+
+#[test]
+fn og_between_two_past_tense_verbs_is_left_alone() {
+    for (text, lang) in [("Hun prøvde og greide det.", nb()), ("Ho prøvde og dansa.", nn())] {
+        assert!(aa_og(text, lang).is_empty(), "{text}: {:?}", aa_og(text, lang));
+    }
+    assert_eq!(aa_og("Jeg liker og danse.", nb()), [("og".to_string(), "å".to_string())]);
+    assert_eq!(aa_og("De gikk dit for og se.", nb()), [("og".to_string(), "å".to_string())]);
+    assert_eq!(aa_og("Eg likar og dansa.", nn()), [("og".to_string(), "å".to_string())]);
+}
+
+#[test]
+fn a_noun_object_after_a_finite_verb_does_not_hide_the_infinitive_fix() {
+    assert_eq!(aa_og("Hun begynte å selger kaffe.", nb()), [("selger".to_string(), "selge".to_string())]);
+    assert!(aa_og("Hun begynte å raskt lese.", nb()).is_empty());
+}
+
+#[test]
+fn a_neuter_noun_with_an_et_definite_is_no_verb_after_a_trigger() {
+    assert!(aa_og("Jeg liker eple.", nb()).is_empty(), "{:?}", aa_og("Jeg liker eple.", nb()));
+    assert!(aa_og("Hun foretrekker lese romaner.", nb()).iter().any(|(c, _)| c == "lese"));
+}
+
+#[test]
+fn men_as_a_noun_after_an_adjective_or_preposition_takes_no_comma() {
+    quiet("Han slapp fra ulykken uten varige men.", nb());
+    assert!(fixes("Han kom men ble ikke lenge.", nb(), "kom", "kom,"));
+}
+
+#[test]
+fn nynorsk_ho_is_a_valid_object_form() {
+    quiet("Pakken kom frå ho.", nn());
+    assert!(fixes("Pakken kom frå de.", nn(), "de", "dykk"));
+}
+
+#[test]
+fn a_doubled_auxiliary_in_a_cleft_is_left_alone() {
+    quiet("Jeg vet hva det er du er redd for.", nb());
+    assert!(fixes("I dag har jeg har vært der.", nb(), " har", ""));
+}
+
+#[test]
+fn the_first_word_takes_a_capital_only_when_asked() {
+    let first = |text: &str, capital_first: bool| {
+        check_in_with(text, nb(), &AffixDict::default(), capital_first).into_iter().any(|i| i.message.starts_with("Stor forbokstav") && i.start == 0)
+    };
+    assert!(first("hei der.", true));
+    assert!(!first("hei der.", false));
+    assert!(!first("Hei der.", true));
+    assert!(!first("iPhone er bra.", true));
+}
+
+#[test]
+fn a_quantifier_or_possessive_before_a_plural_in_e_is_corrected() {
+    let found = agreement("Hvert hager ble solgt.", nb());
+    assert!(found.iter().any(|(c, f)| c == "Hvert hager" && f.first().map(String::as_str) == Some("Hver hage")), "{found:?}");
+    let found = agreement("Mitt hager ble solgt.", nb());
+    assert!(found.iter().any(|(c, f)| c == "Mitt" && f.first().map(String::as_str) == Some("Mine")), "{found:?}");
+    // A finite verb after a pronoun use stays quiet: it has a past tense, a noun plural has none.
+    for text in ["Hver bor i sitt hus.", "Hvert hopper er stort."] {
+        assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
+    }
+}
+
+// Regression tests from the second review.
+
+#[test]
+fn a_definite_noun_that_is_also_a_past_tense_is_judged_by_what_follows() {
+    // `kastet` is `kast` definite and `kaste` past: before punctuation or a function word it is
+    // the noun.
+    for text in ["Han fikk et kastet.", "Han gjorde et kastet i går."] {
+        let found = agreement(text, nb());
+        assert!(found.iter().any(|(c, f)| c == "et kastet" && f.first().map(String::as_str) == Some("et kast")), "{text}: {found:?}");
+    }
+}
+
+#[test]
+fn a_strong_verb_after_a_quantifier_or_possessive_stays_a_verb() {
+    for text in ["Hver skriver sitt navn.", "Mine skriver bra."] {
+        assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
+    }
+}
+
+#[test]
+fn an_address_at_the_start_keeps_its_case() {
+    for text in ["www.nrk.no har nyheter.", "e-post@firma.no er adressen."] {
+        let found = check_in_with(text, nb(), &AffixDict::default(), true);
+        assert!(found.iter().all(|i| !i.message.starts_with("Stor forbokstav")), "{text}: {found:?}");
+    }
+}
+
+#[test]
+fn a_doubled_auxiliary_after_a_fronted_det_is_still_told() {
+    assert!(fixes("Det har jeg har gjort før.", nb(), " har", ""));
+    quiet("Jeg vet hva det er du er redd for.", nb());
+}
+
+#[test]
+fn men_after_a_word_ending_the_first_clause_takes_a_comma() {
+    assert!(fixes("Det var mange men få kom.", nb(), "mange", "mange,"));
+    assert!(fixes("Han ble med men gikk tidlig.", nb(), "med", "med,"));
+    quiet("Det var ingen men av det.", nb());
+}
+
+#[test]
+fn og_before_an_infinitive_in_te_is_still_told() {
+    assert_eq!(aa_og("Jeg prøver og vente.", nb()), [("og".to_string(), "å".to_string())]);
+}
+
+#[test]
+fn a_plural_possessive_before_a_neuter_noun_with_its_own_plural_is_told() {
+    let found = agreement("Hun løste sine problem.", nb());
+    assert!(found.iter().any(|(c, f)| c == "sine" && f.first().map(String::as_str) == Some("sitt")), "{found:?}");
+    quiet("De solgte sine hus.", nb());
+}
+
+// Regression tests from the third review.
+
+#[test]
+fn an_infinitive_in_te_after_aa_is_left_alone() {
+    for text in ["Han prøvde å sette seg.", "Hunden prøvde å bite meg."] {
+        assert!(aa_og(text, nb()).is_empty(), "{text}: {:?}", aa_og(text, nb()));
+    }
+    assert_eq!(aa_og("Hun begynte å leser boka.", nb()), [("leser".to_string(), "lese".to_string())]);
+}
+
+#[test]
+fn an_adjective_after_an_article_is_judged_by_its_noun() {
+    assert!(agreement("Vi tok en kort tur.", nb()).is_empty(), "{:?}", agreement("Vi tok en kort tur.", nb()));
+    assert!(!agreement("Han fikk en kort.", nb()).is_empty());
+}
+
+#[test]
+fn a_noun_object_after_a_verb_that_takes_one_gets_no_aa() {
+    assert!(aa_og("Vi trenger støtte.", nb()).is_empty(), "{:?}", aa_og("Vi trenger støtte.", nb()));
+    assert!(aa_og("Hun foretrekker lese romaner.", nb()).iter().any(|(c, _)| c == "lese"));
+}
+
+#[test]
+fn og_between_two_adjectives_is_left_alone() {
+    assert!(aa_og("Det er vanskelig og krevende.", nb()).is_empty());
+    assert_eq!(aa_og("Desserten er lett og lage.", nb()), [("og".to_string(), "å".to_string())]);
+}
+
+#[test]
+fn a_singular_noun_in_er_is_not_a_plural() {
+    for text in ["For hver seier fikk han penger.", "Det var min seier."] {
+        assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
+    }
+}
+
+#[test]
+fn a_participle_before_a_possessive_is_not_a_definite_noun() {
+    assert!(agreement("Jeg har kastet min.", nb()).is_empty(), "{:?}", agreement("Jeg har kastet min.", nb()));
+    assert!(!agreement("Huset min er stort.", nb()).is_empty());
+}
+
+#[test]
+fn a_year_ending_a_sentence_is_no_date() {
+    for (text, word) in [("Det skjedde i 2024. Januar var kald.", "Januar"), ("Hun ble født i 1990. Mai var varm.", "Mai")] {
+        assert!(marks(text, nb()).iter().all(|(c, _)| c != word), "{text}: {:?}", marks(text, nb()));
+    }
+    assert!(fixes("Han kommer 3. Mai i år.", nb(), "Mai", "mai"));
+}
+
+#[test]
+fn initials_are_no_spaced_abbreviation() {
+    assert!(marks("Forfatteren E. L. James skrev den.", nb()).is_empty(), "{:?}", marks("Forfatteren E. L. James skrev den.", nb()));
+}
+
+#[test]
+fn a_name_with_an_inner_capital_after_a_sentence_keeps_its_case() {
+    assert!(marks("Jeg kjøpte en telefon. iPhone er dyr.", nb()).is_empty(), "{:?}", marks("Jeg kjøpte en telefon. iPhone er dyr.", nb()));
+}
+
+#[test]
+fn nynorsk_fixed_expressions_get_nynorsk_forms() {
+    assert!(fixes("Det kjem ihvertfall.", nn(), "ihvertfall", "i kvart fall"));
+    assert!(fixes("Det kommer ihvertfall.", nb(), "ihvertfall", "i hvert fall"));
+    assert!(fixes("Vi visste det påforhånd.", nn(), "påforhånd", "på førehand"));
+}
+
+#[test]
+fn a_date_keeps_its_no_break_space() {
+    assert!(fixes("Vi feirer 17\u{A0}mai i sentrum.", nb(), "17\u{A0}mai", "17.\u{A0}mai"));
+}
+
+// Regression tests from the fourth review.
+
+#[test]
+fn an_adjective_in_en_before_a_noun_is_no_definite_noun() {
+    assert!(agreement("Han var en liten gutt.", nb()).is_empty(), "{:?}", agreement("Han var en liten gutt.", nb()));
+}
+
+#[test]
+fn an_infinitive_whose_present_is_not_r_is_left_after_aa() {
+    for text in ["Det er godt å vite.", "Det er godt å måtte gå."] {
+        assert!(aa_og(text, nb()).is_empty(), "{text}: {:?}", aa_og(text, nb()));
+    }
+}
+
+#[test]
+fn an_infinitive_after_a_modal_and_a_pronoun_or_adverb_is_not_joined() {
+    for text in ["Skal vi gå tur i dag?", "Vil du drikke vann?", "Du må aldri drikke vann."] {
+        assert!(joined(text, nb()).iter().all(|(_, f)| f != "gåtur" && f != "drikkevann"), "{text}: {:?}", joined(text, nb()));
+    }
+    assert!(joined("Vi spilte fot ball i går.", nb()).iter().any(|(_, f)| f == "fotball"));
+}
+
+#[test]
+fn a_possessive_after_its_definite_noun_is_not_judged_by_the_next_word() {
+    assert!(agreement("Huset mitt brann ned.", nb()).is_empty(), "{:?}", agreement("Huset mitt brann ned.", nb()));
+}
+
+#[test]
+fn a_feminine_a_form_that_is_no_past_tense_allows_ei() {
+    assert!(agreement("Hun tok ei skål.", nb()).is_empty(), "{:?}", agreement("Hun tok ei skål.", nb()));
+    assert_eq!(agreement("Hun så ei bil.", nb()), [("ei bil".to_string(), vec!["en bil".to_string()])]);
+}
+
+#[test]
+fn an_adjective_after_an_article_is_not_joined_to_its_noun() {
+    assert!(
+        joined("Han er en kjent mann i bygda.", nb()).iter().all(|(_, f)| f != "kjentmann"),
+        "{:?}",
+        joined("Han er en kjent mann i bygda.", nb())
+    );
+}
+
+#[test]
+fn a_second_adjective_before_a_noun_is_not_the_head() {
+    assert!(agreement("Det var en ny lys ide.", nb()).is_empty(), "{:?}", agreement("Det var en ny lys ide.", nb()));
+    assert!(!agreement("Hun kjøpte et ny bil.", nb()).is_empty());
+}
+
+// Regression tests from the fifth review.
+
+#[test]
+fn a_nynorsk_e_infinitive_after_aa_is_left_alone() {
+    for text in ["Eg orkar ikkje å vente lenge.", "Det kjem til å koste mykje.", "Han lova å halde ord."] {
+        assert!(aa_og(text, nn()).is_empty(), "{text}: {:?}", aa_og(text, nn()));
+    }
+}
+
+#[test]
+fn a_neuter_noun_in_en_of_its_own_is_no_definite_noun() {
+    assert!(agreement("Hun la et laken over sofaen.", nb()).is_empty(), "{:?}", agreement("Hun la et laken over sofaen.", nb()));
+    assert!(agreement("Han kjøpte en liten rød bil.", nb()).is_empty(), "{:?}", agreement("Han kjøpte en liten rød bil.", nb()));
+}
+
+#[test]
+fn a_plural_possessive_before_a_common_noun_with_no_plural_ending_stands() {
+    assert!(agreement("Hvor er mine sko?", nb()).is_empty(), "{:?}", agreement("Hvor er mine sko?", nb()));
+}
+
+#[test]
+fn a_noun_object_after_any_trigger_gets_no_aa() {
+    assert!(aa_og("Sjåføren unngikk skade i ulykken.", nb()).is_empty(), "{:?}", aa_og("Sjåføren unngikk skade i ulykken.", nb()));
+}
+
+#[test]
+fn an_adjective_before_a_noun_is_not_joined_to_it() {
+    for (text, compound) in [("Vask hendene i varmt vann.", "varmtvann"), ("Vi trenger frisk luft.", "friskluft")] {
+        assert!(joined(text, nb()).iter().all(|(_, f)| f != compound), "{text}: {:?}", joined(text, nb()));
+    }
+}
+
+#[test]
+fn common_abbreviations_dont_end_a_sentence() {
+    for text in ["Det sa han iflg. politiet i går.", "Det er dyrt ift. budsjettet vårt."] {
+        assert!(marks(text, nb()).iter().all(|(_, f)| !f.starts_with(char::is_uppercase)), "{text}: {:?}", marks(text, nb()));
+    }
+}
+
+#[test]
+fn an_infinitive_after_a_noun_that_is_also_an_adjective_is_not_its_noun() {
+    assert!(agreement("Vi så et lys blinke i mørket.", nb()).is_empty(), "{:?}", agreement("Vi så et lys blinke i mørket.", nb()));
+}
+
+#[test]
+fn og_after_an_adjective_is_quiet_without_a_dictionary() {
+    let found = check_in_with("Bilen er lett og moderne.", nb(), &AffixDict::default(), false);
+    assert!(found.iter().all(|i| i.suggestions.first().map(String::as_str) != Some("å")), "{found:?}");
+}
+
+#[test]
+fn a_word_before_og_or_a_noun_is_an_adjective_and_left_alone() {
+    for text in ["Vi tok en kort og fin tur.", "Han kjøpte en nesten ny bil.", "Det skjer hvert femte år.", "Vi ses på vårt neste møte."] {
+        assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
+    }
+}
+
+#[test]
+fn a_noun_after_an_adjective_pair_word_is_not_its_head_before_a_preposition() {
+    assert!(agreement("Et lys ved vinduet.", nb()).is_empty(), "{:?}", agreement("Et lys ved vinduet.", nb()));
+}
+
+#[test]
+fn an_adjective_before_a_noun_takes_no_aa() {
+    assert!(aa_og("Jeg liker lyse farger.", nb()).is_empty(), "{:?}", aa_og("Jeg liker lyse farger.", nb()));
+    assert!(aa_og("Hun foretrekker lese romaner.", nb()).iter().any(|(c, _)| c == "lese"));
+}
+
+#[test]
+fn og_after_a_comparison_or_between_past_tenses_is_left_alone() {
+    for text in ["Kom så fort som mulig og hente meg.", "Hun husket og fortalte alt."] {
+        assert!(aa_og(text, nb()).is_empty(), "{text}: {:?}", aa_og(text, nb()));
+    }
+}
+
+#[test]
+fn a_past_tense_with_a_single_consonant_before_te_is_fixed_to_the_double() {
+    assert_eq!(aa_og("Han begynte å spilte.", nb()), [("spilte".to_string(), "spille".to_string())]);
+}
+
+#[test]
+fn more_abbreviations_continue_a_sentence_in_lower_case() {
+    quiet("Det tar maks. to timer.", nb());
+    quiet("Han kom tidl. i dag.", nb());
+}
+
+#[test]
+fn round_six_false_positives_stay_quiet() {
+    for text in [
+        "Det krever respekt for og forståelse av andre.",
+        "Vi gir råd for og støtte til familier.",
+        "Vi vil ha bla bla bla.",
+        "Vi spiser på Wendy's.",
+        "Det er ingen om og men.",
+    ] {
+        assert!(aa_og(text, nb()).is_empty(), "{text}");
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn round_seven_false_positives_stay_quiet() {
+    for text in [
+        "Det var greit og så gikk vi hjem.",
+        "Vi viser respekt for og tro på andre.",
+        "Det var veldig veldig fint.",
+        "Mannen han han snakket med var syk.",
+        "Han fikk livslange men etter ulykken.",
+        "Han fikk psykiske men.",
+    ] {
+        assert!(aa_og(text, nb()).is_empty(), "{text}: {:?}", aa_og(text, nb()));
+        quiet(text, nb());
+    }
+    assert!(fixes("Han kom men ble ikke lenge.", nb(), "kom", "kom,"));
+}
+
+#[test]
+fn round_eight_false_positives_stay_quiet() {
+    for text in [
+        "Etter mye om og men ble vi enige.",
+        "Hipp hipp hurra for deg!",
+        "Den som vil vil klare det.",
+        "Prisen er 1000 kr inkl. mva. og frakt.",
+        "Vi feiret St. Patrick's Day og Valentine's Day.",
+        "Alle ler, til og med de, hver gang.",
+        "Det er forøvrig greit, og forsåvidt også tilogmed fint.",
+    ] {
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn round_nine_false_positives_stay_quiet() {
+    for text in [
+        "Folk som har det har det bra.",
+        "Den som kan det kan det.",
+        "Det som var var godt.",
+        "Hr. og fru Hansen kom.",
+        "Hun var ikke bare snill men også klok.",
+    ] {
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn round_ten_false_positives_stay_quiet() {
+    for text in [
+        "Hun snudde seg. – Kommer du? lurte hun.",
+        "Han kom inn. – Hva skjer? sier han.",
+        "Hans ønsker og vilje ble ignorert.",
+        "Det han gjorde gjorde meg sint.",
+        "Det jeg har har jeg fått av mor.",
+        "Slik vi har det har vi det bra.",
+        "Leiligheten ligger i 2. etg. og har balkong.",
+        "Vi tok 5 ml. av væsken.",
+    ] {
+        quiet(text, nb());
+        assert!(aa_og(text, nb()).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn a_verb_ending_a_relative_clause_may_repeat() {
+    for text in [
+        "Barna som leker leker ute.",
+        "Alle som vet vet det.",
+        "Det hun sa sa meg ingenting.",
+        "Det Ola gjorde gjorde meg sint.",
+        "Han kom mao. at han var syk.",
+    ] {
+        quiet(text, nb());
+    }
+    assert!(fixes("Jeg tror tror det.", nb(), "tror tror", "tror"));
+}
+
+#[test]
+fn a_verb_with_an_agent_noun_homograph_is_no_head_noun() {
+    assert!(agreement("Et dyr vandrer i skogen.", nb()).is_empty(), "{:?}", agreement("Et dyr vandrer i skogen.", nb()));
+}
+
+#[test]
+fn et_al_and_vs_continue_a_sentence_in_lower_case() {
+    quiet("Hansen et al. viste at dette stemmer.", nb());
+    quiet("Vi diskuterte fotball vs. håndball.", nb());
+}
+
+#[test]
+fn a_sad_emoticon_is_no_parenthesis() {
+    quiet("Vi tapte :( Men det gikk bra.", nb());
+    assert!(fixes("Se ( dette) her.", nb(), "( ", "("));
+}
+
+#[test]
+fn round_fifteen_false_positives_stay_quiet() {
+    for text in ["I vår åpner butikken.", "Et dyr døde i skogen."] {
+        assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
+    }
+    for text in ["Møtet er ons. kl. 12 i dag.", "Firmaet har org. nr. 999 888 777.", "Treningen er tirs. og tors."] {
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn a_participle_in_t_is_no_definite_noun_before_a_possessive() {
+    for text in ["Jeg har allerede kjøpt min.", "Har du kjøpt din?"] {
+        assert!(agreement(text, nb()).is_empty(), "{text}: {:?}", agreement(text, nb()));
+    }
+    quiet("Okei okei, jeg kommer.", nb());
+}
+
+#[test]
+fn an_omitted_at_leaves_er_and_var_alone() {
+    for text in ["Problemet er det er for dyrt.", "Poenget var det var for sent.", "Men men, sånn er livet."] {
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn round_eighteen_false_positives_stay_quiet() {
+    for text in ["Hytta ligger 800 moh. og har fin utsikt.", "Hun er kst. direktør og leder avdelingen."] {
+        quiet(text, nb());
+    }
+    let found = check_in("Åpent Mandag - Fredag 8-16.", nb(), false);
+    assert!(found.iter().all(|i| i.start != 17), "{found:?}");
+}
+
+#[test]
+fn round_nineteen_false_positives_stay_quiet() {
+    assert!(aa_og("Hun glemte møte i går.", nb()).is_empty(), "{:?}", aa_og("Hun glemte møte i går.", nb()));
+    quiet("«Vi går.» sa han.", nb());
+}
+
+#[test]
+fn som_som_regel_is_no_repeat() {
+    quiet("Han er den som som regel vinner.", nb());
 }

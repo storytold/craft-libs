@@ -42,6 +42,10 @@ const ANGLICISMS: &[(&str, &str)] =
 fn anglicisms(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
     for (a, b) in ws {
         let Some(w) = text.get(*a..*b) else { continue };
+        // `email@example.org`: a word inside an address is part of it.
+        if crate::enclosing_token(text, *a, *b).2 {
+            continue;
+        }
         let lower = w.to_lowercase();
         let Some((_, fixed)) = ANGLICISMS.iter().find(|(wrong, _)| *wrong == lower) else { continue };
         let fixed = same_case(w, fixed);
@@ -100,7 +104,7 @@ mod tests {
     #[test]
     fn style_issues_are_never_in_the_grammar_or_text_checks() {
         let text = "Send meg en email i dag.";
-        assert!(super::super::grammar::check_in(text, nb()).iter().all(|i| i.kind != IssueKind::Style));
+        assert!(super::super::grammar::check_in(text, nb(), true).iter().all(|i| i.kind != IssueKind::Style));
         assert!(crate::check_text(text, &[(0..text.len(), nb())]).iter().all(|i| i.kind != IssueKind::Style));
         assert!(crate::check_style_in(text, nb()).iter().any(|i| i.kind == IssueKind::Style));
     }

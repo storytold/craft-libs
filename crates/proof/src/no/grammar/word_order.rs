@@ -4,7 +4,8 @@
 //! sentence was reworded (`I dag har jeg har vært der` → `I dag har jeg vært der`, `Han sa han
 //! skulle han komme` → `Han sa han skulle komme`). A real second use of the same auxiliary right
 //! after its subject pronoun (`vil du vil det?`, "do you really want that") doesn't happen in
-//! Norwegian, so this needs no further guard to stay quiet.
+//! Norwegian. A cleft (`hva det er du er redd for`) does keep both, so `er`/`var` right after
+//! `det` or `den` stays quiet; other auxiliaries there are still the slip (`det har jeg har gjort`).
 
 use super::{Variety, issue, say};
 use crate::Issue;
@@ -23,7 +24,7 @@ const SUBJECT_PRONOUNS: &[&str] = &["jeg", "eg", "du", "han", "hun", "ho", "den"
 
 /// The same auxiliary twice around its subject pronoun (`har jeg har`, `skulle han skulle`).
 fn doubled_auxiliary(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
-    for t in ws.windows(3) {
+    for (k, t) in ws.windows(3).enumerate() {
         let [(a0, b0), (a1, b1), (a2, b2)] = t else { continue };
         let (Some(w0), Some(g0), Some(w1), Some(g1), Some(w2)) =
             (text.get(*a0..*b0), text.get(*b0..*a1), text.get(*a1..*b1), text.get(*b1..*a2), text.get(*a2..*b2))
@@ -35,6 +36,31 @@ fn doubled_auxiliary(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
             continue;
         }
         if !SUBJECT_PRONOUNS.contains(&w1.to_lowercase().as_str()) {
+            continue;
+        }
+        // A cleft keeps both (`hva det er du er redd for`): the first verb belongs to `det er`.
+        let before = k.checked_sub(1).and_then(|p| ws.get(p)).and_then(|(s, e)| text.get(*s..*e));
+        if matches!(lower0.as_str(), "er" | "var") && before.is_some_and(|b| matches!(b.to_lowercase().as_str(), "det" | "den")) {
+            continue;
+        }
+        // `Problemet er det er for dyrt`: with `at` left out, a noun before `er`/`var` is the
+        // subject of the whole clause, and the second verb is the clause's own.
+        if matches!(lower0.as_str(), "er" | "var")
+            && before.is_some_and(|b| {
+                b.chars().count() > 3
+                    && !matches!(
+                        b.to_lowercase().as_str(),
+                        "hvor" | "hvem" | "hvorfor" | "når" | "ikke" | "alltid" | "aldri" | "ofte" | "også" | "bare"
+                    )
+            })
+        {
+            continue;
+        }
+        // `Folk som har det har det bra`: after `som` the first verb ends a relative clause, and
+        // `det` is its object.
+        if before
+            .is_some_and(|b| b.eq_ignore_ascii_case("som") || (matches!(w1, "det" | "den") && SUBJECT_PRONOUNS.contains(&b.to_lowercase().as_str())))
+        {
             continue;
         }
         let message = say(v, &format!("«{w0}» gjentatt: «{w0} {w1}»"), &format!("«{w0}» gjenteke: «{w0} {w1}»"));

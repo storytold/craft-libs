@@ -4,7 +4,7 @@
 //!
 //! - **Days, months and currencies in lower case** mid-sentence (`på Mandag` → `på mandag`,
 //!   `i Januar`, `200 Kroner`). Never at the start of a sentence, a quotation or a heading, and
-//!   never in capitals. Words that are also names (`Mai`, `August`, `Mars`) only after a number
+//!   never in capitals. Words that are also names (`Mai`, `August`, `Mars`, `Juni`, `Juli`) only after a number
 //!   (`3. Mai`); currencies only after a number (`Euro 2024` is a name).
 //! - **Day of the month with a period** (`17 mai` → `17. mai`).
 //! - **Fixed expressions written apart** (`idag` → `i dag`, `påny` → `på ny`, `etterhvert` →
@@ -98,8 +98,8 @@ const WEEKDAY_ENDINGS: &[&str] = &["", "en", "er", "ene", "s", "ens", "ar", "ane
 
 const MONTHS: &[&str] = &["januar", "februar", "mars", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "desember"];
 
-/// Months that are also names (`Mai`, `August`) or a planet (`Mars`).
-const NAME_MONTHS: &[&str] = &["mai", "august", "mars"];
+/// Months that are also names (`Mai`, `August`, `Juni`, `Juli`) or a planet (`Mars`).
+const NAME_MONTHS: &[&str] = &["mai", "august", "mars", "juni", "juli"];
 
 const CURRENCIES: &[&str] = &["krone", "kroner", "kronen", "kronene", "dollar", "dollaren", "dollarene", "euro", "euroen", "pund", "pundet"];
 
@@ -127,8 +127,16 @@ fn lower_case_names(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
         let Some(prev) = k.checked_sub(1).and_then(|p| ws.get(p)) else { continue };
         let Some(gap) = text.get(prev.1..*a) else { continue };
         // `3. Mai`, `200 Kroner`: after a number, a period ends the date, not a sentence.
-        let after_number = text.get(prev.0..prev.1).is_some_and(is_number) && matches!(gap.trim_start_matches('.'), " " | "\u{A0}");
-        if gap.is_empty() || (!after_number && may_start_sentence(gap)) {
+        // Before a period the number must be a day (`3. Mai`); a year there ends a sentence
+        // (`i 2024. Januar var kald`).
+        let number = text.get(prev.0..prev.1).filter(|n| is_number(n));
+        let after_number = number.is_some_and(|n| match gap {
+            " " | "\u{A0}" => true,
+            ". " | ".\u{A0}" => n.len() <= 2 && n.parse::<u8>().is_ok_and(|d| (1..=31).contains(&d)),
+            _ => false,
+        });
+        // `Mandag - Fredag`: a spaced hyphen is a range or a dash, like the en dash.
+        if gap.is_empty() || gap.trim() == "-" || (!after_number && may_start_sentence(gap)) {
             continue;
         }
         let lower = w.to_lowercase();
@@ -159,7 +167,7 @@ fn dates(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &m
             continue;
         }
         let message = say(v, "Punktum etter dagen i en dato", "Punktum etter dagen i ein dato");
-        out.push(issue(*a0, *b1, message, vec![format!("{day}. {month}")], lang));
+        out.push(issue(*a0, *b1, message, vec![format!("{day}.{gap}{month}")], lang));
     }
 }
 
@@ -174,29 +182,41 @@ const WRITE_APART: &[(&str, &str)] = &[
     ("ifjor", "i fjor"),
     ("igang", "i gang"),
     ("istand", "i stand"),
-    ("istykker", "i stykker"),
     ("iorden", "i orden"),
     ("itide", "i tide"),
     ("iløpet", "i løpet"),
     ("iforhold", "i forhold"),
-    ("imellomtiden", "i mellomtiden"),
-    ("ihvertfall", "i hvert fall"),
     ("iallefall", "i alle fall"),
     ("påny", "på ny"),
-    ("påforhånd", "på forhånd"),
     ("tilslutt", "til slutt"),
     ("tilsist", "til sist"),
-    ("tilogmed", "til og med"),
-    ("forsåvidt", "for så vidt"),
-    ("forøvrig", "for øvrig"),
-    ("avgårde", "av gårde"),
     ("avsted", "av sted"),
-    ("utifra", "ut fra"),
 ];
 
 /// [`WRITE_APART`] entries of one variety only.
-const WRITE_APART_NB: &[(&str, &str)] = &[("imorgen", "i morgen"), ("etterhvert", "etter hvert")];
-const WRITE_APART_NN: &[(&str, &str)] = &[("imorgon", "i morgon"), ("etterkvart", "etter kvart"), ("etterhvert", "etter kvart")];
+const WRITE_APART_NB: &[(&str, &str)] = &[
+    ("imorgen", "i morgen"),
+    ("etterhvert", "etter hvert"),
+    ("ihvertfall", "i hvert fall"),
+    ("påforhånd", "på forhånd"),
+    ("avgårde", "av gårde"),
+    ("utifra", "ut fra"),
+    ("imellomtiden", "i mellomtiden"),
+    ("istykker", "i stykker"),
+];
+const WRITE_APART_NN: &[(&str, &str)] = &[
+    ("imorgon", "i morgon"),
+    ("etterkvart", "etter kvart"),
+    ("etterhvert", "etter kvart"),
+    ("ikvartfall", "i kvart fall"),
+    ("ihvertfall", "i kvart fall"),
+    ("påførehand", "på førehand"),
+    ("påforhånd", "på førehand"),
+    ("avgarde", "av garde"),
+    ("avgårde", "av garde"),
+    ("utifrå", "ut frå"),
+    ("utifra", "ut frå"),
+];
 
 /// Two words that are one: `i mot` is always `imot`.
 const WRITE_TOGETHER: &[(&str, &str, &str)] = &[
@@ -242,7 +262,7 @@ fn fixed_expressions(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
 }
 
 /// Abbreviations written with spaces or extra periods, and their standard form, in both
-/// varieties unless marked. Compared ignoring ASCII case.
+/// varieties unless marked. Compared ignoring the case of the first letter only.
 const ABBREVIATION_FORMS: &[(&str, &str)] = &[
     ("m. m.", "m.m."),
     ("o. l.", "o.l."),
@@ -277,7 +297,8 @@ fn abbreviations(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang,
         for (wrong, fixed) in ABBREVIATION_FORMS.iter().chain(own) {
             let Some(found) = text.get(i..i + wrong.len()) else { continue };
             let ends = text.get(i + wrong.len()..).and_then(|t| t.chars().next()).is_none_or(|n| !n.is_alphanumeric());
-            if found.eq_ignore_ascii_case(wrong) && ends {
+            // Lower case, or a capital first letter only: `E. L. James` is a name's initials.
+            if found.eq_ignore_ascii_case(wrong) && !found.chars().skip(1).any(|c| c.is_ascii_uppercase()) && ends {
                 let fixed = same_case(found, fixed);
                 let message = say(v, &format!("Forkortelsen skrives «{fixed}»"), &format!("Forkortinga skrivast «{fixed}»"));
                 out.push(issue(i, i + wrong.len(), message, vec![fixed], lang));
@@ -305,8 +326,12 @@ fn abbreviations(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang,
 const CONTRACTIONS: &[&str] = &["it", "let", "that", "what", "he", "she", "there", "here", "who", "where", "how", "one"];
 
 /// `Ola's` → `Olas`; `Hans's` → `Hans'`.
+/// English-style names that keep the apostrophe (`Wendy's`).
+const ENGLISH_BRANDS: &[&str] =
+    &["wendy", "domino", "levi", "kellogg", "women", "men", "children", "people", "mcdonald", "denny", "hardee", "arby", "carl", "sbarro", "trader"];
+
 fn genitive_apostrophes(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
-    for (a, b) in ws {
+    for (i, (a, b)) in ws.iter().enumerate() {
         let Some(w) = text.get(*a..*b) else { continue };
         let Some(stem) = w.strip_suffix("'s").or_else(|| w.strip_suffix("’s")) else { continue };
         let apostrophe = if w.ends_with("’s") { "’" } else { "'" };
@@ -314,7 +339,12 @@ fn genitive_apostrophes(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
             continue;
         }
         // Capitals only (`NRK's`), an inner capital (`McDonald's`), an English contraction.
-        if stem.chars().skip(1).any(char::is_uppercase) || CONTRACTIONS.contains(&stem.to_lowercase().as_str()) {
+        if stem.chars().skip(1).any(char::is_uppercase)
+            || CONTRACTIONS.contains(&stem.to_lowercase().as_str())
+            || ENGLISH_BRANDS.contains(&stem.to_lowercase().as_str())
+            // `Patrick's Day`, `Valentine's Day`: an English name with a capitalized noun after it.
+            || ws.get(i + 1).and_then(|(c, _)| text.get(*c..)).and_then(|t| t.chars().next()).is_some_and(char::is_uppercase)
+        {
             continue;
         }
         let (fixed, message) = if stem.ends_with(['s', 'x', 'z']) {
@@ -338,12 +368,38 @@ fn genitive_apostrophes(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
 /// the end of the first clause, not one of these.
 const BEFORE_NOUN_MEN: &[&str] = &["et", "eit", "noe", "noko", "det", "slikt", "sånt", "varig", "stort", "mitt", "sitt", "ditt", "hvilket", "kva"];
 
+/// Words that make `men` the noun only when it ends the phrase (`uten varige men.`, `ingen men av
+/// det`): before a clause they end the first one (`det var mange men få kom`). Prepositions count
+/// the same way ([`PREPOSITIONS`]: `han ble med men gikk`).
+const BEFORE_NOUN_MEN_AT_END: &[&str] = &["varige", "store", "alvorlige", "små", "ingen", "mange", "flere", "fleire", "eller", "og"];
+
 /// `men` (`but`) always takes a comma before it, unless it starts the sentence.
 fn comma_before_men(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
     for pair in ws.windows(2) {
         let [(a0, b0), (a1, b1)] = pair else { continue };
         let (Some(w0), Some(gap), Some(w1)) = (text.get(*a0..*b0), text.get(*b0..*a1), text.get(*a1..*b1)) else { continue };
-        if w1 != "men" || gap != " " || BEFORE_NOUN_MEN.contains(&w0.to_lowercase().as_str()) {
+        let lower0 = w0.to_lowercase();
+        if w1 != "men" || gap != " " || BEFORE_NOUN_MEN.contains(&lower0.as_str()) {
+            continue;
+        }
+        let after = text.get(*b1..).unwrap_or("").trim_start_matches(' ');
+        // `mye om og men`: the idiom has `og` between `om` and `men`.
+        if lower0 == "og" && text.get(..*a0).is_some_and(|t| t.trim_end().to_lowercase().ends_with(" om") || t.trim_end().eq_ignore_ascii_case("om"))
+        {
+            continue;
+        }
+        // `ikke bare snill men også klok`: `men også` joins parts of a phrase.
+        if after.starts_with("også ") || after.starts_with("òg ") || after.starts_with("også") && after.len() == "også".len() {
+            continue;
+        }
+        let ends = after.chars().next().is_none_or(|c| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | '»' | '”' | '"'));
+        // A conjunction `men` starts a clause, so `men` right before the end of the phrase is the
+        // noun (`livslange men.`, `psykiske men etter ulykken`).
+        if ends {
+            continue;
+        }
+        let phrase_ends = after.starts_with("av ") || after.starts_with("etter ");
+        if phrase_ends && (BEFORE_NOUN_MEN_AT_END.contains(&lower0.as_str()) || PREPOSITIONS.contains(&lower0.as_str()) || lower0.ends_with('e')) {
             continue;
         }
         let message = say(v, "Komma foran «men»", "Komma framfor «men»");
@@ -362,8 +418,9 @@ const PREPOSITIONS: &[&str] = &[
 const OBJECT_FORMS: &[(&str, &str)] = &[("jeg", "meg"), ("du", "deg"), ("hun", "henne"), ("vi", "oss"), ("de", "dem")];
 
 /// Nynorsk subject pronouns and their object form (`han`, `det` and `dei` are the same pronoun
-/// both ways, so they take no entry here).
-const OBJECT_FORMS_NN: &[(&str, &str)] = &[("eg", "meg"), ("du", "deg"), ("ho", "henne"), ("vi", "oss"), ("me", "oss"), ("de", "dykk")];
+/// both ways, so they take no entry here, and neither does `ho`, which Nynorsk also writes as the
+/// object, `ho`/`henne`).
+const OBJECT_FORMS_NN: &[(&str, &str)] = &[("eg", "meg"), ("du", "deg"), ("vi", "oss"), ("me", "oss"), ("de", "dykk")];
 
 /// `med de.` → `med dem.`: the pronoun ends the phrase, so it can't be the subject of what follows.
 fn object_after_preposition(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
@@ -381,6 +438,10 @@ fn object_after_preposition(text: &str, ws: &[(usize, usize)], v: Variety, lang:
         let pronoun = if v == Variety::Bokmal && w1 == "De" { "de" } else { w1 };
         let Some((_, object)) = forms.iter().find(|(s, _)| *s == pronoun) else { continue };
         if gap != " " || !ends || !PREPOSITIONS.contains(&lower0.as_str()) || (lower0 == "på" && pronoun == "du") {
+            continue;
+        }
+        // `til og med de`: `med` belongs to the adverbial, and the pronoun keeps its own role.
+        if lower0 == "med" && text.get(..*a0).is_some_and(|t| t.trim_end().to_lowercase().ends_with("til og")) {
             continue;
         }
         let fixed = same_case(w1, object);
@@ -806,6 +867,51 @@ const PHRASE_ADJECTIVES: &[&str] = &[
 /// a listed compound (`lesebok`, `spisebord`) is no reason to join.
 const BEFORE_INFINITIVE: &[&str] = &["å", "kan", "kunne", "skal", "skulle", "vil", "ville", "må", "måtte", "bør", "burde", "får", "la", "lot", "lar"];
 
+/// Is `w` (before a noun) an adjective, by the inflected forms `d` knows: its plural `-e` after
+/// an article (`en kjent mann`, `kjente`), a neuter `-t` of an adjective with a plural (`varmt
+/// vann`, `varm`, `varme`), or a common adjective (`frisk luft`)? A noun's `-e` form is often a
+/// word too (`fiske`), so the plain `-e` test needs the article.
+fn is_inflected_adjective(w: &str, prev: Option<&str>, d: &AffixDict) -> bool {
+    let after_article = prev.is_some_and(|p| matches!(p, "en" | "ei" | "et" | "ein" | "eit"));
+    (after_article && d.check(&format!("{w}e")))
+        || w.strip_suffix('t').is_some_and(|b| b.chars().count() >= 3 && d.check(b) && d.check(&format!("{b}e")))
+        || COMMON_ADJECTIVES.contains(&w)
+}
+
+/// Common adjectives that often stand before a noun the dictionary also lists in a compound
+/// (`frisk luft`, `friskluft`).
+const COMMON_ADJECTIVES: &[&str] = &["frisk", "varm", "kald", "ren", "rein", "fersk", "tørr", "våt", "søt", "sur"];
+
+/// Subject pronouns and adverbs that may stand between a modal and its infinitive (`skal vi gå`,
+/// `må aldri drikke`).
+const BETWEEN_MODAL_AND_INFINITIVE: &[&str] = &[
+    "jeg", "eg", "du", "han", "hun", "ho", "vi", "me", "dere", "de", "dei", "man", "den", "det", "ikke", "ikkje", "aldri", "gjerne", "også", "òg",
+    "alltid", "ofte", "bare", "berre", "nok", "vel", "kanskje", "heller", "snart",
+];
+
+/// Is the word at `k` an infinitive after `å` or a modal (`kan lese bok`), up to two pronouns or
+/// adverbs back (`skal vi gå tur`, `må aldri drikke vann`)? Words joined by single spaces only.
+fn infinitive_follows_modal(text: &str, ws: &[(usize, usize)], k: usize) -> bool {
+    let mut i = k;
+    for _ in 0..3 {
+        let Some(p) = i.checked_sub(1) else { return false };
+        let (Some(&(ps, pe)), Some(&(cs, _))) = (ws.get(p), ws.get(i)) else { return false };
+        let (Some(word), Some(gap)) = (text.get(ps..pe), text.get(pe..cs)) else { return false };
+        if gap != " " {
+            return false;
+        }
+        let lower = word.to_lowercase();
+        if BEFORE_INFINITIVE.contains(&lower.as_str()) {
+            return true;
+        }
+        if !BETWEEN_MODAL_AND_INFINITIVE.contains(&lower.as_str()) {
+            return false;
+        }
+        i = p;
+    }
+    false
+}
+
 /// `fot ball` → `fotball`: two words that the dictionary lists as one.
 fn split_compounds(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &AffixDict, out: &mut Vec<Issue>) {
     if d.is_empty() {
@@ -829,8 +935,11 @@ fn split_compounds(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLan
         if FUNCTION_WORDS.contains(&lower0.as_str())
             || FUNCTION_WORDS.contains(&w1)
             || PHRASE_ADJECTIVES.contains(&lower0.as_str())
-            || prev.as_deref().is_some_and(|p| BEFORE_INFINITIVE.contains(&p) && gap_before == Some(" "))
+            || infinitive_follows_modal(text, ws, k)
+            || is_inflected_adjective(&lower0, prev.as_deref(), d)
         {
+            // The last: after an article a word with an inflected `-e` form is an adjective
+            // (`en kjent mann`, not `kjentmann`).
             continue;
         }
         // A first part that is no word alone (`barne`) needs some length to be a part at all.
@@ -854,7 +963,9 @@ fn spaces(text: &str, v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
         let rest = text.get(i + c.len_utf8()..).unwrap_or("");
         let mut it = rest.chars();
         let next = it.next();
-        if c == '(' && next == Some(' ') {
+        // `:(` is a sad face, not an opening parenthesis.
+        let emoticon = text.get(..i).is_some_and(|t| t.ends_with([':', ';', '-']));
+        if c == '(' && next == Some(' ') && !emoticon {
             out.push(issue(i, i + 2, say(v, "Mellomrom etter parentes", "Mellomrom etter parentes"), vec!["(".into()], lang));
             continue;
         }
@@ -894,7 +1005,8 @@ fn spaces(text: &str, v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
 /// den gjelder`, `der der`).
 const ALLOWED_REPEATS: &[&str] = &[
     "ja", "nei", "jo", "så", "nå", "no", "ha", "he", "hei", "hå", "tja", "vel", "fort", "mer", "meir", "langt", "det", "den", "de", "dei", "der",
-    "da",
+    "da", "bla", "stopp", "hallo", "hurra", "veldig", "mange", "lenge", "han", "hun", "vi", "du", "jeg", "eg", "me", "hipp", "takk", "ok", "okei",
+    "oi", "bra", "greit", "men", "fy", "hopp", "joda", "bye", "som",
 ];
 
 fn repeated_words(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
@@ -902,11 +1014,21 @@ fn repeated_words(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang
         let [(a0, b0), (a1, b1)] = pair else { continue };
         let (Some(w0), Some(w1), Some(gap)) = (text.get(*a0..*b0), text.get(*a1..*b1), text.get(*b0..*a1)) else { continue };
         let lower = w0.to_lowercase();
+        // A line break between the words is a new line (a label and its value), not a typo.
         if !gap.is_empty()
             && gap.chars().all(char::is_whitespace)
+            && !gap.contains(['\n', '\r', '\u{b}', '\u{c}', '\u{2028}', '\u{2029}'])
             && w0.chars().all(char::is_alphabetic)
             && lower == w1.to_lowercase()
             && !ALLOWED_REPEATS.contains(&lower.as_str())
+            // `Barna som leker leker ute`, `Det hun sa sa meg ingenting`: the verb that ends a
+            // relative clause, after `som` or after `det`/`alt`/... and the clause's subject.
+            && !text.get(..*a0).is_some_and(|t| {
+                let mut back = t.split_whitespace().rev().map(str::to_lowercase);
+                let (p1, p2) = (back.next(), back.next());
+                p1.as_deref() == Some("som")
+                    || p2.as_deref().is_some_and(|p| matches!(p, "det" | "den" | "alt" | "alle" | "hva" | "slik" | "noe" | "noko" | "som"))
+            })
             // `Bora Bora`: a capitalized second word is a name.
             && !w1.chars().next().is_some_and(char::is_uppercase)
         {
@@ -928,6 +1050,48 @@ const ABBREVIATIONS: &[&str] = &[
     "pga",
     "jf",
     "jfr",
+    "iflg",
+    "ift",
+    "mtp",
+    "flg",
+    "moh",
+    "mob",
+    "komm",
+    "ps",
+    "man",
+    "tirs",
+    "ons",
+    "tors",
+    "fre",
+    "lør",
+    "søn",
+    "org",
+    "ass",
+    "fakt",
+    "al",
+    "vs",
+    "mao",
+    "obs",
+    "adr",
+    "etg",
+    "ml",
+    "dl",
+    "cl",
+    "kvm",
+    "mm",
+    "cm",
+    "hr",
+    "frk",
+    "mva",
+    "pt",
+    "mar",
+    "apr",
+    "jun",
+    "jul",
+    "maks",
+    "tidl",
+    "omkr",
+    "pst",
     "evt",
     "ev",
     "iht",
@@ -1004,6 +1168,20 @@ const ABBREVIATIONS: &[&str] = &[
 /// spurte hun`).
 const SPEECH_VERBS: &[&str] = &[
     "sa",
+    "sier",
+    "seier",
+    "spør",
+    "roper",
+    "ropar",
+    "lurte",
+    "mente",
+    "undret",
+    "ba",
+    "smilte",
+    "påpekte",
+    "forklarte",
+    "gråt",
+    "ler",
     "spurte",
     "svarte",
     "ropte",
@@ -1030,6 +1208,8 @@ fn abbreviation_or_number(prev: &str) -> bool {
         || prev.chars().any(|c| c.is_ascii_digit())
         || prev.chars().all(|c| matches!(c, 'I' | 'V' | 'X' | 'L' | 'C' | 'D' | 'M'))
         || ABBREVIATIONS.contains(&prev.to_lowercase().as_str())
+        // A short word with no vowel (`kst`, `stv`, `mnd`) is an abbreviation.
+        || (prev.chars().count() <= 4 && prev.chars().all(char::is_lowercase) && !prev.chars().any(|c| "aeiouyæøå".contains(c)))
 }
 
 /// Does `gap`, between `prev` and `next`, end a sentence? A `.` `!` or `?` then a space, not an
@@ -1045,6 +1225,10 @@ fn ends_sentence(gap: &str, prev: &str, next: &str, dialogue: bool) -> bool {
     if end == '.' && abbreviation_or_number(prev) {
         return false;
     }
+    // `«Vi går.» sa han`: a period inside the quote before a speech verb is the quote's end.
+    if end == '.' && SPEECH_VERBS.contains(&next) && t.trim_start_matches('.').starts_with(closing) {
+        return false;
+    }
     let exclamation = end != '.';
     if exclamation && (dialogue || SPEECH_VERBS.contains(&next)) {
         return false;
@@ -1057,14 +1241,30 @@ fn ends_sentence(gap: &str, prev: &str, next: &str, dialogue: bool) -> bool {
     rest.starts_with(char::is_whitespace) && rest.chars().all(|c| c.is_whitespace() || matches!(c, '"' | '“' | '«' | '(' | '[' | '—' | '–'))
 }
 
-fn sentence_capitals(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
+fn sentence_capitals(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, capital_first: bool, out: &mut Vec<Issue>) {
+    // The text's first word starts a sentence, unless the caller says it doesn't (a list item).
+    // A word with a capital inside (`iPhone`, `eBay`) is a name written that way.
+    if capital_first
+        && let Some(&(a, b)) = ws.first()
+        && let (Some(before), Some(w)) = (text.get(..a), text.get(a..b))
+        && before.chars().all(|c| c.is_whitespace() || matches!(c, '"' | '“' | '«' | '(' | '['))
+        && w.chars().all(|c| c.is_alphabetic() || matches!(c, '\'' | '’' | '-'))
+        && w.chars().next().is_some_and(char::is_lowercase)
+        && !w.chars().skip(1).any(char::is_uppercase)
+        // `www.nrk.no`, `e-post@firma.no`: an address keeps its case.
+        && !crate::enclosing_token(text, a, b).2
+    {
+        let message = say(v, "Stor forbokstav i starten av setningen", "Stor forbokstav i starten av setninga");
+        out.push(issue(a, b, message, vec![capitalized(w)], lang));
+    }
     let dialogue = text.trim_start().starts_with(['—', '–', '-']);
     for pair in ws.windows(2) {
         let [(a0, b0), (a1, b1)] = pair else { continue };
         let (Some(prev), Some(gap), Some(w)) = (text.get(*a0..*b0), text.get(*b0..*a1), text.get(*a1..*b1)) else { continue };
         let word_like = w.chars().all(|c| c.is_alphabetic() || matches!(c, '\'' | '’' | '-'));
         // `www.nrk.no`, `e-post@firma.no`: no space after the period, so never a sentence end.
-        if word_like && w.chars().next().is_some_and(char::is_lowercase) && ends_sentence(gap, prev, w, dialogue) {
+        let inner_capital = w.chars().skip(1).any(char::is_uppercase);
+        if word_like && !inner_capital && w.chars().next().is_some_and(char::is_lowercase) && ends_sentence(gap, prev, w, dialogue) {
             let message = say(v, "Stor forbokstav i starten av setningen", "Stor forbokstav i starten av setninga");
             out.push(issue(*a1, *b1, message, vec![capitalized(w)], lang));
         }
@@ -1073,14 +1273,14 @@ fn sentence_capitals(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
 
 /// Grammar issues in a paragraph of Norwegian text (`nb` or `nn` locale), in order; none for any
 /// other language. Every issue carries `lang`.
-pub fn check_in(text: &str, lang: ProofLang) -> Vec<Issue> {
+pub fn check_in(text: &str, lang: ProofLang, capital_first: bool) -> Vec<Issue> {
     let Some(locale) = lang.pack_locale().filter(|_| super::variety(lang).is_some()) else { return Vec::new() };
-    check_in_with(text, lang, &crate::pack_lang::dictionary(locale))
+    check_in_with(text, lang, &crate::pack_lang::dictionary(locale), capital_first)
 }
 
 /// [`check_in`] with the dictionary `d` for the rules that look words up (særskriving), instead
 /// of the installed pack's.
-pub fn check_in_with(text: &str, lang: ProofLang, d: &AffixDict) -> Vec<Issue> {
+pub fn check_in_with(text: &str, lang: ProofLang, d: &AffixDict, capital_first: bool) -> Vec<Issue> {
     let Some(v) = super::variety(lang) else { return Vec::new() };
     let ws = words(text);
     let mut out = Vec::new();
@@ -1097,7 +1297,7 @@ pub fn check_in_with(text: &str, lang: ProofLang, d: &AffixDict) -> Vec<Issue> {
     split_compounds(text, &ws, v, lang, d, &mut out);
     spaces(text, v, lang, &mut out);
     repeated_words(text, &ws, v, lang, &mut out);
-    sentence_capitals(text, &ws, v, lang, &mut out);
+    sentence_capitals(text, &ws, v, lang, capital_first, &mut out);
     out.sort_by_key(|i| (i.start, i.end));
     out
 }
