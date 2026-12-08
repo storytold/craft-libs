@@ -501,6 +501,13 @@ pub(crate) fn popup_or_modal_open(ctx: &Context) -> bool {
     with_pass(ctx, |pass| pass.last.iter().any(|entry| !entry.exiting && entry.rank.takes_keys()))
 }
 
+/// The popups and modals shown last frame by rank, leaving out the layers that take keys only for their focus scope (a
+/// floating panel).
+pub(crate) fn popup_layers(ctx: &Context) -> Vec<Id> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
+    with_pass(ctx, |pass| pass.last.iter().filter(|entry| !entry.exiting && entry.rank.takes_keys()).map(|entry| entry.id).collect())
+}
+
 /// The popups and modals of the running viewport shown last frame: whether a modal is among them, and the screen rect of
 /// each popup.
 pub(crate) fn popups_and_modal(ctx: &Context) -> (bool, Vec<Rect>) {

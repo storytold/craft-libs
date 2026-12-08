@@ -71,8 +71,9 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let plain_stop = !modal
         && !ctx.text_edit_focused()
         && target.as_ref().is_some_and(|rec| !rec.stop.text && !matches!(rec.stop.keys.owner, OwnerClass::Text | OwnerClass::Recorder));
-    // A menu or popup that takes keys, with the focus inside it, keeps its Space: its row's activation, wherever the pointer rests.
-    let in_key_layer = || overlay::top(ctx).is_some_and(|layer| focus::focus_in_layer(ctx, layer) == Some(true));
+    // A menu or popup, with the focus inside it, keeps its Space: its row's activation, wherever the pointer rests. A
+    // floating panel takes keys by its focus scope only, and its controls are no popup's rows.
+    let in_key_layer = || overlay::popup_layers(ctx).into_iter().any(|layer| focus::focus_in_layer(ctx, layer) == Some(true));
     let over_canvas = plain_stop
         && !in_key_layer()
         && target.as_ref().is_some_and(|rec| !rec.stop.keys.chrome_key && !focus::is_canvas_member(ctx, rec))
@@ -86,18 +87,39 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             })
         });
     let fresh_space = |press: &Press| press.key == Key::Space && press.mods.is_none() && !press.repeat;
-    // Whether a repeat's hold fired a command. Its press is the latest fresh press of its key before it in this batch:
-    // a fresh canvas Space fires its command only after the routing, so its repeats follow it as they would once the
-    // board holds the key, and any other fresh press fires none. With no such press the hold began earlier: the board's
-    // record answers, unless a release of the key before the repeat in this batch ended that hold, which the board has
-    // not read yet either.
+    // Whether the Space held down from an earlier pass began as the canvas's, and whether the one held down at the end of
+    // this batch does: a fresh Space sets it by where it began, a release of the key ends it.
+    let earlier_canvas_space = current(ctx, |stage| {
+        let before = stage.canvas_space_down;
+        let mut events: Vec<(usize, bool)> = batch
+            .presses
+            .iter()
+            .filter(|press| fresh_space(press))
+            .map(|press| (press.place, over_canvas))
+            .chain(batch.releases.iter().filter(|up| up.key == Key::Space).map(|up| (up.place, false)))
+            .collect();
+        events.sort_by_key(|(place, _)| *place);
+        if let Some((_, now)) = events.last() {
+            stage.canvas_space_down = *now;
+        }
+        before
+    });
+    // Whether a repeat's hold fired a command, or began as the canvas's. Its press is the latest fresh press of its key
+    // before it in this batch: a fresh canvas Space fires its command only after the routing, so its repeats follow it as
+    // they would once the board holds the key, and any other fresh press fires none. With no such press the hold began
+    // earlier: the board's record answers, and so does the canvas's Space of an earlier pass that fired no command that
+    // holds the key (a plain command, a disabled one, a hold binding still waiting), unless a release of the key before
+    // the repeat in this batch ended that hold, which the board has not read yet either.
     let holds_command = |press: &Press| {
         press.repeat
             && press.release.is_some_and(|key| {
                 let begun = batch.presses.iter().rev().find(|earlier| !earlier.repeat && earlier.release == Some(key) && earlier.place < press.place);
                 match begun {
                     Some(earlier) => over_canvas && fresh_space(earlier),
-                    None => !batch.releases.iter().any(|up| up.key == key && up.place < press.place) && commands::board::holds_key(ctx, key),
+                    None => {
+                        !batch.releases.iter().any(|up| up.key == key && up.place < press.place)
+                            && (commands::board::holds_key(ctx, key) || (earlier_canvas_space && key == Key::Space))
+                    }
                 }
             })
     };

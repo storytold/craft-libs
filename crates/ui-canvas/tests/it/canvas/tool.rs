@@ -2229,6 +2229,62 @@ fn space_in_a_keyboard_opened_menu_activates_its_row_with_the_pointer_over_the_c
     assert!(rows.get() > 0, "Space runs the menu's highlighted row");
 }
 
+/// A control in a floating panel is no popup row: Space over the canvas holds the Hand while it has the focus.
+#[trial]
+fn space_over_the_canvas_holds_the_hand_while_a_floating_panels_control_has_the_focus() {
+    use craft_ui::contract::{ContainerProps, Mount, Overlay};
+    let (clicks, set) = (Rc::new(Cell::new(0)), Rc::new(RefCell::new(Momentary::new(NavigationOptions::default()))));
+    let (counted, shown_set) = (Rc::clone(&clicks), Rc::clone(&set));
+    let view = Cell::new(None::<CanvasView>);
+    let log = Log::default();
+    let main = RefCell::new(Probe::new("main", &log));
+    let mut fixture = Fixture::new(move |ui| {
+        let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating()));
+        craft_ui_test_kit::body::Slab::new(props).label("Panel").id_salt("panel").show(ui, |ui, _| {
+            if Button::new("In the panel").show(ui).clicked() {
+                counted.set(counted.get() + 1);
+            }
+        });
+        let room = ui.max_rect();
+        let current = view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 4.0));
+        let mut reply = None;
+        let output = Canvas::new("Document").document(DOCUMENT).view(current).show_at(ui, room, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().momentary(&mut shown_set.borrow_mut()).run(ui, &pass, &mut *main.borrow_mut()));
+            }
+        });
+        let reply = reply.unwrap_or_default();
+        view.set(Some(reply.view.or(output.output.view).unwrap_or(current)));
+    });
+    fixture.settle();
+    fixture.frame(vec![key_press(Key::Tab, Modifiers::NONE)]).settle();
+    assert!(fixture.focused().is_some(), "Tab gives the panel's button the focus");
+    // The canvas fills the window under the panel: the pointer rests on it clear of the panel.
+    let at = fixture.by_role(Role::CANVAS)[0].rect.right_bottom() - Vec2::splat(20.0);
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE), craft_ui::testing::input::text(" ")]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space over the canvas holds the Hand");
+    assert_eq!(clicks.get(), 0, "the panel's button does not take the Space");
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+}
+
+/// A Space that began over the canvas fires no command that holds the key (the app's gate refuses the Hand): its repeats
+/// in later frames activate the focused control no more than a repeat in the press's own frame does.
+#[trial]
+fn repeats_of_a_canvas_space_that_fired_no_held_command_activate_no_control() {
+    let log = Log::default();
+    let (mut fixture, _, set, clicks) = canvas_beside_a_button(Probe::new("main", &log));
+    fixture.gate(CommandGate::new((), |_: &(), command| !matches!(MomentaryCommands::from_ref(command), Some(MomentaryCommands::Hand)))).settle();
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE), craft_ui::testing::input::text(" ")]).settle();
+    for _ in 0..4 {
+        fixture.frame(vec![craft_ui::testing::input::key_repeat(Key::Space, Modifiers::NONE), craft_ui::testing::input::text(" ")]).settle();
+    }
+    assert_eq!(set.borrow().held(), None, "the refused Hand does not start");
+    assert_eq!(clicks.get(), 0, "the repeats of a Space the canvas took activate no control");
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+}
+
 /// The fixture's command input with the Hand bound to H alone.
 fn hand_on_h() -> CommandInput {
     let mut overrides = Overrides::default();
