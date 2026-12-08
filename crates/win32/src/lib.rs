@@ -135,15 +135,35 @@ pub fn dpi_at(at: w::POINT) -> Option<u32> {
 }
 
 /// The DPI of `window`: its own where the system tells it (Windows 10 1607 and later), else that of the monitor the
-/// window is mostly on (Windows 8.1), as the window itself uses, else 96. 0 for an invalid window on Windows 10 1607
-/// and later, as `GetDpiForWindow` gives it. Use this instead of winsafe's `HWND::GetDpiForWindow`, a static import
-/// that keeps the exe from loading on Windows 8.1.
+/// window is mostly on (Windows 8.1), as the window itself uses, else the system DPI of its device context (Windows 7),
+/// else 96. 0 for an invalid window on Windows 10 1607 and later, as `GetDpiForWindow` gives it. Use this instead of
+/// winsafe's `HWND::GetDpiForWindow`, a static import that keeps the exe from loading before Windows 10 1607.
 pub fn window_dpi(window: &w::HWND) -> u32 {
     match *DPI_FOR_WINDOW {
         // SAFETY: the function only reads the handle, which the system validates (0 for an invalid window).
         Some(dpi_for_window) => unsafe { dpi_for_window(window.ptr()) },
-        None => monitor_dpi(window).unwrap_or(96),
+        None => monitor_dpi(window).or_else(|| system_dpi(window)).unwrap_or(96),
     }
+}
+
+/// The system DPI of `window`'s device context (`LOGPIXELSX`), all Windows 7 has. `None` when the window has no device
+/// context, as for a window that is gone.
+fn system_dpi(window: &w::HWND) -> Option<u32> {
+    use windows_sys::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, LOGPIXELSX, ReleaseDC};
+    let handle = window.ptr();
+    // SAFETY: GetDC takes the window handle by value and the system validates it; it returns null on failure.
+    let dc = unsafe { GetDC(handle) };
+    if dc.is_null() {
+        return None;
+    }
+    // SAFETY: `dc` is the live device context GetDC just returned for `handle`, released right after the read and
+    // used nowhere else.
+    let dpi = unsafe {
+        let dpi = GetDeviceCaps(dc, LOGPIXELSX);
+        ReleaseDC(handle, dc);
+        dpi
+    };
+    u32::try_from(dpi).ok().filter(|&dpi| dpi > 0)
 }
 
 /// The effective DPI of the monitor `window` is mostly on, where the system tells it (Windows 8.1 and later).
@@ -165,5 +185,11 @@ mod tests {
     #[test]
     fn a_monitor_tells_its_dpi() {
         assert!(monitor_dpi(&w::HWND::GetDesktopWindow()).is_some_and(|dpi| dpi > 0));
+    }
+
+    /// The Windows 7 fallback reads a real device context, so a wrong capability index shows.
+    #[test]
+    fn a_window_tells_its_system_dpi() {
+        assert!(system_dpi(&w::HWND::GetDesktopWindow()).is_some_and(|dpi| dpi > 0));
     }
 }
