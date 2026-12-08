@@ -48,7 +48,9 @@ struct Open {
 /// Finds the subpicture units of every subpicture stream in a program stream (a `.sub` file, or a
 /// DVD `.vob`), in stream order. Other streams are skipped, as is a packet whose PES header is
 /// malformed; bytes that are not a start code are skipped to the next one. A unit cut off by the
-/// end of the data, or by a new unit of its stream, is dropped with a warning.
+/// end of the data, or by a new unit of its stream, is dropped with a warning. A packet with a
+/// time stamp starts a new unit, except that one repeating the open unit's time stamp continues
+/// it unless its bytes start a unit.
 pub fn scan_sub(data: &[u8]) -> Result<(Vec<SubUnit>, Vec<String>)> {
     if data.len() > crate::MAX_INPUT {
         return Err(Error::TooLarge("subpicture file"));
@@ -140,10 +142,11 @@ fn collect(payload: &[u8], pts: Option<Tick>, position: u64, open: &mut [Option<
     }
     let stream = sub_id - SUBPICTURE_BASE;
     let Some(slot) = open.get_mut(usize::from(stream)) else { return };
-    // A packet with a new time stamp starts a new unit; one without continues the open one.
+    // A packet with a new time stamp starts a new unit; one without continues the open one, and so
+    // does one that repeats the open unit's time stamp, unless its bytes start a unit.
     if let Some(unit) = slot.as_ref()
         && pts.is_some()
-        && pts != unit.pts
+        && (pts != unit.pts || starts_unit(&unit.data, bytes))
     {
         warn(warnings, || format!("subpicture stream {stream}: the unit at byte {} is cut off", unit.position));
         *slot = None;
@@ -171,6 +174,21 @@ fn collect(payload: &[u8], pts: Option<Tick>, position: u64, open: &mut [Option<
             _ => {}
         }
     }
+}
+
+/// Whether a packet's `bytes` that repeat the time stamp of an open unit (`have`, still short of
+/// its size) start a new unit instead of continuing it. A unit's time stamp belongs in its first
+/// packet only (US 5,721,720), but some streams repeat it on the packets that continue the unit,
+/// so the time stamp alone does not tell. The bytes start a unit when they begin with a unit
+/// header (a control table offset of at least 4 and below the unit's size) and cannot continue
+/// the open unit: they run past its size, they are exactly the unit their header declares, or
+/// they repeat the open unit's own header.
+fn starts_unit(have: &[u8], bytes: &[u8]) -> bool {
+    let word = |b: &[u8], i: usize| b.get(i..i + 2).map(|w| usize::from(u16::from_be_bytes([w[0], w[1]])));
+    let (Some(size), Some(table), Some(open_size)) = (word(bytes, 0), word(bytes, 2), unit_size(have, &[])) else {
+        return false;
+    };
+    (4..size).contains(&table) && (bytes.len() > open_size.saturating_sub(have.len()) || bytes.len() == size || have.get(..4) == bytes.get(..4))
 }
 
 /// The size of the unit whose first bytes are `have` followed by `more`, once two bytes are known.

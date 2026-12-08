@@ -281,6 +281,34 @@ fn a_packet_with_the_forbidden_time_stamp_flags_does_not_continue_a_unit() {
 }
 
 #[test]
+fn a_repeated_time_stamp_continues_a_unit_unless_a_new_unit_starts() {
+    let pictures = &sample_pair().streams[0].pictures;
+    let (big, small) = (encode_spu(&pictures[1].spu).expect("encodes"), encode_spu(&pictures[0].spu).expect("encodes"));
+    let (written, _) = craft_captions::vobsub::write_sub(&[(0, ms(1000), &small)]).expect("writes");
+    // Packets of stream 0 after one pack header, every one with the same time stamp: the units
+    // read (by name) and the number of warnings.
+    let scan = |payloads: &[&[u8]]| {
+        let mut sub = written[..14].to_vec();
+        for payload in payloads {
+            sub.extend(pes(90_000, payload));
+        }
+        let (units, warnings) = scan_sub(&sub).expect("scans");
+        let name = |data: &Vec<u8>| [("large", &big), ("small", &small)].into_iter().find(|(_, u)| *u == data).map_or("other", |(n, _)| n);
+        (units.iter().map(|u| name(&u.data)).collect::<Vec<_>>(), warnings.len())
+    };
+    let (head, tail) = big.split_at(1000);
+    assert!(small.len() < tail.len());
+    assert_eq!(scan(&[head, tail]), (vec!["large"], 0), "a packet that repeats the time stamp continues the unit");
+    // The rest of the large unit is missing, and a unit with its time stamp follows: the large
+    // unit is cut off, the next one read.
+    assert_eq!(scan(&[head, &small]), (vec!["small"], 1), "a whole unit in one packet");
+    assert_eq!(scan(&[head, head, tail]), (vec!["large"], 1), "the same unit again");
+    let (most, _) = big.split_at(big.len() - 10);
+    let (small_head, small_tail) = small.split_at(small.len() / 2);
+    assert_eq!(scan(&[most, small_head, small_tail]), (vec!["small"], 1), "more bytes than the large unit misses");
+}
+
+#[test]
 fn two_units_in_one_pack_go_to_their_two_entries() {
     let (a, b) = (spu(0, 0, 16, 4, 31), spu(8, 8, 16, 4, 32));
     let (written, _) = craft_captions::vobsub::write_sub(&[(0, ms(1000), &encode_spu(&a).expect("encodes"))]).expect("writes");
