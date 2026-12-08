@@ -19,6 +19,8 @@ accesskit = "0.25"
 smallvec = "1"
 bitflags = "2"
 craft-host = { workspace = true }
+# Decimal digits of every script in typed numbers (`quantity`); craft-host already brings it in.
+craft-i18n = { workspace = true }
 craft-keymap = { workspace = true }
 craft-theme = { workspace = true }
 # Value types readers hold in `Tracked` derive its `PlainData` marker.

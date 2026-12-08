@@ -5,14 +5,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::{EditEvent, Mixed, Selection};
-use craft_color_ui::palette::{SwatchColor, SwatchGroup};
+use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup, SwatchNote, read_swatches};
 use craft_color_ui::ui::{
     ColorPanel, ColorPanelLayout, ColorPanelMode, ColorPanelShown, ColorPanelState, HarmonyPanel, HarmonyPanelState, HarmonyPicked, HarmonyWheel,
     PaletteCell, PanelTarget, PickedColor, SwatchEdit, SwatchKey, SwatchLibrary, SwatchPalette, SwatchesCommand, SwatchesMenu, SwatchesPanel,
     SwatchesState, SwatchesWords, swatch_rows,
 };
 use craft_host::target::Os;
-use craft_theme::{ColorModel as _, HsbModel, ModelValues, Srgba};
+use craft_theme::{ColorModel as _, HsbModel, ModelValues, RgbModel, Srgba};
 use craft_ui::buttons::Button;
 use craft_ui::choice::SwatchTable;
 use craft_ui::contract::Role;
@@ -23,7 +23,7 @@ use craft_ui::runtime::env::{Label, Scale};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::moved;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, Vec2};
 
 const RED: Srgba = Srgba::rgb(1.0, 0.0, 0.0);
@@ -49,11 +49,19 @@ impl PanelRig {
     }
 
     fn in_room(mode: ColorPanelMode, room: Vec2) -> Self {
-        Self::with_state(ColorPanelState { mode, ..Default::default() }, room, true)
+        Self::with_state(ColorPanelState { mode, ..Default::default() }, room, true, false)
     }
 
-    /// The panel from `start`, with the RGB units cells where `units` is set.
-    fn with_state(start: ColorPanelState, room: Vec2, units: bool) -> Self {
+    /// The panel in `mode` on a foreground of `start` that takes each value the panel reports, as a host does.
+    fn applying(mode: ColorPanelMode, start: Srgba) -> Self {
+        let mut rig = Self::with_state(ColorPanelState { mode, ..Default::default() }, COLOR_ROOM, true, true);
+        rig.set_colors([start, BLUE]);
+        rig
+    }
+
+    /// The panel from `start`, with the RGB units cells where `units` is set, and the foreground taking each value the
+    /// panel reports where `apply` is set.
+    fn with_state(start: ColorPanelState, room: Vec2, units: bool, apply: bool) -> Self {
         let state = Rc::new(RefCell::new(start));
         let colors = Rc::new(Cell::new([RED, BLUE]));
         type Shared = (Edits, Rc<RefCell<Vec<ColorRequest>>>, Rc<RefCell<Vec<PanelTarget>>>);
@@ -63,6 +71,10 @@ impl PanelRig {
             let mut current = *s.borrow();
             let shown = ColorPanel::new(Bind::bound(&mut current), c.get()).rgb_units_cell(units).show(ui);
             *s.borrow_mut() = current;
+            let taken = shown.edits.iter().rev().find_map(|(target, edit)| edit.value().filter(|_| *target == PanelTarget::Foreground));
+            if let Some(picked) = taken.filter(|_| apply) {
+                c.set([picked.color, c.get()[1]]);
+            }
             e.borrow_mut().extend(shown.edits);
             o.borrow_mut().extend(shown.pick_color);
             a.borrow_mut().extend(shown.add_to_swatches);
@@ -202,6 +214,260 @@ fn a_channel_step_keeps_the_other_channels_unrounded() {
     }
 }
 
+/// Slider `n` of the panel: the channel rows come first.
+fn slider(rig: &PanelRig, n: usize) -> Target {
+    rig.fixture.by_role(Role::SLIDER).into_iter().nth(n).expect("the channel slider")
+}
+
+/// The model values of the last committed gesture: before and after.
+fn committed(rig: &PanelRig) -> (Vec<f32>, Vec<f32>) {
+    let edits = rig.edits.borrow();
+    edits
+        .iter()
+        .rev()
+        .find_map(|(_, edit)| match edit {
+            EditEvent::Commit { before: Mixed::Same(before), after, .. } => Some((before.model?.values.to_vec(), after.model?.values.to_vec())),
+            _ => None,
+        })
+        .expect("a committed drag")
+}
+
+/// The model values of the last edit.
+fn last_values(rig: &PanelRig) -> Vec<f32> {
+    let edits = rig.edits.borrow();
+    edits
+        .iter()
+        .rev()
+        .find_map(|(_, edit)| match edit {
+            EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. } => value.model,
+            _ => None,
+        })
+        .expect("an edit")
+        .values
+        .to_vec()
+}
+
+/// Whether the first `channels` of `values` keep the proportions of `anchor` to channel `channel`, and a channel at
+/// zero moved as far as it.
+fn in_proportion(anchor: &[f32], values: &[f32], channel: usize, channels: usize) -> bool {
+    let (anchor, values) = (&anchor[..channels], &values[..channels]);
+    let scale = 1.0 + anchor.iter().chain(values).fold(0.0f32, |a, b| a.max(b.abs()));
+    let moved = values[channel] - anchor[channel];
+    anchor.iter().zip(values).all(|(a, v)| {
+        if *a == 0.0 { (v - moved.max(0.0)).abs() <= scale * 0.01 } else { (v * anchor[channel] - a * values[channel]).abs() <= scale * 0.01 }
+    })
+}
+
+/// A CMYK slider dragged with Shift held moves the other inks with it, in proportion.
+#[trial]
+fn a_shift_drag_moves_the_other_inks_in_proportion() {
+    let mut rig = PanelRig::new(ColorPanelMode::CmykSliders);
+    rig.set_colors([Srgba::rgb(0.3, 0.5, 0.6), BLUE]);
+    let cyan = slider(&rig, 0);
+    rig.fixture.hold(Modifiers::SHIFT).drag(&cyan, Vec2::new(-30.0, 0.0)).settle();
+    let (before, after) = committed(&rig);
+    assert!(after[0] < before[0], "the cyan fell ({before:?}, {after:?})");
+    assert!((1..4).any(|ink| before[ink] > 0.0 && after[ink] < before[ink]), "another ink fell with it ({before:?}, {after:?})");
+    assert!(in_proportion(&before, &after, 0, 4), "the inks kept their proportions ({before:?}, {after:?})");
+}
+
+/// With the host applying each update, a CMYK Shift drag keeps every step in proportion to the colour it began on,
+/// not to the last step's colour, and the commit lands where the last step was.
+#[trial]
+fn an_applied_shift_drag_keeps_each_step_in_proportion() {
+    let mut rig = PanelRig::applying(ColorPanelMode::CmykSliders, Srgba::rgb(0.3, 0.5, 0.6));
+    let from = slider(&rig, 0).center();
+    rig.fixture.hold(Modifiers::SHIFT).drag_hold_at(from, Vec2::new(-10.0, 0.0));
+    let mut steps = vec![last_values(&rig)];
+    for step in 2..=4 {
+        rig.fixture.frame(vec![moved(from + Vec2::new(-10.0 * step as f32, 0.0))]);
+        steps.push(last_values(&rig));
+    }
+    let last = last_values(&rig);
+    rig.fixture.release_at(from + Vec2::new(-40.0, 0.0)).settle();
+    let (before, after) = committed(&rig);
+    assert!(after[0] < before[0], "the cyan fell ({before:?}, {after:?})");
+    for values in &steps {
+        assert!(in_proportion(&before, values, 0, 4), "each step kept the proportions ({before:?}, {values:?})");
+    }
+    assert!(after.iter().zip(&last).all(|(a, l)| (a - l).abs() < 0.01), "the commit is the last step ({after:?}, {last:?})");
+}
+
+/// Dragged with Command held to zero and back, an RGB slider brings the other channels back in proportion: they
+/// scale from where they stood when the modifier went down, not from the zero they passed through.
+#[trial]
+fn a_command_drag_through_zero_keeps_the_proportions() {
+    let mut rig = PanelRig::applying(ColorPanelMode::RgbSliders, Srgba::rgb(0.6, 0.3, 0.0));
+    let red = slider(&rig, 0);
+    let from = red.center();
+    rig.fixture.hold(Modifiers::COMMAND).drag_hold_at(from, Vec2::new(-400.0, 0.0));
+    let floor = last_values(&rig);
+    assert!(floor[..3].iter().all(|v| *v == 0.0), "at zero red, every channel is at zero ({floor:?})");
+    rig.fixture.frame(vec![moved(from + Vec2::new(-20.0, 0.0))]);
+    rig.fixture.release_at(from + Vec2::new(-20.0, 0.0)).settle();
+    let (before, after) = committed(&rig);
+    assert!(after[0] > 0.0 && after[1] > 0.0, "red and green came back ({after:?})");
+    assert!(in_proportion(&before, &after, 0, 3), "green and blue kept their proportion to red ({before:?}, {after:?})");
+}
+
+/// A Web Color drag with Command held, through zero and back to where it began, gives back the starting colour, even
+/// when a channel it moved with it was off the web levels.
+#[trial]
+fn a_web_color_drag_back_to_its_start_keeps_an_off_level_channel() {
+    let mut rig = PanelRig::applying(ColorPanelMode::WebColorSliders, Srgba::rgb(0.6, 200.0 / 255.0, 0.0));
+    let red = slider(&rig, 0);
+    let from = red.center();
+    rig.fixture.hold(Modifiers::COMMAND).drag_hold_at(from, Vec2::new(-400.0, 0.0));
+    rig.fixture.frame(vec![moved(from)]);
+    rig.fixture.release_at(from).settle();
+    let (before, after) = committed(&rig);
+    assert_eq!(after, before, "red is back where it began, and so is green ({before:?}, {after:?})");
+}
+
+/// Dragged up with Shift held, an RGB slider lifts a channel at zero by as much as it moved, and scales the others.
+#[trial]
+fn a_shift_drag_lifts_a_channel_at_zero_by_the_same_amount() {
+    let mut rig = PanelRig::new(ColorPanelMode::RgbSliders);
+    rig.set_colors([Srgba::rgb(0.4, 0.2, 0.0), BLUE]);
+    let red = slider(&rig, 0);
+    rig.fixture.hold(Modifiers::SHIFT).drag(&red, Vec2::new(30.0, 0.0)).settle();
+    let (before, after) = committed(&rig);
+    assert!(after[0] > before[0] && after[1] > before[1] && after[2] > 0.0, "every channel rose ({before:?}, {after:?})");
+    assert!(in_proportion(&before, &after, 0, 3), "green in proportion, blue by red's rise ({before:?}, {after:?})");
+}
+
+/// Shift pressed in the middle of a drag moves the other channels from the colour at that moment.
+#[trial]
+fn a_shift_pressed_mid_drag_anchors_on_the_colour_then() {
+    let start = Srgba::rgb(0.6, 0.4, 0.2);
+    let mut rig = PanelRig::applying(ColorPanelMode::RgbSliders, start);
+    let red = slider(&rig, 0);
+    let from = red.center();
+    rig.fixture.drag_hold_at(from, Vec2::new(-15.0, 0.0));
+    let anchor = last_values(&rig);
+    let rgb = RgbModel.from_srgb(start).values;
+    assert!((anchor[1] - rgb[1]).abs() < 0.5 && (anchor[2] - rgb[2]).abs() < 0.5, "a plain drag moves red alone ({anchor:?})");
+    rig.fixture.hold(Modifiers::SHIFT).frame(vec![moved(from + Vec2::new(-40.0, 0.0))]);
+    rig.fixture.release_at(from + Vec2::new(-40.0, 0.0)).settle();
+    let (_, after) = committed(&rig);
+    assert!(after[1] < anchor[1] && after[2] < anchor[2], "green and blue fell with red ({anchor:?}, {after:?})");
+    assert!(in_proportion(&anchor, &after, 0, 3), "in proportion to the colour when Shift went down ({anchor:?}, {after:?})");
+}
+
+/// Shift let go in the middle of a drag leaves the other channels where they were and moves the dragged one alone; the
+/// commit's before is the colour the drag started on, so undo goes back to it.
+#[trial]
+fn a_shift_let_go_mid_drag_moves_the_channel_alone_and_undoes_to_the_start() {
+    let start = Srgba::rgb(0.6, 0.4, 0.2);
+    let mut rig = PanelRig::applying(ColorPanelMode::RgbSliders, start);
+    let red = slider(&rig, 0);
+    let from = red.center();
+    rig.fixture.hold(Modifiers::SHIFT).drag_hold_at(from, Vec2::new(-30.0, 0.0));
+    let scaled = last_values(&rig);
+    rig.fixture.hold(Modifiers::NONE).frame(vec![moved(from + Vec2::new(-10.0, 0.0))]);
+    rig.fixture.release_at(from + Vec2::new(-10.0, 0.0)).settle();
+    let (before, after) = committed(&rig);
+    let rgb = RgbModel.from_srgb(start).values;
+    assert!(scaled[1] < rgb[1], "Shift moved green with red ({rgb:?}, {scaled:?})");
+    assert!(after[0] > scaled[0], "red moved back on its own ({scaled:?}, {after:?})");
+    assert!((after[1] - scaled[1]).abs() < 0.5 && (after[2] - scaled[2]).abs() < 0.5, "green and blue stayed ({scaled:?}, {after:?})");
+    assert!(before[..3].iter().zip(&rgb[..3]).all(|(b, s)| (b - s).abs() < 0.5), "undo goes back to the start ({rgb:?}, {before:?})");
+}
+
+/// Without the modifier, and in HSB even with it, a dragged slider moves its own channel alone.
+#[trial]
+fn a_drag_moves_one_channel_without_the_modifier_or_in_hsb() {
+    for (mode, held) in [(ColorPanelMode::RgbSliders, Modifiers::NONE), (ColorPanelMode::HsbSliders, Modifiers::SHIFT)] {
+        let mut rig = PanelRig::new(mode);
+        rig.set_colors([Srgba::rgb(0.6, 0.4, 0.2), BLUE]);
+        let first = slider(&rig, 0);
+        rig.fixture.hold(held).drag(&first, Vec2::new(-30.0, 0.0)).settle();
+        let (before, after) = committed(&rig);
+        assert_ne!(before[0], after[0], "{mode:?}: the dragged channel moved");
+        for channel in [1, 2] {
+            assert!((before[channel] - after[channel]).abs() < 0.01, "{mode:?}: channel {channel} kept ({before:?}, {after:?})");
+        }
+    }
+}
+
+/// Only a pointer drag moves the channels together: a Shift key step on the slider, or a value typed into the
+/// field with Shift held, changes its own channel alone.
+#[trial]
+fn a_shift_key_step_or_typed_value_moves_one_channel() {
+    let start = Srgba::rgb(0.6, 0.4, 0.2);
+    let kept = |rig: &PanelRig, what: &str| {
+        let edits = rig.edits.borrow();
+        let edited = edits.iter().rev().find_map(|(_, edit)| edit.value()).expect("the edit").color;
+        let [before, after] = [start, edited].map(|color| RgbModel.from_srgb(color).values);
+        assert_ne!(before[0], after[0], "{what}: red moved");
+        for channel in [1, 2] {
+            assert!((before[channel] - after[channel]).abs() < 0.01, "{what}: channel {channel} kept ({before:?}, {after:?})");
+        }
+    };
+
+    let mut rig = PanelRig::new(ColorPanelMode::RgbSliders);
+    rig.set_colors([start, BLUE]);
+    let red = slider(&rig, 0);
+    rig.fixture.access(AccessActionKind::Focus, &red).settle();
+    rig.fixture.key(Key::ArrowRight, Modifiers::SHIFT).settle();
+    kept(&rig, "a Shift key step");
+
+    let mut rig = PanelRig::new(ColorPanelMode::RgbSliders);
+    rig.set_colors([start, BLUE]);
+    let field = rig.fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the red field");
+    rig.fixture.access(AccessActionKind::Focus, &field).settle();
+    rig.fixture.hold(Modifiers::SHIFT).key(Key::A, Modifiers::COMMAND).type_text("200").key(Key::Enter, Modifiers::NONE).settle();
+    kept(&rig, "a value typed with Shift held");
+
+    let mut rig = PanelRig::new(ColorPanelMode::RgbSliders);
+    rig.set_colors([start, BLUE]);
+    let red = slider(&rig, 0);
+    rig.fixture.access(AccessActionKind::Focus, &red).settle();
+    rig.fixture.hold(Modifiers::SHIFT).frame(vec![moved(red.center())]);
+    // The fixture's held modifiers reach button events only, so the wheel event carries Shift itself.
+    let shift_wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -40.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::SHIFT,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    rig.fixture.frame(vec![shift_wheel]).settle();
+    kept(&rig, "a wheel turn with Shift held");
+}
+
+/// A quick Shift drag, released in the pass that carries its only move, still moves the other channels with it.
+#[trial]
+fn a_quick_shift_drag_released_with_its_move_moves_the_channels_together() {
+    let start = Srgba::rgb(0.6, 0.4, 0.2);
+    let mut rig = PanelRig::new(ColorPanelMode::RgbSliders);
+    rig.set_colors([start, BLUE]);
+    let from = slider(&rig, 0).center();
+    let to = from + Vec2::new(-30.0, 0.0);
+    rig.fixture.hold(Modifiers::SHIFT).frame(vec![moved(from)]);
+    rig.fixture.frame(vec![craft_ui::testing::pointer::press(from)]);
+    rig.fixture.frame(vec![moved(to), craft_ui::testing::pointer::release(to)]).settle();
+    let (before, after) = committed(&rig);
+    assert!(after[0] < before[0] && after[1] < before[1] && after[2] < before[2], "every channel fell with red ({before:?}, {after:?})");
+    assert!(in_proportion(&before, &after, 0, 3), "in proportion to the start ({before:?}, {after:?})");
+}
+
+/// A Shift drag the host's colour change cancels reports no before: the document moved, so there is nothing to undo to.
+#[trial]
+fn a_shift_drag_cancelled_by_the_host_reports_no_before() {
+    let mut rig = PanelRig::new(ColorPanelMode::RgbSliders);
+    rig.set_colors([Srgba::rgb(0.6, 0.4, 0.2), BLUE]);
+    let red = slider(&rig, 0);
+    rig.fixture.hold(Modifiers::SHIFT).drag_hold_at(red.center(), Vec2::new(-30.0, 0.0));
+    rig.set_colors([Srgba::rgb(0.1, 0.8, 0.3), BLUE]);
+    let edits = rig.edits.borrow();
+    let cancel = edits.iter().rev().find_map(|(_, edit)| match edit {
+        EditEvent::Cancel { reason, before, .. } => Some((reason.document_moved(), before.is_some())),
+        _ => None,
+    });
+    assert_eq!(cancel, Some((true, false)), "the host change cancels the drag with no before");
+}
+
 /// A point in the units cell right of `field`, on its line.
 fn right_of(field: &craft_ui::testing::Target) -> egui::Pos2 {
     egui::pos2(field.rect.right() + 6.0, field.rect.center().y)
@@ -297,7 +563,7 @@ fn a_field_click_that_starts_a_new_run_between_two_units_cell_clicks_switches_no
 #[trial]
 fn rows_other_than_rgb_keep_their_units() {
     let rgb = ColorPanelState { mode: ColorPanelMode::RgbSliders, ..Default::default() };
-    let mut rigs = vec![("RGB without units cells".to_owned(), PanelRig::with_state(rgb, COLOR_ROOM, false))];
+    let mut rigs = vec![("RGB without units cells".to_owned(), PanelRig::with_state(rgb, COLOR_ROOM, false, false))];
     for mode in [ColorPanelMode::CmykSliders, ColorPanelMode::HsbSliders, ColorPanelMode::WebColorSliders] {
         rigs.push((format!("{mode:?}"), PanelRig::new(mode)));
     }
@@ -308,7 +574,7 @@ fn rows_other_than_rgb_keep_their_units() {
         assert!(!rig.state.borrow().rgb_percent, "{case}: a double click right of a field switches nothing");
     }
     let start = ColorPanelState { mode: ColorPanelMode::WebColorSliders, rgb_percent: true, ..Default::default() };
-    let rig = PanelRig::with_state(start, COLOR_ROOM, true);
+    let rig = PanelRig::with_state(start, COLOR_ROOM, true, false);
     let (_, end) = field_values(&rig.fixture);
     assert!(end > 100.0, "Web Color counts 0 to 255 while the RGB rows show percent (to {end})");
 }
@@ -339,6 +605,62 @@ fn a_disabled_fill_stroke_rgb_row_does_not_switch_its_units() {
     fixture.settle().advance(1.0);
     fixture.click_at(at).click_at(at).settle();
     assert!(state.borrow().rgb_percent, "with the rows disabled a double click switches nothing");
+}
+
+/// The panel's number fields and hex fields as a host that gives `edited` with a well of `well` shows them.
+struct ShownFields {
+    /// The number fields' values.
+    numbers: Vec<Option<f64>>,
+    /// The hex fields' text, in capitals.
+    hex: Vec<String>,
+    /// How many of those fields are disabled.
+    disabled: usize,
+    /// Whether the out-of-gamut chip shows.
+    gamut_chip: bool,
+}
+
+fn shown_fields(layout: ColorPanelLayout, mode: ColorPanelMode, well: Srgba, edited: Option<PickedColor>) -> ShownFields {
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = ColorPanelState { mode, ..Default::default() };
+        let _ = ColorPanel::new(Bind::bound(&mut state), [well, BLUE]).layout(layout).shown(ColorPanelShown::Mode(mode)).edited(edited).show(ui);
+    });
+    fixture.room(COLOR_ROOM).settle();
+    let tree = fixture.tree();
+    let (spins, texts) = (fixture.by_role(Role::SPIN_BUTTON), fixture.by_role(Role::TEXT_INPUT));
+    ShownFields {
+        numbers: spins.iter().filter_map(|field| tree.numeric_of(field.node)).map(|number| number.value).collect(),
+        hex: texts.iter().filter_map(|field| tree.value_of(field.node)).map(str::to_ascii_uppercase).collect(),
+        disabled: spins.iter().chain(&texts).filter(|field| tree.is_disabled_key(field.node)).count(),
+        gamut_chip: fixture.by_label("Out of gamut for printing: click for the nearest printable color").is_some(),
+    }
+}
+
+/// A host's `edited(None)` (a mixed selection, None or a pattern) leaves the rows, the hex field and the readout
+/// without a value and disabled, and shows no out-of-gamut chip, in both layouts, rather than showing the well the
+/// host passed (the first object's colour). With the colour given, the same fields show it and take edits. The well is
+/// a printable-out teal, so the chip shows for it.
+#[trial]
+fn a_mixed_color_shows_no_value_in_the_rows_the_hex_field_or_the_readout() {
+    let well = Srgba::from_hex("#12D994").expect("a colour");
+    let cases = [
+        (ColorPanelLayout::FillStroke, ColorPanelMode::RgbSliders, true),
+        (ColorPanelLayout::ForegroundBackground, ColorPanelMode::RgbSliders, false),
+        (ColorPanelLayout::ForegroundBackground, ColorPanelMode::HueCube, true),
+    ];
+    for (layout, mode, has_hex) in cases {
+        let given = shown_fields(layout, mode, well, Some(PickedColor::rgb(well)));
+        let numbers = &given.numbers;
+        assert!(numbers.contains(&Some(18.0)) && numbers.contains(&Some(217.0)), "{mode:?}: the colour's R and G show: {numbers:?}");
+        assert_eq!(given.hex.iter().any(|text| text.contains("12D994")), has_hex, "{mode:?}: the hex shows the colour: {:?}", given.hex);
+        assert_eq!(given.disabled, 0, "{mode:?}: the fields take edits");
+        assert!(given.gamut_chip, "{mode:?}: the colour's out-of-gamut chip shows");
+        let mixed = shown_fields(layout, mode, well, None);
+        let numbers = &mixed.numbers;
+        assert!(!numbers.is_empty() && numbers.iter().all(Option::is_none), "{mode:?}: no number shows for a mixed colour: {numbers:?}");
+        assert!(mixed.hex.iter().all(|text| !text.contains("12D994")), "{mode:?}: the hex is not the well's: {:?}", mixed.hex);
+        assert_eq!(mixed.disabled, mixed.numbers.len() + mixed.hex.len(), "{mode:?}: every field is disabled");
+        assert!(!mixed.gamut_chip, "{mode:?}: no chip for a mixed colour");
+    }
 }
 
 /// A Color panel whose host supplies authoritative native CMYK components.
@@ -950,6 +1272,39 @@ fn a_palette_reports_the_actual_swatch_when_its_color_matches_the_bound_color() 
     assert_eq!(reports.borrow().swatches, [0], "Tab returns to the host's current swatch");
 }
 
+/// With `select_by_color` off, a swatch of the bound color is not selected: no index selects none, an index out of
+/// range selects none, and an index selects only its swatch. On by default, the swatch of the bound color is selected.
+#[trial]
+fn a_palette_with_select_by_color_off_selects_no_swatch_of_the_bound_color() {
+    let swatches = palette_swatches();
+    let green = swatch("Green");
+    let selected = |by_color: Option<bool>, index: Option<usize>| {
+        let swatches = swatches.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let palette = SwatchPalette::new("Swatches", Bind::given(green), &swatches).selected_swatch(index);
+            let palette = match by_color {
+                Some(on) => palette.select_by_color(on),
+                None => palette,
+            };
+            let _ = palette.show(ui);
+        });
+        fixture.room(PALETTE_WIDE).settle();
+        SWATCHES
+            .iter()
+            .filter(|(name, _)| {
+                let cell = fixture.by_label(name).unwrap_or_else(|| panic!("the {name} cell"));
+                fixture.tree().selected_of(cell.node) == Some(true)
+            })
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(selected(None, None), ["Green"], "by default the swatch of the bound color is selected");
+    assert_eq!(selected(Some(true), Some(99)), ["Green"], "an index out of range falls back to the bound color");
+    assert!(selected(Some(false), None).is_empty(), "off, the swatch of the bound color is not selected");
+    assert!(selected(Some(false), Some(99)).is_empty(), "off, an index out of range selects no swatch");
+    assert_eq!(selected(Some(false), Some(4)), ["Blue"], "off, the index alone selects its swatch");
+}
+
 /// The FillStroke layout shows its Recent Colors caption while the host's list is empty, as it does with colors in
 /// it; a host that gives no recent colors gets no row.
 #[trial]
@@ -1024,6 +1379,95 @@ fn swatches_rig(groups: Vec<SwatchGroup>, state: SwatchesState) -> (Fixture, Rc<
     });
     fixture.room(Vec2::new(320.0, 400.0)).settle();
     (fixture, edits)
+}
+
+fn palette_color_count(groups: &[SwatchGroup]) -> usize {
+    groups.iter().flat_map(|group| &group.entries).filter(|entry| entry.color().is_some()).count()
+}
+
+/// Our own swatches cross ACT's 256-colour limit, with groups and a non-RGB colour that ACT cannot retain.
+fn act_export_groups() -> Vec<SwatchGroup> {
+    let mut entries = vec![SwatchEntry::new("Gray", SwatchColor::Gray(0.5))];
+    entries.extend((0..257).map(|i| SwatchEntry::new(format!("Color {i}"), SwatchColor::Rgb([i as f32 / 256.0, 0.0, 0.0]))));
+    let second = entries.split_off(129);
+    vec![SwatchGroup { name: "First".into(), entries }, SwatchGroup { name: "Second".into(), entries: second }]
+}
+
+#[trial]
+fn the_act_menu_export_reports_its_palette_losses_only_after_a_successful_save() {
+    use craft_ui::patterns::presets::PresetFileRequest;
+
+    let groups = act_export_groups();
+    let mut state = SwatchesState::default();
+    let words = SwatchesWords::default();
+    let format = craft_i18n::Format::from_tag("en-US");
+    let empty = [SwatchGroup { name: "Empty".into(), entries: Vec::new() }];
+    for (command, state) in SwatchesMenu::states(&empty) {
+        if matches!(command, SwatchesCommand::Export | SwatchesCommand::ExportAct | SwatchesCommand::ExportExchange) {
+            assert!(!state.is_enabled(), "{command:?} needs at least one swatch");
+        }
+    }
+    let output = SwatchesMenu::run_command(&groups, &mut state, SwatchesCommand::ExportAct, RED, &words);
+    assert!(output.edit.is_none() && output.status.is_none(), "asking for a file neither edits the library nor reports a completed export");
+    let request = output.file.expect("the ACT export asks for a file");
+    let PresetFileRequest::Save { file_name, extensions, bytes, .. } = &request else { panic!("a save request") };
+    assert_eq!(extensions, &["act".to_owned()]);
+    let (back, _) = read_swatches(bytes, file_name).expect("the menu's bytes are a readable ACT palette");
+    assert_eq!(palette_color_count(&back), 256, "ACT holds at most 256 colours");
+    assert_eq!(back.len(), 1, "ACT has no groups");
+    assert!(back[0].entries.iter().all(|entry| matches!(entry.color(), Some(SwatchColor::Rgb(_)))), "ACT stores RGB colours");
+
+    let saved = request.saved(file_name).unwrap();
+    let done = SwatchesPanel::apply_file(&mut state, &saved, &words, &Default::default(), &format);
+    assert!(done.edit.is_none(), "saving never edits the swatch library");
+    let report = done.report.expect("the saved file carries the menu's loss report");
+    assert!(report.notes.contains(&SwatchNote::GroupsFlattened));
+    assert!(report.notes.contains(&SwatchNote::ConvertedToRgb(1)));
+    assert!(report.notes.contains(&SwatchNote::Truncated(palette_color_count(&groups) - palette_color_count(&back))));
+    let status = done.status.expect("a successful lossy export explains what was lost");
+    for line in SwatchesPanel::note_lines(&report, true, &words, &format) {
+        assert!(status.text.as_str().contains(&line), "the status includes every export note: {line}");
+    }
+    let repeated = SwatchesPanel::apply_file(&mut state, &saved, &words, &Default::default(), &format);
+    assert!(repeated.report.is_none() && repeated.status.is_none(), "the saved report is consumed once");
+}
+
+#[trial]
+fn failed_or_abandoned_act_exports_do_not_leak_loss_notes_into_the_next_export() {
+    use craft_ui::patterns::presets::{PresetFileFailure, PresetFileRequest};
+
+    let groups = act_export_groups();
+    let mut state = SwatchesState::default();
+    let words = SwatchesWords::default();
+    let format = craft_i18n::Format::from_tag("en-US");
+    let failed = SwatchesMenu::run_command(&groups, &mut state, SwatchesCommand::ExportAct, RED, &words).file.unwrap();
+    let error = SwatchesPanel::apply_file(&mut state, &failed.failed("Palette.act", PresetFileFailure::Denied), &words, &Default::default(), &format);
+    assert!(error.edit.is_none() && error.report.is_none());
+    assert_eq!(error.status.expect("a write failure is reported").tone, craft_theme::variant::Tone::Bad);
+    let late = SwatchesPanel::apply_file(&mut state, &failed.saved("Palette.act").unwrap(), &words, &Default::default(), &format);
+    assert!(late.report.is_none() && late.status.is_none(), "a failed write clears its success notes");
+
+    for command in [SwatchesCommand::Export, SwatchesCommand::ExportExchange] {
+        // Cancelling the host's picker sends no Saved event. Its notes must not reach a later ACO or ASE save.
+        let abandoned = SwatchesMenu::run_command(&groups, &mut state, SwatchesCommand::ExportAct, RED, &words);
+        assert!(abandoned.file.is_some() && abandoned.status.is_none());
+        let next = SwatchesMenu::run_command(&groups, &mut state, command, RED, &words);
+        assert!(next.edit.is_none() && next.status.is_none());
+        let request = next.file.unwrap();
+        let PresetFileRequest::Save { file_name, bytes, .. } = &request else { panic!("a save request") };
+        let (back, _) = read_swatches(bytes, file_name).unwrap();
+        assert_eq!(palette_color_count(&back), palette_color_count(&groups), "{command:?} retains every colour");
+        let done = SwatchesPanel::apply_file(&mut state, &request.saved(file_name).unwrap(), &words, &Default::default(), &format);
+        let report = done.report.expect("the current export's report");
+        assert!(
+            !report.notes.iter().any(|note| matches!(note, SwatchNote::Truncated(_) | SwatchNote::ConvertedToRgb(_))),
+            "no stale ACT loss notes: {report:?}"
+        );
+        if command == SwatchesCommand::ExportExchange {
+            assert_eq!(back.len(), groups.len(), "ASE retains the groups");
+            assert!(done.status.is_none(), "a lossless ASE export has no loss warning");
+        }
+    }
 }
 
 #[trial]
@@ -1342,6 +1786,34 @@ fn a_rename_left_open_stays_with_its_document() {
     assert!(!edits.borrow().iter().any(|edit| matches!(edit, SwatchEdit::Rename { .. })), "nothing is renamed: {:?}", edits.borrow());
 }
 
+/// A panel in a popover, which takes its width from its content, with `columns` set is as tall as its swatches at
+/// that width: the popover ends well above the bottom of a tall window, and a taller window does not make it taller.
+#[trial]
+fn a_swatches_popover_with_columns_is_as_tall_as_its_swatches() {
+    use craft_ui::popover::Popover;
+    let entries = (0..60_u8).map(|i| SwatchEntry::new(format!("Swatch {i}"), SwatchColor::Rgb([f32::from(i) / 60.0, 0.5, 0.5]))).collect();
+    let groups = vec![SwatchGroup { name: "Basics".to_owned(), entries }];
+    let mut state = SwatchesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Swatches").show(ui).response;
+        let _ = Popover::new("Swatch popover", Bind::given(true)).opened_by(&opener).collection_body().show(ui, |ui, _| {
+            let _ = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED).columns(8).show(ui);
+        });
+    });
+    let popover = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        fixture.by_role(Role::DIALOG).into_iter().find(|t| tree.name_of(t.node) == Some("Swatch popover")).map(|t| t.rect)
+    };
+    let mut heights = Vec::new();
+    for tall in [900.0, 1800.0] {
+        fixture.room(Vec2::new(600.0, tall)).settle();
+        let rect = popover(&fixture).expect("the popover shows");
+        assert!(rect.bottom() < tall / 2.0, "the popover {rect:?} ends well above the bottom of a window {tall} tall");
+        heights.push(rect.height());
+    }
+    assert!((heights[0] - heights[1]).abs() < 1.0, "a taller window leaves the popover's height alone: {heights:?}");
+}
+
 #[trial]
 fn opt_in_reports_only_rejected_swatch_and_group_renames() {
     use craft_ui::patterns::presets::{PresetEvent, PresetView};
@@ -1596,4 +2068,23 @@ fn the_color_guide_variation_cells_stand_apart() {
     assert!(next.left() >= first.right() + 1.0, "a gap lies between two cells of a row: {first:?}, {next:?}");
     let below = cells.iter().find(|cell| cell.top() > first.center().y).expect("a second row of cells");
     assert!(below.top() >= first.bottom() + 1.0, "a gap lies between two rows: {first:?}, {below:?}");
+}
+
+#[trial]
+fn the_info_panel_shows_memory_sizes_only_for_a_document_that_supplies_them() {
+    use craft_color_ui::ui::{InfoDocumentSizes, InfoPanel, InfoReadings};
+
+    let sizes = Some(InfoDocumentSizes::new("351.6K", "468.8K"));
+    let cases = [(Some([400, 300]), sizes.clone(), "Doc: 351.6K/468.8K"), (Some([400, 300]), None, "Doc: 400 x 300"), (None, sizes, "No document")];
+    for (document, sizes, expected) in cases {
+        let mut fixture = Fixture::new(move |ui| {
+            let readings = InfoReadings::new().document(document).document_sizes(sizes.clone());
+            let _ = InfoPanel::new("Info", &readings).show(ui);
+        });
+        fixture.room(COLOR_ROOM).settle();
+        let lines: Vec<_> =
+            fixture.texts().iter().map(|run| run.text.as_str()).filter(|text| text.starts_with("Doc:") || *text == "No document").collect();
+        assert_eq!(lines, [expected]);
+        assert!(fixture.by_label(expected).is_some(), "the readout is available to assistive technology");
+    }
 }
