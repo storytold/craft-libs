@@ -1340,7 +1340,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// the text was cut. Besides the commit's note, what a keystroke that applies as typed left outside the range,
     /// in the pass it was typed and where no commit followed it.
     fn finish(self, cx: Cx<'_, Self>) -> NumberOutput<V> {
-        let committed = cx.text(&text_part::<V>()).and_then(|outcome| outcome.committed);
+        let text = cx.text(&text_part::<V>());
+        let rejected = text.is_some_and(|outcome| outcome.rejected);
+        let committed = text.and_then(|outcome| outcome.committed);
         let out_of_range = committed.and_then(|note| note.held).map(|typed| self.range_alert(typed, self.shown_number(cx.value())));
         let edit = cx.edit_response();
         let proposed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
@@ -1352,6 +1354,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             out_of_range,
             live_out_of_range,
             cut: committed.is_some_and(|note| note.cut),
+            rejected,
             link: cx.link_activated(),
         }
     }
