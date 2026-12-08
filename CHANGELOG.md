@@ -64,6 +64,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `unsaved.yes` and `unsaved.no`. Apps drop those calls. `CloseAnswer` and `CloseScope` are re-exported from
   `craft_ui::dialog`.
 
+### craft-idml
+
+- `TransparencySetting` reads and writes Inner Shadow, Outer Glow, Inner Glow, Bevel and Emboss and Satin
+  (`InnerShadowValues`, `OuterGlowValues`, `InnerGlowValues`, `BevelAndEmbossValues`, `SatinValues`), so they are no
+  longer lost. A `TransparencySetting` written as a struct literal adds `inner_shadow`, `outer_glow`, `inner_glow`,
+  `bevel_and_emboss` and `satin`, or ends with `..Default::default()`.
+
 ### craft-cdr
 
 - Text of versions 7 to 15 reads as `Object::Text`, with its paragraphs, runs, fonts, sizes and colors. A match on

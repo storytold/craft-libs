@@ -107,6 +107,9 @@ pub(crate) struct TextState {
     /// focus, and the menu's command acts on it once the focus is back, which reaches the widget the pass after the
     /// menu closes.
     pub held_selection: Option<(usize, usize)>,
+    /// The widget's undo history was cleared: the next pass starts it with the text and caret the pass begins with,
+    /// before it applies any edit, so an edit in that pass is a step Undo takes back.
+    pub seed_history: bool,
 }
 
 /// The id of a text part's egui widget, which holds key focus.
@@ -123,6 +126,13 @@ pub(crate) fn restart(ctx: &Context, widget: Id) {
     let _ = ime::take(ctx, widget, false);
     // A focus change may already have handed the old composition to this adapter.
     let _ = ime::take_leaving(ctx, widget);
+}
+
+/// Discards the undo history of the text widget `widget`, keeping its text, caret and focus. The next pass of `state`'s
+/// part starts the history again from the text it begins with (`TextState::seed_history`).
+pub(crate) fn clear_history(ctx: &Context, widget: Id, state: &mut TextState) {
+    text_edit::clear_history(ctx, widget);
+    state.seed_history = true;
 }
 
 /// The keys the text part keeps, from its options and whether it holds a draft (`drafting`).
@@ -701,6 +711,13 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let resting = input.options.resting.as_deref().filter(|_| !input.focused && !input.held && !edits_idle);
     let mut base =
         state.draft.clone().or_else(|| state.normalised.take()).or_else(|| resting.map(str::to_owned)).unwrap_or_else(|| input.shown.to_owned());
+    // A cleared history starts at the text this pass begins with, so a paste or a typed text applied below, before the
+    // widget first records a step, is still a step Undo takes back. Resting text is not the value's, so the history
+    // waits for a pass that shows the value's own text.
+    if state.seed_history && resting.is_none() {
+        state.seed_history = false;
+        text_edit::seed_history(ctx, widget, &base);
+    }
     let mut line_break = None;
     let mut edited = apply(&mut input, state, &mut base, widget, &mut line_break);
     if let Some((range, insert)) = state.completions.take(&base) {
