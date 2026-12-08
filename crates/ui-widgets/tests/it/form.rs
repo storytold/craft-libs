@@ -404,11 +404,10 @@ fn changing_a_slider_fields_edit_target_clears_the_old_draft_with_equal_values()
     }
 }
 
-/// A host refresh that replaces the field's bound value (not a slider handoff, not a change of edit target) keeps a
-/// slider field's Undo history, with or without the handoff: only an explicit slider release or a change of
-/// edit target starts a fresh text session.
+/// A host refresh that replaces the field's bound value ends a slider field's text Undo history, with or without the
+/// handoff (the contract's resync): Undo in the field cannot put back the text the host replaced.
 #[trial]
-fn a_host_value_refresh_keeps_a_slider_fields_undo_history() {
+fn a_host_value_refresh_ends_a_slider_fields_undo_history() {
     for handoff in [false, true] {
         let model = Rc::new(Cell::new(20.0));
         let shown = model.clone();
@@ -430,10 +429,10 @@ fn a_host_value_refresh_keeps_a_slider_fields_undo_history() {
         model.set(30.0);
         fixture.settle();
         assert!(fixture.texts().iter().any(|text| text.text == "30"), "the field shows the host's value (handoff {handoff})");
-        // The host's value replaced the draft, but the editor's history is the field's own: Undo steps back to the text
-        // typed before the refresh. A global reset on a host value change would leave nothing to undo.
+        // The host's value replaced the draft and the history went with it: Undo leaves the host's value in place.
         fixture.key(Key::Z, Modifiers::COMMAND).settle();
-        assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "Undo still steps back through the history (handoff {handoff})");
+        assert!(fixture.texts().iter().any(|text| text.text == "30"), "Undo does not put back the replaced text (handoff {handoff})");
+        assert!(!fixture.texts().iter().any(|text| text.text == "9+9+1"), "the replaced draft stays gone (handoff {handoff})");
     }
 }
 
