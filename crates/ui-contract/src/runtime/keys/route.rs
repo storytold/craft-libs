@@ -182,16 +182,12 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         let source = Some(Source { place, shift: false });
         routed.entry(focused).or_default().items.push(Item { intent: Intent::Edit(command), horizontal: false, source, reported: None });
     }
-    let queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
-    for command in queued {
-        push(&mut routed, focused, Intent::Edit(command), false);
-    }
+    let queued_paste = route_queued_edits(ctx, focused, batch.paste.is_some(), &mut routed);
     let over: Vec<bool> = batch.presses.iter().map(held_press).collect();
     let (shortcuts, held) = owned_shortcuts(ctx, target.as_ref(), &batch, &consumed, &taken_texts, &over, &scalar_owned);
     // The app's own widget, focused or the window's canvas, reads its keys from egui.
     let host = target.as_ref().or(canvas.as_ref()).is_some_and(|rec| rec.stop.host);
     withdraw_taken(ctx, host, &batch, &held, &withdrawn_texts, &scalar_owned);
-    let queued_paste = current(ctx, |stage| std::mem::take(&mut stage.queued_paste));
     let pasted = batch.paste.clone().or(queued_paste).zip(focused).map(|(content, id)| (id, content));
     // PLAN: a repeat Tab of a held-over key is not gated; `take_nav` reads `batch.tabs` before this hook runs (owner: focus).
     // One Escape press cancels once: its repeats cancel nothing more, in the layer it closed or in what that uncovered.
@@ -334,6 +330,27 @@ fn page_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
         && !keys.is_document_editor()
         && matches!(press.key, Key::PageUp | Key::PageDown | Key::Home | Key::End)
         && commands::runs_now(ctx, crate::runtime::egui::pass::current_viewport(ctx), &Chord { mods: press.mods, key: press.key })
+}
+
+/// Routes queued edit commands into `routed` and returns any queued paste snapshot. When the current batch
+/// already carries a platform paste, a queued `EditCommand::Paste` and its snapshot are deferred together to the
+/// next pass so neither paste overwrites the other.
+fn route_queued_edits(ctx: &Context, focused: Option<Id>, has_batch_paste: bool, routed: &mut HashMap<Option<Id>, Routed>) -> Option<ClipContent> {
+    let queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
+    let mut deferred_paste = false;
+    for command in queued {
+        if command == EditCommand::Paste && has_batch_paste {
+            deferred_paste = true;
+        } else {
+            push(routed, focused, Intent::Edit(command), false);
+        }
+    }
+    if deferred_paste {
+        let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+        with(ctx, viewport, |stage| stage.queued_edits.push(EditCommand::Paste));
+        crate::runtime::egui::repaint::request_of(ctx, viewport);
+    }
+    if has_batch_paste { None } else { current(ctx, |stage| std::mem::take(&mut stage.queued_paste)) }
 }
 
 pub(super) fn push(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, intent: Intent, horizontal: bool) {

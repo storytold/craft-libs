@@ -1212,3 +1212,37 @@ fn menu_paste_requests_platform_paste_on_fallback_or_empty_host_clipboard() {
         "empty host clipboard falls back to RequestPaste"
     );
 }
+
+/// When a queued menu Paste (`A`) and a platform `Event::Paste` (`B`) meet in the same pass, both intents keep
+/// their own paste content so neither is overwritten by the other.
+#[trial]
+fn menu_paste_and_platform_paste_preserve_both_contents() {
+    use craft_platform::clipboard::{Clipboard, Flavor, MemoryClipboard};
+    use craft_ui::runtime::commands::{self, EditCommands, FireSource};
+
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    let _ = clipboard.write(&[Flavor::text("A")]).expect("the clipboard writes");
+    let frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, craft_ui::testing::install_spec().clipboard(clipboard)).expect("the runtime installs once");
+    let mut rig = Rig {
+        frames,
+        log: RefCell::new(Vec::new()),
+        id: Cell::new(Id::NULL),
+        read_only: false,
+        purpose: EditorPurpose::Text,
+        doc: Some(Doc::default()),
+        next: None,
+        canvas: true,
+    };
+    for _ in 0..3 {
+        rig.frame(Vec::new());
+    }
+    rig.focus();
+    rig.frame(Vec::new());
+    rig.take();
+
+    assert!(commands::fire(&rig.frames.ctx, EditCommands::Paste, FireSource::Menu), "the Paste command fires");
+    rig.frame(vec![Event::Paste("B".into())]);
+    rig.frame(Vec::new());
+    assert_eq!(rig.doc().text.borrow().as_str(), "BA", "both platform paste B and queued menu paste A reach the editor");
+}
