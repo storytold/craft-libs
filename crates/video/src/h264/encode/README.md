@@ -92,6 +92,22 @@ of the stream and of every frame, and the SPS signals MBAFF (or not) as configur
 camera footage (every preset, Main, High, High 10 and Baseline, one to seven slices, intra-only, two-pass VBR) also
 decode bit-identically in NVIDIA's hardware decoder (CUDA and D3D11VA).
 
+Luma PSNR of the default interlaced coding against picture-adaptive coding alone (the encoder before MBAFF), on 1080i
+woven from 1080p50 clips (100 frames at 25 frames a second, two-pass VBR, three B-frames):
+
+| Footage | 8 Mbit/s | 25 Mbit/s |
+|---|---|---|
+| fast motion over the whole picture (park_joy, crowd_run): field pairs either way | 0.00 / 0.00 dB | 0.00 / 0.00 dB |
+| birds taking off over water (ducks_take_off), top / bottom field first | +0.07 / +0.07 | +0.06 / +0.07 |
+| slow pans (in_to_tree, old_town_cross) | +0.04 / +0.07 | +0.02 / +0.05 |
+| a still picture with a moving inset | +0.37 | +0.57 |
+| fast and still footage in turn | 0.00 | +0.01 |
+| progressive footage flagged as interlaced (old_town_cross, park_joy) | 0.00 / +0.03 | +0.01 / +0.02 |
+
+MBAFF frames for every frame (`MacroblockAdaptive`) measure 0.3 to 0.6 dB lower on the fast motion, where a field
+pair's second field predicts from the first, and the same elsewhere. A frame coded as an MBAFF frame takes 1.4 to 1.9
+times as long as one coded the other way (each pair is coded twice); field pairs take what they took.
+
 The oracle leaves ffmpeg's error concealment on. With `-ec 0`, ffmpeg 7.1 and 8.1 print `corrupt decoded frame`
 for every picture that has more than one slice, libx264's multi-slice streams included, while the decoded pixels
 are unchanged (#74). The bit-exact comparison is what rules out concealment.
