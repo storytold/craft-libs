@@ -561,7 +561,10 @@ impl R<'_, '_> {
                         if self.cf.entry(id).is_none_or(|e| e.kind != EntryKind::Stream) {
                             return Err(bad("data stream property does not reference a stream"));
                         }
-                        if o.class == super::ids::cls::ESSENCE_DATA && pid == super::ids::pid::ESSENCE_STREAM {
+                        // EssenceData's stream property is static, so it marks the essence of
+                        // EssenceData and of any class a file derives from it; classes aren't
+                        // resolved until the whole tree is read.
+                        if pid == super::ids::pid::ESSENCE_STREAM {
                             essence_stream = Some(id);
                         }
                         continue;

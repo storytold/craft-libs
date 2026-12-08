@@ -996,6 +996,57 @@ fn a_turnover_composition_is_selected_by_its_urn_in_any_case() {
     assert!(turnover::read(&bytes, Some(&urn.to_uppercase())).is_ok());
 }
 
+/// Embedded audio stays embedded when a file derives its own classes from SourceClip and EssenceData.
+#[test]
+fn embedded_essence_of_an_extension_class_is_found() {
+    // Four seconds of audio, so the first clip lies inside it; the turnover reader takes that clip with its gain removed.
+    let mut doc = crate::testdoc::sound_only(Some(crate::testdoc::pcm_ramp(192_000, 2, 17)));
+    let items = &mut doc.compositions[0].tracks[0].items;
+    items.truncate(1);
+    if let Some(CItem::Clip(c)) = items.first_mut() {
+        c.gain = None;
+    }
+    let bytes = written(&doc, false);
+    let mut root = store::read(&bytes).unwrap();
+    let (clip, essence) = ([0xC1; 16], [0xE1; 16]);
+    let definition = |id: store::Auid, parent: store::Auid| {
+        Obj::new(ids::ul([0x06, 0x0E, 0x2B, 0x34, 0x02, 0x06, 0x01, 0x01, 0x0D, 0x01, 0x01, 0x01, 0x02, 0x01, 0x00, 0x00]))
+            .data_prop(pid::META_IDENTIFICATION, id.to_vec())
+            .with(
+                pid::CLASS_PARENT,
+                Value::Weak(vec![pid::ROOT_META_DICTIONARY, pid::META_CLASS_DEFINITIONS], pid::META_IDENTIFICATION, parent.to_vec()),
+            )
+    };
+    let meta = strong_mut(&mut root, pid::ROOT_META_DICTIONARY);
+    objs_mut(meta, pid::META_CLASS_DEFINITIONS).extend([definition(clip, cls::SOURCE_CLIP), definition(essence, cls::ESSENCE_DATA)]);
+    let (mut clips, mut essences) = (0, 0);
+    let mut stack: Vec<&mut Obj> = vec![&mut root];
+    while let Some(o) = stack.pop() {
+        if o.class == cls::SOURCE_CLIP {
+            o.class = clip;
+            clips += 1;
+        } else if o.class == cls::ESSENCE_DATA {
+            o.class = essence;
+            essences += 1;
+        }
+        for (_, v) in o.props.iter_mut() {
+            match v {
+                Value::Strong(c) => stack.push(c),
+                Value::StrongVec(v) | Value::StrongSet(v, _) => stack.extend(v.iter_mut()),
+                _ => {}
+            }
+        }
+    }
+    assert!(clips > 0 && essences > 0);
+    let extended = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let preview = preview::Preview::open(std::io::Cursor::new(extended.clone()), &Default::default(), &mut Report::default()).unwrap();
+    assert_eq!(preview.document().compositions, read_clean(&bytes).compositions);
+    assert!(preview.is_embedded(0));
+    assert!(preview.pcm(0).is_some());
+    let error = turnover::read(&extended, None).err().unwrap().to_string();
+    assert!(error.contains("Embedded essence unsupported"), "{error}");
+}
+
 #[test]
 fn a_turnover_with_embedded_audio_is_refused_as_embedded_however_large() {
     // Above the turnover profile's 32 MiB stream limit, so reading the essence would fail first.
