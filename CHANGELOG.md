@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-shell: a document window can wrap about its top-left corner
+
+- New `DocumentWindow::wrap_in_anchored` and `WrapAnchor`. With `WrapAnchor::TopLeft` the window keeps its outer
+  top-left corner while the new size fits the monitor's work area there; on an axis where it would leave the work area
+  it moves back just far enough to stay inside. `wrap_in` is unchanged and keeps the centre (`WrapAnchor::Centre`, the
+  default) (storytold/photocraft#21634).
+
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,
