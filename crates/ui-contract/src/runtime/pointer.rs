@@ -1227,8 +1227,10 @@ pub(crate) fn sensing_parts(ctx: &Context, root: Id, sense: craft_behavior::Sens
     })
 }
 
-/// The bounds of the part `part` of `owner` (the arena root or a member) in last pass's shape record: pointer-only
-/// parts have no access node, so this record is where their place is read.
+/// The bounds of the part `part` of `owner` (the arena root or a member) as the running pass registered it so far, or,
+/// between passes, as the last pass did: pointer-only parts have no access node, so this record is where their place
+/// is read. A run that reads a part it registered gets this pass's place, so what it shows never depends on an earlier
+/// pass.
 pub(crate) fn part_bounds(ctx: &Context, owner: Id, part: craft_behavior::PartRef) -> Option<egui::Rect> {
     owned_part_bounds(ctx, |shape_owner| shape_owner == owner, part)
 }
@@ -1256,7 +1258,7 @@ fn owned_part_bounds(ctx: &Context, owner: impl Fn(Id) -> bool, part: craft_beha
     let viewport = pass::current_viewport(ctx);
     PerViewport::<Shapes>::with(ctx, viewport, |record| {
         record
-            .last
+            .this
             .values()
             .flat_map(|roots| roots.values())
             .flat_map(|root| root.shapes.iter().zip(&root.placed))

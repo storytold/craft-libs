@@ -38,7 +38,7 @@ impl Default for Places {
 /// Catalog, Folders and Collections, with Import and Export at the foot.
 pub(super) fn places(places: &mut &mut Tracked<Places>, ui: &mut Ui) {
     let (catalog, folders, collections) = bind_tracked!(places => catalog, folders, collections);
-    let mut binds = [Some(catalog), Some(folders), Some(collections)];
+    let mut binds = [catalog, folders, collections];
     Stack::new()
         .fill()
         .footer(|ui, _| {
@@ -49,7 +49,6 @@ pub(super) fn places(places: &mut &mut Tracked<Places>, ui: &mut Ui) {
         })
         .show(ui, |ui, _| {
             for ((title, rows), bind) in GROUPS.iter().zip(binds.iter_mut()) {
-                let Some(mut bind) = bind.take() else { continue };
                 Section::new(*title).initially_open(true).show(ui, |ui, _| {
                     let keys = [0usize, 1, 2];
                     List::<usize>::new(*title).select(SelectMode::Single).selection(bind.reborrowed()).show_items(

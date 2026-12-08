@@ -167,6 +167,31 @@ fn a_collection_part_keeps_its_drag_outside_the_row() {
     );
 }
 
+/// A row's part opener answers in the pass the row first shows, at the part's place: a view that hangs a menu from it
+/// is complete in that pass, so its replay in the next frame shows the menu's opener too.
+#[trial]
+fn a_part_opener_answers_in_the_first_pass() {
+    let (log, source) = (Log::new(), Count(2));
+    let answers = RefCell::new(Vec::new());
+    let mut frames = Frames::new();
+    frames.idle(1, |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let mut openers = Vec::new();
+            let list = Probe::new(SelectMode::Single).id_salt("opener-list");
+            let out = list.show_items(ui, &source, &mut |key, item| {
+                if *key == 0 {
+                    openers.push(item.part_opener(CHILD_A));
+                }
+                ProbeRow::new(*key, log).children()
+            });
+            answers.borrow_mut().push(openers.last().and_then(|opener| out.opener(*opener)).map(|response| response.rect));
+            log.take(out);
+        });
+    });
+    let first = answers.borrow().first().copied().flatten().expect("the opener answers in the first pass");
+    assert!(log.rect(0).expand(SAME).contains_rect(first), "the opener lies on its row: {first:?} in {:?}", log.rect(0));
+}
+
 /// What the stub rename editor reports for a typed Enter: the key, the text typed, the modifiers held with it, and how
 /// often the editor was shown.
 struct Typing {
