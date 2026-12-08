@@ -284,18 +284,30 @@ impl<V: NumberValue> Codec for Ruled<V> {
         if text.trim().is_empty() && (self.mixed || V::blank().is_none()) {
             return Err(NotAValue);
         }
-        let (read, mut note) = self.inner.parse_tagged(self.unwritten(text), &self.shown(start))?;
         // A scaled f32's shortest shown text need not divide back to the same stored f32. Keeping the current
         // spelling is not an edit; range and positive-only checks still apply to the original stored value.
-        // A rejected fraction still reports even when the draft is that unchanged spelling.
-        if self.round_trip_f32
-            && !self.mixed
-            && !(self.whole_only && self.reject_fractional_typing && read.is_some_and(|number| number.fract() != 0.0))
-            && !text.trim().is_empty()
-            && text == self.format(start)
-            && let Some(number) = start.number()
-            && (!self.positive_only || number > 0.0)
-            && in_f32_range(number, self.stored_range.as_ref()) == Some(number)
+        let unchanged = start.number().filter(|&number| {
+            self.round_trip_f32
+                && !self.mixed
+                && !text.trim().is_empty()
+                && text == self.format(start)
+                && (!self.positive_only || number > 0.0)
+                && in_f32_range(number, self.stored_range.as_ref()) == Some(number)
+        });
+        let rejects_fraction = self.whole_only && self.reject_fractional_typing && !self.mixed;
+        if !rejects_fraction && let Some(number) = unchanged {
+            return Ok((V::of_number(number), ParseNote::default()));
+        }
+        let text = self.unwritten(text);
+        let shown = self.shown(start);
+        // Check a rejecting field's input before f32 conversion can round a fractional value to a whole number.
+        let (read, mut note) = if rejects_fraction && self.round_trip_f32 {
+            self.inner.clone().round_trip_f32(false).parse_tagged(text, &shown)?
+        } else {
+            self.inner.parse_tagged(text, &shown)?
+        };
+        if let Some(number) = unchanged
+            && !read.is_some_and(|read| read.fract() != 0.0)
         {
             return Ok((V::of_number(number), ParseNote::default()));
         }

@@ -66,6 +66,49 @@ fn rejected_whole_number_typing_reports_unchanged_fractions() {
     rejected_whole_number_typing(false);
 }
 
+#[trial]
+fn rejected_whole_number_typing_checks_fractions_smaller_than_f32_precision() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let value = Rc::new(RefCell::new(Some(25.0)));
+    let alerts = Rc::new(RefCell::new(Vec::new()));
+    let (shown, reported) = (value.clone(), alerts.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Whole", Bind::bound(&mut *shown.borrow_mut()))
+            .round_trip_f32(true)
+            .whole_only(true)
+            .reject_fractional_typing(true)
+            .show(ui);
+        reported.borrow_mut().extend(out.out_of_range);
+    });
+    fixture.host(region_host("en-US")).settle();
+    let field = fixture.by_label("Whole").expect("the whole-number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("50.0000001").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(25.0));
+    let alerts = alerts.borrow();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].typed, 50.0000001);
+}
+
+#[trial]
+fn a_custom_codec_keeps_the_unchanged_f32_spelling() {
+    use craft_behavior::NumberCodec;
+    use craft_ui::testing::Fixture;
+
+    let codec = NumberCodec::default().parse_with(|text| text.strip_prefix("raw:")?.parse().ok());
+    let mut value = Some(0.5);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NumberField::new("Exact", Bind::bound(&mut value)).codec(codec.clone()).round_trip_f32(true).show(ui);
+    });
+    fixture.host(region_host("en-US")).settle();
+    let field = fixture.by_label("Exact").expect("the f32 field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("0.5").settle();
+    assert!(fixture.focused_stop().is_some());
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.focused_stop().is_none(), "retyping the displayed value commits without a custom parse");
+}
+
 /// A number field of a fixed id, driven frame by frame.
 struct Rig {
     frames: Frames,
