@@ -765,8 +765,13 @@ fn a_pointer_keeps_its_size_at_every_zoom_unless_it_follows_the_zoom() {
             assert_eq!((kept.size, kept.hotspot), (base.size, base.hotspot), "{name} {glyph:?}: off, the pointer keeps its size at zoom 2");
             assert!(image(2.0, true, glyph.clone()).size[0] > base.size[0], "{name} {glyph:?}: on, the pointer grows with the zoom");
         }
-        let tip = PaintedCursor::circle(20.0);
-        assert_eq!(image(2.0, false, tip.clone()).size, image(2.0, true, tip).size, "{name}: a brush tip keeps the canvas's size");
+        for tip in [PaintedCursor::circle(20.0), small_tip()] {
+            assert_eq!(
+                image(2.0, false, tip.clone()).size,
+                image(2.0, true, tip.clone()).size,
+                "{name} {tip:?}: a brush tip keeps the canvas's size"
+            );
+        }
     }
 
     // The web paints the pointer into the window.
@@ -775,6 +780,13 @@ fn a_pointer_keeps_its_size_at_every_zoom_unless_it_follows_the_zoom() {
     let base = width(1.0, true, PaintedCursor::Hand);
     assert!((width(2.0, false, PaintedCursor::Hand) - base).abs() < 0.5, "off, the painted pointer keeps its size at zoom 2");
     assert!(width(2.0, true, PaintedCursor::Hand) > base * 1.5, "on, the painted pointer grows with the zoom");
-    let tip = PaintedCursor::circle(20.0);
-    assert!((width(2.0, false, tip.clone()) - width(2.0, true, tip)).abs() < 0.5, "a painted brush tip keeps the canvas's size");
+    for tip in [PaintedCursor::circle(20.0), small_tip()] {
+        assert!((width(2.0, false, tip.clone()) - width(2.0, true, tip.clone())).abs() < 0.5, "{tip:?}: a painted brush tip keeps the canvas's size");
+    }
+}
+
+/// A small brush tip (photocraft#13602): a one-point ring inside its arms.
+fn small_tip() -> PaintedCursor {
+    let ring = (0..16).map(|i| Pos2::ZERO + Vec2::angled(i as f32 / 16.0 * std::f32::consts::TAU)).collect();
+    PaintedCursor::small_tip(vec![ring], 1.0)
 }

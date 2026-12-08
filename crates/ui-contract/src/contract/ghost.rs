@@ -114,7 +114,7 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
     let Some(Cursor::Painted(cursor)) = cursor::current(ctx).filter(|_| cursor::paints(ctx)) else { return };
     // The hand closes while the primary or the middle button is down: a middle-button pan holds the view too.
     let closed = pointer::frame_raw(ctx).buttons.intersects(craft_behavior::Buttons::PRIMARY | craft_behavior::Buttons::MIDDLE);
-    let tip = matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. });
+    let tip = matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. } | PaintedCursor::SmallTip { .. });
     let whole = pointer_art(env, &cursor, closed, false);
     // A brush tip is canvas geometry at the canvas's zoom; any other pointer takes the interface zoom only where it
     // follows it.
