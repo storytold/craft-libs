@@ -56,12 +56,25 @@ pub enum BrowseLook {
     Icon,
 }
 
+/// How a path row takes its path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PathEntry {
+    /// Typed in the field, or picked with Browse.
+    #[default]
+    Typed,
+    /// Picked only, for a path no one should type (an output folder): the field shows the path read-only, whole in its
+    /// tooltip, and a click on it browses as Browse does. The field stays a Tab stop, so the path can be read and
+    /// copied; Browse is the keyboard's way to pick.
+    Picked,
+}
+
 /// A text field with the path, taking the row's room, and a Browse button after it, for a row whose enclosing `Field`
-/// shows the label. Typing edits the bound path; the binding's check shows under the field (a file that is not there).
-/// A press on Browse is reported, and the host files its pick request: a `PathRequest` in a form dialog. With
-/// [`pick`](Self::pick) the row files the pick through the host's file service itself, keeps the ticket while it is shown
-/// and reports the answer in [`PathRowOutput::picked`] (rows match tickets, so several can browse in turn). Tab order:
-/// the field, then Browse.
+/// shows the label. Typing edits the bound path, unless [`entry`](Self::entry) is `Picked`; the binding's check shows
+/// under the field (a file that is not there). A press on Browse is reported, and the host files its pick request: a
+/// `PathRequest` in a form dialog. With [`pick`](Self::pick) the row files the pick through the host's file service
+/// itself, keeps the ticket while it is shown and reports the answer in [`PathRowOutput::picked`] (rows match tickets,
+/// so several can browse in turn). Tab order: the field, then Browse.
 #[must_use = "show the row with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 pub struct PathRow<'a> {
@@ -82,6 +95,9 @@ pub struct PathRow<'a> {
     /// Whether Browse shows its words or a folder icon.
     #[prop]
     browse_look: BrowseLook,
+    /// Whether the path is typed or only picked.
+    #[prop]
+    entry: PathEntry,
 }
 
 /// The pick the row is waiting for, kept in the row's container while it is shown.
@@ -91,12 +107,22 @@ struct Ticket(Option<PickId>);
 impl<'a> PathRow<'a> {
     /// A row over the path `value`, its field named `name`.
     pub fn new(name: impl Into<Label>, value: Bind<'a, String>) -> Self {
-        PathRow { name: name.into(), value, button: None, placeholder: None, pick: None, browse_reason: None, browse_look: BrowseLook::Text }
+        PathRow {
+            name: name.into(),
+            value,
+            button: None,
+            placeholder: None,
+            pick: None,
+            browse_reason: None,
+            browse_look: BrowseLook::Text,
+            entry: PathEntry::Typed,
+        }
     }
 
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> PathRowOutput {
-        let PathRow { name, mut value, button, placeholder, pick, browse_reason, browse_look } = self;
+        let PathRow { name, mut value, button, placeholder, pick, browse_reason, browse_look, entry } = self;
+        let picked_only = entry == PathEntry::Picked;
         let button = button.unwrap_or_else(|| Env::of(ui).words::<PathRowWords>().browse.clone());
         let mut edit = EditEvents::new();
         let mut browse = false;
@@ -110,19 +136,27 @@ impl<'a> PathRow<'a> {
                 cx.memory::<Ticket>().0 = None;
                 picked = answer.first_path().map(|path| path.to_string_lossy().into_owned());
             }
-            let mut field = TextField::new(name.clone(), value.reborrowed()).limit(None).sizing(Sizing::FillWidth).id_salt("path");
+            // A picked-only path may be longer than the field: its tooltip shows it whole.
+            let whole = value.value().filter(|path| picked_only && !path.is_empty()).cloned();
+            let mut field =
+                TextField::new(name.clone(), value.reborrowed()).limit(None).sizing(Sizing::FillWidth).id_salt("path").read_only(picked_only);
             if let Some(placeholder) = placeholder.clone() {
                 field = field.placeholder(placeholder);
             }
-            edit = field.show(ui).events;
+            if let Some(whole) = whole {
+                field = field.tooltip(whole);
+            }
+            let typed = field.show(ui);
+            edit = typed.events;
+            let enabled = browse_reason.is_none();
+            let field_pressed = picked_only && enabled && clicked(&typed.response);
             // A disabled button with a reason stays focusable, so the reason is reachable without a pointer. An icon
             // button tells its words in a tooltip.
             let tooltip = match &browse_reason {
                 Some(reason) => Some(TooltipSpec::new(button.clone()).disabled_text(reason.clone())),
                 None => (browse_look == BrowseLook::Icon).then(|| TooltipSpec::new(button.clone())),
             };
-            let enabled = browse_reason.is_none();
-            browse = match browse_look {
+            let button_pressed = match browse_look {
                 BrowseLook::Text => {
                     let mut shown = Button::new(button.clone()).id_salt("browse").enabled(enabled);
                     if let Some(tooltip) = tooltip {
@@ -138,6 +172,7 @@ impl<'a> PathRow<'a> {
                     clicked(&shown.show(ui))
                 }
             };
+            browse = button_pressed || field_pressed;
             if browse
                 && let Some(request) = &pick
                 && let Some(host) = cx.env.host().cloned()
