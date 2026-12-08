@@ -198,6 +198,31 @@ fn a_caller_shortcut_wins_over_the_bound_commands_chord_and_hide_shortcut_shows_
     assert_eq!(listed(&fixture, "Plain"), None, "and lists none");
 }
 
+/// A caller's shortcut text that is a word draws in the scope's language, the same text the row lists as its shortcut.
+#[trial]
+fn a_callers_shortcut_word_draws_translated_as_it_is_listed() {
+    use craft_i18n::{Word, WordRows};
+    use craft_ui::runtime::env::{Label, WordsOverride};
+    const TWICE: Word = Word::keyed("menuRowsTrial.twice", "Twice");
+    let mut fixture = Fixture::new(|ui| {
+        with_env(
+            ui,
+            |env| env.words = Some(WordsOverride::Overlay(WordRows::new().row(TWICE, "Zweimal"))),
+            |ui| {
+                Menu::inline("Keys").show(ui, |ui, _| {
+                    MenuItem::new("Plain").shortcut(Label::Word(TWICE)).show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let row = fixture.by_label("Plain").expect("the row");
+    let shown: Vec<String> = other_runs(&fixture, row.rect, "Plain").into_iter().map(|(text, _)| text).collect();
+    let listed = fixture.tree().shortcut_of(row.node).map(str::to_owned);
+    assert!(!shown.is_empty() && !shown.iter().any(|text| text == "Twice"), "the shortcut draws translated: {shown:?}");
+    assert_eq!(listed.as_deref(), shown.first().map(String::as_str), "the drawn and the listed shortcut are one text");
+}
+
 /// A command row's shortcut part is named by its chord spoken, the name its `Kbd` face gives itself, not by the row's
 /// command label.
 #[trial]

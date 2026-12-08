@@ -92,6 +92,7 @@ const TWO_ROWS: NonZeroU8 = NonZeroU8::MIN.saturating_add(1);
 /// Bins nested deeper than this are not followed, so a model that contains itself ends.
 const MAX_DEPTH: usize = 64;
 
+pub use list::sorted_entries;
 pub use search::name_matches;
 
 /// One child of a bin: a sub-bin or an item.
@@ -156,6 +157,14 @@ pub trait BinModel<K> {
     fn parent(&self, key: &K) -> Option<K>;
     /// Items in `bin`, sub-bins included (the count line and folded bins).
     fn count(&self, bin: &K) -> usize;
+    /// The number `key` sorts by under `column`, for a column whose text does not sort in its value's order (a size
+    /// written `900 bytes` or `12.0 KB`, a rate, a count): in an ascending sort, items with a number come first, in
+    /// ascending order of it, then those without, which sort by their text. A descending sort reverses that whole
+    /// order, so the items without a number come first. `None`, the default, sorts by [`cell`](BinModel::cell)'s text.
+    fn sort_value(&self, key: &K, column: &ColumnKey) -> Option<f64> {
+        let _ = (key, column);
+        None
+    }
 }
 
 /// The bin's view.
