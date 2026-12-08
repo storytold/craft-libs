@@ -354,7 +354,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     look: NumberLook,
     /// The scope's precision, read from the env in measure and parts.
     precision: NumberPrecision,
-    /// The field's own Escape and Enter rule ([`keys`](Self::keys)); `None` follows the scope's.
+    /// How the field ends an edit with Escape and Enter, over the scope's [`NumberKeys`]: [`NumberKeys::Bar`] for an
+    /// options bar's field. Unset, the field follows the scope's.
+    #[prop]
     keys: Option<NumberKeys>,
     options: TextOptions,
     positive_only: bool,
@@ -497,14 +499,6 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     #[must_use]
     pub fn select_on_focus(mut self) -> Self {
         self.options.select_on_focus = true;
-        self
-    }
-
-    /// How the field ends an edit with Escape and Enter, over the scope's [`NumberKeys`]: [`NumberKeys::Bar`] for an
-    /// options bar's field.
-    #[must_use]
-    pub fn keys(mut self, keys: NumberKeys) -> Self {
-        self.keys = Some(keys);
         self
     }
 
