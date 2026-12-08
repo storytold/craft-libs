@@ -442,3 +442,55 @@ fn injected_legacy_moves_keep_lifted_pen_numbers_without_consuming_the_physical_
     frames.frame(two_moves(), |ui| physical.borrow_mut().extend(move_pressures(ui.ctx())));
     assert_eq!(&*physical.borrow(), &[Some(0.7), Some(0.7)], "the lifted contact is still paired with physical moves");
 }
+
+/// A legacy injected step can share a pass with physical input. Delivered tablet readings must not leak
+/// into a later mouse move, including when H0 held the physical move behind its press for one frame.
+#[trial]
+fn mixed_legacy_injected_and_physical_moves_consume_the_delivered_pen_batch() {
+    use craft_keymap::Mods;
+    use craft_ui::runtime::windows::{InjectedPointer, WindowHost};
+    for deferred in [0, 1, 2] {
+        let source = PenSource::default();
+        let mut frames = Frames::uninstalled();
+        craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+        frames.idle(2, |_| {});
+        let physical = Pos2::new(10.0, 10.0);
+        WindowHost::of(&frames.ctx).inject_pointer(ViewportId::ROOT, InjectedPointer::move_to(Pos2::new(20.0, 10.0), Mods::NONE, None));
+        if deferred > 0 {
+            let events = if deferred == 1 { vec![pointer::press(physical), moved(physical)] } else { vec![pointer::press(physical)] };
+            frames.frame(events, |_| {});
+        }
+        source.set(Some(PointerSample::new(0.7)));
+        source.set(None);
+        let delivered = RefCell::new(Vec::new());
+        let events = match deferred {
+            0 => vec![moved(physical), pointer::release(physical)],
+            1 => vec![],
+            _ => vec![moved(Pos2::new(20.0, 10.0))],
+        };
+        frames.frame(events, |ui| {
+            if WindowHost::of(ui.ctx()).injected_pass() {
+                with_pass_pointer(ui.ctx(), |pass| {
+                    if pass.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. })) {
+                        let frame = pass.frame.as_ref().unwrap();
+                        delivered.borrow_mut().push((frame.kind, frame.verified_kind, frame.sample.map(|sample| sample.pressure)));
+                    }
+                });
+            }
+        });
+        assert_eq!(&*delivered.borrow(), &[(PointerKind::Pen, None, Some(0.7))], "the mixed pass delivered the physical batch (deferred={deferred})");
+        frames.idle(4, |_| {});
+        let mouse = RefCell::new(Vec::new());
+        frames.frame(vec![moved(Pos2::new(30.0, 10.0)), pointer::release(physical)], |ui| {
+            with_pass_pointer(ui.ctx(), |pass| {
+                let frame = pass.frame.as_ref().unwrap();
+                mouse.borrow_mut().push((frame.kind, frame.verified_kind, frame.sample));
+            });
+        });
+        assert_eq!(
+            &*mouse.borrow(),
+            &[(PointerKind::Mouse, None, None)],
+            "the following mouse must not reuse the delivered contact (deferred={deferred})"
+        );
+    }
+}

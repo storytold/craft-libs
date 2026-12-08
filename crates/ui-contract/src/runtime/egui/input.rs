@@ -21,12 +21,15 @@ pub use egui::RawInput;
 pub(crate) struct Arrived {
     pub(crate) event: Event,
     pub(crate) at: Option<f64>,
+    /// A physical pointer event, retained through the held-event and key stages.
+    physical_pointer: bool,
     pub(crate) reported: Option<Arc<crate::runtime::access::text::Report>>,
 }
 
 impl Arrived {
     /// Takes the events out of `input`: they arrived in the running frame.
-    pub(crate) fn take(ctx: &Context, input: &mut RawInput) -> Vec<Arrived> {
+    pub(crate) fn take(ctx: &Context, input: &mut RawInput, physical_pointers: &[bool]) -> Vec<Arrived> {
+        let mut physical_pointers = physical_pointers.iter();
         input
             .events
             .drain(..)
@@ -44,13 +47,18 @@ impl Arrived {
                     }
                     _ => None,
                 };
-                Arrived { event, at: None, reported }
+                let physical_pointer =
+                    matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. }) && physical_pointers.next().copied().unwrap_or(false);
+                Arrived { event, at: None, reported, physical_pointer }
             })
             .collect()
     }
 
     /// Makes `events` egui's input events.
-    pub(crate) fn into_input(events: Vec<Arrived>, input: &mut RawInput) {
+    pub(crate) fn into_input(ctx: &Context, events: Vec<Arrived>, input: &mut RawInput) {
+        PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
+            state.physical_pointed = events.iter().any(|arrived| arrived.physical_pointer);
+        });
         input.events = events.into_iter().map(|arrived| arrived.event).collect();
     }
 }
@@ -462,7 +470,8 @@ fn verified_pointer_kind(tablet: Option<&PenPass>, injected_step: bool, injected
 /// rerun pass, whose events egui hands only to the frame's first pass) leaves the readings for the pass with the moves.
 /// A pass whose injected step carries a pen reading (`injected::pen`) reads it in place of the tablet, which it leaves
 /// alone. Legacy injected pointer steps keep their numeric tablet snapshot without consuming the physical readings
-/// or verified origin; only the physical pointer-event pass consumes that batch.
+/// or verified origin. A mixed pass consumes the batch when its physical pointer events are delivered,
+/// rather than leaving that contact for a later mouse move.
 pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     let os = crate::runtime::windows::os_of(ctx);
     let synthesized = crate::runtime::windows::synthesized_releases(ctx);
@@ -473,9 +482,10 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     let (zoom_modifier, line, zoom_speed) = ctx
         .options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed, options.input_options.scroll_zoom_speed));
     let page = ctx.content_rect().height();
+    let physical_pointed = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| state.physical_pointed);
     let tablet = match injected_pen {
         Some(sample) => Some(PenPass::injected(sample)),
-        None => pen.as_ref().map(|source| match (pointed, injected_step) {
+        None => pen.as_ref().map(|source| match (pointed, injected_step && !physical_pointed) {
             (true, false) => PenPass::read(source),
             (true, true) => PenPass::peek(source),
             (false, _) => PenPass::live(source),
@@ -1111,6 +1121,8 @@ pub(crate) fn fold_legacy_pinch(ctx: &Context, input: &mut RawInput) {
 /// The raw-input state of one viewport that `prepare` keeps: the legacy pinch's run and the Control-click remap.
 #[derive(Default)]
 pub(crate) struct RawState {
+    /// Whether the delivered pointer events include physical input, even in an injected pass.
+    physical_pointed: bool,
     /// The input time of the last Ctrl+wheel folded into a pinch step.
     last_pinch: Option<f64>,
     /// The wheel lines of the Ctrl+wheel events folded into pinch steps in the running pass's input (`zoom_wheel_lines`).

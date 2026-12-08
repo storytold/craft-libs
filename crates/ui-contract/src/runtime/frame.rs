@@ -830,6 +830,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     let viewport = input.viewport_id;
     // H0a: the next injected step joins the input and passes the stages below like real input.
     let injected = crate::runtime::egui::injected::input_hook(ctx, input);
+    let physical_pointers = crate::runtime::egui::injected::physical_pointer_events(ctx, input);
     // H0c: the legacy pinch fold, the text cap and the Control-click mapping, on injected and real input alike, before
     // the one-press rule sees a mapped press and before the IME and key stages read the text.
     raw_input::prepare(ctx, input);
@@ -842,7 +843,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     style::set_text_color_transfer(ctx, mode);
     // From H0 to H3 the events go with the input time each arrived at (`Arrived`): held events keep theirs, and the key
     // stage gives each shortcut its own. egui's events are what these stages leave.
-    let mut events = Arrived::take(ctx, input);
+    let mut events = Arrived::take(ctx, input, &physical_pointers);
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
     let held_back = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| raw_input::hold_back_presses(&mut events, frame, &mut record.held));
@@ -862,7 +863,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     if !later.is_empty() {
         PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_ahead(later));
     }
-    Arrived::into_input(events, input);
+    Arrived::into_input(ctx, events, input);
     // H3b: a press outside the top menu family closes the menu; a primary one goes no further than its dismissal.
     let absorbed = overlay::absorb_presses(ctx, input);
     // H4: release after an OS resize.

@@ -69,14 +69,14 @@ impl PenSource {
         self.lock().barrel = down;
     }
 
-    /// Reads one locked batch, consuming it only for physical pointer events. Legacy injected input keeps its
+    /// Reads one locked batch, consuming it only for physical pointer events. Pure legacy injected input keeps its
     /// numeric view without taking readings or verified origin from the physical pass they describe. A pen
     /// reports pressure 0 while it hovers and as it lifts (X11, macOS), which is no contact: a batch that also holds a
     /// contact reading drops its pressure-0 readings, so a stroke's last moves keep the pressure the pen left with and
     /// a tap its own (#1798).
     fn snapshot(&self, consume: bool) -> PenPass {
         let mut readings = self.lock();
-        // The non-consuming path is only for legacy injected input; the queue is bounded by MOST_QUEUED.
+        // The non-consuming path is only for pure legacy injected input; the queue is bounded by MOST_QUEUED.
         let mut samples = if consume { std::mem::take(&mut readings.queued) } else { readings.queued.clone() };
         if samples.iter().any(|sample| sample.pressure > 0.0) {
             samples.retain(|sample| sample.pressure > 0.0);
@@ -161,7 +161,7 @@ impl PenPass {
         source.snapshot(true)
     }
 
-    /// The same numeric snapshot as a read, without consuming the physical batch: legacy injected pointer input
+    /// The same numeric snapshot as a read, without consuming the physical batch: pure legacy injected pointer input
     /// keeps its pressure pairing but cannot take the readings or verified origin of the next physical pass.
     pub(crate) fn peek(source: &PenSource) -> Self {
         source.snapshot(false)

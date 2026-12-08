@@ -281,6 +281,8 @@ struct Flight {
     /// The viewport's pass count when the step was injected.
     pass: u64,
     focus: Option<Id>,
+    /// The step is in this hook's raw input, rather than only in H0's tagged held records.
+    raw_in_pass: bool,
     /// The input time the step's rest ends at, when it rests.
     until: Option<f64>,
     /// What was held before the step: the state again when the step is withdrawn.
@@ -451,6 +453,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
                 // pass: the step's pass is this one too, so it acts for the client, and the next step waits for it.
                 if flight.step.events.iter().any(|event| held.contains(event)) {
                     flight.pass = pass_nr;
+                    flight.raw_in_pass = false;
                     return !lane.queue.is_empty();
                 }
                 lane.flight = None;
@@ -473,7 +476,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
             let before = held.clone();
             held.apply(&step);
             lane.running = Some(step.request);
-            lane.flight = Some(Flight { step, pass: pass_nr, focus: focused, until, before });
+            lane.flight = Some(Flight { step, pass: pass_nr, focus: focused, raw_in_pass: true, until, before });
             lane.entered = Some(frame);
             return !lane.queue.is_empty();
         }
@@ -558,6 +561,30 @@ pub(crate) fn inject_wheel(ctx: &Context, viewport: ViewportId, at: Pos2, delta:
         request.move_to(at, mods, None);
         request.step(mods, [wheel(unit, delta, mods)]);
     });
+}
+
+/// Origin bits for this hook's pointer events, before raw-input normalization. The injected run is the
+/// last matching run: an identical physical event preceding the appended step remains physical.
+/// Held events keep these bits in `Arrived` when the one-press stage defers them.
+pub(crate) fn physical_pointer_events(ctx: &Context, input: &egui::RawInput) -> Vec<bool> {
+    let nr = pass::pass_nr(ctx, input.viewport_id);
+    Service::<Injected>::run(ctx, |injected| {
+        let step =
+            injected.lanes.get(&input.viewport_id).and_then(|lane| lane.flight.as_ref()).filter(|flight| flight.pass == nr && flight.raw_in_pass);
+        pointer_event_origins(&input.events, step.map(|flight| flight.step.events.as_slice()))
+    })
+}
+
+fn pointer_event_origins(events: &[Event], injected: Option<&[Event]>) -> Vec<bool> {
+    let run = injected
+        .filter(|step| !step.is_empty())
+        .and_then(|step| events.windows(step.len()).rposition(|window| window == step).map(|at| at..at + step.len()));
+    events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. }))
+        .map(|(at, _)| !run.as_ref().is_some_and(|run| run.contains(&at)))
+        .collect()
 }
 
 /// Whether injected input holds `button` down in `viewport`, from the step that pressed it to the one that releases it
