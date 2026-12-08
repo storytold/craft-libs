@@ -10,7 +10,7 @@ use crate::shell::words::ShellWords;
 use craft_host::{Host, PickId, PickRequest, Picked};
 use craft_i18n::Words as Catalog;
 use craft_theme::format::{self, THEME_EXTENSION};
-use craft_theme::{AppId, IconPackId, ThemeId, suite_app_name};
+use craft_theme::{AppId, IconPackId, ModeChoice, ThemeId, suite_app_name};
 use craft_theme_store::{AppearanceDraft, Op, OpOutput, Scope, SelectionChange, StoreError, SuiteClient, Target};
 use egui::Context;
 use std::collections::VecDeque;
@@ -305,9 +305,13 @@ impl Steps {
             match (question, choice) {
                 (Question::Use(id), PromptChoice::Proceed | PromptChoice::Alternate) => {
                     let target = if choice == PromptChoice::Alternate { Target::AllApps } else { Target::ThisApp };
-                    let change = client
-                        .preview(&id)
-                        .map_or_else(|| SelectionChange::use_modes(id.clone(), true, true), |theme| SelectionChange::pick_theme(&theme));
+                    let view = client.app_view(app);
+                    let edited = if target == Target::AllApps { view.suite } else { view.shown };
+                    let mode = edited.mode.unwrap_or(ModeChoice::System);
+                    let change = client.preview(&id).map_or_else(
+                        || SelectionChange::use_modes(id.clone(), true, true),
+                        |theme| SelectionChange::pick_theme(&theme).showing(mode),
+                    );
                     client.commit(app, AppearanceDraft { target, same_as_all_apps: false, change });
                     committed = true;
                 }

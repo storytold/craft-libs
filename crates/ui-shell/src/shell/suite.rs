@@ -257,7 +257,7 @@ impl SuiteFollow {
 
     /// The suite's choice, the app's own and the library, for its Appearance group.
     pub fn view(&self) -> SuiteView {
-        self.client.app_view(&self.app)
+        SuiteView { importing: self.importing(), ..self.client.app_view(&self.app) }
     }
 
     /// The client: notices (conflicts, failures, problems) and the store operations.
