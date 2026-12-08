@@ -13,30 +13,39 @@ use craft_theme_store::{AppearanceDraft, Op, Scope, SelectionChange, Snapshot, S
 use egui::Ui;
 use std::sync::Arc;
 
-fn photocraft() -> AppId {
-    AppId::parse("photocraft").unwrap()
+/// PhotoCraft's id; `None` only if app ids stopped accepting it, when the stories show nothing.
+fn photocraft() -> Option<AppId> {
+    AppId::parse("photocraft").ok()
 }
 
 /// PhotoCraft's view of a memory suite after `setup` ran on its client.
-fn view(setup: impl FnOnce(&mut SuiteClient)) -> SuiteView {
+fn view(setup: impl FnOnce(&mut SuiteClient)) -> Option<SuiteView> {
+    let app = photocraft()?;
     let mut client = SuiteClient::memory();
     setup(&mut client);
     client.sync();
-    client.app_view(&photocraft())
+    Some(client.app_view(&app))
 }
 
 /// PhotoCraft keeps its own dark theme and mode.
 fn own_dark(client: &mut SuiteClient) {
-    let dark = builtins().iter().find(|theme| theme.variants == Variants::DarkOnly).expect("a dark-only built-in");
-    client.change(Scope::App(photocraft()), SelectionChange::theme_dark(dark.id.clone()).then(SelectionChange::mode(ModeChoice::Dark)));
+    let (Some(dark), Some(app)) = (builtins().iter().find(|theme| theme.variants == Variants::DarkOnly), photocraft()) else { return };
+    client.change(Scope::App(app), SelectionChange::theme_dark(dark.id.clone()).then(SelectionChange::mode(ModeChoice::Dark)));
+}
+
+/// PhotoCraft keeps its own Light mode.
+fn own_light(client: &mut SuiteClient) {
+    if let Some(app) = photocraft() {
+        client.change(Scope::App(app), SelectionChange::mode(ModeChoice::Light));
+    }
 }
 
 /// The sample theme installed, used by all apps and FilmCraft, a favourite.
 fn installed_in_use(client: &mut SuiteClient) {
     client.watch().request(Op::Import { bytes: Arc::from(SAMPLE_THEME_JSON.as_bytes()), as_copy: false, show_in_apps: true });
-    let sample = ThemeId::parse(SAMPLE_THEME_ID).unwrap();
+    let (Ok(sample), Ok(filmcraft)) = (ThemeId::parse(SAMPLE_THEME_ID), AppId::parse("filmcraft")) else { return };
     client.change(Scope::Suite, SelectionChange::themes(ThemePair::same(sample.clone())));
-    client.change(Scope::App(AppId::parse("filmcraft").unwrap()), SelectionChange::theme_light(sample.clone()));
+    client.change(Scope::App(filmcraft), SelectionChange::theme_light(sample.clone()));
     client.favorite(sample, true);
 }
 
@@ -52,21 +61,21 @@ fn group(ui: &mut Ui, data: &mut StoryData, key: &'static str, suite: &SuiteView
 /// An app with no choice of its own: it follows the suite in every field.
 #[story(AppearanceGroup<'static>, covers = [Default], drive = Drive::Never)]
 fn appearance_group(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let suite = view(|_| {});
+    let Some(suite) = view(|_| {}) else { return StoryOutput::default() };
     group(ui, data, "follows", &suite, AppearanceDraft::default())
 }
 
 /// PhotoCraft keeps its own dark theme and mode: the status line names them, Mode ends with "PhotoCraft only".
 #[story(AppearanceGroup<'static>, covers = [], drive = Drive::Never)]
 fn appearance_group_own_choice(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let suite = view(own_dark);
+    let Some(suite) = view(own_dark) else { return StoryOutput::default() };
     group(ui, data, "own", &suite, AppearanceDraft::default())
 }
 
 /// Apply to All Apps with a size picked: the change goes to every app; PhotoCraft keeps its own mode.
 #[story(AppearanceGroup<'static>, covers = [], drive = Drive::Never)]
 fn appearance_group_all_apps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let suite = view(|client| client.change(Scope::App(photocraft()), SelectionChange::mode(ModeChoice::Light)));
+    let Some(suite) = view(own_light) else { return StoryOutput::default() };
     let start = AppearanceDraft { target: Target::AllApps, change: SelectionChange::size(Size::Comfortable), ..AppearanceDraft::default() };
     group(ui, data, "all", &suite, start)
 }
@@ -74,7 +83,7 @@ fn appearance_group_all_apps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 /// Use the Same as All Apps pressed: the rows show the suite's values and the button offers Keep PhotoCraft's Own.
 #[story(AppearanceGroup<'static>, covers = [], drive = Drive::Never)]
 fn appearance_group_same_as_all_apps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let suite = view(|client| client.change(Scope::App(photocraft()), SelectionChange::mode(ModeChoice::Light)));
+    let Some(suite) = view(own_light) else { return StoryOutput::default() };
     group(ui, data, "same", &suite, AppearanceDraft { same_as_all_apps: true, ..AppearanceDraft::default() })
 }
 
@@ -82,14 +91,14 @@ fn appearance_group_same_as_all_apps(ui: &mut Ui, data: &mut StoryData) -> Story
 /// row menu's Remove… is disabled with the reason.
 #[story(AppearanceGroup<'static>, covers = [], drive = Drive::Never)]
 fn appearance_group_installed_in_use(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let suite = view(installed_in_use);
+    let Some(suite) = view(installed_in_use) else { return StoryOutput::default() };
     group(ui, data, "installed", &suite, AppearanceDraft::default())
 }
 
 /// The library not listed yet: the built-ins, then "Loading installed themes…".
 #[story(AppearanceGroup<'static>, covers = [], drive = Drive::Never)]
 fn appearance_group_loading(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let mut suite = view(|_| {});
+    let Some(mut suite) = view(|_| {}) else { return StoryOutput::default() };
     suite.snapshot = Arc::new(Snapshot { listed: false, ..(*suite.snapshot).clone() });
     group(ui, data, "loading", &suite, AppearanceDraft::default())
 }
@@ -97,7 +106,7 @@ fn appearance_group_loading(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 /// A listed library with nothing installed: the list ends with the Installed heading and "None installed.".
 #[story(AppearanceGroup<'static>, covers = [], drive = Drive::Never)]
 fn appearance_group_none_installed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let suite = view(|_| {});
+    let Some(suite) = view(|_| {}) else { return StoryOutput::default() };
     group(ui, data, "empty", &suite, AppearanceDraft::default())
 }
 
@@ -161,10 +170,12 @@ impl PreferencesDraft for Interface<'_> {
 /// The group on Preferences' Interface page in a window opened at `size` (the layout's own without one), over
 /// PhotoCraft's own dark choice and an installed theme in use.
 fn in_preferences(ui: &mut Ui, data: &mut StoryData, size: Option<egui::Vec2>) -> StoryOutput {
-    let suite = view(|client| {
+    let Some(suite) = view(|client| {
         installed_in_use(client);
         own_dark(client);
-    });
+    }) else {
+        return StoryOutput::default();
+    };
     let draft = data.value("draft", AppearanceDraft::default()).clone();
     let canvas = data.value("canvas", "theme".to_owned()).clone();
     let mut host = Interface { suite: &suite, draft, canvas };
@@ -186,7 +197,7 @@ fn appearance_group_in_preferences(ui: &mut Ui, data: &mut StoryData) -> StoryOu
     in_preferences(ui, data, None)
 }
 
-/// The group on a Preferences page in a window of the least width, at the default height: about 360 pt for the page.
+/// The group on a Preferences page in a window of the least width, at the default height: the narrowest page.
 #[story(AppearanceGroup<'static>, covers = [], drive = Drive::Never)]
 fn appearance_group_in_preferences_narrowest(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     in_preferences(ui, data, Some(egui::vec2(MIN_SIZE.x, DEFAULT_SIZE.y)))
