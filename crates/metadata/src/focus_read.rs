@@ -214,10 +214,9 @@ fn heif_inner(r: &mut Reader, head: Vec<u8>) -> io::Result<Option<Metadata>> {
     if meta_end == u64::MAX || !load(r, &mut buf, &mut loaded, meta_start, meta_end)? {
         return Ok(None);
     }
-    let ranges = craft_heif::items::exif_ranges(&buf);
-    if ranges.is_empty() {
-        return Ok(None);
-    }
+    // No range is not no Exif: an item kept in the `meta` box's own `idat` is in `buf` already.
+    // More extents than a header read takes is: the whole-file read is the one to find that item.
+    let Some(ranges) = craft_heif::items::exif_ranges(&buf) else { return Ok(None) };
     // (at most `MAX_EXIF_RANGES`, widened to the read granularity as the TIFF walk's are)
     for (a, b) in ranges {
         let (wa, wb) = ((a / ALIGN) * ALIGN, b.div_ceil(ALIGN).saturating_mul(ALIGN));
@@ -547,13 +546,51 @@ mod tests {
         };
         let spec = craft_heif::testdata::Spec { exif: Some(exif.clone()), ..craft_heif::testdata::Spec::new(512, 512, &noise) };
         let file = craft_heif::testdata::build(&spec);
-        let ranges = craft_heif::items::exif_ranges(&file);
+        let ranges = craft_heif::items::exif_ranges(&file).unwrap();
         assert!(ranges.iter().all(|&(a, _)| a > HEADER_PREFIX), "the Exif item lies past the first read: {ranges:?}");
         let (r, asked) = read(&file);
         let r = r.unwrap();
         let whole = crate::read_exif(&exif).focus;
         assert!(whole.is_some());
         assert_eq!(r.focus, whole);
+        assert!(asked < file.len() as u64 / 2, "read {asked} of {} bytes", file.len());
+    }
+
+    /// A HEIF whose Exif item is kept in the `meta` box's own `idat`: no range of the file holds it,
+    /// and the header read still finds the focus point a whole-file read finds, from `meta` alone.
+    #[test]
+    fn a_heif_focus_point_is_read_from_an_exif_item_in_idat() {
+        let exif = crate::focus::synthetic_arw(3, 0);
+        let bx = |kind: &[u8; 4], payload: &[u8]| [&u32::try_from(payload.len() + 8).unwrap().to_be_bytes()[..], kind, payload].concat();
+        let full = |kind: &[u8; 4], version: u8, payload: &[u8]| bx(kind, &[&[version, 0, 0, 0][..], payload].concat());
+        // the item: HEIF's 4-byte offset to the TIFF stream (0), then the stream
+        let item = [&[0u8; 4][..], &exif].concat();
+        let infe = |id: u16, kind: &[u8; 4]| full(b"infe", 2, &[&id.to_be_bytes()[..], &[0, 0], kind, &[0]].concat());
+        let iinf = [&2u16.to_be_bytes()[..], &infe(1, b"hvc1"), &infe(2, b"Exif")].concat();
+        // item 2 describes item 1, the primary picture
+        let iref = bx(b"cdsc", &[2u16.to_be_bytes(), 1u16.to_be_bytes(), 1u16.to_be_bytes()].concat());
+        // `iloc` version 1, 4-byte offsets and lengths: item 2, construction method 1 (`idat`), one extent
+        let mut iloc = vec![0x44, 0x00, 0, 1];
+        iloc.extend_from_slice(&[0, 2, 0, 1, 0, 0, 0, 1]);
+        iloc.extend_from_slice(&0u32.to_be_bytes());
+        iloc.extend_from_slice(&u32::try_from(item.len()).unwrap().to_be_bytes());
+        let boxes = [
+            full(b"hdlr", 0, &[&[0u8; 4][..], b"pict", &[0; 13]].concat()),
+            full(b"pitm", 0, &1u16.to_be_bytes()),
+            full(b"iinf", 0, &iinf),
+            full(b"iref", 0, &iref),
+            full(b"iloc", 1, &iloc),
+            bx(b"idat", &item),
+        ];
+        // (the picture data after it is far more than the first read)
+        let file =
+            [bx(b"ftyp", b"heic\0\0\0\0mif1heic"), full(b"meta", 0, &boxes.concat()), bx(b"mdat", &vec![0x5a; 4 * HEADER_PREFIX as usize])].concat();
+        assert_eq!(craft_heif::items::exif_ranges(&file), Some(Vec::new()), "no file range holds the item");
+        let whole = crate::read_exif(&exif).focus;
+        assert!(whole.is_some());
+        assert_eq!(craft_heif::items::read(&file).unwrap().0.map(|tiff| crate::read_exif(&tiff).focus), Some(whole.clone()));
+        let (r, asked) = read(&file);
+        assert_eq!(r.unwrap().focus, whole);
         assert!(asked < file.len() as u64 / 2, "read {asked} of {} bytes", file.len());
     }
 

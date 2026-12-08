@@ -96,7 +96,8 @@ pub fn read(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Option<String>), Error> {
 
 /// The declared `[start, end)` of the file's top-level `meta` box, read from the box headers in
 /// `head` (the file's first bytes); the box may run past `head`. `None` when `head` is not HEIF or
-/// holds no `meta` header (one after a box of unknown size, or past `head`, can't be found here).
+/// holds no `meta` header (one after a box of unknown size, or past `head`, can't be found here),
+/// and when a box before it declares a size smaller than its own header, as no box can be.
 ///
 /// With [`exif_ranges`], this lets a reader that fetches byte ranges (a slow disk, a network share)
 /// read a photo's EXIF without the rest of the file: `head`, then `meta`, then the EXIF item.
@@ -109,13 +110,19 @@ pub fn meta_extent(head: &[u8]) -> Option<(u64, u64)> {
         let start = usize::try_from(at).ok()?;
         let size = be32(head, start)?;
         let kind = head.get(start.checked_add(4)?..start.checked_add(8)?)?;
-        let len = match size {
+        // (the box's length, and that of its header: 16 bytes when the length is the 64-bit one)
+        let (len, header) = match size {
             // a box of unknown size runs to the end of the file: nothing after it is a box
             0 => return (kind == b"meta").then_some((at, u64::MAX)),
-            1 => be64(head, start.checked_add(8)?)?,
-            n => u64::from(n),
+            1 => (be64(head, start.checked_add(8)?)?, 16),
+            n => (u64::from(n), 8),
         };
-        let end = at.checked_add(len.max(8))?;
+        // a box shorter than its header is no box: stepping over it would read the next header
+        // from inside this one, and find a `meta` that a whole-file read does not
+        if len < header {
+            return None;
+        }
+        let end = at.checked_add(len)?;
         if kind == b"meta" {
             return Some((at, end));
         }
@@ -127,27 +134,35 @@ pub fn meta_extent(head: &[u8]) -> Option<(u64, u64)> {
 /// The byte ranges of the file that hold the photo's EXIF items, in the order [`read`] tries them,
 /// once `bytes` holds the file's `ftyp` and `meta` boxes (the rest may be absent: zeros). An item
 /// stored in the `meta` box's own `idat`, built from other items or kept in another file adds no
-/// range, and so does one past [`MAX_EXIF_RANGES`] extents in all. A range whose length the file
-/// leaves open runs to the end of `bytes`.
+/// range ([`read`] needs none for it), and neither does one with an extent that starts past the end
+/// of `bytes` ([`read`] can't read it from the whole file either). A range whose length the file
+/// leaves open runs to the end of `bytes`. Every range has `start <= end <= bytes.len()`.
 ///
-/// [`read`] of a buffer of the file's length in which `ftyp`, `meta` and these ranges hold the
-/// file's bytes gives the same EXIF as [`read`] of the whole file.
-pub fn exif_ranges(bytes: &[u8]) -> Vec<(u64, u64)> {
-    let Some(c) = Container::read(bytes, MAX_CANDIDATES) else { return Vec::new() };
-    let Some(iloc) = &c.iloc else { return Vec::new() };
+/// `None` when the items in this file take more than [`MAX_EXIF_RANGES`] extents in all: the
+/// ranges would leave out an item [`read`] may pick, so the whole file is what to read then.
+/// Otherwise [`read`] of a buffer of the file's length in which `ftyp`, `meta` and these ranges
+/// hold the file's bytes gives the same EXIF as [`read`] of the whole file.
+pub fn exif_ranges(bytes: &[u8]) -> Option<Vec<(u64, u64)>> {
+    let Some(c) = Container::read(bytes, MAX_CANDIDATES) else { return Some(Vec::new()) };
+    let Some(iloc) = &c.iloc else { return Some(Vec::new()) };
     let mut order: Vec<(u8, usize)> =
         c.items.iter().enumerate().filter(|(_, it)| it.kind == Kind::Exif).filter_map(|(i, it)| Some((it.rank(c.primary.is_some())?, i))).collect();
     order.sort_by_key(|&(rank, _)| rank);
     let mut out = Vec::new();
     for (_, i) in order {
-        if let Some(Some(place)) = c.places.get(i)
-            && place.extents <= MAX_EXIF_RANGES.saturating_sub(out.len())
-            && let Some(ranges) = iloc.file_ranges(place, bytes.len() as u64)
-        {
+        let Some(Some(place)) = c.places.get(i) else { continue };
+        // (an item in `idat` or in another file takes none of the budget: it has no range here)
+        if place.data_reference != 0 || place.method != 0 {
+            continue;
+        }
+        if place.extents > MAX_EXIF_RANGES.saturating_sub(out.len()) {
+            return None;
+        }
+        if let Some(ranges) = iloc.file_ranges(place, bytes.len() as u64) {
             out.extend(ranges);
         }
     }
-    out
+    Some(out)
 }
 
 /// Every EXIF and XMP item of a HEIF file, whichever image it describes, in `iinf` order. An error
@@ -694,7 +709,9 @@ impl<'a> Iloc<'a> {
     }
 
     /// Where an item stored in this file (construction method 0) lies: one `[start, end)` per
-    /// extent, a length of 0 running to `file_len`. `None` for an item kept elsewhere.
+    /// extent, a length of 0 running to `file_len`, each with `start <= end <= file_len`. `None`
+    /// for an item kept elsewhere, and for one with an extent that starts past `file_len`: no
+    /// reader gets that item's bytes from this file.
     fn file_ranges(&self, place: &Place, file_len: u64) -> Option<Vec<(u64, u64)>> {
         if place.data_reference != 0 || place.method != 0 {
             return None;
@@ -708,6 +725,9 @@ impl<'a> Iloc<'a> {
             let length = uint(self.data, field, self.length_size)?;
             at = field.checked_add(self.length_size)?;
             let start = place.base.checked_add(offset)?;
+            if start > file_len {
+                return None;
+            }
             let end = if length == 0 { file_len } else { start.checked_add(length)? };
             out.push((start, end.min(file_len)));
         }
