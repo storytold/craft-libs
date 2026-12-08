@@ -149,7 +149,9 @@ pub fn window_dpi(window: &w::HWND) -> u32 {
 /// The system DPI of `window`'s device context (`LOGPIXELSX`), all Windows 7 has. `None` when the window has no device
 /// context, as for a window that is gone.
 fn system_dpi(window: &w::HWND) -> Option<u32> {
-    use windows_sys::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, LOGPIXELSX, ReleaseDC};
+    use windows_sys::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC};
+    /// `LOGPIXELSX`, as the `i32` index `GetDeviceCaps` takes.
+    const LOGPIXELSX: i32 = 88;
     let handle = window.ptr();
     // SAFETY: GetDC takes the window handle by value and the system validates it; it returns null on failure.
     let dc = unsafe { GetDC(handle) };
