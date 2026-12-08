@@ -142,7 +142,7 @@ gåtur/A
 drikke
 drikker
 drakk
-vann/AZ
+vann/BZ
 drikkevann/B
 kjent
 kjente
