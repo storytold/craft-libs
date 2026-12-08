@@ -20,6 +20,8 @@ struct Seen {
     updates: usize,
     /// Commits and one-step sets: one history step each.
     commits: usize,
+    /// Passes that reported a live (as-typed) range alert.
+    live: usize,
 }
 
 /// What a rig sets on its field beyond the label, the binding, the range and `applies_on_commit`.
@@ -138,6 +140,7 @@ fn show(ui: &mut Ui, field: &Field) {
     field.rect.set(out.response.rect);
     field.id.set(Some(out.response.id));
     let mut seen = field.seen.borrow_mut();
+    seen.live += usize::from(out.live_out_of_range.is_some());
     for event in out.edit.events {
         match event {
             EditEvent::Update { .. } => seen.updates += 1,
@@ -293,4 +296,22 @@ fn a_stepped_draft_commits_inside_a_range_that_shrank() {
     rig.idle(2);
     rig.key(Key::Enter);
     assert!(rig.value().is_some_and(|value| value <= START), "the commit is held to the range the field has now");
+}
+
+/// Steps and the wheel past the top of the range under an open draft raise no live range alert, and Enter commits
+/// them once, inside the range.
+#[trial]
+fn steps_past_the_range_raise_no_live_alert_and_commit_once() {
+    let mut rig = Rig::with(999.0, |field| field.step(1.0));
+    rig.focus();
+    for _ in 0..3 {
+        rig.key(Key::ArrowUp);
+    }
+    rig.wheel_up();
+    assert_eq!(rig.value(), Some(999.0), "the steps leave the value");
+    rig.key(Key::Enter);
+    assert!(rig.value().is_some_and(|value| value > 999.0 && value <= 1000.0), "Enter applies the steps, held to the range");
+    let seen = rig.seen();
+    assert_eq!(seen.live, 0, "no pass reported a live range alert");
+    assert_eq!(seen.commits, 1, "the steps and Enter are one step");
 }
