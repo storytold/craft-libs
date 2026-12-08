@@ -418,7 +418,8 @@ pub struct WheelTaker<O> {
     /// (`split`), or only inside `field_area` when that is set.
     pub field: bool,
     /// Where a focused value field takes the field's share: with the pointer outside it (over the canvas below an
-    /// options bar) that share goes to no taker, as an app's own field's does. `None`: wherever the pointer is.
+    /// options bar) that share goes to no taker, as an app's own field's does. `None`: wherever the pointer is. A
+    /// field with an area takes the wheel only while focused: arming does not open it.
     pub field_area: Option<Rect>,
     /// A value control (a slider, a field, a closed select), in any wheel scope: when a gesture it owns ends by the
     /// gap or a press, the wheel service hands it one zero-scroll share with `WheelPhase::End`.
@@ -818,7 +819,9 @@ fn split_at<O: Copy + PartialEq>(
         if taker.directional {
             !(wheel.mods.alt || wheel.mods.cmd || wheel.mods.ctrl) && (sideways || armed == Some(taker.owner))
         } else {
-            (!taker.gated && !(fingers && taker.value)) || armed == Some(taker.owner) || focused == Some(taker.owner)
+            // A field with a `field_area` opens by focus alone: arming outlives the focus (it ends only when the pointer
+            // leaves), so a field tabbed away from under a still pointer would otherwise keep stepping.
+            (!taker.gated && !(fingers && taker.value)) || (armed == Some(taker.owner) && taker.field_area.is_none()) || focused == Some(taker.owner)
         }
     };
     // The running gesture's owner, while it is registered and open; it takes its axes wherever the pointer is. A
@@ -990,6 +993,23 @@ mod tests {
         assert_eq!(owners(pos2(100.0, 100.0), alt, focused), [1], "Alt over the canvas stays the view's");
         assert_eq!(owners(pos2(100.0, 100.0), plain, WheelFocus::new(None)), [1], "no focus: the canvas under the pointer");
         assert_eq!(owners(pos2(410.0, 15.0), plain, WheelFocus::new(None)), [] as [u8; 0], "an unfocused gated field takes nothing");
+    }
+
+    /// A field with an area that was clicked (armed) and then lost the focus, the pointer still over it, takes no
+    /// wheel: only focus opens it. A field without an area still opens by arming.
+    #[test]
+    fn an_armed_field_with_an_area_takes_the_wheel_only_while_focused() {
+        let bar = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(600.0, 30.0));
+        let field = WheelTaker::new(2u8, Rect::from_min_size(pos2(400.0, 5.0), Vec2::splat(20.0))).vertical(true).gated(true).field(true);
+        let owners = |taker: WheelTaker<u8>, focus: Option<u8>| {
+            split(&[taker], pos2(410.0, 15.0), wheel(0.0, 5.0), WheelFocus::new(focus), Some(2), &mut WheelGesture::default(), 0.0)
+                .iter()
+                .map(|(o, _)| *o)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(owners(field.field_area(Some(bar)), None), [] as [u8; 0], "armed but unfocused, with an area: no wheel");
+        assert_eq!(owners(field.field_area(Some(bar)), Some(2)), [2], "focused, with an area: the field");
+        assert_eq!(owners(field, None), [2], "armed, without an area: the field, as before");
     }
 
     #[test]
