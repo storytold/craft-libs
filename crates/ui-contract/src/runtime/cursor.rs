@@ -1,6 +1,7 @@
 //! The cursor service (8.5): requests of a pass collect here, the end hook picks the winner and records it, and a
 //! painted winner reaches the window as its cursor image where the window shows one.
 
+use crate::runtime::Shift;
 use crate::runtime::egui::areas::LayerKey;
 use crate::runtime::egui::{output, pass, viewports};
 use crate::runtime::frame::PerViewport;
@@ -17,6 +18,19 @@ use std::sync::Arc;
 const MAX_SIDE_LINUX: u16 = 255;
 /// The largest side elsewhere: winit's limit; AppKit sets none on an `NSCursor` image.
 pub(crate) const MAX_SIDE: u16 = 2048;
+
+/// How a native Windows window sizes painted tool cursor bitmaps. Set this in `RootEnv::values`.
+/// Brush-tip geometry keeps the canvas scale.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum WindowsToolCursorScale {
+    /// Rasterise at the window's exact scale.
+    #[default]
+    Continuous,
+    /// At default interface zoom, snap display scales from 100% through 175% to 1x below 150%
+    /// and 2x at or above 150%.
+    OneOrTwo,
+}
 
 /// A cursor image in straight (not premultiplied) RGBA, row by row, its hotspot on the centre pixel.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +63,19 @@ pub struct CursorRegion {
     /// The part of the screen the footprint may cover.
     pub clip: Rect,
 }
+
+impl Shift for CursorRegion {
+    fn shifted(&self, by: &egui::RecordShift) -> Self {
+        CursorRegion { layer: self.layer, clip: crate::runtime::Clip::new(self.clip).shifted(by).rect() }
+    }
+
+    fn snapped(&self, to: &Self, within: f32) -> Self {
+        CursorRegion { layer: self.layer, clip: self.clip.snapped(&to.clip, within) }
+    }
+}
+
+// A cursor is drawn at the pointer, wherever the record that asked for it replays.
+crate::stays!(Cursor, CursorPriority);
 
 impl CursorRegion {
     /// The region of `clip` on `layer`.
@@ -83,7 +110,13 @@ pub fn request_within(ctx: &Context, cursor: Cursor, priority: CursorPriority, r
     push(ctx, cursor, priority, Some(region));
 }
 
+/// A request is a registration of the pass: a settled view's replay requests its cursor again.
 fn push(ctx: &Context, cursor: Cursor, priority: CursorPriority, region: Option<CursorRegion>) {
+    crate::runtime::replay::journal(
+        ctx,
+        || (cursor.clone(), priority, region),
+        |ctx, (cursor, priority, region)| push(ctx, cursor.clone(), *priority, *region),
+    );
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
         state.requests.push((cursor, priority));
         state.regions.push(region);
@@ -161,7 +194,7 @@ pub(crate) fn current_region(ctx: &Context) -> Option<CursorRegion> {
 /// framework's other windows are egui's immediate viewports, which hand no image to the OS), and only where the shell
 /// shows images at the window's scale. The image is in points on macOS, where AppKit sizes an `NSCursor` in points,
 /// so it scales with the interface zoom only; in device pixels elsewhere.
-pub(crate) fn image_target(ctx: &Context) -> Option<ImageTarget> {
+pub(crate) fn image_target(ctx: &Context, tool_scale: WindowsToolCursorScale) -> Option<ImageTarget> {
     if pass::current_viewport(ctx) != ViewportId::ROOT {
         return None;
     }
@@ -172,7 +205,17 @@ pub(crate) fn image_target(ctx: &Context) -> Option<ImageTarget> {
     if !shell.cursor_images(native) {
         return None;
     }
-    let scale = if shell.os == Os::Mac { zoom } else { pixels_per_point };
+    let scale = match shell.os {
+        Os::Mac => zoom,
+        Os::Windows if tool_scale == WindowsToolCursorScale::OneOrTwo && zoom == 1.0 && (1.0..=1.75).contains(&native) => {
+            if native < 1.5 {
+                1.0
+            } else {
+                2.0
+            }
+        }
+        _ => pixels_per_point,
+    };
     Some(ImageTarget { scale, max_side: if shell.os == Os::Linux { MAX_SIDE_LINUX } else { MAX_SIDE } })
 }
 

@@ -1,5 +1,6 @@
 //! `ContainerProps` and the types of its fields (16.2).
 
+use super::body::WindowKeys;
 use super::label::{LabelScheme, SideLabel};
 use super::overlay::{Overlay, Resize};
 use crate::layout::BodyLayout;
@@ -145,6 +146,12 @@ pub enum Pad {
     /// A full-window page's margin around its content: two and a half roomy pads (40 pt in the compact set), as a
     /// File page's body stands off the window and its side menu.
     Page,
+    /// `space.inset.page_margin`: a start page of the app's own standing off its room as a page column does
+    /// (`GreetingInset::PageMargin`).
+    PageMargin,
+    /// `space.pad.message_x` beside and `space.pad.message_y` above and under: a message box's margins (FilmCraft's
+    /// 28 by 24).
+    Message,
 }
 
 /// The edges a container's padding tier applies to.
@@ -162,8 +169,12 @@ pub enum PadEdges {
     Inline,
 }
 
-/// The padding of every popup surface around its content.
+/// The padding of a menu's or a list's popup surface around its rows, which carry their own inset.
 pub const POPUP_PAD: Pad = Pad::Control;
+
+/// The padding of a popover's surface around its content: `space.pad.regular`, as a panel's, so controls stand clear of
+/// its edge.
+pub const POPOVER_PAD: Pad = Pad::Regular;
 
 /// How a container's size follows its content.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -182,6 +193,18 @@ pub enum Sizing {
     /// widest item and as tall as the row it stands in, with its footer at the bottom. Across the width it is
     /// `Content`, down the height `Fill`.
     FillHeight,
+    /// Exactly the width the role names in the theme, whatever its content asks, and the available height: a mixer's
+    /// track strip, a strip wide in any row. Its body is laid out across that width, so a child that fills takes it
+    /// and the leaves in a row fit down to their least. A row does not hand it the room its other children leave.
+    /// Down the height it is `Fill`.
+    RoleWidth(LeastWidth),
+    /// At most the width the role names in the theme, and the available height: a strip in a row of strips that share
+    /// a short room (a clip mixer's strips). Where its row has room it is the role's width, as `RoleWidth`; in a row too
+    /// short for every child at its width, the row's shrink step narrows it toward its content's least; in a row too
+    /// short even at every child's least, the row overflows at their widths, as any shrinking row does
+    /// (`layout::shrink_widths`), and a body around it scrolls. It never takes more than the role's width, whatever
+    /// room a row leaves over. Down the height it is `Fill`.
+    RoleWidthAtMost(LeastWidth),
 }
 
 impl Sizing {
@@ -190,13 +213,32 @@ impl Sizing {
         matches!(self, Sizing::Content | Sizing::FillHeight)
     }
 
-    /// Whether the height is the available height: `Fill` and `FillHeight`.
+    /// Whether the width is the available width: `Fill` and `FillWidth`.
+    pub const fn fills_width(self) -> bool {
+        matches!(self, Sizing::Fill | Sizing::FillWidth)
+    }
+
+    /// Whether the height is the available height: `Fill`, `FillHeight`, `RoleWidth` and `RoleWidthAtMost`.
     pub const fn fills_height(self) -> bool {
-        matches!(self, Sizing::Fill | Sizing::FillHeight)
+        matches!(self, Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) | Sizing::RoleWidthAtMost(_))
+    }
+
+    /// The role that names the width, exact (`RoleWidth`) or at most (`RoleWidthAtMost`).
+    pub const fn role_width(self) -> Option<LeastWidth> {
+        match self {
+            Sizing::RoleWidth(role) | Sizing::RoleWidthAtMost(role) => Some(role),
+            Sizing::Fill | Sizing::FillWidth | Sizing::Content | Sizing::FillHeight => None,
+        }
+    }
+
+    /// Whether the role's width is the most a row's shrink step narrows it from (`RoleWidthAtMost`), not exact.
+    pub const fn role_width_narrows(self) -> bool {
+        matches!(self, Sizing::RoleWidthAtMost(_))
     }
 }
 
-/// A size role that sets the least width of a container's content or of a button.
+/// A size role that sets the least width of a container's content or of a button, or a container's exact width
+/// (`Sizing::RoleWidth`) or its most (`Sizing::RoleWidthAtMost`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LeastWidth {
@@ -210,14 +252,32 @@ pub enum LeastWidth {
     DialogSideButton,
     /// `size.rail.width` per column: a tool rail of this many columns, as wide as the shell slot that holds it.
     Rail(std::num::NonZeroU8),
-    /// `size.dialog.least` and `size.dialog.wrap` together: a wide dialog, as wide as a dialog's least content beside a
-    /// paragraph's line (an About dialog whose tabs hold credit tables).
+    /// `size.dialog.wide`: a wide dialog (an About dialog whose tabs hold credit tables).
     WideDialog,
+    /// `size.dialog.list`: a dialog whose body is a list the user picks from (a preset manager), so it keeps one width
+    /// while a search or filter changes the rows it shows instead of following its widest row.
+    ListDialog,
+    /// `size.dialog.table`: a dialog whose body is a table of several columns (a relink dialog's missing files), as
+    /// wide as the app lays such a table out, not following the table's natural width.
+    TableDialog,
     /// Five `size.rail.width`: a page's side menu (a File page's list of pages), wide enough that its rows read as a
     /// band beside the page, not as buttons cut to their labels.
     SideMenu,
     /// `size.dock.column`: a fixed side pane is as wide as a dock column.
     DockColumn,
+    /// `size.length.strip`: a mixer's channel strip.
+    Strip,
+    /// `size.palette.width`: a command palette's box, so it keeps one width while its results change instead of
+    /// following its widest row.
+    Palette,
+    /// `size.dialog.wrap`: as wide as a dialog paragraph's line (a message prompt, whose own sentences may run
+    /// longer, to `size.dialog.message`).
+    Line,
+    /// `size.popover_max`: the most width of a popover that names it, its content eliding or wrapping to it.
+    Popover,
+    /// A width the app names in points, whatever the size set: a dialog an app keeps at the width its old interface
+    /// gave it (FilmCraft's clip dialogs, 360 points across).
+    Points(u16),
 }
 
 impl LeastWidth {
@@ -229,11 +289,50 @@ impl LeastWidth {
             LeastWidth::DialogButton => tokens.size.dialog.button,
             LeastWidth::DialogSideButton => tokens.size.dialog.side_button,
             LeastWidth::Rail(columns) => tokens.size.rail.width * f32::from(columns.get()),
-            LeastWidth::WideDialog => tokens.size.dialog.least + tokens.size.dialog.wrap,
+            LeastWidth::WideDialog => tokens.size.dialog.wide,
+            LeastWidth::ListDialog => tokens.size.dialog.list,
+            LeastWidth::TableDialog => tokens.size.dialog.table,
             LeastWidth::SideMenu => tokens.size.rail.width * 5.0,
             LeastWidth::DockColumn => tokens.size.dock.column,
+            LeastWidth::Strip => tokens.size.length.strip,
+            LeastWidth::Palette => tokens.size.palette.width,
+            LeastWidth::Line => tokens.size.dialog.wrap,
+            LeastWidth::Popover => tokens.size.popover_max,
+            LeastWidth::Points(points) => f32::from(points),
         }
     }
+}
+
+/// A size that sets the least height of an unwrapped `Row` body's line: points, or a role from the theme's tokens, so
+/// the line follows the size set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum LeastHeight {
+    /// This many points.
+    Points(f32),
+    /// `size.plot.height` under `size.panel_header`, with `space.pad.control` above and below: a row of titled panels
+    /// under a view (a 2D view's information and histogram panels), tall enough for a plot in its panel.
+    ViewPanels,
+}
+
+impl LeastHeight {
+    /// The height the size names in `tokens`.
+    pub fn points(self, tokens: &craft_theme::Tokens) -> f32 {
+        match self {
+            LeastHeight::Points(points) => points,
+            LeastHeight::ViewPanels => tokens.size.plot.height + tokens.size.panel_header + 2.0 * tokens.space.pad.control,
+        }
+    }
+}
+
+/// The most height of a container's body, as a share of its flow's whole height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum MostHeight {
+    /// This share (0 to 1) of the flow's whole height, not of what the siblings above it left, and never more than
+    /// what is left: a row of panels under a picture takes its content height, at most this share, so a short view
+    /// keeps showing the picture.
+    Share(f32),
 }
 
 /// A size role that sets the line length of the paragraphs in a container whose width comes from its content: a
@@ -243,16 +342,24 @@ impl LeastWidth {
 pub enum WrapWidth {
     /// `size.dialog.wrap`: a dialog's paragraphs.
     Dialog,
+    /// `size.dialog.message`: a message prompt's sentences.
+    Message,
     /// `size.dock.column`: a page's column of settings beside a preview (a Print page), as wide as a dock column.
     Column,
+    /// No line length of its own: the content wraps at the room the container is offered, so it widens a container
+    /// with a line length around it while it fits that room (a form's line of controls that stand beside each other,
+    /// which holds together as one line where a paragraph or a row of options would break). Unbounded.
+    Room,
 }
 
 impl WrapWidth {
-    /// The width the role names in `tokens`.
+    /// The width the role names in `tokens`; unbounded for [`WrapWidth::Room`].
     pub fn points(self, tokens: &craft_theme::Tokens) -> f32 {
         match self {
             WrapWidth::Dialog => tokens.size.dialog.wrap,
+            WrapWidth::Message => tokens.size.dialog.message,
             WrapWidth::Column => tokens.size.dock.column,
+            WrapWidth::Room => f32::INFINITY,
         }
     }
 }
@@ -392,6 +499,10 @@ pub struct HeaderRegion {
     pub inset: Pad,
     /// The space between a stacked header and the body, none by default.
     pub gap: Option<Gap>,
+    /// Whether the OS title bar stands for the header: where the container is a viewport mount in an OS window of its
+    /// own whose frame the OS draws (`WindowChrome::Native`), the title bar carries its title and close button, and
+    /// the container has no header. As a layer, or in a window the app frames, it keeps the header.
+    pub os_title: bool,
 }
 
 impl HeaderRegion {
@@ -407,7 +518,14 @@ impl HeaderRegion {
             fill: None,
             inset: Pad::None,
             gap: None,
+            os_title: false,
         }
+    }
+
+    /// Whether the OS title bar stands for the header (see [`HeaderRegion::os_title`]).
+    pub const fn os_title(mut self, on: bool) -> Self {
+        self.os_title = on;
+        self
     }
 
     /// The surface of a band behind the header.
@@ -614,6 +732,19 @@ pub enum ScrollAnchor {
     #[default]
     Start,
     /// The end (a timeline pane that follows its newest entry).
+    End,
+}
+
+/// Which end of its view content shorter than the view sits against.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ContentAlign {
+    /// The start: short content begins at the view's start.
+    #[default]
+    Start,
+    /// The end: short content sits against the view's end (a timeline's video tracks against the divider). A bound
+    /// scroll of a collection aligned to the end holds the rows' distance from their end along the scroll axis: 0
+    /// shows the end, and an end-anchored one follows it there.
     End,
 }
 
@@ -835,6 +966,9 @@ pub enum Gap {
     PageHeading,
     /// `size.page.gap.link`: between a page's links.
     PageLink,
+    /// `size.pane.gap`: between a page's panes that stand side by side as docked panels do, the window's background
+    /// showing between them as it does between dock groups.
+    Pane,
 }
 
 /// Set by a menu for its body: a horizontal divider takes `space.gap.inline` above and below its line, since the rows
@@ -889,6 +1023,9 @@ pub struct ContainerProps {
     /// as a scrolling list is as tall as its rows until they outgrow the room. A host that shows content of either
     /// kind at a definite room (a story in a gallery card) sets it.
     pub room_height: Option<f32>,
+    /// The room height as a share of the flow's, when `room_height` is unset: the body offers its children at most
+    /// that share, and takes their content height up to it.
+    pub most_height: Option<MostHeight>,
     /// How the body lays out its children.
     pub layout: BodyLayout,
     /// A header region.
@@ -904,6 +1041,10 @@ pub struct ContainerProps {
     pub help: Option<Label>,
     /// The accessible name of each resize grip of a window or layer mount; its grips report no node without one.
     pub resize_name: Option<Label>,
+    /// The accessible name of the move band of a window or layer mount; its band reports no node without one.
+    pub move_name: Option<Label>,
+    /// The automation keys of the move band's and the resize grips' nodes of a window or layer mount.
+    pub window_keys: WindowKeys,
     /// The container's place in its set, reported on its node.
     pub position: Option<SetPosition>,
     /// The focus scope of an `Inline`, `Pane` or `FullWindow` mount.
@@ -914,10 +1055,12 @@ pub struct ContainerProps {
     pub body_gap: Gap,
     /// The least width of the content, from a size role; the content may be wider.
     pub least_width: Option<LeastWidth>,
-    /// The least height of an unwrapped `Row` body's line, in points: the line is at least this high, as if a child of
-    /// more than one line this high stood in it, so the children that fill the line's height take at least it. Other
-    /// layouts ignore it.
-    pub least_height: Option<f32>,
+    /// The most width of the content of a container sized from its content, from a size role; wider content is cut to it.
+    pub most_width: Option<LeastWidth>,
+    /// The least height of an unwrapped `Row` body's line: the line is at least this high, as if a child of more than
+    /// one line this high stood in it, so the children that fill the line's height take at least it. Other layouts
+    /// ignore it.
+    pub least_height: Option<LeastHeight>,
     /// The line length of the body's paragraphs while the container takes its width from its content, from a size role.
     pub wrap_width: Option<WrapWidth>,
     /// A divider along the inner edge of a container mounted as an edge pane (`Mount::Pane` at an edge): the edge that
@@ -941,7 +1084,7 @@ pub struct ContainerProps {
     pub gates: bool,
     /// The body is shown through this transform on its own egui layer.
     pub transform: Option<CanvasTransform>,
-    /// Another theme definition, mode, contrast or density for the container itself (its surface, header, rules,
+    /// Another theme definition, accent, mode, contrast or density for the container itself (its surface, header, rules,
     /// scroll bars, pads and focus ring), everything it shows, and every layer opened from inside it.
     pub theme: Option<ThemeScope>,
     /// The container is an instance of this command scope.
@@ -961,6 +1104,10 @@ pub struct ContainerProps {
     pub collection_body: bool,
     /// The labelled rows of the body share the widest label as one column.
     pub label_column: bool,
+    /// A lead slot before a beside label (`Container::lead`), for one icon-only control (an inspector's keyframe
+    /// toggle). It hangs in the room before the row's start edge (an inspector's indent under a section's disclosure),
+    /// so every label of a group keeps its column whether or not its field has a lead; the room is the caller's.
+    pub lead: bool,
     /// The rank by which a body unit of a shrinking row leaves whole; unranked units never leave by rank.
     pub fit_rank: Option<u8>,
     /// How the labelled rows under the container show their labels; `None` keeps the scheme of the scope.
@@ -990,6 +1137,7 @@ impl ContainerProps {
             && self.sizing == other.sizing
             && self.content_in_bar == other.content_in_bar
             && self.room_height == other.room_height
+            && self.most_height == other.most_height
             && self.fit_rank == other.fit_rank
             && self.layout == other.layout
             && self.header == other.header
@@ -1000,6 +1148,7 @@ impl ContainerProps {
             && self.collapse == other.collapse
             && self.body_gap == other.body_gap
             && self.least_width == other.least_width
+            && self.most_width == other.most_width
             && self.least_height == other.least_height
             && self.wrap_width == other.wrap_width
             && self.child_size == other.child_size
@@ -1023,6 +1172,7 @@ impl ContainerProps {
             sizing: Sizing::Content,
             content_in_bar: false,
             room_height: None,
+            most_height: None,
             layout: BodyLayout::Stack,
             header: None,
             scroll: None,
@@ -1030,11 +1180,14 @@ impl ContainerProps {
             end: None,
             help: None,
             resize_name: None,
+            move_name: None,
+            window_keys: WindowKeys { band: None, grips: Vec::new() },
             position: None,
             focus: FocusPolicy::NONE,
             collapse: None,
             body_gap: Gap::Row,
             least_width: None,
+            most_width: None,
             least_height: None,
             wrap_width: None,
             edge_rule: false,
@@ -1054,6 +1207,7 @@ impl ContainerProps {
             outer_edit: false,
             collection_body: false,
             label_column: false,
+            lead: false,
             fit_rank: None,
             labels: None,
             bracket: None,
@@ -1104,6 +1258,18 @@ impl ContainerProps {
         self
     }
 
+    /// The most height of the body as a share of the flow's room ([`most_height`](Self::most_height)).
+    pub const fn most_height(mut self, most: MostHeight) -> Self {
+        self.most_height = Some(most);
+        self
+    }
+
+    /// The most width of a content-sized body's content ([`most_width`](Self::most_width)).
+    pub const fn most_width(mut self, most: LeastWidth) -> Self {
+        self.most_width = Some(most);
+        self
+    }
+
     /// How the body lays out its children.
     pub fn layout(mut self, layout: BodyLayout) -> Self {
         self.layout = layout;
@@ -1142,6 +1308,13 @@ impl ContainerProps {
         self
     }
 
+    /// A lead slot before the beside label, filled by `Container::lead` (`ContainerProps::lead`).
+    #[must_use]
+    pub const fn lead(mut self, on: bool) -> Self {
+        self.lead = on;
+        self
+    }
+
     /// The help line the footer shows under the control column. Its text joins the description of the control the
     /// label scope names, as a validity message does; the footer draws the visible line.
     pub fn help(mut self, help: impl Into<Label>) -> Self {
@@ -1152,6 +1325,18 @@ impl ContainerProps {
     /// The accessible name of every resize grip of the container's window or layer.
     pub fn resize_name(mut self, name: impl Into<Label>) -> Self {
         self.resize_name = Some(name.into());
+        self
+    }
+
+    /// The accessible name of the move band of the container's window or layer.
+    pub fn move_name(mut self, name: impl Into<Label>) -> Self {
+        self.move_name = Some(name.into());
+        self
+    }
+
+    /// The automation keys of the move band's and the resize grips' nodes of the container's window or layer.
+    pub fn window_keys(mut self, keys: WindowKeys) -> Self {
+        self.window_keys = keys;
         self
     }
 
@@ -1186,8 +1371,8 @@ impl ContainerProps {
     }
 
     /// The least height of an unwrapped `Row` body's line ([`least_height`](Self::least_height)).
-    pub const fn least_height(mut self, points: f32) -> Self {
-        self.least_height = Some(points);
+    pub const fn least_height(mut self, least: LeastHeight) -> Self {
+        self.least_height = Some(least);
         self
     }
 
@@ -1296,7 +1481,7 @@ impl ContainerProps {
 
     /// The labelled rows of the body share the widest label as one column. A nested container with its own
     /// label column opens its own group; a row reads the innermost. A menu body is such a group: its rows share
-    /// their mark and icon columns through it.
+    /// their lead column of marks and icons through it.
     pub const fn label_column(mut self, on: bool) -> Self {
         self.label_column = on;
         self

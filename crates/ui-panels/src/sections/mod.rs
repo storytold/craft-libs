@@ -13,14 +13,17 @@ mod words;
 pub(crate) mod panel;
 
 pub use footer::{
-    DialogButtonLook, DialogRole, DropAction, DropActionOutput, DropActionStyle, FooterAction, FooterBar, FooterButton, FooterDrop, FooterOutput,
+    DialogButtonLook, DialogFooterLook, DialogRole, DropAction, DropActionOutput, DropActionStyle, FooterAction, FooterBar, FooterButton, FooterDrop,
+    FooterEdge, FooterOutput,
 };
 pub use group_box::{GroupBox, GroupBoxStyle};
-pub use section::{Section, SectionOutput, SectionStyle};
+pub use section::{Section, SectionKeyOn, SectionOutput, SectionStyle};
 pub use stack::{SectionStack, SectionStackOutput, SectionStackStyle, StackRows, StackSlot};
 #[doc(hidden)]
 pub use title_row::MenuRows;
-pub use title_row::{HeaderAction, HeaderCommand, HeaderStrength, QuietTitleRow, TitleOutput, TitleRow, TitleRowStyle};
+pub use title_row::{
+    HeaderAction, HeaderCommand, HeaderStrength, QuietTitleRow, SectionHeaderLook, TitleAlign, TitleOutput, TitleRow, TitleRowStyle,
+};
 pub use words::SectionWords;
 
 pub use panel::{Panel, PanelOutput, PanelStyle};

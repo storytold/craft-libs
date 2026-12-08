@@ -248,7 +248,7 @@ pub fn per_pixel(p: &CameraRaw, inputs: &DevelopInputs, w: usize, h: usize, floa
     if local_tone.is_some() && (w.max(h) > WORK_SIDE || w.min(h) <= 2) {
         return None;
     }
-    let (dehaze, clarity, texture) = (Dehaze::new(p, w, h), Clarity::new(p, w, h), Texture::new(p, inputs, w, h));
+    let (dehaze, clarity, texture) = (Dehaze::new(p, w, h), Clarity::new(p, inputs, w, h), Texture::new(p, inputs, w, h));
     let spatial = local_tone.is_some() || dehaze.is_some() || clarity.is_some() || texture.is_some();
     let identity = p.is_identity();
     let wb_on = p.whites != 0.0 || p.blacks != 0.0;
