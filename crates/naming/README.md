@@ -25,6 +25,19 @@ metadata that is.
 - One expansion is cut at `MAX_EXPANDED_BYTES` (1 MiB), so a repeated token with a long value can't
   grow without bound.
 
+## Names from parts
+
+`NamePart` builds a name from a short list of parts, as a save dialog for several files does: the
+document name (as is, lower or upper case), a 1- to 6-digit serial number, a serial letter (`a` … `z`,
+`aa` …, or upper case), the date in one of seven digit orders (`DateOrder`), or typed text.
+
+- `names_from_parts` names a list of files in order with one serial counter from the begin number;
+  `name_from_parts` names one, `example_name` gives the first file's name for an example line.
+- `begin_number_text` is the begin number padded to the widest serial part (`7` → `007`), `None` when
+  there is no serial number; `next_begin_number` is the start after a save (007–010 saved → 11).
+- The serial letter counts the files from `a`; the begin number moves only the serial numbers.
+- `NamePart` (with `NameCase` and `DateOrder`) is serde-serializable, for saved dialog settings.
+
 From LightCraft's batch rename, import and export naming.
 
 ## Use
