@@ -437,7 +437,8 @@ impl CompHeader {
         self.time_base.frame_rate()
     }
 
-    /// The duration in seconds.
+    /// The duration in seconds, assuming the duration denominator matches the composition time
+    /// scale. For the stored denominator, use [Comp::duration_ratio] instead.
     pub fn duration_seconds(&self) -> Option<f64> {
         self.time_base.seconds(i32::try_from(self.duration_units).ok()?)
     }
@@ -452,6 +453,21 @@ impl<'f, 'a> Comp<'f, 'a> {
     /// The composition name (the item's `Utf8` child).
     pub fn name(&self) -> Option<String> {
         utf8_child(self.item).filter(|n| !n.is_empty())
+    }
+
+    /// The units per second for the composition duration. The denominator at byte 48 can differ
+    /// from the composition time base; when it is absent or zero, use the time base as a fallback.
+    /// This distinction is reported in storytold/effectcraft#4502, but not sampled in the corpus.
+    pub fn duration_scale(&self) -> Option<u32> {
+        let cdta = self.item.child(b"cdta")?.bytes()?;
+        be_u32(cdta, 48).filter(|&n| n != 0).or_else(|| be_u32(cdta, 8).filter(|&n| n != 0))
+    }
+
+    /// The composition duration in seconds as a numerator and denominator, without rounding.
+    /// Returns None if the duration is missing or both denominators are zero or missing.
+    pub fn duration_ratio(&self) -> Option<Rational> {
+        let cdta = self.item.child(b"cdta")?.bytes()?;
+        Some(Rational { num: i64::from(be_u32(cdta, 44)?), den: i64::from(self.duration_scale()?) })
     }
 
     /// The item this composition data belongs to.
