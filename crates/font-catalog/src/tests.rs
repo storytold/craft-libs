@@ -742,6 +742,72 @@ fn loading_a_face_whose_file_is_now_a_fifo_does_not_wait() {
     assert!(cat.load(&face).is_err(), "with no bytes held the load fails");
 }
 
+/// Loading a face whose file was saved again but can't be read now uses the bytes still held, as for a removed file.
+#[cfg(unix)]
+#[test]
+fn loading_a_changed_unreadable_file_uses_held_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("load-unreadable");
+    let _remove = RemoveOnDrop(root.clone());
+    let picked = root.join("picked");
+    let file = picked.join("Draft-Regular.ttf");
+    let data = font(&spec("Draft Sans", "Regular", 400));
+    write(&file, &data);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked]);
+    cat.rescan();
+    let face = cat.styles("Draft Sans")[0].clone();
+    let held = cat.load(&face).unwrap();
+
+    std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(data.len() as u64 + 1).unwrap();
+    let permissions = std::fs::metadata(&file).unwrap().permissions();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // A privileged process can still open the file, so this test skips the assertion in that case.
+    let again = std::fs::File::open(&file).err().map(|_| cat.load(&face));
+    std::fs::set_permissions(&file, permissions).unwrap();
+    if let Some(again) = again {
+        assert!(Arc::ptr_eq(&held.bytes, &again.unwrap().bytes));
+    }
+}
+
+/// A load returns the file error when the held bytes predate the indexed collection.
+#[test]
+fn loading_a_rescanned_face_rejects_held_bytes_from_the_old_file() {
+    let root = temp("load-rescanned");
+    let _remove = RemoveOnDrop(root.clone());
+    let picked = root.join("picked");
+    let file = picked.join("Draft.ttc");
+    let draft = font(&spec("Draft Sans", "Regular", 400));
+    write(&file, collection(std::slice::from_ref(&draft)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked]);
+    cat.rescan();
+    let old_face = cat.styles("Draft Sans")[0].clone();
+    let held = cat.load(&old_face).unwrap();
+
+    write(&file, collection(&[font(&spec("Other Sans", "Regular", 400)), draft]));
+    cat.rescan();
+    let face = cat.styles("Draft Sans")[0].clone();
+    assert_ne!(face.index, old_face.index, "the rescan finds the moved face");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let permissions = std::fs::metadata(&file).unwrap().permissions();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let again = std::fs::File::open(&file).err().map(|_| cat.load(&face));
+        std::fs::set_permissions(&file, permissions).unwrap();
+        if let Some(again) = again {
+            assert!(matches!(again, Err(FontFileError::Io(error)) if error.kind() == std::io::ErrorKind::PermissionDenied));
+        }
+    }
+
+    std::fs::remove_file(&file).unwrap();
+    let again = cat.load(&face);
+    assert!(matches!(again, Err(FontFileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound));
+    drop(held);
+}
+
 /// Each time a file was added, the faces a scan read again take that time's place among the added faces, so a face
 /// added from another file in between still wins the same match.
 #[test]

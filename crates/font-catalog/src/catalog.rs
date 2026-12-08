@@ -140,7 +140,7 @@ struct Index {
     postscript: HashMap<String, usize>,
     /// The faces left out of `faces` for having a listed face's family, style, PostScript name
     /// and variations (another file's version of it), by the listed face.
-    versions: HashMap<usize, Vec<FaceInfo>>,
+    versions: HashMap<usize, Vec<(FaceInfo, u64)>>,
     /// A hash of each family's faces by lowercase name, for [`Catalog::changes_since`].
     signatures: HashMap<String, u64>,
 }
@@ -175,11 +175,11 @@ impl Index {
         let mut groups: Vec<Vec<usize>> = groups.into_values().collect();
         groups.sort_unstable();
         let mut faces: Vec<Face> = Vec::new();
-        let mut versions: HashMap<usize, Vec<FaceInfo>> = HashMap::new();
+        let mut versions = HashMap::new();
         for group in &groups {
             let mut group = group.iter().filter_map(|i| all.get(*i));
             let Some(listed) = group.next() else { continue };
-            let others: Vec<FaceInfo> = group.map(|f| f.info.clone()).collect();
+            let others: Vec<_> = group.map(|f| (f.info.clone(), f.file_stamp)).collect();
             if !others.is_empty() {
                 versions.insert(faces.len(), others);
             }
@@ -255,6 +255,15 @@ impl Index {
 
     fn face(&self, i: usize) -> Option<&Face> {
         self.faces.get(i)
+    }
+
+    fn file_stamp(&self, face: &FaceInfo) -> Option<u64> {
+        let same = |info: &FaceInfo| info.path == face.path && info.index == face.index && info.source == face.source;
+        self.faces
+            .iter()
+            .map(|f| (&f.info, f.file_stamp))
+            .chain(self.versions.values().flatten().map(|(info, stamp)| (info, *stamp)))
+            .find_map(|(info, stamp)| same(info).then_some(stamp))
     }
 
     /// The family `name` names: a family name ignoring ASCII case, else any family name of a face
@@ -1123,8 +1132,8 @@ impl Catalog {
         };
         for i in index.by_family.get(&face.family.to_ascii_lowercase()).map(Vec::as_slice).unwrap_or_default() {
             let Some(listed) = index.face(*i) else { continue };
-            let others = index.versions.get(i).map(Vec::as_slice).unwrap_or_default();
-            if same(&listed.info) || others.iter().any(same) {
+            let others = index.versions.get(i).into_iter().flatten().map(|(info, _)| info);
+            if same(&listed.info) || others.clone().any(same) {
                 return std::iter::once(&listed.info).chain(others).cloned().collect();
             }
         }
@@ -1172,7 +1181,7 @@ impl Catalog {
             let font = crate::suitcase::read_fonts(path).into_iter().nth(face.index as usize).ok_or(FontFileError::NotAFont)?;
             return Ok(FontData { bytes: font.into(), index: 0 });
         }
-        Ok(FontData { bytes: self.file_bytes(path)?, index: face.index })
+        Ok(FontData { bytes: self.file_bytes(path, face)?, index: face.index })
     }
 
     /// [`Catalog::load`] as [`FaceData`]: a face added with [`Catalog::add_static`] uses its static bytes, without
@@ -1186,7 +1195,7 @@ impl Catalog {
         self.load(face).map(FaceData::from)
     }
 
-    fn file_bytes(&self, path: &Path) -> Result<Arc<[u8]>, FontFileError> {
+    fn file_bytes(&self, path: &Path, face: &FaceInfo) -> Result<Arc<[u8]>, FontFileError> {
         let slot = {
             let mut files = lock(&self.files);
             // A slot another thread holds (it reads the file) stays; the others go once their bytes are dropped.
@@ -1196,18 +1205,33 @@ impl Catalog {
             Arc::clone(files.entry(path.to_path_buf()).or_default())
         };
         let mut held = lock(&slot);
-        // Bytes read before the file was saved again are not shared: the file is read again. A file removed meanwhile,
-        // or whose path names something other than a regular file now (a FIFO), keeps the bytes still held.
-        let stamp = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map(|m| FileStamp::of(&m));
-        if let Some(bytes) = held.as_ref().filter(|(_, s)| stamp.is_none_or(|now| now == *s)).and_then(|(w, _)| w.upgrade()) {
+        // Bytes read before the file was saved again are not shared: the file is read again. When the file can't be
+        // inspected or read now (removed, or a FIFO), the bytes still held are used if the face was indexed from them.
+        let indexed_bytes = || {
+            let (bytes, stamp) = held.as_ref()?;
+            let bytes = bytes.upgrade()?;
+            let index = self.index.read().unwrap_or_else(PoisonError::into_inner);
+            (index.file_stamp(face) == Some(stamp.hash())).then_some(bytes)
+        };
+        let stamp = std::fs::metadata(path)
+            .map_err(FontFileError::Io)
+            .and_then(|meta| meta.is_file().then(|| FileStamp::of(&meta)).ok_or(FontFileError::NotAFont));
+        let stamp = match stamp {
+            Ok(stamp) => stamp,
+            Err(error) => return indexed_bytes().ok_or(error),
+        };
+        if let Some(bytes) = held.as_ref().filter(|(_, s)| *s == stamp).and_then(|(w, _)| w.upgrade()) {
             return Ok(bytes);
         }
-        let stamp = FileStamp::of(&std::fs::metadata(path)?);
         let size = stamp.len;
         if size > MAX_LOAD {
             return Err(FontFileError::TooLarge { size, max: MAX_LOAD });
         }
-        let bytes: Arc<[u8]> = read_capped(path, MAX_LOAD)?.into();
+        let bytes: Arc<[u8]> = match read_capped(path, MAX_LOAD) {
+            Ok(bytes) => bytes.into(),
+            Err(error @ (FontFileError::Io(_) | FontFileError::NotAFont)) => return indexed_bytes().ok_or(error),
+            Err(error) => return Err(error),
+        };
         *held = Some((Arc::downgrade(&bytes), stamp));
         Ok(bytes)
     }
