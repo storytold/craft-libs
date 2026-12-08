@@ -450,3 +450,48 @@ fn shutting_down_thumbnails_releases_result_leases_and_preserves_cached_leases()
         }
     }
 }
+
+/// A job that counts its run in `made` and makes a white picture.
+fn picture(made: &Arc<AtomicUsize>) -> impl FnOnce(&Cancel) -> LoadResult + Send + 'static {
+    let made = Arc::clone(made);
+    move |_| {
+        made.fetch_add(1, Ordering::Relaxed);
+        Ok(LoadedPicture::Image(ColorImage::filled([4, 4], Color32::WHITE)))
+    }
+}
+
+/// A job that panics is stored as a `Panicked` failure, not a key left loading, and the queue goes on: a picture asked
+/// for beside it in the same frame and a later revision of the panicked key are still made.
+#[trial]
+fn a_panicking_job_is_a_panicked_failure_and_later_jobs_still_run() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (loader, jobs) = loader_with(&ctx, 1, 16);
+    let made = Arc::new(AtomicUsize::new(0));
+    let ask_both = |states: &Cell<(TextureState, TextureState)>| {
+        let panicking = loader.request(&ctx, &1, Revision::new(1), Priority::VISIBLE, || {
+            |_: &Cancel| -> LoadResult { std::panic::panic_any("a thumbnail job that panics") }
+        });
+        let beside = loader.request(&ctx, &2, Revision::new(1), Priority::VISIBLE, || picture(&made));
+        states.set((panicking, beside));
+    };
+
+    let states = Cell::new((TextureState::Missing, TextureState::Missing));
+    frame(&mut frames, || ask_both(&states));
+    jobs.run_all();
+    frame(&mut frames, || ask_both(&states));
+    let (panicked, beside) = states.into_inner();
+    assert!(
+        matches!(panicked, TextureState::Failed { failure: LoadFailure::Panicked, .. }),
+        "the panicking job's key shows a Panicked failure: {panicked:?}"
+    );
+    assert!(matches!(beside, TextureState::Ready(_)), "the picture asked for beside it is made: {beside:?}");
+
+    let later = Cell::new(TextureState::Missing);
+    frame(&mut frames, || later.set(loader.request(&ctx, &1, Revision::new(2), Priority::VISIBLE, || picture(&made))));
+    jobs.run_all();
+    frame(&mut frames, || later.set(loader.request(&ctx, &1, Revision::new(2), Priority::VISIBLE, || picture(&made))));
+    let later = later.into_inner();
+    assert!(matches!(later, TextureState::Ready(_)), "a later revision of the panicked key is made: {later:?}");
+    assert_eq!(made.load(Ordering::Relaxed), 2, "each working job ran once");
+}
