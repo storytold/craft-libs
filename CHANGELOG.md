@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-naming: file-name templates (new crate)
+
+- LightCraft's file-name template engine, moved here unchanged and no longer tied to its catalog: tokens
+  for the original name, its trailing number, a padded sequence number, the date in any format, the folder
+  name and photo metadata, expanded from a `NameInput` into a file name or into safe folder levels
+  (storytold/photocraft#21758).
+
 ### craft-layers
 
 - No Thumbnails: a pixel layer's row shows a brush glyph where its picture was, a video layer's a play mark,
