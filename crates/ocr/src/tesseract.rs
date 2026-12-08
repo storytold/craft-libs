@@ -508,15 +508,11 @@ impl Recognizer for TesseractCli {
     }
 
     fn languages(&self) -> Vec<(String, String)> {
-        if self.probed.load(Ordering::Relaxed) == 2 {
-            return Vec::new();
+        match self.probed.load(Ordering::Relaxed) {
+            1 => self.langs.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            2 => Vec::new(),
+            _ => self.refresh().map_or(Vec::new(), |()| self.langs.lock().unwrap_or_else(|e| e.into_inner()).clone()),
         }
-        let langs = self.langs.lock().unwrap_or_else(|e| e.into_inner());
-        if langs.is_empty() {
-            drop(langs);
-            return self.refresh().map_or(Vec::new(), |()| self.langs.lock().unwrap_or_else(|e| e.into_inner()).clone());
-        }
-        langs.clone()
     }
 
     /// Write the page as a PNG and read it back as TSV.

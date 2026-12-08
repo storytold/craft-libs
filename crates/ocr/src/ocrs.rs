@@ -70,11 +70,22 @@ impl Models {
     /// Look for the models: `$PDFCRAFT_MODELS`, then `models/` beside the executable (and
     /// `Resources/models` in a macOS bundle), then the source tree's `assets/models/`.
     pub fn find() -> Option<Models> {
-        Self::search_dirs().iter().find_map(|d| Self::in_dir(d))
+        Self::find_with_extra(&[])
+    }
+
+    /// Like [`Models::find`], also checking `extra` directories (such as an app's own
+    /// `assets/models/` directory) after the packaged executable locations.
+    pub fn find_with_extra(extra: &[PathBuf]) -> Option<Models> {
+        Self::search_dirs_with_extra(extra).iter().find_map(|d| Self::in_dir(d))
     }
 
     /// The directories [`Models::find`] looks in, in order.
     pub fn search_dirs() -> Vec<PathBuf> {
+        Self::search_dirs_with_extra(&[])
+    }
+
+    /// The directories [`Models::find_with_extra`] looks in, in order.
+    pub fn search_dirs_with_extra(extra: &[PathBuf]) -> Vec<PathBuf> {
         let mut dirs = Vec::new();
         if let Some(d) = std::env::var_os("PDFCRAFT_MODELS") {
             dirs.push(PathBuf::from(d));
@@ -82,6 +93,7 @@ impl Models {
         if let Some(exe) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
             dirs.extend(Self::dirs_beside_exe(&exe));
         }
+        dirs.extend(extra.iter().cloned());
         dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models"));
         dirs
     }
