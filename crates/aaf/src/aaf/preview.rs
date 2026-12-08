@@ -66,7 +66,8 @@ impl Preview {
     pub fn open(reader: impl Read + Seek + Send + 'static, options: &ReadOptions, report: &mut Report) -> Result<Self> {
         let cf = CompoundFile::open_reader(reader, Limits::default()).map_err(error)?;
         let mut streams = HashMap::new();
-        let root = store::read_tree(&cf, Some(&mut streams)).map_err(error)?;
+        let mut root = store::read_tree(&cf, Some(&mut streams)).map_err(error)?;
+        super::classes::resolve(&mut root);
         let mut embedded = HashMap::new();
         let document = read::document(&root, options, report, Some(&streams), None, |index, id, desc| {
             if let Some(&entry) = streams.get(&id)
