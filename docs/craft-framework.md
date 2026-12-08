@@ -822,7 +822,7 @@ Size: about 185 library tasks, plus about 28 PhotoCraft tasks and about 20 Vecto
 
 **Step 4: files, preferences, text and fonts, colour, previews.**
 
-- Delivers: the file service, New Document, export dialogs, print, file intake; preferences over a settings document with `AppearancePage` and recovery; font picker, canvas text editor, style panels; colour picker dialog, droppers, samplers, screen picker, swatch panel, palettes, CMS additions; preview panes and job progress.
+- Delivers: the file service, New Document, export dialogs, print, file intake; preferences over a settings document with `AppearanceGroup` and recovery; font picker, canvas text editor, style panels; colour picker dialog, droppers, samplers, screen picker, swatch panel, palettes, CMS additions; preview panes and job progress.
 - PhotoCraft deletes: its file dialogs, most preferences code, recovery and path code, family picker, colour panel and picker bodies, job UI.
 - VectorCraft adopts steps 1 to 4 on its port branch in one pass.
 
@@ -1807,7 +1807,7 @@ The derives and macros of the UI library: `Component`, `Props`, `ComponentStyle`
 | `patterns::blend_keys` | Blend-mode key picker | exists |
 | `patterns::form_dialogs` | Form dialogs, among them `PdfExportDialog` over `craft-pdf`'s settings; `FileListPicker`, `FileList`, `FileListMode`, `FileListPickerOutput`, `FileListWords` | exists |
 | `patterns::panels` | `Inspector`, `CommandPalette`, `Tour`, `HistoryPanel`, `ModifierKeysPanel`, `EventsPanel` | exists |
-| `patterns::preferences` | `PreferencesWindow` and its pages; `appearance`: `AppearancePage` and `ThemeChip` over the suite selection | exists |
+| `patterns::preferences` | `PreferencesWindow` and its pages; `appearance`: `AppearanceGroup`, its theme list and `ThemeThumbnail` over the suite selection | exists |
 | `patterns::presets` | The preset browser over a generic preset library model | exists |
 
 #### craft-ui-shell

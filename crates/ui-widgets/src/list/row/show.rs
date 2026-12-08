@@ -142,7 +142,7 @@ impl Component for ListRow<'_> {
             cell: TextLook::new(role, ink(base)),
             cell_muted: TextLook::new(role, ink(muted)),
 
-            time: c(colors.accent.text),
+            accent_text: c(colors.accent.text),
             thumb_frame: c(colors.line.frame),
             separator: crate::display::divider::SeparatorRule::of(cx),
             card_fill,
@@ -810,7 +810,7 @@ impl ListRow<'_> {
                 LeadLine::Text(text) | LeadLine::Time(text) => {
                     let draw = ui.draw();
                     let run = if time {
-                        lead_run(text, TypeRole::Mono).color(cx.style.time)
+                        lead_run(text, TypeRole::Mono).color(cx.style.accent_text)
                     } else {
                         lead_run(text, self.lead_role).color(cx.resolve(&cx.style.detail.color))
                     };

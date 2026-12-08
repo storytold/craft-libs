@@ -15,13 +15,12 @@ use crate::mock::MockState;
 use craft_behavior::Selection;
 use craft_behavior::dock::{PanelState, Workspace as Dock};
 use craft_theme::{AccentSeeds, AppIconSetId, AppId, AppSizes, Appearance, IconPackId, ModeChoice, Rgba, ThemeDef, ThemeId, Variants};
-use craft_theme_editor::{
-    DraftLibrary, Outlined, SessionKey, ShowUses, Specimens, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_library,
-};
+use craft_theme_editor::{DraftLibrary, Outlined, SessionKey, ShowUses, ThemeList, ThemeOrigin, ThemeSession, ThemeWorkspace, draft_library};
 use craft_theme_store::ShownSets;
 use craft_ui::contract::{CommandSet as _, Level, MemoProps, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::list::OpenSet;
+use craft_ui::patterns::preferences::appearance::ThemeThumbnails;
 use craft_ui::runtime::commands::{CommandRef, CommandState, CommandStates, FireSource, Fired};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::shell::ScreenMode;
@@ -196,7 +195,7 @@ pub struct Viewer {
     /// The look of the theme workspaces' preview and what it compares.
     pub preview_state: PreviewState,
     /// The thumbnails of the Compare with Theme picker, kept while their themes are the same.
-    pub specimens: Specimens,
+    pub specimens: ThemeThumbnails,
     /// The screen mode the scene previews show.
     pub scene_mode: ScreenMode,
     /// The Variants view of the target story, over the front centre tab, while one is open.
@@ -283,7 +282,7 @@ impl Viewer {
             issue_shown: None,
             changes_flash: ChangesFlash::default(),
             preview_state: PreviewState::default(),
-            specimens: Specimens::default(),
+            specimens: ThemeThumbnails::default(),
             scene_mode: ScreenMode::default(),
             variants: None,
             variants_tab: None,

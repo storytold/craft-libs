@@ -4,7 +4,7 @@ use super::placement::{Placed, Sizes, StatusMeasure, action_link};
 use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
 use super::thumb::{RowThumb, target_at};
-use super::trailing::{TrailingFace, TrailingItem, cell_key, disabled_run, field_key, trailing_run};
+use super::trailing::{TrailingFace, TrailingItem, accent_run, cell_key, disabled_run, field_key, trailing_run};
 use super::{LabelUnderline, ListRow, ProgressLayout, RowRun, StripeLook};
 use crate::buttons::IconButton;
 use crate::choice::Checkbox;
@@ -39,8 +39,10 @@ impl ListRow<'_> {
             let Some(slot) = slot else { continue };
             let shape = Rect::from_center_size(slot.center(), side);
             match &mut trailing.item {
-                TrailingItem::Text { text, strong, .. } => {
-                    ui.draw().text(*slot, &trailing_run(text, *strong));
+                TrailingItem::Text { text, strong, short, accent, .. } => {
+                    let text = short.as_ref().filter(|_| placed.short).unwrap_or(text);
+                    let run = if *accent { accent_run(text, *strong).color(cx.style.accent_text) } else { trailing_run(text, *strong) };
+                    ui.draw().text(*slot, &run);
                 }
                 TrailingItem::Icon { icon, .. } => {
                     let mut icon = icon.clone();

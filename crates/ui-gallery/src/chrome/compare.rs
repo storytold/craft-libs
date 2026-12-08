@@ -4,19 +4,20 @@
 use crate::viewer::PreviewState;
 use craft_behavior::keyed;
 use craft_theme::ThemeId;
-use craft_theme_editor::{Specimens, ThemeList};
+use craft_theme_editor::ThemeList;
 use craft_ui::contract::{ActivateOn, Bind, CollectionEvent, SelectMode, ShowCollection as _, Tracked};
 use craft_ui::list::{List, ListRow, ThumbSize};
 use craft_ui::patterns::form_dialogs::FormDialog;
+use craft_ui::patterns::preferences::appearance::ThemeThumbnails;
 use egui::Ui;
 
 /// Shows the picker while `state` asks for it; the theme picked becomes `state.other`. `specimens` keeps the
 /// thumbnails between passes, and `document` is the shown document's theme, which the list leaves out.
-pub(super) fn picker(ui: &mut Ui, state: &mut PreviewState, list: &Tracked<ThemeList>, specimens: &mut Specimens, document: Option<&ThemeId>) {
+pub(super) fn picker(ui: &mut Ui, state: &mut PreviewState, list: &Tracked<ThemeList>, specimens: &mut ThemeThumbnails, document: Option<&ThemeId>) {
     if !state.picking {
         return;
     }
-    *specimens = Specimens::of_list(list, specimens);
+    *specimens = ThemeThumbnails::of(list.iter().map(|listed| &*listed.theme), specimens);
     let themes: Vec<_> = list.iter().filter(|listed| Some(&listed.id) != document).collect();
     let mut picked: Option<ThemeId> = None;
     let mut open = true;

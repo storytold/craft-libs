@@ -10,7 +10,6 @@
 use crate::code::{Coded, Mark};
 use crate::commands::WorkspaceCommands;
 use crate::listing::{ThemeList, ThemeOrigin};
-use crate::thumbnail::{Specimen, Specimens};
 use craft_behavior::{IconId, keyed};
 use craft_theme::code::base_code;
 use craft_theme::{AppIconSetId, AppId, IconPackId, ThemeId};
@@ -26,7 +25,9 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow, RowEvent, ThumbSize, TrailingFace, TrailingPart};
 use craft_ui::menu::Menu;
+use craft_ui::patterns::preferences::appearance::{AppearanceWords, ThemeThumbnail, ThemeThumbnails, used_by_words};
 use craft_ui::runtime::commands::{FireSource, fire};
+use craft_ui::runtime::env::Env;
 use craft_ui::sections::{DialogRole, FooterButton, Section};
 use craft_ui::style::TypeRole;
 use egui::Ui;
@@ -63,7 +64,7 @@ pub struct LibraryState {
     conflict: bool,
     failure: Option<String>,
     #[plain_data(assume = "thumbnails are shared and replaced whole")]
-    specimens: Specimens,
+    specimens: ThemeThumbnails,
     #[plain_data(assume = "rows of ids, names and shared thumbnails")]
     themes: Vec<ThemeRow>,
 }
@@ -75,7 +76,7 @@ struct ThemeRow {
     name: String,
     /// The code of the theme's base (`⊂ artcraft`).
     base: Option<String>,
-    specimen: Option<Arc<Specimen>>,
+    specimen: Option<Arc<ThemeThumbnail>>,
     /// A built-in theme: read-only, always shown in apps.
     builtin: bool,
     /// The apps list the theme in their Appearance menus.
@@ -206,23 +207,6 @@ fn sets_of(snapshot: &Snapshot) -> Vec<Item> {
         .collect()
 }
 
-/// The words of who uses a theme: `All`, the app's name, or a count; the tooltip names them all.
-fn used_by_words(users: &[Scope]) -> (String, String) {
-    let name = |scope: &Scope| match scope {
-        Scope::Suite => "All apps".to_owned(),
-        Scope::App(app) => app.display_name(),
-    };
-    let all = users.iter().map(name).collect::<Vec<_>>().join(", ");
-    let apps = users.iter().filter(|scope| matches!(scope, Scope::App(_))).count();
-    let short = match (users.contains(&Scope::Suite), apps) {
-        (true, 0) => "All".to_owned(),
-        (true, count) => format!("All +{count}"),
-        (false, 1) => users.iter().map(name).next().unwrap_or_default(),
-        (false, count) => format!("{count} apps"),
-    };
-    (short, format!("Used by {all}"))
-}
-
 /// The panel's body: the notices, then the tiles or the level drilled into, scrolling vertically.
 pub(crate) fn show(ui: &mut Ui, state: &Tracked<LibraryState>, level: &mut Tracked<LibraryLevel>, actions: &mut Outbox<'_, LibraryAction>) {
     let state: &LibraryState = state;
@@ -293,6 +277,7 @@ fn themes(ui: &mut Ui, state: &LibraryState, actions: &mut Outbox<'_, LibraryAct
         Text::new("None in the library").shade(Shade::Faint).show(ui);
         return;
     }
+    let words = Env::of(ui).words::<AppearanceWords>();
     let rows: Vec<u64> = (0..state.themes.len() as u64).collect();
     let source = keyed(&rows, |at: &u64| *at);
     let out = List::<u64>::new("Themes").natural_height(true).select(SelectMode::None).activate(ActivateOn::Click).row_menu().show_items(
@@ -326,8 +311,8 @@ fn themes(ui: &mut Ui, state: &LibraryState, actions: &mut Outbox<'_, LibraryAct
             let row = match theme.used_by.is_empty() {
                 true => row,
                 false => {
-                    let (words, tip) = used_by_words(&theme.used_by);
-                    row.trailing_named(words, tip)
+                    let (short, tip) = used_by_words(&theme.used_by, &words);
+                    row.trailing_named(short, tip)
                 }
             };
             let row = based.iter().fold(row, |row, coded| match coded.text.is_empty() {
@@ -634,7 +619,7 @@ impl LibraryHost {
             _ => false,
         };
         self.refused.retain(|(id, _)| present(id));
-        let specimens = Specimens::of_list(list, &state.specimens);
+        let specimens = ThemeThumbnails::of(list.iter().map(|listed| &*listed.theme), &state.specimens);
         let accepted = client.accepted();
         let in_apps = accepted.shown_in_apps();
         // The library's themes first, then the read-only built-ins.

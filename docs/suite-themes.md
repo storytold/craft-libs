@@ -235,8 +235,8 @@ choice's field, else the suite's, else its own default, so one app's default nev
   Installed rows) holding each theme with that variant. A row's `ThemeChoice::change` goes to `follow.choose`, which
   writes the app's own choice: a theme row sets that mode's slot and switches the mode only when it is fixed to the
   other mode (Sync stays), a mode row sets the mode, Next Mode steps System, Light, Dark. Import Theme and Appearance
-  Settings have no change; the app runs them. The Appearance page (`AppearancePage`) shows
-  `follow.view()` and its draft goes to `follow.choose` too. A pick in one app changes only that app.
+  Settings have no change; the app runs them. The Appearance group (`AppearanceGroup`) shows
+  `follow.view()` and its `AppearanceDraft` goes to `follow.commit`. A pick in one app changes only that app.
 - An app ships its icon on its host (`HostBuilder::app_icon(AppIconSource)`: the SVG master and optional 16, 24 and
   32 point drawings, each `include_bytes!` of an `assets/app-icon/` file). The app's icon is the entry for its
   `AppInfo::id` in the app-icon set the shown theme names, else the shipped one (`EnvView::app_icon`). The window

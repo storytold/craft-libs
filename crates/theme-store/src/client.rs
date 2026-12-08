@@ -458,6 +458,7 @@ impl SuiteClient {
             own: self.expected().entry(&scope),
             shown: self.shown(&scope),
             snapshot: Arc::clone(&self.snapshot),
+            importing: false,
         }
     }
 
@@ -498,4 +499,7 @@ pub struct SuiteView {
     pub shown: SuiteChoice,
     /// The suite folder's library of themes.
     pub snapshot: Arc<Snapshot>,
+    /// An import the app started is running; the group's Import Theme… waits for it. [`SuiteClient::app_view`] gives
+    /// `false`: the app's suite follow, which runs imports, sets it.
+    pub importing: bool,
 }
