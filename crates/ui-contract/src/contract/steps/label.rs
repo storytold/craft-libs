@@ -312,7 +312,9 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             let core = v.core();
             core.memory.shown::<ScrubStart>(start_id).0 = start;
             *core.memory.shown::<ScrubWarp>(sub(core.id, "scrub_warp")) = ScrubWarp::default();
-            *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments::default();
+            // Seeded with the factor held now, so a modifier pressed on the first `Drag` pass leaves the travel so far
+            // at that factor rather than scaling it from the press.
+            *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments(drag.begin_segments(start, &press, rtl));
             hide_scrub_cursor(core, &drag);
             v.begin();
         }
