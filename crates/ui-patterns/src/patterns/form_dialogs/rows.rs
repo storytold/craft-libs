@@ -1,5 +1,6 @@
 //! `ParamRows`: a form with one `Field` per visible parameter of a [`Param`] list, over a [`DialogFields`] value.
 
+use super::dialog::FormLook;
 use super::fields::{DialogFields, FieldValue};
 use super::file_list::{FileList, FileListMode, FileListPicker};
 use crate::patterns::blend_keys::{BlendKeyEntry, BlendKeys, BlendShortcut, BlendStep, blend_entries};
@@ -13,21 +14,21 @@ use super::words::ParamWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
 use crate::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use crate::contract::{
-    Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, LabelKind, LabelScheme, NoValue, Outcome, Pad, Props as _, Remember as _,
-    Sampler as _, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, clicked,
+    Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, Gap, LabelKind, LabelScheme, LeastWidth, NoValue, Outcome, Pad, Props as _,
+    Remember as _, Sampler as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, Validity, WrapWidth, clicked,
 };
-use crate::display::Text;
-use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
+use crate::display::{Divider, Shade, Text};
+use crate::form::{Field, FieldGroup, Help, SliderField, SliderFieldLayout};
 
 use crate::layout_components::{Row, Stack};
 
 use crate::pickers::{Select, UnitSelect};
 
-use crate::runtime::env::{Env, Label, UnitKind, Units, with_env};
+use crate::runtime::env::{Env, Label, Message, UnitKind, Units, with_env};
 
 use crate::sections::{HeaderStrength, Section};
-use crate::style::SurfaceKind;
-use crate::text::{NumberField, RangeAlert, SelectableText, TextField, UnitPlacement};
+use crate::style::{SurfaceKind, TypeRole};
+use crate::text::{NumberField, NumberPrecision, RangeAlert, SelectableText, TextField, UnitPlacement};
 
 use crate::value_drag::{AngleDial, PointPicker, SliderScale};
 
@@ -36,6 +37,7 @@ use craft_host::PickRequest;
 use craft_keymap::{Chord, Key};
 
 use craft_theme::Srgba;
+use craft_theme::variant::Tone;
 use egui::{Id, Response, Ui};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -178,9 +180,12 @@ pub struct ParamRows<'a> {
     canvas: Option<Id>,
     patterns: Option<&'a PresetSource<'a, String>>,
     preview_colors: &'a [(String, Srgba)],
+    field_refusals: &'a [(String, Label)],
     sliders: SliderFieldLayout,
     labels: Option<LabelScheme>,
+    gap: Option<Gap>,
     heading: Option<Label>,
+    automation_prefix: Option<Arc<str>>,
     radios: RadioLayout,
 }
 
@@ -209,11 +214,21 @@ impl<'a> ParamRows<'a> {
             canvas: None,
             patterns: None,
             preview_colors: &[],
+            field_refusals: &[],
             sliders: SliderFieldLayout::Inline,
             labels: None,
+            gap: None,
             heading: None,
+            automation_prefix: None,
             radios: RadioLayout::Line,
         }
+    }
+
+    /// Gives each row's control the automation key `<prefix>.<param key>`; a Choice row's options and a `browse` row's
+    /// path field and Browse button take the keys under it. Without a prefix no row has a key.
+    pub fn automation_prefix(mut self, prefix: impl Into<Arc<str>>) -> Self {
+        self.automation_prefix = Some(prefix.into());
+        self
     }
 
     /// How a document dialog's radio rows arrange their caption and options ([`RadioLayout`]).
@@ -241,6 +256,13 @@ impl<'a> ParamRows<'a> {
     /// its value and writes nothing, so the values stay as they were when the picker closes.
     pub fn preview_colors(mut self, colors: &'a [(String, Srgba)]) -> Self {
         self.preview_colors = colors;
+        self
+    }
+
+    /// The values the host refuses, by row key: each such row shows its reason under its control in the error tone,
+    /// and its control reads invalid. The value stands.
+    pub fn field_refusals(mut self, refusals: &'a [(String, Label)]) -> Self {
+        self.field_refusals = refusals;
         self
     }
 
@@ -277,15 +299,39 @@ impl<'a> ParamRows<'a> {
         self
     }
 
+    /// The gap between the rows, over the group's own (`Gap::Row`).
+    pub fn gap(mut self, gap: Gap) -> Self {
+        self.gap = Some(gap);
+        self
+    }
+
     /// Shows the rows across the width offered.
     pub fn show(self, ui: &mut Ui) -> ParamRowsOutput {
-        let ParamRows { label, params, mut fields, mut seed, read_only, canvas, patterns, preview_colors, sliders, labels, heading, radios } = self;
+        let ParamRows {
+            label,
+            params,
+            mut fields,
+            mut seed,
+            read_only,
+            canvas,
+            patterns,
+            preview_colors,
+            field_refusals,
+            sliders,
+            labels,
+            gap,
+            heading,
+            automation_prefix,
+            radios,
+        } = self;
         let env = Env::of(ui);
         let words = env.words::<ParamWords>();
         let units = env.units();
         let name: Arc<str> = label.as_str().into();
         let mut pass = Pass::new(&words, &units, patterns, canvas);
+        pass.prefix = automation_prefix;
         pass.previews = preview_colors;
+        pass.refusals = field_refusals;
         pass.sliders = sliders;
         pass.radios = radios;
         pass.shaded = labels == Some(LabelScheme::Inline);
@@ -297,6 +343,10 @@ impl<'a> ParamRows<'a> {
             let group = FieldGroup::new(label.clone());
             let group = match labels {
                 Some(scheme) => group.labels(scheme),
+                None => group,
+            };
+            let group = match gap {
+                Some(gap) => group.gap(gap),
                 None => group,
             };
             group.show(ui, |ui, cx| {
@@ -392,6 +442,7 @@ struct Memo {
 
 /// One pass over the rows: the working values, what the rows ask of the host, and what the pass reads.
 struct Pass<'p> {
+    prefix: Option<Arc<str>>,
     words: &'p ParamWords,
     units: &'p Units,
     work: DialogFields,
@@ -420,6 +471,8 @@ struct Pass<'p> {
     canvas: Option<Id>,
     /// The colours shown in colour rows in place of their values (`ParamRows::preview_colors`).
     previews: &'p [(String, Srgba)],
+    /// The values the host refuses, by row key (`ParamRows::field_refusals`).
+    refusals: &'p [(String, Label)],
     /// How range rows arrange their slider and number field (`ParamRows::sliders`).
     sliders: SliderFieldLayout,
     /// How a document dialog's radio rows arrange their options (`ParamRows::radios`).
@@ -444,12 +497,15 @@ struct Pass<'p> {
     shaded: bool,
     /// The heading the rows stand under (`ParamRows::heading`).
     heading: Option<String>,
+    /// The rows share a line with the rows beside them ([`Param::beside_previous`]): each is compact, as a pair's.
+    beside_run: bool,
 }
 
 /// A parameter as the pass shows it: its key, its label without the colon, and whether it takes input.
 struct Line<'r> {
     param: &'r Param,
     key: &'r str,
+    automation_key: Option<Arc<str>>,
     name: Label,
     enabled: bool,
     /// The key is marked mixed: the row shows it blank until an edit.
@@ -463,6 +519,10 @@ struct Line<'r> {
     /// The row stands right after its option in a row of radio options: its control alone, which its own name
     /// labels, with no caption.
     bare: bool,
+    /// The host refuses the row's value (`ParamRows::field_refusals`), for this reason.
+    refused: Option<Label>,
+    /// The row's label names its field without a caption, with the fields as they are ([`Param::hide_caption`]).
+    caption_hidden: bool,
 }
 
 impl Line<'_> {
@@ -489,9 +549,14 @@ impl Line<'_> {
         if let Some(tip) = self.param.tooltip_text() {
             field = field.tooltip(tip.clone());
         }
+        // A refused value's reason stands under the control in the error tone; a control that reports the refusal as
+        // its own validity (`bind`) shows the same message there instead.
+        if let Some(reason) = &self.refused {
+            field = field.help(Help::Status(Tone::Bad, reason.clone()));
+        }
         let options = self.param.option();
         let resettable = options.resettable();
-        if options.hides_caption() && !heading && !resettable {
+        if self.caption_hidden && !heading && !resettable {
             field = field.side(SideLabel::new().kind(LabelKind::Hidden));
             if own_caption {
                 field = field.layout(FieldLayout::Above);
@@ -527,6 +592,9 @@ impl Line<'_> {
         if own_caption {
             field = field.layout(FieldLayout::Above);
         }
+        if let Some(reason) = &self.refused {
+            field = field.help(Help::Status(Tone::Bad, reason.clone()));
+        }
         field.show(ui, |ui, _| body(ui));
     }
 
@@ -542,6 +610,11 @@ impl Line<'_> {
     /// row's default, which its reset dot restores.
     fn bind<T: Clone + PartialEq + Send + Sync + 'static>(&self, value: T, default: Option<T>) -> Bind<'static, T> {
         let bind = if self.mixed { Bind::given(Mixed::<T>::Mixed) } else { Bind::given(value) };
+        // A value the host refuses stands, and the control reads invalid with the reason as its message.
+        let bind = match &self.refused {
+            Some(reason) => bind.check_with(reason.as_str().to_owned(), |reason, _| Validity::Error(Message::new(reason.clone()))),
+            None => bind,
+        };
         match default {
             Some(default) if self.param.option().resettable() => bind.reset(default),
             _ => bind,
@@ -549,17 +622,17 @@ impl Line<'_> {
     }
 
     /// A scalar field over `value` with the parameter's declared unit drawn beside the editable text, read and written
-    /// with `codec` when the row has one. A `fixed` field shows every one of its decimals ([`bound_field`]).
+    /// with `codec` when the row has one, else its decimals written as `written` says ([`bound_field`]).
     fn scalar_field(
         &self,
         units: &Units,
         value: Bind<'static, Option<f64>>,
         decimals: u32,
         codec: Option<&NumberCodec>,
-        fixed: bool,
+        written: Written,
     ) -> NumberField<'static> {
         let unit = self.param.unit;
-        let mut field = bound_field(units, self.name.clone(), value, decimals, unit, codec, fixed);
+        let mut field = bound_field(units, self.name.clone(), value, decimals, unit, codec, written);
         if let Some(unit) = unit {
             field = field.unit_kind(unit);
         }
@@ -570,18 +643,24 @@ impl Line<'_> {
     }
 
     /// Shows `body` across the form for a full-width row, without a label, or else beside the row's label.
-    fn show_body(&self, ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
+    fn show_body(&self, ui: &mut Ui, body: impl FnMut(&mut Ui)) {
         if self.param.option().full_width() {
-            Row::new().id_salt(self.key).enabled(self.enabled).fill().show(ui, |ui, _| body(ui));
+            self.show_across(ui, body);
         } else {
             self.show(ui, body);
         }
+    }
+
+    /// Shows `body` across the form, without a label.
+    fn show_across(&self, ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
+        Row::new().id_salt(self.key).enabled(self.enabled).fill().show(ui, |ui, _| body(ui));
     }
 }
 
 impl<'p> Pass<'p> {
     fn new(words: &'p ParamWords, units: &'p Units, patterns: Option<&'p PresetSource<'p, String>>, canvas: Option<Id>) -> Self {
         Pass {
+            prefix: None,
             words,
             units,
             work: DialogFields::new(),
@@ -599,6 +678,7 @@ impl<'p> Pass<'p> {
             patterns,
             canvas,
             previews: &[],
+            refusals: &[],
             sliders: SliderFieldLayout::Inline,
             radios: RadioLayout::Line,
             events: EditEvents::new(),
@@ -611,6 +691,7 @@ impl<'p> Pass<'p> {
             locked: false,
             shaded: false,
             heading: None,
+            beside_run: false,
         }
     }
 
@@ -679,26 +760,43 @@ impl<'p> Pass<'p> {
         self.body(ui, &params[..first]);
         let mut sections = Vec::new();
         let mut rest = &params[first..];
+        // Each section's id salt: its key, and its place among the earlier heads of the same key, so two heads that share
+        // a key (two untitled frames) stand apart instead of opening two stages under one id.
+        let mut seen: Vec<&str> = Vec::new();
         while let Some((head, tail)) = rest.split_first() {
             let end = tail.iter().position(Param::is_head).unwrap_or(tail.len());
             let (body, after) = tail.split_at(end);
+            let repeat = seen.iter().filter(|key| **key == head.key.as_str()).count();
+            seen.push(head.key.as_str());
             if head.visible(&self.work) {
-                sections.push((head, body));
+                sections.push((head, body, repeat));
             }
             rest = after;
         }
-        self.sides(ui, &sections, |(head, _)| head.option().beside(), |pass, ui, (head, body)| pass.section(ui, head, body));
+        self.sides(ui, &sections, |(head, _, _)| head.option().beside(), |pass, ui, (head, body, repeat)| pass.section(ui, head, body, repeat));
     }
 
     /// The visible units of `rows` in order: a row marked [`Param::beside_next`] pairs with the row after it,
-    /// marked nested rows stay with their radio or Bool head, and footer rows are skipped.
-    fn shown<'r>(&self, rows: &'r [Param]) -> Vec<Unit<'r>> {
+    /// marked nested rows stay with their radio or Bool head, and footer rows are skipped. Each unit says whether it
+    /// stands beside the one before it: a row placed beside the previous one ([`Param::beside_previous`]) joins it only
+    /// when an earlier row of its line shows, so a row whose line-mates are hidden leads its own line instead of
+    /// joining whatever row shows above.
+    fn shown<'r>(&self, rows: &'r [Param]) -> Vec<(Unit<'r>, bool)> {
         let mut units = Vec::new();
         let mut rest = rows;
+        // Whether a row of the current line has shown yet.
+        let mut line_shown = false;
+        let push = |units: &mut Vec<(Unit<'r>, bool)>, unit: Unit<'r>, line_shown: &mut bool| {
+            units.push((unit, *line_shown));
+            *line_shown = true;
+        };
         while let Some((head, tail)) = rest.split_first() {
             if head.footer_on().is_some() {
                 rest = tail;
                 continue;
+            }
+            if !head.option().beside() {
+                line_shown = false;
             }
             if head.pairs_with_next()
                 && let Some((next, after)) = tail.split_first()
@@ -706,7 +804,7 @@ impl<'p> Pass<'p> {
                 rest = after;
                 // A row with no visible fields must not add a gap to the form.
                 if head.visible(&self.work) || next.visible(&self.work) {
-                    units.push(Unit::Pair(head, next));
+                    push(&mut units, Unit::Pair(head, next), &mut line_shown);
                 }
                 continue;
             }
@@ -719,13 +817,13 @@ impl<'p> Pass<'p> {
             if nested > 0 {
                 let (under, after) = tail.split_at(nested);
                 if head.visible(&self.work) {
-                    units.push(Unit::WithNested(head, under));
+                    push(&mut units, Unit::WithNested(head, under), &mut line_shown);
                 }
                 rest = after;
                 continue;
             }
             if head.visible(&self.work) {
-                units.push(Unit::One(head));
+                push(&mut units, Unit::One(head), &mut line_shown);
             }
             rest = tail;
         }
@@ -738,8 +836,8 @@ impl<'p> Pass<'p> {
         self.sides(
             ui,
             &shown,
-            |unit| unit.first().option().beside(),
-            |pass, ui, unit| match unit {
+            |(_, beside)| *beside,
+            |pass, ui, (unit, _)| match unit {
                 Unit::One(param) => pass.row(ui, param, false),
                 Unit::WithNested(param, under) => pass.row_with(ui, param, false, under),
                 Unit::Pair(param, next) => {
@@ -761,11 +859,15 @@ impl<'p> Pass<'p> {
             match &items[at..end] {
                 [one] => draw(self, ui, *one),
                 run => {
-                    Row::new().wrap(true).id_salt(at).show(ui, |ui, _| {
+                    let outer = std::mem::replace(&mut self.beside_run, true);
+                    // The line holds together up to the room the form has, widening a dialog past its paragraph length
+                    // (a search's criterion: two selects and a field), and breaks only where that room is short.
+                    Row::new().wrap(true).wrap_width(WrapWidth::Room).id_salt(at).show(ui, |ui, _| {
                         for (place, item) in run.iter().enumerate() {
                             Stack::new().id_salt(place).show(ui, |ui, _| draw(self, ui, *item));
                         }
                     });
+                    self.beside_run = outer;
                 }
             }
             at = end;
@@ -773,24 +875,50 @@ impl<'p> Pass<'p> {
     }
 
     /// One section: its head, then its rows.
-    fn section(&mut self, ui: &mut Ui, head: &Param, body: &[Param]) {
+    fn section(&mut self, ui: &mut Ui, head: &Param, body: &[Param], repeat: usize) {
+        let salt = (head.key.as_str(), repeat);
         let title = plain(&head.label);
         let outer = self.heading.replace(title.as_str().to_owned());
+        // Sections beside each other keep their own rows' layout.
+        let run = std::mem::replace(&mut self.beside_run, false);
         match head.option().head() {
             // A document dialog's option group: a caption over its rows on a card.
             Head::Fixed if self.shaded => {
-                Section::fixed(title).id_salt(head.key.as_str()).strength(HeaderStrength::Caption).show(ui, |ui, _| {
+                Section::fixed(title).id_salt(salt).strength(heading(ui, HeaderStrength::Caption)).show(ui, |ui, _| {
                     Stack::new().fill_width().surface(SurfaceKind::Raised).pad(Pad::Control).show(ui, |ui, _| self.body(ui, body));
                 });
             }
             Head::Fixed => {
-                Section::fixed(title).id_salt(head.key.as_str()).show(ui, |ui, _| self.body(ui, body));
+                Section::fixed(title).id_salt(salt).strength(heading(ui, HeaderStrength::Section)).show(ui, |ui, _| self.body(ui, body));
             }
             Head::Group { open } => {
-                Section::new(title).initially_open(open).id_salt(head.key.as_str()).show(ui, |ui, _| self.body(ui, body));
+                Section::new(title).initially_open(open).id_salt(salt).show(ui, |ui, _| self.body(ui, body));
             }
+            Head::Rule => {
+                Stack::new().id_salt(salt).fill_width().show(ui, |ui, _| {
+                    Divider::horizontal().show(ui);
+                    self.body(ui, body);
+                });
+            }
+            // A titled frame: the title is the section's own heading, inside the frame's top. A frame lays its rows out
+            // as a group box does, apart from the form's: its captions share a column of their own, so they start at the
+            // frame's edge with its options and not at the form's widest caption.
+            Head::Frame => {
+                Stack::new().id_salt(salt).fill_width().surface(SurfaceKind::Frame).pad(Pad::Control).show(ui, |ui, _| {
+                    let group = || FieldGroup::new(title.clone()).id_salt("frame rows");
+                    if title.as_str().is_empty() {
+                        group().show(ui, |ui, _| self.body(ui, body));
+                    } else {
+                        Section::fixed(title.clone())
+                            .id_salt("frame")
+                            .strength(heading(ui, HeaderStrength::Caption))
+                            .show(ui, |ui, _| group().show(ui, |ui, _| self.body(ui, body)));
+                    }
+                });
+            }
+            Head::End => self.body(ui, body),
             Head::Check => {
-                Stack::new().id_salt(head.key.as_str()).show(ui, |ui, _| {
+                Stack::new().id_salt(salt).show(ui, |ui, _| {
                     self.row(ui, head, false);
                     // The rows take input only while the head is checked.
                     let locked = self.locked;
@@ -801,6 +929,7 @@ impl<'p> Pass<'p> {
             }
         }
         self.heading = outer;
+        self.beside_run = run;
     }
 
     /// `param` as the pass shows it, `compact` in a pair.
@@ -809,6 +938,7 @@ impl<'p> Pass<'p> {
         Line {
             param,
             key,
+            automation_key: self.prefix.as_deref().map(|prefix| crate::runtime::access::part_key(prefix, key)),
             name: plain(&param.label),
             enabled: param.enabled(&self.work) && !self.locked,
             mixed: self.work.is_mixed(key),
@@ -816,6 +946,8 @@ impl<'p> Pass<'p> {
             compact,
             nested,
             bare,
+            refused: self.refusals.iter().find(|(refused, _)| refused == key).map(|(_, reason)| reason.clone()),
+            caption_hidden: param.option().hides_caption(&self.work),
         }
     }
 
@@ -833,7 +965,9 @@ impl<'p> Pass<'p> {
         if !param.visible(&self.work) {
             return;
         }
-        let mut line = self.make_line(param, compact, nested, bare);
+        // An uncaptioned row beside others on a line has no caption to align with the form's: it is its control alone.
+        let bare = bare || (self.beside_run && plain(&param.label).as_str().is_empty());
+        let mut line = self.make_line(param, compact || self.beside_run, nested, bare);
         let held = self.work.get(line.key).cloned();
         // A disabled row shows its `disabled_value` over the values, which keep its own.
         let own = param.shown_disabled().filter(|_| !line.enabled).map(|shown| {
@@ -905,7 +1039,7 @@ impl<'p> Pass<'p> {
             ParamKind::Channel { names, default } => self.channel(ui, line, names, *default),
             ParamKind::Text { default } => self.text(ui, line, default),
             ParamKind::OptionalNumber { min, max, initial, decimals, .. } => self.optional(ui, line, *min..=*max, *initial, *decimals),
-            ParamKind::ReadOnlyText { text } => read_only_text(ui, line, text),
+            ParamKind::ReadOnlyText { text } => self.read_only_text(ui, line, text),
             ParamKind::Custom(_) => self.custom(ui, line),
             ParamKind::Blend { modes, .. } => self.blend(ui, line, modes),
             ParamKind::Pattern { .. } => self.pattern(ui, line),
@@ -936,6 +1070,9 @@ impl<'p> Pass<'p> {
         let short = option.short_slider();
         let mut show = |ui: &mut Ui| {
             let mut slider = SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout);
+            if let Some(key) = &line.automation_key {
+                slider = slider.automation_key(key.clone());
+            }
             if short {
                 slider = slider.short(true).field_sizing(Sizing::Content);
             }
@@ -961,7 +1098,7 @@ impl<'p> Pass<'p> {
                 }
             }
             let shown = slider.show(ui);
-            let value = shown.value().cloned();
+            let value = shown.edit.events.landed().copied();
             self.unparsed |= shown.edit.unparsed;
             self.note(&shown.edit.events, |v| Some(rounded(v, places)));
             self.alert(shown.out_of_range);
@@ -973,7 +1110,14 @@ impl<'p> Pass<'p> {
             SliderFieldLayout::Stacked => show(ui),
             // A short row is as wide as its content, as a row in a shared line is.
             _ if short => {
-                let compact = Line { compact: true, name: line.name.clone(), helped: Cell::new(false), ..*line };
+                let compact = Line {
+                    compact: true,
+                    name: line.name.clone(),
+                    automation_key: line.automation_key.clone(),
+                    helped: Cell::new(false),
+                    refused: line.refused.clone(),
+                    ..*line
+                };
                 compact.show(ui, show);
                 if compact.helped.get() {
                     line.helped.set(true);
@@ -1010,6 +1154,9 @@ impl<'p> Pass<'p> {
                 .popup_slider(range.clone())
                 .snap_popup_slider(set_step.is_some())
                 .scrub_by_label();
+                if let Some(key) = &line.automation_key {
+                    field = field.automation_key(key.clone());
+                }
                 if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
                     field = field.step(step).snap_typed(set_step.is_some());
                 }
@@ -1041,9 +1188,14 @@ impl<'p> Pass<'p> {
             let mut field = match (option.length(), option.codec()) {
                 (Some(lengths), Some(codec)) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths).codec(codec.clone()),
                 (Some(lengths), None) => NumberField::length(line.name.clone(), line.bind(Some(value), default), lengths),
-                (None, codec) => line.scalar_field(self.units, line.bind(Some(value), default), decimals, codec, self.shaded),
+                (None, codec) => {
+                    line.scalar_field(self.units, line.bind(Some(value), default), decimals, codec, written(ui, self.shaded, Some(step), line))
+                }
             }
             .step(step);
+            if let Some(key) = &line.automation_key {
+                field = field.automation_key(key.clone());
+            }
             if let Some(text) = line.param.unit_label_text() {
                 field = field.unit(text.clone());
             }
@@ -1080,10 +1232,20 @@ impl<'p> Pass<'p> {
         let unit_name = self.words.unit.clone();
         if choices.is_shared() {
             line.show(ui, |ui| {
-                let mut field =
-                    bound_field(self.units, line.name.clone(), line.bind(Some(base / factor), None), *decimals, Some(chosen.kind), None, self.shaded)
-                        .step(*step / factor)
-                        .id_salt("field");
+                let mut field = bound_field(
+                    self.units,
+                    line.name.clone(),
+                    line.bind(Some(base / factor), None),
+                    *decimals,
+                    Some(chosen.kind),
+                    None,
+                    written(ui, self.shaded, Some(*step / factor), line),
+                )
+                .step(*step / factor)
+                .id_salt("field");
+                if let Some(key) = &line.automation_key {
+                    field = field.automation_key(key.clone());
+                }
                 if let Some(range) = range.clone() {
                     field = field.range(range);
                 }
@@ -1104,6 +1266,9 @@ impl<'p> Pass<'p> {
             let mut field = UnitSelect::new(line.name.clone(), line.bind(Some(base / factor), None), Bind::given(chosen.kind), &entries)
                 .unit_label(unit_name.clone())
                 .id_salt("field");
+            if let Some(key) = &line.automation_key {
+                field = field.automation_key(key.clone());
+            }
             if let Some(range) = range.clone() {
                 field = field.range(range);
             }
@@ -1128,7 +1293,10 @@ impl<'p> Pass<'p> {
         let default = line.param.default_value().and_then(number_of).map(Some);
         line.show(ui, |ui| {
             beside(ui, |ui| {
-                let mut field = line.scalar_field(self.units, line.bind(Some(value as f64), default), WHOLE, None, false).id_salt("field");
+                let mut field = line.scalar_field(self.units, line.bind(Some(value as f64), default), WHOLE, None, Written::Trimmed).id_salt("field");
+                if let Some(key) = &line.automation_key {
+                    field = field.automation_key(key.clone());
+                }
                 if let Some(range) = range.clone() {
                     field = field.range(range);
                 }
@@ -1152,11 +1320,29 @@ impl<'p> Pass<'p> {
 
     fn check(&mut self, ui: &mut Ui, line: &Line<'_>, default: bool) {
         let value = self.work.bool(line.key).unwrap_or(default);
-        let mut check = Checkbox::new(line.bind(value, Some(default))).label(line.name.clone()).id_salt(line.key).enabled(line.enabled);
-        if let Some(tip) = line.param.tooltip_text() {
-            check = check.tooltip(tip.clone());
-        }
-        let shown = check.show(ui);
+        let check = || {
+            let mut check = Checkbox::new(line.bind(value, Some(default))).label(line.name.clone()).id_salt(line.key).enabled(line.enabled);
+            if let Some(key) = &line.automation_key {
+                check = check.automation_key(key.clone());
+            }
+            if let Some(tip) = line.param.tooltip_text() {
+                check = check.tooltip(tip.clone());
+            }
+            check
+        };
+        let shown = match line.param.option().check_caption() {
+            // A captioned check row is a field: its caption, then the box with its own text in a row, as a field shows
+            // a check box's text only there.
+            Some(caption) if !line.bare && !line.compact => {
+                let mut shown = None;
+                Field::new(caption.clone()).id_salt(line.key).enabled(line.enabled).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| shown = Some(check().show(ui)));
+                });
+                let Some(shown) = shown else { return };
+                shown
+            }
+            _ => check().show(ui),
+        };
         self.note(&shown.events, |v| Some(FieldValue::Bool(v)));
         if let Some(v) = shown.value().cloned() {
             self.work.set(line.key, FieldValue::Bool(v));
@@ -1173,13 +1359,28 @@ impl<'p> Pass<'p> {
             }
             entries.push(option_entry(line.param, id, label));
         }
+        if !options.iter().any(|(id, _)| id == &value) {
+            let label = Env::of(ui).words::<ParamWords>().missing.fill(&[("name", value.as_str())]);
+            entries.push(Entry::new(value.clone(), label).enabled(false));
+        }
         let searchable = row.searchable();
+        let every_option = row.lists_every_option();
         let default = line.param.default_value().and_then(text_of);
         line.show(ui, |ui| {
             let mut select =
                 Select::new(line.name.clone(), line.bind(value.clone(), default.clone()), &entries).enter_submits(row.choice_submits_on_enter());
+            if let Some(key) = &line.automation_key {
+                select = select.automation_key(key.clone());
+            }
+            // A compact row (in a pair or a shared line) takes the room its value needs, so the line stays one line.
+            if line.compact {
+                select = select.sizing(Sizing::Content);
+            }
             if searchable {
                 select = select.searchable();
+            }
+            if every_option {
+                select = select.lists_every_option();
             }
             let shown = select.show(ui);
             self.note(&shown.events, |v| Some(FieldValue::Text(v)));
@@ -1200,11 +1401,17 @@ impl<'p> Pass<'p> {
                 .into_iter()
                 .map(|entry| {
                     let enabled = entry.value().is_none_or(|id| line.param.option_enabled(id));
-                    entry.enabled(enabled)
+                    let key = entry.value().cloned();
+                    let entry = entry.enabled(enabled);
+                    if let Some(key) = key { entry.key(key) } else { entry }
                 })
                 .collect();
         line.show(ui, |ui| {
-            let shown = Select::new(line.name.clone(), line.bind(value.clone(), None), &entries).show(ui);
+            let mut select = Select::new(line.name.clone(), line.bind(value.clone(), None), &entries);
+            if let Some(key) = &line.automation_key {
+                select = select.automation_key(key.clone());
+            }
+            let shown = select.show(ui);
             self.note(&shown.events, |v| Some(FieldValue::Text(v)));
             if let Some(v) = shown.value().cloned() {
                 self.work.set(line.key, FieldValue::Text(v));
@@ -1224,7 +1431,14 @@ impl<'p> Pass<'p> {
         let current = patterns.find(|key| Some(key.as_str()) == stored).or(first).cloned();
         // With no pattern to offer the row is disabled and writes nothing.
         let enabled = line.enabled && current.is_some();
-        let line = Line { enabled, name: line.name.clone(), helped: Cell::new(false), ..*line };
+        let line = Line {
+            enabled,
+            name: line.name.clone(),
+            automation_key: line.automation_key.clone(),
+            helped: Cell::new(false),
+            refused: line.refused.clone(),
+            ..*line
+        };
         line.show(ui, |ui| {
             let picked = PresetPicker::pattern(line.name.clone(), Bind::given(current.clone()), source, Bind::kept()).show(ui).picked;
             if let Some(id) = picked.filter(|id| rows.iter().any(|row| matches!(row.kind, PresetKind::Item) && row.key == *id)) {
@@ -1287,11 +1501,18 @@ impl<'p> Pass<'p> {
     /// A radio row is its own section: the title shows the row's name once, and the group it names follows. A row with
     /// [`options_in_row`](Param::options_in_row) has no title and stands its options side by side; where the form's
     /// captions share a column ([`CaptionColumn`]), its caption stands in that column as every caption does. In a form
-    /// whose rows share a label column, the options start in the control column ([`Line::show_uncaptioned`]).
+    /// whose rows share a label column, the options start in the control column ([`Line::show_uncaptioned`]). A row
+    /// with [`options_after_caption`](Param::options_after_caption) is a field: its caption, then its options side by
+    /// side. A row with [`options_under_caption`](Param::options_under_caption) keeps its title, with no caption colon,
+    /// and stands its options side by side under it.
     fn radio_options(&mut self, ui: &mut Ui, line: &Line<'_>, options: &[(String, Label)], details: &[Label]) {
         let env = Env::of(ui);
         let (scheme, shared) = (env.view().get::<LabelScheme>(), env.view().get::<CaptionColumn>().shared());
         let inline = scheme == LabelScheme::Inline && self.radios == RadioLayout::Line;
+        if line.param.option().options_after_caption() {
+            line.show(ui, |ui| self.radio_group(ui, line, options, details, true));
+            return;
+        }
         if line.param.option().options_in_row() {
             if shared && !line.bare && !line.compact {
                 line.show(ui, |ui| self.radio_group(ui, line, options, details, true));
@@ -1300,7 +1521,16 @@ impl<'p> Pass<'p> {
             }
             return;
         }
-        if line.param.option().stacked_options() {
+        // The title over options that stand in a row under it reads as a group's title, as a framed group's does: it
+        // takes no caption colon (`HeadCaptionColon`).
+        if line.param.option().options_under_caption() && !plain(&line.name).as_str().is_empty() {
+            Section::fixed(plain(&line.name)).strength(heading(ui, HeaderStrength::Caption)).id_salt(line.key).show(ui, |ui, _| {
+                line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, true));
+            });
+            return;
+        }
+        // A row with no name has no title to show: a title row would stand empty over its options.
+        if line.param.option().stacked_options() || plain(&line.name).as_str().is_empty() {
             line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, false));
             return;
         }
@@ -1310,13 +1540,13 @@ impl<'p> Pass<'p> {
             let caption = self.heading.as_deref() != Some(plain(&line.name).as_str());
             Row::new().wrap(true).show(ui, |ui, _| {
                 if caption {
-                    Text::new(line.name.clone()).show(ui);
+                    Text::new(head_caption(ui, &line.name)).show(ui);
                 }
                 self.radio_group(ui, line, options, details, true);
             });
             return;
         }
-        Section::fixed(line.name.clone()).strength(HeaderStrength::Caption).id_salt(line.key).show(ui, |ui, _| {
+        Section::fixed(head_caption(ui, &line.name)).strength(heading(ui, HeaderStrength::Caption)).id_salt(line.key).show(ui, |ui, _| {
             line.show_uncaptioned(ui, |ui| self.radio_group(ui, line, options, details, false));
         });
     }
@@ -1328,38 +1558,87 @@ impl<'p> Pass<'p> {
         let default = line.param.kind.default_value().and_then(text_of);
         let value = self.work.text(line.key).map(str::to_owned).or_else(|| default.clone()).unwrap_or_default();
         let mut group = RadioGroup::new(line.name.clone(), line.bind(value, default)).enabled(line.enabled);
+        if let Some(key) = &line.automation_key {
+            group = group.automation_key(key.clone());
+        }
         if let Some(tip) = line.param.tooltip_text() {
             group = group.tooltip(tip.clone());
         }
         let nested = line.nested;
+        let scroll_after = line.param.option().options_scroll_after();
+        let option_prefix = if line.param.option().options_keyed_by_dialog() { self.prefix.clone() } else { line.automation_key.clone() };
+        // Options whose rows stand beside them (production's Audio Gain amounts) share one column for those rows: each such
+        // option's radio is at least as wide as the widest of them, measured last pass.
+        let column_id = crate::runtime::memory::unique(("form beside column", self.prefix.as_deref(), line.key));
+        let widest = crate::runtime::memory::with_session(ui.ctx(), column_id, |widest: &mut f32| *widest);
+        let measured = Cell::new(0.0_f32);
         let group = group.show(ui, |ui, cx| {
             let mut radios = |ui: &mut Ui| {
                 for (at, (id, label)) in options.iter().enumerate() {
-                    let mut radio = Radio::new(id.clone()).enabled(line.param.option_enabled(id) && line.enabled);
-                    if let Some(reason) = line.param.disabled_reason(id) {
-                        radio = radio.tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
-                    }
-                    if let Some(detail) = details.get(at) {
-                        radio = radio.detail(detail.clone());
-                    }
-                    match line.param.option_description_text(id) {
-                        Some(text) => {
-                            let side = SideLabel::new().layout(FieldLayout::After).detail(text.clone());
-                            cx.labelled(ui, id.as_str(), label.clone(), side, radio);
+                    // Rows of the option that stand beside it (`under_option` with `beside_previous`) follow its label on
+                    // its line, as in a row of options.
+                    let beside = !in_row && nested.iter().any(|param| param.nested_under() == Some(id.as_str()) && param.option().beside());
+                    let mut option = |ui: &mut Ui| {
+                        let mut radio = Radio::new(id.clone()).enabled(line.param.option_enabled(id) && line.enabled);
+                        if let Some(key) = &option_prefix {
+                            radio = radio.automation_key(crate::runtime::access::part_key(key, id));
                         }
-                        None => {
-                            radio.label(label.clone()).show(ui);
+                        if let Some(reason) = line.param.disabled_reason(id) {
+                            radio = radio.tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
                         }
+                        if let Some(detail) = details.get(at) {
+                            radio = radio.detail(detail.clone());
+                        }
+                        match line.param.option_description_text(id) {
+                            Some(text) => {
+                                let side = SideLabel::new().layout(FieldLayout::After).detail(text.clone());
+                                cx.labelled(ui, id.as_str(), label.clone(), side, radio);
+                            }
+                            None if beside => {
+                                let least = LeastWidth::Points(widest.ceil().clamp(0.0, f32::from(u16::MAX)) as u16);
+                                let mut radio = Some(radio.label(label.clone()));
+                                Stack::new().least_width(least).show(ui, |ui, _| {
+                                    if let Some(radio) = radio.take() {
+                                        let left = ui.min_rect().left();
+                                        let shown = radio.show(ui);
+                                        // The radio's whole run, its label included: the content it took in the stack.
+                                        let right = ui.min_rect().right().max(Outcome::response(&shown).rect.right());
+                                        measured.set(measured.get().max(right - left));
+                                    }
+                                });
+                            }
+                            None => {
+                                radio.label(label.clone()).show(ui);
+                            }
+                        }
+                        self.under(ui, nested, id, in_row || beside);
+                    };
+                    if beside {
+                        Row::new().id_salt(("beside", id.as_str())).gap(Gap::Item).show(ui, |ui, _| option(ui));
+                    } else {
+                        option(ui);
                     }
-                    self.under(ui, nested, id, in_row);
                 }
             };
+            // Options side by side are neighbouring controls: each radio stands apart from the label before it.
             if in_row {
-                Row::new().wrap(true).show(ui, |ui, _| radios(ui));
+                Row::new().wrap(true).gap(Gap::Item).show(ui, |ui, _| radios(ui));
+            } else if let Some(rows) = scroll_after {
+                // A long list scrolls in a view that many options high, so the dialog keeps its size.
+                let tokens = &Env::of(ui).tokens;
+                let height = rows as f32 * (tokens.size.control.md + tokens.space.gap.row);
+                Stack::new().room_height(height).show(ui, |ui, _| {
+                    Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| radios(ui));
+                });
             } else {
                 Stack::new().show(ui, |ui, _| radios(ui));
             }
         });
+        let measured = measured.get();
+        if !ui.is_sizing_pass() && measured > 0.0 && (measured - widest).abs() > 0.5 {
+            crate::runtime::memory::with_session(ui.ctx(), column_id, |widest: &mut f32| *widest = measured);
+            ui.ctx().request_repaint();
+        }
         self.note(&group.output.events, |v| Some(FieldValue::Text(v)));
         if let Some(v) = group.output.value().cloned() {
             self.work.set(line.key, FieldValue::Text(v));
@@ -1402,7 +1681,7 @@ impl<'p> Pass<'p> {
                     decimals,
                     Some(UnitKind::Degrees),
                     None,
-                    false,
+                    Written::Trimmed,
                 )
                 .range(range.clone())
                 .commit_decimals(decimals as usize)
@@ -1450,14 +1729,18 @@ impl<'p> Pass<'p> {
         };
         line.show(ui, |ui| {
             beside(ui, |ui| {
-                let swatch = Swatch::new(line.name.clone(), shown).picker(line.key).id_salt("choose").show(ui);
+                let mut swatch = Swatch::new(line.name.clone(), shown).picker(line.key).id_salt("choose");
+                if let Some(key) = &line.automation_key {
+                    swatch = swatch.automation_key(key.clone());
+                }
+                let swatch = swatch.show(ui);
                 if let Some(request) = swatch.pick_color {
                     self.color = Some(request);
                 }
                 if alpha.is_some() {
                     let name = Label::from(self.words.opacity.fill(&[("name", line.name.as_str())]));
                     let percent = color.map(|[_, _, _, a]| (f64::from(a) * 100.0).round());
-                    let field = number_field(self.units, name, percent, WHOLE, Some(UnitKind::Percent), false)
+                    let field = number_field(self.units, name, percent, WHOLE, Some(UnitKind::Percent))
                         .range(PERCENT)
                         .enabled(color.is_some())
                         .id_salt("opacity");
@@ -1505,7 +1788,7 @@ impl<'p> Pass<'p> {
                                 ("row", (row + 1).to_string().as_str()),
                                 ("column", (column + 1).to_string().as_str()),
                             ]);
-                            let cell = number_field(self.units, Label::from(name), Some(cells[at] as f64), WHOLE, None, false).id_salt(at);
+                            let cell = number_field(self.units, Label::from(name), Some(cells[at] as f64), WHOLE, None).id_salt(at);
                             let shown = cell.show(ui);
                             self.unparsed |= shown.edit.unparsed;
                             if let Some(v) = shown.edit.value().cloned().flatten() {
@@ -1536,8 +1819,7 @@ impl<'p> Pass<'p> {
                     _ => point,
                 };
                 for (axis, name) in names.iter().enumerate() {
-                    let field =
-                        number_field(self.units, name.clone(), Some(point[axis]), 1, Some(UnitKind::Percent), false).range(PERCENT).id_salt(axis);
+                    let field = number_field(self.units, name.clone(), Some(point[axis]), 1, Some(UnitKind::Percent)).range(PERCENT).id_salt(axis);
                     let shown = field.show(ui);
                     self.alert(shown.out_of_range);
                     self.unparsed |= shown.edit.unparsed;
@@ -1554,9 +1836,14 @@ impl<'p> Pass<'p> {
 
     fn channel(&mut self, ui: &mut Ui, line: &Line<'_>, names: &[String], default: usize) {
         let value = self.work.int(line.key).and_then(|i| usize::try_from(i).ok()).unwrap_or(default);
-        let entries: Vec<Entry<usize>> = names.iter().enumerate().map(|(i, name)| Entry::new(i, Label::from(name.clone()))).collect();
+        let entries: Vec<Entry<usize>> =
+            names.iter().enumerate().map(|(i, name)| Entry::new(i, Label::from(name.clone())).key(i.to_string())).collect();
         line.show(ui, |ui| {
-            let shown = Select::new(line.name.clone(), line.bind(value, None), &entries).show(ui);
+            let mut select = Select::new(line.name.clone(), line.bind(value, None), &entries);
+            if let Some(key) = &line.automation_key {
+                select = select.automation_key(key.clone());
+            }
+            let shown = select.show(ui);
             if let Some(v) = shown.value().cloned() {
                 self.work.set(line.key, FieldValue::Int(i64::try_from(v).unwrap_or(0)));
             }
@@ -1571,8 +1858,18 @@ impl<'p> Pass<'p> {
             let typed = match &browse {
                 Some(kind) => {
                     let mut row = PathRow::new(line.name.clone(), Bind::given(value.clone()));
+                    if let Some(key) = &line.automation_key {
+                        row = row.automation_key(key.clone());
+                    }
                     if let Some(hint) = line.param.hint_text() {
                         row = row.placeholder(hint.clone());
+                    }
+                    // A compact row (in a shared line) takes its field's length, so the controls beside it keep the line.
+                    if line.compact {
+                        row = row.sizing(Sizing::Content);
+                    }
+                    if !line.param.browse_takes_input() {
+                        row = row.browse_reason(Env::of(ui).words::<ParamWords>().browse_unavailable.clone());
                     }
                     let shown = row.show(ui);
                     if shown.browse {
@@ -1582,6 +1879,9 @@ impl<'p> Pass<'p> {
                 }
                 None => {
                     let mut field = TextField::new(line.name.clone(), line.bind(value.clone(), Some(default.to_owned()))).id_salt("text");
+                    if let Some(key) = &line.automation_key {
+                        field = field.automation_key(key.clone());
+                    }
                     let options = line.param.option();
                     if let Some(lines) = options.lines() {
                         field = field.lines(lines).open_at_start();
@@ -1629,7 +1929,8 @@ impl<'p> Pass<'p> {
                     }
                     None => {}
                 }
-                let field = line.scalar_field(self.units, Bind::given(Some(last)), decimals, None, self.shaded).range(range.clone());
+                let field =
+                    line.scalar_field(self.units, Bind::given(Some(last)), decimals, None, written(ui, self.shaded, None, line)).range(range.clone());
                 let field = field.id_salt("field").enabled(self.work.number(line.key).is_some());
                 let shown = field.show(ui);
                 self.alert(shown.out_of_range);
@@ -1643,12 +1944,19 @@ impl<'p> Pass<'p> {
 
     fn custom(&mut self, ui: &mut Ui, line: &Line<'_>) {
         let ParamKind::Custom(row) = &line.param.kind else { return };
-        let mut context = CustomContext::new(line.name.clone(), self.canvas, self.ended_prev);
+        let mut context = CustomContext::new(line.name.clone(), self.canvas, self.ended_prev, self.prefix.clone());
         let before = self.work.clone();
         // In a document dialog a group under a heading of the same name shows no caption of its own, as a radio row's.
         let inline = Env::of(ui).view().get::<LabelScheme>() == LabelScheme::Inline;
         let headed = inline && self.heading.as_deref() == Some(plain(&line.name).as_str());
-        let line = &Line { bare: line.bare || headed, name: line.name.clone(), helped: Cell::new(false), ..*line };
+        let line = &Line {
+            bare: line.bare || headed,
+            name: line.name.clone(),
+            automation_key: line.automation_key.clone(),
+            helped: Cell::new(false),
+            refused: line.refused.clone(),
+            ..*line
+        };
         line.show_body(ui, |ui| {
             let _ = row.draw(ui, &mut self.work, &mut context);
         });
@@ -1669,14 +1977,68 @@ impl<'p> Pass<'p> {
         self.sampling |= context.is_sampling();
         self.actions.extend(context.take_actions());
     }
+
+    /// Read-only text beside the row's label, or across the form for a full-width row, inset like a field's text, with
+    /// the row's action button after it ([`Param::action`]).
+    fn read_only_text(&mut self, ui: &mut Ui, line: &Line<'_>, text: &Label) {
+        let env = Env::of(ui);
+        let shown = env.view().resolve(text);
+        // A note is a read-only text no caption names: muted and in the caption role, from the row's start across the
+        // form.
+        // A content line (`Param::content_line`) is the dialog's own text: body text from the row's start.
+        let uncaptioned = line.name.as_str().is_empty();
+        let content = uncaptioned && line.param.option().is_content_line();
+        let note = env.get::<FormLook>() == FormLook::Plain && uncaptioned && !content;
+        let action = line.param.row_action();
+        // The button is keyed as the dialog's own action buttons are: the action id under the rows' prefix.
+        let action_key = action.and_then(|(id, _)| self.prefix.as_deref().map(|prefix| crate::runtime::access::part_key(prefix, id)));
+        let mut pressed = false;
+        let text = || {
+            let text = SelectableText::new(line.name.clone(), shown.as_str()).multiline();
+            let text = if note {
+                text.shade(Shade::Muted).role(TypeRole::Caption)
+            } else if content {
+                text
+            } else {
+                text.field_inset()
+            };
+            match &line.automation_key {
+                Some(key) => text.automation_key(key.clone()),
+                None => text,
+            }
+        };
+        let body = |ui: &mut Ui| match action {
+            Some((id, label)) => beside(ui, |ui| {
+                text().show(ui);
+                let button = Button::new(label.clone()).id_salt(id.as_str());
+                let button = match &action_key {
+                    Some(key) => button.automation_key(key.clone()),
+                    None => button,
+                };
+                pressed |= clicked(&button.show(ui));
+            }),
+            None => {
+                text().show(ui);
+            }
+        };
+        // A note and a content line that leads its line both stand across the form from the row's start, not in the
+        // control column; a content line beside others on a line (a pair's words) stays its text alone.
+        if note || (content && !line.bare && !line.compact) {
+            line.show_across(ui, body);
+        } else {
+            line.show_body(ui, body);
+        }
+        if let Some((id, _)) = action.filter(|_| pressed) {
+            self.actions.push(id.clone());
+            self.action = Some(id.clone());
+        }
+    }
 }
 
-/// Read-only text beside the row's label, or across the form for a full-width row, inset like a field's text.
-fn read_only_text(ui: &mut Ui, line: &Line<'_>, text: &Label) {
-    let shown = Env::of(ui).view().resolve(text);
-    line.show_body(ui, |ui| {
-        SelectableText::new(line.name.clone(), shown.as_str()).multiline().field_inset().show(ui);
-    });
+/// The strength of a form heading that takes `standard` under [`FormLook::Standard`]: plain label text under
+/// [`FormLook::Plain`].
+fn heading(ui: &Ui, standard: HeaderStrength) -> HeaderStrength {
+    if Env::of(ui).get::<FormLook>() == FormLook::Plain { HeaderStrength::Subheading } else { standard }
 }
 
 /// A custom row's control event as an edit of the whole values: they stood at `before` until the row drew and at
@@ -1694,7 +2056,7 @@ fn lifted_edit(step: Lifted, before: &DialogFields, after: &DialogFields, label:
 
 /// The entry of choice option `id`, with its configured icon, description and disabled reason.
 fn option_entry(param: &Param, id: &str, label: &Label) -> Entry<String> {
-    let mut entry = Entry::new(id.to_owned(), label.clone()).enabled(param.option_enabled(id));
+    let mut entry = Entry::new(id.to_owned(), label.clone()).key(id.to_owned()).enabled(param.option_enabled(id));
     if let Some(icon) = param.icon_of_option(id) {
         entry = entry.icon(icon.clone());
     }
@@ -1738,22 +2100,42 @@ enum Unit<'a> {
     Pair(&'a Param, &'a Param),
 }
 
-impl<'a> Unit<'a> {
-    /// The unit's first row: the one that may stand beside the unit before it ([`Param::beside`]).
-    fn first(self) -> &'a Param {
-        match self {
-            Unit::One(param) | Unit::WithNested(param, _) | Unit::Pair(param, _) => param,
-        }
+/// A number field named `name` that reads and writes `decimals` digits and the spellings of `unit`.
+fn number_field(units: &Units, name: Label, value: Option<f64>, decimals: u32, unit: Option<UnitKind>) -> NumberField<'static> {
+    bound_field(units, name, Bind::given(value), decimals, unit, None, Written::Trimmed)
+}
+
+/// How a number row writes its decimals.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Written {
+    /// The fewest that show the number, up to the row's.
+    Trimmed,
+    /// Every one of the row's, zeros included ("0.50").
+    Every,
+    /// As a drag number moving by `step` (the row's decimals without one): the places the step has and up to two more
+    /// where the number has them, within the row's, trailing zeros trimmed ("100", "23.98", "95.5") unless the row
+    /// `keep`s the step's ("0.0" by tenths, [`Param::keep_decimals`]).
+    Drag { step: Option<f64>, keep: bool },
+}
+
+/// The places past the step's that a drag number writes where its number has them.
+const FINER_PLACES: usize = 2;
+
+/// How a number row moving by `step` writes its decimals: every one on a shaded card, as a document dialog does; as a
+/// drag number in an app whose fields write the decimals of their step ([`NumberPrecision::Stepped`]), which a
+/// stepped field would otherwise write in full; else the fewest that show it.
+fn written(ui: &Ui, shaded: bool, step: Option<f64>, line: &Line<'_>) -> Written {
+    if shaded {
+        Written::Every
+    } else if Env::of(ui).get::<NumberPrecision>() == NumberPrecision::Stepped {
+        Written::Drag { step, keep: line.param.option().keeps_decimals() }
+    } else {
+        Written::Trimmed
     }
 }
 
-/// A number field named `name` that reads and writes `decimals` digits and the spellings of `unit`.
-fn number_field(units: &Units, name: Label, value: Option<f64>, decimals: u32, unit: Option<UnitKind>, fixed: bool) -> NumberField<'static> {
-    bound_field(units, name, Bind::given(value), decimals, unit, None, fixed)
-}
-
-/// [`number_field`] over `value`, read and written with `codec` when the row has one. A `fixed` field shows every one
-/// of its decimals.
+/// [`number_field`] over `value`, read and written with `codec` when the row has one, else with the row's decimals
+/// written as `written` says.
 fn bound_field(
     units: &Units,
     name: Label,
@@ -1761,11 +2143,21 @@ fn bound_field(
     decimals: u32,
     unit: Option<UnitKind>,
     codec: Option<&NumberCodec>,
-    fixed: bool,
+    written: Written,
 ) -> NumberField<'static> {
     let codec = codec.cloned().unwrap_or_else(|| {
         let codec = NumberCodec::new(units.reader(unit), decimals as usize);
-        if fixed && decimals > 0 { codec.fixed() } else { codec }
+        match written {
+            Written::Every if decimals > 0 => codec.fixed(),
+            Written::Drag { step, keep } => {
+                let (places, codec) = match step {
+                    Some(step) => (decimals_for_step(step), codec.at_most(decimals_for_step(step) + FINER_PLACES)),
+                    None => (decimals as usize, codec),
+                };
+                codec.at_least(if keep { places } else { 0 })
+            }
+            Written::Every | Written::Trimmed => codec,
+        }
     });
     NumberField::new(name, value).codec(codec)
 }
@@ -1789,6 +2181,17 @@ fn text_of(value: FieldValue) -> Option<String> {
         FieldValue::Text(text) => Some(text),
         _ => None,
     }
+}
+
+/// The caption a row shows over its options: its plain label, with the language's caption colon after it where the app
+/// asks for one (`HeadCaptionColon::Colon`).
+fn head_caption(ui: &Ui, name: &Label) -> Label {
+    let env = Env::of(ui);
+    if env.get::<crate::contract::HeadCaptionColon>() != crate::contract::HeadCaptionColon::Colon || name.as_str().is_empty() {
+        return name.clone();
+    }
+    let colon = crate::contract::colon_of(&env.words::<crate::runtime::words::CommonWords>());
+    Label::from(format!("{}{colon}", env.view().resolve(name).as_str()))
 }
 
 /// A row's label without a trailing colon: the form puts its own beside the control.

@@ -14,7 +14,7 @@ impl PenTool {
     /// A press in Curvature mode against the draft now:
     ///
     /// - with no draft, on the end point of an open path ([`ends`](PenTool::ends)): [`PenEvent::Resumed`], as the Pen;
-    /// - on the first anchor of a draft with 3 or more anchors: closes at once (`closed` set, `Commit`, `Finished`);
+    /// - on the first anchor of a draft with enough anchors to close: closes at once (`closed` set, `Commit`, `Finished`);
     ///   the Pen closes on release instead;
     /// - on another anchor: grabs it; past the click slop it follows the pointer and the draft reflows on every
     ///   move. The first [`kept`](PenTool::kept) anchors are not grabbed: a press on one adds an anchor, and a double
@@ -43,7 +43,7 @@ impl PenTool {
             self.events.push(PenEvent::Resumed(path, knot));
             return ToolAction::Done;
         }
-        if under == Some(0) && n >= 3 && !draft.closed {
+        if under == Some(0) && n >= self.close_count() && !draft.closed {
             draft.closed = true;
             draft.reflow_kept(self.kept);
             self.change(draft);

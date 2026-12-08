@@ -43,8 +43,13 @@ pub struct WindowFacts {
 pub enum KeyEquivalent {
     /// The press of `chord`. The platform delivers the key-up itself.
     Press(Chord),
-    /// A press and its release of `chord`: a click that stands for the key, so no key-up follows.
+    /// A press and its release of `chord`: a click that stands for the key, or a key equivalent whose key-up never
+    /// reaches egui (AppKit took its key-down, and egui-winit passes on no key-up of a key-down it didn't deliver).
+    /// A key-up of the key already in the input stands for the release.
     Tap(Chord),
+    /// A [`KeyEquivalent::Tap`] whose press is the auto-repeat of the held key, so the key stage's repeat rules apply
+    /// to it.
+    Repeat(Chord),
     /// The platform's copy command: egui's copy event.
     Copy,
     /// The platform's cut command: egui's cut event.
@@ -96,9 +101,14 @@ impl WindowHost {
         viewports::current(&self.ctx).visible
     }
 
-    /// Runs and paints the next pass even while the window is hidden; holds for one frame.
+    /// Runs and paints the next pass even while the window is hidden; holds for one frame. On macOS it also orders
+    /// the app's windows to the front without activating the app, so the painted window is on screen while the
+    /// focus stays with the app the user is in.
     pub fn paint_while_hidden(&self) {
         viewports::paint_while_hidden(&self.ctx, crate::runtime::egui::pass::current_viewport(&self.ctx));
+        // Whether the windows came forward changes nothing here: the pass runs either way. The function does nothing
+        // off macOS, as craft-window's other `mac` calls.
+        let _ = craft_window::mac::order_front_without_activating();
     }
 
     /// Issues one screenshot of `viewport`: a fresh slot bounded to `max_image_bytes` for its one image, and a pass of
@@ -159,9 +169,15 @@ impl WindowHost {
             .map(|update| std::sync::Arc::new(crate::runtime::egui::access::AccessTree::new(update)))
     }
 
-    /// Queues the release of what `released` names, at `at` or where the injected pointer is.
+    /// Queues the release of what `released` names, at `at` or where the injected pointer is: a button, a key,
+    /// `Released::Files` (the held file hover ends with no drop) or `Released::All` (everything, the hover too).
     pub fn inject_release(&self, viewport: ViewportId, at: Option<Pos2>, released: Released) {
         injected::inject_release(&self.ctx, viewport, at, released);
+    }
+
+    /// The paths of the file hover `viewport` holds, as of its running pass (empty when none).
+    pub fn injected_files(&self, viewport: ViewportId) -> Vec<std::path::PathBuf> {
+        injected::injected_files(&self.ctx, viewport)
     }
 
     /// Queues one pointer step in `viewport` as a device would send it, one pass per event, with the pen's reading
@@ -231,7 +247,10 @@ impl WindowHost {
     }
 
     /// Hovers the files over `at` and, with `drop`, drops them in the following injected step, through the same
-    /// hovered and dropped file input a window's drag session fills.
+    /// hovered and dropped file input a window's drag session fills. Without `drop` the hover is held: every pass of
+    /// `viewport` reads the paths as hovered files until a drop, [`inject_release`](Self::inject_release) of
+    /// `Released::Files` or `Released::All`, a focus loss or the end of injection. `drop` with no path drops the held
+    /// hover; with nothing held, no path queues nothing.
     pub fn inject_files(&self, viewport: ViewportId, at: Option<Pos2>, paths: Vec<std::path::PathBuf>, drop: bool) {
         injected::inject_files(&self.ctx, viewport, at, paths, drop);
     }
@@ -352,6 +371,18 @@ impl WindowHost {
     pub fn main_window_handle(&self) -> Option<std::num::NonZeroIsize> {
         // The root window's OS window comes from eframe's handle (`route_root`), read through `HasWindowHandle`.
         PerViewport::<Record>::with(&self.ctx, ViewportId::ROOT, |record| record.native.clone())?.raw_handle()
+    }
+
+    /// The Win32 HWND of the given viewport's window, for owning a native dialog. Returns
+    /// `None` if the viewport has no native window handle.
+    pub fn native_window_handle(&self, viewport: ViewportId) -> Option<std::num::NonZeroIsize> {
+        if viewport == ViewportId::ROOT {
+            return self.main_window_handle();
+        }
+        if !self.is_open(viewport) {
+            return None;
+        }
+        super::native::native_of(&self.ctx, viewport)?.raw_handle()
     }
 
     /// Moves the system pointer to `to` in desktop points; false where the platform cannot.

@@ -214,7 +214,6 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
                     .range(range)
                     .codec(NumberCodec::new(units.reader(Some(kind)), *kind.decimals().end()))
                     .step(kind.step())
-                    .sizing(Sizing::Content)
                     .show(ui);
                 apply_number(memory, &shown.edit.events, |size, value| size.set_height(value));
                 return;
@@ -232,8 +231,8 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
         });
     };
     dimension(ui, memory, Side::Width);
-    // Height, Orientation and Artboards share a row, each under its caption; the compact height field lines up with
-    // the width's number. Orientation's two icons take the largest share, so they stay side by side.
+    // Height, Orientation and Artboards share a row, each under its caption; the height field is one number cell
+    // wide, as the width's number above it. Orientation's two icons take the largest share, so they stay side by side.
     const HEIGHT_ROW: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.4), ColumnWidth::fill(1.0)];
     Grid::new(&HEIGHT_ROW).fill().show(ui, |ui, _| {
         dimension(ui, memory, Side::Height);
@@ -279,8 +278,9 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
     });
     values.take_linked(&memory.size);
 
-    // The mode's names are longer than the depths'.
-    const MODE_AND_DEPTH: [ColumnWidth; 2] = [ColumnWidth::fill(2.0), ColumnWidth::fill(1.0)];
+    // The mode's names are longer than the depths'. Background Contents shares the columns: its list as wide as Color
+    // Mode, its swatch under Depth.
+    const MODE_AND_DEPTH: [ColumnWidth; 2] = [ColumnWidth::fill(4.0), ColumnWidth::fill(3.0)];
     Grid::new(&MODE_AND_DEPTH).fill().show(ui, |ui, _| {
         Field::new(words.color_mode.clone()).layout(FieldLayout::Above).id_salt("mode").show(ui, |ui, _| {
             let shown = Select::new(words.color_mode.clone(), Bind::given(values.color_mode), &modes).sizing(Sizing::FillWidth).show(ui);
@@ -300,7 +300,7 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
         });
     });
     Field::new(words.background.clone()).layout(FieldLayout::Above).id_salt("background").show(ui, |ui, _| {
-        Row::new().show(ui, |ui, _| {
+        Grid::new(&MODE_AND_DEPTH).fill().show(ui, |ui, _| {
             let kind = BackgroundKind::of(values.background);
             let shown = Select::new(words.background.clone(), Bind::given(kind), &backgrounds).sizing(Sizing::FillWidth).show(ui);
             match shown.value().cloned() {
@@ -313,10 +313,13 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
             }
             // A transparent background shows as a clear well over the checkerboard.
             let color = background_rgb(values.background, setup.background).map_or(Srgba::new(0.0, 0.0, 0.0, 0.0), Srgba::from_rgb_array);
-            // A click asks for a colour again, also while the choice is Custom.
-            if Swatch::new(words.custom_swatch.clone(), color).id_salt("choose").show(ui).clicked {
-                ask_color = true;
-            }
+            // A click asks for a colour again, also while the choice is Custom. The row keeps the well square at the
+            // start of its column.
+            Row::new().show(ui, |ui, _| {
+                if Swatch::new(words.custom_swatch.clone(), color).id_salt("choose").show(ui).clicked {
+                    ask_color = true;
+                }
+            });
         });
     });
     // Color Profile and Pixel Aspect Ratio stand under Advanced Options, open by default; collapsing it keeps their values.
