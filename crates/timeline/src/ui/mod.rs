@@ -7,58 +7,102 @@
 //!   the ruler and the playhead; edits out as [`TimelineEdit`]s. [`stack`] has its [`TrackStack`].
 //! - [`ruler`] has [`TimelineRuler`] (ticks, timecode labels, scrubbing, work area, cache bars).
 //! - [`clips`] has the clips of one track with trims and moves.
+//! - [`drops`] has [`TimelineDrop`], where a drag of media or clips lands on the tracks, and its [`DropPreview`].
+//! - [`value_line`] has [`ValueLine`], the position line drawn over a clip or a track.
+//! - [`transition`] has [`TransitionLane`], the transitions over the cuts of one track.
 //! - [`keyframes`] has [`KeyframeLane`], [`KeyframeNavigator`] and [`AnimationToggle`].
+//! - [`property_rows`] has [`PropertyRows`], the effect property rows beside their keyframe lanes.
 //! - [`graph`] has the [`GraphEditor`] (value and speed graphs).
+//! - [`waveform`] has [`WaveformStrip`], an audio waveform over time.
+//! - [`slip`] has [`SlipMonitor`], the frames either side of a slip.
+//! - [`angles`] has [`AngleGrid`], the camera angles of a multi-camera clip.
+//! - [`trim`] has [`TrimMonitor`], the two sides of a trimmed cut.
 //! - [`transport`] has [`TransportBar`] (a monitor's buttons) and [`MediaControls`] (a compact play / seek bar).
 //! - [`timecode`] has [`TimecodeField`] and the [`TimecodePanel`].
 //! - [`preview`] has [`FramePreview`], a frame fitted in a panel with a status line.
 //! - [`markers`] has [`MarkerStrip`] and the [`MarkerDialog`].
 //! - [`overview`] has [`TimelineOverview`], the whole timeline in miniature.
 //! - [`render_queue`] has [`RenderQueueList`].
+//! - [`script`] has [`LinedScript`], rows of script text beside the setups and the takes shot for them.
 //!
 //! The label colours are an app value, [`LabelPalette`]; a component reads them with [`label_palette`].
 
+pub mod angles;
 pub mod clips;
+pub mod drops;
 pub mod graph;
 pub mod keyframes;
 pub mod markers;
 pub mod overview;
 pub mod panel;
 pub mod preview;
+pub mod property_rows;
 pub mod render_queue;
 pub mod ruler;
+pub mod script;
+pub mod slip;
 pub mod stack;
 pub mod timecode;
+pub mod transition;
 pub mod transport;
+pub mod trim;
+pub mod value_line;
 pub mod view;
+pub mod waveform;
 
-pub use clips::{ClipContent, ClipLane, ClipLaneEvents, ClipLook, ThumbnailMode, TimelineTool, thumbnail_tiles};
+pub use angles::{AngleCell, AngleGrid, AngleGridOutput, AngleSecondary, AngleWords};
+pub use clips::{
+    ClipContent, ClipFace, ClipFill, ClipLane, ClipLaneEvents, ClipLaneOutput, ClipLaneStyle, ClipLook, ContextTarget, LineOwner, LockedClips,
+    ThumbnailMode, TimelineTool, eased_thumbnail_tiles, edge_trim, thumbnail_tiles,
+};
+pub use drops::{DropBand, DropHover, DropPreview, TimelineDrop};
 pub use graph::{
-    GraphAction, GraphCurve, GraphEditor, GraphEditorOutput, GraphKey, GraphKeyMove, GraphMode, GraphRange, HandleMove, HandleSide, auto_range,
-    nice_step,
+    GraphAction, GraphCurve, GraphEditor, GraphEditorOutput, GraphInks, GraphKey, GraphKeyDrag, GraphKeyMove, GraphLayout, GraphMode, GraphRange,
+    GraphScale, HandleMove, HandleSide, auto_range, nice_step,
 };
 pub use keyframes::{
-    AnimationToggle, KeyframeId, KeyframeInterpolation, KeyframeLane, KeyframeLaneOutput, KeyframeMark, KeyframeNavigator, KeyframeNavigatorOutput,
-    KeyframeWords,
+    AnimationToggle, KeyGroup, KeyframeId, KeyframeInterpolation, KeyframeLane, KeyframeLaneOutput, KeyframeLook, KeyframeMark, KeyframeNavigator,
+    KeyframeNavigatorOutput, KeyframeWords,
 };
 pub use markers::{
-    MARKER_POINT, MarkerDialog, MarkerDialogAction, MarkerDialogResult, MarkerDraft, MarkerEdit, MarkerSpan, MarkerStrip, MarkerStripOutput,
-    MarkerWords,
+    MARKER_POINT, MarkerDialog, MarkerDialogAction, MarkerDialogResult, MarkerDraft, MarkerEdit, MarkerFields, MarkerNames, MarkerPlacement,
+    MarkerSpan, MarkerStrip, MarkerStripOutput, MarkerWords, RulerWithMarkers,
 };
 pub use overview::{OverviewRun, OverviewRuns, TimelineOverview, TimelineOverviewOutput, overview_runs};
-pub use panel::{Timeline, TimelineEdit, TimelineOutput, TimelineToolbar, TrackSwitch};
-pub use preview::{FrameFit, FramePreview, frame_rect};
+pub use panel::{Timeline, TimelineEdit, TimelineOutput, TimelineRow, TimelineToolbar, ToolbarLead, TopStrip, TopStripStyle, TrackSwitch};
+pub use preview::{FrameFit, FramePreview, Letterbox, OutlineAround, frame_rect};
+pub use property_rows::{
+    Cell, GateGlyph, KeyEvents, NavigatorState, PropertyRowInfo, PropertyRows, PropertyRowsOutput, PropertyRowsWords, RowEvent, RowKey, RowKind,
+};
 pub use render_queue::{
-    RenderItemId, RenderQueueEvent, RenderQueueItem, RenderQueueList, RenderQueueListOutput, RenderQueueWords, RenderStatus, format_eta,
+    JobCancelGlyph, RenderItemId, RenderQueueEvent, RenderQueueItem, RenderQueueList, RenderQueueListOutput, RenderQueueLook, RenderQueueStyle,
+    RenderQueueWords, RenderStatus, format_eta,
 };
-pub use ruler::{RenderBarState, RenderSpan, SplitMarks, TimeTick, TimelineRuler, TimelineRulerResponse, ruler_ladder, ruler_ticks};
-pub use stack::{HeaderColumns, TrackRow, TrackStack};
+pub use ruler::{
+    InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerHead, RulerLook, SplitMarks, TimeTick, TimelineRuler, TimelineRulerResponse, ruler_ladder,
+    ruler_ticks,
+};
+pub use script::{
+    LinedScript, LinedScriptOutput, LinedScriptStyle, ScriptEditor, ScriptEvent, ScriptField, ScriptGeometry, ScriptHit, ScriptMargins,
+    ScriptMarkInfo, ScriptMenu, ScriptRowInfo, ScriptSelection, ScriptSetupInfo, ScriptTakeInfo, ScriptTarget, ScriptView, ScriptWords,
+};
+pub use slip::{SlipFrame, SlipMonitor, SlipWords};
+pub use stack::{HeaderColumns, HeaderLayout, SOURCE_PATCH, SwitchFaces, TrackRow, TrackStack};
 pub use timecode::{
-    TimecodeCodec, TimecodeField, TimecodeFieldOutput, TimecodePanel, TimecodePanelOutput, TimecodePanelSettings, TimecodeRow, TimecodeRowKind,
-    TimecodeSource, TimecodeText, TimecodeWords,
+    TimecodeCodec, TimecodeField, TimecodeFieldOutput, TimecodeLook, TimecodePanel, TimecodePanelOutput, TimecodePanelSettings, TimecodeRow,
+    TimecodeRowKind, TimecodeScale, TimecodeShown, TimecodeSource, TimecodeText, TimecodeWords,
 };
-pub use transport::{MediaControls, MediaControlsOutput, TransportBar, TransportBarOutput, TransportBarSettings, TransportButton, TransportWords};
-pub use view::{TimeAxis, TimelineView, TimelineWords, time_axis};
+pub use transition::{
+    TransitionEdit, TransitionEnds, TransitionFace, TransitionInfo, TransitionKind, TransitionLane, TransitionLaneOutput, TransitionSpanEvents,
+    TransitionSpans,
+};
+pub use transport::{
+    MediaControls, MediaControlsOutput, TransportBar, TransportBarOutput, TransportBarSettings, TransportButton, TransportLook, TransportWords,
+};
+pub use trim::{TrimButton, TrimMonitor, TrimMonitorOutput, TrimPicture, TrimSide, TrimWords};
+pub use value_line::{ValueLine, ValueLineEdit, ValueLineEvents, ValueLineLook, line_part_owner};
+pub use view::{Overlay, PressView, TimeAxis, TimelineLook, TimelineView, TimelineWords, WheelScroll, time_axis};
+pub use waveform::{WaveData, WaveformStrip, WaveformStripOutput, WaveformWords};
 
 use craft_ui::runtime::env::{EnvValue, EnvView};
 use craft_ui::style::DataColor;

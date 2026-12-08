@@ -1,4 +1,5 @@
-//! `LinkedFields`: the ratio and equal rules, and a typed edit keeping the gesture's starting ratio.
+//! `LinkedFields`: the ratio and equal rules, a typed edit keeping the gesture's starting ratio, and a change of edit
+//! target dropping the typed value.
 
 use craft_behavior::{EditEvent, Mixed};
 use craft_ui::contract::{Bind, Show as _};
@@ -134,6 +135,64 @@ fn scales_share_the_current_ratio_gesture_and_restore_both_dimensions_on_cancel(
     let events = events.borrow();
     assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Cancel { .. })).count(), 1);
     assert!(!events.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "a cancelled scale commits neither dimension");
+}
+
+/// Fields whose edit target changes drop the value typed for the old target, even when the field has the same value
+/// for the new one, and keep the focus: a later Enter commits nothing, and the next value typed is built from the new
+/// target's values.
+#[trial]
+fn changing_the_edit_target_drops_the_typed_value_and_starts_from_the_new_values() {
+    let target = Rc::new(Cell::new(0));
+    let values = Rc::new([Cell::new(same(20.0, 10.0)), Cell::new(same(20.0, 30.0))]);
+    let (shown_target, shown) = (target.clone(), values.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let current = shown_target.get();
+        let mut parts = shown[current].get();
+        LinkedFields::new("Size", Bind::bound(&mut parts), Bind::given(false)).captions(["W", "H"]).edit_target(current).show(ui);
+        shown[current].set(parts);
+    });
+    fixture.settle();
+    let width = fixture.by_label("W").expect("the width field");
+    fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("10+").settle();
+    assert!(fixture.texts().iter().any(|text| text.text.starts_with("10+")), "the field shows the typed value");
+    let focus = fixture.focused();
+
+    target.set(1);
+    fixture.settle();
+    assert_eq!(fixture.focused(), focus, "the field keeps the focus");
+    assert!(!fixture.texts().iter().any(|text| text.text.starts_with("10+")), "the field drops the typed value");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!((values[0].get(), values[1].get()), (same(20.0, 10.0), same(20.0, 30.0)), "Enter after the change commits nothing");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("5+8").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!((values[0].get(), values[1].get()), (same(20.0, 10.0), same(13.0, 30.0)), "the new target keeps its own height");
+}
+
+/// Selecting an already linked target records its link state without equalizing its different or mixed values.
+#[trial]
+fn changing_the_edit_target_records_an_equal_link_without_editing_values() {
+    for parts in [same(30.0, 60.0), [Mixed::Same(Some(30.0)), Mixed::Mixed]] {
+        let target = Rc::new(Cell::new(0));
+        let values = Rc::new([Cell::new(same(20.0, 10.0)), Cell::new(parts)]);
+        let events = Rc::new(RefCell::new(Vec::<EditEvent<Parts>>::new()));
+        let (shown_target, shown, seen) = (target.clone(), values.clone(), events.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let mut parts = shown[current].get();
+            let out =
+                LinkedFields::new("Size", Bind::bound(&mut parts), Bind::given(current == 1)).mode(LinkMode::Equal).edit_target(current).show(ui);
+            shown[current].set(parts);
+            seen.borrow_mut().extend(out.events.iter().cloned());
+        });
+        fixture.settle();
+        events.borrow_mut().clear();
+
+        target.set(1);
+        fixture.idle(3).settle();
+        assert!(events.borrow().is_empty(), "selecting a linked target emits no edit");
+        assert_eq!(values[1].get(), parts, "the linked target keeps its own values");
+        assert_eq!(values[0].get(), same(20.0, 10.0));
+    }
 }
 
 fn numbers(parts: Parts) -> [f64; 2] {
