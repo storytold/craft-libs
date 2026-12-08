@@ -6,7 +6,7 @@ use super::words::NoticeWords;
 use crate::buttons::{Button, IconButton, Link};
 use crate::contract::{
     Access, Common, Component, Cx, Hosted, Hosting, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Politeness, Props as _, Role, Show,
-    Styled as _, WordSetCx as _,
+    Styled as _, TooltipSpec, WordSetCx as _,
 };
 use crate::primitives::{HAlign, IconSpec, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
@@ -24,6 +24,9 @@ pub enum NoticeLayout {
     /// The icon at the reading start and the text beside it, across the width offered, with no surface.
     #[default]
     Inline,
+    /// The inline look on one quiet line: the icon, the message and the actions. The title and the bullet lines do not
+    /// show on the line; the line's tooltip and accessible description hold them (a panel's "map not baked" note).
+    Line,
     /// A full-width status surface with button actions, above a document or workspace.
     Bar,
     /// The inline layout on a floating surface, the card width wide where the room allows: a toast. A card of a status
@@ -63,17 +66,21 @@ pub struct NoticeAction {
     command: Option<CommandRef>,
     enabled: bool,
     default: bool,
+    /// Why the action is disabled, while it is.
+    reason: Option<Label>,
+    /// The hover text and accessible description of the enabled action.
+    tooltip: Option<Label>,
 }
 
 impl NoticeAction {
     /// An action named `label`; the notice reports it as `NoticeOutput.action`.
     pub fn new(label: impl Into<Label>) -> Self {
-        NoticeAction { label: label.into(), command: None, enabled: true, default: false }
+        NoticeAction { label: label.into(), command: None, enabled: true, default: false, reason: None, tooltip: None }
     }
 
     /// An action that shows `command`'s label and fires it when taken; the notice reports it as well.
     pub fn command(command: impl Into<CommandRef>) -> Self {
-        NoticeAction { label: Label::Empty, command: Some(command.into()), enabled: true, default: false }
+        NoticeAction { label: Label::Empty, command: Some(command.into()), enabled: true, default: false, reason: None, tooltip: None }
     }
 
     /// Sets whether the action can be focused or taken. Disabled actions remain visible.
@@ -81,6 +88,36 @@ impl NoticeAction {
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
+    }
+
+    /// Disables the action and says why: the action shows `reason` as its tooltip and its accessible description
+    /// while it is disabled ("A bake is already running").
+    #[must_use]
+    pub fn disabled_reason(mut self, reason: impl Into<Label>) -> Self {
+        self.enabled = false;
+        self.reason = Some(reason.into());
+        self
+    }
+
+    /// The action's hover text and accessible description while it is enabled.
+    #[must_use]
+    pub fn tooltip(mut self, text: impl Into<Label>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
+    /// The tooltip the action shows in its state: the reason while disabled, else its own text.
+    fn tip(&self) -> Option<TooltipSpec> {
+        match (&self.reason, &self.tooltip) {
+            (Some(reason), _) if !self.enabled => Some(TooltipSpec::new(reason.clone()).disabled_text(reason.clone())),
+            (_, Some(text)) if self.enabled => Some(TooltipSpec::new(text.clone())),
+            _ => None,
+        }
+    }
+
+    /// The text the action's tooltip shows in its state.
+    fn tip_text(&self) -> Option<&Label> {
+        if self.enabled { self.tooltip.as_ref() } else { self.reason.as_ref() }
     }
 
     /// Makes this the notice's default action: a layer with `Initial::Default` focuses it when it opens, so Enter
@@ -121,6 +158,8 @@ const TITLE_TEXT: PartKey = PartKey::new("title_text");
 /// The byline beside a brand title: a selection part.
 const BYLINE: PartKey = PartKey::new("byline");
 const MESSAGE: PartKey = PartKey::new("message");
+/// A line notice's icon and message together: the anchor of its tooltip.
+const LINE_TIP: PartKey = PartKey::new("line_tip");
 /// A bullet line's text, and the line that stands for the lines left out: selection parts.
 const LINE: PartKey = PartKey::new("line");
 const MORE: PartKey = PartKey::new("more");
@@ -344,13 +383,26 @@ impl<'a> Notice<'a> {
         self.content_sizes = self.content.iter_mut().enumerate().map(|(at, item)| item.measure(cx, (CONTENT, at), Proposal::Ideal)).collect();
     }
 
+    /// The texts the notice shows; a [`NoticeLayout::Line`] shows only its message, and its tooltip holds the rest.
     fn texts<'t>(&self, env: &EnvView<'_>, words: &NoticeWords, format: &Format, message: &'t str) -> Texts<'t> {
-        let shown = if self.row() { self.lines.len().min(MAX_LINES) } else { 0 };
+        let listed = self.row() && self.layout != NoticeLayout::Line;
+        let shown = if listed { self.lines.len().min(MAX_LINES) } else { 0 };
         let lines = self.lines[..shown].iter().map(|line| env.resolve(line).as_str().to_owned()).collect();
-        let left = if self.row() { self.lines.len() - shown } else { 0 };
+        let left = if listed { self.lines.len() - shown } else { 0 };
         let more = (left > 0).then(|| words.more.fill(&[("n", format.integer(left as u64).as_str())]));
         let byline = self.brand.as_ref().filter(|_| !self.row()).map(|byline| env.resolve(byline).as_str().to_owned());
-        Texts { title: self.title.as_ref().map(|title| env.resolve(title).as_str().to_owned()), byline, message, lines, more }
+        let title = self.title.as_ref().filter(|_| self.layout != NoticeLayout::Line).map(|title| env.resolve(title).as_str().to_owned());
+        Texts { title, byline, message, lines, more }
+    }
+
+    /// What a [`NoticeLayout::Line`] keeps off its line: the title, then each bullet line, one per line of the text.
+    /// `None` in the other layouts, and when there is nothing to keep.
+    fn line_tip(&self, env: &EnvView<'_>) -> Option<String> {
+        if self.layout != NoticeLayout::Line {
+            return None;
+        }
+        let parts: Vec<String> = self.title.iter().chain(&self.lines).map(|text| env.resolve(text).as_str().to_owned()).collect();
+        (!parts.is_empty()).then(|| parts.join("\n"))
     }
 
     fn icon_spec(&self) -> Option<IconSpec<'a>> {
@@ -391,6 +443,11 @@ impl<'a> Notice<'a> {
         self.layout != NoticeLayout::Centred
     }
 
+    /// Whether a title shows above the message: a [`NoticeLayout::Line`] keeps it in its tooltip.
+    fn titled(&self) -> bool {
+        self.title.is_some() && self.layout != NoticeLayout::Line
+    }
+
     /// The face of a centred notice's action `at`: the first is the primary button.
     fn button(at: usize, label: Label) -> Button<'static> {
         Button::new(label).variant(if at == 0 { Variant::PRIMARY } else { Variant::SECONDARY })
@@ -428,7 +485,7 @@ impl<'a> Notice<'a> {
         let dismiss_width = dismiss.map_or(0.0, |size| size.x + gap);
         let actions_width = actions.iter().map(|size| size.x).sum::<f32>() + gap * actions.len().saturating_sub(1) as f32;
         let remaining = width - icon_width - dismiss_width - actions_width - gap;
-        let inline_actions = matches!(self.layout, NoticeLayout::Inline | NoticeLayout::Bar)
+        let inline_actions = matches!(self.layout, NoticeLayout::Inline | NoticeLayout::Line | NoticeLayout::Bar)
             && !actions.is_empty()
             && (!width.is_finite() || remaining >= actions_width);
         let action_width = if inline_actions { actions_width + gap } else { 0.0 };
@@ -445,7 +502,7 @@ impl<'a> Notice<'a> {
         if let Some((name, byline, beside)) = brand {
             title = Some(if beside { Vec2::new(name.x + gap + byline.x, name.y) } else { Vec2::new(name.x.max(byline.x), name.y + gap + byline.y) });
         }
-        let message_role = if self.title.is_some() { cx.style.detail.role } else { cx.style.message.role };
+        let message_role = if self.titled() { cx.style.detail.role } else { cx.style.message.role };
         let message_layout = (!texts.message.is_empty()).then(|| cx.layout_at(&self.run(texts.message, message_role), column));
         let message = message_layout.as_ref().map_or(Vec2::ZERO, |layout| layout.size());
         let bullet = if texts.lines.is_empty() { 0.0 } else { cx.layout(&TextRun::new(BULLET).role(cx.style.line.role)).size().x + gap };
@@ -528,7 +585,7 @@ impl Component for Notice<'_> {
         let control = cx.control();
         let faint = cx.color(text.faint);
         let (title, message, detail, surface, padding, stack) = match key.layout {
-            NoticeLayout::Inline => (
+            NoticeLayout::Inline | NoticeLayout::Line => (
                 TextLook::new(TypeRole::BodyStrong, stateful(tone)),
                 TextLook::new(TypeRole::Caption, stateful(tone)),
                 TextLook::new(TypeRole::Caption, stateful(muted)),
@@ -777,8 +834,15 @@ impl Component for Notice<'_> {
         if let Some(byline) = texts.byline.as_deref().filter(|_| placed.byline.is_some()) {
             cx.selectable_text(BYLINE, &self.run(byline, cx.style.byline.role));
         }
-        if placed.message.is_some() {
-            let role = if self.title.is_some() { cx.style.detail.role } else { cx.style.message.role };
+        // A line's text is its tooltip's anchor, not a selection: the pointer resting on the icon or the message shows
+        // what the line keeps off it.
+        if let Some(tip) = self.line_tip(&cx.env) {
+            let head = placed.icon.into_iter().chain(placed.message).reduce(|a, b| a.union(b));
+            if let Some(head) = head {
+                cx.part(LINE_TIP, head).tooltip(TooltipSpec::new(Label::from(tip)));
+            }
+        } else if placed.message.is_some() {
+            let role = if self.titled() { cx.style.detail.role } else { cx.style.message.role };
             cx.selectable_text(MESSAGE, &self.run(texts.message, role));
         }
         for (at, line) in texts.lines.iter().enumerate() {
@@ -789,7 +853,10 @@ impl Component for Notice<'_> {
         }
         let default = self.actions.iter().rposition(|action| action.enabled && action.default);
         for (at, (action, rect)) in self.actions.iter().zip(&placed.actions).enumerate() {
-            let part = cx.part(ACTION.at(at as u64), *rect);
+            let mut part = cx.part(ACTION.at(at as u64), *rect);
+            if let Some(tip) = action.tip() {
+                part = part.tooltip(tip);
+            }
             if action.enabled {
                 let part = part.sense(Sense::CLICK | Sense::FOCUS).focusable();
                 if default == Some(at) {
@@ -835,7 +902,11 @@ impl Component for Notice<'_> {
             }
         }
         let texts = self.texts(&cx.env, &cx.words::<NoticeWords>(), cx.format(), cx.resolved.label);
-        if !texts.lines.is_empty() || texts.message.is_empty() {
+        if let Some(tip) = self.line_tip(&cx.env) {
+            // A line is named by what it shows; what it keeps off the line is its description.
+            access.name(Name::Text(texts.message.to_owned()));
+            access.description(tip);
+        } else if !texts.lines.is_empty() || texts.message.is_empty() {
             let parts = self.title.iter().map(|title| cx.env.resolve(title).as_str().to_owned());
             let message = (!texts.message.is_empty()).then(|| texts.message.to_owned());
             access.name(Name::Joined(parts.chain(message).chain(texts.lines.clone()).chain(texts.more.clone()).collect()));
@@ -859,10 +930,13 @@ impl Component for Notice<'_> {
         }
         for (at, (action, label)) in self.actions.iter().zip(placed.labels.iter().cloned()).enumerate() {
             let part = ACTION.at(at as u64);
+            let described = action.tip_text().map(|text| cx.env.resolve(text).as_str().to_owned());
             if self.row() && self.layout != NoticeLayout::Bar {
-                ui.face(part, self.link(cx.style.message.role, label).enabled(action.enabled));
+                let face = self.link(cx.style.message.role, label).enabled(action.enabled);
+                ui.face(part, if let Some(text) = described { face.description(text) } else { face });
             } else {
-                ui.face(part, Self::button(at, label).enabled(action.enabled));
+                let face = Self::button(at, label).enabled(action.enabled);
+                ui.face(part, if let Some(text) = described { face.description(text) } else { face });
             }
         }
         if placed.dismiss.is_some() {
@@ -889,7 +963,7 @@ impl Component for Notice<'_> {
             let run = self.run(cx.env.resolve(byline).as_str(), look.role);
             ui.selectable_text(BYLINE, rect, &run.color(cx.resolve(&look.color)));
         }
-        let look = if self.title.is_some() { &cx.style.detail } else { &cx.style.message };
+        let look = if self.titled() { &cx.style.detail } else { &cx.style.message };
         if let Some(message) = placed.message {
             let run = self.run(cx.resolved.label, look.role);
             ui.selectable_text(MESSAGE, message, &run.color(cx.resolve(&look.color)));

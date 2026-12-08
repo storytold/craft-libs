@@ -2,6 +2,7 @@
 
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Politeness, Props as _, Show as _};
 use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeId, NoticeLayout, PostedNotice, ToastStack};
 use craft_ui::runtime::env::WindowKey;
@@ -9,6 +10,7 @@ use craft_ui::runtime::memory::set_saved_value;
 use craft_ui::runtime::toast::ToastId;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Rect, Vec2};
 use std::cell::{Cell, RefCell};
@@ -110,6 +112,63 @@ fn disabled_notice_actions_stay_visible_and_cannot_be_taken() {
         fixture.click(&locate).settle();
         assert_eq!(taken.get(), Some(0), "enabling the action restores activation");
     }
+}
+
+/// Why the trial's Bake action is disabled.
+const BAKE_RUNNING: &str = "A bake is already running";
+
+/// Guards a disabled notice action losing its reason: the action is disabled and its description says why; enabled,
+/// it carries its own hover text instead.
+#[trial]
+fn a_disabled_notice_action_says_why() {
+    let running = Rc::new(Cell::new(true));
+    let busy = running.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let bake = NoticeAction::new("Bake").tooltip("Bake this map now");
+        let bake = if busy.get() { bake.disabled_reason(BAKE_RUNNING) } else { bake };
+        let _ = Notice::new(Tone::Warn, "Normal map not baked").action(bake).show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 200.0)).settle();
+    let bake = fixture.by_label("Bake").expect("the action");
+    assert!(fixture.tree().is_disabled_key(bake.node), "the reason disables the action");
+    assert_eq!(fixture.tree().description_of(bake.node), Some(BAKE_RUNNING), "and the action says why");
+    running.set(false);
+    fixture.settle();
+    let bake = fixture.by_label("Bake").expect("the action");
+    assert!(!fixture.tree().is_disabled_key(bake.node), "without the reason the action is enabled");
+    let described = fixture.tree().description_of(bake.node).map(str::to_owned);
+    assert!(described.is_some_and(|text| text != BAKE_RUNNING), "the enabled action describes itself, not the reason");
+}
+
+/// Guards the line layout showing what it keeps in its tooltip: the title and bullet lines are not painted, the
+/// message and the action share one line, the line's description holds the title and the lines, and the pointer
+/// resting on the message shows them.
+#[trial]
+fn a_line_notice_keeps_its_title_and_lines_in_its_tooltip() {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = Notice::new(Tone::Warn, "Normal map out of date")
+            .layout(NoticeLayout::Line)
+            .title("Bake needed")
+            .lines(["The mesh changed."])
+            .action(NoticeAction::new("Bake"))
+            .id_salt("line")
+            .show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 200.0)).settle();
+    let painted = |fixture: &Fixture, text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect);
+    let message = painted(&fixture, "Normal map out of date").expect("the message shows");
+    assert!(painted(&fixture, "Bake needed").is_none() && painted(&fixture, "The mesh changed.").is_none(), "the title and lines stay off");
+    let bake = fixture.by_label("Bake").expect("the action");
+    assert!(bake.rect.top() < message.bottom() && message.top() < bake.rect.bottom(), "the action sits on the message's line");
+    let line = fixture.by_label("Normal map out of date").expect("the line is named by its message");
+    let described = fixture.tree().description_of(line.node).map(str::to_owned).unwrap_or_default();
+    assert!(described.contains("Bake needed") && described.contains("The mesh changed."), "its description holds the rest: {described:?}");
+
+    fixture.frame(vec![moved(message.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let shown = fixture.texts().iter().map(|run| run.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(shown.contains("Bake needed") && shown.contains("The mesh changed."), "resting on the message shows the tooltip: {shown:?}");
 }
 
 #[trial]

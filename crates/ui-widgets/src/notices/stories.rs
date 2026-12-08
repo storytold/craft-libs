@@ -61,6 +61,20 @@ fn notice_card(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// A panel's quiet one-line note: the clock glyph, the message and a disabled action that says why. The title and the
+/// reasons show in the line's tooltip.
+#[story(Notice<'static>, covers = [], drive = Drive::Never)]
+fn notice_line(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Notice::new(Tone::Warn, "Ambient occlusion map out of date")
+        .layout(NoticeLayout::Line)
+        .icon(NoticeIcon::Custom(IconSpec::svg(IconId::new("clock"))))
+        .title("Bake needed")
+        .lines(["The mesh changed since the last bake.", "The cage distance changed."])
+        .action(NoticeAction::new("Bake").disabled_reason("A bake is already running"))
+        .show(ui)
+        .into()
+}
+
 /// The no-document screen: icon, title, description, two actions and a drop hint under them.
 #[story(Notice<'static>, covers = [], drive = Drive::Never)]
 fn notice_centred(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
