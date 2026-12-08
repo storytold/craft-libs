@@ -11,7 +11,7 @@ new_module = "craft_ui::patterns::preferences::appearance"
 name = "AppearancePage"
 old = "craft_theme_store::ui::AppearancePage"
 new = "craft_ui::patterns::preferences::appearance::AppearancePage"
-status = "same"
+status = "moved"
 note = "A pattern on `FieldGroup`: `AppearancePage::new(&client, Bind<SelectionChange>)` with `favorites`, `text_size` and `system_dark` as props; `show(ui) -> AppearancePageOutput`. The rows are `Field`s over `Select`s and two `RadioGroup`s of `ThemeChip`s."
 
 [[type]]
@@ -46,7 +46,7 @@ note = "The words of the appearance page (`appearancePage.*`), read with `Env::o
 name = "ThemeChip"
 old = "craft_theme_store::ui::ThemeChip"
 new = "craft_ui::patterns::preferences::appearance::ThemeChip"
-status = "same"
+status = "moved"
 note = "A leaf component and a member of the `RadioGroup<Option<ThemeId>>` it is shown in; `ThemeChip::new(theme, dark)` with `favorite(bool)`. The group picks it and moves between chips; `selected` is gone."
 
 [[type]]

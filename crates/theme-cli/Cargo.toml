@@ -31,6 +31,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
+craft-testkit = { workspace = true }
 tempfile = "3"
 
 [lints]

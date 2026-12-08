@@ -190,11 +190,16 @@ fn shared_command_ids_run_the_gui_action() {
     assert_eq!(window.suite.accepted().suite.theme_dark, Some(id("mine")), "the suite's dark theme is mine");
 
     let reply = window.send("engine.execute", json!({ "command": "themeWorkspace.deleteFromLibrary", "params": { "theme": "second" } }));
-    for _ in 0..20 {
-        window.frame();
-    }
+    // The command runs on the link's worker, so the question opens after however many frames that takes.
     let mut dialogs = DialogHost::new();
-    let _ = window.library_host.on_dialog_host(&mut dialogs, &window.suite);
+    for _ in 0..400 {
+        window.frame();
+        let _ = window.library_host.on_dialog_host(&mut dialogs, &window.suite);
+        if dialogs.get_mut::<DeleteDialog>().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert!(dialogs.get_mut::<DeleteDialog>().is_some(), "Delete asks the person first");
     window.control.take_deletes(&[], Some(&FileId::Theme(id("second"))));
     let declined = window.wait(&reply);

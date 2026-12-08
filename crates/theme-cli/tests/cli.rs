@@ -114,7 +114,7 @@ fn mcp_over_stdio_lists_the_tools() {
     use std::process::{Command, Stdio};
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_themecraft-cli"))
+    let mut child = Command::new(craft_testkit::bin_path!("themecraft-cli"))
         .args(["mcp", "--headless", "--library", "--automation-read-root"])
         .arg(dir.path())
         .arg("--automation-write-root")

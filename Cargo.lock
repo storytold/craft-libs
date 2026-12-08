@@ -4610,6 +4610,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "craft-control",
+ "craft-testkit",
  "craft-theme",
  "craft-theme-automation",
  "craft-theme-store",
