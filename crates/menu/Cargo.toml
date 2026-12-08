@@ -18,6 +18,7 @@ craft-i18n = { workspace = true, features = ["collate"] }
 craft-keymap = { workspace = true, features = ["egui"] }
 craft-quit = { workspace = true, features = ["ui"] }
 craft-theme = { workspace = true }
+craft-theme-store = { workspace = true }
 craft-ui = { workspace = true }
 craft-window = { workspace = true, features = ["appkit"] }
 egui = { workspace = true }
@@ -29,6 +30,7 @@ suite = ["screen-testing", "craft-ui/suite"]
 screen-testing = ["craft-ui/testing"]
 
 [dev-dependencies]
+tempfile = "3"
 # The menu integration runner needs the suite runner even when only screen-testing is selected.
 craft-ui = { workspace = true, features = ["suite"] }
 # The native menu tests open tool and document windows.

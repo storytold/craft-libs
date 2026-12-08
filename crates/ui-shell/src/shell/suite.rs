@@ -2,14 +2,14 @@
 
 use crate::runtime::env::RootEnv;
 use crate::style::{AppIconSets, IconPacks};
-use craft_theme::{AppChoice, AppDefaults, Mode, Selection, ThemeDef, ThemeId, theme_for};
-use craft_theme_store::{SuiteClient, SuiteDir, SuiteWatch};
+use craft_theme::{AppDefaults, AppId, Mode, Selection, ThemeDef, ThemeId, theme_for};
+use craft_theme_store::{Scope, SelectionChange, SuiteClient, SuiteDir, SuiteView, SuiteWatch};
 use egui::Context;
 use std::sync::Arc;
 
 /// The suite's selection as one app shows it: the suite's theme for each mode, mode, contrast, motion, size and text
-/// size, with the app's own choice ([`AppChoice`]) over it and the app's [`AppDefaults`] for every field nobody chose,
-/// and the library icon packs and app-icon sets those themes name.
+/// size, with the app's own choice from `selection.json` over it ([`Scope::App`]) and the app's [`AppDefaults`] for
+/// every field nobody chose, and the library icon packs and app-icon sets those themes name.
 ///
 /// Each frame the host calls [`sync`](Self::sync), then [`apply`](Self::apply) on the root the app built. `sync` is one
 /// atomic load unless the suite folder changed; the watcher's thread asks for a repaint when it does, so nothing polls
@@ -17,12 +17,14 @@ use std::sync::Arc;
 /// the app's sizes and its component set stay the app's own.
 ///
 /// An app on `app::run` opts in by returning its follow from `ShellApp::suite_follow`, and the driver makes both
-/// calls; an app with its own eframe `App` makes them in its `embed::before_input` closure. The app's Preferences page
-/// works on [`client`](Self::client).
+/// calls; an app with its own eframe `App` makes them in its `embed::before_input` closure. The app's Appearance menu
+/// lists [`themes`](Self::themes) and its Appearance page shows [`view`](Self::view); both write the app's own choice
+/// with [`choose`](Self::choose), so a pick in one app changes only that app.
 pub struct SuiteFollow {
     client: SuiteClient,
+    /// The app's own choice in `selection.json`.
+    scope: Scope,
     defaults: AppDefaults,
-    choice: Option<AppChoice>,
     shown: Followed,
     /// The library icon packs the shown themes name, as loaded in the client's snapshot.
     packs: Arc<IconPacks>,
@@ -46,18 +48,20 @@ enum RootTheme {
 }
 
 impl SuiteFollow {
-    /// Follows the suite `client` shows, with the app's `defaults`.
-    pub fn new(client: SuiteClient, defaults: AppDefaults) -> Self {
-        let shown = followed(&client, &defaults, None, None);
+    /// Follows the suite `client` shows for the app `app` (its `AppInfo::id`), with the app's `defaults`.
+    pub fn new(client: SuiteClient, app: AppId, defaults: AppDefaults) -> Self {
+        let scope = Scope::App(app);
+        let shown = followed(&client, &scope, &defaults, None);
         let packs = packs_of(&client, &Arc::default());
         let app_icon_sets = app_icon_sets_of(&client, &Arc::default());
-        SuiteFollow { client, defaults, choice: None, shown, packs, app_icon_sets }
+        SuiteFollow { client, scope, defaults, shown, packs, app_icon_sets }
     }
 
-    /// Follows the suite folder ([`SuiteDir::resolve`]); the watcher asks `ctx` for a repaint when the folder changes.
-    pub fn open(ctx: &Context, defaults: AppDefaults) -> Self {
+    /// Follows the suite folder ([`SuiteDir::resolve`]) for the app `app`; the watcher asks `ctx` for a repaint when
+    /// the folder changes.
+    pub fn open(ctx: &Context, app: AppId, defaults: AppDefaults) -> Self {
         let ctx = ctx.clone();
-        Self::new(SuiteClient::new(SuiteWatch::start(SuiteDir::resolve(false), move || ctx.request_repaint())), defaults)
+        Self::new(SuiteClient::new(SuiteWatch::start(SuiteDir::resolve(false), move || ctx.request_repaint())), app, defaults)
     }
 
     /// Takes the suite's latest state. Returns whether what the app shows may have changed: the suite folder changed,
@@ -92,13 +96,11 @@ impl SuiteFollow {
         env.set_app_icon_sets(&self.app_icon_sets);
     }
 
-    /// The app's own choice ("Use a different theme / mode / size in this app"), or `None` to follow the suite in
-    /// every field. Its fields win over the suite's; its library themes load through the client, and the slot keeps
-    /// what it shows until they have.
-    pub fn set_app_choice(&mut self, choice: Option<AppChoice>) {
-        self.client.set_app_theme(choice.as_ref().and_then(|choice| choice.theme.clone()));
-        self.choice = choice;
-        self.refollow();
+    /// Writes `change` to the app's own choice: an Appearance menu row (`craft::menu::ThemeChoice::change`) or the
+    /// Appearance page's draft. Only this app changes; its library themes load through the client, and each slot keeps
+    /// what it shows until they have. It shows from the next `sync`.
+    pub fn choose(&mut self, change: SelectionChange) {
+        self.client.change(self.scope.clone(), change);
     }
 
     /// What the app shows: its own choice over the suite's, its defaults for the rest.
@@ -106,13 +108,23 @@ impl SuiteFollow {
         &self.shown.selection
     }
 
-    /// The client, for the app's Appearance page. A change made through it shows from the next `sync`.
+    /// The themes the app's Appearance menu and page list: the built-ins, then the library themes shown in the apps.
+    pub fn themes(&self) -> Vec<ThemeDef> {
+        self.client.snapshot().app_themes()
+    }
+
+    /// The app's own choice over the suite's and the library, for its Appearance page.
+    pub fn view(&self) -> SuiteView {
+        self.client.view(&self.scope)
+    }
+
+    /// The client: notices (conflicts, failures, problems) and the store operations.
     pub fn client(&mut self) -> &mut SuiteClient {
         &mut self.client
     }
 
     fn refollow(&mut self) {
-        self.shown = followed(&self.client, &self.defaults, self.choice.as_ref(), Some(&self.shown));
+        self.shown = followed(&self.client, &self.scope, &self.defaults, Some(&self.shown));
         self.packs = packs_of(&self.client, &self.packs);
         self.app_icon_sets = app_icon_sets_of(&self.client, &self.app_icon_sets);
     }
@@ -128,16 +140,12 @@ fn app_icon_sets_of(client: &SuiteClient, held: &Arc<AppIconSets>) -> Arc<AppIco
     AppIconSets::follow(held, client.snapshot().active_app_icons.iter().map(|record| &record.set))
 }
 
-/// What `client` shows for an app with `defaults` and `choice`. A theme equal to one `before` holds keeps its `Arc`.
-fn followed(client: &SuiteClient, defaults: &AppDefaults, choice: Option<&AppChoice>, before: Option<&Followed>) -> Followed {
-    let suite = client.shown().with_defaults(defaults);
-    let selection = match choice {
-        Some(choice) => choice.apply(&suite),
-        None => suite,
-    };
+/// What `client` shows for the app `scope` with `defaults`. A theme equal to one `before` holds keeps its `Arc`.
+fn followed(client: &SuiteClient, scope: &Scope, defaults: &AppDefaults, before: Option<&Followed>) -> Followed {
+    let selection = client.shown(scope).with_defaults(defaults);
     let slot = |mode: Mode, held: &[Option<&RootTheme>]| {
         let wanted = selection.theme.slot(mode);
-        // The app's own library theme not loaded yet: keep the look rather than fall back to the default meanwhile.
+        // A picked library theme not loaded yet: keep the look rather than fall back to the default meanwhile.
         if client.is_loading(wanted)
             && let Some(Some(kept)) = held.first()
         {

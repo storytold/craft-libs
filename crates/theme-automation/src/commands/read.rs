@@ -95,11 +95,21 @@ pub(super) fn session_info(host: &mut dyn Host, _params: &Map<String, Value>) ->
 
 /// `library.list`.
 pub(super) fn library_list(host: &mut dyn Host, _params: &Map<String, Value>) -> Result<Value, CommandError> {
+    let selection = host.selection().ok();
+    let shown = selection.as_ref().map(|s| s.shown_in_apps()).unwrap_or_default();
     let themes: Vec<Value> = host
         .list()?
         .iter()
         .map(|listed| {
             let theme = &listed.theme;
+            let used_by: Vec<String> = selection
+                .iter()
+                .flat_map(|s| s.users(&theme.id))
+                .map(|scope| match scope {
+                    craft_theme_store::Scope::Suite => "all".to_owned(),
+                    craft_theme_store::Scope::App(app) => app.as_str().to_owned(),
+                })
+                .collect();
             json!({
                 "id": theme.id.as_str(),
                 "name": theme.name,
@@ -108,6 +118,8 @@ pub(super) fn library_list(host: &mut dyn Host, _params: &Map<String, Value>) ->
                 "variants": spelling(&VARIANTS, theme.variants),
                 "version": theme.version,
                 "issues": issue_count(theme),
+                "shown": theme.id.is_builtin() || shown.contains(&theme.id),
+                "usedBy": used_by,
             })
         })
         .collect();

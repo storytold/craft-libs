@@ -10,7 +10,7 @@ use craft_theme::{ContrastChoice, ModeChoice, SuiteChoice, TextSize, ThemeId, Th
 
 use super::SuiteClient;
 use crate::{
-    Op, SelectionChange, StoreError, StoreOptions, SuiteDir, SuiteWatch,
+    Op, Scope, SelectionChange, StoreError, StoreOptions, SuiteDir, SuiteWatch,
     testing::{SAMPLE_THEME_ID, SAMPLE_THEME_JSON},
 };
 
@@ -49,17 +49,17 @@ fn quick_picks_never_conflict_with_each_other() {
     // Theme, then mode: both land.
     let mut client = SuiteClient::memory();
     client.sync();
-    client.change(theme("craft.graphite"));
-    client.change(SelectionChange::mode(ModeChoice::Dark));
-    assert_eq!(client.shown(), choice("craft.graphite", ModeChoice::Dark));
+    client.change(Scope::Suite, theme("craft.graphite"));
+    client.change(Scope::Suite, SelectionChange::mode(ModeChoice::Dark));
+    assert_eq!(client.shown(&Scope::Suite), choice("craft.graphite", ModeChoice::Dark));
     settle(&mut client);
     assert_eq!(client.accepted().suite, choice("craft.graphite", ModeChoice::Dark));
     assert!(client.conflict().is_none() && client.failure().is_none());
 
     // Theme, then theme, then theme: the last one wins, in two writes.
-    client.change(theme("craft.studio"));
-    client.change(theme("craft.artcraft"));
-    client.change(theme("craft.graphite"));
+    client.change(Scope::Suite, theme("craft.studio"));
+    client.change(Scope::Suite, theme("craft.artcraft"));
+    client.change(Scope::Suite, theme("craft.graphite"));
     settle(&mut client);
     assert_eq!(client.accepted().suite, choice("craft.graphite", ModeChoice::Dark));
     assert_eq!(client.accepted().revision, 4);
@@ -69,23 +69,23 @@ fn quick_picks_never_conflict_with_each_other() {
     let tmp = tempfile::tempdir().unwrap();
     let mut threaded = SuiteClient::new(SuiteWatch::open(&SuiteDir::at(tmp.path()), options(), || {}));
     threaded.sync();
-    threaded.change(theme("craft.graphite"));
-    threaded.change(SelectionChange::mode(ModeChoice::Light));
+    threaded.change(Scope::Suite, theme("craft.graphite"));
+    threaded.change(Scope::Suite, SelectionChange::mode(ModeChoice::Light));
     settle(&mut threaded);
     assert_eq!(threaded.accepted().suite, choice("craft.graphite", ModeChoice::Light));
     assert!(threaded.conflict().is_none() && threaded.failure().is_none());
 
     // Picks of different fields while one is on its way merge into one queued change.
-    client.change(SelectionChange::theme_light(id("craft.soft")));
-    client.change(SelectionChange::contrast(ContrastChoice::High));
-    client.change(SelectionChange::text_size(TextSize::Medium));
+    client.change(Scope::Suite, SelectionChange::theme_light(id("craft.soft")));
+    client.change(Scope::Suite, SelectionChange::contrast(ContrastChoice::High));
+    client.change(Scope::Suite, SelectionChange::text_size(TextSize::Medium));
     let expected = SuiteChoice {
         theme_light: Some(id("craft.soft")),
         contrast: Some(ContrastChoice::High),
         text_size: Some(TextSize::Medium),
         ..choice("craft.graphite", ModeChoice::Dark)
     };
-    assert_eq!(client.shown(), expected);
+    assert_eq!(client.shown(&Scope::Suite), expected);
     settle(&mut client);
     assert_eq!((&client.accepted().suite, client.accepted().revision), (&expected, 6));
     assert!(client.conflict().is_none() && client.failure().is_none());
@@ -96,7 +96,7 @@ fn a_library_theme_on_its_way_never_shows_the_app_default() {
     let mut client = SuiteClient::memory();
     client.sync();
     client.watch().request(Op::Import { bytes: Arc::from(SAMPLE_THEME_JSON.as_bytes()), as_copy: false });
-    client.change(theme("craft.graphite"));
+    client.change(Scope::Suite, theme("craft.graphite"));
     settle(&mut client);
     let sample = id(SAMPLE_THEME_ID);
     // In the library, but nothing picked it, so the suite hasn't loaded it.
@@ -104,12 +104,15 @@ fn a_library_theme_on_its_way_never_shows_the_app_default() {
 
     // Picked for the dark slot: the previous theme stays there until the record is there, and
     // the light slot is untouched.
-    client.change(SelectionChange::theme_dark(sample.clone()));
+    client.change(Scope::Suite, SelectionChange::theme_dark(sample.clone()));
     assert!(client.theme(&sample).is_none());
     assert!(client.is_loading(&sample));
-    assert_eq!((client.shown().theme_light, client.shown().theme_dark), (Some(id("craft.graphite")), Some(id("craft.graphite"))));
+    assert_eq!(
+        (client.shown(&Scope::Suite).theme_light, client.shown(&Scope::Suite).theme_dark),
+        (Some(id("craft.graphite")), Some(id("craft.graphite")))
+    );
     settle(&mut client);
-    assert_eq!((client.shown().theme_light, client.shown().theme_dark), (Some(id("craft.graphite")), Some(sample.clone())));
+    assert_eq!((client.shown(&Scope::Suite).theme_light, client.shown(&Scope::Suite).theme_dark), (Some(id("craft.graphite")), Some(sample.clone())));
     assert!(client.theme(&sample).is_some() && client.has_theme(&sample));
     assert!(!client.is_loading(&sample));
 
@@ -117,15 +120,68 @@ fn a_library_theme_on_its_way_never_shows_the_app_default() {
     let mut own = SuiteClient::memory();
     own.sync();
     own.watch().request(Op::Import { bytes: Arc::from(SAMPLE_THEME_JSON.as_bytes()), as_copy: false });
-    own.set_app_theme(Some(ThemePair::same(sample.clone())));
+    let app = Scope::App(craft_theme::AppId::parse("photocraft").unwrap());
+    own.change(app.clone(), SelectionChange::themes(ThemePair::same(sample.clone())));
     assert!(own.is_loading(&sample));
     own.sync();
     assert!(own.theme(&sample).is_some());
     assert!(!own.is_loading(&sample));
+    assert_eq!(own.shown(&app).theme_dark, Some(sample.clone()));
     // A theme that can't load is not "loading" forever.
-    own.set_app_theme(Some(ThemePair::same(id("gone"))));
+    own.change(app, SelectionChange::themes(ThemePair::same(id("gone"))));
     own.sync();
     assert!(!own.is_loading(&id("gone")));
+}
+
+/// An app with no choice of its own shows the suite's; once it chooses a field, only that field is its own, and
+/// another app and the suite keep theirs.
+#[trial]
+fn an_app_with_no_entry_follows_the_suite_and_its_own_change_reaches_no_other() {
+    let mut client = SuiteClient::memory();
+    client.sync();
+    let (a, b) = (Scope::App(craft_theme::AppId::parse("photocraft").unwrap()), Scope::App(craft_theme::AppId::parse("wordcraft").unwrap()));
+    client.change(Scope::Suite, theme("craft.graphite"));
+    settle(&mut client);
+    assert_eq!(client.shown(&a), client.shown(&Scope::Suite), "no entry: the suite's choice");
+    client.change(a.clone(), SelectionChange::theme_dark(id("craft.studio")).then(SelectionChange::mode(ModeChoice::Dark)));
+    // Shown at once, before the write returns.
+    assert_eq!((client.shown(&a).theme_dark, client.shown(&a).mode), (Some(id("craft.studio")), Some(ModeChoice::Dark)));
+    settle(&mut client);
+    let shown = client.shown(&a);
+    assert_eq!((shown.theme_light, shown.theme_dark, shown.mode), (Some(id("craft.graphite")), Some(id("craft.studio")), Some(ModeChoice::Dark)));
+    assert_eq!(client.shown(&b), client.shown(&Scope::Suite), "the other app still follows the suite");
+    assert_eq!(client.shown(&Scope::Suite).theme_dark, Some(id("craft.graphite")), "the suite is unchanged");
+    // All apps: the suite's dark theme replaces the app's own, which keeps only its mode.
+    client.change(Scope::Suite, SelectionChange::theme_dark(id("craft.artcraft")));
+    settle(&mut client);
+    assert_eq!((client.shown(&a).theme_dark, client.shown(&a).mode), (Some(id("craft.artcraft")), Some(ModeChoice::Dark)));
+}
+
+/// The apps list the built-ins and the library themes shown in apps; a new library theme starts hidden, and using it
+/// in an app shows it.
+#[trial]
+fn app_themes_list_the_builtins_and_the_shown_library_themes() {
+    let mut client = SuiteClient::memory();
+    client.sync();
+    client.watch().request(Op::Import { bytes: Arc::from(SAMPLE_THEME_JSON.as_bytes()), as_copy: false });
+    client.watch().request(Op::Rescan);
+    client.sync();
+    let sample = id(SAMPLE_THEME_ID);
+    let listed = |client: &SuiteClient| client.snapshot().app_themes().iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+    let builtins: Vec<ThemeId> = craft_theme::builtins().iter().map(|t| t.id.clone()).collect();
+    assert_eq!(listed(&client), builtins, "a new library theme starts hidden");
+    client.show_in_apps(sample.clone(), true);
+    client.sync();
+    assert_eq!(listed(&client).last(), Some(&sample));
+    client.show_in_apps(sample.clone(), false);
+    client.sync();
+    assert!(!listed(&client).contains(&sample));
+    client.change(Scope::App(craft_theme::AppId::parse("photocraft").unwrap()), SelectionChange::theme_dark(sample.clone()));
+    settle(&mut client);
+    assert_eq!(listed(&client).last(), Some(&sample), "using it in an app shows it");
+    let refused = client.show_in_apps(sample.clone(), false);
+    client.sync();
+    assert!(matches!(client.snapshot().result(refused), Some(Err(StoreError::InUse(_)))), "a theme in use can't be hidden");
 }
 
 #[trial]

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use craft_theme::format::ThemeFile;
 use craft_theme::{ThemeDef, ThemeId};
-use craft_theme_store::FileStamp;
+use craft_theme_store::{Accepted, FileStamp, Scope, SelectionChange};
 
 use crate::error::CommandError;
 use crate::plan::Planned;
@@ -128,8 +128,15 @@ pub trait Host {
     /// Returns the path written.
     fn export(&mut self, id: &ThemeId, path: &Path, replace: bool) -> Result<PathBuf, CommandError>;
 
-    /// Makes `id` the suite's theme for the modes it has: every open Craft app switches.
-    fn use_in_all_apps(&mut self, id: &ThemeId) -> Result<(), CommandError>;
+    /// The suite selection: the suite's choice, each app's own and the themes shown in apps.
+    fn selection(&mut self) -> Result<Accepted, CommandError>;
+
+    /// Writes `change` (theme slots) to `scope`'s choice: the suite's, which every open Craft app follows and which
+    /// replaces the same slots of every app's own choice, or one app's own.
+    fn use_theme(&mut self, scope: Scope, change: SelectionChange) -> Result<(), CommandError>;
+
+    /// Shows the library theme `id` in the apps' theme menus and pages, or hides it.
+    fn show_in_apps(&mut self, id: &ThemeId, shown: bool) -> Result<(), CommandError>;
 
     /// Deletes the library theme `id`. False when the person declined it (the window asks them first).
     fn delete(&mut self, id: &ThemeId) -> Result<bool, CommandError>;

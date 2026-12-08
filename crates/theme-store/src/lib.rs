@@ -3,7 +3,7 @@
 //! shared suite selection, in the folder `ArtCraft/themes`:
 //!
 //! ```text
-//! selection.json                     suite selection and revisions
+//! selection.json                     suite and per-app choices, themes shown in apps, revisions
 //! selection.lock                     lock file, never deleted
 //! library/<id>.json                  one user theme per file
 //! icons/<id>.json                    one icon pack per file
@@ -17,25 +17,31 @@
 //! `craft-theme`.
 //!
 //! ```
-//! use craft_theme::{ThemeId, AppDefaults, ComponentSet, ModeChoice, Size, ThemePair};
-//! use craft_theme_store::{SelectionChange, Store, StoreOptions, SuiteDir};
+//! use craft_theme::{AppDefaults, AppId, ComponentSet, ModeChoice, Size, ThemeId, ThemePair};
+//! use craft_theme_store::{Scope, SelectionChange, Store, StoreOptions, SuiteDir};
 //!
 //! let mut store = Store::open(&SuiteDir::memory(), StoreOptions::new("doc 1.0"));
 //! store.load_selection().unwrap();
 //! assert!(store.accepted().suite.is_empty()); // no app has chosen anything yet
 //!
-//! // The user picks Graphite, which has both variants: both theme slots are written; the mode
+//! // The user picks Graphite for all apps, which has both variants: both theme slots are written; the mode
 //! // stays each app's own default.
 //! let base = store.accepted().clone();
 //! let graphite = store.theme(&ThemeId::parse("craft.graphite").unwrap()).unwrap();
-//! let accepted = store.update(&base, SelectionChange::pick_theme(&graphite)).unwrap();
+//! let accepted = store.update(&base, Scope::Suite, SelectionChange::pick_theme(&graphite)).unwrap();
 //! assert_eq!((accepted.suite.theme_dark.as_ref(), accepted.suite.mode, accepted.revision), (Some(&graphite.id), None, 1));
 //!
 //! let artcraft = ThemeId::parse("craft.artcraft").unwrap();
 //! let defaults =
 //!     AppDefaults { theme: ThemePair::same(artcraft), mode: ModeChoice::Dark, size: Size::Compact, sizes: Default::default(), set: ComponentSet::Productivity };
 //! let selection = accepted.suite.with_defaults(&defaults);
-//! assert_eq!((selection.theme.light, selection.mode), (graphite.id, ModeChoice::Dark));
+//! assert_eq!((selection.theme.light, selection.mode), (graphite.id.clone(), ModeChoice::Dark));
+//!
+//! // In PhotoCraft's own Appearance menu the user picks light mode: only PhotoCraft changes.
+//! let photocraft = Scope::App(AppId::parse("photocraft").unwrap());
+//! let accepted = store.update(&accepted, photocraft.clone(), SelectionChange::mode(ModeChoice::Light)).unwrap();
+//! assert_eq!(accepted.choice(&photocraft).with_defaults(&defaults).mode, ModeChoice::Light);
+//! assert_eq!(accepted.choice(&Scope::App(AppId::parse("wordcraft").unwrap())).mode, None);
 //! ```
 #![warn(missing_docs)]
 
@@ -63,7 +69,7 @@ pub use craft_theme::format::{FormatError, FormatErrors, MAX_THEME_BYTES};
 /// Icon pack files: [`icon_pack::parse`] and [`icon_pack::write`].
 pub use craft_theme::icon_pack;
 pub use dir::{DirSource, SUITE_DIR_ENV, SuiteDir};
-pub use selection::{Accepted, MAX_SELECTION_BYTES, SELECTION_SCHEMA_VERSION, SelectionChange, SelectionError};
+pub use selection::{Accepted, MAX_SELECTION_BYTES, SELECTION_SCHEMA_VERSION, Scope, SelectionChange, SelectionError};
 pub use session_key::SessionKey;
 pub use store::{
     AppIconsEntry, AppIconsLibrary, AppIconsRecord, FileId, Imported, ImportedAppIcons, ImportedPack, LOCK_TIMEOUT, Library, PackEntry, PackLibrary,

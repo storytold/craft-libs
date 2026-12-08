@@ -1,6 +1,5 @@
-//! What the user picked (theme per mode, mode, contrast, motion, size, text size, component set), how the suite's
-//! choice, an app's own choice and the app's defaults combine, and resolution of the result
-//! against what the OS reports.
+//! What the user picked (theme per mode, mode, contrast, motion, size, text size), how the suite's choice, an app's
+//! own choice and the app's defaults combine, and resolution of the result against what the OS reports.
 
 use super::app_sizes::AppSizes;
 use super::builtins;
@@ -140,13 +139,14 @@ pub struct Selection {
     pub size: Size,
     /// The text size.
     pub text_size: TextSize,
-    /// The component set: the app's own, never the suite's.
+    /// The component set: the app's [`AppDefaults::set`], never a stored choice's.
     #[serde(default)]
     pub set: ComponentSet,
 }
 
-/// The suite's choice as `selection.json` holds it. Each field is set once a user picks it in
-/// some app; until then every app shows its own default for that field.
+/// A choice as `selection.json` holds it: the suite's (every app's) or one app's own. Each field is set once a user
+/// picks it; a field the app's own choice leaves unset follows the suite's ([`with_app`](Self::with_app)), and a
+/// field neither sets shows the app's default ([`with_defaults`](Self::with_defaults)).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SuiteChoice {
@@ -184,6 +184,20 @@ impl SuiteChoice {
             size: self.size.unwrap_or(defaults.size),
             text_size: self.text_size.unwrap_or_default(),
             set: defaults.set,
+        }
+    }
+
+    /// This choice with `app`'s chosen fields over it: what an app with its own choice `app` shows before its
+    /// defaults fill the rest. An app with nothing chosen (`app` empty) shows the suite's choice.
+    pub fn with_app(&self, app: &SuiteChoice) -> SuiteChoice {
+        SuiteChoice {
+            theme_light: app.theme_light.clone().or_else(|| self.theme_light.clone()),
+            theme_dark: app.theme_dark.clone().or_else(|| self.theme_dark.clone()),
+            mode: app.mode.or(self.mode),
+            contrast: app.contrast.or(self.contrast),
+            motion: app.motion.or(self.motion),
+            size: app.size.or(self.size),
+            text_size: app.text_size.or(self.text_size),
         }
     }
 
@@ -229,61 +243,6 @@ pub struct AppDefaults {
     pub sizes: AppSizes,
     /// The component set the app shows when the user hasn't chosen one for it.
     pub set: ComponentSet,
-}
-
-/// An app's own choice, kept in the app's preferences: "Use a different theme / mode / size in
-/// this app". Fields left `None` follow the suite. A stored choice without `mode` reads as `None`.
-///
-/// No `Default`: an app states what a fresh install and a legacy preference file each become, so
-/// a `#[serde(default)]` can't silently move existing users to the suite.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[non_exhaustive]
-pub struct AppChoice {
-    /// The app's own theme for each mode.
-    pub theme: Option<ThemePair>,
-    /// The app's own mode.
-    pub mode: Option<ModeChoice>,
-    /// The app's own size set.
-    pub size: Option<Size>,
-    /// The app's own component set. No user-visible choice sets it yet.
-    #[serde(default)]
-    pub set: Option<ComponentSet>,
-}
-
-impl AppChoice {
-    /// A choice of theme, mode and size; the component set follows the app's default.
-    pub const fn new(theme: Option<ThemePair>, mode: Option<ModeChoice>, size: Option<Size>) -> Self {
-        Self { theme, mode, size, set: None }
-    }
-
-    /// This choice with the app's own mode.
-    pub fn with_mode(mut self, mode: ModeChoice) -> Self {
-        self.mode = Some(mode);
-        self
-    }
-
-    /// This choice with the app's own size.
-    pub fn with_size(mut self, size: Size) -> Self {
-        self.size = Some(size);
-        self
-    }
-
-    /// This choice with the app's own component set.
-    pub fn with_set(mut self, set: ComponentSet) -> Self {
-        self.set = Some(set);
-        self
-    }
-
-    /// `suite` with this app's theme, mode, size and component set where set.
-    pub fn apply(&self, suite: &Selection) -> Selection {
-        Selection {
-            theme: self.theme.clone().unwrap_or_else(|| suite.theme.clone()),
-            mode: self.mode.unwrap_or(suite.mode),
-            size: self.size.unwrap_or(suite.size),
-            set: self.set.unwrap_or(suite.set),
-            ..suite.clone()
-        }
-    }
 }
 
 /// What the OS reports; `None` where it gives no answer.

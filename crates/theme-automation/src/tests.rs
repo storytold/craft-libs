@@ -157,3 +157,44 @@ fn refusals_carry_their_codes() {
     run(&mut ungranted, "theme.show", &json!({ "theme": SUITE_DEFAULT })).expect("built-ins read without the grant");
     assert_eq!(code_of(run(&mut ungranted, "theme.new", &json!({ "base": SUITE_DEFAULT, "name": "No Grant" }))), Code::NoLibrary);
 }
+
+/// `themeWorkspace.use` writes the slots `mode` names to all apps or to one app's own choice, and shows the theme in
+/// the apps; a theme in use can't be hidden; `library.list` reports both.
+#[test]
+fn use_writes_one_app_or_all_apps_in_the_modes_asked() {
+    let (dir, mut host) = library();
+    let mine = new_theme(&mut host, "Agent use");
+    let used = run(&mut host, "themeWorkspace.use", &json!({ "theme": mine.as_str(), "app": "photocraft", "mode": "dark" })).expect("use in one app");
+    assert_eq!(used["modes"], json!(["dark"]));
+    let photocraft = craft_theme_store::Scope::App(craft_theme::AppId::parse("photocraft").expect("an app id"));
+    let mut check = store(&dir);
+    check.load_selection().expect("readable");
+    let accepted = check.accepted().clone();
+    assert_eq!(
+        (accepted.entry(&photocraft).theme_dark, accepted.entry(&photocraft).theme_light),
+        (Some(mine.clone()), None),
+        "PhotoCraft's dark slot only"
+    );
+    assert!(accepted.suite.is_empty(), "all apps unchanged");
+    assert!(accepted.shown.contains(&mine), "a theme used in an app is shown in the apps");
+
+    run(&mut host, "themeWorkspace.use", &json!({ "theme": SUITE_DEFAULT, "mode": "light" })).expect("use in all apps");
+    check.load_selection().expect("readable");
+    let accepted = check.accepted().clone();
+    assert_eq!(
+        (accepted.suite.theme_light.as_ref().map(ThemeId::as_str), accepted.suite.theme_dark.as_ref()),
+        (Some(SUITE_DEFAULT), None),
+        "the light slot only"
+    );
+    assert_eq!(accepted.entry(&photocraft).theme_dark, Some(mine.clone()), "a light use leaves PhotoCraft's dark slot");
+
+    assert_eq!(
+        code_of(run(&mut host, "themeWorkspace.showInApps", &json!({ "theme": mine.as_str(), "shown": false }))),
+        Code::Invalid,
+        "a theme in use can't be hidden"
+    );
+    assert_eq!(code_of(run(&mut host, "themeWorkspace.use", &json!({ "theme": mine.as_str(), "mode": "sideways" }))), Code::Invalid);
+    let listed = run(&mut host, "library.list", &json!({})).expect("library.list");
+    let row = listed["themes"].as_array().expect("rows").iter().find(|row| row["id"] == mine.as_str()).expect("the theme listed").clone();
+    assert_eq!((row["shown"].clone(), row["usedBy"].clone()), (json!(true), json!(["photocraft"])));
+}

@@ -90,7 +90,7 @@ The Scene menu in the context bar picks what the preview shows: Components, Stat
 
 ThemeCraft keeps a draft of unsaved changes and restores it the next time you open the app. If the file changed on disk since you opened it, Save asks whether to Reload, Overwrite or Save As.
 
-To use a theme in the apps, choose it in Library and use it in apps, or choose Theme › Use in All Apps.
+To use a theme in the apps, choose it in Library and use it in apps, or choose Theme › Use in All Apps. Using a theme in all apps replaces each app's own pick of a theme. A library theme appears in the apps' Appearance menus once it is used or shown in apps.
 
 ## Icons and app icons
 

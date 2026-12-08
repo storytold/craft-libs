@@ -8,7 +8,7 @@ use craft_ui::testing::trial;
 use std::{path::Path, process::Command};
 
 use craft_theme::{ModeChoice, SuiteChoice, ThemeId, ThemePair};
-use craft_theme_store::{Accepted, Op, SelectionChange, Store, StoreError, StoreOptions, SuiteDir, SuiteWatch};
+use craft_theme_store::{Accepted, Op, Scope, SelectionChange, Store, StoreError, StoreOptions, SuiteDir, SuiteWatch};
 
 const ROLE: &str = "CRAFT_THEME_STORE_TEST_ROLE";
 const DIR: &str = "CRAFT_THEME_STORE_TEST_DIR";
@@ -38,7 +38,7 @@ fn two_processes_keep_every_update() {
     let tmp = tempfile::tempdir().unwrap();
     // Both children start from an existing selection, so neither takes the no-base path.
     let mut store = Store::open(&SuiteDir::at(tmp.path()), StoreOptions::new("parent"));
-    store.update(&Accepted::default(), both("craft.artcraft").then(SelectionChange::mode(ModeChoice::System))).unwrap();
+    store.update(&Accepted::default(), Scope::Suite, both("craft.artcraft").then(SelectionChange::mode(ModeChoice::System))).unwrap();
     store.import(saved_file(1).as_bytes(), false).unwrap();
 
     let exe = std::env::current_exe().unwrap();
@@ -84,8 +84,8 @@ fn child(role: &str, dir: &Path) {
         let base = store.accepted().clone();
         loop {
             let written = match role {
-                "theme" => store.update(&base, both(THEMES[i % 2])).map(drop),
-                "mode" => store.update(&base, SelectionChange::mode(MODES[i % 2])).map(drop),
+                "theme" => store.update(&base, Scope::Suite, both(THEMES[i % 2])).map(drop),
+                "mode" => store.update(&base, Scope::Suite, SelectionChange::mode(MODES[i % 2])).map(drop),
                 _ => store.save_theme(&saved, saved_file(i as u64 + 2).as_bytes(), stamp).map(|s| stamp = s.stamp),
             };
             match written {

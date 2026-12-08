@@ -16,7 +16,7 @@ use craft_theme::{ThemeDef, ThemeId};
 use craft_theme_automation::{
     Code, CommandError, Committed, Files, Host, Listed, Loaded, Origin, Planned, Route, SessionInfo, Step, builtin_copy, read_import,
 };
-use craft_theme_store::{FileId, FileStamp, Op, OpOutput, StoreError, SuiteClient};
+use craft_theme_store::{Accepted, FileId, FileStamp, Op, OpOutput, Scope, SelectionChange, StoreError, SuiteClient};
 
 use crate::document::{DocumentCx, DocumentsOutput, ShownDocument, ThemeCommands, ThemeDocuments};
 use crate::library::{LibraryAction, LibraryHost, Unsaved};
@@ -36,7 +36,9 @@ pub(crate) enum Ask {
     Create(Box<ThemeDef>),
     Import(PathBuf, bool),
     Export(ThemeId, PathBuf, bool),
-    Use(ThemeId),
+    Selection,
+    Use(Scope, SelectionChange),
+    ShowInApps(ThemeId, bool),
     Delete(ThemeId),
 }
 
@@ -49,7 +51,8 @@ pub(crate) enum Answer {
     Committed(Result<Committed, CommandError>),
     Id(Result<ThemeId, CommandError>),
     Path(Result<PathBuf, CommandError>),
-    /// Use in All Apps (true) or a delete (whether it was made).
+    Selection(Box<Accepted>),
+    /// A use, a show or hide in apps (true) or a delete (whether it was made).
     Done(Result<bool, CommandError>),
 }
 
@@ -141,8 +144,22 @@ impl Host for Window {
         }
     }
 
-    fn use_in_all_apps(&mut self, id: &ThemeId) -> Result<(), CommandError> {
-        match self.ask(Ask::Use(id.clone())) {
+    fn selection(&mut self) -> Result<Accepted, CommandError> {
+        match self.ask(Ask::Selection) {
+            Some(Answer::Selection(accepted)) => Ok(*accepted),
+            _ => Err(busy()),
+        }
+    }
+
+    fn use_theme(&mut self, scope: Scope, change: SelectionChange) -> Result<(), CommandError> {
+        match self.ask(Ask::Use(scope, change)) {
+            Some(Answer::Done(done)) => done.map(|_| ()),
+            _ => Err(busy()),
+        }
+    }
+
+    fn show_in_apps(&mut self, id: &ThemeId, shown: bool) -> Result<(), CommandError> {
+        match self.ask(Ask::ShowInApps(id.clone(), shown)) {
             Some(Answer::Done(done)) => done.map(|_| ()),
             _ => Err(busy()),
         }
@@ -212,8 +229,10 @@ enum Waiting {
     Export { id: ThemeId, path: PathBuf, reply: Sender<Answer> },
     /// The theme file being written at `path`.
     Exported { path: PathBuf, reply: Sender<Answer> },
-    /// The suite choice change of Use in All Apps.
+    /// The selection change of a use.
     Use { reply: Sender<Answer> },
+    /// A show or hide in apps, by store request.
+    ShowInApps { request: u64, reply: Sender<Answer> },
     /// A delete: the person's answer, then the store's.
     Delete { id: FileId, reply: Sender<Answer> },
 }
@@ -358,10 +377,15 @@ impl WindowCalls {
                     Err(error) => Answer::Path(Err(error)),
                 }
             }
-            Ask::Use(id) => match use_in_all_apps(cx, &id) {
+            Ask::Selection => Answer::Selection(Box::new(cx.suite.accepted().clone())),
+            Ask::Use(scope, change) => match use_theme(cx, scope, change) {
                 Ok(()) => return self.waiting.push(Waiting::Use { reply }),
                 Err(error) => Answer::Done(Err(error)),
             },
+            Ask::ShowInApps(id, shown) => {
+                let request = cx.suite.show_in_apps(id, shown);
+                return self.resume(Waiting::ShowInApps { request, reply }, cx, out);
+            }
             Ask::Delete(id) => {
                 let sessions = &*cx.sessions;
                 let shown = cx.shown;
@@ -434,12 +458,18 @@ impl WindowCalls {
                 } else {
                     let result = match (cx.suite.conflict(), cx.suite.failure()) {
                         (Some(_), _) => Err(CommandError::new(Code::Conflict).detail("suite")),
-                        (None, Some((_, error))) => Err(CommandError::from(error.clone())),
+                        (None, Some((_, _, error))) => Err(CommandError::from(error.clone())),
                         (None, None) => Ok(true),
                     };
                     let _ = reply.send(Answer::Done(result));
                 }
             }
+            Waiting::ShowInApps { request, reply } => match cx.suite.snapshot().result(request) {
+                Some(result) => {
+                    let _ = reply.send(Answer::Done(result.clone().map(|_| true).map_err(CommandError::from)));
+                }
+                None => self.waiting.push(Waiting::ShowInApps { request, reply }),
+            },
             waiting @ (Waiting::Saved { .. } | Waiting::Exported { .. } | Waiting::Delete { .. }) => self.waiting.push(waiting),
         }
     }
@@ -560,15 +590,14 @@ fn direct_import(suite: &SuiteClient, request: u64) -> Option<Result<ThemeId, Co
     }
 }
 
-/// Use in All Apps, as the Library panel runs it, for a saved library theme.
-fn use_in_all_apps(cx: &mut WindowCx<'_>, id: &ThemeId) -> Result<(), CommandError> {
-    let listed = cx.list.get(id).ok_or_else(|| CommandError::new(Code::NotFound).detail(id.to_string()))?;
-    if !matches!(listed.origin, ThemeOrigin::Library(_)) {
-        return Err(CommandError::new(Code::NotFound).detail(id.to_string()));
+/// A use of the themes `change` picks in `scope`: built-ins, or saved library themes.
+fn use_theme(cx: &mut WindowCx<'_>, scope: Scope, change: SelectionChange) -> Result<(), CommandError> {
+    for id in change.theme_light.iter().chain(&change.theme_dark) {
+        let listed = cx.list.get(id).ok_or_else(|| CommandError::new(Code::NotFound).detail(id.to_string()))?;
+        if matches!(listed.origin, ThemeOrigin::Library(_)) && cx.sessions.get(id).is_some_and(|session| session.is_dirty()) {
+            return Err(CommandError::new(Code::Conflict).detail("unsaved"));
+        }
     }
-    if cx.sessions.get(id).is_some_and(|session| session.is_dirty()) {
-        return Err(CommandError::new(Code::Conflict).detail("unsaved"));
-    }
-    cx.library_host.run(LibraryAction::Use(id.clone()), cx.suite, &|_| Unsaved::No);
+    cx.suite.change(scope, change);
     Ok(())
 }

@@ -1,6 +1,8 @@
 //! Commands that change the library or the suite choice.
 
 use craft_theme::edit::copy_of;
+use craft_theme::{AppId, ThemePair, Variants};
+use craft_theme_store::{Scope, SelectionChange};
 use serde_json::{Map, Value, json};
 
 use super::{flag, text, theme_id, theme_or_shown};
@@ -77,11 +79,45 @@ pub(super) fn theme_fix_contrast(host: &mut dyn Host, params: &Map<String, Value
     Ok(json!({ "theme": id.as_str(), "fixes": fixes, "applied": committed.changed, "version": committed.version }))
 }
 
-/// `themeWorkspace.useInAllApps`.
-pub(super) fn use_in_all_apps(host: &mut dyn Host, params: &Map<String, Value>) -> Result<Value, CommandError> {
+/// `themeWorkspace.use`: the theme in all apps (no `app`) or in one app's own choice, in the modes `mode` names
+/// (default every mode it has). A use in all apps replaces the same slots of every app's own choice.
+pub(super) fn use_theme(host: &mut dyn Host, params: &Map<String, Value>) -> Result<Value, CommandError> {
     let id = theme_or_shown(host, params)?;
-    host.use_in_all_apps(&id)?;
-    Ok(json!({ "theme": id.as_str() }))
+    let variants = host.load(&id)?.theme().variants;
+    let app = match text(params, "app")? {
+        Some(app) => Some(AppId::parse(app).map_err(|e| CommandError::invalid(format!("app: {e}")))?),
+        None => None,
+    };
+    let (light, dark) = (variants != Variants::DarkOnly, variants != Variants::LightOnly);
+    let (light, dark) = match text(params, "mode")? {
+        None => (light, dark),
+        Some("light") if light => (true, false),
+        Some("dark") if dark => (false, true),
+        Some("both") if light && dark => (true, true),
+        Some(mode @ ("light" | "dark" | "both")) => return Err(CommandError::invalid(format!("mode: {id} has no {mode} variant"))),
+        Some(_) => return Err(CommandError::invalid("mode: light, dark or both")),
+    };
+    let change = match (light, dark) {
+        (true, true) => SelectionChange::themes(ThemePair::same(id.clone())),
+        (true, false) => SelectionChange::theme_light(id.clone()),
+        _ => SelectionChange::theme_dark(id.clone()),
+    };
+    let scope = app.clone().map_or(Scope::Suite, Scope::App);
+    host.use_theme(scope, change)?;
+    let modes: Vec<&str> = [(light, "light"), (dark, "dark")].into_iter().filter(|(on, _)| *on).map(|(_, mode)| mode).collect();
+    Ok(json!({ "theme": id.as_str(), "app": app.map(|app| app.as_str().to_owned()), "modes": modes }))
+}
+
+/// `themeWorkspace.showInApps`.
+pub(super) fn show_in_apps(host: &mut dyn Host, params: &Map<String, Value>) -> Result<Value, CommandError> {
+    let id = theme_or_shown(host, params)?;
+    // Shown unless `shown` is false.
+    let shown = params.get("shown").is_none_or(Value::is_null) || flag(params, "shown")?;
+    if id.is_builtin() {
+        return Err(CommandError::new(Code::BuiltinReadOnly).detail(id.to_string()));
+    }
+    host.show_in_apps(&id, shown)?;
+    Ok(json!({ "theme": id.as_str(), "shown": shown }))
 }
 
 /// `themeWorkspace.deleteFromLibrary`.
