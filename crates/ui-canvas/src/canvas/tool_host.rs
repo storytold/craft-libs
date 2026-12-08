@@ -781,7 +781,8 @@ impl<'m> ToolHost<'m> {
                 .down(&down)
                 .caps_lock(caps)
                 .gesture(state.gesture.map(|active| active.id))
-                .env(&env);
+                .env(&env)
+                .in_pass(&ctx);
             match pass.snap.as_ref() {
                 Some(snap) => cx.snapping(snap),
                 None => cx,
@@ -830,6 +831,9 @@ impl<'m> ToolHost<'m> {
         }
         if requests.repaint {
             frame::request_repaint(&ctx);
+        }
+        for (text, politeness) in requests.announce {
+            access::announce(&ctx, text, politeness);
         }
         // Requests belong to this run; a rerun starts with an empty queue and receives no frame events.
         response.urls = requests.urls;
@@ -1231,7 +1235,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
             .caps_lock(self.caps)
             .gesture(self.state.gesture.map(|active| active.id).or(self.ending))
             .over_target(self.over_target());
-        let cx = cx.env(self.env);
+        let cx = cx.env(self.env).in_pass(self.ctx);
         match self.snap {
             Some(snap) => cx.snapping(snap),
             None => cx,
@@ -1274,6 +1278,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         self.requests.snapped.extend(asked.snapped);
         self.requests.measures.extend(asked.measures);
         self.requests.urls.extend(asked.urls);
+        self.requests.announce.extend(asked.announce);
         self.requests.pan = asked.pan.or(self.requests.pan);
         if let Some(request) = asked.drag {
             self.request_session(request);

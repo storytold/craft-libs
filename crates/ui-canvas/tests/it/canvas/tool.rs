@@ -3532,3 +3532,45 @@ fn invalid_or_nonfinite_zoom_schemes_do_not_report_selected_clicks() {
         assert!(rig.steps.borrow().is_empty(), "malformed scheme data cannot masquerade as a bounded selected click");
     }
 }
+
+/// What a tool whose result arrives after its press says.
+const REFUSED: &str = "The layer is locked";
+
+/// A tool that announces on its press and keeps the waker the host lends, never the context.
+#[derive(Default)]
+struct Announcer {
+    waker: Option<craft_ui::runtime::egui::repaint::Waker>,
+}
+
+impl CanvasTool for Announcer {
+    fn press(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        cx.announce(REFUSED, craft_ui::contract::Politeness::Polite);
+        self.waker = cx.waker();
+        ToolAction::Done
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the announcer's form")
+    }
+}
+
+/// Guards a tool keeping the first frame's context to wake the UI and announce: the host lends a waker of the
+/// canvas's window and says what the tool announces through the window's status.
+#[trial]
+fn a_tool_announces_through_the_host_and_keeps_a_waker() {
+    let mut fixture = ToolFixture::new("Document", Announcer::default());
+    let at = fixture.canvas().rect.center();
+    fixture.press_at(at).release_at(at);
+    assert!(fixture.tool().waker.is_some(), "the host lends the tool a waker");
+    let tree = fixture.fixture().tree();
+    let said = tree.with_role(Role::STATUS).into_iter().filter_map(|status| tree.name_of(status)).any(|name| name.starts_with(REFUSED));
+    assert!(said, "the tool's announcement reaches the window's status");
+}

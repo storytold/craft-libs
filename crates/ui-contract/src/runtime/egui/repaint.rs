@@ -22,6 +22,33 @@ pub(crate) fn request_of(ctx: &Context, viewport: egui::ViewportId) {
     ctx.request_repaint_of(viewport);
 }
 
+/// Asks for a pass of one viewport from code that runs outside a pass: a worker when its job ends, a tool whose result
+/// arrives later. It holds the context, not the pass, so code keeps a waker instead of a `Context`; cloning is cheap.
+#[derive(Clone)]
+pub struct Waker {
+    ctx: Context,
+    viewport: egui::ViewportId,
+}
+
+impl Waker {
+    /// A waker of the viewport the running pass belongs to.
+    pub fn of_pass(ctx: &Context) -> Self {
+        Waker { ctx: ctx.clone(), viewport: super::pass::current_viewport(ctx) }
+    }
+
+    /// Asks for a pass of the waker's viewport at once.
+    #[track_caller]
+    pub fn wake(&self) {
+        request_of(&self.ctx, self.viewport);
+    }
+}
+
+impl std::fmt::Debug for Waker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Waker").field("viewport", &self.viewport).finish_non_exhaustive()
+    }
+}
+
 /// Asks for one pass of `viewport` after `seconds`; the earliest request of a frame wins.
 pub(crate) fn request_after(ctx: &Context, viewport: egui::ViewportId, seconds: f64) {
     crate::runtime::replay::note_wake_in(ctx, seconds);

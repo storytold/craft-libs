@@ -6,8 +6,9 @@
 
 use super::{CanvasSpace, MARCH_SECONDS, MARCH_TICK, NavigationOptions, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
 use crate::canvas_controls::Measure;
-use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Tooltip};
+use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Politeness, Tooltip};
 use crate::primitives::{ContentPainterCx, Draw};
+use crate::runtime::egui::repaint::Waker;
 use crate::runtime::env::{Direction, Env, Label, MotionPolicy, PointSize, UnitWords, Units, WordSet, Words};
 use crate::runtime::motion::loop_phase;
 use crate::style::StyleCx;
@@ -251,6 +252,8 @@ pub(crate) struct ToolRequests {
     pub(crate) drag: Option<DragRequest>,
     /// The pointer tip, from [`ToolContext::tip`].
     pub(crate) tip: Option<Tooltip>,
+    /// Announcements in call order, from [`ToolContext::announce`].
+    pub(crate) announce: Vec<(String, Politeness)>,
 }
 
 /// A drag session a tool asked for: the payload, the extra content some targets read, and the ghost.
@@ -294,6 +297,8 @@ pub struct ToolContext<'a> {
     requests: ToolRequests,
     over_drop_target: bool,
     pointer_moved: bool,
+    /// The context of the pass the host runs the call in, which [`waker`](ToolContext::waker) lends from.
+    ctx: Option<&'a egui::Context>,
 }
 
 /// What a paint call needs to march ants: the motion mode and the ants' dash length.
@@ -355,7 +360,28 @@ impl<'a> ToolContext<'a> {
             requests: ToolRequests::default(),
             over_drop_target: false,
             pointer_moved: false,
+            ctx: None,
         }
+    }
+
+    /// The pass's context, which [`waker`](Self::waker) lends from; the host sets it.
+    #[must_use]
+    pub(crate) fn in_pass(mut self, ctx: &'a egui::Context) -> Self {
+        self.ctx = Some(ctx);
+        self
+    }
+
+    /// A waker of the canvas's window, for work the tool started that ends outside a pass (a render on a worker, a
+    /// stroke the engine applies later): the tool keeps the waker, never the context. `None` in a context built by
+    /// hand.
+    pub fn waker(&self) -> Option<Waker> {
+        self.ctx.map(Waker::of_pass)
+    }
+
+    /// Announces `text` to assistive technology with `politeness`, after the call (a stroke the engine refused, the
+    /// layer under the pointer). The same announcement made again in a frame is said once.
+    pub fn announce(&mut self, text: impl Into<String>, politeness: Politeness) {
+        self.requests.announce.push((text.into(), politeness));
     }
 
     /// Fit on Screen under this canvas's fit policy, margins and zoom scheme.
