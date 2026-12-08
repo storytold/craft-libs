@@ -227,6 +227,7 @@ instructions and comments. It does not keep:
 | FilmCraft `parse`, `child`, `children`, `elements`, `text`, `path_text`, `child_text`, `child_i64`, `child_f64` | `Options { doctype: RejectInternalSubset, .. }.parse` and the tree's `child`, `children`, `elements`, `text`, `path`, `child_text`, `value::to_i64_lossy`, `value::to_f64`. The result is an `El`, not a `roxmltree::Document`. |
 | FigCraft `vectordrawable/src/xml.rs`: `esc` | `esc_attr` |
 | MailCraft `dav`, `ews` readers | `Options { doctype: Reject, .. }.strict()`, with `Canonical` for the DAV and EWS namespaces |
+| PhotoCraft `engine-core/src/cmd/file_cmds/info.rs`: `find_element` | `find_element`, unchanged: the first `<tag …>…</tag>` by its bytes, with start and end tags inside CDATA sections skipped. |
 
 ### Behaviour that changes on migration
 
