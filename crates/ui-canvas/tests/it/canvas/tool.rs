@@ -2133,6 +2133,36 @@ fn repeats_before_a_fresh_canvas_space_in_one_frame_stay_with_the_focused_contro
     fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
 }
 
+/// With the Hand held from an earlier frame, its release, a fresh Space on the focused control and that press's repeat in
+/// one frame: the old hold ends at its release, so the repeat belongs to the new press, the control's, and starts no
+/// Hand even where an app runs commands on repeats.
+#[trial]
+fn a_repeat_after_the_hands_release_in_one_frame_belongs_to_the_new_press() {
+    let log = Log::default();
+    let (mut fixture, _, set, clicks) = canvas_beside_a_button(Probe::new("main", &log));
+    let mut root = craft_ui::runtime::env::RootEnv::new();
+    root.shortcuts_repeat = true;
+    fixture.root(root);
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    let button = fixture.by_label("Elsewhere").expect("the button shows").center();
+    let text = || craft_ui::testing::input::text(" ");
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE), text()]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space over the canvas holds the Hand");
+    fixture.frame(vec![pointer::moved(button)]).settle();
+    fixture
+        .frame(vec![
+            key_release(Key::Space, Modifiers::NONE),
+            key_press(Key::Space, Modifiers::NONE),
+            text(),
+            craft_ui::testing::input::key_repeat(Key::Space, Modifiers::NONE),
+            text(),
+        ])
+        .settle();
+    assert!(clicks.get() > 0, "the fresh Space off the canvas activates the focused button");
+    assert_eq!(set.borrow().held(), None, "its repeat does not start the Hand again");
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+}
+
 /// A Space pressed off the canvas stays the focused control's for as long as it is held: its repeats reach the control
 /// with the pointer moved over the canvas just as they do with the pointer off it, and start no Hand.
 #[trial]

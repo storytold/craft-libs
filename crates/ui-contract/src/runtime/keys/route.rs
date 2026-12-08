@@ -83,16 +83,20 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             })
         });
     let fresh_space = |press: &Press| press.key == Key::Space && press.mods.is_none() && !press.repeat;
-    // A fresh canvas Space of this batch fires its command only after the routing, so the repeats after it in the same
-    // batch follow it, as they would once the board holds the key. A repeat before it belongs to the hold that came
-    // before. Every fresh Space of the batch is the canvas's or none is, so the latest one before a repeat is its press.
-    let begun_here: Vec<(Key, usize)> =
-        batch.presses.iter().filter(|press| over_canvas && fresh_space(press)).filter_map(|press| Some((press.release?, press.place))).collect();
+    // Whether a repeat's hold fired a command. Its press is the latest fresh press of its key before it in this batch:
+    // a fresh canvas Space fires its command only after the routing, so its repeats follow it as they would once the
+    // board holds the key, and any other fresh press fires none. With no such press the hold began earlier: the board's
+    // record answers, unless a release of the key before the repeat in this batch ended that hold, which the board has
+    // not read yet either.
     let holds_command = |press: &Press| {
         press.repeat
-            && press
-                .release
-                .is_some_and(|key| begun_here.iter().any(|(begun, at)| *begun == key && *at < press.place) || commands::board::holds_key(ctx, key))
+            && press.release.is_some_and(|key| {
+                let begun = batch.presses.iter().rev().find(|earlier| !earlier.repeat && earlier.release == Some(key) && earlier.place < press.place);
+                match begun {
+                    Some(earlier) => over_canvas && fresh_space(earlier),
+                    None => !batch.releases.iter().any(|up| up.key == key && up.place < press.place) && commands::board::holds_key(ctx, key),
+                }
+            })
     };
     let canvas_space = |press: &Press| {
         plain_stop && press.key == Key::Space && press.mods.is_none() && ((over_canvas && fresh_space(press)) || holds_command(press))
