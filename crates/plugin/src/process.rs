@@ -184,6 +184,34 @@ mod native {
         }
     }
 
+    /// The time a request has. One rule for everything the request receives, the add-in's
+    /// answer and its own calls alike: what is taken at or after the deadline is late.
+    struct Deadline {
+        at: Instant,
+        timeout: Duration,
+        hard: bool,
+    }
+
+    impl Deadline {
+        fn new(now: Instant, timeout: Duration, hard: bool) -> Deadline {
+            Deadline { at: now + timeout, timeout, hard }
+        }
+
+        /// The time left at `now`; `None` once it is up, the deadline itself included.
+        fn left(&self, now: Instant) -> Option<Duration> {
+            let left = self.at.saturating_duration_since(now);
+            (!left.is_zero()).then_some(left)
+        }
+
+        /// The host has answered a call of the add-in's at `now`: a soft deadline starts again,
+        /// a hard one stays where it was.
+        fn answered(&mut self, now: Instant) {
+            if !self.hard {
+                self.at = now + self.timeout;
+            }
+        }
+    }
+
     pub struct Connection {
         id: String,
         /// The plugin's last lines of standard error, for the message when it exits.
@@ -377,6 +405,14 @@ mod native {
 
         /// [`Connection::request_with`]; `hard`: `timeout` is the whole time the request has,
         /// however often the plugin calls the host meanwhile (events, protocol 1.2).
+        ///
+        /// Nothing the add-in sends is taken once the time is up: neither its answer nor a call
+        /// of its own, even one that arrived just before.
+        ///
+        /// `host` runs on this thread and can't be interrupted, so the request lasts at least
+        /// as long as `host` takes: `host` has to return within the time that is left. When it
+        /// overruns a hard deadline, the add-in still gets the answer to its call, and the
+        /// request then fails as late however soon the add-in's own answer follows.
         pub fn request_bounded(
             &mut self,
             method: &str,
@@ -441,26 +477,26 @@ mod native {
             bytes.push(b'\n');
             self.to_plugin.send_line(bytes).map_err(RequestError::fatal)?;
             let late = || RequestError::fatal(format!("{method} took longer than {} ms", timeout.as_millis()));
-            let mut deadline = Instant::now() + timeout;
+            let mut deadline = Deadline::new(Instant::now(), timeout, hard);
             loop {
                 // Messages already waiting are received even with no time left, so the deadline
                 // is checked here and not left to the receive.
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() {
+                let Some(left) = deadline.left(Instant::now()) else {
                     return Err(late());
-                }
+                };
                 let msg = match self.from_plugin.recv_timeout(left) {
                     Ok(Ok(msg)) => msg,
                     Ok(Err(e)) => return Err(RequestError::fatal(self.with_stderr(e))),
                     Err(RecvTimeoutError::Timeout) => return Err(late()),
                     Err(RecvTimeoutError::Disconnected) => return Err(RequestError::fatal(self.with_stderr("the plugin exited".into()))),
                 };
+                // Not once the time is up, even for a message that was received just before:
+                // the add-in's answer is as late then as a call of its own.
+                if deadline.left(Instant::now()).is_none() {
+                    return Err(late());
+                }
                 if let Some(call) = msg.get("method").and_then(Json::as_str) {
-                    // The plugin asks the host something while it works (or notifies it). Not
-                    // once the time is up, even for a message that was received just before.
-                    if Instant::now() >= deadline {
-                        return Err(late());
-                    }
+                    // The plugin asks the host something while it works (or notifies it).
                     let answer = host(call, msg.get("params").unwrap_or(&Json::Null));
                     if msg.get("id").is_none() {
                         // A notification this request's host doesn't take is one for the app,
@@ -480,9 +516,7 @@ mod native {
                         bytes.push(b'\n');
                         self.to_plugin.send_line(bytes).map_err(RequestError::fatal)?;
                     }
-                    if !hard {
-                        deadline = Instant::now() + timeout;
-                    }
+                    deadline.answered(Instant::now());
                     continue;
                 }
                 if msg.get("id").and_then(Json::as_u64) != Some(id) {
@@ -533,7 +567,29 @@ mod native {
 
     #[cfg(test)]
     mod tests {
-        use super::{Incoming, Routing, push};
+        use super::{Deadline, Duration, Incoming, Instant, Routing, push};
+
+        #[test]
+        fn the_deadline_itself_is_late_and_only_a_soft_one_starts_again() {
+            let start = Instant::now();
+            let second = Duration::from_secs(1);
+            let tick = Duration::from_nanos(1);
+            for hard in [false, true] {
+                let deadline = Deadline::new(start, second, hard);
+                assert_eq!(deadline.left(start), Some(second));
+                assert_eq!(deadline.left(start + second - tick), Some(tick), "the last moment is in time");
+                assert_eq!(deadline.left(start + second), None, "the deadline itself is not");
+                assert_eq!(deadline.left(start + second + tick), None);
+            }
+            // The host answers a call half a second in.
+            let half = Duration::from_millis(500);
+            let mut soft = Deadline::new(start, second, false);
+            soft.answered(start + half);
+            assert_eq!(soft.left(start + second), Some(half), "a working add-in gets the whole timeout again");
+            let mut hard = Deadline::new(start, second, true);
+            hard.answered(start + half);
+            assert_eq!(hard.left(start + second), None, "the whole time is the whole time");
+        }
 
         #[test]
         fn a_flood_is_said_once_and_ends_what_is_pushed() {
