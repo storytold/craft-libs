@@ -313,6 +313,36 @@ fn a_ring_well_of_no_color_or_a_gradient_is_outlined() {
     }
 }
 
+/// A round ring well's open middle is filled with corners concentric with the well's, so the fill follows the
+/// outlines round the hole: with No Color in the Stroke ring of Adwaita's round wells, the hole's fill is rounded by
+/// the well's radius less the band.
+#[trial]
+fn a_round_ring_well_fills_its_hole_with_concentric_corners() {
+    use craft_color_ui::ui::Paint;
+    use craft_ui::choice::ring_band;
+    use craft_ui::style::UiTokens;
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::paint("Stroke", Mixed::Same(Paint::None)).ring(true)];
+        SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+    });
+    fixture.theme_id(ThemeId::parse("craft.adwaita").expect("a theme id")).room(vec2(200.0, 200.0)).settle();
+    let stroke = fixture.by_label("Stroke").expect("the Stroke well").rect;
+    let band = ring_band(stroke);
+    let expected = UiTokens::corner((f32::from(UiTokens::corner(stroke.width() / 2.0).nw) - band).max(0.0));
+    let fills: Vec<egui::epaint::RectShape> = flat(fixture.frame_shapes())
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 => Some(rect),
+            _ => None,
+        })
+        .filter(|rect| rect.rect.center().distance(stroke.center()) < 0.5 && (rect.rect.width() - stroke.shrink(band).width()).abs() < 0.5)
+        .collect();
+    assert!(!fills.is_empty(), "the Stroke well's open middle is filled");
+    for fill in &fills {
+        assert_eq!(fill.corner_radius, expected, "the hole's fill {:?} has corners concentric with the well {stroke:?}", fill.rect);
+    }
+}
+
 /// Every shape of the frame, groups opened.
 fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
     shapes.into_iter().flat_map(|shape| if let egui::Shape::Vec(inner) = shape { flat(inner) } else { vec![shape] }).collect()

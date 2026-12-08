@@ -27,7 +27,9 @@ use craft_ui::primitives::textures::CachedTexture;
 use craft_ui::primitives::{ContentPainterCx, FacePaint, MixedMark, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
-use craft_ui::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle};
+use craft_ui::style::{
+    ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens,
+};
 use egui::{Color32, Pos2, Rect, Response, Ui, pos2, vec2};
 
 use super::popover::compact_picker;
@@ -377,9 +379,16 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
         }
     }
     if style.ring {
-        let ground =
-            ui.with_style(cx.resolved.variant, |scope| SurfaceStyle { edge: SurfaceEdge::None, shadow: None, ..scope.surface(cx.env.surface()) });
-        ui.draw().surface_styled(well.shrink(ring_band(well)), &ground);
+        let band = ring_band(well);
+        // The hole's corners are concentric with the well's, as `paint_ring_edges` outlines them.
+        let radius = UiTokens::corner((f32::from(style.radius.nw) - band).max(0.0));
+        let ground = ui.with_style(cx.resolved.variant, |scope| SurfaceStyle {
+            edge: SurfaceEdge::None,
+            shadow: None,
+            radius,
+            ..scope.surface(cx.env.surface())
+        });
+        ui.draw().surface_styled(well.shrink(band), &ground);
         paint_ring_edges(&ui.draw(), well, None, &style.swatch, &rest, style.radius);
     } else {
         ui.draw().stroke(&shape, StrokeWidth::Thin, style.edge);
