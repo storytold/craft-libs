@@ -207,10 +207,7 @@ pub(crate) mod small_tip_rules {
         for rings in [vec![], vec![vec![[0.25, 0.0]]]] {
             let blank = BrushTip::new(4.0, BrushTipOutline::traced(TipRings::new(rings.clone()), TipRings::new(rings.clone())));
             let (extent, ring) = small_tip(&paint(BrushCursor::new(&blank), &normal(), &view(1.0), false, None));
-            assert!(
-                (extent - PaintedCursor::SMALL_TIP_DOT).abs() < 0.01 && (ring - extent).abs() < 0.01,
-                "{rings:?}: the dot, {extent} {ring}"
-            );
+            assert!((extent - PaintedCursor::SMALL_TIP_DOT).abs() < 0.01 && (ring - extent).abs() < 0.01, "{rings:?}: the dot, {extent} {ring}");
         }
     }
 
