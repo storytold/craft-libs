@@ -145,6 +145,10 @@ impl<C: Component> MeasureCx<'_, C> {
     /// Lays `run` out `width` wide, for a text that paints in a band narrower than the room.
     pub fn layout_at(&self, run: &TextRun<'_>, width: f32) -> TextLayout {
         let layout = run.layout(self.ui.ctx(), &self.text_env(), width);
+        // Its lines break at the width it is given: a label step measures it again where that width changes.
+        if run.wrap == crate::primitives::text::Wrap::Wrap && width.is_finite() {
+            crate::runtime::access::scope::record_control_wraps(self.ui.ctx());
+        }
         // A text laid out at its scope's line length that broke a line there (not at a newline of its own) would take
         // more of a column that settles wider: the column sweeps again across its width (`layout::LineBreaks`).
         if let Some(line) = self.env.measure()

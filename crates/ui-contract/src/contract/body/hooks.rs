@@ -2063,6 +2063,7 @@ impl BodyHooks<'_> {
         }
         // A measuring run decided the label before the control reported its minimum width: it decides again
         // from the minimum this run recorded, so the extent it measures is the one the real run lays out.
+        let mut read = None;
         if let (false, Some(input)) = (real, plan.label_input.as_mut()) {
             input.control_min = scope::open_control_min(ctx, plan.id);
             // The footer starts under the control column this decision gives, not the one before the control
@@ -2070,8 +2071,15 @@ impl BodyHooks<'_> {
             let placed = label::control_after(ui, env, input);
             (plan.body_rect, plan.label_rect, plan.caption) = (placed.control, placed.label, placed.caption);
             plan.label_extra = label_extra_of(plan.regions.body, plan.body_rect, plan.label_rect, plan.rtl);
+            read = placed.column.filter(|_| scope::open_control_wraps(ctx, plan.id));
         }
         if let Some(size) = &mut self.body_size {
+            // A control that wraps at its width, placed past the group's label column, keeps the lines it measured
+            // while the control is at least as wide as they took: lines broken greedily break the same at any width
+            // from their widest up. A group whose column ends wider than that measures the row again at it.
+            if let Some((column, width)) = &read {
+                layout::note_beside(ctx, column, width + (plan.body_rect.width() - size.x).max(0.0));
+            }
             // A labelled row of a bracketed row reports where its control lies: the bracket runs from it.
             if let (Some(row), Some(_)) = (env.bracket, props.label.as_ref()) {
                 let body = plan.body_rect;

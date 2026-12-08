@@ -2715,6 +2715,10 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
         };
         if lines {
             one_line = close_wraps(&ctx, sizing, id, room.size(), content);
+            // Its lines break at the width it is given: a label step measures it again where that width changes.
+            if sizing {
+                scope::record_control_wraps(&ctx);
+            }
             // A row that wrapped at the line length would take more of a column that settles wider.
             if sizing && wrap_at_line && one_line.is_none() {
                 report_line_break(&ctx);

@@ -138,20 +138,53 @@ fn an_imported_theme_lands_in_the_draft() {
     assert!(list.contains_rect(after), "the picked row is scrolled into view");
 }
 
-// The group's controls start in the page's one label column, the app's own row after it included.
+// The group's rows and the app's own row after them place their labels together at every width: beside the page's
+// one label column where the widest least control fits beside it, else every label over its control. No row runs
+// into the next, and the theme list shortens its mode tags to ☀/☾ where its names would get narrower than their least.
 #[trial]
-fn the_rows_share_one_label_column() {
-    // Apply to's control starts with its first segment.
-    let controls = ["PhotoCraft", "Mode", "Theme", "Size", "UI Font Size", "Contrast", "Motion", "Canvas Color"];
+fn the_rows_place_their_labels_together_and_never_overlap() {
+    // Each row's caption and its control; Apply to's control starts with its first segment.
+    let rows = [
+        ("Apply to", "PhotoCraft"),
+        ("Mode", "Mode"),
+        ("Theme", "Theme"),
+        ("Size", "Size"),
+        ("UI Font Size", "UI Font Size"),
+        ("Contrast", "Contrast"),
+        ("Motion", "Motion"),
+        ("Canvas Color", "Canvas Color"),
+    ];
     let mut client = SuiteClient::memory();
     client.sync();
     let view = client.app_view(&photocraft());
     let draft = RefCell::new(AppearanceDraft::default());
     let mut fixture = Fixture::new(move |ui| page(ui, &view, &draft));
-    fixture.room(Vec2::new(800.0, 2000.0)).settle();
-    let page = fixture.by_label("Interface").expect("the page's group").rect.left();
-    let lefts: Vec<f32> = controls.iter().map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown")).rect.left()).collect();
-    assert!(lefts.iter().all(|left| (left - lefts[0]).abs() < 0.5 && *left > page + 1.0), "one column after the labels: {lefts:?}");
+    // (room, labels over their controls, short mode tags)
+    for (room, stacked, short) in [(800.0, false, false), (440.0, false, false), (260.0, true, false), (220.0, true, true)] {
+        fixture.room(Vec2::new(room, 2000.0)).settle();
+        let texts = fixture.texts();
+        let caption = |name: &str| texts.iter().find(|run| run.text.starts_with(name)).unwrap_or_else(|| panic!("{name} is painted")).rect;
+        let control = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown")).rect;
+        let placed: Vec<_> = rows.iter().map(|(label, name)| (caption(label), control(name))).collect();
+        for ((label, _), (caption, control)) in rows.iter().zip(&placed) {
+            match stacked {
+                true => assert!(control.top() >= caption.bottom() - 0.5, "at {room} {label}'s control shows under it: {caption:?} {control:?}"),
+                false => assert!(control.left() > caption.right(), "at {room} {label}'s control sits beside it: {caption:?} {control:?}"),
+            }
+        }
+        let lefts: Vec<f32> = placed.iter().map(|(_, control)| control.left()).collect();
+        assert!(lefts.iter().all(|left| (left - lefts[0]).abs() < 0.5), "at {room} the controls share one edge: {lefts:?}");
+        // Import Theme… and its hint come between the list and Size.
+        let import = control("Import Theme…");
+        let order = [placed[1].1, placed[2].1, import, placed[3].1, placed[4].1, placed[5].1, placed[6].1, placed[7].1];
+        for pair in order.windows(2) {
+            assert!(pair[1].top() >= pair[0].bottom() - 0.5, "at {room} no row runs into the next: {:?} {:?}", pair[0], pair[1]);
+        }
+        let hint = texts.iter().find(|run| run.text.starts_with("You can also drop")).expect("the drop hint").rect;
+        assert!(placed[3].0.top().min(placed[3].1.top()) >= hint.bottom() - 0.5, "at {room} Size starts under the drop hint: {hint:?}");
+        let shown = if short { ["☀", "☾"] } else { ["Light", "Dark"] };
+        assert!(shown.iter().all(|tag| texts.iter().any(|run| run.text == *tag)), "at {room} the in-use row shows {shown:?}");
+    }
 }
 
 // With nothing installed the list ends with the Installed heading and "None installed.", which takes no click.

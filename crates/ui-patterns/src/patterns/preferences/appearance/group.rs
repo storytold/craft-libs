@@ -2,7 +2,7 @@
 
 use super::list::{import_row, theme_list, uncaptioned};
 use crate::buttons::Button;
-use crate::choice::Segmented;
+use crate::choice::{Segmented, SegmentedLayout};
 use crate::contract::{Bind, Entry, Held, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, WrapWidth, clicked};
 use crate::display::{Shade, Text};
 use crate::form::Field;
@@ -271,7 +271,9 @@ fn apply_to(ui: &mut Ui, suite: &SuiteView, now: &mut AppearanceDraft, words: &A
         }
     };
     Field::new(words.apply_to.clone()).id_salt("apply_to").show(ui, |ui, _| {
-        if let Some(target) = Segmented::new(words.apply_to.clone(), Bind::given(now.target), &targets).show(ui).value().copied() {
+        if let Some(target) =
+            Segmented::new(words.apply_to.clone(), Bind::given(now.target), &targets).layout(SegmentedLayout::Row).show(ui).value().copied()
+        {
             now.target = target;
         }
     });

@@ -242,8 +242,15 @@ fn decide_step(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Decided {
     let content = input.trailing.x > 0.0;
     let facts = LeafFacts { control_min: input.control_min, in_column: input.in_column, claims: input.claims };
     if input.side.shows_no_leaf(content) {
-        let control = hidden_control(&ctx, env, input, flow, gap);
-        return Decided { placed: Placed { label: Rect::NOTHING, control, trailing: Rect::NOTHING, caption: 0.0 }, leaf: None, facts };
+        let (control, column) = hidden_control(&ctx, env, input, flow, gap);
+        let placed = Placed {
+            label: Rect::NOTHING,
+            control,
+            trailing: Rect::NOTHING,
+            caption: 0.0,
+            column: column.map(|column| (crate::layout::LABELS, column)),
+        };
+        return Decided { placed, leaf: None, facts };
     }
     let slot = if reset.is_some() && input.side.reset_dot { slot_side } else { 0.0 };
     let mut leaf = LabelLeaf::new(input.side.kind.shown(input.text).clone(), slot);
