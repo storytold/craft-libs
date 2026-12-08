@@ -281,6 +281,11 @@ pub fn poll(focused: bool, callback: &dyn Fn(Option<Sample>)) {
     }
 }
 
+/// Whether this thread's context is open now; after [`install`] it may still be waiting for the driver.
+pub(crate) fn is_open() -> bool {
+    STATE.with(|cell| cell.try_borrow().is_ok_and(|slot| slot.as_ref().is_some_and(|s| s.open.is_some())))
+}
+
 /// The logical buttons held on the pen's last packet in the context, as bits (`1 << button`), or 0 once
 /// the pen has left. With Wacom's default button map, bit 0 is the tip and bits 1 and 2 the lower and
 /// upper barrel buttons; the driver's own cursor button map (`CSR_BUTTONMAP`) says which physical button

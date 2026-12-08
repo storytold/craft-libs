@@ -234,8 +234,12 @@ impl Tablet {
             };
             let ctx = ctx.clone();
             match crate::wintab::install(handle.hwnd.get(), &options.name, Box::new(move || ctx.request_repaint())) {
-                Ok(()) => {
+                Ok(()) if crate::wintab::is_open() => {
                     log::info!("tablet: WinTab reader active (system context)");
+                    self.wintab = true;
+                }
+                Ok(()) => {
+                    log::info!("tablet: WinTab reader started; its context opens once the driver allows it");
                     self.wintab = true;
                 }
                 Err(e) => log::warn!("tablet: WinTab: {e}"),
