@@ -519,6 +519,9 @@ chart_model! {
         pub y2_min: Option<f64>,
         pub y2_max: Option<f64>,
         pub y2_major: Option<f64>,
+        /// The secondary value axis' logarithmic base, as in [`Chart::y_log_base`].
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub y2_log_base: Option<f64>,
         pub y2_format: Option<String>,
         pub y2_hidden: bool,
         /// The number format of the category labels when the categories are numbers or dates
@@ -582,6 +585,7 @@ impl From<StoredChart> for Chart {
         let series = std::mem::take(&mut stored.series);
         let x_min = std::mem::take(&mut stored.x_min);
         let x_max = std::mem::take(&mut stored.x_max);
+        let x_edits = (!x_min.is_missing(), !x_max.is_missing());
         let missing_lines: Vec<_> = series.iter().map(|s| s.scatter_lines.is_missing()).collect();
         let all_legacy = x_min.is_missing() && x_max.is_missing() && missing_lines.iter().all(|&missing| missing);
         let needs_line_settings = missing_lines.iter().any(|&missing| missing);
@@ -605,8 +609,10 @@ impl From<StoredChart> for Chart {
 
         chart.x_min = x_min.resolve(|| original.as_ref().and_then(|c| c.x_min));
         chart.x_max = x_max.resolve(|| original.as_ref().and_then(|c| c.x_max));
+        keep_edited_bound(&mut chart.x_min, &mut chart.x_max, x_edits);
+        let mut scales_swapped = false;
         if let (Some(legacy), Some(original)) = (&legacy, &original) {
-            let scales_swapped = legacy.series.iter().zip(&original.series).any(|(old, current)| !old.secondary_axis && current.secondary_axis)
+            scales_swapped = legacy.series.iter().zip(&original.series).any(|(old, current)| !old.secondary_axis && current.secondary_axis)
                 && legacy.series.iter().zip(&original.series).any(|(old, current)| old.secondary_axis && !current.secondary_axis);
             migrate_value_scales(&mut chart, legacy, original, scales_swapped);
             // Migrate values that still agree with the old reader. Keep stored edits
@@ -618,14 +624,14 @@ impl From<StoredChart> for Chart {
                     })+
                 };
             }
-            migrate_axes!(gridlines, minor_gridlines, axis_titles, y_log_base, y_deleted, cat_reversed, cat_hidden, cat_deleted,);
+            migrate_axes!(gridlines, minor_gridlines, axis_titles, y_deleted, cat_reversed, cat_hidden, cat_deleted,);
             if chart.categories == legacy.categories && chart.category_format == legacy.category_format {
                 chart.categories.clone_from(&original.categories);
                 chart.category_format.clone_from(&original.category_format);
             }
         }
         if needs_line_settings || legacy.is_some() {
-            migrate_series(&mut chart, missing_lines, legacy.as_ref(), original.as_ref());
+            migrate_series(&mut chart, missing_lines, legacy.as_ref(), original.as_ref(), scales_swapped);
         }
         chart.raw = raw;
         chart
@@ -648,25 +654,29 @@ fn migrate_value_scales(chart: &mut Chart, legacy: &Chart, original: &Chart, swa
     migrate_pair!(y_min, y2_min);
     migrate_pair!(y_max, y2_max);
     migrate_pair!(y_major, y2_major);
+    migrate_pair!(y_log_base, y2_log_base);
     migrate_pair!(y_format, y2_format);
     migrate_pair!(y_hidden, y2_hidden);
 
     let primary_edits = (primary_min_edited, primary_max_edited);
     let secondary_edits = (secondary_min_edited, secondary_max_edited);
     let (primary_edits, secondary_edits) = if swapped { (secondary_edits, primary_edits) } else { (primary_edits, secondary_edits) };
-    for (min, max, edits) in [(&mut chart.y_min, &mut chart.y_max, primary_edits), (&mut chart.y2_min, &mut chart.y2_max, secondary_edits)] {
-        if min.zip(*max).is_some_and(|(min, max)| min > max) {
-            // An explicit edit wins over a conflicting bound recovered from XML.
-            match edits {
-                (true, false) => *max = None,
-                (false, true) => *min = None,
-                _ => {}
-            }
+    keep_edited_bound(&mut chart.y_min, &mut chart.y_max, primary_edits);
+    keep_edited_bound(&mut chart.y2_min, &mut chart.y2_max, secondary_edits);
+}
+
+fn keep_edited_bound(min: &mut Option<f64>, max: &mut Option<f64>, edited: (bool, bool)) {
+    if min.zip(*max).is_some_and(|(min, max)| min > max) {
+        // An explicit edit wins over a conflicting bound recovered from XML.
+        match edited {
+            (true, false) => *max = None,
+            (false, true) => *min = None,
+            _ => {}
         }
     }
 }
 
-fn migrate_series(chart: &mut Chart, missing_lines: Vec<bool>, legacy: Option<&Chart>, original: Option<&Chart>) {
+fn migrate_series(chart: &mut Chart, missing_lines: Vec<bool>, legacy: Option<&Chart>, original: Option<&Chart>, scales_swapped: bool) {
     // Index unique candidates by name, by value formula, and by both in case
     // the individual keys are ambiguous.
     let mut source_series = std::collections::HashMap::new();
@@ -699,14 +709,16 @@ fn migrate_series(chart: &mut Chart, missing_lines: Vec<bool>, legacy: Option<&C
                 })
             });
         let previous = index.and_then(original_series);
+        let mut secondary_axis = s.secondary_axis ^ scales_swapped;
         if let Some((old, current)) = index.and_then(|index| legacy?.series.get(index)).zip(previous) {
             if s.secondary_axis == old.secondary_axis {
-                s.secondary_axis = current.secondary_axis;
+                secondary_axis = current.secondary_axis;
             }
             if s.marker == old.marker {
                 s.marker.clone_from(&current.marker);
             }
         }
+        s.secondary_axis = secondary_axis;
         if missing && series_kind == ChartType::Scatter {
             s.scatter_lines = scatter_line_override(s.line.as_ref()).or_else(|| previous.map(|previous| previous.scatter_lines)).unwrap_or(true);
         }
@@ -815,6 +827,7 @@ impl Default for Chart {
             y2_min: None,
             y2_max: None,
             y2_major: None,
+            y2_log_base: None,
             y2_format: None,
             y2_hidden: false,
             category_format: None,

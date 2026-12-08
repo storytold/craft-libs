@@ -516,13 +516,17 @@ struct AxisPair {
 }
 
 impl AxisPair {
+    fn for_plot(kind: ChartType, secondary: bool) -> Self {
+        Self { numeric: matches!(group_of(kind), Group::Scatter | Group::Bubble), secondary }
+    }
+
     fn ids(self) -> (u32, u32) {
         let offset = 2 * u32::from(self.numeric) + 4 * u32::from(self.secondary);
         (AX_CAT + offset, AX_VAL + offset)
     }
 }
 
-fn axes(w: &mut Writer, c: &Chart, g: Group, horizontal: bool, pair: AxisPair, hide_category: bool) {
+fn axes(w: &mut Writer, c: &Chart, g: Group, horizontal: bool, pair: AxisPair, owns_category: bool) {
     let (cat_id, val_id) = pair.ids();
     let (cat_pos, val_pos) = match (horizontal, pair.secondary) {
         (true, false) => ("l", "b"),
@@ -530,12 +534,12 @@ fn axes(w: &mut Writer, c: &Chart, g: Group, horizontal: bool, pair: AxisPair, h
         (false, false) => ("b", "l"),
         (false, true) => ("t", "r"),
     };
-    let (min, max, major, format, hidden) = if pair.secondary {
-        (c.y2_min, c.y2_max, c.y2_major, c.y2_format.as_deref(), c.y2_hidden)
+    let (min, max, major, log_base, format, hidden) = if pair.secondary {
+        (c.y2_min, c.y2_max, c.y2_major, c.y2_log_base, c.y2_format.as_deref(), c.y2_hidden)
     } else {
-        (c.y_min, c.y_max, c.y_major, c.y_format.as_deref(), c.y_hidden)
+        (c.y_min, c.y_max, c.y_major, c.y_log_base, c.y_format.as_deref(), c.y_hidden)
     };
-    let cat_deleted = hide_category || (!pair.secondary && c.cat_deleted);
+    let cat_deleted = if owns_category { c.cat_deleted } else { pair.secondary };
     let cat_reversed = !pair.numeric && c.cat_reversed;
     w.open(if pair.numeric { "c:valAx" } else { "c:catAx" }, &[]);
     w.tag("c:axId").attr("val", cat_id).empty();
@@ -547,9 +551,7 @@ fn axes(w: &mut Writer, c: &Chart, g: Group, horizontal: bool, pair: AxisPair, h
     w.close();
     w.tag("c:delete").attr("val", u8::from(cat_deleted)).empty();
     w.tag("c:axPos").attr("val", if pair.numeric { "b" } else { cat_pos }).empty();
-    if !pair.secondary
-        && let Some(t) = &c.axis_titles.0
-    {
+    if owns_category && let Some(t) = &c.axis_titles.0 {
         title(w, t, c);
     }
     w.tag("c:numFmt")
@@ -558,7 +560,7 @@ fn axes(w: &mut Writer, c: &Chart, g: Group, horizontal: bool, pair: AxisPair, h
         .empty();
     w.tag("c:majorTickMark").attr("val", if pair.numeric { "out" } else { "none" }).empty();
     w.tag("c:minorTickMark").attr("val", "none").empty();
-    w.tag("c:tickLblPos").attr("val", tick_labels(!pair.secondary && c.cat_hidden, cat_deleted)).empty();
+    w.tag("c:tickLblPos").attr("val", tick_labels(owns_category && c.cat_hidden, cat_deleted)).empty();
     tx_pr(w, c);
     w.tag("c:crossAx").attr("val", val_id).empty();
     w.tag("c:crosses").attr("val", if pair.secondary && !pair.numeric { "max" } else { "autoZero" }).empty();
@@ -575,9 +577,7 @@ fn axes(w: &mut Writer, c: &Chart, g: Group, horizontal: bool, pair: AxisPair, h
     w.open("c:valAx", &[]);
     w.tag("c:axId").attr("val", val_id).empty();
     w.open("c:scaling", &[]);
-    if !pair.secondary
-        && let Some(b) = c.y_log_base
-    {
+    if let Some(b) = log_base {
         w.tag("c:logBase").attr("val", fmt_num(b)).empty();
     }
     w.tag("c:orientation").attr("val", "minMax").empty();
@@ -633,29 +633,39 @@ fn series_points(c: &Chart, s: &Series, g: Group) -> usize {
     }
 }
 
-fn plot_groups(w: &mut Writer, c: &Chart, kind: ChartType, list: &[(usize, &Series)], axes: (u32, u32)) {
+fn plot_groups(w: &mut Writer, c: &Chart, kind: ChartType, list: &[(usize, &Series)]) {
     let g = group_of(kind);
-    // Apply the cache budget before splitting scatter series so style changes cannot reset it.
-    // Always write the first series; each of its caches is cut at MAX_CACHE_POINTS.
-    let mut left = MAX_EXPORT_POINTS;
-    let mut count = list.len();
-    for (n, (_, s)) in list.iter().enumerate() {
-        let cost = series_points(c, s, g);
-        if n > 0 && cost > left {
-            log::warn!("pptx: chart export stopped after {n} series; the data caches passed {MAX_EXPORT_POINTS} points");
-            count = n;
-            break;
-        }
-        left = left.saturating_sub(cost);
+    if list.is_empty() {
+        plot_group(w, c, kind, g, list, AxisPair::for_plot(kind, false).ids());
+        return;
     }
-    let list = &list[..count];
-    if g == Group::Scatter && !list.is_empty() {
-        // Scatter style applies to the whole group. Split at style changes to preserve series order.
-        for run in list.chunk_by(|(_, a), (_, b)| a.scatter_lines == b.scatter_lines) {
-            plot_group(w, c, kind, g, run, axes);
-        }
-    } else {
-        plot_group(w, c, kind, g, list, axes);
+    let secondary = |s: &Series| c.kind == ChartType::Combo && s.secondary_axis;
+    // Keep a budget for each axis of this chart type across all its runs.
+    // Always write the first series on each axis; each cache is cut at MAX_CACHE_POINTS.
+    let mut budgets = [Some(MAX_EXPORT_POINTS); 2];
+    let mut counts = [0; 2];
+    let list: Vec<_> = list
+        .iter()
+        .copied()
+        .filter(|(_, s)| {
+            let axis = usize::from(secondary(s));
+            let Some(left) = budgets[axis] else { return false };
+            let cost = series_points(c, s, g);
+            let count = &mut counts[axis];
+            if *count > 0 && cost > left {
+                log::warn!("pptx: chart export stopped after {count} series; the data caches passed {MAX_EXPORT_POINTS} points");
+                budgets[axis] = None;
+                return false;
+            }
+            budgets[axis] = Some(left.saturating_sub(cost));
+            *count += 1;
+            true
+        })
+        .collect();
+    // Keep series order within each chart type when a group-wide setting changes.
+    for run in list.chunk_by(|(_, a), (_, b)| secondary(a) == secondary(b) && (g != Group::Scatter || a.scatter_lines == b.scatter_lines)) {
+        let pair = AxisPair::for_plot(kind, run.first().is_some_and(|(_, s)| secondary(s)));
+        plot_group(w, c, kind, g, run, pair.ids());
     }
 }
 
@@ -841,28 +851,33 @@ pub fn chart_xml(c: &Chart) -> (Vec<u8>, bool) {
         let plot = |s: &Series| {
             let kind = c.series_kind(s);
             let kind = if matches!(group_of(kind), Group::Pie | Group::Doughnut | Group::Bubble) { ChartType::Column } else { kind };
-            (kind, AxisPair { numeric: kind == ChartType::Scatter, secondary: s.secondary_axis })
+            (kind, AxisPair::for_plot(kind, s.secondary_axis))
         };
         let mut plots = Vec::new();
+        let mut kinds = Vec::new();
         for s in &c.series {
             let key = plot(s);
             if !plots.contains(&key) {
                 plots.push(key);
             }
+            if !kinds.contains(&key.0) {
+                kinds.push(key.0);
+            }
         }
         if plots.is_empty() {
-            plots.push((ChartType::Column, AxisPair { numeric: false, secondary: false }));
+            plots.push((ChartType::Column, AxisPair::for_plot(ChartType::Column, false)));
+            kinds.push(ChartType::Column);
         }
-        for &(kind, pair) in &plots {
-            let list: Vec<_> = indexed.iter().filter(|(_, s)| plot(s) == (kind, pair)).copied().collect();
-            plot_groups(&mut w, c, kind, &list, pair.ids());
+        for kind in kinds {
+            let list: Vec<_> = indexed.iter().filter(|(_, s)| plot(s).0 == kind).copied().collect();
+            plot_groups(&mut w, c, kind, &list);
         }
         let has_primary_category = plots.iter().any(|(_, pair)| !pair.secondary && !pair.numeric);
         let mut written = Vec::new();
         for (kind, pair) in plots {
             if !written.contains(&pair) {
-                let hide_category = pair.secondary && (pair.numeric || has_primary_category);
-                axes(&mut w, c, group_of(kind), kind.horizontal(), pair, hide_category);
+                let owns_category = !pair.numeric && (!pair.secondary || !has_primary_category);
+                axes(&mut w, c, group_of(kind), kind.horizontal(), pair, owns_category);
                 written.push(pair);
             }
         }
@@ -891,10 +906,10 @@ pub fn chart_xml(c: &Chart) -> (Vec<u8>, bool) {
             log::warn!("pptx: {} chart written as a column chart", c.kind.label());
         }
         let g = group_of(c.kind);
-        let pair = AxisPair { numeric: matches!(g, Group::Scatter | Group::Bubble), secondary: false };
-        plot_groups(&mut w, c, c.kind, &indexed, pair.ids());
+        let pair = AxisPair::for_plot(c.kind, false);
+        plot_groups(&mut w, c, c.kind, &indexed);
         if !matches!(g, Group::Pie | Group::Doughnut) {
-            axes(&mut w, c, g, c.kind.horizontal() && g == Group::Bar, pair, false);
+            axes(&mut w, c, g, c.kind.horizontal() && g == Group::Bar, pair, true);
         }
     }
     if let Some(dt) = &c.data_table {
@@ -1489,29 +1504,53 @@ mod tests {
 
     #[test]
     fn a_scatter_first_combo_keeps_its_category_labels_and_value_scales() {
-        for scatter_secondary in [false, true] {
+        for (scatter_secondary, column_secondary) in [(false, true), (true, false), (false, false)] {
             let mut c = Chart::sample(ChartType::Scatter);
             c.kind = ChartType::Combo;
             c.series.truncate(2);
             c.series[0].kind = Some(ChartType::Scatter);
             c.series[0].secondary_axis = scatter_secondary;
-            c.series[1].secondary_axis = !scatter_secondary;
+            c.series[1].secondary_axis = column_secondary;
+            if !scatter_secondary && !column_secondary {
+                c.series.push(Series { name: "Secondary line".into(), kind: Some(ChartType::Line), secondary_axis: true, ..Default::default() });
+            }
             let (scatter_range, column_range) = ((Some(0.0), Some(1.0)), (Some(100.0), Some(700.0)));
             ((c.y_min, c.y_max), (c.y2_min, c.y2_max)) =
                 if scatter_secondary { (column_range, scatter_range) } else { (scatter_range, column_range) };
             c.title = Some("Edited chart".into());
+            c.cat_reversed = true;
+            c.cat_hidden = true;
+            c.axis_titles.0 = Some("Category axis".into());
 
             let (xml, kept) = super::chart_xml(&c);
             assert!(!kept);
             let back = crate::chart::read::read_chart_xml(&xml).unwrap();
             assert_eq!(back.categories, c.categories);
+            assert!(back.cat_reversed && back.cat_hidden);
+            assert_eq!(back.axis_titles.0, c.axis_titles.0);
             assert_eq!(back.series[0].kind, Some(ChartType::Scatter));
             assert_eq!(back.series[1].kind, Some(ChartType::Column));
-            assert_eq!(back.series[0].secondary_axis, scatter_secondary);
-            assert_eq!(back.series[1].secondary_axis, !scatter_secondary);
+            assert!(back.series.iter().map(|s| s.secondary_axis).eq(c.series.iter().map(|s| s.secondary_axis)));
             assert_eq!((back.y_min, back.y_max), (c.y_min, c.y_max));
             assert_eq!((back.y2_min, back.y2_max), (c.y2_min, c.y2_max));
         }
+    }
+
+    #[test]
+    fn combo_series_keep_their_order_within_a_chart_type_across_axes() {
+        let mut c = Chart::sample(ChartType::Column);
+        c.kind = ChartType::Combo;
+        c.series.truncate(1);
+        c.series.extend(["A", "B", "C"].into_iter().map(|name| Series {
+            name: name.into(),
+            kind: Some(ChartType::Line),
+            secondary_axis: name == "B",
+            ..Default::default()
+        }));
+        let (xml, _) = super::chart_xml(&c);
+        let back = crate::chart::read::read_chart_xml(&xml).unwrap();
+        let lines = back.series.iter().filter(|s| s.kind == Some(ChartType::Line)).map(|s| (s.name.as_str(), s.secondary_axis));
+        assert!(lines.eq([("A", false), ("B", true), ("C", false)]));
     }
 
     use crate::chart::{Chart, ChartType, Series};
