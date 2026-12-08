@@ -453,6 +453,115 @@ fn a_rescan_reads_again_an_added_font_file_saved_since() {
     assert_eq!(cat.styles("Draft Sans")[0].fs_type, 8);
 }
 
+/// An added collection read again while one of its fonts couldn't be read gets that font back once the file is
+/// complete: a scan keeps as many fonts as the file was added with, not as many as it holds now.
+#[test]
+fn an_added_collection_gets_back_a_font_a_partial_save_left_out() {
+    let root = temp("in-place-added-collection");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("elsewhere/Draft.ttc");
+    let sans = font(&spec("Draft Sans", "Regular", 400));
+    let serif = font(&spec("Draft Serif", "Regular", 400));
+    write(&file, collection(&[sans.clone(), serif.clone()]));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    cat.add_file(&file, Source::Document, &Limits::default()).unwrap();
+    assert!(cat.family("Draft Serif").is_some());
+
+    let unreadable = font(&Spec { outlines: false, ..spec("Draft Serif", "Regular", 400) });
+    rewrite_in_place(&file, &collection(&[sans.clone(), unreadable]), Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.family("Draft Serif"), None, "the font the partial save left out is gone");
+
+    rewrite_in_place(&file, &collection(&[sans, serif]), Duration::from_secs(4));
+    cat.rescan();
+    assert_eq!(cat.family("Draft Serif").as_deref(), Some("Draft Serif"), "the completed file's second font is back");
+}
+
+/// A scan that reads an added file again keeps it within the limits it was added with: a file saved again with named
+/// instances does not take the added faces past [`Limits::max_added_faces`], and a file now larger than
+/// [`Limits::max_file_bytes`] keeps its faces.
+#[test]
+fn an_added_font_file_read_again_keeps_the_limits_it_was_added_with() {
+    let root = temp("in-place-added-limits");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("elsewhere/Draft-Regular.ttf");
+    let plain = font(&spec("Draft Sans", "Regular", 400));
+    write(&file, &plain);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    let limits = Limits { max_added_faces: 1, max_file_bytes: plain.len() as u64 + 4096, ..Limits::default() };
+    cat.add_file(&file, Source::Document, &limits).unwrap();
+
+    let variable = font(&Spec { fs_type: 8, instances: vec![("Thin", 100.0), ("Black", 900.0)], ..spec("Draft Sans", "Regular", 400) });
+    rewrite_in_place(&file, &variable, Duration::from_secs(2));
+    assert!(read_faces(&file, Source::Document).len() > 1, "the new file holds named instances");
+    cat.rescan();
+    let styles = cat.styles("Draft Sans");
+    assert_eq!(styles.len(), 1, "the added faces stay within max_added_faces");
+    assert_eq!(styles[0].fs_type, 8, "the file was read again");
+
+    let mut large = font(&spec("Draft Sans", "Bold", 700));
+    large.resize(plain.len() + 8192, 0);
+    rewrite_in_place(&file, &large, Duration::from_secs(4));
+    cat.rescan();
+    assert_eq!(cat.styles("Draft Sans")[0].fs_type, 8, "a file past max_file_bytes keeps its faces");
+}
+
+/// Under [`Limits::max_added_faces`], a file read again keeps as many faces as it had, gets the faces another file
+/// gave up in the same scan, and gets the faces it left out once a later scan has room for them.
+#[test]
+fn added_font_files_read_again_share_the_added_face_limit() {
+    let root = temp("in-place-added-budget");
+    let _remove = RemoveOnDrop(root.clone());
+    let one = |family, fs_type| font(&Spec { fs_type, ..spec(family, "Regular", 400) });
+    let two = |family, fs_type| font(&Spec { fs_type, instances: vec![("Bold", 700.0)], ..spec(family, "Regular", 400) });
+    let (a, b, c) = (root.join("elsewhere/A.ttf"), root.join("elsewhere/B.ttf"), root.join("elsewhere/C.ttf"));
+    write(&a, two("Alpha Sans", 0));
+    write(&b, one("Beta Sans", 0));
+    assert_eq!(read_faces(&a, Source::Document).len(), 2);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    cat.add_file(&a, Source::Document, &Limits { max_added_faces: 2, ..Limits::default() }).unwrap();
+    cat.add_file(&b, Source::Document, &Limits { max_added_faces: 3, ..Limits::default() }).unwrap();
+
+    // Saved again with the same faces, the file keeps both, though the faces of other files now fill its limit.
+    rewrite_in_place(&a, &two("Alpha Sans", 8), Duration::from_secs(2));
+    cat.rescan();
+    let styles = cat.styles("Alpha Sans");
+    assert_eq!((styles.len(), styles[0].fs_type), (2, 8), "the file keeps the faces it had");
+    assert_eq!(cat.remove_added(Source::Document), 3);
+
+    // One file gains a face as the other loses one, in the same scan.
+    write(&a, one("Alpha Sans", 0));
+    write(&b, two("Beta Sans", 0));
+    let limits = Limits { max_added_faces: 3, ..Limits::default() };
+    cat.add_file(&a, Source::Document, &limits).unwrap();
+    cat.add_file(&b, Source::Document, &limits).unwrap();
+    rewrite_in_place(&a, &two("Alpha Sans", 8), Duration::from_secs(2));
+    rewrite_in_place(&b, &one("Beta Sans", 8), Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.styles("Alpha Sans").len(), 2, "the face the other file gave up goes to this one");
+    assert_eq!(cat.styles("Beta Sans").len(), 1);
+    assert_eq!(cat.remove_added(Source::Document), 3);
+
+    // A file that left out a face for the limit gets it once there is room, without being saved again.
+    write(&a, one("Alpha Sans", 0));
+    write(&c, one("Gamma Sans", 0));
+    let limits = Limits { max_added_faces: 2, ..Limits::default() };
+    cat.add_file(&a, Source::Document, &limits).unwrap();
+    cat.add_file(&c, Source::User, &limits).unwrap();
+    rewrite_in_place(&a, &two("Alpha Sans", 8), Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.styles("Alpha Sans").len(), 1, "no room for the new face");
+    assert_eq!(cat.remove_added(Source::User), 1);
+    cat.rescan();
+    assert_eq!(cat.styles("Alpha Sans").len(), 2, "the left-out face is added once there is room");
+    let generation = cat.generation();
+    cat.rescan();
+    assert_eq!(cat.generation(), generation, "a file with every face is not read again");
+}
+
 /// Removes a test's folder when dropped, also when the test fails.
 struct RemoveOnDrop(PathBuf);
 

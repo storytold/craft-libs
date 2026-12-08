@@ -457,6 +457,21 @@ struct Added {
     next_blob: u64,
     /// Static blobs ([`Catalog::add_static`]) whose faces have not been read yet, in the order they were added.
     pending: Vec<(u64, Source)>,
+    /// The [`Limits`] each file added with [`Catalog::add_file`] was admitted under, by path and source.
+    files: HashMap<(PathBuf, Source), AddedFile>,
+}
+
+/// The limits a file added with [`Catalog::add_file`] was admitted under, which a scan that reads it again keeps.
+#[derive(Clone, Copy)]
+struct AddedFile {
+    /// How many fonts (collection indexes) of the file were admitted.
+    fonts: usize,
+    /// [`Limits::max_file_bytes`].
+    max_file_bytes: u64,
+    /// [`Limits::max_added_faces`].
+    max_added_faces: usize,
+    /// The last read of the file left out faces to stay within `max_added_faces`.
+    left_out: bool,
 }
 
 /// The bytes of fonts added as bytes.
@@ -549,29 +564,70 @@ fn keep_fonts(faces: &mut Vec<Face>, fonts: usize) {
 
 /// Reads again the faces added from a file ([`Catalog::add_file`]) whose file changed size or modification time since
 /// they were read, as a scan reads a file, so they carry the new file's names and flags and their family's signature
-/// changes. A file keeps at most as many fonts as it had. A file that can't be read, or that holds no font now (one
-/// being written), keeps its faces and its stamp, so a later scan tries again. Returns whether any file was read again.
-fn refresh_added_files(faces: &mut Vec<Face>) -> bool {
+/// changes. The file is read within the [`Limits`] it was added with ([`AddedFile`]): it keeps at most as many fonts
+/// as [`Catalog::add_file`] admitted, however many of them the faces held now, so a font that one save left unreadable
+/// comes back once the file is complete. A file now larger than its `max_file_bytes` is not read. A file keeps as many
+/// faces as it had when its new faces hold that many; faces beyond those are added only while the added faces stay
+/// within its `max_added_faces`, counted after every file read again in the same scan has given up the faces it lost.
+/// A file that left out faces for that limit is read again by a later scan that has room for them, even when the file
+/// did not change. A file that can't be read, or that holds no font now (one being written), keeps its faces and its
+/// stamp, so a later scan tries again. Returns whether any file was read again.
+fn refresh_added_files(added: &mut Added) -> bool {
     type Key = (PathBuf, Source);
     let key = |f: &Face| f.info.path.clone().filter(|_| f.info.blob.is_none()).map(|p| (p, f.info.source));
-    let mut fresh: HashMap<Key, Option<Vec<Face>>> = HashMap::new();
+    let Added { faces, static_faces, files, .. } = added;
+    // The added faces Limits::max_added_faces counts.
+    let counted = faces.len() - *static_faces;
+    // Each file read again: its faces now, how many faces it had, and whether its stamp changed.
+    let mut read: Vec<(Key, Vec<Face>, usize, bool)> = Vec::new();
+    let mut seen: HashSet<Key> = HashSet::new();
     for f in faces.iter() {
         let Some(k) = key(f) else { continue };
-        if fresh.contains_key(&k) {
+        if !seen.insert(k.clone()) {
             continue;
         }
-        let read = FileStamp::now(&k.0).map(|s| s.hash()).filter(|s| *s != f.file_stamp).and_then(|stamp| {
-            let fonts = faces.iter().filter(|g| key(g).as_ref() == Some(&k)).map(|g| g.info.index).collect::<HashSet<_>>().len();
-            let mut new = scan::file_faces(&k.0, MAX_SCAN_READ, k.1);
-            keep_fonts(&mut new, fonts);
-            for g in &mut new {
-                g.file_stamp = stamp;
-            }
-            (!new.is_empty()).then_some(new)
+        let old = faces.iter().filter(|g| key(g).as_ref() == Some(&k)).count();
+        let file = files.get(&k).copied().unwrap_or(AddedFile {
+            fonts: faces.iter().filter(|g| key(g).as_ref() == Some(&k)).map(|g| g.info.index).collect::<HashSet<_>>().len(),
+            max_file_bytes: MAX_SCAN_READ,
+            max_added_faces: usize::MAX,
+            left_out: false,
         });
-        fresh.insert(k, read);
+        let Some(stamp) = FileStamp::now(&k.0) else { continue };
+        let changed = stamp.hash() != f.file_stamp;
+        if !(changed || file.left_out && counted < file.max_added_faces) || stamp.len > file.max_file_bytes {
+            continue;
+        }
+        let mut new = scan::file_faces(&k.0, file.max_file_bytes, k.1);
+        keep_fonts(&mut new, file.fonts);
+        if new.is_empty() {
+            continue;
+        }
+        let stamp = stamp.hash();
+        for g in &mut new {
+            g.file_stamp = stamp;
+        }
+        read.push((k, new, old, changed));
     }
-    if fresh.values().all(Option::is_none) {
+    // Every file keeps up to as many faces as it had; then, in order, files get the faces beyond those that fit.
+    let mut total = counted - read.iter().map(|(_, new, old, _)| old - new.len().min(*old)).sum::<usize>();
+    let mut fresh: HashMap<Key, Vec<Face>> = HashMap::new();
+    for (k, mut new, old, changed) in read {
+        let all = new.len();
+        let file = files.get_mut(&k);
+        let limit = file.as_ref().map_or(usize::MAX, |f| f.max_added_faces);
+        let extra = all.saturating_sub(old).min(limit.saturating_sub(total));
+        new.truncate(all.min(old) + extra);
+        total += extra;
+        if let Some(file) = file {
+            file.left_out = new.len() < all;
+        }
+        // An unchanged file read again for room it was waiting for, that got none, keeps its faces.
+        if changed || new.len() > old {
+            fresh.insert(k, new);
+        }
+    }
+    if fresh.is_empty() {
         return false;
     }
     let mut out = Vec::with_capacity(faces.len());
@@ -579,8 +635,8 @@ fn refresh_added_files(faces: &mut Vec<Face>) -> bool {
         match key(&f).and_then(|k| fresh.get_mut(&k)) {
             // The file's new faces take the place of its first old face (the vector is empty after), and its other old
             // faces go.
-            Some(Some(new)) => out.append(new),
-            _ => out.push(f),
+            Some(new) => out.append(new),
+            None => out.push(f),
         }
     }
     *faces = out;
@@ -1139,10 +1195,22 @@ impl Catalog {
         for f in &mut faces {
             f.file_stamp = file_stamp;
         }
-        let added = lock(&self.added);
+        let mut added = lock(&self.added);
         if added.faces.len() - added.static_faces + faces.len() > limits.max_added_faces {
             return Err(FontFileError::TooManyFaces { max: limits.max_added_faces });
         }
+        let fonts = faces.iter().map(|f| f.info.index).collect::<HashSet<_>>().len();
+        let file = AddedFile { fonts, max_file_bytes: limits.max_file_bytes, max_added_faces: limits.max_added_faces, left_out: false };
+        // The same file added again keeps the larger of the limits it was added with.
+        added
+            .files
+            .entry((path.to_path_buf(), source))
+            .and_modify(|f| {
+                f.fonts = f.fonts.max(file.fonts);
+                f.max_file_bytes = f.max_file_bytes.max(file.max_file_bytes);
+                f.max_added_faces = f.max_added_faces.max(file.max_added_faces);
+            })
+            .or_insert(file);
         Ok(self.push_added(added, faces))
     }
 
@@ -1163,6 +1231,7 @@ impl Catalog {
         let mut added = lock(&self.added);
         let before = added.faces.len();
         added.faces.retain(|f| f.info.source != source);
+        added.files.retain(|(_, s), _| *s != source);
         added.static_faces =
             added.faces.iter().filter(|f| f.info.blob.is_some_and(|b| matches!(added.blobs.get(&b), Some(Blob::Static(..))))).count();
         added.pending.retain(|(_, s)| *s != source);
@@ -1288,7 +1357,7 @@ impl Catalog {
         *lock(&self.stamp) = Stamp { app_dirs, dirs: walk.dirs, store_dirs, files: stamped_files, registered };
         let mut added = lock(&self.added);
         let read = self.read_pending(&mut added);
-        let refreshed = refresh_added_files(&mut added.faces);
+        let refreshed = refresh_added_files(&mut added);
         if !unchanged || read || refreshed {
             let scanned = self.scanned();
             self.publish(Index::build(&added.faces, &scanned));
