@@ -1694,7 +1694,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // the measure pass and the layout pass agree on the lane; the layout is built again when the estimate decides
         // otherwise, so a row is never laid out narrower than it was measured. The lane the last pass settled on is
         // the one the estimate starts from: the rows are measured at the width it left them.
-        let mut lane_used = self.lane.min(lane);
+        let start = self.lane.min(lane);
+        let mut lane_used = start;
         let mut laid_out_at = plain;
         for _ in 0..3 {
             let rows_width = rows_width_for(lane_used);
@@ -1704,6 +1705,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             let decided = if lane > 0.0 && estimate(&layout) { lane.min(room.x) } else { 0.0 };
             if decided == lane_used {
+                break;
+            }
+            // The two widths disagree about the overflow: the lane the last pass settled on keeps the state where it
+            // is, rather than alternating between the two.
+            if decided == start {
+                lane_used = start;
                 break;
             }
             lane_used = decided;
@@ -1755,7 +1762,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let wide = if self.content_sized(comp) {
             self.content.x.max(width) + self.lane
         } else if from_content {
-            asked.unwrap_or_else(|| self.width_from_content(comp, (ui, env), id, room, item, scx)).max(width) + self.lane
+            // The lane is beside the rows, and the collection keeps the room it was measured in.
+            (asked.unwrap_or_else(|| self.width_from_content(comp, (ui, env), id, room, item, scx)).max(width) + self.lane).min(room_cap)
         } else {
             0.0
         };
