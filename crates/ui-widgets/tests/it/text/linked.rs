@@ -2,7 +2,7 @@
 //! target dropping the typed value.
 
 use craft_behavior::{EditEvent, Mixed};
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{LinkMode, LinkedFields, LinkedLayout};
 use egui::{Key, Modifiers};
@@ -40,6 +40,32 @@ fn typing_into_a_linked_field_keeps_the_starting_ratio() {
     fixture.key(Key::Enter, Modifiers::NONE);
     fixture.idle(2);
     assert_eq!(values.get(), same(100.0, 80.0));
+}
+
+/// Guards the slider layout losing its tracks or holding typing to them: each field shows a track, a width typed
+/// past the track's end is kept, and the ratio link scales the height from it.
+#[trial]
+fn a_slider_pair_keeps_a_track_per_field_and_types_past_it() {
+    let values: Values = Rc::new(Cell::new(same(1.0, 2.0)));
+    let shown = values.clone();
+    let track_end = 5.0;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shown.get();
+        LinkedFields::new("Scaling", Bind::bound(&mut current), Bind::given(true))
+            .layout(LinkedLayout::Sliders)
+            .track(0.01..=track_end)
+            .range(0.01..=100.0)
+            .decimals(2)
+            .show(ui);
+        shown.set(current);
+    });
+    fixture.settle();
+    assert_eq!(fixture.by_role(Role::SLIDER).len(), 2, "each field has its track");
+    let width = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the width's number field");
+    fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("8").key(Key::Enter, Modifiers::NONE).settle();
+    let typed = numbers(values.get());
+    assert!(typed[0] > track_end,"a typed width reaches past the track");
+    assert_eq!(typed[1], typed[0] * 2.0, "the linked height keeps the ratio");
 }
 
 /// Values and a link the host sets between frames apply as set: a link the host turned on and off again before the

@@ -4,8 +4,9 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use super::NumberField;
+use super::{NumberField, NumberOutput};
 use crate::buttons::ToggleButton;
+use crate::form::{FieldDecimals, SliderField, SliderFieldLayout, SliderFieldOutput};
 use crate::contract::{
     Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, GlyphLabel, LabelKind, MeasureCx, Outcome, PaintUi, Props as _,
     Remember as _, Role, SideLabel, WordSetCx as _,
@@ -61,6 +62,11 @@ pub enum LinkedLayout {
     Column,
     /// Two columns of fields (the first half, the second half) with the link between them, centred on their height.
     Columns,
+    /// Each field a slider line, a track and then its number field (`SliderField`'s `Inline` layout), the lines
+    /// stacked and the link beside them, centred on their height, as in `Column`. The track spans
+    /// [`track`](LinkedFields::track) and typing reaches the fields' range, which may be wider; a value past the
+    /// track puts the thumb at its nearer end. With `Sizing::FillWidth` the tracks take the width the row offers.
+    Sliders,
 }
 
 /// The chain toggle as a `ToggleButton` face: an unlinked chain while off, a linked chain while on, named by `label`
@@ -175,6 +181,15 @@ pub struct LinkedFields<'a, const N: usize> {
     /// are set.
     #[prop]
     unit_kind: Option<crate::runtime::env::UnitKind>,
+    /// The span of every field's track in the `Sliders` layout, in the fields' units; the range (`range`, `ranges`)
+    /// holds typed values and may reach past it. Unset, the track spans each field's range, which must then be finite.
+    /// Other layouts have no track.
+    #[prop]
+    track: Option<RangeInclusive<f64>>,
+    /// The decimals every field shows and rounds a typed value to, zeros included ("0.50"): the value's own precision,
+    /// such as two for a tiling and none for centimetres. A length field (`lengths`) keeps its shown unit's decimals.
+    #[prop]
+    decimals: Option<usize>,
     /// The target of the fields' edits ([`NumberField::edit_target`]), set by [`edit_target`](Self::edit_target).
     edit_target: Option<egui::IdSalt>,
 }
@@ -207,6 +222,8 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
             ranges: None,
             lengths: None,
             unit_kind: None,
+            track: None,
+            decimals: None,
             edit_target: None,
         }
         .label(label)
@@ -292,7 +309,7 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
         }
         match self.layout {
             LinkedLayout::Row => side.kind(LabelKind::Glyph(GlyphLabel::text(caption.clone()))).layout(FieldLayout::Inside),
-            LinkedLayout::Column | LinkedLayout::Columns => side,
+            LinkedLayout::Column | LinkedLayout::Columns | LinkedLayout::Sliders => side,
         }
     }
 
@@ -303,19 +320,105 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
             (None, Some(kind)) => NumberField::new(name, Bind::given(value)).unit_kind(kind),
             (None, None) => NumberField::new(name, Bind::given(value)),
         };
+        let field = match self.decimals.filter(|_| self.lengths.is_none()) {
+            Some(decimals) => field.commit_decimals(decimals.min(12)).fixed_decimals(decimals.min(12)),
+            None => field,
+        };
         self.targeted(field.range(self.range_of(i)))
     }
 
+    /// Field `i` as a slider line of the `Sliders` layout: its track over `track` (each field's range when unset),
+    /// typing held to its range.
+    fn slider(&self, i: usize, group: &Label, words: &LinkedWords, format: &Format, value: Mixed<Option<f64>>) -> SliderField<'static> {
+        let range = self.range_of(i);
+        let track = self.track.clone().unwrap_or_else(|| range.clone());
+        let line = SliderField::new(self.name(i, group, words, format), Bind::given(number_of(value)), track).typed_range(range);
+        let line = match (self.lengths, self.unit_kind) {
+            (Some(units), _) => line.lengths(units),
+            (None, Some(kind)) => line.unit_kind(kind),
+            (None, None) => line,
+        };
+        self.slider_line(line)
+    }
+
     fn scale_field(&self, i: usize, base: f64, caption: &Label, value: Mixed<Option<f64>>) -> NumberField<'static> {
+        let (value, range, usable) = self.scaled(i, base, value);
+        self.targeted(NumberField::new(caption.clone(), Bind::given(value)).unit_kind(UnitKind::Percent).range(range).enabled(usable))
+    }
+
+    /// The percentage view of field `i` as a slider line of the `Sliders` layout, its track the field's track in
+    /// percent of `base`.
+    fn scale_slider(&self, i: usize, base: f64, caption: &Label, value: Mixed<Option<f64>>) -> SliderField<'static> {
+        let (value, range, usable) = self.scaled(i, base, value);
+        let track = match (&self.track, usable) {
+            (Some(track), true) => percent_of(base, *track.start())..=percent_of(base, *track.end()),
+            (None, true) => range.clone(),
+            // An unusable base shows a blank, disabled line over a track that has room to draw.
+            (_, false) => 0.0..=100.0,
+        };
+        let line = SliderField::new(caption.clone(), Bind::given(number_of(value)), track).typed_range(range).unit_kind(UnitKind::Percent);
+        self.slider_line(line.enabled(usable))
+    }
+
+    /// `line` as every slider line of the layout has it: inline, at the fields' decimals, aimed at the edit target.
+    fn slider_line(&self, line: SliderField<'static>) -> SliderField<'static> {
+        let line = line.layout(SliderFieldLayout::Inline);
+        let line = match self.decimals {
+            Some(decimals) => line.typed_decimals(decimals).field_decimals(FieldDecimals::Fixed(decimals)),
+            None => line,
+        };
+        match self.edit_target {
+            Some(target) => line.edit_target(target),
+            None => line,
+        }
+    }
+
+    /// Field `i`'s value and range as a percentage of `base`, and whether `base` can be one (positive and finite).
+    fn scaled(&self, i: usize, base: f64, value: Mixed<Option<f64>>) -> (Mixed<Option<f64>>, RangeInclusive<f64>, bool) {
         let usable = base.is_finite() && base > 0.0;
-        let scale = |value: f64| value / base * 100.0;
         let value = match value {
-            Mixed::Same(value) if usable => Mixed::Same(value.map(scale)),
+            Mixed::Same(value) if usable => Mixed::Same(value.map(|value| percent_of(base, value))),
             _ => Mixed::Mixed,
         };
         let range = self.range_of(i);
-        let range = if usable { scale(*range.start())..=scale(*range.end()) } else { 0.0..=0.0 };
-        self.targeted(NumberField::new(caption.clone(), Bind::given(value)).unit_kind(UnitKind::Percent).range(range).enabled(usable))
+        let range = if usable { percent_of(base, *range.start())..=percent_of(base, *range.end()) } else { 0.0..=0.0 };
+        (value, range, usable)
+    }
+}
+
+/// `value` as a percentage of `base`.
+fn percent_of(base: f64, value: f64) -> f64 {
+    value / base * 100.0
+}
+
+/// A field's part as a slider line's value: a blank part shows as mixed, with no thumb and an empty field.
+fn number_of(value: Mixed<Option<f64>>) -> Mixed<f64> {
+    match value {
+        Mixed::Same(Some(value)) => Mixed::Same(value),
+        _ => Mixed::Mixed,
+    }
+}
+
+/// What one field of the group reported: a number field, or a slider line in the `Sliders` layout.
+enum Part {
+    Number(NumberOutput),
+    Slider(SliderFieldOutput),
+}
+
+impl Part {
+    /// Whether the field's caption link was clicked in this pass; a slider line's caption is no link.
+    fn link(&self) -> bool {
+        match self {
+            Part::Number(out) => out.link,
+            Part::Slider(_) => false,
+        }
+    }
+
+    fn unparsed(&self) -> bool {
+        match self {
+            Part::Number(out) => out.edit.unparsed,
+            Part::Slider(out) => out.edit.unparsed,
+        }
     }
 }
 
@@ -341,26 +444,34 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let words = cx.words::<LinkedWords>();
         let gap = cx.gap();
         let colon = cx.layout(&TextRun::new(crate::contract::colon_of(&cx.words::<crate::runtime::words::CommonWords>()))).size().x;
+        let sliders = self.layout == LinkedLayout::Sliders;
         let mut cell = Vec2::ZERO;
         for (i, value) in shown.iter().enumerate() {
-            let mut field = self.field(i, &group, &words, cx.format(), *value);
             // A caption inside the field is part of the field's measure; one beside it adds its own room.
             let (size, caption) = match &self.captions {
                 Some(captions) => {
                     let side = self.caption_side(Some(i), &captions[i]);
-                    let size = cx.labelled(("field", i), &side, &mut field, Proposal::Ideal);
+                    let size = if sliders {
+                        cx.labelled(("field", i), &side, &mut self.slider(i, &group, &words, cx.format(), *value), Proposal::Ideal)
+                    } else {
+                        cx.labelled(("field", i), &side, &mut self.field(i, &group, &words, cx.format(), *value), Proposal::Ideal)
+                    };
                     let beside = side.layout != FieldLayout::Inside;
                     (size, if beside { cx.layout(&TextRun::new(captions[i].as_str())).size().x + colon + gap } else { 0.0 })
                 }
-                None => (cx.child(("field", i), &mut field, Proposal::Ideal), 0.0),
+                None if sliders => (cx.child(("field", i), &mut self.slider(i, &group, &words, cx.format(), *value), Proposal::Ideal), 0.0),
+                None => (cx.child(("field", i), &mut self.field(i, &group, &words, cx.format(), *value), Proposal::Ideal), 0.0),
             };
             cell = cell.max(Vec2::new(size.x + caption, size.y));
         }
         if let Some((base, captions)) = &self.scales {
             for (i, caption) in captions.iter().enumerate() {
-                let mut field = self.scale_field(i, base[i], caption, shown[i]);
                 let side = self.caption_side(None, caption);
-                let size = cx.labelled(("scale", i), &side, &mut field, Proposal::Ideal);
+                let size = if sliders {
+                    cx.labelled(("scale", i), &side, &mut self.scale_slider(i, base[i], caption, shown[i]), Proposal::Ideal)
+                } else {
+                    cx.labelled(("scale", i), &side, &mut self.scale_field(i, base[i], caption, shown[i]), Proposal::Ideal)
+                };
                 let caption =
                     if side.layout != FieldLayout::Inside { cx.layout(&TextRun::new(caption.as_str())).size().x + colon + gap } else { 0.0 };
                 cell = cell.max(Vec2::new(size.x + caption, size.y));
@@ -373,7 +484,7 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let n = count as f32;
         match self.layout {
             LinkedLayout::Row => Vec2::new(n * cell.x + side + n * gap, cell.y),
-            LinkedLayout::Column => Vec2::new(cell.x + gap + side, n * cell.y + (n - 1.0).max(0.0) * gap),
+            LinkedLayout::Column | LinkedLayout::Sliders => Vec2::new(cell.x + gap + side, n * cell.y + (n - 1.0).max(0.0) * gap),
             LinkedLayout::Columns => {
                 let rows = count.div_ceil(2) as f32;
                 Vec2::new(2.0 * cell.x + 2.0 * gap + side, rows * cell.y + (rows - 1.0).max(0.0) * gap)
@@ -422,25 +533,32 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         // The fields are shown first, so the Tab order is the fields, then the link. The link's own pipeline reads,
         // applies and records its edit; the fields follow the state it shows after the pass, so their edits are
         // adopted once the link has been shown.
-        let children: Vec<_> = cells
+        let sliders = self.layout == LinkedLayout::Sliders;
+        let children: Vec<Part> = cells
             .into_iter()
             .enumerate()
             .map(|(i, cell)| {
                 let (i, scale) = self.view(i);
                 if let Some((base, caption)) = scale {
-                    let field = self.scale_field(i, base, caption, shown[i]);
-                    ui.labelled(("scale", i), place(cell), caption.clone(), self.caption_side(None, caption), field.scrub_by_label())
+                    let side = self.caption_side(None, caption);
+                    if sliders {
+                        Part::Slider(ui.labelled(("scale", i), place(cell), caption.clone(), side, self.scale_slider(i, base, caption, shown[i])))
+                    } else {
+                        let field = self.scale_field(i, base, caption, shown[i]).scrub_by_label();
+                        Part::Number(ui.labelled(("scale", i), place(cell), caption.clone(), side, field))
+                    }
                 } else {
-                    let field = self.field(i, &group, &words, cx.format(), shown[i]);
-                    match &self.captions {
-                        Some(captions) => ui.labelled(
-                            ("field", i),
-                            place(cell),
-                            captions[i].clone(),
-                            self.caption_side(Some(i), &captions[i]),
-                            field.scrub_by_label(),
-                        ),
-                        None => ui.child(("field", i), place(cell), field),
+                    match (&self.captions, sliders) {
+                        (Some(captions), true) => {
+                            let line = self.slider(i, &group, &words, cx.format(), shown[i]);
+                            Part::Slider(ui.labelled(("field", i), place(cell), captions[i].clone(), self.caption_side(Some(i), &captions[i]), line))
+                        }
+                        (Some(captions), false) => {
+                            let field = self.field(i, &group, &words, cx.format(), shown[i]).scrub_by_label();
+                            Part::Number(ui.labelled(("field", i), place(cell), captions[i].clone(), self.caption_side(Some(i), &captions[i]), field))
+                        }
+                        (None, true) => Part::Slider(ui.child(("field", i), place(cell), self.slider(i, &group, &words, cx.format(), shown[i]))),
+                        (None, false) => Part::Number(ui.child(("field", i), place(cell), self.field(i, &group, &words, cx.format(), shown[i]))),
                     }
                 }
             })
@@ -450,14 +568,19 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let linked = link.shown.as_ref().is_some_and(is_on);
         self.link_shown = link.shown.as_ref().map(is_on);
         self.link_event = link.edit.events;
-        self.caption_link = children.iter().take(N).position(|child| child.link);
-        self.unparsed = children.iter().any(|child| child.unparsed);
+        self.caption_link = children.iter().take(N).position(Part::link);
+        self.unparsed = children.iter().any(Part::unparsed);
         for (i, child) in children.iter().enumerate() {
             let (changed, scale) = self.view(i);
-            cx.adopt(child, &base, |value, mine| {
-                let value = value.map(|value| scale.map_or(value, |(base, _)| base * value / 100.0));
-                *mine = follow(mode, linked, base, changed, value, &ranges);
-            });
+            let unscaled = |value: f64| scale.map_or(value, |(base, _)| base * value / 100.0);
+            match child {
+                Part::Number(out) => cx.adopt(&out.edit, &base, |value: &Option<f64>, mine| {
+                    *mine = follow(mode, linked, base, changed, value.map(&unscaled), &ranges);
+                }),
+                Part::Slider(out) => cx.adopt(&out.edit, &base, |value: &f64, mine| {
+                    *mine = follow(mode, linked, base, changed, Some(unscaled(*value)), &ranges);
+                }),
+            }
         }
     }
 
@@ -490,7 +613,7 @@ fn arrange(layout: LinkedLayout, n: usize, size: Vec2, gap: f32) -> (Vec<Rect>, 
             }
             (cells, link)
         }
-        LinkedLayout::Column => {
+        LinkedLayout::Column | LinkedLayout::Sliders => {
             let height = ((size.y - (count - 1.0) * gap) / count).max(0.0);
             let width = (size.x - gap - height).max(0.0);
             let cells = (0..n).map(|i| rect(0.0, i as f32 * (height + gap), width, height)).collect();

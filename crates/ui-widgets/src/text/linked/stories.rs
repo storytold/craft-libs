@@ -1,7 +1,7 @@
 //! Stories of `LinkedFields`.
 
 use super::{LinkMode, LinkedFields, LinkedLayout};
-use crate::contract::{Bind, Props as _, Show as _, SideLabel, Validity};
+use crate::contract::{Bind, Props as _, Show as _, SideLabel, Sizing, Validity};
 use crate::runtime::env::{Message, UnitKind};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_behavior::Mixed;
@@ -52,6 +52,21 @@ fn linked_fields_with_scales(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .layout(LinkedLayout::Column)
         .range(0.01..=1000.0)
         .scales([100.0, 200.0], ["Scale Height".into(), "Scale Width".into()])
+        .show(ui)
+        .into()
+}
+
+/// The `Sliders` layout: a track per field over a short span, typing reaching a wider range, at two decimals.
+#[story(LinkedFields<'static, 2>, covers = [], drive = Drive::Never)]
+fn linked_fields_sliders(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let linked = *data.value("linked", true);
+    LinkedFields::new("Tiling", data.bind("tiling", Mixed::each([Some(1.0); 2])), Bind::given(linked))
+        .mode(LinkMode::Equal)
+        .layout(LinkedLayout::Sliders)
+        .track(0.01..=5.0)
+        .range(0.01..=100.0)
+        .decimals(2)
+        .sizing(Sizing::FillWidth)
         .show(ui)
         .into()
 }
