@@ -1662,19 +1662,22 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         };
         let props = comp.items();
         let row = props.row_height.of(scx);
-        // The rows run past the viewport they show in: the room less the header's band, or the height the rows are
-        // capped at. The bar shows when they do, and the estimate is the rows' height at the width they take.
+        // The rows run past the viewport they show in: the height the collection ends on, which is the room or the
+        // last whole row that fits in it. The bar shows when they do, and the estimate is the rows' height at the
+        // width they take.
         let header_height = self.header.height;
-        let viewport = |cap: Option<f32>| (room.y - header_height).min(cap.unwrap_or(f32::INFINITY));
+        let len = self.source.len();
         let estimate = |layout: &C::ItemLayout| {
-            let floor = rows_height(layout, self.source.len(), props.min_rows, row);
-            let cap = props.max_rows.map(|rows| rows_height(layout, self.source.len(), rows, row).max(floor));
-            // The room before the first row, which the rows scroll into.
-            let lead = if props.lead_room && layout.shown(0) { layout.rect(0, ScrollPos::default()).height() } else { 0.0 };
+            let floor = rows_height(layout, len, props.min_rows, row);
+            let cap = props.max_rows.map(|rows| rows_height(layout, len, rows, row).max(floor));
+            // The room before the first row, which the rows scroll into. A collection with no rows has none.
+            let lead = if props.lead_room && len > 0 && layout.shown(0) { layout.rect(0, ScrollPos::default()).height() } else { 0.0 };
             // The rows that scroll: their content and the room before them. The rows a collection keeps at least
             // (`min_rows`) fill its viewport; they are no scrollable content of their own.
             let content = (layout.content_size().y as f32) + lead;
-            content > viewport(cap)
+            let height = cap.map_or(content.max(floor), |cap| content.max(floor).min(cap)) + header_height;
+            let viewport = Self::whole_rows_in(Some(layout), height, room.y, len, header_height);
+            content > viewport - header_height
         };
         // The width the rows take for a bar's lane of `lane` points: the collection's width less the lane, so no row's
         // highlight runs under it. Where the rows' own widths set the collection's width, the lane is beside them.
@@ -1782,9 +1785,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// `height` within `room`: where the rows run past the room, the height down to the last row that fits whole, so
     /// the collection ends on a whole row and scrolls the rest. A room too short for the first row is taken whole.
     fn whole_rows(&self, height: f32, room: f32) -> f32 {
-        let len = self.source.len();
-        let Some(layout) = self.layout.as_deref().filter(|_| height > room && len > 0) else { return height.min(room) };
-        let rows = room - self.header.height;
+        Self::whole_rows_in(self.layout.as_deref(), height, room, self.source.len(), self.header.height)
+    }
+
+    /// `whole_rows` for a layout the caller holds: `height` within `room` comes back down to the last row that fits
+    /// whole, so the collection ends on a whole row and scrolls the rest. A room too short for the first row is taken
+    /// whole.
+    fn whole_rows_in(layout: Option<&C::ItemLayout>, height: f32, room: f32, len: usize, header: f32) -> f32 {
+        let Some(layout) = layout.filter(|_| height > room && len > 0) else { return height.min(room) };
+        let rows = room - header;
         let mut fit = 0.0;
         // From the top of the content, an inset before the first row included.
         for at in 0..len {
@@ -1794,7 +1803,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             fit = bottom;
         }
-        if fit > 0.0 { (fit + self.header.height).min(room) } else { room }
+        if fit > 0.0 { (fit + header).min(room) } else { room }
     }
 }
 
