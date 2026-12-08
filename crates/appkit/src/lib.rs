@@ -1,5 +1,6 @@
-//! The AppKit calls that need `unsafe`, behind a safe API: observing when a menu starts and stops tracking, and the
-//! Save panel calls in `save_panel`. macOS only; the crate is empty elsewhere.
+//! The AppKit calls that need `unsafe`, behind a safe API: observing when a menu starts and stops tracking, the
+//! Save panel calls in `save_panel`, and the Core Graphics display calls in `display`. macOS only; the crate is empty
+//! elsewhere.
 //!
 //! This is one of the crates that may allow `unsafe`; the design-lint rule `contract/unsafe-allow` names it. Every
 //! block says why it is sound.
@@ -14,6 +15,7 @@ use block2::RcBlock;
 use objc2_app_kit::{NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification};
 use objc2_foundation::{NSNotification, NSNotificationCenter};
 
+pub mod display;
 pub mod save_panel;
 
 /// Calls `on_change(true)` when a menu begins tracking (`NSMenuDidBeginTrackingNotification`) and `on_change(false)`

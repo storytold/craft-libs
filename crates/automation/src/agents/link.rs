@@ -10,7 +10,10 @@ use craft_ui::runtime::windows::WindowHost;
 use egui::ViewportId;
 use serde::{Serialize, Serializer};
 
-use super::{AgentSettings, Connection, TOKEN_FILE, remove_connection, write_connection};
+use super::{
+    AgentSettings, Connection, TOKEN_FILE, publish_connection_if_absent, read_connection, remove_connection, replace_unreadable_connection,
+    write_connection,
+};
 use crate::control::ControlRequest;
 use crate::security;
 use crate::server::{self, Listening};
@@ -18,6 +21,11 @@ use crate::server::{self, Listening};
 /// How long after a failed start [`AgentLink::sync`] tries again with the same settings, so
 /// freeing a taken port is enough. A refused token file is not tried again: see [`AgentLink::sync`].
 pub const RETRY: Duration = Duration::from_secs(5);
+
+/// How long recovery keeps the refusal of an unchanged token file before checking it again. A
+/// change to the file's size, time, mode, attributes or contents is checked at once; a change to a
+/// Windows access list alone is seen at this later check.
+const REFUSED_RECHECK: Duration = Duration::from_secs(60);
 
 /// Why agents cannot connect, or what the app could not apply. `Display` is the English sentence
 /// for logs and `ui.inspect`; the Agents page shows its own words.
@@ -39,7 +47,7 @@ pub enum LinkProblem {
     },
     /// The control port setting is outside 0..=65535; nothing listens.
     PortOutOfRange(u32),
-    /// The connection file could not be written; nothing listens without it.
+    /// The connection file could not be checked or published.
     Publish(String),
     /// The app's own note ([`AgentLink::note`]), such as a folder it could not use.
     App(String),
@@ -94,17 +102,22 @@ pub struct LinkUpdate {
     pub changed: bool,
 }
 
-/// The server while it runs; dropping it stops the server and removes the connection file.
+/// The server while it runs; dropping it stops the server and removes the connection file when
+/// the file still names this server.
 struct Running {
     server: Listening,
     dir: PathBuf,
+    token: String,
     /// The `controlPort` setting it was started for (0 is any).
     port_pref: u32,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        remove_connection(&self.dir, std::process::id());
+        // Another link in this process may have published its own server since: same pid, other port.
+        if read_connection(&self.dir).is_ok_and(|c| c.is_some_and(|c| c.port == self.server.addr.port())) {
+            remove_connection(&self.dir, std::process::id());
+        }
         log::info!("agent connection on {} stopped", self.server.addr);
     }
 }
@@ -112,7 +125,7 @@ impl Drop for Running {
 /// The control server an app runs for agents while its settings let them in, and the connection
 /// file the app's `<id>-cli mcp` finds it by. The token stays in the settings folder across
 /// launches ([`TOKEN_FILE`]). Dropping the link stops the server and removes the connection file
-/// if this process wrote it.
+/// if it still names this link's server.
 pub struct AgentLink {
     dir: Option<PathBuf>,
     app: String,
@@ -127,6 +140,25 @@ pub struct AgentLink {
     /// cleared once a start succeeds or the settings change. On Windows the check starts `whoami` and PowerShell (`owner_only`), about 300 ms
     /// on the UI thread, which every retry of a taken port would otherwise pay again.
     checked_token: Option<String>,
+    /// The token file as the last check that accepted it found it. Recovery ([`Self::republish`])
+    /// checks the file's permissions again only when its size, time, mode or attributes, or
+    /// contents differ, so the UI thread does not start `whoami` and PowerShell every [`RETRY`].
+    /// On Windows a change to the file's access list alone is checked at the next start.
+    token_verified: Option<TokenStamp>,
+    /// The token file as the last recovery check that refused it found it, the refusal, and when
+    /// that check ran; recovery checks that unchanged file again after [`REFUSED_RECHECK`]. Kept apart from
+    /// [`Self::token_verified`], so a refused file is never published. The later check sees a
+    /// change to a Windows access list alone. On Unix a file open to group or others has no stamp
+    /// (see [`stamped`]), so recovery checks it at each retry; that check reads the file's mode and
+    /// starts no process. A check that failed for a passing reason (`whoami` did not run) holds the
+    /// refusal for at most [`REFUSED_RECHECK`] as well.
+    token_refused: Option<(TokenStamp, String, Instant)>,
+    /// [`REFUSED_RECHECK`], or a test's replacement.
+    refused_recheck: Duration,
+    /// How many times recovery checked the token file's permissions, for tests.
+    token_checks: u32,
+    /// When [`Self::sync`] next checks that the connection file still exists while the server runs.
+    check_at: Option<Instant>,
     status: AgentLinkStatus,
 }
 
@@ -149,8 +181,19 @@ impl AgentLink {
             retry_at: None,
             retry: RETRY,
             checked_token: None,
+            token_verified: None,
+            token_refused: None,
+            refused_recheck: REFUSED_RECHECK,
+            token_checks: 0,
+            check_at: None,
             status: AgentLinkStatus::default(),
         }
+    }
+
+    /// How many times recovery has checked the token file's permissions.
+    #[doc(hidden)]
+    pub fn token_checks(&self) -> u32 {
+        self.token_checks
     }
 
     /// The server `--control` started: the status names its port and the launch options, and
@@ -166,6 +209,13 @@ impl AgentLink {
     #[doc(hidden)]
     pub fn retry_after(mut self, delay: Duration) -> Self {
         self.retry = delay;
+        self
+    }
+
+    /// [`REFUSED_RECHECK`] replaced by `delay`, so a test sees an unchanged refused file checked again.
+    #[doc(hidden)]
+    pub fn refused_recheck_after(mut self, delay: Duration) -> Self {
+        self.refused_recheck = delay;
         self
     }
 
@@ -186,6 +236,7 @@ impl AgentLink {
         let retry_due = self.retry_at.is_some_and(|at| now >= at);
         let unchanged = self.applied.as_ref().is_some_and(|applied| applied.as_ref() == want);
         if unchanged && !retry_due {
+            update.changed = self.republish(now, host);
             return update;
         }
         // Only a retry with the same settings reuses the token its failed start checked: after a
@@ -196,9 +247,16 @@ impl AgentLink {
         let before = (self.status.clone(), self.applied.clone().flatten());
         self.applied = Some(want.cloned());
         self.retry_at = None;
-        self.status.problem = None;
+        if !matches!(self.status.problem, Some(LinkProblem::Publish(_))) {
+            self.status.problem = None;
+        }
         if let Err(problem) = self.apply(want, host, &mut update) {
             self.status.problem = Some(problem);
+        } else if update.requests.is_some() || self.running.is_none() {
+            self.status.problem = None;
+        } else {
+            // The server kept running: a connection check that is due runs now, and the next one stays scheduled.
+            self.republish(now, host);
         }
         self.status.port = self.running.as_ref().map(|r| r.server.addr.port());
         update.changed = self.status != before.0 || want != before.1.as_ref();
@@ -232,6 +290,8 @@ impl AgentLink {
                 log::info!("agents can connect on {}", running.server.addr);
                 self.running = Some(running);
                 update.requests = Some(requests);
+                self.check_at = Some(motion::now() + self.retry);
+                host.repaint_in(ViewportId::ROOT, self.retry.as_secs_f64());
                 Ok(())
             }
             Err(problem @ LinkProblem::TokenFile(_)) => {
@@ -254,17 +314,98 @@ impl AgentLink {
     /// [`fresh_token`]).
     fn start(&mut self, dir: &Path, port: u16, port_pref: u32, host: &WindowHost) -> Result<(Running, Receiver<ControlRequest>), LinkProblem> {
         let token_file = dir.join(TOKEN_FILE);
-        let token = match self.checked_token.clone() {
-            Some(token) => token,
-            None => fresh_token(&token_file)?,
+        // A retry does not read the token file again, so recovery checks that file before trusting it.
+        let (token, checked) = match self.checked_token.clone() {
+            Some(token) => (token, None),
+            None => {
+                let (token, stamp) = stamped(&token_file, || fresh_token(&token_file));
+                (token?, stamp)
+            }
         };
         self.checked_token = Some(token.clone());
-        let (requests, server) = server::listen(port, token, host.clone()).map_err(|e| LinkProblem::Listen { port, error: e.to_string() })?;
-        let running = Running { server, dir: dir.to_path_buf(), port_pref };
+        let (requests, server) = server::listen(port, token.clone(), host.clone()).map_err(|e| LinkProblem::Listen { port, error: e.to_string() })?;
+        let running = Running { server, dir: dir.to_path_buf(), token, port_pref };
         let connection = Connection::new(running.server.addr.port(), token_file, self.app.clone());
         write_connection(dir, &connection).map_err(|e| LinkProblem::Publish(e.to_string()))?;
         self.checked_token = None;
+        self.token_refused = None;
+        // A start that read the token file checked it; recovery checks it again only once it changes.
+        self.token_verified = checked.filter(|stamp| String::from_utf8_lossy(&stamp.bytes).trim().to_ascii_lowercase() == running.token);
         Ok((running, requests))
+    }
+
+    /// Writes the connection file again when it is missing while the server runs. Two windows that
+    /// share a settings folder publish one file, and the window it names removes it when it closes;
+    /// the window still open publishes itself again here. Checks at most once per retry interval
+    /// ([`RETRY`]) and asks for a repaint for the next check, so an idle window still checks. A
+    /// write that fails is shown as [`LinkProblem::Publish`] until a later check publishes the
+    /// file. Returns whether the status changed.
+    fn republish(&mut self, now: Instant, host: &WindowHost) -> bool {
+        let Some(running) = &self.running else {
+            return false;
+        };
+        if let Some(at) = self.check_at.filter(|at| now < *at) {
+            host.repaint_in(ViewportId::ROOT, (at - now).as_secs_f64());
+            return false;
+        }
+        self.check_at = Some(now + self.retry);
+        host.repaint_in(ViewportId::ROOT, self.retry.as_secs_f64());
+        let before = self.status.problem.clone();
+        let published = match read_connection(&running.dir) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => {
+                let token_file = running.dir.join(TOKEN_FILE);
+                let found = token_stamp(&token_file);
+                let recheck = self.refused_recheck;
+                let refused = self
+                    .token_refused
+                    .as_ref()
+                    .filter(|(stamp, _, at)| found.as_ref() == Some(stamp) && now.saturating_duration_since(*at) < recheck);
+                let verdict = match (&found, &self.token_verified, refused) {
+                    (Some(found), Some(checked), _) if found == checked => Ok(()),
+                    // The same refused file: the refusal stands until the file changes or REFUSED_RECHECK passes.
+                    (_, _, Some((_, refusal, _))) => Err(refusal.clone()),
+                    _ => {
+                        self.token_checks += 1;
+                        let (verdict, stamp) = stamped(&token_file, || check_token(&token_file, &running.token));
+                        // Recovery creates no file, so a stamp with nothing found before the check is not kept.
+                        // The stamp must also match the file found before the check: one that went and came back
+                        // during the check was not the file checked.
+                        let stamp = stamp.filter(|stamp| found.as_ref() == Some(stamp));
+                        self.token_verified = stamp.clone().filter(|_| verdict.is_ok());
+                        self.token_refused = match (&verdict, stamp) {
+                            (Err(refusal), Some(stamp)) => Some((stamp, refusal.clone(), now)),
+                            _ => None,
+                        };
+                        verdict
+                    }
+                };
+                verdict.map_err(std::io::Error::other).and_then(|()| {
+                    let connection = Connection::new(running.server.addr.port(), token_file, self.app.clone());
+                    let published = publish_connection_if_absent(&running.dir, &connection)?
+                        // A file that does not read as a connection (another version, damaged) is replaced, and one
+                        // that vanished is published again, without overwriting a connection published since.
+                        || (read_connection(&running.dir)?.is_none() && replace_unreadable_connection(&running.dir, &connection)?);
+                    if published {
+                        log::info!("agent connection on {} published again", running.server.addr);
+                    }
+                    Ok(())
+                })
+            }
+            Err(e) => Err(e),
+        };
+        match published {
+            Ok(()) if matches!(self.status.problem, Some(LinkProblem::Publish(_))) => self.status.problem = None,
+            Ok(()) => {}
+            Err(e) => {
+                let problem = Some(LinkProblem::Publish(e.to_string()));
+                if problem != self.status.problem {
+                    log::warn!("{}", LinkProblem::Publish(e.to_string()));
+                }
+                self.status.problem = problem;
+            }
+        }
+        self.status.problem != before
     }
 
     /// Where the link stands.
@@ -277,6 +418,86 @@ impl AgentLink {
     pub fn note(&mut self, problem: LinkProblem) {
         self.status.problem = Some(problem);
     }
+}
+
+/// A token file's resolved path, size, modification time, permissions (the Unix mode, or the
+/// Windows file attributes) and contents, read without starting a process. A change to a Windows
+/// access list alone does not change it; a symbolic link pointed at another file does. Its `Debug`
+/// leaves the contents out: they are the token.
+#[derive(Clone, PartialEq, Eq)]
+struct TokenStamp {
+    target: Option<std::path::PathBuf>,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    permissions: u32,
+    bytes: Vec<u8>,
+}
+
+impl fmt::Debug for TokenStamp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenStamp")
+            .field("len", &self.len)
+            .field("modified", &self.modified)
+            .field("permissions", &self.permissions)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The largest token file [`token_stamp`] reads, as a client reads one.
+const TOKEN_STAMP_MAX_BYTES: u64 = 4096;
+
+/// The stamp of the regular file at `path` of at most 4 KiB, or `None`. A symbolic link is followed,
+/// as [`security::read_token_file`] follows it, so a refused link target keeps its refusal too.
+fn token_stamp(path: &Path) -> Option<TokenStamp> {
+    use std::io::Read;
+    // Before opening: opening a FIFO for reading blocks until something writes to it.
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    // A link must resolve, so a link pointed at another file changes the stamp; a regular file keeps
+    // its stamp even where its parent folders cannot be queried.
+    let target = std::fs::canonicalize(path).ok();
+    if target.is_none() && std::fs::symlink_metadata(path).ok()?.is_symlink() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok().filter(|meta| meta.is_file() && meta.len() <= TOKEN_STAMP_MAX_BYTES)?;
+    let mut bytes = Vec::new();
+    file.take(TOKEN_STAMP_MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > TOKEN_STAMP_MAX_BYTES {
+        return None;
+    }
+    #[cfg(unix)]
+    let permissions = std::os::unix::fs::MetadataExt::mode(&meta);
+    #[cfg(windows)]
+    let permissions = std::os::windows::fs::MetadataExt::file_attributes(&meta);
+    #[cfg(not(any(unix, windows)))]
+    let permissions = u32::from(meta.permissions().readonly());
+    Some(TokenStamp { target, len: meta.len(), modified: meta.modified().ok(), permissions, bytes })
+}
+
+/// Runs `check` on the token file at `path` and returns its result with the file's stamp. The
+/// stamp is `None` when the file changed while the check ran (a mode widened from `0600` to
+/// `0644`, new contents), and on Unix when the stamp's mode is open to group or others, so the
+/// next recovery checks the file again. A file that `check` itself created has no stamp before the
+/// check, and its stamp is the one read after it.
+fn stamped<T>(path: &Path, check: impl FnOnce() -> T) -> (T, Option<TokenStamp>) {
+    let before = token_stamp(path);
+    let result = check();
+    let after = token_stamp(path).filter(|after| before.as_ref().is_none_or(|before| before == after));
+    #[cfg(unix)]
+    let after = after.filter(|after| after.permissions & 0o077 == 0);
+    (result, after)
+}
+
+/// Reads and checks `token_file` as a client reads it (a regular file of at most 4 KiB holding a
+/// valid token, open to its owner only) and compares the token with `expected`.
+fn check_token(token_file: &Path, expected: &str) -> Result<(), String> {
+    let token = security::read_token_file(token_file).map_err(|e| e.to_string())?;
+    if token.to_ascii_lowercase() != expected {
+        return Err("the token file no longer matches the running server".into());
+    }
+    Ok(())
 }
 
 /// The token in `token_file`, created when missing. A regular file the check refuses (one an
@@ -296,4 +517,49 @@ fn fresh_token(token_file: &Path) -> Result<String, LinkProblem> {
     log::warn!("{problem}; writing a new token file");
     std::fs::remove_file(token_file).map_err(|e| LinkProblem::TokenFile(format!("{}: {e}", token_file.display())))?;
     read()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use craft_ui::testing::trial;
+
+    use super::*;
+
+    fn token_file() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::Builder::new().prefix("craft-agents-stamp-").tempdir().expect("a temp dir");
+        let path = dir.path().join(TOKEN_FILE);
+        std::fs::write(&path, "first\n").expect("token file");
+        #[cfg(unix)]
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).expect("owner only");
+        (dir, path)
+    }
+
+    #[trial]
+    fn a_file_unchanged_by_the_check_keeps_its_stamp() {
+        let (_dir, path) = token_file();
+        let ((), stamp) = stamped(&path, || ());
+        assert_eq!(stamp.expect("a stamp").bytes, b"first\n");
+    }
+
+    #[trial]
+    fn a_stamp_does_not_print_the_token() {
+        let (_dir, path) = token_file();
+        assert!(!format!("{:?}", token_stamp(&path).expect("a stamp")).contains("first"), "the contents are the token");
+    }
+
+    #[trial]
+    fn a_file_rewritten_during_the_check_has_no_stamp() {
+        let (_dir, path) = token_file();
+        let ((), stamp) = stamped(&path, || std::fs::write(&path, "second\n").expect("rewrite"));
+        assert_eq!(stamp, None, "the state the check read is not the state stamped");
+    }
+
+    #[cfg(unix)]
+    #[trial]
+    fn a_mode_widened_during_the_check_has_no_stamp() {
+        let (_dir, path) = token_file();
+        let widen = || std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644)).expect("chmod");
+        let ((), stamp) = stamped(&path, widen);
+        assert_eq!(stamp, None, "a 0644 file is never remembered as checked");
+    }
 }

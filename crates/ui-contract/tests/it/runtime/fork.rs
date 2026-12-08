@@ -6,7 +6,7 @@ use craft_host::{AppInfo, Host, Jobs, ManualJobs};
 use craft_ui::contract::{ContainerProps, Job, Pending, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _};
 use craft_ui::runtime::memory::{ForkError, fork_into};
 use craft_ui::testing::layout::{Block, in_region};
-use craft_ui::testing::memory::{Stage, global, slot_records};
+use craft_ui::testing::memory::{Stage, dispose_evicted, forget, global, slot_records};
 use craft_ui::testing::{Frames, pointer, trial};
 use craft_ui_test_kit::body::Slab;
 use egui::{Pos2, Rect, Ui, Vec2};
@@ -155,4 +155,75 @@ fn a_fork_takes_the_copied_slots_registry_records_too() {
     let copied = slot_records(&shadow.ctx);
     assert!(copied > 0, "the destination holds the copied scroll slot's record");
     assert_eq!(copied, slot_records(&window.ctx), "every copied slot has a record, none left behind");
+}
+
+/// The fork replaces the destination's remembered slots, including the records that make their lifetimes work.
+#[trial]
+fn copied_slots_follow_destination_lifetimes_after_forking_into_a_used_context() {
+    let mut window = Frames::new();
+    let mut shadow = Frames::new();
+    let (copied, stale) = (global("fork.lifetime", "copied"), global("fork.lifetime", "stale"));
+    shadow.frame(vec![], |ui| {
+        let mut stage = Stage::open(ui.ctx(), stale);
+        *stage.keep::<u32>() = 8;
+        stage.finish();
+    });
+    window.frame(vec![], |ui| {
+        let mut stage = Stage::open(ui.ctx(), copied);
+        *stage.keep::<u32>() = 5;
+        *stage.memory::<u32>() = 7;
+        stage.finish();
+    });
+    fork_into(&window.ctx, &shadow.ctx).expect("the shadow is idle");
+    assert_eq!(slot_records(&shadow.ctx), slot_records(&window.ctx), "the replaced context has no stale slot records");
+
+    // Never show the copied owner in the shadow during the whole eviction grace.
+    shadow.idle(60, |_| {});
+    dispose_evicted(&shadow.ctx);
+    shadow.frame(vec![], |ui| {
+        let mut stage = Stage::open(ui.ctx(), copied);
+        assert_eq!(*stage.memory::<u32>(), 0, "the owner that never drew in the shadow was evicted");
+        assert_eq!(*stage.keep::<u32>(), 5, "the copied session entry survives shown eviction");
+        stage.finish();
+    });
+    forget(&shadow.ctx, copied);
+    shadow.frame(vec![], |ui| {
+        let mut stage = Stage::open(ui.ctx(), copied);
+        assert_eq!(*stage.keep::<u32>(), 0, "the copied session entry can be forgotten");
+        stage.finish();
+    });
+    window.frame(vec![], |ui| {
+        let mut stage = Stage::open(ui.ctx(), copied);
+        assert_eq!(*stage.keep::<u32>(), 5, "the window's session entry is unchanged");
+        assert_eq!(*stage.memory::<u32>(), 7, "the window's shown entry is unchanged");
+        stage.finish();
+    });
+}
+
+#[trial]
+fn copied_appearance_marks_start_on_the_destinations_frame_timeline() {
+    let mut window = Frames::new();
+    let mut shadow = Frames::new();
+    let id = global("fork.appeared", ());
+    window.idle(12, |ui| {
+        let mut stage = Stage::open(ui.ctx(), id);
+        *stage.memory::<u32>() = 7;
+        stage.finish();
+    });
+    fork_into(&window.ctx, &shadow.ctx).expect("the shadow is idle");
+    let show = |expected| {
+        move |ui: &mut Ui| {
+            let mut stage = Stage::open(ui.ctx(), id);
+            assert_eq!(stage.appeared(), expected, "appearances follow the fork's own frame history");
+            assert_eq!(*stage.memory::<u32>(), 7, "the copied value stays through an appearance");
+            stage.finish();
+        }
+    };
+    // First showing need not be in the first frame of the shadow.
+    shadow.frame(vec![], |_| {});
+    shadow.frame(vec![], show(true));
+    shadow.frame(vec![], show(false));
+    shadow.frame(vec![], |_| {});
+    shadow.frame(vec![], show(true));
+    shadow.frame(vec![], show(false));
 }
