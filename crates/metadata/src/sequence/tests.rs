@@ -93,7 +93,7 @@ fn a_header_read_finds_the_sequence_of_a_whole_read() {
     };
     let spec = craft_heif::testdata::Spec { exif: Some(exif.clone()), ..craft_heif::testdata::Spec::new(512, 512, &noise) };
     let heif = craft_heif::testdata::build(&spec);
-    assert!(craft_heif::items::exif_ranges(&heif).iter().all(|&(a, _)| a > HEADER_PREFIX));
+    assert!(craft_heif::items::exif_ranges(&heif).unwrap().iter().all(|&(a, _)| a > HEADER_PREFIX));
     let whole = crate::read_exif(&exif).capture_sequence;
     assert!(whole.is_some());
     let r = header_read(&heif);
