@@ -383,7 +383,8 @@ pub struct Reader<'b> {
     /// Whether decoding resumes at the next restart marker after damaged data; without it the
     /// rest of the scan stays at zero, as in the whole-image decode.
     resume: bool,
-    /// The MCU of the first code that did not decode, if any.
+    /// The MCU of the first code that did not decode, if any, of all the reader has decoded since
+    /// it was made ([`Reader::seek`] does not clear it).
     first_bad: Option<usize>,
 }
 
@@ -503,6 +504,11 @@ impl<'b> Reader<'b> {
             while self.decoded <= need {
                 self.decode_line(self.decoded)?;
                 self.decoded += 1;
+                if self.first_bad == Some(0) {
+                    // [`decode_whole`] leaves such data to the whole-image decode: no need to
+                    // read the rest.
+                    return Ok(());
+                }
             }
             let y = self.next * b.band_rows;
             let rows = b.band_rows.min(b.height - y);
@@ -549,8 +555,9 @@ impl<'b> Reader<'b> {
 /// without the whole-image buffers of coefficients and reconstructed samples, which cost more
 /// to fill than the decoding itself. `None` wherever the whole-image decode could give
 /// something else, which then decodes the file itself: when it would refuse the frame against
-/// `limits`, when the data fails at its first MCU (which it refuses), or when anything after the
-/// scan would change its result (another scan or frame, a segment it cannot parse or that runs
+/// `limits`, when the output and a reader's buffers together would pass `limits.max_alloc`, when
+/// the data fails at its first MCU (which it refuses), or when anything after the scan would
+/// change its result (another scan or frame, a segment it cannot parse or that runs
 /// past the end). Damaged data past the first MCU is decoded here as there: the rest of the scan
 /// at zero coefficients (no resuming at restart markers), [`Decoded::damaged`] set. Data left
 /// over after the last MCU, which [`Reader::damaged`] reports, is not damage to it.
@@ -562,6 +569,13 @@ pub(crate) fn decode_whole(bytes: &[u8], limits: &Limits, adobe_transform: Optio
         return None;
     }
     let (w, h, nc) = (bands.width, bands.height, bands.comps.len());
+    // The output and a reader's buffers are held together. For a short, wide frame a reader's
+    // lines can outweigh the whole-image buffers, so the sum may pass `max_alloc` where the
+    // whole-image decode does not: that decode reads the file then.
+    let total = ((w * h * nc) as u64).saturating_add(bands.reader_bytes()).saturating_add(bands.map_bytes());
+    if total > limits.max_alloc.min(isize::MAX as u64) {
+        return None;
+    }
     let mut out = vec![0u8; w * h * nc];
     let mut reader = bands.reader();
     reader.resume = false;

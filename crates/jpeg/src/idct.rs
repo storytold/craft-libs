@@ -232,6 +232,8 @@ pub(super) fn to_color(px: &mut [f32; 4], nc: usize, ycc: bool, max: f32) {
 /// SSE2 does that one lane at a time): on `0..=255`, adding 2²³ rounds `p` to the nearest integer,
 /// ties to even, which is then in the low bits; a tie that went down (`p − r = ½`) goes up. Equal to
 /// `p.clamp(0.0, 255.0).round() as u8` for every `f32`, NaN included (checked over all 2³² inputs).
+/// This takes `f32` sums rounded to single precision, as on every target with SSE2 or wasm; on
+/// x87 (i586), which may keep `p + 2²³` at a wider precision, a tie could round down.
 #[inline]
 pub(super) fn to_u8(p: f32) -> u8 {
     const MAGIC: f32 = 8_388_608.0;

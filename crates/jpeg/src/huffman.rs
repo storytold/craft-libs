@@ -180,7 +180,8 @@ pub(super) struct HuffmanScan<'a> {
     pub(super) pred: [i32; 4],
     /// The zigzag index of the last coefficient the last block wrote (0 when only DC). A coded
     /// AC coefficient is never zero (`EXTEND` of a non-zero size), so in a block that was zero
-    /// before, every coefficient past it is zero.
+    /// before, every coefficient past it is zero. A block whose DC code fails leaves it as it was:
+    /// that block is all zero, which reconstructs the same whatever `last` says.
     pub(super) last: usize,
 }
 

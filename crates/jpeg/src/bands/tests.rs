@@ -714,4 +714,14 @@ fn decode_reads_in_bands_only_where_the_result_is_the_same() {
     let refused = decode(&s, &limits, None);
     assert!(matches!(refused, Err(Error::LimitExceeded(_))), "{refused:?}");
     assert_eq!(crate::decode(&s, &limits, None), refused);
+    // A short, wide frame, where a reader's lines outweigh the whole-image buffers: a limit that
+    // both checks meet but the output and a reader's buffers together pass. The whole-image
+    // decode reads it.
+    let wide = Stream::new(512, 16, &[(2, 2), (1, 1), (1, 1)], 0, 3).encode();
+    let b = Bands::new(&wide, &Limits::default(), None).unwrap();
+    let limits = Limits { max_alloc: b.reader_bytes() + b.map_bytes(), ..Limits::default() };
+    assert!(Bands::new(&wide, &limits, None).is_ok());
+    assert!(decode(&wide, &limits, None).is_ok());
+    assert!(super::decode_whole(&wide, &limits, None).is_none());
+    assert_eq!(crate::decode(&wide, &limits, None), decode(&wide, &limits, None));
 }

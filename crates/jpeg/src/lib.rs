@@ -34,7 +34,9 @@
 //! Every scan is decoded into a whole-image buffer of quantized coefficients (Annex F for the
 //! sequential scans, Annex G for the progressive ones; the arithmetic decoder of Annex D with the
 //! conditioning of `DAC`), then dequantized, inverse transformed in floating point (A.3.3),
-//! upsampled and color converted. 12-bit images come out as 16-bit samples (scaled, not
+//! upsampled and color converted. [`decode`] reads a sequential Huffman-coded 8-bit frame whose
+//! one scan holds every component a band of rows at a time instead ([`Bands`]), without those
+//! buffers, wherever that gives the same result. 12-bit images come out as 16-bit samples (scaled, not
 //! truncated). Restart intervals, 1, 3 and 4 components and any sampling factors are supported.
 //! Metadata (ICC profiles, EXIF, XMP, Photoshop resources, resolution) is left to the caller,
 //! which also reads the APP14 `Adobe` segment and passes its transform byte to [`decode`].
