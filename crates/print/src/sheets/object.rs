@@ -321,6 +321,7 @@ impl<'a> Lexer<'a> {
 }
 
 /// An object written back: the value it was read as.
+#[cfg(any(test, windows))]
 pub(super) fn write_obj(out: &mut Vec<u8>, obj: &Obj) {
     match obj {
         Obj::Null => out.extend_from_slice(b"null"),
@@ -342,6 +343,7 @@ pub(super) fn write_obj(out: &mut Vec<u8>, obj: &Obj) {
     }
 }
 
+#[cfg(any(test, windows))]
 fn write_name(out: &mut Vec<u8>, name: &[u8]) {
     out.push(b'/');
     for &b in name {
@@ -353,6 +355,7 @@ fn write_name(out: &mut Vec<u8>, name: &[u8]) {
     }
 }
 
+#[cfg(any(test, windows))]
 pub(super) fn write_dict(out: &mut Vec<u8>, dict: &Dict) {
     out.extend_from_slice(b"<<");
     for (key, value) in dict {
@@ -364,6 +367,7 @@ pub(super) fn write_dict(out: &mut Vec<u8>, dict: &Dict) {
 }
 
 /// A number for a content stream or a box: at most four decimals, no exponent.
+#[cfg(any(test, windows))]
 pub(super) fn number(v: f64) -> String {
     if !v.is_finite() {
         return "0".into();
@@ -373,6 +377,7 @@ pub(super) fn number(v: f64) -> String {
     if s.is_empty() || s == "-" || s == "-0" { "0".into() } else { s.to_string() }
 }
 
+#[cfg(any(test, windows))]
 pub(super) fn num_obj(v: f64) -> Obj {
     Obj::Num(number(v).into_bytes())
 }
