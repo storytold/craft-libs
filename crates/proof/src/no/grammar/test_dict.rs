@@ -216,5 +216,6 @@ planlegger
 ";
 
 pub(super) fn dictionary() -> AffixDict {
-    AffixDict::from_hunspell(AFF, DIC, &[]).unwrap_or_default()
+    #[allow(clippy::expect_used)]
+    AffixDict::from_hunspell(AFF, DIC, &[]).expect("the test dictionary parses")
 }

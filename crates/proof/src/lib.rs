@@ -170,7 +170,9 @@ pub struct Issue {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// The kind of a problem an [`Issue`] reports.
+/// The kind of a problem an [`Issue`] reports. Not exhaustive: a caller's `match` needs a wildcard
+/// arm, so a new kind is not a breaking change.
+#[non_exhaustive]
 pub enum IssueKind {
     /// A word not in the dictionary.
     Spelling,
@@ -793,7 +795,9 @@ fn check_text_once(text: &str, spans: &[(Range<usize>, ProofLang)], opts: &Optio
     langs.dedup();
     for lang in langs {
         let found = grammar_in(text, lang, !list_item);
-        v.extend(found.into_iter().filter(|i| lang_at(i.start) == lang));
+        // An edit that runs into text of another language (`til bake` over «Bytt til» + English
+        // «bake mode») is not this language's to make.
+        v.extend(found.into_iter().filter(|i| lang_at(i.start) == lang && lang_at(i.end.saturating_sub(1).max(i.start)) == lang));
     }
     v.sort_by_key(|i| (i.start, i.end));
     v

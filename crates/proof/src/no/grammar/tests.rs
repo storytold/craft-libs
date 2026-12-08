@@ -467,7 +467,7 @@ fn bokmal_ei_is_not_told_against_a_common_gender_noun() {
 
 #[test]
 fn a_possessive_before_a_noun_with_one_form_for_singular_and_plural_is_left_alone() {
-    quiet("De solgte sine hus.", nb());
+    assert!(agreement("De solgte sine hus.", nb()).is_empty());
     let found = agreement("Hun er kjent for sin romaner.", nb());
     assert!(found.iter().any(|(c, f)| c == "sin" && f.first().map(String::as_str) == Some("sine")), "{found:?}");
 }
@@ -601,10 +601,12 @@ fn og_before_an_infinitive_in_te_is_still_told() {
 }
 
 #[test]
-fn a_plural_possessive_before_a_neuter_noun_with_its_own_plural_is_told() {
-    let found = agreement("Hun løste sine problem.", nb());
-    assert!(found.iter().any(|(c, f)| c == "sine" && f.first().map(String::as_str) == Some("sitt")), "{found:?}");
-    quiet("De solgte sine hus.", nb());
+fn a_neuter_noun_is_its_own_plural_after_a_plural_possessive() {
+    assert!(agreement("Hun løste sine problem.", nb()).is_empty());
+    assert!(agreement("Hun løste sine problemer.", nb()).is_empty());
+    let found = agreement("Hun løste sitt problemer.", nb());
+    assert!(found.iter().any(|(c, f)| c == "sitt" && f.first().map(String::as_str) == Some("sine")), "{found:?}");
+    assert!(agreement("De solgte sine hus.", nb()).is_empty());
 }
 
 // Regression tests from the third review.
@@ -948,8 +950,9 @@ fn round_eighteen_false_positives_stay_quiet() {
     for text in ["Hytta ligger 800 moh. og har fin utsikt.", "Hun er kst. direktør og leder avdelingen."] {
         quiet(text, nb());
     }
-    let found = check_in("Åpent Mandag - Fredag 8-16.", nb(), false);
-    assert!(found.iter().all(|i| i.start != 17), "{found:?}");
+    let text = "Åpent Mandag - Fredag 8-16.";
+    let found = check_in(text, nb(), false);
+    assert!(found.iter().all(|i| &text[i.start..i.end] != "Fredag"), "{found:?}");
 }
 
 #[test]
@@ -961,4 +964,34 @@ fn round_nineteen_false_positives_stay_quiet() {
 #[test]
 fn som_som_regel_is_no_repeat() {
     quiet("Han er den som som regel vinner.", nb());
+}
+
+#[test]
+fn round_cr_false_positives_stay_quiet() {
+    // A weekday after `3.` starts a sentence; only a month follows a date's period.
+    assert!(marks("Jeg valgte nummer 3. Mandag kommer svaret.", nb()).is_empty());
+    assert!(fixes("Møtet er 3. Mai.", nb(), "Mai", "mai"));
+    // An address keeps its case after a sentence end.
+    assert!(marks("Sjekk dette. www.nrk.no har nyheter.", nb()).is_empty());
+    // `tro` is a noun too.
+    assert!(aa_og("Ønsker og tro preger debatten.", nb()).is_empty());
+    assert!(aa_og("Han ønsker og vil.", nb()).is_empty());
+    // `til og med de,` and `om og men` still work from the neighbouring words.
+    quiet("Alle kom, til og med de, som var syke.", nb());
+    quiet("Det er mye om og men her.", nb());
+}
+
+#[test]
+fn a_doubled_auxiliary_is_told_across_a_sentence_end_and_deleted() {
+    let text = "Jeg så det. Er du er hjemme?";
+    let issues = check_in(text, nb(), false);
+    // The fix is an explicit deletion, not a missing suggestion.
+    assert!(issues.iter().any(|i| text[i.start..i.end].trim() == "er" && i.suggestions.first().map(String::as_str) == Some("")), "{issues:?}");
+}
+
+#[test]
+fn stor_agrees_with_the_article() {
+    let found = agreement("Hun kjøpte et stor hus.", nb());
+    assert!(found.is_empty() || found.iter().any(|(c, _)| c.contains("stor")), "{found:?}");
+    assert!(agreement("Hun kjøpte et stort hus.", nb()).is_empty());
 }

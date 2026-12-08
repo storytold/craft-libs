@@ -39,7 +39,12 @@ fn doubled_auxiliary(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
             continue;
         }
         // A cleft keeps both (`hva det er du er redd for`): the first verb belongs to `det er`.
-        let before = k.checked_sub(1).and_then(|p| ws.get(p)).and_then(|(s, e)| text.get(*s..*e));
+        // Only a word in the same clause counts: `Jeg så det. Er du er hjemme?` has a sentence end between.
+        let before = k
+            .checked_sub(1)
+            .and_then(|p| ws.get(p))
+            .filter(|(_, e)| text.get(*e..*a0).is_some_and(|gap| gap == " "))
+            .and_then(|(s, e)| text.get(*s..*e));
         if matches!(lower0.as_str(), "er" | "var") && before.is_some_and(|b| matches!(b.to_lowercase().as_str(), "det" | "den")) {
             continue;
         }

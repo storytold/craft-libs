@@ -130,9 +130,11 @@ fn lower_case_names(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
         // Before a period the number must be a day (`3. Mai`); a year there ends a sentence
         // (`i 2024. Januar var kald`).
         let number = text.get(prev.0..prev.1).filter(|n| is_number(n));
+        // A weekday after `nummer 3. Mandag` starts a sentence: only a month follows a date's period.
+        let month_follows = is_month(&w.to_lowercase());
         let after_number = number.is_some_and(|n| match gap {
             " " | "\u{A0}" => true,
-            ". " | ".\u{A0}" => n.len() <= 2 && n.parse::<u8>().is_ok_and(|d| (1..=31).contains(&d)),
+            ". " | ".\u{A0}" => month_follows && n.len() <= 2 && n.parse::<u8>().is_ok_and(|d| (1..=31).contains(&d)),
             _ => false,
         });
         // `Mandag - Fredag`: a spaced hyphen is a range or a dash, like the en dash.
@@ -375,7 +377,7 @@ const BEFORE_NOUN_MEN_AT_END: &[&str] = &["varige", "store", "alvorlige", "små"
 
 /// `men` (`but`) always takes a comma before it, unless it starts the sentence.
 fn comma_before_men(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
-    for pair in ws.windows(2) {
+    for (k, pair) in ws.windows(2).enumerate() {
         let [(a0, b0), (a1, b1)] = pair else { continue };
         let (Some(w0), Some(gap), Some(w1)) = (text.get(*a0..*b0), text.get(*b0..*a1), text.get(*a1..*b1)) else { continue };
         let lower0 = w0.to_lowercase();
@@ -384,8 +386,8 @@ fn comma_before_men(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
         }
         let after = text.get(*b1..).unwrap_or("").trim_start_matches(' ');
         // `mye om og men`: the idiom has `og` between `om` and `men`.
-        if lower0 == "og" && text.get(..*a0).is_some_and(|t| t.trim_end().to_lowercase().ends_with(" om") || t.trim_end().eq_ignore_ascii_case("om"))
-        {
+        let word_before = |back: usize| k.checked_sub(back).and_then(|p| ws.get(p)).and_then(|(s, e)| text.get(*s..*e));
+        if lower0 == "og" && word_before(1).is_some_and(|b| b.eq_ignore_ascii_case("om")) {
             continue;
         }
         // `ikke bare snill men også klok`: `men også` joins parts of a phrase.
@@ -428,7 +430,7 @@ fn object_after_preposition(text: &str, ws: &[(usize, usize)], v: Variety, lang:
         Variety::Bokmal => OBJECT_FORMS,
         Variety::Nynorsk => OBJECT_FORMS_NN,
     };
-    for pair in ws.windows(2) {
+    for (k, pair) in ws.windows(2).enumerate() {
         let [(a0, b0), (a1, b1)] = pair else { continue };
         let (Some(w0), Some(gap), Some(w1)) = (text.get(*a0..*b0), text.get(*b0..*a1), text.get(*a1..*b1)) else { continue };
         let ends =
@@ -441,7 +443,11 @@ fn object_after_preposition(text: &str, ws: &[(usize, usize)], v: Variety, lang:
             continue;
         }
         // `til og med de`: `med` belongs to the adverbial, and the pronoun keeps its own role.
-        if lower0 == "med" && text.get(..*a0).is_some_and(|t| t.trim_end().to_lowercase().ends_with("til og")) {
+        let word_back = |back: usize| k.checked_sub(back).and_then(|p| ws.get(p)).and_then(|(s, e)| text.get(*s..*e));
+        if lower0 == "med"
+            && word_back(1).is_some_and(|b| b.eq_ignore_ascii_case("og"))
+            && word_back(2).is_some_and(|b| b.eq_ignore_ascii_case("til"))
+        {
             continue;
         }
         let fixed = same_case(w1, object);
@@ -1264,7 +1270,12 @@ fn sentence_capitals(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
         let word_like = w.chars().all(|c| c.is_alphabetic() || matches!(c, '\'' | '’' | '-'));
         // `www.nrk.no`, `e-post@firma.no`: no space after the period, so never a sentence end.
         let inner_capital = w.chars().skip(1).any(char::is_uppercase);
-        if word_like && !inner_capital && w.chars().next().is_some_and(char::is_lowercase) && ends_sentence(gap, prev, w, dialogue) {
+        if word_like
+            && !inner_capital
+            && w.chars().next().is_some_and(char::is_lowercase)
+            && ends_sentence(gap, prev, w, dialogue)
+            && !crate::enclosing_token(text, *a1, *b1).2
+        {
             let message = say(v, "Stor forbokstav i starten av setningen", "Stor forbokstav i starten av setninga");
             out.push(issue(*a1, *b1, message, vec![capitalized(w)], lang));
         }

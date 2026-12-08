@@ -276,7 +276,11 @@ fn aa_before_infinitive(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
         let adjective = ADJECTIVES_BEFORE_INFINITIVE.contains(&lower0.as_str());
         // `Hans ønsker og vilje`: `ønsker` is also the plural noun, so the word after `og` must be
         // a verb.
-        if matches!(lower0.as_str(), "ønsker" | "ønskjer") && !SHORT_INFINITIVES.contains(&w2) && !is_verb_infinitive(w2, v, d) {
+        // `Ønsker og tro preger debatten`: `tro` and the like are nouns as well.
+        if matches!(lower0.as_str(), "ønsker" | "ønskjer")
+            && (!SHORT_INFINITIVES.contains(&w2) || matches!(w2, "tro" | "ro" | "le" | "si" | "bo"))
+            && !is_verb_infinitive(w2, v, d)
+        {
             continue;
         }
         // `respekt for og forståelse`: after a preposition `og` joins nouns unless the word is a

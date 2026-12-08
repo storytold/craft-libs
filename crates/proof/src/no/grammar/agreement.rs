@@ -265,9 +265,9 @@ fn prenominal_possessives(text: &str, ws: &[(usize, usize)], v: Variety, lang: P
         if before.is_some_and(|b| definite_form(&b.to_lowercase(), d).is_some()) {
             continue;
         }
-        // A noun without a plural ending of its own (`hus`, `sko`) is its own plural, so `sine hus`
-        // stands; one with one (`problemer`) is singular here (`sine problem`).
-        let own_plural = !d.check(&format!("{w1}er")) && !d.check(&format!("{w1}r"));
+        // A neuter noun is its own plural (`sine hus`, `sine problem`, next to `problemer`), and so is
+        // a common one without a plural ending (`sko`).
+        let own_plural = wanted == 1 || (!d.check(&format!("{w1}er")) && !d.check(&format!("{w1}r")));
         if wanted == written || (written == 2 && own_plural) {
             continue;
         }
@@ -371,6 +371,7 @@ fn definiteness(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, 
 /// whose forms coincide (`rolig`, most in `-ig`/`-lig`) or are irregular (`liten`) are left out.
 const ADJECTIVE_PAIRS: &[(&str, &str)] = &[
     ("ny", "nytt"),
+    ("stor", "stort"),
     ("gammel", "gammelt"),
     ("lang", "langt"),
     ("god", "godt"),

@@ -10,7 +10,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   text's variety: days, months and currencies in lower case mid-sentence, a period after the day of a date (`17. mai`),
   fixed expressions written together or apart (`i dag`, `imot`), standard abbreviation forms (`f.eks.`, `dvs.`, Nynorsk
   `t.d.`) and no repeated preposition after one (`pga.`), the genitive without an apostrophe (`Olas`, `Hans'`), `og`
-  after a verb of position (`sitter og leser`), the object form after a preposition (Bokmål), spacing, repeated words
+  after a verb of position (`sitter og leser`), the object form after a preposition (both varieties), spacing, repeated words
   and sentence capitals that know Norwegian abbreviations and dialogue. Spelling still comes from the `nb` and `nn`
   packs.
 - Norwegian særskriving: two words that the `nb` or `nn` dictionary lists as one compound are flagged with the joined
@@ -18,7 +18,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   with a function word or a common adjective (`en stor mann`), an infinitive after `å` or a modal verb and names stay
   quiet. `no::grammar::check_in_with` takes the dictionary to use.
 - Norwegian `å` and `og`: `og` before an infinitive after a verb that takes one, an adjective, `for` or `uten` is flagged
-  as `å` (`liker og danse`, `lett og lage`, `for og se`); a finite verb after `å` gets its infinitive when the
+  as `å` (`liker og danse`, `for og se`; after an adjective, `lett og lage`, only with a dictionary that lists the word as a verb); a finite verb after `å` gets its infinitive when the
   dictionary knows both (`begynte å leser` → `å lese`, `å tenkte` → `å tenke`); `å` between two names is `og`; and a
   missing `å` is added after a verb that takes one when the dictionary shows the next word is a verb
   (`foretrekker lese` → `foretrekker å lese`; `liker kaffe` stays quiet).
@@ -40,7 +40,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Norwegian spelling suggestions tuned for the language (`no::suggest`, both varieties): `æ`/`ø`/`å` typed as the
   ASCII digraphs `ae`/`oe`/`aa` or (without the digraph) a single plain vowel, a doubled consonant left single or a
   single one doubled (`kommer`/`komer`; Norwegian doubles a consonant after a short stressed vowel), and the silent
-  first letter of `hv`-/`gj`- words written as spoken (`hvem`/`vem`, `gjest`/`jest`), each both ways. A missing space
+  first letter of `hv`-/`gj`- words written as spoken (`hvem`/`vem`, `gjest`/`jest`); the doubled-consonant and silent-letter
+  cases both ways, the digraphs only towards `æ`/`ø`/`å`. A missing space
   after a short word. Not yet tried against a real `nb`/`nn` pack (GPL-blocked, same as the grammar rules).
 - Norwegian object form after a preposition, now in Nynorsk too (`med ho` stays, `med de.` → `med dykk.`), with
   Nynorsk's own `utan`/`frå` recognized as prepositions; `han`, `det` and `dei` are the same pronoun both ways.
@@ -53,8 +54,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A style tier: `IssueKind::Style` and `check_style_in`, a problem kind and entry point of their own that
   `check_text`/`check_text_with`/`check_grammar_in` never return, so a check under it is optional and off by default
   without a feature flag of its own — a caller opts in by calling `check_style_in` itself.
-  Breaking for callers: `IssueKind` has a new `Style` variant, so an exhaustive `match` over `Spelling` and `Grammar`
-  needs a `Style` arm or a wildcard, even if the caller never calls `check_style_in`.
+  Breaking for callers: `IssueKind` has a new `Style` variant and is now `#[non_exhaustive]`, so a `match` over it
+  needs a `Style` arm and a wildcard (and later kinds won't break it), even if the caller never calls `check_style_in`.
 - Norwegian style refinements (`no::style`, both varieties, through `check_style_in`): a handful of English
   loanwords with one clear, invariant Norwegian alternative (`email`/`e-mail` → `e-post`, `deadline` → `frist`,
   `feedback` → `tilbakemelding`, `password` → `passord`). Loanwords that inflect in use (`laste ned`) or that

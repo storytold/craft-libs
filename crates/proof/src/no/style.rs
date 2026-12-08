@@ -42,12 +42,13 @@ const ANGLICISMS: &[(&str, &str)] =
 fn anglicisms(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
     for (a, b) in ws {
         let Some(w) = text.get(*a..*b) else { continue };
-        // `email@example.org`: a word inside an address is part of it.
+        let lower = w.to_lowercase();
+        let Some((_, fixed)) = ANGLICISMS.iter().find(|(wrong, _)| *wrong == lower) else { continue };
+        // `email@example.org`: a word inside an address is part of it. Looked up only for a
+        // match, so a long address of many words is not rescanned per word.
         if crate::enclosing_token(text, *a, *b).2 {
             continue;
         }
-        let lower = w.to_lowercase();
-        let Some((_, fixed)) = ANGLICISMS.iter().find(|(wrong, _)| *wrong == lower) else { continue };
         let fixed = same_case(w, fixed);
         let message = say(v, &format!("Norsk ord i stedet for «{w}»: «{fixed}»"), &format!("Norsk ord i staden for «{w}»: «{fixed}»"));
         out.push(issue(*a, *b, message, vec![fixed], lang));
