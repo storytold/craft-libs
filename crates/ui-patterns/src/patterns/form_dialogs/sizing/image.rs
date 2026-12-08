@@ -1,14 +1,18 @@
 //! `ImageSize`: the Image Size dialog.
 
 use super::{Kit, LinkedSize, Resample, SizeForm, SizingOutput, set_size_json, show_form, size_json, size_valid};
+use crate::buttons::IconButton;
 use crate::choice::Checkbox;
-use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigger};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
+use crate::display::Text;
+use crate::form::Field;
 use crate::layout_components::Row;
+use crate::menu::{Menu, MenuItem};
 use crate::pickers::Select;
 use crate::runtime::env::{ColumnSize, Label, UnitKind};
 use crate::runtime::{keys, overlay};
-use craft_behavior::PixelSize;
+use craft_behavior::{IconId, PixelSize};
 use craft_keymap::{Chord, Mods};
 use egui::Ui;
 use serde_json::json;
@@ -201,7 +205,26 @@ impl<'a> ImageSize<'a> {
                 } else {
                     words.size_was.fill(&[("size", size.as_str()), ("old", kit.file_size(original, bytes_per_pixel).as_str())])
                 };
-                kit.readout(ui, &words.image_size, shown, tone);
+                Field::new(words.image_size.clone()).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        let text = Text::new(shown.clone());
+                        match tone {
+                            Some(tone) => text.tone(tone).show(ui),
+                            None => text.show(ui),
+                        };
+                        let label = words.image_size_options.clone();
+                        let gear = IconButton::new(IconId::new("settings"))
+                            .label(label.clone())
+                            .tooltip(label.clone())
+                            .id_salt("image-size-options")
+                            .show(ui);
+                        let _ = Menu::new(label).opened_by(&gear, Trigger::Click).show(ui, |ui, _| {
+                            if MenuItem::new(words.scale_styles.clone()).check(state.scale_styles).show(ui).ran {
+                                state.scale_styles = !state.scale_styles;
+                            }
+                        });
+                    });
+                });
                 kit.readout(ui, &words.dimensions, kit.dimensions(now), tone);
                 kit.refusal(ui, now);
                 kit.sides(ui, &mut state.size);
@@ -233,14 +256,6 @@ impl<'a> ImageSize<'a> {
                         }
                     }
                 });
-                let styles = Checkbox::new(Bind::given(state.scale_styles))
-                    .label(words.scale_styles.clone())
-                    .id_salt("scale-styles")
-                    .enabled(state.size.is_linked())
-                    .show(ui);
-                if let Some(on) = styles.value().copied() {
-                    state.scale_styles = on;
-                }
             },
             ImageSizeValues::result,
         )
@@ -397,9 +412,6 @@ impl StackDialog for HostedImageSize {
             }
             "scaleStyles" => {
                 let on = value.as_bool().ok_or_else(rejects)?;
-                if !values.size.is_linked() {
-                    return Err(FieldRefusal::Inactive.message(field));
-                }
                 values.scale_styles = on;
             }
             _ => return Err(FieldRefusal::Unknown.message(field)),
