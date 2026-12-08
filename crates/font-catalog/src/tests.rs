@@ -739,6 +739,79 @@ fn static_fonts_are_used_in_place_and_read_on_the_first_lookup() {
     assert_eq!(cat.family("Late Sans"), None);
 }
 
+/// With a complete lister, a system face found in a font folder that the lister does not name (a font the system keeps
+/// for documents, or one the user turned off) is hidden: font lists leave its family out while lookups find it. The
+/// font store's fonts, a family with one named face, and a scan where the lister names nothing keep every family listed.
+#[test]
+fn a_complete_lister_hides_the_unnamed_system_fonts_which_still_resolve() {
+    let root = temp("complete");
+    let env = FontEnv { os: Os::MacOs, root: root.clone(), home: Some(root.join("home")), ..Default::default() };
+    let fonts = root.join("System/Library/Fonts");
+    let listed = fonts.join("Listed.ttf");
+    let mixed = fonts.join("MixedSans-Regular.ttf");
+    let user = root.join("home/Library/Fonts/TurnedOff.ttf");
+    write(&listed, font(&spec("Listed Sans", "Regular", 400)));
+    write(&mixed, font(&spec("Mixed Sans", "Regular", 400)));
+    write(&fonts.join("MixedSans-Bold.ttf"), font(&spec("Mixed Sans", "Bold", 700)));
+    write(&fonts.join("Supplemental/DocOnly.ttf"), font(&spec("Doc Only Serif", "Regular", 400)));
+    write(&fonts.join("Private.ttf"), font(&spec(".Private UI", "Regular", 400)));
+    write(&user, font(&spec("Turned Off", "Regular", 400)));
+    write(&font_store_dir(&env).unwrap().join("Store.ttf"), font(&spec("Store Sans", "Regular", 400)));
+    // Two copies of one face; the platform lists the one that sorts last.
+    write(&fonts.join("A/Dup.ttf"), font(&spec("Dup Sans", "Regular", 400)));
+    write(&fonts.join("B/Dup.ttf"), font(&spec("Dup Sans", "Regular", 400)));
+    let named = Arc::new(std::sync::Mutex::new(vec![listed, mixed, fonts.join("Private.ttf"), fonts.join("B/Dup.ttf")]));
+    let lister = Arc::clone(&named);
+    let cat = Catalog::new(env).with_font_service(false).with_complete_lister(Arc::new(move || lister.lock().unwrap().clone()));
+
+    assert_eq!(&*cat.listed_families(), ["Dup Sans", "Listed Sans", "Mixed Sans", "Store Sans"]);
+    assert!(cat.families().len() == 7 && cat.families().iter().any(|f| f == "Doc Only Serif"), "{:?}", cat.families());
+    let dup = cat.faces().iter().find(|f| f.family == "Dup Sans").cloned().unwrap();
+    assert!(!dup.is_hidden() && dup.path.as_deref() == Some(fonts.join("B/Dup.ttf").as_path()), "the listed copy is the one cataloged");
+    assert_eq!(cat.versions(&dup).len(), 2);
+    let (doc, matched) = cat.resolve("Doc Only Serif", "Regular").expect("a hidden family still resolves");
+    assert!(doc.is_hidden() && matched == Match::Exact);
+    assert!(cat.by_postscript_name("TurnedOff-Regular").is_some_and(|f| f.is_hidden()));
+    assert!(!cat.resolve("Listed Sans", "Regular").unwrap().0.is_hidden());
+    let styles = cat.styles("Mixed Sans");
+    assert_eq!(styles.iter().map(|f| (f.style.as_str(), f.is_hidden())).collect::<Vec<_>>(), [("Regular", false), ("Bold", true)]);
+
+    // Turning a font back on changes no file: the rescan still lists it, with a new generation.
+    let before = cat.generation();
+    named.lock().unwrap().push(user);
+    cat.rescan();
+    assert!(cat.listed_families().iter().any(|f| f == "Turned Off") && cat.generation() > before);
+
+    // A platform that lists nothing hides nothing.
+    named.lock().unwrap().clear();
+    cat.rescan();
+    assert_eq!(cat.listed_families().len(), 6, "{:?}", cat.listed_families());
+}
+
+/// A link inside a folder a complete lister names lists the font it leads to, also when that font lies outside the
+/// folder and the walk of the font folders found the folder or the font first.
+#[cfg(unix)]
+#[test]
+fn a_complete_lister_lists_the_fonts_linked_from_a_named_folder() {
+    let root = temp("complete-links");
+    let env = FontEnv { os: Os::MacOs, root: root.clone(), home: Some(root.join("home")), ..Default::default() };
+    let fonts = root.join("System/Library/Fonts");
+    let outside = root.join("available");
+    let inside = fonts.join("Named");
+    write(&fonts.join("Targets/Outer.ttf"), font(&spec("Outer Sans", "Regular", 400)));
+    write(&fonts.join("Targets/Inner.ttf"), font(&spec("Inner Sans", "Regular", 400)));
+    write(&fonts.join("Hidden.ttf"), font(&spec("Hidden Sans", "Regular", 400)));
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&inside).unwrap();
+    std::os::unix::fs::symlink(fonts.join("Targets/Outer.ttf"), outside.join("Outer.ttf")).unwrap();
+    std::os::unix::fs::symlink(fonts.join("Targets/Inner.ttf"), inside.join("Inner.ttf")).unwrap();
+    let named = vec![outside, inside];
+    let cat = Catalog::new(env).with_font_service(false).with_complete_lister(Arc::new(move || named.clone()));
+
+    assert_eq!(&*cat.listed_families(), ["Inner Sans", "Outer Sans"]);
+    assert!(cat.resolve("Hidden Sans", "Regular").is_some_and(|(f, _)| f.is_hidden()));
+}
+
 #[test]
 fn static_faces_do_not_count_toward_the_added_face_limit() {
     let root = temp("static-limit");
