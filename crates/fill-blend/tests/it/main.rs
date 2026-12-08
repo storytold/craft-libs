@@ -128,9 +128,16 @@ fn integer_add_clips_before_source_coverage_but_hdr_does_not() {
 #[test]
 fn hard_mix_preserves_the_residual_near_full_fill() {
     let near_full = f32::from_bits(1.0_f32.to_bits() - 1);
-    for (bottom, top, fill) in
-        [(0.4_f32, 0.6_f32, 0.9999_f32), (0.8, 0.2, near_full), (0.2, 0.8, near_full), (0.6, 0.4, near_full), (0.9, 0.1, near_full)]
-    {
+    let below_half = f32::from_bits(0.5_f32.to_bits() - 1);
+    let twice_below_full = f32::from_bits(1.0_f32.to_bits() - 2);
+    for (bottom, top, fill) in [
+        (0.4_f32, 0.6_f32, 0.9999_f32),
+        (0.8, 0.2, near_full),
+        (0.2, 0.8, near_full),
+        (0.6, 0.4, near_full),
+        (0.9, 0.1, near_full),
+        (below_half, below_half, twice_below_full),
+    ] {
         let dst = [bottom, bottom, bottom, 1.0];
         let src = [top, top, top, 1.0];
         close(partial_pixel(FillMode::HardMix, dst, src, fill, false).unwrap(), reference(FillMode::HardMix, dst, src, fill, false));

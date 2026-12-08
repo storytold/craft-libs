@@ -104,12 +104,13 @@ pub fn partial_pixel(mode: FillMode, dst: [f32; 4], src: [f32; 4], fill: f32, hd
         cb = cb.map(|v| v.clamp(0.0, 1.0));
     }
     let blend = if mode == FillMode::HardMix {
-        // Subtract one from the larger operand first. This preserves the threshold residual
-        // when rounding `1 - cs` to `cb` would erase it near full Fill.
+        // Near full Fill the small denominator magnifies rounding at the Hard Mix threshold.
         std::array::from_fn(|i| {
-            let offset = 1.0 - cs[i];
-            let residual = if cb[i] >= cs[i] { (cb[i] - 1.0) + cs[i] } else { (cs[i] - 1.0) + cb[i] };
-            (residual / (1.0 - f) + offset).clamp(0.0, 1.0)
+            let backdrop = f64::from(cb[i]);
+            let source = f64::from(cs[i]);
+            let remaining = 1.0 - f64::from(f);
+            let residual = backdrop + source - 1.0;
+            (residual / remaining + (1.0 - source)).clamp(0.0, 1.0) as f32
         })
     } else {
         let neutral = match mode {
