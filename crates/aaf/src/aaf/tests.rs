@@ -649,6 +649,36 @@ fn an_assumed_sample_rate_is_reported() {
     assert!(report.to_string().contains("48 kHz assumed"), "{report}");
 }
 
+/// A nested sequence with no known sample rate is read at an assumed 48 kHz, but that guess doesn't
+/// outvote the 44.1 kHz media its parent's own sound clips play.
+#[test]
+fn a_nested_sequence_with_an_assumed_rate_does_not_set_its_parents_rate() {
+    let r = FrameRate::FPS_25;
+    let mut media = source("item:1", "/m/a.wav", CKind::Sound, r, 16, None);
+    media.sample_rate = 44_100;
+    // "S" plays media whose only rate is the picture rate, so its own rate is assumed
+    let mut unknown = source("item:2", "/m/b.wav", CKind::Sound, r, 16, None);
+    unknown.sample_rate = 25;
+    let mut inner = composition("S", r, vec![track(CKind::Sound, "A1", 1, vec![clip(r, 1, 0, 40, "b")])]);
+    inner.sample_rate = 25;
+    let mut nest = source("seq:2", "S", CKind::Sound, r, 16, None);
+    (nest.path, nest.nested, nest.length) = (None, Some(0), r.tick_of(40));
+    // "Outer" plays the 44.1 kHz media once and the nested sequence twice
+    let items = vec![clip(r, 0, 0, 20, "a"), clip(r, 2, 0, 20, "S"), clip(r, 2, 20, 20, "S")];
+    let mut outer = composition("Outer", r, vec![track(CKind::Sound, "A1", 1, items)]);
+    outer.sample_rate = 25;
+    let doc = Document { compositions: vec![outer], sources: vec![media, unknown, nest], nested: vec![inner] };
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    for comp in objs_mut(content, pid::MOBS).iter_mut().filter(|m| m.class == cls::COMPOSITION_MOB) {
+        comp.props.retain(|(p, _)| *p != pid::MOB_USER_COMMENTS);
+    }
+    let (doc, report) = read_with_report(&root);
+    assert_eq!(doc.nested.len(), 1, "{report}");
+    assert!(report.to_string().contains("48 kHz assumed"), "the nested sequence's rate is assumed: {report}");
+    assert_eq!(doc.compositions[0].sample_rate, 44_100, "{report}");
+}
+
 #[test]
 fn flattened_selectors_and_nested_scopes_are_reported() {
     for (class, property, message) in

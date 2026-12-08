@@ -100,8 +100,10 @@ struct R<'a> {
     /// The compositions being read, outermost first.
     open: Vec<MobId>,
     /// Sources whose sample rate is only a picture-rate SampleRate's numerator, which says
-    /// nothing of the media's rate.
+    /// nothing of the media's rate, and nested compositions whose rate was assumed.
     picture_rated: HashSet<usize>,
+    /// Nested compositions (their index in `doc.nested`) whose sample rate was assumed.
+    assumed_rate: HashSet<usize>,
 }
 
 struct NestClip<'a> {
@@ -173,6 +175,7 @@ pub(super) fn document(
         nests: HashMap::new(),
         open: Vec::new(),
         picture_rated: HashSet::new(),
+        assumed_rate: HashSet::new(),
     };
     // Top-level compositions: those no other composition uses, among the ones tagged top-level
     // when any are. (Premiere Pro tags a nested sequence's composition top-level too; it is still
@@ -190,7 +193,7 @@ pub(super) fn document(
     let top = if unused.is_empty() { pool } else { unused };
     for c in top {
         r.open.extend(c.mob_id(pid::MOB_ID));
-        let comp = r.composition(c, None);
+        let (comp, _) = r.composition(c, None);
         r.open.clear();
         r.doc.compositions.push(comp);
     }
@@ -225,7 +228,8 @@ fn rate_of(o: &Obj, p: u16) -> Option<(i64, i64)> {
 }
 
 impl R<'_> {
-    fn composition(&mut self, c: &Obj, slot: Option<u32>) -> Composition {
+    /// The composition `c`, and whether its audio sample rate was found rather than assumed.
+    fn composition(&mut self, c: &Obj, slot: Option<u32>) -> (Composition, bool) {
         let name = c.string(pid::MOB_NAME).unwrap_or_else(|| "Sequence".into());
         let slots = c.objs(pid::SLOTS);
         let primary_clock = if self.deferred.is_some() {
@@ -360,7 +364,7 @@ impl R<'_> {
         } else if comp.tracks.iter().any(|t| t.kind == CKind::Sound) {
             self.report.info(format!("no audio sample rate found for \"{}\"; 48 kHz assumed", comp.name));
         }
-        comp
+        (comp, sample_rate > 0)
     }
 
     /// Items of a segment (a sequence or a single component).
@@ -543,10 +547,13 @@ impl R<'_> {
                     return CItem::Filler(len);
                 }
                 self.open.push(id);
-                let comp = self.composition(mob, selected_slot);
+                let (comp, rate_known) = self.composition(mob, selected_slot);
                 self.open.pop();
                 let i = self.doc.nested.len();
                 self.doc.nested.push(comp);
+                if !rate_known {
+                    self.assumed_rate.insert(i);
+                }
                 self.nests.insert(nest_key, i);
                 i
             }
@@ -595,6 +602,10 @@ impl R<'_> {
                 let i = self.doc.sources.len();
                 self.doc.sources.push(s);
                 self.sources.insert(skey, i);
+                // An assumed rate says nothing of the media, so it doesn't vote in `media_rate`.
+                if self.assumed_rate.contains(&index) {
+                    self.picture_rated.insert(i);
+                }
                 i
             }
         };
