@@ -140,7 +140,8 @@ impl Decoder {
         let replaced = self.epoch.objects.remove(&id).map_or(0, |o| o.pixels.len());
         self.epoch.pixels -= replaced;
         let count = usize::from(p.width) * usize::from(p.height);
-        if self.epoch.pixels + count > MAX_EPOCH_PIXELS {
+        // Saturating: 65535 × 65535 alone nearly fills a 32-bit `usize`.
+        if self.epoch.pixels.saturating_add(count) > MAX_EPOCH_PIXELS {
             warn(&mut self.track.warnings, || format!("object {id} was skipped: the epoch's objects hold more than {MAX_EPOCH_PIXELS} pixels"));
             return;
         }

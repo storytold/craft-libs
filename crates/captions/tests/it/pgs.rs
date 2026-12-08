@@ -313,6 +313,34 @@ fn display_sets_crop_clip_update_and_clear() {
 }
 
 #[test]
+fn an_object_past_the_epochs_pixels_is_skipped() {
+    let placed = |id| CompositionObject { object_id: id, window_id: 0, x: 0, y: 0, forced: false, crop: None };
+    let composition = Composition {
+        width: 1920,
+        height: 1080,
+        number: 0,
+        state: CompositionState::EpochStart,
+        palette_update: false,
+        palette_id: 0,
+        objects: vec![placed(1), placed(2)],
+    };
+    let mut stream = vec![
+        seg(1000, pcs(&composition).expect("pcs")),
+        seg(1000, wds(&[Window { id: 0, x: 0, y: 0, width: 1920, height: 1080 }]).expect("wds")),
+        seg(1000, pds(0, 0, &entries(&[(16, 128, 128, 0), (235, 128, 128, 255)])).expect("pds")),
+    ];
+    // 200,000 pixels held, then an object declared 65535 × 65535: together more than an epoch
+    // keeps, and more than a 32-bit count holds.
+    stream.extend(object_segments(1, 500, 400, &[1; 500 * 400]).into_iter().map(|d| seg(1000, d)));
+    stream.extend(ods(2, 0, u16::MAX, u16::MAX, &[0, 0]).expect("ods").into_iter().map(|d| seg(1000, d)));
+    stream.push(seg(1000, end()));
+    let track = decode_segments(&stream, None);
+    let shown: Vec<(u16, u16)> = track.cues.iter().flat_map(|c| &c.bitmaps).map(|b| (b.width, b.height)).collect();
+    assert_eq!(shown, [(500, 400)], "{:?}", track.warnings);
+    assert!(track.warnings.iter().any(|w| w.contains("epoch")), "skipped by the epoch's limit: {:?}", track.warnings);
+}
+
+#[test]
 fn hostile_sup_files_never_panic() {
     let subs = vec![subtitle(1000, Some(2000), 10, 10, 300, 20, 1), Subtitle { forced: true, ..subtitle(3000, None, 0, 0, 64, 64, 2) }];
     let mut segments = encode_subtitles(&subs, 720, 480).expect("encodes");
