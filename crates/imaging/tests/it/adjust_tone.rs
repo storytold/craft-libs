@@ -253,7 +253,6 @@ fn on_demand_fields_open_on_a_thumb_double_click_and_close_on_commit_escape_or_b
     let plot = fixture.by_label(words.histogram.as_str()).expect("the plot");
     fixture.click(&plot).settle();
     assert_eq!(named(&fixture, in_white), 0, "a click away from the fields closes them");
-
 }
 
 /// Outputs that keep their sides stop short of each other on the side each is on: an inverted pair stays inverted and
