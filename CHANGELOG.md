@@ -19,6 +19,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   leaves most coefficients without bits, so the wider band costs little more than its exponents.
 - The fast gain code is 0 instead of the basic encoder's 4 (§7.2.12), so a band masks more of itself and the bits
   go to the bands that stand above their neighbours. E-AC-3 sends the codes in each block (`frmfgaincode`).
+- Short blocks code the whole band, with the masking curve 24 dB lower above 14.7 kHz (delta bit allocation,
+  §6.2.2.6; E-AC-3 turns on `dbaflde` in syncframes with a short block). The second short transform starts at the
+  middle of the block at full window gain, so a steady sound has a step there that only the highest coefficients
+  carry; without them each onset left a click above 16 kHz at the middle of its block.
 
 ### craft-win32: displays and their colour profiles
 

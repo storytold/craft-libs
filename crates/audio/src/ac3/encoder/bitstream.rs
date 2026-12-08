@@ -174,24 +174,42 @@ fn frame_words(config: Config, index: u64) -> usize {
 }
 
 struct Channel {
+    /// A full-bandwidth channel (not the LFE).
+    full: bool,
     coefficients: Vec<[f32; 256]>,
     exponents: [[u8; 256]; 6],
     codes: [Vec<u8>; 6],
     strategies: [u8; 6],
-    end: usize,
+    /// The end of the coded coefficients in each block.
+    ends: [usize; 6],
 }
+
+/// The end mantissa of the widest channel bandwidth code (60).
+const FULL_BAND_END: usize = 73 + 3 * 60;
 
 /// The fast gain code of every channel (§7.2.12 gives 4 to a basic encoder). The smallest
 /// fast gain lets a band's own energy mask more of itself, which spends the bits on the bands that
 /// stand above their neighbours.
 const FAST_GAIN_CODE: usize = 0;
 
+/// Delta bit allocation of the full-bandwidth channels in a short block (§6.2.2.6): the masking
+/// curve 24 dB lower in bands 46 to 49 (above 14.7 kHz at 48 kHz). The second short transform starts
+/// at the middle of the block at full window gain, so a steady sound has a step at its start, and
+/// the highest coefficients carry it; without them the decoder rings at that sample. The first
+/// segment is empty and only moves the start past the 5-bit offset.
+const SHORT_BLOCK_DELTA: [(u8, u8, u8); 2] = [(31, 0, 0), (15, 4, 0)];
+
 fn channels(spectra: &[Vec<[f32; 256]>], nf: usize, bandwidth: usize, short: &[bool; 6]) -> Vec<Channel> {
     spectra
         .iter()
         .enumerate()
         .map(|(index, blocks)| {
-            let end = if index == nf { 7 } else { 73 + 3 * bandwidth };
+            // Short blocks code the whole band, for the step at the start of their second transform.
+            let ends: [usize; 6] = std::array::from_fn(|block| match (index == nf, short[block]) {
+                (true, _) => 7,
+                (false, true) => FULL_BAND_END,
+                (false, false) => 73 + 3 * bandwidth,
+            });
             let raw: Vec<[u8; 256]> = blocks
                 .iter()
                 .map(|block| {
@@ -204,6 +222,7 @@ fn channels(spectra: &[Vec<[f32; 256]>], nf: usize, bandwidth: usize, short: &[b
             let mut starts = vec![0];
             let mut start = 0;
             for block in 1..6 {
+                let end = ends[block];
                 let difference: u32 = (0..end).map(|bin| u32::from(raw[block][bin].abs_diff(raw[start][bin]))).sum();
                 if (index < nf && short[block] != short[block - 1]) || difference > end as u32 * 2 {
                     starts.push(block);
@@ -212,14 +231,16 @@ fn channels(spectra: &[Vec<[f32; 256]>], nf: usize, bandwidth: usize, short: &[b
             }
             starts.push(6);
             let mut channel = Channel {
+                full: index < nf,
                 coefficients: blocks.clone(),
                 exponents: [[24; 256]; 6],
                 codes: std::array::from_fn(|_| Vec::new()),
                 strategies: [0; 6],
-                end,
+                ends,
             };
             for range in starts.windows(2) {
                 let (first, last) = (range[0], range[1]);
+                let end = ends[first];
                 let strategy = if index == nf || last - first >= 4 {
                     1
                 } else if last - first >= 2 {
@@ -296,7 +317,7 @@ fn syncframe(
         let mut best = None;
         while low <= high {
             let snr = (low + high) / 2;
-            match serialize(config, acmod, lfe, stream_type, words, bandwidth, &channels, snr, blocks) {
+            match serialize(config, acmod, lfe, stream_type, words, &channels, snr, blocks) {
                 Some(frame) => {
                     best = Some(frame);
                     low = snr + 1;
@@ -323,7 +344,6 @@ fn serialize(
     lfe: bool,
     stream_type: u32,
     words: usize,
-    bandwidth: usize,
     channels: &[Channel],
     snr: u32,
     blocks: &Blocks,
@@ -332,7 +352,7 @@ fn serialize(
     let mut w = Writer::default();
     w.put(0x0b77, 16);
     if enhanced {
-        eac3_header(&mut w, config, acmod, lfe, stream_type, words, channels, snr);
+        eac3_header(&mut w, config, acmod, lfe, stream_type, words, channels, snr, blocks);
     } else {
         ac3_header(&mut w, config, acmod, lfe, words);
     }
@@ -346,11 +366,11 @@ fn serialize(
                     if snr != 0 {
                         let params = AllocParams {
                             start: 0,
-                            end: channel.end,
+                            end: channel.ends[block],
                             fgain: super::super::FASTGAIN[FAST_GAIN_CODE],
                             snroffset: (snr as i32 - 240) * 4,
                             leak: None,
-                            dba: None,
+                            dba: (channel.full && blocks.short[block]).then(|| SHORT_BLOCK_DELTA.to_vec()),
                         };
                         bit_allocation(&channel.exponents[block], &params, &globals, &mut bap);
                     }
@@ -364,7 +384,7 @@ fn serialize(
     let mut mantissas: Vec<Writer> = Vec::with_capacity(6);
     for block in 0..6 {
         let mut header = Writer::default();
-        block_header(&mut header, enhanced, acmod, lfe, stream_type, bandwidth, channels, snr, block, blocks);
+        block_header(&mut header, enhanced, acmod, lfe, stream_type, channels, snr, block, blocks);
         let mut mantissa = Writer::default();
         write_mantissas(&mut mantissa, channels, &baps[block], block);
         headers.push(header);
@@ -449,7 +469,6 @@ fn block_header(
     acmod: u8,
     lfe: bool,
     stream_type: u32,
-    bandwidth: usize,
     channels: &[Channel],
     snr: u32,
     block: usize,
@@ -501,7 +520,7 @@ fn block_header(
     }
     for channel in &channels[..nf] {
         if channel.strategies[block] != 0 {
-            w.put(bandwidth as u32, 6);
+            w.put(((channel.ends[block] - 73) / 3) as u32, 6);
         }
     }
     for (ch, channel) in channels.iter().enumerate() {
@@ -540,7 +559,7 @@ fn block_header(
                 w.put(FAST_GAIN_CODE as u32, 3);
             }
         }
-        w.flag(false); // delta allocation
+        delta_allocation(w, nf, block, blocks);
     } else {
         // fgaincode and the codes in every block (a block without them falls back to code 4)
         w.flag(true);
@@ -549,6 +568,33 @@ fn block_header(
         }
         if stream_type == 0 {
             w.flag(false); // convsnroffste
+        }
+        if blocks.short.contains(&true) {
+            delta_allocation(w, nf, block, blocks);
+        }
+    }
+}
+
+/// `deltbaie` and what follows: the delta of [`SHORT_BLOCK_DELTA`] where a short block starts, and
+/// none again where it ends.
+fn delta_allocation(w: &mut Writer, nf: usize, block: usize, blocks: &Blocks) {
+    let short = blocks.short[block];
+    let changed = if block == 0 { short } else { short != blocks.short[block - 1] };
+    w.flag(changed);
+    if !changed {
+        return;
+    }
+    for _ in 0..nf {
+        w.put(if short { 1 } else { 2 }, 2); // deltbae: new segments, or none
+    }
+    if short {
+        for _ in 0..nf {
+            w.put((SHORT_BLOCK_DELTA.len() - 1) as u32, 3);
+            for &(offset, length, delta) in &SHORT_BLOCK_DELTA {
+                w.put(u32::from(offset), 5);
+                w.put(u32::from(length), 4);
+                w.put(u32::from(delta), 3);
+            }
         }
     }
 }
@@ -582,7 +628,17 @@ fn ac3_header(w: &mut Writer, config: Config, acmod: u8, lfe: bool, words: usize
 }
 
 #[allow(clippy::too_many_arguments)]
-fn eac3_header(w: &mut Writer, config: Config, acmod: u8, lfe: bool, stream_type: u32, words: usize, channels: &[Channel], snr: u32) {
+fn eac3_header(
+    w: &mut Writer,
+    config: Config,
+    acmod: u8,
+    lfe: bool,
+    stream_type: u32,
+    words: usize,
+    channels: &[Channel],
+    snr: u32,
+    blocks: &Blocks,
+) {
     let nf = super::super::NFCHANS[acmod as usize];
     w.put(stream_type, 2);
     w.put(0, 3);
@@ -616,7 +672,8 @@ fn eac3_header(w: &mut Writer, config: Config, acmod: u8, lfe: bool, stream_type
     w.flag(true); // transproce, blkswe, dithflage
     w.flag(false); // bamode
     w.flag(true); // frmfgaincode
-    w.put(0, 3); // dbaflde, skipflde, spxattene
+    w.flag(blocks.short.contains(&true)); // dbaflde
+    w.put(0, 2); // skipflde, spxattene
     if acmod > 1 {
         w.flag(false);
         for _ in 1..6 {
@@ -648,7 +705,8 @@ fn write_mantissas(w: &mut Writer, channels: &[Channel], baps: &[[u8; 256]], blo
         .iter()
         .zip(baps)
         .flat_map(|(channel, bap)| {
-            (0..channel.end).map(move |bin| (bap[bin], channel.coefficients[block][bin] * 2f32.powi(i32::from(channel.exponents[block][bin]))))
+            (0..channel.ends[block])
+                .map(move |bin| (bap[bin], channel.coefficients[block][bin] * 2f32.powi(i32::from(channel.exponents[block][bin]))))
         })
         .collect();
     let mut grouped = vec![None; values.len()];

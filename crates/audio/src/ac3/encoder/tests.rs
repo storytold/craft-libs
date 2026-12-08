@@ -347,44 +347,69 @@ fn zero_bit_bands_come_back_as_noise_not_silence() -> Result<(), Box<dyn std::er
     };
     let input = [noise(), noise()];
     let cfg = Config { codec: Codec::Ac3, sample_rate: 48_000, bitrate_kbps: 192, mode: CodingMode::Stereo, lfe: false };
-    let mut encoder = Encoder::new(cfg)?;
-    let mut packets = encoder.push(&input.iter().map(Vec::as_slice).collect::<Vec<_>>())?;
-    packets.extend(encoder.finish()?.packets);
-    let mut decoder = super::super::Decoder::new();
-    let mut decoded = Vec::new();
-    for packet in packets {
-        decoded.extend(decoder.decode(&packet.data)?.channels.remove(0));
-    }
-    // Energy above 16 kHz: an eighth-order Butterworth high-pass as four biquads.
-    let high = |signal: &[f32]| -> f64 {
-        let omega = std::f64::consts::TAU * 16_000.0 / 48_000.0;
-        let mut sections: Vec<([f64; 3], [f64; 2], [f64; 2])> =
-            [0.509_795_579_104_159, 0.601_344_886_935_045, 0.899_976_223_136_415_6, 2.562_915_447_741_505]
-                .iter()
-                .map(|q| {
-                    let alpha = omega.sin() / (2.0 * q);
-                    let a0 = 1.0 + alpha;
-                    let b0 = (1.0 + omega.cos()) * 0.5 / a0;
-                    ([b0, -2.0 * b0, b0], [-2.0 * omega.cos() / a0, (1.0 - alpha) / a0], [0.0; 2])
-                })
-                .collect();
-        signal
-            .iter()
-            .enumerate()
-            .map(|(n, &x)| {
-                let mut v = f64::from(x);
-                for (b, a, z) in &mut sections {
-                    let out = b[0] * v + z[0];
-                    z[0] = b[1] * v - a[0] * out + z[1];
-                    z[1] = b[2] * v - a[1] * out;
-                    v = out;
-                }
-                if (4096..44_000).contains(&n) { v * v } else { 0.0 }
-            })
-            .sum()
-    };
-    let ratio = 10.0 * (high(&decoded[256..]) / high(&input[0])).log10();
+    let decoded = round_trip(cfg, &input)?;
+    let ratio = 10.0 * (energy_above_16k(&decoded[0][256..], 4096..44_000) / energy_above_16k(&input[0], 4096..44_000)).log10();
     assert!((-4.5..1.5).contains(&ratio), "energy above 16 kHz changed by {ratio:.1} dB");
+    Ok(())
+}
+
+/// Energy above 16 kHz (48 kHz sampling) within `range`: an eighth-order Butterworth high-pass as
+/// four biquads.
+fn energy_above_16k(signal: &[f32], range: std::ops::Range<usize>) -> f64 {
+    let omega = std::f64::consts::TAU * 16_000.0 / 48_000.0;
+    let mut sections: Vec<([f64; 3], [f64; 2], [f64; 2])> =
+        [0.509_795_579_104_159, 0.601_344_886_935_045, 0.899_976_223_136_415_6, 2.562_915_447_741_505]
+            .iter()
+            .map(|q| {
+                let alpha = omega.sin() / (2.0 * q);
+                let a0 = 1.0 + alpha;
+                let b0 = (1.0 + omega.cos()) * 0.5 / a0;
+                ([b0, -2.0 * b0, b0], [-2.0 * omega.cos() / a0, (1.0 - alpha) / a0], [0.0; 2])
+            })
+            .collect();
+    signal
+        .iter()
+        .enumerate()
+        .map(|(n, &x)| {
+            let mut v = f64::from(x);
+            for (b, a, z) in &mut sections {
+                let out = b[0] * v + z[0];
+                z[0] = b[1] * v - a[0] * out + z[1];
+                z[1] = b[2] * v - a[1] * out;
+                v = out;
+            }
+            if range.contains(&n) { v * v } else { 0.0 }
+        })
+        .sum()
+}
+
+#[test]
+fn short_blocks_keep_the_step_at_their_middle() -> Result<(), Box<dyn std::error::Error>> {
+    // A steady low tone with bursts of a high one (attack over 32 samples, nothing above 11 kHz):
+    // each burst onset switches its block to short transforms, whose second transform starts
+    // mid-block at full window gain. The tone's step there is carried by the highest
+    // coefficients; dropped, it comes back as a click of energy above 16 kHz.
+    let input: Vec<f32> = (0..48_000)
+        .map(|n| {
+            let t = n as f32 / 48_000.0;
+            let since = (n + 4_723) % 4_800;
+            let attack = if since < 32 { 0.5 - 0.5 * (std::f32::consts::PI * since as f32 / 32.0).cos() } else { 1.0 };
+            let burst =
+                if since < 2_048 { (std::f32::consts::TAU * 9_000.0 * t).sin() * 0.2 * attack * (-(since as f32) / 300.0).exp() } else { 0.0 };
+            (std::f32::consts::TAU * 440.0 * t).sin() * 0.5 + burst
+        })
+        .collect();
+    let signal: f64 = (4_096..44_000).map(|n| f64::from(input[n]).powi(2)).sum();
+    for (mode, bitrate) in [(CodingMode::Mono, 96), (CodingMode::Stereo, 192)] {
+        for codec in [Codec::Ac3, Codec::Eac3] {
+            let cfg = Config { codec, sample_rate: 48_000, bitrate_kbps: bitrate, mode, lfe: false };
+            let decoded = round_trip(cfg, &vec![input.clone(); cfg.mode.channels()])?;
+            let error: Vec<f32> = input.iter().zip(&decoded[0][256..]).map(|(a, b)| b - a).collect();
+            let ratio = 10.0 * (energy_above_16k(&error, 4_096..44_000) / signal).log10();
+            // about -49 dB with the step dropped, -59 dB with it coded
+            assert!(ratio < -55.0, "{codec:?} {mode:?} {bitrate} kbit/s: error above 16 kHz {ratio:.1} dB below the signal");
+        }
+    }
     Ok(())
 }
 
