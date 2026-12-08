@@ -500,7 +500,7 @@ fn uses_craft_jpeg(bytes: &[u8]) -> bool {
     }
 }
 
-fn craft_jpeg_error(e: craft_jpeg::Error) -> CodecError {
+pub(crate) fn craft_jpeg_error(e: craft_jpeg::Error) -> CodecError {
     match e {
         craft_jpeg::Error::Malformed(m) => err(m),
         craft_jpeg::Error::Unsupported(m) => CodecError::unsupported(F, m),
@@ -528,7 +528,12 @@ fn decode_craft_jpeg(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>,
     lim.max_pixels = limits.max_pixels;
     lim.max_alloc = limits.max_alloc;
     let d = craft_jpeg::decode(bytes, &lim, adobe_transform).map_err(craft_jpeg_error)?;
-    let layout = match d.components {
+    Ok((craft_image(d.width, d.height, d.components, d.samples, adobe_marker)?, d.damaged))
+}
+
+/// craft-jpeg's samples as an [`Image`]: gray, RGB or CMYK by `components`.
+pub(crate) fn craft_image(width: u32, height: u32, components: u8, samples: craft_jpeg::Samples, adobe_marker: bool) -> Result<Image, CodecError> {
+    let layout = match components {
         1 => ChannelLayout::Gray,
         3 => ChannelLayout::Rgb,
         4 => ChannelLayout::Cmyk,
@@ -538,17 +543,16 @@ fn decode_craft_jpeg(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>,
     // regardless of whether the file actually has an Adobe marker. Unmarked four-component
     // streams are also found with direct ink samples, so restore those when using this backend.
     let restore_unmarked_cmyk = !adobe_marker && matches!(layout, ChannelLayout::Cmyk);
-    let img = match d.samples {
+    match samples {
         craft_jpeg::Samples::U8(mut px) => {
             undo_craft_cmyk_inversion_u8(&mut px, restore_unmarked_cmyk);
-            Image::from_raw(d.width, d.height, layout, SampleType::U8, px)?
+            Image::from_raw(width, height, layout, SampleType::U8, px)
         }
         craft_jpeg::Samples::U16(mut px) => {
             undo_craft_cmyk_inversion_u16(&mut px, restore_unmarked_cmyk);
-            Image::from_u16(d.width, d.height, layout, &px)?
+            Image::from_u16(width, height, layout, &px)
         }
-    };
-    Ok((img, d.damaged))
+    }
 }
 
 /// Most pixels one byte of a JPEG may account for. Every 8×8 block of a frame needs at least a
@@ -556,14 +560,13 @@ fn decode_craft_jpeg(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>,
 /// truncated or not, are far above this.
 const MAX_PIXELS_PER_BYTE: u64 = 2048;
 
-/// Decode with craft-jpeg: the files [`uses_craft_jpeg`] routes away from `zune-jpeg`, and the
-/// ones `zune-jpeg` panics on.
-fn decode_whole(bytes: &[u8], limits: &Limits, meta: JpegMeta, end: DataEnd, scan_bytes: u64) -> Result<Image, CodecError> {
-    // craft-jpeg sizes its buffers from the frame header before it reads a scan.
+/// Refuses scan data craft-jpeg shouldn't be given, since it sizes its buffers from the frame
+/// header before it reads a scan: none at all, or a truncated scan too short for its `frame`.
+fn check_scan(end: DataEnd, scan_bytes: u64, frame: Option<(u32, u32)>) -> Result<(), CodecError> {
     if scan_bytes == 0 {
         return Err(err("the file has no scan data"));
     }
-    if let Some((w, h, _)) = meta.frame
+    if let Some((w, h)) = frame
         && end == DataEnd::Truncated
         // Only truncated scans: arithmetic coding (SOF9–SOF11) can spend well under a bit on
         // a flat block, so a complete scan may be shorter than this bound.
@@ -571,6 +574,21 @@ fn decode_whole(bytes: &[u8], limits: &Limits, meta: JpegMeta, end: DataEnd, sca
     {
         return Err(err("the truncated scan is too short for the frame it declares"));
     }
+    Ok(())
+}
+
+/// [`check_scan`] for JPEG `bytes` with a `w` × `h` frame, as the whole decoder checks it; then
+/// whether the file ends before its end-of-image marker, which the whole decoder warns of.
+pub(crate) fn check_scan_data(bytes: &[u8], w: u32, h: u32) -> Result<bool, CodecError> {
+    let (end, scan_bytes) = data_end(bytes);
+    check_scan(end, scan_bytes, Some((w, h)))?;
+    Ok(end == DataEnd::Truncated)
+}
+
+/// Decode with craft-jpeg: the files [`uses_craft_jpeg`] routes away from `zune-jpeg`, and the
+/// ones `zune-jpeg` panics on.
+fn decode_whole(bytes: &[u8], limits: &Limits, meta: JpegMeta, end: DataEnd, scan_bytes: u64) -> Result<Image, CodecError> {
+    check_scan(end, scan_bytes, meta.frame.map(|(w, h, _)| (w, h)))?;
     let (mut img, damaged) = decode_craft_jpeg(bytes, limits, meta.adobe_transform, meta.adobe_marker)?;
     img.icc = meta.icc;
     img.meta = Metadata { exif: meta.exif, xmp: meta.xmp, dpi: meta.dpi, photoshop_resources: meta.photoshop, ..Default::default() };
@@ -782,6 +800,14 @@ impl<'a> JpegBands<'a> {
     /// every worker (see [`RUN`]).
     fn bands_per_group(&self) -> usize {
         (self.group_bytes / self.bands.band_bytes().max(1)).max(workers().saturating_mul(self.run)).max(1)
+    }
+
+    /// The most bytes of rows one group hands over: a group's worth of bands, or the whole image
+    /// when that is smaller.
+    pub(crate) fn largest_group_bytes(&self) -> u64 {
+        let group = (self.bands_per_group() * self.bands.band_bytes()) as u64;
+        let (w, h) = self.dimensions();
+        group.min(u64::from(w).saturating_mul(u64::from(h)).saturating_mul(self.layout.channels() as u64))
     }
 
     /// What decoding holds beside the caller's storage: two of the largest groups (one being
@@ -1546,6 +1572,38 @@ mod tests {
                 })
                 .unwrap();
             assert!(got == want, "run {run} group {group}");
+        }
+    }
+
+    /// No group handed over is larger than `largest_group_bytes`, which is no larger than the
+    /// image: the reduction charges a group's conversion with it. With groups of one band up to
+    /// more than the image, without and with a restart interval at every line of MCUs.
+    #[test]
+    fn no_group_is_larger_than_the_largest_group_bytes() {
+        let (w, h) = (97u16, 203u16);
+        let px: Vec<u8> = (0..usize::from(w) * usize::from(h) * 3).map(|i| ((i * 37) % 251) as u8).collect();
+        let image = u64::from(w) * u64::from(h) * 3;
+        for restart in [0u16, 7] {
+            let mut bytes = Vec::new();
+            let mut enc = jpeg_encoder::Encoder::new(&mut bytes, 90);
+            enc.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_2_0);
+            if restart > 0 {
+                enc.set_restart_interval(restart);
+            }
+            enc.encode(&px, w, h, jpeg_encoder::ColorType::Rgb).unwrap();
+            for group_bands in [1usize, 3, 6, 1 << 20] {
+                let mut bands = JpegBands::open(&bytes, &Limits::default()).unwrap().expect("bands");
+                (bands.group_bytes, bands.run) = (group_bands.saturating_mul(bands.bands.band_bytes()), 0);
+                let largest = bands.largest_group_bytes();
+                assert!(largest <= image, "restart {restart} group {group_bands}: {largest} > {image}");
+                bands
+                    .decode(|_, img: &Image| -> Result<(), CodecError> {
+                        let got = img.data().len() as u64;
+                        assert!(got <= largest, "restart {restart} group {group_bands}: a {got}-byte group past {largest}");
+                        Ok(())
+                    })
+                    .unwrap();
+            }
         }
     }
 

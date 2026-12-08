@@ -182,6 +182,12 @@ impl<'a> TiffBands<'a> {
         self.p.lay.out
     }
 
+    /// Decodes groups of at most `max` bytes (at least one strip or row of tiles), below the
+    /// `max_alloc` the page was opened with: for a caller that holds other buffers beside them.
+    pub fn cap_group_bytes(&mut self, max: u64) {
+        self.cap = self.cap.min(max);
+    }
+
     /// Bands decoded at once: about [`GROUP_BYTES`], at least one per worker, at most `max_alloc`.
     fn bands_per_group(&self) -> Result<usize, CodecError> {
         let band = self.p.band_bytes()?.max(1);

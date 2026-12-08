@@ -4,6 +4,27 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-image-codecs: decoding a picture straight to a smaller size
+
+- New `reduce::decode_reduced(bytes, width, height, &DecodeOptions)` decodes a raster picture
+  straight to `width` × `height`, averaging each band of source rows into the output as it is
+  read, so the whole decoded picture is never held. A picture too large to decode whole within
+  `Limits::max_alloc` can still be reduced within it: the output, one band and the decoder's own
+  state are charged against the limit before they are allocated.
+- Routes: non-interlaced PNG (`decode_png_rows`), sequential 8-bit upright JPEG (`JpegBands`),
+  TIFF without extra samples (`TiffBands`), and any other JPEG at 1/2, 1/4 or 1/8 through
+  `craft_jpeg::decode_reduced`, then averaged to the exact size. Transparency is averaged
+  premultiplied, grey stays grey, and a JPEG turned by its EXIF orientation comes out upright
+  unless `keep_orientation` is set. `Ok(None)` means there is no route, for the caller to decode
+  the picture whole; `Reduced::route` says which route was taken.
+- The reduced picture keeps the source's ICC profile only when it stays grey or RGB, a PNG's
+  `cICP`, and the decoder's warnings (a cut file is `DecodeWarning::Truncated`). It is checked
+  against `opts.limits` once turned upright, and the copy turning makes is charged up front.
+- New `TiffBands::cap_group_bytes(max)` decodes smaller groups than the page's `max_alloc`, for
+  a caller holding other buffers beside them.
+- From storytold/wordcraft, where it was written for Reduce Picture Size; WordCraft drops its
+  copy when it moves to this rev.
+
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,
