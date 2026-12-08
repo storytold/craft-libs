@@ -228,7 +228,8 @@ pub(crate) struct Record {
     /// now; the facts the root's input lists for it can be passes older (wordcraft#8838), so a known place taken from a
     /// maximized window is never read as a normal window that moved.
     known_held: bool,
-    /// The place the window's own pass last saw.
+    /// The place the window's own pass last saw. Where the platform tells no window position (Wayland) its corner is
+    /// the origin and its size is the pass's content rect's.
     seen: Option<Rect>,
     /// The smallest inner size its caller asks for, as the window's builder carries it.
     min_size: Option<Vec2>,

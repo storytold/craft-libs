@@ -42,8 +42,7 @@ pub(super) fn record_placement(ctx: &Context, viewport: ViewportId, key: &str, f
     let Some(zoom) = settled_zoom(ctx) else { return };
     let mut facts = *facts;
     if facts.inner.is_none() {
-        let content = ctx.input(|input| input.content_rect());
-        facts.inner = Some(content).filter(|rect| rect.is_finite() && rect.width() > 0.0 && rect.height() > 0.0);
+        facts.inner = content_room(ctx);
         facts.outer = None;
     }
     let Some(inner) = facts.inner else { return };
@@ -59,6 +58,12 @@ pub(super) fn record_placement(ctx: &Context, viewport: ViewportId, key: &str, f
         next.zoom = zoom;
         save_placement(ctx, key, &next);
     }
+}
+
+/// The running pass's content rect, when the window gave it room: what a window that reports no rect (Wayland) is
+/// known by.
+pub(super) fn content_room(ctx: &Context) -> Option<Rect> {
+    Some(ctx.input(|input| input.content_rect())).filter(|rect| rect.is_finite() && rect.width() > 0.0 && rect.height() > 0.0)
 }
 
 /// `previous` (or a new record) updated to where the window with `facts` is: its scale, its state, its size and

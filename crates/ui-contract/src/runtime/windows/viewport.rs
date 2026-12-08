@@ -2,7 +2,7 @@
 
 use super::host::monitors;
 use super::native::{WindowAction, act, keep_borderless, route_hit_test};
-use super::placement::{record_placement, saved_placement};
+use super::placement::{content_room, record_placement, saved_placement};
 use super::shell::{app_id, base_shell, os_of, refresh, shell_of};
 use super::spec::{WindowLevel, WindowSpec, frame_of_spec};
 use super::{Record, refuse_close_under_modal, shared};
@@ -466,8 +466,9 @@ pub(crate) fn take_close_request(ctx: &Context, id: Id) -> bool {
     })
 }
 
-/// Whether container `id` shows in an OS window that has not reported its place yet: its body lays out in room the OS
-/// has not given, so what it takes there is no size of its content.
+/// Whether container `id` shows in an OS window that has not opened yet (no reported place, or on a platform that
+/// tells no window position, no content rect): its body lays out in room the OS has not given, so what it takes there
+/// is no size of its content.
 pub(crate) fn unplaced(ctx: &Context, id: Id, spec: Option<&super::WindowSpec>) -> bool {
     super::mount_window(ctx, id, spec)
         && PerViewport::<Record>::with(ctx, viewports::viewport_id(id), |record| record.kind.is_some() && record.seen.is_none())
@@ -493,8 +494,11 @@ fn place_of(facts: &viewports::Facts) -> Option<Rect> {
 
 /// In the window's own pass: a place the window reports that differs from the one it reported before is its known
 /// place, as its caller reads it in this pass, and whether it is minimized, maximized or full screen is noted with it.
+/// On a platform that tells no window position (Wayland) the place is the pass's content rect at the origin: its size
+/// is known, and its corner is never sent ([`keep_placed`]).
 fn note_seen(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
-    let Some(place) = place_of(facts) else { return };
+    let positionless = || (!base_shell(ctx).window_positions()).then(|| content_room(ctx)).flatten();
+    let Some(place) = place_of(facts).or_else(|| positionless().map(|room| Rect::from_min_size(Pos2::ZERO, room.size()))) else { return };
     PerViewport::<Record>::with(ctx, viewport, |record| {
         record.known_held = facts.minimized || facts.maximized || facts.fullscreen;
         if record.seen != Some(place) {
@@ -516,6 +520,8 @@ fn keep_placed(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Opt
         (record.known, state || record.known_held || record.moved_pointer.is_some())
     });
     let Some(known) = known.filter(|_| !held) else { return };
+    // Where the platform tells no window position, the known corner is no position, and none is sent.
+    let pos = pos.filter(|_| base_shell(ctx).window_positions());
     if let Some(pos) = pos.filter(|pos| differs(ctx, viewport, *pos - known.min)) {
         act(ctx, viewport, WindowAction::SetOuterPosition(pos));
     }
