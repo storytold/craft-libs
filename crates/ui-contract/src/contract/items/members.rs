@@ -71,6 +71,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
                 sense: prep.sense,
                 parts: prep.decls.parts(),
                 enabled: *on,
+                canvas_control: false,
             })
             .collect();
         let sensed = sensing::sense_members(ui, ArenaId::new(id), &specs);

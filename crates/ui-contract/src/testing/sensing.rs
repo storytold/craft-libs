@@ -296,8 +296,11 @@ fn show_members(ui: &mut Ui, arena: ArenaId, root: &ProbeRoot, ctx: &Context) ->
             }
             let decls = member_decls(&member.parts);
             let id = id_of(member.name);
-            let result =
-                sensing::sense_member(ui, arena, MemberSpec { id, rect: member.rect, sense: member.sense, parts: &decls, enabled: root.enabled });
+            let result = sensing::sense_member(
+                ui,
+                arena,
+                MemberSpec { id, rect: member.rect, sense: member.sense, parts: &decls, enabled: root.enabled, canvas_control: false },
+            );
             request_cursor(ctx, &decls, &result.parts);
             SenseReport {
                 id,

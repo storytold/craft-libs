@@ -853,11 +853,17 @@ fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, ke
 }
 
 /// Step 8: the sense of a root, a member of an arena, or a component with nothing to sense.
-fn sense_root(ui: &Ui, member: Option<crate::runtime::env::ArenaId>, spec: RootSpec<'_>, owns_arena: bool) -> sensing::RootResult {
+fn sense_root(
+    ui: &Ui,
+    member: Option<crate::runtime::env::ArenaId>,
+    spec: RootSpec<'_>,
+    owns_arena: bool,
+    canvas_control: bool,
+) -> sensing::RootResult {
     match member {
         Some(arena) => {
             let RootSpec { id, rect, own_sense, own, enabled } = spec;
-            let sensed = sensing::sense_member(ui, arena, MemberSpec { id, rect, sense: own_sense, parts: own, enabled });
+            let sensed = sensing::sense_member(ui, arena, MemberSpec { id, rect, sense: own_sense, parts: own, enabled, canvas_control });
             sensing::RootResult {
                 response: sensed.response,
                 parts: sensed.parts,
@@ -1156,7 +1162,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
             sense: Sense::empty(),
         }
     } else {
-        sense_root(ui, member, RootSpec { id, rect: hit, own_sense: own, own: decls, enabled }, arena)
+        sense_root(ui, member, RootSpec { id, rect: hit, own_sense: own, own: decls, enabled }, arena, facts.canvas_control)
     };
     let sensing::RootResult { mut response, parts: results, press, activation, activated_member, sense: root_sense } = sensed;
     if label.is_some() {

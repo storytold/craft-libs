@@ -1,17 +1,19 @@
 //! A press on the canvas background focuses the canvas, also while a control in its body holds the framework's focus:
-//! a tool's claimed chords then reach the tool. A press that dismisses an asking popover is not the tool's.
+//! a tool's claimed chords then reach the tool. A press that dismisses an asking popover is not the tool's, nor a canvas
+//! control's.
 
 use craft_behavior::CancelReason;
+use craft_behavior::kurbo::Rect as DocRect;
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_ui::buttons::Button;
-use craft_ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft_ui::canvas::{CanvasTool, CanvasWords, CropOverlay, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::contract::overlay::{Dismiss, Outside};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::popover::Popover;
 use craft_ui::primitives::Draw;
 use craft_ui::testing::{ToolFixture, trial};
 use egui::{Key, Modifiers, vec2};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A tool that claims plain Enter and takes every key it is offered.
@@ -101,6 +103,45 @@ fn a_press_that_dismisses_an_asking_popover_is_not_a_tool_press() {
     canvas.fixture().idle(10);
     canvas.fixture().click_at(background).settle();
     assert_eq!(canvas.tool().presses, 1, "with the popover closed, a press reaches the tool");
+}
+
+/// Guards a press that closes a colour popover dragging a canvas control's handle (a projection gizmo sliding): while a
+/// popover that asks its owner about outside presses is open, a drag that starts on a handle of a control in the
+/// canvas's body only closes it; with the popover closed, the next drag moves the handle.
+#[trial]
+fn a_press_that_dismisses_an_asking_popover_does_not_drag_a_canvas_control() {
+    let open = Rc::new(Cell::new(false));
+    let crop = Rc::new(RefCell::new(craft_behavior::geometry::CropBox::upright(DocRect::new(140.0, 160.0, 240.0, 240.0))));
+    let (shown, cropped) = (Rc::clone(&open), Rc::clone(&crop));
+    let mut canvas = ToolFixture::with_body("Document", PressCounter::default(), move |ui, body| {
+        let opener = Button::new("Colour").show(ui);
+        let mut is_open = shown.get();
+        let out = Popover::new("Colour picker", Bind::bound(&mut is_open)).opened_by(&opener).dismiss(Dismiss::new().outside(Outside::Ask)).show(
+            ui,
+            |ui, _| {
+                let _ = Button::new("Swatch").show(ui);
+            },
+        );
+        shown.set(is_open && !out.pressed_outside);
+        let _ = CropOverlay::new("Crop", Bind::bound(&mut *cropped.borrow_mut())).show_at(ui, body.rect);
+    });
+    canvas.fixture().settle();
+    open.set(true);
+    canvas.fixture().idle(4);
+    let words = CanvasWords::default();
+    let corner = canvas.fixture().by_label(words.crop_top_left.as_str()).expect("the crop shows its corners").rect.center();
+    let start = crop.borrow().rect;
+
+    canvas.drag_from(corner, vec2(20.0, 12.0));
+    canvas.fixture().settle();
+    assert!(!open.get(), "the owner closed the popover on the press");
+    assert_eq!(crop.borrow().rect, start, "the press that closed it dragged no handle");
+    assert_eq!(canvas.tool().presses, 0, "nor reached the tool");
+
+    canvas.fixture().idle(10);
+    canvas.drag_from(corner, vec2(20.0, 12.0));
+    canvas.fixture().settle();
+    assert_ne!(crop.borrow().rect, start, "with the popover closed, a drag moves the handle");
 }
 
 #[trial]

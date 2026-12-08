@@ -13,6 +13,7 @@ use crate::runtime::egui::response::{self, MemberView, PressView};
 use crate::runtime::env::ArenaId;
 use crate::runtime::frame::PerViewport;
 use crate::runtime::memory::{MemoryStage, sub};
+use crate::runtime::overlay;
 use crate::runtime::pointer;
 use crate::runtime::pointer::PassPointer;
 use crate::runtime::{pass_state, replay};
@@ -192,12 +193,15 @@ pub(crate) struct MemberDecl {
     /// The stack position of the member's `over` parts: just above the member until its body has run, then above
     /// every member its body showed (`place_over_widgets`).
     pub over_at: u32,
+    /// The member is a canvas control: like a canvas tool, it takes no primary press beside a layer that asks its
+    /// owner about such presses (`overlay::press_beside_asking`).
+    pub canvas_control: bool,
 }
 
 impl MemberDecl {
-    /// A member `id` over `rect` sensing `sense`, with `parts`.
-    pub(crate) fn new(id: Id, rect: Rect, sense: Sense, parts: &[PartDecl], enabled: bool) -> Self {
-        MemberDecl { id, rect, sense, parts: parts.iter().cloned().collect(), enabled, local: false, over_at: 0 }
+    /// A member `id` over `rect` sensing `sense`, with `parts`; `canvas_control` when it is one.
+    pub(crate) fn new(id: Id, rect: Rect, sense: Sense, parts: &[PartDecl], enabled: bool, canvas_control: bool) -> Self {
+        MemberDecl { id, rect, sense, parts: parts.iter().cloned().collect(), enabled, local: false, over_at: 0, canvas_control }
     }
 }
 
@@ -1104,6 +1108,8 @@ pub(crate) struct MemberSpec<'a> {
     pub sense: Sense,
     pub parts: &'a [PartDecl],
     pub enabled: bool,
+    /// The member is a canvas control (`Component::CANVAS_CONTROL`).
+    pub canvas_control: bool,
 }
 
 pub(crate) struct MemberResult {
@@ -1137,7 +1143,7 @@ pub(crate) fn sense_members(ui: &Ui, arena: ArenaId, specs: &[MemberSpec<'_>]) -
     let outcome = with_arena(ctx, arena, pass_nr, |state| {
         rotate(state, pass_nr);
         for spec in specs {
-            let decl = MemberDecl::new(spec.id, spec.rect, spec.sense, spec.parts, spec.enabled);
+            let decl = MemberDecl::new(spec.id, spec.rect, spec.sense, spec.parts, spec.enabled, spec.canvas_control);
             if recording {
                 recorded.push(decl.clone());
             }
@@ -1273,6 +1279,12 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
             // window's edge): a root under a raw egui one keeps its click there, but a drag is that widget's.
             let drag_elsewhere = targets.click.is_none() && targets.drag.is_some_and(|id| pointer::foreign_target(ctx, id));
             let won = root.and_then(|own| winners.hit_of(own)).map(Hit::from);
+            // A primary press beside a layer that asks its owner about such presses (a colour popover) is that layer's
+            // dismissal: a canvas control does not take it, as the canvas's tool does not (`ToolHost`).
+            let control = |owner: Id| state.previous.iter().chain(&state.members).any(|member| member.id == owner && member.canvas_control);
+            if button == PointerButton::Primary && won.is_some_and(|hit| control(hit.owner)) && overlay::press_beside_asking(ctx) {
+                return None;
+            }
             // The kinds of press another root won are not this one's.
             let lost = (Sense::CLICK | Sense::DRAG).difference(won_kinds);
             // A click that another root's shape took and passes its drag on (L-19) leaves this root only the drag: a
