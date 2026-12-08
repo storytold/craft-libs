@@ -207,8 +207,7 @@ impl Thumb {
         }
     }
 
-    /// A double click or Enter on this thumb reports [`ThumbRowOutput::opened`] instead of the reset; Cmd/Ctrl+Backspace
-    /// still resets.
+    /// A double click or Enter on this thumb reports [`ThumbRowOutput::opened`] instead of the reset.
     #[must_use]
     pub fn opens(mut self) -> Self {
         self.opens = true;

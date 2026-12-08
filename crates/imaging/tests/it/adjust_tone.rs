@@ -196,7 +196,7 @@ fn focus_in_field(fixture: &Fixture, label: &str) -> bool {
 
 /// With the fields on demand, a double click on a thumb or Enter on a focused one opens the five fields with the focus
 /// in that thumb's field. Enter commits and closes them, Escape drops the draft and closes them, and the focus leaving
-/// them closes them. The double click no longer resets the thumb; Cmd/Ctrl+Backspace on it still does. Every frame runs
+/// them closes them. The double click no longer resets the thumb (the Reset button does, as in production). Every frame runs
 /// a second pass, which has no input of its own: it opens and closes nothing a second time.
 #[trial]
 fn on_demand_fields_open_on_a_thumb_double_click_and_close_on_commit_escape_or_blur() {
@@ -254,11 +254,6 @@ fn on_demand_fields_open_on_a_thumb_double_click_and_close_on_commit_escape_or_b
     fixture.click(&plot).settle();
     assert_eq!(named(&fixture, in_white), 0, "a click away from the fields closes them");
 
-    // The reset key still resets a thumb that opens.
-    let black = thumb(&fixture, in_black);
-    fixture.access(AccessActionKind::Focus, &black).key(Key::Backspace, Modifiers::COMMAND).settle();
-    assert_eq!(state.borrow().in_black, Levels::identity(0.0..=255.0).in_black, "Cmd/Ctrl+Backspace resets the thumb to its default");
-    assert_eq!(named(&fixture, in_black), 0, "the reset key opens nothing");
 }
 
 /// Outputs that keep their sides stop short of each other on the side each is on: an inverted pair stays inverted and

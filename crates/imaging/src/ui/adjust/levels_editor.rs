@@ -278,13 +278,13 @@ impl Outcome for LevelsEditorOutput {
 ///   thumb stops the same gap short of the other on the side it is on, so an inverted pair stays inverted and an
 ///   upright one upright, dragged or typed.
 /// - Each thumb is a Tab stop. A press grabs a thumb where it is, a press off the thumbs moves the
-///   nearest one there. A double click or Cmd/Ctrl+Backspace sets a thumb's default; Esc cancels a
+///   nearest one there. A double click sets a thumb's default; Esc cancels a
 ///   drag.
 /// - Each field shows its thumb's value and takes values within the thumb's bounds. With
 ///   [`LevelsFields::OnDemand`] the field rows print each thumb's value under it instead; a double click or Enter on
 ///   a thumb opens the five fields with the focus in that thumb's field (the pass after: the open state is the
 ///   editor's memory), and Enter, Escape or the focus leaving all five closes them. There a double click opens rather
-///   than resets; Cmd/Ctrl+Backspace still resets.
+///   than resets (the Reset button resets, as in production).
 /// - [`guides`](Self::guides) hands the plot its quarter guides.
 /// - While Alt is held during an input black or white drag, [`LevelsEditorOutput::clipping`] says
 ///   which end, for the host's clipping view; Alt is not the fine scale on those two thumbs.
