@@ -64,6 +64,25 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         None
     };
     let canvas = if target.is_some() { None } else { unfocused_canvas(ctx) };
+    // Space over the window's document canvas is the canvas's (its momentary Hand), not the activation of a control
+    // focused elsewhere, such as the panel row clicked last: the reference application pans with Space wherever the
+    // keyboard is, short of a text field. A Space repeat activates no control either: the held key stays the shortcut's
+    // it fired, so a menu opened while it is held (the Hand's right-click menu) keeps its rows.
+    let plain_stop = !modal
+        && !ctx.text_edit_focused()
+        && target.as_ref().is_some_and(|rec| !rec.stop.text && !matches!(rec.stop.keys.owner, OwnerClass::Text | OwnerClass::Recorder));
+    let over_canvas = plain_stop
+        && target.as_ref().is_some_and(|rec| !rec.stop.keys.chrome_key && !focus::is_canvas_member(ctx, rec))
+        && focus::document_canvas(ctx).is_some_and(|canvas| {
+            crate::runtime::pointer::with_hover(ctx, crate::runtime::egui::pass::current_viewport(ctx), |under, captured| {
+                let ours = |id: Id| id == canvas.stop.id || id == canvas.stop.root;
+                !captured
+                    && under
+                        .and_then(|under| under.press.click.or(under.press.drag).or(under.hover_top))
+                        .is_some_and(|(winner, root)| ours(winner.owner) || ours(root))
+            })
+        });
+    let canvas_space = |press: &Press| plain_stop && press.key == Key::Space && press.mods.is_none() && (press.repeat || over_canvas);
     // A key down when a modal layer opens or closes (the field's Enter that raised an alert, and its repeats) answers
     // nothing in either layer: it is held over until its release or a fresh press. `down` already holds this pass's
     // presses, so a key pressed fresh in this pass is not held over.
@@ -95,7 +114,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         .enumerate()
         .filter(|(_, typed)| typed.claimed)
         .map(|(at, _)| at)
-        .chain(batch.presses.iter().filter(|press| held_press(press)).filter_map(|press| press.text))
+        .chain(batch.presses.iter().filter(|press| held_press(press) || canvas_space(press)).filter_map(|press| press.text))
         .collect();
     if let Some(rec) = &target {
         for (press, taken) in batch.presses.iter().zip(&mut consumed).filter(|(press, taken)| !press.canvas && **taken == Taken::No) {
@@ -107,6 +126,9 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 Taken::Hover
             } else if held_press(press) {
                 Taken::Yes
+            } else if canvas_space(press) {
+                // Left to the shortcuts.
+                Taken::No
             } else {
                 let route = press_route(ctx, os, rec, press, driven.or(field_list));
                 apply_press(ctx, rec, press, route, &mut routed, &mut activated)

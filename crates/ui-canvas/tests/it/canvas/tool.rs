@@ -2011,6 +2011,73 @@ fn space_held_while_the_canvas_is_away_keeps_the_momentary_hand() {
     assert!(!log.borrow().iter().any(|call| call == "main press"), "the selected tool sees no press: {:?}", log.borrow());
 }
 
+/// The fixture, the app's view, the momentary set and the button's clicks of [`canvas_beside_a_button`].
+type ButtonRig = (Fixture, Rc<Cell<Option<CanvasView>>>, Rc<RefCell<Momentary>>, Rc<Cell<u32>>);
+
+/// A button above a canvas whose momentary set is kept outside it, with the button focused by Tab.
+fn canvas_beside_a_button(main: Probe) -> ButtonRig {
+    let main = RefCell::new(main);
+    let view = Rc::new(Cell::new(None::<CanvasView>));
+    let set = Rc::new(RefCell::new(Momentary::new(NavigationOptions::default())));
+    let clicks = Rc::new(Cell::new(0));
+    let (shown_view, shown_set, counted) = (Rc::clone(&view), Rc::clone(&set), Rc::clone(&clicks));
+    let mut fixture = Fixture::new(move |ui| {
+        if Button::new("Elsewhere").show(ui).clicked() {
+            counted.set(counted.get() + 1);
+        }
+        let room = ui.available_rect_before_wrap();
+        let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 4.0));
+        let mut reply = None;
+        let output = Canvas::new("Document").document(DOCUMENT).view(current).show_at(ui, room, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().momentary(&mut shown_set.borrow_mut()).run(ui, &pass, &mut *main.borrow_mut()));
+            }
+        });
+        let reply = reply.unwrap_or_default();
+        shown_view.set(Some(reply.view.or(output.output.view).unwrap_or(current)));
+    });
+    fixture.settle();
+    fixture.frame(vec![key_press(Key::Tab, Modifiers::NONE)]).settle();
+    assert!(fixture.focused().is_some(), "Tab gives the button the focus");
+    assert_eq!(clicks.get(), 0, "focusing runs nothing");
+    (fixture, view, set, clicks)
+}
+
+/// Space with the pointer over the canvas is the canvas's momentary Hand while a control outside it has the focus (a
+/// panel's row clicked last): the control does not activate, and a drag pans with the selected tool untouched.
+#[trial]
+fn space_over_the_canvas_holds_the_hand_while_a_control_elsewhere_has_the_focus() {
+    let log = Log::default();
+    let (mut fixture, view, set, clicks) = canvas_beside_a_button(Probe::new("main", &log));
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space over the canvas holds the Hand");
+    assert_eq!(clicks.get(), 0, "the focused button does not take the Space");
+    let before = view.get().expect("the canvas ran").center;
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]).settle();
+    assert_ne!(view.get().expect("the canvas ran").center, before, "the drag pans");
+    assert!(!log.borrow().iter().any(|call| call == "main press"), "the selected tool sees no press: {:?}", log.borrow());
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(set.borrow().held(), None, "the Hand ends with the key");
+}
+
+/// With the pointer off the canvas Space stays the focused control's, once: its repeats while the key is held activate
+/// nothing more, so a menu opened while Space is held keeps its rows.
+#[trial]
+fn space_off_the_canvas_activates_the_focused_control_once() {
+    let log = Log::default();
+    let (mut fixture, _, set, clicks) = canvas_beside_a_button(Probe::new("main", &log));
+    fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    let pressed = clicks.get();
+    assert!(pressed > 0, "Space activates the focused button");
+    assert_eq!(set.borrow().held(), None, "and holds no Hand");
+    for _ in 0..4 {
+        fixture.frame(vec![craft_ui::testing::input::key_repeat(Key::Space, Modifiers::NONE)]).settle();
+    }
+    assert_eq!(clicks.get(), pressed, "the held key's repeats do not activate it again");
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+}
+
 /// The fixture's command input with the Hand bound to H alone.
 fn hand_on_h() -> CommandInput {
     let mut overrides = Overrides::default();
