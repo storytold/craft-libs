@@ -184,9 +184,13 @@ pub(crate) mod small_tip_rules {
     fn a_soft_tip_is_small_by_its_diameter_not_by_its_normal_ring() {
         // A soft tip's Normal ring at 0.34 of the diameter: 1 unit at zoom 4 is 4 points across, so its ring stays an
         // outline though the ring alone is under 3 points; at zoom 2 the tip is 2 points and shows inside the arms.
-        let soft = BrushTip::round(1.0, 0.34);
-        match paint(BrushCursor::new(&soft), &normal(), &view(4.0), false, None) {
-            PaintedCursor::Circle { radius, .. } => assert!(radius < PaintedCursor::SMALL_TIP / 2.0, "the ring itself: {radius}"),
+        let (normal_radius, zoom) = (0.34, 4.0);
+        let soft = BrushTip::round(1.0, normal_radius);
+        match paint(BrushCursor::new(&soft), &normal(), &view(zoom), false, None) {
+            PaintedCursor::Circle { radius, .. } => {
+                assert!(radius < PaintedCursor::SMALL_TIP / 2.0, "the ring alone is under the limit: {radius}");
+                assert!((f64::from(radius) - normal_radius * zoom).abs() < 0.01, "the Normal ring as drawn, not resized: {radius}");
+            }
             other => panic!("a 4-point soft tip keeps its circle, not {other:?}"),
         }
         small_tip(&paint(BrushCursor::new(&soft), &normal(), &view(2.0), false, None));
@@ -199,6 +203,10 @@ pub(crate) mod small_tip_rules {
         let (extent, ring) = small_tip(&paint(BrushCursor::new(&tip(2.0)), &normal(), &view(1.0), false, None));
         assert!((extent - 2f32.sqrt()).abs() < 0.01 && (ring - extent).abs() < 0.01, "{extent} {ring}");
         assert!(matches!(paint(BrushCursor::new(&tip(8.0)), &normal(), &view(1.0), false, None), PaintedCursor::Outline { .. }));
+        // A traced tip with no rings to draw shows the least dot, however wide the tip.
+        let empty = BrushTip::new(4.0, BrushTipOutline::traced(TipRings::new(vec![]), TipRings::new(vec![])));
+        let (extent, _) = small_tip(&paint(BrushCursor::new(&empty), &normal(), &view(1.0), false, None));
+        assert!((extent - PaintedCursor::SMALL_TIP_DOT).abs() < 0.01, "the dot: {extent}");
     }
 
     #[trial]

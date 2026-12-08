@@ -279,9 +279,9 @@ impl<'a> BrushCursor<'a> {
             return self.crosshair();
         }
         // The tip's own size decides, not only the ring: a soft tip's Normal ring lies well inside a tip that is
-        // readable on screen.
+        // readable on screen. An outline with nothing to draw still shows the least dot.
         let reach = extent.max(semi_major(unit_axes));
-        if reach < PaintedCursor::SMALL_TIP / 2.0 {
+        if reach < PaintedCursor::SMALL_TIP / 2.0 || extent <= NO_LENGTH {
             return small_tip(rings, extent).weighted(options.outline_weight).marked(false, self.badge).toned(self.tone);
         }
         let mut rings = rings;
