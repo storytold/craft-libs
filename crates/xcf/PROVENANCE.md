@@ -248,8 +248,9 @@ forms in Storytold's corpus, pinned at
 its official installer URL and SHA-256, the public-API author/save/delete/reopen
 procedure, and the disclosed experimental graph-effect opt-in.
 `graph_filters.source-facts.json` records the authored pixels, graph strings and
-XCF/PNG hashes. `ATTRIBUTION.md` records the original procedural inputs and
-helpers by PhotoCraft contributors under MIT OR Apache-2.0. The archived
+XCF/PNG hashes. [`tools/gimp-xcf/ATTRIBUTION.md`](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/tools/gimp-xcf/ATTRIBUTION.md)
+records the original procedural inputs and helpers by PhotoCraft contributors
+under MIT OR Apache-2.0. The archived
 `graph_filters.py` SHA-256 was checked against its provenance record:
 `95a1cb1a586466980dd471798ba1d7d00bf332e8cd3063e7c9e0dde0274fb894`.
 No corpus assets were imported by this follow-up and no producer was rerun.

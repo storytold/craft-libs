@@ -332,7 +332,9 @@ impl Xcf<'_> {
                 self.channel_effects_tail(&mut cursor, hierarchy, keep_going, None)?;
                 let fixed_size = 12 + if cursor.wide { 8 } else { 4 };
                 let end = hierarchy.checked_add(fixed_size).ok_or_else(|| invalid("mask hierarchy header overflow"))?;
-                if hierarchy == 0 || end > cursor.b.len() || (hierarchy < cursor.pos && end > owner.mask) {
+                // Confirmation excludes the owner's framing just as the mask pixel visitors do.
+                let overlaps_owner = hierarchy < owner.source_record.end && end > owner.source_record.start;
+                if hierarchy == 0 || end > cursor.b.len() || (hierarchy < cursor.pos && end > owner.mask) || overlaps_owner {
                     return Err(invalid("mask hierarchy header is outside the file or overlaps its record"));
                 }
                 let mut header = cursor.at(hierarchy);
@@ -610,7 +612,7 @@ impl Xcf<'_> {
         excluded: &[std::ops::Range<usize>],
     ) -> Result<&[u8]> {
         let uncompressed = self.image.compression == Compression::None;
-        let end = if uncompressed { self.c.b.len() } else { next.unwrap_or(self.c.b.len()) };
+        let end = next.unwrap_or(self.c.b.len());
         let mut end = self.hard_tile_end(head, start, end, excluded)?;
         let raw_end = if uncompressed { Some(start.checked_add(raw_bytes).ok_or_else(|| invalid("raw tile extent overflow"))?) } else { None };
         for &(begin, stop) in head.dummy_headers.iter().flatten() {
@@ -634,6 +636,30 @@ impl Xcf<'_> {
             end = end.min(raw_end);
         }
         self.c.b.get(start..end).ok_or_else(|| invalid("a tile pointer is outside the file"))
+    }
+
+    /// Decodes once, then compares the verified stream end with independent record framing.
+    pub(super) fn decode_tile(
+        &self,
+        head: &HierarchyHead,
+        start: usize,
+        next: Option<usize>,
+        pixels: usize,
+        excluded: &[std::ops::Range<usize>],
+    ) -> Result<Vec<u8>> {
+        let expected = pixels.checked_mul(head.bpp).ok_or_else(|| invalid("tile size overflow"))?;
+        let input = self.tile_input(head, start, next, expected, excluded)?;
+        if self.image.compression != Compression::Zlib {
+            return tiles::decode(input, self.image.compression, head.bpp, pixels);
+        }
+        let (raw, consumed) = tiles::zlib_decode(input, expected)?;
+        let end = start.checked_add(consumed).ok_or_else(|| invalid("tile stream extent overflow"))?;
+        // A candidate wholly inside a verified stream may be stream bytes. A referenced header
+        // crossing its end remains independent framing and cannot finish a shortened stream.
+        if head.dummy_headers.iter().flatten().any(|&(begin, stop)| begin < end && stop > end) {
+            return Err(invalid("a tile stream overlaps a referenced level header"));
+        }
+        Ok(raw)
     }
 
     /// A raw tile of the expected size, delimited by the next distinct primary pointer, can
@@ -770,8 +796,7 @@ impl Xcf<'_> {
             let height = (head.height - y).min(TILE);
             let raw = if let Some(&start) = offsets.get(index) {
                 let next = crate::next_distinct_offset(&offsets, index, start, &mut offset_group_end);
-                let input = self.tile_input(&head, start, next, width as usize * height as usize * head.bpp, excluded_source)?;
-                tiles::decode(input, self.image.compression, head.bpp, width as usize * height as usize)?
+                self.decode_tile(&head, start, next, width as usize * height as usize, excluded_source)?
             } else {
                 let length = (width as usize)
                     .checked_mul(height as usize)

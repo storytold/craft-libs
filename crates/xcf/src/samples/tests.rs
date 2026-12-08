@@ -2347,3 +2347,170 @@ fn layer_mask_pixels_exclude_the_owner_record_but_allow_adjacent_tiles() {
         }
     }
 }
+
+#[test]
+fn review_framing_mask_confirmation_excludes_the_owner_record() {
+    for overlap in [false, true] {
+        let mut source = Source::gray(650, 4, [0.25f32, 0.75].into_iter().flat_map(f32::to_be_bytes).collect());
+        source.kind = 3;
+        source.channels = 2;
+        source.floating = true;
+        source.mask = Some(0f32.to_be_bytes().to_vec());
+        let mut file = W { out: source.write(), wide: true };
+        let reader = Xcf::parse(&file.out).unwrap();
+        let owner = &reader.image.layers[0];
+        let record_start = owner.source_record.start;
+        let record = file.out[owner.source_record.clone()].to_vec();
+        let mask_at = owner.mask;
+        let mut master = reader.c.at(14 + 12 + 4);
+        props(&mut master).unwrap();
+        let layer_slot = master.pos;
+        let mut cursor = reader.c.at(record_start);
+        cursor.take(12).unwrap();
+        cursor.string_bytes().unwrap();
+        let mut floating_slot = None;
+        let terminator = loop {
+            let at = cursor.pos;
+            let kind = cursor.u32().unwrap();
+            let len = cursor.u32().unwrap() as usize;
+            if kind == 0 {
+                break at - record_start;
+            }
+            if kind == 5 {
+                floating_slot = Some(cursor.pos - record_start);
+            }
+            cursor.take(len).unwrap();
+        };
+        let mut mask = reader.c.at(mask_at);
+        mask.take(8).unwrap();
+        mask.string_bytes().unwrap();
+        props(&mut mask).unwrap();
+        let mask_hierarchy_slot = mask.pos;
+        let relocated = file.out.len();
+        file.out.extend_from_slice(&record[..terminator]);
+        let inside = file.out.len() + 8;
+        let header = [1u32.to_be_bytes(), 1u32.to_be_bytes(), 4u32.to_be_bytes(), 0u32.to_be_bytes(), 0u32.to_be_bytes()].concat();
+        file.prop(1000, &header);
+        file.out.extend_from_slice(&record[terminator..]);
+        file.patch(layer_slot, relocated);
+        file.patch(relocated + floating_slot.unwrap(), mask_at);
+        if overlap {
+            file.patch(mask_hierarchy_slot, inside);
+        }
+        let reader = Xcf::parse(&file.out).unwrap();
+        let info = reader.visit_layer_tiles(0, SampleOptions::default(), &mut 8, GO, |_| Ok(())).unwrap().unwrap();
+        assert_eq!(info.transfer_is_assumed, overlap, "owner-record overlap {overlap}");
+        let pixels = reader.visit_layer_mask_tiles(0, SampleOptions::default(), &mut 4, GO, |_| Ok(()));
+        assert_eq!(pixels.is_err(), overlap);
+    }
+}
+
+#[test]
+fn review_framing_raw_tiles_stop_at_the_next_distinct_start() {
+    for complete in [true, false] {
+        let mut file = W { out: Source::gray(150, 1, vec![0]).write(), wide: true };
+        let hierarchy_at = file.out.len();
+        for word in [65, 1, 1] {
+            file.u32(word);
+        }
+        let level_slot = file.slot();
+        file.ptr(0);
+        let level = file.out.len();
+        file.patch(level_slot, level);
+        file.u32(65);
+        file.u32(1);
+        let first_slot = file.slot();
+        let last_slot = file.slot();
+        file.ptr(0);
+        let first = file.out.len();
+        file.patch(first_slot, first);
+        file.out.extend(vec![11; if complete { 64 } else { 63 }]);
+        let last = file.out.len();
+        file.patch(last_slot, last);
+        file.out.push(22);
+        let reader = Xcf::parse(&file.out).unwrap();
+        let legacy = reader.hierarchy(hierarchy_at, 1, false, &mut 260, GO);
+        let target = VisitTarget {
+            pointer: hierarchy_at,
+            channels: 1,
+            indexed: false,
+            dimensions: Some((65, 1)),
+            coverage: false,
+            transfer_is_assumed: false,
+            excluded_source: &[],
+        };
+        let mut seen = Vec::new();
+        let visited = reader.visit_hierarchy(target, SampleOptions::default(), &mut 65, GO, |tile| {
+            seen.push(tile.data.to_vec());
+            Ok(())
+        });
+        if complete {
+            assert_eq!(legacy.unwrap().data.len(), 65);
+            visited.unwrap();
+            assert_eq!(seen, [vec![11; 64], vec![22]]);
+        } else {
+            assert!(legacy.is_err() && visited.is_err(), "the final tile cannot supply another tile's sample");
+            assert!(seen.is_empty());
+        }
+    }
+}
+
+#[test]
+fn review_framing_zlib_streams_cannot_borrow_from_an_adjacent_header() {
+    use std::io::Write as _;
+    let samples = [63, 64, 64, 64];
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&samples).unwrap();
+    let encoded = encoder.finish().unwrap();
+    for complete in [true, false] {
+        let mut source = Source::gray(150, 1, vec![0]);
+        source.compression = Compression::Zlib;
+        let mut file = W { out: source.write(), wide: true };
+        let hierarchy_at = file.out.len();
+        for word in [2, 2, 1] {
+            file.u32(word);
+        }
+        let level_slot = file.slot();
+        let dummy_slot = file.slot();
+        file.ptr(0);
+        let level = file.out.len();
+        file.patch(level_slot, level);
+        file.u32(2);
+        file.u32(2);
+        let tile_slot = file.slot();
+        file.ptr(0);
+        let tile = file.out.len();
+        file.patch(tile_slot, tile);
+        let length = encoded.len() - usize::from(!complete);
+        file.out.extend_from_slice(&encoded[..length]);
+        let dummy = file.out.len();
+        file.patch(dummy_slot, dummy);
+        for word in [1, 1, 0] {
+            file.u32(word);
+        }
+        let reader = Xcf::parse(&file.out).unwrap();
+        let legacy = reader.hierarchy(hierarchy_at, 1, false, &mut 16, GO);
+        let target = VisitTarget {
+            pointer: hierarchy_at,
+            channels: 1,
+            indexed: false,
+            dimensions: Some((2, 2)),
+            coverage: false,
+            transfer_is_assumed: false,
+            excluded_source: &[],
+        };
+        let mut seen = Vec::new();
+        let visited = reader.visit_hierarchy(target, SampleOptions::default(), &mut 4, GO, |tile| {
+            seen.extend_from_slice(tile.data);
+            Ok(())
+        });
+        if complete {
+            assert_eq!(legacy.unwrap().data.len(), 4);
+            visited.unwrap();
+            assert_eq!(seen, samples);
+        } else {
+            assert!(legacy.is_err() && visited.is_err(), "a stream must finish without consuming a separate record");
+            assert!(seen.is_empty());
+        }
+    }
+}

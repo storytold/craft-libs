@@ -932,8 +932,7 @@ impl<'a> Xcf<'a> {
             let (tx, ty) = (i % across, i / across);
             let (tw, th) = ((w as usize - tx * side).min(side), (h as usize - ty * side).min(side));
             let next = next_distinct_offset(&tiles, i, at, &mut offset_group_end);
-            let input = self.tile_input(&head, at, next, tw * th * bpp, excluded)?;
-            let raw = tiles::decode(input, self.image.compression, bpp, tw * th)?;
+            let raw = self.decode_tile(&head, at, next, tw * th, excluded)?;
             for (py, row) in raw.chunks_exact(tw * bpp).enumerate() {
                 let start = (ty * side + py) * stride + tx * side * channels;
                 let Some(out) = data.get_mut(start..start + tw * channels) else { continue };
