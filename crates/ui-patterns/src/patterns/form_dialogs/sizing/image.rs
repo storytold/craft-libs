@@ -1,18 +1,14 @@
 //! `ImageSize`: the Image Size dialog.
 
 use super::{Kit, LinkedSize, Resample, SizeForm, SizingOutput, set_size_json, show_form, size_json, size_valid};
-use crate::buttons::IconButton;
 use crate::choice::Checkbox;
-use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigger};
+use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
-use crate::display::Text;
-use crate::form::Field;
 use crate::layout_components::Row;
-use crate::menu::{Menu, MenuItem};
 use crate::pickers::Select;
 use crate::runtime::env::{ColumnSize, Label, UnitKind};
 use crate::runtime::{keys, overlay};
-use craft_behavior::{IconId, PixelSize};
+use craft_behavior::PixelSize;
 use craft_keymap::{Chord, Mods};
 use egui::Ui;
 use serde_json::json;
@@ -205,26 +201,7 @@ impl<'a> ImageSize<'a> {
                 } else {
                     words.size_was.fill(&[("size", size.as_str()), ("old", kit.file_size(original, bytes_per_pixel).as_str())])
                 };
-                Field::new(words.image_size.clone()).show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
-                        let text = Text::new(shown.clone());
-                        match tone {
-                            Some(tone) => text.tone(tone).show(ui),
-                            None => text.show(ui),
-                        };
-                        let label = words.image_size_options.clone();
-                        let gear = IconButton::new(IconId::new("settings"))
-                            .label(label.clone())
-                            .tooltip(label.clone())
-                            .id_salt("image-size-options")
-                            .show(ui);
-                        let _ = Menu::new(label).opened_by(&gear, Trigger::Click).show(ui, |ui, _| {
-                            if MenuItem::new(words.scale_styles.clone()).check(state.scale_styles).show(ui).ran {
-                                state.scale_styles = !state.scale_styles;
-                            }
-                        });
-                    });
-                });
+                show_image_size_options(ui, words, shown, tone, &mut state.scale_styles);
                 kit.readout(ui, &words.dimensions, kit.dimensions(now), tone);
                 kit.refusal(ui, now);
                 kit.sides(ui, &mut state.size);
@@ -260,6 +237,32 @@ impl<'a> ImageSize<'a> {
             ImageSizeValues::result,
         )
     }
+}
+
+fn show_image_size_options(ui: &mut Ui, words: &super::SizingWords, size: String, tone: Option<craft_theme::variant::Tone>, scale_styles: &mut bool) {
+    use crate::buttons::IconButton;
+    use crate::contract::Trigger;
+    use crate::display::Text;
+    use crate::form::Field;
+    use crate::menu::{Menu, MenuItem};
+    use craft_behavior::IconId;
+
+    Field::new(words.image_size.clone()).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            let text = Text::new(size.clone());
+            match tone {
+                Some(tone) => text.tone(tone).show(ui),
+                None => text.show(ui),
+            };
+            let label = words.image_size_options.clone();
+            let gear = IconButton::new(IconId::new("settings")).label(label.clone()).tooltip(label.clone()).id_salt("image-size-options").show(ui);
+            let _ = Menu::new(label).opened_by(&gear, Trigger::Click).show(ui, |ui, _| {
+                if MenuItem::new(words.scale_styles.clone()).check(*scale_styles).show(ui).ran {
+                    *scale_styles = !*scale_styles;
+                }
+            });
+        });
+    });
 }
 
 /// Builds the dialog over the host-owned values of a [`HostedImageSize`] for one pass.
