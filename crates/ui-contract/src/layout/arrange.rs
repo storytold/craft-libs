@@ -43,11 +43,11 @@ impl<C: Show> Arranged for Child<'_, C> {
 }
 
 /// A container shown once with its body: the sizing run's result is dropped, and `show_at` puts the real run's
-/// result in `out`.
+/// result in `out` when the caller keeps one.
 struct Contained<'c, C, B, R> {
     container: Option<C>,
     body: B,
-    out: &'c mut Option<R>,
+    out: Option<&'c mut Option<R>>,
 }
 
 impl<C, B, R> Arranged for Contained<'_, C, B, R>
@@ -67,7 +67,9 @@ where
         // `Inner::settle` is not kept: the caller applies the body's result after `arrange`.
         let inner = Props::id(container, id).show_at(ui, rect, &mut self.body);
         let response = Outcome::response(&inner.output).clone();
-        *self.out = inner.inner.flatten();
+        if let Some(out) = self.out.as_deref_mut() {
+            *out = inner.inner.flatten();
+        }
         response
     }
 }
@@ -91,6 +93,18 @@ impl<'c> Placed<'c> {
         Placed { id: Box::new(move |base| sub(base, &key)), child: Box::new(Child { child: Some(child), out: Some(out) }), response: None }
     }
 
+    /// A keyed container child for `arrange`, shown with `body`: a memoized view or a group of children placed as one.
+    /// The body runs once for the sizing and once for the real show, so it never acts on the app itself;
+    /// a body with a result uses [`container_with_output`](Self::container_with_output).
+    pub fn container<C: ShowContainer + 'c>(key: impl Hash + Debug + 'c, container: C, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'c) -> Self {
+        let body = move |ui: &mut Ui, cx: &mut BodyCx<'_>| -> Option<()> {
+            body(ui, cx);
+            None
+        };
+        let child = Contained { container: Some(container), body, out: None::<&mut Option<()>> };
+        Placed { id: Box::new(move |base| sub(base, &key)), child: Box::new(child), response: None }
+    }
+
     /// A keyed container child for `arrange` whose body's result the caller reads from `out` after `arrange` returns.
     /// The body runs once for the sizing and once for the real show; `out` holds the real run's result, and is `None`
     /// when the body returned `None` or did not run. A container that never shows leaves `out` as it was.
@@ -104,7 +118,7 @@ impl<'c> Placed<'c> {
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> Option<R> + 'c,
         out: &'c mut Option<R>,
     ) -> Self {
-        let child = Contained { container: Some(container), body, out };
+        let child = Contained { container: Some(container), body, out: Some(out) };
         Placed { id: Box::new(move |base| sub(base, &key)), child: Box::new(child), response: None }
     }
 
