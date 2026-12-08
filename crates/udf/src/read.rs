@@ -24,7 +24,8 @@ pub struct ReadLimits {
     /// The deepest directory below the root.
     pub max_depth: usize,
     /// The most bytes, in all, of the directories read (UDF file identifiers, ISO 9660 records), of
-    /// the file data embedded in UDF file entries, and of the paths listed.
+    /// the file data embedded in UDF file entries, and of the paths listed. A UDF listing that
+    /// starts again from a metadata mirror keeps what the first pass spent.
     pub max_metadata_bytes: u64,
     /// The most extents listed in all.
     pub max_extents: usize,
@@ -99,53 +100,68 @@ pub fn list_udf<R: Read + Seek>(image: &mut R) -> Result<Vec<Entry>, Error> {
 /// volume descriptor sequence, or the reserve one when the main one is damaged or names a partition
 /// it has no descriptor for, taking the prevailing descriptors (the highest sequence number,
 /// ECMA-167 3/8.4.3); type 1 and metadata partition maps, through the metadata file or, when that
-/// or what it holds is damaged, its mirror; file entries and extended file entries with short,
-/// long or embedded allocation descriptors. Every descriptor's tag checksum and CRC are checked,
-/// and every extent must lie in the image and cover its entry's size. Only directories and regular
-/// files are listed; symbolic links, devices and the like are left out.
+/// or what it holds is damaged or cannot be read, its mirror; file entries and extended file
+/// entries with short, long or embedded allocation descriptors. Every descriptor's tag checksum and
+/// CRC are checked, and every extent must lie in the image and cover its entry's size. Only
+/// directories and regular files are listed; symbolic links, devices and the like are left out.
 ///
 /// # Errors
 ///
 /// [`Error::Invalid`] for an image with no UDF volume, a damaged descriptor or a reference outside
 /// the image or its partition; [`Error::Unsupported`] for a virtual or sparable partition,
 /// allocation descriptors continued elsewhere, unrecorded extents or extended allocation
-/// descriptors; [`Error::LimitExceeded`] past `limits`; [`Error::Io`] when reading fails.
+/// descriptors; [`Error::LimitExceeded`] past `limits`; [`Error::Io`] when reading fails. When the
+/// reserve sequence or the mirror fails too, the error is its read failure or exceeded limit, and
+/// otherwise the main copy's.
 pub fn list_udf_with<R: Read + Seek>(image: &mut R, limits: &ReadLimits) -> Result<Vec<Entry>, Error> {
     let mut img = Image::new(image)?;
     let (main, reserve) = find_anchor(&mut img)?;
     let volume = match read_vds(&mut img, main) {
         Ok(volume) => volume,
-        Err(main_error) => read_vds(&mut img, reserve).map_err(|_| main_error)?,
+        Err(main_error) => read_vds(&mut img, reserve).map_err(|reserve_error| second_copy_error(main_error, reserve_error))?,
     };
     let mut udf = Udf { img, maps: Vec::new() };
     udf.maps = resolve_maps(&mut udf, &volume, false)?;
-    match list_volume(&mut udf, &volume, limits) {
-        // The metadata partition is recorded twice (UDF 2.50 2.2.10): a listing that finds the
-        // metadata damaged, or holding what this reader does not read (damage can look like that
-        // too), starts again from the mirror, and gives the first error if that fails as well.
-        Err(error @ (Error::Invalid(_) | Error::Unsupported(_))) if volume.maps.iter().any(|map| matches!(map, MapKind::Metadata { .. })) => {
-            match resolve_maps(&mut udf, &volume, true) {
-                Ok(maps) => {
-                    udf.maps = maps;
-                    list_volume(&mut udf, &volume, limits).map_err(|_| error)
-                }
-                Err(_) => Err(error),
-            }
+    let mut walk = Walk::new(limits);
+    match list_volume(&mut udf, &volume, &mut walk) {
+        // The metadata partition is recorded twice (UDF 2.50 2.2.10, 2.2.13): a listing that finds
+        // the metadata damaged or unreadable, or holding what this reader does not read (damage can
+        // look like that too), starts again from the mirror, unless it already went through it.
+        Err(error @ (Error::Invalid(_) | Error::Unsupported(_) | Error::Io { .. }))
+            if udf.maps.iter().any(|map| matches!(map, Map::Metadata { from_mirror: false, .. })) =>
+        {
+            let second = resolve_maps(&mut udf, &volume, true).and_then(|maps| {
+                udf.maps = maps;
+                walk.restart();
+                list_volume(&mut udf, &volume, &mut walk)
+            });
+            second.map_err(|second_error| second_copy_error(error, second_error))
         }
         result => result,
     }
 }
 
+/// The error of a read that failed on the main copy of a structure (the main volume descriptor
+/// sequence, the metadata file) and then on its second copy (the reserve sequence, the mirror):
+/// the second copy's when it could not be read or ran past the limits, as that is why no copy
+/// gave an answer; otherwise the main copy's, the one a volume treats as primary (UDF 2.50 2.2.13).
+fn second_copy_error(main: Error, second: Error) -> Error {
+    match second {
+        Error::Io { .. } | Error::LimitExceeded(_) => second,
+        _ => main,
+    }
+}
+
 /// The listing of the volume through the partition maps resolved in `udf`.
-fn list_volume<R: Read + Seek>(udf: &mut Udf<'_, R>, volume: &Volume, limits: &ReadLimits) -> Result<Vec<Entry>, Error> {
+fn list_volume<R: Read + Seek>(udf: &mut Udf<'_, R>, volume: &Volume, walk: &mut Walk) -> Result<Vec<Entry>, Error> {
     let fsd_sector = udf.resolve(volume.fsd.0, volume.fsd.1)?;
     let fsd = udf.img.sector(fsd_sector)?;
     check_tag(&fsd, 0, 256)?;
     let root = (u16_at(&fsd, 408)?, u32_at(&fsd, 404)?);
-    let mut walk = Walk { limits: *limits, entries: Vec::new(), metadata_bytes: 0, extents: 0 };
-    walk_udf(udf, root, &mut walk)?;
-    walk.entries.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(walk.entries)
+    walk_udf(udf, root, walk)?;
+    let mut entries = std::mem::take(&mut walk.entries);
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(entries)
 }
 
 /// [`list_iso9660_with`] with the default [`ReadLimits`].
@@ -178,7 +194,7 @@ pub fn list_iso9660_with<R: Read + Seek>(image: &mut R, limits: &ReadLimits) -> 
     let root = (data_start(slice_at(&pvd, 156, 34)?)?, u32_at(&pvd, 166)?);
     // A record naming another volume of a set matters only when the set has more than one.
     let volume = (u16_at(&pvd, 120)? > 1).then_some(u16_at(&pvd, 124)?);
-    let mut walk = Walk { limits: *limits, entries: Vec::new(), metadata_bytes: 0, extents: 0 };
+    let mut walk = Walk::new(limits);
     walk_iso(&mut img, root, volume, &mut walk)?;
     walk.entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(walk.entries)
@@ -396,11 +412,13 @@ enum Map {
         start: u32,
         length: u32,
     },
-    /// Runs of the metadata file: (first metadata block, first physical block, blocks).
+    /// Runs of the metadata file, or of its mirror when `from_mirror`: (first metadata block, first
+    /// physical block, blocks).
     Metadata {
         start: u32,
         length: u32,
         runs: Vec<(u32, u32, u32)>,
+        from_mirror: bool,
     },
 }
 
@@ -414,7 +432,7 @@ fn partition(volume: &Volume, number: u16) -> Result<Partition, Error> {
 }
 
 /// The partition maps, a metadata partition through its metadata file (or, when its entry is
-/// damaged, its mirror), or through its mirror only when `mirror` is set.
+/// damaged or cannot be read, its mirror), or through its mirror only when `mirror_only` is set.
 fn resolve_maps<R: Read + Seek>(udf: &mut Udf<'_, R>, volume: &Volume, mirror_only: bool) -> Result<Vec<Map>, Error> {
     let mut maps = Vec::with_capacity(volume.maps.len());
     for kind in &volume.maps {
@@ -425,12 +443,12 @@ fn resolve_maps<R: Read + Seek>(udf: &mut Udf<'_, R>, volume: &Volume, mirror_on
             }
             MapKind::Metadata { number, file, mirror } => {
                 let p = partition(volume, number)?;
-                let runs = match metadata_runs(udf, p, if mirror_only { mirror } else { file }) {
-                    Ok(runs) => runs,
-                    Err(error) if !mirror_only => metadata_runs(udf, p, mirror).map_err(|_| error)?,
+                let (runs, from_mirror) = match metadata_runs(udf, p, if mirror_only { mirror } else { file }) {
+                    Ok(runs) => (runs, mirror_only),
+                    Err(error) if !mirror_only => (metadata_runs(udf, p, mirror).map_err(|second| second_copy_error(error, second))?, true),
                     Err(error) => return Err(error),
                 };
-                Map::Metadata { start: p.start, length: p.length, runs }
+                Map::Metadata { start: p.start, length: p.length, runs, from_mirror }
             }
         });
     }
@@ -490,7 +508,7 @@ impl<R: Read + Seek> Udf<'_, R> {
                 self.check_in_image(sector, u64::from(blocks))?;
                 Ok(vec![Extent { sector, length }])
             }
-            Map::Metadata { start, length: part_len, runs } => {
+            Map::Metadata { start, length: part_len, runs, .. } => {
                 let mut out: Vec<Extent> = Vec::new();
                 let mut left = u64::from(length);
                 let mut block = u64::from(lbn);
@@ -603,6 +621,16 @@ struct Walk {
 }
 
 impl Walk {
+    fn new(limits: &ReadLimits) -> Self {
+        Walk { limits: *limits, entries: Vec::new(), metadata_bytes: 0, extents: 0 }
+    }
+
+    /// Starts the listing again, from a second copy: what was listed goes, what was spent stays.
+    fn restart(&mut self) {
+        self.entries.clear();
+        self.extents = 0;
+    }
+
     /// Lists `entry`, its path counted with the directories and embedded data.
     fn push(&mut self, entry: Entry) -> Result<(), Error> {
         if self.entries.len() >= self.limits.max_entries {

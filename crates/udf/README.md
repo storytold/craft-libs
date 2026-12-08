@@ -101,8 +101,9 @@ in the file entry (`Data::Embedded`). They read images from anywhere:
   explicit stack, not recursion;
 - `ReadLimits` bounds what one listing reads and keeps (`list_udf_with`, `list_iso9660_with`): the
   entries (1 000 000), the depth (255), the bytes of directories and embedded file data read and of
-  paths listed, in all (256 MiB), and the extents listed in all (4 000 000). A metadata partition's runs are looked up by
-  binary search, so a file cut into many extents costs no more than its extents.
+  paths listed, in all, a second pass through a metadata mirror included (256 MiB), and the extents
+  listed in all (4 000 000). A metadata partition's runs are looked up by binary search, so a file
+  cut into many extents costs no more than its extents.
 
 Names are decoded (OSTA CS0 for UDF, the recorded bytes for ISO 9660, without the version and a
 trailing full stop) and made safe as path components: `/`, `\` and NUL become `_`, and an empty,
@@ -115,8 +116,9 @@ What the reader reads:
   partition it has no descriptor for; the prevailing descriptors, those with the highest sequence
   number (3/8.4.3); type 1 and metadata partition maps, through the metadata file, with unrecorded
   ranges in it allowed, or through its mirror when the metadata file's entry or what the metadata
-  holds is damaged; file entries and extended file entries with short, long or embedded
-  allocation descriptors.
+  holds is damaged or cannot be read; file entries and extended file entries with short, long or
+  embedded allocation descriptors. When the reserve sequence or the mirror fails as well, the
+  error is its read failure or exceeded limit, or else the main copy's error.
 - ISO 9660: the primary volume descriptor's hierarchy, data after an extent's extended attribute
   record, and multi-extent files, whose records must carry the same identifier.
 
@@ -143,7 +145,8 @@ descriptor checksums and CRCs recomputed after the damage, so damaged values rea
 images cut at every sector, a directory naming its ancestor, and the reader's limits; and images
 patched as other writers or damage could leave them (`reader`): an anchor at N - 256, a main
 sequence without its partition descriptor, a prevailing partition descriptor, metadata read from its
-mirror when damage leaves it invalid or unreadable, an unrecorded range in the metadata file, an
-extent past the image's end, an entry shorter than its size, ISO 9660 extended attribute records,
-interleaving, volume sets and multi-extent identifiers. `src/tests.rs`: files longer than one
+mirror when damage leaves it invalid, unsupported or unreadable (sharing the listing's budget), a
+second copy's read failure reported over the main copy's damage, an unrecorded range in the
+metadata file, an extent past the image's end, an entry shorter than its size, ISO 9660 extended
+attribute records, interleaving, volume sets and multi-extent identifiers. `src/tests.rs`: files longer than one
 allocation descriptor holds, with a small extent size, read back whole from both writers.

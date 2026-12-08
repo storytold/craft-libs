@@ -2,7 +2,8 @@
 //! refuse.
 
 use super::support::*;
-use craft_udf::Error;
+use craft_udf::{Error, ReadLimits};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 
 /// A bridge image with a file large enough to hold sector N - 256, and its UDF listing.
 fn bridge_with_big_file() -> (Vec<u8>, Vec<craft_udf::Entry>) {
@@ -137,6 +138,103 @@ fn an_unrecorded_range_of_the_metadata_file_is_skipped() {
         fix_tag(entry, 0);
     }
     assert_eq!(list_udf(&image), before);
+}
+
+/// The first sector of the metadata (`which` 0) or of its mirror (1): the first extent of the
+/// extended file entry in that block of the partition.
+fn metadata_copy(image: &[u8], which: usize) -> usize {
+    let start = partition_start(image);
+    start + le32(sector(image, start + which), 220) as usize
+}
+
+/// The sector of 00001.m2ts's extended file entry in the metadata (`which` 0) or its mirror (1).
+fn m2ts_entry(image: &[u8], which: usize) -> usize {
+    (metadata_copy(image, which)..image.len() / SECTOR)
+        .find(|&s| tag(sector(image, s), 0).is_some_and(|t| t.0 == 266) && u64::from_le_bytes(sector(image, s)[56..64].try_into().unwrap()) == 5000)
+        .unwrap()
+}
+
+/// An image whose sectors `bad` cannot be read.
+struct Unreadable<'a> {
+    image: Cursor<&'a [u8]>,
+    bad: &'a [usize],
+}
+
+impl Read for Unreadable<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let at = self.image.position() as usize;
+        if self.bad.iter().any(|&s| at < (s + 1) * SECTOR && s * SECTOR < at + buf.len()) {
+            return Err(std::io::Error::other("unreadable sector"));
+        }
+        self.image.read(buf)
+    }
+}
+
+impl Seek for Unreadable<'_> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.image.seek(to)
+    }
+}
+
+fn list_unreadable(image: &[u8], bad: &[usize]) -> Result<Vec<craft_udf::Entry>, Error> {
+    craft_udf::list_udf(&mut Unreadable { image: Cursor::new(image), bad })
+}
+
+#[test]
+fn metadata_that_cannot_be_read_is_read_from_its_mirror() {
+    let (image, before) = bluray();
+    // The metadata's first block holds the file set descriptor.
+    let listed = list_unreadable(&image, &[metadata_copy(&image, 0)]).unwrap();
+    assert_eq!(paths(&listed), paths(&before));
+}
+
+#[test]
+fn a_second_copy_that_cannot_be_read_reports_the_read_failure_not_the_main_copys_damage() {
+    let is_io = |result: Result<Vec<craft_udf::Entry>, Error>| matches!(result, Err(Error::Io { .. }));
+    // The main volume descriptor sequence has no descriptor of its partition; the reserve one
+    // (from sector 48) cannot be read.
+    let (mut image, _) = bridge_with_big_file();
+    sector_mut(&mut image, 34).fill(0);
+    assert!(is_io(list_unreadable(&image, &[48])));
+    // The metadata file's entry is damaged; the mirror's cannot be read.
+    let (mut image, _) = bluray();
+    let start = partition_start(&image);
+    sector_mut(&mut image, start)[100] ^= 0xFF;
+    assert!(is_io(list_unreadable(&image, &[start + 1])));
+    // The file set descriptor in the metadata is damaged; the mirror's cannot be read.
+    let (mut image, _) = bluray();
+    let fsd = metadata_copy(&image, 0);
+    sector_mut(&mut image, fsd)[100] ^= 0xFF;
+    assert!(is_io(list_unreadable(&image, &[metadata_copy(&image, 1)])));
+}
+
+#[test]
+fn a_listing_from_the_mirror_spends_from_the_budget_of_the_one_it_replaces() {
+    let (clean, before) = bluray();
+    let list = |image: &[u8], max_metadata_bytes| {
+        craft_udf::list_udf_with(&mut Cursor::new(image), &ReadLimits { max_metadata_bytes, ..ReadLimits::default() })
+    };
+    // The smallest budget the undamaged image lists with.
+    let (mut short, mut budget) = (0u64, 1 << 20);
+    while short + 1 < budget {
+        let mid = (short + budget) / 2;
+        if list(&clean, mid).is_ok() { budget = mid } else { short = mid }
+    }
+    // 00001.m2ts's entry in the metadata is damaged, so the first pass has read the directories
+    // above it when the second starts from the mirror.
+    let mut image = clean.clone();
+    let entry = m2ts_entry(&image, 0);
+    sector_mut(&mut image, entry)[100] ^= 0xFF;
+    assert!(matches!(list(&image, budget), Err(Error::LimitExceeded(_))));
+    assert_eq!(paths(&list(&image, 2 * budget).unwrap()), paths(&before));
+    // With the metadata file's entry damaged, the first pass is already the mirror's: damage there
+    // is reported as such, not read a second time.
+    let mut image = clean;
+    let start = partition_start(&image);
+    sector_mut(&mut image, start)[100] ^= 0xFF;
+    let entry = m2ts_entry(&image, 1);
+    sector_mut(&mut image, entry)[100] ^= 0xFF;
+    assert!(matches!(list(&image, budget), Err(Error::Invalid(_))));
 }
 
 /// A bridge image of two adjacent one-sector files, and where their records are in the root.
