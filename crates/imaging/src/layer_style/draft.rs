@@ -140,6 +140,16 @@ impl LayerStyleDraft {
         id
     }
 
+    /// Copies an instance above its source and selects the copy.
+    #[cfg(feature = "ui")]
+    pub(crate) fn copy_instance(&mut self, source: EffectId) {
+        let Some(at) = self.style.effects.iter().position(|effect| effect.id == source) else { return };
+        let mut copy = self.style.effects[at].clone();
+        copy.id = self.next_id();
+        self.page = LayerStylePage::Effect(copy.id);
+        self.style.effects.insert(at, copy);
+    }
+
     /// Removes instance `id`. When its page was selected, the selection moves to the first
     /// remaining instance of the same kind, else to the Styles page.
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:476-491 `remove_instance` (falls back to
