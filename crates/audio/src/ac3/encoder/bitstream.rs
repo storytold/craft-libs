@@ -200,13 +200,15 @@ const FAST_GAIN_CODE: usize = 0;
 /// segment is empty and only moves the start past the 5-bit offset.
 const SHORT_BLOCK_DELTA: [(u8, u8, u8); 2] = [(31, 0, 0), (15, 4, 0)];
 
-fn channels(spectra: &[Vec<[f32; 256]>], nf: usize, bandwidth: usize, short: &[bool; 6]) -> Vec<Channel> {
+/// The channels of a syncframe with `bandwidth` (`chbwcod`) in long blocks, and in short blocks
+/// too unless `full_band_short`.
+fn channels(spectra: &[Vec<[f32; 256]>], nf: usize, bandwidth: usize, short: &[bool; 6], full_band_short: bool) -> Vec<Channel> {
     spectra
         .iter()
         .enumerate()
         .map(|(index, blocks)| {
             // Short blocks code the whole band, for the step at the start of their second transform.
-            let ends: [usize; 6] = std::array::from_fn(|block| match (index == nf, short[block]) {
+            let ends: [usize; 6] = std::array::from_fn(|block| match (index == nf, short[block] && full_band_short) {
                 (true, _) => 7,
                 (false, true) => FULL_BAND_END,
                 (false, false) => 73 + 3 * bandwidth,
@@ -309,8 +311,13 @@ fn syncframe(
     };
     let target_bin = (cutoff * 512 / config.sample_rate).min(253) as usize;
     let max_bw = target_bin.saturating_sub(73) / 3;
-    for bandwidth in (0..=max_bw.min(60)).rev() {
-        let channels = channels(spectra, nf, bandwidth, &blocks.short);
+    let bandwidths = (0..=max_bw.min(60)).rev();
+    // Short blocks code the whole band, so their exponents cost the same at every bandwidth. A
+    // frame whose short blocks each have exponents of their own can need more than the lowest
+    // rates hold; its short blocks then end at the bandwidth of the long ones.
+    let fallback = blocks.short.contains(&true).then(|| bandwidths.clone().map(|bandwidth| (bandwidth, false)));
+    for (bandwidth, full_band_short) in bandwidths.map(|bandwidth| (bandwidth, true)).chain(fallback.into_iter().flatten()) {
+        let channels = channels(spectra, nf, bandwidth, &blocks.short, full_band_short);
         // Rate control uses exactly the reconstructed exponent envelope and the
         // decoder's standardized allocation math, not the preprocessed spectrum.
         let mut low = 0;

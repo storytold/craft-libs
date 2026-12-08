@@ -420,6 +420,29 @@ fn short_blocks_keep_the_step_at_their_middle() -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+#[test]
+fn short_blocks_fit_the_lowest_rates() -> Result<(), Box<dyn std::error::Error>> {
+    // An impulse in every block, loud and quiet in turn: every block is short and has exponents of
+    // its own. Coded to the top of the band, those exponents alone take most of a 32 kbit/s mono
+    // frame, at 48 kHz the smallest there is. Such frames must still be coded, and decode.
+    let input: Vec<f32> = (0..6 * 1536)
+        .map(|n| match (n % 256, n / 256 % 2) {
+            (192, 0) => 0.8,
+            (192, _) => 0.0125,
+            _ => 0.0,
+        })
+        .collect();
+    for codec in [Codec::Ac3, Codec::Eac3] {
+        for (mode, lfe, bitrate) in [(CodingMode::Mono, false, 32), (CodingMode::DualMono, false, 64), (CodingMode::ThreeFrontTwoSurround, true, 160)]
+        {
+            let cfg = Config { codec, sample_rate: 48_000, bitrate_kbps: bitrate, mode, lfe };
+            let decoded = round_trip(cfg, &vec![input.clone(); cfg.channels()])?;
+            assert!(decoded.iter().all(|channel| channel.len() >= input.len() + 256), "{codec:?} {mode:?} {bitrate} kbit/s");
+        }
+    }
+    Ok(())
+}
+
 /// Energy of `signal` (48 kHz) between `low` and `high` Hz: Hann-windowed DFTs of 2048-sample
 /// frames over 4096..45056.
 fn band_energy(signal: &[f32], low: f64, high: f64) -> f64 {

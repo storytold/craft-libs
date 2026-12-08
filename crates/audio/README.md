@@ -747,7 +747,8 @@ channel, 16 kHz below 64, 20 kHz below 96, 22 kHz below 160 and at the top of th
 (23.7 kHz) above.
 Rate control enforces both AC-3 regional bit budgets as well as the total frame size; sparse
 frames use bounded skip fields so auxiliary padding cannot violate the final-three-eighths
-constraint. LFE receives a stateful six-pole 120 Hz low-pass before analysis. The encoder
+constraint. A frame that cannot hold its short blocks' whole band codes them to the band end
+of its long blocks. LFE receives a stateful six-pole 120 Hz low-pass before analysis. The encoder
 does not use channel coupling, AHT, spectral extension, enhanced coupling or VBR; these are
 optional coding tools whose absence limits efficiency, particularly at low rates.
 The emitted dialogue normalization is 31 and no dynamic-range gain processing is requested.
