@@ -511,9 +511,10 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         if self.tool.outline.as_ref().is_some_and(|o| !o.down) { ToolClaims::NONE.keyboard().deletes() } else { ToolClaims::NONE }
     }
 
-    /// The width circle under the canvas's precise cursor (`width * zoom`, at least the slop); otherwise the arrow on
-    /// the pointer with the lasso icon beside it and the operation's badge: the Lasso's icon during a freehand segment,
-    /// the Polygonal Lasso's in straight-segment mode.
+    /// The width circle with a centre mark under the canvas's precise cursor (`width * zoom`, at least the slop; four
+    /// dots round the hotspot at the minimum width); otherwise the arrow on the pointer with the lasso icon beside it
+    /// and the operation's badge: the Lasso's icon during a freehand segment, the Polygonal Lasso's in straight-segment
+    /// mode.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
         if cx.precise()
