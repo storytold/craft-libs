@@ -790,3 +790,8 @@ crates/theme/themes/solarized-light.json (the craft.solarized-light built-in the
 colour values from the Solarized palette, https://github.com/altercation/solarized at
 62f656a02f93c5190a8753159e34b385588d5ff3 (README.md), under the MIT License: Copyright (c) 2011
 Ethan Schoonover. The upstream licence text is retained in licenses/solarized/LICENSE.txt.
+crates/theme/themes/tokyo-night.json (the craft.tokyo-night built-in theme) takes its colour
+values from the Tokyo Night theme, https://github.com/enkia/tokyo-night-vscode-theme at
+7c0f11eaef322f293621ca7befe462214b7ea468 (README.md and themes/*.json), under the MIT License:
+Copyright (c) 2018-present Enkia. The upstream licence text is retained in
+licenses/tokyo-night/LICENSE.txt.
