@@ -136,6 +136,8 @@ pub enum Reply {
         path: Option<String>,
         /// The part of the window to capture, in points; `None` captures the whole window.
         region: Option<egui::Rect>,
+        /// How the reply carries the image.
+        form: crate::screenshot::ScreenshotForm,
         /// The viewport to capture.
         viewport: egui::ViewportId,
     },
@@ -169,9 +171,10 @@ impl Reply {
     }
 
     /// A `ui.screenshot` reply for `token` of `viewport` with what [`ScreenshotParams::from_params`] read: the PNG
-    /// goes to `params.path` or is inlined when `None`, and shows `params.region` or the whole window.
+    /// goes to `params.path` or is inlined when `None`, shows `params.region` or the whole window, and is carried as
+    /// `params.form` says.
     pub fn screenshot(token: u64, params: ScreenshotParams, viewport: egui::ViewportId) -> Self {
-        Self::Screenshot { token, path: params.path, region: params.region, viewport }
+        Self::Screenshot { token, path: params.path, region: params.region, form: params.form, viewport }
     }
 
     /// `Done` with the [`result_reply`] of a method's result.
@@ -298,8 +301,8 @@ impl ControlChannel {
                 }
                 self.held_waiters.push((dialog, open, reply));
             }
-            Reply::Screenshot { token, path, region, viewport } => {
-                let request = ScreenshotRequest { token, path, region, viewport, reply, document, settle_ms };
+            Reply::Screenshot { token, path, region, form, viewport } => {
+                let request = ScreenshotRequest { token, path, region, form, viewport, reply, document, settle_ms };
                 if let Err((reply, e)) = self.captures.admit(request, now) {
                     let _ = reply.send(json!({"ok": false, "error": e}));
                 }
@@ -440,7 +443,7 @@ impl ControlChannel {
     pub fn finish_captures(&mut self, finished: Vec<Finished>, write: &mut crate::screenshot::PngWriter<'_>) {
         for f in finished {
             let reply = match f.result {
-                Ok(image) => screenshot_reply(f.token, image, f.region, f.geometry, f.path.as_deref(), write),
+                Ok(image) => screenshot_reply(f.token, image, f.region, f.geometry, f.path.as_deref(), f.form, write),
                 Err(e) => json!({"ok": false, "error": e}),
             };
             if let Some(tx) = f.reply {

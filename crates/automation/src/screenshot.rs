@@ -151,6 +151,7 @@ pub struct PendingCapture {
     viewport: ViewportId,
     path: Option<String>,
     region: Option<Rect>,
+    form: ScreenshotForm,
     reply: Option<Sender<ControlResponse>>,
     deadline: Instant,
     ready_at: Instant,
@@ -176,6 +177,34 @@ impl PendingCapture {
     }
 }
 
+/// How a screenshot's reply carries its image, beyond where it goes: what the app's dispatch sets for the caller (an
+/// agent's reply fits a size it can read and names the PNG as its protocol does).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ScreenshotForm {
+    /// The longest side of the image in pixels: a larger crop is scaled down evenly to it; a smaller one keeps its
+    /// size. `None` keeps the captured pixels.
+    pub fit: Option<u32>,
+    /// The inline PNG is also under `png`, the name the desktop control protocol reads, beside `base64`.
+    pub png_key: bool,
+}
+
+impl ScreenshotForm {
+    /// The image fits `side` pixels on its longest side.
+    #[must_use]
+    pub const fn fit(mut self, side: u32) -> Self {
+        self.fit = Some(side);
+        self
+    }
+
+    /// The inline PNG is also under `png`.
+    #[must_use]
+    pub const fn png_key(mut self) -> Self {
+        self.png_key = true;
+        self
+    }
+}
+
 /// A request that is over: an image to save and reply, or an error.
 #[non_exhaustive]
 pub struct Finished {
@@ -185,6 +214,8 @@ pub struct Finished {
     pub path: Option<String>,
     /// The part of the window to crop the image to, in points; `None` keeps the whole window.
     pub region: Option<egui::Rect>,
+    /// How the reply carries the image.
+    pub form: ScreenshotForm,
     /// The layout the image was captured from; the crop and the reply's `pixels_per_point` read it.
     pub geometry: CaptureGeometry,
     /// Where to send the answer.
@@ -204,7 +235,14 @@ impl Finished {
         reply: Option<Sender<ControlResponse>>,
         result: Result<Arc<ColorImage>, String>,
     ) -> Self {
-        Self { token, path, region, geometry, reply, result }
+        Self { token, path, region, form: ScreenshotForm::default(), geometry, reply, result }
+    }
+
+    /// The same request, its reply carrying the image as `form` says.
+    #[must_use]
+    pub fn form(mut self, form: ScreenshotForm) -> Self {
+        self.form = form;
+        self
     }
 }
 
@@ -217,6 +255,8 @@ pub struct ScreenshotRequest {
     pub path: Option<String>,
     /// The part of the window to capture, in points; `None` captures the whole window.
     pub region: Option<Rect>,
+    /// How the reply carries the image.
+    pub form: ScreenshotForm,
     /// The viewport to capture.
     pub viewport: ViewportId,
     /// Where the reply goes.
@@ -230,7 +270,7 @@ pub struct ScreenshotRequest {
 impl ScreenshotRequest {
     /// A request for the whole of `viewport` answered on `reply`: no file, no document, no settle delay.
     pub fn new(token: u64, viewport: ViewportId, reply: Sender<ControlResponse>) -> Self {
-        Self { token, path: None, region: None, viewport, reply, document: None, settle_ms: 0.0 }
+        Self { token, path: None, region: None, form: ScreenshotForm::default(), viewport, reply, document: None, settle_ms: 0.0 }
     }
 }
 
@@ -240,6 +280,7 @@ struct WaitingAdmit {
     viewport: ViewportId,
     path: Option<String>,
     region: Option<Rect>,
+    form: ScreenshotForm,
     reply: Sender<ControlResponse>,
     deadline: Instant,
     settle_ms: f64,
@@ -337,14 +378,14 @@ impl Captures {
     /// the whole window, region or not: the slot retains the whole image until it is cropped.
     /// While the viewport's geometry is not recorded the request waits.
     pub fn admit(&mut self, request: ScreenshotRequest, now: Instant) -> Result<(), (Sender<ControlResponse>, String)> {
-        let ScreenshotRequest { token, path, region, viewport, reply, document, settle_ms } = request;
+        let ScreenshotRequest { token, path, region, form, viewport, reply, document, settle_ms } = request;
         if self.records.iter().any(|r| r.token == token) || self.waiting.iter().any(|w| w.token == token) {
             return Err((reply, format!("screenshot token {token} is already pending")));
         }
         if self.pending() >= MAX_PENDING {
             return Err((reply, format!("too many screenshots pending (at most {MAX_PENDING})")));
         }
-        let request = WaitingAdmit { token, viewport, path, region, reply, deadline: now + DEADLINE, settle_ms, document };
+        let request = WaitingAdmit { token, viewport, path, region, form, reply, deadline: now + DEADLINE, settle_ms, document };
         match self.windows.get(&viewport).copied() {
             None => {
                 self.waiting.push(request);
@@ -357,7 +398,7 @@ impl Captures {
 
     /// Queues `request` at `geometry` and `epoch`, what its viewport's window recorded.
     fn admit_with_geometry(&mut self, request: WaitingAdmit, geometry: CaptureGeometry, epoch: u64) -> Result<(), (Sender<ControlResponse>, String)> {
-        let WaitingAdmit { token, viewport, path, region, reply, deadline, settle_ms, document } = request;
+        let WaitingAdmit { token, viewport, path, region, form, reply, deadline, settle_ms, document } = request;
         // The request's clock started when it arrived.
         let arrived = deadline - DEADLINE;
         if self.records.iter().any(|r| r.token == token) {
@@ -383,6 +424,7 @@ impl Captures {
             viewport,
             path,
             region,
+            form,
             reply: Some(reply),
             deadline,
             ready_at: arrived + Duration::from_secs_f64(settle / 1000.0),
@@ -565,6 +607,7 @@ impl Captures {
                 token: w.token,
                 path: w.path,
                 region: w.region,
+                form: w.form,
                 // No geometry was recorded for a waiting request; the result is an error, so nothing reads it.
                 geometry: CaptureGeometry::new([0.0, 0.0], 0),
                 reply: Some(w.reply),
@@ -579,6 +622,7 @@ impl Captures {
                 token: r.token,
                 path: r.path.take(),
                 region: r.region,
+                form: r.form,
                 geometry: r.geometry,
                 reply: r.reply.take(),
                 result: Err(format!("screenshot {} cancelled: {reason}", r.token)),
@@ -640,7 +684,7 @@ fn finish(r: &mut PendingCapture, result: Result<Arc<ColorImage>, String>) -> Fi
     if let Some(slot) = r.slot.take() {
         slot.cancel();
     }
-    Finished { token: r.token, path: r.path.take(), region: r.region, geometry: r.geometry, reply: r.reply.take(), result }
+    Finished { token: r.token, path: r.path.take(), region: r.region, form: r.form, geometry: r.geometry, reply: r.reply.take(), result }
 }
 
 /// The returned image must be the issued viewport (within a pixel) or a uniform renderer fit
@@ -717,6 +761,36 @@ pub fn encode_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8>, S
     Ok(out)
 }
 
+/// `rgba` (`width` × `height` pixels) scaled down evenly so its longer side is at most `side` pixels, each pixel the
+/// mean of the source pixels it covers; an image that already fits, and a `side` of 0, are returned as they are.
+fn fit_down(rgba: Vec<u8>, width: usize, height: usize, side: usize) -> (Vec<u8>, usize, usize) {
+    let longest = width.max(height);
+    if side == 0 || longest <= side {
+        return (rgba, width, height);
+    }
+    let scaled = |n: usize| (n * side).div_ceil(longest).clamp(1, n);
+    let (fw, fh) = (scaled(width), scaled(height));
+    let mut out = Vec::with_capacity(fw * fh * 4);
+    for y in 0..fh {
+        let (y0, y1) = (y * height / fh, ((y + 1) * height / fh).max(y * height / fh + 1));
+        for x in 0..fw {
+            let (x0, x1) = (x * width / fw, ((x + 1) * width / fw).max(x * width / fw + 1));
+            let mut sum = [0u64; 4];
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let at = (sy * width + sx) * 4;
+                    for (channel, total) in sum.iter_mut().enumerate() {
+                        *total += u64::from(rgba[at + channel]);
+                    }
+                }
+            }
+            let count = ((y1 - y0) * (x1 - x0)) as u64;
+            out.extend(sum.map(|total| u8::try_from(total / count).unwrap_or(u8::MAX)));
+        }
+    }
+    (out, fw, fh)
+}
+
 /// Writes a screenshot's PNG bytes to an automation path: the app's file authority, limited to its
 /// authorized workspace. `Err` is the reply's error text.
 pub type PngWriter<'a> = dyn FnMut(&str, &[u8]) -> Result<(), String> + 'a;
@@ -730,18 +804,38 @@ pub struct ScreenshotParams {
     /// The part of the window to capture as `[x0, y0, x1, y1]` in points, finite and ordered; `None` captures the
     /// whole window.
     pub region: Option<egui::Rect>,
+    /// How the reply carries the image: not a request field, the app's dispatch sets it for its caller.
+    pub form: ScreenshotForm,
 }
 
 impl ScreenshotParams {
-    /// `{path?, region?}`, no other fields. `path` is a string; `region` is `[x0, y0, x1, y1]` in points, four finite
-    /// numbers with `x0 < x1` and `y0 < y1`: ``"region must be [x0, y0, x1, y1] in points, finite, with x0 < x1 and
-    /// y0 < y1"`` otherwise. Whether it lies inside the window is checked at admission, against the window's geometry.
+    /// `{path?, region?, data?}`, no other fields. `path` is a string; `region` is `[x0, y0, x1, y1]` in points, four
+    /// finite numbers with `x0 < x1` and `y0 < y1`: ``"region must be [x0, y0, x1, y1] in points, finite, with x0 < x1
+    /// and y0 < y1"`` otherwise. Whether it lies inside the window is checked at admission, against the window's
+    /// geometry. `data` is the web page's ask for the PNG inline (`screenshot()` sends `data: true`): a boolean, the
+    /// way a reply without a `path` already comes, so `true` with a `path` is refused (``"data asks for the PNG
+    /// inline, which a path does not give"``).
     pub fn from_params(params: &Value) -> Result<ScreenshotParams, String> {
-        let p = Params(params).only(None, &["path", "region"])?;
+        let p = Params(params).only(None, &["path", "region", "data"])?;
         let p = Params(&p);
         let path = p.str_field("path")?.map(str::to_owned);
         let region = p.0.get("region").map(region_param).transpose()?;
-        Ok(ScreenshotParams { path, region })
+        let inline = match p.0.get("data") {
+            None => false,
+            Some(Value::Bool(on)) => *on,
+            Some(_) => return Err("data must be true or false".into()),
+        };
+        if inline && path.is_some() {
+            return Err("data asks for the PNG inline, which a path does not give".into());
+        }
+        Ok(ScreenshotParams { path, region, form: ScreenshotForm::default() })
+    }
+
+    /// The same request, its reply carrying the image as `form` says: what the app's dispatch sets for an agent.
+    #[must_use]
+    pub fn form(mut self, form: ScreenshotForm) -> Self {
+        self.form = form;
+        self
     }
 }
 
@@ -789,7 +883,9 @@ fn crop_pixels(region: Rect, geometry: &CaptureGeometry, size: [usize; 2]) -> Op
 ///   `{"ok": true, "result": {"path", "width", "height", "pixels_per_point"}}`;
 /// - an encode or write error `e`: `{"ok": false, "error": e}`.
 ///
-/// `width` and `height` are the crop's pixels; `pixels_per_point` is `geometry`'s, the window's scale.
+/// `width` and `height` are the crop's pixels, after `form.fit` scaled a larger crop down evenly to fit its side;
+/// `pixels_per_point` is `geometry`'s, the window's scale. With `form.png_key` an inline reply also carries the PNG
+/// under `png`.
 /// Flatten the pixels to RGBA and drop the image before encoding, so the two copies don't overlap.
 pub fn screenshot_reply(
     token: u64,
@@ -797,6 +893,7 @@ pub fn screenshot_reply(
     region: Option<egui::Rect>,
     geometry: CaptureGeometry,
     path: Option<&str>,
+    form: ScreenshotForm,
     write: &mut PngWriter<'_>,
 ) -> ControlResponse {
     let [w, h] = image.size;
@@ -823,22 +920,27 @@ pub fn screenshot_reply(
         rgba.extend(row.iter().flat_map(|c| c.to_array()));
     }
     drop(image);
+    let (rgba, cw, ch) = match form.fit {
+        Some(side) => fit_down(rgba, cw, ch, side as usize),
+        None => (rgba, cw, ch),
+    };
     let png = match encode_png(cw, ch, &rgba) {
         Ok(png) => png,
         Err(e) => return serde_json::json!({"ok": false, "error": e}),
     };
     let ppp = geometry.pixels_per_point;
     let Some(path) = path else {
-        return serde_json::json!({
-            "ok": true,
-            "result": {
-                "base64": base64::engine::general_purpose::STANDARD.encode(png),
-                "mime": "image/png",
-                "width": cw,
-                "height": ch,
-                "pixels_per_point": ppp,
-            },
+        let mut result = serde_json::json!({
+            "base64": base64::engine::general_purpose::STANDARD.encode(png),
+            "mime": "image/png",
+            "width": cw,
+            "height": ch,
+            "pixels_per_point": ppp,
         });
+        if form.png_key {
+            result["png"] = result["base64"].clone();
+        }
+        return serde_json::json!({"ok": true, "result": result});
     };
     match write(path, &png) {
         Ok(()) => serde_json::json!({"ok": true, "result": {"path": path, "width": cw, "height": ch, "pixels_per_point": ppp}}),
