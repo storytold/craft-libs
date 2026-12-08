@@ -59,23 +59,61 @@ pub fn is_dct(d: &[u8]) -> bool {
 }
 
 /// Header-only check that [`decode`] accepts this stream's frame: (width, height, components, precision).
+/// It walks the header the way [`decode`] does, so the two agree on which streams have a usable frame.
 pub fn frame_info(d: &[u8]) -> Result<(usize, usize, usize, u8), RawError> {
+    check_soi(d)?;
     let mut i = 2;
-    while i + 4 <= d.len() {
-        if d[i] != 0xff || matches!(d[i + 1], 0 | 0xff) {
-            i += 1;
+    loop {
+        let (m, len) = next_segment(d, &mut i)?;
+        match m {
+            0xc0 | 0xc1 => {
+                let f = parse_sof(&d[i + 2..i + len])?;
+                return Ok((f.width, f.height, f.comps.len(), f.precision));
+            }
+            0xc2 | 0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => return Err(unsupported_process(m)),
+            0xda => return Err(err("SOS before SOF")),
+            _ => {}
+        }
+        i += len;
+    }
+}
+
+fn check_soi(d: &[u8]) -> Result<(), RawError> {
+    if d.len() < 4 || d[0] != 0xff || d[1] != 0xd8 {
+        return Err(err("missing SOI"));
+    }
+    Ok(())
+}
+
+fn unsupported_process(m: u8) -> RawError {
+    RawError::Unsupported(format!("JPEG process SOF{:X} (not sequential Huffman DCT)", m - 0xc0))
+}
+
+/// The next marker segment of the header from `*i` on: fill bytes and the standalone markers (SOI, TEM, RSTn)
+/// are skipped, and EOI ends the header early. Returns the marker and the segment length, with `*i` at the
+/// length field; the whole segment is in `d`.
+fn next_segment(d: &[u8], i: &mut usize) -> Result<(u8, usize), RawError> {
+    loop {
+        while *i < d.len() && d[*i] != 0xff {
+            *i += 1;
+        }
+        while *i < d.len() && d[*i] == 0xff {
+            *i += 1;
+        }
+        let Some(&m) = d.get(*i) else { return Err(err("no scan")) };
+        *i += 1;
+        if m == 0xd8 || m == 0x01 || (0xd0..=0xd7).contains(&m) {
             continue;
         }
-        let m = d[i + 1];
-        let len = u16::from_be_bytes([d[i + 2], d[i + 3]]) as usize;
-        if matches!(m, 0xc0 | 0xc1) {
-            let seg = d.get(i + 4..i + 2 + len).ok_or_else(|| err("truncated SOF"))?;
-            let f = parse_sof(seg)?;
-            return Ok((f.width, f.height, f.comps.len(), f.precision));
+        if m == 0xd9 {
+            return Err(err("EOI before scan"));
         }
-        i += 2 + len;
+        let len = d.get(*i..*i + 2).map(|s| u16::from_be_bytes([s[0], s[1]]) as usize).ok_or_else(|| err("truncated header"))?;
+        if len < 2 || *i + len > d.len() {
+            return Err(err("truncated segment"));
+        }
+        return Ok((m, len));
     }
-    Err(err("no frame header"))
 }
 
 /// A frame header (SOF0/SOF1 segment body) both [`frame_info`] and [`decode`] accept.
@@ -198,9 +236,7 @@ fn extend(br: &mut BitReader, s: u8) -> i32 {
 
 /// Decode a DCT JPEG (8 or 12 bit) into interleaved samples; `max_samples` bounds the frame size.
 pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
-    if d.len() < 4 || d[0] != 0xff || d[1] != 0xd8 {
-        return Err(err("missing SOI"));
-    }
+    check_soi(d)?;
     let mut quant = [[0u16; 64]; 4];
     let mut quant_defined = [false; 4];
     let mut dc_tab: [Option<Huffman>; 4] = [None, None, None, None];
@@ -212,24 +248,7 @@ pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
     let scan: Vec<Comp>;
     let data_start;
     loop {
-        while i < d.len() && d[i] != 0xff {
-            i += 1;
-        }
-        while i < d.len() && d[i] == 0xff {
-            i += 1;
-        }
-        let Some(&m) = d.get(i) else { return Err(err("no scan")) };
-        i += 1;
-        if m == 0xd8 || m == 0x01 || (0xd0..=0xd7).contains(&m) {
-            continue;
-        }
-        if m == 0xd9 {
-            return Err(err("EOI before scan"));
-        }
-        let len = d.get(i..i + 2).map(|s| u16::from_be_bytes([s[0], s[1]]) as usize).ok_or_else(|| err("truncated header"))?;
-        if len < 2 || i + len > d.len() {
-            return Err(err("truncated segment"));
-        }
+        let (m, len) = next_segment(d, &mut i)?;
         let seg = &d[i + 2..i + len];
         match m {
             0xc0 | 0xc1 => {
@@ -240,7 +259,7 @@ pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
                 (precision, width, height, comps) = (f.precision, f.width, f.height, f.comps);
             }
             0xc2 | 0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
-                return Err(RawError::Unsupported(format!("JPEG process SOF{:X} (not sequential Huffman DCT)", m - 0xc0)));
+                return Err(unsupported_process(m));
             }
             0xdb => {
                 let mut j = 0;
@@ -260,10 +279,12 @@ pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
             }
             0xc4 => {
                 let mut j = 0;
-                while j + 17 <= seg.len() {
-                    let (class, id) = (seg[j] >> 4, (seg[j] & 15) as usize);
+                // the segment holds whole table definitions, like DQT's (T.81 B.2.4.2)
+                while j < seg.len() {
+                    let head = seg.get(j..j + 17).ok_or_else(|| err("truncated DHT"))?;
+                    let (class, id) = (head[0] >> 4, (head[0] & 15) as usize);
                     let mut counts = [0u8; 16];
-                    counts.copy_from_slice(&seg[j + 1..j + 17]);
+                    counts.copy_from_slice(&head[1..]);
                     let n: usize = counts.iter().map(|&c| c as usize).sum();
                     let vals = seg.get(j + 17..j + 17 + n).ok_or_else(|| err("truncated DHT"))?;
                     if id < 4 {
@@ -362,11 +383,19 @@ pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
                 let rs = act.decode(&mut br)?;
                 let (r, s) = ((rs >> 4) as usize, rs & 15);
                 if s == 0 {
-                    if r == 15 {
-                        z += 16;
-                        continue;
+                    match r {
+                        0 => break,
+                        // ZRL: 16 zeros, which must fit in the block like any other run
+                        15 => {
+                            z += 16;
+                            if z > 64 {
+                                return Err(err("AC run past block end"));
+                            }
+                            continue;
+                        }
+                        // T.81 F.1.2.2.1: 0x10-0xE0 are not assigned
+                        _ => return Err(err("reserved AC symbol")),
                     }
-                    break;
                 }
                 z += r;
                 if z > 63 {
@@ -839,5 +868,99 @@ mod tests {
         let mut exact = jpg;
         exact.extend([0x3f, 0xff, 0xd9]);
         assert_eq!(decode(&exact, 64).unwrap().data, vec![2048; 64]);
+    }
+
+    /// Entropy bytes for a bit string, padded with ones and with `FF` stuffed, then EOI.
+    fn bits(s: &str) -> Vec<u8> {
+        let mut s = s.to_string();
+        while !s.len().is_multiple_of(8) {
+            s.push('1');
+        }
+        let mut out = vec![];
+        for b in s.as_bytes().chunks(8) {
+            let v = b.iter().fold(0u8, |v, &c| v << 1 | (c - b'0'));
+            out.push(v);
+            if v == 0xff {
+                out.push(0);
+            }
+        }
+        out.extend([0xff, 0xd9]);
+        out
+    }
+
+    #[test]
+    fn frame_inspection_walks_the_header_like_decode() {
+        let body = |jpg: &mut Vec<u8>| {
+            jpg.extend(sos(&[1], [0, 63, 0]));
+            jpg.extend([0x3f, 0xff, 0xd9]);
+        };
+        let mut ok = flat_header(8, 8, &[1]);
+        body(&mut ok);
+        assert_eq!(frame_info(&ok), Ok((8, 8, 1, 12)));
+        // standalone TEM and RST markers before the frame are skipped by both
+        for marker in [0x01, 0xd0] {
+            let mut jpg = vec![0xff, 0xd8, 0xff, marker];
+            jpg.extend(&ok[2..]);
+            assert_eq!(frame_info(&jpg), Ok((8, 8, 1, 12)), "{marker:x}");
+            assert!(decode(&jpg, 64).is_ok(), "{marker:x}");
+        }
+        // no SOI: refused by both
+        let no_soi = ok[2..].to_vec();
+        assert!(matches!(frame_info(&no_soi), Err(RawError::Corrupt(m)) if m.contains("SOI")));
+        assert!(matches!(decode(&no_soi, 64), Err(RawError::Corrupt(m)) if m.contains("SOI")));
+        // a scan before the frame header: refused by both
+        let mut early = vec![0xff, 0xd8];
+        early.extend(sos(&[1], [0, 63, 0]));
+        early.extend(&ok[2..]);
+        assert!(matches!(frame_info(&early), Err(RawError::Corrupt(m)) if m.contains("SOS before SOF")));
+        assert!(matches!(decode(&early, 64), Err(RawError::Corrupt(m)) if m.contains("SOS before SOF")));
+    }
+
+    /// [`flat_header`] with its AC table replaced by three 2-bit codes: `00`, `01` and `10` for `syms`.
+    fn header_with_ac(syms: [u8; 3]) -> Vec<u8> {
+        let mut jpg = flat_header(8, 8, &[1]);
+        jpg.truncate(jpg.len() - 22);
+        jpg.extend([0xff, 0xc4, 0, 2 + 17 + 3, 0x10, 0, 3]);
+        jpg.extend([0; 14]);
+        jpg.extend(syms);
+        jpg.extend(sos(&[1], [0, 63, 0]));
+        jpg
+    }
+
+    #[test]
+    fn zero_runs_stay_in_the_block_and_reserved_ac_symbols_are_corrupt() {
+        let run = |syms: [u8; 3], code: &str| {
+            let mut jpg = header_with_ac(syms);
+            jpg.extend(bits(code));
+            decode(&jpg, 64)
+        };
+        // DC category 0 (`0`), then AC: three ZRLs reach z = 49, EOB ends the block
+        assert_eq!(run([0x00, 0xf0, 0x10], "001010100").unwrap().data, vec![2048; 64]);
+        // a fourth ZRL would run to z = 65
+        assert!(matches!(run([0x00, 0xf0, 0x10], "001010101"), Err(RawError::Corrupt(m)) if m.contains("past block end")));
+        // 0x10-0xE0 are unassigned run/size symbols, not end-of-block
+        for sym in [0x10, 0x80, 0xe0] {
+            assert!(matches!(run([0x00, 0xf0, sym], "010"), Err(RawError::Corrupt(m)) if m.contains("reserved")), "{sym:x}");
+        }
+    }
+
+    #[test]
+    fn a_dht_segment_holds_whole_table_definitions() {
+        let with_dht = |extra: &[u8]| {
+            let mut jpg = flat_header(8, 8, &[1]);
+            // the DC table 0 again, then `extra`
+            let len = 2 + 17 + 1 + extra.len();
+            jpg.extend([0xff, 0xc4, 0, len as u8, 0x00, 1]);
+            jpg.extend([0; 15]);
+            jpg.push(0);
+            jpg.extend(extra);
+            jpg.extend(sos(&[1], [0, 63, 0]));
+            jpg.extend([0x3f, 0xff, 0xd9]);
+            decode(&jpg, 64)
+        };
+        assert!(with_dht(&[]).is_ok());
+        // a table header cut off after its class/id and part of the counts
+        assert!(matches!(with_dht(&[0x00, 1, 0, 0, 0]), Err(RawError::Corrupt(m)) if m.contains("truncated DHT")));
+        assert!(matches!(with_dht(&[0x10]), Err(RawError::Corrupt(m)) if m.contains("truncated DHT")));
     }
 }
