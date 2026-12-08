@@ -1842,6 +1842,7 @@ dependencies = [
  "craft-metafile",
  "craft-midi",
  "craft-mime",
+ "craft-nest",
  "craft-nightly",
  "craft-odf",
  "craft-ods",
@@ -2079,9 +2080,13 @@ dependencies = [
 name = "craft-audio"
 version = "0.1.0"
 dependencies = [
+ "craft-behavior",
  "craft-media",
  "craft-media-testkit",
+ "craft-theme",
+ "craft-ui",
  "craft-xml",
+ "egui",
  "log",
  "proptest",
  "rayon",
@@ -2165,6 +2170,7 @@ dependencies = [
  "craft-docpath",
  "craft-host",
  "craft-i18n",
+ "craft-keymap",
  "craft-platform",
  "craft-settings",
  "craft-theme",
@@ -2954,6 +2960,8 @@ dependencies = [
 name = "craft-gpu"
 version = "0.1.0"
 dependencies = [
+ "craft-atomic",
+ "eframe",
  "egui-wgpu",
  "log",
  "pollster 1.0.1",
@@ -2961,6 +2969,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "windows-registry",
 ]
 
 [[package]]
@@ -3063,6 +3072,7 @@ dependencies = [
  "serde",
  "toml",
  "web-time",
+ "winit",
 ]
 
 [[package]]
@@ -3186,6 +3196,7 @@ name = "craft-imaging"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-color",
  "craft-color-ui",
  "craft-host",
  "craft-i18n",
@@ -3503,6 +3514,7 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "rayon",
  "serde_json",
+ "zlib-rs",
 ]
 
 [[package]]
@@ -3560,6 +3572,14 @@ dependencies = [
  "craft-testkit",
  "encoding_rs",
  "proptest",
+]
+
+[[package]]
+name = "craft-nest"
+version = "0.1.0"
+dependencies = [
+ "kurbo",
+ "tiny-skia",
 ]
 
 [[package]]
@@ -3995,6 +4015,10 @@ version = "0.1.0"
 dependencies = [
  "craft-behavior",
  "craft-host",
+ "craft-jpeg",
+ "craft-pdf 0.1.0",
+ "craft-plist",
+ "craft-testkit",
  "craft-theme",
  "craft-ui",
  "craft-winprint-gdi",
@@ -4005,8 +4029,10 @@ dependencies = [
  "roxmltree 0.21.2",
  "serde",
  "serde_json",
+ "skrifa 0.47.0",
  "tempfile",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "winprint",
  "winsafe",
@@ -4500,7 +4526,6 @@ dependencies = [
  "craft-theme",
  "craft-ui",
  "egui",
- "hypher",
  "icu_segmenter",
  "kurbo",
  "miniz_oxide 0.8.9",
@@ -4510,7 +4535,6 @@ dependencies = [
  "serde_json",
  "unicode-bidi",
  "unicode-bidi-mirroring",
- "unicode-general-category",
  "unicode-linebreak",
  "unicode-segmentation",
 ]
@@ -4742,6 +4766,7 @@ dependencies = [
 name = "craft-ui-gallery"
 version = "0.1.0"
 dependencies = [
+ "craft-audio",
  "craft-automation",
  "craft-behavior",
  "craft-browse",
@@ -4816,6 +4841,7 @@ dependencies = [
  "craft-i18n",
  "craft-keymap",
  "craft-pdf 0.1.0",
+ "craft-platform",
  "craft-theme",
  "craft-ui-macros",
  "craft-ui-panels",
@@ -4846,6 +4872,7 @@ dependencies = [
  "craft-window",
  "eframe",
  "egui",
+ "log",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -6374,12 +6401,14 @@ checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
 name = "feature-root"
 version = "0.1.0"
 dependencies = [
+ "craft-audio",
  "craft-automation",
  "craft-browse",
  "craft-color-ui",
  "craft-dialogs",
  "craft-draw",
  "craft-font-manager",
+ "craft-gpu",
  "craft-imaging",
  "craft-layers",
  "craft-menu",
@@ -7476,12 +7505,6 @@ dependencies = [
  "typenum",
  "zeroize",
 ]
-
-[[package]]
-name = "hypher"
-version = "0.1.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45f2b4f6b5da34d400d4c112eadcc14512cc5d04307a8eee182586d9bebd7ce6"
 
 [[package]]
 name = "iana-time-zone"
@@ -14540,7 +14563,7 @@ dependencies = [
 [[package]]
 name = "winprint"
 version = "0.2.1"
-source = "git+https://github.com/storytold/winprint.rs?rev=148d4a68ac16b2e8cfae21621ce71163d4747550#148d4a68ac16b2e8cfae21621ce71163d4747550"
+source = "git+https://github.com/storytold/winprint.rs?rev=96e4a323c54622a05e907c27cb90feb36fb380c7#96e4a323c54622a05e907c27cb90feb36fb380c7"
 dependencies = [
  "fmt-derive",
  "scopeguard",
