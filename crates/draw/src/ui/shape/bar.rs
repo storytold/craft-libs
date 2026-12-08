@@ -45,6 +45,8 @@ pub struct ShapeBarOutput {
 ///   [`ShapeChange::ENABLED_STROKE_WIDTH`] in the same change.
 /// - [`paint(false)`](Self::paint) leaves out the Fill check box, both chips and the stroke cells; the kind's cell stays.
 /// - Keyboard: every cell is a Tab stop in the bar's order; captions scrub their fields.
+/// - The stroke width changes when its typed or stepped text commits (Enter, Tab, a click elsewhere), not on each key;
+///   Escape puts the text back. The kind's cell applies as it is typed.
 #[must_use = "show the cells with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 pub struct ShapeBar<'a> {
@@ -131,7 +133,7 @@ impl<'a> ShapeBar<'a> {
                 if let Some(out) = stroke.inner {
                     pass.take_chip(ShapePaint::Stroke, out);
                 }
-                let mut cells = StrokeCells::new(appearance, pixels_per_inch).corners(kind != ShapeKind::Ellipse);
+                let mut cells = StrokeCells::new(appearance, pixels_per_inch).corners(kind != ShapeKind::Ellipse).applies_on_commit();
                 if let Some(open) = stroke_open.as_mut() {
                     cells = cells.stroke_open(open.reborrowed());
                 }
