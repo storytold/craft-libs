@@ -40,6 +40,10 @@ pub struct FrameInput {
     pub app_modal: Option<ViewportId>,
     /// Whether the window system's input reaches the OS windows the runtime hosts.
     pub window_input: WindowInput,
+    /// The file extensions (lower case, without the dot) whose OS drops the host takes itself, before any component:
+    /// a dropped file with one of them goes to [`FrameOutput::claimed_files`] instead of the drop targets, and while
+    /// it hovers no target sees it. A file whose name the OS doesn't tell while it hovers still hovers the targets.
+    pub claimed_extensions: Vec<&'static str>,
 }
 
 /// Whether the window system's input reaches the OS windows the runtime hosts beside the root (a panel floated into
@@ -60,7 +64,24 @@ pub enum WindowInput {
 impl FrameInput {
     /// A frame with `root` and no host.
     pub fn new(root: RootEnv) -> Self {
-        FrameInput { root, commands: CommandInput::new(), host: None, latched: Mods::NONE, app_modal: None, window_input: WindowInput::Live }
+        FrameInput {
+            root,
+            commands: CommandInput::new(),
+            host: None,
+            latched: Mods::NONE,
+            app_modal: None,
+            window_input: WindowInput::Live,
+            claimed_extensions: Vec::new(),
+        }
+    }
+
+    /// Adds `extensions` to the file drops the host takes itself ([`FrameInput::claimed_extensions`]).
+    pub fn claim_files(&mut self, extensions: &[&'static str]) {
+        for extension in extensions {
+            if !self.claimed_extensions.contains(extension) {
+                self.claimed_extensions.push(extension);
+            }
+        }
     }
 
     /// Sets whether the window system's input reaches the hosted windows.
@@ -176,6 +197,9 @@ pub struct FrameOutput {
     /// The open failures since the last call, each with its request and the error: a `Reveal` worker's late ones,
     /// then, through `embed::before_input`, the requests `open::run` refused or could not start.
     pub open_failures: Vec<(crate::runtime::open::OpenRequest, String)>,
+    /// The files dropped since the last call whose extension the host claimed ([`FrameInput::claimed_extensions`]),
+    /// each with the window it was dropped on, in drop order. No drop target saw them.
+    pub claimed_files: Vec<(ViewportId, crate::runtime::drag::OsFile)>,
 }
 
 /// The per-frame and per-context state of the frame loop.
@@ -564,6 +588,16 @@ pub(crate) fn in_pass(ctx: &Context) -> bool {
 /// in `FrameOutput::refused`. Public so an app's own widget refuses through the same channel.
 pub fn refuse(ctx: &Context) {
     pass_state::with::<FrameState, _>(ctx, |state| state.output.refused = true);
+}
+
+/// The extensions whose drops the host claimed for this frame ([`FrameInput::claimed_extensions`]).
+pub(crate) fn claimed_extensions(ctx: &Context) -> Vec<&'static str> {
+    pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().map(|input| input.claimed_extensions.clone())).unwrap_or_default()
+}
+
+/// Adds files dropped on `viewport` that the host claimed to the next `FrameOutput`.
+pub(crate) fn push_claimed(ctx: &Context, viewport: ViewportId, files: Vec<crate::runtime::drag::OsFile>) {
+    pass_state::with::<FrameState, _>(ctx, |state| state.output.claimed_files.extend(files.into_iter().map(|file| (viewport, file))));
 }
 
 pub(crate) fn push_opened(ctx: &Context, request: crate::runtime::open::OpenRequest) {

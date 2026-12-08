@@ -72,6 +72,17 @@ pub enum PendingOp {
     FollowSuite(AppId),
 }
 
+/// The changes committing `draft` for `app` makes, in order: the app's own choice cleared when the draft asks for
+/// "Same as All Apps", then the change written to the draft's target.
+fn draft_ops(app: &AppId, draft: AppearanceDraft) -> impl Iterator<Item = PendingOp> {
+    let scope = match draft.target {
+        Target::ThisApp => Scope::App(app.clone()),
+        Target::AllApps => Scope::Suite,
+    };
+    let follow = draft.same_as_all_apps.then(|| PendingOp::FollowSuite(app.clone()));
+    follow.into_iter().chain(std::iter::once(PendingOp::Update(scope, draft.change)))
+}
+
 impl PendingOp {
     /// `state` after the store applies this change. Base and disk alike: no conflict is possible.
     fn applied_to(&self, state: Accepted) -> Accepted {
@@ -270,14 +281,15 @@ impl SuiteClient {
     /// every app's own choice.
     pub fn commit(&mut self, app: &AppId, draft: AppearanceDraft) {
         self.dismiss();
-        if draft.same_as_all_apps {
-            self.submit(PendingOp::FollowSuite(app.clone()));
+        for op in draft_ops(app, draft) {
+            self.submit(op);
         }
-        let scope = match draft.target {
-            Target::ThisApp => Scope::App(app.clone()),
-            Target::AllApps => Scope::Suite,
-        };
-        self.submit(PendingOp::Update(scope, draft.change));
+    }
+
+    /// The choice `app` would show with `draft` committed ([`commit`](Self::commit)), changes on their way included,
+    /// without writing anything: what an Appearance group's rows and an app's preview of the draft show.
+    pub fn shown_with(&self, app: &AppId, draft: &AppearanceDraft) -> SuiteChoice {
+        draft_ops(app, draft.clone()).fold(self.expected(), |state, op| op.applied_to(state)).choice(&Scope::App(app.clone()))
     }
 
     fn submit(&mut self, op: PendingOp) {

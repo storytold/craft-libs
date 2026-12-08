@@ -261,13 +261,22 @@ fn commit_writes_to_its_target() {
 
     // This app keeps a text size; All Apps sets the mode and takes it from the app's entry.
     client.commit(&app, draft(Target::ThisApp, false, SelectionChange::text_size(TextSize::Large)));
-    client.commit(&app, draft(Target::AllApps, false, SelectionChange::mode(ModeChoice::Light)));
+    let all_apps = draft(Target::AllApps, false, SelectionChange::mode(ModeChoice::Light));
+    // What the draft shows before the commit is what the app shows after it, and nothing is written meanwhile.
+    let previewed = client.shown_with(&app, &all_apps);
+    assert_eq!(previewed.mode, Some(ModeChoice::Light));
+    assert_eq!(previewed.text_size, Some(TextSize::Large));
+    assert_eq!(client.app_view(&app).suite.mode, None);
+    client.commit(&app, all_apps);
     settle(&mut client);
+    assert_eq!(client.shown(&scope), previewed);
     assert_eq!(client.accepted().suite.mode, Some(ModeChoice::Light));
     assert_eq!(client.accepted().entry(&scope), SuiteChoice { text_size: Some(TextSize::Large), ..SuiteChoice::default() });
 
     // Same as All Apps: the entry goes first, then the change is written.
-    client.commit(&app, draft(Target::ThisApp, true, SelectionChange::contrast(ContrastChoice::High)));
+    let same = draft(Target::ThisApp, true, SelectionChange::contrast(ContrastChoice::High));
+    assert_eq!(client.shown_with(&app, &same).text_size, None, "the entry's text size goes with Same as All Apps");
+    client.commit(&app, same);
     assert_eq!(client.app_view(&app).own, SuiteChoice { contrast: Some(ContrastChoice::High), ..SuiteChoice::default() });
     settle(&mut client);
     assert_eq!(client.accepted().entry(&scope), SuiteChoice { contrast: Some(ContrastChoice::High), ..SuiteChoice::default() });

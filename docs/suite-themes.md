@@ -230,6 +230,17 @@ choice's field, else the suite's, else its own default, so one app's default nev
   app-icon sets there, for an app whose own controls set the other values. ThemeCraft follows `Follows::Theme`: its
   mode and size controls are the component browser's view, and its preview toggle puts the open draft over the
   followed theme.
+- The Appearance group's draft (`AppearanceDraft`) goes through the follow: `commit(draft)` writes it,
+  `preview(Some(&draft))` shows it over the selection in this app only and writes nothing (the selection the follow
+  puts at the root is `SuiteClient::shown_with`, what the app would show after the commit), and `preview(None)` ends
+  it, so Cancel restores nothing. `run(AppearanceAction)` runs the group's and the menu's actions: Import (the file
+  picker for `.crafttheme`, installed shown in the apps), Remove (a confirmation, or a refusal naming who uses the
+  theme; a previewed draft counts) and Favorite.
+- Where an install lands: while a host has a preview set, every import, from the group, the menu or a `.crafttheme`
+  drop on any window, lands in its draft (`take_imported`), since a Staged Preferences window is in front while it is
+  open; a Live host sets its empty draft while its group shows. Otherwise the "Theme installed" question offers Not
+  Now, Use in All Apps and Use in {App}, and a "Use in" answer commits at once. The follow claims `.crafttheme` drops
+  in the runtime (`FrameInput::claimed_extensions`), so the app's own drop targets never see them.
 - The app's Appearance menu is `craft::menu::ThemeMenu::of(&follow.themes(), follow.selection())`: the mode radios,
   the favourites the app passes with `.favorites(..)`, and Light Theme and Dark Theme submenus (Built-in and
   Installed rows) holding each theme with that variant. A row's `ThemeChoice::change` goes to `follow.choose`, which

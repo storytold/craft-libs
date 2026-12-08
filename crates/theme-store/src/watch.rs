@@ -165,6 +165,8 @@ pub enum OpOutput {
         id: ThemeId,
         /// The library held the same theme already, and nothing was written for it ([`Imported::already`]).
         already: bool,
+        /// The library icon pack the theme names that the library lacks ([`Imported::missing_pack`]).
+        missing_pack: Option<IconPackId>,
     },
     /// The stored pack id; for an import as copy, the new one.
     ImportedPack(IconPackId),
@@ -982,9 +984,11 @@ impl Engine {
             Op::ShowInApps { theme, shown } => self.store.show_in_apps(&theme, shown).map(|_| OpOutput::Done),
             Op::FollowSuite(app) => self.store.follow_suite(&app).map(|_| OpOutput::Done),
             Op::Favorite(theme, on) => self.store.favorite(&theme, on).map(|_| OpOutput::Done),
-            Op::Import { bytes, as_copy, show_in_apps } => {
-                self.store.import_with(&bytes, as_copy, show_in_apps).map(|i| OpOutput::Imported { id: i.record.theme.id, already: i.already })
-            }
+            Op::Import { bytes, as_copy, show_in_apps } => self.store.import_with(&bytes, as_copy, show_in_apps).map(|i| OpOutput::Imported {
+                id: i.record.theme.id,
+                already: i.already,
+                missing_pack: i.missing_pack,
+            }),
             Op::Save { id, bytes, expected } => self.store.save_theme(&id, &bytes, expected).map(|s| OpOutput::Saved(s.stamp)),
             Op::Delete(theme) => self.store.delete(&theme).map(|_| OpOutput::Done),
             Op::Export(theme) => self.store.export(&theme).map(OpOutput::Exported),

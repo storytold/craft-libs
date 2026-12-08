@@ -197,9 +197,11 @@ pub trait ShellApp {
     fn output(&mut self, _output: FrameOutput) {}
 
     /// The app's follow of the suite's appearance selection, for an app that shows it: before each frame the driver
-    /// syncs it and applies it to the root [`frame_input`](Self::frame_input) returned. The app builds it once
-    /// (`SuiteFollow::open`), lists `SuiteFollow::themes` in its Appearance menu, shows its Appearance page over
-    /// `SuiteFollow::view` and writes both through `SuiteFollow::choose`.
+    /// hands it the `.crafttheme` files dropped on any window, before [`output`](Self::output) sees the output, and
+    /// runs its frame on the input [`frame_input`](Self::frame_input) returned (`SuiteFollow::frame`). The app builds
+    /// it once (`SuiteFollow::open`), lists `SuiteFollow::themes` in its Appearance menu and writes a pick through
+    /// `SuiteFollow::choose`, and shows its Appearance group over `SuiteFollow::view`, with `SuiteFollow::commit`,
+    /// `preview`, `run` and `take_imported`.
     fn suite_follow(&mut self) -> Option<&mut SuiteFollow> {
         None
     }
@@ -246,16 +248,19 @@ pub fn launch_paths(args: impl IntoIterator<Item = OsString>) -> Vec<PathBuf> {
 
 /// What the driver gives the runtime before each frame: `app` takes `output`, what the runtime accumulated since the
 /// last frame, and returns the frame's input, with the suite's appearance selection applied to its root when the app
-/// follows it. `run`'s driver and the testing fixture over an app (`fixture`) both give it.
-fn frame_input_of<A: ShellApp>(app: &mut A, ctx: &Context, output: FrameOutput) -> FrameInput {
+/// follows it; the follow takes the dropped theme files before the app reads the output. `run`'s driver and the
+/// testing fixture over an app (`fixture`) both give it.
+fn frame_input_of<A: ShellApp>(app: &mut A, ctx: &Context, mut output: FrameOutput) -> FrameInput {
     for (request, error) in &output.open_failures {
         log::warn!("open request {request:?} failed: {error}");
+    }
+    if let Some(follow) = app.suite_follow() {
+        follow.take_dropped(&mut output);
     }
     app.output(output);
     let mut input = app.frame_input();
     if let Some(follow) = app.suite_follow() {
-        follow.sync();
-        follow.apply(ctx, &mut input.root);
+        follow.frame(ctx, &mut input);
     }
     input
 }

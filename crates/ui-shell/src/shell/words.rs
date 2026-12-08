@@ -2,7 +2,8 @@
 
 craft_ui::words! {
     /// The words of the shell family: the names of the window's regions (`appShell`), the start screen
-    /// (`startScreen`), the caption buttons (`captionButton`) and the title bar (`titleBar`). The labels of the recent files' and pinned
+    /// (`startScreen`), the caption buttons (`captionButton`), the title bar (`titleBar`) and the questions of the
+    /// suite's theme import and removal (`suiteTheme`). The labels of the recent files' and pinned
     /// folders' commands are the commands'.
     pub struct ShellWords {
         window: "appShell.window" = "Window";
@@ -74,5 +75,46 @@ craft_ui::words! {
         unsaved_title: template "titleBar.unsavedTitle" = "{title} *";
         /// A document title with the word of unsaved changes (`UnsavedMark::Edited`).
         edited_title: template "titleBar.editedTitle" = "{title} — Edited";
+
+        /// The title of the question after a theme was installed from the menu or a drop.
+        theme_installed: "suiteTheme.installed" = "Theme installed";
+        /// The installed question's message.
+        theme_available: template "suiteTheme.available" = "“{name}” is now available in every Craft app.";
+        /// The installed question's message when the library held the same theme already.
+        theme_already: template "suiteTheme.already" = "“{name}” is already installed.";
+        /// The installed question's line when the theme names an icon pack the library lacks.
+        theme_missing_pack: template "suiteTheme.missingPack" = "Uses icon pack “{pack}”, which isn't installed; default icons show.";
+        /// The installed question's answer that uses the theme nowhere.
+        not_now: "suiteTheme.notNow" = "Not Now";
+        /// The installed question's answer that uses the theme in every app.
+        use_in_all_apps: "suiteTheme.useInAllApps" = "Use in All Apps";
+        /// The installed question's answer that uses the theme in this app.
+        use_in_app: template "suiteTheme.useInApp" = "Use in {app}";
+        /// The title of the notices about a theme file that can't be installed.
+        theme_not_installed: "suiteTheme.notInstalled" = "Theme not installed";
+        /// A file that is no theme, with its first format error.
+        not_a_theme: template "suiteTheme.notATheme" = "“{file}” isn't a Craft theme: {error}.";
+        /// Any other reason an import or removal failed.
+        theme_failed: template "suiteTheme.failed" = "“{name}”: {error}.";
+        /// The question when the library holds another theme under the dropped one's id.
+        theme_id_taken: template "suiteTheme.idTaken" = "A different theme named “{name}” is installed.";
+        /// The answer that installs the dropped theme as a copy under a new id.
+        keep_both: "suiteTheme.keepBoth" = "Keep Both";
+        /// The title of the confirmation before a theme is removed.
+        remove_theme: template "suiteTheme.removeTitle" = "Remove “{name}”?";
+        /// The confirmation's message.
+        remove_everywhere: "suiteTheme.removeEverywhere" = "It is deleted from the theme library, for every Craft app and for ThemeCraft.";
+        /// The confirmation's answer that removes the theme.
+        remove: "suiteTheme.remove" = "Remove";
+        /// The title of the notice that a theme in use can't be removed.
+        theme_not_removed: template "suiteTheme.notRemoved" = "“{name}” can't be removed";
+        /// Who uses a theme that can't be removed.
+        theme_in_use: template "suiteTheme.inUse" = "In use by {users}. Choose another theme there first.";
+        /// The suite's choice among a theme's users.
+        all_apps: "suiteTheme.allApps" = "All Apps";
+        /// The open Appearance settings among a theme's users: their draft picks it.
+        these_settings: "suiteTheme.theseSettings" = "these settings";
+        /// The last two of a theme's users, after any others listed with commas.
+        users_and: template "suiteTheme.usersAnd" = "{list} and {last}";
     }
 }
