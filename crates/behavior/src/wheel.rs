@@ -415,8 +415,11 @@ pub struct WheelTaker<O> {
     /// inside it, as horizontal scroll.
     pub sideways: Option<SidewaysWheel>,
     /// A value field: while it holds key focus it takes the field's share of the wheel wherever the pointer is
-    /// (`split`).
+    /// (`split`), or only inside `field_area` when that is set.
     pub field: bool,
+    /// Where a focused value field takes the field's share: with the pointer outside it (over the canvas below an
+    /// options bar) that share goes to no taker, as an app's own field's does. `None`: wherever the pointer is.
+    pub field_area: Option<Rect>,
     /// A value control (a slider, a field, a closed select), in any wheel scope: when a gesture it owns ends by the
     /// gap or a press, the wheel service hands it one zero-scroll share with `WheelPhase::End`.
     pub value: bool,
@@ -497,6 +500,7 @@ impl<O> WheelTaker<O> {
             zooms_view: false,
             sideways: None,
             field: false,
+            field_area: None,
             value: false,
         }
     }
@@ -544,6 +548,13 @@ impl<O> WheelTaker<O> {
     #[must_use]
     pub const fn field(mut self, on: bool) -> Self {
         self.field = on;
+        self
+    }
+
+    /// Where a focused value field takes the wheel (`WheelTaker::field_area`).
+    #[must_use]
+    pub const fn field_area(mut self, area: Option<Rect>) -> Self {
+        self.field_area = area;
         self
     }
 
@@ -731,9 +742,13 @@ pub fn split<O: Copy + PartialEq>(
     if !running {
         *gesture = WheelGesture::default();
     }
-    let field =
-        focus.taker.filter(|focused| !focus.by_position && takers.iter().any(|taker| taker.field && !taker.directional && taker.owner == *focused));
-    let app_field = focus.app_field && !focus.by_position;
+    let focused_field =
+        focus.taker.and_then(|focused| takers.iter().find(|taker| !focus.by_position && taker.field && !taker.directional && taker.owner == focused));
+    // A focused field with a `field_area` takes the field's share only with the pointer inside it; outside, the share
+    // goes to no taker, so the view below an options bar neither steps the field nor moves.
+    let field = focused_field.filter(|taker| taker.field_area.is_none_or(|area| area.contains(at))).map(|taker| taker.owner);
+    let held_outside = focused_field.is_some() && field.is_none();
+    let app_field = (focus.app_field && !focus.by_position) || held_outside;
     // A value control keeps its gesture only while the pointer is over it: once the pointer leaves, the gesture goes
     // on by position as a running one (value controls excluded) and the control hears its end now, so its edit run
     // commits and coming back in the same gesture does not step it again.
@@ -951,6 +966,30 @@ mod tests {
         assert_eq!(owners(alt, WheelFocus::new(None).app_field(true)), [1]);
         assert_eq!(owners(wheel(0.0, 5.0), focused.by_position(true)), [1], "over a popup above the field or a canvas below its modal: by position");
         assert_eq!(owners(wheel(0.0, 5.0), WheelFocus::new(None).app_field(true).by_position(true)), [1]);
+    }
+
+    /// A focused field with an area (an options bar's) takes the plain wheel over the area, also away from the field;
+    /// with the pointer outside it (over the canvas) the plain wheel goes to no taker, and Alt still reaches the view.
+    #[test]
+    fn a_focused_field_with_an_area_takes_the_wheel_only_inside_it() {
+        let bar = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(600.0, 30.0));
+        let canvas = WheelTaker::new(1u8, Rect::from_min_size(pos2(0.0, 30.0), Vec2::splat(300.0))).horizontal(true).vertical(true).zoom(true);
+        let field = WheelTaker::new(2u8, Rect::from_min_size(pos2(400.0, 5.0), Vec2::splat(20.0)))
+            .vertical(true)
+            .gated(true)
+            .field(true)
+            .field_area(Some(bar));
+        let owners = |at: Pos2, wheel: Wheel, focus: WheelFocus<u8>| {
+            split(&[canvas, field], at, wheel, focus, None, &mut WheelGesture::default(), 0.0).iter().map(|(o, _)| *o).collect::<Vec<_>>()
+        };
+        let focused = WheelFocus::new(Some(2));
+        let plain = wheel(0.0, 5.0);
+        let alt = Wheel { mods: Mods::ALT, ..plain };
+        assert_eq!(owners(pos2(100.0, 15.0), plain, focused), [2], "over the bar, away from the field: the focused field");
+        assert_eq!(owners(pos2(100.0, 100.0), plain, focused), [] as [u8; 0], "over the canvas: neither the field nor the canvas");
+        assert_eq!(owners(pos2(100.0, 100.0), alt, focused), [1], "Alt over the canvas stays the view's");
+        assert_eq!(owners(pos2(100.0, 100.0), plain, WheelFocus::new(None)), [1], "no focus: the canvas under the pointer");
+        assert_eq!(owners(pos2(410.0, 15.0), plain, WheelFocus::new(None)), [] as [u8; 0], "an unfocused gated field takes nothing");
     }
 
     #[test]

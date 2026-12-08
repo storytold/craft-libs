@@ -454,6 +454,81 @@ fn the_wheel_steps_a_value_control_when_focused_or_freed_and_otherwise_scrolls_t
     }
 }
 
+/// In a `WheelScope::Bar` scope (an options bar) a number field takes the wheel only once it has focus, and then over
+/// the whole bar, also away from it; with the pointer over the canvas below, the plain wheel moves neither the field
+/// nor the canvas, and the field keeps its focus. A select in the same bar still steps without focus.
+#[trial]
+fn in_a_bar_scope_a_number_field_takes_the_wheel_only_focused_and_only_over_the_bar() {
+    use craft_ui::contract::{ContainerProps, Entry, Scroll, ShowContainer as _};
+    use craft_ui::pickers::Select;
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::{Block, in_region};
+    use craft_ui::text::NumberField;
+    use craft_ui_test_kit::body::Slab;
+    use std::cell::Cell;
+
+    let bar = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(500.0, 40.0));
+    let canvas = Rect::from_min_size(Pos2::new(10.0, 60.0), Vec2::new(500.0, 200.0));
+    let (number, pick) = (RefCell::new(START), RefCell::new(50_u8));
+    let (top, field, select) = (Cell::new(0.0_f32), Cell::new(None), Cell::new(None));
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, bar, |ui| {
+            with_env(
+                ui,
+                |set| set.wheel = Some(WheelScope::Bar),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        let mut value = Some(*number.borrow());
+                        let response = NumberField::new("Opacity", Bind::bound(&mut value)).show(ui).edit.response;
+                        *number.borrow_mut() = value.unwrap_or(START);
+                        field.set(Some((response.id, response.rect)));
+                        let entries: Vec<Entry<u8>> = (40..=60).map(|n| Entry::new(n, format!("{n} %"))).collect();
+                        let response = Select::new("Mode", Bind::bound(&mut *pick.borrow_mut()), &entries).show(ui).response;
+                        select.set(Some(response.rect));
+                    });
+                },
+            );
+        });
+        in_region(ui, canvas, |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("canvas").show(ui, |ui, _| {
+                top.set(ui.next_widget_position().y);
+                Block::new(Vec2::new(canvas.width(), 1000.0)).show(ui);
+            });
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let (id, rect) = field.get().expect("the field showed");
+    let select = select.get().expect("the select showed");
+    /// One wheel notch with the pointer at `at`, a gesture of its own (the last one's gap has passed).
+    fn turn(at: Pos2, frames: &mut Frames, show: &mut impl FnMut(&mut Ui)) {
+        frames.advance(1.0);
+        frames.frame(vec![pointer::moved(at)], &mut *show);
+        frames.frame(vec![pointer::wheel(-40.0)], &mut *show);
+        frames.idle(2, &mut *show);
+    }
+    let unscrolled = top.get();
+    turn(canvas.center(), &mut frames, &mut show);
+    assert!(top.get() < unscrolled, "with no field focused the wheel scrolls the canvas");
+    turn(rect.center(), &mut frames, &mut show);
+    assert_eq!(*number.borrow(), START, "unfocused: the wheel over the field leaves it");
+    turn(select.center(), &mut frames, &mut show);
+    assert_ne!(*pick.borrow(), 50, "the select in the bar still steps without focus");
+    request(&frames.ctx, FocusTarget::Id(id));
+    frames.idle(2, &mut show);
+    let empty = Pos2::new(bar.right() - 20.0, bar.center().y);
+    turn(empty, &mut frames, &mut show);
+    let stepped = *number.borrow();
+    assert_ne!(stepped, START, "focused: the wheel over an empty part of the bar steps the field");
+    let canvas_top = top.get();
+    turn(canvas.center(), &mut frames, &mut show);
+    assert_eq!(*number.borrow(), stepped, "focused: the wheel over the canvas leaves the field");
+    assert_eq!(top.get(), canvas_top, "and the canvas does not scroll");
+    turn(empty, &mut frames, &mut show);
+    assert_ne!(*number.borrow(), stepped, "the field kept its focus: back over the bar, the wheel steps it again");
+}
+
 /// A wheel gesture that starts over a free control (the font field in an options bar) steps it; once the pointer
 /// leaves, the gesture is no longer the control's, and coming back over it in the same gesture does not step it again.
 #[trial]

@@ -230,6 +230,8 @@ pub struct Scoped {
     pub read_only: bool,
     /// How wheel takers inside take the wheel (`WheelScope`). A layer opened from inside starts plain.
     pub wheel: WheelScope,
+    /// The visible area of the innermost `WheelScope::Bar` scope, where its focused text fields take the wheel.
+    pub wheel_area: Option<egui::Rect>,
     /// The flow direction: layout order, arrow keys and roving. A container whose axis keeps its order
     /// (`Props::ltr_axis`) sets it to left to right for what is inside. A layer opened from inside starts at
     /// `text_direction`.
@@ -630,6 +632,7 @@ impl Scoped {
         self.scroll_owner = None;
         self.fallback_collection = None;
         self.wheel = WheelScope::Plain;
+        self.wheel_area = None;
         self.unbounded = (false, false);
         self.room_from_scroll_y = false;
         self.lazy = None;
@@ -991,6 +994,7 @@ impl Env {
                 enabled: true,
                 read_only: false,
                 wheel: WheelScope::Plain,
+                wheel_area: None,
                 direction: root.direction,
                 text_direction: root.direction,
                 ids_stable: true,
