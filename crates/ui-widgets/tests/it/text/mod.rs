@@ -19,6 +19,7 @@ pub(crate) mod number_derived;
 pub(crate) mod number_length;
 pub(crate) mod number_look;
 pub(crate) mod number_plus;
+pub(crate) mod number_popup_escape;
 pub(crate) mod number_scrub_step;
 pub(crate) mod number_select;
 pub(crate) mod number_width;

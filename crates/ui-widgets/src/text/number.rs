@@ -265,6 +265,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Whether the popup slider snaps to the configured step; defaults to true.
     #[prop]
     snap_popup_slider: bool,
+    /// Escape in the popup slider closes it and puts back the value from before the last drag or arrow step on the
+    /// slider, keeping the steps before it; with no step since it opened the value stays. Without it, Escape keeps
+    /// every step.
+    #[prop(flag)]
+    popup_slider_escape_undoes_step: bool,
     /// A typed value goes to the nearest multiple of the step when it commits.
     #[prop]
     snap_typed: bool,
@@ -422,6 +427,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             preset_click: PresetClick::Caret,
             popup_slider: None,
             snap_popup_slider: true,
+            popup_slider_escape_undoes_step: false,
             snap_typed: false,
             commit_typed: false,
             round_trip_f32: false,
