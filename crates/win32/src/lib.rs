@@ -116,7 +116,9 @@ static DPI_FOR_WINDOW: LazyLock<Option<DpiForWindow>> = LazyLock::new(|| {
 });
 
 static DPI_FOR_MONITOR: LazyLock<Option<DpiForMonitor>> = LazyLock::new(|| {
-    let shcore = w::HINSTANCE::LoadLibrary("shcore.dll").ok()?;
+    // By full path: Windows 7 has no shcore, and a bare name would let the search load one planted in the current
+    // directory.
+    let shcore = w::HINSTANCE::LoadLibrary(system_library("shcore.dll")?.to_str()?).ok()?;
     let found = shcore.GetProcAddress("GetDpiForMonitor").ok()?;
     // The pointer must outlive this function, so shcore stays loaded for the life of the process.
     std::mem::forget(shcore);
@@ -124,6 +126,11 @@ static DPI_FOR_MONITOR: LazyLock<Option<DpiForMonitor>> = LazyLock::new(|| {
     // never freed.
     Some(unsafe { transmute::<*const c_void, DpiForMonitor>(found) })
 });
+
+/// The path of the system library `name` in the Windows system directory.
+fn system_library(name: &str) -> Option<std::path::PathBuf> {
+    Some(std::path::Path::new(&w::GetSystemDirectory().ok()?).join(name))
+}
 
 /// The DPI of the window under the physical point `at`, as [`window_dpi`] tells it. `None` when no window is under `at`
 /// or the window is invalid.
@@ -184,8 +191,12 @@ mod tests {
     use super::*;
 
     /// The Windows 8.1 fallback finds shcore's function and reads a real monitor, so a wrong name or signature shows.
+    /// Windows 7 has no shcore, so there is nothing to find.
     #[test]
     fn a_monitor_tells_its_dpi() {
+        if !system_library("shcore.dll").is_some_and(|path| path.is_file()) {
+            return;
+        }
         assert!(monitor_dpi(&w::HWND::GetDesktopWindow()).is_some_and(|dpi| dpi > 0));
     }
 
