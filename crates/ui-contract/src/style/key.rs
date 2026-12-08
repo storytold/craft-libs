@@ -30,6 +30,19 @@ pub enum Ink {
     Tone(Tone),
 }
 
+impl Ink {
+    /// A number for the style cache key: each ink, and each tone of `Tone`, keys apart.
+    pub(crate) const fn key(self) -> u64 {
+        match self {
+            Ink::OnPanel => 0,
+            Ink::OnDark => 1,
+            Ink::Accent => 2,
+            Ink::Muted => 3,
+            Ink::Tone(tone) => 16 + tone as u64,
+        }
+    }
+}
+
 /// The key of everything a style depends on besides its own key: tokens, direction, scale, the OS, the window's
 /// active state, the style-affecting app values and the language of the built-in words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]

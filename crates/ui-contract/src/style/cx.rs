@@ -185,7 +185,7 @@ impl<'a> StyleCx<'a> {
 
     /// Supplies the inherited surface ink and includes it in the style cache key.
     pub fn surface_ink(self, ink: Ink) -> Self {
-        let key = self.key.folded(ink as u64);
+        let key = self.key.folded(ink.key());
         StyleCx { surface_ink: ink, key, ..self }
     }
 
