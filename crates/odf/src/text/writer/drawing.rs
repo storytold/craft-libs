@@ -118,6 +118,15 @@ fn clip_attr(img: &model::Img) -> String {
     format!(" fo:clip=\"rect({}, {}, {}, {})\"", pt(t * h), pt(r * w), pt(b * h), pt(l * w))
 }
 
+/// A raised inline drawing's top edge relative to the baseline, before any rotation.
+fn inline_top(float: Option<&craft_wordmodel::para::Float>, height: f32) -> Option<f32> {
+    let f = float?;
+    (f.wrap == craft_wordmodel::para::Wrap::Inline && !crate::text::frames::turned(f) && f.y.is_finite() && f.y != 0.0).then_some(-(height + f.y))
+}
+
+/// Identifies the named text frame paired with an outline in an exported group member.
+pub(in crate::text) const LINKED_OUTLINE: &str = "OutlineFor_";
+
 /// How a frame or shape `w` × `h` at `place` is anchored and placed: its `text:anchor-type`
 /// attribute, its graphic style's placement and its `svg:x`/`svg:y` (or `draw:transform` when
 /// it is turned). A group's member has no anchor of its own: it is placed by its position alone.
@@ -133,11 +142,11 @@ pub(in crate::text) fn placement(place: Place<'_>, w: f32, h: f32) -> (String, S
             let turn = f.filter(|f| crate::text::frames::turned(f)).map(|f| crate::text::frames::transform_attr(0.0, 0.0, w, h, f.rot));
             // Raised or lowered (its float's `y`, points up): its top that far from the baseline
             // (§20.387 `from-top`); else standing on it.
-            match f.map(|f| f.y).filter(|r| r.is_finite() && *r != 0.0 && turn.is_none()) {
-                Some(raise) => (
+            match inline_top(f, h) {
+                Some(top) => (
                     anchor("as-char"),
                     " style:vertical-pos=\"from-top\" style:vertical-rel=\"baseline\"".to_string(),
-                    format!(" svg:y=\"{}\"", pt(-(h + raise))),
+                    format!(" svg:y=\"{}\"", pt(top)),
                 ),
                 None => (anchor("as-char"), " style:vertical-pos=\"top\" style:vertical-rel=\"baseline\"".to_string(), turn.unwrap_or_default()),
             }
@@ -228,16 +237,20 @@ impl Writer {
         let z = format!(r#" draw:z-index="{}""#, place.z_index(self.stacking));
         if kind == craft_wordmodel::para::ShapeKind::TextBox {
             self.text_box(size, (place, &z), look, blocks, out);
-        } else if kind == craft_wordmodel::para::ShapeKind::Freeform && look.chain.as_ref().is_some_and(|c| self.linked_frames.contains(&c.name)) {
+        } else if kind == craft_wordmodel::para::ShapeKind::Freeform
+            && let Some(chain) = look.chain.as_ref().filter(|c| self.linked_frames.contains(&c.name))
+        {
             // ODF chains link text frames. Put the outline beneath a transparent frame at the
             // same position so both parts occupy a single place in the surrounding text.
             let reopen = self.open_ins.as_ref().map(|(m, _)| m.clone());
             self.close_ins(out);
-            match place {
+            let (x, y) = match place {
                 Place::Text(float) => self.open_group(size, float, out),
-                Place::Member(..) => out.push_str("<draw:g>"),
-            }
-            let (x, y) = place.origin();
+                Place::Member(..) => {
+                    out.push_str(&format!(r#"<draw:g draw:name="{LINKED_OUTLINE}{}{}"{z}>"#, self.prefix, x(&chain.name)));
+                    place.origin()
+                }
+            };
             let member = Place::Member(x, y, place.float());
             // The two members paint in document order within their group (ODF 1.3 §19.231).
             let outline = model::BoxLook { auto_fit: false, ..look.clone() };
@@ -390,8 +403,7 @@ impl Writer {
     ) {
         let reopen = self.open_ins.as_ref().map(|(m, _)| m.clone());
         self.close_ins(out);
-        self.open_group(size, float, out);
-        let at = Place::Text(float).origin();
+        let at = self.open_group(size, float, out);
         self.members(members, at, 0, out);
         out.push_str("</draw:g>");
         if let Some(m) = reopen {
@@ -399,13 +411,14 @@ impl Writer {
         }
     }
 
-    fn open_group(&mut self, size: (f32, f32), float: Option<&craft_wordmodel::para::Float>, out: &mut String) {
+    fn open_group(&mut self, size: (f32, f32), float: Option<&craft_wordmodel::para::Float>, out: &mut String) -> (f32, f32) {
         // The group isn't turned: its members are placed by their own positions.
-        let (anchor, props, _) = placement(Place::Text(float.filter(|f| f.wrap != craft_wordmodel::para::Wrap::Inline)), size.0, size.1);
+        let (anchor, props, _) = placement(Place::Text(float), size.0, size.1);
         let style = self.graphic_style(props);
         self.boxes += 1;
         let z = crate::text::frames::z_index(float, self.stacking);
         out.push_str(&format!("<draw:g draw:name=\"{}Group{}\" draw:style-name=\"{style}\"{anchor} draw:z-index=\"{z}\">", self.prefix, self.boxes));
+        inline_top(float, size.1).map_or_else(|| Place::Text(float).origin(), |top| (0.0, top))
     }
 
     /// A group's `members`, its corner at `at` from where it is anchored (a group in it `depth`

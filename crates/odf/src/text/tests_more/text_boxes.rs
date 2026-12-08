@@ -243,6 +243,59 @@ fn overflow_reaches_and_continues_through_snipped_frames() {
 }
 
 #[test]
+fn linked_inline_outline_preserves_its_baseline() {
+    for raise in [-8.0, 0.0, 12.0] {
+        let mut d = linked(
+            r#"<draw:frame draw:name="A"><draw:text-box draw:chain-next-name="B"><text:p>Overflow</text:p></draw:text-box></draw:frame><draw:frame draw:name="B"><draw:text-box/></draw:frame>"#,
+        );
+        let head = links(&d)[0].0;
+        d.objects_mut(&|_| true, &mut |o| {
+            if let InlineObject::Shape { kind, float, story: Some(id), .. } = o
+                && *id == head
+            {
+                *kind = ShapeKind::Snip1Rect;
+                float.y = raise;
+                float.z = 3;
+            }
+        });
+        for _ in 0..2 {
+            d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+            let InlineObject::Group { float, children, .. } = &d.body[0].as_para().unwrap().objects[0] else { panic!("missing outline and frame") };
+            assert_eq!(float.wrap, Wrap::Inline);
+            let position = d.body[0].as_para().unwrap().props_of_char(0).position.unwrap_or(0.0);
+            assert!((position - raise).abs() < 0.01, "expected {raise}, got {position}");
+            assert_eq!((children[0].x, children[0].y), (children[1].x, children[1].y));
+        }
+    }
+}
+
+#[test]
+fn a_linked_shape_in_a_full_group_keeps_its_text_and_stacking_order() {
+    let count = craft_wordmodel::para::MAX_GROUP_CHILDREN;
+    let rects = r#"<draw:rect draw:z-index="2" svg:width="1in" svg:height="1in"/>"#.repeat(count - 1);
+    let mut d = linked(&format!(
+        r#"<draw:g>{rects}<draw:frame draw:name="A" draw:z-index="1" svg:width="1in" svg:height="1in"><draw:text-box draw:chain-next-name="B"><text:p>Grouped overflow</text:p></draw:text-box></draw:frame></draw:g><draw:frame draw:name="B"><draw:text-box/></draw:frame>"#
+    ));
+    d.objects_mut(&|o| matches!(o, InlineObject::Group { .. }), &mut |o| {
+        let InlineObject::Group { children, .. } = o else { return };
+        let InlineObject::Shape { kind, .. } = &mut children.last_mut().unwrap().obj else { panic!("missing frame") };
+        *kind = ShapeKind::Snip1Rect;
+    });
+    for _ in 0..2 {
+        d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+        let InlineObject::Group { children, .. } = &d.body[0].as_para().unwrap().objects[0] else { panic!("missing group") };
+        assert_eq!(children.len(), count);
+        let InlineObject::Shape { kind: ShapeKind::Freeform, float, story: Some(id), .. } = &children[count - 1].obj else {
+            panic!("missing clipped text frame")
+        };
+        let InlineObject::Shape { float: sibling, .. } = &children[0].obj else { panic!("missing sibling") };
+        assert!(float.z > 0 && float.z < sibling.z);
+        assert_eq!(d.parts[id].blocks[0].as_para().unwrap().text, "Grouped overflow");
+        assert!(d.parts[id].body.next.is_some());
+    }
+}
+
+#[test]
 fn a_chain_to_nothing_itself_or_round_is_not_linked() {
     let d = linked(
         r#"<draw:frame draw:name="A" text:anchor-type="paragraph" svg:width="1in" svg:height="1in"><draw:text-box draw:chain-next-name="A"><text:p>x</text:p></draw:text-box></draw:frame><draw:frame draw:name="B" text:anchor-type="paragraph" svg:width="1in" svg:height="1in"><draw:text-box draw:chain-next-name="missing"/></draw:frame><draw:frame draw:name="C" text:anchor-type="paragraph" svg:width="1in" svg:height="1in"><draw:text-box draw:chain-next-name="D"/></draw:frame><draw:frame draw:name="D" text:anchor-type="paragraph" svg:width="1in" svg:height="1in"><draw:text-box draw:chain-next-name="C"/></draw:frame>"#,

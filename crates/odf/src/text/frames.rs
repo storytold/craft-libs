@@ -508,7 +508,7 @@ pub(crate) fn stacking(doc: &craft_wordmodel::Document) -> Result<Stacking, Stri
 /// its descent to its ascent (a serif face's, as LibreOffice's templates use): `middle` centred
 /// on it (measured in LibreOffice), `top` at its top, `bottom` at its bottom. Placement relative
 /// to the line stays on the baseline.
-fn inline_raise(g: &Graphic, y: Option<f32>, h: f32, size: f32) -> f32 {
+pub(super) fn inline_raise(g: &Graphic, y: Option<f32>, h: f32, size: f32) -> f32 {
     if !h.is_finite() || g.vrel.as_deref() == Some("line") {
         return 0.0;
     }
