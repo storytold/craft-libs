@@ -420,7 +420,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         // Keep explicit pinch provenance: frame.zoom also contains the modifier wheel's exponential factor.
         (pinched, factor.is_finite() && factor > 0.0 && factor != 1.0)
     });
-    let (zoom_lines, zoom_fine) = input::zoom_wheel_lines(ctx);
+    let (zoom_lines, zoom_fine, scroll_fine) = input::zoom_wheel_lines(ctx);
     let now = crate::runtime::frame::clock(ctx);
     let focused = focus::focused_stop(ctx).map(|(owner, _)| owner);
     // A text field the app drew itself holds key focus: it reads its own wheel.
@@ -579,6 +579,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                     .pinch_zoom(pinch_zoom)
                     .zoom_lines(zoom_lines)
                     .zoom_fine(zoom_fine)
+                    .scroll_fine(scroll_fine)
                     .touch_zoom(touch_zoom)
                     .rotation(frame.rotation)
                     .touch_rotation(touch_rotation)

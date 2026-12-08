@@ -140,13 +140,17 @@ impl WheelNavigation {
     /// Fine events in this pass count before their lines were summed (`Wheel::zoom_fine`).
     pub fn note_pass(&mut self, wheel: &Wheel, now: f64) {
         let lines = if wheel.zoom_lines != Vec2::ZERO { wheel.zoom_lines } else { wheel.lines };
-        if now.is_finite() && (lines != Vec2::ZERO || wheel.zoom_fine) {
+        if now.is_finite() && (lines != Vec2::ZERO || wheel.zoom_fine || wheel.scroll_fine) {
             if self.last_page_wheel.is_none_or(|last| !(0.0..=GESTURE_GAP).contains(&(now - last))) {
                 self.fine_page_wheel = false;
             }
             self.last_page_wheel = Some(now);
-            self.fine_page_wheel |=
-                wheel.zoom_fine || wheel.source.fingers() || !lines.is_finite() || lines.x.fract() != 0.0 || lines.y.fract() != 0.0;
+            self.fine_page_wheel |= wheel.zoom_fine
+                || wheel.scroll_fine
+                || wheel.source.fingers()
+                || !lines.is_finite()
+                || lines.x.fract() != 0.0
+                || lines.y.fract() != 0.0;
         }
         if (wheel.zoom_lines == Vec2::ZERO && !wheel.zoom_fine) || !now.is_finite() {
             return;
@@ -175,7 +179,8 @@ impl WheelNavigation {
         // Win/Linux usually cannot identify a physical wheel, so whole vertical Line events with an unknown source
         // count too. Read the actual carrier: the service may route Ctrl+wheel through zoom, or leave it as scroll.
         let lines = if wheel.zoom_lines != Vec2::ZERO { wheel.zoom_lines } else { wheel.lines };
-        self.fine_page_wheel |= wheel.zoom_fine || wheel.source.fingers() || !lines.is_finite() || lines.x.fract() != 0.0 || lines.y.fract() != 0.0;
+        self.fine_page_wheel |=
+            wheel.zoom_fine || wheel.scroll_fine || wheel.source.fingers() || !lines.is_finite() || lines.x.fract() != 0.0 || lines.y.fract() != 0.0;
         let narrow_page = options.ctrl_shift_wheel_pages
             // A modifier wheel contributes to zoom too; only explicit pinch provenance excludes this pass.
             && !wheel.pinch_zoom

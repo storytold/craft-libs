@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-behavior: raw wheel resolution
+
+- Add `Wheel::scroll_fine` and its builder to retain raw-scroll fineness before events are summed. It defaults to
+  `false`, follows scroll shares and is cleared from zoom-only shares. `Wheel` remains non-exhaustive and existing
+  constructors retain their behavior. Ctrl+Shift page navigation keeps fine raw wheel input at its classified distance.
+
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,

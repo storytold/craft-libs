@@ -325,3 +325,38 @@ fn broad_only_ctrl_shift_wheel_keeps_its_line_pan_at_every_view_width() {
         }
     }
 }
+
+#[trial]
+fn fractional_raw_scroll_events_stay_fine_when_their_sum_is_a_whole_notch() {
+    for os in [Platform::Windows, Platform::Linux] {
+        for source in [MouseWheelSource::Unknown, MouseWheelSource::Wheel] {
+            for (deltas, fine) in [(vec![-0.5, -0.5], true), (vec![-1.0], false), (vec![0.5, 0.5], true), (vec![1.0], false)] {
+                let mut options = NavigationOptions::default();
+                options.ctrl_wheel_sideways = true;
+                options.ctrl_shift_wheel_pages = true;
+                let line = options.wheel_line;
+                let (mut fixture, view) = rig(os, 1456.0, 1.0, options);
+                fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::ALT);
+                fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+                let before = view.get();
+                let sum: f32 = deltas.iter().sum();
+                let events = deltas
+                    .into_iter()
+                    .map(|lines| egui::Event::MouseWheel {
+                        unit: MouseWheelUnit::Line,
+                        delta: Vec2::new(0.0, lines),
+                        phase: TouchPhase::Move,
+                        modifiers: Modifiers::CTRL | Modifiers::COMMAND | Modifiers::SHIFT,
+                        source,
+                    })
+                    .collect();
+                fixture.frame(events).settle();
+                let after = view.get();
+                let distance = if fine { line } else { before.rect.width() - 16.0 };
+                assert!((after.center.x - before.center.x + f64::from(sum * distance)).abs() < 1e-3, "{os:?} {source:?} fine={fine}");
+                assert_eq!(after.center.y, before.center.y);
+                assert_eq!(after.zoom, before.zoom);
+            }
+        }
+    }
+}
