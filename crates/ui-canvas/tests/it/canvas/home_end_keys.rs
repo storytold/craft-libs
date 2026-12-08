@@ -2,7 +2,9 @@
 
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CancelReason, CanvasView, Granularity, MoveMods, NavMove};
-use craft_ui::canvas::{Canvas, CanvasTool, NavigationOptions, PageKey, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, tool_pass};
+use craft_ui::canvas::{
+    Canvas, CanvasTool, HandTool, NavigationOptions, PageKey, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, tool_pass,
+};
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::primitives::Draw;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -263,6 +265,36 @@ fn a_one_point_pan_leaves_the_retained_corner_tolerance_and_uses_normal_bounds()
 }
 
 struct RequestedPan(Rc<Cell<Option<CanvasView>>>);
+
+#[trial]
+fn a_stationary_hand_click_keeps_the_fractional_corner_placement() {
+    let document = Size::new(1000.25, 1000.25);
+    let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::new(document.width / 2.0, document.height / 2.0), 1.0)));
+    let shown = Rc::clone(&view);
+    let mut navigation = NavigationOptions::default();
+    navigation.overscroll = false;
+    navigation.flick_panning = false;
+    let mut hand = HandTool::new(navigation);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let mut reply = None;
+        let canvas = Canvas::new("Document").document(document).navigation(navigation).view(given).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = ToolHost::new().run(ui, &pass, &mut hand).view;
+            }
+        });
+        shown.set(reply.or(canvas.output.view).unwrap_or(given));
+    });
+    fixture.pixels_per_point(1.0).room(vec2(500.0, 500.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).key(Key::End, Modifiers::CTRL | Modifiers::COMMAND).idle(3);
+    let jumped = view.get();
+    assert_ne!(jumped.center.x.fract(), 0.0, "the saved view differs from the pixel-aligned display");
+    fixture.click_at(jumped.rect.center()).idle(3);
+    assert_eq!(view.get(), jumped, "a stationary Hand click keeps the retained corner");
+    fixture.drag_at(jumped.rect.center(), vec2(8.0, 0.0)).idle(3);
+    assert!(view.get().center.x < jumped.center.x, "an actual Hand drag leaves the retained corner");
+}
 
 impl CanvasTool for RequestedPan {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
