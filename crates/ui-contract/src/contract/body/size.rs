@@ -501,9 +501,10 @@ impl<'b> BodyHooks<'b> {
                         // Counted, it measures its content unbounded along x (`scope_regions`), as the row's probe for
                         // its units' leasts runs it.
                         None if counting && !fills => f32::INFINITY,
-                        // Given its width, it runs in that width, never past what is left of its row: a body the row
-                        // narrows stays inside the row's end.
-                        None => cap.map_or(room.x, |cap| room.x.min(cap)),
+                        // Given its width, it runs in that width, as a leaf shows at its: a row that cannot fit its
+                        // units at their least keeps their widths and runs past its end, so what is left of the line
+                        // for its last units is less than the row gave them.
+                        None => cap.unwrap_or(room.x),
                     };
                     // A most height is a share of the flow's whole height, not of what the earlier siblings left: in the
                     // real run a sibling above that fills has taken its share already, which the measuring run counted as
