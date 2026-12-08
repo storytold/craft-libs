@@ -140,3 +140,32 @@ fn a_truncating_scrub_drops_the_fine_fraction_instead_of_rounding_it_up() {
     let truncated = scrub_segments(&mut fixture, &value, &alt_then_plain);
     assert_eq!(truncated, rounded - 1.0, "the fine segment's half step is not rounded into the plain one: {truncated} vs {rounded}");
 }
+
+/// Presses the caption of `fixture`, drags it right by `by` points with no modifier in one move, which starts the
+/// scrub, then holds `mods` for the next pass with the pointer still; the field's value after that pass.
+fn value_after_a_still_pass(fixture: &mut Fixture, value: &Cell<Option<f64>>, by: f32, mods: Modifiers) -> f64 {
+    let from = fixture.texts().iter().find(|text| text.text == "Opacity").expect("the visible scrub caption").rect.center();
+    fixture.frame(vec![moved(from)]);
+    fixture.frame(vec![press(from)]);
+    fixture.frame(vec![moved(from + vec2(by, 0.0))]);
+    fixture.hold(mods);
+    fixture.frame(vec![moved(from + vec2(by, 0.0))]);
+    let after = value.get().expect("the field holds a value");
+    fixture.frame(vec![release(from + vec2(by, 0.0))]);
+    fixture.hold(Modifiers::NONE).settle();
+    after
+}
+
+/// Shift or Alt pressed on the first pass after the scrub starts, with the pointer still, scales none of the travel
+/// made before it: the value is the one the same drag gives with no modifier (photocraft#19750).
+#[trial]
+fn a_modifier_pressed_right_after_the_scrub_starts_keeps_the_value() {
+    let (mut fixture, value) = opacity_field(false);
+    let plain = value_after_a_still_pass(&mut fixture, &value, 10.0, Modifiers::NONE);
+    assert!(plain > 20.0, "the plain drag moved the value: {plain}");
+    for mods in [Modifiers::SHIFT, Modifiers::ALT] {
+        let (mut fixture, value) = opacity_field(false);
+        let held = value_after_a_still_pass(&mut fixture, &value, 10.0, mods);
+        assert_eq!(held, plain, "pressing {mods:?} without moving keeps the plain value");
+    }
+}

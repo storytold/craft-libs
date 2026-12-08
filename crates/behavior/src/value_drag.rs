@@ -212,6 +212,14 @@ impl ValueDrag {
         Some(self.fit(segment.value_at(travel)))
     }
 
+    /// The segments a drag begins with when it starts ([`PressPhase::DragStart`]): the travel up to there at the
+    /// factor of the modifiers held then, so a modifier pressed on a later pass scales only the travel after it.
+    pub fn begin_segments(&self, start: f64, press: &PressState, rtl: bool) -> DragSegments {
+        let mut segments = DragSegments::default();
+        let _ = self.value_segmented(start, press, rtl, Vec2::ZERO, &mut segments);
+        segments
+    }
+
     /// The travel of the press in value units before any modifier factor, and the factor the held modifiers apply.
     /// An absolute drag measures it from the track's start, a relative drag from the press. `None` while the press
     /// gives no value.
