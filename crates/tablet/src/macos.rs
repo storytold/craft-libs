@@ -40,7 +40,16 @@ impl Monitor {
 }
 
 fn raw(f: &TabletFields) -> RawEvent {
-    RawEvent { kind: f.kind, subtype: f.subtype, pressure: f.pressure, tilt: f.tilt, rotation: f.rotation, device: f.device, entering: f.entering }
+    RawEvent {
+        kind: f.kind,
+        subtype: f.subtype,
+        pressure: f.pressure,
+        tilt: f.tilt,
+        rotation: f.rotation,
+        tangential: f.tangential,
+        device: f.device,
+        entering: f.entering,
+    }
 }
 
 #[cfg(test)]

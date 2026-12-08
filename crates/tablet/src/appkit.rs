@@ -3,13 +3,21 @@
 //! Moved from PhotoCraft (storytold/photocraft `crates/tablet/src/appkit.rs`).
 //!
 //! - Mouse down/up/dragged/moved events whose `subtype` is `NSEventSubtypeTabletPoint` come from
-//!   a pen: `pressure` (0..1), `tilt` (-1..1 per axis) and `rotation` (degrees) are valid.
+//!   a pen: `pressure` (0..1), `tilt` (-1..1 per axis), `rotation` (degrees) and `tangentialPressure` (-1..1, an
+//!   airbrush pen's finger wheel) are valid.
 //!   A mouse event with any other subtype is a mouse or trackpad: back to `None`. The pen's
 //!   button-up reports pressure 0 and keeps the sample instead: it reaches the UI in the same
 //!   frame as the stroke's last moves, which must keep the pressure they were drawn with.
 //! - `NSEventTypeTabletPoint` events carry the same fields without a mouse event.
 //! - `NSEventTypeTabletProximity` events (and mouse events with the proximity subtype) say a
 //!   tool entered or left proximity and which one (`pointingDeviceType`: pen, eraser, cursor).
+//!
+//! Tilt: Apple's `NSEvent.tilt` page gives a negative y as a tilt "to the top" and a positive y as a tilt "to the
+//! bottom" (<https://developer.apple.com/documentation/appkit/nsevent/tilt>), and W3C Pointer Events gives a positive
+//! `tiltY` as "towards the user, in the direction of increasing Y values"
+//! (<https://www.w3.org/TR/pointerevents/#dom-pointerevent-tilty>): the same sign, so y is kept as AppKit gives it.
+//! Rotation: Apple's `NSEvent.rotation` page gives degrees but no direction; it is passed through as clockwise, as
+//! W3C's `twist` is, until a pen on a Mac shows otherwise.
 
 use crate::pen::Update;
 use crate::w3c::Degrees;
@@ -62,6 +70,8 @@ pub struct RawEvent {
     pub tilt: (f64, f64),
     /// `rotation`, degrees.
     pub rotation: f32,
+    /// `tangentialPressure`, -1..1.
+    pub tangential: f32,
     /// `pointingDeviceType` (proximity events only).
     pub device: usize,
     /// `isEnteringProximity` (proximity events only).
@@ -92,11 +102,14 @@ pub fn event_mask() -> u64 {
     .fold(0u64, |m, t| m | 1u64.checked_shl(*t as u32).unwrap_or(0))
 }
 
-/// Pen state across events: which end is in proximity.
+/// Pen state across events: which end is in proximity, and whether it has a finger wheel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct State {
     /// The tool in proximity is the eraser end.
     pub eraser: bool,
+    /// The tool has reported a `tangentialPressure` other than 0 since it came near. AppKit gives 0 both for a pen
+    /// without a wheel and for a wheel half way, so until then the sample has no wheel.
+    pub wheels: bool,
 }
 
 impl State {
@@ -127,12 +140,17 @@ impl State {
             if matches!(e.kind, LEFT_MOUSE_UP | RIGHT_MOUSE_UP | OTHER_MOUSE_UP) {
                 return Update::Keep;
             }
-            return Update::Set(Some(self.sample(e).sample()));
+            self.wheels |= e.tangential.is_finite() && e.tangential != 0.0;
+            let mut sample = self.sample(e).sample();
+            // -1..1 → 0..1; a value that is not a number is half way.
+            sample.wheel = self.wheels.then(|| if e.tangential.is_finite() { (e.tangential.clamp(-1.0, 1.0) + 1.0) / 2.0 } else { 0.5 });
+            return Update::Set(Some(sample));
         }
         if mouse { Update::Set(None) } else { Update::Keep }
     }
 
     fn proximity(&mut self, e: &RawEvent) -> Update {
+        self.wheels = false;
         if !e.entering {
             self.eraser = false;
             return Update::Set(None);
@@ -152,8 +170,8 @@ impl State {
         Degrees {
             pressure: e.pressure,
             tilt_x: tilt(e.tilt.0),
-            // AppKit's +y tilts away from the user; W3C's +y tilts towards the user.
-            tilt_y: -tilt(e.tilt.1),
+            // AppKit's +y tilts to the bottom, towards the user, as W3C's does (module docs).
+            tilt_y: tilt(e.tilt.1),
             rotation: e.rotation,
             eraser: self.eraser,
         }
@@ -185,9 +203,9 @@ mod tests {
     fn tablet_mouse_events_carry_pressure_tilt_and_rotation() {
         let mut st = State::default();
         let s = set(st.handle(&pen(event_type::LEFT_MOUSE_DRAGGED, 0.5, (0.5, -0.25), 30.0))).unwrap();
-        assert!(close(s, d(0.5, 30.0, 15.0, 30.0, false)), "{s:?}");
+        assert!(close(s, d(0.5, 30.0, -15.0, 30.0, false)), "{s:?}");
         let s = set(st.handle(&pen(event_type::TABLET_POINT, 0.8, (-1.0, 1.0), 0.0))).unwrap();
-        assert!(close(s, d(0.8, -60.0, -60.0, 0.0, false)), "{s:?}");
+        assert!(close(s, d(0.8, -60.0, 60.0, 0.0, false)), "{s:?}");
     }
 
     /// The UI paints a frame's moves at the sample current when it runs, after AppKit dispatched
@@ -251,10 +269,40 @@ mod tests {
         let s = set(st.handle(&pen(event_type::LEFT_MOUSE_DRAGGED, f32::NAN, (f64::NAN, f64::INFINITY), f32::NAN))).unwrap();
         assert!(close(s, d(1.0, 0.0, 0.0, 0.0, false)), "{s:?}");
         let s = set(st.handle(&pen(event_type::LEFT_MOUSE_DRAGGED, 4.0, (7.0, -9.0), -30.0))).unwrap();
-        assert!(close(s, d(1.0, 60.0, 60.0, 330.0, false)), "{s:?}");
+        assert!(close(s, d(1.0, 60.0, -60.0, 330.0, false)), "{s:?}");
         let s = set(st.handle(&pen(event_type::LEFT_MOUSE_DRAGGED, -1.0, (f64::MAX, f64::MIN), f32::MAX))).unwrap();
-        assert!(s.pressure == 0.0 && (s.tilt_x - 60.0).abs() < 1e-3 && (s.tilt_y - 60.0).abs() < 1e-3, "{s:?}");
+        assert!(s.pressure == 0.0 && (s.tilt_x - 60.0).abs() < 1e-3 && (s.tilt_y + 60.0).abs() < 1e-3, "{s:?}");
         assert!((0.0..360.0).contains(&s.rotation), "{s:?}");
+    }
+
+    /// Apple: a positive `tilt.y` leans the pen to the bottom of the tablet, towards the user, which is W3C's +y.
+    #[test]
+    fn a_pen_leaning_towards_the_user_tilts_towards_plus_y() {
+        let mut st = State::default();
+        let s = set(st.handle(&pen(event_type::LEFT_MOUSE_DRAGGED, 0.5, (0.0, 0.5), 0.0))).unwrap();
+        assert!(s.tilt_y > 0.0, "{s:?}");
+    }
+
+    /// An airbrush's finger wheel (`tangentialPressure`, -1..1) is the sample's wheel, 0..1, once the pen has
+    /// reported a value other than 0 since it came near.
+    #[test]
+    fn an_airbrush_wheel_reads_once_reported() {
+        let wheel = |st: &mut State, e: RawEvent| match st.handle(&e) {
+            Update::Set(Some(s)) => s.wheel,
+            u => panic!("a pen event is a sample: {u:?}"),
+        };
+        let drag = |tangential| RawEvent { tangential, ..pen(event_type::LEFT_MOUSE_DRAGGED, 0.5, (0.0, 0.0), 0.0) };
+        let mut st = State::default();
+        assert_eq!(wheel(&mut st, drag(0.0)), None, "no wheel reported yet");
+        let low = wheel(&mut st, drag(-0.5)).unwrap();
+        let mid = wheel(&mut st, drag(0.0)).unwrap();
+        let high = wheel(&mut st, drag(0.5)).unwrap();
+        assert!(0.0 < low && low < mid && mid < high && high < 1.0, "{low} {mid} {high}");
+        let ends = [-3.0, 3.0, f32::NAN].map(|t| wheel(&mut st, drag(t)));
+        assert_eq!(ends, [Some(0.0), Some(1.0), Some(mid)], "clamped");
+        let prox = RawEvent { kind: event_type::TABLET_PROXIMITY, device: device::PEN, entering: true, ..Default::default() };
+        assert_eq!(wheel(&mut st, prox), None);
+        assert_eq!(wheel(&mut st, drag(0.0)), None, "not reported since the pen came near");
     }
 
     #[test]

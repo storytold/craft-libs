@@ -4,10 +4,12 @@
 //!
 //! A *local* monitor sees this app's events only, on the main thread, inside `-[NSApplication sendEvent:]` before the
 //! event reaches the windowing library's view, so a sample is current when the UI handles the matching pointer event.
-//! The monitor passes every event through unchanged.
+//! The monitor passes every event through unchanged. While one is installed, AppKit's mouse event coalescing is off, so
+//! each pen report of a fast stroke arrives as an event of its own instead of being merged into the next drag.
 //!
 //! Moved from PhotoCraft (storytold/photocraft `crates/tablet/src/macos.rs`).
 
+use std::cell::Cell;
 use std::ptr::NonNull;
 
 use block2::RcBlock;
@@ -19,6 +21,7 @@ use objc2_app_kit::{NSEvent, NSEventMask, NSEventSubtype, NSEventType};
 /// The tablet-related fields of one `NSEvent`, read as plain values. AppKit gives 0 for the fields an event doesn't
 /// carry; the subtype and proximity fields are read only from the event types that define them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct TabletFields {
     /// `type` (`NSEventType`).
     pub kind: usize,
@@ -30,6 +33,9 @@ pub struct TabletFields {
     pub tilt: (f64, f64),
     /// `rotation` in degrees, read from tablet points only.
     pub rotation: f32,
+    /// `tangentialPressure`, -1..=1 (an airbrush pen's finger wheel; 0 for a pen without one), read from tablet points
+    /// only.
+    pub tangential: f32,
     /// `pointingDeviceType`, read from proximity events only.
     pub device: usize,
     /// `isEnteringProximity`, read from proximity events only.
@@ -38,6 +44,7 @@ pub struct TabletFields {
 
 /// Why [`TabletMonitor::install`] did not install the monitor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MonitorError {
     /// It was called off the main thread.
     NotMainThread,
@@ -56,7 +63,13 @@ impl std::fmt::Display for MonitorError {
 
 impl std::error::Error for MonitorError {}
 
-/// Keeps the monitor installed; dropping it removes the monitor. Main-thread only (not `Send`).
+thread_local! {
+    /// The monitors installed on this (the main) thread, and AppKit's mouse coalescing setting from before the first:
+    /// the setting belongs to the app, so it is restored only when the last monitor drops, in any drop order.
+    static COALESCING: Cell<(usize, bool)> = const { Cell::new((0, true)) };
+}
+
+/// Keeps the monitor installed and mouse coalescing off; dropping it removes the monitor. Main-thread only (not `Send`).
 pub struct TabletMonitor {
     token: Retained<AnyObject>,
     _handler: RcBlock<dyn Fn(NonNull<NSEvent>) -> *mut NSEvent>,
@@ -88,6 +101,12 @@ impl TabletMonitor {
         // must be a valid pointer or null"). The block is kept alive in the monitor as well, although AppKit copies it.
         let token = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask(mask), &handler) };
         let token = token.ok_or(MonitorError::NotInstalled)?;
+        COALESCING.with(|c| {
+            let (monitors, before) = c.get();
+            let before = if monitors == 0 { NSEvent::isMouseCoalescingEnabled() } else { before };
+            NSEvent::setMouseCoalescingEnabled(false);
+            c.set((monitors + 1, before));
+        });
         Ok(Self { token, _handler: handler })
     }
 }
@@ -97,6 +116,13 @@ impl Drop for TabletMonitor {
         // SAFETY: `token` is exactly the object `addLocalMonitorForEventsMatchingMask:handler:` returned, removed once
         // (here). The monitor is not `Send`, so this runs on the main thread.
         unsafe { NSEvent::removeMonitor(&self.token) };
+        COALESCING.with(|c| {
+            let (monitors, before) = c.get();
+            if monitors <= 1 {
+                NSEvent::setMouseCoalescingEnabled(before);
+            }
+            c.set((monitors.saturating_sub(1), before));
+        });
     }
 }
 
@@ -109,14 +135,14 @@ pub fn read(e: &NSEvent) -> TabletFields {
     let subtype = if mouse { e.subtype().0 } else { 0 };
     let proximity = kind == NSEventType::TabletProximity || (mouse && subtype == NSEventSubtype::TabletProximity.0);
     let point = kind == NSEventType::TabletPoint || (mouse && subtype == NSEventSubtype::TabletPoint.0);
-    let (pressure, tilt, rotation) = if point {
+    let (pressure, tilt, rotation, tangential) = if point {
         let t = e.tilt();
-        (e.pressure(), (t.x, t.y), e.rotation())
+        (e.pressure(), (t.x, t.y), e.rotation(), e.tangentialPressure())
     } else {
-        (0.0, (0.0, 0.0), 0.0)
+        (0.0, (0.0, 0.0), 0.0, 0.0)
     };
     let (device, entering) = if proximity { (e.pointingDeviceType().0, e.isEnteringProximity()) } else { (0, false) };
-    TabletFields { kind: kind.0, subtype, pressure, tilt, rotation, device, entering }
+    TabletFields { kind: kind.0, subtype, pressure, tilt, rotation, tangential, device, entering }
 }
 
 fn is_mouse(kind: NSEventType) -> bool {
@@ -180,12 +206,14 @@ mod tests {
             dbl(e, CGEventField::TabletEventTiltX, 0.5);
             dbl(e, CGEventField::TabletEventTiltY, -0.5);
             dbl(e, CGEventField::TabletEventRotation, 45.0);
+            dbl(e, CGEventField::TabletEventTangentialPressure, 0.5);
         });
         let raw = read(&drag);
         assert_eq!((raw.kind, raw.subtype), (6, 1));
         assert!((raw.pressure - 0.25).abs() < 0.01, "{raw:?}"); // Quartz keeps 8 bits of mouse pressure.
         assert!((raw.tilt.0 - 0.5).abs() < 0.01 && (raw.tilt.1 + 0.5).abs() < 0.01, "{raw:?}");
         assert!((raw.rotation - 45.0).abs() < 0.1, "{raw:?}");
+        assert!((raw.tangential - 0.5).abs() < 0.01, "{raw:?}");
 
         // The eraser end entering proximity.
         let prox = event(CGEventType::TabletProximity, |e| {
