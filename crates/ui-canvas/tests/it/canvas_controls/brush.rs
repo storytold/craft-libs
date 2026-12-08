@@ -203,10 +203,15 @@ pub(crate) mod small_tip_rules {
         let (extent, ring) = small_tip(&paint(BrushCursor::new(&tip(2.0)), &normal(), &view(1.0), false, None));
         assert!((extent - 2f32.sqrt()).abs() < 0.01 && (ring - extent).abs() < 0.01, "{extent} {ring}");
         assert!(matches!(paint(BrushCursor::new(&tip(8.0)), &normal(), &view(1.0), false, None), PaintedCursor::Outline { .. }));
-        // A traced tip with no rings to draw shows the least dot, however wide the tip.
-        let empty = BrushTip::new(4.0, BrushTipOutline::traced(TipRings::new(vec![]), TipRings::new(vec![])));
-        let (extent, _) = small_tip(&paint(BrushCursor::new(&empty), &normal(), &view(1.0), false, None));
-        assert!((extent - PaintedCursor::SMALL_TIP_DOT).abs() < 0.01, "the dot: {extent}");
+        // A traced tip with no ring to draw (none, or a single point) shows the least dot, however wide the tip.
+        for rings in [vec![], vec![vec![[0.25, 0.0]]]] {
+            let blank = BrushTip::new(4.0, BrushTipOutline::traced(TipRings::new(rings.clone()), TipRings::new(rings.clone())));
+            let (extent, ring) = small_tip(&paint(BrushCursor::new(&blank), &normal(), &view(1.0), false, None));
+            assert!(
+                (extent - PaintedCursor::SMALL_TIP_DOT).abs() < 0.01 && (ring - extent).abs() < 0.01,
+                "{rings:?}: the dot, {extent} {ring}"
+            );
+        }
     }
 
     #[trial]

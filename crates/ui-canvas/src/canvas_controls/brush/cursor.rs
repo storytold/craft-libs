@@ -278,8 +278,12 @@ impl<'a> BrushCursor<'a> {
         if !finite || !extent.is_finite() {
             return self.crosshair();
         }
+        // An outline with nothing to draw (no ring of two points or more) still shows the least dot.
+        if !rings.iter().any(|ring| ring.len() >= 2) {
+            return small_tip(Vec::new(), NO_LENGTH).weighted(options.outline_weight).marked(false, self.badge).toned(self.tone);
+        }
         // The tip's own size decides, not only the ring: a soft tip's Normal ring lies well inside a tip that is
-        // readable on screen. An outline with nothing to draw still shows the least dot.
+        // readable on screen.
         let reach = extent.max(semi_major(unit_axes));
         if reach < PaintedCursor::SMALL_TIP / 2.0 || extent <= NO_LENGTH {
             return small_tip(rings, extent).weighted(options.outline_weight).marked(false, self.badge).toned(self.tone);
