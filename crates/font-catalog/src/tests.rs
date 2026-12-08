@@ -396,6 +396,96 @@ fn a_font_file_read_while_it_was_being_written_is_read_again_once_finished() {
     assert_eq!(cat.family("Draft Bold Sans").as_deref(), Some("Draft Bold Sans"));
 }
 
+/// A face added from a file wins over the scanned face of the same file, so the family's signature follows the added
+/// face: saving the file again in place still lists the family as changed.
+#[test]
+fn a_font_file_added_over_its_scanned_copy_and_saved_again_is_a_change() {
+    let root = temp("in-place-added");
+    let picked = root.join("picked");
+    let file = picked.join("Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked]);
+    cat.rescan();
+    cat.add_file(&file, Source::Document, &Limits::default()).unwrap();
+    assert_eq!(cat.styles("Draft Sans")[0].source, Source::Document);
+    let generation = cat.generation();
+
+    let new = font(&Spec { fs_type: 8, ..spec("Draft Sans", "Regular", 400) });
+    rewrite_in_place(&file, &new, Duration::from_secs(2));
+    assert!(cat.rescan_if_changed());
+    assert_eq!(cat.changes_since(generation).changed, ["Draft Sans"], "the added face's file was saved again");
+    let again = cat.load_family("Draft Sans");
+    assert_eq!(again[0].info.source, Source::Document);
+    assert_eq!(again[0].info.fs_type, 8, "the added face was read again");
+    assert_eq!(&again[0].data.bytes[..], &new[..]);
+}
+
+/// A scan reads again a font file added from outside the scanned folders once it was saved again, so its faces match
+/// the new bytes; until then the faces loaded from the old bytes stay as they were.
+#[test]
+fn a_rescan_reads_again_an_added_font_file_saved_since() {
+    let root = temp("in-place-added-outside");
+    let file = root.join("elsewhere/Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    cat.add_file(&file, Source::Document, &Limits::default()).unwrap();
+    let old = cat.load_family("Draft Sans");
+    let generation = cat.generation();
+    cat.rescan();
+    assert_eq!(cat.generation(), generation, "nothing changed");
+
+    let new = font(&Spec { fs_type: 8, ..spec("Draft Sans", "Regular", 400) });
+    rewrite_in_place(&file, &new, Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.changes_since(generation).changed, ["Draft Sans"]);
+    let again = cat.load_family("Draft Sans");
+    assert_eq!((old[0].info.fs_type, again[0].info.fs_type), (0, 8));
+    assert_eq!(&again[0].data.bytes[..], &new[..]);
+    assert_eq!(cat.styles("Draft Sans").len(), 1, "the old face was replaced, not kept beside the new one");
+
+    // A file that holds no font now (one being written) keeps its faces until it does.
+    let generation = cat.generation();
+    rewrite_in_place(&file, b"OTTO\0\x10", Duration::from_secs(4));
+    cat.rescan();
+    assert_eq!(cat.generation(), generation);
+    assert_eq!(cat.styles("Draft Sans")[0].fs_type, 8);
+}
+
+/// Removes a test's folder when dropped, also when the test fails.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The app's folders come first among the files a change check compares, also an app folder inside a system font
+/// folder that the scan walked first, where its files are found as system files.
+#[test]
+fn an_app_folder_inside_a_system_folder_comes_first_among_the_compared_files() {
+    let root = temp("in-place-nested");
+    let _remove = RemoveOnDrop(root.clone());
+    let system = root.join("home/.local/share/fonts");
+    // More files than a change check compares, all sorting before the app's folder.
+    for n in 0..8200 {
+        write(&system.join(format!("a{n:05}.ttf")), b"not a font");
+    }
+    let picked = system.join("zz-picked");
+    let file = picked.join("Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked]);
+    cat.rescan();
+    assert_eq!(cat.styles("Draft Sans")[0].source, Source::System, "the system folder was walked first");
+    assert!(!cat.installed_fonts_changed());
+
+    rewrite_in_place(&file, &font(&Spec { fs_type: 8, ..spec("Draft Sans", "Regular", 400) }), Duration::from_secs(2));
+    assert!(cat.installed_fonts_changed(), "a font in the app's folder saved again in place is a change");
+}
+
 #[test]
 fn a_font_store_install_shows_in_the_change_list() {
     let root = temp("store-watch");

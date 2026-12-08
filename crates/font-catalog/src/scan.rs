@@ -123,8 +123,9 @@ pub struct FaceInfo {
 pub(crate) struct Face {
     pub info: FaceInfo,
     pub keys: Keys,
-    /// A hash of the file's size and modification time when a scan read it (0 for a face added as bytes or a file):
-    /// a file rewritten under the same name changes its family's signature.
+    /// A hash of the file's size and modification time when a scan read it, or for a face added from a file when it was
+    /// added and at each scan since (0 for a face added as bytes): a file rewritten under the same name changes its
+    /// family's signature.
     pub file_stamp: u64,
 }
 

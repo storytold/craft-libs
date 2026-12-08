@@ -538,6 +538,55 @@ impl FileStamp {
     }
 }
 
+/// Keeps the faces of at most `fonts` fonts of a file (collection indexes), as [`Catalog::add_file`] does.
+fn keep_fonts(faces: &mut Vec<Face>, fonts: usize) {
+    let mut indexes: Vec<u32> = faces.iter().map(|f| f.info.index).collect();
+    indexes.dedup();
+    if let Some(&keep) = indexes.get(fonts) {
+        faces.retain(|f| f.info.index < keep);
+    }
+}
+
+/// Reads again the faces added from a file ([`Catalog::add_file`]) whose file changed size or modification time since
+/// they were read, as a scan reads a file, so they carry the new file's names and flags and their family's signature
+/// changes. A file keeps at most as many fonts as it had. A file that can't be read, or that holds no font now (one
+/// being written), keeps its faces and its stamp, so a later scan tries again. Returns whether any file was read again.
+fn refresh_added_files(faces: &mut Vec<Face>) -> bool {
+    type Key = (PathBuf, Source);
+    let key = |f: &Face| f.info.path.clone().filter(|_| f.info.blob.is_none()).map(|p| (p, f.info.source));
+    let mut fresh: HashMap<Key, Option<Vec<Face>>> = HashMap::new();
+    for f in faces.iter() {
+        let Some(k) = key(f) else { continue };
+        if fresh.contains_key(&k) {
+            continue;
+        }
+        let read = FileStamp::now(&k.0).map(|s| s.hash()).filter(|s| *s != f.file_stamp).and_then(|stamp| {
+            let fonts = faces.iter().filter(|g| key(g).as_ref() == Some(&k)).map(|g| g.info.index).collect::<HashSet<_>>().len();
+            let mut new = scan::file_faces(&k.0, MAX_SCAN_READ, k.1);
+            keep_fonts(&mut new, fonts);
+            for g in &mut new {
+                g.file_stamp = stamp;
+            }
+            (!new.is_empty()).then_some(new)
+        });
+        fresh.insert(k, read);
+    }
+    if fresh.values().all(Option::is_none) {
+        return false;
+    }
+    let mut out = Vec::with_capacity(faces.len());
+    for f in std::mem::take(faces) {
+        match key(&f).and_then(|k| fresh.get_mut(&k)) {
+            // The file's new faces take the place of its first old face (the vector is empty after), and its other old
+            // faces go.
+            Some(Some(new)) => out.append(new),
+            _ => out.push(f),
+        }
+    }
+    *faces = out;
+    true
+}
+
 /// The faces of the font file at `path` as a scan reads them, named instances included, with
 /// `source` as their source. Empty when it isn't a font.
 pub fn read_faces(path: &Path, source: Source) -> Vec<FaceInfo> {
@@ -1075,18 +1124,20 @@ impl Catalog {
     /// Add the faces of the font file at `path` for this session, as `source`, read in place.
     /// Returns the faces added. Like [`Catalog::add_bytes`], it doesn't scan.
     pub fn add_file(&self, path: &Path, source: Source, limits: &Limits) -> Result<Vec<FaceInfo>, FontFileError> {
-        let size = std::fs::metadata(path)?.len();
+        // Stamped before it is read: a file saved again meanwhile changes its stamp after this, so a scan reads it again.
+        let stamp = FileStamp::of(&std::fs::metadata(path)?);
+        let size = stamp.len;
         if size > limits.max_file_bytes {
             return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
         }
         let mut faces = scan::file_faces(path, limits.max_file_bytes, source);
-        let mut fonts: Vec<u32> = faces.iter().map(|f| f.info.index).collect();
-        fonts.dedup();
-        if let Some(&keep) = fonts.get(limits.max_faces_per_file as usize) {
-            faces.retain(|f| f.info.index < keep);
-        }
+        keep_fonts(&mut faces, limits.max_faces_per_file as usize);
         if faces.is_empty() {
             return Err(FontFileError::NotAFont);
+        }
+        let file_stamp = stamp.hash();
+        for f in &mut faces {
+            f.file_stamp = file_stamp;
         }
         let added = lock(&self.added);
         if added.faces.len() - added.static_faces + faces.len() > limits.max_added_faces {
@@ -1160,6 +1211,7 @@ impl Catalog {
         let mut walk = Walk {
             ignore_case,
             confined: Vec::new(),
+            first: Vec::new(),
             seen_dirs: HashSet::new(),
             seen_files: HashSet::new(),
             entries: 0,
@@ -1167,6 +1219,9 @@ impl Catalog {
             files: Vec::new(),
         };
         walk.confined = confined_dirs.iter().map(|dir| walk.key(dir)).collect();
+        // By path as well as by source: an app folder inside a system folder walked first has its files found as system
+        // files.
+        walk.first = roots.iter().filter(|(_, source)| *source != Source::System).map(|(dir, _)| walk.key(dir)).collect();
         let mut store_dirs = Vec::new();
         for (root, source) in &roots {
             let first = walk.dirs.len();
@@ -1193,7 +1248,7 @@ impl Catalog {
         let mut read = false;
         // The font files to compare one by one, the app's folders and the font store first.
         let mut stamped: Vec<(bool, PathBuf, FileStamp)> = Vec::new();
-        for (path, source, by_name) in walk.files {
+        for (path, source, by_name, first) in walk.files {
             let Ok(meta) = std::fs::metadata(&path) else { continue };
             // Only regular files: opening a FIFO named like a font blocks until something writes to it.
             if !meta.is_file() {
@@ -1214,10 +1269,10 @@ impl Catalog {
                 f.file_stamp = file_stamp;
             }
             // Also a file with no faces: one read while it was being written is read again once it changes.
-            stamped.push((source == Source::System, path.clone(), stamp));
+            stamped.push((source == Source::System && !first, path.clone(), stamp));
             files.insert(path, Cached { len, modified: mtime, faces });
         }
-        stamped.sort_by_key(|(system, ..)| *system);
+        stamped.sort_by_key(|(later, ..)| *later);
         let stamped_files: Vec<(PathBuf, FileStamp)> = stamped.into_iter().take(MAX_STAMPED_FILES).map(|(_, p, s)| (p, s)).collect();
         // A rescan that read no file and lost none keeps the index and its generation, so the caches keyed on the
         // generation (the picker's family infos and samples) stay.
@@ -1233,7 +1288,8 @@ impl Catalog {
         *lock(&self.stamp) = Stamp { app_dirs, dirs: walk.dirs, store_dirs, files: stamped_files, registered };
         let mut added = lock(&self.added);
         let read = self.read_pending(&mut added);
-        if !unchanged || read {
+        let refreshed = refresh_added_files(&mut added.faces);
+        if !unchanged || read || refreshed {
             let scanned = self.scanned();
             self.publish(Index::build(&added.faces, &scanned));
         }
@@ -1258,12 +1314,14 @@ struct Walk {
     ignore_case: bool,
     /// The keys of the confined folders ([`Catalog::set_confined_dirs`]).
     confined: Vec<PathBuf>,
+    /// The keys of the app's folders and the font store, whose files a change check compares first.
+    first: Vec<PathBuf>,
     seen_dirs: HashSet<PathBuf>,
     seen_files: HashSet<PathBuf>,
     entries: usize,
     dirs: Vec<(PathBuf, Option<SystemTime>)>,
-    /// Each file with where it was found and whether a lister named it.
-    files: Vec<(PathBuf, Source, bool)>,
+    /// Each file with where it was found, whether a lister named it and whether it is in one of the `first` folders.
+    files: Vec<(PathBuf, Source, bool, bool)>,
 }
 
 impl Walk {
@@ -1314,8 +1372,9 @@ impl Walk {
 
     fn file(&mut self, path: PathBuf, source: Source, by_name: bool) {
         let key = self.key(&path);
+        let first = self.first.iter().any(|dir| key.starts_with(dir));
         if self.seen_files.insert(key) {
-            self.files.push((path, source, by_name));
+            self.files.push((path, source, by_name, first));
         }
     }
 }
