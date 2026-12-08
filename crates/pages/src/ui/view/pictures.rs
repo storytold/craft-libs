@@ -335,8 +335,10 @@ impl Detail {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
+pub(crate) mod tests {
+    use craft_ui::testing::trial;
+
+    #[trial]
     fn picture_options_respects_optional_lane_cap() {
         let ctx = egui::Context::default();
         let default_lanes = super::ThumbnailOptions::new().lanes;
