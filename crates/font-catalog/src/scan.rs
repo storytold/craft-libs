@@ -480,9 +480,9 @@ pub(crate) fn file_faces(path: &Path, max_read: u64, source: Source) -> Vec<Face
 }
 
 /// Opens `path` for reading without blocking on a FIFO (`O_NONBLOCK`; it changes nothing for a regular file).
-/// `O_NONBLOCK` has no std constant (no libc dependency here): it is 0o4000 on most Linux targets, 0x80 on Linux MIPS,
-/// 0x4000 on Linux SPARC and 4 on the BSD family, and the open stays a plain one on any other target.
-fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
+/// `O_NONBLOCK` has no std constant (no libc dependency here): it is 0o4000 on most Linux targets, 0x80 on Linux MIPS
+/// and on Haiku, 0x4000 on Linux SPARC and 4 on the BSD family, and the open stays a plain one on any other target.
+pub(crate) fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
     #[cfg(unix)]
@@ -492,6 +492,8 @@ fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
             any(target_os = "linux", target_os = "android"),
             any(target_arch = "mips", target_arch = "mips32r6", target_arch = "mips64", target_arch = "mips64r6")
         ))]
+        o.custom_flags(0x80);
+        #[cfg(target_os = "haiku")]
         o.custom_flags(0x80);
         #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "sparc", target_arch = "sparc64")))]
         o.custom_flags(0x4000);

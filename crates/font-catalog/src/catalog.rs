@@ -28,11 +28,16 @@ const MAX_LOAD: u64 = 512 << 20;
 const MAX_STAMPED_FILES: usize = 8192;
 
 /// The bytes of the file at `path`, at most `max`: the size was checked before, but a file can
-/// grow between that check and the read, so the read itself stops one byte past the limit.
+/// grow between that check and the read, so the read itself stops one byte past the limit. A path that names something
+/// other than a regular file (a FIFO) is not a font, and the open does not wait for a writer.
 pub(crate) fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, FontFileError> {
     use std::io::Read as _;
+    let file = scan::open_nonblocking(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(FontFileError::NotAFont);
+    }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
     let size = bytes.len() as u64;
     if size > max {
         return Err(FontFileError::TooLarge { size, max });
@@ -1191,9 +1196,9 @@ impl Catalog {
             Arc::clone(files.entry(path.to_path_buf()).or_default())
         };
         let mut held = lock(&slot);
-        // Bytes read before the file was saved again are not shared: the file is read again. A file removed meanwhile
-        // keeps the bytes still held.
-        let stamp = FileStamp::now(path);
+        // Bytes read before the file was saved again are not shared: the file is read again. A file removed meanwhile,
+        // or whose path names something other than a regular file now (a FIFO), keeps the bytes still held.
+        let stamp = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map(|m| FileStamp::of(&m));
         if let Some(bytes) = held.as_ref().filter(|(_, s)| stamp.is_none_or(|now| now == *s)).and_then(|(w, _)| w.upgrade()) {
             return Ok(bytes);
         }

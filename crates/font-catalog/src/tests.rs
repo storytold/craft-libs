@@ -689,9 +689,57 @@ fn a_rescan_does_not_open_an_added_font_path_that_is_now_a_fifo() {
         target_os = "freebsd",
         target_os = "netbsd",
         target_os = "openbsd",
-        target_os = "dragonfly"
+        target_os = "dragonfly",
+        target_os = "haiku"
     ))]
     assert!(read_faces(&file, Source::Document).is_empty());
+}
+
+/// Loading a face whose file is now a FIFO does not wait for a writer: bytes still held are used, as for a removed
+/// file, and with none held the load fails.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly",
+    target_os = "haiku"
+))]
+#[test]
+fn loading_a_face_whose_file_is_now_a_fifo_does_not_wait() {
+    use std::sync::atomic::AtomicBool;
+    let root = temp("load-fifo");
+    let _remove = RemoveOnDrop(root.clone());
+    let picked = root.join("picked");
+    let file = picked.join("Draft-Regular.ttf");
+    let data = font(&spec("Draft Sans", "Regular", 400));
+    write(&file, &data);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked]);
+    cat.rescan();
+    let face = cat.styles("Draft Sans")[0].clone();
+    let held = cat.load(&face).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status().is_ok_and(|s| s.success());
+    assert!(made, "mkfifo made the FIFO");
+    // A writer that only gets in once something opens the FIFO for reading. A blocking open by the load lets it in, and
+    // the load's read ends only after it closes, so its mark is there by the time the load returns.
+    let opened = Arc::new(AtomicBool::new(false));
+    {
+        let (file, opened) = (file.clone(), Arc::clone(&opened));
+        std::thread::spawn(move || {
+            if let Ok(writer) = std::fs::OpenOptions::new().write(true).open(&file) {
+                opened.store(true, Ordering::Release);
+                drop(writer);
+            }
+        });
+    }
+    let again = cat.load(&face);
+    assert!(!opened.load(Ordering::Acquire), "the load did not open the FIFO");
+    assert_eq!(&again.unwrap().bytes[..], &data[..], "the held bytes are used");
+    drop(held);
+    assert!(cat.load(&face).is_err(), "with no bytes held the load fails");
 }
 
 /// Each time a file was added, the faces a scan read again take that time's place among the added faces, so a face
