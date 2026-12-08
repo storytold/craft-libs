@@ -149,6 +149,8 @@ pub fn handle_pointer_message(message: u32, w_param: usize, pen_flags: impl FnOn
 
 /// Keeps the thread-local pointer message hooks installed; dropping it removes them and forgets the pen.
 /// The hooks see only the thread that installed them, so the monitor stays on that thread (not `Send`).
+/// Keep the one monitor for as long as the window takes pen input: [`Monitor::install`] declines a
+/// second one on the same thread.
 #[cfg(windows)]
 #[derive(Debug)]
 pub struct Monitor {
@@ -157,9 +159,13 @@ pub struct Monitor {
 
 #[cfg(windows)]
 impl Monitor {
-    /// Installs the thread-local pointer message hooks on the UI thread. Only a failed
-    /// `WH_GETMESSAGE` hook is an error: it carries the barrel button and the pen end. Without
+    /// Installs the thread-local pointer message hooks on the UI thread. Without
     /// `WH_CALLWNDPROC` the pen may not be seen leaving (see [`Monitor::tracks_leave`]).
+    ///
+    /// A thread has one live monitor at a time. [`crate::Error::Unavailable`] when the thread
+    /// already has one, which is left as it is and keeps reporting, or when the `WH_GETMESSAGE`
+    /// hook, which carries the barrel button and the pen end, did not install. Once the monitor is
+    /// dropped the thread can install another.
     pub fn install() -> Result<Self, crate::Error> {
         craft_win32::pointer_hooks::PointerHooks::install(posted, sent)
             .map(|hooks| Self { hooks })

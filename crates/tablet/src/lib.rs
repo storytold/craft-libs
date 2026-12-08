@@ -67,7 +67,7 @@ pub enum Error {
     Unsupported,
     /// No X server, no XInput 2.1, not a Wayland window, no tablet protocol from the compositor, or the reader thread
     /// could not start. On macOS, not the main thread or AppKit did not install the monitor. On Windows, the
-    /// `WH_GETMESSAGE` hook did not install, or for WinTab: no window handle, wintab32.dll or one of its functions did not load, no digitizer,
+    /// `WH_GETMESSAGE` hook did not install or the thread already has a live `windows_ink::Monitor`, or for WinTab: no window handle, wintab32.dll or one of its functions did not load, no digitizer,
     /// no pressure axis, or the context did not open.
     Unavailable(String),
 }
