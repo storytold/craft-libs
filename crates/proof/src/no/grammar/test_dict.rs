@@ -4,6 +4,9 @@
 //! `barnehage`, `stormann`, `fritid`, `lesebok`, `engang`), a few verb forms for the `å`/`og`
 //! tests, and common (`A`, `C`) and neuter (`B`, `D`, `E`) nouns for the agreement tests (`E`
 //! also gives an indefinite `-er` plural, for a neuter noun that takes one, like `problem`).
+//!
+//! After editing the nouns, run `scripts/check-no-test-dict.py` (needs the network) to check their
+//! genders against Bokmålsordboka.
 
 use crate::affix::AffixDict;
 
