@@ -57,7 +57,8 @@ The library is the suite folder ThemeCraft uses (`CRAFT_SUITE_DIR` overrides it)
 
 ```sh
 themecraft-cli run \
-  --cmd theme.new --params '{"base":"craft.studio-dark","name":"Agent Test"}' \
+  --cmd theme.new --params '{"base":"craft.studio","name":"Agent Test"}' \
+  --cmd theme.edit --params '{"theme":"agent-test","ops":[{"seed":"accent","clear":"overrides"}]}' \
   --cmd theme.edit --params '{"theme":"agent-test","ops":[{"seed":"accent","color":"#3366cc"}]}' \
   --cmd theme.contrast --params '{"theme":"agent-test"}'
 ```
