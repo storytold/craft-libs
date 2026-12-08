@@ -262,7 +262,7 @@ impl<'a> RolesPanel<'a> {
                             .zip(marked.get(token))
                             .map(|(seed, _)| format!("driven by {}", seed_code(seed)))
                             .or_else(|| part_roles.contains(token).then(|| "used by the picked part".to_owned()));
-                        role_row(info, shown, mode, edited, how, side, suite_app, read_only.is_some())
+                        role_row(info, shown, mode, RowMarks { edited, how, side }, suite_app, read_only.is_some())
                     }),
                 });
                 let mut picked = None;
@@ -288,10 +288,10 @@ impl<'a> RolesPanel<'a> {
                 }
                 let mut menu_target = None;
                 let mut menu_pick = None;
-                if let Some(request) = &out.menu {
-                    if let Key::Role(token) = request.key {
-                        menu_target = Some(token);
-                    }
+                if let Some(request) = &out.menu
+                    && let Key::Role(token) = request.key
+                {
+                    menu_target = Some(token);
                 }
                 if let Some((token, info)) = menu_target.and_then(|token| by_token.get(&token).map(|info| (token, info))) {
                     let facts = RoleFacts::new(app_code(scope), Some(info.by_hand), info.app_set, read_only.is_none());
@@ -311,10 +311,10 @@ impl<'a> RolesPanel<'a> {
                 if let Some(token) = menu_pick.filter(|token| Some(*token) != current) {
                     pick.borrow_mut().write(cx, &now, EditorSelection::Role(token), "Pick role");
                 }
-                if let (Some(token), None) = (toggled, read_only) {
-                    if let Some(info) = by_token.get(&token) {
-                        edits.borrow_mut().push(toggle_edit(info, theme, scope, mode, link));
-                    }
+                if let (Some(token), None) = (toggled, read_only)
+                    && let Some(info) = by_token.get(&token)
+                {
+                    edits.borrow_mut().push(toggle_edit(info, theme, scope, mode, link));
                 }
             });
         edits.into_inner()
@@ -455,14 +455,19 @@ fn matches_query(info: &Info<'_>, query: &str, mode: Mode) -> bool {
     info.token.path().contains(query) || source_code(info.shown).code.to_lowercase().contains(query)
 }
 
+/// What a role's row says beside its source: whether the role is edited, how its seed reaches it, and the side note.
+struct RowMarks {
+    edited: bool,
+    how: Option<String>,
+    side: Option<String>,
+}
+
 /// The row of a role: its code, a swatch for each mode, the source, the link, and the marks.
 fn role_row(
     info: &Info<'_>,
     shown: &Explained,
     mode: Mode,
-    edited: bool,
-    how: Option<String>,
-    side: Option<String>,
+    RowMarks { edited, how, side }: RowMarks,
     app: Option<&SuiteApp>,
     read_only: bool,
 ) -> ListRow<'static> {

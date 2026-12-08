@@ -152,12 +152,11 @@ fn elements_section(ui: &mut Ui, part: &PickedPart, resolved: &Resolved, out: &m
             None => ListRow::spacer(),
         });
         for event in shown.events {
-            if let CollectionEvent::Selection { change: craft_behavior::SelectionChange::Set(keys), .. } = event {
-                if let Some(at) = keys.last().map(|key| *key as usize).filter(|at| *at != resolved.at) {
-                    if let Some(element) = elements.get(at).filter(|element| element.id != this.id) {
-                        out.select = Some(Selection::Part(PickedPart::new(part.region, part.mode, element.id)));
-                    }
-                }
+            if let CollectionEvent::Selection { change: craft_behavior::SelectionChange::Set(keys), .. } = event
+                && let Some(at) = keys.last().map(|key| *key as usize).filter(|at| *at != resolved.at)
+                && let Some(element) = elements.get(at).filter(|element| element.id != this.id)
+            {
+                out.select = Some(Selection::Part(PickedPart::new(part.region, part.mode, element.id)));
             }
         }
     });
@@ -204,36 +203,36 @@ fn colours_section(
                 _ => row.trailing_named(color.to_hex(), "set by the component, from no single role"),
             }
         });
-        if let Some(request) = &shown.menu {
-            if let Some(&(_, slot, shown_color)) = rows.iter().find(|row| row.0 == request.key) {
-                let role = match slot.source {
-                    SlotSource::Role(token) | SlotSource::Faded(token, _) => Some(token),
-                    _ => None,
-                };
-                let color = rgba_of(shown_color);
-                let menu: Vec<MenuRow<RoleMenu>> = match role {
-                    Some(_) => {
-                        let facts = RoleFacts::new(
-                            editing.and_then(|editing| editing.app).map(|app| app.app.name.as_str()),
-                            None,
-                            false,
-                            editing.is_some_and(|editing| editing.read_only.is_none()),
-                        );
-                        role_rows(facts)
-                    }
-                    None => vec![craft_ui::contract::Entry::new(RoleMenu::CopyHex, "Copy Hex").into()],
-                };
-                match show_menu(ui, "Part colour", &shown.response, &menu) {
-                    Some(RoleMenu::ShowUses) => {
-                        out.select = role.map(Selection::Role).or(out.select.take());
-                        out.show_uses = role.map(crate::uses::ShowUses::Role);
-                    }
-                    Some(RoleMenu::SetForApp | RoleMenu::Toggle | RoleMenu::RemoveAppValue) => {
-                        out.select = role.map(Selection::Role).or(out.select.take());
-                    }
-                    Some(item) => copy(ui.ctx(), item, color, role.map_or("", |token| token.path())),
-                    None => {}
+        if let Some(request) = &shown.menu
+            && let Some(&(_, slot, shown_color)) = rows.iter().find(|row| row.0 == request.key)
+        {
+            let role = match slot.source {
+                SlotSource::Role(token) | SlotSource::Faded(token, _) => Some(token),
+                _ => None,
+            };
+            let color = rgba_of(shown_color);
+            let menu: Vec<MenuRow<RoleMenu>> = match role {
+                Some(_) => {
+                    let facts = RoleFacts::new(
+                        editing.and_then(|editing| editing.app).map(|app| app.app.name.as_str()),
+                        None,
+                        false,
+                        editing.is_some_and(|editing| editing.read_only.is_none()),
+                    );
+                    role_rows(facts)
                 }
+                None => vec![craft_ui::contract::Entry::new(RoleMenu::CopyHex, "Copy Hex").into()],
+            };
+            match show_menu(ui, "Part colour", &shown.response, &menu) {
+                Some(RoleMenu::ShowUses) => {
+                    out.select = role.map(Selection::Role).or(out.select.take());
+                    out.show_uses = role.map(crate::uses::ShowUses::Role);
+                }
+                Some(RoleMenu::SetForApp | RoleMenu::Toggle | RoleMenu::RemoveAppValue) => {
+                    out.select = role.map(Selection::Role).or(out.select.take());
+                }
+                Some(item) => copy(ui.ctx(), item, color, role.map_or("", |token| token.path())),
+                None => {}
             }
         }
         for event in shown.events {
@@ -241,10 +240,10 @@ fn colours_section(
                 if part != LINK {
                     continue;
                 }
-                if let Some((_, slot, _)) = rows.iter().find(|row| row.0 == key) {
-                    if let SlotSource::Role(token) | SlotSource::Faded(token, _) = slot.source {
-                        out.select = Some(Selection::Role(token));
-                    }
+                if let Some((_, slot, _)) = rows.iter().find(|row| row.0 == key)
+                    && let SlotSource::Role(token) | SlotSource::Faded(token, _) = slot.source
+                {
+                    out.select = Some(Selection::Role(token));
                 }
             }
         }
@@ -279,10 +278,10 @@ fn shape_section(ui: &mut Ui, editing: Option<&Editing<'_>>, out: &mut Inspector
                 None => ListRow::spacer(),
             });
         for event in shown.events {
-            if let CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) = event {
-                if let (true, Some((_, field, _, _))) = (part == LINK, rows.iter().find(|row| row.0 == key)) {
-                    out.select = Some(Selection::Shape(*field));
-                }
+            if let CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) = event
+                && let (true, Some((_, field, _, _))) = (part == LINK, rows.iter().find(|row| row.0 == key))
+            {
+                out.select = Some(Selection::Shape(*field));
             }
         }
     });

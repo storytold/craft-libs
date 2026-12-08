@@ -44,7 +44,9 @@ fn host(theme: &Rc<RefCell<Arc<craft_theme::ThemeDef>>>, seen: &Rc<RefCell<Optio
     fixture
 }
 
-fn state() -> (Rc<RefCell<Arc<craft_theme::ThemeDef>>>, Rc<RefCell<Option<Arc<RoleUses>>>>) {
+type Shown = (Rc<RefCell<Arc<craft_theme::ThemeDef>>>, Rc<RefCell<Option<Arc<RoleUses>>>>);
+
+fn state() -> Shown {
     (Rc::new(RefCell::new(Arc::new(both().remove(0)))), Rc::new(RefCell::new(None)))
 }
 

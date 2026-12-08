@@ -144,12 +144,12 @@ impl Window {
 fn an_agent_edit_is_one_undo_step_and_one_save() {
     let dir = tempfile::tempdir().unwrap();
     let mut window = Window::over(dir.path());
-    let before = window.sessions.get(&id("mine")).unwrap().draft().seeds.accent;
-    assert!(!window.sessions.get(&id("mine")).unwrap().can_undo());
+    let before = window.sessions.get(id("mine")).unwrap().draft().seeds.accent;
+    assert!(!window.sessions.get(id("mine")).unwrap().can_undo());
     let reply = window.execute("theme.edit", json!({ "theme": "mine", "ops": [{ "seed": "accent", "color": "#ff0000" }] }));
     assert_eq!(reply["ok"], json!(true), "{reply}");
     assert_eq!((reply["result"]["version"].clone(), reply["result"]["changed"].clone()), (json!(2), json!(true)), "{reply}");
-    let session = window.sessions.get_mut(&id("mine")).unwrap();
+    let session = window.sessions.get_mut(id("mine")).unwrap();
     assert!(!session.is_dirty(), "saved");
     assert_eq!(session.saved().version, 2);
     assert_ne!(session.draft().seeds.accent, before, "the person sees the edit");
@@ -219,7 +219,7 @@ fn an_idle_frame_with_the_link_on_runs_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let mut window = Window::over(dir.path());
     let list = window.list.revision().count;
-    let session = window.sessions.get(&id("mine")).unwrap().revision();
+    let session = window.sessions.get(id("mine")).unwrap().revision();
     for _ in 0..3 {
         window.frame();
     }
@@ -243,5 +243,5 @@ fn an_idle_frame_with_the_link_on_runs_nothing() {
     let delay = output.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |viewport| viewport.repaint_delay);
     assert_eq!(delay, Duration::MAX, "an idle drain asks for no frame");
     assert_eq!(window.list.revision().count, list, "the list is not written");
-    assert_eq!(window.sessions.get(&id("mine")).unwrap().revision(), session, "the draft is not written");
+    assert_eq!(window.sessions.get(id("mine")).unwrap().revision(), session, "the draft is not written");
 }

@@ -641,10 +641,10 @@ fn the_show_toggle_changes_shown_and_hiding_a_theme_in_use_is_refused() {
     drill_into(&mut fixture, "Themes");
     click_label(&mut fixture, "Show Spare in apps");
     fixture.settle();
-    assert_eq!(shown(tmp.path()).unwrap_or_default().contains(&"spare".to_owned()), true, "shown");
+    assert!(shown(tmp.path()).unwrap_or_default().contains(&"spare".to_owned()), "shown");
     click_label(&mut fixture, "Hide Spare in apps");
     fixture.settle();
-    assert_eq!(shown(tmp.path()).unwrap_or_default().contains(&"spare".to_owned()), false, "hidden again");
+    assert!(!shown(tmp.path()).unwrap_or_default().contains(&"spare".to_owned()), "hidden again");
     use_in(&mut fixture, "Spare", "PhotoCraft");
     click_label(&mut fixture, "Hide Spare in apps");
     fixture.settle();

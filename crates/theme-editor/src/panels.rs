@@ -398,7 +398,7 @@ struct TokensProps<'a> {
 fn tokens_view(props: &mut TokensProps<'_>, ui: &mut Ui) {
     let TokensProps { subject, saved, link, selection, reveal, find, edits, show_uses, read_only, apps } = props;
     let modes = mode_views(ui.ctx(), subject);
-    let changed = changed_tokens(&changes(ui.ctx(), &ChangesSubject { draft: subject.theme, saved: *saved }));
+    let changed = changed_tokens(&changes(ui.ctx(), &ChangesSubject { draft: subject.theme, saved }));
     let revealed = (***reveal).clone();
     let scope = scope_of(subject);
     let mut picked = selection.get().clone();
@@ -538,14 +538,14 @@ fn detail_view(props: &mut DetailProps<'_>, ui: &mut Ui) {
         set: (***set).as_deref(),
         set_saved: (***set_saved).as_deref(),
         sets: library_with_draft(ui.ctx(), set, app_icon_sets),
-        apps: app_rows(&***apps, (***set).as_deref(), None, picked_slot(selection.get()).map(|(app, _)| app).as_ref()),
+        apps: app_rows(apps, (***set).as_deref(), None, picked_slot(selection.get()).map(|(app, _)| app).as_ref()),
         icon_refusal: (***icon_refusal).as_ref(),
         app_icon_refusal: (***app_icon_refusal).as_ref(),
     });
     if let Some(context) = &context {
         editing = editing.icons(context);
     }
-    let output = Inspector::new(&**selection, &modes).editing(editing).show(ui);
+    let output = Inspector::new(selection, &modes).editing(editing).show(ui);
     for edit in output.edits {
         edits.send(edit);
     }
@@ -653,7 +653,7 @@ fn basics_view(props: &mut BasicsProps<'_>, ui: &mut Ui) {
     let mut basics = Basics::new(shown, &explained, &scope, subject.appearance.mode, subject.appearance.size)
         .packs(library.packs())
         .app_icon_sets(library.app_icon_sets())
-        .saved(&***saved)
+        .saved(saved)
         .link(***link)
         .selected(selection.get());
     if let Some(read_only) = *read_only {
@@ -752,12 +752,12 @@ fn icons_view(props: &mut IconsProps<'_>, ui: &mut Ui) {
     let packs = library_with_draft(ui.ctx(), pack, icon_packs);
     let named = (***pack).as_ref().map(|pack| pack.id.clone());
     let panel = IconsPanel {
-        theme: &***theme,
+        theme,
         pack: (***pack).as_deref(),
         packs,
         listed_name: named.as_ref().and_then(|named| library.pack_name(named)),
         used_by: named.as_ref().map_or(0, |named| library.naming(named, id)),
-        app_names: &**app_names,
+        app_names,
         read_only: *read_only,
         refusal: (***refusal).as_ref(),
     };
@@ -788,7 +788,7 @@ struct SheetProps<'a> {
 fn sheet_view(props: &mut SheetProps<'_>, ui: &mut Ui) {
     let SheetProps { theme, pack, icon_packs, app_names } = props;
     let packs = library_with_draft(ui.ctx(), pack, icon_packs);
-    IconSheet { theme: &****theme, packs: &packs, app_names: &**app_names }.show(ui);
+    IconSheet { theme, packs: &packs, app_names }.show(ui);
 }
 
 /// What the App icons panel reads: the theme draft, the set draft with its saved version, the library's sets and names,
@@ -816,12 +816,12 @@ fn app_icons_view(props: &mut AppIconsProps<'_>, ui: &mut Ui) {
     let sets = library_with_draft(ui.ctx(), set, app_icon_sets);
     let named = (***set).as_ref().map(|set| set.id.clone());
     let panel = AppIconsPanel {
-        theme: &***theme,
+        theme,
         set: (***set).as_deref(),
         sets,
         listed_name: named.as_ref().and_then(|named| library.app_icon_set_name(named)),
         used_by: named.as_ref().map_or(0, |named| library.naming_app_icons(named, id)),
-        rows: app_rows(&***apps, (***set).as_deref(), (***running).as_ref(), picked.as_ref().map(|(app, _)| app)),
+        rows: app_rows(apps, (***set).as_deref(), (***running).as_ref(), picked.as_ref().map(|(app, _)| app)),
         picked: picked.clone(),
         read_only: *read_only,
     };
@@ -848,7 +848,7 @@ struct AppSheetProps<'a> {
 
 fn app_sheet_view(props: &mut AppSheetProps<'_>, ui: &mut Ui) {
     let AppSheetProps { set, apps, running, selection } = props;
-    let rows = app_rows(&***apps, (***set).as_deref(), (***running).as_ref(), picked_slot(selection.get()).map(|(app, _)| app).as_ref());
+    let rows = app_rows(apps, (***set).as_deref(), (***running).as_ref(), picked_slot(selection.get()).map(|(app, _)| app).as_ref());
     AppIconSheet { rows: &rows, set: (***set).as_deref() }.show(ui);
 }
 

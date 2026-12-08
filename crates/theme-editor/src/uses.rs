@@ -232,7 +232,7 @@ impl RoleUses {
             groups[at].1.insert(used.place);
         }
         let mut rows: Vec<(UseGroup, u32)> = groups.into_iter().map(|(group, places)| (group, places.len() as u32)).collect();
-        rows.sort_by(|a, b| b.1.cmp(&a.1));
+        rows.sort_by_key(|row| std::cmp::Reverse(row.1));
         rows
     }
 

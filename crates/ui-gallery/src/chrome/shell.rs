@@ -33,7 +33,7 @@ use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::commands::{ClipItem, ClipboardHandle, CommandInput, CommandRef, CommandState, CommandStates, EditCommands, QuitCommand};
 use craft_ui::runtime::derived::derived;
 use craft_ui::runtime::drag::OsFile;
-use craft_ui::runtime::env::WindowKey;
+use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::runtime::frame::{self, FrameInput, FrameOutput};
 use craft_ui::runtime::inspect;
 use craft_ui::runtime::toast::{self, Toast};
@@ -251,7 +251,7 @@ impl Gallery {
         let Viewer { themes, theme_list, .. } = &mut self.viewer;
         let root = match &key {
             SessionKey::Theme(id) => self.library.open(&self.suite, id, theme_list, &mut themes.sessions),
-            file => themes.sessions.get(file).map(|session| RootTheme::Library(Arc::clone(&*session.saved()))),
+            file => themes.sessions.get(file).map(|session| RootTheme::Library(Arc::clone(session.saved()))),
         };
         let shown = match (root, &key) {
             (Some(root), _) => {
@@ -448,12 +448,11 @@ struct CommandsKey<'a> {
 fn running_app(host: &Host) -> Vec<SuiteApp> {
     let shipped = host.app_icon().and_then(AppIconArt::of_source).map(Arc::new);
     let mut apps = SuiteApp::suite();
-    match AppId::parse(&host.app().id) {
-        Ok(id) => match apps.iter_mut().find(|app| app.id == id) {
+    if let Ok(id) = AppId::parse(host.app().id) {
+        match apps.iter_mut().find(|app| app.id == id) {
             Some(app) => app.shipped = shipped,
             None => apps.push(SuiteApp::new(id, host.app().name, shipped)),
-        },
-        Err(_) => {}
+        }
     }
     apps
 }
@@ -599,6 +598,39 @@ fn legend(
     Some(legend)
 }
 
+/// How many roles the section of `app` in the shown theme pins itself, in either mode.
+fn pinned_roles(viewer: &Viewer, app: &AppId) -> Option<usize> {
+    let overrides = viewer.themes.sessions.get(viewer.shown())?.draft().apps.get(app)?.clone();
+    let mut roles = std::collections::BTreeSet::new();
+    for pins in [&overrides.pins.light, &overrides.pins.dark] {
+        roles.extend(pins.colors.keys().chain(pins.refs.keys()).copied());
+    }
+    Some(roles.len())
+}
+
+/// Applies the look a variants card was used for to the window: each part the look names, and its theme as the next
+/// document to show.
+fn use_look(look: Look, env: &mut RootEnv, picked_theme: &mut Option<SessionKey>) {
+    if let Some(mode) = look.mode {
+        env.mode = mode.into();
+    }
+    if let Some(direction) = look.direction {
+        env.direction = direction;
+    }
+    if let Some(set) = look.set {
+        env.values.set(set);
+    }
+    if let Some(contrast) = look.contrast {
+        env.contrast = contrast.into();
+    }
+    if let Some(density) = look.density {
+        env.density = density;
+    }
+    if let Some(theme) = look.theme {
+        *picked_theme = Some(SessionKey::Theme(theme));
+    }
+}
+
 /// The dock of the shown workspace over the viewer's state.
 fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     place_variants(viewer);
@@ -628,15 +660,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     let scope_app = (*viewer.themes.app).clone();
     let (documents, shown_document) = (viewer.document_tabs(), viewer.shown().clone());
     let suite = (*viewer.themes.apps).clone();
-    // The roles the chosen app's section pins itself, in either mode.
-    let app_roles = scope_app.as_ref().and_then(|app| {
-        let overrides = viewer.themes.sessions.get(viewer.shown())?.draft().apps.get(app)?.clone();
-        let mut roles = std::collections::BTreeSet::new();
-        for pins in [&overrides.pins.light, &overrides.pins.dark] {
-            roles.extend(pins.colors.keys().chain(pins.refs.keys()).copied());
-        }
-        Some(roles.len())
-    });
+    let app_roles = scope_app.as_ref().and_then(|app| pinned_roles(viewer, app));
     let Viewer {
         env,
         workspace,
@@ -776,24 +800,7 @@ fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, viewer: &mut Viewer) {
     }
     for event in variants_out {
         if let VariantsEvent::Use(look) = event {
-            if let Some(mode) = look.mode {
-                env.mode = mode.into();
-            }
-            if let Some(direction) = look.direction {
-                env.direction = direction;
-            }
-            if let Some(set) = look.set {
-                env.values.set(set);
-            }
-            if let Some(contrast) = look.contrast {
-                env.contrast = contrast.into();
-            }
-            if let Some(density) = look.density {
-                env.density = density;
-            }
-            if let Some(theme) = look.theme {
-                *picked_theme = Some(SessionKey::Theme(theme));
-            }
+            use_look(look, env, picked_theme);
         }
         *variants = None;
     }
@@ -985,14 +992,14 @@ impl ShellApp for Gallery {
         let synced = self.library.sync(&mut self.suite, held);
         if synced.synced {
             let Viewer { env, themes, .. } = &mut self.viewer;
-            let packs = IconPacks::follow(&*themes.icon_packs, self.suite.snapshot().active_packs.iter().map(|record| &record.pack));
+            let packs = IconPacks::follow(&themes.icon_packs, self.suite.snapshot().active_packs.iter().map(|record| &record.pack));
             if !Arc::ptr_eq(&packs, &*themes.icon_packs) {
                 *themes.icon_packs = Arc::clone(&packs);
                 env.set_icon_packs(&packs);
                 // `frame_input` took the root's environment before this ran, so the packs reach the screen next frame.
                 ctx.request_repaint();
             }
-            let sets = AppIconSets::follow(&*themes.app_icon_sets, self.suite.snapshot().active_app_icons.iter().map(|record| &record.set));
+            let sets = AppIconSets::follow(&themes.app_icon_sets, self.suite.snapshot().active_app_icons.iter().map(|record| &record.set));
             if !Arc::ptr_eq(&sets, &*themes.app_icon_sets) {
                 *themes.app_icon_sets = Arc::clone(&sets);
                 env.set_app_icon_sets(&sets);
@@ -1003,10 +1010,9 @@ impl ShellApp for Gallery {
         // a snapshot arrives, and when the draft names other sets (the snapshot may hold them already).
         if (synced.synced || asked)
             && let Some(session) = self.viewer.themes.sessions.get_mut(&shown)
+            && session.take_library_sets(self.suite.snapshot())
         {
-            if session.take_library_sets(self.suite.snapshot()) {
-                ctx.request_repaint();
-            }
+            ctx.request_repaint();
         }
         if synced.synced && self.suite.snapshot().listed {
             self.viewer.drop_unlisted_tabs();

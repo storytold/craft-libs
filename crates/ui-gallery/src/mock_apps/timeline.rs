@@ -460,7 +460,7 @@ mod scene {
     /// The timeline panel: it reads the clips, the playhead, the view and whether playback runs.
     fn timeline_view(props: &mut TimelineProps<'_>, ui: &mut Ui) {
         let (playhead, view, playing) = (props.clock.playhead, props.clock.view, props.transport.playing);
-        let mut model = Model { sequence: &props.sequence, playhead, view };
+        let mut model = Model { sequence: props.sequence, playhead, view };
         let mut panel = Timeline::new("Timeline", &mut model).follow(FollowMode::Page, playing);
         if let Some(width) = props.sequence.header_width {
             panel = panel.header_width(width);

@@ -102,7 +102,7 @@ impl Panel {
             let mut window = shown_window.borrow_mut();
             let mut workspace = shown_workspace.borrow_mut();
             window.pass(&mut workspace, first.replace(false));
-            let mut panels = ThemePanels::new(&mut workspace, &ThemeId::suite_default(), appearance);
+            let mut panels = ThemePanels::new(&mut workspace, ThemeId::suite_default(), appearance);
             panels.show(ui, ThemePanel::Library);
             let out = panels.into_output();
             workspace.library_actions.extend(out.library);

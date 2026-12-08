@@ -260,7 +260,7 @@ fn an_outside_file_is_its_own_document_and_reload_takes_the_disk_version() {
     let opened = desk.files.requests().first().and_then(|request| request.default_directory.clone());
     assert_eq!(opened.as_deref(), desk.suite.library_folder(), "Open starts in the library folder");
     assert_eq!(desk.shown, SessionKey::File(Arc::from(path.as_path())));
-    assert!(desk.sessions.get(&id("mine")).is_some(), "the library theme's session stays");
+    assert!(desk.sessions.get(id("mine")).is_some(), "the library theme's session stays");
     desk.rename("Exported copy, edited");
     desk.run(ThemeCommands::Save);
     let on_disk = read_theme(&path);
@@ -805,7 +805,7 @@ fn document_commands_follow_the_document() {
     desk.run(ThemeCommands::RevertToSaved);
     assert_eq!(desk.shown_session().draft().name, "Mine");
     assert_eq!(off(&desk), [false; 3], "reverted");
-    desk.sessions.get_mut(&desk.shown.clone()).unwrap().step(Step::Undo);
+    desk.sessions.get_mut(desk.shown.clone()).unwrap().step(Step::Undo);
     assert_eq!(desk.shown_session().draft().name, "Mine, edited", "one undo brings the edit back");
 
     let builtin = ThemeId::suite_default();
@@ -862,7 +862,7 @@ fn theme_info_changes_are_one_undo_step() {
     desk.answer(|documents, cx| documents.info_answered(Some(fields), cx));
     let draft = Arc::clone(desk.shown_session().draft());
     assert_eq!((draft.name.as_str(), draft.author.as_deref(), draft.variants), ("Ember", Some("Mira"), craft_theme::Variants::Both));
-    desk.sessions.get_mut(&desk.shown.clone()).unwrap().step(Step::Undo);
+    desk.sessions.get_mut(desk.shown.clone()).unwrap().step(Step::Undo);
     let draft = Arc::clone(desk.shown_session().draft());
     assert_eq!((draft.name.as_str(), draft.author.as_deref(), draft.variants), ("Mine", None, craft_theme::Variants::DarkOnly));
 }
@@ -894,7 +894,7 @@ fn close_of_a_given_document_leaves_the_shown_one() {
     desk.sessions.open(craft_theme_editor::ThemeSession::builtin(Arc::new(builtin.clone())));
     let other = SessionKey::from(&builtin.id);
     desk.answer(|documents, cx| documents.close(other.clone(), cx));
-    assert_eq!(desk.closed, [other.clone()]);
+    assert_eq!(desk.closed, std::slice::from_ref(&other));
     assert!(desk.sessions.get(&other).is_none(), "the given document closes");
     assert_eq!(desk.shown, SessionKey::from(id("mine")));
     assert!(desk.sessions.get(&desk.shown).is_some(), "the shown one stays open");

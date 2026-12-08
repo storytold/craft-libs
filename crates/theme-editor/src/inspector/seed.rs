@@ -328,14 +328,13 @@ fn failing(explained: &Explained) -> usize {
     explained.pairs.iter().filter(|report| !report.pair.passes()).count()
 }
 
+/// The mode of the latest step, the roles it moved with their colour before and after, and the failing pairs before
+/// and after.
+type Moved = (Mode, Vec<(ColorToken, Rgba, Rgba)>, (usize, usize));
+
 /// The roles `seed` drives that have another colour than before the latest step, and the failing pairs before and
 /// after. Empty when that step left the seed's colour alone.
-fn moved(
-    seed: Seed,
-    modes: &[Arc<ModeExplained>],
-    drives: &Drives,
-    editing: &Editing<'_>,
-) -> Option<(Mode, Vec<(ColorToken, Rgba, Rgba)>, (usize, usize))> {
+fn moved(seed: Seed, modes: &[Arc<ModeExplained>], drives: &Drives, editing: &Editing<'_>) -> Option<Moved> {
     let before = editing.before?;
     let now = modes.iter().find(|column| column.mode == before.mode)?;
     let changed = modes.iter().any(|column| seed_value(editing.theme, column.mode, seed) != seed_value(before.theme, column.mode, seed));

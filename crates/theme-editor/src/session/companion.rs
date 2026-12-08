@@ -145,6 +145,9 @@ pub enum CompanionEdit {
     AppIcons(AppIconsEdit),
 }
 
+/// The suite's loaded copy of a library file: its value, its text and its stamp.
+pub(super) type LibraryCopy<'a, Def> = (&'a Arc<Def>, &'a [u8], FileStamp);
+
 /// What one kind of companion is: its types, how a theme names it, and how its file is read, written, edited and
 /// found in the suite.
 pub(super) trait Kind: Sized {
@@ -173,7 +176,7 @@ pub(super) trait Kind: Sized {
     fn fresh(theme: &ThemeDef, id: Self::Id) -> Self::Def;
     fn embedded(file: &mut ThemeFile) -> &mut Option<Self::File>;
     /// The suite's loaded copy of the library file `id`: its value, its text and its stamp.
-    fn library<'a>(snapshot: &'a Snapshot, id: &Self::Id) -> Option<(&'a Arc<Self::Def>, &'a [u8], FileStamp)>;
+    fn library<'a>(snapshot: &'a Snapshot, id: &Self::Id) -> Option<LibraryCopy<'a, Self::Def>>;
     fn parse(bytes: &[u8]) -> Result<Self::File, FormatErrors>;
     fn wrap(file: Self::File) -> CompanionFile;
     fn unwrap(file: CompanionFile) -> Option<Self::File>;
@@ -243,7 +246,7 @@ impl Kind for PackKind {
     fn embedded(file: &mut ThemeFile) -> &mut Option<IconPackFile> {
         &mut file.embedded.icon_pack
     }
-    fn library<'a>(snapshot: &'a Snapshot, id: &IconPackId) -> Option<(&'a Arc<IconPackDef>, &'a [u8], FileStamp)> {
+    fn library<'a>(snapshot: &'a Snapshot, id: &IconPackId) -> Option<LibraryCopy<'a, IconPackDef>> {
         let record = snapshot.active_packs.iter().find(|record| record.pack.id == *id)?;
         let stamp = snapshot.packs.iter().find(|entry| entry.id == *id)?.stamp;
         Some((&record.pack, &record.bytes, stamp))
@@ -325,7 +328,7 @@ impl Kind for SetKind {
     fn embedded(file: &mut ThemeFile) -> &mut Option<AppIconSetFile> {
         &mut file.embedded.app_icons
     }
-    fn library<'a>(snapshot: &'a Snapshot, id: &AppIconSetId) -> Option<(&'a Arc<AppIconSetDef>, &'a [u8], FileStamp)> {
+    fn library<'a>(snapshot: &'a Snapshot, id: &AppIconSetId) -> Option<LibraryCopy<'a, AppIconSetDef>> {
         let record = snapshot.active_app_icon_set(id)?;
         let stamp = snapshot.app_icon_sets.iter().find(|entry| entry.id == *id)?.stamp;
         Some((&record.set, &record.bytes, stamp))

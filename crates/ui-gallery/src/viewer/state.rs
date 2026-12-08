@@ -176,7 +176,7 @@ impl ChangesFlash {
 
     /// The seconds left at `now` of the flash, if one runs.
     pub fn left(&self, now: f64) -> Option<f64> {
-        (now < self.until).then(|| self.until - now)
+        (now < self.until).then_some(self.until - now)
     }
 }
 
@@ -486,8 +486,8 @@ impl Viewer {
             SessionKey::Theme(id) => self.theme_list.get(id).is_none() && *document != self.shown,
             _ => false,
         };
-        if self.open.iter().any(|document| gone(document)) {
-            let kept: Vec<SessionKey> = self.open.iter().filter(|document| !gone(*document)).cloned().collect();
+        if self.open.iter().any(&gone) {
+            let kept: Vec<SessionKey> = self.open.iter().filter(|document| !gone(document)).cloned().collect();
             *self.open = kept;
         }
     }
@@ -530,7 +530,7 @@ impl Viewer {
             _ => None,
         };
         if let Some(session) = shown_file {
-            RootTheme::Library(Arc::clone(&*session.saved())).apply(&mut self.env);
+            RootTheme::Library(Arc::clone(session.saved())).apply(&mut self.env);
             return;
         }
         self.wanted_file = file;
@@ -686,7 +686,7 @@ impl Viewer {
                         ThemeOrigin::Builtin => RootTheme::Builtin(id.clone()),
                         _ => RootTheme::Library(Arc::clone(&listed.theme)),
                     }),
-                    file => self.themes.sessions.get(file).map(|session| RootTheme::Library(Arc::clone(&*session.saved()))),
+                    file => self.themes.sessions.get(file).map(|session| RootTheme::Library(Arc::clone(session.saved()))),
                 };
                 if let Some(saved) = saved {
                     saved.apply(&mut self.env);

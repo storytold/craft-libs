@@ -591,9 +591,12 @@ fn the_part_colour_row_menu_selects_its_role() {
     assert_eq!(*host.selected.borrow().get(), Selection::Role(ColorToken::AccentStrong), "the row's role is selected");
 }
 
+/// The fixture of a pick host, its state, the parts picked and the button's clicks.
+type SmallPickHost = (Fixture, Rc<RefCell<PreviewState>>, Rc<std::cell::Cell<u32>>, Rc<std::cell::Cell<u32>>);
+
 /// The sides alone with the tool `on` or off, a scene whose primary Button counts its clicks: what a pick left in the
 /// state, the parts picked and the button's clicks.
-fn small_pick_host(document: Arc<ThemeDef>, on: bool) -> (Fixture, Rc<RefCell<PreviewState>>, Rc<std::cell::Cell<u32>>, Rc<std::cell::Cell<u32>>) {
+fn small_pick_host(document: Arc<ThemeDef>, on: bool) -> SmallPickHost {
     let state = Rc::new(RefCell::new(PreviewState::default()));
     state.borrow_mut().pick = on;
     let (picks, clicks) = (Rc::new(std::cell::Cell::new(0u32)), Rc::new(std::cell::Cell::new(0u32)));

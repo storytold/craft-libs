@@ -32,7 +32,7 @@ fn large(ui: &mut Ui, label: &'static str, icon: &'static str) {
 fn small(ui: &mut Ui, buttons: &[(&'static str, &'static str)]) {
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         for (label, icon) in buttons {
-            Button::new(*label).icon(IconId::new(*icon)).show(ui);
+            Button::new(*label).icon(IconId::new(icon)).show(ui);
         }
     });
 }
@@ -96,10 +96,13 @@ fn home(row: &mut RibbonRow<'_>, kind: Kind) {
     group(row, 9, "Editing", "search", |ui| small(ui, &[("Find", "search"), ("Replace", "swap_horizontal")]));
 }
 
+/// Draws one style sample into a rect.
+type StylePaint = Box<dyn Fn(&craft_ui::primitives::ContentPainterCx, egui::Rect)>;
+
 /// The styles gallery of the Word ribbon: wide samples named under their pictures.
 fn styles(row: &mut RibbonRow<'_>) {
     const NAMES: [&str; 6] = ["Normal", "Heading 1", "Heading 2", "Title", "Quote", "Caption"];
-    let paints: Vec<Box<dyn Fn(&craft_ui::primitives::ContentPainterCx, egui::Rect)>> = (0..NAMES.len())
+    let paints: Vec<StylePaint> = (0..NAMES.len())
         .map(|at| Box::new(move |cx: &craft_ui::primitives::ContentPainterCx, rect| super::work::style_sample(cx, rect, at)) as _)
         .collect();
     let items: Vec<GalleryItem<'_, usize>> = paints

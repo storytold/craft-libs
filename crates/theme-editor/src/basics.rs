@@ -393,7 +393,7 @@ impl Form<'_> {
         for input in input {
             if matches!(input, ShapeInput::Revert) {
                 if let Some(value) = &revert {
-                    out.edits.push(SessionEdit::set(shape_edit(app, value.clone()), format!("Revert {label}")));
+                    out.edits.push(SessionEdit::set(shape_edit(app, *value), format!("Revert {label}")));
                     picked = true;
                 }
                 continue;

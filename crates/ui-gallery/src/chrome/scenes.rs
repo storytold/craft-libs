@@ -190,14 +190,15 @@ pub fn show_sides(ui: &mut Ui, layout: &mut SidesLayout, sides: &[Side], marked:
     layout.pick = pick;
     let mut io = PickIo { tool: pick, picked, out: None, target_shown: false, role: None };
     let io = &mut io;
+    let shown = SideShown { zoom, traced };
     Stack::new().fill().show(ui, |ui, _| {
         let rect = ui.max_rect();
         let mut row = |ui: &mut Ui, row: usize, rect: Rect| {
             let in_row: Vec<&Side> = sides.iter().filter(|side| side.row == row).collect();
             match in_row.as_slice() {
-                [one] => show_side(ui, rect, one, zoom, traced, marked, io, scene),
+                [one] => show_side(ui, rect, one, shown, marked, io, scene),
                 [first, second] => pair(ui, rect, Axis::X, row, &mut modes_split, &mut |ui, at, rect| {
-                    show_side(ui, rect, if at == 0 { first } else { second }, zoom, traced, marked, io, scene);
+                    show_side(ui, rect, if at == 0 { first } else { second }, shown, marked, io, scene);
                 }),
                 _ => {}
             }
@@ -240,14 +241,20 @@ fn pair(ui: &mut Ui, rect: Rect, axis: Axis, salt: usize, share: &mut SplitSize,
     }
 }
 
+/// How the sides are shown: the zoom their scene is scaled by, and whether the scene's records keep their trace.
+#[derive(Clone, Copy)]
+struct SideShown {
+    zoom: f32,
+    traced: bool,
+}
+
 /// One side at `rect`: the scene in the side's scope, recorded as the side's region, then the outlines over it. A
 /// zoomed side lays the scene out in its room divided by the zoom and shows it scaled to fill the room.
 fn show_side(
     ui: &mut Ui,
     rect: Rect,
     side: &Side,
-    zoom: f32,
-    traced: bool,
+    SideShown { zoom, traced }: SideShown,
     marked: &Marked<'_>,
     io: &mut PickIo,
     scene: &mut dyn FnMut(&mut Ui, &Side),
@@ -376,15 +383,15 @@ fn marks_view(props: &mut MarksProps<'_>, ui: &mut Ui) {
             outlines = outlines.tag(tag);
         }
         let response = outlines.show_over(ui, room);
-        if craft_ui::contract::clicked(&response) {
-            if let Some(part) = clicked_on {
-                props.clicked.send(part);
-            }
+        if craft_ui::contract::clicked(&response)
+            && let Some(part) = clicked_on
+        {
+            props.clicked.send(part);
         }
-        if let Some(at) = props.picked.and_then(|id| element_at(&recorded, id)) {
-            if let Some(chosen) = picked_menu(ui, &response, &recorded, at) {
-                props.menu.send(chosen);
-            }
+        if let Some(at) = props.picked.and_then(|id| element_at(&recorded, id))
+            && let Some(chosen) = picked_menu(ui, &response, &recorded, at)
+        {
+            props.menu.send(chosen);
         }
     }
     // The outlines on each floating window or popup, in screen points on a layer kept right above it.

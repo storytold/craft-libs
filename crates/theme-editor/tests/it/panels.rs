@@ -243,6 +243,6 @@ fn a_pairs_show_button_asks_the_preview_for_its_places() {
     panels.finish_sweep();
     let show = panels.fixture.by_label("Show in preview: text.normal").expect("the failing text pair has a Show button");
     panels.fixture.click(&show).settle();
-    let pair = panels.issue.borrow().clone().expect("the click asks for the pair");
+    let pair = (*panels.issue.borrow()).expect("the click asks for the pair");
     assert_eq!(pair.fg, ColorToken::TextNormal);
 }

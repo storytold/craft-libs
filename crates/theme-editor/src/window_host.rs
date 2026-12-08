@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender};
 
 use craft_mcp::roots::Access;
 use craft_theme::format::{self, ThemeFile};
@@ -332,11 +332,8 @@ impl WindowCalls {
                 self.resume(waiting, cx, &mut out);
             }
         }
-        loop {
-            match self.calls.try_recv() {
-                Ok(call) => self.take(call, cx, files, &mut out),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-            }
+        while let Ok(call) = self.calls.try_recv() {
+            self.take(call, cx, files, &mut out);
         }
         out
     }
@@ -538,7 +535,7 @@ fn open(cx: &mut WindowCx<'_>, id: &ThemeId, out: &mut DocumentsOutput) -> Resul
     }
     if *cx.shown != key && out.show.as_ref().is_none_or(|show| show.key != key) {
         let root = match cx.sessions.get(id).filter(|session| !session.is_read_only()) {
-            Some(session) => Some(RootTheme::Library(Arc::clone(&*session.saved()))),
+            Some(session) => Some(RootTheme::Library(Arc::clone(session.saved()))),
             None => cx.library.open(cx.suite, id, cx.list, cx.sessions),
         };
         if let Some(root) = root {

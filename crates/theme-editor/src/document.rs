@@ -980,7 +980,7 @@ impl ThemeDocuments {
             Err(()) => return out,
         };
         match answer.place {
-            Place::Library => self.to_library(made, cx, &mut out),
+            Place::Library => self.add_to_library(made, cx, &mut out),
             Place::Elsewhere => {
                 let name = format!("{}.{THEME_EXTENSION}", made.file.theme.id.as_str());
                 let mut request = PickRequest::save("theme")
@@ -1396,13 +1396,11 @@ impl ThemeDocuments {
                     self.saving = Some((id.clone(), file));
                 }
             }
-            (ThemeSource::File { path, stamp }, _) => {
-                if !self.is_embedding(key) {
-                    if FileStamp::of_file(&path) == Some(stamp) {
-                        self.write_embedding(file, Landing::Save { key: key.clone(), path }, cx, out);
-                    } else {
-                        self.ask_conflict(key, cx.sessions);
-                    }
+            (ThemeSource::File { path, stamp }, _) if !self.is_embedding(key) => {
+                if FileStamp::of_file(&path) == Some(stamp) {
+                    self.write_embedding(file, Landing::Save { key: key.clone(), path }, cx, out);
+                } else {
+                    self.ask_conflict(key, cx.sessions);
                 }
             }
             _ => {}
@@ -1485,7 +1483,7 @@ impl ThemeDocuments {
             }
         }
         if let Some(session) = cx.sessions.get(&key) {
-            out.show = Some(ShownDocument { root: RootTheme::Library(Arc::clone(&*session.saved())), key });
+            out.show = Some(ShownDocument { root: RootTheme::Library(Arc::clone(session.saved())), key });
         }
     }
 
@@ -1493,7 +1491,7 @@ impl ThemeDocuments {
     /// path is in the library folder, else as a theme file that opens as its own document.
     fn save_made_to(&mut self, path: &Path, made: Made, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
         if cx.suite.is_library_file(path) {
-            self.to_library(made, cx, out);
+            self.add_to_library(made, cx, out);
             return;
         }
         let kept = made.kept.clone();
@@ -1503,7 +1501,7 @@ impl ThemeDocuments {
 
     /// Adds the new theme `made` to the library. It names the companion drafts of the session it came from (Save As),
     /// so those with changes or no file yet are written first, as Save writes them.
-    fn to_library(&mut self, made: Made, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
+    fn add_to_library(&mut self, made: Made, cx: DocumentCx<'_>, out: &mut DocumentsOutput) {
         let next = made.from.as_ref().and_then(|from| Some((from.clone(), cx.sessions.get(from)?.next_to_save(None)?)));
         match next {
             Some((key, (file, source))) => self.save_companion(cx.suite, source, CompanionSaving { key, file, then: After::Import(made) }, out),
@@ -1555,7 +1553,7 @@ fn land(file: ThemeFile, landing: Landing, cx: DocumentCx<'_>, out: &mut Documen
             let session = cx.sessions.replace(ThemeSession::file(file, path.as_path(), stamp));
             match kept {
                 Some(name) => out.notes.push(copied_note(&name)),
-                None => out.show = Some(ShownDocument { key: session.key(), root: RootTheme::Library(Arc::clone(&*session.saved())) }),
+                None => out.show = Some(ShownDocument { key: session.key(), root: RootTheme::Library(Arc::clone(session.saved())) }),
             }
             if let Some(from) = from {
                 drop_draft(cx.sessions, &from, out);

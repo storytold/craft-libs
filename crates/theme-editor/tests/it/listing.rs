@@ -99,7 +99,7 @@ fn a_deleted_open_theme_falls_back_to_the_default() {
     host.sync();
     host.sync();
     assert_eq!(host.shown, SessionKey::from(id("mine")));
-    assert!(host.sessions.get(&id("mine")).is_some_and(|session| !session.is_read_only()));
+    assert!(host.sessions.get(id("mine")).is_some_and(|session| !session.is_read_only()));
 
     owner.delete(&id("mine")).unwrap();
     host.rescan();
@@ -117,7 +117,7 @@ fn reopening_a_clean_session_takes_the_files_newer_version() {
     let mut host = Host::over(tmp.path(), Some("alpha"));
     host.sync();
     host.sync();
-    let before = host.sessions.get(&id("alpha")).and_then(|session| session.stamp()).expect("A is editable");
+    let before = host.sessions.get(id("alpha")).and_then(|session| session.stamp()).expect("A is editable");
 
     // B is shown, so A's file is not followed.
     let shown = host.library.open(&host.suite, &id("beta"), &host.list, &mut host.sessions).expect("B is listed");
@@ -127,12 +127,12 @@ fn reopening_a_clean_session_takes_the_files_newer_version() {
     host.rescan();
     host.sync();
     host.sync();
-    assert_eq!(host.sessions.get(&id("alpha")).and_then(|session| session.stamp()), Some(before));
+    assert_eq!(host.sessions.get(id("alpha")).and_then(|session| session.stamp()), Some(before));
 
     host.library.open(&host.suite, &id("alpha"), &host.list, &mut host.sessions).expect("A is listed");
     host.sync();
     host.sync();
-    let after = host.sessions.get(&id("alpha")).and_then(|session| session.stamp()).expect("A is editable");
+    let after = host.sessions.get(id("alpha")).and_then(|session| session.stamp()).expect("A is editable");
     assert_ne!(after, before, "the session took the newer file");
 }
 
@@ -147,7 +147,7 @@ fn a_headless_save_reaches_the_shown_clean_theme_and_not_a_dirty_one() {
     host.sync();
     host.sync();
     assert_eq!(host.shown, SessionKey::from(id("mine")));
-    let before = host.sessions.get(&id("mine")).expect("open").saved().version;
+    let before = host.sessions.get(id("mine")).expect("open").saved().version;
 
     // The headless save: the library file renamed, at its next version, over the stamp it was read with.
     let headless_save = |owner: &mut Store, name: &str| {
@@ -162,19 +162,19 @@ fn a_headless_save_reaches_the_shown_clean_theme_and_not_a_dirty_one() {
     host.rescan();
     host.sync();
     host.sync();
-    let session = host.sessions.get(&id("mine")).expect("open");
+    let session = host.sessions.get(id("mine")).expect("open");
     assert_eq!(session.draft().name, "renamed", "the clean session took the saved file");
     assert_eq!(session.saved().version, before + 1);
     assert!(!session.is_dirty());
 
     let red = Rgba::rgb(0xC0, 0x30, 0x30);
-    let session = host.sessions.get_mut(&id("mine")).expect("open");
+    let session = host.sessions.get_mut(id("mine")).expect("open");
     session.edit(SessionEdit::set(seed_edit(session.draft(), Modes::Linked, Seed::Accent, red), "Accent")).unwrap();
     headless_save(&mut owner, "renamed again");
     host.rescan();
     host.sync();
     host.sync();
-    let session = host.sessions.get(&id("mine")).expect("open");
+    let session = host.sessions.get(id("mine")).expect("open");
     assert!(session.is_dirty(), "the edits stay");
     assert_eq!(session.draft().name, "renamed", "the dirty session did not take the file");
     assert_eq!(session.draft().seeds.accent, red);

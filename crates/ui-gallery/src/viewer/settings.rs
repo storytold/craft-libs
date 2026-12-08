@@ -253,9 +253,9 @@ pub(crate) fn preview_name(preview: Preview) -> &'static str {
 fn written(documents: &[SessionKey]) -> Vec<String> {
     documents
         .iter()
-        .filter_map(|document| match document {
-            SessionKey::Theme(id) => Some(id.as_str().to_owned()),
-            SessionKey::File(path) => Some(path.to_string_lossy().into_owned()),
+        .map(|document| match document {
+            SessionKey::Theme(id) => id.as_str().to_owned(),
+            SessionKey::File(path) => path.to_string_lossy().into_owned(),
         })
         .collect()
 }

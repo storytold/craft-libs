@@ -57,7 +57,7 @@ fn a_saved_library_theme_is_chosen_again_once_the_library_is_listed() {
     let viewer = gallery.viewer();
     assert_eq!(viewer.env.theme_id(), &id("mine"));
     assert!(viewer.wanted_theme.is_none());
-    let session = viewer.themes.sessions.get(&id("mine")).expect("the theme is open");
+    let session = viewer.themes.sessions.get(id("mine")).expect("the theme is open");
     assert!(!session.is_read_only() && session.stamp().is_some());
     assert!(session.draft_file().unwrap().contains("x_note"), "the file's unknown key is kept");
 }
