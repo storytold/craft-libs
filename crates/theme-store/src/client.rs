@@ -158,28 +158,32 @@ impl SuiteClient {
         Self::new(SuiteWatch::memory())
     }
 
-    /// Takes a new snapshot when the watch has one, handles the answer to the change in flight
-    /// and sends the queued one. Returns whether anything the app shows may have changed: a new
-    /// snapshot, or a change made through this client since the last `sync`.
+    /// Takes the watch's latest snapshot, handles the answer to the change in flight and sends the
+    /// queued one. A watch without a worker answers each change inside the request and wakes no
+    /// one, so the client takes snapshots until it holds the latest: the queued changes go out and
+    /// are answered within this call. Returns whether anything the app shows may have changed: a
+    /// new snapshot, or a change made through this client since the last `sync`.
     pub fn sync(&mut self) -> bool {
-        let moved = std::mem::take(&mut self.moved);
-        let generation = self.watch.generation();
-        if self.generation == Some(generation) {
-            return moved;
-        }
-        self.generation = Some(generation);
-        self.snapshot = self.watch.snapshot();
-        if self.hold && generation > 0 {
-            self.hold = false;
-            if self.pending.is_none() {
-                self.send_next();
+        let mut changed = std::mem::take(&mut self.moved);
+        loop {
+            let generation = self.watch.generation();
+            if self.generation == Some(generation) {
+                return changed;
             }
+            changed = true;
+            self.generation = Some(generation);
+            self.snapshot = self.watch.snapshot();
+            if self.hold && generation > 0 {
+                self.hold = false;
+                if self.pending.is_none() {
+                    self.send_next();
+                }
+            }
+            self.settle();
+            self.theme_save.settle(&self.snapshot);
+            self.pack_save.settle(&self.snapshot);
+            self.app_icons_save.settle(&self.snapshot);
         }
-        self.settle();
-        self.theme_save.settle(&self.snapshot);
-        self.pack_save.settle(&self.snapshot);
-        self.app_icons_save.settle(&self.snapshot);
-        true
     }
 
     /// Saves `bytes` over library theme `id` ([`Store::save_theme`](crate::Store::save_theme)).

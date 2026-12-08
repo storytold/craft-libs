@@ -3,9 +3,12 @@
 use craft_theme::{AppId, ModeChoice, SuiteChoice, ThemeId, ThemePair, Variants, builtins};
 use craft_theme_store::testing::{SAMPLE_THEME_ID, SAMPLE_THEME_JSON};
 use craft_theme_store::{AppearanceDraft, Op, Scope, SelectionChange, SuiteClient, Target};
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+use craft_ui::form::{Field, FieldGroup};
 use craft_ui::patterns::preferences::appearance::AppearanceGroup;
+use craft_ui::pickers::Select;
 use craft_ui::testing::{Fixture, pointer, trial};
+use egui::{Ui, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,7 +21,17 @@ fn sample() -> ThemeId {
     ThemeId::parse(SAMPLE_THEME_ID).unwrap()
 }
 
-/// A memory suite after `setup`, and PhotoCraft's group over it editing a draft the test reads.
+/// The group over `view`, editing `draft`, in a page's label column, with the app's own Canvas Color row after it.
+fn page(ui: &mut Ui, view: &craft_theme_store::SuiteView, draft: &RefCell<AppearanceDraft>) {
+    FieldGroup::new("Interface").show(ui, |ui, _| {
+        AppearanceGroup::new(view, Bind::bound(&mut draft.borrow_mut())).show(ui);
+        Field::new("Canvas Color").show(ui, |ui, _| {
+            Select::new("Canvas Color", Bind::given("theme"), &[Entry::new("theme", "Match theme")]).show(ui);
+        });
+    });
+}
+
+/// A memory suite after `setup`, and PhotoCraft's group over it on a page, editing a draft the test reads.
 struct Rig {
     client: SuiteClient,
     draft: Rc<RefCell<AppearanceDraft>>,
@@ -29,13 +42,11 @@ impl Rig {
     fn new(setup: impl FnOnce(&mut SuiteClient)) -> Rig {
         let mut client = SuiteClient::memory();
         setup(&mut client);
-        settle(&mut client);
+        client.sync();
         let view = client.app_view(&photocraft());
         let draft = Rc::new(RefCell::new(AppearanceDraft::default()));
         let held = Rc::clone(&draft);
-        let mut fixture = Fixture::new(move |ui| {
-            AppearanceGroup::new(&view, Bind::bound(&mut held.borrow_mut())).show(ui);
-        });
+        let mut fixture = Fixture::new(move |ui| page(ui, &view, &held));
         fixture.settle();
         Rig { client, draft, fixture }
     }
@@ -49,18 +60,8 @@ impl Rig {
     fn commit(&mut self) -> craft_theme_store::Accepted {
         let draft = self.draft.borrow().clone();
         self.client.commit(&photocraft(), draft);
-        settle(&mut self.client);
+        self.client.sync();
         self.client.accepted().clone()
-    }
-}
-
-/// Sends the queued changes one after another, as the app's frames do.
-fn settle(client: &mut SuiteClient) {
-    for _ in 0..8 {
-        client.sync();
-        if !client.is_pending() {
-            return;
-        }
     }
 }
 
@@ -135,4 +136,37 @@ fn an_imported_theme_lands_in_the_draft() {
     rig.fixture.settle();
     let after = rig.fixture.by_label("Navy and cream").expect("the installed theme's row").rect;
     assert!(list.contains_rect(after), "the picked row is scrolled into view");
+}
+
+// The group's controls start in the page's one label column, the app's own row after it included.
+#[trial]
+fn the_rows_share_one_label_column() {
+    // Apply to's control starts with its first segment.
+    let controls = ["PhotoCraft", "Mode", "Theme", "Size", "UI Font Size", "Contrast", "Motion", "Canvas Color"];
+    let mut client = SuiteClient::memory();
+    client.sync();
+    let view = client.app_view(&photocraft());
+    let draft = RefCell::new(AppearanceDraft::default());
+    let mut fixture = Fixture::new(move |ui| page(ui, &view, &draft));
+    fixture.room(Vec2::new(800.0, 2000.0)).settle();
+    let page = fixture.by_label("Interface").expect("the page's group").rect.left();
+    let lefts: Vec<f32> = controls.iter().map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown")).rect.left()).collect();
+    assert!(lefts.iter().all(|left| (left - lefts[0]).abs() < 0.5 && *left > page + 1.0), "one column after the labels: {lefts:?}");
+}
+
+// With nothing installed the list ends with the Installed heading and "None installed.", which takes no click.
+#[trial]
+fn none_installed_shows_inside_the_list() {
+    let mut rig = Rig::new(|_| {});
+    let list = rig.fixture.by_label("Theme").expect("the theme list").rect;
+    for _ in 0..10 {
+        rig.fixture.frame(vec![pointer::moved(list.center()), pointer::wheel(-120.0)]);
+    }
+    rig.fixture.settle();
+    let heading = rig.fixture.by_label("Installed").expect("the Installed heading").rect;
+    let note = rig.fixture.by_label("None installed.").expect("the empty note").rect;
+    assert!(list.contains_rect(note) && note.top() >= heading.bottom() - 0.5, "the note is in the list under its heading");
+    let before = rig.draft.borrow().clone();
+    rig.click("None installed.");
+    assert_eq!(*rig.draft.borrow(), before, "the note picks nothing");
 }
