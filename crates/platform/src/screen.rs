@@ -257,8 +257,8 @@ fn unpack_rgba(
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 mod backend {
     use super::{
-        Arc, AtomicBool, Capture, MAX_MONITORS, Ordering, ScreenError, ScreenImage, add_to_budget, picked_color, pixel_count, portal_color,
-        usable_scale,
+        Arc, AtomicBool, Capture, MAX_MONITORS, Ordering, ScreenError, ScreenImage, add_to_budget, picked_color, pixel_count, portal_answer,
+        portal_color, usable_scale,
     };
 
     const MAX_ICC_PROFILE_BYTES: usize = 1024 * 1024;
@@ -459,13 +459,20 @@ mod backend {
             }
         };
         let (code, values): (u32, HashMap<String, OwnedValue>) = reply.body().deserialize().map_err(failed)?;
-        match code {
-            0 => {}
-            1 => return Err(ScreenError::Cancelled),
-            _ => return Err(failed("the desktop color picker could not sample this screen")),
-        }
+        portal_answer(code)?;
         let value = values.get("color").ok_or_else(|| failed("the desktop color picker returned no color"))?;
         picked_color(portal_color(value).ok_or_else(|| failed("the desktop color picker returned no color"))?)
+    }
+}
+
+/// What a portal `Response` code means for a pick: 0 goes on to read the colour, 1 is the user's cancel (no
+/// result, no error), and any other code is the desktop's own failure, reported as one.
+#[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+fn portal_answer(code: u32) -> Result<(), ScreenError> {
+    match code {
+        0 => Ok(()),
+        1 => Err(ScreenError::Cancelled),
+        _ => Err(ScreenError::Failed("the desktop color picker could not sample this screen".into())),
     }
 }
 
@@ -787,5 +794,17 @@ mod tests {
             assert_eq!(portal_color(&color), None, "{shape}");
         }
         assert_eq!(portal_color(&Value::from((0.5f64, 0.25f64, 0.75f64))), Some([0.5, 0.25, 0.75]));
+    }
+
+    /// Only the portal's cancel code ends a pick quietly; success goes on to the colour, and any other code is a
+    /// failure the picker reports, never mistaken for the user's cancel.
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    #[test]
+    fn only_the_cancel_code_ends_a_portal_pick_quietly_and_other_codes_fail() {
+        assert_eq!(portal_answer(0), Ok(()), "a pick goes on to its colour");
+        assert_eq!(portal_answer(1), Err(ScreenError::Cancelled));
+        for code in [2, 3, u32::MAX] {
+            assert!(matches!(portal_answer(code), Err(ScreenError::Failed(_))), "code {code} is the desktop's own failure");
+        }
     }
 }
