@@ -384,6 +384,13 @@ pub trait TextEditorHost {
         None
     }
 
+    /// Whether unmodified Page Up/Down move the caret to the text boundaries (the default).
+    /// A host may opt out while keeping the selection, text and composition unchanged. Modified
+    /// Page keys and command-driven navigation retain their existing behavior.
+    fn plain_page_keys_move_caret(&self) -> bool {
+        true
+    }
+
     /// The next caret stop of `stop` from `offset` toward the text's end (`forward`) or start, for the app's own word
     /// or paragraph rules. `None` (the default): a word move goes to the next [`word_boundary`], and a paragraph move
     /// is a line move.
@@ -421,6 +428,21 @@ pub enum CaretStop {
     Word,
     /// Ctrl+Up and Ctrl+Down off the Mac.
     Paragraph,
+}
+
+/// How the editor fills its selection over the host's text, which it does not draw again. An app sets it once at its
+/// root (`RootEnv::values`); the default fills it in the theme's text selection colour as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum EditorSelectionFill {
+    /// The theme's text selection colour (`state.text_selection`) as it is.
+    #[default]
+    Token,
+    /// The text selection colour faded to [`Opacity::SELECTION_OVER`](craft_theme::Opacity::SELECTION_OVER), so the
+    /// selected letters read through an opaque selection colour. FilmCraft's, whose themes set an opaque selection for
+    /// its fields.
+    ReadThrough,
 }
 
 /// The style of the editor: the selection fill, the caret's two strokes and the marked text's underline.
@@ -840,8 +862,13 @@ impl Component for TextEditor<'_> {
         let overlay = &cx.tokens.color.overlay;
         TextEditorStyle {
             metrics: Metrics::new(),
-            selection: cx.color(cx.tokens.color.state.text_selection),
-            caret: cx.color(overlay.stroke),
+            // The selection is filled over the host's text, which the editor does not draw again: an app whose
+            // selection colour is opaque fades it so the selected letters read through it.
+            selection: cx.color(match cx.env::<EditorSelectionFill>() {
+                EditorSelectionFill::Token => cx.tokens.color.state.text_selection,
+                EditorSelectionFill::ReadThrough => cx.tokens.color.state.text_selection.faded(craft_theme::Opacity::SELECTION_OVER),
+            }),
+            caret: cx.color(overlay.caret),
             halo: cx.color(overlay.halo),
             underline: cx.color(cx.tokens.color.accent.solid),
         }
@@ -849,6 +876,12 @@ impl Component for TextEditor<'_> {
 
     fn sense(&self) -> Sense {
         Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::FOCUS | Sense::TAKE_FOCUS
+    }
+
+    /// The caret's halo is centred on the caret, which stands on the rect's edge at either end of a line: in a text box
+    /// at a point, a rect with no width, the caret is all there is to draw.
+    fn paint_outset(tokens: &craft_ui::style::UiTokens) -> f32 {
+        tokens.stroke.thick / 2.0
     }
 
     fn measure(&mut self, _cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -889,6 +922,8 @@ impl Component for TextEditor<'_> {
             esc_commits: self.esc_commits,
             done: Default::default(),
         };
+        // The host's text changed since the last pass by an edit from outside the editor (an undo, a command).
+        let edited_outside = edits.session.seen.is_some_and(|seen| seen != fingerprint(edits.host.text()));
         edits.reconcile();
         if edits.session.last_selection.is_some_and(|last| last != before) {
             edits.end_composition();
@@ -954,9 +989,14 @@ impl Component for TextEditor<'_> {
         }
         let selection = edits.selection;
         let done = edits.done;
-        if done.changed || selection != before {
+        // Any edit restarts the blink, the editor's own or one from outside; so do a session's first pass and a pass
+        // that gains the focus, so a new caret shows at once rather than in whatever phase the pass clock is in.
+        let focused = cx.is_focused();
+        let gained = focused && !edits.session.focused;
+        if done.changed || edited_outside || selection != before || edits.session.last_selection.is_none() || gained {
             edits.session.blink_start = now;
         }
+        edits.session.focused = focused;
         edits.session.seen = Some(fingerprint(edits.host.text()));
         edits.session.last_selection = Some(selection);
         let vertical = edits.host.vertical();
@@ -967,7 +1007,8 @@ impl Component for TextEditor<'_> {
         }
         show_i_beam(cx, &press.phase, vertical);
         if done.changed {
-            cx.propose(selection);
+            // Every text change is an `Update`, also one that leaves the selection where it was.
+            cx.propose_changed(selection);
         } else if selection != before {
             if cx.gesture().is_some_and(|phase| matches!(phase, GesturePhase::Begin | GesturePhase::Update)) {
                 cx.propose(selection);

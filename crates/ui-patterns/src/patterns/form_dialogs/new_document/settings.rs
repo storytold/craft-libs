@@ -57,6 +57,9 @@ pub trait DocumentSettings: Clone + PartialEq + Debug + Default + Serialize + De
         false
     }
     /// The cards of the Recent tab.
+    /// Also supplies the cards of the one tab of a [`DocumentTabs::Presets`](super::DocumentTabs::Presets) dialog
+    /// without categories. For that tab, this is called with an empty recent list, and only cards whose source is
+    /// [`CardSource::Preset`] are shown.
     fn recent_cards(cx: &CardCx<'_, Self>) -> Vec<DocumentCard<Self>>;
     /// The card of the saved preset `name` with the settings `saved`.
     fn saved_card(name: &str, saved: &Self, cx: &CardCx<'_, Self>) -> DocumentCard<Self>;
@@ -237,7 +240,8 @@ impl<'a, S: DocumentSettings> DetailsCx<'a, S> {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct RasterSetup {
-    /// The cards Recent shows after the recent documents.
+    /// The cards Recent shows after the recent documents, and the cards of the one tab of a
+    /// [`DocumentTabs::Presets`](super::DocumentTabs::Presets) dialog without categories.
     pub recent_defaults: Vec<DocumentPreset>,
     /// The clipboard holds an image of this size.
     pub clipboard: Option<PixelSize>,

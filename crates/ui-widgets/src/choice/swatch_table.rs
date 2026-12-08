@@ -99,6 +99,8 @@ pub struct SwatchTableOutput {
     pub chosen: Vec<usize>,
     /// The entry a double click or Enter asked to edit this pass.
     pub open: Option<usize>,
+    /// The item whose context menu is requested or open, keyed by its table index.
+    pub context: Option<usize>,
     /// The keys Delete or Backspace deleted this pass (`CollectionEvent::Delete`).
     pub delete: Vec<usize>,
     /// What this pass did to the preview of the cell under the pointer: `Shows` in the pass the pointer moves onto a
@@ -530,6 +532,13 @@ impl<'a> SwatchTable<'a> {
         self
     }
 
+    /// Only primary clicks pick cells. Secondary clicks still report a context request.
+    #[must_use]
+    pub fn primary_picks(mut self, on: bool) -> Self {
+        self.items = self.items.primary_picks(on);
+        self
+    }
+
     /// Shows the table.
     pub fn show_all(mut self, ui: &mut Ui) -> SwatchTableOutput {
         let (swatches, tips, wells) = (self.swatches, self.tips, self.wells);
@@ -602,6 +611,7 @@ impl Component for SwatchTable<'_> {
             selected: selection.lead.filter(|_| changed),
             chosen: selection.items,
             open,
+            context: response.menu.map(|request| request.key),
             delete,
             preview,
         }
