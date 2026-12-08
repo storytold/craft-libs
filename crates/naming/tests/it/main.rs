@@ -97,13 +97,44 @@ fn number_folder_and_metadata_tokens() {
     assert_eq!(expand_tokens("{seq}|{seq:2}", &p, 7, 3), "007|07");
 }
 
-/// A token repeated many times with a long value is cut at the expansion cap, not multiplied into gigabytes.
+/// A token repeated many times with a long value is cut at the expansion cap, not multiplied into
+/// gigabytes, and expansion stops there: with a one-byte prefix the cut falls inside a character, and
+/// the tags after it are not expanded any more (each would copy the whole value).
 #[test]
 fn token_expansion_stops_at_the_output_cap() {
     let mut p = NameInput::sample();
     p.title = "é".repeat(100_000);
     let out = expand_tokens(&"{title}".repeat(10_000), &p, 1, 1);
     assert!(out.len() <= MAX_EXPANDED_BYTES && out.len() > MAX_EXPANDED_BYTES - 2, "{}", out.len());
+    let calls = std::cell::Cell::new(0usize);
+    let counted = |name: &str, _: Option<&str>, _: &str| {
+        calls.set(calls.get() + 1);
+        (name == "big").then(|| "é".repeat(100_000))
+    };
+    let out = craft_naming::expand_tokens_with(&format!("a{}", "{big}".repeat(10_000)), &p, 1, 1, &counted);
+    assert!(out.len() <= MAX_EXPANDED_BYTES && out.len() > MAX_EXPANDED_BYTES - 4, "{}", out.len());
+    assert!(calls.get() < 20, "expansion went on after the cap: {} tags expanded", calls.get());
     p.title = "Harbour".into();
     assert_eq!(expand_tokens("a-{title}-b", &p, 1, 1), "a-Harbour-b", "ordinary templates are unchanged");
+}
+
+/// A value of dots and spaces can't become a `..` level or name once trimmed.
+#[test]
+fn dots_and_spaces_never_make_a_parent_level() {
+    let mut p = NameInput::sample();
+    for title in [". .. .", " .. ", ". . .", "..", " . "] {
+        p.title = title.into();
+        let levels = expand_folder("x/{title}", &p, 1);
+        assert!(levels.iter().all(|l| l != ".." && l != "."), "{title:?} gave {levels:?}");
+        let name = expand("{title}", &p, 1);
+        assert!(!name.starts_with('.'), "{title:?} gave {name:?}");
+    }
+}
+
+/// An input without a date gives nothing for `{date}`, like every other missing value.
+#[test]
+fn a_missing_date_expands_to_nothing() {
+    let p = NameInput::new("IMG_0042.CR3");
+    assert_eq!(expand_tokens("{date}|{date:%Y-%m}", &p, 1, 1), "|");
+    assert_eq!(expand("{date}_{name}", &p, 1), "_IMG_0042.CR3");
 }
