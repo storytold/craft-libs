@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform: the Linux mount table
+
+- New `craft_platform::mounts` module (Linux only), moved from PhotoCraft's memory readout
+  (storytold/photocraft#21853). `parse_mountinfo` reads `/proc/self/mountinfo` text into `Mount`s with the root,
+  mount point, filesystem type, per-mount and per-superblock options, decoding octal escapes, reading a line with an
+  empty mount source and skipping malformed lines. `memory_backed_in` says whether the mount holding a path (the
+  deepest mount point containing it, the last listed at that point) is `tmpfs` or `ramfs`; a table with no mount for
+  the path reads as disk-backed.
+
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,

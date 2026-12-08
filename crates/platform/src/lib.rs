@@ -34,6 +34,10 @@ pub mod logs;
 mod message;
 #[cfg(test)]
 mod message_tests;
+#[cfg(target_os = "linux")]
+pub mod mounts;
+#[cfg(all(test, target_os = "linux"))]
+mod mounts_tests;
 pub mod open;
 #[cfg(test)]
 mod open_tests;
