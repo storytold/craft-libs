@@ -406,6 +406,14 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
         PaintedCursor::Crosshair,
         PaintedCursor::PreciseCrosshair,
         PaintedCursor::tool(IconId::new("brush"), Vec2::new(4.0, 20.0), None),
+        // The other pointers, a themed brush ring and the badges an accent coloured before (photocraft#21093).
+        PaintedCursor::strokes(vec![vec![Pos2::new(-8.0, 0.0), Pos2::new(8.0, 0.0)], vec![Pos2::new(4.0, 4.0), Pos2::new(6.0, 4.0)]]),
+        PaintedCursor::Move,
+        PaintedCursor::resize(Vec2::X),
+        PaintedCursor::zoom(false),
+        PaintedCursor::NotAllowed,
+        PaintedCursor::circle(12.0).marked(true, Some(CursorBadge::Add)),
+        PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, IconId::new("brush"), Some(CursorBadge::Copy)),
     ] {
         let image = painted(&mut frames, cursor.clone()).image.unwrap();
         let pixels = || image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 0);
@@ -837,4 +845,36 @@ fn a_pointer_keeps_its_size_at_every_zoom_unless_it_follows_the_zoom() {
     assert!(width(2.0, true, PaintedCursor::Hand) > base * 1.5, "on, the painted pointer grows with the zoom");
     let tip = PaintedCursor::circle(20.0);
     assert!((width(2.0, false, tip.clone()) - width(2.0, true, tip)).abs() < 0.5, "a painted brush tip keeps the canvas's size");
+}
+
+/// Where the window takes no image, a pointer drawn as two-point strokes (a crosshair's arms, a dotted frame's dashes)
+/// is painted with ink along every stroke: closed, egui folds a two-point line onto itself and nothing shows
+/// (photocraft#21267).
+#[trial]
+fn two_point_strokes_are_painted_where_the_window_takes_no_image() {
+    let mut frames = frames(linux().backend(Backend::Wayland), 2.0);
+    let arms = vec![vec![Pos2::new(-8.0, 0.0), Pos2::new(8.0, 0.0)], vec![Pos2::new(0.0, -8.0), Pos2::new(0.0, 8.0)]];
+    frames.frame_in_viewport(ViewportId::ROOT, vec![moved(AT)], |ui| {
+        cursor::request(ui.ctx(), Cursor::Painted(PaintedCursor::strokes(arms.clone())), CursorPriority::Tool);
+    });
+    let mut paint = frames.take_paint().expect("the frames record their paint");
+    assert!(frames.cursor_image().is_none(), "Wayland at 2 paints the pointer");
+    paint.textures_delta.clear();
+    let meshes = frames.ctx.tessellate(paint.shapes, paint.pixels_per_point);
+    // Whether a painted triangle covers `at` (points): a collapsed stroke leaves only triangles with no area.
+    let covered = |at: Pos2| {
+        let side = |a: Pos2, b: Pos2| (b - a).x * (at - a).y - (b - a).y * (at - a).x;
+        meshes.iter().any(|primitive| {
+            let egui::epaint::Primitive::Mesh(mesh) = &primitive.primitive else { return false };
+            mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
+                let [a, b, c] = [0, 1, 2].map(|i| mesh.vertices[tri[i] as usize].pos);
+                let [ab, bc, ca] = [side(a, b), side(b, c), side(c, a)];
+                let area = ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() > f32::EPSILON;
+                area && ((ab >= 0.0 && bc >= 0.0 && ca >= 0.0) || (ab <= 0.0 && bc <= 0.0 && ca <= 0.0))
+            })
+        })
+    };
+    for end in [Vec2::new(6.0, 0.0), Vec2::new(-6.0, 0.0), Vec2::new(0.0, 6.0), Vec2::new(0.0, -6.0)] {
+        assert!(covered(AT + end), "the arm toward {end:?} is painted");
+    }
 }
