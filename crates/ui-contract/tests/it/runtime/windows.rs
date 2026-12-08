@@ -3130,9 +3130,7 @@ fn a_control_click_in_a_hosted_window_is_a_secondary_click_on_macos() {
     assert!(seen.get().secondary && !seen.get().primary, "the Control+Click is a secondary click there: {:?}", seen.get());
 }
 
-/// `WindowInput::Dropped` (an agent-driven session): a hosted window's own events and OS files reach none of its
-/// passes, while the root's input stays the host's and injected input still reaches the hosted window. Under `Live`
-/// the same input reaches it.
+/// Dropped input excludes OS events and files in both windows, while injected clicks and close requests still arrive.
 #[trial]
 fn dropped_window_input_leaves_a_hosted_window_only_injected_input() {
     use craft_ui::runtime::frame::WindowInput;
@@ -3143,7 +3141,7 @@ fn dropped_window_input_leaves_a_hosted_window_only_injected_input() {
         let seen = Cell::new(ChildSeen::default());
         hosted_frame(&windows, vec![], vec![], vec![], &seen);
         let root_pointer = hosted_frame(&windows, vec![moved(at)], vec![moved(at)], vec!["clip.mov".to_owned()], &seen);
-        assert!(root_pointer, "{policy:?}: the root's input is the host's");
+        assert_eq!(root_pointer, policy == WindowInput::Live, "{policy:?}: the root's pointer");
         let after_move = seen.get();
         hosted_frame(&windows, vec![], vec![press(at)], vec![], &seen);
         hosted_frame(&windows, vec![], vec![release(at)], vec![], &seen);
@@ -3161,6 +3159,50 @@ fn dropped_window_input_leaves_a_hosted_window_only_injected_input() {
             hosted_frame(&windows, vec![], vec![], vec![], &seen);
         }
         assert!(seen.get().primary, "{policy:?}: the injected click reaches the window: {:?}", seen.get());
+
+        let equivalent = Cell::new(false);
+        let copy = craft_behavior::Intent::Edit(craft_behavior::EditCommand::Copy);
+        let field = craft_ui::testing::focus::named_id("window_input_field");
+        for _ in 0..3 {
+            windows.frame(vec![], vec![], |ui| {
+                craft_ui::testing::focus::widget(ui, field);
+                craft_ui::testing::focus::register_stop(
+                    ui.ctx(),
+                    craft_ui::testing::focus::Stop::new(field, craft_ui::runtime::focus::KeyUse::of(craft_behavior::Input::Text)),
+                );
+                craft_ui::runtime::focus::request(ui.ctx(), craft_ui::runtime::focus::FocusTarget::Id(field));
+            });
+        }
+        host.key_equivalent(ViewportId::ROOT, craft_ui::runtime::windows::KeyEquivalent::Copy);
+        windows.frame(vec![], vec![], |ui| {
+            equivalent.set(craft_ui::runtime::keys::intents_of(ui.ctx(), Some(field), false).take(copy.clone()));
+        });
+        assert_eq!(equivalent.get(), live, "{policy:?}: native key equivalent");
+        windows.window_input(WindowInput::Live);
+        windows.frame(vec![], vec![], |ui| {
+            assert!(!craft_ui::runtime::keys::intents_of(ui.ctx(), Some(field), false).take(copy.clone()), "a dropped equivalent is not replayed");
+        });
+        windows.window_input(policy);
+
+        let root_files = Cell::new(false);
+        let root_click = Cell::new(false);
+        let close = Cell::new(false);
+        windows.root_info(ViewportInfo { events: vec![ViewportEvent::Close], ..ViewportInfo::default() });
+        windows.frame_with_files(vec![], vec![], FilesOver::Root, vec![], vec!["clip.mov".to_owned()], |ui| {
+            root_files.set(root_files.get() || ui.ctx().input(|input| !input.raw.dropped_files.is_empty()));
+            close.set(close.get() || ui.ctx().input(|input| input.viewport().close_requested()));
+        });
+        assert_eq!(root_files.get(), live, "{policy:?}: root files");
+        assert!(close.get(), "{policy:?}: close request survives");
+        windows.root_info(ViewportInfo::default());
+        host.inject_click(ViewportId::ROOT, Pos2::new(60.0, 60.0), PointerButton::Primary, 1, Mods::NONE, false);
+        for _ in 0..8 {
+            windows.frame(vec![], vec![], |ui| {
+                let area = ui.allocate_rect(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0)), egui::Sense::click());
+                root_click.set(root_click.get() || area.clicked());
+            });
+        }
+        assert!(root_click.get(), "{policy:?}: injected root click");
     }
 }
 

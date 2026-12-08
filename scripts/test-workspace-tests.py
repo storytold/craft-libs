@@ -354,20 +354,21 @@ class WorkspaceTests(unittest.TestCase):
             self.assertNotIn("retries", profile)
         self.assertEqual(config["profile"]["ci"]["slow-timeout"], {"period": "60s"})
 
-    def test_unix_resource_groups_are_serial_and_leave_windows_alone(self):
+    def test_default_resource_groups_serialize_unix_and_keep_windows_fallbacks(self):
         config = tomllib.loads((ROOT / ".config/nextest.toml").read_text())
-        # The priority overrides (slowest tests first) set no group or platform; only the group
-        # overrides are the resource audit's.
-        overrides = [o for o in config["profile"]["ci"]["overrides"] if "priority" not in o]
-        for o in config["profile"]["ci"]["overrides"]:
-            if "priority" in o:
-                self.assertEqual(set(o), {"filter", "priority"})
+        for override in config["profile"]["ci"]["overrides"]:
+            self.assertEqual(set(override), {"filter", "priority"})
+        # Coverage selects the default profile. The first matching video group takes precedence.
+        overrides = config["profile"]["default"]["overrides"]
         self.assertEqual(overrides, [
             {"platform": "cfg(unix)",
              "filter": "package(craft-ui) | package(craft-keymap) | package(craft-update)",
              "test-group": "gpu"},
             {"platform": "cfg(unix)", "filter": "package(craft-video) & kind(test)",
              "test-group": "video-integration"},
+            {"filter": "package(craft-video) & binary(it) & test(/^h264_decode::/)",
+             "test-group": "video-fixtures"},
+            {"filter": "package(craft-print)", "test-group": "print"},
         ])
         for override in overrides:
             self.assertEqual(config["test-groups"][override["test-group"]]["max-threads"], 1)

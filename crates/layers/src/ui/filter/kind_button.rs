@@ -1,20 +1,25 @@
 //! The compact, neutral toggles used only by the Kind and Smart Object filters.
 
 use craft_behavior::{IconId, Metrics, Sense};
-use craft_theme::{Flags, Rgba, State, StateMix, Stateful, States, relative_luminance};
+use craft_theme::{Flags, Resolve as _, Rgba, StateMix, Stateful, States, relative_luminance};
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Props as _, Role, Styled as _,
 };
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook};
+use craft_ui::style::{ComponentStyle, FocusLook, IconLook, StateSet, StyleCx, SurfaceLook};
 use egui::{Rect, Vec2};
+
+/// The filter's existing touching slot pitch, independent of generic button metrics.
+const SLOT_SIZE: Vec2 = Vec2::new(24.0, 23.0);
 
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 pub(crate) struct KindButtonStyle {
     #[style(surface)]
     surface: SurfaceLook,
     plate: SurfaceLook,
+    plate_visible: Stateful<f32>,
+    press_preview: Stateful<f32>,
     #[style(metrics)]
     metrics: Metrics,
     #[style(focus)]
@@ -68,8 +73,10 @@ impl Component for KindButton<'_> {
             // below, so an idle off button cannot retain an animated fill or edge after cancellation.
             surface: SurfaceLook::new(Stateful::new(clear)).radius(dropdown.radius),
             plate: SurfaceLook::new(fill).radius(dropdown.radius).border(border, cx.tokens.stroke.thin),
+            plate_visible: Stateful::new(1.0).off(States::new(0.0, 1.0, 1.0, 1.0)).when(Flags::CHECKED, 1.0),
+            press_preview: Stateful::new(0.0).off(States::new(0.0, 0.0, 1.0, 0.0)),
             // These dense filter slots touch at their pitch; the surrounding bar keeps its usual spacing.
-            metrics: Metrics::new().min_size(Vec2::new(24.0, 23.0)),
+            metrics: Metrics::new().min_size(SLOT_SIZE),
             focus: cx.focus_look(),
             icon: IconLook::new(cx.glyph(), Stateful::new(ink).off(States::new(ink, ink, ink, disabled))),
         }
@@ -95,13 +102,7 @@ impl Component for KindButton<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let idle_off = cx.state().state == State::Rest && !cx.state().flags.contains(Flags::CHECKED);
-        if !idle_off {
-            let mut state = *cx.state();
-            if state.state == State::Pressed {
-                // A down press previews selection immediately, without committing until release inside.
-                state.t = StateMix::new(0.0, 1.0, 0.0);
-            }
+        if let Some(state) = plate_state(cx.state(), &cx.style.plate_visible, &cx.style.press_preview) {
             ui.draw().surface_look(cx.rect, &cx.style.plate, &state);
         }
         let rect = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.icon.side.min(cx.rect.width()).min(cx.rect.height())));
@@ -111,4 +112,18 @@ impl Component for KindButton<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<bool> {
         cx.edit_response()
     }
+}
+
+// Plate visibility and down-frame preview are discrete style decisions; hover keeps its animated mix.
+fn plate_state(state: &StateSet, visible: &Stateful<f32>, preview: &Stateful<f32>) -> Option<StateSet> {
+    let instant = StateMix::new(States::new(0.0, 1.0, 0.0, 0.0).get(state.state), States::new(0.0, 0.0, 1.0, 0.0).get(state.state), state.t.on);
+    if visible.resolve(state.state, state.flags, instant) <= 0.0 {
+        return None;
+    }
+    let mut plate = *state;
+    if preview.resolve(state.state, state.flags, instant) > 0.0 {
+        // A down press previews selection immediately, without committing until release inside.
+        plate.t = StateMix::new(0.0, 1.0, 0.0);
+    }
+    Some(plate)
 }
