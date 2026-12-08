@@ -71,6 +71,8 @@ pub struct Field<'a> {
     value: Option<String>,
     /// The group `Field::trailing` set, shown at the line's end after the control.
     trailing: Option<Trailing<'a>>,
+    /// The child level `Field::level` set, which `Field::side` keeps.
+    level: u8,
 }
 
 impl<'a> Field<'a> {
@@ -85,7 +87,16 @@ impl<'a> Field<'a> {
             .footer(FooterRegion::new().gap(Gap::Tight).status())
             .end(EndRegion::new())
             .label(SideLabel::new());
-        Field { common: Common::new(), props, help: None, layout: None, value: None, trailing: None }.label(label)
+        Field { common: Common::new(), props, help: None, layout: None, value: None, trailing: None, level: 0 }.label(label)
+    }
+
+    /// Makes the field a child row `level` levels under the row it belongs to ([`SideLabel::level`]): its label steps
+    /// in by the child inset, and with the label after the control the control steps in too. 0 is a row of its own.
+    #[must_use]
+    pub fn level(mut self, level: u8) -> Self {
+        self.level = level;
+        self.props.label = self.props.label.take().map(|side| side.level(level));
+        self
     }
 
     /// Where the label sits relative to the control.
@@ -122,10 +133,11 @@ impl<'a> Field<'a> {
     /// is called first; without one, the layout is the side label's own.
     #[must_use]
     pub fn side(mut self, side: SideLabel) -> Self {
-        self.props.label = Some(match self.layout {
+        let side = match self.layout {
             Some(layout) => side.layout(layout),
             None => side,
-        });
+        };
+        self.props.label = Some(if self.level > 0 { side.level(self.level) } else { side });
         self
     }
 }

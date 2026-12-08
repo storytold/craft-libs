@@ -354,3 +354,30 @@ fn a_slider_drag_with_an_unchanged_edit_target_continues() {
     assert!(!events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "nothing cancels: {events:?}");
     assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1, "one commit: {events:?}");
 }
+
+/// Guards a child row losing its inset: in an inspector group a level-1 field's label starts past its parent's
+/// while both controls keep the group's one column, and a level-1 check box row moves its box in past its parent's.
+#[trial]
+fn a_child_field_steps_in_and_keeps_the_control_column() {
+    use craft_ui::choice::Checkbox;
+    use craft_ui::contract::{FieldLayout, LabelScheme};
+    use craft_ui::form::FieldGroup;
+    let mut fixture = Fixture::new(|ui| {
+        let (mut parent, mut child, mut on, mut sub) = (Some(1.0), Some(2.0), true, false);
+        FieldGroup::new("Culling").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            Field::new("Parent").show(ui, |ui, _| NumberField::new("Parent", Bind::bound(&mut parent)).show(ui));
+            Field::new("Child").level(1).show(ui, |ui, _| NumberField::new("Child", Bind::bound(&mut child)).show(ui));
+            Field::new("Parent box").layout(FieldLayout::After).show(ui, |ui, _| Checkbox::new(Bind::bound(&mut on)).show(ui));
+            Field::new("Child box").layout(FieldLayout::After).level(1).show(ui, |ui, _| Checkbox::new(Bind::bound(&mut sub)).show(ui));
+        });
+    });
+    fixture.room(egui::vec2(400.0, 300.0)).settle();
+    let text = |name: &str| fixture.texts().iter().find(|run| run.text == name).map(|run| run.rect).unwrap_or_else(|| panic!("{name}"));
+    assert!(text("Child").left() > text("Parent").left() + 0.5, "the child's label steps in");
+    let fields: Vec<_> = fixture.by_role(Role::SPIN_BUTTON).into_iter().map(|field| field.rect.left()).collect();
+    assert_eq!(fields.len(), 2, "both number fields");
+    assert!((fields[0] - fields[1]).abs() < 0.5, "both controls start in one column: {fields:?}");
+    let boxes: Vec<_> = fixture.by_role(Role::CHECK_BOX).into_iter().map(|check| check.rect.left()).collect();
+    assert_eq!(boxes.len(), 2, "both check boxes");
+    assert!(boxes[1] > boxes[0] + 0.5, "the child's check box steps in with its label: {boxes:?}");
+}

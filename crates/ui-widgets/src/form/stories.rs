@@ -234,6 +234,27 @@ fn field_inspector_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// Child rows in an inspector: Hardness and Falloff sit one level under the Culling check box, their labels a child
+/// inset in and their controls in the group's one column; an option under its check box steps in with its box.
+#[story(FieldGroup, covers = [], drive = Drive::Never)]
+fn field_child_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    FieldGroup::new("Culling")
+        .labels(LabelScheme::Inspector)
+        .show(ui, |ui, _| {
+            Field::new("Back-face culling")
+                .layout(FieldLayout::After)
+                .show(ui, |ui, _| crate::choice::Checkbox::new(data.bind("culling", true)).show(ui));
+            for (label, key) in [("Hardness", "hardness"), ("Falloff", "falloff")] {
+                Field::new(label).level(1).show(ui, |ui, _| NumberField::new(label, data.bind(key, Some(50.0))).show(ui));
+            }
+            Field::new("Keep edges")
+                .layout(FieldLayout::After)
+                .level(1)
+                .show(ui, |ui, _| crate::choice::Checkbox::new(data.bind("edges", false)).show(ui));
+        })
+        .into()
+}
+
 /// A property row that ends with its actions: the slider and its number, then two buttons at the row's end, after the
 /// control in Tab order.
 #[story(Field<'static>, covers = [], drive = Drive::Never)]

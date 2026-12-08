@@ -112,8 +112,11 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
     leaf.hue = input.side.hue;
     leaf.info = input.side.info.clone().filter(|_| !glyph && leaf.named);
     let mut natural = leaf.measure_in(kids, craft_behavior::Proposal::Ideal);
+    // A child row steps in: a label after its control moves the control in with it; any other label starts the inset
+    // in, and a shared column grows to hold it.
+    let inset = super::props::child_inset(&env.tokens, input.side.level);
     let after_column = after_column(ctx, env, input, gap, natural.x);
-    let indent = after_column.filter(|column| *column > 0.0).map_or(0.0, |column| column + gap);
+    let indent = after_column.filter(|column| *column > 0.0).map_or(0.0, |column| column + gap) + inset;
     if input.side.layout == FieldLayout::After && !input.egui_cell {
         // The label takes the room the control and the gap leave, and its detail wraps there.
         let room = (input.row.width() - indent - input.control_min - gap).max(0.0);
@@ -148,6 +151,11 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
     }
     let key = if glyph { crate::layout::GLYPHS } else { crate::layout::LABELS };
     let mut read = false;
+    // A label before its control takes its inset as part of its width, so the column holds it.
+    let label_natural = natural;
+    if input.side.layout != FieldLayout::After {
+        natural.x += inset;
+    }
     let (column, stack_below) = match input.side.layout {
         FieldLayout::Beside => {
             let own = natural.x;
@@ -197,7 +205,7 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
 
     if input.side.layout == FieldLayout::After {
         let flow = if indent > 0.0 { flow.take_start(indent).1 } else { flow };
-        place_after(ctx, input, flow, gap, natural, baseline, leaf.first_line.get())
+        place_after(ctx, input, flow, gap, label_natural, baseline, leaf.first_line.get())
     } else {
         let placed = crate::layout::place_label(
             kids,
@@ -214,6 +222,13 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
         if !placed.stacked && env.values.get::<LabelScheme>() == LabelScheme::Form {
             let spare = (column - label.width()).max(0.0);
             label = label.translate(Vec2::new(if rtl { -spare } else { spare }, 0.0));
+        }
+        // The text starts past the child inset its width held.
+        let step = inset.min(label.width());
+        if rtl {
+            label.max.x -= step;
+        } else {
+            label.min.x += step;
         }
         Placed { label, control: placed.control, trailing: Rect::NOTHING, caption }
     }

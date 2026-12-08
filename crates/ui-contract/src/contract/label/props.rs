@@ -353,6 +353,15 @@ pub struct SideLabel {
     pub hue: Option<Hue>,
     /// The info mark's tooltip at the label's start.
     pub info: Option<Tooltip>,
+    /// How many levels the row sits under the row it belongs to (a Hardness row under its culling switch, an option
+    /// under its radio): 0 for a row of its own. See [`SideLabel::level`].
+    pub level: u8,
+}
+
+/// The inset of a child row `level` levels deep: one child inset (`space.gap.section`) per level. The one inset role a
+/// child field and a nested section or group share, so every nesting steps in by the same amount.
+pub fn child_inset(tokens: &crate::style::UiTokens, level: u8) -> f32 {
+    tokens.space.gap.section * f32::from(level)
 }
 
 impl SideLabel {
@@ -382,7 +391,18 @@ impl SideLabel {
             press: LabelPress::Focus,
             hue: None,
             info: None,
+            level: 0,
         }
+    }
+
+    /// Makes the row a child `level` levels under the row it belongs to: its label starts [`child_inset`] in from
+    /// where its neighbours' labels start, and a label after its control (a check box row) moves the control in with
+    /// it. A shared label column grows to hold the inset, so the controls of a group stay in one column. A form that
+    /// sets its labels against their controls ([`LabelScheme::Form`]) shows no inset on a beside label.
+    #[must_use]
+    pub const fn level(mut self, level: u8) -> Self {
+        self.level = level;
+        self
     }
 
     /// The name (and an inside glyph) reads in `hue`; disabled keeps `text.disabled`.
