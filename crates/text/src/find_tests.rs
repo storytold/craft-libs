@@ -58,6 +58,8 @@ fn look_around_and_back_references_are_found() {
     let named = compile(r"(?<w>a)\k<w>", regex);
     assert_eq!(named.find_all("xaay", 10), [span(1, 3)]);
     assert!(named.group_index("w").is_some());
+    // Python's form, which regex-syntax reads as an unknown flag.
+    assert_eq!(compile(r"(?P<w>a)(?P=w)", regex).find_all("xaay", 10), [span(1, 3)]);
     // `\K` is refused rather than giving a replacement empty groups.
     assert!(FindPattern::compile(r"(?=a)(a)\Kb", &regex).is_err());
     // `\G` likewise; the same letters in a comment are text the linear engine skips.

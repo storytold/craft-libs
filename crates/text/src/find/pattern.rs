@@ -556,8 +556,9 @@ fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty:
         Err(error) => match RegexError::of(&pattern, &error) {
             // Look-around and back-references: the backtracking engine, with its step limit.
             RegexError::Unsupported => backtracking(&pattern)?,
-            // regex-syntax reads `\k<name>` as an unknown escape, not a back-reference.
-            RegexError::BadEscape if named_reference(&pattern) => backtracking(&pattern)?,
+            // regex-syntax reads `\k<name>` as an unknown escape and `(?P=name)` as an unknown
+            // flag, not as back-references.
+            RegexError::BadEscape | RegexError::BadFlag if named_reference(&pattern) => backtracking(&pattern)?,
             kind => return Err(FindError::Regex(kind)),
         },
     };
@@ -650,7 +651,7 @@ fn backtracking_recursion(pattern: &str) -> bool {
 }
 
 /// Whether the linear-time engine's refusal of `pattern` is at a named back-reference, `\k<name>`
-/// (also `\k{name}` or `\k'name'`), which the backtracking engine reads.
+/// (also `\k{name}`, `\k'name'`) or `(?P=name)`, which the backtracking engine reads.
 fn named_reference(pattern: &str) -> bool {
     use regex_syntax::ast::ErrorKind;
     let Err(error) = regex_syntax::ast::parse::Parser::new().parse(pattern) else {
@@ -660,6 +661,7 @@ fn named_reference(pattern: &str) -> bool {
     let rest = pattern.get(at..).unwrap_or_default();
     match error.kind() {
         ErrorKind::EscapeUnrecognized => rest.strip_prefix(r"\k").is_some_and(|name| name.starts_with(['<', '{', '\''])),
+        ErrorKind::FlagUnrecognized => rest.starts_with("P=") && pattern.get(..at).is_some_and(|before| before.ends_with('?')),
         _ => false,
     }
 }
