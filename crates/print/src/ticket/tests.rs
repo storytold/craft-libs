@@ -478,6 +478,31 @@ fn a_legacy_v3_drivers_zero_side_falls_back_to_the_requested_paper() {
     }
 }
 
+/// A job whose paper its DEVMODE already settled is not refused for a side the validated ticket
+/// leaves out, as it would be held to no paper; the orientation is still checked.
+#[trial]
+fn a_settled_paper_is_not_refused_for_a_side_the_validated_ticket_leaves_out() {
+    let one_side = validated_partial(None, Some(297_000));
+    assert!(verify_ticket(&one_side, None, false, true).is_err(), "held to no paper, one side is roll-like");
+    assert_eq!(verify_layout(&one_side, false, true), Ok(()));
+    assert!(verify_layout(&one_side, true, true).is_err(), "a changed orientation is refused");
+}
+
+/// The default paper a shrunk sheet is printed on is judged at the size the printer holds: a
+/// custom size is listed at its parameters' defaults, an upright A4 on an Epson L3250, while the
+/// ticket that chose it sets a stock wider than tall.
+#[trial]
+fn a_custom_default_paper_turns_the_sheet_by_the_size_its_ticket_sets() {
+    let defaults = (210_000, 297_000);
+    let stock = (101_600, 50_800);
+    let fed = default_paper_fed(defaults, true, Some(stock));
+    assert_eq!(fed, Some(stock));
+    assert!(!turned(true, fed), "a wide sheet lies on the wide stock as it is");
+    assert_eq!(default_paper_fed(defaults, false, Some(stock)), Some(defaults), "a fixed paper is fed at its listed size");
+    assert_eq!(default_paper_fed((0, 297_000), false, Some(stock)), Some(stock), "a zero side says nothing about the paper");
+    assert_eq!(default_paper_fed(defaults, true, None), None, "no ticket size: the sheet's shape decides");
+}
+
 /// A validated ticket whose width the option refers to a parameter the ticket sets
 /// (`MediaSizeWidth` a `ParameterRef`, storytold/craft-libs#1225), as a driver writes one.
 fn validated_referenced(width: u32, height: u32) -> String {

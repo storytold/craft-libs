@@ -157,17 +157,23 @@ fn is_media(media: &PageMediaSize, key: &ticket::Expanded) -> bool {
     media.option().name.as_ref().is_some_and(|n| n.namespace_ref() == key.0.as_deref() && n.local_name == key.1)
 }
 
-/// The keyword of the driver's current default paper among `capabilities`' papers: the user's
-/// settings' paper when the capabilities have it, else an empty ticket merged and validated, which
-/// comes back complete at the printer's defaults (the stock a label printer is set up for, an
-/// office printer's tray paper); the capabilities fall back to the printer's defaults when the
-/// user's can't be read, and then so does the default. `None` when the driver won't say.
-fn default_media_keyword(device: &PrinterDevice, base: Option<&PrintTicket>, capabilities: &PrintCapabilities) -> Option<ticket::Expanded> {
+/// The keyword of the driver's current default paper among `capabilities`' papers, with the size
+/// the ticket that chose it sets: the user's settings' paper when the capabilities have it, else
+/// an empty ticket merged and validated, which comes back complete at the printer's defaults (the
+/// stock a label printer is set up for, an office printer's tray paper); the capabilities fall
+/// back to the printer's defaults when the user's can't be read, and then so does the default.
+/// `None` when the driver won't say.
+fn default_media(
+    device: &PrinterDevice,
+    base: Option<&PrintTicket>,
+    capabilities: &PrintCapabilities,
+) -> Option<(ticket::Expanded, Option<(u32, u32)>)> {
     let offered = |key: &ticket::Expanded| capabilities.page_media_sizes().any(|m| is_media(&m, key));
-    if let Some(key) = base.and_then(|t| std::str::from_utf8(t.get_xml()).ok()).and_then(ticket::media_keyword)
+    let chosen = |xml: &str| ticket::media_keyword(xml).map(|key| (key, ticket::media_size(xml)));
+    if let Some((key, size)) = base.and_then(|t| std::str::from_utf8(t.get_xml()).ok()).and_then(chosen)
         && offered(&key)
     {
-        return Some(key);
+        return Some((key, size));
     }
     let validated = {
         let _provider = print_ticket_provider();
@@ -176,7 +182,7 @@ fn default_media_keyword(device: &PrinterDevice, base: Option<&PrintTicket>, cap
         builder.merge(PrintTicket::from_xml(winprint::ticket::DEFAULT_PRINT_TICKET_XML)).ok()?;
         builder.build().ok()?
     };
-    std::str::from_utf8(validated.get_xml()).ok().and_then(ticket::media_keyword)
+    std::str::from_utf8(validated.get_xml()).ok().and_then(chosen)
 }
 
 /// What [`driver_ticket`] settled on.
@@ -358,11 +364,11 @@ fn driver_ticket(device: &PrinterDevice, job: &Job, sheet: (f64, f64), landscape
     // stock defined across the feed (a Zebra's 2.75 × 1.25 in) is wider than tall itself, so a
     // sheet of that shape lies on it as it is and must not be turned, and an upright sheet must.
     // A sheet that matches none of the driver's papers (shrink to fit) is printed on the driver's
-    // default paper, so the turn is judged against that one.
+    // default paper, so the turn is judged against that one, at the size the printer holds.
     let fed = wanted.or_else(|| {
-        let key = default_media_keyword(device, base.as_ref(), &capabilities)?;
+        let (key, chosen) = default_media(device, base.as_ref(), &capabilities)?;
         let m = medias.iter().find(|m| is_media(m, &key))?;
-        Some((m.size().width_in_micron(), m.size().height_in_micron()))
+        ticket::default_paper_fed((m.size().width_in_micron(), m.size().height_in_micron()), !m.parameters().is_empty(), chosen)
     });
     let turned = ticket::turned(landscape, fed);
     let document_only = ticket::document_duplex_only(capabilities_xml, job.duplex);
@@ -434,7 +440,7 @@ fn driver_ticket(device: &PrinterDevice, job: &Job, sheet: (f64, f64), landscape
         && (same(size, want) || same(size, (want.1, want.0)))
         && settled_landscape == turned
     {
-        ticket::verify_ticket(xml, None, turned, !scaling_offered.is_empty())?;
+        ticket::verify_layout(xml, turned, !scaling_offered.is_empty())?;
         verify_chosen(chosen_xml.as_deref(), xml)?;
         return Ok(DriverTicket { ticket: in_drivers_spelling(device, requested), validated, paper: size });
     }

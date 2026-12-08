@@ -402,6 +402,21 @@ pub(crate) fn verify_ticket(xml: &str, paper: Option<(u32, u32)>, landscape: boo
             return Err(spool_error("the printer's driver changed the paper size; nothing was sent (choose a paper size it has)"));
         }
     }
+    kept_layout(&document, landscape, scaling_offered)?;
+    Ok(size)
+}
+
+/// Check the driver's validated ticket for what [`verify_ticket`] checks but the paper: it kept
+/// the orientation and added no scaling. For a job whose paper the DEVMODE it prints with has
+/// already settled, so the validated ticket's paper, however much of it the driver reports, is
+/// not held to anything.
+pub(crate) fn verify_layout(xml: &str, landscape: bool, scaling_offered: bool) -> Result<(), Error> {
+    let document = crate::xml::parse(xml).map_err(spool_error)?;
+    kept_layout(&document, landscape, scaling_offered)
+}
+
+fn kept_layout(document: &roxmltree::Document<'_>, landscape: bool, scaling_offered: bool) -> Result<(), Error> {
+    let feature = |name: &str| document.root_element().children().find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, name));
     let orientation = feature("PageOrientation").and_then(|f| f.children().find(|n| n.has_tag_name((NS_PSF, "Option"))));
     if !orientation.is_some_and(|n| named(n, if landscape { "Landscape" } else { "Portrait" })) {
         return Err(spool_error("the printer's driver changed the orientation; nothing was sent"));
@@ -414,7 +429,7 @@ pub(crate) fn verify_ticket(xml: &str, paper: Option<(u32, u32)>, landscape: boo
             return Err(spool_error("the printer's driver would scale the sheets; nothing was sent"));
         }
     }
-    Ok(size)
+    Ok(())
 }
 
 /// What a driver's PrintCapabilities offer for the options [`verify_job_options`] checks. A
@@ -843,6 +858,15 @@ pub(crate) fn turned(sheet_landscape: bool, paper: Option<(u32, u32)>) -> bool {
         Some((w, h)) if w > h => !sheet_landscape,
         _ => sheet_landscape,
     }
+}
+
+/// The default paper's size as the driver feeds it, for [`turned`]: as the driver's capabilities
+/// list it (`listed`), unless that says nothing about the paper the printer holds. A paper sized
+/// by parameters is listed at its parameters' defaults (an Epson L3250's custom size at
+/// 210 × 297 mm, whatever it is set to), and a legacy driver may list a zero side; the ticket that
+/// chose the paper (`chosen`) then gives its size. `None` when neither does.
+pub(crate) fn default_paper_fed(listed: (u32, u32), sized_by_parameters: bool, chosen: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    if sized_by_parameters || listed.0 == 0 || listed.1 == 0 { chosen } else { Some(listed) }
 }
 
 /// The paper a DEVMODE prints on, in micrometres, and whether it is landscape: what the driver
