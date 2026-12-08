@@ -77,6 +77,9 @@ pub struct GallerySettings {
     pub developer_dock: String,
     /// The documents File › Open Recent lists, most recent first: a theme's id, or a theme file's absolute path.
     pub recent: Vec<String>,
+    /// Agents in the open window: whether they may connect, the port, their folders and what `themecraft-cli mcp`
+    /// does while ThemeCraft is closed. The `[agents]` table, in craft-control's own form, which the CLI reads too.
+    pub agents: craft_control::agents::AgentSettings,
 }
 
 impl Settings for GallerySettings {
@@ -125,6 +128,7 @@ impl GallerySettings {
             developer_dock: layout::save(&viewer.developer_dock),
             recent: written(&viewer.recent),
             open: written(viewer.open_documents()),
+            agents: viewer.agents.clone(),
         }
     }
 

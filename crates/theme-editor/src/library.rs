@@ -461,13 +461,15 @@ impl StackDialog for DeleteDialog {
 }
 
 /// What the dialog host's answers asked the window for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DialogOutcome {
     /// A delete was sent: the library state shows it is gone or refused once the store answers.
     pub sent: bool,
     /// Save As… was picked: the window runs [`ThemeCommands::SaveAs`](crate::ThemeCommands::SaveAs) on the shown document.
     pub save_as: bool,
+    /// The file the delete question was about, when it was answered with anything but Delete.
+    pub declined: Option<FileId>,
 }
 
 /// The host's side of the Library panel: runs the panel's actions on the suite client, asks the delete question on
@@ -527,7 +529,10 @@ impl LibraryHost {
         if let Some(result) = host.take::<DeleteDialog>() {
             let Some(id) = self.confirming.take() else { return outcome };
             match result.ok() {
-                Some(DeleteAnswer::SaveAs) => outcome.save_as = true,
+                Some(DeleteAnswer::SaveAs) => {
+                    outcome.save_as = true;
+                    outcome.declined = Some(id);
+                }
                 Some(DeleteAnswer::Delete) => {
                     self.refused.retain(|(held, _)| *held != id);
                     let op = match &id {
@@ -540,27 +545,27 @@ impl LibraryHost {
                     self.deleting.insert(request, id);
                     outcome.sent = true;
                 }
-                None => {}
+                None => outcome.declined = Some(id),
             }
         }
         outcome
     }
 
-    /// Takes the results of the deletes in flight: an error is kept as the refusal shown at the item's row. Whether any
-    /// result was taken.
-    pub fn poll(&mut self, client: &SuiteClient) -> bool {
-        let mut took = false;
+    /// Takes the results of the deletes in flight: an error is kept as the refusal shown at the item's row. Returns the
+    /// deletes that landed, with how each went.
+    pub fn poll(&mut self, client: &SuiteClient) -> Vec<(FileId, Result<(), StoreError>)> {
+        let mut landed = Vec::new();
         let snapshot = client.snapshot();
         let requests: Vec<u64> = self.deleting.keys().copied().collect();
         for request in requests {
             let Some(result) = snapshot.result(request) else { continue };
             let Some(id) = self.deleting.remove(&request) else { continue };
-            took = true;
             if let Err(error) = result {
-                self.refused.push((id, refusal_words(error)));
+                self.refused.push((id.clone(), refusal_words(error)));
             }
+            landed.push((id, result.as_ref().map(|_| ()).map_err(Clone::clone)));
         }
-        took
+        landed
     }
 
     /// Makes `state` show the client's latest snapshot, choice and notices, and the thumbnails and bases of the

@@ -245,6 +245,8 @@ pub struct Viewer {
     pub recent: Tracked<Vec<SessionKey>>,
     /// The documents the Preview's tabs list, in their order; the shown one is among them once it has opened.
     open: Tracked<Vec<SessionKey>>,
+    /// The agent settings, as saved: no page edits them yet, so they go back to the settings as they came.
+    pub agents: craft_control::agents::AgentSettings,
 }
 
 /// How many documents File › Open Recent lists.
@@ -298,6 +300,7 @@ impl Viewer {
             specs: Tracked::new(GallerySpecs),
             mock: MockState::default(),
             inspect_layers: Tracked::new(InspectLayers::default()),
+            agents: settings.agents.clone(),
             recent: Tracked::default(),
             open: Tracked::default(),
         };
@@ -349,6 +352,7 @@ impl Viewer {
         if *self.recent != recent {
             *self.recent = recent;
         }
+        self.agents.clone_from(&settings.agents);
     }
 
     /// Makes `sizes` the theme workspace's app layer and the sizes the window resolves with, in one step.

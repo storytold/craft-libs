@@ -45,6 +45,7 @@ mod copy;
 mod dir;
 #[cfg(not(target_arch = "wasm32"))]
 mod disk;
+pub mod embed;
 pub(crate) mod selection;
 mod session_key;
 mod store;

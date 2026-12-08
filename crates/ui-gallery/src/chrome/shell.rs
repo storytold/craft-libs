@@ -92,6 +92,9 @@ pub struct Gallery {
     copy_value: bool,
     /// Help › About ran; `logic` opens the dialog on the window's dialog host.
     show_about: bool,
+    /// Agents in the open window; none in tests.
+    #[cfg(not(target_arch = "wasm32"))]
+    agents: Option<super::agents::Agents>,
 }
 
 /// What the window's shell slots work on: the viewer and the menu bar.
@@ -122,6 +125,11 @@ impl Gallery {
         let gallery = Gallery { menus: Menus::install(ctx), ..Gallery::with_host(Catalog::linked(), Persisted::open(), suite, Arc::new(host)) };
         #[cfg(all(not(target_arch = "wasm32"), feature = "dialogs"))]
         let gallery = Gallery { panels, ..gallery };
+        #[cfg(not(target_arch = "wasm32"))]
+        let gallery = {
+            let dir = gallery.persisted.dir().map(std::path::Path::to_path_buf);
+            Gallery { agents: Some(super::agents::Agents::start(ctx, dir)), ..gallery }
+        };
         gallery.with_drafts()
     }
 
@@ -159,6 +167,8 @@ impl Gallery {
             copied: None,
             copy_value: false,
             show_about: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: None,
         }
     }
 
@@ -239,6 +249,10 @@ impl Gallery {
     /// Acts on what a document step gave: shows the document it opened or made, keeps its notes for the toasts and
     /// removes the draft records of the documents it saved or dropped.
     fn take_documents(&mut self, out: DocumentsOutput, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(control) = self.agents.as_mut().and_then(|agents| agents.control.as_mut()) {
+            control.take_landed(&out);
+        }
         let DocumentsOutput { show, notes, discarded, closed, .. } = out;
         if let Some(ShownDocument { key, root, .. }) = show {
             self.viewer.show(key, root);
@@ -322,6 +336,41 @@ impl Gallery {
             // `frame_input` takes the new states, in the next frame.
             ctx.request_repaint();
         }
+    }
+
+    /// Runs the agents' requests and the host calls of their commands on the window's parts, and acts on what the
+    /// document steps they ran gave, as on the window's own.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn drain_agents(&mut self, ctx: &egui::Context) {
+        let Some(mut control) = self.agents.as_mut().and_then(|agents| agents.control.take()) else { return };
+        let shown = self.viewer.shown().clone();
+        let revision = self.viewer.themes.sessions.get(&shown).map_or(0, ThemeSession::revision);
+        let (workspace, preview, env) = (self.viewer.workspace, self.viewer.preview, &self.viewer.env);
+        let (mode, contrast) = (crate::viewer::MODES.name(env.mode), crate::viewer::CONTRASTS.name(env.contrast));
+        let inspect = move || {
+            serde_json::json!({
+                "workspace": crate::viewer::workspace_name(workspace),
+                "preview": crate::viewer::preview_name(preview),
+                "mode": mode,
+                "contrast": contrast,
+            })
+        };
+        let Viewer { themes, theme_list, .. } = &mut self.viewer;
+        let mut cx = craft_theme_editor::WindowCx::new(
+            &mut self.suite,
+            self.host.files(),
+            &mut self.library,
+            theme_list,
+            &mut themes.sessions,
+            &mut self.documents,
+            &mut self.library_host,
+            &shown,
+        );
+        let out = control.drain(ctx, &mut cx, revision, &inspect);
+        if let Some(agents) = self.agents.as_mut() {
+            agents.control = Some(control);
+        }
+        self.take_documents(out, ctx);
     }
 
     /// Shows what the settings and a dropped file have to say, once each, as toasts.
@@ -850,6 +899,10 @@ impl ShellApp for Gallery {
     }
 
     fn logic(&mut self, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(agents) = self.agents.as_mut() {
+            agents.sync(&self.viewer.agents, ctx);
+        }
         let asked = match self.viewer.take_shown_sets() {
             Some(sets) => {
                 self.suite.set_shown(sets);
@@ -914,7 +967,8 @@ impl ShellApp for Gallery {
                 ctx.request_repaint();
             }
         }
-        library_changed |= self.library_host.poll(&self.suite);
+        let deleted = self.library_host.poll(&self.suite);
+        library_changed |= !deleted.is_empty();
         if library_changed {
             let Viewer { themes, theme_list, .. } = &mut self.viewer;
             self.library_host.refresh(&mut themes.library, &self.suite, theme_list);
@@ -952,6 +1006,12 @@ impl ShellApp for Gallery {
             self.documents_step(|documents, cx| documents.on_dialog_host(host, ctx, cx))
         });
         self.take_documents(answered, ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(control) = self.agents.as_mut().and_then(|agents| agents.control.as_mut()) {
+            control.take_deletes(&deleted, outcome.declined.as_ref());
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = deleted;
         if outcome.sent {
             self.library_refresh = true;
             ctx.request_repaint();
@@ -975,6 +1035,8 @@ impl ShellApp for Gallery {
             }
             self.take_documents(opened, ctx);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.drain_agents(ctx);
     }
 
     fn tick(&mut self, now: Instant) -> Option<Instant> {
@@ -992,6 +1054,10 @@ impl ShellApp for Gallery {
     }
 
     fn close_requested(&mut self) -> CloseDecision {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(control) = self.agents.as_mut().and_then(|agents| agents.control.as_mut()) {
+            control.close();
+        }
         self.persisted.save();
         if let Some(drafts) = self.drafts.as_mut() {
             drafts.flush(&self.viewer.themes.sessions);
@@ -1056,6 +1122,12 @@ impl ShellApp for Gallery {
         }
         self.follow_command_states(ui.ctx());
         self.announce(ui.ctx());
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(control) = self.agents.as_mut().and_then(|agents| agents.control.as_mut()) {
+            let shown = self.viewer.shown();
+            let revision = self.viewer.themes.sessions.get(shown).map_or(0, ThemeSession::revision);
+            control.after_pass(ui.ctx(), shown, revision);
+        }
         // The controls change the viewer only on input, and a command only in `output`: a pass with neither has
         // nothing new to save.
         let edited = std::mem::take(&mut self.command_ran) || ui.ctx().input(|input| input.events.iter().any(is_edit));

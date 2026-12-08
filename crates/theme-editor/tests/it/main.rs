@@ -4,6 +4,7 @@ pub(crate) mod app_icons;
 pub(crate) mod basics;
 pub(crate) mod changes;
 pub(crate) mod commands;
+pub(crate) mod control;
 pub(crate) mod core;
 pub(crate) mod documents;
 pub(crate) mod drafts;

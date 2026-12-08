@@ -76,8 +76,9 @@ proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }
 
-# The viewer's saved settings and its panel layout.
+# The viewer's saved settings and its panel layout; the agent settings are among them.
 craft-behavior = { workspace = true }
+craft-control = { workspace = true }
 craft-settings = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -103,6 +104,11 @@ craft-timeline = { workspace = true, features = ["suite"], optional = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The recovery folder of the theme drafts.
 craft-platform = { workspace = true }
+# Agents in the open window: the link, the launcher's switch and the agent folders.
+craft-automation = { workspace = true, features = ["agents", "ui"] }
+craft-control = { workspace = true, features = ["agents"] }
+craft-mcp = { workspace = true }
+craft-theme-automation = { workspace = true }
 craft-dialogs = { workspace = true, features = ["suite"], optional = true }
 craft-font-manager = { workspace = true, features = ["suite"], optional = true }
 craft-update = { workspace = true, features = ["suite"], optional = true }

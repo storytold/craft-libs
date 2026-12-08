@@ -58,7 +58,7 @@ impl Window {
     fn pass(&mut self, workspace: &mut ThemeWorkspace, mut signalled: bool) {
         let held = Held::new(&mut self.list, &mut self.sessions, &mut self.wanted, &self.shown);
         let synced = self.library.sync(&mut self.suite, held);
-        signalled |= self.host.poll(&self.suite);
+        signalled |= !self.host.poll(&self.suite).is_empty();
         let unsaved = self.unsaved;
         for action in std::mem::take(&mut workspace.library_actions) {
             signalled = true;
