@@ -552,3 +552,30 @@ fn a_tool_on_the_toolbar_is_grayed_and_noted() {
     fixture.settle();
     assert!(fixture.texts().iter().any(|run| run.text == tip), "resting on the note shows how to remove the tool");
 }
+
+/// A drag from the toolbar takes the tool its button shows, and the group menus are off while the drawer is open, so a
+/// tool grouped with others in a slot is first picked from its group with the drawer closed: its note says so, while a
+/// tool alone in its slot keeps the direct drag instruction.
+#[trial]
+fn a_grouped_tool_on_the_toolbar_says_to_pick_it_before_dragging() {
+    use craft_ui::rails::{DrawerGroup, ToolbarDrawer};
+    let mut fixture = Fixture::new(move |ui| {
+        let groups = [DrawerGroup::new("Edit", vec![tool(UNDO), tool(REDO), tool(CUT)])];
+        let toolbar = [slot(0, &[UNDO]), slot(1, &[REDO, CUT])];
+        let _ = ToolbarDrawer::new(ui.max_rect(), &groups, &toolbar, None).show(ui);
+    });
+    fixture.room(Vec2::new(480.0, 400.0)).settle();
+    let alone = "This tool is already on the toolbar. To remove it, drag it from the toolbar into this list.";
+    let grouped = "This tool is already on the toolbar, grouped with other tools. To remove it, close this drawer, pick the \
+                   tool from its group on the toolbar, then reopen the drawer and drag the tool's button into this list.";
+    let described = |name: &str| {
+        let node = fixture.by_label(name).unwrap_or_else(|| panic!("the {name} row")).node;
+        fixture.tree().description_of(node).unwrap_or_default().to_owned()
+    };
+    let undo = described("Undo");
+    assert!(undo.contains(alone) && !undo.contains(grouped), "Undo is alone in its slot: {undo:?}");
+    for name in ["Redo", "Cut"] {
+        let note = described(name);
+        assert!(note.contains(grouped) && !note.contains(alone), "{name} is grouped in a slot: {note:?}");
+    }
+}
