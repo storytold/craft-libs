@@ -1,12 +1,12 @@
 //! A tiny synthetic Norwegian Hunspell dictionary for the særskriving tests, written for these
-//! tests (not taken from any real dictionary). It compounds by flag (`Z`), so it accepts
+//! tests: the entries and flags are our own, and no data is copied from a dictionary. It compounds by flag (`Z`), so it accepts
 //! `fotsekk` by compounding while listing only some compounds itself (`fotball`, `datamaskin`,
 //! `barnehage`, `stormann`, `fritid`, `lesebok`, `engang`), a few verb forms for the `å`/`og`
 //! tests, and common (`A`, `C`) and neuter (`B`, `D`, `E`) nouns for the agreement tests (`E`
 //! also gives an indefinite `-er` plural, for a neuter noun that takes one, like `problem`).
 //!
 //! After editing the nouns, run `scripts/check-no-test-dict.py` (needs the network) to check their
-//! genders against Bokmålsordboka.
+//! genders against Bokmålsordboka, which the script only queries: nothing from it is stored here.
 
 use crate::affix::AffixDict;
 
