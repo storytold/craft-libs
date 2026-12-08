@@ -33,7 +33,7 @@
 //!
 //! [`spawn_wayland_pointer`] reads the same Wayland tablet v2 events as ordered pointer actions (moves, presses,
 //! releases and leaves, see [`wayland::pointer`]) instead of [`spawn_wayland_pen`]'s per-frame state, and lets the app
-//! choose the pen's cursor with [`WaylandPointer::set_cursor`].
+//! choose the pen's cursor with `WaylandPointer::set_cursor` (with the `wayland` feature, on Linux).
 
 use std::sync::Arc;
 
