@@ -169,6 +169,7 @@ pub struct Encoder {
     input_samples: u64,
     finished: bool,
     lfe_filter: Option<(usize, transform::LowPass)>,
+    detectors: Vec<transform::TransientDetector>,
 }
 
 impl Encoder {
@@ -182,6 +183,7 @@ impl Encoder {
             frame_index: 0,
             input_samples: 0,
             finished: false,
+            detectors: (0..config.channels()).map(|_| transform::TransientDetector::new(config.sample_rate)).collect(),
             lfe_filter: config.lfe.then(|| {
                 let index = if config.mode == CodingMode::Mono {
                     1
@@ -298,8 +300,15 @@ impl Encoder {
                     window
                 })
                 .collect();
-            *short_block =
-                windows.iter().enumerate().any(|(ch, w)| self.lfe_filter.as_ref().is_none_or(|(lfe, _)| ch != *lfe) && transform::has_transient(w));
+            // Every channel's detector sees every block, so each keeps its own history. The
+            // decision is shared by the full-bandwidth channels so a compatible surround downmix
+            // can be formed in the transform domain without mixing different transforms.
+            let lfe = self.lfe_filter.as_ref().map(|(lfe, _)| *lfe);
+            *short_block = false;
+            for (ch, detector) in self.detectors.iter_mut().enumerate() {
+                let onset = detector.process(&self.pending[ch][block * 256..(block + 1) * 256]);
+                *short_block |= onset && lfe != Some(ch);
+            }
             for (ch, window) in windows.iter().enumerate() {
                 let full_bandwidth = self.lfe_filter.as_ref().is_none_or(|(lfe, _)| ch != *lfe);
                 spectra[ch].push(transform::analysis(window, *short_block && full_bandwidth));

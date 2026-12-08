@@ -220,3 +220,81 @@ fn surround_compatibility_downmix_retains_correlated_signal_headroom() -> Result
     assert!(left.iter().all(|v| v.abs() < 1.05));
     Ok(())
 }
+
+/// Encode planar PCM, decode it with this crate's decoder and return the SNR in dB of each
+/// channel over `range` (input sample positions; the decoded stream is 256 samples late).
+fn round_trip_snr(cfg: Config, input: &[Vec<f32>], range: std::ops::Range<usize>) -> Result<Vec<f64>, Box<dyn std::error::Error>> {
+    let mut encoder = Encoder::new(cfg)?;
+    let mut packets = encoder.push(&input.iter().map(Vec::as_slice).collect::<Vec<_>>())?;
+    packets.extend(encoder.finish()?.packets);
+    let mut decoder = super::super::Decoder::new();
+    let mut decoded = vec![Vec::new(); input.len()];
+    for packet in packets {
+        for (out, channel) in decoded.iter_mut().zip(decoder.decode(&packet.data)?.channels) {
+            out.extend(channel);
+        }
+    }
+    Ok(input
+        .iter()
+        .zip(&decoded)
+        .map(|(source, output)| {
+            let signal: f64 = range.clone().map(|n| f64::from(source[n]).powi(2)).sum();
+            let error: f64 = range.clone().map(|n| f64::from(source[n] - output[n + 256]).powi(2)).sum();
+            10.0 * (signal / error).log10()
+        })
+        .collect())
+}
+
+#[test]
+fn steady_low_frequency_tones_keep_long_transform_precision() -> Result<(), Box<dyn std::error::Error>> {
+    // Bass waveforms swing from near zero to their peak within a few milliseconds, which is no
+    // onset: they must not be coded with the short transforms, whose leakage costs most of the
+    // frame's bits.
+    let rate = 48_000.0;
+    let tone = |phase: f32| -> Vec<f32> {
+        (0..48_000)
+            .map(|n| {
+                let t = n as f32 / rate;
+                [55.0, 110.0, 165.0, 247.0].iter().map(|f| (std::f32::consts::TAU * f * t + phase).sin() * 0.2).sum::<f32>()
+            })
+            .collect()
+    };
+    let input = [tone(0.0), tone(1.0)];
+    for (mode, bitrate, planes) in [(CodingMode::Stereo, 192, &input[..]), (CodingMode::Mono, 96, &input[..1])] {
+        let cfg = Config { codec: Codec::Ac3, sample_rate: 48_000, bitrate_kbps: bitrate, mode, lfe: false };
+        for snr in round_trip_snr(cfg, planes, 4096..44_000)? {
+            assert!(snr > 50.0, "{mode:?} {bitrate} kbit/s: SNR {snr:.1} dB");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn onsets_after_silence_keep_pre_echo_short() -> Result<(), Box<dyn std::error::Error>> {
+    // A decaying burst after near-silence: short transforms keep the quantization noise of the
+    // onset block from spreading into the quiet samples before it.
+    let onset = 10_000 + 77;
+    let mut seed = 3u32;
+    let input: Vec<f32> = (0..24_000)
+        .map(|n| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let white = (seed >> 8) as f32 / 16_777_216.0 - 0.5;
+            if n < onset { white * 0.0002 } else { white * 1.6 * (-((n - onset) as f32) / 600.0).exp() }
+        })
+        .collect();
+    let cfg = Config { codec: Codec::Ac3, sample_rate: 48_000, bitrate_kbps: 96, mode: CodingMode::Mono, lfe: false };
+    let mut encoder = Encoder::new(cfg)?;
+    let mut packets = encoder.push(&[&input])?;
+    packets.extend(encoder.finish()?.packets);
+    let mut decoder = super::super::Decoder::new();
+    let mut decoded = Vec::new();
+    for packet in packets {
+        decoded.extend(decoder.decode(&packet.data)?.channels.remove(0));
+    }
+    let energy = |range: std::ops::Range<usize>, signal: &dyn Fn(usize) -> f32| range.map(|n| f64::from(signal(n)).powi(2)).sum::<f64>();
+    let burst = energy(onset..onset + 1024, &|n| input[n]);
+    let pre_echo = energy(onset - 512..onset - 128, &|n| decoded[n + 256] - input[n]);
+    let ratio = 10.0 * (pre_echo / burst).log10();
+    assert!(ratio < -60.0, "pre-echo {ratio:.1} dB below the burst");
+    Ok(())
+}
