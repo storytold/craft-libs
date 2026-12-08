@@ -260,8 +260,13 @@ impl SuiteFollow {
         SuiteView { importing: self.importing(), ..self.client.app_view(&self.app) }
     }
 
-    /// The client: notices (conflicts, failures, problems) and the store operations.
-    pub fn client(&mut self) -> &mut SuiteClient {
+    /// The client, to read: the snapshot, previews, loading state, notices (conflicts, failures, problems).
+    pub fn client(&self) -> &SuiteClient {
+        &self.client
+    }
+
+    /// The client, to write: store operations and answering its notices.
+    pub fn client_mut(&mut self) -> &mut SuiteClient {
         &mut self.client
     }
 

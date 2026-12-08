@@ -222,7 +222,7 @@ impl Gallery {
     fn documents_step(&mut self, step: impl FnOnce(&mut ThemeDocuments, DocumentCx<'_>) -> DocumentsOutput) -> DocumentsOutput {
         let shown = self.viewer.shown().clone();
         let Viewer { themes, theme_list, .. } = &mut self.viewer;
-        let cx = DocumentCx::new(self.follow.client(), self.host.files(), &mut self.library, theme_list, &mut themes.sessions, &shown);
+        let cx = DocumentCx::new(self.follow.client_mut(), self.host.files(), &mut self.library, theme_list, &mut themes.sessions, &shown);
         step(&mut self.documents, cx)
     }
 
@@ -261,7 +261,7 @@ impl Gallery {
     fn show_document(&mut self, key: SessionKey, ctx: &egui::Context) {
         let Viewer { themes, theme_list, .. } = &mut self.viewer;
         let opened = match &key {
-            SessionKey::Theme(id) => self.library.open(&*self.follow.client(), id, theme_list, &mut themes.sessions),
+            SessionKey::Theme(id) => self.library.open(self.follow.client(), id, theme_list, &mut themes.sessions),
             file => themes.sessions.get(file).is_some(),
         };
         let shown = match (opened, &key) {
@@ -399,7 +399,7 @@ impl Gallery {
         };
         let Viewer { themes, theme_list, .. } = &mut self.viewer;
         let mut cx = craft_theme_editor::WindowCx::new(
-            self.follow.client(),
+            self.follow.client_mut(),
             self.host.files(),
             &mut self.library,
             theme_list,
@@ -992,7 +992,7 @@ impl ShellApp for Gallery {
         }
         let asked = match self.viewer.take_shown_sets() {
             Some(sets) => {
-                self.follow.client().set_shown(sets);
+                self.follow.client_mut().set_shown(sets);
                 true
             }
             None => false,
@@ -1007,7 +1007,7 @@ impl ShellApp for Gallery {
         let shown = self.viewer.shown().clone();
         let Viewer { themes, theme_list, wanted_theme, .. } = &mut self.viewer;
         let held = Held::new(theme_list, &mut themes.sessions, wanted_theme, &shown);
-        let synced = self.library.sync(self.follow.client(), held);
+        let synced = self.library.sync(self.follow.client_mut(), held);
         if synced.synced {
             let Viewer { themes, .. } = &mut self.viewer;
             let packs = IconPacks::follow(&themes.icon_packs, self.follow.client().snapshot().active_packs.iter().map(|record| &record.pack));
@@ -1050,16 +1050,16 @@ impl ShellApp for Gallery {
                 Some(session) if session.is_dirty() => Unsaved::Hidden,
                 _ => Unsaved::No,
             };
-            if let Some(id) = self.library_host.run(action, self.follow.client(), &unsaved) {
+            if let Some(id) = self.library_host.run(action, self.follow.client_mut(), &unsaved) {
                 self.viewer.picked_theme = Some(SessionKey::Theme(id));
                 ctx.request_repaint();
             }
         }
-        let deleted = self.library_host.poll(&*self.follow.client());
+        let deleted = self.library_host.poll(self.follow.client());
         library_changed |= !deleted.is_empty();
         if library_changed {
             let Viewer { themes, theme_list, .. } = &mut self.viewer;
-            self.library_host.refresh(&mut themes.library, &*self.follow.client(), theme_list);
+            self.library_host.refresh(&mut themes.library, self.follow.client(), theme_list);
         }
         let files = self.host.files();
         for action in std::mem::take(&mut self.viewer.themes.icon_actions) {
@@ -1090,7 +1090,7 @@ impl ShellApp for Gallery {
             if let Some(url) = host.get_mut::<HostedAbout>().and_then(HostedAbout::take_link) {
                 self.viewer.open_url = Some(url);
             }
-            outcome = self.library_host.on_dialog_host(host, &*self.follow.client());
+            outcome = self.library_host.on_dialog_host(host, self.follow.client());
             self.documents_step(|documents, cx| documents.on_dialog_host(host, ctx, cx))
         });
         self.take_documents(answered, ctx);

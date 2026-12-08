@@ -167,7 +167,7 @@ fn a_picked_library_theme_resolves_from_its_file() {
 fn the_apps_own_choice_wins_over_the_suites() {
     let mut follow = SuiteFollow::new(SuiteClient::memory(), this_app(), defaults());
     follow
-        .client()
+        .client_mut()
         .change(Scope::Suite, SelectionChange { mode: Some(ModeChoice::Dark), ..SelectionChange::themes(ThemePair::same(id("craft.graphite"))) });
     let mut frames = Frames::new();
     let app = RootEnv::new();
@@ -179,7 +179,7 @@ fn the_apps_own_choice_wins_over_the_suites() {
     assert_eq!((own.root.theme_id().as_str(), own.root.mode), ("craft.studio", ModeChoice::Light), "the app's own");
     assert_eq!(follow.client().accepted().suite.theme_dark, Some(id("craft.graphite")), "the suite's choice stays");
 
-    follow.client().change(Scope::Suite, SelectionChange::themes(ThemePair::same(id("craft.graphite"))));
+    follow.client_mut().change(Scope::Suite, SelectionChange::themes(ThemePair::same(id("craft.graphite"))));
     let back = frame(&mut frames, &mut follow, &app, &[]);
     assert_eq!((back.root.theme_id().as_str(), back.root.mode), ("craft.graphite", ModeChoice::Light), "all apps' theme again, the app's mode");
 }
