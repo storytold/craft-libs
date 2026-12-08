@@ -22,7 +22,7 @@ pub use predicate::{DropTest, RowTest, RowText};
 pub use row::{
     CellStatus, ChosenOption, CommandHighlight, HueTarget, LabelUnderline, LeadAlign, LeadColumn, ListRow, ListRowStyle, ProgressLayout, RowDragSpot,
     RowEvent, RowInk, RowLines, RowOutput, RowProgress, RowRun, RowStyleCx, StripeLook, ThumbAspect, ThumbPaint, ThumbPoints, ThumbRows, ThumbSize,
-    ThumbTarget, ThumbTargets, TrailingFace, TrailingPart, TreeIndent, TreeLeaves, label_color_label, tree_steps,
+    ThumbTarget, ThumbTargetLook, ThumbTargets, TrailingFace, TrailingPart, TreeIndent, TreeLeaves, label_color_label, tree_steps,
 };
 pub(crate) use row::{RowThumb, chip_column_width, chip_strip_width};
 pub use toggle::{ToggleCell, ToggleFace, ToggleState};
