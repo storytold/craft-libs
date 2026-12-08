@@ -1680,7 +1680,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             content > viewport - header_height
         };
         // The width the rows take for a bar's lane of `lane` points: the collection's width less the lane, so no row's
-        // highlight runs under it. Where the rows' own widths set the collection's width, the lane is beside them.
+        // highlight runs under it.
+        //
+        // Where the rows' own widths set the collection's width (a popup list, a tab strip), the lane is beside them
+        // and the collection is that much wider; where the collection takes the room's width, the lane comes out of
+        // the room. A content-sized collection takes the layer's floor at least, so a short list still fills the popup
+        // it shows in, less the bar's column.
         let from_rows = asked.is_some() || run.is_some();
         let content_sized = self.content_sized(comp);
         let rows_width_for = |lane: f32| {
@@ -1695,10 +1700,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             };
             (collection - lane).max(0.0)
         };
-        // The bar shows when the rows run past the view. The estimate is the rows' height at the width they take, so
-        // the measure pass and the layout pass agree on the lane; the layout is built again when the estimate decides
-        // otherwise, so a row is never laid out narrower than it was measured. The lane the last pass settled on is
-        // the one the estimate starts from: the rows are measured at the width it left them.
+        // The bar shows when the rows run past the view.
+        //
+        // The estimate is the rows' height at the width they take, so the measure pass and the layout pass agree on
+        // the lane: the rows are measured at the width the layout lays them out at, and a row is never laid out
+        // narrower than it was measured (the widest row of a font picker's sample would be ellipsised). The layout is
+        // built again when the estimate decides otherwise, which is what a change of the rows' height asks for.
+        //
+        // The lane the last pass settled on is the one the estimate starts from, because the rows were measured at the
+        // width it left them. Where the two widths disagree about the overflow the lane stays where it was, so it does
+        // not alternate between them from frame to frame.
         let start = self.lane.min(lane);
         let mut lane_used = start;
         let mut laid_out_at = plain;

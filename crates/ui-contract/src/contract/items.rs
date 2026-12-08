@@ -231,8 +231,17 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     previous: Option<Arc<C::ItemLayout>>,
     content: Vec2,
     room: Vec2,
-    /// The width of the scroll bar's lane: the column the bar takes beside the rows, so no row's highlight runs under
-    /// it. Zero while the collection does not scroll its rows, or while its rows fit the view.
+    /// The width of the scroll bar's lane: the column the bar takes beside the rows.
+    ///
+    /// A collection's scroll bar is docked. It keeps the lane's whole width at rest and under the pointer, and its
+    /// track is painted at rest, so a list that scrolls says so and the row's end edge does not move when the pointer
+    /// comes near it. The rows are laid out in the rest of the collection's width, so no row's highlight or text runs
+    /// under the bar, and the bar has a column of its own to be hit in.
+    ///
+    /// The lane is there only while the rows run past the viewport they show in: a collection whose rows fit keeps its
+    /// whole width and shows no empty gutter. Under right-to-left it sits at the left edge, at the start of the rows.
+    ///
+    /// Zero while the collection does not scroll its rows, or while its rows fit the view.
     lane: f32,
     /// One step of a tree's indent: the icon side at the collection's size, as its rows indent.
     indent_step: f32,
