@@ -12,11 +12,15 @@ changing their release assets or asking users to reinstall.
 - [`JobPhase`](../crates/update/src/protocol.rs) reports `Downloading`,
   `Reconnecting`, `Verifying`, `Waiting`, `Installing` and `Removing`.
   Downloads report byte counts, including the bytes retained while reconnecting.
+  A download total of `0` means the size is unknown.
   `PAUSED` is a separate job outcome that allows a download to resume. Success,
   cancellation and failure are also outcomes.
 - The app updater's [`Status::Ready`](../crates/update/src/updater.rs) means the
   update is waiting for the app to close. Windows then installs the update.
   Elsewhere the installed update takes effect on app restart.
+- The app self-updater calls [`prepare_update`](../crates/update/src/self_update.rs)
+  with a local `Stop` handle and discards its phase updates. The app view has no
+  pause or cancel controls, and preparation errors all enter its failure path.
 - Launcher guidance for an externally managed copy comes from
   [`managed_elsewhere(app, installed, false)`](../crates/update/src/install.rs)
   when it returns an update hint. It covers a detected system binary, an externally
@@ -30,8 +34,9 @@ changing their release assets or asking users to reinstall.
 ### What the shared view would add
 
 - Build the compact egui view alongside the shared updater UI in
-  [`crates/update`](../crates/update). Use the existing `App` descriptor and suite
-  theme tokens for the icon, title, fonts and controls. Fit the approved Windows
+  [`crates/update`](../crates/update). Use the `App` descriptor for the app name
+  and package identity, the Launcher catalog or app host for the icon, and suite
+  theme tokens for typography and controls. Fit the approved Windows
   layout at 400 × 150 logical pixels under ordinary settings, with room to grow for
   large text and longer translations. Follow host window conventions on Linux and macOS.
 - Give reported phases an accessible status label. Draw the square-ended bar
@@ -39,15 +44,20 @@ changing their release assets or asking users to reinstall.
   text alone where there is no measured progress, including Ready, Waiting,
   Verifying, externally managed copies and ended jobs. Preserve the installer's
   error and any available log path in Details.
-- Treat cancellation as a backend capability. Downloads can use the existing
-  pause or cancel controls. Offer cancellation during a queue wait or native
-  transaction where that route supports it. Keep observing the job until the
-  backend returns. Distinguish paused, cancelled, failed and successful jobs.
+- Treat cancellation as a backend capability. Downloads can use pause or cancel
+  controls where they are wired up. Offer cancellation during a queue wait or
+  native transaction where that route supports it. Keep observing the job until
+  the backend returns. Distinguish paused, cancelled, failed and successful jobs.
   A separate Windows restart result requires the backend to expose the MSI
   result. A separate DMG attach wait indicator or cancel control requires the
   backend to report that wait or support cancelling it, respectively. Closing
   the view leaves the installer running, and any rollback message requires
   backend confirmation.
+- In [`updater.rs`](../crates/update/src/updater.rs), share a per-job `Stop` handle
+  between the view and the worker and pass it to `prepare_update`. Forward its
+  `JobPhase` updates to the view so it can offer pause and cancel where the route
+  supports them. Report paused and cancelled results separately from failures,
+  and let the user resume a paused download.
 - Keep discovery, package selection, version checks, download verification and
   installation in `craft-update`. The view consumes job state. Apps that already share
   the updater use the same view and need no separate installer profile. Web builds
@@ -57,7 +67,7 @@ changing their release assets or asking users to reinstall.
 
 | Platform | Installation and update path | Progress in the shared view |
 | --- | --- | --- |
-| Windows | Use the existing MSI and `msiexec` path, including its permission prompt and transactional rollback. Follow [the Windows install policy](installation-policy.md) for scope and destination. Preserve the installed copy's context and custom location on upgrade. | Show download bytes and queue status in the shared view. Defer to the native MSI UI during the transaction. Standalone MSI UI authoring remains in [#157](https://github.com/storytold/craft-libs/pull/157). |
+| Windows | Use the existing MSI and `msiexec` path, including its permission prompt and transactional rollback. Follow [the Windows install policy](installation-policy.md) for scope and destination. Preserve the installed copy's context and custom location on upgrade. | Show download bytes and queue status in the shared view. Defer to the native MSI UI when it is shown. For quiet per-user self-updates, explain the handoff before exit. The helper runs the MSI after the app closes, so the in-app view cannot show live transaction progress. Standalone MSI UI authoring remains in [#157](https://github.com/storytold/craft-libs/pull/157). |
 | Linux | Route distro packages through the existing package-manager and polkit paths. Respect the source and scope of a Flatpak and leave externally managed packages to their owner. Keep the existing launcher-managed AppImage and sandbox tarball routes. | Use byte progress for launcher downloads. Use phase text for manager work and file staging unless the backend reports a real total. |
 | macOS | Keep the release DMG and signed app bundle. Retain read-only attach, bundle identity and signature checks, existing location and staged replacement. The signing and notarization requirements for release artifacts stay in the release pipeline. | Show download bytes, then the reported phase. Opening the image, checking the signature and copying use Installing, with Waiting available for the signature queue. Retain the OS permission and trust experience. |
 
@@ -84,10 +94,11 @@ network work. Use local diagnostic logs for the benchmark.
   Optimize repeated reads only after measuring them and preserving final digest checks.
 - **Linux:** retain the package manager's download cache, dependency resolution and
   per-manager write lock. For managed AppImages, measure the cost of the verified
-  download followed by a same-filesystem staging copy. Compare a supported reflink
-  for that copy against the current copy path before adopting it, with ordinary
-  copy as fallback. Keep executable permissions and the atomic rename. Test
-  interruption, cross-device paths and filesystems without reflinks.
+  download and the copy from cache to staging in the destination directory.
+  Compare a reflink against the current copy path when cache and staging share
+  a filesystem that supports it. Keep ordinary copy as the fallback, preserve
+  executable permissions and keep the atomic rename from staging to destination.
+  Test interruption, cross-device paths and filesystems without reflinks.
 - **macOS:** retain the disk-image attach lock and signature queue, which serialize
   conflicting work. Measure wait time separately from attach, signature checking
   and copy time. Tune download concurrency around the native queues only if
@@ -108,9 +119,10 @@ network work. Use local diagnostic logs for the benchmark.
    the previous working application and user data intact and that the correct
    version is detected after success.
 3. Adopt across apps through the normal shared dependency roll and a consumer
-   smoke test per supported route. Include an app with former package names or a
-   custom bundle ID to catch accidental identity changes. Keep performance work
-   separate and attach before/after measurements for each optimization.
+   smoke test per supported route. Verify phase updates, pause and resume, and
+   cancellation in the app self-updater. Include an app with former package names
+   or a custom bundle ID to catch accidental identity changes. Keep performance
+   work separate and attach before/after measurements for each optimization.
 
 Windows prototype evidence in Sandbox includes a clean per-user install of FigCraft
 0.18.1, repair of a missing executable and uninstall, plus a clean FilmCraft install
@@ -121,8 +133,10 @@ FigCraft installed from the unrenamed release MSI kept the same machine scope,
 install path and executable hash. Removal then passed. Renamed source packages
 and elevation from a standard account still need coverage.
 
-Local Windows x64 candidates were built for 18 Craft Apps and the Launcher. All
-19 passed preflight verification of the embedded release package. Runtime
-qualification remains app-specific. Synthetic MSI cases covered upgrade,
+The local Windows x64 prototype reported successful preflight verification of the
+embedded release package for 18 app candidates and the Launcher. Its build matrix
+included AniCraft, Craft Anything, MaterialCraft, TextureCraft and ArtCraft, beyond
+the suite in the [Windows installation policy inventory](windows-installation-adoption.md).
+Runtime qualification remains app-specific. Synthetic MSI cases covered upgrade,
 cancellation and rollback, removal and busy files. Linux and macOS runtime and
 benchmark results are pending.
