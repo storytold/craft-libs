@@ -3,13 +3,16 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_ui::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, Sizing, TooltipSpec};
-use craft_ui::layout_components::{Row, Stack};
+use craft_behavior::{Metrics, Proposal, Sense};
+use craft_ui::contract::{
+    Bind, Common, Component, Cx, Entry, MeasureCx, NoValue, Outcome, PaintUi, Props as _, Role, Sizing, TooltipSpec, WordSetCx as _,
+};
 use craft_ui::pickers::{Select, SelectLook};
-use craft_ui::runtime::env::{Env, Label};
-use egui::{Response, Ui};
+use craft_ui::runtime::env::Label;
+use craft_ui::style::{ComponentStyle, StyleCx};
+use egui::{Rect, Response, Vec2};
 
-use super::rows::{BlendRowsWords, LayerPropertyEdit, percent_input};
+use super::rows::{BlendRowsWords, LayerPropertyEdit, percent_events, percent_number};
 
 craft_ui::words! {
     /// The words of the blend pair.
@@ -34,28 +37,46 @@ pub enum BlendArrangement {
     Inline,
 }
 
-/// A quiet blend-mode select and an opacity percent field, stacked or inline: the blend cell of a row. Its edits reuse
+/// The style of the pair: no look of its own, the select and the field are children; the gap between them is a body
+/// row's.
+#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub struct BlendPairStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    gap: f32,
+}
+
+/// A quiet blend-mode select and an opacity percent field, stacked or inline: the blend cell of a row, and a leaf a
+/// row hosts ([`LayersPanel::trailing`](super::panel::LayersPanel::trailing)). Its edits reuse
 /// [`LayerPropertyEdit::Blend`] and [`LayerPropertyEdit::Opacity`].
 ///
 /// - **Select**: [`SelectLook::Quiet`], taking the width the field leaves. It proposes nothing on hover: a pick, an
 ///   arrow key or a wheel notch is a `Set`.
 /// - **Opacity**: the 0 to 100 % field [`BlendRows`](super::rows::BlendRows) uses, with its pop-up slider, without a
 ///   visible caption; its name says what it belongs to.
+/// - **Modes**: the pair owns its entries, built each pass in the language shown (`tr(mode.label())`).
 /// - **Names**: with [`name`](Self::name), "Blend Mode of {owner}" and "Opacity of {owner}"; else "Blend Mode" and
 ///   "Opacity".
 /// - **Off**: both controls disabled, the off word their reason.
-#[must_use = "show the pair with `show`"]
-#[derive(craft_ui::contract::Pattern)]
-pub struct BlendPair<'a> {
-    modes: &'a [Entry<String>],
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+#[component]
+pub struct BlendPair {
+    #[common]
+    common: Common,
+    modes: Vec<Entry<String>>,
     mode: String,
     opacity: f64,
     arrangement: BlendArrangement,
     off: bool,
     owner: Option<String>,
+    /// The sizes the select and the field measured, which `paint` places them by.
+    sizes: [Vec2; 2],
+    /// The edits the two controls reported in this pass.
+    events: Vec<LayerPropertyEdit>,
 }
 
-/// What [`BlendPair::show`] returns.
+/// What a [`BlendPair`] returns.
 #[derive(Debug)]
 #[non_exhaustive]
 #[must_use = "the host applies the edits"]
@@ -74,58 +95,128 @@ impl Outcome for BlendPairOutput {
     }
 }
 
-impl<'a> BlendPair<'a> {
+impl BlendPair {
     /// A pair offering `modes`, showing `mode` and `opacity` (0 to 100).
-    pub fn new(modes: &'a [Entry<String>], mode: &str, opacity: f64) -> Self {
-        Self { modes, mode: mode.to_owned(), opacity, arrangement: BlendArrangement::default(), off: false, owner: None }
+    pub fn new(modes: Vec<Entry<String>>, mode: &str, opacity: f64) -> Self {
+        BlendPair {
+            common: Common::new(),
+            modes,
+            mode: mode.to_owned(),
+            opacity,
+            arrangement: BlendArrangement::default(),
+            off: false,
+            owner: None,
+            sizes: [Vec2::ZERO; 2],
+            events: Vec::new(),
+        }
+        .sizing(Sizing::FillWidth)
     }
 
     /// Sets how the two controls sit; stacked by default.
+    #[must_use]
     pub fn arrangement(mut self, a: BlendArrangement) -> Self {
         self.arrangement = a;
         self
     }
 
     /// Shows the pair as off: both controls disabled with the off word.
+    #[must_use]
     pub fn off(mut self) -> Self {
         self.off = true;
         self
     }
 
     /// Names the controls after `owner`, what the pair belongs to.
+    #[must_use]
     pub fn name(mut self, owner: &str) -> Self {
         self.owner = Some(owner.to_owned());
         self
     }
 
-    /// Draws the pair over the available width.
-    pub fn show(self, ui: &mut Ui) -> BlendPairOutput {
-        let Self { modes, mode, opacity, arrangement, off, owner } = self;
-        let words = Env::of(ui).words::<BlendPairWords>();
-        let plain = Env::of(ui).words::<BlendRowsWords>();
-        let (blend_name, opacity_name): (Label, Label) = match owner.as_deref() {
+    /// The names of the select and the field, and the reason both give while off.
+    fn names(&self, words: &BlendPairWords, plain: &BlendRowsWords) -> (Label, Label, Label) {
+        let (blend, opacity): (Label, Label) = match self.owner.as_deref() {
             Some(owner) => (words.blend_mode_of.fill(&[("owner", owner)]).into(), words.opacity_of.fill(&[("owner", owner)]).into()),
             None => (plain.blend_mode.clone(), plain.opacity.clone()),
         };
-        let reason = words.off.clone();
-        let enabled = !off;
+        (blend, opacity, words.off.clone())
+    }
 
-        let mut events = Vec::new();
-        // The select takes the room the field leaves, as in `BlendRows`, in either arrangement.
-        let mut controls = |ui: &mut Ui| {
-            let picked = Select::new(blend_name.clone(), Bind::given(mode.clone()), modes)
-                .look(SelectLook::Quiet)
-                .sizing(Sizing::FillWidth)
-                .enabled(enabled)
-                .tooltip(TooltipSpec::new(blend_name.clone()).disabled_text(reason.clone()))
-                .show(ui);
-            events.extend(picked.events.into_iter().map(LayerPropertyEdit::Blend));
-            events.extend(percent_input(ui, &opacity_name, opacity, enabled, &reason).into_iter().map(LayerPropertyEdit::Opacity));
+    fn select<'s>(&'s self, name: &Label, reason: &Label) -> Select<'s, String> {
+        Select::new(name.clone(), Bind::given(self.mode.clone()), &self.modes)
+            .look(SelectLook::Quiet)
+            .sizing(Sizing::FillWidth)
+            .enabled(!self.off)
+            .tooltip(TooltipSpec::new(name.clone()).disabled_text(reason.clone()))
+    }
+}
+
+impl Component for BlendPair {
+    const ROLE: Role = Role::GROUP;
+    const PARTS: bool = false;
+    const STOPS: bool = false;
+    type Style = BlendPairStyle;
+    type Output = BlendPairOutput;
+
+    fn style(cx: &StyleCx<'_>, _: BlendPairStyleKey) -> BlendPairStyle {
+        BlendPairStyle { metrics: Metrics::new(), gap: cx.tokens.space.gap.row }
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    /// Stacked, the select over the field; inline, the field's own width after the select. Either fills the width
+    /// offered.
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let (blend, opacity, reason) = self.names(&cx.words::<BlendPairWords>(), &cx.words::<BlendRowsWords>());
+        let field = cx.child("opacity", &mut percent_number(&opacity, self.opacity, !self.off, &reason), Proposal::Ideal);
+        let gap = cx.style.gap;
+        let select = {
+            let mut select = self.select(&blend, &reason);
+            let room = match (self.arrangement, cx.room.filter(|room| room.is_finite())) {
+                (BlendArrangement::Inline, Some(room)) => Proposal::Width((room - field.x - gap).max(0.0)),
+                (BlendArrangement::Stacked, Some(room)) => Proposal::Width(room),
+                (_, None) => Proposal::Ideal,
+            };
+            cx.child("mode", &mut select, room)
         };
-        let response = match arrangement {
-            BlendArrangement::Stacked => Stack::new().fill_width().show(ui, |ui, _| controls(ui)).output,
-            BlendArrangement::Inline => Row::new().fill_width().show(ui, |ui, _| controls(ui)).output,
+        self.sizes = [select, field];
+        let natural = match self.arrangement {
+            BlendArrangement::Stacked => Vec2::new(select.x.max(field.x), select.y + gap + field.y),
+            BlendArrangement::Inline => Vec2::new(select.x + gap + field.x, select.y.max(field.y)),
         };
-        BlendPairOutput { response, events }
+        Vec2::new(cx.room.filter(|room| room.is_finite()).unwrap_or(natural.x).max(field.x), natural.y)
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let (blend, opacity, reason) = self.names(&cx.words::<BlendPairWords>(), &cx.words::<BlendRowsWords>());
+        let rect = cx.rect;
+        let rtl = cx.env.direction().is_rtl();
+        let gap = cx.style.gap;
+        let [select, field] = self.sizes;
+        let field_width = field.x.min(rect.width());
+        let (mode_at, field_at) = match self.arrangement {
+            BlendArrangement::Stacked => {
+                let top = Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + select.y));
+                let x = if rtl { rect.max.x - field_width } else { rect.min.x };
+                (top, Rect::from_min_size(egui::pos2(x, top.max.y + gap), Vec2::new(field_width, field.y)))
+            }
+            BlendArrangement::Inline => {
+                let rest = (rect.width() - field_width - gap).max(0.0);
+                let (mode_x, field_x) = if rtl { (rect.max.x - rest, rect.min.x) } else { (rect.min.x, rect.max.x - field_width) };
+                let centred =
+                    |x: f32, width: f32, height: f32| Rect::from_min_size(egui::pos2(x, rect.center().y - height / 2.0), Vec2::new(width, height));
+                (centred(mode_x, rest, select.y), centred(field_x, field_width, field.y))
+            }
+        };
+        let picked = ui.child("mode", mode_at, self.select(&blend, &reason));
+        self.events.extend(picked.events.into_iter().map(LayerPropertyEdit::Blend));
+        let typed = ui.child("opacity", field_at, percent_number(&opacity, self.opacity, !self.off, &reason));
+        self.events.extend(percent_events(typed.edit.events, self.opacity).into_iter().map(LayerPropertyEdit::Opacity));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> BlendPairOutput {
+        BlendPairOutput { response: cx.response.clone(), events: self.events }
     }
 }

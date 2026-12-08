@@ -4,6 +4,7 @@ use craft_layers::ui::blend_pair::{BlendArrangement, BlendPair, BlendPairWords};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::rows::LayerPropertyEdit;
 use craft_layers::ui::tree::LayerTree as _;
+use craft_ui::contract::Show as _;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, vec2};
 use std::cell::{Cell, RefCell};
@@ -30,7 +31,7 @@ fn both_arrangements_keep_the_mode_and_the_opacity_apart_inside_the_cell() {
             move |ui| {
                 ui.set_width(CELL);
                 cell.set(ui.max_rect());
-                let out = BlendPair::new(&modes, "normal", opacity.get()).arrangement(arrangement).name(OWNER).show(ui);
+                let out = BlendPair::new(modes.clone(), "normal", opacity.get()).arrangement(arrangement).name(OWNER).show(ui);
                 for event in &out.events {
                     if let LayerPropertyEdit::Opacity(edit) = event
                         && let Some(value) = edit.value()

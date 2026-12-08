@@ -4,6 +4,7 @@ use super::{BlendArrangement, BlendPair};
 use crate::ui::mock::FakeLayers;
 use crate::ui::rows::LayerPropertyEdit;
 use crate::ui::tree::LayerTree as _;
+use craft_ui::contract::Show as _;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
@@ -17,7 +18,7 @@ const OWNER: &str = "Layer 1";
 fn show(ui: &mut Ui, data: &mut StoryData, arrangement: BlendArrangement, off: bool) -> StoryOutput {
     let modes = FakeLayers::sample().blend_modes(false, "normal");
     let (mode, opacity) = data.value("pair", (String::from("multiply"), OPACITY));
-    let mut pair = BlendPair::new(&modes, mode.as_str(), *opacity).arrangement(arrangement).name(OWNER);
+    let mut pair = BlendPair::new(modes, mode.as_str(), *opacity).arrangement(arrangement).name(OWNER);
     if off {
         pair = pair.off();
     }
@@ -40,17 +41,17 @@ fn show(ui: &mut Ui, data: &mut StoryData, arrangement: BlendArrangement, off: b
     out.into()
 }
 
-#[story(BlendPair<'static>, covers = [Default], drive = Drive::Never, group = "Arrangements", title = "Stacked")]
+#[story(BlendPair, covers = [Default], drive = Drive::Never, group = "Arrangements", title = "Stacked")]
 fn blend_pair_stacked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show(ui, data, BlendArrangement::Stacked, false)
 }
 
-#[story(BlendPair<'static>, covers = [], drive = Drive::Never, group = "Arrangements", title = "Inline")]
+#[story(BlendPair, covers = [], drive = Drive::Never, group = "Arrangements", title = "Inline")]
 fn blend_pair_inline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show(ui, data, BlendArrangement::Inline, false)
 }
 
-#[story(BlendPair<'static>, covers = [], drive = Drive::Never, group = "Arrangements", title = "Off")]
+#[story(BlendPair, covers = [], drive = Drive::Never, group = "Arrangements", title = "Off")]
 fn blend_pair_off(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show(ui, data, BlendArrangement::Stacked, true)
 }
