@@ -337,8 +337,8 @@ impl KeptXml {
 /// How deep [`story_fingerprint`] follows stories in stories (text boxes in text boxes, notes).
 const MAX_STORY_DEPTH: usize = 8;
 
-/// What story `id` (a text box's or a shape's text) is: its blocks, and the stories and notes
-/// they hold in turn.
+/// What story `id` (a text box's or a shape's text) is: its text body properties, blocks and the
+/// stories and notes those blocks hold in turn.
 pub fn story_fingerprint(doc: &crate::Document, id: u32) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut todo = vec![(id, 0usize)];
@@ -347,17 +347,17 @@ pub fn story_fingerprint(doc: &crate::Document, id: u32) -> u64 {
         if !seen.insert(id) {
             continue;
         }
-        let blocks = doc.parts.get(&id).map(|p| &p.blocks);
-        match serde_json::to_vec(&(id, blocks)) {
+        let part = doc.parts.get(&id);
+        match serde_json::to_vec(&(id, part)) {
             Ok(v) => v.hash(&mut h),
             Err(_) => u64::MAX.hash(&mut h),
         }
         if depth >= MAX_STORY_DEPTH {
             continue;
         }
-        let Some(blocks) = blocks else { continue };
+        let Some(part) = part else { continue };
         let mut held = Vec::new();
-        paras(blocks, 0, &mut held);
+        paras(&part.blocks, 0, &mut held);
         for p in held {
             for o in &p.objects {
                 todo.extend(o.text_boxes().into_iter().map(|s| (s, depth + 1)));

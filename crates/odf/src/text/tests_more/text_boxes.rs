@@ -433,3 +433,48 @@ fn a_frames_drawn_stroke_is_its_line_when_it_has_no_border() {
     assert_eq!(line(&open_with(&format!(r#"{stroke} fo:border="none""#))), None);
     assert_eq!(line(&open_with("")), None);
 }
+
+#[test]
+fn a_rotated_growing_linked_frame_stays_with_its_outline() {
+    let mut d = linked(
+        r#"<draw:g><draw:rect svg:width="1in" svg:height="1in"/><draw:frame draw:name="A" svg:x="18pt" svg:y="24pt" svg:width="1in" svg:height="0.5in"><draw:text-box draw:chain-next-name="B"><text:p>Overflow</text:p></draw:text-box></draw:frame></draw:g><draw:frame draw:name="B"><draw:text-box/></draw:frame>"#,
+    );
+    let mut head = None;
+    d.objects_mut(&|o| matches!(o, InlineObject::Group { .. }), &mut |o| {
+        let InlineObject::Group { children, .. } = o else { return };
+        let InlineObject::Shape { kind, float, story, .. } = &mut children[1].obj else { panic!("missing text frame") };
+        *kind = ShapeKind::Snip1Rect;
+        float.rot = 30.0;
+        head = *story;
+    });
+    d.parts.get_mut(&head.unwrap()).unwrap().body.auto_fit = true;
+    for _ in 0..2 {
+        d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+        let InlineObject::Group { children, .. } = &d.body[0].as_para().unwrap().objects[0] else { panic!("missing group") };
+        assert_eq!(children.len(), 2, "the outline and its text must reopen as one member");
+        let member = &children[1];
+        let InlineObject::Shape { kind: ShapeKind::Freeform, float, story: Some(id), .. } = &member.obj else { panic!("missing clipped text frame") };
+        assert!((member.x - 18.0).abs() < 0.01 && (member.y - 24.0).abs() < 0.01);
+        assert!((float.rot - 30.0).abs() < 0.01);
+        assert!(d.parts[id].body.auto_fit && d.parts[id].body.next.is_some());
+        assert_eq!(d.parts[id].blocks[0].as_para().unwrap().text, "Overflow");
+    }
+}
+
+#[test]
+fn an_inline_text_box_uses_its_effective_height_for_baseline_alignment() {
+    let baseline = |frame_height: &str, box_height: &str| {
+        let content = format!(
+            r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles>
+            <style:style style:name="middle" style:family="graphic"><style:graphic-properties style:vertical-rel="baseline" style:vertical-pos="middle"/></style:style>
+            </office:automatic-styles><office:body><office:text><text:p><draw:frame draw:style-name="middle" text:anchor-type="as-char" svg:width="1in" {frame_height}>
+            <draw:text-box {box_height}/></draw:frame></text:p></office:text></office:body></office:document-content>"#
+        );
+        let d = import(&package(&content, None)).unwrap();
+        d.body[0].as_para().unwrap().props_of_char(0).position.unwrap_or_default()
+    };
+    let fixed = baseline(r#"svg:height="36pt""#, "");
+    assert!(fixed < 0.0);
+    assert_eq!(baseline("", r#"fo:min-height="36pt""#), fixed);
+    assert_eq!(baseline(r#"svg:height="36pt""#, r#"fo:min-height="12pt""#), fixed);
+}

@@ -102,3 +102,25 @@ fn unknown_writing_modes_run_across() {
     );
     assert_eq!(cell_directions(&d), [TextDirection::Horizontal]);
 }
+
+#[test]
+fn horizontal_shape_text_overrides_a_retained_vertical_graphic_default() {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:default-style style:family="graphic"><style:graphic-properties style:writing-mode="tb-rl"/></style:default-style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:body><office:text><text:p><draw:rect svg:width="1in" svg:height="1in"><text:p>Across</text:p></draw:rect></text:p></office:text></office:body></office:document-content>"#
+    );
+    let mut doc = import(&package(&content, Some(&styles))).unwrap();
+    let story = |d: &Document| {
+        let InlineObject::Shape { story: Some(id), .. } = &d.body[0].as_para().unwrap().objects[0] else { panic!("missing text shape") };
+        *id
+    };
+    let id = story(&doc);
+    assert_eq!(doc.parts[&id].body.vert, TextVert::Vert);
+    doc.parts.get_mut(&id).unwrap().body.vert = TextVert::Horz;
+    let saved = export(&doc).unwrap();
+    assert!(crate::text::tests::styles_of(&saved).contains(r#"style:writing-mode="tb-rl""#));
+    let reopened = import(&saved).unwrap();
+    assert_eq!(reopened.parts[&story(&reopened)].body.vert, TextVert::Horz);
+}

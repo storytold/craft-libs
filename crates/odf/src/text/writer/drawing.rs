@@ -32,7 +32,8 @@ fn writing_mode(vert: craft_wordmodel::props::TextVert) -> &'static str {
         craft_wordmodel::props::TextVert::Vert => " style:writing-mode=\"tb-rl\"",
         craft_wordmodel::props::TextVert::Vert270 => " loext:writing-mode=\"bt-lr\"",
         craft_wordmodel::props::TextVert::VertLeftToRight => " style:writing-mode=\"tb-lr\"",
-        _ => "",
+        craft_wordmodel::props::TextVert::Horz => " style:writing-mode=\"lr-tb\"",
+        craft_wordmodel::props::TextVert::Stacked => "",
     }
 }
 

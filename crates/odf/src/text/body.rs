@@ -18,7 +18,7 @@ mod notes;
 mod tables;
 mod tracked;
 
-use drawing::{LinkedOutline, OpenGroup, read_formula};
+use drawing::{FramePlacement, LinkedOutline, OpenGroup, read_formula};
 use indexes::{OpenIndex, is_index};
 use notes::{OpenField, OpenNote, balance_comments};
 use tables::TableB;
@@ -172,7 +172,7 @@ pub(super) struct Body<'a> {
     /// The text field being read.
     field: Option<OpenField>,
     /// Where the frame being read floats.
-    frame_float: Option<craft_wordmodel::para::Float>,
+    frame_placement: Option<FramePlacement>,
     /// The content of the text box in the frame being read.
     frame_box: Option<Vec<FBlock>>,
     /// The look of the frame being read, should it hold a text box.
@@ -304,7 +304,7 @@ impl<'a> Body<'a> {
             active_ins: Vec::new(),
             active_fmt: Vec::new(),
             field: None,
-            frame_float: None,
+            frame_placement: None,
             frame_box: None,
             frame_look: model::BoxLook::default(),
             frame_clip: None,
@@ -745,7 +745,7 @@ impl<'a> Body<'a> {
             }
             Ev::Start(q, a) => {
                 if self.depth < MAX_XML_DEPTH {
-                    self.start(&q, &a);
+                    self.start(&q, a);
                 } else {
                     self.depth += 1;
                 }
@@ -1184,7 +1184,8 @@ impl Body<'_> {
         }
     }
 
-    fn start(&mut self, q: &str, a: &Attrs) {
+    fn start(&mut self, q: &str, attrs: Attrs) {
+        let a = &attrs;
         self.depth += 1;
         if q == "office:text" {
             self.in_text = true;
@@ -1369,12 +1370,11 @@ impl Body<'_> {
                 self.frame = Some((w, h, None, String::new(), None, None, None));
                 self.frame_unread = None;
                 let g = get(a, "draw:style-name").map(|s| self.styles.graphic(s)).unwrap_or_default();
-                self.frame_float = Some(super::frames::place(a, w.unwrap_or(0.0), h.unwrap_or(0.0), &g, self.text_size()));
-                self.member_start(a, w.unwrap_or(0.0), h.unwrap_or(0.0), None);
                 // Without a height, a text box in it grows to its text (`fo:min-height` below).
                 self.frame_look = g.look(h.is_none(), &self.styles.defs);
                 self.frame_name = get(a, "draw:name").map(|n| n.chars().take(256).collect());
                 self.frame_clip = g.clip;
+                self.frame_placement = Some(FramePlacement::Frame { attrs, graphic: Box::new(g), contour: None });
             }
             "image" | "object" | "object-ole" | "desc" | "title" | "contour-polygon" => self.frame_part(q, a),
             // A columned section (ODF 1.3 §5.4) is a continuous section with its columns.
@@ -1558,8 +1558,8 @@ impl Body<'_> {
             "desc" | "title" if self.frame.is_some() => self.in_desc = true,
             // The outline a frame's tight or through wrapping follows.
             "contour-polygon" if self.frame.is_some() => {
-                if let Some(f) = &mut self.frame_float {
-                    f.wrap_polygon = super::frames::contour_polygon(a);
+                if let Some(FramePlacement::Frame { contour, .. }) = &mut self.frame_placement {
+                    *contour = super::frames::contour_polygon(a);
                 }
             }
             _ => {}
