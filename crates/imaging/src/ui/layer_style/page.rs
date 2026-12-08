@@ -224,16 +224,40 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 .flatten();
             if let Some((dial, number)) = edits {
                 // A wrapped value stands for the stored one: an edit's value before (and a cancel's) is the stored
-                // style, so undo puts back 200, not −160.
+                // style, so undo puts back 200, not −160. A drag runs over several passes and the host applies its
+                // previews, so the wrapped value and the stored angle it stood for when the gesture began are kept
+                // until it ends.
+                let number = number.map(|v| v.unwrap_or(value));
+                let origin_id = ui.make_persistent_id(("layer-style-angle-origin", key));
+                let shown_now = (value != raw).then_some((value, raw));
+                let began = dial.events.began() || number.events.began();
+                let running = dial.events.iter().chain(number.events.iter()).any(|event| event.id().is_some());
+                let origin = match ui.data(|data| data.get_temp::<(f64, f64)>(origin_id)) {
+                    Some(kept) if running && !began => Some(kept),
+                    _ => shown_now,
+                };
                 let angle_edit = |edit: &EditResponse<f64>| -> EditEvents<LayerStyle> {
                     edit.events.clone().map(|v| {
-                        let stored = value != raw && v == value;
-                        let after = if stored { None } else { apply_op(&param(StyleValue::Number(v)), input.style) };
+                        let after = match origin.filter(|(shown, _)| *shown == v) {
+                            // The style still holds the stored angle (the gesture's first pass).
+                            Some((_, stored)) if stored == raw => None,
+                            Some((_, stored)) => apply_op(&param(StyleValue::Number(stored)), input.style),
+                            None => apply_op(&param(StyleValue::Number(v)), input.style),
+                        };
                         after.unwrap_or_else(|| input.style.clone())
                     })
                 };
                 push_edit(&mut out.edit, angle_edit(&dial));
-                push_edit(&mut out.edit, angle_edit(&number.map(|v| v.unwrap_or(value))));
+                push_edit(&mut out.edit, angle_edit(&number));
+                let ended = dial.events.ended().is_some() || number.events.ended().is_some();
+                // A pass of the gesture can carry no event (the pointer held still): the origin stays until it ends.
+                ui.data_mut(|data| match origin.filter(|_| began && !ended) {
+                    Some(origin) => {
+                        data.insert_temp(origin_id, origin);
+                    }
+                    None if began || ended => data.remove::<(f64, f64)>(origin_id),
+                    None => {}
+                });
             }
         }
         FieldKind::Color => {
