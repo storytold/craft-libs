@@ -202,27 +202,27 @@ pub(crate) type Shown = Arc<dyn Any + Send + Sync>;
 /// showed, and a different one at the next pass was set outside the run.
 #[derive(Clone, Copy)]
 pub(crate) struct ValueOps {
-    /// Ends the run when the value is not the one the run last showed.
-    resync: fn(&mut TextState, Option<&Shown>),
+    /// Ends the run when the value is not the one the run last showed, and returns whether it was not.
+    resync: fn(&mut TextState, Option<&Shown>) -> bool,
 }
 
 impl ValueOps {
     fn of<V: Clone + PartialEq + Send + Sync + 'static>() -> ValueOps {
         ValueOps {
             resync: |state, shown| {
-                let (Some(seen), Some(shown)) = (state.seen.as_ref(), shown) else { return };
+                let (Some(seen), Some(shown)) = (state.seen.as_ref(), shown) else { return false };
                 if Arc::ptr_eq(seen, shown) {
-                    return;
+                    return false;
                 }
-                if let (Some(seen), Some(shown)) = (seen.downcast_ref::<V>(), shown.downcast_ref::<V>())
-                    && seen != shown
-                {
+                let changed = matches!((seen.downcast_ref::<V>(), shown.downcast_ref::<V>()), (Some(seen), Some(shown)) if seen != shown);
+                if changed {
                     state.draft = None;
                     state.start = None;
                     state.normalised = None;
                     state.dirty = false;
                     state.invalid = false;
                 }
+                changed
             },
         }
     }
@@ -1073,7 +1073,12 @@ pub(crate) fn run<C: Component>(
     let resolve = *resolve;
     let part = &decl.part;
     let (memory, mut state) = take_state(cx.core, part);
-    (decl.values.resync)(&mut state, shown_copy(cx).as_ref());
+    // A value set outside the run (a step, the app's Undo, another control) ends the run, and the field's undo history
+    // goes with it: undoing there would put back text the app has replaced, as a new edit. The history starts again at
+    // the new text, so an edit in this pass is still the field's to undo.
+    if (decl.values.resync)(&mut state, shown_copy(cx).as_ref()) {
+        adapter::clear_history(&cx.core.ctx, adapter::text_id(cx.core.id, part.key), &mut state);
+    }
     if state.start.is_none() {
         state.access_start = state.access_edits.clone();
     }
@@ -1083,6 +1088,15 @@ pub(crate) fn run<C: Component>(
         drive_completions(cx, &mut pass.state);
     }
     let resolved = resolve(&mut pass.state, cx.value(), pass.text.commit_now, pass.keeps_escape);
+    // Enter hands the typed value to the app, and the app's Undo takes it back. The typing that led to it leaves the
+    // field's own history, so Undo and Redo pressed while the field keeps the focus go on to the app's commands
+    // instead of putting an earlier draft back into the field. A commit on a focus loss keeps the history: a menu
+    // that took the focus for a moment gives it back to the field, and its Undo still takes back the typing there.
+    // The history starts again at the committed text in the next pass, so an edit made after Enter is the field's to
+    // undo.
+    if resolved.end.submitted && resolved.outcome.committed.is_some() {
+        adapter::clear_history(&cx.core.ctx, pass.text.widget, &mut pass.state);
+    }
     let done = after_resolve(cx.core, part, pass, resolved.end);
     let mut outcome = resolved.outcome;
     outcome.origin = done.origin;

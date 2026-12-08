@@ -218,7 +218,7 @@ fn set_opacity(ctx: &Context, viewport: ViewportId, opacity: f32) -> bool {
 /// The OS window of `viewport`, found once its window exists: by its title among the thread's windows, when exactly
 /// one starts at the reported client origin. A failed search repeats every `SEARCH_EVERY` passes. The root window's is
 /// set by [`route_root`].
-fn native_of(ctx: &Context, viewport: ViewportId) -> Option<NativeWindow> {
+pub(super) fn native_of(ctx: &Context, viewport: ViewportId) -> Option<NativeWindow> {
     let pass = pass::pass_nr(ctx, viewport);
     let (known, title, searched, facts) =
         PerViewport::<Record>::with(ctx, viewport, |record| (record.native.clone(), record.title.clone(), record.searched, record.facts));
