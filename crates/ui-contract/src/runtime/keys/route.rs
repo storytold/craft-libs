@@ -1297,8 +1297,8 @@ fn route_access(
         ActionKind::Focus if node.focusable && !stopless => {}
         ActionKind::Expand | ActionKind::Collapse if node.expanded.is_some() => {
             if node.expanded == Some(matches!(request.kind(), ActionKind::Collapse)) {
-                // A sub-node with no stop of its own (a chevron, a collection member) names its part: the component decides what it opens.
-                if stopless {
+                // A sub-node with no stop of its own (a chevron) names its part: the component decides what it opens.
+                if node.part.is_some() && !node.focusable {
                     push(routed, owner, Intent::Access(request.request(node.part)), false);
                     return;
                 }
@@ -1322,7 +1322,7 @@ fn route_access(
             Some(rec) => route_activate(ctx, &rec, routed, activated),
             None => push(routed, owner, Intent::Activate, false),
         },
-        ActionKind::Increment | ActionKind::Decrement if node.part.is_some() && (node.numeric || stopless) => {
+        ActionKind::Increment | ActionKind::Decrement if node.part.is_some() && (node.numeric || !node.focusable) => {
             push(routed, owner, Intent::Access(request.request(node.part)), false);
             if let Some(part) = node.part.filter(|_| node.numeric && node.focusable) {
                 routed.entry(owner).or_default().numeric_parts.push(part);
