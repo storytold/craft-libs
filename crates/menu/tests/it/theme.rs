@@ -2,9 +2,9 @@
 //! apps, and a pick changes only that app.
 
 use craft_menu::{Node, ThemeChoice, ThemeLabels, ThemeMenu};
-use craft_theme::{AppDefaults, AppId, ComponentSet, ModeChoice, Size, ThemeId, ThemePair};
+use craft_theme::{AppDefaults, AppId, ComponentSet, ModeChoice, Size, ThemeId, ThemePair, Variants};
 use craft_theme_store::testing::SAMPLE_THEME_JSON;
-use craft_theme_store::{Op, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft_theme_store::{Op, SelectionChange, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::shell::SuiteFollow;
 use craft_ui::testing::trial;
 use std::path::Path;
@@ -23,17 +23,100 @@ fn follow(dir: &Path, app: &str) -> SuiteFollow {
     follow
 }
 
-/// The theme rows: (theme, dark, checked).
+/// The theme rows of the menu, favourites and both slot submenus: (choice, checked).
 fn rows(follow: &SuiteFollow) -> Vec<(ThemeChoice, Option<bool>)> {
-    ThemeMenu::of(&follow.themes(), follow.selection())
-        .items(&ThemeLabels::default())
-        .into_iter()
-        .filter_map(|node| match node {
-            Node::Item(item) => Some((ThemeChoice::from_command(&item.command)?, item.kind.checked())),
+    fn walk(nodes: Vec<Node>, out: &mut Vec<(ThemeChoice, Option<bool>)>) {
+        for node in nodes {
+            match node {
+                Node::Item(item) => out.extend(ThemeChoice::from_command(&item.command).map(|c| (c, item.kind.checked()))),
+                Node::Submenu { children, .. } => walk(children, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(ThemeMenu::of(&follow.themes(), follow.selection()).items(&ThemeLabels::default()), &mut out);
+    out.retain(|(choice, _)| matches!(choice, ThemeChoice::Theme { .. }));
+    out
+}
+
+fn submenu(nodes: &[Node], title: &str) -> Vec<Node> {
+    nodes
+        .iter()
+        .find_map(|node| match node {
+            Node::Submenu { label, children, .. } if label == title => Some(children.clone()),
             _ => None,
         })
-        .filter(|(choice, _)| matches!(choice, ThemeChoice::Theme { .. }))
-        .collect()
+        .unwrap_or_else(|| panic!("no {title} submenu"))
+}
+
+fn follow_in_mode(dir: &Path, mode: ModeChoice) -> SuiteFollow {
+    let mut follow = follow(dir, "photocraft");
+    follow.choose(SelectionChange::mode(mode));
+    follow.sync();
+    follow
+}
+
+/// Light Theme and Dark Theme list Built-in then Installed, and the ticked row is the slot's theme.
+#[trial]
+fn the_slot_submenus_list_built_in_then_installed_and_tick_the_slot() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let mut themecraft = Store::open(&SuiteDir::at(dir.path()), StoreOptions::new("themecraft"));
+    let shown = themecraft.import(SAMPLE_THEME_JSON.as_bytes(), false).expect("imported").record.theme.id;
+    themecraft.show_in_apps(&shown, true).expect("shown in apps");
+    let mut follow = follow(dir.path(), "photocraft");
+    follow.client().watch().request(Op::Rescan);
+    follow.choose(SelectionChange::theme_dark(shown.clone()));
+    follow.sync();
+    let items = ThemeMenu::of(&follow.themes(), follow.selection()).items(&ThemeLabels::default());
+    for (title, slot) in [("Light Theme", &follow.selection().theme.light), ("Dark Theme", &follow.selection().theme.dark)] {
+        let children = submenu(&items, title);
+        let headings: Vec<_> = children.iter().filter_map(|n| if let Node::Heading(h) = n { Some(h.as_str()) } else { None }).collect();
+        assert_eq!(headings, ["Built-in", "Installed"], "{title}");
+        let ticked: Vec<_> = children
+            .iter()
+            .filter_map(|n| if let Node::Item(i) = n { ThemeChoice::from_command(&i.command).zip(i.kind.checked()) } else { None })
+            .filter(|(_, on)| *on)
+            .collect();
+        assert!(matches!(ticked.as_slice(), [(ThemeChoice::Theme { id, .. }, _)] if id == slot), "{title} ticks its slot: {ticked:?}");
+    }
+    assert_eq!(follow.selection().theme.dark, shown, "the installed theme is the dark slot");
+}
+
+/// A dark-only theme picked from Dark Theme switches a fixed Light mode to Dark; under Sync the mode stays.
+#[trial]
+fn a_dark_pick_switches_a_fixed_light_mode_and_keeps_sync() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let nord = craft_theme::builtins().iter().find(|t| t.variants == Variants::DarkOnly).expect("a dark-only built-in").id.clone();
+    let pick = ThemeChoice::theme(nord.clone(), true);
+    for (mode, after) in [(ModeChoice::Light, ModeChoice::Dark), (ModeChoice::System, ModeChoice::System)] {
+        let mut follow = follow_in_mode(dir.path(), mode);
+        let change = pick.change(follow.selection()).expect("a selection change");
+        follow.choose(change);
+        follow.sync();
+        assert_eq!((&follow.selection().theme.dark, follow.selection().mode), (&nord, after), "from {mode:?}");
+    }
+}
+
+/// The Favorites heading shows only with favourites, and a favourite lists a row per variant it has.
+#[trial]
+fn the_favorites_heading_shows_only_with_favorites() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let follow = follow(dir.path(), "photocraft");
+    let (themes, labels) = (follow.themes(), ThemeLabels::default());
+    let has_heading = |menu: &ThemeMenu| menu.items(&labels).iter().any(|n| matches!(n, Node::Heading(h) if h == "Favorites"));
+    let menu = ThemeMenu::of(&themes, follow.selection());
+    assert!(!has_heading(&menu));
+    let both = themes.iter().find(|t| t.variants == Variants::Both).expect("a two-mode built-in");
+    let menu = menu.favorites(std::slice::from_ref(&both.id));
+    assert!(has_heading(&menu));
+    let names: Vec<_> = menu
+        .items(&labels)
+        .iter()
+        .filter_map(|n| if let Node::Item(i) = n { Some(i.label.clone()) } else { None })
+        .filter(|l| l.starts_with(both.name.as_str()))
+        .collect();
+    assert_eq!(names, [format!("{} — Light", both.name), format!("{} — Dark", both.name)]);
 }
 
 /// PhotoCraft and WordCraft on one suite folder: PhotoCraft's menu lists the shown library theme and not the hidden
@@ -54,7 +137,7 @@ fn a_menu_pick_in_one_app_changes_only_that_app() {
     assert!(listed.iter().any(|(choice, _)| *choice == dark_row), "the shown library theme has a Dark row: {listed:?}");
     assert!(!listed.iter().any(|(choice, _)| matches!(choice, ThemeChoice::Theme { id, .. } if *id == hidden)), "the hidden copy has none");
 
-    let change = dark_row.change(photocraft.selection());
+    let change = dark_row.change(photocraft.selection()).expect("a selection change");
     photocraft.choose(change);
     photocraft.sync();
     assert_eq!((&photocraft.selection().theme.dark, photocraft.selection().mode), (&shown, ModeChoice::Dark));

@@ -230,10 +230,12 @@ choice's field, else the suite's, else its own default, so one app's default nev
   app-icon sets there, for an app whose own controls set the other values. ThemeCraft follows `Follows::Theme`: its
   mode and size controls are the component browser's view, and its preview toggle puts the open draft over the
   followed theme.
-- The app's Appearance menu is `craft::menu::ThemeMenu::of(&follow.themes(), follow.selection())`: a Light row for
-  each theme with a light variant, a Dark row for each with a dark one. A row's `ThemeChoice::change` goes to
-  `follow.choose`, which writes the app's own choice: a theme row sets that mode's slot and the mode, Sync with System
-  sets the mode to `system`, Next Mode steps System, Light, Dark. The Appearance page (`AppearancePage`) shows
+- The app's Appearance menu is `craft::menu::ThemeMenu::of(&follow.themes(), follow.selection())`: the mode radios,
+  the favourites the app passes with `.favorites(..)`, and Light Theme and Dark Theme submenus (Built-in and
+  Installed rows) holding each theme with that variant. A row's `ThemeChoice::change` goes to `follow.choose`, which
+  writes the app's own choice: a theme row sets that mode's slot and switches the mode only when it is fixed to the
+  other mode (Sync stays), a mode row sets the mode, Next Mode steps System, Light, Dark. Import Theme and Appearance
+  Settings have no change; the app runs them. The Appearance page (`AppearancePage`) shows
   `follow.view()` and its draft goes to `follow.choose` too. A pick in one app changes only that app.
 - An app ships its icon on its host (`HostBuilder::app_icon(AppIconSource)`: the SVG master and optional 16, 24 and
   32 point drawings, each `include_bytes!` of an `assets/app-icon/` file). The app's icon is the entry for its
