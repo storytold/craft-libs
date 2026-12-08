@@ -83,11 +83,17 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             })
         });
     let fresh_space = |press: &Press| press.key == Key::Space && press.mods.is_none() && !press.repeat;
-    // A fresh canvas Space of this batch fires its command only after the routing, so its repeats in the same batch
-    // follow it, as they would once the board holds the key.
-    let begun_here: Vec<Key> = batch.presses.iter().filter(|press| over_canvas && fresh_space(press)).filter_map(|press| press.release).collect();
-    let holds_command =
-        |press: &Press| press.repeat && press.release.is_some_and(|key| begun_here.contains(&key) || commands::board::holds_key(ctx, key));
+    // A fresh canvas Space of this batch fires its command only after the routing, so the repeats after it in the same
+    // batch follow it, as they would once the board holds the key. A repeat before it belongs to the hold that came
+    // before. Every fresh Space of the batch is the canvas's or none is, so the latest one before a repeat is its press.
+    let begun_here: Vec<(Key, usize)> =
+        batch.presses.iter().filter(|press| over_canvas && fresh_space(press)).filter_map(|press| Some((press.release?, press.place))).collect();
+    let holds_command = |press: &Press| {
+        press.repeat
+            && press
+                .release
+                .is_some_and(|key| begun_here.iter().any(|(begun, at)| *begun == key && *at < press.place) || commands::board::holds_key(ctx, key))
+    };
     let canvas_space = |press: &Press| {
         plain_stop && press.key == Key::Space && press.mods.is_none() && ((over_canvas && fresh_space(press)) || holds_command(press))
     };

@@ -2101,6 +2101,38 @@ fn a_space_and_its_repeat_in_one_frame_both_go_to_the_hand() {
     fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
 }
 
+/// Repeats of a Space begun on the focused control, its release and a fresh Space over the canvas in one frame: the
+/// repeats still reach the control, and only the fresh press holds the Hand.
+#[trial]
+fn repeats_before_a_fresh_canvas_space_in_one_frame_stay_with_the_focused_control() {
+    let log = Log::default();
+    let (mut fixture, _, set, clicks) = canvas_beside_a_button(Probe::new("main", &log));
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    let button = fixture.by_label("Elsewhere").expect("the button shows").center();
+    let text = || craft_ui::testing::input::text(" ");
+    let repeat = || craft_ui::testing::input::key_repeat(Key::Space, Modifiers::NONE);
+    fixture.frame(vec![pointer::moved(button)]).frame(vec![key_press(Key::Space, Modifiers::NONE), text()]).settle();
+    fixture.frame(vec![pointer::moved(at)]).settle();
+    let before = clicks.get();
+    fixture
+        .frame(vec![
+            repeat(),
+            text(),
+            repeat(),
+            text(),
+            repeat(),
+            text(),
+            key_release(Key::Space, Modifiers::NONE),
+            key_press(Key::Space, Modifiers::NONE),
+            text(),
+        ])
+        .settle();
+    // A button reports one click a frame, however many activations the frame brings.
+    assert!(clicks.get() > before, "the repeats reach the button");
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "the fresh press over the canvas holds the Hand");
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+}
+
 /// A Space pressed off the canvas stays the focused control's for as long as it is held: its repeats reach the control
 /// with the pointer moved over the canvas just as they do with the pointer off it, and start no Hand.
 #[trial]
