@@ -11,7 +11,7 @@
 //! and `WH_CALLWNDPROC` for `WM_POINTERENTER`, `WM_POINTERLEAVE` and `WM_POINTERCAPTURECHANGED`, which Windows
 //! documents as sent to the window, so the queue hook alone may never see the pen arrive or leave.
 //!
-//! Each pen message gives one [`Sample`] per frame, oldest first, to [`Monitor::install_with`]'s callback: pressure,
+//! Each pen message gives one [`Sample`] per frame, oldest first, to `Monitor::install_with`'s callback: pressure,
 //! tilt and rotation each only where its `PEN_MASK_*` bit says the pen reports it; full pressure for a pen in contact
 //! that reports none, the reported value (0 included) for one that does, and 0 while hovering or once the system
 //! cancels the contact. Another pointer's message, a pen out of range or leaving, and a real mouse's message (one
