@@ -63,9 +63,12 @@ pub enum LinkedLayout {
     /// Two columns of fields (the first half, the second half) with the link between them, centred on their height.
     Columns,
     /// Each field a slider line, a track and then its number field (`SliderField`'s `Inline` layout), the lines
-    /// stacked and the link beside them, centred on their height, as in `Column`. The track spans
-    /// [`track`](LinkedFields::track) and typing reaches the fields' range, which may be wider; a value past the
-    /// track puts the thumb at its nearer end. With `Sizing::FillWidth` the tracks take the width the row offers.
+    /// stacked and the link at the end of the last line. Every line keeps the link's room at its end, so the tracks end
+    /// together, also on a pair shown without its link ([`linkable`](LinkedFields::linkable)) under a linked one. While
+    /// a `LinkMode::Equal` link is on, the fields show as one line named by the group's label, whose edit sets every
+    /// field. The track spans [`track`](LinkedFields::track) and typing reaches the fields' range, which may be wider;
+    /// a value past the track puts the thumb at its nearer end. With `Sizing::FillWidth` the tracks take the width the
+    /// row offers.
     Sliders,
 }
 
@@ -192,6 +195,8 @@ pub struct LinkedFields<'a, const N: usize> {
     decimals: Option<usize>,
     /// The target of the fields' edits ([`NumberField::edit_target`]), set by [`edit_target`](Self::edit_target).
     edit_target: Option<egui::IdSalt>,
+    /// Whether the fields show their link toggle ([`linkable`](Self::linkable)).
+    linkable: bool,
 }
 
 impl<'a, const N: usize> LinkedFields<'a, N> {
@@ -225,8 +230,46 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
             track: None,
             decimals: None,
             edit_target: None,
+            linkable: true,
         }
         .label(label)
+    }
+
+    /// Whether the fields show their link toggle (the default). Without it they are never linked: each field moves
+    /// alone, whatever `link` holds, and the output reports no link edit. In the `Sliders` layout the lines keep the
+    /// link's room, so their tracks end where a linked pair's do.
+    #[must_use]
+    pub fn linkable(mut self, linkable: bool) -> Self {
+        self.linkable = linkable;
+        self
+    }
+
+    /// Shows the link toggle at `rect`, keeping its edit and shown state for `finish`, and returns whether it shows
+    /// the link on. Without its toggle the group is never linked: each field moves alone.
+    fn show_link(&mut self, ui: &mut PaintUi<'_>, rect: Rect, words: &LinkedWords) -> bool {
+        if !self.linkable {
+            return false;
+        }
+        let link = ui.child("link", rect, link_toggle(self.mode.label(words), self.link.reborrowed()));
+        let is_on = |shown: &Mixed<Arc<bool>>| matches!(shown, Mixed::Same(on) if **on);
+        self.link_shown = link.shown.as_ref().map(is_on);
+        self.link_event = link.edit.events;
+        self.link_shown == Some(true)
+    }
+
+    /// Whether the fields show as one slider line: the `Sliders` layout with a `LinkMode::Equal` link that is on.
+    fn joined(&self) -> bool {
+        self.layout == LinkedLayout::Sliders && self.mode == LinkMode::Equal && self.linkable && self.link.value() == Some(&true)
+    }
+
+    /// How many value fields show: one while joined, else every field.
+    fn lines(&self) -> usize {
+        if self.joined() { 1 } else { N }
+    }
+
+    /// Whether the link takes room in the layout: always in `Sliders`, so the tracks end together, else while it shows.
+    fn link_room(&self) -> bool {
+        self.linkable || self.layout == LinkedLayout::Sliders
     }
 
     /// Identifies the target of the fields' edits, for fields reused across drawings or selections
@@ -280,20 +323,31 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
         self.ranges.as_ref().map_or(f64::NEG_INFINITY..=f64::INFINITY, |ranges| ranges[i].clone())
     }
 
-    fn field_count(&self) -> usize {
-        if self.scales.is_some() { 2 * N } else { N }
+    /// How many fields show when `lines` value fields do: each with its percentage view under `scales`.
+    fn field_count(&self, lines: usize) -> usize {
+        if self.scales.is_some() { 2 * lines } else { lines }
     }
 
-    fn view(&self, at: usize) -> (usize, Option<(f64, &Label)>) {
-        if at < N {
+    /// Which value field the shown field `at` edits, and its percentage view's base and caption, when `lines` value
+    /// fields show.
+    fn view(&self, lines: usize, at: usize) -> (usize, Option<(f64, &Label)>) {
+        if at < lines {
             (at, None)
         } else {
-            let i = at - N;
+            let i = at - lines;
             (i, self.scales.as_ref().map(|(base, captions)| (base[i], &captions[i])))
         }
     }
 
+    /// The captions the value fields show: none while joined, where the one line is named by the group's label.
+    fn shown_captions(&self) -> Option<&[Label; N]> {
+        self.captions.as_ref().filter(|_| !self.joined())
+    }
+
     fn name(&self, i: usize, group: &Label, words: &LinkedWords, format: &Format) -> Label {
+        if self.joined() {
+            return group.clone();
+        }
         match &self.captions {
             Some(captions) => captions[i].clone(),
             None => Label::from(words.field_name.fill(&[("group", group.as_str()), ("n", format.integer(i as u64 + 1).as_str())])),
@@ -445,10 +499,11 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let gap = cx.gap();
         let colon = cx.layout(&TextRun::new(crate::contract::colon_of(&cx.words::<crate::runtime::words::CommonWords>()))).size().x;
         let sliders = self.layout == LinkedLayout::Sliders;
+        let lines = self.lines();
         let mut cell = Vec2::ZERO;
-        for (i, value) in shown.iter().enumerate() {
+        for (i, value) in shown.iter().enumerate().take(lines) {
             // A caption inside the field is part of the field's measure; one beside it adds its own room.
-            let (size, caption) = match &self.captions {
+            let (size, caption) = match self.shown_captions() {
                 Some(captions) => {
                     let side = self.caption_side(Some(i), &captions[i]);
                     let size = if sliders {
@@ -465,7 +520,7 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
             cell = cell.max(Vec2::new(size.x + caption, size.y));
         }
         if let Some((base, captions)) = &self.scales {
-            for (i, caption) in captions.iter().enumerate() {
+            for (i, caption) in captions.iter().enumerate().take(lines) {
                 let side = self.caption_side(None, caption);
                 let size = if sliders {
                     cx.labelled(("scale", i), &side, &mut self.scale_slider(i, base[i], caption, shown[i]), Proposal::Ideal)
@@ -477,17 +532,19 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
                 cell = cell.max(Vec2::new(size.x + caption, size.y));
             }
         }
-        let link = cx.child("link", &mut link_toggle("", Bind::given(false)), Proposal::Ideal);
+        let link = if self.linkable { cx.child("link", &mut link_toggle("", Bind::given(false)), Proposal::Ideal) } else { Vec2::ZERO };
         let cell = Vec2::new(cell.x, cell.y.max(link.y));
-        let side = cell.y;
-        let count = self.field_count();
+        // The link's square room and the gap before it, where the layout keeps it.
+        let room = if self.link_room() { cell.y + gap } else { 0.0 };
+        let count = self.field_count(lines);
         let n = count as f32;
+        let gaps = |fields: f32| (fields - 1.0).max(0.0) * gap;
         match self.layout {
-            LinkedLayout::Row => Vec2::new(n * cell.x + side + n * gap, cell.y),
-            LinkedLayout::Column | LinkedLayout::Sliders => Vec2::new(cell.x + gap + side, n * cell.y + (n - 1.0).max(0.0) * gap),
+            LinkedLayout::Row => Vec2::new(n * cell.x + gaps(n) + room, cell.y),
+            LinkedLayout::Column | LinkedLayout::Sliders => Vec2::new(cell.x + room, n * cell.y + gaps(n)),
             LinkedLayout::Columns => {
                 let rows = count.div_ceil(2) as f32;
-                Vec2::new(2.0 * cell.x + 2.0 * gap + side, rows * cell.y + (rows - 1.0).max(0.0) * gap)
+                Vec2::new(2.0 * cell.x + gap + room, rows * cell.y + gaps(rows))
             }
         }
     }
@@ -526,7 +583,9 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let words = cx.words::<LinkedWords>();
         let ranges: [RangeInclusive<f64>; N] = std::array::from_fn(|i| self.range_of(i));
         let mode = self.mode;
-        let (cells, link_cell) = arrange(self.layout, self.field_count(), cx.rect.size(), cx.style.metrics.gap);
+        // Read once: the link child below may write the link's binding.
+        let lines = self.lines();
+        let (cells, link_cell) = arrange(self.layout, self.field_count(lines), self.link_room(), cx.rect.size(), cx.style.metrics.gap);
         let flow = Flow::new(cx.rect, cx.env.direction().is_rtl());
         let place = |logical: Rect| flow.to_physical(logical.translate(cx.rect.min.to_vec2()));
 
@@ -538,7 +597,7 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
             .into_iter()
             .enumerate()
             .map(|(i, cell)| {
-                let (i, scale) = self.view(i);
+                let (i, scale) = self.view(lines, i);
                 if let Some((base, caption)) = scale {
                     let side = self.caption_side(None, caption);
                     if sliders {
@@ -548,7 +607,7 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
                         Part::Number(ui.labelled(("scale", i), place(cell), caption.clone(), side, field))
                     }
                 } else {
-                    match (&self.captions, sliders) {
+                    match (self.shown_captions(), sliders) {
                         (Some(captions), true) => {
                             let line = self.slider(i, &group, &words, cx.format(), shown[i]);
                             Part::Slider(ui.labelled(("field", i), place(cell), captions[i].clone(), self.caption_side(Some(i), &captions[i]), line))
@@ -563,15 +622,11 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
                 }
             })
             .collect();
-        let link = ui.child("link", place(link_cell), link_toggle(mode.label(&words), self.link.reborrowed()));
-        let is_on = |shown: &Mixed<Arc<bool>>| matches!(shown, Mixed::Same(on) if **on);
-        let linked = link.shown.as_ref().is_some_and(is_on);
-        self.link_shown = link.shown.as_ref().map(is_on);
-        self.link_event = link.edit.events;
-        self.caption_link = children.iter().take(N).position(Part::link);
+        let linked = self.show_link(ui, place(link_cell), &words);
+        self.caption_link = children.iter().take(lines).position(Part::link);
         self.unparsed = children.iter().any(Part::unparsed);
         for (i, child) in children.iter().enumerate() {
-            let (changed, scale) = self.view(i);
+            let (changed, scale) = self.view(lines, i);
             let unscaled = |value: f64| scale.map_or(value, |(base, _)| base * value / 100.0);
             match child {
                 Part::Number(out) => cx.adopt(&out.edit, &base, |value: &Option<f64>, mine| {
@@ -593,13 +648,16 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
 }
 
 /// The rects of the `n` fields and of the link in a room of `size`, in logical coordinates from its start edge and top.
-fn arrange(layout: LinkedLayout, n: usize, size: Vec2, gap: f32) -> (Vec<Rect>, Rect) {
+/// Without `link_room` the fields take the link's room, and the link's rect is empty.
+fn arrange(layout: LinkedLayout, n: usize, link_room: bool, size: Vec2, gap: f32) -> (Vec<Rect>, Rect) {
     let rect = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), Vec2::new(w, h));
     let count = n.max(1) as f32;
+    // The link's side and the room it takes with the gap before it, for a line `height` high.
+    let link_of = |height: f32| if link_room { (height, height + gap) } else { (0.0, 0.0) };
     match layout {
         LinkedLayout::Row => {
-            let side = size.y;
-            let width = ((size.x - side - count * gap) / count).max(0.0);
+            let (side, room) = link_of(size.y);
+            let width = ((size.x - room - (count - 1.0) * gap) / count).max(0.0);
             let mut cells = Vec::with_capacity(n);
             let mut link = rect(0.0, 0.0, side, side);
             let mut x = 0.0;
@@ -608,23 +666,34 @@ fn arrange(layout: LinkedLayout, n: usize, size: Vec2, gap: f32) -> (Vec<Rect>, 
                 x += width + gap;
                 if i == 0 {
                     link = rect(x, 0.0, side, size.y);
-                    x += side + gap;
+                    x += room;
                 }
             }
             (cells, link)
         }
-        LinkedLayout::Column | LinkedLayout::Sliders => {
+        LinkedLayout::Column => {
             let height = ((size.y - (count - 1.0) * gap) / count).max(0.0);
-            let width = (size.x - gap - height).max(0.0);
+            let (side, room) = link_of(height);
+            let width = (size.x - room).max(0.0);
             let cells = (0..n).map(|i| rect(0.0, i as f32 * (height + gap), width, height)).collect();
-            (cells, rect(width + gap, (size.y - height) / 2.0, height, height))
+            (cells, rect(width + gap, (size.y - height) / 2.0, side, side))
+        }
+        LinkedLayout::Sliders => {
+            // Every line keeps the link's room, so the tracks end together; the link stands at the last line's end.
+            let height = ((size.y - (count - 1.0) * gap) / count).max(0.0);
+            let (side, room) = link_of(height);
+            let width = (size.x - room).max(0.0);
+            let top = |i: usize| i as f32 * (height + gap);
+            let cells = (0..n).map(|i| rect(0.0, top(i), width, height)).collect();
+            (cells, rect(width + gap, top(n.max(1) - 1), side, side))
         }
         LinkedLayout::Columns => {
             let first = n.div_ceil(2);
             let rows = first.max(1) as f32;
             let height = ((size.y - (rows - 1.0) * gap) / rows).max(0.0);
-            let width = ((size.x - 2.0 * gap - height) / 2.0).max(0.0);
-            let second = width + gap + height + gap;
+            let (side, room) = link_of(height);
+            let width = ((size.x - gap - room) / 2.0).max(0.0);
+            let second = width + gap + room;
             let cells = (0..n)
                 .map(|i| {
                     if i < first {
@@ -634,7 +703,7 @@ fn arrange(layout: LinkedLayout, n: usize, size: Vec2, gap: f32) -> (Vec<Rect>, 
                     }
                 })
                 .collect();
-            (cells, rect(width + gap, (size.y - height) / 2.0, height, height))
+            (cells, rect(width + gap, (size.y - height) / 2.0, side, side))
         }
     }
 }

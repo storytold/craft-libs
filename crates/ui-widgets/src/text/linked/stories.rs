@@ -56,19 +56,30 @@ fn linked_fields_with_scales(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
-/// The `Sliders` layout: a track per field over a short span, typing reaching a wider range, at two decimals.
+/// The `Sliders` layout over a short track, typing reaching a wider range, at two decimals: Tiling's equal link
+/// shows the pair as one track while on and a track per field while off, the link at the end of the last line; Offset,
+/// shown without its link, keeps the link's room, so its tracks end where Tiling's do.
 #[story(LinkedFields<'static, 2>, covers = [], drive = Drive::Never)]
 fn linked_fields_sliders(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let linked = *data.value("linked", true);
-    LinkedFields::new("Tiling", data.bind("tiling", Mixed::each([Some(1.0); 2])), Bind::given(linked))
+    let (tiling, at) = data.value_at("tiling", (Mixed::each([Some(1.0); 2]), true));
+    let shown = LinkedFields::new("Tiling", at.bind(&mut tiling.0), at.bind(&mut tiling.1))
         .mode(LinkMode::Equal)
         .layout(LinkedLayout::Sliders)
         .track(0.01..=5.0)
         .range(0.01..=100.0)
         .decimals(2)
         .sizing(Sizing::FillWidth)
-        .show(ui)
-        .into()
+        .show(ui);
+    LinkedFields::new("Offset", data.bind("offset", Mixed::each([Some(0.0); 2])), Bind::given(false))
+        .mode(LinkMode::Equal)
+        .layout(LinkedLayout::Sliders)
+        .linkable(false)
+        .track(-1.0..=1.0)
+        .range(-10.0..=10.0)
+        .decimals(2)
+        .sizing(Sizing::FillWidth)
+        .show(ui);
+    shown.into()
 }
 
 #[story(LinkedFields<'static, 2>, covers = [], drive = Drive::Never)]
