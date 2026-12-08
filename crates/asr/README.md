@@ -1,8 +1,9 @@
 # craft-asr
 
 Shared speech recognition for the Craft apps: a streaming recognizer protocol, bounded
-microphone audio, the Whisper model manifest with verification, and a consent-gated download
-loop. The icons, live-caption layout and slide-show timing stay with the app.
+microphone audio, the Whisper model manifest with verification, a consent-gated download
+loop, and whole-file transcription with word timings (`transcribe`). The icons, live-caption
+layout, slide-show timing and transcript panels stay with the app.
 
 ```rust
 use craft_asr::{AudioBuffer, FakeRecognizer, Recognizer, TARGET_RATE};
@@ -60,6 +61,40 @@ recognizer.finish()?;
   never shipped. Capture devices and worker threads stay with the app.
 - `download`: the HTTPS transport for model files.
 
+`transcribe` builds without `candle`; only `transcribe::whisper` needs it, and
+`transcribe::available()` says whether this build can transcribe. wasm builds use neither
+feature.
+
+## Whole-file transcription
+
+`craft_asr::transcribe` turns a whole recording into words with media-time bounds, for
+transcript panels and text-based editing. It came from FilmCraft (see
+[Origin and credits](#origin-and-credits)).
+
+- `Transcriber` takes mono 16 kHz samples and returns a `Transcript`; `FixedTranscriber`
+  returns a scripted one for tests and agents. Times are `craft_time::Tick`s, and one 16 kHz
+  sample is exactly 15,876,000 ticks.
+- `transcript`: the app-neutral `Transcript` (language, source, speakers, words), `Word` (text,
+  start and end, optional speaker, confidence) and `Speaker`. `normalize` sorts words by time,
+  drops empty ones, removes overlaps and keeps speaker indices in range; `check` reports the
+  first word that breaks those rules (one that ends before it starts, overlaps the word before,
+  or names a speaker with no label).
+- `models`: the catalogue of Whisper models a transcriber can use (`whisper-tiny`,
+  `whisper-base`, `whisper-small`, all multilingual), each file pinned to a revision with its
+  size and SHA-256, and where each lives in a models folder. `ModelInfo::manifest` turns an
+  entry into a `ModelManifest`, so the same consent and `download_with` path installs it.
+  Catalogue entries also list `generation_config.json`, which holds the alignment heads that
+  word timings use.
+- `whisper` (feature `candle`): Whisper inference on the CPU with timestamp decoding, language
+  detection and word timings from cross-attention alignment (dynamic time warping).
+- `mel`: the log-mel front end shared by Whisper and diarization.
+- `vad`: energy-based tightening of word bounds, which keeps pauses out of words.
+- `diarize`: speaker labels from clustering per-chunk MFCC statistics. It is classical signal
+  processing and needs no model.
+
+`examples/transcribe.rs` (feature `candle`) transcribes raw mono 16 kHz `f32` files with an
+installed model and reports the word error rate against a `.txt` reference beside each file.
+
 ## Model evidence
 
 The `whisper_tiny` manifest records three files from
@@ -73,6 +108,19 @@ The `whisper_tiny` manifest records three files from
 
 The licence is Apache-2.0; the source page is <https://huggingface.co/openai/whisper-tiny>.
 
+The `transcribe::models` catalogue pins these revisions, each with `config.json`,
+`generation_config.json`, `tokenizer.json` and `model.safetensors`:
+
+| model | revision | total bytes |
+| --- | --- | ---: |
+| `whisper-tiny` | `169d4a4341b33bc18d8881c4b69c2e104e1cc0af` | 153,547,868 |
+| `whisper-base` | `e37978b90ca9030d5170a5c07aadb050351a65bb` | 292,890,192 |
+| `whisper-small` | `973afd24965f72e36ca33b3055d56a652f456b4d` | 969,481,381 |
+
+The three share one multilingual `tokenizer.json`. OpenAI released the Whisper code and weights
+under the MIT licence (<https://github.com/openai/whisper/blob/main/LICENSE>); the safetensors
+conversions OpenAI publishes on Hugging Face are labelled Apache-2.0.
+
 ## Limits
 
 No function panics on hostile input. An unusable audio *format* is an error — a zero or
@@ -80,5 +128,21 @@ too-high sample rate, a zero or too-many channel count, a partial frame, an over
 and so are damaged manifests, unsafe names, wrong sizes and digests, and hostile `config.json`
 dimensions. A non-finite *sample* is not an error: conversion sanitizes it (NaN becomes silence,
 an infinity the nearest bound), so one bad sample cannot discard a block.
-Model files are at most 1 GiB each and 64 per model; a transcript keeps at most the configured
-number of segments (100,000 by default).
+Model files are at most 1 GiB each and 64 per model. A streaming transcript keeps at most the
+configured number of segments (`Limits::max_segments`, 100,000 by default). A whole-file
+`Transcript` has no word cap of its own: decoding stops at 224 tokens per 30-second window,
+so its size follows the length of the audio the caller passes in. It labels at most 1,024
+speakers,
+and speaker clustering keeps a single speaker when a recording splits into more than 256
+chunks (stretches of speech between pauses), because its work grows with the cube of that count.
+
+## Origin and credits
+
+`transcribe` moved here from FilmCraft's `crates/speech` (`filmcraft-speech`) at
+storytold/filmcraft@8a88f547, with its history. Its authors there were Brandon Thomas, Earl Co,
+Dylan M. Taylor, tdog37, aiongg, MarekSpodBiedry, Manuel Camacho and .CooCoo.
+
+It was implemented from the published description of the model: A. Radford et al., *Robust
+Speech Recognition via Large-Scale Weak Supervision* (OpenAI, 2022), the model cards and
+configuration files published with the weights (`config.json`, `generation_config.json`,
+`tokenizer.json`), and the candle tensor library's public API.
