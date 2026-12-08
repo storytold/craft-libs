@@ -52,11 +52,12 @@ pub struct Reader {
     /// The factor of a number with no unit ([`Reader::bare`]).
     bare: f64,
     leading_plus_absolute: bool,
+    scientific_notation: bool,
 }
 
 impl Default for Reader {
     fn default() -> Self {
-        Reader { decimal: '.', group: None, units: Vec::new(), bare: 1.0, leading_plus_absolute: false }
+        Reader { decimal: '.', group: None, units: Vec::new(), bare: 1.0, leading_plus_absolute: false, scientific_notation: false }
     }
 }
 
@@ -66,6 +67,13 @@ impl Reader {
     #[must_use]
     pub fn leading_plus_absolute(mut self, on: bool) -> Self {
         self.leading_plus_absolute = on;
+        self
+    }
+
+    /// Reads a decimal with an optional base-ten exponent (such as 1e2). Off by default.
+    #[must_use]
+    pub fn scientific_notation(mut self) -> Self {
+        self.scientific_notation = true;
         self
     }
 
@@ -336,6 +344,24 @@ impl Parse<'_> {
         if text.is_empty() || text == "." {
             return Err(NotAValue);
         }
+        if self.reader.scientific_notation && matches!(self.peek(), Some('e' | 'E')) {
+            let mut exponent = self.at + 1;
+            let sign = self.chars.get(exponent).copied().filter(|c| matches!(c, '+' | '-'));
+            exponent += usize::from(sign.is_some());
+            // A unit can start with 'e'. Only consume the marker when it starts an exponent.
+            if self.chars.get(exponent).is_some_and(|c| digit(*c).is_some()) {
+                text.push('e');
+                text.extend(sign);
+                while let Some(d) = self.chars.get(exponent).and_then(|c| craft_i18n::decimal_digit(*c)) {
+                    if *set.get_or_insert(d.set) != d.set {
+                        return Err(NotAValue);
+                    }
+                    text.push(d.ascii());
+                    exponent += 1;
+                }
+                self.at = exponent;
+            }
+        }
         text.parse().map_err(|_| NotAValue)
     }
 }
@@ -343,6 +369,20 @@ impl Parse<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scientific_notation_is_opt_in_and_uses_the_readers_decimal() {
+        let reader = Reader::new().decimal(',').unit("%", 1.0);
+        assert!(reader.read("1e2", None).is_err());
+        let reader = reader.scientific_notation().leading_plus_absolute(true);
+        assert_eq!(reader.read("1e2", None), Ok(100.0));
+        assert_eq!(reader.read("-5E-1%", None), Ok(-0.5));
+        assert_eq!(reader.read("1,25e1", None), Ok(12.5));
+        assert_eq!(reader.read("+9", Some(50.0)), Ok(9.0));
+        for invalid in ["1e", "1e-", "1.25e1", "1e999", "abc"] {
+            assert!(reader.read(invalid, None).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn a_single_group_mark_after_zero_reads_as_a_decimal() {

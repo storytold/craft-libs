@@ -159,6 +159,7 @@ pub(super) struct Ruled<V> {
     /// A typed number with a fraction is held like one past the range (`NumberField::whole_only`).
     pub(super) whole_only: bool,
     pub(super) mixed: bool,
+    pub(super) require_number: bool,
     pub(super) positive_only: bool,
     /// A typed number outside the range is not applied as typed; it waits for the commit.
     pub(super) outside_waits: bool,
@@ -184,6 +185,7 @@ impl<V> Clone for Ruled<V> {
             decimals: self.decimals,
             whole_only: self.whole_only,
             mixed: self.mixed,
+            require_number: self.require_number,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
             names: self.names.clone(),
@@ -288,7 +290,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
         if let Some(name) = self.name_of(text) {
             return Ok((name, ParseNote::default()));
         }
-        if text.trim().is_empty() && (self.mixed || V::blank().is_none()) {
+        if text.trim().is_empty() && (self.mixed || self.require_number || V::blank().is_none()) {
             return Err(NotAValue);
         }
         // A scaled f32's shortest shown text need not divide back to the same stored f32. Keeping the current

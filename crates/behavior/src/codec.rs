@@ -299,6 +299,12 @@ impl NumberCodec {
         self
     }
 
+    /// Reads scientific notation using the codec's locale and units.
+    pub fn scientific_notation(mut self) -> Self {
+        self.reader = self.reader.scientific_notation();
+        self
+    }
+
     /// A codec reading with `reader` and writing at most `decimals` decimal places.
     pub fn new(reader: Reader, decimals: usize) -> Self {
         NumberCodec {
