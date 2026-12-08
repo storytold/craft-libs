@@ -3164,3 +3164,64 @@ fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
     assert!(row.expand(0.5).contains_rect(detail), "the row holds the detail: {detail:?} in {row:?}");
     assert!((row.height() - below.height()).abs() < 0.5, "the row keeps its two-line height: {row:?} {below:?}");
 }
+
+/// A list of the three rows with grips that reorders, and every event it reported.
+fn grip_rig() -> (Fixture, Events) {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+        let list = List::new("Artboards").id(list_id()).reorder(craft_ui::contract::ReorderRule::new());
+        let out = list.show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]).grip());
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    (fixture, seen)
+}
+
+/// The grip's rect in the row named `name`.
+fn grip_of(fixture: &Fixture, name: &str) -> egui::Rect {
+    let row = fixture.by_label(name).unwrap_or_else(|| panic!("the row {name}"));
+    craft_ui::testing::pointer::part_rect_of_node(fixture.ctx(), row.node.into(), craft_behavior::PartKey::new("grip")).expect("the row's grip")
+}
+
+fn menus(events: &Events) -> Vec<usize> {
+    events.borrow().iter().filter_map(|event| if let CollectionEvent::ContextMenu(request) = event { Some(request.key) } else { None }).collect()
+}
+
+fn moves(events: &Events) -> Vec<usize> {
+    events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            CollectionEvent::Reorder(EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) => Some(after.key),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A click on a row's grip asks for that row's menu and moves nothing; a drag from the grip moves the row, as a drag
+/// on the row does; and the menu key reaches the same menu from the keyboard.
+#[trial]
+fn a_rows_grip_opens_its_menu_on_a_click_and_moves_it_on_a_drag() {
+    let (mut fixture, events) = grip_rig();
+    let first = grip_of(&fixture, NAMES[0]);
+    let last = grip_of(&fixture, NAMES[2]);
+    assert!(first.max.y <= last.min.y, "each row has its own grip, in order");
+
+    fixture.click_at(first.center()).settle();
+    assert_eq!(menus(&events), [0], "a click on the grip asks for its row's menu");
+    assert!(moves(&events).is_empty(), "a click moves nothing");
+    events.borrow_mut().clear();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+
+    let below = egui::pos2(first.center().x, last.max.y);
+    fixture.drag_hold_at(first.center(), below - first.center()).release_at(below).settle();
+    assert!(moves(&events).contains(&0), "a drag from the grip moves its row: {:?}", events.borrow());
+    events.borrow_mut().clear();
+
+    fixture.key(egui::Key::F10, egui::Modifiers::SHIFT).settle();
+    assert!(!menus(&events).is_empty(), "Shift+F10 opens a row's menu from the keyboard");
+}

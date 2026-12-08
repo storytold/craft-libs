@@ -41,6 +41,8 @@ const TRAILING_ICON: PartKey = PartKey::new("trailing-icon");
 const TRAILING_TEXT: PartKey = PartKey::new("trailing-text");
 pub(super) const THUMB: PartKey = PartKey::new("thumb");
 const LEAD: PartKey = PartKey::new("lead");
+/// The grip in the leading slot (`ListRow::grip`).
+const GRIP: PartKey = PartKey::new("grip");
 /// A status cell, by its column's position: its tip's part and its cell node.
 const STATUS: PartKey = PartKey::new("status");
 /// A status cell's action link, by the cell's index among the row's status cells.
@@ -360,6 +362,15 @@ impl Component for ListRow<'_> {
             let rect = Rect::from_x_y_ranges(slot.x_range(), rect.y_range());
             cx.part(LEAD, rect).sense(Sense::CLICK | Sense::PICKS_ITEM).pointer_only("The leading text is a pointer target; the keys act on the row");
         }
+        if let (true, Some(slot)) = (self.grip, placed.icon) {
+            // The click is the grip's (the row's menu); a drag passes on to the list, whose own press moves the row.
+            let rect = Rect::from_x_y_ranges(slot.x_range(), rect.y_range());
+            cx.part(GRIP, rect)
+                .sense(Sense::CLICK | Sense::PASSES_DRAG)
+                .drag_to_root()
+                .cursor(craft_behavior::CursorIcon::Grab)
+                .pointer_only("The grip is a pointer target; the menu key opens the row's menu");
+        }
     }
 
     fn flags(&self) -> Flags {
@@ -413,6 +424,9 @@ impl Component for ListRow<'_> {
             if cell.status.action.is_some() && cx.part_activated(STATUS_ACTION.at(at as u64)).is_some() {
                 self.event = Some(RowEvent::CellAction { column: cell.column.clone() });
             }
+        }
+        if self.grip && cx.part_activated(GRIP).is_some() {
+            self.menu = Some(cx.part(GRIP).rect);
         }
         if self.lead_text.is_some()
             && let Some(source) = cx.part_activated(LEAD)

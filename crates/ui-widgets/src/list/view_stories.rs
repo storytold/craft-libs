@@ -904,3 +904,40 @@ fn list_detail_body(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         })
         .into()
 }
+
+/// Moves the entry at `from` so that it lands before the entry now at `to` once it is taken out; past the end, last.
+fn move_entry(order: &mut Vec<String>, from: usize, to: usize) {
+    if from < order.len() {
+        let moved = order.remove(from);
+        order.insert(to.min(order.len()), moved);
+    }
+}
+
+/// Rows with a six-dot grip: a drag on a grip moves its row, and a click on it opens the row's menu with Move up and
+/// Move down, as an export template's output cards are ordered.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never, group = "Drag policies", title = "Grips")]
+fn list_grips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let order = data.value("grips", names(4));
+    let out =
+        List::<usize>::new("Outputs")
+            .natural_height(true)
+            .reorder(ReorderRule::new())
+            .show_items(ui, &Names(order.as_slice()), &mut |key, _| ListRow::new(order[*key].clone()).grip());
+    for event in &out.events {
+        if let CollectionEvent::Reorder(edit) = event
+            && let Some(moved) = edit.value()
+        {
+            move_entry(order, moved.key, moved.to);
+        }
+    }
+    if let Some(row) = out.menu.as_ref().map(|request| request.key) {
+        let last = order.len().saturating_sub(1);
+        let entries = [Entry::new(String::from("up"), "Move up").enabled(row > 0), Entry::new(String::from("down"), "Move down").enabled(row < last)];
+        match Menu::context("Output", &out.response).pick(ui, &entries).picked.as_deref() {
+            Some("up") => move_entry(order, row, row - 1),
+            Some("down") => move_entry(order, row, row + 1),
+            _ => {}
+        }
+    }
+    out.into()
+}

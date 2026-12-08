@@ -337,6 +337,8 @@ pub struct ListRow<'a> {
     pub(super) outline: Option<Tone>,
     /// The row's status look (`status_tone`): its tone's tint under the content and a thin border in its ink.
     pub(super) status_tone: Option<Tone>,
+    /// The six-dot grip in the leading slot (`grip`): its drag is the row's, its click asks for the row's menu.
+    pub(super) grip: bool,
     /// The row is the divider that sets a group off (`GroupHeads::Rule`): a rule across the row, no title, no disclosure
     /// and no focus stop; the label stays its accessible name.
     pub(super) rule_head: bool,
@@ -543,6 +545,7 @@ impl<'a> ListRow<'a> {
             run: None,
             outline: None,
             status_tone: None,
+            grip: false,
             rule_head: false,
             label_spans: Vec::new(),
             highlight: false,
@@ -691,6 +694,17 @@ impl<'a> ListRow<'a> {
     #[must_use]
     pub fn outline(mut self, tone: Tone) -> Self {
         self.outline = Some(tone);
+        self
+    }
+
+    /// A six-dot grip in the leading slot, in the icon's place, with the grab cursor: a drag on it moves the row as a
+    /// drag on the row does (the list's reorder, when the list reorders), and a click on it asks for the row's menu,
+    /// hung from the grip, as the row's "More" button does (`CollectionEvent::ContextMenu`); the app offers Move up and
+    /// Move down there. The menu key and Shift+F10 open the same menu from the keyboard.
+    #[must_use]
+    pub fn grip(mut self) -> Self {
+        self.grip = true;
+        self.icon = Some(IconSpec::svg(craft_behavior::IconId::new("dots-six-vertical")));
         self
     }
 
