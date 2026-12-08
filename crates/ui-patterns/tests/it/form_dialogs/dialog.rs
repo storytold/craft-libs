@@ -478,6 +478,40 @@ fn a_dialog_undo_starts_a_fresh_text_session_in_a_plain_number_row() {
     assert_eq!(count(), opened, "Undo in the number row undoes the dialog's commit");
 }
 
+/// The same fresh text session after the dialog's Undo holds in a grid row's cells.
+#[trial]
+fn a_dialog_undo_starts_a_fresh_text_session_in_a_grid_cell() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut params = Param::parse_list(SPEC);
+    params.push(Param::new("kernel", "Kernel", ParamKind::grid(4, 0)));
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("blur", "Blur", params.clone()).values(Bind::bound(&mut *shown.borrow_mut())).history(true).show(ui);
+    });
+    fixture.settle();
+    let first = || values.borrow().grid("kernel").and_then(|cells| cells.first().copied());
+    let radius = || values.borrow().number("radius");
+    let cell = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Kernel 1, 1") && tree.role_of(*key) == Some(Role::SPIN_BUTTON));
+        key.and_then(|key| fixture.target(key)).expect("the kernel row has a first cell")
+    };
+    let opened = first();
+    fixture.click(&cell(&fixture)).key(Key::A, Modifiers::COMMAND).type_text("3+3").settle();
+    fixture.advance(2.0).settle();
+    fixture.type_text("+1").advance(2.0).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_ne!(first(), opened, "the typed cell value was committed");
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the radius row has a slider");
+    let before = radius();
+    fixture.drag(&slider, vec2(60.0, 0.0)).settle();
+    assert_ne!(radius(), before, "the drag moved the radius");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(radius(), before, "the dialog's Undo took the drag back");
+    fixture.click(&cell(&fixture)).key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(first(), opened, "Undo in the grid cell undoes the dialog's commit");
+}
+
 // Holding the Preview box compares and leaves the preview on; the release turns it off.
 #[trial]
 fn holding_the_preview_box_compares_and_the_release_toggles_it() {

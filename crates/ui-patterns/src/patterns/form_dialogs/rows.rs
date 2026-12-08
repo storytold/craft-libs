@@ -1286,6 +1286,9 @@ impl<'p> Pass<'p> {
             let mut field = UnitSelect::new(line.name.clone(), line.bind(Some(base / factor), None), Bind::given(chosen.kind), &entries)
                 .unit_label(unit_name.clone())
                 .id_salt("field");
+            if let Some(revision) = history_target(ui) {
+                field = field.edit_target(revision);
+            }
             if let Some(key) = &line.automation_key {
                 field = field.automation_key(key.clone());
             }
@@ -1809,7 +1812,7 @@ impl<'p> Pass<'p> {
                                 ("column", (column + 1).to_string().as_str()),
                             ]);
                             let cell = number_field(self.units, Label::from(name), Some(cells[at] as f64), WHOLE, None).id_salt(at);
-                            let shown = cell.show(ui);
+                            let shown = number_after_undo(ui, cell).show(ui);
                             self.unparsed |= shown.edit.unparsed;
                             if let Some(v) = shown.edit.value().cloned().flatten() {
                                 next[at] = v.round() as i64;
@@ -1878,6 +1881,9 @@ impl<'p> Pass<'p> {
             let typed = match &browse {
                 Some(kind) => {
                     let mut row = PathRow::new(line.name.clone(), Bind::given(value.clone()));
+                    if let Some(revision) = history_target(ui) {
+                        row = row.edit_target(revision);
+                    }
                     if let Some(key) = &line.automation_key {
                         row = row.automation_key(key.clone());
                     }

@@ -94,6 +94,8 @@ pub struct PathRow<'a> {
     /// Whether Browse shows its words or a folder icon.
     #[prop]
     browse_look: BrowseLook,
+    /// The target of the text field's edit ([`TextField::edit_target`]), set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
 }
 
 /// The pick the row is waiting for, kept in the row's container while it is shown.
@@ -114,12 +116,21 @@ impl<'a> PathRow<'a> {
             browse_key: None,
             sizing: Sizing::FillWidth,
             browse_look: BrowseLook::Text,
+            edit_target: None,
         }
+    }
+
+    /// Identifies the target of the text field's edit ([`TextField::edit_target`]): changing the key discards text
+    /// typed and not yet committed, with the field's editor Undo history.
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
     }
 
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> PathRowOutput {
-        let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key, sizing, browse_look } = self;
+        let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key, sizing, browse_look, edit_target } =
+            self;
         let browse_key = browse_key.or_else(|| automation_key.as_deref().map(|key| crate::runtime::access::part_key(key, "browse")));
         let button = button.unwrap_or_else(|| Env::of(ui).words::<PathRowWords>().browse.clone());
         let mut edit = EditEvents::new();
@@ -138,6 +149,9 @@ impl<'a> PathRow<'a> {
             // A filling row's field takes the row's room; a content-sized row's field asks for the field length.
             if sizing != Sizing::Content {
                 field = field.sizing(sizing);
+            }
+            if let Some(target) = edit_target {
+                field = field.edit_target(target);
             }
             if let Some(key) = &automation_key {
                 field = field.automation_key(key.clone());

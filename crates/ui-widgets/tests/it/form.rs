@@ -441,29 +441,41 @@ fn a_host_value_refresh_keeps_a_slider_fields_undo_history() {
 /// Undo history: the edit target is keyed the same way in both modes.
 #[trial]
 fn flipping_the_handoff_option_keeps_a_slider_fields_draft_and_history() {
-    for (from, to) in [(false, true), (true, false)] {
-        let handoff = Rc::new(Cell::new(from));
-        let shown = handoff.clone();
-        let mut value = 20.0;
-        let mut fixture = Fixture::new(move |ui| {
-            let after = if shown.get() { AfterSlider::FocusNumber } else { AfterSlider::Stay };
-            SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0)
-                .layout(SliderFieldLayout::Stacked)
-                .edit_target(1)
-                .after_slider(after)
-                .show(ui);
-        });
-        fixture.settle();
-        let caption = label(&fixture);
-        fixture.click(&caption).key(Key::A, Modifiers::COMMAND).type_text("9+9").settle();
-        fixture.advance(2.0).settle();
-        fixture.type_text("+1").advance(2.0).settle();
-        assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "the typed text shows (handoff {from})");
-        handoff.set(to);
-        fixture.settle();
-        assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "the flip keeps the draft ({from} to {to})");
-        fixture.key(Key::Z, Modifiers::COMMAND).settle();
-        assert!(fixture.texts().iter().any(|text| text.text == "9+9"), "Undo still steps back through the history ({from} to {to})");
+    // `released` first presses and releases the slider with the handoff on, which moves the field's revision past 0, so
+    // the flip runs against an edit target that has already been through a handoff.
+    for released in [false, true] {
+        for (from, to) in [(false, true), (true, false)] {
+            let handoff = Rc::new(Cell::new(released || from));
+            let shown = handoff.clone();
+            let mut value = 20.0;
+            let mut fixture = Fixture::new(move |ui| {
+                let after = if shown.get() { AfterSlider::FocusNumber } else { AfterSlider::Stay };
+                SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0)
+                    .layout(SliderFieldLayout::Stacked)
+                    .edit_target(1)
+                    .after_slider(after)
+                    .show(ui);
+            });
+            fixture.settle();
+            if released {
+                let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+                fixture.click(&slider).settle();
+                assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "the release handed focus to the number field");
+                handoff.set(from);
+                fixture.settle();
+            }
+            let caption = label(&fixture);
+            fixture.click(&caption).key(Key::A, Modifiers::COMMAND).type_text("9+9").settle();
+            fixture.advance(2.0).settle();
+            fixture.type_text("+1").advance(2.0).settle();
+            let case = format!("released {released}, {from} to {to}");
+            assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "the typed text shows ({case})");
+            handoff.set(to);
+            fixture.settle();
+            assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "the flip keeps the draft ({case})");
+            fixture.key(Key::Z, Modifiers::COMMAND).settle();
+            assert!(fixture.texts().iter().any(|text| text.text == "9+9"), "Undo still steps back through the history ({case})");
+        }
     }
 }
 

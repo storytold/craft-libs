@@ -703,27 +703,27 @@ impl Component for SliderField<'_> {
         let hands_off = self.after_slider == AfterSlider::FocusNumber;
         let can_focus = hands_off && cx.resolved.enabled && !cx.resolved.read_only;
         // The number field's edit target is `(edit_target, revision)` in every mode, so flipping the option between
-        // passes keeps the draft and its history. Only a field that hands focus on keeps a slot and moves the
-        // revision: the others never set a request, so the revision stays 0. The slot follows the option, not
-        // `can_focus`, so toggling enabled or read-only does not change the edit target (which would cancel its state).
-        let (requested, revision) = if hands_off {
-            with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
-                let requested = focus.requested_for.take().is_some_and(|(target, slider)| {
-                    target == edit_target && press_state(&cx.core.ctx).press.is_none() && is_focused(&cx.core.ctx, slider)
-                });
-                // An inert row discards the request, so it cannot fire when the row is writable again.
-                let requested = requested && can_focus;
-                if requested {
-                    focus.revision = focus.revision.wrapping_add(1);
-                }
-                (requested, focus.revision)
-            })
-        } else {
-            (false, 0)
-        };
+        // passes keeps the draft and its history: the revision lives in the slot whichever mode reads it, and only a
+        // handoff moves it. The slot follows the option, not `can_focus`, so toggling enabled or read-only does not
+        // change the edit target (which would cancel its state).
+        let (requested, revision) = with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
+            if !hands_off {
+                return (false, focus.revision);
+            }
+            let requested = focus.requested_for.take().is_some_and(|(target, slider)| {
+                target == edit_target && press_state(&cx.core.ctx).press.is_none() && is_focused(&cx.core.ctx, slider)
+            });
+            // An inert row discards the request, so it cannot fire when the row is writable again.
+            let requested = requested && can_focus;
+            if requested {
+                focus.revision = focus.revision.wrapping_add(1);
+            }
+            (requested, focus.revision)
+        });
         // The slider already recorded the value edit. A handoff starts a fresh text session so editor Undo cannot
-        // repeat that edit instead of undoing the dialog's latest step.
-        let field_view = field_view.edit_target((edit_target, revision));
+        // repeat that edit instead of undoing the dialog's latest step. A field with no edit target and no handoff yet
+        // keeps none, so its text session is not cancelled when it is hidden and shown again.
+        let field_view = if edit_target.is_some() || revision != 0 { field_view.edit_target((edit_target, revision)) } else { field_view };
         let field_view = if requested { field_view.request_focus(FocusRequest::Take) } else { field_view };
         let mut pointer_released = false;
         // A read-only field's track is read-only too: no press on it edits the value, whatever `track_press` is, and an
