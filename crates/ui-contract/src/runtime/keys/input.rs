@@ -100,15 +100,25 @@ fn text_key(text: &str) -> Option<Key> {
 }
 
 /// The chord a clipboard event of `command` stands for with `mods` held: Cmd and the command's key, with the modifiers
-/// held beside Cmd (Cmd+Shift+V pastes in place).
-fn clip_chord(command: EditCommand, mods: Mods) -> (Key, KeyInput) {
+/// held beside Cmd (Cmd+Shift+V pastes in place). With Shift alone held the event came from Shift+Insert (a Paste) or
+/// Shift+Delete (a Cut): it is that chord when `bound` says the keymap runs something on it, and otherwise the plain
+/// clipboard chord without Shift (Cmd+V, Cmd+X), never the app's Cmd+Shift one (TextureCraft's paste as instance).
+fn clip_chord(command: EditCommand, mods: Mods, bound: &dyn Fn(&Chord) -> bool) -> (Key, KeyInput) {
+    let shift_only = mods.shift && !mods.cmd && !mods.ctrl && !mods.alt;
+    let shift_key = match command {
+        EditCommand::Cut => Some(Key::Delete),
+        EditCommand::Paste => Some(Key::Insert),
+        _ => None,
+    };
+    if let Some(key) = shift_key.filter(|key| shift_only && bound(&Chord::new(mods, *key))) {
+        return (key, KeyInput::new(mods).with_typed(key));
+    }
     let key = match command {
         EditCommand::Cut => Key::X,
         EditCommand::Paste => Key::V,
         _ => Key::C,
     };
-    let mut chord_mods = mods;
-    chord_mods.cmd = true;
+    let chord_mods = if shift_only { Mods::CMD } else { Mods { cmd: true, ..mods } };
     (key, KeyInput::new(chord_mods).with_typed(key))
 }
 
@@ -244,7 +254,7 @@ impl Strip<'_> {
                     content.text = pasted.text.or(content.text.take());
                     content.image = pasted.image.or(content.image.take());
                 }
-                let (key, input) = clip_chord(command, mods);
+                let (key, input) = clip_chord(command, mods, self.bound);
                 let sent = batch
                     .shortcuts
                     .iter()

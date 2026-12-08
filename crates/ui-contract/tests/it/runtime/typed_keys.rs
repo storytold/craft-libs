@@ -132,6 +132,31 @@ fn a_cut_with_shift_held_is_the_apps_chord() {
     assert_eq!(field.borrow().edits, [EditCommand::Cut], "a plain Cut is the field's");
 }
 
+/// A Paste or a Cut with only Shift held came from Shift+Insert or Shift+Delete and runs what those chords are bound
+/// to; it is never a Cmd+Shift chord, and neither is a Copy with only Shift held (they fall back to the plain clipboard
+/// chord when the Shift key is free). Guards against a key stage that added Cmd to every clipboard event, so a
+/// Shift+Insert paste ran Cmd+Shift+V (an app's paste as instance) and a Shift+Insert or Shift+Delete binding never ran.
+#[trial]
+fn a_clipboard_event_with_only_shift_held_is_its_shift_chord() {
+    let field = RefCell::new(Field::default());
+    let mut show = window(&field);
+    let shift = |event: Event| vec![Event::ModifiersChanged(Modifiers::SHIFT), event];
+    let cmd_shift = |key: ChordKey| Chord::new(Mods { shift: true, ..Mods::CMD }, key);
+    let cases = [
+        (Chord::new(Mods::SHIFT, ChordKey::Insert), Event::Paste("p".into()), true),
+        (Chord::new(Mods::SHIFT, ChordKey::Delete), Event::Cut, true),
+        (cmd_shift(ChordKey::V), Event::Paste("p".into()), false),
+        (cmd_shift(ChordKey::X), Event::Cut, false),
+        (cmd_shift(ChordKey::C), Event::Copy, false),
+    ];
+    for (chord, event, runs) in cases {
+        let named = format!("{chord} for {event:?}");
+        let mut frames = frames_for(chord);
+        settle(&mut frames, &mut show, false);
+        assert_eq!(ran(&mut frames, &mut show, &field, shift(event)), runs, "{named} with only Shift held");
+    }
+}
+
 /// An app's alternate key for Cut (F2) is no edit of a focused field: under a typing rule that fires nothing while
 /// typing it leaves the field alone, while the platform's Cmd+X still cuts. Guards against a key stage that gave a
 /// field every binding of an edit command, the app's function-key aliases included.
