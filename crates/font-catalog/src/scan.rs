@@ -117,6 +117,17 @@ pub struct FaceInfo {
     /// For a face added as bytes: which of the catalog's added blobs holds it.
     pub(crate) blob: Option<u64>,
     pub(crate) indexed_stamp: IndexedStamp,
+    /// The platform does not list the face as available ([`FaceInfo::is_hidden`]).
+    pub(crate) hidden: bool,
+}
+
+impl FaceInfo {
+    /// Whether the platform leaves the face out of its list of available fonts: a face the scan found in a
+    /// font folder that no complete lister named ([`crate::Catalog::with_complete_lister`]). Font lists leave
+    /// it out ([`crate::Catalog::listed_families`]), while lookups by name still find it.
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
+    }
 }
 
 /// The file version recorded by the catalog. `FaceInfo` equality compares the face's metadata.
@@ -392,6 +403,7 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
         source,
         blob: None,
         indexed_stamp: IndexedStamp::default(),
+        hidden: false,
     };
     let mut keys = Keys { families, styles, legacy, full_names, postscript };
     let instances = named_instances(font, &info, &mut keys);

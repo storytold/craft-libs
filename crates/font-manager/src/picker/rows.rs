@@ -246,7 +246,10 @@ fn slots(
         slots.push(Slot::Family { row, open });
         if open {
             let mut seen: Vec<String> = Vec::new();
-            for face in catalog.styles(&family) {
+            let styles = catalog.styles(&family);
+            // Hidden styles of a family with listed ones are left out.
+            let listed = styles.iter().any(|f| !f.is_hidden());
+            for face in styles.into_iter().filter(|f| !listed || !f.is_hidden()) {
                 if !seen.contains(&face.style) {
                     seen.push(face.style.clone());
                     let style = face.style.clone();

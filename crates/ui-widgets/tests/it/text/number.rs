@@ -4,6 +4,7 @@ use craft_host::{AppInfo, Host};
 use craft_ui::contract::{Bind, Entry, FieldLayout, GlyphLabel, InsideLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::Field;
 use craft_ui::runtime::env::UnitKind;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{click, drag};
 use craft_ui::testing::{Frames, trial};
@@ -139,6 +140,52 @@ fn arrows_step_to_the_next_multiple_and_stay_in_range() {
     assert_eq!(rig.value(), Some(7.0), "up at the end stays there");
     rig.key(Key::ArrowDown, Modifiers::SHIFT);
     assert_eq!(rig.value(), Some(0.0), "Shift moves ten steps and stops at the start of the range");
+}
+
+/// Left and Right move the caret in the text, with or without Shift, and leave the value alone; Up and Down step it.
+#[trial]
+fn horizontal_arrows_move_the_caret_and_leave_the_value() {
+    let mut rig = Rig::new(2360.0, None);
+    rig.focus();
+    for (key, modifiers) in [
+        (Key::ArrowLeft, Modifiers::NONE),
+        (Key::ArrowRight, Modifiers::NONE),
+        (Key::ArrowLeft, Modifiers::SHIFT),
+        (Key::ArrowRight, Modifiers::SHIFT),
+    ] {
+        rig.key(key, modifiers);
+        assert_eq!(rig.value(), Some(2360.0), "{key:?} with {modifiers:?} leaves the value");
+    }
+    rig.key(Key::End, Modifiers::NONE);
+    rig.key(Key::ArrowLeft, Modifiers::NONE);
+    rig.frame(vec![Event::Text("9".into())]);
+    rig.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(23690.0), "Left put the caret before the last digit");
+    rig.key(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(23691.0), "Up still steps");
+    rig.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(23690.0), "Down still steps");
+}
+
+/// An AccessKit Increment or Decrement on the field steps its value by one step.
+#[trial]
+fn access_increment_and_decrement_step_the_value() {
+    let value = std::rc::Rc::new(Cell::new(10.0));
+    let host = std::rc::Rc::clone(&value);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut current = Some(host.get());
+        NumberField::new("Size", Bind::bound(&mut current)).id_salt("size").show(ui);
+        if let Some(current) = current {
+            host.set(current);
+        }
+    });
+    fixture.settle();
+    let target = fixture.by_label("Size").expect("the number field");
+    fixture.access(AccessActionKind::Increment, &target).settle();
+    assert_eq!(value.get(), 11.0, "Increment steps up");
+    fixture.access(AccessActionKind::Decrement, &target).settle();
+    fixture.access(AccessActionKind::Decrement, &target).settle();
+    assert_eq!(value.get(), 9.0, "Decrement steps down");
 }
 
 /// A host that keeps an f32 fraction and binds it as a percent hands the field 50.99999904632568 for 51%. The arrows

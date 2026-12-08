@@ -17,8 +17,8 @@ concurrency:
   group: vector-kernel-${{ github.ref }}
   cancel-in-progress: true
 
-# fmt, clippy and the tests run in the Workspace gate on every OS; this runs what it does not:
-# the kernel's property suites at depth, and the wasm32 builds the web apps consume.
+# The Workspace gate runs the ordinary kernel tests. Here, the PathOps integration properties
+# that read PROPTEST_CASES get a deeper run, and the kernel is built for wasm32.
 jobs:
   proptests:
     name: Kernel proptests at depth
@@ -33,7 +33,13 @@ jobs:
       - uses: step-security/dtolnay-rust-toolchain@v1.0.0
         with:
           toolchain: stable
-      - name: Kernel property suites, 4x cases
+      - name: PathOps properties, 1024 cases
+        if: github.event_name != 'workflow_dispatch'
+        run: cargo test --locked -p craft-pathops --test it -- 'props::' 'prop_pathops::'
+        env:
+          PROPTEST_CASES: "1024"
+      - name: Full kernel suites with default features
+        if: github.event_name == 'workflow_dispatch'
         run: cargo test --locked -p craft-geom -p craft-pathops -p craft-trace
         env:
           PROPTEST_CASES: "1024"
