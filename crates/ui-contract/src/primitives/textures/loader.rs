@@ -299,8 +299,10 @@ impl<K: TextureKey> TextureLoader<K> {
         let queued = pass::now(ctx);
         self.with(ctx, |pool| pool.asked.insert(key.clone(), Asked { revision, priority, frame, queued }));
         self.wake.arm(ctx);
+        let mut live = self.wake.job();
         // A panicking job is a failure, not a key that stays Loading for good.
         self.queue.submit(key, priority, move |cancel| {
+            live.started();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(cancel))).unwrap_or(Err(LoadFailure::Panicked));
             (revision, result, guard)
         });
@@ -358,7 +360,7 @@ impl<K: TextureKey> TextureLoader<K> {
         self.queue.reprioritize(|key, _| wanted.get(key).map(|(_, priority)| *priority));
         self.wake.arm_while(ctx, || {
             let counts = self.queue.counts();
-            counts.queued + counts.running > 0
+            counts.queued + counts.running
         });
         if self.lanes == 0 {
             self.queue.run_inline(1);

@@ -282,6 +282,20 @@ fn a_context_whose_face_loads_ended_is_freed_when_dropped() {
     assert!(watch.upgrade().is_none(), "the context is freed");
 }
 
+/// A context whose only face load panicked is freed when the app drops it, with no pass after the panic: the queue
+/// ends the load without a result and without a wake.
+#[trial]
+fn a_context_whose_face_load_panicked_is_freed_when_dropped() {
+    let (mut frames, jobs, tally) = rig();
+    let mark = Arc::new(());
+    let watch = Arc::downgrade(&mark);
+    frames.ctx.data_mut(|data| data.insert_temp(egui::Id::unique("freed watch"), mark));
+    frame(&mut frames, &tally, &["panic".to_owned()]);
+    jobs.run_all();
+    drop((frames, jobs));
+    assert!(watch.upgrade().is_none(), "the context is freed");
+}
+
 #[trial]
 fn faces_arriving_keep_the_fonts_egui_made() {
     let (mut frames, jobs, tally) = rig();

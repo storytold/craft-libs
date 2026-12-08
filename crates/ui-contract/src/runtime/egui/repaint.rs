@@ -2,31 +2,52 @@
 
 use craft_host::Wake;
 use egui::Context;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The wake of a job queue kept in its context's memory. The wake holds the context only while armed, so the queue
 /// does not keep a context its app has dropped alive. The first call after arming takes the context and asks it for a
 /// pass. The owner arms it before it submits a job, and in each pass before it takes the results while jobs are
-/// queued or running; it disarms it when none are.
+/// queued or running; it disarms it when none are. The queue calls the wake only for a job that delivers a result, so
+/// each submitted job also carries a [`JobLive`], which calls the wake when a job that ran ends without one: it was
+/// cancelled or it panicked. A job the queue drops unrun is dropped under the queue's lock, so its handle calls
+/// nothing, and the owner whose call dropped it arms or disarms the wake again after that call.
 #[derive(Clone, Default)]
-pub(crate) struct JobWake(Arc<Mutex<Option<Context>>>);
+pub(crate) struct JobWake(Arc<WakeState>);
+
+#[derive(Default)]
+struct WakeState {
+    armed: Mutex<Option<Context>>,
+    /// The jobs whose [`JobLive`] has not been dropped yet.
+    live: AtomicUsize,
+}
 
 impl JobWake {
     /// The wake to give the queue: it calls [`Self::fire`].
     pub(crate) fn wake(&self) -> Wake {
         let this = self.clone();
-        Wake::new(move || {
-            #[cfg(feature = "testing")]
-            if held(&this) {
-                return;
-            }
-            this.fire();
-        })
+        Wake::new(move || this.call())
+    }
+
+    /// The handle a submitted job holds until it ends. Make it before the job is submitted, move it into the job, and
+    /// mark it [`JobLive::started`] first thing when the job runs.
+    pub(crate) fn job(&self) -> JobLive {
+        self.0.live.fetch_add(1, Ordering::SeqCst);
+        JobLive { wake: self.clone(), started: false }
+    }
+
+    /// A call of the wake: fires it, unless [`hold_wakes`] holds the call back on this thread.
+    fn call(&self) {
+        #[cfg(feature = "testing")]
+        if held(self) {
+            return;
+        }
+        self.fire();
     }
 
     /// When armed, disarms and asks the context for a pass.
     pub(crate) fn fire(&self) {
-        let ctx = lock(&self.0).take();
+        let ctx = lock(&self.0.armed).take();
         if let Some(ctx) = ctx {
             request(&ctx);
         }
@@ -34,22 +55,51 @@ impl JobWake {
 
     /// The next call of the wake asks `ctx` for a pass.
     pub(crate) fn arm(&self, ctx: &Context) {
-        *lock(&self.0) = Some(ctx.clone());
+        *lock(&self.0.armed) = Some(ctx.clone());
     }
 
-    /// Arms the wake while `busy`, and disarms it otherwise. Call it before taking the queue's results: a job that
-    /// ends after the call wakes the context, and one that ended before it has its result taken in this pass.
-    pub(crate) fn arm_while(&self, ctx: &Context, busy: impl FnOnce() -> bool) {
+    /// Arms the wake while the queue holds jobs (`in_queue` returns how many are queued or running), and disarms it
+    /// otherwise. Call it before taking the queue's results: a job that ends after the call wakes the context, and one
+    /// that ended before it has its result taken in this pass. When every job the queue still holds has already ended
+    /// but has not left the queue yet, no later call is sure to come, so the wake is disarmed and this pass asks for
+    /// the next one, which looks again.
+    pub(crate) fn arm_while(&self, ctx: &Context, in_queue: impl FnOnce() -> usize) {
         self.arm(ctx);
-        if !busy() {
+        let live = self.0.live.load(Ordering::SeqCst);
+        if in_queue() == 0 {
             self.disarm();
+        } else if live == 0 {
+            self.disarm();
+            request(ctx);
         }
     }
 
     /// The wake asks for nothing until it is armed again.
     pub(crate) fn disarm(&self) {
-        let ctx = lock(&self.0).take();
+        let ctx = lock(&self.0.armed).take();
         drop(ctx);
+    }
+}
+
+/// Held by a submitted job: dropped when the job ends, it counts the job out, and calls the wake when the job ran.
+pub(crate) struct JobLive {
+    wake: JobWake,
+    started: bool,
+}
+
+impl JobLive {
+    /// The job runs: its end calls the wake. The job drops the handle on its lane, outside the queue's lock.
+    pub(crate) fn started(&mut self) {
+        self.started = true;
+    }
+}
+
+impl Drop for JobLive {
+    fn drop(&mut self) {
+        self.wake.0.live.fetch_sub(1, Ordering::SeqCst);
+        if self.started {
+            self.wake.call();
+        }
     }
 }
 

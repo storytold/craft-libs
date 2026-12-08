@@ -2,7 +2,7 @@
 
 use crate::runtime::egui::memory::Service;
 use crate::runtime::egui::pass;
-use crate::runtime::egui::repaint::{self, JobWake};
+use crate::runtime::egui::repaint::{self, JobLive, JobWake};
 use crate::runtime::env::Env;
 use crate::runtime::frame;
 use crate::runtime::memory::{self, MemoryStage};
@@ -126,8 +126,8 @@ impl<T: Clone, E: Clone> Shared<T, E> {
 }
 
 /// Held by the queued job: dropped before it delivers (a panic, a cancelled or dropped job), it marks the landing
-/// lost so the next pass submits again.
-struct Delivery<T, E>(Arc<Shared<T, E>>, bool);
+/// lost so the next pass submits again. Its job's handle drops after that, so the wake it calls finds the landing set.
+struct Delivery<T, E>(Arc<Shared<T, E>>, bool, JobLive);
 
 impl<T, E> Delivery<T, E> {
     fn land(&mut self, result: Result<T, E>) {
@@ -205,19 +205,21 @@ struct PendingState {
     waiting: IdMap<ViewportId>,
 }
 
-/// The context's queue on `jobs` and its wake, armed for `ctx`.
+/// The context's queue on `jobs` and its wake.
 fn queue_of(ctx: &Context, jobs: &Arc<dyn Jobs>) -> (Arc<JobQueue<Id, ()>>, JobWake) {
-    let (queue, wake) = Service::<PendingState>::run(ctx, |state| match &state.queue {
+    Service::<PendingState>::run(ctx, |state| match &state.queue {
         Some((current, queue, wake)) if Arc::ptr_eq(current, jobs) => (queue.clone(), wake.clone()),
         _ => {
+            // The replaced queue drops its waiting jobs unrun, so its wake lets go of the context here.
+            if let Some((_, _, old)) = &state.queue {
+                old.disarm();
+            }
             let wake = JobWake::default();
             let queue = Arc::new(JobQueue::new(jobs.clone(), wake.wake(), QueueOptions { name: "craft-pending", ..QueueOptions::default() }));
             state.queue = Some((jobs.clone(), queue.clone(), wake.clone()));
             (queue, wake)
         }
-    });
-    wake.arm(ctx);
-    (queue, wake)
+    })
 }
 
 /// Arms the wake of `ctx`'s queue while its jobs are queued or running, and disarms it otherwise.
@@ -226,7 +228,7 @@ fn arm_while_busy(ctx: &Context) {
     if let Some((queue, wake)) = queue {
         wake.arm_while(ctx, || {
             let counts = queue.counts();
-            counts.queued + counts.running > 0
+            counts.queued + counts.running
         });
     }
 }
@@ -339,6 +341,8 @@ fn sweep(ctx: &Context) {
         dispose(ctx, *id);
     }
     queue.reprioritize(|key, priority| (!dropped.iter().any(|(id, _)| id == key)).then_some(priority));
+    // The waiting jobs it dropped end without calling the wake.
+    arm_while_busy(ctx);
 }
 
 /// The result under `id`: submits `start()` once, takes a finished result into the slot and returns it. Without
@@ -364,12 +368,15 @@ pub(crate) fn poll<T: Clone + Send + Sync + 'static, E: Clone + Send + Sync + 's
     {
         let Job { priority, run } = start();
         let (queue, wake) = queue_of(&ctx, host.jobs_shared());
+        wake.arm(&ctx);
+        let live = wake.job();
         let progress = Progress { bits: Arc::new(AtomicU32::new(NO_REPORT)), wake };
         let shared = Arc::new(Shared { landing: Mutex::new(Landing::Running), progress: progress.clone() });
         let cancel = Cancel::new();
-        let (mut delivery, token) = (Delivery(shared.clone(), false), cancel.clone());
+        let (mut delivery, token) = (Delivery(shared.clone(), false, live), cancel.clone());
         slot.started = Some(Started { shared, _owner: Arc::new(CancelOnDrop(cancel)) });
         queue.submit(id, priority, move |queued| {
+            delivery.2.started();
             if queued.is_cancelled() || token.is_cancelled() {
                 return;
             }

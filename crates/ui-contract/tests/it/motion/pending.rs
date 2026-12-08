@@ -167,3 +167,44 @@ fn a_context_whose_pending_job_landed_is_freed_when_dropped() {
     drop((frames, jobs));
     assert!(watch.upgrade().is_none(), "the context is freed");
 }
+
+/// A mark in `frames`' context memory that goes when the context is freed.
+fn freed_watch(frames: &Frames) -> std::sync::Weak<()> {
+    let mark = Arc::new(());
+    let watch = Arc::downgrade(&mark);
+    frames.ctx.data_mut(|data| data.insert_temp(egui::Id::unique("freed watch"), mark));
+    watch
+}
+
+/// A context whose only job was dropped before it ran, because its owner stopped asking for it, is freed when the app
+/// drops it after that pass: the queue ends the job without a result and without a wake.
+#[trial]
+fn a_context_whose_queued_job_was_dropped_is_freed_when_dropped() {
+    let jobs = Arc::new(ManualJobs::new());
+    let mut frames = Frames::new();
+    frames.host(host_over(jobs.clone()));
+    let watch = freed_watch(&frames);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    polled(&mut frames, false, &attempts, false);
+    assert_eq!(attempts.load(Ordering::Relaxed), 1, "the job is submitted");
+    frames.frame(Vec::new(), |ui| {
+        Stage::open(ui.ctx(), global("pending.trial", "owner")).finish();
+    });
+    drop((frames, jobs));
+    assert!(watch.upgrade().is_none(), "the context is freed");
+}
+
+/// A context whose only job panicked is freed when the app drops it, with no pass after the panic: the queue ends the
+/// job without a result and without a wake.
+#[trial]
+fn a_context_whose_pending_job_panicked_is_freed_when_dropped() {
+    let jobs = Arc::new(ManualJobs::new());
+    let mut frames = Frames::new();
+    frames.host(host_over(jobs.clone()));
+    let watch = freed_watch(&frames);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    polled(&mut frames, false, &attempts, true);
+    jobs.run_all();
+    drop((frames, jobs));
+    assert!(watch.upgrade().is_none(), "the context is freed");
+}
