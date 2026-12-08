@@ -279,9 +279,8 @@ pub(super) fn jpeg(bytes: &[u8], target: (u32, u32), opts: &DecodeOptions) -> Re
     let (w, h) = bands.dimensions();
     let layout = bands.layout();
     let held = BoxAccumulator::bytes((w, h), target).unwrap_or(u64::MAX);
-    // `working_bytes` counts two groups; a group is converted while the next decodes.
-    let group = bands.working_bytes() / 2;
-    let group_pixels = group / layout.channels().max(1) as u64;
+    // A group is converted while the next decodes.
+    let group_pixels = bands.largest_group_bytes() / layout.channels().max(1) as u64;
     let converted = conversion_bytes(group_pixels, layout, SampleType::U8);
     charge(held.saturating_add(bands.working_bytes()).saturating_add(converted), &opts.limits, "reducing the JPEG")?;
     let mut acc = BoxAccumulator::new((w, h), target, layout)?;

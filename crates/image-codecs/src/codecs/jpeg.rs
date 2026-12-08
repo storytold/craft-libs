@@ -802,6 +802,14 @@ impl<'a> JpegBands<'a> {
         (self.group_bytes / self.bands.band_bytes().max(1)).max(workers().saturating_mul(self.run)).max(1)
     }
 
+    /// The most bytes of rows one group hands over: a group's worth of bands, or the whole image
+    /// when that is smaller.
+    pub(crate) fn largest_group_bytes(&self) -> u64 {
+        let group = (self.bands_per_group() * self.bands.band_bytes()) as u64;
+        let (w, h) = self.dimensions();
+        group.min(u64::from(w).saturating_mul(u64::from(h)).saturating_mul(self.layout.channels() as u64))
+    }
+
     /// What decoding holds beside the caller's storage: two of the largest groups (one being
     /// decoded while the caller takes the other), a reader's buffers per worker, plus one, and the
     /// sampling maps the readers share.
@@ -1564,6 +1572,38 @@ mod tests {
                 })
                 .unwrap();
             assert!(got == want, "run {run} group {group}");
+        }
+    }
+
+    /// No group handed over is larger than `largest_group_bytes`, which is no larger than the
+    /// image: the reduction charges a group's conversion with it. With groups of one band up to
+    /// more than the image, without and with a restart interval at every line of MCUs.
+    #[test]
+    fn no_group_is_larger_than_the_largest_group_bytes() {
+        let (w, h) = (97u16, 203u16);
+        let px: Vec<u8> = (0..usize::from(w) * usize::from(h) * 3).map(|i| ((i * 37) % 251) as u8).collect();
+        let image = u64::from(w) * u64::from(h) * 3;
+        for restart in [0u16, 7] {
+            let mut bytes = Vec::new();
+            let mut enc = jpeg_encoder::Encoder::new(&mut bytes, 90);
+            enc.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_2_0);
+            if restart > 0 {
+                enc.set_restart_interval(restart);
+            }
+            enc.encode(&px, w, h, jpeg_encoder::ColorType::Rgb).unwrap();
+            for group_bands in [1usize, 3, 6, 1 << 20] {
+                let mut bands = JpegBands::open(&bytes, &Limits::default()).unwrap().expect("bands");
+                (bands.group_bytes, bands.run) = (group_bands.saturating_mul(bands.bands.band_bytes()), 0);
+                let largest = bands.largest_group_bytes();
+                assert!(largest <= image, "restart {restart} group {group_bands}: {largest} > {image}");
+                bands
+                    .decode(|_, img: &Image| -> Result<(), CodecError> {
+                        let got = img.data().len() as u64;
+                        assert!(got <= largest, "restart {restart} group {group_bands}: a {got}-byte group past {largest}");
+                        Ok(())
+                    })
+                    .unwrap();
+            }
         }
     }
 
