@@ -124,9 +124,9 @@ const SEGMENTS_MAX: usize = 5;
 const SEGMENTS_CHARS: usize = 48;
 
 /// Whether a choice of `options` shows as a segmented control: as the row's [`RowSpec::pills`] says, else on a card
-/// (`cards`) when it is short, and never with separators or fewer than two options.
+/// (`cards`) when it is short, and never with separators, headings or fewer than two options.
 fn as_segments(options: &[Entry<String>], unit: Option<UnitKind>, pills: Option<bool>, cards: bool) -> bool {
-    let plain = options.iter().all(|option| !option.is_separator());
+    let plain = options.iter().all(Entry::is_item);
     let count = options.len();
     let chars: usize = options.iter().map(|option| option.label().as_str().chars().count()).sum();
     match pills {
