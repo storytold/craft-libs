@@ -3459,3 +3459,52 @@ fn a_child_window_shown_again_in_a_later_pass_of_its_frame_runs_its_component_on
     }
     assert!(seen.borrow().id.is_some(), "the child window ran its component");
 }
+
+#[trial]
+fn an_absorbed_physical_press_leaves_pen_readings_for_the_next_physical_pass() {
+    use craft_behavior::{PointerEvent, PointerSample};
+    use craft_ui::runtime::pen::PenSource;
+    use craft_ui::runtime::pointer::with_pass_pointer;
+    use craft_ui::runtime::windows::InjectedPointer;
+    use craft_ui::testing::{Frames, install_spec};
+
+    let source = PenSource::default();
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+    let show_menu = |ui: &mut egui::Ui| {
+        Modal { common: Common::new(), props: menu_layer() }.id_salt("pen-menu").show(ui, |_, _| {});
+    };
+    frames.idle(3, show_menu);
+    let outside = Pos2::new(300.0, 200.0);
+    let injected = Pos2::new(240.0, 180.0);
+    WindowHost::of(&frames.ctx).inject_pointer(ViewportId::ROOT, InjectedPointer::move_to(injected, Mods::NONE, None));
+    // H0 defers the injected move behind this press in the menu family. On
+    // the next pass it precedes the new physical press that the menu absorbs.
+    let opener =
+        Event::PointerButton { pos: Pos2::new(25.0, 25.0), button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE };
+    frames.frame(vec![opener], show_menu);
+    source.set(Some(PointerSample::new(0.7)));
+    source.set(None);
+    let mut mixed = false;
+    frames.frame(vec![press(outside)], |ui| {
+        if WindowHost::of(ui.ctx()).injected_pass() {
+            ui.ctx().input(|input| {
+                assert!(input.raw.events.iter().any(|event| matches!(event, Event::PointerMoved(pos) if *pos == injected)));
+                assert!(!input.raw.events.iter().any(|event| matches!(event, Event::PointerButton { pos, pressed: true, .. } if *pos == outside)));
+            });
+            with_pass_pointer(ui.ctx(), |pass| {
+                assert!(pass.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. })));
+            });
+            mixed = true;
+        }
+    });
+    assert!(mixed, "the mixed pass absorbed the press and delivered the injected move");
+
+    let mut pressure = None;
+    frames.frame(vec![moved(outside)], |ui| {
+        with_pass_pointer(ui.ctx(), |pass| {
+            pressure = pass.frame.as_ref().and_then(|frame| frame.sample).map(|sample| sample.pressure);
+        });
+    });
+    assert_eq!(pressure, Some(0.7), "only the next delivered physical input consumes the pen batch");
+}

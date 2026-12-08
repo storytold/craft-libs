@@ -890,9 +890,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     if !later.is_empty() {
         PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.hold_ahead(later));
     }
-    Arrived::into_input(ctx, events, input);
     // H3b: a press outside the top menu family closes the menu; a primary one goes no further than its dismissal.
-    let absorbed = overlay::absorb_presses(ctx, input);
+    // Keep provenance on the remaining events until egui receives them.
+    let absorbed = overlay::absorb_presses(ctx, viewport, &mut events);
+    Arrived::into_input(ctx, events, input);
     // H4: release after an OS resize.
     let released = windows::input_hook(ctx, input);
     if injected || held_back || stripped || absorbed || released {
