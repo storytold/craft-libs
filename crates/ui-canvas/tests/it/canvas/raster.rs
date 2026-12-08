@@ -1139,6 +1139,7 @@ fn a_detail_rebuilt_after_a_pan_has_the_texels_of_a_whole_read() {
         view.set(moved);
         document.read.set(0);
         fixture.frame(Vec::new());
+        let read = document.read.get();
         let plan = DetailPlan::in_view(&moved, PixelRect::of_size(document.size), side, 1.0).expect("a detail plan");
         assert_eq!(plan.factor, factor, "the detail reads at one texel per {factor} pixels");
         let extent = [plan.region.width(), plan.region.height()].map(|n| (n as u32).div_ceil(factor) as usize);
@@ -1153,7 +1154,7 @@ fn a_detail_rebuilt_after_a_pan_has_the_texels_of_a_whole_read() {
         paint.textures_delta.clear();
         let put = put.unwrap_or_else(|| panic!("the pan puts a detail texture of {extent:?} texels"));
         let region = i64::from(plan.region.width()) * i64::from(plan.region.height());
-        assert!(document.read.get() < region, "factor {factor}: the pan read only part of the new region");
+        assert!(read < region, "factor {factor}: the pan read only part of the new region: {read} of {region} pixels");
         assert!(put.pixels == whole.pixels, "factor {factor}: the rebuilt detail has the texels of a whole read");
     }
 }
