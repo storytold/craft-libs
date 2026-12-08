@@ -365,6 +365,225 @@ pub fn weighted_store(dst: &mut [u8], ds: usize, p0: Option<&[u8]>, p1: Option<&
     }
 }
 
+// ------------------------------------------------------------------------------------------------
+// Bit depths above 8 (u16 samples): the same formulas with i32 intermediates, which the 8-bit
+// forms' i16 first pass would overflow (a first-pass value of 10-bit samples lies in
+// -10230..=42966). Results are clipped to 0..=`max`.
+// ------------------------------------------------------------------------------------------------
+
+#[inline(always)]
+fn tap6_w(a: u16, b: u16, c: u16, d: u16, e: u16, f: u16) -> i32 {
+    let [a, b, c, d, e, f] = [a, b, c, d, e, f].map(i32::from);
+    a - 5 * b + 20 * c + 20 * d - 5 * e + f
+}
+
+#[inline(always)]
+fn avg_w(a: i32, b: i32) -> i32 {
+    (a + b + 1) >> 1
+}
+
+/// Horizontal 6-tap (unclipped) for `BW` outputs: out[c] uses row[c..c + 6].
+#[inline(always)]
+fn htap_row_w<const BW: usize>(row: &[u16], out: &mut [i32; 16]) {
+    let row = &row[..BW + 5];
+    for c in 0..BW {
+        out[c] = tap6_w(row[c], row[c + 1], row[c + 2], row[c + 3], row[c + 4], row[c + 5]);
+    }
+}
+
+/// Vertical 6-tap (unclipped) over six rows at columns 0..BW.
+#[inline(always)]
+fn vtap_row_w<const BW: usize>(rows: [&[u16]; 6], out: &mut [i32; 16]) {
+    let [a, b, c, d, e, f] = rows.map(|r| &r[..BW]);
+    for i in 0..BW {
+        out[i] = tap6_w(a[i], b[i], c[i], d[i], e[i], f[i]);
+    }
+}
+
+/// [`mc_luma_win`] for u16 samples, clipped to 0..=`max`.
+pub fn mc_luma_win_wide(src: &[u16], ss: usize, blk: McBlock, out: &mut [u16], os: usize, max: i32) {
+    let McBlock { fx, fy, bw, bh } = blk;
+    match bw {
+        16 => luma_win_w::<16>(src, ss, fx, fy, bh, out, os, max),
+        8 => luma_win_w::<8>(src, ss, fx, fy, bh, out, os, max),
+        _ => luma_win_w::<4>(src, ss, fx, fy, bh, out, os, max),
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn luma_win_w<const BW: usize>(src: &[u16], ss: usize, fx: u32, fy: u32, bh: usize, out: &mut [u16], os: usize, max: i32) {
+    let wrow = |r: usize| &src[r * ss..r * ss + BW + 5];
+    let rows6 = |r: usize, off: usize| [wrow(r), wrow(r + 1), wrow(r + 2), wrow(r + 3), wrow(r + 4), wrow(r + 5)].map(|x| &x[off..]);
+    let round5 = |v: i32| ((v + 16) >> 5).max(0).min(max);
+    let mut t = [0i32; 16];
+    match (fx, fy) {
+        (0, 0) => {
+            for r in 0..bh {
+                out[r * os..r * os + BW].copy_from_slice(&wrow(r + 2)[2..2 + BW]);
+            }
+        }
+        (_, 0) => {
+            let g = if fx == 1 { 2 } else { 3 };
+            for r in 0..bh {
+                let row = wrow(r + 2);
+                htap_row_w::<BW>(row, &mut t);
+                let o = &mut out[r * os..r * os + BW];
+                for c in 0..BW {
+                    let b = round5(t[c]);
+                    o[c] = (if fx == 2 { b } else { avg_w(i32::from(row[g + c]), b) }) as u16;
+                }
+            }
+        }
+        (0, _) => {
+            for r in 0..bh {
+                let rows = rows6(r, 2);
+                vtap_row_w::<BW>(rows, &mut t);
+                let g = if fy == 1 { rows[2] } else { rows[3] };
+                let o = &mut out[r * os..r * os + BW];
+                for c in 0..BW {
+                    let h = round5(t[c]);
+                    o[c] = (if fy == 2 { h } else { avg_w(i32::from(g[c]), h) }) as u16;
+                }
+            }
+        }
+        (2, _) | (_, 2) => {
+            let mut b1 = [[0i32; 16]; WIN];
+            for (r, bt) in b1.iter_mut().enumerate().take(bh + 5) {
+                htap_row_w::<BW>(wrow(r), bt);
+            }
+            let mut v = [0i32; 16];
+            for r in 0..bh {
+                let o = &mut out[r * os..r * os + BW];
+                let [b0, b1r, b2, b3, b4, b5] = [&b1[r], &b1[r + 1], &b1[r + 2], &b1[r + 3], &b1[r + 4], &b1[r + 5]];
+                let mut j = [0i32; 16];
+                for c in 0..BW {
+                    j[c] = ((tap6(b0[c], b1r[c], b2[c], b3[c], b4[c], b5[c]) + 512) >> 10).max(0).min(max);
+                }
+                match (fx, fy) {
+                    (2, 2) => {
+                        for c in 0..BW {
+                            o[c] = j[c] as u16;
+                        }
+                    }
+                    (2, 1) | (2, 3) => {
+                        let bh_ = if fy == 1 { b2 } else { b3 };
+                        for c in 0..BW {
+                            o[c] = avg_w(round5(bh_[c]), j[c]) as u16;
+                        }
+                    }
+                    _ => {
+                        vtap_row_w::<BW>(rows6(r, if fx == 1 { 2 } else { 3 }), &mut v);
+                        for c in 0..BW {
+                            o[c] = avg_w(round5(v[c]), j[c]) as u16;
+                        }
+                    }
+                }
+            }
+        }
+        _ => {
+            let hoff = if fy == 1 { 2 } else { 3 };
+            let voff = if fx == 1 { 2 } else { 3 };
+            let mut v = [0i32; 16];
+            for r in 0..bh {
+                htap_row_w::<BW>(wrow(r + hoff), &mut t);
+                vtap_row_w::<BW>(rows6(r, voff), &mut v);
+                let o = &mut out[r * os..r * os + BW];
+                for c in 0..BW {
+                    o[c] = avg_w(round5(t[c]), round5(v[c])) as u16;
+                }
+            }
+        }
+    }
+}
+
+/// [`mc_chroma_win`] for u16 samples.
+pub fn mc_chroma_win_wide(src: &[u16], ss: usize, blk: McBlock, out: &mut [u16], os: usize) {
+    let McBlock { fx, fy, bw, bh } = blk;
+    match bw {
+        8 => chroma_win_w::<8>(src, ss, fx, fy, bh, out, os),
+        4 => chroma_win_w::<4>(src, ss, fx, fy, bh, out, os),
+        _ => chroma_win_w::<2>(src, ss, fx, fy, bh, out, os),
+    }
+}
+
+#[inline(always)]
+fn chroma_win_w<const BW: usize>(src: &[u16], ss: usize, fx: u32, fy: u32, bh: usize, out: &mut [u16], os: usize) {
+    if fx == 0 && fy == 0 {
+        for r in 0..bh {
+            out[r * os..r * os + BW].copy_from_slice(&src[r * ss..r * ss + BW]);
+        }
+        return;
+    }
+    let (w00, w10, w01, w11) = ((8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy);
+    for r in 0..bh {
+        let r0 = &src[r * ss..r * ss + BW + 1];
+        let r1 = &src[(r + 1) * ss..(r + 1) * ss + BW + 1];
+        let o = &mut out[r * os..r * os + BW];
+        for c in 0..BW {
+            let v = w00 * u32::from(r0[c]) + w10 * u32::from(r0[c + 1]) + w01 * u32::from(r1[c]) + w11 * u32::from(r1[c + 1]);
+            o[c] = ((v + 32) >> 6) as u16;
+        }
+    }
+}
+
+/// [`weighted_store`] for u16 samples, clipped to 0..=`max` (the offsets of `w` are already
+/// scaled to the bit depth, 8-294).
+#[allow(clippy::too_many_arguments)]
+pub fn weighted_store_wide(
+    dst: &mut [u16],
+    ds: usize,
+    p0: Option<&[u16]>,
+    p1: Option<&[u16]>,
+    ps: usize,
+    (bw, bh): (usize, usize),
+    w: Weight,
+    max: i32,
+) {
+    let clip = |v: i32| v.max(0).min(max) as u16;
+    match (p0, p1, w) {
+        (Some(a), Some(b), Weight::Default) => {
+            for r in 0..bh {
+                let d = &mut dst[r * ds..r * ds + bw];
+                for ((d, &x), &y) in d.iter_mut().zip(&a[r * ps..r * ps + bw]).zip(&b[r * ps..r * ps + bw]) {
+                    *d = ((u32::from(x) + u32::from(y) + 1) >> 1) as u16;
+                }
+            }
+        }
+        (Some(a), Some(b), Weight::Weighted { log_wd, w0, w1, o0, o1 }) => {
+            let round = 1 << log_wd;
+            let off = (o0 + o1 + 1) >> 1;
+            let sh = log_wd + 1;
+            for r in 0..bh {
+                let d = &mut dst[r * ds..r * ds + bw];
+                for ((d, &x), &y) in d.iter_mut().zip(&a[r * ps..r * ps + bw]).zip(&b[r * ps..r * ps + bw]) {
+                    *d = clip(((i32::from(x) * w0 + i32::from(y) * w1 + round) >> sh) + off);
+                }
+            }
+        }
+        (Some(a), None, w) | (None, Some(a), w) => {
+            let (wt, o, log_wd) = match (w, p0.is_some()) {
+                (Weight::Default, _) => {
+                    for r in 0..bh {
+                        dst[r * ds..r * ds + bw].copy_from_slice(&a[r * ps..r * ps + bw]);
+                    }
+                    return;
+                }
+                (Weight::Weighted { w0, o0, log_wd, .. }, true) => (w0, o0, log_wd),
+                (Weight::Weighted { w1, o1, log_wd, .. }, false) => (w1, o1, log_wd),
+            };
+            let round = if log_wd >= 1 { 1 << (log_wd - 1) } else { 0 };
+            for r in 0..bh {
+                let d = &mut dst[r * ds..r * ds + bw];
+                for (d, &x) in d.iter_mut().zip(&a[r * ps..r * ps + bw]) {
+                    *d = clip(((i32::from(x) * wt + round) >> log_wd) + o);
+                }
+            }
+        }
+        (None, None, _) => {}
+    }
+}
+
 #[cfg(test)]
 mod reference {
     use super::*;
