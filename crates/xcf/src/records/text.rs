@@ -735,6 +735,10 @@ pub fn gdyntext<'a>(
             Ok(text) => (text, LegacyEncoding::Utf8),
             Err(error) if latin1 => {
                 let decoded = error.into_bytes();
+                // This temporary is replaced, not retained beside the UTF-8 text.
+                // Its allocation was admitted by quoted; the replacement must
+                // independently fit the retained allowance before allocation.
+                parser.budget.retained_left += decoded_storage;
                 let mut output = Vec::new();
                 for byte in &decoded {
                     parser.check()?;
@@ -744,7 +748,6 @@ pub fn gdyntext<'a>(
                     }
                 }
                 drop(decoded);
-                parser.budget.retained_left += decoded_storage;
                 (String::from_utf8(output).map_err(|_| Failure::Stop(StopReason::Malformed))?, LegacyEncoding::Latin1)
             }
             Err(_) => return Err(StopReason::Malformed.into()),
@@ -889,6 +892,27 @@ mod tests {
         let scan = gdyntext(&raw, 0, Limits::default(), &mut super::super::Budget::default(), &|| true).unwrap();
         assert!(scan.records.is_empty());
         assert_eq!(scan.stopped.unwrap().reason, super::super::StopReason::Malformed);
+    }
+
+    #[test]
+    fn gdyntext_latin1_replacement_needs_only_the_completed_record_allowance() {
+        let raw = legacy_bytes(&"\\351".repeat(8192), "iso8859");
+        let initial = super::super::Budget::default().retained_remaining();
+        let mut reference_budget = super::super::Budget::default();
+        let reference = gdyntext(&raw, 0, Limits::default(), &mut reference_budget, &|| true).unwrap();
+        assert_eq!(reference.stopped, None);
+        let retained = initial - reference_budget.retained_remaining();
+        let mut exact = super::super::Budget::new(1 << 20, retained);
+        let scan = gdyntext(&raw, 0, Limits::default(), &mut exact, &|| true).unwrap();
+        assert_eq!(scan.stopped, None, "temporary decoded bytes are not retained beside their UTF-8 replacement");
+        assert_eq!(scan.records[0].text().unwrap(), reference.records[0].text().unwrap());
+        assert_eq!(scan.records[0].text().unwrap(), Some("\u{e9}".repeat(8192).as_str()));
+        assert_eq!(exact.retained_remaining(), 0);
+        let mut short = super::super::Budget::new(1 << 20, retained - 1);
+        let refused = gdyntext(&raw, 0, Limits::default(), &mut short, &|| true).unwrap();
+        assert!(refused.records.is_empty());
+        assert_eq!(refused.stopped.unwrap().reason, super::super::StopReason::RetainedLimit);
+        assert_eq!(short.retained_remaining(), retained - 1);
     }
 
     #[test]

@@ -1624,6 +1624,9 @@ fn floating_mask_transfer_requires_an_exact_target_and_an_available_matching_hea
             "short-tail",
             "bad-end",
             "bad-name-end",
+            "hierarchy-width",
+            "hierarchy-height",
+            "hierarchy-bpp",
         ] {
             if state == "short-tail" && version < 26 {
                 continue;
@@ -1660,7 +1663,7 @@ fn floating_mask_transfer_requires_an_exact_target_and_an_available_matching_hea
             let properties = mask_cursor.pos;
             props(&mut mask_cursor).unwrap();
             let hierarchy_slot = mask_cursor.pos;
-            mask_cursor.ptr().unwrap();
+            let mask_hierarchy = mask_cursor.ptr().unwrap();
             let tail = mask_cursor.pos;
             let mut cursor = reader.c.at(reader.layer_sources[0]);
             cursor.take(12).unwrap();
@@ -1690,6 +1693,9 @@ fn floating_mask_transfer_requires_an_exact_target_and_an_available_matching_hea
                 "short-tail" => file.out.truncate(tail + width - 1),
                 "bad-end" => file.out[properties + 4..properties + 8].copy_from_slice(&4u32.to_be_bytes()),
                 "bad-name-end" => file.out[properties - 1] = 1,
+                "hierarchy-width" => file.out[mask_hierarchy..mask_hierarchy + 4].copy_from_slice(&2u32.to_be_bytes()),
+                "hierarchy-height" => file.out[mask_hierarchy + 4..mask_hierarchy + 8].copy_from_slice(&2u32.to_be_bytes()),
+                "hierarchy-bpp" => file.out[mask_hierarchy + 8..mask_hierarchy + 12].copy_from_slice(&8u32.to_be_bytes()),
                 _ => {}
             }
             let mut reader = Xcf::parse(&file.out).unwrap();
@@ -2064,6 +2070,53 @@ fn pre26_public_channel_visitors_follow_tiles_in_gaps_including_adjacent_zeros()
                     assert_eq!(seen, expected, "v{version} {role}, {gap} gap words");
                     assert_eq!(legacy.data, expected.map(|value| f32::from(value) / 255.));
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn layer_mask_pixels_exclude_the_owner_record_but_allow_adjacent_tiles() {
+    for version in [10, 11, 26] {
+        for adjacent in [false, true] {
+            let mut source = Source::gray(150, 1, vec![22, 44]);
+            source.width = 2;
+            source.version = version;
+            source.mask = Some(vec![22, 44]);
+            let mut file = W { out: source.write(), wide: version >= 11 };
+            let reader = Xcf::parse(&file.out).unwrap();
+            let owner = &reader.image.layers[0];
+            let record = file.out[owner.source_record.clone()].to_vec();
+            let mut master = reader.c.at(14 + 12 + 4);
+            props(&mut master).unwrap();
+            let layer_slot = master.pos;
+            let mut mask = reader.c.at(owner.mask);
+            mask.take(8).unwrap();
+            mask.string_bytes().unwrap();
+            props(&mut mask).unwrap();
+            let hierarchy = mask.ptr().unwrap();
+            let head = reader.hierarchy_head(hierarchy, 1, None).unwrap();
+            let payload = file.out.len();
+            file.out.extend([22, 44]);
+            let relocated = file.out.len();
+            file.out.extend(record);
+            file.patch(layer_slot, relocated);
+            file.patch(head.level + 8, if adjacent { payload } else { relocated });
+            let reader = Xcf::parse(&file.out).unwrap();
+            let mut samples = Vec::new();
+            let visited = reader.visit_layer_mask_tiles(0, SampleOptions::default(), &mut 2, GO, |tile| {
+                samples.extend_from_slice(tile.data);
+                Ok(())
+            });
+            let pixels = reader.layer_mask(0, &mut 8, GO);
+            if adjacent {
+                visited.unwrap().unwrap();
+                assert_eq!(samples, [22, 44]);
+                assert_eq!(pixels.unwrap().unwrap().1.data, [22.0 / 255.0, 44.0 / 255.0]);
+            } else {
+                assert!(visited.is_err(), "v{version}: owner framing is not mask samples");
+                assert!(samples.is_empty());
+                assert!(pixels.is_err(), "v{version}: both mask entry points exclude their owner");
             }
         }
     }

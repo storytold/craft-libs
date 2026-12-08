@@ -335,6 +335,10 @@ impl Xcf<'_> {
                 if hierarchy == 0 || end > cursor.b.len() || (hierarchy < cursor.pos && end > owner.mask) {
                     return Err(invalid("mask hierarchy header is outside the file or overlaps its record"));
                 }
+                let mut header = cursor.at(hierarchy);
+                if (header.u32()?, header.u32()?) != (owner.width, owner.height) || header.u32()? as usize != self.image.precision.bytes {
+                    return Err(invalid("mask hierarchy layout does not match its one-component owner extent"));
+                }
                 return Ok(());
             }
             if count == 4096 || length > crate::MAX_PAYLOAD {
@@ -360,7 +364,7 @@ impl Xcf<'_> {
         if layer.mask == 0 {
             return Ok(None);
         }
-        self.visit_channel_at(layer.mask, Some((layer.width, layer.height)), options, budget, keep_going, visit).map(Some)
+        self.visit_channel_at(layer.mask, Some(layer), options, budget, keep_going, visit).map(Some)
     }
 
     pub fn visit_channel_tiles(
@@ -381,7 +385,7 @@ impl Xcf<'_> {
     fn visit_channel_at(
         &self,
         ptr: usize,
-        owner: Option<(u32, u32)>,
+        owner: Option<&crate::Layer>,
         options: SampleOptions,
         budget: &mut usize,
         keep_going: &dyn Fn() -> bool,
@@ -389,7 +393,7 @@ impl Xcf<'_> {
     ) -> Result<(Channel, SourceDrawable)> {
         let mut cursor = self.c.at(ptr);
         let dimensions = (cursor.u32()?, cursor.u32()?);
-        if owner.is_some_and(|owner| owner != dimensions) {
+        if owner.is_some_and(|owner| (owner.width, owner.height) != dimensions) {
             return Err(invalid("mask dimensions do not match their owner"));
         }
         // An unanswered interpretation question publishes no samples and must
@@ -431,7 +435,7 @@ impl Xcf<'_> {
                     dimensions: Some(dimensions),
                     coverage: owner.is_some() || selection || !nonlinear_u8,
                     transfer_is_assumed: owner.is_none() && (!selection || nonlinear_u8),
-                    excluded_source: std::slice::from_ref(&(ptr..cursor.pos)),
+                    excluded_source: &[ptr..cursor.pos, owner.map(|owner| owner.source_record.clone()).unwrap_or(0..0)],
                 },
                 options,
                 budget,

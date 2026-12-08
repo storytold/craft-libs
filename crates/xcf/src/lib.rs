@@ -823,7 +823,7 @@ impl<'a> Xcf<'a> {
         if layer.mask == 0 {
             return Ok(None);
         }
-        self.channel_at(layer.mask, false, budget, keep_going).map(Some)
+        self.channel_at(layer.mask, Some(layer), budget, keep_going).map(Some)
     }
 
     /// Borrow ordered saved-channel properties without decoding its hierarchy.
@@ -847,10 +847,10 @@ impl<'a> Xcf<'a> {
     /// channel, the size of the canvas.
     pub fn channel(&self, index: usize, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<(Channel, Pixels)> {
         let ptr = *self.channels.get(index).ok_or_else(|| invalid("no such channel"))?;
-        self.channel_at(ptr, true, budget, keep_going)
+        self.channel_at(ptr, None, budget, keep_going)
     }
 
-    fn channel_at(&self, ptr: usize, saved: bool, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<(Channel, Pixels)> {
+    fn channel_at(&self, ptr: usize, owner: Option<&Layer>, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<(Channel, Pixels)> {
         let mut c = self.c.at(ptr);
         let (_w, _h) = (c.u32()?, c.u32()?);
         let name = c.string()?;
@@ -859,11 +859,18 @@ impl<'a> Xcf<'a> {
         let name_bytes = name.len();
         let result = (|| {
             let properties = props(&mut c)?;
-            let selection = saved && properties.iter().any(|property| property.kind == 4);
+            let selection = owner.is_none() && properties.iter().any(|property| property.kind == 4);
             let hptr = c.ptr()?;
             self.channel_effects_tail(&mut c, hptr, keep_going, None)?;
             // Channels are always one plain sample per pixel, even in indexed images.
-            let px = self.hierarchy_excluding(hptr, 1, false, std::slice::from_ref(&(ptr..c.pos)), budget, keep_going)?;
+            let px = self.hierarchy_excluding(
+                hptr,
+                1,
+                false,
+                &[ptr..c.pos, owner.map(|owner| owner.source_record.clone()).unwrap_or(0..0)],
+                budget,
+                keep_going,
+            )?;
             Ok((Channel { name, selection }, px))
         })();
         if result.is_err() {
