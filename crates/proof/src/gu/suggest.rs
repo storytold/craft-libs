@@ -16,6 +16,8 @@ pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
     if max == 0 {
         return Vec::new();
     }
+    // The shared search trims its input, so the typed word is left out as trimmed.
+    let word = word.trim();
     let mut out = Vec::new();
     if let Some(plain) = super::without_nukta(word) {
         // The shared search leaves out its own input (`plain`), not the word as typed.
@@ -135,6 +137,7 @@ mod tests {
         let d = AffixDict::from_hunspell(aff, dic, &[]).unwrap();
 
         assert_eq!(suggest_in(&d, "ફ\u{0ABC}િઝ\u{0ABC}િક્સ", 1), ["ફિઝિક્સસ"]);
+        assert_eq!(suggest_in(&d, "  ફ\u{0ABC}િઝ\u{0ABC}િક્સ ", 1), ["ફિઝિક્સસ"]);
     }
 
     #[test]
