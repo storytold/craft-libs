@@ -134,6 +134,9 @@ pub struct RowSpec<'a> {
     pub keywords: &'a str,
     /// Help under the control: "Applies at next launch." A line break starts a new paragraph. The search matches it.
     pub help: Option<&'a str>,
+    /// The control's hover text, shown while the row is greyed too, and its accessible description: a note the row
+    /// shows only on demand, where `help` stays under the control. The search matches it.
+    pub tooltip: Option<&'a str>,
     /// False for hidden rows and rows hidden by another value.
     pub visible: bool,
     /// False: the control is drawn disabled.
@@ -152,9 +155,9 @@ pub struct RowSpec<'a> {
 }
 
 impl<'a> RowSpec<'a> {
-    /// A visible, enabled row with no keywords or help.
+    /// A visible, enabled row with no keywords, help or tooltip.
     pub fn new(key: &'a str, label: &'a str, kind: RowKind<'a>) -> Self {
-        Self { key, label, keywords: "", help: None, visible: true, enabled: true, step: None, pills: None, placeholder: None, kind }
+        Self { key, label, keywords: "", help: None, tooltip: None, visible: true, enabled: true, step: None, pills: None, placeholder: None, kind }
     }
 
     /// Sets extra search text for the row.
@@ -168,6 +171,13 @@ impl<'a> RowSpec<'a> {
     #[must_use]
     pub fn help(mut self, help: &'a str) -> Self {
         self.help = Some(help);
+        self
+    }
+
+    /// Sets the control's hover text, which a greyed row shows too.
+    #[must_use]
+    pub fn tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = Some(tooltip);
         self
     }
 

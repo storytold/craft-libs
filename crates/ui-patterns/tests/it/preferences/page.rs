@@ -552,3 +552,38 @@ fn a_staged_window_without_apply_keeps_ok_and_cancel() {
     assert_eq!(applies.get(), 1, "OK applies the draft");
     assert!(closed.get(), "and closes the window");
 }
+
+/// A row's hover text stays on demand: no line under the control shows it, the row describes itself with it to
+/// assistive technology, and the search finds the row by it.
+#[trial]
+fn a_rows_tooltip_is_no_help_line_and_the_search_finds_it() {
+    const TIP: &str = "Composes on the processor where the graphics card cannot";
+    fn row() -> RowSpec<'static> {
+        RowSpec::new("general.gpu", "Use GPU", RowKind::Bool(true)).tooltip(TIP)
+    }
+    struct Gpu;
+    impl PreferencesModel for Gpu {
+        fn pages(&self) -> Vec<PageSpec<'_>> {
+            vec![PageSpec::new("general", "General", vec![row()])]
+        }
+        fn set(&mut self, _: &str, _: PrefValue) {}
+        fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+            false
+        }
+        fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+            false
+        }
+        fn reset_page(&mut self, _: &str) {}
+    }
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        PreferencesPage::new(Bind::bound(&mut state)).show(ui, &mut Gpu);
+    });
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "Use GPU"), "the row shows");
+    assert!(fixture.texts().iter().all(|run| run.text != TIP), "the hover text is not painted at rest");
+    let tree = fixture.tree();
+    assert!(tree.with_role(Role::GROUP).into_iter().any(|node| tree.description_of(node) == Some(TIP)), "the row describes itself with it");
+    let matcher = craft_i18n::matcher::Matcher::new(&craft_i18n::Folder::new("en"), "processor");
+    assert!(craft_ui::patterns::preferences::row_matches(&matcher, &row()), "the search finds the row by its hover text");
+}

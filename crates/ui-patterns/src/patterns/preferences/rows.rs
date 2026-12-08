@@ -5,7 +5,7 @@ use super::model::{PrefValue, PreferencesModel, RowKind, RowSpec};
 use super::page::PreferencesLayout;
 use crate::buttons::Button;
 use crate::choice::{Checkbox, Segmented, Swatch};
-use crate::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Entry, FieldLayout, Props, Show as _, ShowContainer as _, TooltipSpec, clicked};
 use crate::display::{Shade, Text};
 use crate::form::{Field, Help};
 use crate::layout_components::{Row, Stack};
@@ -26,6 +26,7 @@ pub(super) struct ShownRow {
     pub key: String,
     pub label: Label,
     pub help: Option<Label>,
+    pub tooltip: Option<Label>,
     pub enabled: bool,
     pub pills: Option<bool>,
     pub kind: Kind,
@@ -75,6 +76,7 @@ impl ShownRow {
             key: row.key.to_owned(),
             label: Label::from(row.label.to_owned()),
             help: row.help.map(|help| Label::from(help.to_owned())),
+            tooltip: row.tooltip.map(|tooltip| Label::from(tooltip.to_owned())),
             enabled: row.enabled,
             pills: row.pills,
             kind,
@@ -142,9 +144,17 @@ fn help_line(ui: &mut Ui, help: &Option<Label>) {
     }
 }
 
-/// The field a row's control stands in: named by the row, with its help.
+/// `component` with the row's hover text as its tooltip, shown while the row is greyed too, and its description.
+fn with_tooltip<P: Props>(component: P, row: &ShownRow) -> P {
+    match &row.tooltip {
+        Some(tooltip) => component.tooltip(TooltipSpec::new(tooltip.clone()).disabled_text(tooltip.clone())).description(tooltip.as_str()),
+        None => component,
+    }
+}
+
+/// The field a row's control stands in: named by the row, with its help and its hover text.
 fn field_of(row: &ShownRow) -> Field<'_> {
-    let field = Field::new(row.label.clone()).id_salt(row.key.as_str()).enabled(row.enabled);
+    let field = with_tooltip(Field::new(row.label.clone()).id_salt(row.key.as_str()).enabled(row.enabled), row);
     match &row.help {
         Some(help) => field.help(Help::Text(help.clone())),
         None => field,
@@ -257,8 +267,9 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
             }
         }
         Kind::CustomRows => {
-            // The host draws the rows and their labels; the rule's enabled state and help apply to them as to a field.
-            Stack::new().id_salt(key).enabled(row.enabled).show(ui, |ui, _| {
+            // The host draws the rows and their labels; the rule's enabled state, help and hover text apply to them as
+            // to a field.
+            with_tooltip(Stack::new().id_salt(key).enabled(row.enabled), row).show(ui, |ui, _| {
                 out.custom_changed |= host.custom_row(ui, key);
                 if let Some(help) = &row.help {
                     Help::Text(help.clone()).text().show(ui);
@@ -287,10 +298,11 @@ fn control(ui: &mut Ui, row: &ShownRow, cards: bool, body: impl FnOnce(&mut Ui))
     });
 }
 
-/// One row on a line, as a card draws it: the label, then the control, then the help under both.
+/// One row on a line, as a card draws it: the label, then the control, then the help under both; the row's hover text
+/// shows over the whole line.
 fn inline(ui: &mut Ui, row: &ShownRow, control: impl FnOnce(&mut Ui)) {
     let mut control = Some(control);
-    Stack::new().id_salt(row.key.as_str()).enabled(row.enabled).show(ui, |ui, _| {
+    with_tooltip(Stack::new().id_salt(row.key.as_str()).enabled(row.enabled), row).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             Text::new(row.label.clone()).role(TypeRole::Body).show(ui);
             if let Some(control) = control.take() {

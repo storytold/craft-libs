@@ -69,7 +69,7 @@ impl PreferencesModel for Demo {
                 "general",
                 "General",
                 vec![
-                    RowSpec::new("general.snap", "Snap to grid", RowKind::Bool(draft.snap)),
+                    RowSpec::new("general.snap", "Snap to grid", RowKind::Bool(draft.snap)).tooltip("Moved objects stop on the nearest grid line."),
                     RowSpec::new("general.language", "Language", RowKind::choice(&draft.language, languages)).help("Applies at next launch."),
                     RowSpec::new("general.name", "Name", RowKind::Text(&draft.name)),
                 ],
