@@ -780,7 +780,9 @@ fn check_text_once(text: &str, spans: &[(Range<usize>, ProofLang)], opts: &Optio
     let range_is = |s: usize, e: usize, lang: ProofLang| -> bool {
         let e = e.max(s + 1);
         let mut pos = s;
-        for (r, l) in merged.iter().filter(|(r, _)| r.end > s && r.start < e) {
+        // Spans are sorted and disjoint: binary-search the first one that reaches `s`, and stop at the first past `e`.
+        let first = merged.partition_point(|(r, _)| r.end <= s);
+        for (r, l) in merged.iter().skip(first).take_while(|(r, _)| r.start < e) {
             if (r.start > pos && default != lang) || *l != lang {
                 return false;
             }

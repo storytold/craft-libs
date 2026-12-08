@@ -1000,5 +1000,7 @@ fn stor_agrees_with_the_article() {
 fn a_cleft_keeps_its_clause_across_extra_spaces() {
     let text = "Jeg vet hva det  er du er redd for.";
     let issues = check_in(text, nb(), false);
-    assert!(issues.iter().all(|i| !text[i.start..i.end].contains("er du")), "{issues:?}");
+    // No deletion removes the second `er` (a separate fix for the double space is fine).
+    let second = text.find("er du er").unwrap() + "er du ".len();
+    assert!(issues.iter().all(|i| !(i.start <= second && i.end >= second + 2 && i.suggestions.first().is_some_and(String::is_empty))), "{issues:?}");
 }
