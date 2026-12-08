@@ -22,6 +22,7 @@ path = "tests/cli.rs"
 
 [dependencies]
 clap = { workspace = true }
+craft-control = { workspace = true, features = ["agents"] }
 craft-theme = { workspace = true }
 craft-theme-automation = { workspace = true, features = ["mcp"] }
 craft-theme-store = { workspace = true }

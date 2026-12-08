@@ -4522,16 +4522,22 @@ dependencies = [
 name = "craft-theme-automation"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "clap",
+ "craft-automation",
+ "craft-control",
  "craft-mcp",
+ "craft-settings",
  "craft-theme",
  "craft-theme-store",
+ "png 0.17.16",
  "rmcp",
  "schemars",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "toml_edit",
 ]
 
 [[package]]
@@ -4539,6 +4545,7 @@ name = "craft-theme-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "craft-control",
  "craft-theme",
  "craft-theme-automation",
  "craft-theme-store",

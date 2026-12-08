@@ -4,9 +4,11 @@
 
 mod conventions;
 mod transport;
+mod window;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_theme::{ThemeDef, ThemeId};
@@ -19,10 +21,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::budgets::{MAX_BATCH_STEPS, json_text};
-use crate::commands::{self, COMMANDS, Effect};
+use crate::commands::{self, COMMANDS};
 use crate::error::{Code, CommandError};
 use crate::headless::Headless;
 use crate::host::{Committed, Host, Listed, Loaded, SessionInfo};
+use crate::live::{Live, LiveConfig, Target};
 use crate::ops::contrast_code;
 use crate::plan::Planned;
 
@@ -49,12 +52,17 @@ impl std::error::Error for ServeError {}
 pub enum Backend {
     /// The theme library folder, without the app.
     Headless(Arc<Mutex<Headless>>),
+    /// The open ThemeCraft window when the person lets agents use it, else a headless session; found again before each
+    /// call.
+    Live(Arc<Live>),
 }
 
 /// The server: tools over one [`Backend`].
 #[derive(Clone)]
 pub struct ThemecraftMcp {
     backend: Arc<Backend>,
+    /// Whether the last tool list was the headless one, so a route change sends `tool_list_changed` once.
+    last_headless: Arc<AtomicBool>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -195,17 +203,23 @@ fn path_tool(id: &str) -> Option<&'static str> {
     }
 }
 
-/// The command rows `command_list` and the commands resource show: `{id, title, effect, enabled, params?, use?}`.
-/// A command that takes a path is not enabled for `command_run`; `use` names its tool.
-fn command_rows(id: Option<&str>, compact: bool, filter: Option<&str>, enabled_only: bool) -> Vec<Value> {
-    COMMANDS
-        .iter()
-        .map(|spec| {
-            let mut row = commands::list_entry(spec);
-            let tool = (spec.effect == Effect::Path).then(|| path_tool(spec.id)).flatten();
-            row["enabled"] = json!(tool.is_none());
+/// The registry as rows, before any filter: `{id, title, effect, params}`.
+fn registry_rows() -> Vec<Value> {
+    COMMANDS.iter().map(commands::list_entry).collect()
+}
+
+/// The command rows `command_list` and the commands resource show: `{id, title, effect, enabled, params?, use?}`,
+/// from the registry or the window's own rows. A command that takes a path is not enabled for `command_run`; `use`
+/// names its tool.
+fn command_rows(rows: Vec<Value>, id: Option<&str>, compact: bool, filter: Option<&str>, enabled_only: bool) -> Vec<Value> {
+    rows.into_iter()
+        .map(|mut row| {
+            let tool = row["id"].as_str().and_then(path_tool);
             if let Some(tool) = tool {
+                row["enabled"] = json!(false);
                 row["use"] = json!(tool);
+            } else if row.get("enabled").is_none() {
+                row["enabled"] = json!(true);
             }
             if compact {
                 row.as_object_mut().map(|row| row.remove("params"));
@@ -274,9 +288,14 @@ impl ThemecraftMcp {
         Self::with_backend(Backend::Headless(Arc::new(Mutex::new(host))))
     }
 
+    /// A server that uses the open ThemeCraft window while agents may and it runs, and a headless session otherwise.
+    pub fn live(config: LiveConfig) -> Self {
+        Self::with_backend(Backend::Live(Arc::new(Live::new(config))))
+    }
+
     /// A server on `backend`.
     pub fn with_backend(backend: Backend) -> Self {
-        ThemecraftMcp { backend: Arc::new(backend), tool_router: Self::tool_router() }
+        ThemecraftMcp { backend: Arc::new(backend), last_headless: Arc::new(AtomicBool::new(true)), tool_router: Self::tool_router() }
     }
 
     /// Serves MCP over stdin and stdout until the client disconnects.
@@ -284,10 +303,33 @@ impl ThemecraftMcp {
         self.serve_io(tokio::io::stdin(), tokio::io::stdout()).await
     }
 
-    /// Runs `f` on the session on a blocking thread.
-    async fn with_host<T: Send + 'static>(&self, f: impl FnOnce(&mut Headless) -> T + Send + 'static) -> Result<T, McpError> {
-        let Backend::Headless(host) = &*self.backend;
-        let host = Arc::clone(host);
+    /// Where calls go now: the backend's session, or the live lookup's last choice.
+    fn target(&self) -> Option<Target> {
+        match &*self.backend {
+            Backend::Headless(host) => Some(Target::Headless(Arc::clone(host))),
+            Backend::Live(live) => live.current(),
+        }
+    }
+
+    /// Whether the window tools are unavailable now. Before the first lookup a live server lists them.
+    fn headless_now(&self) -> bool {
+        match &*self.backend {
+            Backend::Headless(_) => true,
+            Backend::Live(live) => matches!(live.current(), Some(Target::Headless(_))),
+        }
+    }
+
+    /// Under the live backend, finds the window (or applies the closed-app choice) before a call; the error is the call's
+    /// result. Other backends are always ready.
+    async fn ready(&self) -> Result<(), String> {
+        match &*self.backend {
+            Backend::Live(live) => live.resolve().await,
+            Backend::Headless(_) => Ok(()),
+        }
+    }
+
+    /// Runs `f` on a session on a blocking thread.
+    async fn on_headless<T: Send + 'static>(host: Arc<Mutex<Headless>>, f: impl FnOnce(&mut Headless) -> T + Send + 'static) -> Result<T, McpError> {
         tokio::task::spawn_blocking(move || {
             // A panicking command leaves the library files as they were, so a poisoned lock is still usable.
             let mut guard = host.lock().unwrap_or_else(PoisonError::into_inner);
@@ -297,13 +339,51 @@ impl ThemecraftMcp {
         .map_err(|e| McpError::internal_error(format!("task failed: {e}"), None))
     }
 
-    /// Runs a command-layer call and gives its JSON, or its refusal with `isError`.
-    async fn run_tool(&self, f: impl FnOnce(&mut Headless) -> Result<Value, CommandError> + Send + 'static) -> Result<CallToolResult, McpError> {
-        Ok(match self.with_host(f).await? {
-            Ok(value) => ok_json(&value),
-            Err(error) => refused(&error),
-        })
+    /// One command on the current route. `gated` refuses the commands that take a path (`use-tool`): `command_run` and
+    /// `command_batch` are gated, the tools that carry a path are not. On the window route the path is the window's to
+    /// confine, as for every Craft app.
+    async fn run_command(&self, id: String, params: Value, gated: bool) -> Result<CallToolResult, McpError> {
+        match self.target() {
+            Some(Target::Headless(host)) => Ok(match Self::on_headless(host, move |host| run_gated(host, &id, &params, gated)).await? {
+                Ok(value) => ok_json(&value),
+                Err(error) => refused(&error),
+            }),
+            Some(Target::Window(window)) => Ok(window::command(&window, &id, params, gated).await),
+            None => Ok(fail("no session")),
+        }
     }
+
+    /// The window tool `name` on the open window, or why there is none.
+    fn window_for(&self, name: &str) -> Result<Arc<crate::bridge::Bridge>, CallToolResult> {
+        match self.target() {
+            Some(Target::Window(window)) => Ok(window),
+            _ => Err(fail(format!(
+                "`{name}` needs the ThemeCraft window, and this MCP session is headless. Open ThemeCraft with agents allowed, then restart this MCP session."
+            ))),
+        }
+    }
+}
+
+fn run_gated(host: &mut Headless, id: &str, params: &Value, gated: bool) -> Result<Value, CommandError> {
+    if gated { commands::run(&mut Gated(host), id, params) } else { commands::run(host, id, params) }
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ScreenshotParams {
+    /// Downscale the screenshot to this longest side (maximum 2048); omit or 0 keeps the size.
+    #[serde(default)]
+    max_side: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ControlParams {
+    /// The control method, e.g. `ui.inspect`.
+    method: String,
+    /// The method's params as a JSON object.
+    #[serde(default)]
+    params: Option<Value>,
 }
 
 #[tool_router]
@@ -312,14 +392,24 @@ impl ThemecraftMcp {
         description = "Where this app opens and saves theme files for agents. Put theme files to import in read_folder (or a folder below it) and find exports in write_folder. null means no such folder is granted. Paths passed to other tools may be relative to these folders."
     )]
     async fn agent_folders(&self) -> Result<CallToolResult, McpError> {
-        Ok(ok_json(&self.with_host(|host| folders_answer(&host.info())).await?))
+        match self.target() {
+            Some(Target::Headless(host)) => Ok(ok_json(&Self::on_headless(host, |host| folders_answer(&host.info())).await?)),
+            Some(Target::Window(_)) => {
+                let Backend::Live(live) = &*self.backend else { return Ok(fail("no session")) };
+                Ok(match live.window_folders().await {
+                    Ok(folders) => ok_json(&craft_control::agents::folders_answer(&folders)),
+                    Err(error) => fail(error),
+                })
+            }
+            None => Ok(fail("no session")),
+        }
     }
 
     #[tool(
         description = "List the built-in themes and, when the library is granted, the library themes: id, name, origin, basedOn, variants, version, issues."
     )]
     async fn theme_list(&self) -> Result<CallToolResult, McpError> {
-        self.run_tool(|host| commands::run(host, "library.list", &json!({}))).await
+        self.run_command("library.list".into(), json!({}), false).await
     }
 
     #[tool(
@@ -336,33 +426,39 @@ impl ThemecraftMcp {
         if let Some(contrast) = p.contrast.filter(|_| matches!(p.view, View::Explain | View::Contrast)) {
             params["contrast"] = json!(contrast.code());
         }
-        self.run_tool(move |host| commands::run(host, command, &params)).await
+        self.run_command(command.into(), params, false).await
     }
 
     #[tool(description = "Add a theme file from the read roots to the theme library (as a copy with a free id). Needs the library grant.")]
     async fn theme_import(&self, Parameters(p): Parameters<ImportParams>) -> Result<CallToolResult, McpError> {
-        self.run_tool(move |host| commands::run(host, "library.import", &json!({ "path": p.path }))).await
+        self.run_command("library.import".into(), json!({ "path": p.path }), false).await
     }
 
     #[tool(description = "Write a theme as a file in the write root. An existing file is refused (`exists`) unless `replace` is true.")]
     async fn theme_export(&self, Parameters(p): Parameters<ExportParams>) -> Result<CallToolResult, McpError> {
-        self.run_tool(move |host| commands::run(host, "theme.exportTheme", &json!({ "theme": p.theme, "path": p.path, "replace": p.replace }))).await
+        self.run_command("theme.exportTheme".into(), json!({ "theme": p.theme, "path": p.path, "replace": p.replace }), false).await
     }
 
     #[tool(
         description = "Discover commands with {\"compact\": true} for rows with id, title, effect and enabled. Pass {\"id\": \"theme.edit\"} for one command's full row with its params. Returns a bare JSON array. A command that takes a path is not enabled here; its row names the tool in `use`."
     )]
     async fn command_list(&self, Parameters(p): Parameters<ListParams>) -> Result<CallToolResult, McpError> {
-        let rows = command_rows(p.id.as_deref(), p.compact.unwrap_or(false), p.filter.as_deref(), p.enabled_only.unwrap_or(false));
+        let rows = match self.target() {
+            Some(Target::Window(window)) => match window::command_rows(&window).await {
+                Ok(rows) => rows,
+                Err(error) => return Ok(fail(error)),
+            },
+            _ => registry_rows(),
+        };
+        let rows = command_rows(rows, p.id.as_deref(), p.compact.unwrap_or(false), p.filter.as_deref(), p.enabled_only.unwrap_or(false));
         Ok(ok_json(&Value::Array(rows)))
     }
 
     #[tool(
-        description = "Run one command by id with JSON params (see command_list). Returns the command's JSON result; a refusal is {error, next?, detail?} with isError. Each theme.edit saves the library file at once."
+        description = "Run one command by id with JSON params (see command_list). Returns the command's JSON result; a refusal is {error, next?, detail?} with isError. Each theme.edit saves the library file at once; in the open window it is also one undo step."
     )]
     async fn command_run(&self, Parameters(p): Parameters<RunParams>) -> Result<CallToolResult, McpError> {
-        let params = p.params.unwrap_or_else(|| json!({}));
-        self.run_tool(move |host| commands::run(&mut Gated(host), &p.id, &params)).await
+        self.run_command(p.id, p.params.unwrap_or_else(|| json!({})), true).await
     }
 
     #[tool(
@@ -374,8 +470,40 @@ impl ThemecraftMcp {
         }
         let stop = p.stop_on_error.unwrap_or(true);
         let steps: Vec<(String, Value)> = p.steps.into_iter().map(|step| (step.id, step.params.unwrap_or_else(|| json!({})))).collect();
-        let out =
-            self.with_host(move |host| commands::run_batch(&mut Gated(host), steps.iter().map(|(id, params)| (id.as_str(), params)), stop)).await?;
-        Ok(ok_json(&out))
+        match self.target() {
+            Some(Target::Headless(host)) => {
+                let out = Self::on_headless(host, move |host| {
+                    commands::run_batch(&mut Gated(host), steps.iter().map(|(id, params)| (id.as_str(), params)), stop)
+                })
+                .await?;
+                Ok(ok_json(&out))
+            }
+            Some(Target::Window(window)) => Ok(window::batch(&window, steps, stop).await),
+            None => Ok(fail("no session")),
+        }
+    }
+
+    #[tool(description = "Window route: the shown theme, mode, scope and open dialogs of the ThemeCraft window.")]
+    async fn ui_inspect(&self) -> Result<CallToolResult, McpError> {
+        match self.window_for("ui_inspect") {
+            Ok(window) => Ok(window::command_call(&window, "ui.inspect", json!({})).await),
+            Err(refusal) => Ok(refusal),
+        }
+    }
+
+    #[tool(description = "Window route: a PNG screenshot of the ThemeCraft window, to see the preview. max_side (at most 2048) scales it down.")]
+    async fn ui_screenshot(&self, Parameters(p): Parameters<ScreenshotParams>) -> Result<CallToolResult, McpError> {
+        match self.window_for("ui_screenshot") {
+            Ok(window) => Ok(window::screenshot(&window, p.max_side).await),
+            Err(refusal) => Ok(refusal),
+        }
+    }
+
+    #[tool(description = "Window route: call any control method of the ThemeCraft window with raw params.")]
+    async fn control_call(&self, Parameters(p): Parameters<ControlParams>) -> Result<CallToolResult, McpError> {
+        match self.window_for("control_call") {
+            Ok(window) => Ok(window::command_call(&window, &p.method, p.params.unwrap_or_else(|| json!({}))).await),
+            Err(refusal) => Ok(refusal),
+        }
     }
 }

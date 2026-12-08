@@ -9,13 +9,19 @@
 //! one undo step in the open draft.
 
 #[cfg(feature = "mcp")]
+pub mod agent_link;
+#[cfg(feature = "mcp")]
 pub mod args;
+#[cfg(feature = "mcp")]
+mod bridge;
 #[cfg(feature = "mcp")]
 pub mod budgets;
 pub mod commands;
 mod error;
 mod headless;
 mod host;
+#[cfg(feature = "mcp")]
+pub mod live;
 mod ops;
 mod plan;
 #[cfg(feature = "mcp")]
