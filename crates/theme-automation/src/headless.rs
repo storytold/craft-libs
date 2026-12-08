@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 
 use craft_mcp::roots::{Access, Roots};
-use craft_theme::edit::copy_of;
 use craft_theme::format::{self, MAX_SHARED_THEME_BYTES};
 use craft_theme::{ThemeDef, ThemeId, builtins};
 use craft_theme_store::{SelectionChange, Store};
@@ -65,19 +64,17 @@ pub fn read_import(path: &Path) -> Result<Vec<u8>, CommandError> {
     }
 }
 
-/// The extension of a theme file written for sharing.
-pub const THEME_EXTENSION: &str = "crafttheme";
-
 /// `path` as `theme.exportTheme` writes it: a path with no extension gets `.crafttheme`.
 pub fn export_path(path: &Path) -> PathBuf {
-    if path.extension().is_some() { path.to_path_buf() } else { path.with_extension(THEME_EXTENSION) }
+    if path.extension().is_some() { path.to_path_buf() } else { path.with_extension(format::THEME_EXTENSION) }
 }
 
-/// An exported built-in carries a reserved id: imported as a copy it becomes a new library theme, named as New Theme
-/// names one. `None` for any other file, which the library takes as it is.
+/// [`format::builtin_copy`] for an import: only `as_copy`, and a missing copy name is `invalid: name`.
 pub fn builtin_copy(bytes: &[u8], as_copy: bool) -> Option<Result<ThemeDef, CommandError>> {
-    let file = format::parse_shared(bytes).ok().filter(|file| as_copy && file.theme.id.is_builtin())?;
-    Some(copy_of(&file.theme, &file.theme.name).ok_or_else(|| CommandError::invalid("name")))
+    if !as_copy {
+        return None;
+    }
+    format::builtin_copy(bytes).map(|copy| copy.ok_or_else(|| CommandError::invalid("name")))
 }
 
 /// Writes `file` at `path`, refused with `exists` when a file is there and not `replace`.

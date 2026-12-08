@@ -27,7 +27,6 @@ use craft_host::{Files, PickId, PickRequest, Picked, WriteIntent};
 use craft_theme::edit::copy_of;
 use craft_theme::format::{self, ThemeFile};
 use craft_theme::{AppIconSetId, IconPackId, ThemeDef, ThemeId, app_icons, icon_pack};
-use craft_theme_automation::builtin_copy;
 use craft_theme_store::{FileStamp, Op, OpOutput, StoreError, SuiteClient, embed};
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, CommandSet, Entry, PlainData, Show as _, ShowContainer as _, Tracked};
@@ -45,7 +44,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub use craft_theme_automation::THEME_EXTENSION;
+pub use craft_theme::format::THEME_EXTENSION;
 /// The extensions a theme file is opened or imported with; `.json` is what earlier exports wrote.
 pub const THEME_EXTENSIONS: [&str; 2] = [THEME_EXTENSION, "json"];
 
@@ -735,15 +734,15 @@ impl ThemeDocuments {
                     Ok(text) => {
                         let mut name = session.draft().name.clone();
                         // An exported built-in carries a reserved id: it joins the library as a copy under a new id.
-                        let text = match builtin_copy(text.as_bytes(), true) {
-                            Some(Ok(theme)) => {
+                        let text = match format::builtin_copy(text.as_bytes()) {
+                            Some(Some(theme)) => {
                                 name = theme.name.clone();
                                 match format::to_file(&theme).and_then(|file| made(file, None)) {
                                     Ok(made) => Ok(made.text),
                                     Err(error) => Err(error.to_string()),
                                 }
                             }
-                            Some(Err(error)) => Err(error.to_string()),
+                            Some(None) => Err("invalid: name".to_string()),
                             None => Ok(text),
                         };
                         match text {

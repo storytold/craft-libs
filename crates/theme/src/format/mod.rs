@@ -44,6 +44,16 @@ pub fn shape_value(field: crate::edit::ShapeField, value: &Value) -> Result<crat
 pub use sizes::{SIZES_SCHEMA, SIZES_SCHEMA_VERSION, SizeSetFile, parse_sizes, sizes_to_file, write_sizes};
 pub use write::write;
 
+/// The extension of a theme file written for sharing; Open and import also take `.json`.
+pub const THEME_EXTENSION: &str = "crafttheme";
+
+/// An exported built-in carries a reserved id, so it joins a library as a copy under a new id, named as New Theme
+/// names one. `None` for any other file, which a library takes as it is; `Some(None)` when no copy name is left.
+pub fn builtin_copy(bytes: &[u8]) -> Option<Option<ThemeDef>> {
+    let file = parse_shared(bytes).ok().filter(|file| file.theme.id.is_builtin())?;
+    Some(crate::edit::copy_of(&file.theme, &file.theme.name))
+}
+
 /// The `schema` value of a theme file.
 pub const SCHEMA: &str = "craft-design-theme";
 /// The theme file format this crate reads and writes.
