@@ -18,7 +18,7 @@ use craft_behavior::placement::{capped, cascade, monitor_of};
 use craft_behavior::{Metrics, Monitor, Sense};
 use craft_host::target::WindowState;
 use craft_window::{WindowId, WindowList};
-use egui::{Rect, Response, Ui, Vec2, ViewportId};
+use egui::{Rect, Response, Ui, Vec2, ViewportId, pos2};
 
 /// The style of a document window: the surface comes from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
@@ -64,6 +64,18 @@ pub enum Wrapped {
     Fits,
     /// The monitor's work area capped the size.
     Capped,
+}
+
+/// What stays put when a window takes the size a zoom edit asked for ([`DocumentWindow::wrap_in_anchored`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WrapAnchor {
+    /// The window keeps its centre ([`DocumentWindow::wrap_in`]).
+    #[default]
+    Centre,
+    /// The window keeps its top-left corner while the new size fits the monitor's work area there; else it moves up
+    /// and left just enough to stay inside the work area.
+    TopLeft,
 }
 
 impl Outcome for DocumentWindowOutput {
@@ -114,15 +126,21 @@ impl<'a> DocumentWindow<'a> {
     /// Files the zoom edit's size request from the window's body: the window sizes itself so its `canvas` rect becomes
     /// `wanted`, in the pass `finish` reads it, keeping its centre and staying inside the monitor's work area.
     pub fn wrap_in(cx: &mut BodyCx<'_>, canvas: Rect, wanted: Vec2) {
+        Self::wrap_in_anchored(cx, canvas, wanted, WrapAnchor::Centre);
+    }
+
+    /// [`wrap_in`](DocumentWindow::wrap_in), with `anchor` saying what of the window stays put: its centre, or its
+    /// top-left corner, moved only as far as keeps the window inside the monitor's work area.
+    pub fn wrap_in_anchored(cx: &mut BodyCx<'_>, canvas: Rect, wanted: Vec2, anchor: WrapAnchor) {
         let id = cx.id;
-        *cx.memory.shown::<WrapAsk>(id) = WrapAsk(Some((canvas, wanted)));
+        *cx.memory.shown::<WrapAsk>(id) = WrapAsk(Some((canvas, wanted, anchor)));
     }
 
     /// Sizes the window in `viewport` so the body's `canvas` rect becomes `wanted`: at least the fallback layer's
-    /// minimum, at most the work area of its monitor less its frame, about its centre. `None`, with nothing sent,
+    /// minimum, at most the work area of its monitor less its frame, about `anchor`. `None`, with nothing sent,
     /// where there is no OS window, it is maximised, minimised or full screen, or it has not reported its facts, its
     /// outer rect (the frame is unknown without it) and monitor.
-    fn wrap(&self, host: &WindowHost, viewport: ViewportId, canvas: Rect, wanted: Vec2) -> Option<Wrapped> {
+    fn wrap(&self, host: &WindowHost, viewport: ViewportId, canvas: Rect, wanted: Vec2, anchor: WrapAnchor) -> Option<Wrapped> {
         if !host.viewports_available() {
             return None;
         }
@@ -139,7 +157,18 @@ impl<'a> DocumentWindow<'a> {
         };
         let asked = facts.inner.size() - canvas.size() + wanted;
         let size = capped(asked, monitor, frame, min);
-        host.set_outer(viewport, Rect::from_center_size(outer.center(), size + frame));
+        let placed = match anchor {
+            WrapAnchor::Centre => Rect::from_center_size(outer.center(), size + frame),
+            WrapAnchor::TopLeft => {
+                // Back inside the work area only on an axis it would leave; past both edges, the top and left win.
+                let area = monitor.work_points_at(scale);
+                let outer_size = size + frame;
+                let x = (area.max.x - outer_size.x).min(outer.min.x).max(area.min.x);
+                let y = (area.max.y - outer_size.y).min(outer.min.y).max(area.min.y);
+                Rect::from_min_size(pos2(x, y), outer_size)
+            }
+        };
+        host.set_outer(viewport, placed);
         // A size the minimum raised still shows the whole document: `Fits`.
         if size.x < asked.x || size.y < asked.y { Some(Wrapped::Capped) } else { Some(Wrapped::Fits) }
     }
@@ -244,9 +273,9 @@ impl<'a> DocumentWindow<'a> {
 struct HadFocus(bool);
 
 /// The size a zoom edit asked for from the window's body in this pass ([`DocumentWindow::wrap_in`]): the body's canvas
-/// rect and the size it wants. `finish` takes it in the same pass, so no request outlives its pass.
+/// rect, the size it wants and what stays put. `finish` takes it in the same pass, so no request outlives its pass.
 #[derive(Clone, Copy, Default)]
-struct WrapAsk(Option<(Rect, Vec2)>);
+struct WrapAsk(Option<(Rect, Vec2, WrapAnchor)>);
 
 impl Component for DocumentWindow<'_> {
     const ROLE: Role = Role::GROUP;
@@ -293,7 +322,7 @@ impl Component for DocumentWindow<'_> {
         }
         let body = sub(cx.core.id, "body");
         let ask = std::mem::take(cx.core.memory.shown::<WrapAsk>(body)).0;
-        let wrapped = ask.zip(viewport).and_then(|((canvas, wanted), viewport)| self.wrap(&host, viewport, canvas, wanted));
+        let wrapped = ask.zip(viewport).and_then(|((canvas, wanted, anchor), viewport)| self.wrap(&host, viewport, canvas, wanted, anchor));
         DocumentWindowOutput {
             response: cx.response.clone(),
             close_requested: self.closed,
