@@ -2650,7 +2650,7 @@ pub(crate) fn end(ctx: &Context) {
 }
 
 #[cfg(feature = "suite")]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testing::trial;
 
