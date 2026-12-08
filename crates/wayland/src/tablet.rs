@@ -482,9 +482,20 @@ pub fn surface_id(window: &impl HasWindowHandle) -> Option<u32> {
 
 /// Whether the compositor that `WAYLAND_DISPLAY` names offers the tablet protocol that [`spawn_tablet`] needs, asked on
 /// a connection of its own: an app can ask before it creates its window, to choose a native Wayland window over
-/// Xwayland for the pen. `false` when no compositor can be reached.
+/// Xwayland for the pen. `false` when `WAYLAND_DISPLAY` is unset or no compositor can be reached. An inherited
+/// `WAYLAND_SOCKET` is left for the app's own connection.
 pub fn compositor_offers_tablet() -> bool {
-    Connection::connect_to_env().is_ok_and(|connection| offers_tablet(&connection))
+    let Some(name) = std::env::var_os("WAYLAND_DISPLAY") else { return false };
+    // As libwayland resolves it: an absolute path, or a name in `XDG_RUNTIME_DIR`.
+    let path = match std::env::var_os("XDG_RUNTIME_DIR") {
+        _ if std::path::Path::new(&name).is_absolute() => std::path::PathBuf::from(name),
+        Some(dir) => std::path::Path::new(&dir).join(name),
+        None => return false,
+    };
+    std::os::unix::net::UnixStream::connect(path)
+        .ok()
+        .and_then(|stream| Connection::from_socket(stream).ok())
+        .is_some_and(|connection| offers_tablet(&connection))
 }
 
 fn offers_tablet(connection: &Connection) -> bool {
