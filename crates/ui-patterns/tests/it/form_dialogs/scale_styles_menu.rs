@@ -1,5 +1,6 @@
-use craft_behavior::{Mixed, PixelSize};
-use craft_ui::dialog::{DialogHost, DialogResult};
+use craft_behavior::PixelSize;
+use craft_ui::contract::Role;
+use craft_ui::dialog::{DialogHost, DialogResult, StackDialog as _};
 use craft_ui::patterns::form_dialogs::{HostedImageSize, ImageSize, ImageSizeValues};
 use craft_ui::testing::{Fixture, trial};
 use serde_json::json;
@@ -24,11 +25,14 @@ fn image_size_options_toggle_scale_styles_with_dimensions_unlinked() {
     };
     open_options(&mut fixture);
     let item = fixture.by_label("Scale Styles").expect("the checked menu row");
-    assert_eq!(fixture.tree().toggled_of(item.node), Some(Mixed::Same(true)));
+    assert!(fixture.by_role(Role::MENU_ITEM_CHECK_BOX).iter().any(|target| target.node == item.node));
+    let fields = || host.borrow().get_by_id::<HostedImageSize>(id).unwrap().json_fields().unwrap();
+    assert_eq!(fields()["scaleStyles"], json!(true));
     fixture.click(&item).idle(3);
     open_options(&mut fixture);
     let item = fixture.by_label("Scale Styles").expect("the unchecked menu row");
-    assert_eq!(fixture.tree().toggled_of(item.node), Some(Mixed::Same(false)));
+    assert!(fixture.by_role(Role::MENU_ITEM_CHECK_BOX).iter().any(|target| target.node == item.node));
+    assert_eq!(fields()["scaleStyles"], json!(false));
     fixture.key(egui::Key::Escape, egui::Modifiers::NONE).idle(2);
     let ok = fixture.by_label("OK").expect("the Image Size dialog is still open");
     fixture.click(&ok).idle(4);
