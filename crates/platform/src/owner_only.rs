@@ -299,6 +299,40 @@ fn sid_from_whoami(text: &str) -> Option<String> {
     digits.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())).then(|| last.to_string())
 }
 
+/// Whether this process runs at high or system integrity: `whoami /groups` lists the high
+/// (`S-1-16-12288`) or system (`S-1-16-16384`) mandatory label for it, as it does for an app
+/// started with "Run as administrator". Windows then blocks drag and drop and other window
+/// messages from apps at a lower integrity level, such as File Explorer. This is the integrity
+/// level only, not a check for administrator rights: a service account can run at system
+/// integrity without them. It starts a process that can take up to [`TOOL_LIMIT`], so call it off
+/// the UI thread. When `whoami` can't be started, fails, is ended or prints something else, the
+/// answer is `false`.
+#[cfg(windows)]
+pub fn runs_at_high_integrity() -> bool {
+    let mut whoami = system_tool(WHOAMI);
+    whoami.args(["/groups", "/fo", "csv", "/nh"]);
+    match run(whoami) {
+        Ok(out) if out.status.success() => elevated_in_whoami_groups(&String::from_utf8_lossy(&out.stdout)),
+        _ => false,
+    }
+}
+
+#[cfg(any(test, windows))]
+/// Whether `whoami /groups /fo csv /nh` output, one group per line as
+/// `"Mandatory Label\High Mandatory Level","Label","S-1-16-12288",""`, has a line whose SID field
+/// (the third) is a mandatory label `S-1-16-<level>` at the high level (12288) or above. Anything
+/// else gives `false`.
+fn elevated_in_whoami_groups(text: &str) -> bool {
+    text.lines().any(|line| {
+        let sid = line.trim().split("\",\"").nth(2).map(|field| field.trim_matches('"'));
+        let level = sid.and_then(|sid| sid.strip_prefix("S-1-16-"));
+        level
+            .filter(|level| !level.is_empty() && level.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|level| level.parse::<u64>().ok())
+            .is_some_and(|level| level >= 12288)
+    })
+}
+
 /// Replace `path`'s access list with one that only user `me` (the current user's SID, from
 /// [`current_user_sid`], which the caller reads once for every step) and SYSTEM are on, then make
 /// that user its owner (`icacls /setowner`), then read the file's descriptor back and check it with
@@ -718,6 +752,37 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
         }
     }
 
+    #[test]
+    fn elevation_is_read_from_the_mandatory_label_in_whoamis_groups() {
+        let group = |name: &str, sid: &str| format!("\"{name}\",\"Well-known group\",\"{sid}\",\"Mandatory group, Enabled by default\"\r\n");
+        let everyone = group("Everyone", "S-1-1-0");
+        let admins = group("BUILTIN\\Administrators", "S-1-5-32-544");
+        let high = group("Mandatory Label\\High Mandatory Level", "S-1-16-12288");
+        let system = group("Mandatory Label\\System Mandatory Level", "S-1-16-16384");
+        let medium = group("Mandatory Label\\Medium Mandatory Level", "S-1-16-8192");
+        assert!(elevated_in_whoami_groups(&format!("{everyone}{admins}{high}")), "high label");
+        assert!(elevated_in_whoami_groups(&format!("{everyone}{system}")), "system label");
+        let high_plus = group("Mandatory Label\\High Plus Mandatory Level", "S-1-16-12544");
+        assert!(elevated_in_whoami_groups(&high_plus), "a level above high");
+        let medium_plus = group("Mandatory Label\\Medium Plus Mandatory Level", "S-1-16-8448");
+        assert!(!elevated_in_whoami_groups(&medium_plus), "medium plus label");
+        // An administrator's token that is not elevated still lists Administrators (deny-only), at the medium label.
+        assert!(!elevated_in_whoami_groups(&format!("{everyone}{admins}{medium}")), "medium label");
+        for bad in [
+            String::new(),
+            "ERROR: Access is denied.".to_string(),
+            "S-1-16-12288".to_string(),
+            "\"S-1-16-12288\"".to_string(),
+            group("S-1-16-12288", "S-1-5-32-544"),
+            group("Mandatory Label\\High Mandatory Level", "S-1-16-12x88"),
+            group("Mandatory Label\\High Mandatory Level", "S-1-16-"),
+            group("Mandatory Label\\High Mandatory Level", "S-1-16-+12288"),
+            "\u{fffd}\u{fffd}\",\"\u{fffd}".to_string(),
+        ] {
+            assert!(!elevated_in_whoami_groups(&bad), "{bad:?}");
+        }
+    }
+
     /// The real tools: a file created in a folder that lets Users read what's in it inherits that
     /// access; after `restrict_to_owner` only the current user and SYSTEM are left.
     #[cfg(windows)]
@@ -778,9 +843,17 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
         let ok = std::process::Command::new("icacls").arg(&dir).arg("/grant").arg("*S-1-5-32-545:(OI)(CI)(IO)R").output().unwrap();
         assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
         let sddl = sddl_of(&dir).unwrap();
-        assert!(sddl.contains(";IO;") && sddl.contains(";S-1-5-32-545)"), "the inherit-only entry for Users is read: {sddl}");
+        let users = sddl
+            .split('(')
+            .filter_map(|ace| ace.split(')').next())
+            .find(|ace| ace.split(';').nth(1).is_some_and(|flags| flags.contains("IO")) && ace.ends_with(";S-1-5-32-545"));
+        let users = users.unwrap_or_else(|| panic!("the inherit-only entry for Users is read: {sddl}"));
+        // The folder also inherits the temp folder's entries (Administrators on a CI runner), which the check reports
+        // first, so it is asked about the Users entry alone.
         let me = current_user_sid().unwrap();
-        assert!(foreign_folder_access(&sddl, &me).is_some_and(|p| p.contains("S-1-5-32-545")), "{sddl}");
+        let only_users = format!("O:{}D:({users})", section(&sddl, "O:").unwrap());
+        assert!(foreign_folder_access(&only_users, &me).is_some_and(|p| p.contains("S-1-5-32-545")), "{sddl}");
+        assert_eq!(foreign_access(&only_users, &me), None, "a file's check skips the inherit-only entry: {sddl}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

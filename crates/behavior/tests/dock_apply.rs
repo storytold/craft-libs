@@ -3,7 +3,7 @@
 use craft_behavior::Axis;
 use craft_behavior::dock::{
     Action, Column, DockEdge, DockError, DockPlacement, DockSide, Floating, Group, Layout, NamedWorkspace, Node, PanelPlace, PanelState, Permissions,
-    SplitSize, Target, Workspace, WorkspaceChrome, WorkspaceKeeps, WorkspaceSet, node_at,
+    SplitSize, Target, Workspace, WorkspaceChrome, WorkspaceDeletes, WorkspaceEdits, WorkspaceError, WorkspaceKeeps, WorkspaceSet, node_at,
 };
 use emath::{Rect, pos2, vec2};
 
@@ -170,6 +170,120 @@ fn only_a_replacement_changes_the_live_generation() {
     assert_eq!(loaded, live, "the generation is not saved and not part of equality");
 }
 
+/// Under `UntilSaved` only the current workspace's edit is kept; Save Changes on a built-in saves an override that
+/// Reset returns to and Restore Original drops; a built-in keeps its name; deleting the current workspace shows the
+/// first built-in; the overrides are stored, and a file without them loads.
+#[test]
+fn until_saved_workspaces_keep_only_the_current_edit_and_saved_changes() {
+    let edit = Workspace::new(Layout::new(Some(tabs(&[1, 3, 4], 0)), Vec::new()));
+    let color = Workspace::new(Layout::new(Some(tabs(&[2], 0)), Vec::new()));
+    let mut set = WorkspaceSet::new(vec![NamedWorkspace::new("edit", "Edit", edit.clone()), NamedWorkspace::new("color", "Color", color)])
+        .edits(WorkspaceEdits::UntilSaved)
+        .deletes(WorkspaceDeletes::Current);
+    let mut live = edit;
+
+    // The host records the current workspace's edit as it is made; leaving the workspace drops it.
+    live.set_visible(3, false, None, false, allow).unwrap();
+    set.edited.insert(set.current.clone(), live.clone());
+    set.select("color", &mut live).unwrap();
+    assert!(set.edited.is_empty(), "leaving a workspace drops its edit");
+    set.select("edit", &mut live).unwrap();
+    assert!(live.layout().contains(&3), "coming back shows the layout without the dropped edit");
+
+    // Save Changes over a built-in keeps the code layout and saves an override that Reset returns to.
+    live.set_visible(3, false, None, false, allow).unwrap();
+    set.edited.insert(set.current.clone(), live.clone());
+    set.save_changes(&live).unwrap();
+    assert!(set.overrides.contains_key("edit") && !set.edited.contains_key("edit"), "the edit became the override");
+    live.set_visible(4, false, None, false, allow).unwrap();
+    set.edited.insert(set.current.clone(), live.clone());
+    set.reset(&mut live).unwrap();
+    assert!(!live.layout().contains(&3) && live.layout().contains(&4), "Reset returns to the saved changes, not the code layout");
+    assert_eq!(set.layout(), set.overrides.get("edit"), "the workspace shows its override");
+
+    // The override is stored; a file from before overrides loads with none.
+    let stored = serde_json::to_string(&set).unwrap();
+    let mut loaded: WorkspaceSet<u32> = serde_json::from_str(&stored).unwrap();
+    loaded.builtin = set.builtin.clone();
+    loaded.edits = set.edits;
+    loaded.deletes = set.deletes;
+    assert_eq!(loaded, set, "the override round-trips");
+    let mut older: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert!(older.as_object_mut().and_then(|file| file.remove("overrides")).is_some(), "the file names overrides");
+    let older: WorkspaceSet<u32> = serde_json::from_value(older).unwrap();
+    assert!(older.overrides.is_empty() && older.current == set.current, "a file without overrides loads");
+
+    // Restore Original drops the override and shows the code layout; a workspace with no override refuses.
+    set.restore_original("edit", &mut live).unwrap();
+    assert!(set.overrides.is_empty() && live.layout().contains(&3), "Restore Original shows the code layout");
+    assert_eq!(set.restore_original("color", &mut live), Err(WorkspaceError::UnknownId));
+
+    // A built-in keeps its name; a saved workspace takes a free name and keeps its id, and the current one stays.
+    let mine = set.save("Mine", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    let other = set.save("Other", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    assert_eq!(set.rename("edit", "Cut"), Err(WorkspaceError::BuiltinKeepsName));
+    assert_eq!(set.rename(&mine, "other"), Err(WorkspaceError::NameTaken), "another saved workspace has the name");
+    assert_eq!(set.rename(&mine, "Color"), Err(WorkspaceError::NameTaken), "a built-in has the name");
+    set.rename(&mine, "Mine Too").unwrap();
+    assert_eq!(set.find(&mine).map(|w| w.name.as_str()), Some("Mine Too"));
+    assert_eq!(set.current, other, "a rename leaves the current workspace current");
+
+    // Deleting the current workspace makes the first built-in current and shows the layout it shows (its override).
+    set.select("edit", &mut live).unwrap();
+    live.set_visible(3, false, None, false, allow).unwrap();
+    set.save_changes(&live).unwrap();
+    set.select(&other, &mut live).unwrap();
+    assert!(live.layout().contains(&3), "the saved workspace shows its own layout");
+    set.delete_live(&other, &mut live).unwrap();
+    assert!(set.find(&other).is_none());
+    assert_eq!(Some(&set.current), set.builtin.first().map(|w| &w.id), "the first built-in is current");
+    assert!(!live.layout().contains(&3), "live shows the first built-in's override");
+
+    // Restoring a workspace that is not current leaves the live layout alone.
+    set.select("color", &mut live).unwrap();
+    set.restore_original("edit", &mut live).unwrap();
+    assert!(live.layout().contains(&2) && !live.layout().contains(&1), "live still shows the current workspace");
+}
+
+/// By default the current workspace can't be deleted and the live layout stays; another saved one can. A set that never
+/// saved over a built-in stores no overrides.
+#[test]
+fn the_current_workspace_is_not_deleted_by_default() {
+    let edit = Workspace::new(Layout::new(Some(tabs(&[1, 3], 0)), Vec::new()));
+    let mut set = WorkspaceSet::new(vec![NamedWorkspace::new("edit", "Edit", edit.clone())]);
+    let mut live = edit;
+    let other = set.save("Other", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    let mine = set.save("Mine", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    live.set_visible(3, false, None, false, allow).unwrap();
+    let before = live.clone();
+    assert_eq!(set.delete_live(&mine, &mut live), Err(WorkspaceError::CurrentCannotBeDeleted));
+    assert!(set.find(&mine).is_some() && set.current == mine && live == before, "the refused delete changes nothing");
+    set.delete_live(&other, &mut live).unwrap();
+    assert!(set.find(&other).is_none() && live == before, "another saved workspace is deleted, the live layout kept");
+    let stored: serde_json::Value = serde_json::to_value(&set).unwrap();
+    assert!(stored.get("overrides").is_none(), "no overrides are written while there are none: {stored}");
+}
+
+/// `delete` without the live workspace refuses the current one whatever `WorkspaceDeletes` says and deletes another
+/// saved one; `delete_live` under `WorkspaceDeletes::Current` deletes the current one too.
+#[test]
+fn delete_without_the_live_workspace_never_deletes_the_current_one() {
+    let edit = Workspace::new(Layout::new(Some(tabs(&[1, 3], 0)), Vec::new()));
+    for deletes in [WorkspaceDeletes::NotCurrent, WorkspaceDeletes::Current] {
+        let mut set = WorkspaceSet::new(vec![NamedWorkspace::new("edit", "Edit", edit.clone())]).deletes(deletes);
+        let mut live = edit.clone();
+        let other = set.save("Other", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+        let mine = set.save("Mine", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+        assert_eq!(set.delete(&mine), Err(WorkspaceError::CurrentCannotBeDeleted), "{deletes:?}");
+        assert!(set.find(&mine).is_some() && set.current == mine, "the refused delete changes nothing ({deletes:?})");
+        assert_eq!(set.delete("nowhere"), Err(WorkspaceError::UnknownId));
+        set.delete(&other).unwrap();
+        assert!(set.find(&other).is_none(), "another saved workspace is deleted ({deletes:?})");
+        let current = set.delete_live(&mine, &mut live);
+        assert_eq!(current.is_ok(), deletes == WorkspaceDeletes::Current, "delete_live follows {deletes:?}");
+    }
+}
+
 /// Open of a hidden panel follows its record: a floating panel returns to its window; a record whose anchor is gone
 /// falls back to the anchor Open names.
 #[test]
@@ -193,7 +307,7 @@ fn front(layout: &Layout<u32>, panel: u32) -> u32 {
     *layout.group(&layout.place(&panel).unwrap()).unwrap().active_panel().unwrap()
 }
 
-/// Tabs closed in one batch (one at a time, as a preset does, or by Close Tab Group) come back together with whichever
+/// Tabs closed in one batch (one at a time, as a preset does, or by Close Panel Group) come back together with whichever
 /// of them reopens, in their order and with that one in front, after a save and a load; a tab closed in a batch of its
 /// own stays closed.
 #[test]
@@ -310,7 +424,7 @@ fn a_floating_windows_edge_is_saved_set_by_collapsed_moves_and_floats_and_cleare
     assert_eq!(layout.floating[0].edge, None, "collapsing hangs the strip from the edge nearer the window");
 
     let mut moved = columns();
-    moved.apply(Action::move_group(3, Target::float_with_edge(window(), Some(DockEdge::End)))).unwrap();
+    moved.apply(Action::move_column(3, Target::float_with_edge(window(), Some(DockEdge::End)))).unwrap();
     let floated = moved.floating.iter().find(|window| window.contains(&3)).unwrap();
     assert_eq!(floated.edge, Some(DockEdge::End), "a collapsed column floats at the edge its strip was dropped near");
     let mut moved = columns();
@@ -356,10 +470,21 @@ fn a_group_docked_into_a_collapsed_column_keeps_its_width_as_the_flyout_width() 
     layout.apply(Action::resize_flyout_width(3, Some(350.0))).unwrap();
     layout.apply(Action::move_group(3, Target::at(7, DockPlacement::group(true, None)))).unwrap();
     assert_eq!(flyout(&layout, 3), Some(350.0), "a group from another collapsed column keeps its own");
+
+    let source = Column::new(vec![g(&[3], 0), g(&[4], 0)]).with_width(300.0).with_iconic(true);
+    let target = Column::new(vec![g(&[7], 0)]).with_iconic(true);
+    let mut layout = Layout::new(
+        Some(Node::split(Axis::X, SplitSize::Ratio(0.5), Node::dock(DockEdge::Start, vec![target]), Node::dock(DockEdge::End, vec![source]))),
+        vec![],
+    );
+    layout.apply(Action::resize_flyout_width(3, Some(350.0))).unwrap();
+    layout.apply(Action::move_group(3, Target::at(7, DockPlacement::group(true, None)))).unwrap();
+    assert_eq!(flyout(&layout, 3), Some(350.0), "a group from a collapsed column of its own width keeps its flyout width");
 }
 
-/// Collapse to icons is a state of every column: a floating window collapses and stays floating; groups leaving a
-/// column float in its state; groups joining a column, docked or floating, take that column's state.
+/// Collapse to icons is a state of every column: a floating window collapses and stays floating; a whole column
+/// leaving floats in its state, and part of a collapsed column floats expanded; groups joining a column, docked or
+/// floating, take that column's state.
 #[test]
 fn a_column_keeps_its_collapsed_state_when_it_floats_and_a_joined_column_decides() {
     let mut layout = columns();
@@ -369,15 +494,24 @@ fn a_column_keeps_its_collapsed_state_when_it_floats_and_a_joined_column_decides
     layout.apply(Action::set_iconic(6, false)).unwrap();
     assert_eq!(layout.panel_state(&6), PanelState::Front);
 
-    for action in [
-        Action::move_column(3, Target::float(window())),
-        Action::move_group(3, Target::float(window())),
-        Action::move_panel(3, Target::float(window())),
-    ] {
+    let mut moved = columns();
+    moved.apply(Action::move_column(3, Target::float(window()))).unwrap();
+    assert!(floats(&moved, 3) && column_of(&moved, 3).iconic, "the whole collapsed column floats as icons");
+    for action in [Action::move_group(3, Target::float(window())), Action::move_panel(3, Target::float(window()))] {
         let mut moved = columns();
         moved.apply(action.clone()).unwrap();
-        assert!(floats(&moved, 3) && column_of(&moved, 3).iconic, "{action:?} floats as icons");
+        assert!(floats(&moved, 3) && !column_of(&moved, 3).iconic, "{action:?} out of a column with another group floats expanded");
+        assert!(column_of(&moved, 4).iconic, "the column it left stays collapsed");
+        moved.apply(Action::move_group(4, Target::float(window()))).unwrap();
+        assert!(floats(&moved, 4) && column_of(&moved, 4).iconic, "the column's last group floats as icons");
     }
+    let mut tabbed = Layout::new(None, vec![Floating::new(102, Column::new(vec![g(&[3, 4, 5], 0)]).with_iconic(true), window())]);
+    tabbed.apply(Action::move_panel(3, Target::float(window()))).unwrap();
+    assert!(!column_of(&tabbed, 3).iconic, "a tab out of a collapsed column's only group floats expanded");
+    tabbed.apply(Action::move_panel(5, Target::new_dock(DockEdge::End))).unwrap();
+    assert!(!column_of(&tabbed, 5).iconic, "a tab out of a collapsed column docks expanded");
+    tabbed.apply(Action::move_panel(4, Target::new_dock(DockEdge::Start))).unwrap();
+    assert!(column_of(&tabbed, 4).iconic, "the column's last panel docks as icons");
     let mut moved = columns();
     moved.apply(Action::move_group(2, Target::float(window()))).unwrap();
     assert!(floats(&moved, 2) && !column_of(&moved, 2).iconic, "out of an expanded column it floats expanded");

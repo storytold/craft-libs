@@ -1,5 +1,6 @@
 //! `NativeWindow`: the operating system's window behind an app window, for what egui has no command for: the
-//! Windows hit test of an app-drawn frame (snap layouts, native move and resize) and a window's opacity.
+//! Windows hit test of an app-drawn frame (snap layouts, native move and resize), keeping an app-drawn frame's window
+//! borderless on Windows, and a window's opacity.
 //!
 //! The hit test is answered by [`Hits`], which the app side implements from the exclusive parts of its last pass.
 //! The pure part (which zone is which `WM_NCHITTEST` value) is here and runs everywhere; the Win32 calls are in
@@ -71,6 +72,12 @@ pub trait Hits: Send + Sync {
 
     /// A caption button's pointer event, from any thread the window procedure runs on.
     fn caption(&self, event: CaptionEvent);
+
+    /// The colour, as red, green and blue, that fills the window's own surface when its size changes, before the
+    /// app's next frame reaches the new area; `None` leaves the surface as it is.
+    fn background(&self) -> Option<[u8; 3]> {
+        None
+    }
 }
 
 /// The `WM_NCHITTEST` result for `zone`, or `None` for the default hit test. Only the maximize button is the
@@ -90,6 +97,13 @@ pub(crate) fn hit_code(zone: Option<Zone>) -> Option<u16> {
         Zone::Button(crate::Button::Maximize) => 9,
         Zone::Button(_) => return None,
     })
+}
+
+/// Whether a window's client origin lies within `slop` physical pixels of the one the app reported, on both axes.
+/// Any pair of `i32` points is compared without overflow, so a reported origin far off screen is simply not near.
+#[cfg(any(windows, test))]
+pub(crate) fn near_origin(origin: [i32; 2], reported: [i32; 2], slop: u32) -> bool {
+    origin[0].abs_diff(reported[0]) <= slop && origin[1].abs_diff(reported[1]) <= slop
 }
 
 /// The operating system window of an app window.
@@ -158,6 +172,23 @@ impl NativeWindow {
         }
     }
 
+    /// Keeps an undecorated window (one the app draws the frame of) borderless: on Windows, takes off the caption and
+    /// border styles winit gives it, which some systems still reserve for the window surface so the content draws
+    /// offset from the pointer, and keeps a maximize of it clear of the taskbar unless the window is in full screen
+    /// (`fullscreen`), which covers the whole monitor. winit puts the styles back when it changes the window's flags,
+    /// so a caller calls this each pass. Returns whether it changed the window: never on other platforms.
+    pub fn keep_borderless(&self, fullscreen: bool) -> bool {
+        #[cfg(windows)]
+        {
+            crate::win32::keep_borderless(self.hwnd, fullscreen)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = fullscreen;
+            false
+        }
+    }
+
     /// Makes the window procedure answer the hit test from `hits`. Returns whether the platform routes it: Windows
     /// only. The routing ends with the window.
     pub fn route_hits(&self, hits: Arc<dyn Hits>) -> bool {
@@ -170,6 +201,26 @@ impl NativeWindow {
             let _ = hits;
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::near_origin;
+
+    #[test]
+    fn a_window_is_near_a_reported_origin_within_the_slop_on_both_axes() {
+        assert!(near_origin([100, 200], [102, 198], 2));
+        assert!(!near_origin([100, 200], [103, 200], 2), "too far on x");
+        assert!(!near_origin([100, 200], [100, 197], 2), "too far on y");
+    }
+
+    #[test]
+    fn a_reported_origin_at_the_ends_of_the_range_is_not_near_and_does_not_overflow() {
+        assert!(!near_origin([-100, 0], [i32::MAX, 0], 2));
+        assert!(!near_origin([0, 100], [0, i32::MIN], 2));
+        assert!(!near_origin([i32::MIN, 0], [0, 0], 2));
+        assert!(near_origin([i32::MIN, i32::MAX], [i32::MIN, i32::MAX], 2));
     }
 }
 

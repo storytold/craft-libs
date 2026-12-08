@@ -399,6 +399,11 @@ impl Kit {
         self.units.pixels(f64::from(pixels))
     }
 
+    /// `n` of the length `unit`, with the unit's digits.
+    pub(super) fn length(&self, unit: UnitKind, n: f64) -> String {
+        self.units.show(unit, n)
+    }
+
     /// The readout of a new size: its text, in the tone of an error while the size cannot be answered.
     pub(super) fn tone_of(&self, size: PixelSize) -> Option<Tone> {
         (!size_valid(size)).then_some(Tone::Bad)

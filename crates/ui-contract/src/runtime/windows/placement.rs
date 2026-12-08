@@ -25,7 +25,7 @@ pub(crate) fn save_placement(ctx: &Context, key: &str, placement: &Placement) {
 /// frame of a change of zoom.
 fn settled_zoom(ctx: &Context) -> Option<f32> {
     let zoom = ctx.zoom_factor();
-    let measured = shared(ctx, |shared| shared.facts_zoom).unwrap_or(zoom);
+    let measured = shared(ctx, |shared| shared.input_zoom).unwrap_or(zoom);
     (measured == zoom).then_some(zoom)
 }
 
