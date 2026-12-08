@@ -195,6 +195,22 @@ impl SelectionChange {
         }
     }
 
+    /// This change as a pick that shows what it picks: when `mode` is fixed to Light or Dark and the change fills
+    /// only the other mode's theme slot, it also switches the mode to that other mode. Under Sync with system, or
+    /// when the change fills the slot of the fixed mode, the mode stays. The theme rows of the Appearance menu and a
+    /// click in the Appearance group's theme list pick this way.
+    pub fn showing(self, mode: ModeChoice) -> Self {
+        let switch = match mode {
+            ModeChoice::Light if self.theme_light.is_none() && self.theme_dark.is_some() => Some(ModeChoice::Dark),
+            ModeChoice::Dark if self.theme_dark.is_none() && self.theme_light.is_some() => Some(ModeChoice::Light),
+            _ => None,
+        };
+        match switch {
+            Some(mode) => self.then(SelectionChange::mode(mode)),
+            None => self,
+        }
+    }
+
     /// This change followed by `later`: `later`'s fields replace this one's where set.
     pub fn then(self, later: SelectionChange) -> Self {
         SelectionChange {
@@ -576,6 +592,18 @@ pub(crate) mod tests {
 
     fn both(theme: &str) -> SelectionChange {
         SelectionChange::themes(ThemePair::same(id(theme)))
+    }
+
+    // A pick that fills only the other mode's slot switches a fixed mode to it; under Sync, or when the fixed mode's
+    // slot is filled, the mode stays.
+    #[trial]
+    fn showing_switches_a_fixed_mode_only_to_show_the_pick() {
+        let dark = SelectionChange::theme_dark(id("craft.nord"));
+        assert_eq!(dark.clone().showing(ModeChoice::Light).mode, Some(ModeChoice::Dark));
+        assert_eq!(dark.clone().showing(ModeChoice::System).mode, None);
+        assert_eq!(dark.showing(ModeChoice::Dark).mode, None);
+        assert_eq!(SelectionChange::theme_light(id("craft.pro")).showing(ModeChoice::Dark).mode, Some(ModeChoice::Light));
+        assert_eq!(both("craft.pro").showing(ModeChoice::Light).mode, None);
     }
 
     #[trial]

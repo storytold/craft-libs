@@ -4,7 +4,6 @@
 
 use crate::code::{Coded, Mark};
 use crate::listing::{ListedTheme, ThemeList, ThemeOrigin};
-use crate::thumbnail::Specimens;
 use craft_theme::ThemeId;
 use craft_theme::code::base_code;
 use craft_ui::contract::{Bind, ShowContainer as _};
@@ -12,6 +11,7 @@ use craft_ui::form::Field;
 use craft_ui::patterns::form_dialogs::{
     CardCx, CardSource, DetailsCx, DocumentCard, DocumentSettings, DocumentTabs, HostedNewDocument, NewDocumentDialog, PresetCategory,
 };
+use craft_ui::patterns::preferences::appearance::ThemeThumbnails;
 use egui::Ui;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -106,7 +106,7 @@ impl DocumentSettings for NewTheme {
 
 /// The New Theme dialog on the host's dialog stack, opening on `base` (the theme shown) with an empty name. Its cards
 /// are the themes of `list`, built-ins first, painted from `specimens`.
-pub(crate) fn dialog(ctx: &egui::Context, list: &ThemeList, specimens: Specimens, base: &ThemeId) -> HostedNewDocument<NewTheme> {
+pub(crate) fn dialog(ctx: &egui::Context, list: &ThemeList, specimens: ThemeThumbnails, base: &ThemeId) -> HostedNewDocument<NewTheme> {
     let card = |origin: fn(&ThemeOrigin) -> bool| list.iter().filter(|listed| origin(&listed.origin)).map(ThemeCard::of).collect::<Vec<_>>();
     let mut categories = vec![PresetCategory::new("builtin", "Built-in", card(|origin| matches!(origin, ThemeOrigin::Builtin)))];
     let library = card(|origin| matches!(origin, ThemeOrigin::Library(_)));

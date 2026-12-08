@@ -1,14 +1,12 @@
 //! A theme's thumbnail: a small window drawn in the theme's colours, one half per mode the theme has (☀ at the start,
-//! ☾ at the end). The New Theme dialog's cards and the Library show it.
+//! ☾ at the end). The Appearance group's theme list, ThemeCraft's Library and its New Theme dialog show it.
 //!
-//! The colours are resolved once per theme definition ([`Specimen::of`]) and kept in [`Specimens`], which reuses an
-//! entry while its definition is the same `Arc`, so painting a thumbnail resolves nothing.
+//! The colours are resolved once per theme definition ([`ThemeThumbnail::of`]) and kept in [`ThemeThumbnails`], which
+//! reuses an entry while its theme's definition is equal, so painting a thumbnail resolves nothing.
 
-use crate::chip::color_of;
-use crate::listing::ThemeList;
+use crate::primitives::ContentPainterCx;
 use craft_theme::{Appearance, ColorToken, Contrast, Mode, Rgba, ThemeDef, Variants, resolve};
-use craft_ui::primitives::ContentPainterCx;
-use egui::{Rect, pos2, vec2};
+use egui::{Color32, Rect, pos2, vec2};
 use std::sync::Arc;
 
 /// The share of a half's width the side panel takes.
@@ -19,6 +17,11 @@ const TITLE_HEIGHT: f32 = 0.16;
 const INSET: f32 = 0.12;
 /// The height of a text line, as a share of the half's height.
 const LINE_HEIGHT: f32 = 0.07;
+
+fn color_of(color: Rgba) -> Color32 {
+    let [r, g, b, a] = color.0;
+    Color32::from_rgba_unmultiplied(r, g, b, a)
+}
 
 /// The colours of one mode a thumbnail paints.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,19 +78,19 @@ impl Swatches {
 
 /// The resolved colours a theme's thumbnail paints: one set per mode the theme has, light first.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Specimen {
+pub struct ThemeThumbnail {
     modes: Vec<Swatches>,
 }
 
-impl Specimen {
+impl ThemeThumbnail {
     /// The thumbnail of `theme`: its colours in each mode its variants have, in standard contrast, for all apps.
-    pub fn of(theme: &ThemeDef) -> Specimen {
+    pub fn of(theme: &ThemeDef) -> ThemeThumbnail {
         let modes = match theme.variants {
             Variants::Both => vec![Mode::Light, Mode::Dark],
             Variants::LightOnly => vec![Mode::Light],
             Variants::DarkOnly => vec![Mode::Dark],
         };
-        Specimen { modes: modes.into_iter().map(|mode| Swatches::of(theme, mode)).collect() }
+        ThemeThumbnail { modes: modes.into_iter().map(|mode| Swatches::of(theme, mode)).collect() }
     }
 
     /// Paints the thumbnail into `rect`: one window per mode, side by side, light at the start.
@@ -101,28 +104,28 @@ impl Specimen {
     }
 }
 
-/// The thumbnails of a list of themes, each kept while its definition is the same `Arc`.
+/// The thumbnails of a list of themes, each kept while its theme's definition is equal.
 #[derive(Clone, Debug, Default)]
-pub struct Specimens {
-    entries: Vec<(Arc<ThemeDef>, Arc<Specimen>)>,
+pub struct ThemeThumbnails {
+    entries: Vec<(ThemeDef, Arc<ThemeThumbnail>)>,
 }
 
-impl Specimens {
-    /// The thumbnails of every theme `list` holds; an entry of `previous` whose definition is the same `Arc` is reused,
-    /// so only new or changed themes are resolved.
-    pub fn of_list(list: &ThemeList, previous: &Specimens) -> Specimens {
-        let entries = list
-            .iter()
-            .map(|listed| {
-                let kept = previous.entries.iter().find(|(theme, _)| Arc::ptr_eq(theme, &listed.theme)).map(|(_, specimen)| Arc::clone(specimen));
-                (Arc::clone(&listed.theme), kept.unwrap_or_else(|| Arc::new(Specimen::of(&listed.theme))))
+impl ThemeThumbnails {
+    /// The thumbnails of `themes`; an entry of `previous` whose definition is equal is reused, so only new or changed
+    /// themes are resolved.
+    pub fn of<'t>(themes: impl IntoIterator<Item = &'t ThemeDef>, previous: &ThemeThumbnails) -> ThemeThumbnails {
+        let entries = themes
+            .into_iter()
+            .map(|theme| {
+                let kept = previous.entries.iter().find(|(held, _)| held.id == theme.id && held == theme).map(|(_, thumbnail)| Arc::clone(thumbnail));
+                (theme.clone(), kept.unwrap_or_else(|| Arc::new(ThemeThumbnail::of(theme))))
             })
             .collect();
-        Specimens { entries }
+        ThemeThumbnails { entries }
     }
 
     /// The thumbnail of the theme `id`.
-    pub fn get(&self, id: &str) -> Option<&Arc<Specimen>> {
-        self.entries.iter().find(|(theme, _)| theme.id.as_str() == id).map(|(_, specimen)| specimen)
+    pub fn get(&self, id: &str) -> Option<&Arc<ThemeThumbnail>> {
+        self.entries.iter().find(|(theme, _)| theme.id.as_str() == id).map(|(_, thumbnail)| thumbnail)
     }
 }

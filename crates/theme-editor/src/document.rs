@@ -21,7 +21,6 @@ use crate::listing::{ThemeLibrary, ThemeList};
 use crate::new_theme::{self, NewTheme};
 use crate::session::SessionEdit;
 use crate::session::{Companion, CompanionFile, CompanionSource, SessionKey, Sessions, ThemeSession, ThemeSource};
-use crate::thumbnail::Specimens;
 use crate::{info, stroke};
 use craft_host::{Files, PickId, PickRequest, Picked, WriteIntent};
 use craft_theme::edit::copy_of;
@@ -36,6 +35,7 @@ use craft_ui::dialog::{
 };
 use craft_ui::form::{Field, Help};
 use craft_ui::patterns::form_dialogs::{DialogFields, FormDialog, HostedNewDocument, HostedPropertiesDialog};
+use craft_ui::patterns::preferences::appearance::ThemeThumbnails;
 use craft_ui::runtime::commands::CommandRef;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::text::TextField;
@@ -374,7 +374,7 @@ pub enum DocumentDialog {
 /// New Theme as asked: the themes it offers, their thumbnails and the theme it opens on.
 pub struct NewThemeDialog {
     list: ThemeList,
-    specimens: Specimens,
+    specimens: ThemeThumbnails,
     base: ThemeId,
 }
 
@@ -566,7 +566,7 @@ pub struct ThemeDocuments {
     companion_imports: BTreeMap<u64, CompanionSaving>,
     saves: Tracked<SavesInFlight>,
     /// The thumbnails New Theme showed last, kept for the themes that did not change since.
-    specimens: Specimens,
+    specimens: ThemeThumbnails,
     /// The document Theme Info is open for.
     info: Option<SessionKey>,
     /// The document Stroke Width is open for.
@@ -687,7 +687,7 @@ impl ThemeDocuments {
         let shown = cx.shown.clone();
         match command {
             ThemeCommands::New => {
-                self.specimens = Specimens::of_list(cx.list, &self.specimens);
+                self.specimens = ThemeThumbnails::of(cx.list.iter().map(|listed| &*listed.theme), &self.specimens);
                 let base = cx.sessions.get(&shown).map_or_else(ThemeId::suite_default, |session| session.saved().id.clone());
                 let dialog = NewThemeDialog { list: cx.list.clone(), specimens: self.specimens.clone(), base };
                 self.asked.push(DocumentDialog::NewTheme(dialog));

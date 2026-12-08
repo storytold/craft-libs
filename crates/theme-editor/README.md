@@ -14,7 +14,6 @@ The document model, file formats and the library are described in [docs/suite-th
 | `Selection`, `Scope`, `ModeLink` | The one selection every panel shows (seed, role, part, shape, size, icon, app icon, issue) with its history; where edits write (all apps or one app, standard or high contrast; every mode or one) |
 | `ThemeLibrary`, `ThemeList`, `ListedTheme` | The suite library behind the Theme select: listing, opening a session, following its file |
 | `ThemeDocuments`, `ThemeCommands` | The document commands and the state machine that runs them, with its dialogs (`NameDialog`, `ConflictDialog`, `NewThemeDialog`, Theme Info over the suite's properties dialog, the unsaved-changes question of Close) |
-| `Specimen`, `Specimens` | A theme's thumbnail, a small window in each of its modes, resolved once per theme definition |
 | `Drafts` | Draft records written on a timer and restored at the next start |
 | `ThemePanels`, `ThemePanel` | The panels, shown by the host; they read the session and send edits out (`PanelsOutput`) |
 | `Basics`, `RolesPanel`, `Inspector`, `Problems`, `Changes`, `AppLayerEditor` | Panel views: seeds, shape and sizes; the role tree with source codes; the selection's view (role, seed, part, icon, app icon, size); contrast issues grouped by pair with Show and the Fix Contrast dialog; the draft against the saved theme or its base (`Since`); the app layer |

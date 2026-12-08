@@ -80,12 +80,8 @@ impl ThemeChoice {
         Some(match self {
             ThemeChoice::Mode(mode) => SelectionChange::mode(*mode),
             ThemeChoice::Theme { id, dark } => {
-                let (slot, other) = if *dark {
-                    (SelectionChange::theme_dark(id.clone()), ModeChoice::Light)
-                } else {
-                    (SelectionChange::theme_light(id.clone()), ModeChoice::Dark)
-                };
-                if shown.mode == other { slot.then(SelectionChange::mode(if *dark { ModeChoice::Dark } else { ModeChoice::Light })) } else { slot }
+                let slot = if *dark { SelectionChange::theme_dark(id.clone()) } else { SelectionChange::theme_light(id.clone()) };
+                slot.showing(shown.mode)
             }
             ThemeChoice::NextMode => SelectionChange::mode(match shown.mode {
                 ModeChoice::System => ModeChoice::Light,

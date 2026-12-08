@@ -1,40 +1,138 @@
-//! The appearance page of the suite selection.
+//! The shared Appearance group over the suite selection.
 
-use craft_theme::{AppId, builtins};
-use craft_theme_store::{SelectionChange, SuiteClient};
+use craft_theme::{AppId, ModeChoice, SuiteChoice, ThemeId, ThemePair, Variants, builtins};
+use craft_theme_store::testing::{SAMPLE_THEME_ID, SAMPLE_THEME_JSON};
+use craft_theme_store::{AppearanceDraft, Op, Scope, SelectionChange, SuiteClient, Target};
 use craft_ui::contract::Bind;
-use craft_ui::patterns::preferences::appearance::AppearancePage;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::patterns::preferences::appearance::AppearanceGroup;
+use craft_ui::testing::{Fixture, pointer, trial};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
 
-/// The page over a memory suite with the first built-in theme a favourite; `keep_only` leaves out favourites, Size and
-/// Contrast, as an app with its own appearance setting does.
-fn page(keep_only: bool) -> Fixture {
-    let favorites = vec![builtins()[0].id.clone()];
-    let mut draft = SelectionChange::default();
-    let mut fixture = Fixture::new(move |ui| {
-        let client = SuiteClient::memory().app_view(&AppId::parse("photocraft").unwrap());
-        let page = AppearancePage::new(&client, Bind::bound(&mut draft)).favorites(&favorites);
-        let page = if keep_only { page.can_favorite(false).size(false).contrast(false) } else { page };
-        page.show(ui);
-    });
-    fixture.settle();
-    fixture
+fn photocraft() -> AppId {
+    AppId::parse("photocraft").unwrap()
 }
 
-// An app that keeps its own appearance shows only what it keeps: no Size or Contrast row and no favourite star, while
-// the mode, theme and Motion rows stay; the full page has them all.
+fn sample() -> ThemeId {
+    ThemeId::parse(SAMPLE_THEME_ID).unwrap()
+}
+
+/// A memory suite after `setup`, and PhotoCraft's group over it editing a draft the test reads.
+struct Rig {
+    client: SuiteClient,
+    draft: Rc<RefCell<AppearanceDraft>>,
+    fixture: Fixture,
+}
+
+impl Rig {
+    fn new(setup: impl FnOnce(&mut SuiteClient)) -> Rig {
+        let mut client = SuiteClient::memory();
+        setup(&mut client);
+        settle(&mut client);
+        let view = client.app_view(&photocraft());
+        let draft = Rc::new(RefCell::new(AppearanceDraft::default()));
+        let held = Rc::clone(&draft);
+        let mut fixture = Fixture::new(move |ui| {
+            AppearanceGroup::new(&view, Bind::bound(&mut held.borrow_mut())).show(ui);
+        });
+        fixture.settle();
+        Rig { client, draft, fixture }
+    }
+
+    fn click(&mut self, label: &str) {
+        let target = self.fixture.by_label(label).unwrap_or_else(|| panic!("the group shows {label}"));
+        self.fixture.click(&target).settle();
+    }
+
+    /// Writes the draft to the suite as OK does, and returns the suite's state.
+    fn commit(&mut self) -> craft_theme_store::Accepted {
+        let draft = self.draft.borrow().clone();
+        self.client.commit(&photocraft(), draft);
+        settle(&mut self.client);
+        self.client.accepted().clone()
+    }
+}
+
+/// Sends the queued changes one after another, as the app's frames do.
+fn settle(client: &mut SuiteClient) {
+    for _ in 0..8 {
+        client.sync();
+        if !client.is_pending() {
+            return;
+        }
+    }
+}
+
+/// PhotoCraft's own choice holds `change`.
+fn own(change: SelectionChange) -> impl FnOnce(&mut SuiteClient) {
+    move |client| client.change(Scope::App(photocraft()), change)
+}
+
+// A field written for All Apps reaches every app: PhotoCraft's own value of it is cleared.
 #[trial]
-fn an_app_with_its_own_appearance_shows_only_the_rows_it_keeps() {
-    let star = format!("Remove from Favorites: {}", builtins()[0].name);
-    let full = page(false);
-    for label in ["Size", "Contrast", star.as_str()] {
-        assert!(full.by_label(label).is_some(), "the full page has {label}");
-    }
-    let kept = page(true);
-    for label in ["Size", "Contrast", star.as_str()] {
-        assert!(kept.by_label(label).is_none(), "the kept page leaves out {label}");
-    }
-    for label in ["Appearance Mode", "Light Theme", "Dark Theme", "Motion"] {
-        assert!(kept.by_label(label).is_some(), "the kept page keeps {label}");
-    }
+fn all_apps_clears_this_apps_field() {
+    let mut rig = Rig::new(own(SelectionChange::mode(ModeChoice::Light)));
+    rig.click("All Apps");
+    rig.click("Mode");
+    rig.click("Dark");
+    assert_eq!(rig.draft.borrow().target, Target::AllApps);
+    let accepted = rig.commit();
+    assert_eq!(accepted.suite.mode, Some(ModeChoice::Dark));
+    assert_eq!(accepted.entry(&Scope::App(photocraft())), SuiteChoice::default());
+}
+
+// Use the Same as All Apps empties PhotoCraft's own choice on commit.
+#[trial]
+fn same_as_all_apps_empties_the_entry() {
+    let mut rig = Rig::new(own(SelectionChange::mode(ModeChoice::Light).then(SelectionChange::size(craft_theme::Size::Comfortable))));
+    rig.click("Use the Same as All Apps");
+    assert!(rig.draft.borrow().same_as_all_apps);
+    let accepted = rig.commit();
+    assert_eq!(accepted.entry(&Scope::App(photocraft())), SuiteChoice::default());
+}
+
+// Remove… of an installed theme in use is disabled, and its reason names who uses it.
+#[trial]
+fn remove_is_disabled_and_names_the_users() {
+    let mut rig = Rig::new(|client| {
+        client.watch().request(Op::Import { bytes: Arc::from(SAMPLE_THEME_JSON.as_bytes()), as_copy: false, show_in_apps: true });
+        client.change(Scope::Suite, SelectionChange::themes(ThemePair::same(sample())));
+        client.change(Scope::App(AppId::parse("filmcraft").unwrap()), SelectionChange::theme_light(sample()));
+    });
+    rig.fixture.advance(1.0);
+    let at = rig.fixture.by_label("Navy and cream").expect("the installed theme's row").center();
+    rig.fixture.frame(vec![pointer::moved(at), pointer::secondary(at, true)]);
+    rig.fixture.frame(vec![pointer::secondary(at, false)]);
+    rig.fixture.settle();
+    let remove = rig.fixture.by_label("Remove…").expect("the row menu has Remove…");
+    let tree = rig.fixture.tree();
+    assert!(tree.is_disabled_key(remove.node), "Remove… is disabled while the theme is in use");
+    let reason = tree.description_of(remove.node).unwrap_or_default();
+    assert!(reason.contains("All Apps") && reason.contains("FilmCraft"), "the reason names the users: {reason}");
+}
+
+// What you click is what you see: a dark-only theme picked while the mode is Light switches the mode to Dark.
+#[trial]
+fn a_dark_only_pick_in_light_mode_switches_the_mode() {
+    let dark = builtins().iter().find(|theme| theme.variants == Variants::DarkOnly).expect("a dark-only built-in");
+    let mut rig = Rig::new(own(SelectionChange::mode(ModeChoice::Light)));
+    rig.click(&dark.name);
+    let change = rig.draft.borrow().change.clone();
+    assert_eq!((change.theme_dark, change.mode), (Some(dark.id.clone()), Some(ModeChoice::Dark)));
+}
+
+// The host puts an imported theme in the draft: its row is the one shown now, scrolled into view past the built-ins.
+#[trial]
+fn an_imported_theme_lands_in_the_draft() {
+    let mut rig = Rig::new(|client| {
+        client.watch().request(Op::Import { bytes: Arc::from(SAMPLE_THEME_JSON.as_bytes()), as_copy: false, show_in_apps: true });
+    });
+    let list = rig.fixture.by_label("Theme").expect("the theme list").rect;
+    let before = rig.fixture.by_label("Navy and cream").map(|row| row.rect);
+    assert!(before.is_none_or(|row| !list.contains_rect(row)), "the installed row starts below the list's view");
+    rig.draft.borrow_mut().change = SelectionChange::themes(ThemePair::same(sample()));
+    rig.fixture.settle();
+    let after = rig.fixture.by_label("Navy and cream").expect("the installed theme's row").rect;
+    assert!(list.contains_rect(after), "the picked row is scrolled into view");
 }

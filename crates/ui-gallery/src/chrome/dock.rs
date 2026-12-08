@@ -8,12 +8,13 @@ use super::variants::{VariantsEvent, VariantsIn};
 use crate::viewer::{Browser, GalleryCommands, PanelId, Preview, PreviewState, Row};
 use craft_behavior::dock::Permissions;
 use craft_theme::{AppId, ColorToken, ThemeId};
-use craft_theme_editor::{PickedPart, SessionKey, Specimens, ThemeCommands, ThemeList, ThemePanels, WorkspaceCommands};
+use craft_theme_editor::{PickedPart, SessionKey, ThemeCommands, ThemeList, ThemePanels, WorkspaceCommands};
 use craft_ui::contract::{BodyCx, Outbox, ShowContainer as _, SizeLimits, ThemeScope, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::docking::{DockHeights, DockPanels, PanelSpec, PanelSpecs};
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::PanelRow;
+use craft_ui::patterns::preferences::appearance::ThemeThumbnails;
 use craft_ui::shell::ScreenMode;
 use craft_ui::tabs::{DocumentTab, DocumentTabsEvent};
 use craft_window::policy::WindowKind;
@@ -71,7 +72,7 @@ pub struct GalleryDock<'a> {
     /// How many roles the chosen app's section sets itself.
     pub app_roles: Option<usize>,
     /// The thumbnails the Compare with Theme picker shows.
-    pub specimens: &'a mut Specimens,
+    pub specimens: &'a mut ThemeThumbnails,
     /// The document's theme id, which the picker leaves out.
     pub document: Option<ThemeId>,
     /// The open documents, as the Preview's tabs show them.
