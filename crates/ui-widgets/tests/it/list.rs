@@ -3304,23 +3304,39 @@ fn thumb_aspect_fits_its_page_inside_a_cell() {
     };
     // A cell unbounded on one axis only is fitted by the other, at the aspect's ratio, inside the finite bounds, from the finite edge.
     let tall = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(200.0, inf));
+    let low = egui::Rect::from_min_max(egui::pos2(10.0, -inf), egui::pos2(210.0, 20.0));
+    let wide = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(inf, 100.0));
+    for ratio in [2.0_f32, 0.5, f32::MAX] {
+        for (name, cell) in [("tall", tall), ("low", low), ("wide", wide)] {
+            let fitted = ThumbAspect::from_ratio(ratio).fit_in(cell);
+            assert!(finite(fitted), "{name}, ratio {ratio}: {fitted:?}");
+        }
+    }
     let fitted = ThumbAspect::from_ratio(2.0).fit_in(tall);
-    assert!(finite(fitted), "tall: {fitted:?}");
     assert!((fitted.width() - 200.0).abs() < 1e-3 && (fitted.width() / fitted.height() - 2.0).abs() < 1e-3, "fitted by the width: {fitted:?}");
     assert!(fitted.min.x >= 10.0 - 1e-3 && fitted.max.x <= 210.0 + 1e-3 && fitted.min.y >= 20.0 - 1e-3, "inside the finite bounds: {fitted:?}");
     assert!((fitted.min.y - 20.0).abs() < 1e-3, "it starts at the finite edge: {fitted:?}");
-    let low = egui::Rect::from_min_max(egui::pos2(10.0, -inf), egui::pos2(210.0, 20.0));
     let fitted = ThumbAspect::from_ratio(2.0).fit_in(low);
-    assert!(finite(fitted) && fitted.max.y <= 20.0 + 1e-3 && fitted.width() > 0.0, "unbounded below: ends at the finite edge: {fitted:?}");
-    let wide = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(inf, 100.0));
+    assert!(
+        fitted.max.y <= 20.0 + 1e-3 && (fitted.max.y - 20.0).abs() < 1e-3 && fitted.width() > 0.0,
+        "unbounded below: ends at the finite edge: {fitted:?}"
+    );
     let fitted = ThumbAspect::from_ratio(2.0).fit_in(wide);
-    assert!(finite(fitted) && (fitted.height() - 100.0).abs() < 1e-3 && fitted.min.x >= 10.0 - 1e-3, "wide: fitted by the height: {fitted:?}");
+    assert!((fitted.height() - 100.0).abs() < 1e-3 && fitted.min.x >= 10.0 - 1e-3, "wide: fitted by the height: {fitted:?}");
     // A cell with no area on any axis, an inverted one, one unbounded on both axes, or NaN shows nothing, at a finite point
     // of the cell (its centre when that is finite); a huge ratio does not overflow either.
     let cells = [
         ("everything", egui::Rect::EVERYTHING, None),
         ("fully infinite size", egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(inf, inf)), None),
         ("nan", egui::Rect::from_min_max(egui::pos2(f32::NAN, 1.0), egui::pos2(5.0, f32::NAN)), None),
+        ("nan on one axis", egui::Rect::from_min_max(egui::pos2(0.0, f32::NAN), egui::pos2(10.0, 20.0)), Some(egui::pos2(5.0, 20.0))),
+        ("nothing", egui::Rect::NOTHING, None),
+        ("open the wrong way", egui::Rect::from_min_max(egui::pos2(10.0, inf), egui::pos2(210.0, -inf)), Some(egui::pos2(110.0, 0.0))),
+        (
+            "a finite edge, open the wrong way",
+            egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(210.0, -inf)),
+            Some(egui::pos2(110.0, 20.0)),
+        ),
         ("inverted", egui::Rect::from_min_max(egui::pos2(50.0, 60.0), egui::pos2(10.0, 20.0)), Some(egui::pos2(30.0, 40.0))),
         (
             "too large to measure",

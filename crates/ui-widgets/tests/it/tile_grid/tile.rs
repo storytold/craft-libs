@@ -296,6 +296,10 @@ fn a_band_tile_with_no_page_area_frames_nothing() {
         Rect::from_min_max(egui::pos2(nan, 1.0), egui::pos2(5.0, nan)),
         Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(0.0, 100.0)),
         Rect::from_min_max(egui::pos2(50.0, 60.0), egui::pos2(10.0, 20.0)),
+        Rect::from_min_max(egui::pos2(0.0, nan), egui::pos2(10.0, 20.0)),
+        Rect::NOTHING,
+        Rect::from_min_max(egui::pos2(10.0, f32::INFINITY), egui::pos2(210.0, f32::NEG_INFINITY)),
+        Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(210.0, f32::NEG_INFINITY)),
     ];
     for cell in none {
         assert_eq!(tile.framed_page(cell), None, "{cell:?}: no page, no frame");
@@ -303,6 +307,7 @@ fn a_band_tile_with_no_page_area_frames_nothing() {
     let cell = Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(200.0, 100.0));
     let page = tile.framed_page(cell).expect("a cell with an area frames its page");
     assert!(cell.expand(1e-3).contains_rect(page) && page.width() > 0.0, "the page lies inside the cell: {page:?}");
+    assert!((page.width() / page.height() - 0.75).abs() < 1e-3 && page.width() < cell.width(), "the page is fitted at its aspect: {page:?}");
 }
 
 /// A framed picture shows its edge at rest, where an open one shows none, and its selection ring has rounded corners,

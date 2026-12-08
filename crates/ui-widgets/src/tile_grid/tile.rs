@@ -1588,6 +1588,7 @@ fn stroke_frame(ui: &mut PaintUi<'_>, page: Option<Rect>, round: CornerRadius, s
 impl Tile<'_> {
     /// The rect a band tile's frame hugs: the page the picture shows (the picture fitted into its cell); any other tile's
     /// whole picture. `None` when that rect has no area (or is not finite), so nothing is framed.
+    #[doc(hidden)]
     #[must_use]
     pub fn framed_page(&self, picture: Rect) -> Option<Rect> {
         let page = match (self.action_place, self.first.is_some() || self.picture.is_some()) {

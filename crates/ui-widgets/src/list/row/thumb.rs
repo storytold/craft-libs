@@ -42,55 +42,72 @@ impl ThumbAspect {
     }
 
     /// The rect inside `cell` that shows a picture of this aspect whole, as large as fits and centred. A cell with no
-    /// width or no height (or a negative one) leaves an empty rect at its centre. A cell unbounded on one axis only is
-    /// fitted by the other, anchored at the unbounded axis's finite edge; one unbounded on both, or one NaN, has no
-    /// size to fit and leaves an empty rect at its finite centre, else at its finite minimum corner, else at the
-    /// origin. No NaN or infinity ever comes out, even for a finite cell too large to measure.
+    /// width or no height (or a negative one) leaves an empty rect at its centre. A cell open on one axis only (its
+    /// span running from a finite edge to infinity in the right direction) is fitted by the other axis, anchored at the
+    /// open axis's finite edge. Any other cell (open on both axes, NaN on either, or open the wrong way) has no size to
+    /// fit and leaves an empty rect at its finite centre, else its finite edge, else the origin. No NaN or infinity
+    /// ever comes out, even for a finite cell too large to measure.
     pub fn fit_in(self, cell: Rect) -> Rect {
         let (xs, ys) = ((cell.min.x, cell.max.x), (cell.min.y, cell.max.y));
         let empty = |at: egui::Pos2| Rect::from_min_max(at, at);
         let middle = egui::pos2(Self::middle(xs), Self::middle(ys));
         let ratio = self.of(UNIT_HEIGHT);
-        let fit = |width: f32, height: f32| {
-            let scale = (width / ratio).min(height / UNIT_HEIGHT);
-            (ratio * scale, UNIT_HEIGHT * scale)
-        };
-        let both = |(lo, hi): (f32, f32)| lo.is_finite() && hi.is_finite();
-        let size = |(lo, hi): (f32, f32)| hi - lo;
-        let (width, height) = match (both(xs), both(ys)) {
-            (true, true) => fit(size(xs), size(ys)),
-            (true, false) => (size(xs), size(xs) / ratio),
-            (false, true) => (size(ys) * ratio, size(ys)),
-            (false, false) => return empty(middle),
+        let (width, height) = match (Axis::of(xs), Axis::of(ys)) {
+            (Axis::Finite, Axis::Finite) => {
+                let scale = ((xs.1 - xs.0) / ratio).min((ys.1 - ys.0) / UNIT_HEIGHT);
+                (ratio * scale, UNIT_HEIGHT * scale)
+            }
+            (Axis::Finite, Axis::Open) => (xs.1 - xs.0, (xs.1 - xs.0) / ratio),
+            (Axis::Open, Axis::Finite) => ((ys.1 - ys.0) * ratio, ys.1 - ys.0),
+            _ => return empty(middle),
         };
         if !(width > 0.0 && height > 0.0 && width.is_finite() && height.is_finite()) {
             return empty(middle);
         }
-        // The anchor of an unbounded axis is its finite edge: the minimum when there is one, else the maximum.
-        let start = |(lo, hi): (f32, f32), span: f32, whole: bool| {
-            if whole {
-                Self::middle((lo, hi)) - span / 2.0
-            } else if lo.is_finite() {
-                lo
-            } else if hi.is_finite() {
-                hi - span
-            } else {
-                -span / 2.0
-            }
+        // A finite axis is centred; an open one starts at its finite edge, or ends there when it opens below.
+        let start = |(lo, hi): (f32, f32), span: f32| match Axis::of((lo, hi)) {
+            Axis::Finite => Self::middle((lo, hi)) - span / 2.0,
+            _ if lo.is_finite() => lo,
+            _ => hi - span,
         };
-        let min = egui::pos2(start(xs, width, both(xs)), start(ys, height, both(ys)));
+        let min = egui::pos2(start(xs, width), start(ys, height));
         let fitted = Rect::from_min_size(min, egui::Vec2::new(width, height));
         let sound = [fitted.min.x, fitted.min.y, fitted.max.x, fitted.max.y, fitted.width(), fitted.height(), fitted.center().x, fitted.center().y];
         if sound.iter().all(|v| v.is_finite()) { fitted } else { empty(middle) }
     }
 
-    /// The middle of the span `(lo, hi)` without overflowing; a half-bounded span's finite end, an unbounded one's 0.
+    /// The middle of the span `(lo, hi)` without overflowing; a half-bounded span's finite end, an unbounded or NaN one's 0.
     fn middle((lo, hi): (f32, f32)) -> f32 {
         match (lo.is_finite(), hi.is_finite()) {
             (true, true) => lo / 2.0 + hi / 2.0,
             (true, false) => lo,
             (false, true) => hi,
             (false, false) => 0.0,
+        }
+    }
+}
+
+/// What a cell's span on one axis offers `fit_in`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Axis {
+    /// `lo < hi`, both finite.
+    Finite,
+    /// One end finite and the other infinite in the span's own direction: `-inf < hi` or `lo < +inf`.
+    Open,
+    /// Nothing to fit: NaN, zero, inverted, infinite at both ends or infinite the wrong way.
+    Unusable,
+}
+
+impl Axis {
+    fn of((lo, hi): (f32, f32)) -> Self {
+        if lo.is_nan() || hi.is_nan() || lo >= hi {
+            Self::Unusable
+        } else if lo.is_finite() && hi.is_finite() {
+            Self::Finite
+        } else if lo.is_finite() != hi.is_finite() {
+            Self::Open
+        } else {
+            Self::Unusable
         }
     }
 }
