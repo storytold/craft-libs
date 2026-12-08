@@ -61,6 +61,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   paste shortcut whose clipboard holds neither text nor an image (only a file list, as a file copied in Windows
   Explorer) now sends an empty `Event::Paste` instead of nothing, so an app can read the files itself
   (storytold/photocraft#21741). Text and image pastes are unchanged; `TextEdit` ignores an empty paste.
+- craft-ui-contract reads that empty paste as a paste with no text, so `keys::textless_paste` is true for it.
 
 ### egui window surfaces
 
