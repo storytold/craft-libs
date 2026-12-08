@@ -12,6 +12,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   short transforms, whose leakage then took most of the frame's bits, at every bit rate.
 - Stereo is rematrixed (§6.5, §7.2.6): in each rematrixing band of each block, the sum and difference are coded
   instead of left and right when one of them is the weakest of the four, so centred material spends its bits once.
+- Zero-bit mantissas are dithered (§7.2.9) except in short blocks and the block after them, so the parts of the
+  spectrum the bit allocation leaves out come back as noise at about their level instead of as holes.
 
 ### craft-win32: displays and their colour profiles
 

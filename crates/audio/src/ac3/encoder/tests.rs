@@ -325,3 +325,59 @@ fn centred_stereo_spends_its_bits_on_the_sum() -> Result<(), Box<dyn std::error:
     }
     Ok(())
 }
+
+#[test]
+fn zero_bit_bands_come_back_as_noise_not_silence() -> Result<(), Box<dyn std::error::Error>> {
+    // White noise leaves much of its top octave below the allocation's threshold at this rate;
+    // those coefficients must come back as noise within a few dB of their level, not as silence.
+    let mut seed = 99u32;
+    let mut noise = || -> Vec<f32> {
+        (0..48_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                ((seed >> 8) as f32 / 16_777_216.0 - 0.5) * 0.1
+            })
+            .collect()
+    };
+    let input = [noise(), noise()];
+    let cfg = Config { codec: Codec::Ac3, sample_rate: 48_000, bitrate_kbps: 192, mode: CodingMode::Stereo, lfe: false };
+    let mut encoder = Encoder::new(cfg)?;
+    let mut packets = encoder.push(&input.iter().map(Vec::as_slice).collect::<Vec<_>>())?;
+    packets.extend(encoder.finish()?.packets);
+    let mut decoder = super::super::Decoder::new();
+    let mut decoded = Vec::new();
+    for packet in packets {
+        decoded.extend(decoder.decode(&packet.data)?.channels.remove(0));
+    }
+    // Energy above 16 kHz: an eighth-order Butterworth high-pass as four biquads.
+    let high = |signal: &[f32]| -> f64 {
+        let omega = std::f64::consts::TAU * 16_000.0 / 48_000.0;
+        let mut sections: Vec<([f64; 3], [f64; 2], [f64; 2])> =
+            [0.509_795_579_104_159, 0.601_344_886_935_045, 0.899_976_223_136_415_6, 2.562_915_447_741_505]
+                .iter()
+                .map(|q| {
+                    let alpha = omega.sin() / (2.0 * q);
+                    let a0 = 1.0 + alpha;
+                    let b0 = (1.0 + omega.cos()) * 0.5 / a0;
+                    ([b0, -2.0 * b0, b0], [-2.0 * omega.cos() / a0, (1.0 - alpha) / a0], [0.0; 2])
+                })
+                .collect();
+        signal
+            .iter()
+            .enumerate()
+            .map(|(n, &x)| {
+                let mut v = f64::from(x);
+                for (b, a, z) in &mut sections {
+                    let out = b[0] * v + z[0];
+                    z[0] = b[1] * v - a[0] * out + z[1];
+                    z[1] = b[2] * v - a[1] * out;
+                    v = out;
+                }
+                if (4096..44_000).contains(&n) { v * v } else { 0.0 }
+            })
+            .sum()
+    };
+    let ratio = 10.0 * (high(&decoded[256..]) / high(&input[0])).log10();
+    assert!((-4.5..1.5).contains(&ratio), "energy above 16 kHz changed by {ratio:.1} dB");
+    Ok(())
+}

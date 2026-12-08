@@ -170,6 +170,12 @@ pub struct Encoder {
     finished: bool,
     lfe_filter: Option<(usize, transform::LowPass)>,
     detectors: Vec<transform::TransientDetector>,
+    /// The last block of the previous frame used short transforms.
+    last_short: bool,
+    /// Tests that compare decoded samples of two different syncframes turn dither off, since the
+    /// decoder seeds its dither from each syncframe's check words.
+    #[cfg(test)]
+    dither: bool,
 }
 
 impl Encoder {
@@ -184,6 +190,9 @@ impl Encoder {
             input_samples: 0,
             finished: false,
             detectors: (0..config.channels()).map(|_| transform::TransientDetector::new(config.sample_rate)).collect(),
+            last_short: false,
+            #[cfg(test)]
+            dither: true,
             lfe_filter: config.lfe.then(|| {
                 let index = if config.mode == CodingMode::Mono {
                     1
@@ -203,6 +212,13 @@ impl Encoder {
     /// Required input speaker assignments.
     pub fn channel_layout(&self) -> ChannelLayout {
         self.config.channel_layout()
+    }
+
+    /// Code zero-bit mantissas as zeros instead of dither.
+    #[cfg(test)]
+    pub(crate) fn without_dither(mut self) -> Self {
+        self.dither = false;
+        self
     }
 
     /// The analysis window introduces 256 decoded priming samples.
@@ -314,7 +330,18 @@ impl Encoder {
                 spectra[ch].push(transform::analysis(window, *short_block && full_bandwidth));
             }
         }
-        let blocks = bitstream::Blocks { short, ..Default::default() };
+        // §7.2.9: dither the zero-bit mantissas, except in a short block and the block after it.
+        let mut dither = [true; 6];
+        for (block, flag) in dither.iter_mut().enumerate() {
+            let previous = if block == 0 { self.last_short } else { short[block - 1] };
+            *flag = !short[block] && !previous;
+        }
+        #[cfg(test)]
+        if !self.dither {
+            dither = [false; 6];
+        }
+        self.last_short = short[5];
+        let blocks = bitstream::Blocks { short, dither, ..Default::default() };
         let data = match bitstream::encode(self.config, self.frame_index, &spectra, blocks) {
             Ok(data) => data,
             Err(error) => {

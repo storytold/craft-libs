@@ -80,6 +80,8 @@ pub(super) fn configuration(config: Config) -> Vec<u8> {
 pub(super) struct Blocks {
     /// Two short transforms instead of one long (`blksw`).
     pub(super) short: [bool; 6],
+    /// Zero-bit mantissas are reproduced with dither (`dithflag`).
+    pub(super) dither: [bool; 6],
     /// Rematrixed bands of a stereo pair (`rematflg`).
     pub(super) remat: [[bool; 4]; 6],
 }
@@ -448,7 +450,7 @@ fn block_header(
         w.flag(blocks.short[block]);
     }
     for _ in 0..nf {
-        w.flag(false);
+        w.flag(blocks.dither[block]);
     }
     for _ in 0..if acmod == 0 { 2 } else { 1 } {
         w.flag(false);
