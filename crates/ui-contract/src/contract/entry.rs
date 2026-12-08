@@ -157,6 +157,32 @@ impl<T> Entry<T> {
         self
     }
 
+    /// The same entry reporting `f(value)`: its label, icon, states, reason and description carry over, and a heading
+    /// or separator stays one.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Entry<U> {
+        let row = match self.row {
+            Row::Item(item) => {
+                let Item { value, label, closed, icon, enabled, reason, description, checked, stepped, hue } = *item;
+                Row::Item(Box::new(Item { value: f(value), label, closed, icon, enabled, reason, description, checked, stepped, hue }))
+            }
+            Row::Heading(label) => Row::Heading(label),
+            Row::Separator => Row::Separator,
+        };
+        Entry { row }
+    }
+
+    /// The same entry shown as `label`; everything else carries over. A heading takes it as its caption; a separator
+    /// has none.
+    #[must_use]
+    pub fn relabel(mut self, label: impl Into<Label>) -> Self {
+        match &mut self.row {
+            Row::Item(item) => item.label = label.into(),
+            Row::Heading(caption) => *caption = label.into(),
+            Row::Separator => {}
+        }
+        self
+    }
+
     /// The value a pick reports; `None` for a heading or a separator.
     pub fn value(&self) -> Option<&T> {
         match &self.row {

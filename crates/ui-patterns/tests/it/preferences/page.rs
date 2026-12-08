@@ -444,6 +444,49 @@ fn a_blocked_draft_disables_ok_and_shows_its_reason_in_the_footer() {
     assert!(closed.get(), "an applied OK closes the window");
 }
 
+/// Why the trial's one disabled language can't be picked.
+const NO_FONT: &str = "No font on this system can show this language";
+
+/// Guards the page's copy of a choice's options dropping what each option says: a disabled option's list row is
+/// disabled and carries its reason, and an enabled option's row carries its description.
+#[trial]
+fn a_choice_rows_options_keep_their_reasons_and_descriptions() {
+    struct Languages;
+    impl PreferencesModel for Languages {
+        fn pages(&self) -> Vec<PageSpec<'_>> {
+            let options = vec![
+                Entry::new("en", "English").description("The interface's own words"),
+                Entry::new("ja", "Japanese").disabled_reason(NO_FONT),
+                Entry::new("fr", "French"),
+            ];
+            let row = RowSpec::new("general.language", "Language", RowKind::choice("en", options)).pills(false);
+            vec![PageSpec::new("general", "General", vec![row])]
+        }
+        fn set(&mut self, _: &str, _: PrefValue) {}
+        fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+            false
+        }
+        fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+            false
+        }
+        fn reset_page(&mut self, _: &str) {}
+    }
+    let mut state = PreferencesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        PreferencesPage::new(Bind::bound(&mut state)).show(ui, &mut Languages);
+    });
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    let select =
+        fixture.by_role(Role::COMBO_BOX).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Language")).expect("the select");
+    fixture.click(&select).settle();
+    let row_of = |fixture: &Fixture, name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("the list's {name} row")).node;
+    let (japanese, english) = (row_of(&fixture, "Japanese"), row_of(&fixture, "English"));
+    let tree = fixture.tree();
+    assert!(tree.is_disabled_key(japanese), "the disabled option's row is disabled");
+    assert_eq!(tree.description_of(japanese), Some(NO_FONT), "and says why");
+    assert!(tree.description_of(english).is_some(), "an enabled option keeps its description");
+}
+
 /// A text row with a placeholder shows it while the field is empty; one without shows none.
 #[trial]
 fn a_text_rows_placeholder_shows_while_empty() {

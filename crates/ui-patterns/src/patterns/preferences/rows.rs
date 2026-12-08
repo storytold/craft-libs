@@ -51,13 +51,8 @@ impl ShownRow {
             RowKind::Choice { value, options, unit } => Kind::Choice {
                 unit: *unit,
                 value: (*value).to_owned(),
-                options: options
-                    .iter()
-                    .map(|option| match option.value() {
-                        Some(id) => Entry::new((*id).to_owned(), option.label().clone()).enabled(option.is_enabled()),
-                        None => Entry::separator(),
-                    })
-                    .collect(),
+                // Each option keeps all it says: a disabled option's reason, its description, its icon.
+                options: options.iter().map(|option| option.clone().map(str::to_owned)).collect(),
             },
             RowKind::Color(color) => Kind::Color(*color),
             RowKind::Int { value, range, unit, unit_text } => {
@@ -117,8 +112,8 @@ fn number(units: &Units, label: &Label, value: f64, unit: Option<UnitKind>, unit
 
 /// `option` labelled as its id counted in `kind`; an option whose id is not a number keeps its label.
 fn counted_option(units: &Units, kind: UnitKind, option: &Entry<String>) -> Entry<String> {
-    match option.value().map(|id| (id, id.parse::<f64>())) {
-        Some((id, Ok(n))) => Entry::new(id.clone(), units.show(kind, n)).enabled(option.is_enabled()),
+    match option.value().map(|id| id.parse::<f64>()) {
+        Some(Ok(n)) => option.clone().relabel(units.show(kind, n)),
         _ => option.clone(),
     }
 }
