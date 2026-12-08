@@ -296,9 +296,14 @@ fn reserved(len: usize) -> Result<Vec<u8>, CodecError> {
     Ok(v)
 }
 
-/// The bytes a chunk with this payload takes: header, payload, padding.
-fn chunk_len(payload: &[u8]) -> usize {
-    8 + payload.len() + payload.len() % 2
+/// The size following the eight-byte RIFF header. WebP limits the complete file
+/// to 4 GiB minus two bytes, including chunk padding.
+fn riff_body_len(payloads: impl IntoIterator<Item = usize>) -> Result<u32, CodecError> {
+    const MAX_BODY: usize = u32::MAX as usize - 9;
+    let size = payloads
+        .into_iter()
+        .try_fold(4usize, |total, len| total.checked_add(8)?.checked_add(len)?.checked_add(len % 2).filter(|size| *size <= MAX_BODY));
+    size.map(|size| size as u32).ok_or_else(|| CodecError::LimitExceeded("WebP output exceeds the RIFF size limit".into()))
 }
 
 /// The WebP container around a picture: the simple form when there is nothing else, else the
@@ -310,11 +315,12 @@ fn riff(w: u32, h: u32, picture: Picture<'_>, extras: &Extras<'_>) -> Result<Vec
     };
     let (icc, exif, xmp) = (extras.icc, extras.exif.as_deref(), extras.xmp.as_deref().map(str::as_bytes));
     let extended = alph.is_some() || icc.is_some() || exif.is_some() || xmp.is_some();
-    let extra_len = [icc, alph, exif, xmp].iter().flatten().map(|c| chunk_len(c)).sum::<usize>();
-    let body_len = 4 + chunk_len(frame) + if extended { chunk_len(&[0; 10]) + extra_len } else { 0 };
-    let mut out = reserved(8 + body_len)?;
+    let body_len = riff_body_len(
+        [icc, alph, exif, xmp].into_iter().flatten().map(<[u8]>::len).chain(extended.then_some(10)).chain(std::iter::once(frame.len())),
+    )?;
+    let mut out = reserved(8 + body_len as usize)?;
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(body_len as u32).to_le_bytes());
+    out.extend_from_slice(&body_len.to_le_bytes());
     out.extend_from_slice(b"WEBP");
     if extended {
         let flags = [(icc.is_some(), 0x20), (alpha, 0x10), (exif.is_some(), 0x08), (xmp.is_some(), 0x04)]
@@ -340,4 +346,17 @@ fn riff(w: u32, h: u32, picture: Picture<'_>, extras: &Extras<'_>) -> Result<Vec
         chunk(&mut out, b"XMP ", xmp);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod riff_sizing_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_a_container_whose_padded_chunks_exceed_the_webp_limit() {
+        let max_body = u32::MAX as usize - 9;
+        let payload = max_body - 20;
+        assert_eq!(riff_body_len([payload, 0]).unwrap() as usize, max_body);
+        assert!(matches!(riff_body_len([payload, 1]), Err(CodecError::LimitExceeded(_))));
+    }
 }
