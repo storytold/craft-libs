@@ -99,6 +99,14 @@ impl<'a> Field<'a> {
         self
     }
 
+    /// Disables the field and its control, and sets the field's description and its tooltip's disabled text to
+    /// `reason`: a greyed row says why on hover and to assistive technology (AGENTS 15), as `MenuItem::disabled_reason`.
+    #[must_use]
+    pub fn disabled_reason(self, reason: impl Into<Label>) -> Self {
+        let reason: Label = reason.into();
+        self.enabled(false).description(reason.as_str()).tooltip(crate::contract::TooltipSpec::new(reason.clone()).disabled_text(reason))
+    }
+
     /// Where the label sits relative to the control.
     #[must_use]
     pub fn layout(mut self, layout: FieldLayout) -> Self {
