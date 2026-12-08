@@ -209,6 +209,13 @@ fn swatch_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Swatch::with_fill("Empty", SwatchFill::Empty).show(ui).into()
 }
 
+/// A neutral well: the plain raised surface, a constant channel's swatch, which reads as no picture rather than as
+/// transparent.
+#[story(Swatch<u8>, covers = [], drive = Drive::Never)]
+fn swatch_neutral(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Swatch::with_fill("Constant", SwatchFill::Neutral).show(ui).into()
+}
+
 /// A well and a line that counts its clicks.
 #[story(Swatch<u8>, covers = [], drive = Drive::Never)]
 fn swatch_clicks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

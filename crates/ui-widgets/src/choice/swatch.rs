@@ -14,7 +14,10 @@ use crate::primitives::{
 };
 use crate::runtime::focus::FocusShape;
 use crate::runtime::requests::ColorRequest;
-use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, TypeRole, UiTokens, resolve_style};
+use crate::style::{
+    ComponentStyle, Corners, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceKind, TypeRole, UiTokens,
+    resolve_style,
+};
 use craft_behavior::{IconId, Metrics, Mixed, PointerButton, PressPhase, Sense, Value};
 use craft_theme::{Hsb, Rgba, Srgba, Stateful, States, over};
 use egui::{Color32, ColorImage, CornerRadius, Mesh, Pos2, Rect, Response, Shape, Vec2, pos2};
@@ -172,6 +175,9 @@ pub enum SwatchFill {
     Empty,
     /// No colour: the sunken well with the "no colour" diagonal, read as "None" (an annotation with no fill).
     None,
+    /// No colour of its own: the plain raised surface, with no checkerboard, as a constant channel that holds no
+    /// picture shows. A hexagon shows the plain sunken well.
+    Neutral,
 }
 
 impl SwatchFill {
@@ -620,7 +626,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             SwatchFill::None => {
                 access.value(cx.words::<ChoiceWords>().swatch_none.as_str());
             }
-            SwatchFill::Spectrum | SwatchFill::Image(_) => {}
+            SwatchFill::Spectrum | SwatchFill::Image(_) | SwatchFill::Neutral => {}
         }
         if self.marks.inverted {
             access.description(cx.words::<ChoiceWords>().inverted.as_str());
@@ -809,6 +815,12 @@ impl Face<'_> {
             SwatchFill::Color(color) => self.color_well(painter, well, color.same().copied()),
             SwatchFill::Empty => self.color_well(painter, well, Some(CLEAR)),
             SwatchFill::None => self.well(painter, well, WellFill::None),
+            SwatchFill::Neutral => match self.shape {
+                SwatchShape::Hexagon => self.well(painter, well, WellFill::Empty),
+                SwatchShape::Square | SwatchShape::Round | SwatchShape::Bar => {
+                    painter.with_draw(|draw| draw.surface(well, SurfaceKind::Raised, Corners::All));
+                }
+            },
             SwatchFill::Split(before, after) => {
                 self.color_well(painter, well, Some(*before));
                 let middle = well.center().x;
