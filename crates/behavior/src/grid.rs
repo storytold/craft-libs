@@ -19,11 +19,11 @@ pub fn resolve_columns(columns: &[ColumnWidth], content: &[f32], room: f32, gap:
         })
         .collect();
     let gaps = gap * columns.len().saturating_sub(1) as f32;
-    let weights: f32 = columns.iter().map(|column| if let ColumnWidth::Fill { weight } = column { *weight } else { 0.0 }).sum();
+    let weights: f32 = columns.iter().map(|column| if let ColumnWidth::Fill { weight, .. } = column { *weight } else { 0.0 }).sum();
     let rest = (room - widths.iter().sum::<f32>() - gaps).max(0.0);
     if weights > 0.0 {
         for (width, column) in widths.iter_mut().zip(columns) {
-            if let ColumnWidth::Fill { weight } = column {
+            if let ColumnWidth::Fill { weight, .. } = column {
                 *width = rest * weight / weights;
             }
         }
@@ -87,7 +87,12 @@ impl GridCursor {
     /// column is never narrower than its least in `last`: a `Content` column starts there, and a `Fill` column's share
     /// does not go below it. A `Fill` column raised to its least takes the difference from the other `Fill` columns.
     pub fn new(flow: Flow, columns: &[ColumnWidth], gap: Vec2, last: &GridMeasure) -> Self {
-        let least = |i: usize| last.least.get(i).copied().unwrap_or(0.0);
+        // A column's least is what its cells took at their least, and at least what the app gave it.
+        // A column that gives way takes only the app's least.
+        let least = |i: usize| {
+            let own = columns.get(i).map_or(0.0, |column| column.least());
+            if columns.get(i).is_some_and(|column| column.gives_way()) { own } else { last.least.get(i).copied().unwrap_or(0.0).max(own) }
+        };
         let content: Vec<f32> = (0..columns.len()).map(|i| last.columns.get(i).copied().unwrap_or(0.0).max(least(i))).collect();
         let mut widths = resolve_columns(columns, &content, flow.rect().width(), gap.x);
         keep_fill_least(columns, &mut widths, least);
@@ -157,7 +162,8 @@ impl GridCursor {
     /// The cell of the next child, whose measured size is `size`.
     pub fn cell(&mut self, size: Vec2) -> Rect {
         let count = self.columns.len().max(1);
-        let (column, row, start, top) = self.next_place();
+        let place @ (column, row, _, _) = self.next_place();
+        let cell = self.cell_at(size, place);
         self.next += 1;
         self.measured.columns.resize(count, 0.0);
         self.measured.columns[column] = self.measured.columns[column].max(size.x);
@@ -170,7 +176,20 @@ impl GridCursor {
         if let (Some(ColumnWidth::Content), Some(width)) = (self.columns.get(column), self.widths.get_mut(column)) {
             *width = width.max(size.x);
         }
-        let width = self.widths.get(column).copied().unwrap_or(size.x);
+        cell
+    }
+
+    /// The cell `cell` gives the next child, whose measured size is `size`, without taking it: the cursor does not move.
+    pub fn next_cell(&self, size: Vec2) -> Rect {
+        self.cell_at(size, self.next_place())
+    }
+
+    /// The cell at `place`, whose child's measured size is `size`.
+    fn cell_at(&self, size: Vec2, (column, row, start, top): (usize, usize, f32, f32)) -> Rect {
+        let width = match (self.columns.get(column), self.widths.get(column)) {
+            (Some(ColumnWidth::Content), Some(width)) => width.max(size.x),
+            (_, width) => width.copied().unwrap_or(size.x),
+        };
         let height = self.last_rows.get(row).copied().unwrap_or(size.y);
         let span = self.flow.span(start, width);
         Rect::from_min_size(Pos2::new(span.min.x, self.flow.rect().top() + top), Vec2::new(width, height))
@@ -270,7 +289,7 @@ fn keep_fill_least(columns: &[ColumnWidth], widths: &mut [f32], least: impl Fn(u
     let fills: Vec<(usize, f32)> = columns
         .iter()
         .enumerate()
-        .filter_map(|(i, column)| if let ColumnWidth::Fill { weight } = column { Some((i, *weight)) } else { None })
+        .filter_map(|(i, column)| if let ColumnWidth::Fill { weight, .. } = column { Some((i, *weight)) } else { None })
         .collect();
     let room: f32 = fills.iter().map(|(i, _)| widths[*i]).sum();
     if !room.is_finite() {
@@ -342,6 +361,16 @@ mod tests {
         assert_eq!(raised[1], 2.0 * raised[2], "the other fill columns keep their weights");
         assert_eq!(raised[3], shares[3], "the content column keeps its width");
         assert_eq!(raised.iter().sum::<f32>(), 300.0, "the row fills the grid and no more");
+    }
+
+    #[test]
+    fn a_fill_column_that_gives_way_goes_below_its_cells_least_and_the_others_keep_their_least() {
+        let columns = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0).giving_way(), ColumnWidth::fill(1.0)];
+        let last = GridMeasure::new(vec![0.0, 0.0, 0.0], vec![10.0]).with_least(vec![100.0, 200.0, 100.0]);
+        let widths = row_widths(&columns, &last);
+        assert!(widths[0] >= 100.0 && widths[2] >= 100.0, "the other columns keep their least: {widths:?}");
+        assert!(widths[1] < 200.0, "the giving column goes below its cells' least: {widths:?}");
+        assert_eq!(widths.iter().sum::<f32>(), 300.0, "the row stays inside the grid");
     }
 
     #[test]

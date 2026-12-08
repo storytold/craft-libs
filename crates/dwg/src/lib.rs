@@ -30,8 +30,16 @@
 #![forbid(unsafe_code)]
 
 /// DWG version codes we can write.
-pub const VERSIONS: &[(&str, &str)] =
-    &[("AC1015", "2000"), ("AC1018", "2004"), ("AC1021", "2007"), ("AC1024", "2010"), ("AC1027", "2013"), ("AC1032", "2018")];
+pub const VERSIONS: &[(&str, &str)] = &[
+    ("AC1012", "R13"),
+    ("AC1014", "R14"),
+    ("AC1015", "2000"),
+    ("AC1018", "2004"),
+    ("AC1021", "2007"),
+    ("AC1024", "2010"),
+    ("AC1027", "2013"),
+    ("AC1032", "2018"),
+];
 
 /// True when the bytes look like a DWG file (`AC10xx` magic).
 pub fn is_dwg(bytes: &[u8]) -> bool {
@@ -853,12 +861,153 @@ mod native {
         orphans.len()
     }
 
+    /// The old fixed-property layout cannot be written faithfully as DWG 2007 (#3240).
+    /// Inspect the original tags: an explicitly present zero 176/177 group is still modern.
+    pub(super) fn fixed_visualstyles(dxf: &[u8], doc: &acadrust::CadDocument) -> Result<std::collections::HashSet<acadrust::Handle>, String> {
+        use acadrust::objects::ObjectType;
+        let mut fixed = std::collections::HashSet::new();
+        if doc.version != acadrust::DxfVersion::AC1021 || !doc.objects.values().any(|o| matches!(o, ObjectType::VisualStyle(_))) {
+            return Ok(fixed);
+        }
+        let keep = |record: &VisualStyleRecord, fixed: &mut std::collections::HashSet<_>| {
+            if record.candidate
+                && record.fixed
+                && !record.modern
+                && let Some(handle) = record.handle.filter(|h| matches!(doc.objects.get(h), Some(ObjectType::VisualStyle(_))))
+            {
+                fixed.insert(handle);
+            }
+        };
+        let mut in_section = false;
+        let mut section_name = false;
+        let mut objects = false;
+        let mut record = VisualStyleRecord::default();
+        // Every encoded tag takes at least one input byte. Inspect each tag once without
+        // retaining geometry or a second drawing-wide tag list beside the decoded document.
+        craft_dxf::visit_with_limit(dxf, dxf.len(), |tag| {
+            if section_name {
+                objects = tag.code == 2 && tag.str_ref().is_some_and(|name| name.trim_end() == "OBJECTS");
+                in_section = true;
+                section_name = false;
+                return;
+            }
+            if !in_section {
+                section_name = tag.code == 0 && tag.str_ref().is_some_and(|name| name.trim_end() == "SECTION");
+                return;
+            }
+            if tag.code == 0 && tag.str_ref().is_some_and(|name| matches!(name.trim_end(), "ENDSEC" | "EOF")) {
+                keep(&record, &mut fixed);
+                record = VisualStyleRecord::default();
+                in_section = false;
+            } else if objects {
+                if tag.code == 0 {
+                    keep(&record, &mut fixed);
+                    record = VisualStyleRecord { candidate: tag.str_ref() == Some("VISUALSTYLE"), ..VisualStyleRecord::default() };
+                } else {
+                    record.read(&tag);
+                }
+            }
+        })
+        .map_err(|e| format!("DXF: the VISUALSTYLE layout couldn't be read ({e})"))?;
+        keep(&record, &mut fixed);
+        Ok(fixed)
+    }
+
+    #[derive(Default)]
+    struct VisualStyleRecord {
+        candidate: bool,
+        handle: Option<acadrust::Handle>,
+        handle_seen: bool,
+        visual_style: bool,
+        fixed: bool,
+        modern: bool,
+    }
+
+    impl VisualStyleRecord {
+        fn read(&mut self, tag: &craft_dxf::Tag) {
+            if !self.candidate {
+                return;
+            }
+            if tag.code == 5 && !self.handle_seen {
+                self.handle_seen = true;
+                self.handle = tag.str_ref().and_then(|h| u64::from_str_radix(h.trim(), 16).ok().map(acadrust::Handle::new));
+            }
+            if tag.code == 100 {
+                self.visual_style = tag.str_ref() == Some("AcDbVisualStyle");
+            } else if self.visual_style {
+                self.fixed |= matches!(tag.code, 40..=44 | 62..=67 | 70..=79 | 90..=93 | 170 | 171 | 173..=175 | 290 | 291 | 421);
+                self.modern |= matches!(tag.code, 176 | 177);
+            }
+        }
+    }
+
+    fn clear_style_handle(handle: &mut acadrust::Handle, removed: &std::collections::HashSet<acadrust::Handle>) {
+        if removed.contains(handle) {
+            *handle = acadrust::Handle::NULL;
+        }
+    }
+
+    fn clear_style_common(common: &mut acadrust::entities::EntityCommon, removed: &std::collections::HashSet<acadrust::Handle>) {
+        for handle in [&mut common.full_visual_style_handle, &mut common.face_visual_style_handle, &mut common.edge_visual_style_handle] {
+            if handle.is_some_and(|h| removed.contains(&h)) {
+                *handle = None;
+            }
+        }
+    }
+
+    fn clear_style_object(object: &mut acadrust::objects::ObjectType, removed: &std::collections::HashSet<acadrust::Handle>) {
+        use acadrust::objects::ObjectType;
+        match object {
+            ObjectType::Dictionary(d) => {
+                let mut keys: std::collections::HashSet<String> =
+                    d.entries.iter().filter(|(_, h)| removed.contains(h)).map(|(key, _)| key.to_ascii_lowercase()).collect();
+                d.entries.retain(|(_, h)| !removed.contains(h));
+                // A duplicate key can still have a retained entry. Do not change unrelated
+                // ownership metadata, including metadata that was already orphaned.
+                for (key, _) in &d.entries {
+                    keys.remove(&key.to_ascii_lowercase());
+                }
+                d.hard_owner_entries.retain(|key| !keys.contains(&key.to_ascii_lowercase()));
+            }
+            ObjectType::DictionaryWithDefault(d) => {
+                clear_style_handle(&mut d.default_handle, removed);
+                d.entries.retain(|(_, h)| !removed.contains(h));
+            }
+            ObjectType::Layout(layout) => clear_style_handle(&mut layout.visual_style_handle, removed),
+            ObjectType::PlotSettings(settings) => clear_style_handle(&mut settings.visual_style_handle, removed),
+            ObjectType::TableContent(table) => clear_style_common(&mut table.common, removed),
+            _ => {}
+        }
+    }
+
+    fn clear_style_references(doc: &mut acadrust::CadDocument, removed: &std::collections::HashSet<acadrust::Handle>) {
+        if removed.is_empty() {
+            return;
+        }
+        for object in doc.objects.values_mut() {
+            clear_style_object(object, removed);
+        }
+        for view in doc.views.iter_mut() {
+            clear_style_handle(&mut view.visual_style_handle, removed);
+        }
+        for vport in doc.vports.iter_mut() {
+            clear_style_handle(&mut vport.visual_style_handle, removed);
+        }
+        for entity in doc.entities_mut() {
+            clear_style_common(entity.common_mut(), removed);
+            if let acadrust::entities::EntityType::Viewport(viewport) = entity {
+                clear_style_handle(&mut viewport.visual_style_handle, removed);
+                clear_style_handle(&mut viewport.shade_plot_handle, removed);
+            }
+        }
+    }
+
     /// Leave out what acadrust can't write as this DWG version: other programs' custom entities
     /// and objects without raw DWG data of that version. acadrust 0.6.4 refuses the whole file
     /// for one of them (0.6.3 left them out); CADCraft already tells the user which entity types
     /// a DWG doesn't keep (`not_saved`), so the rest of the drawing is written. Returns how many
     /// records of each DXF type were left out, so a save can say so.
-    fn drop_unwritable(doc: &mut acadrust::CadDocument) -> super::Unwritten {
+    pub(super) fn drop_unwritable(doc: &mut acadrust::CadDocument, fixed_styles: &std::collections::HashSet<acadrust::Handle>) -> super::Unwritten {
         let version = doc.version;
         let mut dropped = super::Unwritten::new();
         let mut count = |name: &str| {
@@ -884,6 +1033,10 @@ mod native {
             .objects
             .iter()
             .filter_map(|(h, o)| match o {
+                acadrust::objects::ObjectType::VisualStyle(_) if version == acadrust::DxfVersion::AC1021 && fixed_styles.contains(h) => {
+                    count("VISUALSTYLE");
+                    Some(*h)
+                }
                 acadrust::objects::ObjectType::Unknown { type_name, raw_dwg_data, raw_dwg_version, .. }
                     if raw_dwg_data.is_none() || raw_dwg_version.is_some_and(|v| v != version) || version == acadrust::DxfVersion::AC1009 =>
                 {
@@ -893,9 +1046,11 @@ mod native {
                 _ => None,
             })
             .collect();
+        let removed_styles = objects.iter().filter(|h| fixed_styles.contains(h)).copied().collect();
         for h in &objects {
             doc.objects.remove(h);
         }
+        clear_style_references(doc, &removed_styles);
         dropped
     }
 
@@ -1012,6 +1167,8 @@ mod native {
     /// The DWG version for a code from [`super::VERSIONS`].
     fn writable(version: &str) -> Result<acadrust::DxfVersion, String> {
         Ok(match version.trim().to_ascii_uppercase().as_str() {
+            "AC1012" => acadrust::DxfVersion::AC1012,
+            "AC1014" => acadrust::DxfVersion::AC1014,
             "AC1015" => acadrust::DxfVersion::AC1015,
             "AC1018" => acadrust::DxfVersion::AC1018,
             "AC1021" => acadrust::DxfVersion::AC1021,
@@ -1669,6 +1826,8 @@ mod native {
             None if doc.version < MIN_DWG_VERSION => doc.version = MIN_DWG_VERSION,
             None => {}
         }
+        let fixed_styles = guarded(AssertUnwindSafe(|| fixed_visualstyles(dxf, &doc)))
+            .map_err(|()| "the DXF visual style inspection failed on this file".to_string())??;
         // The fix-ups run on the third-party reader's document, so a panic in one is an error, not a crash.
         let mut margin_error: Option<String> = None;
         let unwritten = guarded(AssertUnwindSafe(|| {
@@ -1690,7 +1849,8 @@ mod native {
             field_formats(&mut doc, &legacy);
             margin_error = table_style_row_margins(&mut doc).err();
             dimension_flags(&mut doc);
-            let mut unwritten = drop_unwritable(&mut doc);
+            heavy_polylines(&mut doc);
+            let mut unwritten = drop_unwritable(&mut doc, &fixed_styles);
             for (kind, n) in proxies {
                 let total = unwritten.entry(kind).or_insert(0);
                 *total = total.saturating_add(n);
@@ -1709,6 +1869,44 @@ mod native {
             .map_err(|_| "the DWG writer failed on this drawing".to_string())?
             .map_err(|e| format!("DWG write: {e}"))?;
         Ok((dwg, unwritten))
+    }
+
+    /// Before R14 (AC1014) a DWG has no LWPOLYLINE, so each one becomes the 2D POLYLINE those
+    /// versions have, with the same handle, vertices, bulges, widths, elevation, thickness and
+    /// extrusion, as craft-dxf writes it before R14 (`heavy` in `craft-dxf`'s `model/write.rs`).
+    fn heavy_polylines(doc: &mut acadrust::CadDocument) {
+        use acadrust::entities::{EntityType, Polyline2D, PolylineFlags, Vertex2D};
+        if doc.version >= acadrust::DxfVersion::AC1014 {
+            return;
+        }
+        for entity in doc.entities_mut() {
+            let EntityType::LwPolyline(p) = entity else { continue };
+            let plinegen = if p.plinegen { PolylineFlags::LINETYPE_CONTINUOUS.bits() } else { 0 };
+            let flags = PolylineFlags::from_bits(u16::from(p.is_closed) | plinegen);
+            let vertices = p
+                .vertices
+                .iter()
+                .map(|v| {
+                    let mut vertex = Vertex2D::new(acadrust::types::Vector3::new(v.location.x, v.location.y, p.elevation));
+                    vertex.bulge = v.bulge;
+                    vertex.start_width = v.start_width;
+                    vertex.end_width = v.end_width;
+                    vertex
+                })
+                .collect();
+            let heavy = Polyline2D {
+                common: p.common.clone(),
+                flags,
+                start_width: p.constant_width,
+                end_width: p.constant_width,
+                thickness: p.thickness,
+                elevation: p.elevation,
+                normal: p.normal,
+                vertices,
+                ..Polyline2D::new()
+            };
+            *entity = EntityType::Polyline2D(heavy);
+        }
     }
 
     /// `AutoCAD`'s entry name for the drawing variables dictionary (the DXF Reference calls it the
@@ -3517,6 +3715,94 @@ mod tests {
         assert_eq!(back.drawing_variable("CTABLESTYLE"), Some("Standard"));
     }
 
+    /// An R13 or R14 DWG keeps a drawing's layer, line, circle and text through a read back to DXF.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn r13_and_r14_dwg_round_trip_through_the_reader() {
+        use acadrust::entities::EntityType;
+        let layer = "  0\nLAYER\n  5\n1A0\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n  2\nWALLS\n 70\n0\n 62\n3\n  6\nCONTINUOUS\n";
+        let tables = format!("  0\nSECTION\n  2\nTABLES\n  0\nTABLE\n  2\nLAYER\n 70\n1\n{layer}  0\nENDTAB\n  0\nENDSEC\n");
+        let line = "  0\nLINE\n  8\nWALLS\n 10\n1.5\n 20\n2.0\n 30\n0.0\n 11\n7.25\n 21\n-3.0\n 31\n0.0\n";
+        let circle = "  0\nCIRCLE\n  8\nWALLS\n 10\n4.0\n 20\n5.0\n 30\n0.0\n 40\n2.5\n";
+        let text = "  0\nTEXT\n  8\n0\n 10\n1.0\n 20\n1.0\n 30\n0.0\n 40\n0.75\n  1\nDoor 12\n";
+        for (code, acadver) in [("R13", "AC1012"), ("R14 as lower case", "ac1014")] {
+            let dxf = format!(
+                "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n{tables}  0\nSECTION\n  2\nENTITIES\n{line}{circle}{text}  0\nENDSEC\n  0\nEOF\n"
+            );
+            let dwg = dxf_to_dwg_as(dxf.as_bytes(), acadver).unwrap_or_else(|e| panic!("{code}: {e}"));
+            assert_eq!(version(&dwg).as_deref(), Some(acadver.to_ascii_uppercase().as_str()), "{code}: file version");
+            let back = dwg_to_dxf(&dwg).unwrap_or_else(|e| panic!("{code}: {e}"));
+            let doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(back)).and_then(acadrust::DxfReader::read).unwrap();
+            let walls = doc.layers.iter().find(|l| l.name == "WALLS").unwrap_or_else(|| panic!("{code}: WALLS is missing"));
+            assert_eq!(walls.color, acadrust::types::Color::from_index(3), "{code}: layer colour");
+            let (mut lines, mut circles, mut texts) = (0, 0, 0);
+            for e in doc.entities() {
+                match e {
+                    EntityType::Line(l) => {
+                        lines += 1;
+                        assert_eq!(l.common.layer, "WALLS", "{code}: line layer");
+                        assert_eq!((l.start.x, l.start.y, l.end.x, l.end.y), (1.5, 2.0, 7.25, -3.0), "{code}: line ends");
+                    }
+                    EntityType::Circle(c) => {
+                        circles += 1;
+                        assert_eq!((c.center.x, c.center.y, c.radius), (4.0, 5.0, 2.5), "{code}: circle");
+                    }
+                    EntityType::Text(t) => {
+                        texts += 1;
+                        assert_eq!((t.value.as_str(), t.height), ("Door 12", 0.75), "{code}: text");
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!((lines, circles, texts), (1, 1, 1), "{code}: entities");
+        }
+    }
+
+    /// An R13 DWG, which has no LWPOLYLINE, gets a 2D POLYLINE with the same shape in its place;
+    /// R14 keeps the LWPOLYLINE.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn lightweight_polylines_become_2d_polylines_before_r14() {
+        use acadrust::entities::EntityType;
+        let lw = concat!(
+            "  0\nLWPOLYLINE\n  5\n2A0\n  8\n0\n100\nAcDbEntity\n100\nAcDbPolyline\n 90\n3\n 70\n129\n 43\n0.5\n 38\n2.0\n 39\n1.25\n",
+            " 10\n0.0\n 20\n0.0\n 42\n0.5\n 10\n4.0\n 20\n0.0\n 10\n4.0\n 20\n3.0\n"
+        );
+        let dxf =
+            format!("  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nSECTION\n  2\nENTITIES\n{lw}  0\nENDSEC\n  0\nEOF\n");
+        let read = |version: &str| {
+            let dwg = dxf_to_dwg_as(dxf.as_bytes(), version).unwrap();
+            assert!(dwg_to_dxf(&dwg).is_ok(), "{version}: the DWG reads back");
+            acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap()
+        };
+        let r13 = read("AC1012");
+        assert!(!r13.entities().any(|e| matches!(e, EntityType::LwPolyline(_))), "R13 has no LWPOLYLINE");
+        let heavy: Vec<_> = r13
+            .entities()
+            .filter_map(|e| match e {
+                EntityType::Polyline2D(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        let [p] = heavy.as_slice() else { panic!("one 2D polyline, got {}", heavy.len()) };
+        assert!(p.flags.is_closed(), "closed");
+        assert_eq!(p.flags.bits() & 128, 128, "linetype generation");
+        assert_eq!((p.start_width, p.end_width, p.elevation, p.thickness), (0.5, 0.5, 2.0, 1.25), "widths, elevation and thickness");
+        let points: Vec<_> = p.vertices.iter().map(|v| (v.location.x, v.location.y, v.bulge)).collect();
+        assert_eq!(points, [(0.0, 0.0, 0.5), (4.0, 0.0, 0.0), (4.0, 3.0, 0.0)], "vertices and bulges");
+        assert!(read("AC1014").entities().any(|e| matches!(e, EntityType::LwPolyline(l) if l.vertices.len() == 3)), "R14 keeps the LWPOLYLINE");
+    }
+
+    /// A version the bridge doesn't write is an error naming the ones it does.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn unwritable_dwg_versions_are_refused() {
+        for asked in ["AC1009", "AC1013", ""] {
+            let err = dxf_to_dwg_as(MINIMAL_DXF.as_bytes(), asked).unwrap_err();
+            assert!(err.contains("can't be written") && err.contains("R13, R14, 2000"), "{asked}: {err}");
+        }
+    }
+
     /// An OLE2FRAME, which CADCraft keeps as its DXF groups without modelling it, is written to
     /// the DWG with its data: it isn't in the list of what the writer left out.
     #[cfg(not(no_dwg_bridge))]
@@ -3661,5 +3947,250 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, not(no_dwg_bridge)))]
+mod bridge {
+    use std::io::Cursor;
+
+    use super::*;
+
+    /// Original fixture from Autodesk's 2007/2010 DXF VISUALSTYLE fields, for BreenMac's
+    /// report #3240 (CADCraft #3393). No CAD application or external drawing produced it.
+    fn visualstyle_dxf(tail: &str) -> Vec<u8> {
+        format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1021\n0\nENDSEC\n\
+             0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n50\n100\nAcDbEntity\n8\n0\n\
+             100\nAcDbLine\n10\n1\n20\n2\n30\n0\n11\n4\n21\n6\n31\n0\n0\nENDSEC\n\
+             0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nACAD_VISUALSTYLE\n350\nD\n\
+             0\nDICTIONARY\n5\nD\n330\nC\n100\nAcDbDictionary\n281\n1\n3\nFixed\n350\nE\n\
+             0\nVISUALSTYLE\n5\nE\n330\nD\n100\nAcDbVisualStyle\n2\nFixed\n70\n0\n71\n1\n72\n1\n73\n0\n\
+             90\n0\n40\n0.6\n41\n0.6\n62\n7\n63\n7\n74\n1\n91\n0\n291\n0\n{tail}0\nENDSEC\n0\nEOF\n"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn dwg2007_reports_fixed_visualstyle_omissions() {
+        let dxf = visualstyle_dxf("");
+        let original = dxf.clone();
+        let source = acadrust::DxfReader::from_reader(Cursor::new(dxf.clone())).unwrap().read().unwrap();
+        assert!(matches!(source.objects.get(&acadrust::Handle::new(0xE)), Some(acadrust::objects::ObjectType::VisualStyle(_))));
+        assert_eq!(source.entities().filter(|e| matches!(e, acadrust::entities::EntityType::Line(_))).count(), 1);
+        let (dwg, unwritten) = dxf_to_dwg_noted(&dxf, "AC1021").unwrap();
+        assert!(is_dwg(&dwg));
+        assert_eq!(version(&dwg).as_deref(), Some("AC1021"));
+        assert_eq!(dxf, original, "conversion leaves the caller's original DXF unchanged");
+        assert_eq!(
+            unwritten,
+            [("VISUALSTYLE".to_string(), 1)].into_iter().collect::<Unwritten>(),
+            "fixed-property VISUALSTYLE omission must be reported"
+        );
+        let back = acadrust::DwgReader::from_stream(Cursor::new(dwg)).read().unwrap();
+        assert_eq!(back.entities().filter(|e| matches!(e, acadrust::entities::EntityType::Line(_))).count(), 1);
+        assert!(!matches!(back.objects.get(&acadrust::Handle::new(0xE)), Some(acadrust::objects::ObjectType::VisualStyle(_))));
+    }
+
+    #[test]
+    fn fixed_visualstyle_tag_presence_survives_text_and_binary() {
+        for (tail, omitted) in
+            [("", true), ("176\n0\n", false), ("177\n0\n", false), ("176\n0\n177\n0\n", false), ("100\nOtherSubclass\n176\n0\n", true)]
+        {
+            let ascii = visualstyle_dxf(tail);
+            let tags = craft_dxf::parse_with_limit(&ascii, ascii.len()).unwrap();
+            let binary = craft_dxf::write_binary(&tags, true).unwrap();
+            for bytes in [&ascii, &binary] {
+                let doc = acadrust::DxfReader::from_reader(Cursor::new(bytes.to_vec())).unwrap().read().unwrap();
+                assert!(matches!(doc.objects.get(&acadrust::Handle::new(0xE)), Some(acadrust::objects::ObjectType::VisualStyle(_))));
+                let fixed = native::fixed_visualstyles(bytes, &doc).unwrap();
+                assert_eq!(fixed.contains(&acadrust::Handle::new(0xE)), omitted, "tail {tail:?}, binary {}", craft_dxf::is_binary(bytes));
+                let (_, report) = dxf_to_dwg_noted(bytes, "AC1021").unwrap();
+                assert_eq!(report.get("VISUALSTYLE").copied().unwrap_or(0), usize::from(omitted));
+            }
+        }
+        // Opacity is a fixed field in Autodesk's 2007 VISUALSTYLE table too, even without
+        // the smaller set of fixed fields exposed directly by acadrust's typed model.
+        let full = visualstyle_dxf("");
+        let fixed = full.windows(b"70\n0\n".len()).position(|w| w == b"70\n0\n").unwrap();
+        let mut opacity = full[..fixed].to_vec();
+        opacity.extend_from_slice(b"40\n0.6\n0\nENDSEC\n0\nEOF\n");
+        let tags = craft_dxf::parse_with_limit(&opacity, opacity.len()).unwrap();
+        let binary = craft_dxf::write_binary(&tags, true).unwrap();
+        for bytes in [&opacity, &binary] {
+            let doc = acadrust::DxfReader::from_reader(Cursor::new(bytes.to_vec())).unwrap().read().unwrap();
+            assert!(matches!(doc.objects.get(&acadrust::Handle::new(0xE)), Some(acadrust::objects::ObjectType::VisualStyle(_))));
+            assert!(native::fixed_visualstyles(bytes, &doc).unwrap().contains(&acadrust::Handle::new(0xE)));
+            let (_, report) = dxf_to_dwg_noted(bytes, "AC1021").unwrap();
+            assert_eq!(report.get("VISUALSTYLE"), Some(&1), "opacity-only fixed style, binary {}", craft_dxf::is_binary(bytes));
+        }
+        let doc = acadrust::DxfReader::from_reader(Cursor::new(full.clone())).unwrap().read().unwrap();
+        for (tail, omitted) in
+            [("0\nXRECORD\n5\nF\n100\nAcDbVisualStyle\n176\n0\n", true), ("176\n0\n0\nXRECORD\n5\nF\n100\nAcDbVisualStyle\n70\n0\n", false)]
+        {
+            let ascii = visualstyle_dxf(tail);
+            let tags = craft_dxf::parse_with_limit(&ascii, ascii.len()).unwrap();
+            let binary = craft_dxf::write_binary(&tags, true).unwrap();
+            for bytes in [&ascii, &binary] {
+                let fixed = native::fixed_visualstyles(bytes, &doc).unwrap();
+                assert_eq!(fixed.contains(&acadrust::Handle::new(0xE)), omitted, "an adjacent record cannot change the style layout");
+            }
+        }
+        let malformed = String::from_utf8(full).unwrap().replace("0\nENDSEC\n0\nEOF\n", "broken\nvalue\n");
+        assert!(native::fixed_visualstyles(malformed.as_bytes(), &doc).is_err(), "later malformed data cannot leave a partial success");
+    }
+
+    #[test]
+    fn omitted_visualstyle_references_are_cleared() {
+        use acadrust::entities::{EntityType, Table, Viewport};
+        use acadrust::objects::{DictionaryWithDefault, Layout, ObjectType, PlotSettings, VisualStyle};
+        use acadrust::tables::{VPort, View};
+        use acadrust::{Handle, types::Vector3};
+
+        let dxf = visualstyle_dxf("");
+        let mut doc = acadrust::DxfReader::from_reader(Cursor::new(dxf.clone())).unwrap().read().unwrap();
+        let gone = Handle::new(0xE);
+        let dictionary = Handle::new(0xD);
+        let kept = doc.allocate_handle();
+        let mut style = VisualStyle::new();
+        style.handle = kept;
+        style.owner = dictionary;
+        style.description = "Kept".to_string();
+        doc.objects.insert(kept, ObjectType::VisualStyle(style));
+        let Some(ObjectType::Dictionary(entries)) = doc.objects.get_mut(&dictionary) else { panic!("fixture style dictionary") };
+        entries.add_entry("Kept", kept);
+        entries.add_entry("Duplicate", gone);
+        entries.add_entry("Duplicate", kept);
+        entries.hard_owner_entries = ["FIXED", "Kept", "Duplicate", "already-orphan"].map(str::to_string).into();
+        doc.header.acad_visualstyle_dict_handle = dictionary;
+        let root = doc.header.acad_visualstyle_dict_handle;
+        let mut default_dictionaries = Vec::new();
+        for (name, target) in [("OmittedDefault", gone), ("RetainedDefault", kept)] {
+            let mut defaults = DictionaryWithDefault::new();
+            defaults.handle = doc.allocate_handle();
+            defaults.owner = dictionary;
+            defaults.default_handle = target;
+            defaults.entries = vec![("Omitted".to_string(), gone), ("Retained".to_string(), kept)];
+            let handle = defaults.handle;
+            doc.objects.insert(handle, ObjectType::DictionaryWithDefault(defaults));
+            let Some(ObjectType::Dictionary(entries)) = doc.objects.get_mut(&dictionary) else { panic!("style dictionary retained") };
+            entries.add_entry(name, handle);
+            default_dictionaries.push((handle, target));
+        }
+        let Some(line) = doc.entities_mut().find(|e| matches!(e, EntityType::Line(_))) else { panic!("fixture LINE") };
+        line.common_mut().full_visual_style_handle = Some(gone);
+        line.common_mut().face_visual_style_handle = Some(kept);
+        line.common_mut().edge_visual_style_handle = Some(gone);
+        let mut handles = Vec::new();
+        for (name, target) in [("Dropped", gone), ("Retained", kept)] {
+            let mut view = View::new(name);
+            view.handle = doc.allocate_handle();
+            view.visual_style_handle = target;
+            doc.views.add(view).unwrap();
+            let mut vport = VPort::new(name);
+            vport.handle = doc.allocate_handle();
+            vport.visual_style_handle = target;
+            doc.vports.add(vport).unwrap();
+            let mut viewport = Viewport::new();
+            viewport.visual_style_handle = target;
+            viewport.shade_plot_handle = target;
+            viewport.common.full_visual_style_handle = Some(target);
+            let viewport = doc.add_entity(EntityType::Viewport(Box::new(viewport))).unwrap();
+            let mut layout = Layout::new(name);
+            layout.handle = doc.allocate_handle();
+            layout.visual_style_handle = target;
+            let layout_handle = layout.handle;
+            doc.objects.insert(layout_handle, ObjectType::Layout(layout));
+            let mut settings = PlotSettings::new(name);
+            settings.handle = doc.allocate_handle();
+            settings.visual_style_handle = target;
+            let settings_handle = settings.handle;
+            doc.objects.insert(settings_handle, ObjectType::PlotSettings(settings));
+            handles.push((name, target, viewport, layout_handle, settings_handle));
+        }
+        let mut table = Table::new(Vector3::ZERO, 1, 1);
+        table.common.full_visual_style_handle = Some(gone);
+        table.common.edge_visual_style_handle = Some(kept);
+        let table_handle = doc.allocate_handle();
+        table.common.handle = table_handle;
+        doc.objects.insert(table_handle, ObjectType::TableContent(table));
+        let fixed = native::fixed_visualstyles(&dxf, &doc).unwrap();
+        assert_eq!(fixed, [gone].into_iter().collect());
+        let report = native::drop_unwritable(&mut doc, &fixed);
+        assert_eq!(report, [("VISUALSTYLE".to_string(), 1)].into_iter().collect::<Unwritten>());
+        assert!(!doc.objects.contains_key(&gone));
+        assert!(matches!(doc.objects.get(&kept), Some(ObjectType::VisualStyle(_))));
+        assert_eq!(doc.header.acad_visualstyle_dict_handle, root, "the retained dictionary's header handle stays valid");
+        let Some(ObjectType::Dictionary(entries)) = doc.objects.get(&dictionary) else { panic!("style dictionary retained") };
+        assert!(!entries.entries.iter().any(|(_, h)| *h == gone));
+        assert!(entries.entries.iter().any(|(name, h)| name == "Kept" && *h == kept));
+        assert_eq!(entries.hard_owner_entries, ["Kept", "Duplicate", "already-orphan"]);
+        for (handle, target) in default_dictionaries {
+            let Some(ObjectType::DictionaryWithDefault(defaults)) = doc.objects.get(&handle) else { panic!("default dictionary retained") };
+            let expected = if target == gone { Handle::NULL } else { kept };
+            assert_eq!(defaults.default_handle, expected, "only an omitted default is cleared");
+            assert_eq!(defaults.entries, [("Retained".to_string(), kept)], "retained entries stay reachable");
+        }
+        let line = doc.entities().find(|e| matches!(e, EntityType::Line(_))).unwrap();
+        assert_eq!(line.common().full_visual_style_handle, None);
+        assert_eq!(line.common().edge_visual_style_handle, None);
+        assert_eq!(line.common().face_visual_style_handle, Some(kept));
+        for (name, target, viewport, layout, settings) in handles {
+            let expected = if target == gone { Handle::NULL } else { kept };
+            assert_eq!(doc.views.get(name).unwrap().visual_style_handle, expected);
+            assert_eq!(doc.vports.get(name).unwrap().visual_style_handle, expected);
+            let Some(EntityType::Viewport(view)) = doc.get_entity(viewport) else { panic!("viewport retained") };
+            assert_eq!(view.visual_style_handle, expected);
+            assert_eq!(view.shade_plot_handle, expected);
+            assert_eq!(view.common.full_visual_style_handle, (!expected.is_null()).then_some(kept));
+            let Some(ObjectType::Layout(layout)) = doc.objects.get(&layout) else { panic!("layout retained") };
+            assert_eq!(layout.visual_style_handle, expected);
+            let Some(ObjectType::PlotSettings(settings)) = doc.objects.get(&settings) else { panic!("plot settings retained") };
+            assert_eq!(settings.visual_style_handle, expected);
+        }
+        let Some(ObjectType::TableContent(table)) = doc.objects.get(&table_handle) else { panic!("table content retained") };
+        assert_eq!(table.common.full_visual_style_handle, None);
+        assert_eq!(table.common.edge_visual_style_handle, Some(kept));
+    }
+
+    #[test]
+    fn visualstyle_controls_keep_modern_and_other_paths() {
+        use acadrust::objects::ObjectType;
+        let original = visualstyle_dxf("");
+        let source = String::from_utf8(original.clone()).unwrap();
+        for target in ["AC1018", "AC1024", "AC1032"] {
+            let (dwg, report) = dxf_to_dwg_noted(&original, target).unwrap();
+            assert_eq!(version(&dwg).as_deref(), Some(target));
+            assert!(report.is_empty(), "{target}: {report:?}");
+        }
+        let default = dxf_to_dwg(&original).unwrap();
+        assert_eq!(version(&default).as_deref(), Some("AC1021"));
+        let (_, report) = dxf_to_dwg_kept_noted(source.replace("AC1021", "AC1015").as_bytes(), "AC1021", "AC1032").unwrap();
+        assert_eq!(report.get("VISUALSTYLE"), Some(&1), "final target, not kept/source version, selects the omission");
+        let newer = source.replace("AC1021", "AC1032").into_bytes();
+        let (dwg, report) = dxf_to_dwg_noted(&newer, "AC1032").unwrap();
+        assert!(report.is_empty());
+        let dxf = dwg_to_dxf(&dwg).unwrap();
+        let back = acadrust::DxfReader::from_reader(Cursor::new(dxf)).unwrap().read().unwrap();
+        assert!(
+            back.objects.values().any(|o| matches!(o, ObjectType::VisualStyle(s) if s.description == "Fixed")),
+            "the DXF read path retains the style"
+        );
+        let mut no_style = acadrust::CadDocument::new();
+        no_style.objects.retain(|_, object| !matches!(object, ObjectType::VisualStyle(_)));
+        assert!(!no_style.objects.values().any(|object| matches!(object, ObjectType::VisualStyle(_))));
+        no_style.version = acadrust::DxfVersion::AC1021;
+        assert!(native::fixed_visualstyles(b"not DXF", &no_style).unwrap().is_empty(), "no style needs no extra parse");
+        let mut doc = acadrust::DxfReader::from_reader(Cursor::new(original.clone())).unwrap().read().unwrap();
+        assert!(native::fixed_visualstyles(b"not DXF", &doc).is_err(), "inspection failure cannot silently write a known candidate");
+        doc.version = acadrust::DxfVersion::AC1032;
+        assert!(native::fixed_visualstyles(b"not DXF", &doc).unwrap().is_empty(), "other targets need no extra parse");
+        let empty = original.windows(b"70\n0\n".len()).position(|w| w == b"70\n0\n").unwrap();
+        let mut empty_subclass = original.clone();
+        empty_subclass.splice(empty.., b"0\nENDSEC\n0\nEOF\n".iter().copied());
+        let doc = acadrust::DxfReader::from_reader(Cursor::new(empty_subclass.clone())).unwrap().read().unwrap();
+        assert!(matches!(doc.objects.get(&acadrust::Handle::new(0xE)), Some(ObjectType::VisualStyle(_))));
+        assert!(native::fixed_visualstyles(&empty_subclass, &doc).unwrap().is_empty(), "no fixed fields is not fixed-layout evidence");
+        assert_eq!(original, visualstyle_dxf(""));
     }
 }
