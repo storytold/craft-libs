@@ -126,3 +126,36 @@ fn escape_at_an_opener_in_the_window_closes_the_popover_without_the_rule() {
     assert!(!rig.open.get(), "a popup takes the Escape while the focus is in no layer");
     assert!(rig.opener_focused(), "and the opener keeps the focus");
 }
+
+/// A popover shown from inside another layer with no opener control, which leaves the focus where it was and holds
+/// none of it (a callout a palette shows beside a control), is not where the keys go: an Escape with the focus in the
+/// layer that showed it closes that layer, callout and all.
+#[trial]
+fn escape_in_a_layer_showing_a_focusless_callout_closes_that_layer() {
+    let outer = Rc::new(Cell::new(true));
+    let name = Rc::new(Cell::new(None));
+    let (shown_outer, shown_name) = (outer.clone(), name.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let save = Button::new("Save effect").show(ui);
+        let mut is_open = shown_outer.get();
+        Popover::new("Save effect", Bind::bound(&mut is_open)).opened_by(&save).show(ui, |ui, _| {
+            shown_name.set(Some(Button::new("Name").show(ui).id));
+            Popover::new("Callout", Bind::given(true)).initial_focus(Initial::Keep).show(ui, |ui, _| {
+                Button::new("Note").show(ui);
+            });
+        });
+        shown_outer.set(is_open);
+    });
+    fixture.settle();
+    let id = name.get().expect("the outer popover ran");
+    focus::request(fixture.ctx(), FocusTarget::Id(id));
+    fixture.settle();
+    assert!(fixture.by_label("Note").is_some(), "the callout shows");
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(id), "the focus stays in the outer popover");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.settle();
+    assert!(!outer.get(), "the Escape closes the layer that showed the callout");
+    assert!(fixture.by_label("Name").is_none(), "its body is gone");
+    fixture.advance(1.0).settle();
+    assert!(fixture.by_label("Note").is_none(), "and the callout with it once it has faded out");
+}

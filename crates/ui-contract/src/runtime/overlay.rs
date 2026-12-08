@@ -175,6 +175,8 @@ pub struct OpenEntry {
     pub(crate) cover: Option<Layer>,
     /// The layer has a focus scope.
     pub(crate) scoped: bool,
+    /// The layer hangs from an opener (`Overlay::opener`, a control that opened it), not only from a rect.
+    pub(crate) opened: bool,
     /// A press outside its family closes it, and a primary one goes no further.
     pub(crate) absorbs: bool,
     /// A command run from outside it closes it (`Dismiss::commands`).
@@ -241,6 +243,7 @@ impl OpenEntry {
             layer,
             cover: None,
             scoped: false,
+            opened: false,
             absorbs: false,
             closes_on_commands: true,
             closes_under_modal: true,
