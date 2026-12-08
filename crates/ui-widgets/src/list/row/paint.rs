@@ -40,9 +40,15 @@ impl ListRow<'_> {
             let shape = Rect::from_center_size(slot.center(), side);
             match &mut trailing.item {
                 TrailingItem::Text { text, strong, short, accent, .. } => {
-                    let text = short.as_ref().filter(|_| placed.short).unwrap_or(text);
-                    let run = if *accent { accent_run(text, *strong).color(cx.style.accent_text) } else { trailing_run(text, *strong) };
-                    ui.draw().text(*slot, &run);
+                    if let Some(icon) = short.as_ref().filter(|_| placed.short) {
+                        let mut icon = icon.clone();
+                        let ink = if *accent { cx.style.accent_text } else { cx.resolve(&cx.style.trailing_icon.color) };
+                        icon.color.get_or_insert(ink);
+                        ui.draw().icon(shape, &icon);
+                    } else {
+                        let run = if *accent { accent_run(text, *strong).color(cx.style.accent_text) } else { trailing_run(text, *strong) };
+                        ui.draw().text(*slot, &run);
+                    }
                 }
                 TrailingItem::Icon { icon, .. } => {
                     let mut icon = icon.clone();

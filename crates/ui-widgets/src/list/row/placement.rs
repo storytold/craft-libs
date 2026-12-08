@@ -457,7 +457,7 @@ impl ListRow<'_> {
             .map(|trailing| {
                 let width = width(&trailing.item);
                 let short = match &trailing.item {
-                    TrailingItem::Text { short: Some(short), strong, .. } => Some(text_width(&trailing_run(short, *strong))),
+                    TrailingItem::Text { short: Some(_), .. } => Some(sizes.icon),
                     _ => None,
                 };
                 ItemWidth { width, least: least(&trailing.item, width), optional: trailing.optional, short }

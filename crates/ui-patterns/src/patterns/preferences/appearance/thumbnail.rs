@@ -1,5 +1,5 @@
-//! A theme's thumbnail: a small window drawn in the theme's colours, one half per mode the theme has (☀ at the start,
-//! ☾ at the end). The Appearance group's theme list, ThemeCraft's Library and its New Theme dialog show it.
+//! A theme's thumbnail: a small window drawn in the theme's colours, one half per mode the theme has (sun at the start,
+//! moon at the end). The Appearance group's theme list, ThemeCraft's Library and its New Theme dialog show it.
 //!
 //! The colours are resolved once per theme definition ([`ThemeThumbnail::of`]) and kept in [`ThemeThumbnails`], which
 //! reuses an entry while its theme's definition is equal, so painting a thumbnail resolves nothing.

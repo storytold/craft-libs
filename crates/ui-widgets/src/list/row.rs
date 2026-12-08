@@ -1044,12 +1044,13 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// A text at the trailing end, shown as [`trailing_named`](Self::trailing_named) shows one, with a `short` form
-    /// (a mode tag's ☾ for "Dark") the row shows instead when the label would get narrower than its least width with
-    /// the full forms; every text of the row that has a short form switches together. `accent` paints it in the
-    /// accent's text ink (the tag of the mode in effect). `name` is its tooltip and part of the row's description.
+    /// A text at the trailing end, shown as [`trailing_named`](Self::trailing_named) shows one, with a `short` icon
+    /// (a mode tag's moon for "Dark"), drawn as [`trailing_icon`](Self::trailing_icon) draws one, the row shows
+    /// instead when the label would get narrower than its least width with the full forms; every text of the row that
+    /// has a short form switches together. `accent` paints the text or the icon in the accent's text ink (the tag of
+    /// the mode in effect). `name` is its tooltip and part of the row's description.
     #[must_use]
-    pub fn trailing_short(mut self, text: impl Into<Label>, short: impl Into<Label>, name: impl Into<Label>, accent: bool) -> Self {
+    pub fn trailing_short(mut self, text: impl Into<Label>, short: impl Into<IconSpec<'static>>, name: impl Into<Label>, accent: bool) -> Self {
         let item = TrailingItem::Text { text: text.into(), name: Some(name.into()), strong: false, short: Some(short.into()), accent };
         self.trailing.push(Trailing { item, optional: false });
         self

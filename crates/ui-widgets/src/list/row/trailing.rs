@@ -93,9 +93,9 @@ pub(in crate::list) struct Hosted<'a> {
 /// What a trailing item is.
 pub(in crate::list) enum TrailingItem<'a> {
     /// A caption-role text as wide as it measures, semibold when `strong`, in the accent's text ink when `accent`; a
-    /// short mark carries the `name` it stands for, its tooltip. With a `short` form the row shows that form instead
-    /// when the label would get narrower than its least width with the full one.
-    Text { text: Label, name: Option<Label>, strong: bool, short: Option<Label>, accent: bool },
+    /// short mark carries the `name` it stands for, its tooltip. With a `short` icon the row shows that icon, of the
+    /// row's icon size, instead when the label would get narrower than its least width with the full text.
+    Text { text: Label, name: Option<Label>, strong: bool, short: Option<IconSpec<'static>>, accent: bool },
     /// An icon of the row's icon size, named for the screen reader and the tooltip.
     Icon { icon: IconSpec<'static>, name: Label },
     /// A pressable face of the row's icon size; a `revealed` one shows only on a hovered or selected row, while it has

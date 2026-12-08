@@ -177,11 +177,11 @@ pub(super) fn theme_list(
             }
         };
         let row = match dark_slot.as_ref() == Some(id) {
-            true => row.trailing_short(words.tag_dark.clone(), "☾", words.tag_dark.clone(), dark),
+            true => row.trailing_short(words.tag_dark.clone(), IconId::new("moon"), words.tag_dark.clone(), dark),
             false => row,
         };
         let row = match light.as_ref() == Some(id) {
-            true => row.trailing_short(words.tag_light.clone(), "☀", words.tag_light.clone(), !dark),
+            true => row.trailing_short(words.tag_light.clone(), IconId::new("sun"), words.tag_light.clone(), !dark),
             false => row,
         };
         match (item.row.menu_open, remove_refusal(&users, picked_here(id), words)) {

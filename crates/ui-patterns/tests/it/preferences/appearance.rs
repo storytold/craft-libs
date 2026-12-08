@@ -3,7 +3,7 @@
 use craft_theme::{AppId, ModeChoice, SuiteChoice, ThemeId, ThemePair, Variants, builtins};
 use craft_theme_store::testing::{SAMPLE_THEME_ID, SAMPLE_THEME_JSON};
 use craft_theme_store::{AppearanceDraft, Op, Scope, SelectionChange, SuiteClient, Target};
-use craft_ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, Role, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::patterns::preferences::appearance::AppearanceGroup;
 use craft_ui::pickers::Select;
@@ -140,7 +140,7 @@ fn an_imported_theme_lands_in_the_draft() {
 
 // The group's rows and the app's own row after them place their labels together at every width: beside the page's
 // one label column where the widest least control fits beside it, else every label over its control. No row runs
-// into the next, and the theme list shortens its mode tags to ☀/☾ where its names would get narrower than their least.
+// into the next, and the theme list shortens its mode tags to the sun and moon icons where its names would get narrower than their least.
 #[trial]
 fn the_rows_place_their_labels_together_and_never_overlap() {
     // Each row's caption and its control; Apply to's control starts with its first segment.
@@ -182,8 +182,16 @@ fn the_rows_place_their_labels_together_and_never_overlap() {
         }
         let hint = texts.iter().find(|run| run.text.starts_with("You can also drop")).expect("the drop hint").rect;
         assert!(placed[3].0.top().min(placed[3].1.top()) >= hint.bottom() - 0.5, "at {room} Size starts under the drop hint: {hint:?}");
-        let shown = if short { ["☀", "☾"] } else { ["Light", "Dark"] };
-        assert!(shown.iter().all(|tag| texts.iter().any(|run| run.text == *tag)), "at {room} the in-use row shows {shown:?}");
+        let painted = |tag: &str| texts.iter().any(|run| run.text == tag);
+        let icons = |tag: &str| fixture.by_role(Role::IMAGE).iter().any(|icon| fixture.tree().name_of(icon.node) == Some(tag));
+        for tag in ["Light", "Dark"] {
+            assert_eq!(
+                (painted(tag), icons(tag)),
+                (!short, short),
+                "at {room} the in-use row shows {tag} as {}",
+                if short { "an icon" } else { "text" }
+            );
+        }
     }
 }
 

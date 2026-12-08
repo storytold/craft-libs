@@ -182,7 +182,12 @@ fn list_row_trailing_items_narrow(ui: &mut Ui, _: &mut StoryData) -> StoryOutput
 
 /// Texts with a short form: the mode tags of a theme row, the Dark one in the accent ink.
 fn short_forms_row() -> ListRow<'static> {
-    ListRow::new("Graphite Midnight").trailing_short("Light", "☀", "Light", false).trailing_short("Dark", "☾", "Dark", true)
+    ListRow::new("Graphite Midnight").trailing_short("Light", IconId::new("sun"), "Light", false).trailing_short(
+        "Dark",
+        IconId::new("moon"),
+        "Dark",
+        true,
+    )
 }
 
 #[story(ListRow<'static>, covers = [], drive = Drive::Never)]
