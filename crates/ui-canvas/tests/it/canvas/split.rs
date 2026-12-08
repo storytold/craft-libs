@@ -61,7 +61,8 @@ fn views_without_an_active_mark_paint_no_edge() {
     let painted = |mark: ActiveMark| {
         let mut at = SplitAt::default();
         let mut fixture = Fixture::new(move |ui| {
-            let _ = SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).active(1).active_mark(mark).show_panes(ui, |_, _, _| {});
+            let _ =
+                SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).active(1).active_mark(mark).show_panes(ui, |_, _, _| {});
         });
         fixture.room(ROOM).settle();
         fixture.frame_shapes().len()

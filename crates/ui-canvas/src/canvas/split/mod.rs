@@ -433,19 +433,7 @@ impl<'a> SplitViews<'a> {
     #[must_use]
     pub fn takes_tabs<D: Clone + Send + Sync + 'static>(self, accepts: impl Fn(&[D], TabDropTarget) -> bool + 'a) -> SplitViews<'a, D> {
         let SplitViews { common, props, layout, at, active, pane_press, active_mark, count, activated, accepts: _, tab_drop: _ } = self;
-        SplitViews {
-            common,
-            props,
-            layout,
-            at,
-            active,
-            pane_press,
-            active_mark,
-            count,
-            activated,
-            accepts: Some(Box::new(accepts)),
-            tab_drop: None,
-        }
+        SplitViews { common, props, layout, at, active, pane_press, active_mark, count, activated, accepts: Some(Box::new(accepts)), tab_drop: None }
     }
 
     /// Copies the main view's centre and zoom into the linked panes, each keeping its own rect and rotation.

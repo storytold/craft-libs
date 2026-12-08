@@ -83,12 +83,12 @@ fn a_press_that_dismisses_an_asking_popover_is_not_a_tool_press() {
     let mut canvas = ToolFixture::with_body("Document", PressCounter::default(), move |ui, _| {
         let opener = Button::new("Colour").show(ui);
         let mut is_open = shown.get();
-        let out = Popover::new("Colour picker", Bind::bound(&mut is_open))
-            .opened_by(&opener)
-            .dismiss(Dismiss::new().outside(Outside::Ask))
-            .show(ui, |ui, _| {
+        let out = Popover::new("Colour picker", Bind::bound(&mut is_open)).opened_by(&opener).dismiss(Dismiss::new().outside(Outside::Ask)).show(
+            ui,
+            |ui, _| {
                 let _ = Button::new("Swatch").show(ui);
-            });
+            },
+        );
         shown.set(is_open && !out.pressed_outside);
     });
     canvas.fixture().settle();

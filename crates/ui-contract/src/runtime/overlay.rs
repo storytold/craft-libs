@@ -1176,8 +1176,10 @@ pub(crate) fn end_pass(ctx: &Context) {
         });
         persist.outside_press = None;
         persist.asked_press = false;
-        let top_family =
-            families.iter().rev().find_map(|members| members.iter().rev().find(|entry| !entry.exiting && entry.takes_keys()).map(|top| (top, members)));
+        let top_family = families
+            .iter()
+            .rev()
+            .find_map(|members| members.iter().rev().find(|entry| !entry.exiting && entry.takes_keys()).map(|top| (top, members)));
         let zone = |members: &[OpenEntry]| -> Vec<Rect> {
             members.iter().flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied())).collect()
         };

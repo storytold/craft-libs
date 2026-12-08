@@ -47,7 +47,9 @@ pub use raster_source::{PixelRect, RasterSource};
 pub(crate) mod pasteboard;
 pub(crate) mod split;
 pub use pasteboard::{ArtboardEdge, PageBorder, PageFill, PageFrame, Pasteboard, PasteboardColor, PasteboardOutput, PasteboardStyle};
-pub use split::{ActiveMark, PanePress, SplitAt, SplitLayout, SplitPane, SplitPaneAt, SplitStyle, SplitViews, SplitViewsOutput, TabDrop, TabDropTarget};
+pub use split::{
+    ActiveMark, PanePress, SplitAt, SplitLayout, SplitPane, SplitPaneAt, SplitStyle, SplitViews, SplitViewsOutput, TabDrop, TabDropTarget,
+};
 pub use words::SplitWords;
 
 mod app_paint;
