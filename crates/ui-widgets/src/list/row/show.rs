@@ -628,6 +628,7 @@ impl Component for ListRow<'_> {
         let sizes = &style.sizes;
         let rtl = cx.env.direction().is_rtl();
         let rect = cx.rect;
+        self.paint_status_tone(ui, cx);
         if self.rule_head {
             let y = rect.center().y;
             ui.draw().rule(RuleKind::Divider, Pos2::new(rect.left(), y), Pos2::new(rect.right(), y));

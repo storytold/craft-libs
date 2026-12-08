@@ -181,6 +181,18 @@ impl ListRow<'_> {
         }
     }
 
+    /// Paints the row's status look (`status_tone`) first, under its content: the tone's tint over the row's rect and
+    /// a thin border in the tone's ink inside it.
+    pub(super) fn paint_status_tone(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let Some(tone) = self.status_tone else { return };
+        let (fill, ink) = ui.with_style(cx.resolved.variant, |scx| (scx.tone_fill(tone), scx.tone(tone)));
+        let draw = ui.draw();
+        let shape = PaintShape::Rect(cx.rect, CornerRadius::ZERO);
+        draw.fill(&shape, fill);
+        // A rect's stroke lies inside it, so the border stays inside the row.
+        draw.stroke(&shape, StrokeWidth::Thin, ink);
+    }
+
     /// Paints the row's outline (`outline`) inside its rect and each thumbnail outline (`thumb_outline`) just outside
     /// its thumbnail and inside the row, at the thick stroke in their tones' inks. The row paints them last, over its
     /// content and its selection fill and under the focus ring the collection draws after it; they never reach a

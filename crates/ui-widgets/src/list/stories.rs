@@ -4,7 +4,7 @@ use super::{
     CellStatus, HueTarget, LabelUnderline, ListRow, RowInk, RowRun, ThumbRows, ThumbSize, ThumbTarget, ToggleCell, TrailingFace, TrailingPart,
 };
 use crate::buttons::Button;
-use crate::contract::{SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
+use crate::contract::{Props as _, SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
 use crate::layout_components::Stack;
 use crate::primitives::{ContentPainterCx, IconSpec, Span, StrokeWidth};
 use crate::runtime::env::{Env, with_env};
@@ -308,4 +308,18 @@ fn list_row_outlines(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             ListRow::new("Toned toggle").cells(&cells).toggle(ToggleCell::eye(EYE, true).tone(Tone::Warn)),
         ]
     })
+}
+
+/// A row with a status look: an outdated resource reads in the danger tint with a thin danger border, its state also
+/// said in its detail line; an up-to-date one beside it has no status look.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_status_tone(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .show(ui, |ui, _| {
+            ListRow::new("Brushes.tcbrush").detail("Outdated").status_tone(Tone::Bad).id_salt("outdated").show(ui);
+            ListRow::new("Materials.mcmat").detail("Up to date").id_salt("current").show(ui)
+        })
+        .inner
+        .map(StoryOutput::from)
+        .unwrap_or_default()
 }

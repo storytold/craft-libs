@@ -335,6 +335,8 @@ pub struct ListRow<'a> {
     pub(super) run: Option<RowRun>,
     /// An outline inside the row's rect in its tone's ink (`outline`): a soloed layer.
     pub(super) outline: Option<Tone>,
+    /// The row's status look (`status_tone`): its tone's tint under the content and a thin border in its ink.
+    pub(super) status_tone: Option<Tone>,
     /// The row is the divider that sets a group off (`GroupHeads::Rule`): a rule across the row, no title, no disclosure
     /// and no focus stop; the label stays its accessible name.
     pub(super) rule_head: bool,
@@ -540,6 +542,7 @@ impl<'a> ListRow<'a> {
             stripe: None,
             run: None,
             outline: None,
+            status_tone: None,
             rule_head: false,
             label_spans: Vec::new(),
             highlight: false,
@@ -688,6 +691,15 @@ impl<'a> ListRow<'a> {
     #[must_use]
     pub fn outline(mut self, tone: Tone) -> Self {
         self.outline = Some(tone);
+        self
+    }
+
+    /// Marks the whole row with the status `tone` (an outdated resource with `Tone::Bad`): the tone's tint fills the row
+    /// under its content and a thin border in the tone's ink runs inside its rect. The icon's tone is `tone`'s own
+    /// prop. Colour is not the only signal: the row says its state in its text or description.
+    #[must_use]
+    pub fn status_tone(mut self, tone: Tone) -> Self {
+        self.status_tone = Some(tone);
         self
     }
 
