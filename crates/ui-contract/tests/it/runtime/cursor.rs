@@ -795,6 +795,30 @@ fn a_tip_outline_shows_only_inside_its_region() {
     assert!(seen.image.is_some() && seen.shapes == 0, "an outline with no region is the window's image");
 }
 
+/// A small brush tip (photocraft#13602) whose arms run past its region's edge paints only its ring on the region, as an
+/// outline of the same ring does; the arms stay in the window's image of the marks, not painted a second time.
+#[trial]
+fn a_small_tip_cut_by_its_region_paints_only_its_ring_there() {
+    let canvas = egui::LayerId::background();
+    // The region's edge runs through the ring, so the outline and the small tip are both cut by it.
+    let edge = Rect::from_min_max(Pos2::new(AT.x - 0.5, AT.y - 200.0), Pos2::new(AT.x + 200.0, AT.y + 200.0));
+    let mut frames = frames(linux(), 1.0);
+    let mut shapes = |cursor: PaintedCursor| {
+        frames.frame_in_viewport(ViewportId::ROOT, vec![moved(AT)], |ui| {
+            cursor::request_within(ui.ctx(), Cursor::Painted(cursor.clone()), CursorPriority::Tool, cursor::CursorRegion::new(canvas, edge));
+        });
+        let mut paint = frames.take_paint().expect("the frames record their paint");
+        paint.textures_delta.clear();
+        assert!(frames.cursor_image().is_some(), "{cursor:?}: the window takes the marks");
+        paint.shapes.len()
+    };
+    let ring: Vec<Pos2> = (0..16).map(|i| Pos2::ZERO + Vec2::angled(i as f32 / 16.0 * std::f32::consts::TAU)).collect();
+    let outline = shapes(PaintedCursor::outline(vec![ring.clone()]));
+    let small = shapes(PaintedCursor::small_tip(vec![ring], 1.0));
+    assert!(outline > 0, "the ring paints on the region");
+    assert_eq!(small, outline, "the small tip paints its ring and nothing more on the region");
+}
+
 /// Frames on `shell` on a display of `native` device pixels per point, at an interface zoom of `zoom`, with painted
 /// pointers following the zoom or not (`RootEnv::cursor_follows_zoom`).
 fn zoomed(shell: ShellInfo, native: f32, zoom: f32, follows: bool) -> Frames {
@@ -835,8 +859,13 @@ fn a_pointer_keeps_its_size_at_every_zoom_unless_it_follows_the_zoom() {
             assert_eq!((kept.size, kept.hotspot), (base.size, base.hotspot), "{name} {glyph:?}: off, the pointer keeps its size at zoom 2");
             assert!(image(2.0, true, glyph.clone()).size[0] > base.size[0], "{name} {glyph:?}: on, the pointer grows with the zoom");
         }
-        let tip = PaintedCursor::circle(20.0);
-        assert_eq!(image(2.0, false, tip.clone()).size, image(2.0, true, tip).size, "{name}: a brush tip keeps the canvas's size");
+        for tip in [PaintedCursor::circle(20.0), small_tip()] {
+            assert_eq!(
+                image(2.0, false, tip.clone()).size,
+                image(2.0, true, tip.clone()).size,
+                "{name} {tip:?}: a brush tip keeps the canvas's size"
+            );
+        }
     }
 
     // The web paints the pointer into the window.
@@ -845,8 +874,15 @@ fn a_pointer_keeps_its_size_at_every_zoom_unless_it_follows_the_zoom() {
     let base = width(1.0, true, PaintedCursor::Hand);
     assert!((width(2.0, false, PaintedCursor::Hand) - base).abs() < 0.5, "off, the painted pointer keeps its size at zoom 2");
     assert!(width(2.0, true, PaintedCursor::Hand) > base * 1.5, "on, the painted pointer grows with the zoom");
-    let tip = PaintedCursor::circle(20.0);
-    assert!((width(2.0, false, tip.clone()) - width(2.0, true, tip)).abs() < 0.5, "a painted brush tip keeps the canvas's size");
+    for tip in [PaintedCursor::circle(20.0), small_tip()] {
+        assert!((width(2.0, false, tip.clone()) - width(2.0, true, tip.clone())).abs() < 0.5, "{tip:?}: a painted brush tip keeps the canvas's size");
+    }
+}
+
+/// A small brush tip (photocraft#13602): a one-point ring inside its arms.
+fn small_tip() -> PaintedCursor {
+    let ring = (0..16).map(|i| Pos2::ZERO + Vec2::angled(i as f32 / 16.0 * std::f32::consts::TAU)).collect();
+    PaintedCursor::small_tip(vec![ring], 1.0)
 }
 
 // The four-dot pointer (the Magnetic Lasso's precise cursor at its minimum width, photocraft#19898): a dot on each arm
