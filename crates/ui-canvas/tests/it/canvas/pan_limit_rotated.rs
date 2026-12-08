@@ -6,7 +6,8 @@ use std::rc::Rc;
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_ui::canvas::{
-    Canvas, CanvasSpace, CanvasTool, HandTool, Momentary, NavigationOptions, ToolAction, ToolContext, ToolHost, ToolPointer, ZoomTool, tool_pass,
+    Canvas, CanvasSpace, CanvasTool, HandTool, Momentary, NavigationOptions, ToolAction, ToolContext, ToolHost, ToolPointer, ViewTarget, ZoomTool,
+    tool_pass,
 };
 use craft_ui::contract::ShowContainer as _;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -53,6 +54,10 @@ struct Rig {
 
 impl Rig {
     fn new(method: Method, rotation: f64, zoom: f64, flick: bool, flip: bool, aspect: f64) -> Self {
+        Self::target(method, rotation, zoom, flick, flip, aspect, DOCUMENT.into())
+    }
+
+    fn target(method: Method, rotation: f64, zoom: f64, flick: bool, flip: bool, aspect: f64, target: ViewTarget) -> Self {
         let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::new(1500.0, 1000.0), zoom).rotation(rotation).flip_x(flip).aspect(aspect)));
         let shown = Rc::clone(&view);
         let mut options = NavigationOptions::default();
@@ -65,7 +70,7 @@ impl Rig {
             let mut current = shown.get();
             current.rect = ui.available_rect_before_wrap();
             let mut reply = None;
-            let canvas = Canvas::new("Document").document(DOCUMENT).navigation(options).view(current).show(ui, |ui, body| {
+            let canvas = Canvas::new("Document").document(target).navigation(options).view(current).show(ui, |ui, body| {
                 if let Some(pass) = tool_pass(&body.env) {
                     let selected: &mut dyn CanvasTool = if matches!(method, Method::Hand) { &mut hand } else { &mut zoom_tool };
                     reply = Some(ToolHost::new().momentary(&mut momentary).run(ui, &pass, selected));
@@ -104,6 +109,23 @@ impl Rig {
             self.fixture.frame(vec![self.button(at + delta, false)]);
         }
     }
+}
+
+#[trial]
+fn a_rotated_middle_drag_does_not_clamp_an_unbounded_target_with_a_size() {
+    let extent = DocRect::from_origin_size(Point::ZERO, DOCUMENT);
+    let unbounded = ViewTarget::unbounded(extent);
+    let mut with_size = unbounded;
+    with_size.document = DOCUMENT;
+    let mut reference = Rig::target(Method::Middle, 23.0, 1.0, false, false, 1.0, unbounded);
+    let mut sized = Rig::target(Method::Middle, 23.0, 1.0, false, false, 1.0, with_size);
+    let start = reference.view.get().center;
+    let delta = Vec2::new(10000.0, 0.0);
+    reference.drag(delta, true);
+    sized.drag(delta, true);
+    let free = reference.view.get().center;
+    assert!((free - start).hypot() > 5000.0, "the reference moved well beyond a bounded canvas");
+    assert_eq!(sized.view.get().center, free, "a positive size does not give an unbounded canvas edges");
 }
 
 #[trial]
