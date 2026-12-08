@@ -49,13 +49,13 @@ fn enabled_commands(documents: usize, groups: usize, floating: usize) -> Vec<Arr
 
 fn all_on(list: &[ArrangeCommands], commands: &[ArrangeCommands], with: &str, state: &[ArrangeCommands]) {
     for command in commands {
-        assert!(list.contains(command), "{with}: {command:?} is enabled: {state:?}");
+        assert!(list.contains(command), "{with}: {command:?} is missing from the enabled list: {state:?}");
     }
 }
 
 fn all_off(list: &[ArrangeCommands], commands: &[ArrangeCommands], with: &str, state: &[ArrangeCommands]) {
     for command in commands {
-        assert!(!list.contains(command), "{with}: {command:?} is greyed: {state:?}");
+        assert!(!list.contains(command), "{with}: {command:?} is in the enabled list, expected greyed: {state:?}");
     }
 }
 
@@ -84,7 +84,7 @@ fn an_n_up_entry_greys_until_its_cells_can_be_filled() {
 fn four_and_five_documents_keep_four_up_and_six_up_enabled() {
     for documents in [4_usize, 5] {
         let state = enabled_commands(documents, 1, 0);
-        all_on(&state, &BIG_UP, "{documents} documents (not measured, kept as today)", &state);
+        all_on(&state, &BIG_UP, &format!("{documents} documents (not measured, kept as today)"), &state);
     }
 }
 
