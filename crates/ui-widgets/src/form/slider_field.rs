@@ -107,6 +107,10 @@ pub struct SliderField<'a> {
     /// Preserve finite f32 numbers in the numeric child instead of its decimal step grid.
     #[prop]
     round_trip_f32: bool,
+    /// The range's end and its start are the same value (a hue in degrees): a host that writes the end back as the
+    /// start has not changed the value under a drag of the slider, which goes on.
+    #[prop(flag)]
+    wraps: bool,
     /// The decimals the number field shows: its own look (the default), exactly the step's, or exactly a fixed count,
     /// a percent included ("66.70" with a step of 0.01, not the percent look's "66.7"). Typed values snap to the step as
     /// they do without it.
@@ -241,6 +245,7 @@ impl<'a> SliderField<'a> {
             step: None,
             typed_decimals: None,
             round_trip_f32: false,
+            wraps: false,
             field_decimals: FieldDecimals::Look,
             wheel_step: None,
             track_press: TrackPress::OnRelease,
@@ -306,6 +311,7 @@ impl<'a> SliderField<'a> {
             step: self.step,
             typed_decimals: self.typed_decimals,
             round_trip_f32: self.round_trip_f32,
+            wraps: self.wraps,
             field_decimals: self.field_decimals,
             wheel_step: self.wheel_step,
             scrub_step: self.scrub_step,
@@ -351,6 +357,7 @@ struct Look {
     step: Option<f64>,
     typed_decimals: Option<usize>,
     round_trip_f32: bool,
+    wraps: bool,
     field_decimals: FieldDecimals,
     wheel_step: Option<f64>,
     scrub_step: Option<f64>,
@@ -411,6 +418,7 @@ impl Look {
             .track_press(self.track_press)
             .scale(self.scale)
             .fill(self.fill)
+            .wraps(self.wraps)
             .thumb(self.thumb)
             .short(self.short)
             .label(name.clone())
@@ -609,7 +617,8 @@ impl Component for SliderField<'_> {
 
     /// A host that keeps the value in `f32` writes the proposal back rounded to it: that is the gesture's own value.
     fn same_value(&self, proposed: &f64, host: &f64) -> bool {
-        if self.round_trip_f32 { (*proposed as f32) == (*host as f32) } else { craft_behavior::same_in_f32(*proposed, *host) }
+        let same = |a: f64, b: f64| if self.round_trip_f32 { (a as f32) == (b as f32) } else { craft_behavior::same_in_f32(a, b) };
+        same(*proposed, *host) || (self.wraps && same(*proposed, *self.range.end()) && same(*host, *self.range.start()))
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
