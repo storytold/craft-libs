@@ -865,8 +865,9 @@ let bytes = ps.finish()?;
   Mbit/s by default), then one PES packet. `PackSize::Fixed(n)` packs (2048 bytes by default, one
   DVD sector) are filled with a padding packet, or with up to five stuffing bytes in the PES
   header; `PackSize::Max(n)` packs end where their packet ends. 512 to 65 536 bytes.
-- **System header** in the first pack: rate_bound (the mux rate), audio_bound and video_bound
-  (the MPEG audio and video streams), the lock flags of `Config`, variable rate, not a CSPS, and a
+- **System header** in the first pack: rate_bound (the mux rate), audio_bound (the audio streams:
+  MPEG audio, and AC-3, DTS and LPCM, which §2.5.3.6 does not count but which keep it an upper
+  bound) and video_bound, the lock flags of `Config`, variable rate, not a CSPS, and a
   P-STD buffer bound for every stream id. `Config::bounds` gives the list instead: one bound for
   all video (0xB9) or all MPEG audio (0xB8), and stream ids that caller packs carry (0xBF).
 - **PES headers**: the PTS (and the DTS when it differs) of the first access unit that starts in

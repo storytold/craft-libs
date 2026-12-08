@@ -208,6 +208,11 @@ impl Codec {
         matches!(self, Codec::Mpeg1Video | Codec::Mpeg2Video)
     }
 
+    /// The stream carries sound: MPEG audio, or AC-3, DTS or LPCM in private stream 1.
+    fn is_audio(self) -> bool {
+        matches!(self, Codec::MpegAudio | Codec::Ac3 | Codec::Dts | Codec::Lpcm(_))
+    }
+
     /// At most one access unit starts in a PES packet, so each has its timestamps (video and
     /// sub-pictures); audio packets may start several.
     fn one_unit_per_packet(self) -> bool {
@@ -590,11 +595,14 @@ impl<W: Write> Muxer<W> {
         }
         let (states, buffers) = Self::stream_states(streams)?;
         let entries = bound_entries(&cfg, &buffers).map_err(Error::Config)?;
-        let count = |r: std::ops::RangeInclusive<u8>| streams.iter().filter(|s| r.contains(&s.stream_id())).count() as u8;
+        // H.222.0 §2.5.3.6 bounds the MPEG audio streams; the AC-3, DTS and LPCM streams count too,
+        // which keeps the field an upper bound and tells a reader how many audio decoders the
+        // program needs (at most 32, the field's range)
+        let count = |f: fn(Codec) -> bool| streams.iter().filter(|s| f(s.codec)).count().min(32) as u8;
         let system_header = bytes::system_header(&SystemHeader {
             rate_bound: cfg.mux_rate,
-            audio_bound: count(0xC0..=0xDF),
-            video_bound: count(0xE0..=0xEF),
+            audio_bound: count(Codec::is_audio),
+            video_bound: count(Codec::is_video),
             audio_lock: cfg.audio_lock,
             video_lock: cfg.video_lock,
             entries: &entries,

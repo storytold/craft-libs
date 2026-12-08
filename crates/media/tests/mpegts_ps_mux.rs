@@ -251,7 +251,9 @@ fn the_decoder_model_holds_for_every_byte() {
         let header = packs[0].system_header.as_ref().expect("the first pack has the system header");
         assert!(packs.iter().filter_map(|p| p.system_header.as_ref()).all(|h| h == header), "system headers are identical");
         let h = walker::system_header(header);
-        assert_eq!((h.rate_bound, h.audio_bound, h.video_bound, h.fixed, h.csps), (cfg.mux_rate, 1, 1, false, false));
+        // audio_bound counts the AC-3 and LPCM streams with the MPEG audio one; sub-pictures are
+        // not audio
+        assert_eq!((h.rate_bound, h.audio_bound, h.video_bound, h.fixed, h.csps), (cfg.mux_rate, 3, 1, false, false));
         assert!(packs.iter().all(|p| p.mux_rate == cfg.mux_rate));
         for (id, size) in sizes(&streams) {
             assert_eq!(h.bounds.iter().filter(|b| b.0 == id).count(), 1, "one bound for 0x{id:02X}");
