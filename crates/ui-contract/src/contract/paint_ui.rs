@@ -172,7 +172,7 @@ impl PaintUi<'_> {
     /// label scope, scrub and the reset dot. The child gets the width the label leaves and its own height at the top
     /// of that rect, as in a labelled container's body, so the label lines up with its baseline on either path.
     pub fn labelled<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C) -> C::Output {
-        self.labelled_by(key, rect, label, side, child, Column::Own)
+        self.label_step(key, rect, label, side, child, Column::Own)
     }
 
     /// `labelled`, with a beside label that joins the label column of the group around the composite: in a field
@@ -181,7 +181,7 @@ impl PaintUi<'_> {
     /// the column, the gap and the child's least, and outside a group, it is `labelled`. The composite measures the
     /// label's room with [`MeasureCx::label_column`](super::MeasureCx::label_column).
     pub fn labelled_in_column<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C) -> C::Output {
-        self.labelled_by(key, rect, label, side, child, Column::Shared)
+        self.label_step(key, rect, label, side, child, Column::Shared)
     }
 
     /// `labelled_in_column`, with the first `lead` points of the label column kept free for a control the composite
@@ -198,11 +198,11 @@ impl PaintUi<'_> {
         side: SideLabel,
         child: C,
     ) -> C::Output {
-        self.labelled_by(key, rect, label, side, child, Column::After(lead))
+        self.label_step(key, rect, label, side, child, Column::After(lead))
     }
 
     /// The label step of `labelled`, with the label column `column` says.
-    fn labelled_by<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C, column: Column) -> C::Output {
+    fn label_step<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C, column: Column) -> C::Output {
         let id = self.id.with(key);
         let env = Env::of(self.ui);
         let mut child = child;
@@ -386,7 +386,7 @@ impl PaintUi<'_> {
     }
 }
 
-/// The label column `PaintUi::labelled_by` gives a label.
+/// The label column `PaintUi::label_step` gives a label.
 #[derive(Clone, Copy)]
 enum Column {
     /// Its own width (`labelled`).
