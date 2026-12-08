@@ -241,7 +241,7 @@ impl<'a> ImageSize<'a> {
 
 fn show_image_size_options(ui: &mut Ui, words: &super::SizingWords, size: String, tone: Option<craft_theme::variant::Tone>, scale_styles: &mut bool) {
     use crate::buttons::IconButton;
-    use crate::contract::Trigger;
+    use crate::contract::{PopupKind, Trigger};
     use crate::display::Text;
     use crate::form::Field;
     use crate::menu::{Menu, MenuItem};
@@ -255,7 +255,12 @@ fn show_image_size_options(ui: &mut Ui, words: &super::SizingWords, size: String
                 None => text.show(ui),
             };
             let label = words.image_size_options.clone();
-            let gear = IconButton::new(IconId::new("settings")).label(label.clone()).tooltip(label.clone()).id_salt("image-size-options").show(ui);
+            let gear = IconButton::new(IconId::new("settings"))
+                .label(label.clone())
+                .tooltip(label.clone())
+                .id_salt("image-size-options")
+                .popup(PopupKind::Menu)
+                .show(ui);
             let _ = Menu::new(label).opened_by(&gear, Trigger::Click).show(ui, |ui, _| {
                 if MenuItem::new(words.scale_styles.clone()).check(*scale_styles).show(ui).ran {
                     *scale_styles = !*scale_styles;
