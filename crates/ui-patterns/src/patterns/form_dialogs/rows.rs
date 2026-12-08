@@ -1157,6 +1157,9 @@ impl<'p> Pass<'p> {
                 if let Some(key) = &line.automation_key {
                     field = field.automation_key(key.clone());
                 }
+                if line.param.option().refuses_typed_decimal() {
+                    field = field.refuse_typed_decimal(true);
+                }
                 if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
                     field = field.step(step).snap_typed(set_step.is_some());
                 }

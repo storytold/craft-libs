@@ -384,8 +384,7 @@ fn a_whole_only_field_rounds_a_typed_fraction_and_reports_it() {
     assert_eq!(whole_typed(Some(region_host("en")), "42"), (Some(42.0), None), "a whole number in range reports nothing");
 }
 
-/// A field that refuses a typed decimal separator ignores "." and ",", as it ignores a typed letter: "5.5" typed is 55,
-/// with nothing to report. A pasted "33,6" still reads whole and rounds to 34 with the alert, and a field that takes
+/// A field that refuses a typed decimal separator ignores "." and ",": "5.5" typed is 55, with nothing to report. A pasted "33,6" still reads whole and rounds to 34 with the alert, and a field that takes
 /// fractions keeps the separator it is typed.
 #[trial]
 fn a_field_that_refuses_a_typed_decimal_ignores_it() {
@@ -396,6 +395,14 @@ fn a_field_that_refuses_a_typed_decimal_ignores_it() {
     assert_eq!(value, Some(34.0), "a pasted fraction rounds");
     assert!(alert.is_some_and(|alert| alert.whole && alert.kept == 34.0), "and is reported");
     assert_eq!(whole_entered(Some(region_host("en")), "5.5", false, false, false).0, Some(5.5), "a fractional field takes the point");
+    // The refusal is the option's, not whole_only's: a fractional field that opts in drops the typed point too.
+    for (tag, text) in [("en", "5.5"), ("de", "5,5")] {
+        assert_eq!(
+            whole_entered(Some(region_host(tag)), text, false, false, true),
+            (Some(55.0), None),
+            "{text} typed into a fractional field under {tag}"
+        );
+    }
 }
 
 /// Whole-only alone does not refuse the typed separator: "5.5" typed reaches the commit, rounds to 6 and is reported.

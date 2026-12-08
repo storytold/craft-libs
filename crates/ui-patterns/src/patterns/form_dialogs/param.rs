@@ -1364,9 +1364,12 @@ impl Param {
         self
     }
 
-    /// The `Number` row ignores a typed "." or "," (`NumberField::refuse_typed_decimal`), as it ignores a typed letter.
+    /// The `Number` row ignores a typed ".", "," or the Arabic decimal separator (`NumberField::refuse_typed_decimal`).
     /// A pasted fraction keeps its separator, so with [`Param::whole_only`] it still rounds on commit with the range
-    /// alert. Not implied by `whole_only`: a whole-only row without this takes the typed separator and rounds it.
+    /// alert. Not implied by `whole_only`: a whole-only row without this takes the typed separator and rounds it. It
+    /// applies to a plain number row, one shown in a shared unit ([`Param::number_in_units`]) and a range row with a
+    /// popup slider; a row with a unit menu of its own ([`Param::number_with_units`]) does not take it, as it does not
+    /// take [`Param::whole_only`].
     #[must_use]
     pub fn refuse_typed_decimal(mut self) -> Self {
         self.options.get_or_insert_default().refuse_typed_decimal = true;
