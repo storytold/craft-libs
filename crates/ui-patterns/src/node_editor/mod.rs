@@ -990,6 +990,12 @@ impl NodeEditor {
                     let left = r.lost_focus() && !ui.input(|i| i.key_pressed(Key::Enter));
                     if r.lost_focus() && !left {
                         add = matches.get(b.cursor).map(|e| e.id.clone());
+                        // Enter with nothing to add keeps the browser open with the focus back in
+                        // the search, as a click inside it does, so Esc and clicks outside still close it.
+                        if add.is_none() {
+                            ui.memory_mut(|m| m.request_focus(search_id));
+                            said = Some(text.no_match());
+                        }
                     }
                     egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                         for (i, e) in matches.iter().enumerate() {

@@ -659,3 +659,27 @@ fn typing_and_enter_in_one_frame_add_from_the_new_query() {
     h.run();
     assert_eq!(h.state().graph.nodes.last().map(|n| n.1.clone()), Some("Clamp".into()));
 }
+
+#[trial]
+fn enter_with_no_match_keeps_the_search_focused_and_esc_still_closes_the_browser() {
+    let mut h = harness(two());
+    h.run();
+    focus(&mut h, Part::Canvas);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::A);
+    h.run();
+    h.run();
+    h.get_by_label("Search nodes").type_text("zzz");
+    h.run();
+    press(&mut h, Key::Enter);
+    // nothing added; the browser stays open with the focus back in the search
+    assert_eq!(h.state().graph.nodes.len(), 2);
+    assert!(h.state().editor.wants_escape());
+    assert_eq!(focused_label(&h), "Search nodes");
+    assert_eq!(h.state().editor.announcement, "No node matches.");
+    // so Esc still closes it, and the focus returns to the canvas
+    press(&mut h, Key::Escape);
+    assert!(!h.state().editor.wants_escape(), "Esc closed the browser");
+    assert!(h.query_by_label("Search nodes").is_none());
+    assert!(focused_label(&h).starts_with("Node graph"));
+    assert_eq!(h.state().graph.nodes.len(), 2);
+}
