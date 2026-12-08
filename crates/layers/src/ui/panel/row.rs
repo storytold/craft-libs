@@ -400,9 +400,11 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
                     paint_stack_badge(painter, rect, open);
                 }
             });
-            let word = if part == LayerPart::VectorMask { &words.vector_mask } else { &words.layer_mask };
-            let pattern = if mask.linked { &words.unlink_mask } else { &words.link_mask };
-            row = row.thumb_link(mask.linked, craft_i18n::fmt(pattern.as_str(), &[("mask", word.as_str()), ("layer", info.name.as_str())]));
+            if mask.has_link {
+                let word = if part == LayerPart::VectorMask { &words.vector_mask } else { &words.layer_mask };
+                let pattern = if mask.linked { &words.unlink_mask } else { &words.link_mask };
+                row = row.thumb_link(mask.linked, craft_i18n::fmt(pattern.as_str(), &[("mask", word.as_str()), ("layer", info.name.as_str())]));
+            }
             let target = ThumbTarget::Extra(masks_from + at);
             let state = if mask.enabled { &words.mask_on } else { &words.mask_off };
             row = row.thumb_name(target, words.mask_thumb.clone(), Some(state.clone()));

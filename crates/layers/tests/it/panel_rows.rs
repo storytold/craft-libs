@@ -217,6 +217,21 @@ fn a_frames_mask_chain_links_the_mask_after_the_content() {
     assert_eq!(links, [(1, LayerPart::LayerMask, false)]);
 }
 
+/// A mask without a link to its layer shows no chain before its thumbnail: nothing names a link to toggle.
+#[trial]
+fn a_mask_without_a_link_shows_no_chain() {
+    let mut frame = LayerInfo::new("Frame 1", LayerKind::Frame);
+    frame.masks.push(MaskInfo::new(LayerPart::LayerMask, true, true).without_link());
+    let mut tree = FakeLayers::default();
+    tree.add(None, frame, false);
+    let (fixture, _app) = rig(tree);
+    assert!(fixture.by_label("Frame 1").is_some(), "the row shows");
+    assert!(
+        fixture.by_label("Unlink layer mask of Frame 1").is_none() && fixture.by_label("Link layer mask of Frame 1").is_none(),
+        "no chain names a link"
+    );
+}
+
 /// A frame's layer mask thumbnail, after its content thumbnail, drags the mask: dropped on another layer it moves there.
 #[trial]
 fn a_frames_mask_thumbnail_drags_the_mask() {

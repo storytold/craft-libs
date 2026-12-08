@@ -405,6 +405,9 @@ pub struct MaskInfo {
     /// Whether the chain before the mask thumbnail shows linked (an unlinked chain shows only on
     /// hover).
     pub linked: bool,
+    /// Whether the mask has a link to its layer at all: without one the row shows no chain before its thumbnail
+    /// (`MaskInfo::without_link`), whatever `linked` says.
+    pub has_link: bool,
     /// Whether the mask is the view: its thumbnail is outlined in the warning tone.
     pub in_view: bool,
 }
@@ -428,7 +431,14 @@ pub struct LayerLocks {
 impl MaskInfo {
     /// A mask of `part` that is `enabled` and `linked` or not.
     pub fn new(part: LayerPart, enabled: bool, linked: bool) -> Self {
-        Self { part, enabled, linked, in_view: false }
+        Self { part, enabled, linked, has_link: true, in_view: false }
+    }
+
+    /// The mask has no link to its layer, as in an app whose masks always move with their layer: no chain shows.
+    #[must_use]
+    pub fn without_link(mut self) -> Self {
+        self.has_link = false;
+        self
     }
 }
 
