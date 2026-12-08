@@ -735,6 +735,12 @@ pub fn running(ctx: &Context) -> Option<PassFacts> {
     pass_state::running(ctx)
 }
 
+/// Seconds since this viewport's previous pass ([`PassFacts::elapsed`]): 0 in a frame's later passes, in a viewport's
+/// first pass and outside every pass. For an app that steps its own animation by the pass clock.
+pub fn pass_elapsed(ctx: &Context) -> f64 {
+    facts(ctx).elapsed
+}
+
 /// The facts of the innermost running pass of `ctx`, or outside every pass of it, what the context says of its
 /// current viewport.
 pub(crate) fn facts(ctx: &Context) -> PassFacts {
