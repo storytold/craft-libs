@@ -108,8 +108,8 @@ struct Laid {
     resolved: Vec<Option<Arc<ResolvedCommand>>>,
     /// The click command as resolved, when the button has one.
     click: Option<Arc<ResolvedCommand>>,
-    /// A copy of the command for the face only, when the host supplies a title.
-    lead_with_title: Option<ResolvedCommand>,
+    /// The host's title for the face, resolved, when it supplies a non-empty one.
+    title: Option<Arc<str>>,
     shown: usize,
 }
 
@@ -158,7 +158,9 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     /// its command tooltip to the tip the host shows the button with.
     #[prop]
     tips: Option<&'a dyn ToolTips<T>>,
-    /// The face's accessible name and tooltip title. The command still supplies its shortcut and description.
+    /// The accessible name and tooltip title of the button, whichever tool it shows: the command still supplies its
+    /// shortcut and description. The title stays on the button when the user picks another tool, so the host keeps it
+    /// in step with the shown tool. A button showing its `idle_icon` ignores it and uses its own label.
     #[prop(into)]
     button_title: Option<Label>,
     /// A row above the tools in the flyout, named by the label and showing the idle icon (an ellipsis unless set):
@@ -274,28 +276,23 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             Some(resolved) => resolved.to_vec(),
             None => self.tools.iter().map(|tool| cx.resolve_command(tool.command.clone())).collect(),
         };
-        let mut laid = Laid {
+        let title = self.button_title.as_ref().map(|title| cx.env.resolve(title)).filter(|title| !title.as_str().is_empty());
+        Laid {
             resolved,
             click: self.click.clone().and_then(|command| cx.resolve_command(command)),
-            lead_with_title: None,
+            title: title.map(|title| Arc::from(title.as_str())),
             shown: self.shown_at(),
-        };
-        if let (Some(title), Some(command)) = (&self.button_title, self.lead(&laid)) {
-            let title = cx.env.resolve(title);
-            if !title.as_str().is_empty() {
-                let mut command = command.clone();
-                command.label = Arc::from(title.as_str());
-                laid.lead_with_title = Some(command);
-            }
         }
-        laid
     }
 
     /// The command the face stands for: the click command when there is one, else the shown tool's.
     fn lead<'l>(&self, laid: &'l Laid) -> Option<&'l ResolvedCommand> {
-        laid.lead_with_title
-            .as_ref()
-            .or_else(|| if self.click.is_some() { laid.click.as_deref() } else { laid.resolved.get(laid.shown).and_then(Option::as_deref) })
+        if self.click.is_some() { laid.click.as_deref() } else { laid.resolved.get(laid.shown).and_then(Option::as_deref) }
+    }
+
+    /// The name of the face for a command: the host's title when it supplies one, else the command's label.
+    fn face_title(laid: &Laid, command: &ResolvedCommand) -> Arc<str> {
+        laid.title.clone().unwrap_or_else(|| command.label.clone())
     }
 }
 
@@ -342,9 +339,10 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                 face.tooltip(Label::from(own));
             }
         } else if let Some(resolved) = self.lead(&laid).filter(|_| !tipped) {
+            let title = Self::face_title(&laid, resolved);
             face.tooltip(match &resolved.chord_text {
-                Some(chord) => Label::from(format!("{} ({chord})", resolved.label)),
-                None => Label::Shared(resolved.label.clone()),
+                Some(chord) => Label::from(format!("{title} ({chord})")),
+                None => Label::Shared(title),
             });
         }
         if self.has_flyout() {
@@ -527,10 +525,11 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let idle = self.idle(cx.resolved.selected == Some(true));
-        let resolved = self.laid.as_ref().and_then(|laid| self.lead(laid)).filter(|_| !idle);
+        let laid = self.laid.as_ref();
+        let resolved = laid.and_then(|laid| self.lead(laid)).filter(|_| !idle);
         // A command that does not resolve leaves the button's own label as its name.
         let own = (!cx.resolved.label.is_empty()).then(|| cx.resolved.label.to_owned());
-        let name = resolved.map(|resolved| resolved.label.as_ref().to_owned()).or(own);
+        let name = laid.zip(resolved).map(|(laid, resolved)| Self::face_title(laid, resolved).as_ref().to_owned()).or(own);
         if let Some(name) = &name {
             access.name(Name::Text(name.clone()));
         }
