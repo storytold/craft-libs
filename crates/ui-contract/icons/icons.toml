@@ -2345,3 +2345,33 @@ phosphor = "cube"
 name = "frame_corners"
 directional = false
 phosphor = "frame-corners"
+
+[[icon]]
+name = "list_checks"
+directional = false
+phosphor = "list-checks"
+
+[[icon]]
+name = "globe_hemisphere_west"
+directional = false
+phosphor = "globe-hemisphere-west"
+
+[[icon]]
+name = "file_text"
+directional = false
+phosphor = "file-text"
+
+[[icon]]
+name = "file_lock"
+directional = false
+phosphor = "file-lock"
+
+[[icon]]
+name = "cylinder"
+directional = false
+phosphor = "cylinder"
+
+[[icon]]
+name = "pen"
+directional = false
+phosphor = "pen"
