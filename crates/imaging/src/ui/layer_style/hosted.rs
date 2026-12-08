@@ -407,7 +407,8 @@ impl StackDialog for HostedLayerStyle {
                     *facts = craft_ui::contract::Outcome::story_facts(&out);
                 }
                 out.apply_view(draft);
-                if let Some(style) = out.edit.value() {
+                // A cancelled proposal (Escape in an open list, during a drag) puts back the style it started from.
+                if let Some(style) = out.edit.landed() {
                     draft.style = style.clone();
                 }
                 asks.extend(out.asks());
