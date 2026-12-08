@@ -520,8 +520,13 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
             && let Some(place) = Place::of(cx)
         {
             let (min, max) = MagneticSettings::WIDTH_RANGE;
-            let radius = (f64::from(tool.settings.width.clamp(min, max)) * place.zoom()) as f32;
-            return PaintedCursor::circle(radius.max(cx.slop)).into();
+            let width = tool.settings.width.clamp(min, max);
+            // The width shows rounded in the options bar, so a fractional width that reads 1 takes the dots too.
+            if width.round() <= min {
+                return PaintedCursor::FourDots.into();
+            }
+            let radius = (f64::from(width) * place.zoom()) as f32;
+            return PaintedCursor::circle(radius.max(cx.slop)).marked(true, None).into();
         }
         let badge = match &tool.outline {
             Some(o) => o.operation.badge(),
