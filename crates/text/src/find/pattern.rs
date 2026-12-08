@@ -14,6 +14,23 @@ pub const SECTION_MARK: char = '\u{1D}';
 /// allows 1024).
 pub const MAX_PATTERN: usize = 1024;
 
+/// The steps the backtracking engine (expressions with look-around or back-references) may take
+/// for one search before it gives up with [`RegexError::TooComplex`]. One search finds one match,
+/// so a call that finds many may take this many steps for each.
+pub const BACKTRACK_LIMIT: usize = 1_000_000;
+
+/// The most instructions the backtracking engine's program may hold. Without subroutine calls
+/// (refused) its program grows with the expression, which [`MAX_PATTERN`] bounds far below this;
+/// the cap stops a construct that still expands, and such an expression is refused as
+/// [`RegexError::TooBig`]. It covers the program only: what the program hands to automata (the
+/// linear-time pieces, a variable-length look-behind's reverse automaton) has [`MAX_AUTOMATON`].
+const MAX_PROGRAM: usize = 1 << 16;
+
+/// The most memory, in bytes, each automaton the backtracking engine builds may take: the
+/// linear-time engine's own default (10 MiB). Without it, a variable-length look-behind's reverse
+/// automaton has no limit, and `(?<=(?:a{1000}){1000}b*)x` builds a million states.
+const MAX_AUTOMATON: usize = 10 << 20;
+
 /// The largest count in a wildcard `{n,m}`.
 pub const MAX_COUNT: u32 = 1000;
 
@@ -103,8 +120,15 @@ pub enum RegexError {
     BadEscape,
     /// A group name that is empty, repeated or not a name.
     BadGroupName,
-    /// Back-references (`\1`) and look-around, which the linear-time engine leaves out.
+    /// What neither engine reads (a back-reference to a group that is not there, an unknown
+    /// look-around form).
     Unsupported,
+    /// `(?R)`: recursion, which neither engine has (both would read it as the CRLF flag and
+    /// match something else).
+    Recursion,
+    /// The expression backtracks too much on this text (look-around and back-references use a
+    /// backtracking engine, stopped after [`BACKTRACK_LIMIT`] steps in the search for one match).
+    TooComplex,
     /// A flag group (`(?i)`) the engine does not read.
     BadFlag,
     /// The expression is too big or too deeply nested to compile.
@@ -116,12 +140,20 @@ pub enum RegexError {
 impl RegexError {
     /// The kind of `pattern`'s refusal.
     fn of(pattern: &str, error: &regex::Error) -> RegexError {
-        use regex_syntax::ast::ErrorKind as Ast;
         if matches!(error, regex::Error::CompiledTooBig(_)) {
             return RegexError::TooBig;
         }
         match regex_syntax::ParserBuilder::new().build().parse(pattern) {
-            Err(regex_syntax::Error::Parse(parse)) => match parse.kind() {
+            Err(error) => RegexError::of_syntax(&error),
+            Ok(_) => RegexError::Invalid,
+        }
+    }
+
+    /// The kind of a refusal by regex-syntax's parser.
+    fn of_syntax(error: &regex_syntax::Error) -> RegexError {
+        use regex_syntax::ast::ErrorKind as Ast;
+        match error {
+            regex_syntax::Error::Parse(parse) => match parse.kind() {
                 Ast::GroupUnclosed => RegexError::UnclosedGroup,
                 Ast::GroupUnopened => RegexError::UnopenedGroup,
                 Ast::ClassUnclosed => RegexError::UnclosedClass,
@@ -155,6 +187,50 @@ impl RegexError {
             _ => RegexError::Invalid,
         }
     }
+
+    /// The kind of the backtracking engine's refusal of `pattern` (as given to it), in the words
+    /// the linear-time engine's refusals use.
+    fn of_backtracking(pattern: &str, error: &fancy_regex::Error) -> RegexError {
+        use fancy_regex::{CompileError as C, Error, ParseError as P};
+        match error {
+            Error::ParseError(at, kind) => match kind {
+                P::UnclosedOpenParen => RegexError::UnclosedGroup,
+                // The parse stopped at a `)` with no `(`, text left over.
+                P::GeneralParseError(_) if pattern.get(*at..).is_some_and(|rest| rest.starts_with(')')) => RegexError::UnopenedGroup,
+                // Also a class holding what is not a character; at the end, it is unclosed.
+                P::InvalidClass if *at >= pattern.len() => RegexError::UnclosedClass,
+                P::TargetNotRepeatable => RegexError::NothingToRepeat,
+                P::InvalidRepeat => RegexError::BadRepetition,
+                P::TrailingBackslash | P::InvalidEscape(_) | P::UnclosedUnicodeName | P::InvalidHex | P::InvalidCodepointValue => {
+                    RegexError::BadEscape
+                }
+                P::InvalidGroupName | P::InvalidGroupNameBackref(_) => RegexError::BadGroupName,
+                P::InvalidBackref => RegexError::Unsupported,
+                P::UnknownFlag(_) => RegexError::BadFlag,
+                P::RecursionExceeded => RegexError::TooBig,
+                _ => RegexError::Invalid,
+            },
+            Error::CompileError(compile) => match compile.as_ref() {
+                // A piece the backtracking engine hands to the linear-time one.
+                C::InnerError(inner) if inner.size_limit().is_some() => RegexError::TooBig,
+                C::InnerError(inner) => inner.syntax_error().map_or(RegexError::Invalid, RegexError::of_syntax),
+                C::InvalidGroupName | C::InvalidGroupNameBackref(_) => RegexError::BadGroupName,
+                // A variable-length look-behind's reverse automaton past [`MAX_AUTOMATON`] (its other
+                // causes need a pattern that does not parse, and this one did).
+                C::PatternTooComplex | C::DfaBuildError(..) => RegexError::TooBig,
+                C::InvalidBackref(_)
+                | C::NamedBackrefOnly
+                | C::LookBehindNotConst
+                | C::VariableLookBehindRequiresFeature
+                | C::FeatureNotYetSupported(_)
+                | C::SubroutineCallTargetNotFound(..)
+                | C::LeftRecursiveSubroutineCall(_)
+                | C::NeverEndingRecursion => RegexError::Unsupported,
+                _ => RegexError::Invalid,
+            },
+            _ => RegexError::Invalid,
+        }
+    }
 }
 
 impl std::fmt::Display for FindError {
@@ -181,7 +257,15 @@ pub struct FindPattern {
     expression: Option<String>,
     /// The pattern can match a paragraph mark, so the app must search across paragraphs.
     spans_paragraphs: bool,
-    regex: Option<regex::Regex>,
+    regex: Option<Engine>,
+}
+
+/// The engine an expression compiled to: the linear-time one, or the backtracking one for
+/// look-around and back-references.
+#[derive(Clone, Debug)]
+enum Engine {
+    Linear(regex::Regex),
+    Backtracking(fancy_regex::Regex),
 }
 
 impl FindPattern {
@@ -255,43 +339,89 @@ impl FindPattern {
     /// (PdfCraft caps a page at its `limit` so a one-letter search can't build millions).
     // pdfcraft: crates/render/src/text.rs:142 `find_opts_limited`; wordcraft:
     // crates/engine/src/cmd/find_pattern.rs:142 (the compiled expression's use).
+    ///
+    /// An expression with look-around or back-references that backtracks too much stops at the
+    /// matches found so far: [`try_find_all`](Self::try_find_all) says when it did.
     pub fn find_all(&self, text: &str, limit: usize) -> Vec<Range<usize>> {
-        if limit == 0 {
-            return Vec::new();
+        self.find_until(text, limit).0
+    }
+
+    /// [`find_all`](Self::find_all), or [`RegexError::TooComplex`] when the backtracking engine
+    /// gave up before the end of `text` (its matches would be incomplete). The step limit,
+    /// [`BACKTRACK_LIMIT`], holds for each match's search, not for the whole call.
+    pub fn try_find_all(&self, text: &str, limit: usize) -> Result<Vec<Range<usize>>, FindError> {
+        match self.find_until(text, limit) {
+            (_, Some(error)) => Err(error),
+            (found, None) => Ok(found),
         }
-        if let Some(regex) = &self.regex {
-            let mut chars_before = 0;
-            let mut byte = 0;
-            let mut out = Vec::new();
-            for found in regex.find_iter(text).filter(|m| !m.is_empty()) {
-                chars_before += text.get(byte..found.start()).map_or(0, |s| s.chars().count());
-                let length = found.as_str().chars().count();
-                out.push(chars_before..chars_before + length);
-                chars_before += length;
-                byte = found.end();
-                if out.len() == limit {
-                    break;
+    }
+
+    /// The matches, and the error that stopped the search early.
+    fn find_until(&self, text: &str, limit: usize) -> (Vec<Range<usize>>, Option<FindError>) {
+        if limit == 0 {
+            return (Vec::new(), None);
+        }
+        let mut chars_before = 0;
+        let mut byte = 0;
+        let mut out = Vec::new();
+        let mut push = |start: usize, end: usize| {
+            chars_before += text.get(byte..start).map_or(0, |s| s.chars().count());
+            let length = text.get(start..end).map_or(0, |s| s.chars().count());
+            out.push(chars_before..chars_before + length);
+            chars_before += length;
+            byte = end;
+            out.len() == limit
+        };
+        match &self.regex {
+            Some(Engine::Linear(regex)) => {
+                for found in regex.find_iter(text).filter(|m| !m.is_empty()) {
+                    if push(found.start(), found.end()) {
+                        break;
+                    }
                 }
             }
-            return out;
+            Some(Engine::Backtracking(regex)) => {
+                for found in regex.find_iter(text) {
+                    match found {
+                        Ok(m) if m.start() == m.end() => {}
+                        Ok(m) => {
+                            if push(m.start(), m.end()) {
+                                break;
+                            }
+                        }
+                        Err(_) => return (out, Some(FindError::Regex(RegexError::TooComplex))),
+                    }
+                }
+            }
+            None => return (self.find_plain(text, limit), None),
         }
-        self.find_plain(text, limit)
+        (out, None)
     }
 
     /// One page's matches for `FindMatches::set_page`: [`find_all`](Self::find_all) with
     /// `limit`, and whether the page had more than `limit` matches (the bar then counts "12+").
+    ///
+    /// An expression that backtracks too much gives the matches found until it stopped, as if the
+    /// page had no more: [`try_find_page`](Self::try_find_page) says when it did.
     pub fn find_page(&self, text: &str, limit: usize) -> PageMatches {
-        let mut ranges = self.find_all(text, limit.saturating_add(1));
-        let limit_reached = ranges.len() > limit;
-        ranges.truncate(limit);
-        PageMatches { ranges, limit_reached }
+        page(self.find_all(text, limit.saturating_add(1)), limit)
+    }
+
+    /// [`find_page`](Self::find_page), or [`RegexError::TooComplex`] when the backtracking engine
+    /// gave up before the end of `text` (the page's matches and count would be incomplete).
+    pub fn try_find_page(&self, text: &str, limit: usize) -> Result<PageMatches, FindError> {
+        self.try_find_all(text, limit.saturating_add(1)).map(|ranges| page(ranges, limit))
     }
 
     /// The names of the pattern's named groups with their group numbers, in group order. Plain
     /// patterns have none. `resolve_group_names` takes [`group_index`](Self::group_index).
     pub fn group_names(&self) -> Vec<(usize, &str)> {
-        let Some(regex) = &self.regex else { return Vec::new() };
-        regex.capture_names().enumerate().filter_map(|(index, name)| name.map(|name| (index, name))).collect()
+        let names: Box<dyn Iterator<Item = Option<&str>>> = match &self.regex {
+            Some(Engine::Linear(regex)) => Box::new(regex.capture_names()),
+            Some(Engine::Backtracking(regex)) => Box::new(regex.capture_names()),
+            None => return Vec::new(),
+        };
+        names.enumerate().filter_map(|(index, name)| name.map(|name| (index, name))).collect()
     }
 
     /// The number of the group named `name`, if the pattern has one.
@@ -303,15 +433,24 @@ impl FindPattern {
     /// for a group that took part in no match. Plain patterns have group 0 only.
     pub fn groups(&self, text: &str, found: Range<usize>) -> Vec<Option<Range<usize>>> {
         let whole = vec![Some(found.clone())];
-        let Some(regex) = &self.regex else { return whole };
         let to_byte = |char_index: usize| text.char_indices().nth(char_index).map_or(text.len(), |(b, _)| b);
         let (start, end) = (to_byte(found.start), to_byte(found.end));
-        let Some(captures) = regex.captures_at(text, start) else { return whole };
-        if captures.get(0).is_none_or(|m| m.start() != start || m.end() != end) {
+        let bytes: Vec<Option<(usize, usize)>> = match &self.regex {
+            Some(Engine::Linear(regex)) => match regex.captures_at(text, start) {
+                Some(captures) => captures.iter().map(|g| g.map(|m| (m.start(), m.end()))).collect(),
+                None => return whole,
+            },
+            Some(Engine::Backtracking(regex)) => match regex.captures_from_pos(text, start) {
+                Ok(Some(captures)) => captures.iter().map(|g| g.map(|m| (m.start(), m.end()))).collect(),
+                _ => return whole,
+            },
+            None => return whole,
+        };
+        if bytes.first().copied().flatten() != Some((start, end)) {
             return whole;
         }
         let to_char = |byte: usize| text.get(..byte).map_or(0, |s| s.chars().count());
-        captures.iter().map(|group| group.map(|m| to_char(m.start())..to_char(m.end()))).collect()
+        bytes.into_iter().map(|group| group.map(|(s, e)| to_char(s)..to_char(e))).collect()
     }
 
     /// The plain path: a prefix-table search over chars, non-overlapping, with the word rules.
@@ -358,6 +497,13 @@ impl FindPattern {
     }
 }
 
+/// A page's matches from up to `limit + 1` of them.
+fn page(mut ranges: Vec<Range<usize>>, limit: usize) -> PageMatches {
+    let limit_reached = ranges.len() > limit;
+    ranges.truncate(limit);
+    PageMatches { ranges, limit_reached }
+}
+
 /// Any character except a paragraph mark (`?`, `^?`, `*`).
 const ANY: &str = r"[^\r\x{1D}]";
 
@@ -390,14 +536,174 @@ fn advance(needle: &[char], prefix: &[usize], mut matched: usize, c: char) -> us
 fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty: FindPattern) -> Result<FindPattern, FindError> {
     // Word's wildcard search always matches case.
     let case_insensitive = !options.match_case && (!options.wildcards || options.regex);
-    let regex = regex::RegexBuilder::new(&pattern).case_insensitive(case_insensitive).build().map_err(|error| {
-        if options.wildcards && !options.regex {
-            FindError::Wildcards(WildcardError::Refused)
-        } else {
-            FindError::Regex(RegexError::of(&pattern, &error))
+    let backtracking = |pattern: &str| {
+        let flags = if case_insensitive { "(?i)" } else { "" };
+        let pattern = format!("{flags}{pattern}");
+        // What the engine reads but this search does not support, read from the engine's own
+        // parse, which skips `(?x)` comments.
+        if let Ok(tree) = fancy_regex::Expr::parse_tree(&pattern) {
+            if options.regex && backtracking_recursion(&pattern) {
+                return Err(FindError::Regex(RegexError::Recursion));
+            }
+            if let Some(kind) = refusal(&tree.expr) {
+                return Err(FindError::Regex(kind));
+            }
         }
-    })?;
+        let built = fancy_regex::RegexBuilder::new(&pattern)
+            .backtrack_limit(BACKTRACK_LIMIT)
+            .max_prog_size(MAX_PROGRAM)
+            .delegate_size_limit(MAX_AUTOMATON)
+            .build();
+        let regex = built.map_err(|error| FindError::Regex(RegexError::of_backtracking(&pattern, &error)))?;
+        // The engine takes a repeated group name (and looks names up by the last group) and names
+        // regex-syntax refuses, such as digits; refused, as the linear-time engine refuses them.
+        let names: Vec<&str> = regex.capture_names().flatten().collect();
+        if names.iter().enumerate().any(|(i, name)| !is_group_name(name) || names.iter().take(i).any(|before| before == name)) {
+            return Err(FindError::Regex(RegexError::BadGroupName));
+        }
+        Ok(Engine::Backtracking(regex))
+    };
+    let regex = match regex::RegexBuilder::new(&pattern).case_insensitive(case_insensitive).build() {
+        Ok(_) if options.regex && linear_recursion(&pattern) => return Err(FindError::Regex(RegexError::Recursion)),
+        Ok(regex) => Engine::Linear(regex),
+        Err(_) if options.wildcards && !options.regex => return Err(FindError::Wildcards(WildcardError::Refused)),
+        Err(error) => match RegexError::of(&pattern, &error) {
+            // Look-around and back-references: the backtracking engine, with its step limit.
+            RegexError::Unsupported => backtracking(&pattern)?,
+            // regex-syntax reads `\k<name>` as an unknown escape and `(?P=name)` as an unknown
+            // flag, not as back-references.
+            RegexError::BadEscape | RegexError::BadFlag if named_reference(&pattern) => backtracking(&pattern)?,
+            kind => return Err(FindError::Regex(kind)),
+        },
+    };
     Ok(FindPattern { expression: Some(pattern), spans_paragraphs: spans, regex: Some(regex), ..empty })
+}
+
+/// Why `e` is refused though the backtracking engine reads it. Every kind of node is named, so a
+/// new one fails to build here rather than going unchecked.
+///
+/// - `\K` and `\G` make a match's groups depend on where the search started, which a
+///   replacement's look-up of them does not know (the linear-time engine refuses them too).
+/// - Subroutine calls (`\g<1>`, `(?P>name)`) are not a feature of this search, and the
+///   engine inlines them while compiling, so a short expression could build a huge program.
+/// - A count that runs downwards, which the linear-time engine refuses.
+fn refusal(e: &fancy_regex::Expr) -> Option<RegexError> {
+    use fancy_regex::{Absent, AstNode, Expr as E};
+    match e {
+        E::KeepOut | E::ContinueFromPreviousMatchEnd | E::SubroutineCall(_) | E::AstNode(AstNode::SubroutineCall(_), _) => {
+            Some(RegexError::Unsupported)
+        }
+        // `x{2,1}`, which the engine reads as it is.
+        E::Repeat { lo, hi, .. } if hi < lo => Some(RegexError::BadRepetition),
+        E::Concat(v) | E::Alt(v) => v.iter().find_map(refusal),
+        E::Group(c) => refusal(c),
+        E::LookAround(c, _) | E::AtomicGroup(c) | E::Repeat { child: c, .. } | E::DefineGroup { definitions: c } => refusal(c),
+        E::Conditional { condition, true_branch, false_branch } => [condition, true_branch, false_branch].into_iter().find_map(|c| refusal(c)),
+        E::Absent(Absent::Repeater(c) | Absent::Stopper(c)) | E::AstNode(AstNode::AstGroup { inner: c, .. }, _) => refusal(c),
+        E::Absent(Absent::Expression { absent, exp }) => refusal(absent).or_else(|| refusal(exp)),
+        E::Absent(Absent::Clear)
+        | E::AstNode(..)
+        | E::Empty
+        | E::Any { .. }
+        | E::Assertion(_)
+        | E::GeneralNewline { .. }
+        | E::Literal { .. }
+        | E::LiteralBytes { .. }
+        | E::Delegate { .. }
+        | E::Backref { .. }
+        | E::BackrefWithRelativeRecursionLevel { .. }
+        | E::BackrefExistsCondition { .. }
+        | E::BacktrackingControlVerb(_) => None,
+    }
+}
+
+/// Whether regex-syntax takes `name` as a group name: a letter or `_`, then letters, digits, `_`,
+/// `.`, `[` and `]`.
+fn is_group_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|first| first == '_' || first.is_alphabetic())
+        && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '[' | ']'))
+}
+
+/// Whether the linear-time engine reads `(?R)`, PCRE's recursion of the whole expression, in
+/// `pattern` (which it takes): a flag group whose only flag is `R`, the CRLF flag to it. Read from
+/// its own parse, which skips `(?x)` white space and comments, classes and escapes.
+fn linear_recursion(pattern: &str) -> bool {
+    use regex_syntax::ast::{Ast, Flag, FlagsItemKind, Visitor};
+    struct Recursion;
+    impl Visitor for Recursion {
+        type Output = ();
+        type Err = ();
+        fn finish(self) -> Result<(), ()> {
+            Ok(())
+        }
+        fn visit_pre(&mut self, ast: &Ast) -> Result<(), ()> {
+            match ast {
+                Ast::Flags(set) if matches!(set.flags.items.as_slice(), [item] if item.kind == FlagsItemKind::Flag(Flag::CRLF)) => Err(()),
+                _ => Ok(()),
+            }
+        }
+    }
+    regex_syntax::ast::parse::Parser::new().parse(pattern).is_ok_and(|ast| regex_syntax::ast::visit(&ast, Recursion).is_err())
+}
+
+/// Whether the backtracking engine reads `(?R)` in `pattern` (which it parses). Its parse keeps no
+/// trace of a flag group, so each `R` in turn is made an unknown flag: the parse then refuses it
+/// as a flag group's first flag exactly when the `R` was one, and it was the only one when a `)`
+/// follows it, past what the parser skips between flags ([`past_skipped`]).
+fn backtracking_recursion(pattern: &str) -> bool {
+    use fancy_regex::{Error, ParseError};
+    pattern.match_indices('R').any(|(at, _)| {
+        let (before, after) = (pattern.get(..at).unwrap_or_default(), pattern.get(at + 1..).unwrap_or_default());
+        let probe = format!("{before}Q{after}");
+        let first_flag = match fancy_regex::Expr::parse_tree(&probe) {
+            Err(Error::ParseError(_, ParseError::UnknownFlag(flags))) => flags.chars().filter(|c| !c.is_whitespace()).eq("(?Q".chars()),
+            _ => false,
+        };
+        first_flag && past_skipped(after).starts_with(')')
+    })
+}
+
+/// `text` past the white space and comments fancy-regex's parser skips between a flag group's
+/// flags: spaces, `#` to the line's end, `(?#…)` (with `\` taking the next character). Only an
+/// expression that parsed is read, so any found there were skipped, whatever its mode.
+fn past_skipped(mut text: &str) -> &str {
+    loop {
+        let trimmed = text.trim_start_matches([' ', '\r', '\n', '\t']);
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            text = rest.split_once('\n').map_or("", |(_, after)| after);
+        } else if let Some(rest) = trimmed.strip_prefix("(?#") {
+            let mut chars = rest.char_indices();
+            let mut end = rest.len();
+            while let Some((i, c)) = chars.next() {
+                if c == '\\' {
+                    chars.next();
+                } else if c == ')' {
+                    end = i + 1;
+                    break;
+                }
+            }
+            text = rest.get(end..).unwrap_or_default();
+        } else {
+            return trimmed;
+        }
+    }
+}
+
+/// Whether the linear-time engine's refusal of `pattern` is at a named back-reference, `\k<name>`
+/// (also `\k{name}`, `\k'name'`) or `(?P=name)`, which the backtracking engine reads.
+fn named_reference(pattern: &str) -> bool {
+    use regex_syntax::ast::ErrorKind;
+    let Err(error) = regex_syntax::ast::parse::Parser::new().parse(pattern) else {
+        return false;
+    };
+    let at = error.span().start.offset;
+    let rest = pattern.get(at..).unwrap_or_default();
+    match error.kind() {
+        ErrorKind::EscapeUnrecognized => rest.strip_prefix(r"\k").is_some_and(|name| name.starts_with(['<', '{', '\''])),
+        ErrorKind::FlagUnrecognized => rest.starts_with("P=") && pattern.get(..at).is_some_and(|before| before.ends_with('?')),
+        _ => false,
+    }
 }
 
 /// What a `^` code stands for in Find what.

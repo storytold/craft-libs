@@ -36,3 +36,111 @@ fn word_codes_and_wildcards_compile() {
 // without the signal clears it.
 
 // A pattern lists its named groups with their numbers; the lookup resolves `${name}` in a replacement.
+
+// Look-around and back-references, which the linear-time engine refuses, are found through the
+// backtracking engine, case folded as asked; their groups come back for a replacement.
+#[trial]
+fn look_around_and_back_references_are_found() {
+    let regex = FindOptions { regex: true, ..Default::default() };
+    let text = r"\section{A} section \Section{B}";
+    let behind = compile(r"(?<=\\)section", regex);
+    assert_eq!(behind.find_all(text, 10).len(), 2, "case folded, and the plain word left out");
+    let cased = compile(r"(?<=\\)section", FindOptions { match_case: true, ..regex });
+    assert_eq!(cased.find_all(text, 10).len(), 1);
+    let ahead = compile(r"foo(?!bar)", regex);
+    assert_eq!(ahead.find_all("foobar foobaz", 10), [span(7, 10)]);
+    let twice = compile(r"\b(\w+) \1\b", regex);
+    let found = twice.find_all("the the cat cat dog", 10);
+    assert_eq!(found.len(), 2);
+    let groups = twice.groups("the the cat cat dog", found[1].clone());
+    assert_eq!(groups.get(1).cloned().flatten(), Some(span(8, 11)));
+    // A named back-reference alone, which regex-syntax reads as an unknown escape.
+    let named = compile(r"(?<w>a)\k<w>", regex);
+    assert_eq!(named.find_all("xaay", 10), [span(1, 3)]);
+    assert!(named.group_index("w").is_some());
+    // Python's form, which regex-syntax reads as an unknown flag.
+    assert_eq!(compile(r"(?P<w>a)(?P=w)", regex).find_all("xaay", 10), [span(1, 3)]);
+    // `\K` is refused rather than giving a replacement empty groups.
+    assert!(FindPattern::compile(r"(?=a)(a)\Kb", &regex).is_err());
+    // `\G` likewise; the same letters in a comment are text the linear engine skips.
+    assert!(FindPattern::compile(r"(?!\G)(a)", &regex).is_err());
+    assert!(FindPattern::compile("(?x)a # \\K", &regex).is_ok(), "a comment's \\K");
+    for commented in ["(?x)a(?=b) # \\K", "(?x)a(?=b) # \\G"] {
+        assert_eq!(compile(commented, regex).find_all("ab", 10), [span(0, 1)], "{commented}");
+    }
+}
+
+// `(?R)`, which both engines would read as a flag and match something else, is refused; an
+// expression that backtracks without end is stopped and says so instead of passing for complete.
+#[trial]
+fn recursion_is_refused_and_runaway_backtracking_is_reported() {
+    let regex = FindOptions { regex: true, ..Default::default() };
+    assert_eq!(FindPattern::compile(r"\((?:[^()]|(?R))*\)", &regex).unwrap_err(), FindError::Regex(crate::find::RegexError::Recursion));
+    for class in [r"[(?R)]", r"[a[b](?R)]", r"[](?R)]", r"[^](?R)]"] {
+        assert!(FindPattern::compile(class, &regex).is_ok(), "(?R) in the class {class} is characters");
+    }
+    let runaway = compile(r"(a+)+(?=b)\1", regex);
+    let text = "a".repeat(40);
+    assert_eq!(runaway.try_find_all(&text, 10).unwrap_err(), FindError::Regex(crate::find::RegexError::TooComplex));
+    assert_eq!(runaway.try_find_page(&text, 10).unwrap_err(), FindError::Regex(crate::find::RegexError::TooComplex), "a page too");
+    assert!(compile(r"a(?=a)", regex).try_find_all(&text, 10).is_ok_and(|found| !found.is_empty()));
+}
+
+// An expression the backtracking engine refuses names what is wrong with it, as the linear-time
+// engine does for the same mistake without look-around.
+#[trial]
+fn a_refusal_after_look_around_says_what_is_wrong() {
+    let regex = FindOptions { regex: true, ..Default::default() };
+    let kind = |query: &str| match FindPattern::compile(query, &regex) {
+        Err(FindError::Regex(kind)) => kind,
+        other => panic!("{query:?} is not refused as an expression: {other:?}"),
+    };
+    for mistake in [r"(?P<>x)", r"x(?Z)", "x\\", r"x\q", r"[z-a]", r"(x", r"[x", "x)", r"(?<w>x)(?<w>y)", r"(?P<1>x)", r"x{2,1}"] {
+        let alone = kind(mistake);
+        assert_ne!(alone, crate::find::RegexError::Unsupported, "{mistake}");
+        assert_eq!(kind(&format!("(?=a){mistake}")), alone, "{mistake} after a look-ahead");
+    }
+}
+
+// `(?R)` in an extended-mode comment is text, as both engines read it; once the mode ends, it is
+// recursion again.
+#[trial]
+fn recursion_in_an_extended_mode_comment_is_text() {
+    let regex = FindOptions { regex: true, ..Default::default() };
+    // In a class: after white space before `^` and `]`, and past a comment holding a `]`.
+    for commented in ["(?x)a # (?R)", "(?x)a(?=b) # (?R)", "(?xi)a # (?R)\nb", "(?x)[ ^ ](?R)]", "(?x)[a # ] (?R)\nb]"] {
+        assert!(FindPattern::compile(commented, &regex).is_ok(), "{commented:?}");
+    }
+    // Also where a flag group follows white space, and after a look-around.
+    for live in [
+        "(?x)a (?-x)# (?R)",
+        "(?x:a)# (?R)",
+        "(?x)a(?-x:#(?R))",
+        "(?x)( ?-x:# (?R))",
+        "(?=a)a(?R)",
+        "(?x)(?=a)( ?-x:# (?R))",
+        "(?x)(?=a)a(?R#c\n)",
+        "(?=a)a(?R(?#c))",
+        "(?x)(?=a)a(?R #c\n )",
+    ] {
+        assert_eq!(FindPattern::compile(live, &regex).unwrap_err(), FindError::Regex(crate::find::RegexError::Recursion), "{live:?}");
+    }
+}
+
+// A subroutine call, which the backtracking engine inlines while compiling (each call doubling the
+// program here), is refused before anything is built.
+#[trial]
+fn a_look_behind_too_big_to_build_is_refused() {
+    let regex = FindOptions { regex: true, ..Default::default() };
+    // A variable-length look-behind's reverse automaton of a million states.
+    assert_eq!(FindPattern::compile(r"(?<=(?:a{1000}){1000}b*)x", &regex).unwrap_err(), FindError::Regex(crate::find::RegexError::TooBig));
+    assert_eq!(compile(r"(?<=ab*)x", regex).find_all("abbx ax x", 10), [span(3, 4), span(6, 7)]);
+}
+
+#[trial]
+fn subroutine_calls_are_refused() {
+    let regex = FindOptions { regex: true, ..Default::default() };
+    for call in [r"(?=a)(a|b\g<1>\g<1>)", r"(?=a)(a)\g<1>", r"(?=a)(?<w>a)(?P>w)"] {
+        assert_eq!(FindPattern::compile(call, &regex).unwrap_err(), FindError::Regex(crate::find::RegexError::Unsupported), "{call}");
+    }
+}

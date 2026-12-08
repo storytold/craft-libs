@@ -32,10 +32,14 @@ craft-theme = { workspace = true, optional = true }
 craft-host = { workspace = true, features = ["ui"], optional = true }
 craft-keymap = { workspace = true, optional = true }
 serde = { workspace = true }
-# `find`: Word's wildcards and regular expressions compile to regex's linear-time engine.
+# `find`: Word's wildcards and regular expressions compile to regex's linear-time engine (all but
+# the expressions below).
 regex = { version = "1.13", optional = true }
 # The refusal of a regular expression, as a kind the UI words itself (regex reports only text).
 regex-syntax = { version = "0.8", optional = true }
+# An expression the linear-time engine refuses for its look-around or back-references compiles to
+# fancy-regex's backtracking engine instead, with a step limit (MIT).
+fancy-regex = { version = "0.21", optional = true }
 # `font-picker`: the character controls open craft-font-manager's picker instead of a plain list.
 craft-font-manager = { workspace = true, optional = true }
 # `ui`: the spelling dialog's automation fields are JSON (craft-ui does not re-export serde_json).
@@ -52,9 +56,9 @@ default = ["bidi", "segment"]
 # Bidirectional text: embedding levels, line reordering and mirroring (UAX #9).
 bidi = ["dep:unicode-bidi", "dep:unicode-bidi-mirroring"]
 # Find and replace (`find`, and `ui::find` with `ui`): Acrobat's, PowerPoint's and Word's
-# matcher. Pulls regex (Word's wildcards and expressions compile to it); apps without a text
-# search leave it off.
-find = ["dep:regex", "dep:regex-syntax"]
+# matcher. Pulls regex (Word's wildcards and expressions compile to it), and fancy-regex for
+# expressions with look-around or back-references; apps without a text search leave it off.
+find = ["dep:regex", "dep:regex-syntax", "dep:fancy-regex"]
 # Spelling: a bundled English word list (SCOWL, deflated) with suggestions; user words from the app.
 spell = ["dep:miniz_oxide"]
 # The egui parts: `ui::editor` (canvas text editor on craft-ui's IME composer), `ui::style_panel`,
