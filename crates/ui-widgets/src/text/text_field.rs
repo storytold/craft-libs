@@ -291,8 +291,12 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
 
     /// A compact field for a narrow slot (a rail's page box): the text is set in the caption role and the side padding
     /// is the hairline `space.gap.tight` instead of the control's, so a short word fits where the standard field would
-    /// cut it. The height is unchanged. Call [`role`](Self::role) after it to set the text in another role; the
-    /// padding stays tight.
+    /// cut it. A single-line field's height is unchanged; a multi-line one takes its line height from the caption role,
+    /// so its lines are closer than a standard field's. Call [`role`](Self::role) after it to set the text in another
+    /// role; the padding stays tight. A monospace compact field is drawn at the text role's size, not the monospace
+    /// role's, and a prefix follows the field's role and size. With [`width_chars`](Self::width_chars) the width is the
+    /// characters at the size drawn, the tight padding on both sides and the adornments' room, within the room the
+    /// field is offered.
     #[must_use]
     pub fn compact(mut self) -> Self {
         self.compact = true;
@@ -324,7 +328,10 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
 
     /// The field asks for the width of `chars` characters instead of the field length (`size.length.field`): `chars`
     /// times the width of a `0` in the face the field draws (the body face, or the monospace face of a
-    /// [`mono`](Self::mono) field), as CSS's `ch` unit, plus the field's padding. The width
+    /// [`mono`](Self::mono) field), as CSS's `ch` unit, plus the field's padding. On a [`compact`](Self::compact) field
+    /// the characters are counted at the size drawn, the padding is the tight one, a pixel of slack covers rounding and
+    /// the adornments' room comes on top, within the room offered; such a field has no `size.length.short` floor, so it
+    /// can be narrower than a standard one. The width
     /// follows the text size and the face, as the field length does. It is the width the field asks for, not a fixed
     /// one: a row that lacks room still narrows it, and a field sized `Sizing::Content` or `Sizing::FillWidth` takes
     /// its own width as before. `0` keeps the field length.
@@ -519,7 +526,9 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     type Style = FieldStyle;
     type Output = EditResponse<C::Value>;
 
-    /// The field's shortest width (`size.length.short`) is `measure`'s, so a content-sized field can go without it.
+    /// The field's shortest width (`size.length.short`) is `measure`'s, so a content-sized field can go without it. A
+    /// compact field has its own floor instead (the tight padding and an icon), and its `width_chars` width is counted
+    /// at the size drawn (the text role's, for a monospace face) with a pixel of slack.
     fn style(cx: &crate::style::StyleCx<'_>, key: TextFieldStyleKey<C>) -> FieldStyle {
         let mut style = FieldStyle::at(cx);
         if key.compact {

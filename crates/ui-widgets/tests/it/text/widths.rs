@@ -229,6 +229,11 @@ fn a_compact_field_keeps_its_tight_padding_with_another_role() {
     };
     let ((_, standard), (run, compact)) = (shown(&zeros, build(false)), shown(&zeros, build(true)));
     assert!(compact.width() < standard.width(), "the padding stays tight: {compact:?} against {standard:?}");
+    // The text is in the Body role, not the caption: a caption compact field of the same characters draws smaller.
+    let (caption_run, _) = shown(&zeros, |ui: &mut egui::Ui, text: &mut String| {
+        TextField::new("Digits", Bind::bound(text)).width_chars(24).id_salt("role").compact().show(ui).response.rect
+    });
+    assert!(run.rect.height() > caption_run.rect.height() + 0.5, "role after compact sets the role: {run:?} against {caption_run:?}");
     assert!(run.clip.contains_rect(run.rect), "the digits are whole: {run:?}");
 }
 
