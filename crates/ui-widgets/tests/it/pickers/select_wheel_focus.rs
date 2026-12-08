@@ -1,5 +1,5 @@
 //! A select that keeps the wheel out while it has focus: notches over the clicked field leave the pick alone, while
-//! the same notches over the field without focus (in a free wheel scope, as an options bar is), and over a plain
+//! the same notches over the field without focus (in a free wheel scope, which this test sets), and over a plain
 //! select with focus, still step it.
 
 use craft_behavior::GESTURE_GAP;

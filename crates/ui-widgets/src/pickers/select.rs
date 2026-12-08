@@ -111,11 +111,11 @@ impl<'a> HeaderMenu<'a> {
 /// arrow keys, Home and End step the pick through the stepped entries ([`Entry::stepped`]), and so does the wheel over
 /// the field, open or closed, one entry a notch; from a value that is none of them, forward lands on the first and back
 /// on the last; with [`no_wheel_when_focused`](Select::no_wheel_when_focused) the wheel steps it only while the select
-/// has no focus. The field is as wide as its widest entry, placeholder or mixed word, at least a field length, so it
-/// keeps its width whichever is shown. A content-sized select fits that widest face, up to a field length; a longer one
-/// elides. A [`number_cell`](Select::number_cell) select is one number cell wide, as a number field is. A wheel run is
-/// one edit gesture, committed when the wheel gesture ends; over the open list it takes over the entry the keys
-/// previewed.
+/// has no focus and its list is closed. The field is as wide as its widest entry, placeholder or mixed word, at least a
+/// field length, so it keeps its width whichever is shown. A content-sized select fits that widest face, up to a field
+/// length; a longer one elides. A [`number_cell`](Select::number_cell) select is one number cell wide, as a number
+/// field is. A wheel run is one edit gesture, committed when the wheel gesture ends; over the open list it takes over
+/// the entry the keys previewed.
 ///
 /// The face shows the picked entry's [closed label](Entry::closed_label) where it has one; the list, type-ahead and
 /// the accessible value keep the full label. A [`picture`](Select::picture) draws each entry's thumbnail in its row
