@@ -760,14 +760,17 @@ impl Session {
     // ---- persistence ---------------------------------------------------------------------
 
     pub fn to_json(&self) -> Result<String, SessionError> {
+        serde_json::to_string_pretty(self.as_saved().as_ref()).map_err(|e| SessionError::Format(e.to_string()))
+    }
+
+    /// The session as every writer must serialize it: declaring the version its content needs.
+    pub(crate) fn as_saved(&self) -> std::borrow::Cow<'_, Self> {
         let version = self.saved_format_version();
-        if version == self.format_version {
-            serde_json::to_string_pretty(self).map_err(|e| SessionError::Format(e.to_string()))
-        } else {
-            let mut session = self.clone();
-            session.format_version = version;
-            serde_json::to_string_pretty(&session).map_err(|e| SessionError::Format(e.to_string()))
+        let mut session = std::borrow::Cow::Borrowed(self);
+        if version != self.format_version {
+            session.to_mut().format_version = version;
         }
+        session
     }
 
     /// The lowest format version that can read this document back. `Route::Instrument` writes
@@ -785,10 +788,11 @@ impl Session {
 
     /// Any muted MIDI note. An older reader would play it and drop the flag on its next save.
     fn uses_muted_notes(&self) -> bool {
-        self.tracks.iter().flat_map(|t| &t.playlists).flat_map(|p| &p.clips).any(|c| match &c.content {
-            crate::ClipContent::Midi { sequence } => sequence.notes.iter().any(|n| n.muted),
-            _ => false,
-        })
+        let clips = self.tracks.iter().flat_map(|t| &t.playlists).flat_map(|p| &p.clips).filter_map(|c| match &c.content {
+            crate::ClipContent::Midi { sequence } => Some(sequence),
+            _ => None,
+        });
+        clips.chain(self.midi_originals.values()).any(|s| s.notes.iter().any(|n| n.muted))
     }
 
     /// Any `Route::Instrument` on a track's input, output or send.
@@ -1301,8 +1305,15 @@ mod tests {
         let sequence = craft_midi::Sequence { notes: vec![note], ..Default::default() };
         let clip = Clip::midi(s.new_clip_id(), "Keys", 0, 48_000, sequence);
         s.track_mut(track).unwrap().playlists[0].clips.push(clip);
-        let head: serde_json::Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
-        assert_eq!(head["format_version"], serde_json::json!(Session::FORMAT_VERSION));
+        let declared = |text: String| serde_json::from_str::<serde_json::Value>(&text).unwrap()["format_version"].clone();
+        let current = serde_json::json!(Session::FORMAT_VERSION);
+        assert_eq!(declared(s.to_json().unwrap()), current);
+        assert_eq!(declared(crate::write_session(&s, u64::MAX).unwrap()), current);
+        // The mute may live only in the performance kept from before an edit.
+        let clip = s.track_mut(track).unwrap().playlists[0].clips.pop().unwrap();
+        let crate::ClipContent::Midi { sequence } = clip.content else { panic!("not MIDI") };
+        s.midi_originals.insert(clip.id.0, sequence);
+        assert_eq!(declared(s.to_json().unwrap()), current);
     }
 
     #[test]
