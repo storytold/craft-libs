@@ -3505,3 +3505,21 @@ fn hostile_huge_papx_is_safe_and_bounded() {
     assert_eq!(work.left.get(), 1);
     assert_eq!(work.dropped(), [super::Cost::Formatting]);
 }
+
+#[test]
+fn huge_papx_repeated_tab_changes_stay_bounded() {
+    let mut huge_grpprl = Vec::new();
+    for r in 0..100i16 {
+        let adds: Vec<(i16, u8)> = (0..64i16).map(|k| ((r * 64 + k) * 5, 0)).collect();
+        huge_grpprl.extend_from_slice(&grpprl(&[(0xC60D, &tabs_papx(&[], &adds))]));
+    }
+    let mut spec = one_section("tabbed\r", Vec::new(), vec![(0, 0, grpprl(&[(0x6646, &0u32.to_le_bytes())]))]);
+    spec.data_stream = prc_data(&huge_grpprl);
+
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let p = para0(&doc);
+    assert_eq!(p.text, "tabbed");
+    let tabs = p.props.tabs.as_ref().expect("tabs");
+    assert!(tabs.len() <= 128, "expected bounded tab stops, got {}", tabs.len());
+    assert!(tabs.windows(2).all(|w| w[0].pos <= w[1].pos), "tab stops must remain sorted");
+}

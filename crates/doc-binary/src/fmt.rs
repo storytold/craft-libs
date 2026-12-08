@@ -286,6 +286,10 @@ pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: 
     }
 }
 
+/// Most custom tab stops retained on a paragraph across repeated `sprmPChgTabs*` records
+/// (Word's own per-record limit of 64 cleared + 64 added stops).
+const MAX_TABS: usize = 128;
+
 /// Custom tab stops from `sprmPChgTabsPapx` / `sprmPChgTabs` ([MS-DOC] PChgTabsPapxOperand,
 /// PChgTabsOperand): the stops removed become `Clear` stops (they hide inherited ones) and the
 /// stops added carry their alignment and leader (TBD: jc in bits 0–2, tlc in bits 3–5).
@@ -309,10 +313,21 @@ fn change_tabs(p: &mut ParaProps, prl: &Prl) {
     let add = usize::from(add.min(64));
     at += 1;
     let mut tabs = p.tabs.take().unwrap_or_default();
+    let drain_near = |tabs: &mut Vec<TabStop>, pos: f32, tol: f32| -> usize {
+        let lo = tabs.partition_point(|t| t.pos < pos - tol);
+        let hi = tabs.partition_point(|t| t.pos <= pos + tol);
+        tabs.drain(lo..hi);
+        lo
+    };
     // Removed within 25 twips (1.25 pt), as the format says.
-    tabs.retain(|t| !removed.iter().any(|x| (t.pos - x).abs() <= 1.25));
+    for &x in &removed {
+        drain_near(&mut tabs, x, 1.25);
+    }
     for x in removed {
-        tabs.push(TabStop { pos: x, align: TabAlign::Clear, leader: TabLeader::None });
+        let idx = drain_near(&mut tabs, x, 0.05);
+        if tabs.len() < MAX_TABS {
+            tabs.insert(idx, TabStop { pos: x, align: TabAlign::Clear, leader: TabLeader::None });
+        }
     }
     for k in 0..add {
         let (Some(pos), Some(&tbd)) = (i16_at(at + 2 * k), op.get(at + 2 * add + k)) else { break };
@@ -330,10 +345,11 @@ fn change_tabs(p: &mut ParaProps, prl: &Prl) {
             5 => TabLeader::MiddleDot,
             _ => TabLeader::None,
         };
-        tabs.retain(|t| (t.pos - pos).abs() > 0.05);
-        tabs.push(TabStop { pos, align, leader });
+        let idx = drain_near(&mut tabs, pos, 0.05);
+        if tabs.len() < MAX_TABS {
+            tabs.insert(idx, TabStop { pos, align, leader });
+        }
     }
-    tabs.sort_by(|a, b| a.pos.total_cmp(&b.pos));
     p.tabs = Some(tabs);
 }
 
