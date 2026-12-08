@@ -71,7 +71,10 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let plain_stop = !modal
         && !ctx.text_edit_focused()
         && target.as_ref().is_some_and(|rec| !rec.stop.text && !matches!(rec.stop.keys.owner, OwnerClass::Text | OwnerClass::Recorder));
+    // A menu or popup that takes keys, with the focus inside it, keeps its Space: its row's activation, wherever the pointer rests.
+    let in_key_layer = || overlay::top(ctx).is_some_and(|layer| focus::focus_in_layer(ctx, layer) == Some(true));
     let over_canvas = plain_stop
+        && !in_key_layer()
         && target.as_ref().is_some_and(|rec| !rec.stop.keys.chrome_key && !focus::is_canvas_member(ctx, rec))
         && focus::document_canvas(ctx).is_some_and(|canvas| {
             crate::runtime::pointer::with_hover(ctx, crate::runtime::egui::pass::current_viewport(ctx), |under, captured| {

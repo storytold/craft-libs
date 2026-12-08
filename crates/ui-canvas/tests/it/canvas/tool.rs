@@ -2191,6 +2191,44 @@ fn a_space_begun_on_the_focused_control_keeps_its_repeats_over_the_canvas() {
     assert_eq!(taken[1], taken[0], "the repeats reach the button over the canvas as they do off it: {taken:?}");
 }
 
+/// A menu opened from the keyboard on a control above the canvas keeps its Space with the pointer resting over the
+/// canvas: the highlighted row runs, and the canvas's Hand does not start.
+#[trial]
+fn space_in_a_keyboard_opened_menu_activates_its_row_with_the_pointer_over_the_canvas() {
+    let (rows, set) = (Rc::new(Cell::new(0)), Rc::new(RefCell::new(Momentary::new(NavigationOptions::default()))));
+    let (counted, shown_set) = (Rc::clone(&rows), Rc::clone(&set));
+    let view = Cell::new(None::<CanvasView>);
+    let log = Log::default();
+    let main = RefCell::new(Probe::new("main", &log));
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Layers").show(ui);
+        Menu::context("Layers menu", &opener).show(ui, |ui, _| {
+            if MenuItem::new("Duplicate layer").show(ui).response.clicked() {
+                counted.set(counted.get() + 1);
+            }
+        });
+        let room = ui.available_rect_before_wrap();
+        let current = view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 4.0));
+        let mut reply = None;
+        let output = Canvas::new("Document").document(DOCUMENT).view(current).show_at(ui, room, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().momentary(&mut shown_set.borrow_mut()).run(ui, &pass, &mut *main.borrow_mut()));
+            }
+        });
+        let reply = reply.unwrap_or_default();
+        view.set(Some(reply.view.or(output.output.view).unwrap_or(current)));
+    });
+    fixture.settle();
+    fixture.frame(vec![key_press(Key::Tab, Modifiers::NONE)]).settle();
+    fixture.key(Key::F10, Modifiers::SHIFT).settle();
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at)]).settle();
+    fixture.frame(vec![key_press(Key::Space, Modifiers::NONE), craft_ui::testing::input::text(" ")]).settle();
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(set.borrow().held(), None, "the Hand does not start under the menu's Space");
+    assert!(rows.get() > 0, "Space runs the menu's highlighted row");
+}
+
 /// The fixture's command input with the Hand bound to H alone.
 fn hand_on_h() -> CommandInput {
     let mut overrides = Overrides::default();
