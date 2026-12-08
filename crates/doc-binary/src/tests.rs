@@ -2894,10 +2894,12 @@ fn a_large_prc_is_interpreted_once_per_formatting_change() {
         papx_entries: vec![(0, 0, Vec::new())],
     };
     let bytes = rich_doc_with(&spec, &RichExtra { prcs: vec![prc], prm: 0x0001, ..Default::default() });
-    let t = std::time::Instant::now();
+    crate::sprm::DECODED.with(|n| n.set(0));
     let doc = read(&bytes).expect("opens");
-    // About 60 ms on a loaded machine; interpreting the Prc per character took 88 s.
-    assert!(t.elapsed().as_secs() < 10, "opened in {:?}", t.elapsed());
+    // The reader's work, not its wall time: interpreting the Prc per character (88 s) decoded its
+    // sprms 100,000 times over; once per formatting change, a few times.
+    let decoded = crate::sprm::DECODED.with(std::cell::Cell::get);
+    assert!(decoded < 10 * 21_000, "decoded {decoded} sprms for a Prc of 21,000");
     let p = para0(&doc);
     assert_eq!(p.runs.len(), 1);
     assert_eq!(p.runs.first().and_then(|r| r.props.bold), Some(true));
@@ -2939,10 +2941,12 @@ fn a_large_prc_is_scanned_for_revision_marks_once() {
         papx_entries: vec![(0, 0, Vec::new())],
     };
     let bytes = rich_doc_with(&spec, &RichExtra { prcs: vec![prc], prm: 0x0001, ..Default::default() });
-    let t = std::time::Instant::now();
+    crate::rmark::SCANNED.with(|n| n.set(0));
     let doc = read(&bytes).expect("opens");
-    // Well under a second; scanning the Prc at every mark and anchor took 17 s.
-    assert!(t.elapsed().as_secs() < 10, "opened in {:?}", t.elapsed());
+    // The reader's work, not its wall time: scanning the Prc at every mark and anchor (17 s)
+    // scanned its sprms 300,000 times over; scanned once, about as many as it holds.
+    let scanned = crate::rmark::SCANNED.with(std::cell::Cell::get);
+    assert!(scanned < 2 * prls.len(), "scanned {scanned} sprms for revision marks in a Prc of {}", prls.len());
     assert_eq!(doc.body.len(), 100_000);
     assert_eq!(doc.revisions.len(), 1);
     for p in doc.body.iter().filter_map(|b| b.as_para()) {

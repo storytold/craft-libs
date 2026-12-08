@@ -248,11 +248,13 @@ craft-crop-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
+craft-nest = { workspace = true, optional = true }
 
 [features]
 ui = [
     "dep:craft-ui",
     "dep:egui",
+    "craft-audio?/ui",
     "craft-automation?/ui",
     "craft-browse?/ui",
     "craft-color-ui?/ui",
@@ -275,6 +277,7 @@ ui = [
 screen-testing = [
     "ui",
     "craft-ui/testing",
+    "craft-audio?/screen-testing",
     "craft-automation?/screen-testing",
     "craft-browse?/screen-testing",
     "craft-color-ui?/screen-testing",
@@ -297,6 +300,7 @@ screen-testing = [
 suite = [
     "screen-testing",
     "craft-ui/suite",
+    "craft-audio?/suite",
     "craft-automation?/suite",
     "craft-browse?/suite",
     "craft-color-ui?/suite",
@@ -390,7 +394,7 @@ avid-media-composer = ["dep:craft-avid-media-composer"]
 
 ber = ["dep:craft-ber"]
 
-browse = ["dep:craft-browse"]
+browse = ["dep:craft-browse", "keymap"]
 
 captions = ["dep:craft-captions"]
 captions-mov-text = ["captions", "craft-captions/mov-text"]
@@ -593,6 +597,8 @@ heif-metadata = ["heif", "craft-heif/metadata"]
 heif-test-support = ["heif", "craft-heif/test-support"]
 heif-testdata = ["heif", "craft-heif/testdata"]
 
+host-winit-adapter = ["craft-host/winit-adapter"]
+
 html = ["dep:craft-html"]
 html-flow = ["html", "craft-html/flow"]
 html-standalone = ["html", "craft-html/standalone"]
@@ -729,6 +735,9 @@ midi-serde = ["midi", "craft-midi/serde"]
 mime = ["dep:craft-mime"]
 mime-detect = ["mime", "craft-mime/detect"]
 
+nest = ["dep:craft-nest"]
+nest-voxel = ["nest", "craft-nest/voxel"]
+
 nightly = ["dep:craft-nightly"]
 
 odf = ["dep:craft-odf"]
@@ -795,6 +804,7 @@ platform-apple-events = ["platform", "craft-platform/apple-events"]
 platform-browser = ["platform", "craft-platform/browser"]
 platform-clipboard = ["platform", "craft-platform/clipboard"]
 platform-clipboard-system = ["platform", "craft-platform/clipboard-system"]
+platform-diagnostics = ["platform", "craft-platform/diagnostics"]
 platform-pointer = ["platform", "craft-platform/pointer"]
 platform-screen = ["platform", "craft-platform/screen"]
 platform-testing = ["platform", "craft-platform/testing"]
@@ -941,67 +951,18 @@ tar-serde = ["tar", "craft-tar/serde"]
 tcraft = ["dep:craft-tcraft"]
 
 text = ["dep:craft-text", "keymap"]
-text-afrikaans = ["text", "craft-text/afrikaans"]
-text-albanian = ["text", "craft-text/albanian"]
 text-all-languages = ["text", "craft-text/all-languages"]
-text-assamese = ["text", "craft-text/assamese"]
-text-belarusian = ["text", "craft-text/belarusian"]
-text-bengali = ["text", "craft-text/bengali"]
 text-bidi = ["text", "craft-text/bidi"]
-text-bulgarian = ["text", "craft-text/bulgarian"]
 text-burmese = ["text", "craft-text/burmese"]
-text-catalan = ["text", "craft-text/catalan"]
-text-croatian = ["text", "craft-text/croatian"]
-text-czech = ["text", "craft-text/czech"]
-text-danish = ["text", "craft-text/danish"]
-text-dutch = ["text", "craft-text/dutch"]
-text-estonian = ["text", "craft-text/estonian"]
 text-find = ["text", "craft-text/find"]
-text-finnish = ["text", "craft-text/finnish"]
 text-font-picker = ["text", "craft-text/font-picker"]
-text-french = ["text", "craft-text/french"]
-text-galician = ["text", "craft-text/galician"]
-text-generator = ["text", "craft-text/generator"]
-text-georgian = ["text", "craft-text/georgian"]
-text-german = ["text", "craft-text/german"]
-text-greek = ["text", "craft-text/greek"]
-text-gujarati = ["text", "craft-text/gujarati"]
-text-hindi = ["text", "craft-text/hindi"]
-text-hungarian = ["text", "craft-text/hungarian"]
-text-hyphen = ["text", "craft-text/hyphen"]
-text-icelandic = ["text", "craft-text/icelandic"]
-text-italian = ["text", "craft-text/italian"]
-text-kannada = ["text", "craft-text/kannada"]
 text-khmer = ["text", "craft-text/khmer"]
-text-kurmanji = ["text", "craft-text/kurmanji"]
 text-lao = ["text", "craft-text/lao"]
-text-latin = ["text", "craft-text/latin"]
-text-lithuanian = ["text", "craft-text/lithuanian"]
 text-lstm = ["text", "craft-text/lstm"]
-text-malayalam = ["text", "craft-text/malayalam"]
-text-marathi = ["text", "craft-text/marathi"]
-text-mongolian = ["text", "craft-text/mongolian"]
-text-norwegian = ["text", "craft-text/norwegian"]
-text-oriya = ["text", "craft-text/oriya"]
-text-panjabi = ["text", "craft-text/panjabi"]
-text-polish = ["text", "craft-text/polish"]
-text-portuguese = ["text", "craft-text/portuguese"]
 text-positioned = ["text", "craft-text/positioned"]
-text-russian = ["text", "craft-text/russian"]
-text-sanskrit = ["text", "craft-text/sanskrit"]
 text-segment = ["text", "craft-text/segment"]
-text-serbian = ["text", "craft-text/serbian"]
-text-slovak-gpl = ["text", "craft-text/slovak-gpl"]
-text-slovenian = ["text", "craft-text/slovenian"]
-text-spanish = ["text", "craft-text/spanish"]
 text-spell = ["text", "craft-text/spell"]
-text-swedish = ["text", "craft-text/swedish"]
-text-tamil = ["text", "craft-text/tamil"]
-text-telugu = ["text", "craft-text/telugu"]
 text-thai = ["text", "craft-text/thai"]
-text-turkish = ["text", "craft-text/turkish"]
-text-turkmen = ["text", "craft-text/turkmen"]
-text-ukrainian = ["text", "craft-text/ukrainian"]
 
 texture = ["dep:craft-texture"]
 texture-dds = ["texture", "craft-texture/dds"]
