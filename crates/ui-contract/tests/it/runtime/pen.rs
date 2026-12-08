@@ -380,3 +380,65 @@ fn a_finger_on_another_device_with_a_pens_touch_id_stays_at_no_force() {
     assert_eq!(seen.take().concat(), [None], "the finger is not the pen of another device");
     frames.frame(vec![finger(End, 20.0), pointer::release(at(20.0))], |_| {});
 }
+
+#[trial]
+fn injected_legacy_moves_leave_the_physical_origin_for_its_pointer_pass() {
+    use craft_keymap::Mods;
+    use craft_ui::runtime::windows::{InjectedPointer, WindowHost};
+    for origin in [None, Some(PointerKind::Mouse), Some(PointerKind::Pen), Some(PointerKind::Touch)] {
+        let source = PenSource::default();
+        let mut frames = Frames::uninstalled();
+        craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+        frames.idle(2, |_| {});
+        source.set_with_verified_kind(None, origin);
+        let host = WindowHost::of(&frames.ctx);
+        host.inject_pointer(ViewportId::ROOT, InjectedPointer::move_to(Pos2::new(10.0, 10.0), Mods::NONE, None));
+        let injected = RefCell::new(Vec::new());
+        frames.idle(4, |ui| {
+            if WindowHost::of(ui.ctx()).injected_pass() {
+                with_pass_pointer(ui.ctx(), |pass| injected.borrow_mut().push(pass.frame.as_ref().unwrap().verified_kind));
+            }
+        });
+        assert!(!injected.borrow().is_empty(), "the actual injected lane ran");
+        assert!(injected.borrow().iter().all(Option::is_none), "injected legacy input remains unverified");
+        let physical = RefCell::new(Vec::new());
+        frames.frame(two_moves(), |ui| {
+            with_pass_pointer(ui.ctx(), |pass| {
+                if pass.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. })) {
+                    physical.borrow_mut().push(pass.frame.as_ref().unwrap().verified_kind);
+                }
+            });
+        });
+        assert_eq!(&*physical.borrow(), &[origin], "the physical batch retains its {origin:?} origin");
+        frames.frame(two_moves(), |ui| {
+            with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, None, "the origin is consumed once"));
+        });
+    }
+}
+
+#[trial]
+fn injected_legacy_moves_keep_lifted_pen_numbers_without_consuming_the_physical_batch() {
+    use craft_keymap::Mods;
+    use craft_ui::runtime::windows::{InjectedPointer, WindowHost};
+    let source = PenSource::default();
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+    frames.idle(2, |_| {});
+    source.set(Some(PointerSample::new(0.7)));
+    source.set(None);
+    WindowHost::of(&frames.ctx).inject_pointer(ViewportId::ROOT, InjectedPointer::move_to(Pos2::new(10.0, 10.0), Mods::NONE, None));
+    let injected = RefCell::new(Vec::new());
+    frames.idle(4, |ui| {
+        if WindowHost::of(ui.ctx()).injected_pass() {
+            with_pass_pointer(ui.ctx(), |pass| {
+                let frame = pass.frame.as_ref().unwrap();
+                injected.borrow_mut().push((frame.kind, frame.verified_kind, frame.sample.map(|sample| sample.pressure)));
+            });
+        }
+    });
+    assert!(!injected.borrow().is_empty(), "the actual injected lane ran");
+    assert!(injected.borrow().iter().all(|sample| *sample == (PointerKind::Pen, None, Some(0.7))), "legacy numeric routing remains intact");
+    let physical = RefCell::new(Vec::new());
+    frames.frame(two_moves(), |ui| physical.borrow_mut().extend(move_pressures(ui.ctx())));
+    assert_eq!(&*physical.borrow(), &[Some(0.7), Some(0.7)], "the lifted contact is still paired with physical moves");
+}

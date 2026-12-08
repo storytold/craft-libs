@@ -461,7 +461,8 @@ fn verified_pointer_kind(tablet: Option<&PenPass>, injected_step: bool, injected
 /// Only a pass whose events carry pointer events drains the pen's queue: a pass without one (another window's, or a
 /// rerun pass, whose events egui hands only to the frame's first pass) leaves the readings for the pass with the moves.
 /// A pass whose injected step carries a pen reading (`injected::pen`) reads it in place of the tablet, which it leaves
-/// alone.
+/// alone. Legacy injected pointer steps keep their numeric tablet snapshot without consuming the physical readings
+/// or verified origin; only the physical pointer-event pass consumes that batch.
 pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     let os = crate::runtime::windows::os_of(ctx);
     let synthesized = crate::runtime::windows::synthesized_releases(ctx);
@@ -474,7 +475,11 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     let page = ctx.content_rect().height();
     let tablet = match injected_pen {
         Some(sample) => Some(PenPass::injected(sample)),
-        None => pen.as_ref().map(|source| if pointed { PenPass::read(source) } else { PenPass::live(source) }),
+        None => pen.as_ref().map(|source| match (pointed, injected_step) {
+            (true, false) => PenPass::read(source),
+            (true, true) => PenPass::peek(source),
+            (false, _) => PenPass::live(source),
+        }),
     };
     let keys_stirred = crate::runtime::keys::stirred(ctx);
     // Taken out for the pass: `ctx.input` holds the context while the events are read.

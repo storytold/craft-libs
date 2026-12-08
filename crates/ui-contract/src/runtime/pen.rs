@@ -23,8 +23,8 @@ struct Readings {
     barrel_press: bool,
 }
 
-/// A shared handle the app's platform tablet hooks write into and the runtime drains in each pass that carries pointer
-/// events. Clones share one queue.
+/// A shared handle the app's platform tablet hooks write into and the runtime drains in each physical pointer-event
+/// pass. Clones share one queue.
 #[derive(Clone, Default)]
 pub struct PenSource {
     readings: Arc<Mutex<Readings>>,
@@ -69,18 +69,20 @@ impl PenSource {
         self.lock().barrel = down;
     }
 
-    /// Takes the readings queued since the last drain, in order, with the last reading of the drain before. A pen
+    /// Reads one locked batch, consuming it only for physical pointer events. Legacy injected input keeps its
+    /// numeric view without taking readings or verified origin from the physical pass they describe. A pen
     /// reports pressure 0 while it hovers and as it lifts (X11, macOS), which is no contact: a batch that also holds a
     /// contact reading drops its pressure-0 readings, so a stroke's last moves keep the pressure the pen left with and
     /// a tap its own (#1798).
-    fn drain(&self) -> PenPass {
+    fn snapshot(&self, consume: bool) -> PenPass {
         let mut readings = self.lock();
-        let mut samples = std::mem::take(&mut readings.queued);
+        // The non-consuming path is only for legacy injected input; the queue is bounded by MOST_QUEUED.
+        let mut samples = if consume { std::mem::take(&mut readings.queued) } else { readings.queued.clone() };
         if samples.iter().any(|sample| sample.pressure > 0.0) {
             samples.retain(|sample| sample.pressure > 0.0);
         }
         let before = readings.before;
-        if let Some(&last) = samples.last() {
+        if consume && let Some(&last) = samples.last() {
             readings.before = Some(last);
         }
         // Samples, live state and origin describe one producer batch. Taking them under separate
@@ -95,7 +97,7 @@ impl PenSource {
             before,
             samples,
             current,
-            verified_kind: readings.verified_kind.take().flatten(),
+            verified_kind: if consume { readings.verified_kind.take().flatten() } else { None },
             barrel: readings.barrel,
             barrel_press: readings.barrel_press,
         }
@@ -136,8 +138,9 @@ pub(crate) fn source(ctx: &Context) -> Option<PenSource> {
     pass_state::with::<InstalledPen, _>(ctx, |pen| pen.0.clone())
 }
 
-/// What one pass reads of the pen: the readings since the last drain, the current one and the barrel button.
+/// One atomic pen snapshot: queued and current readings, the batch's verified origin and the barrel state.
 pub(crate) struct PenPass {
+    /// Agreed physical origin of the consumed batch; unknown for idle and legacy injected snapshots.
     pub verified_kind: Option<PointerKind>,
     /// The last reading before the pass's own.
     before: Option<PointerSample>,
@@ -153,9 +156,15 @@ pub(crate) struct PenPass {
 }
 
 impl PenPass {
-    /// Drains `source` for a pass whose events carry pointer events: its moves take the readings.
+    /// Drains `source` for a physical pointer-event pass: its moves take the readings.
     pub(crate) fn read(source: &PenSource) -> Self {
-        source.drain()
+        source.snapshot(true)
+    }
+
+    /// The same numeric snapshot as a read, without consuming the physical batch: legacy injected pointer input
+    /// keeps its pressure pairing but cannot take the readings or verified origin of the next physical pass.
+    pub(crate) fn peek(source: &PenSource) -> Self {
+        source.snapshot(false)
     }
 
     /// The live state of `source` with no readings, for a pass with no pointer event: the queue stays for the pass
