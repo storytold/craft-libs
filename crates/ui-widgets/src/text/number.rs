@@ -529,6 +529,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.live_whole_input = true;
         self.options.live = true;
         self.options.enter_leaves = true;
+        self.options.steps_on_page_keys = false;
         self
     }
 

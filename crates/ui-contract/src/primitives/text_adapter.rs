@@ -882,7 +882,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         && !input.options.multiline()
         && state.preedit.is_none()
         && state.draft.is_some()
-        && egui_input::step_key_pressed(ctx);
+        && egui_input::step_key_pressed(ctx, input.options.steps_on_page_keys);
     // `entered` is any Enter; which chord submits a multi-line text is decided here, from the held modifiers. Under
     // `Enter` the widget broke no line on a submitting chord (`text_edit::show` gives it Shift+Enter alone).
     let submit_key = input.options.submit_key;

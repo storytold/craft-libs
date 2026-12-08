@@ -1226,7 +1226,7 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
         && out.focused
         && !read_only
         && !state.invalid
-        && crate::runtime::egui::input::step_key_pressed(&ctx)
+        && crate::runtime::egui::input::step_key_pressed(&ctx, part.options.steps_on_page_keys)
     {
         state.select_all = true;
         crate::runtime::egui::repaint::request(&ctx);

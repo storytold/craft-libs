@@ -1263,8 +1263,12 @@ pub(crate) fn plain_horizontal_arrow_pressed(ctx: &Context) -> bool {
 }
 
 /// An Up, Down, Page Up or Page Down press reached egui this pass.
-pub(crate) fn step_key_pressed(ctx: &Context) -> bool {
-    ctx.input(|input| [Key::ArrowUp, Key::ArrowDown, Key::PageUp, Key::PageDown].into_iter().any(|key| input.key_pressed(key)))
+pub(crate) fn step_key_pressed(ctx: &Context, page_keys: bool) -> bool {
+    ctx.input(|input| {
+        input.key_pressed(Key::ArrowUp)
+            || input.key_pressed(Key::ArrowDown)
+            || (page_keys && (input.key_pressed(Key::PageUp) || input.key_pressed(Key::PageDown)))
+    })
 }
 
 /// Removes this pass's presses of `key` with no Ctrl, Cmd or Alt held from the input events; returns whether there
