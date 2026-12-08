@@ -323,11 +323,18 @@ fn centred_stereo_spends_its_bits_on_the_sum() -> Result<(), Box<dyn std::error:
             noise + [2500.0, 3700.0, 6100.0].iter().map(|f| (std::f32::consts::TAU * f * t).sin() * 0.2).sum::<f32>()
         })
         .collect();
-    let stereo = Config { codec: Codec::Ac3, sample_rate: 48_000, bitrate_kbps: 192, mode: CodingMode::Stereo, lfe: false };
-    let mono = Config { bitrate_kbps: 96, mode: CodingMode::Mono, ..stereo };
+    let mono = Config { codec: Codec::Ac3, sample_rate: 48_000, bitrate_kbps: 96, mode: CodingMode::Mono, lfe: false };
     let reference = round_trip_snr(mono, std::slice::from_ref(&programme), 4096..44_000)?[0];
-    for snr in round_trip_snr(stereo, &[programme.clone(), programme.clone()], 4096..44_000)? {
-        assert!(snr > reference + 3.0, "stereo SNR {snr:.1} dB, mono at half the rate {reference:.1} dB");
+    // With an LFE channel (silent here) the pair is still rematrixed.
+    for (codec, lfe) in [(Codec::Ac3, false), (Codec::Ac3, true), (Codec::Eac3, true)] {
+        let stereo = Config { codec, bitrate_kbps: 192, mode: CodingMode::Stereo, lfe, ..mono };
+        let mut input = vec![programme.clone(), programme.clone()];
+        if lfe {
+            input.push(vec![0.0; programme.len()]);
+        }
+        for snr in &round_trip_snr(stereo, &input, 4096..44_000)?[..2] {
+            assert!(*snr > reference + 3.0, "{codec:?} LFE {lfe}: stereo SNR {snr:.1} dB, mono at half the rate {reference:.1} dB");
+        }
     }
     Ok(())
 }

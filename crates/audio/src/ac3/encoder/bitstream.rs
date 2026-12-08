@@ -124,7 +124,8 @@ pub(super) fn encode(config: Config, frame_index: u64, spectra: &[Vec<[f32; 256]
     let mut coded: Vec<_> = order.iter().map(|&ch| spectra[ch].clone()).collect();
     let mut blocks = blocks;
     if config.mode == CodingMode::Stereo {
-        blocks.remat = rematrix(&mut coded);
+        // The pair only: an LFE channel follows it and is not rematrixed.
+        blocks.remat = rematrix(&mut coded[..2]);
     }
     syncframe(config, config.mode as u8, config.lfe, 0, frame_words(config, frame_index), &coded, &blocks)
 }
