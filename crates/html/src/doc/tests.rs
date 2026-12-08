@@ -2198,3 +2198,28 @@ fn the_fragment_leaves_code_and_table_cells_unspaced() {
     assert!(fragment.contains("One") && fragment.contains("code"), "{fragment}");
     assert!(!fragment.contains("margin-"), "{fragment}");
 }
+
+/// storytold/wordcraft#6020: space and tab character references (`&#9;`, `&#32;`, `&#x20;`) keep
+/// every character they name as Word does on paste, while literal source white space and `&#10;`
+/// still collapse.
+#[test]
+fn whitespace_character_references_are_the_characters_they_name() {
+    assert_eq!(texts(&parse("<div>a&#9;b</div>")), ["NormalNone:a\tb"]);
+    assert_eq!(texts(&parse("<div>a&#32;&#32;b</div>")), ["NormalNone:a  b"]);
+    assert_eq!(texts(&parse("<div>a&#x20;&#x20;b</div>")), ["NormalNone:a  b"]);
+    assert_eq!(texts(&parse("<div>a&#9&#32b</div>")), ["NormalNone:a\t b"]);
+    assert_eq!(texts(&parse("<div>a&#x20&#32;b</div>")), ["NormalNone:a  b"]);
+    assert_eq!(texts(&parse("<div>&#9;a&#32;</div>")), ["NormalNone:\ta "]);
+    assert_eq!(texts(&parse("<div>&#32;&#32;</div>")), ["NormalNone:  "]);
+    assert_eq!(texts(&parse("<div>&#9;</div>")), ["NormalNone:\t"]);
+    assert_eq!(texts(&parse("<div> &#32;a</div>")), ["NormalNone: a"]);
+    assert_eq!(texts(&parse("<div>a &#32;b</div>")), ["NormalNone:a  b"]);
+    assert_eq!(texts(&parse("<div>a\tb</div>")), ["NormalNone:a b"]);
+    assert_eq!(texts(&parse("<div>a&#10;b</div>")), ["NormalNone:a b"]);
+    assert_eq!(texts(&parse("<pre>a&#9;b\nc&#32;&#32;d</pre>")), ["CodeNone:a\tb", "CodeNone:c  d"]);
+    assert_eq!(texts(&parse("<table>&#9;<tr>&#32;<td>a&#9;b</td>&#32;</tr>&#9;</table>")), ["table1x1"]);
+    let FBlock::Table(t) = &parse("<table>&#9;<tr>&#32;<td>a&#9;b</td>&#32;</tr>&#9;</table>").blocks[0] else {
+        panic!("expected table");
+    };
+    assert_eq!(texts(&Flow { blocks: t.rows[0][0].blocks.clone(), meta: Default::default() }), ["NormalNone:a\tb"]);
+}
