@@ -118,8 +118,8 @@ fn is_cp1256_arabic(b: u8) -> bool {
 /// Korean CP949 (EUC-KR/UHC, the default of Korean Windows and public-data CSVs) when every byte
 /// pair is valid CP949 and at least 90% of the non-ASCII characters are Hangul, two or more. A
 /// Western accent pair can read as a lone syllable (`AÇÃO` as `A플O`) however often it repeats, so
-/// either two syllables are adjacent or every pair stands apart from Latin letters (cells such as
-/// `성,등`). `25°C` has a lone high byte and so is not such a pair.
+/// either two syllables are adjacent or the pairs stand alone (see `pairs_stand_alone`: cells such
+/// as `성,등` or `A동`).
 fn decode_cp949(bytes: &[u8]) -> Option<String> {
     let text = encoding_rs::EUC_KR.decode_without_bom_handling_and_without_replacement(bytes)?;
     let (mut hangul, mut other, mut adjacent, mut previous) = (0usize, 0usize, false, false);
@@ -133,15 +133,19 @@ fn decode_cp949(bytes: &[u8]) -> Option<String> {
             other += 1;
         }
     }
-    ((adjacent || pairs_stand_apart(bytes)) && hangul >= 2 && hangul >= other * 9).then(|| text.into_owned())
+    ((adjacent || pairs_stand_alone(bytes)) && hangul >= 2 && hangul >= other * 9).then(|| text.into_owned())
 }
 
-/// Whether the high bytes are all whole KS X 1001 pairs (both bytes 0xA1 or more) with no ASCII
-/// letter beside them.
-fn pairs_stand_apart(bytes: &[u8]) -> bool {
+/// Whether the high bytes are all whole KS X 1001 pairs (both bytes 0xA1 or more, so `25°C` is not
+/// one) and no pair beside an ASCII letter could be two accented letters of a Western word, which
+/// are both 0xC0 or more (`MAÇÃ`). `A동` is B5 BF after the letter: no Western word has `µ¿` there.
+fn pairs_stand_alone(bytes: &[u8]) -> bool {
     let whole = bytes.split(|b| b.is_ascii()).all(|run| run.len() % 2 == 0 && run.iter().all(|&b| b >= 0xA1));
-    let beside_letter = |w: &[u8]| matches!(w, &[a, b] if (a.is_ascii_alphabetic() && !b.is_ascii()) || (!a.is_ascii() && b.is_ascii_alphabetic()));
-    whole && !bytes.windows(2).any(beside_letter)
+    let accented = |pair: Option<&[u8]>| pair.is_some_and(|p| p.iter().all(|&b| b >= 0xC0));
+    whole
+        && !bytes.iter().enumerate().any(|(i, b)| {
+            b.is_ascii_alphabetic() && (accented(bytes.get(i + 1..i + 3)) || accented(i.checked_sub(2).and_then(|start| bytes.get(start..i))))
+        })
 }
 
 /// Decodes the bytes of a text file with BOM-aware UTF-8 and UTF-16 handling. Without a BOM, valid UTF-8 is kept.
@@ -217,7 +221,9 @@ mod tests {
         assert_eq!(decode_text(&cp949), "연번,시설명,구분\n1,갯골근린공원,체육광장\n");
         // Lone Hangul-looking pairs in Western text are not evidence, however many there are.
         assert_eq!(decode_text(b"A\xC7\xC3O\nA\xC7\xC3O\n"), "AÇÃO\nAÇÃO\n");
-        // Cells of one syllable each are Korean when no pair touches a Latin letter.
+        // A Latin letter before the only syllable of a cell, as in building names.
+        assert_eq!(decode_text(b"A\xB5\xBF,B\xB5\xBF\n101\xC8\xA3,C\xB5\xBF\n"), "A동,B동\n101호,C동\n");
+        // Cells of one syllable each are Korean too.
         assert_eq!(decode_text(b"\xBC\xBA,\xB5\xEE\n\xB1\xE8,\xBB\xF3\n\xC0\xCC,\xC7\xCF\n"), "성,등\n김,상\n이,하\n");
         assert_eq!(decode_text(b"25\xB0C,30\xB0C\n"), "25°C,30°C\n");
         assert_eq!(decode_text(b"MA\xC7\xC3,MA\xC7\xC3\n"), "MAÇÃ,MAÇÃ\n");
