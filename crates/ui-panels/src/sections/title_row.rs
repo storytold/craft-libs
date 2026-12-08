@@ -11,11 +11,11 @@ use crate::contract::{
 };
 use crate::controls::disclosure::Disclosure;
 use crate::menu::Menu;
-use crate::primitives::{IconSpec, Span, TextRun};
+use crate::primitives::{IconSpec, PaintShape, Span, TextRun};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{EnvValue, Label};
-use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleCx, TextLook, TypeRole};
-use craft_behavior::{CursorIcon, Flow, IconId, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
+use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleColor, StyleCx, TextLook, TypeRole};
+use craft_behavior::{CursorIcon, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
 use craft_theme::variant::Tone;
 use craft_theme::{ControlSize, Stateful, States, Variant};
 use egui::{Id, Rect, Response, Ui, Vec2};
@@ -76,6 +76,32 @@ pub enum QuietTitleRow {
     /// A text row (`size.row.text`): VectorCraft's, whose sub-headings and kind line are a line of text over their
     /// fields.
     Text,
+}
+
+/// The row a `Section`-strength header stands in. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum SectionHeaderLook {
+    /// A panel header high (`size.panel_header`); the disclosure's own glyph shows the hover.
+    #[default]
+    Panel,
+    /// One wide button a control high: the whole row of a header that opens and shuts its section takes the hover tint
+    /// (`state.hover`) while the pointer is over it, as a list row does. A `Strong` section header, a panel section under
+    /// a rule, keeps `space.gap.row` of room above and below its panel-high title, so it stands taller than a panel's
+    /// title. FilmCraft's.
+    Row,
+}
+
+/// Where a title row's title stands along the row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TitleAlign {
+    /// At the start edge, after the lead and the icon.
+    #[default]
+    Start,
+    /// On the row's centre, as far as the parts at its edges leave room: a centred dialog title.
+    Centre,
 }
 
 /// What a title row's action parts ask the container to do.
@@ -200,6 +226,11 @@ pub struct TitleRowStyle {
     /// Whether the row is a quiet title's text row (`QuietTitleRow::Text`), as tall as it must be to hold its title
     /// on its centre line.
     text_row: bool,
+    /// The tint of a disclosure row under the pointer (`SectionHeaderLook::Row`); none under `Panel`.
+    hover: Option<StyleColor>,
+    /// The line the row's content keeps inside its padding: the header's height where the row keeps room round its
+    /// title (a strong section header under `SectionHeaderLook::Row`), else none, as the least size holds the height.
+    line: f32,
 }
 
 /// An optional icon, a title with an optional note run on after it ("· note", muted body text) and an optional
@@ -243,6 +274,10 @@ pub struct TitleRow<'a> {
     /// the action it does). It defaults to the title.
     #[prop(into)]
     lead_name: Option<Label>,
+    /// Names the disclosure lead, the part a click toggles, for automation with `key`, a whole key the host supplies
+    /// (a section's own key).
+    #[prop(into)]
+    lead_key: Option<std::sync::Arc<str>>,
     /// Whether the title band is the grab handle of a reorderable container: it shows the grab cursor and, under
     /// the pointer, a handle mark at its end.
     #[prop]
@@ -251,6 +286,18 @@ pub struct TitleRow<'a> {
     /// Whether the gate's value is mixed: the check box lead shows the mixed face.
     #[prop]
     gate_mixed: bool,
+    /// Where the title stands; a centred title runs no note after it.
+    #[prop]
+    align: TitleAlign,
+    /// Whether the row heads a `Section`, set by the section: under [`SectionHeaderLook::Row`] a strong section header
+    /// stands apart from a panel's title by the room it keeps round its title.
+    #[style_key]
+    section: bool,
+    /// Whether the row stands as a title bar, a control high whatever its weight: a dialog's title on its band
+    /// (`DialogHeaderLook::Band`).
+    #[style_key]
+    #[prop]
+    bar: bool,
     /// Whether the action parts are framed squares: an outlined standard-size icon button, centered on the row, that
     /// shows its edge at rest. A dialog's title row frames its close action.
     #[prop]
@@ -273,6 +320,12 @@ struct Placed {
 }
 
 impl<'a> TitleRow<'a> {
+    /// The row heads a `Section`.
+    pub(crate) fn heads_section(mut self) -> Self {
+        self.section = true;
+        self
+    }
+
     /// A title row for `title`.
     pub fn new(title: impl Into<Label>) -> Self {
         let common = Common::new();
@@ -287,9 +340,13 @@ impl<'a> TitleRow<'a> {
             icon_ink: Ink::OnPanel,
             fill: true,
             lead_name: None,
+            lead_key: None,
             handle: false,
             lead: Lead::None,
             gate_mixed: false,
+            align: TitleAlign::Start,
+            section: false,
+            bar: false,
             framed_actions: false,
             actions: Vec::new(),
             commands: Vec::new(),
@@ -339,7 +396,7 @@ impl<'a> TitleRow<'a> {
 
     /// Divides the room left between the lead and the actions: the icon, the title, the note after it and the subtitle
     /// at the end. The subtitle shows when every text fits whole; the note uses the room after the title.
-    fn place(&self, mut band: Flow, cx: &PartsCx<'_, Self>) -> Placed {
+    fn place(&self, row: Rect, mut band: Flow, cx: &PartsCx<'_, Self>) -> Placed {
         // A disclosure's glyph sits a gap before the title, as a title's own icon does; the gap is part of the title band,
         // so a click beside the glyph toggles too.
         if matches!(self.lead, Lead::Disclosure(_)) {
@@ -372,6 +429,14 @@ impl<'a> TitleRow<'a> {
                 band = rest.take_end(cx.gap()).1;
             }
         }
+        if self.align == TitleAlign::Centre {
+            // Centred on the whole row, so the actions at one edge do not pull it aside, and kept in the band.
+            let room = band.rect();
+            let width = title.min(room.width());
+            let x = (row.center().x - width / 2.0).clamp(room.left(), room.right() - width);
+            let title = Rect::from_min_size(egui::pos2(x, room.top()), Vec2::new(width, room.height()));
+            return Placed { icon, handle, title, note: None, subtitle };
+        }
         if self.note.is_some() && title + cx.gap() < band.rect().width() {
             let (title, rest) = band.take_start(title);
             let (_, rest) = rest.take_start(cx.gap());
@@ -390,9 +455,13 @@ impl Component for TitleRow<'_> {
         let text = &cx.tokens.color.text;
         let text_row = !key.strength.ruled() && key.strength != HeaderStrength::Band && cx.env::<QuietTitleRow>() == QuietTitleRow::Text;
         let quiet = if text_row { cx.tokens.size.row.text } else { cx.control().height };
+        let rows = cx.env::<SectionHeaderLook>() == SectionHeaderLook::Row;
+        let row_look = key.strength == HeaderStrength::Section && rows;
+        let room = if rows && key.section && key.strength == HeaderStrength::Strong { cx.tokens.space.gap.row } else { 0.0 };
         let (height, role, shade) = match key.strength {
             HeaderStrength::Normal => (cx.control().height, TypeRole::Label, text.normal),
             HeaderStrength::Strong => (cx.tokens.size.panel_header, TypeRole::Title, text.normal),
+            HeaderStrength::Section if row_look => (cx.control().height, TypeRole::BodyStrong, text.normal),
             HeaderStrength::Section => (cx.tokens.size.panel_header, TypeRole::BodyStrong, text.normal),
             HeaderStrength::Heading => (cx.tokens.size.panel_header, TypeRole::Heading, text.normal),
             HeaderStrength::Caption => (quiet, TypeRole::Label, text.faint),
@@ -402,10 +471,14 @@ impl Component for TitleRow<'_> {
             HeaderStrength::Overline => (quiet, TypeRole::Caption, text.faint),
             HeaderStrength::Band => (cx.tokens.size.control.sm, TypeRole::Caption, text.normal),
         };
+        let height = if key.bar { cx.control().height } else { height };
         let shade = key.tone.map_or_else(|| cx.color(shade), |tone| cx.tone_on_fill(tone));
         let (ink, disabled) = (cx.ink(key.icon_ink), cx.color(text.disabled));
         TitleRowStyle {
-            metrics: Metrics::new().min_size(Vec2::new(0.0, height)).gap(cx.control().gap),
+            metrics: Metrics::new()
+                .min_size(Vec2::new(0.0, if room > 0.0 { 0.0 } else { height }))
+                .padding(Insets::vertical(room))
+                .gap(cx.control().gap),
             text: TextLook::new(role, Stateful::new(shade).off(States::new(shade, shade, shade, disabled))),
             icon: IconLook::new(cx.tokens.size.icon.sm, Stateful::new(ink).off(States::new(ink, ink, ink, disabled))),
             subtitle: {
@@ -415,6 +488,8 @@ impl Component for TitleRow<'_> {
             focus: cx.focus_look(),
             action: cx.control().height,
             text_row,
+            hover: row_look.then(|| cx.color(cx.tokens.color.state.hover)),
+            line: if room > 0.0 { height } else { 0.0 },
         }
     }
 
@@ -427,14 +502,14 @@ impl Component for TitleRow<'_> {
         let parts = usize::from(self.has_lead()) + self.commands.len() + self.actions.len();
         let glyphs = usize::from(self.icon.is_some()) + usize::from(self.handle);
         // The parts are square on the row's height, which the height token can raise above the text's.
-        let side = title.y.max(cx.style.metrics.min_size.y);
+        let side = title.y.max(cx.style.metrics.min_size.y).max(cx.style.line);
         let text = title.x + note + subtitle;
         let lead = if self.has_lead() { self.lead_side(side, cx.style.icon.side) - side } else { 0.0 };
         let natural = text + (side + cx.gap()) * parts as f32 + (cx.style.icon.side + cx.gap()) * glyphs as f32 + lead;
         // A row takes the room it is offered, a filling row all of it, and never more: the title elides to what is left.
         let width = cx.room.map_or(natural, |room| if self.fill { room } else { natural.min(room) });
         if !cx.style.text_row {
-            return Vec2::new(width, title.y);
+            return Vec2::new(width, title.y.max(cx.style.line));
         }
         // The title's x-height sits on the row's centre line (`text_on_centre_line`), so a text row no taller than its
         // text holds it there.
@@ -482,7 +557,7 @@ impl Component for TitleRow<'_> {
         }
         cx.roving(Roving::new(NavShape::Flat));
         let band = flow.rect();
-        let placed = self.place(flow, cx);
+        let placed = self.place(rect, flow, cx);
         let title = TextRun::new(cx.resolved.label).role(cx.style.text.role).elide();
         let elided = cx.layout_at(&title, placed.title.width()).elided;
         let tooltip = cx.resolved.label.to_owned();
@@ -526,6 +601,12 @@ impl Component for TitleRow<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let words = cx.words::<SectionWords>();
         let value = cx.value().copied().unwrap_or(false);
+        // Under the hover tint the whole disclosure row, lead and title band, is one target: it tints as one.
+        if let (Lead::Disclosure(_), Some(hover)) = (&self.lead, cx.style.hover)
+            && (cx.part(TITLE).hovered || cx.part(LEAD).hovered)
+        {
+            ui.draw().fill(&PaintShape::Rect(cx.rect, egui::CornerRadius::ZERO), hover);
+        }
         match &self.lead {
             Lead::None => {}
             Lead::Disclosure(_) => {
@@ -583,6 +664,9 @@ impl Component for TitleRow<'_> {
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
         access.level(self.level);
+        if let (Lead::Disclosure(_), Some(key)) = (&self.lead, &self.lead_key) {
+            access.node(LEAD, Role::BUTTON).full_key(key.clone());
+        }
         if let Some(note) = &self.note {
             access.description(format!("\u{b7} {}", note.as_str()));
         }
