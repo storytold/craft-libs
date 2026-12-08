@@ -93,7 +93,7 @@ fn a_refusal_after_look_around_says_what_is_wrong() {
         Err(FindError::Regex(kind)) => kind,
         other => panic!("{query:?} is not refused as an expression: {other:?}"),
     };
-    for mistake in [r"(?P<>x)", r"x(?Z)", "x\\", r"x\q", r"[z-a]", r"(x", r"[x"] {
+    for mistake in [r"(?P<>x)", r"x(?Z)", "x\\", r"x\q", r"[z-a]", r"(x", r"[x", "x)", r"(?<w>x)(?<w>y)", r"(?P<1>x)", r"x{2,1}"] {
         let alone = kind(mistake);
         assert_ne!(alone, crate::find::RegexError::Unsupported, "{mistake}");
         assert_eq!(kind(&format!("(?=a){mistake}")), alone, "{mistake} after a look-ahead");

@@ -188,6 +188,8 @@ impl RegexError {
         match error {
             Error::ParseError(at, kind) => match kind {
                 P::UnclosedOpenParen => RegexError::UnclosedGroup,
+                // The parse stopped at a `)` with no `(`, text left over.
+                P::GeneralParseError(_) if pattern.get(*at..).is_some_and(|rest| rest.starts_with(')')) => RegexError::UnopenedGroup,
                 // Also a class holding what is not a character; at the end, it is unclosed.
                 P::InvalidClass if *at >= pattern.len() => RegexError::UnclosedClass,
                 P::TargetNotRepeatable => RegexError::NothingToRepeat,
@@ -537,7 +539,14 @@ fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty:
             return Err(FindError::Regex(kind));
         }
         let built = fancy_regex::RegexBuilder::new(&pattern).backtrack_limit(BACKTRACK_LIMIT).max_prog_size(MAX_PROGRAM).build();
-        built.map(Engine::Backtracking).map_err(|error| FindError::Regex(RegexError::of_backtracking(&pattern, &error)))
+        let regex = built.map_err(|error| FindError::Regex(RegexError::of_backtracking(&pattern, &error)))?;
+        // The engine takes a repeated group name (and looks names up by the last group) and names
+        // regex-syntax refuses, such as digits; refused, as the linear-time engine refuses them.
+        let names: Vec<&str> = regex.capture_names().flatten().collect();
+        if names.iter().enumerate().any(|(i, name)| !is_group_name(name) || names.iter().take(i).any(|before| before == name)) {
+            return Err(FindError::Regex(RegexError::BadGroupName));
+        }
+        Ok(Engine::Backtracking(regex))
     };
     let regex = match regex::RegexBuilder::new(&pattern).case_insensitive(case_insensitive).build() {
         Ok(regex) => Engine::Linear(regex),
@@ -560,12 +569,15 @@ fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty:
 ///   replacement's look-up of them does not know (the linear-time engine refuses them too).
 /// - Subroutine calls (`\g<1>`, `(?P>name)`) are not a feature of this search, and the
 ///   engine inlines them while compiling, so a short expression could build a huge program.
+/// - A count that runs downwards, which the linear-time engine refuses.
 fn refusal(e: &fancy_regex::Expr) -> Option<RegexError> {
     use fancy_regex::{Absent, AstNode, Expr as E};
     match e {
         E::KeepOut | E::ContinueFromPreviousMatchEnd | E::SubroutineCall(_) | E::AstNode(AstNode::SubroutineCall(_), _) => {
             Some(RegexError::Unsupported)
         }
+        // `x{2,1}`, which the engine reads as it is.
+        E::Repeat { lo, hi, .. } if hi < lo => Some(RegexError::BadRepetition),
         E::Concat(v) | E::Alt(v) => v.iter().find_map(refusal),
         E::Group(c) => refusal(c),
         E::LookAround(c, _) | E::AtomicGroup(c) | E::Repeat { child: c, .. } | E::DefineGroup { definitions: c } => refusal(c),
@@ -586,6 +598,14 @@ fn refusal(e: &fancy_regex::Expr) -> Option<RegexError> {
         | E::BackrefExistsCondition { .. }
         | E::BacktrackingControlVerb(_) => None,
     }
+}
+
+/// Whether regex-syntax takes `name` as a group name: a letter or `_`, then letters, digits, `_`,
+/// `.`, `[` and `]`.
+fn is_group_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|first| first == '_' || first.is_alphabetic())
+        && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '[' | ']'))
 }
 
 /// What an expression holds outside its classes, unescaped, that decides its engine.
