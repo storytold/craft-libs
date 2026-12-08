@@ -5,7 +5,7 @@ use craft_host::{AppInfo, Host, Jobs, ManualJobs};
 use craft_ui::contract::{Common, Component, Cx, Job, Pending, Remember as _, Role, Show as _};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::memory::{Stage, global};
-use craft_ui::testing::{Frames, measuring_run, trial};
+use craft_ui::testing::{Frames, hold_job_wakes, measuring_run, trial};
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::Response;
 use std::cell::RefCell;
@@ -118,6 +118,32 @@ fn a_measuring_run_leaves_a_landed_result_for_the_next_real_pass() {
     polled(&mut frames, true, &attempts, false);
     assert_eq!(polled(&mut frames, false, &attempts, false), Pending::Ready(7));
     assert_eq!(attempts.load(Ordering::Relaxed), 1, "submitted once");
+}
+
+// A job without progress reports that ends after the pass read its slot, and calls its wake only after the end hook
+// disarmed it (a lane thread that is late), still gets the pass that shows its result: the end hook took its marker.
+#[trial]
+fn a_job_that_ends_after_its_slot_was_read_asks_for_a_pass() {
+    let jobs = Arc::new(ManualJobs::new());
+    let mut frames = Frames::new();
+    frames.host(host_over(jobs.clone()));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    frames.idle(3, |ui| {
+        poll_stage(ui, false, &attempts, false);
+    });
+    assert!(!frames.repaint_requested(), "a loading result asks for nothing");
+    let held = RefCell::new(None);
+    frames.frame(Vec::new(), |ui| {
+        assert_eq!(poll_stage(ui, false, &attempts, false), Pending::Loading { progress: None }, "the pass reads it loading");
+        let (ran, wakes) = hold_job_wakes(|| jobs.run_next());
+        assert!(ran, "the job ends in the same pass");
+        *held.borrow_mut() = Some(wakes);
+    });
+    if let Some(wakes) = held.into_inner() {
+        wakes.release();
+    }
+    assert!(frames.repaint_requested(), "the finished job asks for the pass that takes its result");
+    assert_eq!(polled(&mut frames, false, &attempts, false), Pending::Ready(7), "that pass shows it");
 }
 
 /// The queue of pending jobs and a job's progress live in the context's memory and hold the context only while jobs

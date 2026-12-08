@@ -2,7 +2,7 @@
 
 use crate::runtime::egui::memory::Service;
 use crate::runtime::egui::pass;
-use crate::runtime::egui::repaint::JobWake;
+use crate::runtime::egui::repaint::{self, JobWake};
 use crate::runtime::env::Env;
 use crate::runtime::frame;
 use crate::runtime::memory::{self, MemoryStage};
@@ -201,6 +201,8 @@ type Queue = (Arc<dyn Jobs>, Arc<JobQueue<Id, ()>>, JobWake);
 struct PendingState {
     queue: Option<Queue>,
     tracked: IdMap<Tracked>,
+    /// The slots whose last real pass read their job as still running, with the viewport of that pass.
+    waiting: IdMap<ViewportId>,
 }
 
 /// The context's queue on `jobs` and its wake, armed for `ctx`.
@@ -287,7 +289,8 @@ fn track<T: Clone + Send + Sync + 'static, E: Clone + Send + Sync + 'static>(ctx
 }
 
 /// The end hook: a slot whose owner ran this pass without asking for it is dropped, which cancels its job
-/// (a preview whose selection changed), and finished jobs' markers are cleared out of the queue.
+/// (a preview whose selection changed), and finished jobs' markers are cleared out of the queue. A marker of a slot
+/// that a pass read as still running asks for a pass of that slot's viewport.
 fn sweep(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
     let now = pass::pass_nr(ctx, viewport);
@@ -307,11 +310,28 @@ fn sweep(ctx: &Context) {
                 }
             }
         });
+        let tracked = &state.tracked;
+        state.waiting.retain(|id, _| tracked.contains_key(id));
         (dropped, state.queue.as_ref().map(|(_, queue, _)| queue.clone()))
     });
     let Some(queue) = queue else { return };
     arm_while_busy(ctx);
-    while queue.try_recv().is_some() {}
+    let mut finished = Vec::new();
+    while let Some(marker) = queue.try_recv() {
+        finished.push(marker.key);
+    }
+    // A job that ended after a pass read its slot as running may call its wake after the call above disarmed it: the
+    // marker asks for the pass that takes the result: of this viewport when the slot is its own, otherwise of the root,
+    // as the wake asks off the UI thread. A request for another viewport could make egui list one that closed again.
+    if !finished.is_empty() {
+        let viewports: Vec<ViewportId> = service.with(|state| finished.iter().filter_map(|id| state.waiting.remove(id)).collect());
+        if viewports.contains(&viewport) {
+            repaint::request_of(ctx, viewport);
+        }
+        if viewports.iter().any(|of| *of != viewport) {
+            repaint::request_of(ctx, ViewportId::ROOT);
+        }
+    }
     if dropped.is_empty() {
         return;
     }
@@ -388,6 +408,17 @@ pub(crate) fn poll<T: Clone + Send + Sync + 'static, E: Clone + Send + Sync + 's
                     queue_of(&ctx, host.jobs_shared()).0.resume();
                 }
             }
+        }
+        if !sizing {
+            let waiting = slot.started.is_some() && matches!(slot.shown, Pending::Loading { .. });
+            let viewport = pass::current_viewport(&ctx);
+            Service::<PendingState>::run(&ctx, |state| {
+                if waiting {
+                    state.waiting.insert(id, viewport);
+                } else {
+                    state.waiting.remove(&id);
+                }
+            });
         }
     }
     &slot.shown

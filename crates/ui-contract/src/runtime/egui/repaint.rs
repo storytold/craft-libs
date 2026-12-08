@@ -15,7 +15,13 @@ impl JobWake {
     /// The wake to give the queue: it calls [`Self::fire`].
     pub(crate) fn wake(&self) -> Wake {
         let this = self.clone();
-        Wake::new(move || this.fire())
+        Wake::new(move || {
+            #[cfg(feature = "testing")]
+            if held(&this) {
+                return;
+            }
+            this.fire();
+        })
     }
 
     /// When armed, disarms and asks the context for a pass.
@@ -44,6 +50,75 @@ impl JobWake {
     pub(crate) fn disarm(&self) {
         let ctx = lock(&self.0).take();
         drop(ctx);
+    }
+}
+
+#[cfg(feature = "testing")]
+thread_local! {
+    /// The job-queue wakes [`hold_wakes`] holds back on this thread, in the order they were called.
+    static HELD: std::cell::RefCell<Option<Vec<JobWake>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Holds back `wake`'s call when [`hold_wakes`] runs on this thread, and returns whether it did.
+#[cfg(feature = "testing")]
+fn held(wake: &JobWake) -> bool {
+    HELD.with(|held| match &mut *held.borrow_mut() {
+        Some(calls) => {
+            calls.push(wake.clone());
+            true
+        }
+        None => false,
+    })
+}
+
+/// The job-queue wakes [`hold_wakes`] held back. [`HeldWakes::release`] calls them.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+#[must_use]
+pub struct HeldWakes(Vec<JobWake>);
+
+#[cfg(feature = "testing")]
+impl HeldWakes {
+    /// Calls the held wakes in order.
+    pub fn release(self) {
+        for wake in self.0 {
+            wake.fire();
+        }
+    }
+}
+
+/// Runs `f` and holds back the calls of the job-queue wakes that the jobs it finishes on this thread make, so a trial
+/// can make them after the pass ends, as a lane thread does when it calls its wake late.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn hold_wakes<R>(f: impl FnOnce() -> R) -> (R, HeldWakes) {
+    let mut holding = Holding(Some(HELD.with(|held| held.borrow_mut().replace(Vec::new()))));
+    let out = f();
+    (out, HeldWakes(holding.restore()))
+}
+
+/// Puts back the holding [`hold_wakes`] replaced, also when its closure panics; the wakes held until the panic are
+/// called then.
+#[cfg(feature = "testing")]
+struct Holding(Option<Option<Vec<JobWake>>>);
+
+#[cfg(feature = "testing")]
+impl Holding {
+    /// Puts the replaced holding back once and returns the wakes held since.
+    fn restore(&mut self) -> Vec<JobWake> {
+        match self.0.take() {
+            Some(outer) => HELD.with(|held| std::mem::replace(&mut *held.borrow_mut(), outer)).unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+}
+
+#[cfg(feature = "testing")]
+impl Drop for Holding {
+    fn drop(&mut self) {
+        for wake in self.restore() {
+            wake.fire();
+        }
     }
 }
 
