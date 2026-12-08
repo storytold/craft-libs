@@ -8,8 +8,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A regular expression with look-around (`(?=…)`, `(?!…)`, `(?<=…)`, `(?<!…)`) or back-references (`\1`,
   `\k<name>`, `(?P=name)`), which the linear-time engine refuses, compiles to fancy-regex's backtracking engine,
-  stopped after `BACKTRACK_LIMIT` steps; every other expression keeps the linear-time engine. Case folding, groups and
-  replacements work with both.
+  stopped after `BACKTRACK_LIMIT` steps in each search for a match; every other expression keeps the linear-time
+  engine. Case folding, groups and replacements work with both.
 - `FindPattern::try_find_all` and `FindPattern::try_find_page` say when the backtracking engine gave up
   (`RegexError::TooComplex`); `find_all` and `find_page` keep the matches found until then.
 - `(?R)` is refused (`RegexError::Recursion`): both engines read it as the CRLF flag and matched something else.

@@ -15,7 +15,8 @@ pub const SECTION_MARK: char = '\u{1D}';
 pub const MAX_PATTERN: usize = 1024;
 
 /// The steps the backtracking engine (expressions with look-around or back-references) may take
-/// for one search before it gives up with [`RegexError::TooComplex`].
+/// for one search before it gives up with [`RegexError::TooComplex`]. One search finds one match,
+/// so a call that finds many may take this many steps for each.
 pub const BACKTRACK_LIMIT: usize = 1_000_000;
 
 /// The most instructions the backtracking engine's program may hold. Without subroutine calls
@@ -120,7 +121,7 @@ pub enum RegexError {
     /// match something else).
     Recursion,
     /// The expression backtracks too much on this text (look-around and back-references use a
-    /// backtracking engine, stopped after [`BACKTRACK_LIMIT`] steps).
+    /// backtracking engine, stopped after [`BACKTRACK_LIMIT`] steps in the search for one match).
     TooComplex,
     /// A flag group (`(?i)`) the engine does not read.
     BadFlag,
@@ -338,7 +339,8 @@ impl FindPattern {
     }
 
     /// [`find_all`](Self::find_all), or [`RegexError::TooComplex`] when the backtracking engine
-    /// gave up before the end of `text` (its matches would be incomplete).
+    /// gave up before the end of `text` (its matches would be incomplete). The step limit,
+    /// [`BACKTRACK_LIMIT`], holds for each match's search, not for the whole call.
     pub fn try_find_all(&self, text: &str, limit: usize) -> Result<Vec<Range<usize>>, FindError> {
         match self.find_until(text, limit) {
             (_, Some(error)) => Err(error),
