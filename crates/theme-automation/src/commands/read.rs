@@ -1,10 +1,11 @@
 //! Commands that only read.
 
 use craft_theme::code::{self, SourceKind};
+use craft_theme::edit::Scope;
 use craft_theme::edit::{Key, Seed, base_diff, read};
 use craft_theme::format::keys::{CONTRAST_INTENT, KNOB, SHAPE_FIELDS, VARIANTS, WELLS, spelling};
-use craft_theme::report::{contrast_report, issue_groups};
-use craft_theme::{ColorToken, SUITE_DEFAULT, ThemeDef, ThemeId, builtins, format, where_it_shows};
+use craft_theme::report::issue_groups;
+use craft_theme::{AppId, ColorToken, Contrast, SUITE_DEFAULT, ThemeDef, ThemeId, builtins, format, where_it_shows};
 use serde_json::{Map, Value, json};
 
 use super::{text, theme_or_shown};
@@ -22,21 +23,33 @@ pub(super) fn format_describe(_host: &mut dyn Host, _params: &Map<String, Value>
 /// the suite's default theme, the backgrounds it is measured on), the source codes, the op spellings and the rules.
 pub fn describe() -> Value {
     let default = ThemeId::parse(SUITE_DEFAULT).ok().and_then(|id| builtins().iter().find(|theme| theme.id == id)).or(builtins().first());
-    let explained =
-        default.map(|theme| explained_modes(theme, &craft_theme::edit::Scope::new(None, craft_theme::Contrast::Standard))).unwrap_or_default();
+    let explained_in = |contrast| default.map(|theme| explained_modes(theme, &craft_theme::edit::Scope::new(None, contrast))).unwrap_or_default();
+    let standard = explained_in(Contrast::Standard);
+    let high = explained_in(Contrast::High);
     let roles: Vec<Value> = ColorToken::ALL
         .iter()
         .map(|&role| {
             let mut rule = Map::new();
             let mut on = Vec::new();
-            for (mode, explained) in &explained {
+            for (mode, explained) in &standard {
                 if let Some(origin) = explained.color(role) {
                     rule.insert(code::mode_code(*mode).to_owned(), json!(code::derived_code(origin)));
                 }
                 for pair in explained.pairs.iter().filter(|pair| pair.pair.fg == role) {
-                    let bg = json!({ "bg": pair.pair.bg.path(), "minimum": pair.pair.minimum });
-                    if !on.contains(&bg) {
-                        on.push(bg);
+                    let bg = pair.pair.bg.path();
+                    // One row per background over the modes and both contrasts: the strictest minimum of each, 0 where
+                    // the pair is not enforced (a control edge is checked in high contrast only).
+                    let minimum = |modes: &[(craft_theme::Mode, craft_theme::Explained)]| {
+                        modes
+                            .iter()
+                            .flat_map(|(_, explained)| explained.pairs.iter())
+                            .filter(|other| other.pair.fg == role && other.pair.bg.path() == bg)
+                            .map(|other| other.pair.minimum)
+                            .fold(0.0, f64::max)
+                    };
+                    let row = json!({ "bg": bg, "minimum": minimum(&standard), "high": minimum(&high) });
+                    if !on.iter().any(|seen: &Value| seen["bg"] == row["bg"]) {
+                        on.push(row);
                     }
                 }
             }
@@ -213,20 +226,41 @@ pub(super) fn theme_contrast(host: &mut dyn Host, params: &Map<String, Value>) -
     let id = theme_or_shown(host, params)?;
     let scope = scope_of(&Value::Object(params.clone()))?;
     let loaded = host.load(&id)?;
-    let explained = explained_modes(loaded.theme(), &scope);
-    let groups: Vec<Value> = issue_groups(&borrowed(&explained))
-        .iter()
-        .map(|group| {
-            let modes: Vec<&str> = group.checks.iter().map(|(mode, _)| code::mode_code(*mode)).collect();
-            json!({ "fg": group.fg.path(), "bg": group.bg.path(), "ratio": round(group.ratio()), "minimum": group.minimum(), "modes": modes })
-        })
-        .collect();
     Ok(json!({
         "theme": id.as_str(),
         "app": scope.app.as_ref().map(|app| app.as_str().to_owned()),
         "contrast": contrast_code(scope.contrast),
-        "issues": groups,
+        "issues": issue_rows(loaded.theme(), scope.app.as_ref(), &[scope.contrast]),
     }))
+}
+
+/// The failing pairs of `theme` as `[{app, contrast, fg, bg, ratio, minimum, modes}]`, each pair once over its modes
+/// (density does not change colour). For `app` only, else for the theme itself (`app` null) and then each app section;
+/// for each of `contrasts`. `theme.contrast` and `theme.check` both answer in this shape.
+pub(super) fn issue_rows(theme: &ThemeDef, app: Option<&AppId>, contrasts: &[Contrast]) -> Vec<Value> {
+    let apps: Vec<Option<AppId>> = match app {
+        Some(app) => vec![Some(app.clone())],
+        None => std::iter::once(None).chain(theme.apps.keys().cloned().map(Some)).collect(),
+    };
+    let mut rows = Vec::new();
+    for app in &apps {
+        for &contrast in contrasts {
+            let explained = explained_modes(theme, &Scope::new(app.clone(), contrast));
+            for group in issue_groups(&borrowed(&explained)) {
+                let modes: Vec<&str> = group.checks.iter().map(|(mode, _)| code::mode_code(*mode)).collect();
+                rows.push(json!({
+                    "app": app.as_ref().map(|app| app.as_str().to_owned()),
+                    "contrast": contrast_code(contrast),
+                    "fg": group.fg.path(),
+                    "bg": group.bg.path(),
+                    "ratio": round(group.ratio()),
+                    "minimum": group.minimum(),
+                    "modes": modes,
+                }));
+            }
+        }
+    }
+    rows
 }
 
 /// `theme.changes`.
@@ -253,25 +287,15 @@ pub(super) fn theme_check(host: &mut dyn Host, params: &Map<String, Value>) -> R
     Ok(report)
 }
 
-/// A theme file's errors, or its contrast warnings in every appearance it has, for the theme and each of its apps:
-/// `{errors: [{path, message}], warnings: [{appearance, fg, bg, ratio, minimum}]}`.
+/// A theme file's errors, or its failing contrast pairs for the theme and each of its apps in both contrasts, in the
+/// shape of `theme.contrast`'s `issues`: `{errors: [{path, message}], warnings: [{app, contrast, fg, bg, ratio, minimum,
+/// modes}]}`.
 pub fn check_bytes(bytes: &[u8]) -> Value {
     match format::parse_shared(bytes) {
         Err(errors) => {
             let errors: Vec<Value> = errors.0.iter().map(|e| json!({ "path": e.path_string(), "message": e.message() })).collect();
             json!({ "errors": errors, "warnings": [] })
         }
-        Ok(file) => {
-            let warnings: Vec<Value> = contrast_report(&file.theme)
-                .iter()
-                .flat_map(|entry| {
-                    let appearance = entry.label();
-                    entry.warnings.iter().map(move |w| {
-                        json!({ "appearance": appearance, "fg": w.fg.path(), "bg": w.bg.path(), "ratio": round(w.ratio), "minimum": w.minimum })
-                    })
-                })
-                .collect();
-            json!({ "errors": [], "warnings": warnings })
-        }
+        Ok(file) => json!({ "errors": [], "warnings": issue_rows(&file.theme, None, &[Contrast::Standard, Contrast::High]) }),
     }
 }

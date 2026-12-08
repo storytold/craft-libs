@@ -141,6 +141,12 @@ fn rule_role(source: ColorSource) -> Option<ColorToken> {
 /// The code of the value `origin`'s rule gives, whatever pin the role holds: the step it takes, the role it reads, or its
 /// fixed colour.
 pub fn derived_code(origin: &ColorOrigin) -> String {
+    // A mix is not its `from` step: `accent-10→11 40%` is 40% of the way from step 10 to step 11.
+    if let ColorSource::AccentMix { from, to, t } | ColorSource::StatusMix { from, to, t, .. } = origin.source
+        && let Some((seed, _)) = rule_step(origin.source)
+    {
+        return format!("{}→{to} {}%", step_code(seed, from), (t * 100.0).round());
+    }
     if let Some((seed, n)) = rule_step(origin.source) {
         step_code(seed, n)
     } else if let Some(role) = rule_role(origin.source) {

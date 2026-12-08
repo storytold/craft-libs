@@ -15,7 +15,7 @@ use crate::plan::Planned;
 /// Which files `library.import` and `theme.exportTheme` may use.
 #[derive(Clone, Debug)]
 pub enum Files {
-    /// Any path the user names: the CLI's `run`.
+    /// Any path the user names: the CLI's `run`; a relative path resolves against the working directory.
     Trusted,
     /// Paths inside the automation roots only (an MCP session). A relative path is taken against each root of its
     /// kind in turn; with no root of a kind, that kind of access is refused.
@@ -26,7 +26,15 @@ impl Files {
     /// `path` resolved for `access` as the policy allows: `outside-roots` when it may not be used.
     pub fn resolve(&self, path: &Path, access: Access) -> Result<PathBuf, CommandError> {
         let roots = match self {
-            Files::Trusted => return Ok(path.to_path_buf()),
+            // A relative path is the process working directory's, and results show it absolute.
+            Files::Trusted => {
+                return if path.is_absolute() {
+                    Ok(path.to_path_buf())
+                } else {
+                    let cwd = std::env::current_dir().map_err(|e| CommandError::invalid(format!("io: {e}")))?;
+                    Ok(cwd.join(path))
+                };
+            }
             Files::Confined(roots) => roots,
         };
         let candidate = if path.is_absolute() {

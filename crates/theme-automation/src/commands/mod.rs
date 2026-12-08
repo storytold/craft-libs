@@ -42,7 +42,8 @@ type Run = fn(&mut dyn Host, &Map<String, Value>) -> Result<Value, CommandError>
 /// One command.
 #[derive(Clone, Copy)]
 pub struct CommandSpec {
-    /// `<prefix>.<lowerCamel>`; ids the theme editor's menus have are the same ids.
+    /// `<prefix>.<lowerCamel>`. The editor's GUI command ids are snake_case (`theme.export_theme`), so the same action has
+    /// two spellings; only `theme.new` is spelled alike.
     pub id: &'static str,
     /// The command in a few words.
     pub title: &'static str,
@@ -93,7 +94,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         id: "theme.explain",
         title: "Each role's value, source and pairs; each seed's colour and overrides",
         effect: Effect::Read,
-        params: "{theme?, app?, contrast?: standard|high, role?: path prefix}",
+        params: "{theme?, app?, contrast?: standard|high (default standard), role?: path prefix}. theme defaults to the theme the window shows (required headless); app defaults to the theme itself",
         keys: &["theme", "app", "contrast", "role"],
         run: read::theme_explain,
     },
@@ -101,7 +102,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         id: "theme.contrast",
         title: "Failing contrast pairs",
         effect: Effect::Read,
-        params: "{theme?, app?, contrast?: standard|high}",
+        params: "{theme?, app?, contrast?: standard|high (default standard)}. theme defaults to the theme the window shows (required headless). Without app: the theme itself and every app section, each issue carrying its app (null = the theme); with app: that app only. issues: [{app, contrast, fg, bg, ratio, minimum, modes}], each pair once over its modes",
         keys: &["theme", "app", "contrast"],
         run: read::theme_contrast,
     },
@@ -117,7 +118,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         id: "theme.check",
         title: "File errors and contrast warnings",
         effect: Effect::Read,
-        params: "{theme?}",
+        params: "{theme?}. theme defaults to the theme the window shows (required headless). warnings: the failing pairs of the theme and every app in both contrasts, in theme.contrast's issue shape, each pair once",
         keys: &["theme"],
         run: read::theme_check,
     },
@@ -133,7 +134,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         id: "theme.edit",
         title: "Edit a library theme: ops as one change, one save",
         effect: Effect::Library,
-        params: "{theme, ops: [{seed, color, mode?} | {seed, clear: \"overrides\", mode?} | {role, source: step|role|#hex|follow, mode?, app?, contrast?} | {shape, value, app?} | {name|author|description|variants|contrastIntent|iconPack|appIcons} | {removeApp} | {revert: \"base\", keys?}]}",
+        params: "{theme?, ops: [{seed, color, mode?} | {seed, clear: \"overrides\", mode?} | {role, source: step|role|#hex|follow, mode?, app?, contrast?} | {app, controls: same|distinct} | {shape, value, app?} | {name|author|description|variants|contrastIntent|iconPack|appIcons} | {removeApp} | {revert: \"base\", keys?}]}. theme defaults to the theme the window shows (required headless). Without mode a seed or role op applies to both modes; contrast defaults to standard. A step source (accent-10) is stored as the step's hex colour, because the format has no link to a seed step: the role stops following its seed, and the result lists each such role in `converted: [{role, mode, from, to}]`. A role source (surface.panel) is stored as a link and follows. controls: same|distinct sets how an app's controls take their fill from the theme's",
         keys: &["theme", "ops"],
         run: library::theme_edit,
     },
@@ -141,15 +142,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         id: "theme.fixContrast",
         title: "Contrast fixes; apply writes them",
         effect: Effect::Library,
-        params: "{theme, app?, contrast?: standard|high, apply?: bool}",
-        keys: &["theme", "app", "contrast", "apply"],
+        params: "{theme?, app?, contrast?: standard|high (default standard), apply?: bool (default false: dry run), includeBreaks?: bool (default false)}. Each fix moves one foreground role to the nearest colour that passes every pair it fails. fixes: the failing pairs it makes pass; left: the failing pairs it leaves failing; breaks: passing pairs it makes fail. A fix with breaks > 0 is not used (and not written by apply) unless includeBreaks is true; `use` says which fixes are. The dry run and apply both report fixes, failing {before, after} and nowFailing (the pairs that fail after the used fixes)",
+        keys: &["theme", "app", "contrast", "apply", "includeBreaks"],
         run: library::theme_fix_contrast,
     },
     CommandSpec {
         id: "theme.exportTheme",
         title: "Theme to a file",
         effect: Effect::Path,
-        params: "{theme, path, replace?: bool}",
+        params: "{theme?, path, replace?: bool (default false)}. A relative path resolves against the process working directory in `run`, against the window's agent folder (session.info) on the window route, and against the write root over headless MCP; the result shows the absolute path",
         keys: &["theme", "path", "replace"],
         run: path::theme_export,
     },
@@ -157,7 +158,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         id: "library.import",
         title: "Theme file into the library",
         effect: Effect::Path,
-        params: "{path, asCopy?: bool (default true)}",
+        params: "{path, asCopy?: bool (default true)}. A relative path resolves as theme.exportTheme's does (read roots over headless MCP)",
         keys: &["path", "asCopy"],
         run: path::library_import,
     },
@@ -200,7 +201,7 @@ pub fn run(host: &mut dyn Host, id: &str, params: &Value) -> Result<Value, Comma
     let spec = find(id).ok_or_else(|| CommandError::new(Code::NotFound).detail(id.to_owned()))?;
     let params = params_object(params)?;
     if let Some(key) = params.keys().find(|key| !spec.keys.contains(&key.as_str())) {
-        return Err(CommandError::invalid(key.clone()));
+        return Err(CommandError::invalid(key.clone()).valid(spec.keys));
     }
     (spec.run)(host, &params)
 }
@@ -252,5 +253,5 @@ fn theme_id(params: &Map<String, Value>, key: &str) -> Result<Option<ThemeId>, C
 
 /// The `theme` param, else the theme the window shows; headless, the param is required.
 fn theme_or_shown(host: &dyn Host, params: &Map<String, Value>) -> Result<ThemeId, CommandError> {
-    theme_id(params, "theme")?.or_else(|| host.shown()).ok_or_else(|| CommandError::invalid("theme"))
+    theme_id(params, "theme")?.or_else(|| host.shown()).ok_or_else(|| CommandError::invalid("theme").next("library.list"))
 }

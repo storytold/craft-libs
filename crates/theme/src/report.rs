@@ -183,6 +183,20 @@ pub struct Fix {
     pub breaks: usize,
 }
 
+impl Fix {
+    /// Whether the fix breaks no pair that passes now. The editor's dialog starts with the rest unchecked, and
+    /// `theme.fixContrast` skips them unless asked.
+    pub fn is_safe(&self) -> bool {
+        self.breaks == 0
+    }
+}
+
+/// The fixes that are written by default: those that break no passing pair, or all of them with `include_breaks`.
+/// The editor and `theme.fixContrast` both choose with this one function.
+pub fn default_fixes(fixes: &[Fix], include_breaks: bool) -> Vec<Fix> {
+    fixes.iter().filter(|fix| include_breaks || fix.is_safe()).cloned().collect()
+}
+
 /// One proposal per foreground of `groups`: in each of the explained `modes` the foreground fails in, the nearest colour
 /// that meets every minimum it fails there. `fixes` counts the foreground's failing pairs; `left` and `breaks` are 0
 /// until [`counted_fixes`] counts them.

@@ -83,6 +83,8 @@ pub enum View {
     Contrast,
     /// The changes since the base theme.
     Changes,
+    /// The file's errors and the failing pairs of the theme and every app, in both contrasts.
+    Check,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -97,6 +99,13 @@ struct InspectParams {
     /// Contrast level of the `explain` and `contrast` views (default `standard`); the other views ignore it.
     #[serde(default)]
     contrast: Option<ContrastChoice>,
+    /// App id for the `explain` and `contrast` views. `explain` defaults to the theme itself; `contrast` to the theme
+    /// and every app section.
+    #[serde(default)]
+    app: Option<String>,
+    /// Role path prefix for the `explain` view (default every role).
+    #[serde(default)]
+    role: Option<String>,
 }
 
 /// The contrast levels, as `contrast_code` spells them.
@@ -413,7 +422,7 @@ impl ThemecraftMcp {
     }
 
     #[tool(
-        description = "Show a theme: view `explain` (default; every role's value, source and pairs, every seed's colour and overrides), `contrast` (failing pairs), `changes` (since its base theme) or `file` (the file as written)."
+        description = "Show a theme: view `explain` (default; every role's value, source and pairs, every seed's colour and overrides), `contrast` (failing pairs), `changes` (since its base theme), `check` (file errors and every failing pair, same shape as `contrast`) or `file` (the file as written). `app` and `role` apply to `explain` and `contrast` as in theme.explain."
     )]
     async fn theme_inspect(&self, Parameters(p): Parameters<InspectParams>) -> Result<CallToolResult, McpError> {
         let command = match p.view {
@@ -421,10 +430,17 @@ impl ThemecraftMcp {
             View::Explain => "theme.explain",
             View::Contrast => "theme.contrast",
             View::Changes => "theme.changes",
+            View::Check => "theme.check",
         };
         let mut params = json!({ "theme": p.theme });
         if let Some(contrast) = p.contrast.filter(|_| matches!(p.view, View::Explain | View::Contrast)) {
             params["contrast"] = json!(contrast.code());
+        }
+        if let Some(app) = p.app.filter(|_| matches!(p.view, View::Explain | View::Contrast)) {
+            params["app"] = json!(app);
+        }
+        if let Some(role) = p.role.filter(|_| matches!(p.view, View::Explain)) {
+            params["role"] = json!(role);
         }
         self.run_command(command.into(), params, false).await
     }
