@@ -52,7 +52,9 @@ raw-window-handle = "0.6"
 winit = { version = "0.30", default-features = false, optional = true }
 
 # `AppSpec::new` installs `craft_window::system::SystemWindows`, which reads AppKit without craft-window's egui layer.
+# `install_dock_reopen` registers the Dock icon's reopen event through craft-appkit.
 [target.'cfg(target_os = "macos")'.dependencies]
+craft-appkit = { workspace = true }
 craft-window = { workspace = true, features = ["appkit"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))'.dependencies]

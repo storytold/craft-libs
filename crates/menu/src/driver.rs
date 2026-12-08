@@ -65,6 +65,9 @@ pub struct Gate {
     pub recording_shortcut: bool,
     /// A text field has the keys.
     pub text_editing: bool,
+    /// No window is open (an app that keeps running with none, on macOS): a key equivalent has no window to go to,
+    /// so it runs as a click.
+    pub no_window: bool,
 }
 
 impl Gate {
@@ -83,6 +86,12 @@ impl Gate {
     /// A text field has the keys.
     pub fn text_editing(mut self, on: bool) -> Gate {
         self.text_editing = on;
+        self
+    }
+
+    /// No window is open.
+    pub fn no_window(mut self, on: bool) -> Gate {
+        self.no_window = on;
         self
     }
 
@@ -582,7 +591,7 @@ impl NativeMenu {
 /// recorder.
 pub(crate) fn chosen_event(command: &CommandRef, chord: Option<&Chord>, layout_shortcut: bool, held: Option<Mods>, gate: Gate) -> Event {
     let recording = gate.recording_shortcut;
-    let runs_as_click = !recording && (layout_shortcut || matches!(Builtin::of(command), Some(Builtin::Minimize | Builtin::Quit)));
+    let runs_as_click = !recording && (gate.no_window || layout_shortcut || matches!(Builtin::of(command), Some(Builtin::Minimize | Builtin::Quit)));
     let Some(held) = held else {
         return match chord {
             Some(c) if !recording && gate.text_editing && text_editing_key(c) => Event::Tap(*c),
