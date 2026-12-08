@@ -1817,8 +1817,8 @@ mod tests {
                     "angles ({ax}, {ay}, {az}), parallel {parallel}: {} faces",
                     b.subpaths.len()
                 );
-                if (ax, ay, az, parallel) == (30.0, 35.0, 0.0, true) {
-                    assert_eq!(b.subpaths.len(), 3, "a parallel box turned (30, 35, 0) shows three faces");
+                if parallel && (ay == 35.0 || ay == 105.0) && (ax, az) == (30.0, 0.0) {
+                    assert_eq!(b.subpaths.len(), 3, "a parallel box turned ({ax}, {ay}, {az}) shows three faces");
                 }
                 let faces: f64 = b.subpaths.iter().map(|s| s.signed_area()).sum();
                 let outline = hull_area(b.subpaths.iter().flat_map(|s| s.anchors.iter().map(|a| a.p)).collect());
