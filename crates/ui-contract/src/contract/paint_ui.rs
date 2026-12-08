@@ -219,8 +219,14 @@ impl PaintUi<'_> {
                 let fits = width + label::label_gap(&env) + least <= rect.width();
                 match column {
                     Column::After(_) => {
-                        // The label at its own width against the child, past the lead and the column's free room.
-                        let skip = (if fits { width } else { lead + own } - own).max(0.0);
+                        // The label at its own width against the child, past the lead and the column's free room. A
+                        // hidden label draws nothing and, in its field group, reads no column: the child skips the
+                        // column and the gap itself.
+                        let skip = if side.kind == label::LabelKind::Hidden {
+                            if fits { width + label::label_gap(&env) } else { lead }
+                        } else {
+                            (if fits { width } else { lead + own } - own).max(0.0)
+                        };
                         let mut row = rect;
                         if env.direction.is_rtl() {
                             row.max.x -= skip;

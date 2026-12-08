@@ -2,9 +2,10 @@
 //! target dropping the typed value, and captions beside the fields joining the label column of the group around.
 
 use craft_behavior::{EditEvent, Mixed};
-use craft_ui::contract::{Bind, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, CaptionColumn, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use craft_ui::text::{LinkMode, LinkedFields, LinkedLayout};
@@ -271,6 +272,34 @@ fn a_caption_too_wide_for_its_cell_keeps_its_own_width_beside_the_field() {
     assert!(field.min.x >= caption.max.x, "the field sits after its caption: {field:?} {caption:?}");
     assert!(field.min.y < caption.max.y && caption.min.y < field.max.y, "the caption and the field share a line: {caption:?} {field:?}");
     assert!(field.height() >= caption.height(), "the field keeps its height: {field:?}");
+}
+
+/// An inline form whose captions share a column draws a colon after each caption as a form does: the gutter layout
+/// measures the caption with it, so the first field still starts at the group's control edge.
+#[trial]
+fn an_inline_forms_shared_column_counts_the_captions_colon_in_the_gutter_layout() {
+    let mut fixture = Fixture::new(|ui| {
+        with_env(
+            ui,
+            |scope| scope.values.set(CaptionColumn::SHARED),
+            |ui| {
+                FieldGroup::new("Canvas").labels(LabelScheme::Inline).show(ui, |ui, _| {
+                    LinkedFields::new("Size", Bind::given(same(20.0, 10.0)), Bind::given(true))
+                        .captions(["Width", "Height"])
+                        .layout(LinkedLayout::Gutter)
+                        .sizing(Sizing::FillWidth)
+                        .show(ui);
+                    Field::new("X").show(ui, |ui, _| {
+                        NumberField::new("X", Bind::given(Some(1.0))).show(ui);
+                    });
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let edge = fixture.by_label("X").expect("the X field").rect.min.x;
+    let first = fixture.by_label("Width").expect("the Width field").rect;
+    assert!((first.min.x - edge).abs() <= 0.5, "the first field starts at the group's control edge: {first:?} {edge}");
 }
 
 fn numbers(parts: Parts) -> [f64; 2] {

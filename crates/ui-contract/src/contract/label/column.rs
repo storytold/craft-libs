@@ -1,10 +1,9 @@
 //! The label column a composite's caption joins (`PaintUi::labelled_in_column`), as the composite's measure reads it.
 
-use super::leaf::{LabelLeaf, colon_of};
+use super::leaf::{LabelLeaf, colon};
 use super::props::{CaptionColumn, FieldLayout, LabelKind, LabelScheme, SideLabel};
 use crate::contract::cx::Under;
 use crate::runtime::env::{Env, Label};
-use crate::runtime::words::CommonWords;
 use egui::{Id, Ui};
 
 /// The width of the label column `text` with `side` takes beside its control with `lead` points kept free before it,
@@ -15,20 +14,11 @@ use egui::{Id, Ui};
 pub(crate) fn caption_column(ui: &Ui, env: &Env, id: Id, text: &Label, side: &SideLabel, under: &Under, lead: f32) -> (f32, f32) {
     let mut leaf = LabelLeaf::new(side.kind.shown(text).clone(), 0.0);
     leaf.named = !side.content_only(false);
+    // The colon the label step draws after the caption (`leaf::colon`), so the width measured is the width placed.
+    leaf.colon = colon(env, side, text).filter(|_| leaf.named);
     match &side.kind {
         LabelKind::Glyph(glyph) => leaf.glyph = Some(glyph.resolved(env.view())),
-        kind => {
-            // A form's text caption draws a colon after its name, unless the name ends in one (`leaf::colon`).
-            let form = env.values.get::<LabelScheme>() == LabelScheme::Form && side.layout == FieldLayout::Beside;
-            let name = env.view().resolve(kind.shown(text));
-            if form
-                && leaf.named
-                && matches!(kind, LabelKind::Text | LabelKind::Short(_))
-                && !name.as_str().is_empty()
-                && !name.as_str().ends_with([':', '\u{ff1a}'])
-            {
-                leaf.colon = Some(colon_of(&env.words::<CommonWords>()));
-            }
+        _ => {
             leaf.icon = side.icon.clone();
             leaf.detail = side.detail.as_ref().map(|detail| env.view().resolve(detail));
         }

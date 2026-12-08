@@ -267,7 +267,7 @@ pub(crate) fn control_after(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Plac
     leaf.after = input.side.layout == FieldLayout::After;
     leaf.trailing = input.trailing;
     leaf.named = !input.side.content_only(content);
-    leaf.colon = colon(env, input).filter(|_| leaf.named);
+    leaf.colon = colon(env, input.side, input.text).filter(|_| leaf.named);
     match &input.side.kind {
         LabelKind::Glyph(glyph) => leaf.glyph = Some(glyph.resolved(env.view())),
         _ => {
