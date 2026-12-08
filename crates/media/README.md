@@ -841,6 +841,8 @@ let streams = [
     Stream::new(Codec::Lpcm(LpcmFormat { sample_rate: 48_000, channels: 2, bits: 16 }), 0), // 0xA0
 ];
 let mut ps = Muxer::new(Vec::new(), Config::default(), &streams)?;
+// one coded MPEG-2 picture, from its first start code (here an I picture with its sequence header)
+let picture = std::fs::read("first-picture.m2v")?;
 ps.write_frame(0, &Frame { data: &picture, pts: 48_600, dts: Some(45_000), pack_before: None })?;
 let bytes = ps.finish()?;
 ```
@@ -871,7 +873,11 @@ let bytes = ps.finish()?;
   P-STD buffer bound for every stream id. `Config::bounds` gives the list instead: one bound for
   all video (0xB9) or all MPEG audio (0xB8), and stream ids that caller packs carry (0xBF).
 - **PES headers**: the PTS (and the DTS when it differs) of the first access unit that starts in
-  the packet; for a picture, the packet that holds its picture start code. The P-STD buffer size
+  the packet; for a picture, the packet that holds the first byte of its picture start code
+  (§2.4.3.7). An audio frame starts a packet of its own, with its PTS, unless it follows the
+  frames before it in the packet without a gap: its PTS is theirs plus their durations, read from
+  the MPEG audio, AC-3 and DTS frame headers (LPCM frames are 1/600 s), since a decoder derives
+  the times of frames without a PTS that way (§2.5.2.3). The P-STD buffer size
   is in the first packet of every stream id (§2.7.7), and again in the first packet after each
   caller pack. data_alignment_indicator is set when a packet of video or MPEG audio starts with
   an access unit.
@@ -879,8 +885,10 @@ let bytes = ps.finish()?;
   navigation pack that starts a DVD-Video VOBU): the writer writes its pack header (and the
   system header when asked) and the caller's packets, right before the frame's first pack, and
   the frame starts a new PES packet, so the stream's previous packet ends with the frame before.
-  Its packets must be whole, use stream ids that `Config::bounds` lists (or 0xBC, 0xBE, 0xFF) and
-  not the writer's own, and fill the room `Muxer::caller_pack_room` gives with fixed-size packs.
+  Its packets must be whole, use the stream ids 0xBC, 0xBE (padding, all bytes 0xFF) and 0xFF,
+  or 0xBF and 0xF0 to 0xFE when `Config::bounds` lists them, never private stream 1 or an audio
+  or video stream id (the writer keeps those buffers, audio_bound and video_bound for its own
+  streams), and fill the room `Muxer::caller_pack_room` gives with fixed-size packs.
   With `Config::record_packs`, `Muxer::take_packs` and `Muxer::finish_with_packs` return a
   `PackInfo` per pack (offset, size, SCR, and the stream and frames it holds), so the caller can
   fill in addresses afterwards. The navigation data itself (PCI, DSI) is not written.
@@ -896,23 +904,32 @@ twice `max_delay`), and chooses each pack from a model of the decoder of H.222.0
 enter the decoder at the mux rate from each pack's SCR (equation 2-21), the PES payload of each
 stream id goes to its buffer of `Stream::buffer_size` bytes (the private stream 1 sub-streams
 share one), and an access unit leaves its buffer at its DTS. Of the packets that can be sent
-next, the one whose first access unit decodes first goes. Every pack written guarantees:
+next, the one whose first access unit decodes first goes, unless the packet that can start first
+fits before it and leaves in time every packet that decodes before its own. Every pack written
+guarantees:
 
 - packs do not overlap: each SCR is at least the previous one plus the time the previous pack
-  takes at the mux rate, and at most 0.7 s after it (§2.7.1); padding packs fill longer gaps;
+  takes at the mux rate, and at most 0.7 s after it (§2.7.1); padding packs fill longer gaps, the
+  last one ending when the next pack is to start, and a caller pack goes early enough for the
+  packet after it;
 - every access unit is in its buffer by its DTS, and none of its bytes arrives more than
-  `max_delay` (at most one second, §2.5.2.3) before it;
+  `max_delay` (at most one second, §2.5.2.3) before it, each byte timed where it lies in its
+  pack (equation 2-21), so padding after a packet does not count;
 - no buffer holds more than its size, counting each packet's bytes from its SCR and the access
   units decoded by then; a sub-stream header leaves with the last access unit of its packet;
 - the coded PTSs of an audio stream are at most 0.7 s apart (§2.7.4) when its frames are; every
   picture and sub-picture unit has its own.
 
 A packet carries at most half of its stream's buffer, so the next one finds room while it is
-decoded. When the model cannot be met (a mux rate too low for the streams, a buffer too small
-for a burst), `write_frame` or `finish` returns `Error::Late` with the stream and the DTS, and
-writes nothing of that pack. The model covers the writer's own streams; the packets of caller
-packs only take their time at the mux rate. Whether the elementary streams fit their decoders
-(the VBV of MPEG video) is the encoder's to ensure.
+decoded, unless only a packet of its first access unit alone, whole if the pack and buffer allow,
+gets that unit in by its DTS. The packs are chosen one at a time: when the writer cannot meet the
+model (a mux rate too low for the streams, a buffer too small for a burst), `write_frame` or
+`finish` returns `Error::Late` with the stream and the DTS, and writes nothing of that pack; at
+the very limit of the rate that can happen although another order of packs would fit. The model
+covers the writer's own streams; the packets of caller packs only take their time at the mux
+rate. Whether the elementary streams fit their decoders (the VBV of MPEG video) is the encoder's
+to ensure. After an `Error::Io` the output may end inside a pack, so every later call returns
+`Error::OutputFailed` and writes nothing.
 
 Frames are checked before they are taken: codec sync words and sizes, a size that fits the
 stream's buffer (`Error::FrameTooLarge`), timestamps from 0 to `MAX_TIMESTAMP` (2^48; written
@@ -932,7 +949,9 @@ as a resync (#4674).
 Specifications: ITU-T H.222.0 | ISO/IEC 13818-1 (2000, second edition) §2.4.3.6-2.4.3.7 (PES
 packets, P-STD_buffer_size, stuffing), §2.5.2 (P-STD), §2.5.3 (pack header, system header, end
 code), §2.7.1, §2.7.4, §2.7.5, §2.7.7, §2.7.8 and §2.7.9; ITU-T H.262 (2000) Tables 8-13 and
-8-14 for the default video buffer. DVD-Video conventions from public descriptions: the
+8-14 for the default video buffer; for audio frame durations, ISO/IEC 11172-3 §2.4.2.3 and
+ISO/IEC 13818-3 (MPEG audio), ATSC A/52 §5.3-5.4 (AC-3 fscod and bsid) and ETSI TS 102 114
+§5.3.1 (DTS core NBLKS and SFREQ). DVD-Video conventions from public descriptions: the
 sub-stream ids of private stream 1, the audio sub-stream header (frame count, first access unit
 pointer) and the LPCM header (MPUCoder's "DVD-Video Information" pages and the DVD-Video
 information pages of dvd.sourceforge.net), 2048-byte packs, and the 53 220-byte sub-picture
@@ -944,9 +963,12 @@ and PES header against the syntax with an independent reader (`tests/mpegts_mux/
 replays the decoder model from the written bytes: SCRs against the mux rate and 0.7 s, each
 access unit in by its DTS and not before `max_delay`, each buffer within its size. It checks the
 sub-stream headers' frame counts, pointers and LPCM fields, caller packs before each GOP with
-the pack records, a rate too low (`Error::Late`), padding packs over gaps, refused settings,
-frames and caller packs, damaged caller packs (`hostile::hammer`), and random programs, rates,
-pack sizes and timelines (proptest). `tests/oracle_mpegts_ps_mux.rs` writes ffmpeg-made MPEG-2
+the pack records, a rate too low (`Error::Late`), programs that only just fit a low rate (padding
+after a packet, a packet that goes first, a frame over half its buffer, two frames in one pack,
+padding over a gap, a caller pack before its frame), an audio frame after a gap, padding packs
+over gaps, refused settings, frames and caller packs, damaged caller packs (`hostile::hammer`,
+with the output of those taken read back), no output after a failed write, and random programs,
+rates, pack sizes and timelines (proptest). `tests/oracle_mpegts_ps_mux.rs` writes ffmpeg-made MPEG-2
 video, AC-3 and MP2 with LPCM: ffprobe reads every stream, every picture's PTS and DTS and every
 audio frame's PTS and size, and ffmpeg decodes the file, also with navigation-style caller packs,
 without an error and the LPCM to the samples written.

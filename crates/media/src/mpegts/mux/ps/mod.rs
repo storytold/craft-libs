@@ -19,21 +19,26 @@
 //! chooses each pack with the decoder model of H.222.0 §2.5.2: bytes enter the decoder at the mux
 //! rate from each pack's SCR, the PES payload of a stream id goes to its buffer of
 //! [`Stream::buffer_size`] bytes, and an access unit leaves its buffer at its DTS. Of the packets
-//! that can be sent next, the one whose first access unit decodes first goes. Every pack written
-//! keeps these:
+//! that can be sent next, the one whose first access unit decodes first goes, unless the one that
+//! can start first fits before it and leaves the packets that decode before its own in time. Every
+//! pack written keeps these:
 //!
 //! - each SCR is at least the previous one plus the time the previous pack takes at the mux rate,
-//!   and at most 0.7 s after it (padding packs fill longer gaps);
+//!   and at most 0.7 s after it (padding packs fill longer gaps, ending when the next pack starts);
 //! - every access unit is in its buffer by its DTS, and none of its bytes arrives more than
 //!   `max_delay` (at most one second) before it;
 //! - no buffer holds more than its size, counting a packet's bytes from its SCR; a private stream
 //!   1 sub-stream header leaves the buffer with the last access unit of its packet;
-//! - every picture and sub-picture unit has its timestamps in the packet that holds its start
-//!   (for a picture, its picture start code), and the coded PTSs of an audio stream are at most
-//!   0.7 s apart when its frames are.
+//! - every picture and sub-picture unit has its timestamps in the packet where it starts (for a
+//!   picture, the packet with the first byte of its picture start code, §2.4.3.7);
+//! - an audio frame shares a packet's PTS only when it follows the frames before it without a gap
+//!   (its PTS is theirs plus their durations, from the frame headers), and the coded PTSs of an
+//!   audio stream are at most 0.7 s apart when its frames are.
 //!
-//! When the model cannot be met, [`Error::Late`] comes back and that pack is not written. The
-//! packets of caller packs only take their time at the mux rate.
+//! The packs are chosen one at a time, so when the writer cannot meet the model,
+//! [`Error::Late`] comes back and that pack is not written; at the very limit of the mux rate
+//! that can happen although another order of packs would fit. The packets of caller packs only
+//! take their time at the mux rate.
 //!
 //! The names here ([`Codec`], [`Stream`], [`Config`], [`Error`]) are this writer's own and differ
 //! from the transport stream writer's in [`super`].
@@ -120,15 +125,18 @@ pub enum Error {
     BadPack(&'static str),
     /// The writer already holds [`MAX_QUEUED_BYTES`] of frames it cannot send yet.
     QueueFull,
-    /// At the mux rate, the frame of stream `stream` with this DTS cannot reach the decoder by
-    /// its decoding time (or the frames before it fill its buffer). The pack is not written, and
-    /// the writer cannot go past it.
+    /// At the mux rate, the writer cannot get the frame of stream `stream` with this DTS to the
+    /// decoder by its decoding time (or the frames before it fill its buffer). The pack is not
+    /// written, and the writer cannot go past it.
     Late {
         /// The stream index.
         stream: usize,
         /// The frame's decoding time, 90 kHz.
         dts: i64,
     },
+    /// An earlier write to the output failed, so the output may end inside a pack: the writer
+    /// writes nothing more.
+    OutputFailed,
 }
 
 impl fmt::Display for Error {
@@ -145,6 +153,7 @@ impl fmt::Display for Error {
             Error::Late { stream, dts } => {
                 write!(f, "stream {stream}: the frame with DTS {dts} cannot reach the decoder in time at this mux rate")
             }
+            Error::OutputFailed => write!(f, "an earlier write to the output failed"),
         }
     }
 }
@@ -393,9 +402,11 @@ pub struct CallerPack<'a> {
     /// Write the system header after the pack header.
     pub system_header: bool,
     /// The packets after the pack header (and system header): whole PES-style packets, each
-    /// `00 00 01`, a stream id and a 16-bit length. Their stream ids are 0xBC, 0xBE, 0xFF, or
-    /// one listed in [`Config::bounds`] that is not one of the writer's streams (0xBF for DVD
-    /// navigation). With [`PackSize::Fixed`] they fill the pack exactly
+    /// `00 00 01`, a stream id and a 16-bit length. Their stream ids are 0xBC, 0xBE (padding,
+    /// all bytes 0xFF), 0xFF, or 0xBF or 0xF0 to 0xFE when [`Config::bounds`] lists them (0xBF
+    /// for DVD navigation): never private stream 1 or an audio or video stream id, whose
+    /// buffers and the system header's audio_bound and video_bound the writer keeps for its own
+    /// streams. With [`PackSize::Fixed`] they fill the pack exactly
     /// ([`Muxer::caller_pack_room`]).
     pub data: &'a [u8],
 }
@@ -486,6 +497,8 @@ struct Unit {
     sent: usize,
     pts: i64,
     dts: i64,
+    /// The samples of an audio frame and its sampling rate, when its header gives them.
+    duration: Option<(u32, u32)>,
     /// The caller's frame it comes from, and whether it is that frame's first unit.
     frame: u64,
     frame_start: bool,
@@ -527,6 +540,8 @@ pub struct Muxer<W: Write> {
     max_dts: Option<i64>,
     queued: usize,
     finishing: bool,
+    /// A write to the output failed.
+    failed: bool,
     stats: Stats,
     packs: Vec<PackInfo>,
 }
@@ -623,6 +638,7 @@ impl<W: Write> Muxer<W> {
             max_dts: None,
             queued: 0,
             finishing: false,
+            failed: false,
             stats: Stats::default(),
             packs: Vec::new(),
         };
@@ -696,8 +712,12 @@ impl<W: Write> Muxer<W> {
 
     /// Takes one frame of stream `index` (an index into the list given to [`Muxer::new`]) and
     /// writes the packs that can be decided. The frame is checked before it is taken; an error
-    /// from sending earlier frames ([`Error::Late`], [`Error::Io`]) can also come back here.
+    /// from sending earlier frames ([`Error::Late`], [`Error::Io`]) can also come back here. After
+    /// an [`Error::Io`], every call returns [`Error::OutputFailed`].
     pub fn write_frame(&mut self, index: usize, frame: &Frame<'_>) -> Result<()> {
+        if self.failed {
+            return Err(Error::OutputFailed);
+        }
         self.check_frame(index, frame)?;
         self.queue_frame(index, frame);
         self.pump()
@@ -712,6 +732,9 @@ impl<W: Write> Muxer<W> {
     /// [`Muxer::finish`], also returning the records of the packs written since the last
     /// [`Muxer::take_packs`] (none unless [`Config::record_packs`] is set).
     pub fn finish_with_packs(mut self) -> Result<(W, Vec<PackInfo>)> {
+        if self.failed {
+            return Err(Error::OutputFailed);
+        }
         self.finishing = true;
         self.pump()?;
         if self.streams.iter().any(|s| !s.queue.is_empty()) {
@@ -791,7 +814,8 @@ impl<W: Write> Muxer<W> {
         Ok(())
     }
 
-    /// A caller pack's packets: whole, with allowed stream ids, filling the room.
+    /// A caller pack's packets: whole, with allowed stream ids, filling the room, and padding
+    /// packets of 0xFF bytes (H.222.0 §2.4.3.7, padding_byte).
     fn check_caller_pack(&self, p: &CallerPack<'_>) -> Result<()> {
         let room = self.room(p.system_header);
         let fits = match self.pack_size {
@@ -805,10 +829,14 @@ impl<W: Write> Muxer<W> {
         while !rest.is_empty() {
             let [0, 0, 1, id, hi, lo, ..] = *rest else { return Err(Error::BadPack("a packet does not start with a start code and length")) };
             if !self.caller_ids.contains(&id) {
-                return Err(Error::BadPack("a packet's stream id is the writer's own or has no buffer bound"));
+                return Err(Error::BadPack("a packet's stream id is audio, video or private stream 1, or has no buffer bound"));
             }
             let len = PADDING_FIXED + usize::from(u16::from_be_bytes([hi, lo]));
-            rest = rest.get(len..).ok_or(Error::BadPack("a packet runs past the end of the pack"))?;
+            let payload = rest.get(PADDING_FIXED..len).ok_or(Error::BadPack("a packet runs past the end of the pack"))?;
+            if id == 0xBE && payload.iter().any(|&b| b != 0xFF) {
+                return Err(Error::BadPack("a padding packet holds bytes other than 0xFF"));
+            }
+            rest = rest.get(len..).unwrap_or_default();
         }
         Ok(())
     }
@@ -820,6 +848,7 @@ impl<W: Write> Muxer<W> {
         let held = pack_before.as_ref().map_or(0, |p| p.data.len());
         let size = st.stream.codec.lpcm_sizes().map_or(frame.data.len(), |(frame_bytes, _)| frame_bytes);
         let anchor = if st.stream.codec.is_video() { frame.data.windows(4).position(|w| w == [0, 0, 1, 0]).unwrap_or(0) } else { 0 };
+        let duration = frame_samples(st.stream.codec, frame.data);
         let mut last = dts;
         for (k, chunk) in frame.data.chunks(size).enumerate() {
             // LPCM frames are 1/600 s, 150 ticks
@@ -830,6 +859,7 @@ impl<W: Write> Muxer<W> {
                 sent: 0,
                 pts: frame.pts + step,
                 dts: last,
+                duration,
                 frame: st.frames,
                 frame_start: k == 0,
                 number: st.units,
@@ -843,6 +873,54 @@ impl<W: Write> Muxer<W> {
         self.max_dts = Some(self.max_dts.map_or(last, |m| m.max(last)));
         self.queued += frame.data.len() + held;
         self.stats.frames += 1;
+    }
+}
+
+/// The samples in an audio frame and its sampling rate, from its header: MPEG-1 and MPEG-2 audio
+/// (ISO/IEC 11172-3 §2.4.2.3, ISO/IEC 13818-3), AC-3 (ATSC A/52 §5.3.1 and §5.4.1, bsid 8 or
+/// below), DTS core (ETSI TS 102 114 §5.3.1) and LPCM (one 1/600 s frame); `None` for anything
+/// else.
+fn frame_samples(codec: Codec, data: &[u8]) -> Option<(u32, u32)> {
+    match codec {
+        Codec::MpegAudio => {
+            let (b1, b2) = (*data.get(1)?, *data.get(2)?);
+            // version: 3 is MPEG-1, 2 MPEG-2 at half the rates; 0 (MPEG-2.5) is not ISO's
+            let mpeg1 = match (b1 >> 3) & 3 {
+                3 => true,
+                2 => false,
+                _ => return None,
+            };
+            let rate = [44_100, 48_000, 32_000].get(usize::from((b2 >> 2) & 3))? >> u32::from(!mpeg1);
+            let samples = match (b1 >> 1) & 3 {
+                3 => 384,
+                1 if !mpeg1 => 576,
+                1 | 2 => 1152,
+                _ => return None,
+            };
+            Some((samples, rate))
+        }
+        Codec::Ac3 => {
+            let rate = *[48_000, 44_100, 32_000].get(usize::from(data.get(4)? >> 6))?;
+            (data.get(5)? >> 3 <= 8).then_some((1536, rate))
+        }
+        Codec::Dts => {
+            let blocks = u32::from(data.get(4)? & 1) << 6 | u32::from(data.get(5)? >> 2);
+            let rate = match (data.get(8)? >> 2) & 0x0F {
+                1 => 8_000,
+                2 => 16_000,
+                3 => 32_000,
+                6 => 11_025,
+                7 => 22_050,
+                8 => 44_100,
+                11 => 12_000,
+                12 => 24_000,
+                13 => 48_000,
+                _ => return None,
+            };
+            (blocks >= 5).then_some(((blocks + 1) * 32, rate))
+        }
+        Codec::Lpcm(f) => Some((f.sample_rate / 600, f.sample_rate)),
+        _ => None,
     }
 }
 

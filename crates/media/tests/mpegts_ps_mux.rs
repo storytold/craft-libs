@@ -51,6 +51,13 @@ fn subpicture(size: usize, seed: u8) -> Vec<u8> {
     v
 }
 
+/// An MPEG-1 audio frame of `size` bytes at 48 kHz: Layer III (24 ms), or Layer I (8 ms).
+fn mpeg_audio(layer_1: bool, size: usize, seed: u8) -> Vec<u8> {
+    let mut v = vec![0xFF, if layer_1 { 0xFF } else { 0xFB }, 0x94, 0x44];
+    fill(&mut v, size, seed);
+    v
+}
+
 /// `frames` 1/600 s frames of 16-bit stereo LPCM, big-endian.
 fn lpcm(frames: usize, seed: u8) -> Vec<u8> {
     let mut v = Vec::new();
@@ -77,13 +84,13 @@ fn dvd_items(seconds: i64) -> Vec<Item> {
     let mut items = Vec::new();
     let pictures = seconds * 25;
     for n in 0..pictures {
-        // decoding order I0 P3 B1 B2 P6 B4 B5 ...: each anchor goes before the two B pictures
-        // shown before it
+        // decoding order I0 P3 B1 B2 P6 B4 B5 P9 B7 B8 P11 B10: each anchor goes before the B
+        // pictures shown before it
         let gop = n / 12 * 12;
         let k = n % 12;
         let display = match k {
             0 => 0,
-            _ if k % 3 == 1 => k + 2,
+            _ if k % 3 == 1 => (k + 2).min(11),
             _ => k - 1,
         };
         let coding_type = if k == 0 {
@@ -484,7 +491,13 @@ fn bad_input_is_refused_and_writes_nothing() {
             },
             vec![video],
         ),
-        (Config { bounds: Some(vec![BufferBound { stream_id: 0xBE, size: 2048 }]), ..Config::default() }, vec![video]),
+        (
+            Config {
+                bounds: Some(vec![BufferBound { stream_id: 0xE0, size: 232_448 }, BufferBound { stream_id: 0xBE, size: 2048 }]),
+                ..Config::default()
+            },
+            vec![video],
+        ),
     ];
     for (cfg, streams) in bad_configs {
         assert!(Muxer::new(Vec::new(), cfg.clone(), &streams).is_err(), "{cfg:?} {streams:?}");
@@ -528,7 +541,8 @@ fn bad_input_is_refused_and_writes_nothing() {
         m.write_frame(0, &Frame { data: &behind, pts: START + 90_000 - 63_001, dts: None, pack_before: None }),
         Err(Error::Timestamp(_))
     ));
-    // caller packs: wrong size, a broken packet, the writer's own stream id, an id without a bound
+    // caller packs: wrong size, a broken packet, the writer's own stream id, an id without a bound,
+    // padding bytes other than 0xFF
     let room = m.caller_pack_room(false);
     let mut own = vec![0, 0, 1, 0xE0, ((room - 6) >> 8) as u8, (room - 6) as u8];
     own.resize(room, 0);
@@ -537,7 +551,9 @@ fn bad_input_is_refused_and_writes_nothing() {
     let mut broken = own.clone();
     broken[3] = 0xBE;
     broken[4] = 0xFF;
-    for data in [vec![0u8; room - 1], vec![0u8; room], own, unbound, broken] {
+    let mut dirty = own.clone();
+    dirty[3] = 0xBE;
+    for data in [vec![0u8; room - 1], vec![0u8; room], own, unbound, broken, dirty] {
         let pack_before = Some(CallerPack { system_header: false, data: &data });
         let r = m.write_frame(0, &Frame { data: &pic, pts: START + 97_200, dts: Some(START + 93_600), pack_before });
         assert!(matches!(r, Err(Error::BadPack(_))), "{r:?}");
@@ -546,7 +562,7 @@ fn bad_input_is_refused_and_writes_nothing() {
     assert_eq!(m.stats().frames, 2);
 }
 
-/// Damaged caller packs never panic the writer.
+/// Damaged caller packs never panic the writer, and those it takes leave a valid program stream.
 #[test]
 fn hostile_caller_packs_never_panic() {
     let streams = [Stream::new(Codec::Mpeg2Video, 0)];
@@ -560,12 +576,125 @@ fn hostile_caller_packs_never_panic() {
     hostile::hammer("ps mux caller pack", &seed, 2000, move |data| {
         let mut m = Muxer::new(Vec::new(), cfg.clone(), &streams).unwrap();
         let pic = picture(1, 0, 3000, 1);
-        let _ = m.write_frame(
+        let written = m.write_frame(
             0,
             &Frame { data: &pic, pts: START, dts: None, pack_before: Some(CallerPack { system_header: data.len().is_multiple_of(2), data }) },
         );
-        let _ = m.finish();
+        if let (Ok(()), Ok(ps)) = (written, m.finish()) {
+            walker::walk(&ps);
+        }
     });
+}
+
+/// Programs that fit the decoder model only just, at 60 000 bytes/s, where a 2048-byte pack takes
+/// 34 ms: each is written and holds the model.
+#[test]
+fn programs_at_the_limit_of_the_rate_are_written() {
+    const MS: i64 = 90;
+    let at = |pack_size, max_delay| Config { pack_size, mux_rate: 1200, max_delay, ..Config::default() };
+    let item = |stream, data, ms: i64| Item { stream, data, pts: START + ms * MS, dts: START + ms * MS };
+    let (video, audio, ac3_stream) = (Stream::new(Codec::Mpeg2Video, 0), Stream::new(Codec::MpegAudio, 0), Stream::new(Codec::Ac3, 0));
+    let cases = [
+        // the frame's bytes are in by its DTS; the padding of its fixed-size pack arrives after it
+        ("padding after the packet", at(PackSize::Fixed(2048), 900), vec![ac3_stream], vec![item(0, ac3(1), 0)]),
+        // the video packet can start first and fits before the audio packet that decodes first
+        (
+            "the packet that can start first",
+            at(PackSize::Max(2048), 4500),
+            vec![video, audio],
+            vec![item(1, mpeg_audio(false, 576, 1), 100), item(0, picture(1, 0, 1700, 2), 110), item(1, mpeg_audio(false, 576, 3), 124)],
+        ),
+        // one pack carries the frame in time; at half the buffer per packet it would take two
+        (
+            "a frame over half its buffer",
+            at(PackSize::Fixed(2048), 900),
+            vec![audio.with_buffer_size(128)],
+            vec![item(0, mpeg_audio(false, 96, 1), 100)],
+        ),
+        // only one pack carries both frames in time, and the second frame's bytes arrive after
+        // the first's, within max_delay of its DTS
+        (
+            "two frames in one pack",
+            at(PackSize::Fixed(2048), 1800),
+            vec![audio],
+            vec![item(0, mpeg_audio(true, 700, 1), 100), item(0, mpeg_audio(true, 700, 2), 108)],
+        ),
+        // a gap of more than 0.7 s: the padding pack ends before the next frame's pack is due
+        ("padding over a gap", at(PackSize::Fixed(2048), 2250), vec![ac3_stream], vec![item(0, ac3(1), 75), item(0, ac3(2), 785)]),
+    ];
+    for (name, cfg, streams, items) in cases {
+        let ps = mux(cfg.clone(), &streams, &items).unwrap_or_else(|e| panic!("{name}: {e}"));
+        walker::replay(&walker::walk(&ps).0, &models(&streams, &items), &sizes(&streams), i64::from(cfg.max_delay));
+    }
+    // a caller pack with the system header goes early enough for its frame's packet to be in time
+    let streams = [video];
+    let mut m = Muxer::new(Vec::new(), at(PackSize::Fixed(2048), 4500), &streams).unwrap();
+    let room = m.caller_pack_room(true);
+    let mut padding = vec![0, 0, 1, 0xBE, ((room - 6) >> 8) as u8, (room - 6) as u8];
+    padding.resize(room, 0xFF);
+    let i = item(0, picture(1, 0, 1000, 1), 100);
+    m.write_frame(0, &Frame { pack_before: Some(CallerPack { system_header: true, data: &padding }), ..frame(&i) }).unwrap();
+    let ps = m.finish().unwrap();
+    walker::replay(&walker::walk(&ps).0, &models(&streams, std::slice::from_ref(&i)), &sizes(&streams), 4500);
+}
+
+/// An audio frame that does not follow the one before it without a gap gets its own PTS, since a
+/// decoder would derive its time from the frames before it (H.222.0 §2.5.2.3); frames that follow
+/// on share packets.
+#[test]
+fn an_audio_frame_after_a_gap_has_its_own_pts() {
+    for (codec, data, step) in [(Codec::MpegAudio, mp3(false, 1), 2160), (Codec::Ac3, ac3(1), 2880), (Codec::Lpcm(STEREO_16), lpcm(4, 1), 600)] {
+        let streams = [Stream::new(codec, 0)];
+        // eight frames back to back, then one after a gap of a frame
+        let items: Vec<Item> =
+            (0..8).chain([9]).map(|n| Item { stream: 0, data: data.clone(), pts: START + n * step, dts: START + n * step }).collect();
+        let ps = mux(Config::default(), &streams, &items).unwrap();
+        let (packs, _) = walker::walk(&ps);
+        let coded: Vec<i64> = packs.iter().flat_map(|p| &p.packets).filter_map(|p| p.pts).collect();
+        assert!(coded.contains(&(START + 9 * step)), "{codec:?}: the frame after the gap has its PTS: {coded:?}");
+        assert!(coded.len() < models(&streams, &items)[0].units.len(), "{codec:?}: frames that follow on share packets");
+        check_round_trip(&ps, &streams, &items);
+    }
+}
+
+/// After a write to the output fails, the output may end inside a pack: the writer writes nothing
+/// more, even to an output that takes writes again.
+#[test]
+fn nothing_is_written_after_the_output_fails() {
+    /// Takes the first 3000 bytes, fails once, then takes everything.
+    struct Flaky {
+        taken: Vec<u8>,
+        failed: bool,
+    }
+    impl std::io::Write for Flaky {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            let room = 3000usize.saturating_sub(self.taken.len());
+            if !self.failed && b.len() > room {
+                if room == 0 {
+                    self.failed = true;
+                    return Err(std::io::Error::other("the link dropped"));
+                }
+                self.taken.extend_from_slice(&b[..room]);
+                return Ok(room);
+            }
+            self.taken.extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let streams = dvd_streams();
+    let items = dvd_items(2);
+    let mut m = Muxer::new(Flaky { taken: Vec::new(), failed: false }, Config::default(), &streams).unwrap();
+    let mut rest = items.iter();
+    assert!(rest.by_ref().any(|i| matches!(m.write_frame(i.stream, &frame(i)), Err(Error::Io(_)))));
+    let taken = m.get_ref().taken.len();
+    for i in rest {
+        assert!(matches!(m.write_frame(i.stream, &frame(i)), Err(Error::OutputFailed)));
+    }
+    assert_eq!(m.get_ref().taken.len(), taken, "nothing is written after the failure");
+    assert!(matches!(m.finish(), Err(Error::OutputFailed)));
 }
 
 fn random_frame(codec: Codec, size: usize, n: usize) -> Vec<u8> {
