@@ -111,11 +111,15 @@ impl Recognizer for WindowsOcr {
         let engine = OcrEngine::TryCreateFromLanguage(&lang)
             .map_err(|e| OcrError::Recognize(format!("creating Windows OCR engine failed: {e}")))?;
 
-        let buffer = CryptographicBuffer::CreateFromByteArray(image.rgba())
+        let mut bgra = Vec::with_capacity(image.rgba().len());
+        for px in image.rgba().as_chunks::<4>().0 {
+            bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+        let buffer = CryptographicBuffer::CreateFromByteArray(&bgra)
             .map_err(|e| OcrError::Recognize(format!("creating WinRT pixel buffer failed: {e}")))?;
         let width = i32::try_from(image.width()).map_err(|_| OcrError::ImageTooLarge)?;
         let height = i32::try_from(image.height()).map_err(|_| OcrError::ImageTooLarge)?;
-        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Rgba8, width, height)
+        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Bgra8, width, height)
             .map_err(|e| OcrError::Recognize(format!("creating SoftwareBitmap failed: {e}")))?;
 
         let result = engine
