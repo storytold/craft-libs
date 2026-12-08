@@ -121,8 +121,12 @@ fn plan_ops(ops: Option<&Value>, theme: &ThemeDef, base: Option<&ThemeDef>) -> R
         return Err(CommandError::invalid("ops"));
     }
     let ops: Vec<Op> = ops.iter().enumerate().map(|(i, op)| Op::parse(op, &format!("ops[{i}]"))).collect::<Result<_, _>>()?;
-    if ops.len() > 1 && ops.iter().any(Op::is_revert) {
-        return Err(CommandError::invalid("revert-alone").next("command_batch"));
+    if ops.len() > 1
+        && let Some(at) = ops.iter().position(Op::is_revert)
+    {
+        // A separate `theme.edit` call, which is how both routes run it.
+        let name = if matches!(ops[at], Op::ClearOverrides { .. }) { "seed-clear" } else { "revert" };
+        return Err(CommandError::invalid(format!("ops[{at}]: {name}-alone")).next("theme.edit"));
     }
     let label = label(&ops);
     if let [op] = ops.as_slice()

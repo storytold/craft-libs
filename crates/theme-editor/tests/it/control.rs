@@ -201,6 +201,18 @@ fn shared_command_ids_run_the_gui_action() {
     assert_eq!(declined["result"]["deleted"], json!(false), "Cancel deletes nothing: {declined}");
 }
 
+/// An agent cannot close the app: `app.quit` is an unknown method and the window stays open.
+#[trial]
+fn an_agent_cannot_quit_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut window = Window::over(dir.path());
+    let reply = window.send("app.quit", json!({}));
+    let reply = window.wait(&reply);
+    assert_eq!(reply["ok"], json!(false), "{reply}");
+    assert!(reply["error"].as_str().unwrap().contains("unknown method app.quit"), "{reply}");
+    assert!(!window.ctx.input(|input| input.viewport().close_requested()));
+}
+
 /// With agents connected and nothing asked, a frame writes no tracked value and asks for no repaint.
 #[trial]
 fn an_idle_frame_with_the_link_on_runs_nothing() {

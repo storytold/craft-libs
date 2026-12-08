@@ -130,7 +130,8 @@ fn refusals_carry_their_codes() {
     let unknown = run(&mut host, "theme.edit", &json!({ "theme": id.as_str(), "ops": [{ "seed": "accent", "colour": "#fff" }] }));
     assert_eq!(code_of(unknown), Code::Invalid);
     let mixed = run(&mut host, "theme.edit", &json!({ "theme": id.as_str(), "ops": [seed.clone(), { "revert": "base" }] })).expect_err("mixed");
-    assert_eq!((mixed.code, mixed.detail.as_deref()), (Code::Invalid, Some("revert-alone")));
+    assert_eq!((mixed.code, mixed.detail.as_deref()), (Code::Invalid, Some("ops[1]: revert-alone")));
+    assert_eq!(mixed.next, Some("theme.edit"));
 
     // Another app saves the theme between this session's load and its commit.
     let loaded = host.load(&id).expect("load");

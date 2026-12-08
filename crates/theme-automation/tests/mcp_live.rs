@@ -125,7 +125,7 @@ fn fake_window(dir: &Path) -> FakeWindow {
                         "engine.execute" => {
                             count.fetch_add(1, Ordering::SeqCst);
                             if request["params"]["command"] == "theme.broken" {
-                                json!({"id": id, "ok": false, "error": "{\"error\":\"not-found\"}"})
+                                json!({"id": id, "ok": false, "error": {"error": "not-found", "detail": "gone", "next": "theme.new"}})
                             } else {
                                 json!({"id": id, "ok": true, "result": {"ran": request["params"]}})
                             }
@@ -162,10 +162,9 @@ impl FakeWindow {
     }
 }
 
-/// A configuration that ignores this machine's launcher and Documents folder: agents are allowed as `allowed` says.
-fn live(dir: &Path, allowed: fn() -> bool, when_closed: Option<WhenAppClosed>) -> LiveConfig {
+/// A configuration that ignores this machine's Documents folder.
+fn live(dir: &Path, when_closed: Option<WhenAppClosed>) -> LiveConfig {
     let mut config = LiveConfig::new(dir.to_path_buf());
-    config.allowed = allowed;
     config.when_closed = when_closed;
     config.default_folder = None;
     config.launch_timeout = Duration::from_secs(5);
@@ -176,7 +175,7 @@ fn live(dir: &Path, allowed: fn() -> bool, when_closed: Option<WhenAppClosed>) -
 async fn calls_go_to_the_open_window_and_the_window_tools_are_listed() {
     let dir = TempDir::new().unwrap();
     let window = fake_window(dir.path());
-    let client = connect(ThemecraftMcp::live(live(dir.path(), || true, Some(WhenAppClosed::Error)))).await;
+    let client = connect(ThemecraftMcp::live(live(dir.path(), Some(WhenAppClosed::Error)))).await;
     assert!(has_window_tools(&tool_names(&client).await));
 
     let run = call(&client, "command_run", json!({"id": "theme.edit", "params": {"theme": "mine"}})).await;
@@ -184,7 +183,11 @@ async fn calls_go_to_the_open_window_and_the_window_tools_are_listed() {
     let batch =
         json_of(&call(&client, "command_batch", json!({"steps": [{"id": "theme.edit"}, {"id": "theme.broken"}, {"id": "theme.edit"}]})).await);
     assert_eq!((batch["completed"].clone(), batch["failed"].clone()), (json!(1), json!(1)));
-    assert_eq!(batch["results"][1]["error"]["error"], "not-found");
+    assert_eq!(batch["results"][1]["error"], json!({"error": "not-found", "detail": "gone", "next": "theme.new"}));
+    // A refusal on its own carries the same code, detail and next as headless gives.
+    let broken = call(&client, "command_run", json!({"id": "theme.broken"})).await;
+    assert_eq!(broken.is_error, Some(true));
+    assert_eq!(json_of(&broken), json!({"error": "not-found", "detail": "gone", "next": "theme.new"}));
 
     // The commands that take a path are not run through command_run, in the window as headless.
     let before = window.executed.load(Ordering::SeqCst);
@@ -209,9 +212,10 @@ async fn calls_go_to_the_open_window_and_the_window_tools_are_listed() {
 async fn consent_off_serves_a_headless_session_on_the_command_roots() {
     let dir = TempDir::new().unwrap();
     let read = TempDir::new().unwrap();
-    // Consent is the window's to give: it publishes its connection file only while agents may connect, so with none
-    // published and consent off, the closed-app choice does not apply and the command roots serve a headless session.
-    let mut config = live(dir.path(), || false, Some(WhenAppClosed::Launch));
+    // Allow Agent Control off: the window publishes no connection file, so the closed-app choice does not apply and
+    // the command roots serve a headless session that says why.
+    std::fs::write(dir.path().join("config.toml"), "[agents]\nallowAgentControl = false\n").unwrap();
+    let mut config = live(dir.path(), Some(WhenAppClosed::Launch));
     config.read_roots = vec![read.path().to_path_buf()];
     let client = connect(ThemecraftMcp::live(config)).await;
     let folders = json_of(&call(&client, "agent_folders", json!({})).await);
@@ -219,6 +223,33 @@ async fn consent_off_serves_a_headless_session_on_the_command_roots() {
     assert_eq!(folders["write_folder"], Value::Null);
     assert!(has_no_window_tools(&tool_names(&client).await));
     assert_eq!(call(&client, "ui_inspect", json!({})).await.is_error, Some(true));
+    let info = json_of(&call(&client, "command_run", json!({"id": "session.info"})).await);
+    assert_eq!((info["route"].clone(), info["reason"].clone()), (json!("headless"), json!("headless: window refuses agents")));
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_window_and_agents_accepted_says_no_window() {
+    let dir = TempDir::new().unwrap();
+    let read = TempDir::new().unwrap();
+    let mut config = live(dir.path(), Some(WhenAppClosed::Headless));
+    config.read_roots = vec![read.path().to_path_buf()];
+    let client = connect(ThemecraftMcp::live(config)).await;
+    let info = json_of(&call(&client, "command_run", json!({"id": "session.info"})).await);
+    assert_eq!(info["reason"], json!("headless: no window"));
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_instructions_name_the_window_folder_and_the_roots_that_do_not_apply() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("config.toml"), "[agents]\nreadRoot = \"/themes/in\"\nwriteRoot = \"/themes/out\"\n").unwrap();
+    let client = connect(ThemecraftMcp::live(live(dir.path(), Some(WhenAppClosed::Error)))).await;
+    let instructions = client.peer_info().and_then(|info| info.instructions.clone()).unwrap_or_default();
+    assert!(
+        instructions.contains("/themes/in") && instructions.contains("/themes/out") && instructions.contains("--automation-read-root"),
+        "{instructions}"
+    );
     client.cancel().await.unwrap();
 }
 
@@ -227,7 +258,7 @@ async fn a_window_that_quits_leaves_a_headless_session_that_stays() {
     let dir = TempDir::new().unwrap();
     let read = TempDir::new().unwrap();
     let window = fake_window(dir.path());
-    let mut config = live(dir.path(), || true, Some(WhenAppClosed::Headless));
+    let mut config = live(dir.path(), Some(WhenAppClosed::Headless));
     config.read_roots = vec![read.path().to_path_buf()];
     let client = connect(ThemecraftMcp::live(config)).await;
     assert_eq!(call(&client, "command_run", json!({"id": "theme.edit"})).await.is_error, Some(false));
@@ -244,7 +275,7 @@ async fn a_window_that_quits_leaves_a_headless_session_that_stays() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_closed_window_with_the_error_choice_says_what_to_do() {
     let dir = TempDir::new().unwrap();
-    let client = connect(ThemecraftMcp::live(live(dir.path(), || true, Some(WhenAppClosed::Error)))).await;
+    let client = connect(ThemecraftMcp::live(live(dir.path(), Some(WhenAppClosed::Error)))).await;
     let result = call(&client, "theme_list", json!({})).await;
     assert_eq!(result.is_error, Some(true));
     assert!(text(&result).contains("isn't running"), "{}", text(&result));
@@ -257,7 +288,7 @@ async fn agent_folders_of_the_window_come_from_its_saved_settings() {
     let default = dir.path().join("Agents");
     std::fs::write(dir.path().join("config.toml"), "[agents]\nreadRoot = \"/themes/in\"\n").unwrap();
     let window = fake_window(dir.path());
-    let mut config = live(dir.path(), || true, None);
+    let mut config = live(dir.path(), None);
     config.default_folder = Some(default.clone());
     let client = connect(ThemecraftMcp::live(config)).await;
     let folders = json_of(&call(&client, "agent_folders", json!({})).await);

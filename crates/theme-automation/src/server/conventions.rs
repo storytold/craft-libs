@@ -61,9 +61,12 @@ impl ServerHandler for ThemecraftMcp {
     fn get_info(&self) -> ServerConfig {
         let capabilities = ServerCapabilities::builder().enable_tools().enable_resources();
         let capabilities = if matches!(&*self.backend, Backend::Live(_)) { capabilities.enable_tool_list_changed() } else { capabilities };
-        ServerConfig::new(capabilities.build())
-            .with_server_info(Implementation::new("themecraft", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS)
+        ServerConfig::new(capabilities.build()).with_server_info(Implementation::new("themecraft", env!("CARGO_PKG_VERSION"))).with_instructions(
+            match &*self.backend {
+                Backend::Live(live) => format!("{INSTRUCTIONS}{}", live.folder_note()),
+                Backend::Headless(_) => INSTRUCTIONS.to_owned(),
+            },
+        )
     }
 
     async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, McpError> {

@@ -45,8 +45,6 @@ pub struct LiveConfig {
     pub launch: Option<LaunchFn>,
     /// How long a started app may take to answer.
     pub launch_timeout: Duration,
-    /// Whether the person lets agents use the open app ([`agent_link::agents_allowed_now`]); tests replace it.
-    pub allowed: fn() -> bool,
     /// The default agent folder for an empty folder setting (`Documents/ArtCraft/Agents/ThemeCraft`); tests replace it.
     pub default_folder: Option<PathBuf>,
     /// Opens the library for a headless session; `None` leaves the library ungranted.
@@ -63,7 +61,6 @@ impl LiveConfig {
             write_root: None,
             launch: None,
             launch_timeout: LAUNCH_TIMEOUT,
-            allowed: agent_link::agents_allowed_now,
             default_folder: agents::default_folder(APP_NAME),
             open_store: None,
         }
@@ -98,13 +95,20 @@ pub struct Live {
 impl Live {
     /// The lookup over `cfg`.
     pub fn new(cfg: LiveConfig) -> Self {
-        let LiveConfig { config_dir, when_closed, read_roots, write_root, launch, launch_timeout, allowed, default_folder, open_store } = cfg;
-        let consent = move |dir: &Path| Consent::new(allowed(), agent_link::read_agent_settings(dir));
+        let LiveConfig { config_dir, when_closed, read_roots, write_root, launch, launch_timeout, default_folder, open_store } = cfg;
+        // ThemeCraft's own setting is the only consent (`Live::resolve` also requires `allow_agent_control`).
+        let consent = move |dir: &Path| Consent::new(true, agent_link::read_agent_settings(dir));
         let connect = |w: &Window| Bridge::new(&w.addr(), w.token.clone()).map(Arc::new);
+        let settings_dir = config_dir.clone();
         let headless = move |folders: &HeadlessFolders| {
+            let reason = if agent_link::read_agent_settings(&settings_dir).allow_agent_control {
+                "headless: no window"
+            } else {
+                "headless: window refuses agents"
+            };
             let write: Vec<PathBuf> = folders.write.iter().cloned().collect();
             let roots = Roots::new(&folders.read, &write).map_err(|e| e.to_string())?;
-            Ok(Arc::new(Mutex::new(Headless::new(open_store.as_ref().map(|open| open()), Files::Confined(roots)))))
+            Ok(Arc::new(Mutex::new(Headless::new(open_store.as_ref().map(|open| open()), Files::Confined(roots)).with_reason(reason))))
         };
         let mut shared = agents::LiveConfig::new(APP_NAME, config_dir.clone(), consent, connect, headless);
         shared.when_closed = when_closed;
@@ -123,6 +127,20 @@ impl Live {
         tokio::task::spawn_blocking(move || agent_link::read_agent_settings(&dir).folders_with(default.as_deref()))
             .await
             .map_err(|e| format!("task failed: {e}"))
+    }
+
+    /// The server's `instructions` sentence about files: the open window confines them to its own agent folders, so the
+    /// roots the server was started with serve only a headless session. Names the folders as saved (the default folder
+    /// is not created here).
+    pub(crate) fn folder_note(&self) -> String {
+        let settings = agent_link::read_agent_settings(&self.config_dir);
+        let show =
+            |folder: Option<PathBuf>| folder.or_else(|| self.default_folder.clone()).map_or_else(|| "none".to_owned(), |p| p.display().to_string());
+        format!(
+            " In the open ThemeCraft window, files are confined to its agent folders (read: {}; write: {}), not to --automation-read-root and --automation-write-root, which serve only a headless session.",
+            show(settings.read_folder()),
+            show(settings.write_folder())
+        )
     }
 
     /// Where calls go now, as the last [`Self::resolve`] left it.

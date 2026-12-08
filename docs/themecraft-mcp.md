@@ -25,18 +25,22 @@ Other tools take a JSON entry, with absolute folders:
 
 `themecraft-cli mcp --headless` always works on the theme library folder without the app, as above.
 
-Plain `themecraft-cli mcp` (no `--headless`) chooses its route before every tool call, as every Craft app's `<id>-cli mcp` does:
+Plain `themecraft-cli mcp` (no `--headless`) chooses its route before every tool call:
 
-- With the suite's `AI-MCP` flag off, it is headless. It never looks for the window.
-- With the flag on, it goes to the open ThemeCraft when the person lets agents use it. Agents are let in only when the ArtCraft Launcher's list of agent apps names ThemeCraft (the launcher's *Let AI agents use Craft apps* switch). **The open-window route needs the launcher entry whenever the `AI-MCP` flag is on.** Until the launcher lists ThemeCraft, plain `mcp` is headless even with the flag on, and the window is not used.
-- ThemeCraft's own *Allow Agent Control* setting (`[agents]` in its settings file) can still refuse agents: the window then publishes no connection, and a session without one is headless.
+- It goes to the open ThemeCraft window whenever ThemeCraft's own *Allow Agent Control* setting (`[agents]` in its settings file) accepts agents. The suite's `AI-MCP` flag and the ArtCraft Launcher's agent list play no part in this: ThemeCraft is the one app that ignores them (owner decision), so the launcher need not list it.
+- When the setting refuses agents, the window listens on nothing and publishes no connection; the session is headless.
+- `session.info` reports `route` and `reason`: `window` (with the folders the window uses), `headless: no window`, `headless: window refuses agents`, or `headless: --headless`.
+
+`mcp` refuses to start (exit 2, naming the flags) without both `--automation-read-root` and `--automation-write-root`, with or without `--headless`. On the window route the roots do not apply: the window confines files to the agent folders in its settings (`Documents/ArtCraft/Agents/ThemeCraft` by default), which the server's `instructions`, `session.info` and `agent_folders` name. The roots serve a headless session only.
+
+Refusals on the window route carry the same `{error, detail, next}` as headless. `control_call` reaches `engine.commands`, `engine.execute`, `ui.inspect` and `ui.screenshot`; the window cannot be quit by an agent.
 
 In the window, each `theme.edit` is one undo step the person sees at once, and the library file is saved as headless does. `ui_inspect` shows the shown theme, mode, scope and open dialogs. `ui_screenshot` returns a PNG of the window (`max_side` up to 2048), `control_call` calls any control method. These three tools are listed only while calls go to the window. The theme parameter defaults to the theme shown in the window. Paths for `theme_import` and `theme_export` are confined by ThemeCraft to the agent folders in its settings, which `agent_folders` names.
 
 While agents may use ThemeCraft but it is closed, `--when-closed` decides (the saved choice applies when it is omitted):
 
 - `launch` starts ThemeCraft beside the CLI and waits for it.
-- `headless` serves a headless session on the folders from the app's settings, or on `--automation-read-root` and `--automation-write-root` when given. Add `--library` to grant the library.
+- `headless` serves a headless session on `--automation-read-root` and `--automation-write-root`. Add `--library` to grant the library.
 - `error` answers with a message that asks you to open ThemeCraft.
 
 A session that went headless stays headless until the MCP client restarts, so the shown theme does not change under the agent. The MCP client's own start never opens a window.

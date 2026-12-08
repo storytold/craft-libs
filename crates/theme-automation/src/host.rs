@@ -33,6 +33,8 @@ impl Route {
 pub struct SessionInfo {
     /// Where commands run.
     pub route: Route,
+    /// Why this route: `window: ...`, or `headless: no window`, `headless: window refuses agents`, `headless: --headless`.
+    pub reason: String,
     /// Whether the theme library was granted.
     pub library: bool,
     /// Whether paths are taken as given (the CLI's `run`); otherwise they must be inside the roots.
