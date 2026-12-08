@@ -1,6 +1,7 @@
 //! Stories of the update dialogs.
 
 use super::{UpdateCheckDialog, UpdatePromptDialog};
+use crate::distribution::Distribution;
 use crate::release::Release;
 use crate::updater::Status;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
@@ -82,5 +83,24 @@ static BRANDED: crate::app::App = crate::app::App { accent: Some([0xb7, 0x02, 0x
 fn prompt_branded(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let mut dialog = UpdatePromptDialog::new(release(), "1.0.0", true);
     dialog.set_app(&BRANDED);
+    dialog.present(ui).0.into()
+}
+
+fn nix() -> Distribution {
+    Distribution::new("Nix", "Update your Nix sources and rebuild to get the new version.")
+}
+
+#[story(UpdatePromptDialog, covers = [], drive = Drive::Never)]
+fn prompt_package_managed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let mut dialog = UpdatePromptDialog::new(release(), "1.0.0", false);
+    dialog.set_distribution(Some(nix()));
+    dialog.present(ui).0.into()
+}
+
+#[story(UpdateCheckDialog, covers = [], drive = Drive::Never)]
+fn check_available_package_managed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let mut dialog = UpdateCheckDialog::new("1.0.0").with_self_updating(true);
+    dialog.set_available(Some(release()));
+    dialog.set_distribution(Some(nix()));
     dialog.present(ui).0.into()
 }

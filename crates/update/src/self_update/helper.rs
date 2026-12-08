@@ -95,6 +95,10 @@ pub(super) fn windows_helper(app: &App, paths: &Paths, release: &Release, pid: u
 /// Finishes an update when this program was started as the update helper; `args` are its
 /// arguments without the program name. `None` when they don't start with [`FINISH_FLAG`]. The
 /// app is started again even when the step fails: the old copy is then still in place.
+///
+/// It does not check [`crate::distribution::distribution`]: it only completes an update that
+/// [`prepare_update_with_options`](super::prepare_update_with_options) already prepared, and that
+/// refuses a managed copy.
 #[cfg(windows)]
 pub fn finish(app: &App, args: &[OsString]) -> Option<Result<(), String>> {
     if args.first().is_none_or(|a| a != FINISH_FLAG) {
@@ -271,8 +275,12 @@ pub enum Outcome {
 /// recorded failure wins over a record of a finished update, unless this program was put in place
 /// after the failure: the copy that failed has been replaced, and the failure is dropped. A
 /// finished update counts only when the version it installed is `running`, the version this copy
-/// counts as.
+/// counts as. A copy a package manager updates ([`mod@crate::distribution`]) never installs itself,
+/// so it reads nothing and leaves the records to the copy that wrote them.
 pub fn take_outcome(paths: &Paths, running: &str) -> Option<Outcome> {
+    if crate::distribution::distribution().is_some() {
+        return None;
+    }
     let program = std::env::current_exe().ok();
     take_outcome_of(paths, running, program.as_deref())
 }

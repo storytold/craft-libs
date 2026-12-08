@@ -13,6 +13,81 @@ use super::replace::*;
 use super::*;
 use craft_ui::testing::trial;
 
+/// A wrapper's variables reach the process and keep a copy that would otherwise update itself
+/// from doing so: detection reports no copy to replace, and the install entry point refuses
+/// before it downloads or changes anything. The variables are set in a child process, with
+/// [`DEV_VAR`] and an `APPIMAGE` path that make the test binary an AppImage on Linux.
+#[trial]
+fn a_managed_copy_never_updates_itself_whatever_else_it_detects() {
+    const NAME: &str = "self_update::tests::a_managed_copy_never_updates_itself_whatever_else_it_detects";
+    const CHILD: &str = "CRAFT_UPDATE_MANAGED_TEST_CHILD";
+    let Some(expect_managed) = std::env::var_os(CHILD) else {
+        for managed in [true, false] {
+            crate::distribution::tests::run_alone(NAME, |cmd| {
+                cmd.env(CHILD, if managed { "1" } else { "0" })
+                    .env(DEV_VAR, "1")
+                    .env("APPIMAGE", std::env::temp_dir().join("craft-update-managed-test.AppImage"));
+                if managed {
+                    cmd.env(crate::distribution::MANAGED_BY_VAR, "Nix").env(crate::distribution::MANAGED_HINT_VAR, "Rebuild to update.");
+                }
+            });
+        }
+        return;
+    };
+    let app = &crate::suite::PHOTOCRAFT;
+    let managed = expect_managed == "1";
+    assert_eq!(crate::distribution::distribution().map(|d| d.manager), managed.then(|| "Nix".to_owned()));
+    // The baseline, which ignores the variables: detection finds the AppImage (Linux outside
+    // a Flatpak, where the test sets one up), so the gates below have something to refuse.
+    let exe = std::env::current_exe().unwrap();
+    let detects = cfg!(target_os = "linux") && !crate::process::in_sandbox();
+    if detects {
+        assert!(matches!(current_at(app, &exe, true), Some(Install::AppImage(_))), "the AppImage is detected");
+        assert!(can_self_update_at(app, &exe, true));
+    }
+    let current = current(app);
+    if managed {
+        assert_eq!(current, None, "a managed copy has no install to replace");
+        assert!(!is_self_updating(app));
+    } else if detects {
+        assert!(matches!(current, Some(Install::AppImage(_))), "{current:?}");
+        assert!(is_self_updating(app));
+    }
+    // The install entry point, handed an install directly: a managed copy is refused before
+    // the download; otherwise it gets as far as the release's missing file.
+    let dir = tempfile::tempdir().unwrap();
+    let release = Release { tag: "v9.0.0".into(), version: version::parse("9.0.0"), ..Release::default() };
+    let error = update(
+        app,
+        &Install::AppImage(dir.path().join("test.AppImage")),
+        &release,
+        Platform { os: crate::Os::Linux, arch: crate::Arch::X64 },
+        &Http::new(crate::TEST_AGENT).unwrap(),
+        &Paths::under(dir.path()),
+        &Stop::default(),
+        &mut |_| {},
+        &|| Ok(()),
+        Some("0.1.0"),
+    )
+    .unwrap_err();
+    if managed {
+        assert!(error.contains("installed with Nix"), "{error}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing is written for a managed copy");
+    } else {
+        assert!(error.contains("has no"), "{error}");
+    }
+    // Another copy's recorded failure: a managed copy leaves it in place; any other takes it.
+    let records = Paths::under(dir.path());
+    record_failure(&records, "the disk was full");
+    let outcome = take_outcome(&records, "0.1.0");
+    if managed {
+        assert_eq!(outcome, None);
+        assert!(failure_file(&records).exists(), "the record is left for the copy that wrote it");
+    } else {
+        assert_eq!(outcome, Some(Outcome::Failed("the disk was full".into())));
+    }
+}
+
 /// The helper reads back exactly what the launcher passed it, paths with spaces and
 /// apostrophes included, and nothing that is incomplete or unknown.
 #[trial]

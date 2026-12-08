@@ -2,11 +2,13 @@
 //! the check dialog's states, the install flow and the launcher's version choice.
 
 use craft_host::{AppInfo, Host};
+use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogResult, dialog_id};
 use craft_ui::testing::{Fixture, trial};
+use craft_update::Distribution;
 use craft_update::pins::{Pins, VersionTrack};
 use craft_update::release::Release;
-use craft_update::stack_dialogs::{CheckChoice, UpdateCheckDialog, UpdatePromptDialog, UpdateWords};
+use craft_update::stack_dialogs::{CheckChoice, UpdateCheckDialog, UpdateChoice, UpdatePromptDialog, UpdateWords};
 use craft_update::suite::PHOTOCRAFT;
 use craft_update::updater::{Action, CheckSource, Status, Updater};
 use std::cell::{Cell, RefCell};
@@ -262,6 +264,30 @@ fn a_pin_made_while_the_check_runs_still_holds_its_answer() {
     u.settle_for_tests(&ctx);
     assert!(!u.prompt_open());
     assert_eq!(u.status(), &Status::Managed);
+}
+
+#[trial]
+fn the_launchers_pin_wins_over_a_package_manager() {
+    let ctx = ctx();
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let path = dir.path().join("versions.json");
+    pin(&path, &VersionTrack::Pinned("v0.13.0".into()));
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&asked);
+    let mut u = Updater::new(&PHOTOCRAFT, "0.13.0")
+        .with_source(Arc::new(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(newer()))
+        }))
+        .with_pins_path(&path)
+        .with_distribution(Some(Distribution::new("Nix", "Rebuild to update.")));
+    u.check_at_start();
+    u.settle_for_tests(&ctx);
+    assert!(!u.prompt_open(), "no prompt, not even the package manager's");
+    u.check_now();
+    u.settle_for_tests(&ctx);
+    assert_eq!(u.status(), &Status::Managed);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "the pin is read before any release lookup");
 }
 
 /// The update prompt for `self_updating`, set up by `set`, open on a host in a fixture.
@@ -540,4 +566,162 @@ fn the_update_head_keeps_its_icon_and_dash_unless_the_app_asks_for_the_thumbnail
     assert!(icon_lines.iter().any(|line| line.contains(" - ")), "the default line has the dash: {icon_lines:?}");
     assert!(thumb_lines.iter().any(|line| line.contains(" to ")), "the thumbnail look's line reads to: {thumb_lines:?}");
     assert!(icon > 0.0 && thumb > icon + 1.0, "the thumbnail is larger than the icon: {thumb} against {icon}");
+}
+
+fn nix_distribution() -> Distribution {
+    Distribution::new("Nix", "Update your Nix sources and rebuild to get the new version.")
+}
+
+fn newer_with_notes() -> Release {
+    Release { html_url: "https://github.com/storytold/photocraft/releases/tag/v9.0.0".into(), ..newer() }
+}
+
+/// A copy a package manager updates: the prompt shows the release notes and the hint, and no
+/// button that downloads or installs, whatever the copy could do itself or the app could save.
+/// Both Enter and Esc close it as Later.
+#[trial]
+fn a_package_managed_prompt_shows_the_hint_and_offers_nothing_to_install() {
+    let nix = nix_distribution();
+    for (self_updating, offer_save) in [(false, false), (true, false), (true, true)] {
+        let mut dialog = UpdatePromptDialog::new(newer_with_notes(), "0.1.0", self_updating);
+        dialog.set_offer_save(offer_save);
+        dialog.set_distribution(Some(nix.clone()));
+        let mut dialogs = DialogHost::new();
+        dialogs.open(dialog);
+        let (fixture, _dialogs) = rig(dialogs);
+        let texts: String = fixture.texts().iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n");
+        for expected in [
+            "v0.1.0 - 9.0.0",
+            "PhotoCraft 9.0.0 is available. PhotoCraft was installed with Nix, so it can't update itself.",
+            nix.hint.as_str(),
+            "What's New",
+            "Later",
+        ] {
+            assert!(texts.contains(expected), "missing {expected:?} in {texts:?}");
+        }
+        for absent in ["Download", "Update and Restart", "Save and Update", "Restart to Update", "latest features"] {
+            assert!(!texts.contains(absent), "unexpected {absent:?} in {texts:?}");
+        }
+        let tree = fixture.tree();
+        let read = tree
+            .with_role(Role::LABEL)
+            .into_iter()
+            .any(|key| tree.name_of(key) == Some(nix.hint.as_str()) && tree.value_of(key) == Some(nix.hint.as_str()));
+        assert!(read, "the hint is a label in the accessibility tree with its full text as value");
+    }
+
+    // Both dialogs read `UpdateWords::package_managed` while leaving the manager and hint verbatim.
+    let mut prompt = UpdatePromptDialog::new(newer_with_notes(), "0.1.0", false);
+    prompt.set_distribution(Some(nix.clone()));
+    let mut dialogs = DialogHost::new();
+    dialogs.open(prompt);
+    let dialogs: Dialogs = Rc::new(RefCell::new(dialogs));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = craft_ui::runtime::env::WordRows::new().row(
+            craft_ui::runtime::env::Word::keyed(
+                "updateDialog.packageManaged",
+                "{app} {version} is available. {app} was installed with {manager}, so it can't update itself.",
+            ),
+            "TR[{app}|{version}|{manager}]",
+        );
+        craft_ui::runtime::env::with_env(
+            ui,
+            |env| env.words = Some(craft_ui::runtime::env::WordsOverride::Overlay(rows)),
+            |ui| shown.borrow_mut().run(ui),
+        );
+    });
+    fixture.host(Arc::new(photocraft().build()));
+    fixture.settle();
+    let texts: String = fixture.texts().iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(texts.contains("TR[PhotoCraft|9.0.0|Nix]"), "the prompt sentence uses UpdateWords: {texts:?}");
+    assert!(texts.contains(nix.hint.as_str()), "the prompt hint is drawn verbatim: {texts:?}");
+
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        let mut dialog = UpdatePromptDialog::new(newer_with_notes(), "0.1.0", true);
+        dialog.set_distribution(Some(nix.clone()));
+        let mut dialogs = DialogHost::new();
+        dialogs.open(dialog);
+        let (mut fixture, dialogs) = rig(dialogs);
+        fixture.key(key, egui::Modifiers::NONE);
+        fixture.idle(3);
+        assert!(matches!(dialogs.borrow_mut().take::<UpdatePromptDialog>(), Some(DialogResult::Ok(UpdateChoice::Later))), "{key:?}");
+    }
+}
+
+/// An explicit available release in `UpdateCheckDialog` on a package-managed copy shows the
+/// translated sentence, the verbatim hint and Release Notes, with OK and Check Again instead of
+/// Update and Restart or Download; `Updater::run` feeds its distribution to an open check dialog.
+#[trial]
+fn a_package_managed_check_dialog_shows_the_hint_and_translates_only_its_sentence() {
+    let nix = nix_distribution();
+    let words = UpdateWords { package_managed: craft_ui::runtime::env::WordTemplate::new("TR[{app}|{version}|{manager}]"), ..UpdateWords::default() };
+    let mut check = UpdateCheckDialog::new("0.1.0").with_self_updating(true).words(words);
+    check.set_available(Some(newer_with_notes()));
+    let mut host = DialogHost::new();
+    host.open(check);
+    let dialogs: Dialogs = Rc::new(RefCell::new(host));
+    let u = Rc::new(RefCell::new(updater(Ok(None)).with_distribution(Some(nix.clone()))));
+    let shown = Rc::clone(&dialogs);
+    let driven = Rc::clone(&u);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut dialogs = shown.borrow_mut();
+        driven.borrow_mut().run(&mut dialogs, true);
+        dialogs.run(ui);
+    });
+    fixture.host(Arc::new(photocraft().build()));
+    fixture.settle();
+
+    let texts: String = fixture.texts().iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(texts.contains("TR[PhotoCraft|9.0.0|Nix]"), "the sentence uses UpdateWords: {texts:?}");
+    assert!(texts.contains(nix.hint.as_str()), "the hint is drawn verbatim: {texts:?}");
+    assert!(fixture.by_label("Release Notes").is_some());
+    assert!(fixture.by_label("OK").is_some() && fixture.by_label("Check Again").is_some());
+    for absent in ["Update and Restart", "Download", "Cannot auto-update", "latest features"] {
+        assert!(!texts.contains(absent), "unexpected {absent:?} in {texts:?}");
+    }
+    let tree = fixture.tree();
+    let read = tree
+        .with_role(Role::LABEL)
+        .into_iter()
+        .any(|key| tree.name_of(key) == Some(nix.hint.as_str()) && tree.value_of(key) == Some(nix.hint.as_str()));
+    assert!(read, "the hint is a label in the accessibility tree with its full text as value");
+}
+
+/// A multi-line hint draws whole (not elided to a single line), and a hint taller than a small
+/// viewport scrolls inside the dialog body so Later stays on screen and a screen reader still has
+/// the whole hint.
+#[trial]
+fn a_long_package_managed_hint_keeps_later_on_screen_and_whole_in_access_tree() {
+    let mid_hint = format!("{} Final rebuild step.", "Run the package manager's update command, then rebuild the system. ".repeat(5));
+    let mut mid = UpdatePromptDialog::new(newer_with_notes(), "0.1.0", false);
+    mid.set_distribution(Some(Distribution::new("Nix", mid_hint.clone())));
+    let mut mid_dialogs = DialogHost::new();
+    mid_dialogs.open(mid);
+    let (mid_fixture, _mid_dialogs) = rig(mid_dialogs);
+    let painted_hint = mid_fixture.texts().iter().find(|t| t.text == mid_hint);
+    assert!(painted_hint.is_some(), "a multi-line hint is painted whole without elision");
+
+    let hint = "Run the package manager's update command, then rebuild the system. ".repeat(20);
+    let hint = hint.trim().to_owned();
+    let mut dialog = UpdatePromptDialog::new(newer_with_notes(), "0.1.0", false);
+    dialog.set_distribution(Some(Distribution::new("Nix", hint.clone())));
+    let mut dialogs = DialogHost::new();
+    dialogs.open(dialog);
+    let dialogs: Dialogs = Rc::new(RefCell::new(dialogs));
+    let shown = Rc::clone(&dialogs);
+    let room = egui::vec2(480.0, 260.0);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.window(room);
+    fixture.host(Arc::new(photocraft().build()));
+    fixture.settle();
+
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, room);
+    let later = fixture.by_label("Later").expect("Later is in the tree");
+    let later_rect = fixture.tree().bounds_of(later.node).expect("Later has bounds");
+    assert!(screen.contains_rect(later_rect), "Later at {later_rect:?} is off screen {screen:?}");
+    let tree = fixture.tree();
+    let read =
+        tree.with_role(Role::LABEL).into_iter().any(|key| tree.name_of(key) == Some(hint.as_str()) && tree.value_of(key) == Some(hint.as_str()));
+    assert!(read, "the whole hint is a label in the accessibility tree");
 }

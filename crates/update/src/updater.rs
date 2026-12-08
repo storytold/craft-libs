@@ -7,6 +7,10 @@
 //! check reads the shared choice first, and a requested check reports [`Status::Managed`] while
 //! [`Updater::managed`] says which choice it is.
 //!
+//! A copy a package manager updates ([`mod@crate::distribution`]) still checks, and its prompt shows
+//! the package manager's hint in place of Download or Update and Restart; nothing installs. The
+//! launcher's choice comes first.
+//!
 //! An update ends with the app closing. On Windows the update installs only after the app has
 //! exited, so the updater says it is ready rather than installed, and the first start afterwards
 //! reports what came of it: [`Status::Updated`] or [`Status::InstallFailed`].
@@ -19,6 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use craft_ui::dialog::{DialogHost, StartupStage, dialog_id};
 use craft_ui::runtime::frame::request_repaint_after;
 
+use crate::distribution::Distribution;
 use crate::pins::{Choice, Pins};
 use crate::release::Release;
 use crate::self_update::{Outcome, Restart};
@@ -312,6 +317,9 @@ pub struct Updater {
     managed: Option<Choice>,
     /// Puts the prompt and its messages in the interface language ([`crate::translate`]).
     translate: Translate,
+    /// The package manager that updates this copy ([`crate::distribution::distribution`]); tests
+    /// replace it with `with_distribution`.
+    distribution: Option<Distribution>,
 }
 
 impl Updater {
@@ -349,6 +357,7 @@ impl Updater {
             pins_path: None,
             managed: None,
             translate: english,
+            distribution: crate::distribution::distribution(),
         }
     }
 
@@ -444,6 +453,13 @@ impl Updater {
         self
     }
 
+    /// Replaces the package manager read from the environment (tests).
+    #[cfg(test)]
+    pub(crate) fn with_distribution(mut self, distribution: Option<Distribution>) -> Self {
+        self.distribution = distribution;
+        self
+    }
+
     /// Runs `hook` on the check's thread just before it starts its request (tests).
     #[cfg(test)]
     fn with_before_ask(mut self, hook: BeforeAsk) -> Self {
@@ -466,10 +482,12 @@ impl Updater {
 
     /// What the last update came to, once per launch: [`Status::Updated`] when it installed the version running now,
     /// [`Status::InstallFailed`] with the reason when it failed. The guard is inside the `Updater`, so
-    /// [`Self::check_at_start`] and an app that starts no check (automatic checks off) can both call it. `Updated`
-    /// stays until [`Self::dismiss_status`] or a requested check; a failure's reason moves into the next offer's prompt.
+    /// [`Self::check_at_start`] and an app that starts no check (automatic checks off) can both call it. A copy a
+    /// package manager updates never installs an update itself, so it leaves those records to the copy that wrote them.
+    /// `Updated` stays until [`Self::dismiss_status`] or a requested check; a failure's reason moves into the next
+    /// offer's prompt.
     pub fn read_last_update(&mut self) {
-        if std::mem::replace(&mut self.outcome_read, true) {
+        if std::mem::replace(&mut self.outcome_read, true) || self.distribution.is_some() {
             return;
         }
         let Some(paths) = self.outcome_paths() else { return };
@@ -991,6 +1009,7 @@ impl Updater {
         }
         if let Some(check) = dialogs.get_mut::<UpdateCheckDialog>() {
             check.set_app(self.app);
+            check.set_distribution(self.distribution.clone());
         }
         self.sync(dialogs);
         action
@@ -1012,6 +1031,7 @@ impl Updater {
             }
             let mut dialog = UpdatePromptDialog::new(offer.release.clone(), self.version.clone(), offer.installs_itself);
             dialog.set_app(self.app);
+            dialog.set_distribution(self.distribution.clone());
             offer.feed(&mut dialog, installing, message);
             dialogs.enqueue(StartupStage::Update, dialog);
             if let Some(offer) = &mut self.prompt {
@@ -1097,12 +1117,16 @@ impl Updater {
     /// Starts installing the newest release the updater knows of, as the prompt's Update and
     /// Restart does: the one a check found or [`offer`](Self::offer) was given, whether or not
     /// the prompt is still open (a closed one is made again to hold the progress). Returns false
-    /// when it knows of no release (or the launcher manages the version), and then nothing
-    /// happens. With `can_start` false (the app holds unsaved work) nothing starts and
+    /// when it knows of no release (or the launcher or a package manager manages the version), and
+    /// then nothing happens. With `can_start` false (the app holds unsaved work) nothing starts and
     /// [`status_message`](Self::status_message) asks the user to save first. Progress and failures
     /// show through [`is_installing`](Self::is_installing) and `status_message`, and a finished
     /// install ends in [`Action::Close`] from [`run`](Self::run).
     pub fn request_install(&mut self, can_start: bool) -> bool {
+        // A package manager updates this copy: nothing installs or reopens to install here.
+        if self.distribution.is_some() {
+            return false;
+        }
         if self.prompt.is_none()
             && let Some((release, installs_itself)) = self.known.clone()
             && !self.read_choice()
@@ -1127,6 +1151,10 @@ impl Updater {
     }
 
     fn start_install(&mut self) {
+        // A package manager updates this copy: nothing installs here, whatever the prompt asked.
+        if self.distribution.is_some() {
+            return;
+        }
         // The launcher may have pinned the app while the prompt was open; that closes it.
         if self.install.is_none() && !self.installed && self.read_choice() {
             return;
