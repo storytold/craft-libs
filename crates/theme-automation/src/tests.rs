@@ -254,3 +254,16 @@ fn a_controls_op_round_trips_and_a_bad_value_lists_the_valid_ones() {
         .expect_err("mode");
     assert!(mode.valid.contains(&"light".to_owned()));
 }
+
+#[test]
+fn a_step_code_on_a_mix_rule_is_a_colour_pin_and_is_reported() {
+    let (_dir, mut host) = library();
+    let id = new_theme(&mut host, "Mix Rule");
+    let edit = |source: &str| json!({ "theme": id.as_str(), "ops": [{ "role": "accent.pressed", "source": source, "mode": "light" }] });
+    // accent.pressed is a mix of two accent steps, so even its own first step is a different colour.
+    let edited = run(&mut host, "theme.edit", &edit("accent-10")).expect("edit");
+    assert_eq!(edited["converted"][0]["role"], "accent.pressed", "{edited}");
+    // accent.hover is exactly accent-10: following it needs no pin and nothing is converted.
+    let hover = json!({ "theme": id.as_str(), "ops": [{ "role": "accent.hover", "source": "accent-10", "mode": "light" }] });
+    assert!(run(&mut host, "theme.edit", &hover).expect("hover").get("converted").is_none());
+}
