@@ -554,11 +554,12 @@ impl<'a> CompoundFile<'a> {
         if e.kind != EntryKind::Stream {
             return Err(invalid(format!("{:?} is not a stream", e.name)));
         }
-        let size = usize::try_from(e.size)
-            .ok()
-            .filter(|&s| s <= self.data.len())
-            .ok_or_else(|| invalid(format!("stream {:?} is larger than the file", e.name)))?;
-        let want = size.min(n);
+        // The bytes asked for must fit in the file; the declared size need not, so that a cut
+        // file still yields the prefix before the cut.
+        let want = usize::try_from(e.size).unwrap_or(usize::MAX).min(n);
+        if want > self.data.len() {
+            return Err(invalid(format!("stream {:?} is larger than the file", e.name)));
+        }
         if want == 0 {
             return Ok(Vec::new());
         }

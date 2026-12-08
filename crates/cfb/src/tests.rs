@@ -480,3 +480,18 @@ fn prefix_ignores_the_whole_stream_size_limit_but_a_cut_file_still_fails() {
         assert!(cf.read_path_prefix("Big", 20_000).is_err());
     }
 }
+
+#[test]
+fn prefix_reads_when_the_declared_size_exceeds_the_file() {
+    let mut w = Writer::new(Version::V3);
+    let big = pattern(20_000, 4);
+    w.stream(Writer::ROOT, "Big", big.clone()).unwrap();
+    let mut bytes = w.finish();
+    // Overstate the size in the stream's directory entry, as a cut file does.
+    let name: Vec<u8> = "Big\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let at = bytes.windows(name.len()).position(|w| w == name).unwrap();
+    bytes[at + 120..at + 124].copy_from_slice(&1_000_000u32.to_le_bytes());
+    let cf = CompoundFile::open(&bytes).unwrap();
+    assert_eq!(cf.read_path_prefix("Big", 64).unwrap(), big[..64]);
+    assert!(cf.read_path_prefix("Big", usize::MAX).is_err());
+}
