@@ -81,10 +81,12 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // A menu or popup, with the focus inside it, keeps its Space: its row's activation, wherever the pointer rests. A
     // floating panel takes keys by its focus scope only, and its controls are no popup's rows.
     let in_key_layer = || overlay::popup_layers(ctx).into_iter().any(|layer| focus::focus_in_layer(ctx, layer) == Some(true));
+    // Only the framework's canvas keeps Space as it does with the focus (its momentary keys); what Space does on an
+    // app's own canvas (`host_canvas`) the framework does not know, so there the focused control keeps it.
     let over_canvas = plain_stop
         && !in_key_layer()
         && target.as_ref().is_some_and(|rec| !rec.stop.keys.chrome_key && !focus::is_canvas_member(ctx, rec))
-        && focus::document_canvas(ctx).is_some_and(|canvas| {
+        && focus::document_canvas(ctx).filter(|canvas| !canvas.stop.host).is_some_and(|canvas| {
             crate::runtime::pointer::with_hover(ctx, crate::runtime::egui::pass::current_viewport(ctx), |under, captured| {
                 let ours = |id: Id| id == canvas.stop.id || id == canvas.stop.root;
                 !captured
