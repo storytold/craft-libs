@@ -443,6 +443,11 @@ impl<'a> Notice<'a> {
         self.layout != NoticeLayout::Centred
     }
 
+    /// Whether the actions are links on the notice's line rather than buttons.
+    fn linked(&self) -> bool {
+        self.row() && self.layout != NoticeLayout::Bar
+    }
+
     /// Whether a title shows above the message: a [`NoticeLayout::Line`] keeps it in its tooltip.
     fn titled(&self) -> bool {
         self.title.is_some() && self.layout != NoticeLayout::Line
@@ -890,6 +895,14 @@ impl Component for Notice<'_> {
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        // A face's own description does not reach the tree: each action that says something (its reason while
+        // disabled, else its hover text) declares its node, which its face then fills in.
+        let role = if self.linked() { Role::LINK } else { Role::BUTTON };
+        for (at, action) in self.actions.iter().enumerate() {
+            if let Some(text) = action.tip_text() {
+                access.node(ACTION.at(at as u64), role).description = Some(cx.env.resolve(text).as_str().to_owned());
+            }
+        }
         match (self.announce, self.tone) {
             (None, _) => {
                 access.role(Role::LABEL);
@@ -930,13 +943,10 @@ impl Component for Notice<'_> {
         }
         for (at, (action, label)) in self.actions.iter().zip(placed.labels.iter().cloned()).enumerate() {
             let part = ACTION.at(at as u64);
-            let described = action.tip_text().map(|text| cx.env.resolve(text).as_str().to_owned());
-            if self.row() && self.layout != NoticeLayout::Bar {
-                let face = self.link(cx.style.message.role, label).enabled(action.enabled);
-                ui.face(part, if let Some(text) = described { face.description(text) } else { face });
+            if self.linked() {
+                ui.face(part, self.link(cx.style.message.role, label).enabled(action.enabled));
             } else {
-                let face = Self::button(at, label).enabled(action.enabled);
-                ui.face(part, if let Some(text) = described { face.description(text) } else { face });
+                ui.face(part, Self::button(at, label).enabled(action.enabled));
             }
         }
         if placed.dismiss.is_some() {
