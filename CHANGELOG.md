@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-sbs-eval (new)
+
+- Evaluates the SBS entry graph of an MCMAT v3 material to floating-point texture maps on the
+  shared node-graph evaluator, with node, size, input, resource, decoded-bitmap-pixel and working-set limits. Moved from
+  ModelCraft; unlike that copy it refuses over-cap lists and unreadable parameters instead of
+  skipping them.
+
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,
