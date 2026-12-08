@@ -6,10 +6,13 @@
 use std::path::{Component, Path, PathBuf};
 
 /// Returns the user's home directory from `HOME` or `USERPROFILE`, if set and non-empty.
-// wordcraft: crates/ui-egui/src/prefs.rs:466 (`home_dir`)
-// craft-browse: crates/browse/src/places/directories.rs:224 (`home`)
+/// Windows checks `USERPROFILE` first: there `HOME` is often a mapped network drive or
+/// Git for Windows' home, not the profile folder.
+// wordcraft: crates/ui-egui/src/prefs.rs (`home_dir`)
 pub fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").filter(|h| !h.is_empty()).or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty())).map(PathBuf::from)
+    let var = |key: &str| std::env::var_os(key).filter(|h| !h.is_empty());
+    let (first, second) = if cfg!(windows) { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
+    var(first).or_else(|| var(second)).map(PathBuf::from)
 }
 
 fn strip_tilde_prefix(path: &str) -> Option<&str> {
@@ -32,7 +35,7 @@ fn windows_component_eq(a: Component<'_>, b: Component<'_>) -> bool {
 
 /// Strips `home` from `path` component-by-component, comparing components case-insensitively on
 /// Windows. Returns the remaining components when `path` is inside `home` (or empty if equal).
-// wordcraft: crates/ui-egui/src/prefs.rs:482 (`strip_home_prefix`)
+// wordcraft: crates/ui-egui/src/prefs.rs (`strip_home_prefix`)
 pub fn strip_home_prefix<'a>(path: &'a Path, home: &Path) -> Option<Vec<Component<'a>>> {
     if cfg!(not(windows)) {
         return path.strip_prefix(home).ok().map(|rel| rel.components().collect());
@@ -50,7 +53,7 @@ pub fn strip_home_prefix<'a>(path: &'a Path, home: &Path) -> Option<Vec<Componen
 /// Contracts a path inside `home` to `~/...` with `/` separators for cross-OS profile sync.
 /// Existing `~/...` paths have their separators normalized. Paths equal to or outside `home`,
 /// containing `..`, or (on Unix) literal backslashes are returned unchanged.
-// wordcraft: crates/ui-egui/src/prefs.rs:509 (`contract_recent_path_with`)
+// wordcraft: crates/ui-egui/src/prefs.rs (`contract_recent_path_with`)
 pub fn contract_tilde_path_with(path: &str, home: Option<&Path>) -> String {
     if let Some(rest) = strip_tilde_prefix(path) {
         let parts: Vec<_> = split_tilde_rest(rest).collect();
@@ -83,7 +86,7 @@ pub fn contract_tilde_path_with(path: &str, home: Option<&Path>) -> String {
 
 /// Expands a `~/...` path against `home`; other paths (or entries whose components would replace
 /// `home`, such as `..` or a Windows drive prefix) are returned unchanged.
-// wordcraft: crates/ui-egui/src/prefs.rs:541 (`expand_recent_path_with`)
+// wordcraft: crates/ui-egui/src/prefs.rs (`expand_recent_path_with`)
 pub fn expand_tilde_path_with(path: &str, home: Option<&Path>) -> String {
     let Some(rest) = strip_tilde_prefix(path) else {
         return path.to_string();

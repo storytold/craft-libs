@@ -21,12 +21,18 @@ pub mod clock;
 pub mod default_app;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod default_app_tests;
+#[cfg(feature = "diagnostics")]
+pub mod diagnostics;
 pub mod dialog_outcome;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dialogs;
 pub mod home;
 #[cfg(test)]
 mod home_tests;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod libs;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod libs_tests;
 pub mod logs;
 mod message;
 #[cfg(test)]
@@ -36,6 +42,9 @@ pub mod open;
 mod open_tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod owner_only;
+pub mod pacer;
+#[cfg(test)]
+mod pacer_tests;
 pub mod pacing;
 #[cfg(feature = "pointer")]
 pub mod pointer;

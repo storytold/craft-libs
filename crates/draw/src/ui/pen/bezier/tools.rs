@@ -37,17 +37,18 @@ impl BezierTool {
     pub(super) fn takes(self, hit: &BezierHit, interior: bool, straight: bool) -> bool {
         // pc: crates/ui-egui/src/tools/anchor_tools.rs:37-48 `target`, :57-84 `pen_auto` (ends excluded :74-78);
         // crates/ui-egui/src/tools/direct_select.rs:368-376 `curvature_target`.
-        match self {
-            BezierTool::Direct => true,
-            BezierTool::Convert => straight || !matches!(hit, BezierHit::Segment { .. }),
-            BezierTool::Anchors => false,
-            // The swap with ⌥ changes what a press reports, not what it takes.
-            BezierTool::AddAnchor => true,
-            BezierTool::DeleteAnchor | BezierTool::Curvature => !matches!(hit, BezierHit::Handle { .. }),
-            BezierTool::AutoAddDelete => match hit {
-                BezierHit::Handle { .. } => false,
-                BezierHit::Segment { .. } => true,
-                BezierHit::Anchor { .. } => interior,
+        match hit {
+            BezierHit::Fill { .. } => false,
+            BezierHit::Handle { .. } => matches!(self, BezierTool::Direct | BezierTool::Convert | BezierTool::AddAnchor),
+            BezierHit::Anchor { .. } => match self {
+                BezierTool::Anchors => false,
+                BezierTool::AutoAddDelete => interior,
+                _ => true,
+            },
+            BezierHit::Segment { .. } => match self {
+                BezierTool::Anchors => false,
+                BezierTool::Convert => straight,
+                _ => true,
             },
         }
     }
@@ -122,21 +123,17 @@ pub(super) fn hover_mark(tool: BezierTool, hit: BezierHit, mods: Mods, selection
     if !tool.marks() || mods.cmd {
         return None;
     }
-    if tool == BezierTool::Curvature {
-        return Some(match hit {
-            BezierHit::Segment { path, segment, t } => BezierHit::Segment { path, segment, t: curvature_t(t) },
-            other => other,
-        });
-    }
-    let marked = match hit {
-        BezierHit::Segment { .. } => tool.adds(mods),
+    match hit {
+        BezierHit::Fill { .. } => None,
+        BezierHit::Segment { path, segment, t } if tool == BezierTool::Curvature => Some(BezierHit::Segment { path, segment, t: curvature_t(t) }),
+        _ if tool == BezierTool::Curvature => Some(hit),
+        BezierHit::Segment { .. } => tool.adds(mods).then_some(hit),
         _ => {
             let mut would = Report::default();
             anchor_click(tool, hit, mods, selection, &mut would);
-            would.delete.is_some()
+            would.delete.is_some().then_some(hit)
         }
-    };
-    marked.then_some(hit)
+    }
 }
 
 /// The cursor over `hit`, a part the tool takes, with `mods` held; `precise` is the canvas's precise cursor
@@ -146,13 +143,12 @@ pub(super) fn hover_mark(tool: BezierTool, hit: BezierHit, mods: Mods, selection
 /// off the parts.
 pub(super) fn hover_cursor(tool: BezierTool, hit: BezierHit, mods: Mods, precise: bool) -> Option<Cursor> {
     // pc: crates/ui-egui/src/canvas/tool_cursor.rs, crates/ui-egui/src/tools/anchor_tools.rs (#12729, #12709).
-    if tool.acting(mods) != BezierTool::AddAnchor || mods.cmd {
-        return None;
-    }
     let cursor = match hit {
+        BezierHit::Fill { .. } => PaintedCursor::arrow(false),
+        _ if tool.acting(mods) != BezierTool::AddAnchor || mods.cmd => return None,
         _ if precise => PaintedCursor::Crosshair,
         _ if tool.takes_subpath(mods) => PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add),
-        // The pen's tip is the bottom left corner of the icon's box.
+        // The pen's tip where an icon set names none; each set's own drawing names where its nib is.
         BezierHit::Segment { .. } => PaintedCursor::tool(ToolIcon::Pen.icon(), Vec2::Y * ICON_BOX, Some(CursorBadge::Add)),
         BezierHit::Anchor { .. } | BezierHit::Handle { .. } => PaintedCursor::arrow(false),
     };
