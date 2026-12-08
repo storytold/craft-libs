@@ -8,6 +8,7 @@ use super::words::ListWords;
 use crate::runtime::env::Label;
 use crate::style::DataColor;
 use craft_behavior::{ColumnKey, IconId};
+use craft_theme::variant::Tone;
 
 /// The state a toggle cell shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -30,7 +31,7 @@ impl ToggleState {
 }
 
 /// How a toggle cell draws its state.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum ToggleFace {
     /// An icon while on; the off icon shows under the pointer, or always with `always_visible`.
@@ -78,6 +79,9 @@ pub struct ToggleCell {
     pub tooltip: Option<Label>,
     /// A fill under the icon (a layer's label colour).
     pub fill: Option<DataColor>,
+    /// The tone the on icon reads in: `Neutral` (the default) draws it in the row's glyph ink; a status tone marks an
+    /// on cell in that tone's ink (a favourite's star in `Warn`). No effect on a check face or a filled cell.
+    pub on_tone: Tone,
     /// The off icon shows in every row, not only under the pointer. No effect on a check face.
     pub always_visible: bool,
     /// The off icon never shows, also under the pointer: an off cell stays empty (a hidden layer's eye box). Wins
@@ -88,6 +92,8 @@ pub struct ToggleCell {
     pub check_box: bool,
     /// A press on the row's own area shows on the cell: the row's click acts on what the cell shows.
     pub row_press: bool,
+    /// The cell's whole key, which [`key`](Self::key) sets.
+    pub(super) key: Option<std::sync::Arc<str>>,
 }
 
 impl ToggleCell {
@@ -101,11 +107,20 @@ impl ToggleCell {
             name: CellName::Given(name.into()),
             tooltip: None,
             fill: None,
+            on_tone: Tone::Neutral,
             always_visible: false,
             empty_off: false,
             check_box: false,
             row_press: false,
+            key: None,
         }
+    }
+
+    /// Keys the cell's node with `key` as it is, in place of the `<row key>.<column part>` its row gives it.
+    #[must_use]
+    pub fn key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// An eye cell, named "Visibility {row}" unless [`name`](Self::name) says otherwise.
@@ -156,6 +171,13 @@ impl ToggleCell {
     #[must_use]
     pub fn fill(mut self, color: DataColor) -> Self {
         self.fill = Some(color);
+        self
+    }
+
+    /// Draws the on icon in `tone`'s ink: a status tone marks an on cell (a favourite's star in `Warn`).
+    #[must_use]
+    pub fn on_tone(mut self, tone: Tone) -> Self {
+        self.on_tone = tone;
         self
     }
 
