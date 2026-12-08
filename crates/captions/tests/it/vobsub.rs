@@ -344,6 +344,13 @@ timestamp: 00:00:02:000, filepos: 000000400
     let pictures: Vec<(Tick, &Spu)> = read.streams[0].pictures.iter().map(|p| (p.time, &p.spu)).collect();
     assert_eq!(pictures, [(ms(3000), &b)], "{:?}", read.warnings);
     assert_eq!(read.warnings.len(), 2);
+    // Positions out of order: the second entry points past the third's unit, which is still the
+    // third entry's.
+    let idx = idx.replacen("02:000, filepos: 000000400", "02:000, filepos: 000001000", 1);
+    let read = read_pair(idx.as_bytes(), &sub).expect("reads");
+    let pictures: Vec<(Tick, &Spu)> = read.streams[0].pictures.iter().map(|p| (p.time, &p.spu)).collect();
+    assert_eq!(pictures, [(ms(3000), &b)], "{:?}", read.warnings);
+    assert_eq!(read.warnings.len(), 2);
 }
 
 #[test]

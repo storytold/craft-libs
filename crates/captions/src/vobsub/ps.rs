@@ -206,10 +206,10 @@ fn unit_size(have: &[u8], more: &[u8]) -> Option<usize> {
 /// larger than [`MAX_INPUT`](crate::MAX_INPUT), which [`scan_sub`] reads, is refused.
 ///
 /// The stream holds the units' packs only, as a `.sub` cut from a disc does: the system clock
-/// reference rises through a unit's packs, then jumps to shortly before the next unit's time. So
-/// where units are more than 0.7 s apart, two successive packs' clocks are too (H.222.0 §2.7.1
-/// asks at most 0.7 s of a complete program stream, which would take a padding pack for every
-/// 0.7 s without a unit).
+/// reference rises through a unit's packs, then jumps to 0.1 s before the next unit's time. So
+/// two successive packs' clocks can be more than 0.7 s apart, which H.222.0 §2.7.1 does not allow
+/// in a complete program stream (that would take a padding pack for every 0.7 s without a unit):
+/// they are where a unit's time is more than 0.8 s after the clock of the pack before it.
 pub fn write_sub(units: &[(u8, Tick, &[u8])]) -> Result<(Vec<u8>, Vec<u64>)> {
     let mut out = Vec::new();
     let mut positions = Vec::with_capacity(units.len());
