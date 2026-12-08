@@ -21,22 +21,37 @@ impl WindowsOcr {
         Self
     }
 
-    /// Normalize a BCP-47 tag (e.g. `"de-DE"`, `"ar-SA"`, `"zh-Hans-CN"`) to a short language
-    /// code (`"de"`, `"ar"`, `"zh"`), matching the rest of `craft-ocr`.
-    fn short_code(tag: &str) -> String {
+    /// Normalize a BCP-47 tag (e.g. `"de-DE"`, `"ar-SA"`, `"zh-Hans-CN"`, `"zh-Hant-TW"`)
+    /// to the crate's language code, preserving Chinese script distinctions (`"zh"` vs `"zh-hant"`).
+    fn canonical_code(tag: &str) -> String {
         let lower = tag.trim().to_ascii_lowercase();
-        lower.split('-').next().unwrap_or(&lower).to_string()
+        let mut parts = lower.split('-');
+        let primary = parts.next().unwrap_or(&lower);
+        if primary == "zh" {
+            for sub in parts {
+                if matches!(sub, "hant" | "tw" | "hk" | "mo") {
+                    return "zh-hant".to_string();
+                }
+                if matches!(sub, "hans" | "cn" | "sg") {
+                    return "zh".to_string();
+                }
+            }
+        }
+        primary.to_string()
     }
 
     /// Find an installed Windows OCR `Language` matching `requested` (exact BCP-47 tag first,
-    /// then primary subtag like `"de"` or `"ar"`), or fall back to English / user profile.
+    /// then canonical code such as `"zh-hant"` / `"de"` / `"ar"`, then primary subtag), or fall
+    /// back to English.
     fn resolve_language(requested: &str) -> Result<Language, OcrError> {
         let req = requested.trim().to_ascii_lowercase();
-        let req_short = Self::short_code(&req);
+        let req_canon = Self::canonical_code(&req);
+        let req_primary = req.split('-').next().unwrap_or(&req);
         let available = OcrEngine::AvailableRecognizerLanguages()
             .map_err(|e| OcrError::Recognize(format!("listing Windows OCR languages failed: {e}")))?;
 
-        let mut short_match: Option<Language> = None;
+        let mut canon_match: Option<Language> = None;
+        let mut primary_match: Option<Language> = None;
         let mut fallback: Option<Language> = None;
         for lang in &available {
             let Ok(tag) = lang.LanguageTag() else { continue };
@@ -44,14 +59,18 @@ impl WindowsOcr {
             if tag_str == req {
                 return Ok(lang);
             }
-            if short_match.is_none() && Self::short_code(&tag_str) == req_short {
-                short_match = Some(lang.clone());
+            if canon_match.is_none() && Self::canonical_code(&tag_str) == req_canon {
+                canon_match = Some(lang.clone());
             }
-            if fallback.is_none() && Self::short_code(&tag_str) == "en" {
+            let tag_primary = tag_str.split('-').next().unwrap_or(&tag_str);
+            if primary_match.is_none() && tag_primary == req_primary {
+                primary_match = Some(lang.clone());
+            }
+            if fallback.is_none() && tag_primary == "en" {
                 fallback = Some(lang);
             }
         }
-        if let Some(lang) = short_match.or(fallback) {
+        if let Some(lang) = canon_match.or(primary_match).or(fallback) {
             return Ok(lang);
         }
         Language::CreateLanguage(&HSTRING::from(requested))
@@ -78,7 +97,7 @@ impl Recognizer for WindowsOcr {
             let (Ok(tag), Ok(name)) = (lang.LanguageTag(), lang.DisplayName()) else {
                 continue;
             };
-            let code = Self::short_code(&tag.to_string());
+            let code = Self::canonical_code(&tag.to_string());
             if !seen.contains(&code) {
                 seen.push(code.clone());
                 out.push((code, name.to_string()));
@@ -136,6 +155,15 @@ impl Recognizer for WindowsOcr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canonical_code_preserves_chinese_script() {
+        assert_eq!(WindowsOcr::canonical_code("zh-Hans-CN"), "zh");
+        assert_eq!(WindowsOcr::canonical_code("zh-Hant-TW"), "zh-hant");
+        assert_eq!(WindowsOcr::canonical_code("zh-HK"), "zh-hant");
+        assert_eq!(WindowsOcr::canonical_code("de-DE"), "de");
+        assert_eq!(WindowsOcr::canonical_code("ar-SA"), "ar");
+    }
 
     #[test]
     fn windows_ocr_lists_languages_and_reads_english() {

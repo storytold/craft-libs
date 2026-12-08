@@ -339,13 +339,29 @@ impl TesseractCli {
         if codes.is_empty() {
             return Err(OcrError::NoTesseract("--list-langs reported no languages".into()));
         }
-        Ok(codes
-            .into_iter()
-            .map(|c| {
-                let name = LANGUAGE_NAMES.iter().find(|(k, _)| *k == c.as_str()).map(|(_, n)| (*n).to_string()).unwrap_or_else(|| c.clone());
-                (c, name)
-            })
-            .collect())
+        Ok(Self::map_listed_langs_inner(&codes))
+    }
+
+    /// Map installed Tesseract tessdata codes (`"eng"`, `"deu"`, `"ara"`, …) back to the
+    /// allow-listed settings codes (`"en"`, `"de"`, `"ar"`, …) and English display names,
+    /// dropping non-recognition packs such as `"osd"`.
+    fn map_listed_langs_inner(codes: &[String]) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for tess in codes {
+            let Some((short, _)) = LANGUAGE_CODES.iter().find(|(_, t)| *t == tess.as_str()) else {
+                continue;
+            };
+            if out.iter().any(|(c, _)| c == short) {
+                continue;
+            }
+            let name = LANGUAGE_NAMES
+                .iter()
+                .find(|(k, _)| k == short)
+                .map(|(_, n)| (*n).to_string())
+                .unwrap_or_else(|| (*short).to_string());
+            out.push(((*short).to_string(), name));
+        }
+        out
     }
 
     /// The program's first `--version` line (named by `ocr_status`); `None` when the program
@@ -785,6 +801,19 @@ mod tests {
         assert_eq!(parse_list_langs(out), vec!["eng".to_string(), "osd".to_string()]);
         assert_eq!(parse_list_langs("List of available languages (1):\neng\n"), vec!["eng".to_string()]);
         assert!(parse_list_langs("").is_empty());
+    }
+
+    #[test]
+    fn map_listed_langs_translates_tessdata_and_drops_osd() {
+        let raw = vec!["eng".to_string(), "deu".to_string(), "ara".to_string(), "osd".to_string()];
+        assert_eq!(
+            TesseractCli::map_listed_langs_inner(&raw),
+            vec![
+                ("en".to_string(), "English".to_string()),
+                ("de".to_string(), "German".to_string()),
+                ("ar".to_string(), "Arabic".to_string()),
+            ]
+        );
     }
 
     /// The real binary, when it is installed: a run end to end, with words that carry a

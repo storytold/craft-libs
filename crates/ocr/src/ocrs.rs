@@ -258,21 +258,18 @@ fn detector_input(model: &rten::Model) -> Option<(u32, u32)> {
 /// The ocrs engine as a [`Recognizer`] (the default engine).
 pub struct OcrsRecognizer {
     engine: Ocr,
-    /// Loaded from bytes ([`OcrsRecognizer::from_ocr`]), not from model files: it stays
-    /// available without them.
-    in_memory: bool,
 }
 
 impl OcrsRecognizer {
     /// Load the models from `models`.
     pub fn load(models: &Models) -> Result<OcrsRecognizer, OcrError> {
-        Ok(OcrsRecognizer { engine: Ocr::load(models)?, in_memory: false })
+        Ok(OcrsRecognizer { engine: Ocr::load(models)? })
     }
 
     /// A recogniser loaded some other way than from model files: the web build downloads the
     /// models and loads them with [`Ocr::from_bytes`].
     pub fn from_ocr(engine: Ocr) -> OcrsRecognizer {
-        OcrsRecognizer { engine, in_memory: true }
+        OcrsRecognizer { engine }
     }
 
     /// Load the models found by [`Models::find`].
@@ -287,7 +284,7 @@ impl Recognizer for OcrsRecognizer {
     }
 
     fn available(&self) -> bool {
-        self.in_memory || Models::find().is_some()
+        true
     }
 
     fn languages(&self) -> Vec<(String, String)> {
