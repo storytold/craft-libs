@@ -15,8 +15,8 @@
 //!   at its time, so soft 3:2 pulldown shows each coded frame for two or three frame periods and
 //!   the duration is the one a player shows. Fields are not recombined: each coded frame comes
 //!   whole, its two fields woven, and the field order is not reported. B pictures that cannot be
-//!   decoded because the previous GOP is missing (an open GOP at the start of a stream) are not
-//!   on the timeline.
+//!   decoded because the previous GOP is missing (an open GOP at the start of a stream, or one
+//!   whose `broken_link` says an edit removed it, H.262 §6.3.8) are not on the timeline.
 //! - **Seeking.** A request decodes from the I picture its references go back to: for a B picture
 //!   of an open GOP that is the I picture before its forward reference, in the previous GOP. B
 //!   pictures that nothing predicts from are skipped on the way. Requests in display order carry
@@ -121,7 +121,9 @@ fn fields_shown(p: &PictureInfo, progressive_sequence: bool) -> u32 {
 
 /// Lays the coded frames out in display order the way the decoder outputs them: it holds each I
 /// or P picture until the next one (or the end) and outputs a B picture at once, but only when
-/// it has both references, or the newest one in a closed GOP (or after a broken link).
+/// it has both references, or the newest one in a closed GOP. The B pictures that a GOP's
+/// `broken_link` marks (those right after its first I picture, in an open GOP: H.262 §6.3.8) are
+/// left out, although the decoder outputs them with the missing reference concealed.
 fn timeline(units: &[Unit], progressive_sequence: bool) -> Timeline {
     let index = |i: usize| u32::try_from(i).unwrap_or(u32::MAX);
     let mut coded: Vec<Coded> = Vec::with_capacity(units.len());
@@ -129,6 +131,8 @@ fn timeline(units: &[Unit], progressive_sequence: bool) -> Timeline {
     let mut held: Option<usize> = None;
     let mut anchors = 0u8;
     let mut closed = false;
+    // the B pictures from here to the next reference picture lost their forward reference
+    let mut broken = false;
     // the coded frame that carried the current GOP header, and the last I picture at or before
     // the newest and the older reference
     let mut gop_at = 0;
@@ -143,12 +147,15 @@ fn timeline(units: &[Unit], progressive_sequence: bool) -> Timeline {
             }
             c.sequence = index(sequence_at);
             if p.gop {
-                closed = p.closed_gop || p.broken_link;
+                closed = p.closed_gop;
+                broken = p.broken_link && !p.closed_gop;
                 gop_at = i;
             }
             match p.coding_type {
                 // I, P and (MPEG-1) D pictures are references
                 1 | 2 | 4 => {
+                    // the GOP's first I picture starts the broken B pictures, the next reference ends them
+                    broken &= p.gop;
                     if p.coding_type != 2 {
                         last_key = i;
                     }
@@ -165,7 +172,7 @@ fn timeline(units: &[Unit], progressive_sequence: bool) -> Timeline {
                 }
                 3 => {
                     c.skippable = !p.sequence_header && !p.gop;
-                    if anchors == 2 || (anchors == 1 && closed) {
+                    if !broken && (anchors == 2 || (anchors == 1 && closed)) {
                         // a closed GOP's B pictures predict from its own pictures only
                         c.from = index(if closed { gop_at.min(key_newer) } else { key_older });
                         order.push(i);

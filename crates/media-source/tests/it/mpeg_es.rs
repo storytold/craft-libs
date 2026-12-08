@@ -165,6 +165,41 @@ fn a_stream_cut_at_a_gop_shows_what_decoding_it_from_the_start_shows() -> TestRe
 }
 
 #[test]
+fn b_pictures_after_a_broken_link_are_not_shown_unless_the_gop_is_closed() -> TestResult {
+    // H.262 §6.3.8: an edit that sets broken_link removed the reference the B pictures right
+    // after the GOP's first I picture predict from, unless closed_gop says they need none
+    for closed in [false, true] {
+        let mut cfg = open_gops(64, 48);
+        cfg.closed_gop = closed;
+        let mut clip = encode_pictures(cfg.clone(), 24, false);
+        let second_gop = clip.iter().skip(1).position(|(key, _)| *key).ok_or("one GOP")? + 1;
+        let cut = clip.split_off(second_gop);
+        let gop = cut[0].1.windows(4).position(|w| w == [0, 0, 1, 0xB8]).ok_or("no GOP header")?;
+        let mut edited: Vec<u8> = cut.iter().flat_map(|(_, data)| data.clone()).collect();
+        // the GOP header's fourth byte: the time code's last bit, closed_gop, broken_link
+        edited[gop + 7] |= 0x20;
+        // the edited GOP at the start of a stream, and after another stream's pictures (its
+        // sequence end left out)
+        let other = encode_pictures(cfg, 12, false);
+        let before: Vec<u8> = other[..other.len() - 1].iter().flat_map(|(_, data)| data.clone()).collect();
+        for (lead, es) in [(0, edited.clone()), (other.len() - 1, [before, edited].concat())] {
+            // the two coded frames after the edited GOP's I picture are its leading B pictures
+            let leading = [lead + 1, lead + 2].map(|unit| unit as i64);
+            let reference: Vec<_> = sequential(&es).into_iter().filter(|p| closed || !leading.contains(&p.pts)).collect();
+            let source = open("edited.m2v", Arc::new(es))?;
+            assert_eq!(source.info().duration, FrameRate::FPS_25.tick_of(reference.len() as i64), "closed {closed}, edit at {lead}");
+            for d in (0..reference.len()).rev() {
+                let frame = source.video_frame(FrameRequest::full(FrameRate::FPS_25.tick_of(d as i64)))?;
+                let want = &reference[d];
+                assert_eq!(planes(&frame), [&want.y[..], &want.cb[..], &want.cr[..]], "closed {closed}, edit at {lead}: frame {d}");
+                assert_eq!(frame.pts, FrameRate::FPS_25.tick_of(d as i64), "closed {closed}, edit at {lead}: frame {d}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_seek_into_a_gop_without_a_sequence_header_uses_the_one_in_effect() -> TestResult {
     // a second sequence with its own quantiser matrices, whose GOPs after the first one do not
     // repeat its sequence header
