@@ -672,7 +672,11 @@ fn refresh_added_files(added: &mut Added) -> bool {
     // that fit. Only a file whose faces are replaced gives up the faces it lost.
     let lost = |r: &Read| r.old.iter().map(|o| o - r.new.len().min(*o)).sum::<usize>();
     let mut total = counted - read.iter().filter(|r| r.changed).map(lost).sum::<usize>();
-    let mut fresh: HashMap<Key, Vec<Vec<Face>>> = HashMap::new();
+    // Each time a file was added, last first: how many faces it had, and its new faces.
+    type Copies = Vec<(usize, Vec<Face>)>;
+    // For each file whose faces are replaced: its copies, and how many old faces of the one being replaced are still to
+    // come.
+    let mut fresh: HashMap<Key, (Copies, usize)> = HashMap::new();
     for Read { key: k, new, old, changed } in read {
         let all = new.len();
         let file = files.get_mut(&k);
@@ -701,7 +705,7 @@ fn refresh_added_files(added: &mut Added) -> bool {
             }
         }
         if replaced {
-            fresh.insert(k, copies);
+            fresh.insert(k, (old.into_iter().zip(copies).rev().collect(), 0));
         }
     }
     if fresh.is_empty() {
@@ -710,9 +714,17 @@ fn refresh_added_files(added: &mut Added) -> bool {
     let mut out = Vec::with_capacity(faces.len());
     for f in std::mem::take(faces) {
         match key(&f).and_then(|(p, s)| fresh.get_mut(&(p.to_path_buf(), s))) {
-            // The file's new faces, for each time it was added, take the place of its first old face (the list is empty
-            // after), and its other old faces go.
-            Some(copies) => out.extend(std::mem::take(copies).into_iter().flatten()),
+            // Each time the file was added, its new faces take the place of the first of its old faces there, and its
+            // other old faces go.
+            Some((copies, left)) => {
+                if *left == 0
+                    && let Some((old, new)) = copies.pop()
+                {
+                    out.extend(new);
+                    *left = old;
+                }
+                *left = left.saturating_sub(1);
+            }
             None => out.push(f),
         }
     }

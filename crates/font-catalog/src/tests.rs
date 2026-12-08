@@ -679,6 +679,43 @@ fn a_rescan_does_not_open_an_added_font_path_that_is_now_a_fifo() {
     assert_eq!(cat.styles("Draft Sans").len(), 1, "the added face stays");
     let added = cat.add_file(&file, Source::Document, &Limits::default());
     assert!(matches!(added, Err(FontFileError::NotAFont)), "add_file refuses a FIFO as not a font");
+    // A FIFO swapped in after a caller's check is read as no font without waiting for a writer, on the targets whose
+    // `O_NONBLOCK` the open sets.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))]
+    assert!(read_faces(&file, Source::Document).is_empty());
+}
+
+/// Each time a file was added, the faces a scan read again take that time's place among the added faces, so a face
+/// added from another file in between still wins the same match.
+#[test]
+fn a_file_added_twice_keeps_each_place_among_the_added_faces() {
+    let root = temp("in-place-added-order");
+    let _remove = RemoveOnDrop(root.clone());
+    let (a, b) = (root.join("elsewhere/A.ttc"), root.join("elsewhere/B.ttf"));
+    let shared = font(&spec("Shared Sans", "Regular", 400));
+    write(&a, collection(&[font(&spec("Alpha Sans", "Regular", 400)), shared.clone()]));
+    write(&b, &shared);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    cat.add_file(&a, Source::Document, &Limits { max_faces_per_file: 1, max_added_faces: 4, ..Limits::default() }).unwrap();
+    cat.add_file(&b, Source::Document, &Limits { max_added_faces: 4, ..Limits::default() }).unwrap();
+    cat.add_file(&a, Source::Document, &Limits { max_added_faces: 4, ..Limits::default() }).unwrap();
+    let winner = cat.styles("Shared Sans")[0].path.clone();
+
+    let alpha = font(&Spec { fs_type: 8, ..spec("Alpha Sans", "Regular", 400) });
+    rewrite_in_place(&a, &collection(&[alpha, shared]), Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.styles("Alpha Sans")[0].fs_type, 8, "the file was read again");
+    assert_eq!(cat.styles("Shared Sans")[0].path, winner, "the same file still wins the match");
 }
 
 /// Removes a test's folder when dropped, also when the test fails.
