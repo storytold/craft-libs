@@ -147,6 +147,41 @@ fn find_matches_a_preset_by_its_search_name_or_its_label() {
     }
 }
 
+/// Find matches a row's `keywords` beside its label: in both views, a preset shown as "Rot" with the keyword
+/// "Red" is found by either name, and a preset without keywords is still found by its label.
+#[trial]
+fn find_matches_a_preset_by_its_keywords_or_its_label() {
+    // (query, the presets shown, the presets hidden)
+    type Case = (&'static str, &'static [&'static str], &'static [&'static str]);
+    let cases: [Case; 3] = [("Red", &["Rot"], &["Blau"]), ("Rot", &["Rot"], &["Blau"]), ("Blau", &["Blau"], &["Rot"])];
+    for view in [PresetView::List, PresetView::Grid] {
+        for (query, shown, hidden) in cases {
+            let rows = PresetSource::new(
+                (),
+                PresetFns::new(|_, _| {
+                    let mut red = PresetRow::item(ALPHA, "Rot", 1);
+                    red.keywords = vec![String::from("Red")];
+                    vec![PresetRow::group(GROUP, "Group", 0), red, PresetRow::item(2, "Blau", 1)]
+                }),
+            );
+            let mut state = PresetState::<u32>::new();
+            state.filter = String::from(query);
+            let mut fixture = Fixture::new(move |ui| {
+                ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                    let _ = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows).view_lock(view).show(ui);
+                });
+            });
+            fixture.room(vec2(480.0, 320.0)).settle();
+            for name in shown {
+                assert!(fixture.by_label(name).is_some(), "{view:?}: Find \"{query}\" shows {name}");
+            }
+            for name in hidden {
+                assert!(fixture.by_label(name).is_none(), "{view:?}: Find \"{query}\" hides {name}");
+            }
+        }
+    }
+}
+
 /// A browser over `presets` presets in a room as narrow as a docked panel and 300 high, with a footer and
 /// `room_height` set when given, and where its New Group button and its last preset are.
 fn footer_rig(presets: u32, room_height: Option<f32>) -> (Rect, Option<Rect>) {
@@ -188,6 +223,46 @@ fn the_footer_stays_in_the_room_and_a_room_height_sizes_the_browser_to_its_prese
     assert!(footer.top() >= last.bottom() && footer.top() - last.bottom() < 40.0, "the footer follows two presets: {footer:?} {last:?}");
     let (footer, _) = footer_rig(40, Some(200.0));
     assert!(footer.bottom() <= 240.0, "a long library scrolls within the room height: {footer:?}");
+}
+
+/// Where the footer of a browser sized to its presets (`room_height`) stands, over twelve presets capped at ten rows,
+/// searched for `query`, with `min_rows` set when given.
+fn kept_rig(query: &str, min_rows: Option<u16>) -> Rect {
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| {
+            let mut rows = vec![PresetRow::group(GROUP, "Group", 0)];
+            rows.extend((1..=12).map(|key| PresetRow::item(key, format!("Preset {key:02}"), 1)));
+            rows
+        }),
+    );
+    let mut state = PresetState::<u32>::new();
+    state.filter = String::from(query);
+    let mut fixture = Fixture::new(move |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, vec2(250.0, 600.0))), |ui| {
+            let mut browser = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                .view_lock(PresetView::List)
+                .room_height(600.0)
+                .max_rows(10)
+                .footer(craft_ui::patterns::presets::PresetFooterOptions::new().new_group(true));
+            if let Some(rows) = min_rows {
+                browser = browser.min_rows(rows);
+            }
+            let _ = browser.show(ui);
+        });
+    });
+    fixture.room(vec2(480.0, 640.0)).settle();
+    fixture.by_label("New Group").expect("the footer's New Group button shows").rect
+}
+
+/// FilmCraft's Preset Manager: a search that leaves one preset keeps the list's height under `min_rows`, so
+/// the dialog around it keeps its size; without it the list takes its rows' height.
+#[trial]
+fn min_rows_keeps_the_lists_height_as_a_search_hides_presets() {
+    let (all, one) = (kept_rig("", Some(10)), kept_rig("Preset 02", Some(10)));
+    assert!((all.top() - one.top()).abs() < 0.5, "the footer stays where it stood: {all:?} then {one:?}");
+    let (all, one) = (kept_rig("", None), kept_rig("Preset 02", None));
+    assert!(one.top() < all.top() - 20.0, "without min_rows the list shrinks to its rows: {all:?} then {one:?}");
 }
 
 type Events = Rc<RefCell<Vec<PresetEvent<u32>>>>;
@@ -653,6 +728,94 @@ fn host_row_menu_rows_are_menu_items_and_only_a_checked_row_a_check_box() {
     assert_eq!(names(Role::MENU_ITEM_CHECK_BOX), ["Locked"], "a checked host row is a check box");
 }
 
+/// A mark press edits only the mark, including when its frame runs a second pass.
+#[trial]
+fn a_press_on_a_mark_reports_it_and_picks_nothing() {
+    use craft_behavior::IconId;
+    use craft_ui::patterns::presets::PresetMark;
+    use std::cell::Cell;
+
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    let selection = Rc::new(RefCell::new(Selection::single(2_u32)));
+    let held = selection.clone();
+    let repeat = Rc::new(Cell::new(false));
+    let rerun = repeat.clone();
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| {
+            vec![PresetRow::item(ALPHA, "Alpha", 0).mark(false).automation_key("k"), PresetRow::item(2, "Beta", 0).automation_key("unmarked")]
+        }),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+            .view_lock(PresetView::List)
+            .selection(Bind::bound(&mut *held.borrow_mut()))
+            .mark(PresetMark::new(IconId::new("star_filled"), IconId::new("star"), "Favourite {row}"))
+            .show(ui);
+        seen.borrow_mut().extend(out.events);
+        if rerun.replace(false) {
+            ui.ctx().request_discard("repeat the mark press pass");
+        }
+    });
+    fixture.room(vec2(480.0, 320.0)).settle();
+    let tree = fixture.tree();
+    let nodes = tree.find_key("k.mark");
+    assert_eq!(nodes.len(), 1, "the mark is keyed under its row");
+    assert!(tree.find_key("unmarked.mark").is_empty(), "a row without a mark has no cell");
+    let mark = fixture.target(nodes[0]).expect("the mark has bounds");
+    events.borrow_mut().clear();
+    let pos = mark.center();
+    fixture.frame(vec![Event::PointerMoved(pos)]);
+    repeat.set(true);
+    fixture.frame(vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+    fixture.frame(vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+    assert_eq!(events.borrow().iter().filter(|event| matches!(event, PresetEvent::Mark { target: ALPHA, on: true, .. })).count(), 1);
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, PresetEvent::Select { .. } | PresetEvent::Activate { .. } | PresetEvent::Selection(_)))
+    );
+    assert_eq!(*selection.borrow(), Selection::single(2));
+    let beta = fixture.by_label("Beta").expect("the unmarked row");
+    events.borrow_mut().clear();
+    fixture.click_at(pos2(mark.center().x, beta.center().y));
+    assert!(!events.borrow().iter().any(|event| matches!(event, PresetEvent::Mark { .. })));
+}
+
+/// A keyed row keeps its key in the grid view as in the list view: one node under it, at its own tile.
+#[trial]
+fn a_keyed_row_keys_its_tile_in_either_view() {
+    for view in [PresetView::List, PresetView::Grid] {
+        let rows = PresetSource::new(
+            (),
+            PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0).automation_key("presets.alpha"), PresetRow::item(2, "Beta", 0)]),
+        );
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = PresetBrowser::new("Presets", Bind::bound(&mut state), &rows).view_lock(view).show(ui);
+        });
+        fixture.room(vec2(480.0, 320.0)).settle();
+        let tree = fixture.tree();
+        let nodes = tree.find_key("presets.alpha");
+        assert_eq!(nodes.len(), 1, "{view:?}: the row's key names one node");
+        let (keyed, alpha, beta) = (tree.bounds_of(nodes[0]), fixture.by_label("Alpha"), fixture.by_label("Beta"));
+        let (keyed, alpha, beta) = (keyed.expect("the keyed node has bounds"), alpha.expect("Alpha").rect, beta.expect("Beta").rect);
+        assert!(keyed.contains(alpha.center()) && !keyed.contains(beta.center()), "{view:?}: the key is on Alpha's tile, not Beta's");
+    }
+}
+
+/// The toolbar's search field takes the host's whole key.
+#[trial]
+fn the_search_field_takes_the_hosts_key() {
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0), PresetRow::item(2, "Beta", 0)]));
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PresetBrowser::new("Presets", Bind::bound(&mut state), &rows).toolbar(true).search_key("presets.search").show(ui);
+    });
+    fixture.room(vec2(300.0, 300.0)).settle();
+    assert_eq!(fixture.tree().find_key("presets.search").len(), 1, "the field is keyed with the host's key alone");
+}
+
 /// Host tools can share the header's reading start without changing the default order or view actions.
 #[trial]
 fn host_toolbar_tools_can_lead_the_view_controls_without_changing_the_default() {
@@ -689,6 +852,50 @@ fn host_toolbar_tools_can_lead_the_view_controls_without_changing_the_default() 
         fixture.click(&target).settle();
         assert_eq!(state.borrow().view, PresetView::Grid);
     }
+}
+
+/// The list of `look` over one group holding Alpha and Beta, with the browser's events.
+fn look_rig(look: PresetListStyle) -> (Fixture, Rc<RefCell<Vec<PresetEvent<u32>>>>) {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| vec![PresetRow::group(GROUP, "Group", 0), PresetRow::item(ALPHA, "Alpha", 1), PresetRow::item(2, "Beta", 1)]),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+            let out = PresetBrowser::new("Presets", Bind::bound(&mut state), &rows).view_lock(PresetView::List).list_style(look).show(ui);
+            seen.borrow_mut().extend(out.events);
+        });
+    });
+    fixture.room(vec2(480.0, 320.0)).settle();
+    (fixture, events)
+}
+
+/// Where `text` is painted.
+fn painted(fixture: &Fixture, text: &str) -> Rect {
+    let run = fixture.texts().iter().find(|run| run.text == text);
+    run.map(|run| run.rect).unwrap_or_else(|| panic!("{text} is painted"))
+}
+
+/// `PresetListStyle::Names` (an export preset menu): a preset's name stands nearer the row's start than beside a
+/// thumbnail, at its group title's start, the group's title is smaller than the names under it, and a press on the title neither closes the group
+/// nor reports an open change.
+#[trial]
+fn a_names_list_leaves_no_thumbnail_room_and_its_group_titles_stay_open() {
+    let (thumbs, _) = look_rig(PresetListStyle::Zoom);
+    let (mut names, events) = look_rig(PresetListStyle::Names);
+    let (beside, alone) = (painted(&thumbs, "Alpha"), painted(&names, "Alpha"));
+    assert!(alone.left() < beside.left(), "Alpha {alone:?} starts before Alpha beside a thumbnail {beside:?}");
+    let title = painted(&names, "Group");
+    assert!(title.height() < alone.height(), "the group's title {title:?} is smaller than a name {alone:?}");
+    assert!((alone.left() - title.left()).abs() <= 1.0, "Alpha {alone:?} starts where its group's title {title:?} does: no thumbnail room");
+    let head = names.by_label("Group").expect("the group's title is in the tree");
+    names.click(&head).settle();
+    assert!(names.by_label("Alpha").is_some(), "the group stays open");
+    let opened = events.borrow().iter().any(|event| matches!(event, PresetEvent::Open(_)));
+    assert!(!opened, "a press on the title reports no open change");
 }
 
 /// Empty names require the browser opt-in, and neither whitespace-only edits nor groups gain that capability.
@@ -739,6 +946,31 @@ fn empty_inline_names_are_opt_in_for_preset_items_only() {
     }
 }
 
+/// What a browser over one preset shows when `query` matches nothing, with `no_match` set when given.
+fn no_match_text(no_match: Option<&'static str>) -> bool {
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0)]));
+    let mut state = PresetState::<u32>::new();
+    state.filter = String::from("zzz");
+    let mut fixture = Fixture::new(move |ui| {
+        let mut browser = PresetBrowser::new("Templates", Bind::bound(&mut state), &rows).view_lock(PresetView::List);
+        if let Some(text) = no_match {
+            browser = browser.no_match(text);
+        }
+        let _ = browser.show(ui);
+    });
+    fixture.room(vec2(400.0, 300.0)).settle();
+    let wanted = no_match.unwrap_or("No presets match");
+    fixture.texts().iter().any(|run| run.text == wanted)
+}
+
+/// A search that matches nothing names what the browser holds when the host says (`no_match`: "No templates match."),
+/// else the default words.
+#[trial]
+fn a_search_that_matches_nothing_shows_the_hosts_words() {
+    assert!(no_match_text(None), "the default words show");
+    assert!(no_match_text(Some("No templates match.")), "the host's words show");
+}
+
 /// With `delete_keys(false)` Delete and Backspace on the selected preset report nothing, in both views: the keys are
 /// the app's, as in a panel whose presets are deleted only through its menu and buttons.
 #[trial]
@@ -783,11 +1015,6 @@ fn label_rig(on: bool) -> (Fixture, Rc<RefCell<Vec<PresetEvent<u32>>>>) {
     });
     fixture.room(vec2(480.0, 320.0)).record_paint().settle();
     (fixture, events)
-}
-
-/// Where the list paints `name`.
-fn painted(fixture: &Fixture, name: &str) -> Rect {
-    fixture.texts().iter().find(|run| run.text == name).map(|run| run.rect).unwrap_or_else(|| panic!("{name} is painted"))
 }
 
 /// A double click on the name of a preset or a group opens its rename field: Enter reports the typed name, Escape

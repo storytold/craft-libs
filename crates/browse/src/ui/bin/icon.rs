@@ -3,29 +3,39 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use craft_behavior::{DisplayOrder, ItemSource};
+use craft_behavior::{DisplayOrder, IconId, ItemSource};
 use craft_i18n::Collator;
 use craft_ui::contract::{
     CollectionEvent, ColumnSort, DropAt, DropKind, DropPlace, ListDrag, Props as _, ReorderRule, SelectMode, ShowCollection as _, request_rename,
 };
 use craft_ui::list::ThumbAspect;
-use craft_ui::primitives::ContentPainterCx;
-use craft_ui::primitives::textures::{Priority, TextureKey, ThumbPaint, ThumbRequest, ThumbSource, Thumbnails};
-use craft_ui::tile_grid::{CaptionPlace, GridZoom, Tile, TileGrid, TilePartEvent};
-use egui::{Rect, Ui};
+use craft_ui::primitives::textures::{Priority, TextureKey, ThumbPaint, ThumbRequest};
+use craft_ui::primitives::{ContentPainterCx, IconSpec};
+use craft_ui::style::DataColor;
+use craft_ui::tile_grid::{BadgeLook, CaptionPlace, GridZoom, Tile, TileGrid, TilePartEvent};
+use egui::{Color32, Rect, Ui, Vec2};
 
-use super::list::{drop_items, inside_any, item_of, open_event, rename_event, reorder_event, sort_entries, stack_event};
-use super::{BinEntry, BinEvent, BinModel, BinState, ThumbPair, ViewIn, ViewOut};
+use super::list::{drop_items, inside_any, item_of, open_event, open_how_of, rename_event, reorder_event, sort_entries, stack_event};
+use super::{BinEntry, BinEvent, BinModel, BinState, BinWords, FOLDER_ZOOM, ThumbPair, ViewIn, ViewOut};
+use craft_ui::runtime::env::Env;
 
 /// The tiles' picture is 16:9.
 pub(super) const ASPECT: f32 = 16.0 / 9.0;
 
-/// Paints the picture of `key` into `rect` from the app's thumbnails.
-pub(super) fn paint_thumb<K: TextureKey>(cx: &ContentPainterCx<'_>, rect: Rect, thumbs: &Thumbnails<K>, source: &dyn ThumbSource<K>, key: &K) {
+/// Paints the picture of `key` into `rect` from the app's thumbnails. An item with no picture (the source has none
+/// for it: a sound) shows its kind's `glyph` centred instead, a large icon in the faint text ink, so its tile does not
+/// stand blank.
+pub(super) fn paint_thumb<K: TextureKey>(cx: &ContentPainterCx<'_>, rect: Rect, (thumbs, source): ThumbPair<'_, K>, key: &K, glyph: Option<&IconId>) {
     let ctx = cx.painter.ctx().clone();
     let request = ThumbRequest::for_cell(rect.width().max(rect.height()), ctx.pixels_per_point());
     let state = thumbs.state(&ctx, source, key, &request, Priority::VISIBLE);
-    thumbs.paint(cx, rect, &state, &ThumbPaint::default().checker(false));
+    if !thumbs.paint(cx, rect, &state, &ThumbPaint::default().checker(false))
+        && let Some(glyph) = glyph
+    {
+        let side = cx.style_cx().tokens.size.icon.lg.min(rect.height());
+        let faint = cx.with_draw(|draw| draw.role(|colors| colors.text.faint));
+        cx.icon(Rect::from_center_size(rect.center(), Vec2::splat(side)), &IconSpec::from(glyph.clone()).color(faint));
+    }
 }
 
 /// What the shared tile builder reads.
@@ -34,25 +44,41 @@ pub(super) struct TileFacts<'a, K: TextureKey, M: ?Sized> {
     pub thumbnails: Option<ThumbPair<'a, K>>,
     pub hover_scrub: bool,
     pub scrub: Option<&'a (K, f32)>,
+    /// The words of a bin tile's item count, and the environment that formats the number.
+    pub words: &'a BinWords,
+    pub env: Env,
+    /// The view's zoom, which a bin's folder glyph follows.
+    pub zoom: f32,
 }
 
-/// The tile of `key`: folder for a bin; the picture, duration, label, badges, status and In and Out bar for an
-/// item. The Icon and Freeform views build their tiles with it.
+/// The tile of `key`: folder and item count for a bin; the picture, duration, label, badges, status and In and Out
+/// bar for an item. The Icon and Freeform views build their tiles with it.
 pub(super) fn tile_of<'a, K, M>(facts: &TileFacts<'a, K, M>, key: &K) -> Tile<'a>
 where
     K: TextureKey,
     M: BinModel<K> + ?Sized,
 {
     let item = item_of(facts.model, key);
-    let mut tile = Tile::new(item.name.clone()).status(item.status.clone());
-    if let Some(color) = item.label_color {
-        tile = tile.label_color(color);
+    let mut tile = Tile::new(item.name.clone()).status(item.status.clone()).badge_look(BadgeLook::Plate);
+    if let Some(tip) = item.status_tip.clone() {
+        tile = tile.status_tip(tip);
     }
-    for badge in item.badges {
+    if let Some(color) = item.label_color {
+        tile = tile.label_color(color).label_name(item.label_name.clone().unwrap_or_default());
+    }
+    for badge in item.badges.into_iter().chain(item.tile_badges) {
         tile = tile.badge(badge);
     }
     if facts.model.is_bin(key) {
-        return tile.folder();
+        if let Some(icon) = item.icon {
+            tile = tile.icon(icon);
+        }
+        if let Some(hue) = item.hue {
+            tile = tile.hue(DataColor::new(Color32::from(hue)));
+        }
+        tile = tile.icon_zoom(facts.zoom * FOLDER_ZOOM);
+        let count = facts.model.count(key) as u64;
+        return tile.folder().detail(facts.words.items.text(count, &facts.env.format().integer(count)));
     }
     if let Some(duration) = item.duration {
         tile = tile.detail(duration);
@@ -67,9 +93,9 @@ where
         tile = tile.scrub(*fraction);
     }
     match (facts.thumbnails, item.icon) {
-        (Some((thumbs, source)), _) => {
+        (Some(pair), glyph) => {
             let key = key.clone();
-            tile.thumb(ThumbAspect::new(16, 9), move |cx, rect| paint_thumb(cx, rect, thumbs, source, &key))
+            tile.thumb(ThumbAspect::new(16, 9), move |cx, rect| paint_thumb(cx, rect, pair, &key, glyph.as_ref()))
         }
         (None, Some(icon)) => tile.icon(icon),
         (None, None) => tile,
@@ -140,6 +166,7 @@ pub(super) fn stamp_of<K: Hash>(shown: Option<&K>, search: &str, sort: Option<&C
 /// items, In and Out bars, and its events as `BinEvent`s.
 ///
 /// - Enter and a double click open a bin or activate an item (as the List view).
+/// - A drag from the space between tiles selects with a marquee.
 /// - A drag of the bin's own tiles reorders in User Order only; a drag from another list onto a bin tile is a
 ///   `Drop` into it.
 /// - F2 and `MediaBin::start_rename` open the caption's rename field (`Rename` on commit).
@@ -148,7 +175,26 @@ where
     K: TextureKey,
     M: BinModel<K> + ?Sized,
 {
-    let ViewIn { id, model, state, selection, held, thumbnails, words, collator, rename, hover_scrub, scrub, stack, .. } = input;
+    let ViewIn {
+        id,
+        model,
+        state,
+        selection,
+        held,
+        thumbnails,
+        words,
+        collator,
+        rename,
+        hover_scrub,
+        scrub,
+        stack,
+        open_how,
+        payload,
+        prefix,
+        item_key,
+        reveal,
+        ..
+    } = input;
     let (entries, user_order) = entries_of(model, state, collator);
     let searching = !state.search.trim().is_empty();
     let cards = Cards::new(model, entries);
@@ -163,14 +209,14 @@ where
         DropAt::Gap { key, .. } => key.is_none(),
         _ => false,
     };
-    let facts = TileFacts { model, thumbnails, hover_scrub, scrub: scrub.as_ref() };
+    let facts = TileFacts { model, thumbnails, hover_scrub, scrub: scrub.as_ref(), words, env: Env::of(ui), zoom: state.settings.zoom as f32 };
     let empty = if searching { words.no_matches.clone() } else { words.empty.clone() };
     let grid = TileGrid::<K>::new(words.icon_view.clone())
         .id(id)
         .select(SelectMode::Multi)
+        .marquee(true)
         .selection(selection)
-        .caption(CaptionPlace::Below)
-        .detail_line()
+        .caption(CaptionPlace::BelowInline)
         .aspect(ASPECT)
         .zoom(GridZoom::Fixed(state.settings.zoom))
         .rename(true)
@@ -181,7 +227,16 @@ where
         .accepts(accepts)
         .takes_drop(DropKind::new(DropPlace::Onto, into_bin))
         .takes_drop(DropKind::new(DropPlace::Between, into_bin));
-    let out = grid.show_items(ui, &cards, &mut |key, _| tile_of(&facts, key));
+    let grid = if let Some(payload) = payload { grid.carry(payload) } else { grid };
+    let grid = if let Some(key) = reveal { grid.reveal(key) } else { grid };
+    let out = grid.show_items(ui, &cards, &mut |key, _| {
+        let tile = tile_of(&facts, key);
+        if let (Some(prefix), Some(item_key)) = (prefix, item_key) {
+            tile.automation_key(super::key(Some(prefix), &item_key(key)).unwrap())
+        } else {
+            tile
+        }
+    });
 
     let mut events: Vec<BinEvent<K>> = Vec::new();
     if let Some(drag) = craft_ui::runtime::drag::active::<ListDrag<K>>(ui.ctx()).filter(|drag| drag.list == id) {
@@ -190,7 +245,11 @@ where
     for event in out.response.events {
         match event {
             CollectionEvent::Selection { change, .. } => events.push(BinEvent::Selection(change)),
-            CollectionEvent::Activate(key) => events.push(open_event(model, key, mods.cmd, mods.shift || mods.alt)),
+            CollectionEvent::Activate(key) => {
+                events.push(open_event(model, key, open_how.map_or_else(|| open_how_of(mods.cmd, mods.shift || mods.alt), |rule| rule(mods))))
+            }
+            CollectionEvent::EmptyContextMenu { at, .. } => events.push(BinEvent::BackgroundMenu(at)),
+            CollectionEvent::EmptyActivated { .. } => events.push(BinEvent::BackgroundActivate),
             CollectionEvent::ContextMenu(request) => events.push(BinEvent::ContextMenu(request)),
             CollectionEvent::Delete(keys) => events.push(BinEvent::Remove(keys)),
             CollectionEvent::Reorder(edit) => events.extend(reorder_event(model, state.shown.as_ref(), searching, user_order, edit)),
@@ -212,5 +271,5 @@ where
     if let Some(forward) = stack.filter(|_| user_order) {
         events.extend(stack_event(&cards.keys, &held.items, forward, None));
     }
-    ViewOut { response: out.response.response, events, moving: None }
+    ViewOut { response: out.response.response, events, moving: None, menu: out.response.menu }
 }
