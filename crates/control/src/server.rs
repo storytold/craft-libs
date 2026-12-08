@@ -37,6 +37,16 @@ pub struct Summary {
 /// What an app's requests mean to its control server.
 pub trait Protocol: Send + Sync {
     fn summary(&self, method: &str, params: &Value) -> Summary;
+    /// Whether an unanswered request belongs to its connection and should be withdrawn
+    /// when that client leaves. Other requests can finish after the client disconnects.
+    ///
+    /// Withdrawing is [`Ticket::cancel`](crate::Ticket::cancel), with its limits: a request
+    /// still waiting is removed, one computing off the window thread is stopped, and one the
+    /// window thread already runs finishes. `control.subscribe` is never withdrawn this way: its
+    /// reply starts the subscription, which ends with its connection anyway.
+    fn cancel_on_disconnect(&self, _method: &str) -> bool {
+        false
+    }
     /// What the app calls its document in messages ("design").
     fn document(&self) -> &'static str;
     /// The event a subscribed connection is sent when the document moves ("design.changed").
@@ -345,6 +355,27 @@ pub struct Waits {
 impl Default for Waits {
     fn default() -> Self {
         Waits { short: Duration::from_secs(60), long: Duration::from_secs(3600), token: TOKEN_WAIT }
+    }
+}
+
+/// Whether `method`'s unanswered request is its connection's own ([`Protocol::cancel_on_disconnect`]).
+/// Never `control.subscribe`: only the reply that arrives while the connection waits for it starts
+/// the subscription, so answering `running` at once would leave the client subscribed in name alone.
+fn connection_owned(protocol: &dyn Protocol, method: &str) -> bool {
+    method != "control.subscribe" && protocol.cancel_on_disconnect(method)
+}
+
+impl Waits {
+    fn for_reply(self, long: bool, connection_owned: bool) -> Duration {
+        if connection_owned {
+            // Only the socket reader can detect the client's exit. An answer already queued can
+            // be returned, but waiting for one leaves an abandoned approval actionable.
+            Duration::ZERO
+        } else if long {
+            self.long
+        } else {
+            self.short
+        }
     }
 }
 
@@ -775,7 +806,7 @@ impl Hub {
                         }
                         // A batch replaces many short requests: the whole of it may take long (#743).
                         let Summary { what, effect, command, steps, long } = self.protocol.summary(&method, &params);
-                        let wait = if patient || long { waits.long } else { waits.short };
+                        let wait = waits.for_reply(patient || long, connection_owned(self.protocol.as_ref(), &method));
                         // Counted before the window answers, so it publishes every change from its
                         // answer on.
                         joining = (method == "control.subscribe").then(|| documents.join());
@@ -826,6 +857,10 @@ impl Hub {
                 break;
             }
         }
+        if let Some(p) = pending.filter(|p| connection_owned(self.protocol.as_ref(), &p.method)) {
+            p.job.cancel();
+            (self.wake)();
+        }
     }
 }
 
@@ -840,6 +875,9 @@ mod tests {
     struct Plain;
 
     impl Protocol for Plain {
+        fn cancel_on_disconnect(&self, method: &str) -> bool {
+            method == "approve" || method == "control.subscribe"
+        }
         fn summary(&self, method: &str, _: &Value) -> Summary {
             Summary { what: format!("`{method}`"), effect: Effect::Changes, command: None, steps: None, long: false }
         }
@@ -1032,6 +1070,72 @@ mod tests {
         let mut l = String::new();
         BufReader::new(wrong).read_line(&mut l).unwrap();
         assert!(l.contains("unauthorized"), "{l}");
+    }
+
+    #[test]
+    fn connection_owned_approvals_never_wait_before_reading_the_socket_again() {
+        let waits = Waits::default();
+        assert_eq!(waits.for_reply(false, true), Duration::ZERO);
+        assert_eq!(waits.for_reply(true, true), Duration::ZERO);
+        assert_eq!(waits.for_reply(false, false), waits.short);
+        assert_eq!(waits.for_reply(true, false), waits.long);
+    }
+
+    /// An app that names `control.subscribe` its connection's own still has it wait for the
+    /// window's reply: that reply is what starts the subscription.
+    #[test]
+    fn a_subscription_is_never_answered_before_the_window_replies() {
+        assert!(Plain.cancel_on_disconnect("control.subscribe"), "the app opts it in");
+        assert!(!connection_owned(&Plain, "control.subscribe"));
+        assert!(connection_owned(&Plain, "approve"));
+        assert!(!connection_owned(&Plain, "edit"));
+    }
+
+    #[test]
+    fn a_disconnected_approval_is_cancelled_while_a_live_client_retrieves_its_reply() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = channel::<ControlRequest>();
+        let hub = hub(Waits { short: Duration::from_millis(10), ..Waits::default() }, &DOCUMENT_WATCH);
+        let open = || {
+            let client = TcpStream::connect(addr).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let (peer, _) = listener.accept().unwrap();
+            let (hub, tx) = (Arc::clone(&hub), tx.clone());
+            let server = std::thread::spawn(move || hub.serve(peer, token, tx, true));
+            (BufReader::new(client), server)
+        };
+        let ask = |client: &mut BufReader<TcpStream>, request: Value| {
+            writeln!(client.get_mut(), "{request}").unwrap();
+            let mut line = String::new();
+            client.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let (mut a, first) = open();
+        let (mut b, second) = open();
+        let approval = json!({"id":1,"method":"approve","token":token});
+        assert_eq!(ask(&mut b, approval.clone())["running"], true);
+        let retained = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // The first client leaves before reading any response, while the second remains live.
+        writeln!(a.get_mut(), "{approval}").unwrap();
+        drop(a);
+        let abandoned = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        first.join().unwrap();
+        assert!(abandoned.ticket.is_cancelled());
+        assert!(retained.ticket.take());
+        retained.reply.send(json!({"ok":true,"result":"approved"})).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline);
+            let r = ask(&mut b, json!({"id":2,"method":"control.pending"}));
+            if r["result"]["done"] == true {
+                assert_eq!(r["result"]["reply"]["result"], "approved");
+                break;
+            }
+        }
+        drop(b);
+        second.join().unwrap();
     }
 
     /// #1989: `control.cancel` cancels the connection's own outstanding request. One still
