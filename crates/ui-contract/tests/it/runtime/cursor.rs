@@ -725,6 +725,30 @@ fn a_tip_outline_shows_only_inside_its_region() {
     assert!(seen.image.is_some() && seen.shapes == 0, "an outline with no region is the window's image");
 }
 
+/// A small brush tip (photocraft#13602) whose arms run past its region's edge paints only its ring on the region, as an
+/// outline of the same ring does; the arms stay in the window's image of the marks, not painted a second time.
+#[trial]
+fn a_small_tip_cut_by_its_region_paints_only_its_ring_there() {
+    let canvas = egui::LayerId::background();
+    // The region's edge runs through the ring, so the outline and the small tip are both cut by it.
+    let edge = Rect::from_min_max(Pos2::new(AT.x - 0.5, AT.y - 200.0), Pos2::new(AT.x + 200.0, AT.y + 200.0));
+    let mut frames = frames(linux(), 1.0);
+    let mut shapes = |cursor: PaintedCursor| {
+        frames.frame_in_viewport(ViewportId::ROOT, vec![moved(AT)], |ui| {
+            cursor::request_within(ui.ctx(), Cursor::Painted(cursor.clone()), CursorPriority::Tool, cursor::CursorRegion::new(canvas, edge));
+        });
+        let mut paint = frames.take_paint().expect("the frames record their paint");
+        paint.textures_delta.clear();
+        assert!(frames.cursor_image().is_some(), "{cursor:?}: the window takes the marks");
+        paint.shapes.len()
+    };
+    let ring: Vec<Pos2> = (0..16).map(|i| Pos2::ZERO + Vec2::angled(i as f32 / 16.0 * std::f32::consts::TAU)).collect();
+    let outline = shapes(PaintedCursor::outline(vec![ring.clone()]));
+    let small = shapes(PaintedCursor::small_tip(vec![ring], 1.0));
+    assert!(outline > 0, "the ring paints on the region");
+    assert_eq!(small, outline, "the small tip paints its ring and nothing more on the region");
+}
+
 /// Frames on `shell` on a display of `native` device pixels per point, at an interface zoom of `zoom`, with painted
 /// pointers following the zoom or not (`RootEnv::cursor_follows_zoom`).
 fn zoomed(shell: ShellInfo, native: f32, zoom: f32, follows: bool) -> Frames {

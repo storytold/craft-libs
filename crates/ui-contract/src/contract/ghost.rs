@@ -120,8 +120,14 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
     // follows it.
     let whole = if tip { whole } else { whole.scaled(cursor::art_scale(ctx)) };
     let confined = cursor::current_region(ctx).filter(|region| tip && !shows_whole(ctx, region, &whole, at));
+    // The ring pass paints the rings alone: a small tip's arms, like a ring's centre cross and badge, stay with the
+    // marks.
+    let rings = match &cursor {
+        PaintedCursor::SmallTip { rings, weight, tone, .. } => PaintedCursor::outline(rings.clone()).weighted(*weight).toned(*tone),
+        other => other.clone().marked(false, None),
+    };
     let ring = |painter: &egui::Painter| {
-        let art = pointer_art(env, &cursor.clone().marked(false, None), closed, false);
+        let art = pointer_art(env, &rings, closed, false);
         match confined {
             Some(region) => paint_in_region(ctx, region, &art, at),
             None => art.paint(painter, at),
