@@ -234,7 +234,7 @@ pub enum Action<P> {
         /// The destination.
         to: Target<P>,
     },
-    /// Close Tab Group.
+    /// Close Panel Group.
     #[non_exhaustive]
     CloseGroup {
         /// The panel the action applies to.

@@ -145,6 +145,14 @@ pub(crate) struct Shared {
     /// to it ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window reports the focus, closes or is no longer shown,
     /// or its wait is over.
     focus_opening: Vec<(ViewportId, f64)>,
+    /// The windows a palette shown again hands the focus back to, each with that palette and the pass time until which
+    /// the focus is on its way ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window reports the focus, closes or
+    /// is no longer shown, a third window has the focus, the user moves the focus, or its wait is over.
+    focus_returning: Vec<(ViewportId, ViewportId, f64)>,
+    /// The focus returns decided before the window that gets the focus back ran its pass in the frame: each window,
+    /// with the palette that gives the focus back and the pass time until which it may, takes the focus in its own pass
+    /// unless that pass sees it minimized.
+    focus_return_pending: Vec<(ViewportId, ViewportId, f64)>,
 }
 
 /// One viewport's window record.
@@ -170,6 +178,12 @@ pub(crate) struct Record {
     /// Whether the window is hidden because the app's state hides it (a palette while the main window is minimized or
     /// the root window shows an app-modal layer or a popup over it).
     hidden: bool,
+    /// After the app's state showed the hidden window again: the window that had the OS focus then, and the pass time
+    /// until which the focus goes back to it if the shown window takes it ([`FOCUS_HANDOFF_WAIT`]). Showing a window
+    /// that was open before activates it on Windows and macOS.
+    focus_back: Option<(ViewportId, f64)>,
+    /// The root frame in which the window's own pass last read its facts.
+    facts_frame: Option<u64>,
     /// The buttons that are down as the viewport's events left the input hook.
     buttons_down: Vec<egui::PointerButton>,
     /// The buttons whose releases the input hook added to the pass's events because the platform sent none.
@@ -573,6 +587,9 @@ pub(crate) fn begin(ctx: &Context) {
         facts.zoom = shared(ctx, |shared| shared.input_zoom);
     }
     refresh(ctx, viewport, facts);
+    let frame = pass::root_frame_nr(ctx);
+    PerViewport::<Record>::with(ctx, viewport, |record| record.facts_frame = Some(frame));
+    viewport::take_pending_focus_return(ctx, viewport, &facts);
     let title = PerViewport::<Record>::with(ctx, viewport, |record| {
         (facts.focus_reported && std::mem::take(&mut record.announce_focus)).then(|| record.title.clone()).flatten()
     });
@@ -674,7 +691,15 @@ pub(crate) fn cycle_tool_window(ctx: &Context, current: ViewportId, forward: boo
     });
     let blocked = |viewport| overlay::modal_viewport(ctx, viewport).is_some();
     if let Some(viewport) = tool_window_focus_target(owner, current, &tools, forward, blocked) {
-        PerViewport::<Record>::with(ctx, viewport, |record| record.announce_focus = true);
+        // The user moved the focus: a palette shown again keeps it, and no focus is on its way back.
+        PerViewport::<Record>::with(ctx, viewport, |record| {
+            record.announce_focus = true;
+            record.focus_back = None;
+        });
+        shared(ctx, |shared| {
+            shared.focus_returning.clear();
+            shared.focus_return_pending.clear();
+        });
         act(ctx, viewport, WindowAction::Focus);
     }
 }
@@ -1178,13 +1203,23 @@ fn follow_activity(ctx: &Context) {
         .copied()
         .filter(|viewport| PerViewport::<Record>::with(ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported)))
         .collect();
+    let live: Vec<ViewportId> = viewports::reported(ctx).into_iter().map(|(viewport, _)| viewport).collect();
     let handoff = shared(ctx, |shared| {
         if !focused.is_empty() {
             shared.focus_handoff = None;
         }
         shared.focus_opening.retain(|(popup, due)| windows.contains(popup) && !reported.contains(popup) && now < *due);
+        // A focus return can go to a window the app opens itself, which is not among the shown windows: every window the
+        // root's input lists is still open.
+        let returns = |(to, from, due): &(ViewportId, ViewportId, f64)| {
+            let elsewhere = reported.iter().any(|window| window != to && window != from);
+            live.contains(to) && !reported.contains(to) && !elsewhere && now < *due
+        };
+        shared.focus_returning.retain(&returns);
+        shared.focus_return_pending.retain(&returns);
         let opening = shared.focus_opening.iter().map(|(_, due)| *due);
-        shared.focus_handoff.into_iter().chain(opening).filter(|due| now < *due).reduce(f64::max)
+        let returning = shared.focus_returning.iter().map(|(_, _, due)| *due);
+        shared.focus_handoff.into_iter().chain(opening).chain(returning).filter(|due| now < *due).reduce(f64::max)
     });
     if let Some(due) = handoff.filter(|_| unfocused) {
         repaint::request_after(ctx, ViewportId::ROOT, due - now);

@@ -5,6 +5,9 @@ use std::rc::Rc;
 
 use craft_text::find::{FindMatches, FindOptions};
 use craft_text::ui::find::{FindBar, FindBarState};
+use craft_ui::contract::{Role, ShowContainer as _};
+use craft_ui::layout_components::Stack;
+use craft_ui::runtime::commands::CommandScope;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Event, ImeEvent, Key, Modifiers};
 
@@ -131,4 +134,50 @@ fn the_find_field_has_no_clear_button_and_escape_clears_it() {
     bar.fixture.key(Key::Escape, Modifiers::NONE);
     bar.fixture.frame(Vec::new()).settle();
     assert_eq!(bar.query(), "", "Escape clears the query");
+}
+
+/// A click whose frame ends with the app reading the frame's output, as a host does: a command the click fired in that
+/// frame and nothing took is the app's then, and no pass of the frame is left to take it.
+fn press_release(fixture: &mut Fixture, target: &craft_ui::testing::Target) {
+    fixture.press(target).release(target);
+    craft_ui::runtime::frame::take_output(fixture.ctx());
+    fixture.settle();
+}
+
+/// The Previous and Next buttons step through the matches like Enter and the step chords do.
+#[trial]
+fn the_previous_and_next_buttons_step_one_match() {
+    let current = Rc::new(Cell::new(None::<usize>));
+    let seen = Rc::clone(&current);
+    let mut query = "the".to_owned();
+    let mut options = FindOptions::default();
+    let mut matches = FindMatches::new(0);
+    let ranges = vec![0..3, 10..13, 20..23];
+    let count = ranges.len();
+    matches.set_page(0, ranges);
+    let mut fixture = Fixture::new(move |ui| {
+        // The app shell's root is the app-scope instance the bar's step commands are routed to.
+        Stack::new().command_scope(CommandScope::APP).show(ui, |ui, _| {
+            FindBar::new(&mut query, &mut options, &mut matches).show(ui);
+        });
+        seen.set(matches.current());
+    });
+    fixture.frame(Vec::new()).settle();
+    // One pass a frame, as a host frame whose layout settles has (#9167): a command the click fires after the bar's
+    // first take has no second pass to reach the bar in.
+    fixture.ctx().options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+    let button = |fixture: &Fixture, name: &str| {
+        fixture.by_role(Role::BUTTON).into_iter().find(|button| fixture.tree().name_of(button.node) == Some(name)).expect("the button shows")
+    };
+    let start = current.get().expect("a match is current");
+    // Exact indices are deliberate: "steps by exactly one" is the behaviour under test.
+    let at = |offset: usize| Some((start + offset) % count);
+    let next = button(&fixture, "Find Next");
+    press_release(&mut fixture, &next);
+    assert_eq!(current.get(), at(1), "Find Next moved exactly one match on");
+    let previous = button(&fixture, "Find Previous");
+    press_release(&mut fixture, &previous);
+    assert_eq!(current.get(), Some(start), "Find Previous moved exactly one match back");
+    press_release(&mut fixture, &previous);
+    assert_eq!(current.get(), at(count - 1), "Find Previous from the start wraps to the last match");
 }
