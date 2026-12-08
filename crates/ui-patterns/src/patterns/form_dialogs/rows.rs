@@ -654,7 +654,7 @@ impl Line<'_> {
     /// Shows `body` across the form, without a label.
     fn show_across(&self, ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
         let row = Row::new().id_salt(self.key).enabled(self.enabled);
-        let row = if self.compact { row } else { row.fill() };
+        let row = if self.compact && self.param.nested_under().is_none() { row } else { row.fill() };
         row.show(ui, |ui, _| body(ui));
     }
 }
