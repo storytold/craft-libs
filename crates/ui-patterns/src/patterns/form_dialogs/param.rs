@@ -1887,10 +1887,15 @@ impl Param {
         }
     }
 
-    /// A Browse answer may exceed typing budgets without changing its filename. Remember the whole accepted
-    /// path, but keep the same type checks and leave automation's [`Param::accepts`] budget checks intact.
+    /// With a UTF-16 budget, a Browse answer may exceed typing budgets without changing its filename. Remember
+    /// the whole accepted path, but keep the type checks and automation's [`Param::accepts`] budget checks intact.
+    /// Rows without that opt-in retain their existing scalar-limit validation when remembering text.
     pub(crate) fn accepts_remembered(&self, key: &str, value: &FieldValue) -> bool {
-        if self.key == key && self.browse.is_some() && matches!(self.kind, ParamKind::Text { .. }) {
+        if self.key == key
+            && self.browse.is_some()
+            && self.options.as_deref().and_then(|options| options.max_utf16_units).is_some()
+            && matches!(self.kind, ParamKind::Text { .. })
+        {
             return self.kind.fits(value);
         }
         self.accepts(key, value)
