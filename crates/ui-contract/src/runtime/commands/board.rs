@@ -2651,17 +2651,19 @@ pub(crate) fn end(ctx: &Context) {
 
 #[cfg(feature = "suite")]
 pub(crate) mod tests {
-    use super::*;
+    use super::{Board, Instance, Vantage};
+    use crate::runtime::commands::CommandScope;
     use crate::testing::trial;
+    use egui::{Context, Id, RawInput, ViewportId, ViewportInfo};
 
     #[trial]
     fn a_scoped_command_prefers_the_viewport_that_received_it() {
         let ctx = Context::default();
         let left = ViewportId::from_hash_of("left document");
         let right = ViewportId::from_hash_of("right document");
-        let left_canvas = Id::new("left canvas");
-        let right_canvas = Id::new("right canvas");
-        let right_panel = Id::new("right panel");
+        let left_canvas = Id::unique("left canvas");
+        let right_canvas = Id::unique("right canvas");
+        let right_panel = Id::unique("right panel");
         let canvas = CommandScope::new("test.canvas");
         let panel = CommandScope::new("test.panel");
         let mut board = Board::default();
@@ -2671,7 +2673,11 @@ pub(crate) mod tests {
         let from = Vantage { focused: vec![(left, vec![left_canvas]), (right, vec![right_panel, right_canvas])], ..Default::default() };
 
         for (viewport, expected) in [(left, left_canvas), (right, right_canvas)] {
-            let input = egui::RawInput { viewport_id: viewport, ..Default::default() };
+            let viewports = [ViewportId::ROOT, left, right]
+                .into_iter()
+                .map(|id| (id, ViewportInfo { focused: Some(id == viewport), ..Default::default() }))
+                .collect();
+            let input = RawInput { viewport_id: viewport, viewports, ..Default::default() };
             let _ = ctx.run_ui(input, |_| {
                 assert_eq!(board.pick(&ctx, canvas.name(), &from), Some(expected));
                 assert_eq!(board.pick(&ctx, panel.name(), &from), Some(right_panel), "a scope in another viewport remains reachable");
