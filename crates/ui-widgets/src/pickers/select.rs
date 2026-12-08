@@ -404,10 +404,10 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         // The wheel steps the pick over the field with the list open or closed, one stop a notch, down for a step
         // forward (as a combo box and a tab strip step); a run over the open list takes over the rows the keys
         // previewed. The end share of the gesture has no scroll and commits the run. A select that keeps the wheel out
-        // while it has focus takes the notches and drops them.
+        // while it has focus takes the notches and drops them; a new gesture's start still commits a run left open.
         let wheel_held = self.no_wheel_when_focused && (cx.is_focused() || list.is_open(cx));
         if let Some(wheel) = cx.take_wheel() {
-            if matches!(wheel.phase, WheelPhase::End) {
+            if matches!(wheel.phase, WheelPhase::End) || (wheel_held && matches!(wheel.phase, WheelPhase::Start)) {
                 cx.wheel_run(wheel.phase, None);
             } else if !wheel_held
                 && let StepResult::Set(along) =
