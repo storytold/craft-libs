@@ -176,7 +176,7 @@ fn a_folded_row_opens_its_entries_and_show_all_clears() {
     const NARROW: f32 = 100.0;
     let id = Id::unique("folded segmented");
     let picked = Rc::new(Cell::new(Some(1_u8)));
-    let mut fixture = optional_row(&picked, sizes_one_disabled, SegmentedLayout::Fold { icon: IconId::new("filter") }, id);
+    let mut fixture = optional_row(&picked, sizes_one_disabled, SegmentedLayout::Fold { icon: IconId::new("funnel") }, id);
     fixture.room(Vec2::new(NARROW, 300.0)).settle();
     let fold = |fixture: &Fixture| fixture.part(id, PartKey::new("fold"));
     let button: Target = fold(&fixture).expect("a room narrower than the line folds the row into one button");
