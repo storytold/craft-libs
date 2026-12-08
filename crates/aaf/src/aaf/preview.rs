@@ -65,8 +65,10 @@ impl Preview {
     /// Parse editorial metadata from a seekable input. No embedded essence stream is opened.
     pub fn open(reader: impl Read + Seek + Send + 'static, options: &ReadOptions, report: &mut Report) -> Result<Self> {
         let cf = CompoundFile::open_reader(reader, Limits::default()).map_err(error)?;
-        let mut streams = HashMap::new();
-        let mut root = store::read_tree(&cf, Some(&mut streams)).map_err(error)?;
+        let mut found = Vec::new();
+        let mut root = store::read_tree(&cf, Some(&mut found)).map_err(error)?;
+        let ancestors = super::classes::built_in_ancestors(&root);
+        let streams = store::essence_streams(found, |c| ancestors.get(c).copied().unwrap_or(*c)).map_err(error)?;
         super::classes::resolve(&mut root);
         let mut embedded = HashMap::new();
         let document = read::document(&root, options, report, Some(&streams), None, |index, id, desc| {

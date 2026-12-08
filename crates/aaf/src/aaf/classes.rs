@@ -33,7 +33,7 @@ pub(crate) fn resolve(root: &mut Obj) {
 }
 
 /// Each extension class the meta dictionary defines, with the nearest built-in class above it.
-fn built_in_ancestors(root: &Obj) -> HashMap<Auid, Auid> {
+pub(crate) fn built_in_ancestors(root: &Obj) -> HashMap<Auid, Auid> {
     let Some(meta) = root.strong(pid::ROOT_META_DICTIONARY) else { return HashMap::new() };
     let parent: HashMap<Auid, Auid> = meta
         .objs(pid::META_CLASS_DEFINITIONS)

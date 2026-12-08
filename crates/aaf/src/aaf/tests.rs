@@ -1048,9 +1048,19 @@ fn embedded_essence_of_an_extension_class_is_found() {
 }
 
 /// An object of a class unrelated to EssenceData that holds a stream under the essence stream's
-/// property id, and names no file, is not essence: the file still opens.
+/// property id is not essence, whether or not it also names a file: the file still opens, and no
+/// source is taken for embedded.
 #[test]
-fn a_stream_on_an_unrelated_class_without_an_essence_mob_id_is_skipped() {
+fn a_stream_on_an_unrelated_class_is_not_essence() {
+    for keep_mob_id in [false, true] {
+        let preview =
+            preview::Preview::open(std::io::Cursor::new(essence_as_unrelated_class(keep_mob_id)), &Default::default(), &mut Report::default());
+        let preview = preview.unwrap_or_else(|e| panic!("keep_mob_id {keep_mob_id}: {e:?}"));
+        assert!(!preview.is_embedded(0), "keep_mob_id {keep_mob_id}: an unrelated class was taken for essence");
+    }
+}
+
+fn essence_as_unrelated_class(keep_mob_id: bool) -> Vec<u8> {
     let bytes = written(&crate::testdoc::sound_only(Some(crate::testdoc::pcm_ramp(4_800, 2, 5))), false);
     let mut root = store::read(&bytes).unwrap();
     let mut found = 0;
@@ -1058,7 +1068,9 @@ fn a_stream_on_an_unrelated_class_without_an_essence_mob_id_is_skipped() {
     while let Some(o) = stack.pop() {
         if o.class == cls::ESSENCE_DATA {
             o.class = [0xD1; 16];
-            o.props.retain(|(p, _)| *p != pid::ESSENCE_MOB_ID);
+            if !keep_mob_id {
+                o.props.retain(|(p, _)| *p != pid::ESSENCE_MOB_ID);
+            }
             found += 1;
         }
         for (_, v) in o.props.iter_mut() {
@@ -1070,9 +1082,7 @@ fn a_stream_on_an_unrelated_class_without_an_essence_mob_id_is_skipped() {
         }
     }
     assert!(found > 0);
-    let changed = store::write(&root, craft_cfb::Version::V4).unwrap();
-    let preview = preview::Preview::open(std::io::Cursor::new(changed), &Default::default(), &mut Report::default());
-    assert!(preview.is_ok(), "{:?}", preview.err());
+    store::write(&root, craft_cfb::Version::V4).unwrap()
 }
 
 #[test]
