@@ -1671,7 +1671,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let cap = props.max_rows.map(|rows| rows_height(layout, self.source.len(), rows, row).max(floor));
             // The room before the first row, which the rows scroll into.
             let lead = if props.lead_room && layout.shown(0) { layout.rect(0, ScrollPos::default()).height() } else { 0.0 };
-            let content = (layout.content_size().y as f32).max(floor) + lead;
+            // The rows that scroll: their content and the room before them. The rows a collection keeps at least
+            // (`min_rows`) fill its viewport; they are no scrollable content of their own.
+            let content = (layout.content_size().y as f32) + lead;
             content > viewport(cap)
         };
         // The width the rows take for a bar's lane of `lane` points: the collection's width less the lane, so no row's
