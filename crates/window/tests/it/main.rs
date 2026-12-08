@@ -18,6 +18,7 @@ static SECOND_OBSERVER: AtomicUsize = AtomicUsize::new(0);
 static REGISTERED_DURING_DESTROY: AtomicBool = AtomicBool::new(false);
 static HANDLED_DURING_DESTROY: AtomicBool = AtomicBool::new(false);
 static REENTER_ON_STYLE_CHANGE: AtomicBool = AtomicBool::new(false);
+static OVERRIDE_RESTORE: AtomicUsize = AtomicUsize::new(0);
 const TITLE: &str = "craft-window caption guard test";
 
 struct FrameHits;
@@ -50,6 +51,15 @@ fn app_handler(window: &w::HWND, message: co::WM, _: usize, _: isize) -> Option<
         if let Some(native) = NativeWindow::titled(TITLE, None) {
             native.keep_borderless(false);
         }
+    } else if message == co::WM::STYLECHANGED {
+        let cleared = match OVERRIDE_RESTORE.swap(0, Ordering::Relaxed) {
+            1 => Some(co::WS::DLGFRAME),
+            2 => Some(co::WS::BORDER),
+            _ => None,
+        };
+        if let Some(cleared) = cleared {
+            window.set_style(window.style() & !cleared);
+        }
     }
     None
 }
@@ -61,14 +71,14 @@ fn the_caption_guard_leaves_the_app_subclass_available() {
     let stripped = Rc::new(Cell::new(false));
     let registered = Rc::new(Cell::new(false));
     let routed = Rc::new(Cell::new(None));
-    let restored = Rc::new(Cell::new(false));
+    let caption_styles = Rc::new(Cell::new([0; 3]));
 
     window.on().wm_create({
         let window = window.clone();
         let stripped = stripped.clone();
         let registered = registered.clone();
         let routed = routed.clone();
-        let restored = restored.clone();
+        let caption_styles = caption_styles.clone();
         move |_| {
             if let Some(native) = NativeWindow::titled(TITLE, None) {
                 let raw = craft_win32::raw(window.hwnd());
@@ -83,8 +93,15 @@ fn the_caption_guard_leaves_the_app_subclass_available() {
                 set_draws_through_opengl(None);
                 REENTER_ON_STYLE_CHANGE.store(true, Ordering::Relaxed);
                 native.keep_borderless(false);
+                OVERRIDE_RESTORE.store(1, Ordering::Relaxed);
                 native.keep_borderless(false);
-                restored.set(window.hwnd().style().has(co::WS::CAPTION));
+                let first = (window.hwnd().style() & co::WS::CAPTION).raw();
+                OVERRIDE_RESTORE.store(2, Ordering::Relaxed);
+                native.keep_borderless(false);
+                let second = (window.hwnd().style() & co::WS::CAPTION).raw();
+                native.keep_borderless(false);
+                let last = (window.hwnd().style() & co::WS::CAPTION).raw();
+                caption_styles.set([first, second, last]);
                 set_draws_through_opengl(None);
             }
             window.close();
@@ -96,7 +113,11 @@ fn the_caption_guard_leaves_the_app_subclass_available() {
     assert!(stripped.get(), "the caption guard changed the window");
     assert!(registered.get(), "the app registered its message handler");
     assert_eq!(routed.get(), Some(false), "hit-test routing reported the occupied handler slot");
-    assert!(restored.get(), "a reentrant style change left enough information to restore the caption");
+    assert_eq!(
+        caption_styles.get(),
+        [co::WS::BORDER.raw(), co::WS::DLGFRAME.raw(), co::WS::CAPTION.raw()],
+        "the handler overrode each bit and the next pass restored both"
+    );
     assert!(DESTROYED.load(Ordering::Relaxed), "the app's handler saw the window close");
     assert!(HANDLED_DURING_DESTROY.load(Ordering::Relaxed), "the app's handler stayed active during destruction");
     assert!(OBSERVED.load(Ordering::Relaxed), "the first observer saw the window close");

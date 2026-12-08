@@ -164,7 +164,7 @@ fn strip_caption(window: &w::HWND, fullscreen: bool) -> bool {
             }
             return false;
         }
-        return restyle_caption(window, style, style | removed, Some(removed), None);
+        return restyle_caption(window, style, style | removed, Some(removed));
     }
     if crate::borderless::without_caption(style.raw(), opengl).is_none() {
         return false;
@@ -173,28 +173,30 @@ fn strip_caption(window: &w::HWND, fullscreen: bool) -> bool {
         return false;
     }
     let caption = co::WS::CAPTION | co::WS::BORDER;
-    let bits = style & caption;
-    let saved = removed.map_or(bits, |previous| previous | bits);
-    restyle_caption(window, style, style & !caption, removed, Some(saved))
+    restyle_caption(window, style, style & !caption, removed)
 }
 
-fn restyle_caption(window: &w::HWND, old: co::WS, new: co::WS, saved_before: Option<co::WS>, saved_after: Option<co::WS>) -> bool {
+fn restyle_caption(window: &w::HWND, old: co::WS, new: co::WS, saved_before: Option<co::WS>) -> bool {
     let key = Hwnd::of(window).0;
     stripped_by_us(|ours| ours.insert(key, CaptionState::Updating));
-    let changed = restyle(window, old, new);
-    let saved = if changed { saved_after } else { saved_before };
+    let recalculated = restyle(window, old, new);
+    let actual = window.style();
+    let removed = old & !new & !actual;
+    let saved = saved_before.map_or(removed, |bits| bits | removed);
     stripped_by_us(|ours| {
-        if let Entry::Occupied(mut entry) = ours.entry(key)
-            && matches!(entry.get(), CaptionState::Updating)
-        {
-            if let Some(bits) = saved {
-                entry.insert(CaptionState::Saved(bits));
-            } else {
-                entry.remove();
-            }
+        let Entry::Occupied(mut entry) = ours.entry(key) else {
+            return false;
+        };
+        if !matches!(entry.get(), CaptionState::Updating) {
+            return false;
         }
-    });
-    changed
+        if (saved & !actual).raw() == 0 {
+            entry.remove();
+        } else {
+            entry.insert(CaptionState::Saved(saved));
+        }
+        recalculated && old != actual
+    })
 }
 
 /// Sets `window`'s style from `old` to `new` and has Windows recalculate the frame. When the recalculation fails, the
