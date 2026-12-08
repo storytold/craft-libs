@@ -323,6 +323,8 @@ pub(super) struct Writer {
     /// The names SET fields give values (the document's variables, §7.4.2): REF to one is a
     /// `text:variable-get`.
     pub(super) variables: std::collections::BTreeSet<String>,
+    /// Story-based frame names participating in text overflow chains.
+    pub(super) linked_frames: std::collections::HashSet<String>,
     /// The kinds of the shapes with drawing ids, which connectors' glue points depend on.
     pub(super) conn_kinds: HashMap<u32, craft_wordmodel::para::ShapeKind>,
     /// Ruby was written: its automatic ruby style is.

@@ -188,6 +188,61 @@ fn linked_text_boxes_stay_linked() {
 }
 
 #[test]
+fn snipped_box_keeps_its_cut_mirroring_and_vertical_text() {
+    use craft_wordmodel::props::TextVert;
+
+    for (horizontal, vertical) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut d = open(r#"text:anchor-type="paragraph""#, "<text:p>Turned text</text:p>");
+        let id = links(&d)[0].0;
+        d.parts.get_mut(&id).unwrap().body.vert = TextVert::Vert;
+        d.objects_mut(&|_| true, &mut |o| {
+            if let InlineObject::Shape { kind, float, .. } = o {
+                *kind = ShapeKind::Snip1Rect;
+                float.flip_h = horizontal;
+                float.flip_v = vertical;
+            }
+        });
+        let saved = crate::text::tests::export_model(&d).unwrap();
+        let back = import(&saved).unwrap();
+        let o = &back.body[0].as_para().unwrap().objects[0];
+        let InlineObject::Shape { kind: ShapeKind::Freeform, freeform: Some(path), float, story: Some(id), .. } = o else {
+            panic!("expected an editable clipped outline with a text story")
+        };
+        assert_eq!((float.flip_h, float.flip_v), (horizontal, vertical));
+        assert_eq!(back.parts[id].body.vert, TextVert::Vert);
+        let pts = &path.paths[0].pts;
+        assert!(path.paths[0].closed && pts.len() >= 5);
+        // Default cut is 16667/100000 of the short side in both directions.
+        let cut = (path.w.min(path.h) * 0.16667).round();
+        assert_eq!((path.w - pts[1][0], pts[2][1]), (cut, cut), "cut in the integer ODF view box");
+    }
+}
+
+#[test]
+fn overflow_reaches_and_continues_through_snipped_frames() {
+    let mut d = linked(
+        r#"<draw:frame draw:name="A"><draw:text-box draw:chain-next-name="B"><text:p>Overflow text</text:p></draw:text-box></draw:frame><draw:frame draw:name="B"><draw:text-box draw:chain-next-name="C"/></draw:frame><draw:frame draw:name="C"><draw:text-box/></draw:frame>"#,
+    );
+    let head = links(&d)[0].0;
+    d.objects_mut(&|_| true, &mut |o| {
+        if let InlineObject::Shape { kind, story: Some(id), .. } = o
+            && *id != head
+        {
+            *kind = ShapeKind::Snip1Rect;
+        }
+    });
+    let saved = crate::text::tests::export_model(&d).unwrap();
+    let xml = crate::text::tests::content_of(&saved);
+    assert_eq!(xml.matches("<draw:path ").count(), 2);
+    assert_eq!(xml.matches("Overflow text").count(), 1);
+    let back = import(&saved).unwrap();
+    let chains = back.text_box_chains();
+    assert_eq!(chains.len(), 1);
+    assert_eq!(chains[0].len(), 3);
+    assert_eq!(back.parts[&chains[0][0]].blocks[0].as_para().unwrap().text, "Overflow text");
+}
+
+#[test]
 fn a_chain_to_nothing_itself_or_round_is_not_linked() {
     let d = linked(
         r#"<draw:frame draw:name="A" text:anchor-type="paragraph" svg:width="1in" svg:height="1in"><draw:text-box draw:chain-next-name="A"><text:p>x</text:p></draw:text-box></draw:frame><draw:frame draw:name="B" text:anchor-type="paragraph" svg:width="1in" svg:height="1in"><draw:text-box draw:chain-next-name="missing"/></draw:frame><draw:frame draw:name="C" text:anchor-type="paragraph" svg:width="1in" svg:height="1in"><draw:text-box draw:chain-next-name="D"/></draw:frame><draw:frame draw:name="D" text:anchor-type="paragraph" svg:width="1in" svg:height="1in"><draw:text-box draw:chain-next-name="C"/></draw:frame>"#,
