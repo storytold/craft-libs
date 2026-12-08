@@ -619,6 +619,28 @@ pub(crate) fn clear_history(ctx: &Context, id: Id) {
     }
 }
 
+/// Starts the widget's undo history afresh with one step: `text` and the widget's caret. An edit after it is a step
+/// that Undo takes back to `text`, and with no edit the field has nothing to undo. A caret past the end of `text` (the
+/// app put a shorter value in) moves to its end, so the caret an Undo in this pass compares with is the one recorded.
+pub(crate) fn seed_history(ctx: &Context, id: Id, text: &str) {
+    let Some(mut state) = TextEditState::load(ctx, id) else { return };
+    let len = text.chars().count();
+    let clamp = |cursor: CCursor| if cursor.index.0 > len { CCursor::new(len) } else { cursor };
+    let held = state.cursor.char_range();
+    let range = match held {
+        Some(range) => CCursorRange { primary: clamp(range.primary), secondary: clamp(range.secondary), h_pos: range.h_pos },
+        None => CCursorRange::one(CCursor::new(len)),
+    };
+    if held != Some(range) {
+        state.cursor.set_char_range(Some(range));
+    }
+    state.set_undoer(Default::default());
+    let mut undoer = state.undoer();
+    undoer.add_undo(&(range, text.to_owned()));
+    state.set_undoer(undoer);
+    state.store(ctx, id);
+}
+
 /// Whether the widget's field has an undo step and a redo step, as `(undo, redo)`, against its current text `text`
 /// (egui's undoer compares its steps with the text, which the widget's state does not hold). It reads the undoer and
 /// steps nothing, so it agrees with what [`undo`] would do now.

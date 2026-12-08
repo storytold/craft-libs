@@ -9,7 +9,7 @@ use craft_ui::runtime::commands::{self, CommandRef, CommandSet as _, CommandStat
 use craft_ui::runtime::frame;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{NumberField, TextField};
-use egui::{Id, Key, Modifiers, Vec2};
+use egui::{Event, Id, Key, Modifiers, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -155,6 +155,59 @@ fn undo_after_enter_commits_the_typing_runs_the_app_command() {
         assert_eq!(*rig.text.borrow(), "helloabc", "{how} leaves the committed text in the field");
         assert!(rig.focus_in_the_field(), "{how} keeps the focus in the field");
     }
+}
+
+/// The app sets the focused field's value, and a paste arrives in the same pass. The paste is the field's own edit:
+/// Cmd+Z takes it back to the app's value in the field and does not run the app's Undo.
+#[trial]
+fn undo_takes_back_a_paste_in_the_pass_the_value_changed() {
+    let undo = CommandRef::from(EditCommands::Undo).id;
+    let mut rig = rig(true);
+    *rig.text.borrow_mut() = "world".to_owned();
+    rig.fixture.frame(vec![Event::Paste("xyz".to_owned())]).settle();
+    assert_ne!(*rig.text.borrow(), "world", "the paste reaches the field");
+    frame::take_output(rig.fixture.ctx());
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    let fired: Vec<String> = frame::take_output(rig.fixture.ctx()).fired.into_iter().map(|f| f.command.id).filter(|id| *id == undo).collect();
+    assert_eq!(fired, Vec::<String>::new(), "Cmd+Z with the paste to take back runs nothing of the app's");
+    assert_eq!(*rig.text.borrow(), "world", "Cmd+Z takes back the paste");
+    assert!(rig.focus_in_the_field(), "Cmd+Z keeps the focus in the field");
+}
+
+/// The app puts a shorter value in the focused field, whose caret was past the new end, and Cmd+Z arrives in the same
+/// pass. The field has no edit of its own to take back, so Cmd+Z runs the app's Undo.
+#[trial]
+fn undo_in_the_pass_a_shorter_value_arrives_runs_the_app_command() {
+    let undo = CommandRef::from(EditCommands::Undo).id;
+    let mut rig = rig(true);
+    rig.fixture.key(Key::End, Modifiers::NONE).settle();
+    *rig.text.borrow_mut() = "hi".to_owned();
+    frame::take_output(rig.fixture.ctx());
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    let fired: Vec<String> = frame::take_output(rig.fixture.ctx()).fired.into_iter().map(|f| f.command.id).filter(|id| *id == undo).collect();
+    assert_eq!(fired, vec![undo.clone()], "Cmd+Z runs the app's Undo");
+    assert_eq!(*rig.text.borrow(), "hi", "Cmd+Z leaves the app's value in the field");
+}
+
+/// Enter commits the typing, and a paste arrives in the very next pass. The paste is the field's own edit: Cmd+Z takes
+/// it back to the committed text and does not run the app's Undo.
+#[trial]
+fn undo_takes_back_a_paste_in_the_pass_after_enter() {
+    let undo = CommandRef::from(EditCommands::Undo).id;
+    let mut rig = rig(true);
+    rig.fixture.type_text("abc");
+    rig.fixture.advance(2.0);
+    rig.fixture.settle();
+    let enter = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    rig.fixture.frame(vec![enter(true)]);
+    rig.fixture.frame(vec![enter(false), Event::Paste("xyz".to_owned())]).settle();
+    assert_eq!(*rig.text.borrow(), "helloabcxyz", "Enter commits the typing and the paste follows it");
+    frame::take_output(rig.fixture.ctx());
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    let fired: Vec<String> = frame::take_output(rig.fixture.ctx()).fired.into_iter().map(|f| f.command.id).filter(|id| *id == undo).collect();
+    assert_eq!(fired, Vec::<String>::new(), "Cmd+Z with the paste to take back runs nothing of the app's");
+    assert_eq!(*rig.text.borrow(), "helloabc", "Cmd+Z takes back the paste, to the committed text");
+    assert!(rig.focus_in_the_field(), "Cmd+Z keeps the focus in the field");
 }
 
 /// The Up arrow steps a focused number field's value, after committing any typing first. The app's Undo takes back
