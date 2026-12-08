@@ -16,15 +16,15 @@ pub(crate) mod view_stories;
 mod view_words;
 mod words;
 
-pub use events::{EventLevel, EventList, EventListLayout, EventListStyle, EventLog, EventLogState, LevelCounts, LogEvent};
+pub use events::{EventLevel, EventList, EventListLayout, EventListStyle, EventLog, EventLogState, LevelCounts, LogEvent, LogListLook};
 pub use findings::{Finding, Findings, FindingsList, FindingsListStyle, FindingsSummary, FindingsSummaryStyle, Severity, summary_text};
 pub use predicate::{DropTest, RowTest, RowText};
-pub(crate) use row::RowThumb;
 pub use row::{
-    CellStatus, CommandHighlight, HueTarget, LabelUnderline, ListRow, ListRowStyle, RowDragSpot, RowEvent, RowInk, RowLines, RowOutput, RowRun,
-    RowStyleCx, ThumbAspect, ThumbPaint, ThumbPoints, ThumbRows, ThumbSize, ThumbTarget, ThumbTargets, TrailingFace, TrailingPart, TreeIndent,
-    TreeLeaves, label_color_label, tree_steps,
+    CellStatus, ChosenOption, CommandHighlight, HueTarget, LabelUnderline, LeadAlign, LeadColumn, ListRow, ListRowStyle, ProgressLayout, RowDragSpot,
+    RowEvent, RowInk, RowLines, RowOutput, RowProgress, RowRun, RowStyleCx, StripeLook, ThumbAspect, ThumbPaint, ThumbPoints, ThumbRows, ThumbSize,
+    ThumbTarget, ThumbTargets, TrailingFace, TrailingPart, TreeIndent, TreeLeaves, label_color_label, tree_steps,
 };
+pub(crate) use row::{RowThumb, chip_column_width, chip_strip_width};
 pub use toggle::{ToggleCell, ToggleFace, ToggleState};
 pub use tree::OpenSet;
 pub use undo::{UndoList, UndoListStyle, UndoMark, UndoRows, footer_text, undo_count};
