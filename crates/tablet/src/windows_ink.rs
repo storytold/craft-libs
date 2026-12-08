@@ -92,6 +92,7 @@ pub fn is_barrel_pressed(pen_flags: Option<u32>, pointer_message_flags: u32) -> 
 
 /// What the hooks track between pointer messages.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PenState {
     /// The barrel button is pressed.
     pub barrel: bool,
