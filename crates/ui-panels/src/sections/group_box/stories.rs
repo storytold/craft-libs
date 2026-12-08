@@ -5,6 +5,7 @@ use crate::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _, Val
 use crate::runtime::env::Message;
 use crate::sections::GateLook;
 use crate::sections::sample::body;
+use crate::style::SurfaceKind;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use crate::text::NumberField;
 use craft_behavior::Mixed;
@@ -101,4 +102,22 @@ fn group_box_apply_mixed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn group_box_apply_invalid(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let refuse_on = |on: &bool| if *on { Validity::Refuse(Message::new("Not available")) } else { Validity::Ok };
     GroupBox::apply("Opacity", data.bind("apply", true).check(refuse_on)).show(ui, |_, _| {}).into()
+}
+
+/// A foldable box that starts open: the disclosure leads the header and folds the body.
+#[story(GroupBox<'static>, covers = [], drive = Drive::Never)]
+fn group_box_foldable(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    GroupBox::new("Grid", None).foldable(true).show(ui, |ui, _| body(ui)).into()
+}
+
+/// A foldable box that starts closed: the header alone.
+#[story(GroupBox<'static>, covers = [], drive = Drive::Never)]
+fn group_box_foldable_closed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    GroupBox::new("Grid", None).foldable(false).show(ui, |ui, _| body(ui)).into()
+}
+
+/// A box on a floating card's surface, as wide as its content: the frame and its shadow are the popup surface's.
+#[story(GroupBox<'static>, covers = [], drive = Drive::Never)]
+fn group_box_on_a_popup_surface(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    GroupBox::new("Rendering", None).fill(false).surface(SurfaceKind::Popup).show(ui, |ui, _| body(ui)).into()
 }

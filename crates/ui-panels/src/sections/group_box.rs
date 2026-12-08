@@ -1,10 +1,10 @@
 //! `GroupBox` (16.1): a framed container whose header is a `TitleRow`, with a check box that gates the body when it
-//! has a gate.
+//! has a gate, and a disclosure that folds the body when it is foldable.
 
 use super::title_row::{GateLook, HeaderStrength, TitleRow};
 use crate::contract::{
-    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, HeaderRegion, Pad, Props as _, Role, Show as _,
-    Sizing, WordSetCx as _,
+    Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, HeaderRegion, Pad, Props as _, Role,
+    Show as _, Sizing, WordSetCx as _,
 };
 use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
 use craft_behavior::{Insets, Metrics, Sense};
@@ -29,12 +29,14 @@ pub struct GroupBoxStyle {
 /// disables the body while the gate is off. The frame fills the width offered; `fill(false)` makes it as wide as its
 /// body and title, so boxes in a row sit side by side. `GroupBox::apply` configures it as a bulk-edit row: no frame
 /// or padding, and an inline header holding the gate, so the check and the caller's field share one line.
-#[derive(crate::contract::Component)]
+/// `GroupBox::foldable` gives the header a disclosure that folds the body; `surface` paints the box on another
+/// surface than the frame (a floating card's).
+#[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
 pub struct GroupBox<'a> {
     #[common]
     common: Common,
-    #[container]
+    #[container(surface)]
     props: ContainerProps,
     gate: Option<Bind<'a, bool>>,
     strength: HeaderStrength,
@@ -44,6 +46,8 @@ pub struct GroupBox<'a> {
     /// How many levels the group sits under the group it belongs to (`GroupBox::level`).
     #[style_key]
     level: u8,
+    /// The header shows a disclosure that folds the body (`GroupBox::foldable`).
+    foldable: bool,
 }
 
 impl<'a> GroupBox<'a> {
@@ -58,6 +62,7 @@ impl<'a> GroupBox<'a> {
             header_fill: true,
             gate_look: GateLook::default(),
             level: 0,
+            foldable: false,
         }
         .label(title)
     }
@@ -75,6 +80,7 @@ impl<'a> GroupBox<'a> {
             header_fill: false,
             gate_look: GateLook::default(),
             level: 0,
+            foldable: false,
         }
         .label(label)
     }
@@ -95,6 +101,16 @@ impl<'a> GroupBox<'a> {
     #[must_use]
     pub fn gate_look(mut self, look: GateLook) -> Self {
         self.gate_look = look;
+        self
+    }
+
+    /// Makes the box foldable: the header leads with a disclosure that folds and unfolds the body, open at first when
+    /// `open`. The open state is the container's own. With a gate, the disclosure holds the header's lead slot and the
+    /// gate shows as the end switch, as a collapsible `Section`'s does.
+    #[must_use]
+    pub fn foldable(mut self, open: bool) -> Self {
+        self.foldable = true;
+        self.props = self.props.collapse(Collapse::new().initially_open(open));
         self
     }
 
@@ -137,7 +153,10 @@ impl Container for GroupBox<'_> {
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let row = TitleRow::new(cx.label()).strength(self.strength).fill(self.header_fill).level(SECTION_LEVEL).gate_look(self.gate_look);
         let mixed = cx.gate_is_mixed();
-        match cx.gate() {
+        // The row edits the shown copies of the open state and the gate, which step 15 applies.
+        let (open, gate) = cx.open_and_gate();
+        let row = if self.foldable { row.disclosure(Bind::bound(open)) } else { row };
+        match gate {
             Some(gate) => row.gate(Bind::bound(gate)).gate_mixed(mixed).show(ui),
             None => row.show(ui),
         };
