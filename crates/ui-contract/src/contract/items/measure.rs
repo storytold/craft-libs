@@ -56,10 +56,11 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         rows.max(empty).max(comp.ideal_width(item, Self::line(at.0.ctx(), id), scx)).min(room.x)
     }
 
-    /// The largest ideal size of the rows in this pass, the sum of their ideal widths, and the widest cell each column's
-    /// items reported: each row is built as `content` builds it, with its column cells at the widths the header
-    /// resolves with no room to share (a fixed or toggle column at its own width), and measured without allocating.
-    fn largest_row(&mut self, comp: &C, (ui, env): (&Ui, &Env), id: Id) -> (Vec2, f32, Vec<(craft_behavior::ColumnKey, f32)>) {
+    /// The largest ideal size of the rows in this pass, the sum of their ideal widths, the widest cell each column's
+    /// items reported, and under a label that awaits its control's least, the widest least of the rows (else 0): each
+    /// row is built as `content` builds it, with its column cells at the widths the header resolves with no room to
+    /// share (a fixed or toggle column at its own width), and measured without allocating.
+    fn largest_row(&mut self, comp: &C, (ui, env): (&Ui, &Env), id: Id) -> (Vec2, f32, Vec<(craft_behavior::ColumnKey, f32)>, f32) {
         let ctx = ui.ctx().clone();
         crate::contract::steps::measuring(&ctx, || self.largest_row_in(comp, (ui, env), id))
     }
@@ -87,11 +88,21 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         }
         // A collection its body gives no width takes its width from its rows (`width_from_content`).
         let from_rows = (!at.place.gives_width() || self.content_sized(comp)) && comp.width_from_items();
-        if self.source.is_empty() || (room.x.is_finite() && !from_rows && !comp.measures_items() && !self.header.has_content_columns()) {
+        // A collection that is the first control under a label holds every row the label's placement must leave room
+        // for: its least is its widest row's least, as a row of controls reports the sum of theirs.
+        let labelled = crate::runtime::access::scope::label_awaiting_min(at.ui.ctx());
+        if self.source.is_empty()
+            || (room.x.is_finite() && !from_rows && !comp.measures_items() && !self.header.has_content_columns() && labelled.is_none())
+        {
             return;
         }
         self.header.measure(at.scx, comp.column_lead(at.scx));
         self.largest_in(comp, (at.ui, at.place), id, room);
+        if let Some(container) = labelled {
+            let least = layout_memory::measured(at.ui.ctx(), least_id(id)).map_or(0.0, |measured| measured.took.x);
+            let pad = 2.0 * Self::props_pad(comp, &at.env.tokens);
+            crate::runtime::access::scope::record_row_min(at.ui.ctx(), container, least + pad);
+        }
     }
 
     /// The largest row in the room `room`: what a record of this pass under `sub(id, "largest")` found when it serves
@@ -124,9 +135,10 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             if inputs.is_some() {
                 layout_memory::begin_measure(&ctx, key);
             }
-            let (largest, run, cells) = self.largest_row(comp, (ui, env), id);
+            let (largest, run, cells, least) = self.largest_row(comp, (ui, env), id);
             layout_memory::emit_record(&ctx, key, layout_memory::Measured::new(room, largest));
             layout_memory::emit_record(&ctx, run_id(id), layout_memory::Measured::new(room, Vec2::new(run, 0.0)));
+            layout_memory::emit_record(&ctx, least_id(id), layout_memory::Measured::new(room, Vec2::new(least, 0.0)));
             let content: Vec<(usize, craft_behavior::ColumnKey)> = self.header.measured_columns().map(|(at, key)| (at, key.clone())).collect();
             for (at, column) in content {
                 let widest = cells.iter().find(|(held, _)| *held == column).map_or(0.0, |(_, width)| *width);
@@ -169,8 +181,10 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             .map_or(0.0, |found| found.took.x)
     }
 
-    fn largest_row_in(&mut self, comp: &C, (ui, env): (&Ui, &Env), id: Id) -> (Vec2, f32, Vec<(craft_behavior::ColumnKey, f32)>) {
+    fn largest_row_in(&mut self, comp: &C, (ui, env): (&Ui, &Env), id: Id) -> (Vec2, f32, Vec<(craft_behavior::ColumnKey, f32)>, f32) {
         let ctx = ui.ctx().clone();
+        let labelled = crate::runtime::access::scope::label_awaiting_min(&ctx).is_some();
+        let mut least = 0.0_f32;
         let mut memory = MemoryStage::open_peek(&ctx, id);
         let cells: Vec<(craft_behavior::ColumnKey, Rect)> =
             self.header.columns(0.0).into_iter().map(|(key, width)| (key, Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 0.0)))).collect();
@@ -182,7 +196,12 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                 continue;
             }
             let row = RowMeasure::new(at, Rect::ZERO, cells.clone());
-            let (size, cells) = self.measure_row(comp, ui, (id, env.view(), env), &mut memory, row, |measure, _, _| measure(Proposal::Ideal));
+            let (size, cells) = self.measure_row(comp, ui, (id, env.view(), env), &mut memory, row, |measure, _, _| {
+                if labelled {
+                    least = least.max(measure(Proposal::Min).0.x);
+                }
+                measure(Proposal::Ideal)
+            });
             largest = largest.max(size);
             run += size.x;
             for (column, width) in cells {
@@ -192,7 +211,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                 }
             }
         }
-        (largest, run, widest)
+        (largest, run, widest, least)
     }
 
     /// Builds the item of `row.at` as the collection `id` builds it, with the row state `row.state` and flags
@@ -472,6 +491,11 @@ fn rows_env_of(
 /// Where the measure of the largest row of the collection `id` records the length of its rows side by side.
 fn run_id(id: Id) -> Id {
     sub(id, "run")
+}
+
+/// Where the measure of the largest row of the collection `id` records its rows' widest least, under a label.
+fn least_id(id: Id) -> Id {
+    sub(id, "least")
 }
 
 /// What the state of a row known before the pass senses input comes from (`ItemsHooks::known_row`).

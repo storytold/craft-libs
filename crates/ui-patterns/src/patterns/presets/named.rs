@@ -431,7 +431,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                             }
                             for command in commands {
                                 let item = MenuItem::command(command).enabled(files.enabled(command, held.as_ref()));
-                                let _ = keyed(item, file_part(command).and_then(&key)).show(ui);
+                                let _ = keyed(item, file_part(command).and_then(key)).show(ui);
                             }
                         });
                     }
