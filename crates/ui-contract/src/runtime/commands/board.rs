@@ -2678,10 +2678,11 @@ pub(crate) mod tests {
                 .map(|id| (id, ViewportInfo { focused: Some(id == viewport), ..Default::default() }))
                 .collect();
             let input = RawInput { viewport_id: viewport, viewports, ..Default::default() };
-            let _ = ctx.run_ui(input, |_| {
+            let mut output = ctx.run_ui(input, |_| {
                 assert_eq!(board.pick(&ctx, canvas.name(), &from), Some(expected));
                 assert_eq!(board.pick(&ctx, panel.name(), &from), Some(right_panel), "a scope in another viewport remains reachable");
             });
+            output.textures_delta.clear();
         }
     }
 }
