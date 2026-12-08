@@ -273,9 +273,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// and -2.5 is -2. The range alert still reports the number as typed.
     #[prop(flag)]
     truncate_typed: bool,
-    /// An arrow key, a step button or an assistive step adds or takes away the step from the value as it is, keeping
-    /// its decimals (2.5 up by 1 is 3.5), instead of first going to the next multiple of the step. The range still
-    /// holds: a step past an end stops there.
+    /// An arrow key, a Page key, a step button or an assistive step adds or takes away the step from the value as it
+    /// is, keeping its decimals (2.5 up by 1 is 3.5), instead of first going to the next multiple of the step. The
+    /// range still holds: a step past an end stops there. A custom stepper takes precedence over this flag. The sum is
+    /// not rounded to `commit_decimals` or `whole_only`: a whole-only field holding 2.5 steps to 3.5, although typing
+    /// 2.5 commits 3.
     #[prop(flag)]
     step_keeps_decimals: bool,
     /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no

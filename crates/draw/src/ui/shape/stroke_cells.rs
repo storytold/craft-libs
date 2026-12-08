@@ -84,7 +84,8 @@ impl<'a> StrokeCells<'a> {
     }
 
     /// An arrow step adds or takes away the step from the width as it is, keeping its decimals (2.5 up is 3.5), as in
-    /// the Shape bar; off, a step first goes to the next whole pixel.
+    /// the Shape bar; off, a step first goes to the next multiple of
+    /// the step (a plain step to the next whole pixel; Shift or a Page key to the next multiple of ten).
     pub fn step_keeps_decimals(mut self) -> Self {
         self.keeps_decimals = true;
         self
