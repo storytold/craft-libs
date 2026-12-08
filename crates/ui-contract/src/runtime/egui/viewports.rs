@@ -76,9 +76,8 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
     if !spec.active {
         builder = builder.with_active(false);
     }
-    if spec.passes_pointer {
-        builder = builder.with_mouse_passthrough(true);
-    }
+    // Always set, so a popup that fades back in takes the pointer again.
+    builder = builder.with_mouse_passthrough(spec.passes_pointer);
     // Always set, so a window that stops being transparent becomes opaque again.
     builder = builder.with_transparent(spec.transparent);
     if !spec.app_id.is_empty() {

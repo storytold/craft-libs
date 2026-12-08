@@ -234,6 +234,10 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
             ui.set_clip_rect(ui.clip_rect().intersect(region));
         }
         areas::fade(ui, layer.fade * overlay.opacity);
+        // Faded out, the layer is still laid out but nothing in it takes focus or a key.
+        if overlay.opacity <= 0.0 {
+            ui.disable();
+        }
         // The layer is not inside its opener's arena, roving group, scroll, row or label scope: its content starts
         // from the opener's inherited env with the layer-local fields fresh, and outside the opener's scopes.
         let installed = Env::install_for(ui, layer.env.capture().env());
@@ -345,7 +349,8 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     // The body reports in its parent's space: the popup's points are the opener's screen less the layer's place.
     let to_parent = overlay::parent_space(ctx, layer.id);
     let tooltip = overlay.rank == Rank::Tooltip;
-    let spec = WindowSpec::popup().takes_focus(!tooltip && (scope.is_some() || overlay.rank.takes_keys())).passes_pointer(tooltip);
+    let spec =
+        WindowSpec::popup().takes_focus(!tooltip && (scope.is_some() || overlay.rank.takes_keys())).passes_pointer(tooltip || overlay.opacity <= 0.0);
     let known = measured.map(|size| Rect::from_min_size(unplaced.at, size));
     let open = PopupOpen { id: layer.id, spec: &spec, rect: known.map(|rect| rect.translate(popup.origin.to_vec2())) };
     let mut shown = None;
@@ -438,6 +443,10 @@ fn show_in_popup(
     overlay::begin_layer(&ctx, layer.id, tier, layer.exiting, placed.side);
     let shown = areas::show_layer(&ctx, &spec, |ui| {
         areas::fade(ui, layer.fade * overlay.opacity);
+        // Faded out, the layer is still laid out but nothing in it takes focus or a key.
+        if overlay.opacity <= 0.0 {
+            ui.disable();
+        }
         let installed = Env::install_for(ui, env.clone());
         let real = !ui.is_sizing_pass();
         if spec.root.is_some() && layer.exiting {

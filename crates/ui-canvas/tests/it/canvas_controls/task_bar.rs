@@ -652,6 +652,23 @@ fn a_task_bar_at_no_opacity_takes_no_press() {
     assert!(!opens(0.0), "a click where the invisible bar's More button is opens nothing");
 }
 
+/// A task bar at no opacity takes no keyboard focus either: Tab never lands on its buttons.
+#[trial]
+fn a_task_bar_at_no_opacity_takes_no_focus() {
+    let reaches_more = |opacity: f32| {
+        let scene = scene();
+        let mut fixture = fixture_with(&scene, move |bar| bar.opacity(opacity));
+        fixture.settle();
+        (0..8).any(|_| {
+            fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+            let more = fixture.by_label("More options").map(|target| target.node);
+            more.is_some() && more == Some(fixture.tree().focused_key())
+        })
+    };
+    assert!(reaches_more(1.0), "Tab reaches the shown bar's More button");
+    assert!(!reaches_more(0.0), "Tab never reaches the invisible bar's More button");
+}
+
 /// A task bar with the accent edge is outlined in `accent.border` on the floating surface's rounded corners, in place of
 /// the surface's own line border; the default bar shows no accent outline.
 #[trial]
