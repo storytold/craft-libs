@@ -11,7 +11,7 @@ use std::sync::Arc;
 use craft_behavior::{EditEvent, EditEvents, IconId, Mixed};
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Srgba;
-use craft_ui::buttons::{Button, ToggleButton};
+use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::{
     Bind, CanvasGesture, CommandSet as _, Commands as _, Entry, NoValue, Outcome, Pattern, Props, Remember as _, Sampler as _, Show as _,
     ShowContainer as _, clicked,
@@ -144,7 +144,7 @@ type SamplerFn<'a> = Box<dyn Fn(&[[f32; 2]]) -> Vec<f32> + 'a>;
 /// 2. The Channel select ([`ToneChannels`]); an isolated channel is the only entry, its name shown exactly as the
 ///    host gave it.
 /// 3. The mode row: two icon-only toggle buttons ("Edit points to modify the curve", "Draw to modify the curve", the
-///    current one pressed) and Smooth (enabled in pencil mode only).
+///    current one pressed) and the Smooth icon (enabled in pencil mode only).
 /// 4. The [`CurveEditor`] for the shown channel: in its colour, over its histogram, in pencil mode for a drawn curve,
 ///    and, on a composite only, the other channels' curves as overlays (Photoshop; none for an isolated channel).
 /// 5. The hint line, with the key names from the platform's shortcut words.
@@ -391,7 +391,13 @@ impl<'a> CurvesPanel<'a> {
                     }
                 }
                 let can_smooth = pencil && matches!(curve, Curve::Map(_));
-                smooth = clicked(&Button::new(words.smooth.clone()).enabled(can_smooth).tooltip(words.smooth_tip.clone()).show(ui));
+                smooth = clicked(
+                    &IconButton::new(IconId::new("curve_smooth"))
+                        .label(words.smooth.clone())
+                        .tooltip(words.smooth_tip.clone())
+                        .enabled(can_smooth)
+                        .show(ui),
+                );
             });
 
             let selection = if picked == channel { select.or(kept_selection) } else { None };

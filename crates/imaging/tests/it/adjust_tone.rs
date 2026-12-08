@@ -174,3 +174,28 @@ fn the_levels_fields_hold_their_values_whole() {
         }
     }
 }
+
+/// Smooth is an icon in the mode row beside the two mode icons (#9220): it keeps its name for assistive tech and its
+/// tooltip, paints no word, and in pencil mode a click still smooths the drawn curve.
+#[trial]
+fn smooth_is_an_icon_button_that_still_smooths_the_drawn_curve() {
+    use craft_imaging::ui::adjust::CurvesMode;
+    let bumpy: Vec<f32> = (0..=255).map(|level| (level as f32 + if level % 2 == 0 { 12.0 } else { -12.0 }).clamp(0.0, 255.0)).collect();
+    let channels = rgb();
+    let curves = Rc::new(RefCell::new(ToneCurves { curves: vec![Curve::Map(bumpy.clone()); channels.len()], mode: CurvesMode::Pencil }));
+    let shown = Rc::clone(&curves);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = CurvesPanel::new("Curves", Bind::bound(&mut *shown.borrow_mut()), rgb()).show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 700.0));
+    fixture.settle();
+    let smooth = fixture.by_label("Smooth").expect("the Smooth button keeps its accessible name");
+    assert!(fixture.texts().iter().all(|text| text.text != "Smooth"), "Smooth paints an icon, not its name");
+    let points = fixture.by_label("Edit points to modify the curve").expect("the Edit points icon").rect;
+    assert!((smooth.rect.height() - smooth.rect.width()).abs() < 1.0, "Smooth is a square icon button: {:?}", smooth.rect);
+    assert!((smooth.rect.height() - points.height()).abs() < 1.0, "Smooth matches the mode icons' size: {:?} {points:?}", smooth.rect);
+    fixture.click(&smooth).settle();
+    let Curve::Map(map) = &curves.borrow().curves[0] else { panic!("the drawn curve stays a map") };
+    let roughness = |map: &[f32]| map.windows(2).map(|pair| (pair[1] - pair[0]).abs()).sum::<f32>();
+    assert!(roughness(map) < roughness(&bumpy), "a click on Smooth smooths the drawn curve");
+}
