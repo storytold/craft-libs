@@ -115,41 +115,79 @@ fn is_cp1256_arabic(b: u8) -> bool {
     )
 }
 
+/// Hangul syllables common in Korean text and public-data CSVs, in code point order. Bytes of other
+/// encodings that happen to be valid CP949 decode to syllables spread over all 2,350, most of them
+/// rare, so real Korean is told apart by how many of its syllables are here.
+const COMMON_SYLLABLES: &str = concat!(
+    "가각간감갑값강같개객거건검것게겠격결경계고곱공과곽관광교구국군권규균귤그근글금급기길",
+    "김까께나날남낮내넷년노농높는니님다단담당대더덟데도독동되둘뒤득들듯등딸때또라랑래",
+    "량러런렇려력련령례로록론롭뢰료루류르른를름릇리림립링마막만많말맞맡매맥맹머먹먼멀",
+    "메며면명몇모목몸못묘무문물므미민밀및박밖반받발밝밤밥방배백버번범법베벨변별병보복",
+    "본볼봄봉부북분브블비빈빌빛빵뿐사삭산살삼상새색샘생서석선설섬섯성세센셋셔션셨소손",
+    "송쇄쇼수숙순술숲쉬슈스슬습승시식신실심싱싸쌀쓰씨아악안않알암압앙앞애액야약양어억",
+    "얻얼엄업없었에엔엘엠여역연열염였영옆예옛오와완왔왕외왼요욕용우운울웃웅워원월웠웨",
+    "위윈유육윤으은을음읍응의이익인일잃임입잇있잊잎자작잔잘잠잡장재쟁저적전절젊점접정",
+    "젖제젠졌조존졸좁종좋좌죄주죽준줄중쥐즈즉즐증지직진질짐집짓짜쪽쯤찍차착찬찰참창찾",
+    "채책처척천철첫청체쳐초촌총최추축출춤충취츠측층치칙친칠침카칸칼캐캠커컴케켜코콘콜",
+    "쿠크큰클키킹타탁탄탈탑탕태택터턴털테텍텔템토톤톱통투툴트특튼틀티틱팀팅파판팔패팩",
+    "팬퍼페펴편펼평폐포폭폰폼표푸풀품풍퓨프플피픽핀필핑하학한할함합항해핵핸햇했행향허",
+    "헌험헤혀혁현혈협형혜호혹혼홀홈홉홍화확환활황회획효후훈훨휘휴흐흑흔흘흙흥희흰히힘",
+);
+
 /// Korean CP949 (EUC-KR/UHC, the default of Korean Windows and public-data CSVs) when every byte
-/// pair is valid CP949 and at least 90% of the non-ASCII characters are Hangul, two or more. A
-/// Western accent pair can read as a lone syllable (`AÇÃO` as `A플O`) however often it repeats, so
-/// either two syllables are adjacent or the pairs stand alone (see `pairs_stand_alone`: cells such
-/// as `성,등` or `A동`).
-fn decode_cp949(bytes: &[u8]) -> Option<String> {
+/// pair is valid CP949 and the text reads as Korean: two or more Hangul syllables, no fewer than
+/// Hanja (symbols such as ㎡, ○ or ★ don't count), at least `quarters` quarters of them common,
+/// no word that mixes the two scripts (Arabic or Persian bytes decode to such words), and either
+/// two syllables adjacent or the pairs standing alone (see `pairs_stand_alone`).
+fn decode_cp949(bytes: &[u8], quarters: usize) -> Option<String> {
     let text = encoding_rs::EUC_KR.decode_without_bom_handling_and_without_replacement(bytes)?;
-    let (mut hangul, mut other, mut adjacent, mut previous) = (0usize, 0usize, false, false);
+    let common: Vec<char> = COMMON_SYLLABLES.chars().collect();
+    let (mut hangul, mut frequent, mut hanja, mut adjacent, mut previous) = (0usize, 0usize, 0usize, false, false);
+    let (mut word_hangul, mut word_hanja, mut mixed) = (false, false, false);
     for c in text.chars() {
-        let current = matches!(c, '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}');
-        adjacent |= previous && current;
-        previous = current;
-        if current {
-            hangul += 1;
-        } else if !c.is_ascii() {
-            other += 1;
+        let syllable = ('\u{AC00}'..='\u{D7A3}').contains(&c);
+        let ideograph = matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}');
+        adjacent |= previous && syllable;
+        previous = syllable;
+        if c.is_ascii() {
+            (word_hangul, word_hanja) = (false, false);
         }
+        word_hangul |= syllable;
+        word_hanja |= ideograph;
+        mixed |= word_hangul && word_hanja;
+        if syllable {
+            hangul += 1;
+            frequent += usize::from(common.binary_search(&c).is_ok());
+        }
+        hanja += usize::from(ideograph);
     }
-    ((adjacent || pairs_stand_alone(bytes)) && hangul >= 2 && hangul >= other * 9).then(|| text.into_owned())
+    let korean = hangul >= 2 && hangul >= hanja && frequent * 4 >= hangul * quarters && !mixed && (adjacent || pairs_stand_alone(bytes));
+    korean.then(|| text.into_owned())
 }
 
-/// Whether the high bytes are all whole KS X 1001 pairs (both bytes 0xA1 or more, so `25°C` is not
-/// one) and no pair beside an ASCII letter could be two accented letters of a Western word, which
-/// are both 0xC0 or more (`MAÇÃ`). `A동` is B5 BF after the letter: no Western word has `µ¿` there.
+/// Whether every high byte is in a whole KS X 1001 pair (both bytes 0xA1 or more, so `25°C` is
+/// not) with no ASCII letter right after it, and no pair of accented capitals (both bytes 0xC0 or
+/// more) comes right after two ASCII letters. Those are the shapes of Western words (`AÇÕES`,
+/// `MAÇÃ`); Korean cells put at most a one-letter label before a syllable (`A동`, `B층`).
 fn pairs_stand_alone(bytes: &[u8]) -> bool {
-    let whole = bytes.split(|b| b.is_ascii()).all(|run| run.len() % 2 == 0 && run.iter().all(|&b| b >= 0xA1));
-    let accented = |pair: Option<&[u8]>| pair.is_some_and(|p| p.iter().all(|&b| b >= 0xC0));
-    whole
-        && !bytes.iter().enumerate().any(|(i, b)| {
-            b.is_ascii_alphabetic() && (accented(bytes.get(i + 1..i + 3)) || accented(i.checked_sub(2).and_then(|start| bytes.get(start..i))))
-        })
+    let letter = |i: Option<usize>| i.and_then(|i| bytes.get(i)).is_some_and(u8::is_ascii_alphabetic);
+    let mut end = 0;
+    bytes.chunk_by(|a, b| a.is_ascii() == b.is_ascii()).all(|run| {
+        let start = end;
+        end += run.len();
+        if run.first().is_none_or(u8::is_ascii) {
+            return true;
+        }
+        let accented = run.iter().take(2).all(|&b| b >= 0xC0);
+        run.len() % 2 == 0
+            && run.iter().all(|&b| b >= 0xA1)
+            && !letter(Some(end))
+            && !(accented && letter(start.checked_sub(1)) && letter(start.checked_sub(2)))
+    })
 }
 
 /// Decodes the bytes of a text file with BOM-aware UTF-8 and UTF-16 handling. Without a BOM, valid UTF-8 is kept.
-/// Other bytes decode as Korean CP949 when they read as Hangul (see `decode_cp949`), as
+/// Other bytes decode as Korean CP949 when they read as Korean (see `decode_cp949`), as
 /// Windows-1256 when they read as Arabic (see `Cp1256Evidence`), else as Windows-1252.
 pub fn decode_text(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
@@ -168,10 +206,12 @@ pub fn decode_text(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(s) => s.to_string(),
         Err(_) => {
-            if let Some(korean) = decode_cp949(bytes) {
+            // Arabic letters come in runs of high bytes that are often valid CP949 too, and short
+            // Korean cells look like Arabic letters: when both fit, Korean needs commoner syllables.
+            let use_windows_1256 = Cp1256Evidence::of(bytes).is_arabic();
+            if let Some(korean) = decode_cp949(bytes, if use_windows_1256 { 3 } else { 2 }) {
                 return korean;
             }
-            let use_windows_1256 = Cp1256Evidence::of(bytes).is_arabic();
             bytes
                 .iter()
                 .map(|&b| match b {
@@ -227,8 +267,36 @@ mod tests {
         assert_eq!(decode_text(b"\xBC\xBA,\xB5\xEE\n\xB1\xE8,\xBB\xF3\n\xC0\xCC,\xC7\xCF\n"), "성,등\n김,상\n이,하\n");
         assert_eq!(decode_text(b"25\xB0C,30\xB0C\n"), "25°C,30°C\n");
         assert_eq!(decode_text(b"MA\xC7\xC3,MA\xC7\xC3\n"), "MAÇÃ,MAÇÃ\n");
+        // Hanja, symbols and quotes around Korean words.
+        assert_eq!(decode_text(b"\xB1\xB8\xBA\xD0,\xB8\xE9\xC0\xFB(\xA7\xB3),\xBA\xF1\xB0\xED\n1,25.5,\xA1\xDB\n"), "구분,면적(㎡),비고\n1,25.5,○\n");
+        assert_eq!(
+            decode_text(b"\xF9\xD3\xED\xAE,\xC7\xD1\xC0\xDA\n\xD3\xDE\xF9\xDB\xDA\xC5\xCF\xD0,\xB4\xEB\xC7\xD1\xB9\xCE\xB1\xB9\n"),
+            "漢字,한자\n大韓民國,대한민국\n"
+        );
+        assert_eq!(decode_text(b"\xC1\xA6\xB8\xF1\n\xA1\xB0\xB5\xFB\xBF\xC8\xC7\xA5\xA1\xB1 \xC5\xD7\xBD\xBA\xC6\xAE\n"), "제목\n“따옴표” 테스트\n");
+        assert_eq!(decode_text(b"\xC6\xF2\xC1\xA1\n\xA1\xDA\xA1\xDA\xA1\xDA\xA1\xDA\xA1\xD9\n\xC1\xC1\xC0\xBD\n"), "평점\n★★★★☆\n좋음\n");
+        // A one-letter label before syllables of two accented capitals (팀 is C6 C0).
+        assert_eq!(decode_text(b"\xC6\xC0,\xC2\xF7\nA\xC6\xC0,1\xC2\xF7\nB\xC6\xC0,2\xC2\xF7\n"), "팀,차\nA팀,1차\nB팀,2차\n");
+        assert_eq!(decode_text(b"\xC7\xFC\nA\xC7\xFC\nB\xC7\xFC\n"), "형\nA형\nB형\n");
+        // One-syllable cells that Windows-1256 would also read as Arabic.
+        assert_eq!(decode_text(b"\xB1\xB8\xBA\xD0,\xB0\xAA\n\xB0\xA9,1\n\xC0\xBB,2\n\xBA\xB4,3\n"), "구분,값\n갑,1\n을,2\n병,3\n");
+        assert_eq!(decode_text(b"\xBF\xE4\xC0\xCF\n\xBF\xF9\n\xC8\xAD\n\xBC\xF6\n"), "요일\n월\n화\n수\n");
+        // A Western word around a Hangul-looking pair (ÇÕ reads as 합).
+        assert_eq!(decode_text(b"A\xC7\xD5ES,A\xC7\xD5ES\n"), "AÇÕES,AÇÕES\n");
+        // Apostrophes and quotes (0x92 0x73 is valid UHC).
+        assert_eq!(decode_text(b"John\x92s,Mary\x92s\nit\x92s,don\x92t\n"), "John’s,Mary’s\nit’s,don’t\n");
+        // Arabic and Persian runs that are valid CP949 (الأربعاء, شنبه).
+        assert_eq!(decode_text(b"\xC7\xE1\xC3\xD1\xC8\xDA\xC7\xC1\n\xC7\xE1\xC3\xD1\xC8\xDA\xC7\xC1\n"), "الأربعاء\nالأربعاء\n");
+        assert_eq!(decode_text(b"\xD4\xE4\xC8\xE5\n\xD4\xE4\xC8\xE5\n"), "شنبه\nشنبه\n");
         // ASCII backslash and tilde stay themselves beside Hangul.
         assert_eq!(decode_text(b"\xBF\xAC\xB9\xF8,C:\\a,1~2"), "연번,C:\\a,1~2");
+    }
+
+    #[test]
+    fn common_syllables_are_sorted_hangul() {
+        let common: Vec<char> = COMMON_SYLLABLES.chars().collect();
+        assert!(common.windows(2).all(|w| matches!(w, [a, b] if a < b)));
+        assert!(common.iter().all(|c| ('\u{AC00}'..='\u{D7A3}').contains(c)));
     }
 
     #[test]
