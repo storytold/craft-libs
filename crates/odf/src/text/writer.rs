@@ -328,6 +328,8 @@ pub(super) struct Writer {
     /// Form controls written (`form:*` elements for `office:forms`), and whether this writer's
     /// text may hold them (the body's; not headers and footers).
     pub(super) forms: Vec<String>,
+    /// Rewritten radio control id → original containing form identity.
+    pub(super) radio_forms: HashMap<String, u32>,
     pub(super) forms_allowed: bool,
     /// The ids of the file's own form controls, which the ones written from the model don't take.
     pub(super) control_ids: std::collections::BTreeSet<String>,
@@ -665,6 +667,9 @@ impl Writer {
                             // its own text fields), not its sunken 3D one.
                             let flat = if xml.starts_with("<form:text ") || xml.starts_with("<form:textarea") { " fo:border=\"solid\"" } else { "" };
                             self.forms.push(xml);
+                            if let Some(radio) = control.radio_state() {
+                                self.radio_forms.insert(id.clone(), radio.form);
+                            }
                             // Placed by a style, standing on the baseline or raised as it was read
                             // (LibreOffice puts a control with no placement at the line's top).
                             let raise = control.form_raise.filter(|r| r.is_finite()).map(|r| r.clamp(-1584.0, 1584.0)).unwrap_or(0.0);

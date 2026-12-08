@@ -1230,8 +1230,9 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         // The file's forms as read, with the document's controls.
         super::kept::merge_forms(
             kept.and_then(|k| k.defs.get("forms")).map(|d| &**d),
-            super::forms::forms_xml(&w.forms, &hidden_controls(doc), &w.control_ids),
-            &w.kept_controls
+            super::forms::forms_xml(&w.forms, &hidden_controls(doc), &w.radio_forms, &w.control_ids),
+            &w.radio_forms,
+            &w.kept_controls,
         )
     );
     let mut hw = Writer::with_prefix(if kept.is_some() { "wcM" } else { "M" });

@@ -36,6 +36,61 @@ fn controls(flow: &craft_flow::Flow) -> Vec<(ControlKind, String, String, String
 }
 
 #[test]
+fn odt_radio_defaults_remain_distinct_from_current_selection() {
+    // Original anchored two-choice form, with a different saved default and current choice.
+    let forms = r#"<office:forms><form:form form:name="Directions"><form:radio form:id="north" form:name="Direction" form:label="North" form:selected="true" form:current-selected="false"/><form:radio form:id="south" form:name="Direction" form:label="South" form:selected="false" form:current-selected="true"/></form:form></office:forms>"#;
+    let anchors = r#"<text:p><draw:control text:anchor-type="as-char" draw:control="north" svg:width="1in" svg:height="0.2in"/></text:p><text:p><draw:control text:anchor-type="as-char" draw:control="south" svg:width="1in" svg:height="0.2in"/></text:p>"#;
+    let xml = format!(
+        r#"<office:document-content {NS_T} {NS_F}><office:body><office:text>{forms}{anchors}</office:text></office:body></office:document-content>"#
+    );
+    let mut doc = import(&package(&xml, None)).unwrap();
+    assert_eq!(doc.control_ranges(craft_wordmodel::StoryRef::Body).len(), 2);
+    for _ in 0..2 {
+        let saved = export(&doc).unwrap();
+        let content = entry(&saved, "content.xml");
+        for (label, default, current) in [("North", true, false), ("South", false, true)] {
+            let radio = content
+                .split("<form:radio ")
+                .skip(1)
+                .map(|s| s.split('>').next().unwrap())
+                .find(|s| s.contains(&format!("form:label=\"{label}\"")))
+                .unwrap();
+            assert!(radio.contains(&format!(" form:selected=\"{default}\"")), "default for {label} was overwritten: {radio}");
+            assert!(radio.contains(&format!(" form:current-selected=\"{current}\"")), "current choice for {label}: {radio}");
+        }
+        doc = import(&saved).unwrap();
+    }
+}
+
+#[test]
+fn odt_radio_same_names_in_distinct_forms_do_not_merge_on_save() {
+    let form = |suffix: &str| {
+        format!(
+            r#"<form:form form:name="Directions{suffix}"><form:radio form:id="north{suffix}" form:name="Direction" form:label="North{suffix}" form:selected="true" form:current-selected="false"/><form:radio form:id="south{suffix}" form:name="Direction" form:label="South{suffix}" form:selected="false" form:current-selected="true"/></form:form>"#
+        )
+    };
+    let anchors: String = ["northA", "southA", "northB", "southB"]
+        .into_iter()
+        .map(|id| format!(r#"<text:p><draw:control text:anchor-type="as-char" draw:control="{id}"/></text:p>"#))
+        .collect();
+    let xml = format!(
+        r#"<office:document-content {NS_T} {NS_F}><office:body><office:text><office:forms>{}{}</office:forms>{anchors}</office:text></office:body></office:document-content>"#,
+        form("A"),
+        form("B")
+    );
+    let mut doc = import(&package(&xml, None)).unwrap();
+    for _ in 0..3 {
+        let ranges = doc.control_ranges(craft_wordmodel::StoryRef::Body);
+        assert_eq!(ranges.len(), 4);
+        let scopes: Vec<_> = ranges.iter().map(|r| r.control.radio_state().unwrap().form).collect();
+        assert_eq!(scopes[0], scopes[1]);
+        assert_eq!(scopes[2], scopes[3]);
+        assert_ne!(scopes[0], scopes[2], "different forms must remain separate radio groups");
+        doc = import(&export(&doc).unwrap()).unwrap();
+    }
+}
+
+#[test]
 fn form_controls_open_as_content_controls() {
     let flow = parse(&package(&doc_xml(), None)).unwrap();
     let got = controls(&flow);
@@ -339,8 +394,8 @@ fn a_control_shown_as_read_by_its_form_id_is_kept_and_stays_among_the_others_in_
     let orig = r#"<office:forms><form:form><form:text form:name="A" xml:id="a1" form:id="a2"/><form:text form:name="B" xml:id="b1" form:id="b2"/><form:text form:name="C" xml:id="c1" form:id="c2"/></form:form></office:forms>"#;
     // The model writes B alone; the paragraphs written as read show A and C by their form ids.
     let ours = r#"<office:forms><form:form><form:text form:name="B" xml:id="x" form:id="x"/></form:form></office:forms>"#;
-    let drawn = ["a2", "c2"].into_iter().map(String::from).collect();
-    let out = crate::text::kept::merge_forms(Some(orig), ours.to_string(), &drawn);
+    let drawn: std::collections::BTreeSet<String> = ["a2", "c2"].into_iter().map(String::from).collect();
+    let out = crate::text::kept::merge_forms(Some(orig), ours.to_string(), &Default::default(), &drawn);
     let at = |name: &str| out.find(&format!("form:name=\"{name}\"")).unwrap_or_else(|| panic!("{name} is lost: {out}"));
     assert!(at("A") < at("B") && at("B") < at("C"), "the file's order is kept: {out}");
 }

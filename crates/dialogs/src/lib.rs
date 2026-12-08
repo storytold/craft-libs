@@ -99,6 +99,19 @@ pub struct FileDialog {
     pub format_label: Option<String>,
 }
 
+/// How the portal's Save dialog shows a request ([`Dialogs::ask_save`]): in a sandbox, and when the
+/// service asks again for a name the document portal did not grant. The default shows a request as
+/// [`FileDialog`] alone describes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SaveHint {
+    /// The dialog shows `file_name` with its extension instead of the stem: the document portal
+    /// grants only the exact name the dialog answers.
+    pub keeps_extension: bool,
+    /// The filter the dialog starts on, the one picked in the panel before, instead of the first
+    /// that lists the name's extension.
+    pub filter: Option<usize>,
+}
+
 /// The English label of the macOS Save panel's file type menu.
 pub const FORMAT_LABEL: &str = "Format:";
 
@@ -300,17 +313,29 @@ struct Open<T> {
 /// `T` is the app's continuation for an answer. It stays on the main thread: no `Send` bound.
 pub struct Dialogs<T> {
     wake: Wake,
-    queue: VecDeque<(Request, T)>,
+    queue: VecDeque<(Request, SaveHint, T)>,
     open: Option<Open<T>>,
     answers: Vec<(T, Answer)>,
     show: Show,
     hook: Option<ShowHook>,
+    /// Tests: the hint of each request shown, in order.
+    #[cfg(test)]
+    hints_shown: Vec<SaveHint>,
 }
 
 impl<T> Dialogs<T> {
     /// A dialog queue that calls `wake` when an answer arrives.
     pub fn new(wake: Wake) -> Self {
-        Self { wake, queue: VecDeque::new(), open: None, answers: Vec::new(), show: Show::Native, hook: None }
+        Self {
+            wake,
+            queue: VecDeque::new(),
+            open: None,
+            answers: Vec::new(),
+            show: Show::Native,
+            hook: None,
+            #[cfg(test)]
+            hints_shown: Vec::new(),
+        }
     }
 
     /// Runs `hook` around every native dialog's blocking show.
@@ -321,19 +346,24 @@ impl<T> Dialogs<T> {
     /// Queues a file dialog. It shows at the next [`Self::show_pending`] once the dialogs asked
     /// before it have answered; its answer comes back with `then`.
     pub fn ask(&mut self, dialog: FileDialog, then: T) {
-        self.push(Request::File(dialog), then);
+        self.push(Request::File(dialog), SaveHint::default(), then);
+    }
+
+    /// Queues a Save dialog shown as `hint` says, like [`Self::ask`].
+    pub(crate) fn ask_save(&mut self, dialog: FileDialog, hint: SaveHint, then: T) {
+        self.push(Request::File(dialog), hint, then);
     }
 
     /// Queues a message box, like [`Self::ask`].
     pub fn ask_message(&mut self, message: Message, then: T) {
-        self.push(Request::Message(message), then);
+        self.push(Request::Message(message), SaveHint::default(), then);
     }
 
-    fn push(&mut self, request: Request, then: T) {
+    fn push(&mut self, request: Request, hint: SaveHint, then: T) {
         if self.open.is_some() {
             self.raise();
         }
-        self.queue.push_back((request, then));
+        self.queue.push_back((request, hint, then));
         self.wake.wake();
     }
 
@@ -343,7 +373,9 @@ impl<T> Dialogs<T> {
     pub fn show_pending<W: HasWindowHandle + HasDisplayHandle>(&mut self, parent: Option<&W>) {
         self.poll();
         while self.open.is_none() {
-            let Some((request, then)) = self.queue.pop_front() else { return };
+            let Some((request, hint, then)) = self.queue.pop_front() else { return };
+            #[cfg(test)]
+            self.hints_shown.push(hint);
             let (tx, answer) = mpsc::channel();
             let reply = Reply { tx: Some(tx), wake: self.wake.clone() };
             // A panic while showing (rfd's own checks) must not unwind into winit's handler.
@@ -355,7 +387,7 @@ impl<T> Dialogs<T> {
                     let (mut asked, mut shown) = (Some((request, reply)), None);
                     let mut run = || {
                         if let Some((request, reply)) = asked.take() {
-                            shown = Some(native::show(request, parent, reply));
+                            shown = Some(native::show(request, hint, parent, reply));
                         }
                     };
                     match &mut self.hook {

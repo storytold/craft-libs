@@ -21,6 +21,8 @@ pub(crate) mod thumb_row;
 
 pub(crate) mod slider_field;
 
+pub(crate) mod thumb_shapes;
+
 use craft_behavior::{EditEvent, MotionMode};
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::pointer;
@@ -33,6 +35,85 @@ use std::rc::Rc;
 const START: f64 = 50.0;
 
 const FIELD: Rect = Rect { min: Pos2::new(20.0, 20.0), max: Pos2::new(220.0, 50.0) };
+
+#[trial]
+fn a_table_scale_is_monotonic_and_round_trips() {
+    const TABLE: &[(f64, f64)] = &[(-60.0, 0.0), (-20.0, 0.3), (-6.0, 0.7), (12.0, 1.0)];
+    let range = -60.0..=12.0;
+    let scale = SliderScale::Table(TABLE);
+    let mut previous = f64::NEG_INFINITY;
+    for i in 0..=100 {
+        let value = range.start() + (range.end() - range.start()) * f64::from(i) / 100.0;
+        let position = scale.position(&range, value);
+        assert!(position >= previous);
+        assert!((scale.value_at(&range, position) - value).abs() < 1e-8);
+        previous = position;
+    }
+    assert_eq!(scale.position(&range, -100.0), scale.position(&range, *range.start()));
+    assert_eq!(scale.position(&range, 100.0), scale.position(&range, *range.end()));
+    assert_eq!(scale.value_at(&range, -1.0), scale.value_at(&range, 0.0));
+    assert_eq!(scale.value_at(&range, 2.0), scale.value_at(&range, 1.0));
+}
+
+#[trial]
+fn a_vertical_slider_rises_with_an_upward_drag_and_up_keys() {
+    let value = Rc::new(RefCell::new(50.0));
+    let shown = value.clone();
+    let rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(30.0, 200.0));
+    let mut fixture = Fixture::new(move |ui| {
+        Slider::new(Bind::bound(&mut *shown.borrow_mut()), 0.0..=100.0).axis(craft_behavior::Axis::Y).step(1.0).label("Level").show_at(ui, rect);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let from = rect.center();
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(from - Vec2::new(0.0, 30.0))]);
+    fixture.frame(vec![pointer::release(from - Vec2::new(0.0, 30.0))]);
+    fixture.settle();
+    let dragged = *value.borrow();
+    assert!(dragged > 50.0);
+    fixture.key(Key::ArrowUp, Modifiers::NONE);
+    let up = *value.borrow();
+    assert!(up > dragged);
+    fixture.key(Key::PageUp, Modifiers::NONE);
+    let page = *value.borrow();
+    assert!(page > up);
+    fixture.key(Key::ArrowDown, Modifiers::NONE);
+    assert!(*value.borrow() < page);
+}
+
+/// A field accepts a value beyond the slider's range, whose thumb stays at the end until dragged back.
+#[trial]
+fn a_typed_value_past_the_slider_range_is_kept_and_pins_the_thumb() {
+    use craft_ui::form::SliderField;
+    use craft_ui::runtime::access::Role;
+    let value = Rc::new(RefCell::new(100.0));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        SliderField::new("Level", Bind::bound(&mut *shown.borrow_mut()), 0.0..=100.0).numeric_range(0.0..=200.0).show(ui);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("slider").rect;
+    let rects = |shapes: &[egui::Shape]| -> Vec<Rect> {
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if track.contains_rect(rect.rect) && rect.rect.center().x > track.center().x => Some(rect.rect),
+                _ => None,
+            })
+            .collect()
+    };
+    let end = rects(&fixture.frame_shapes());
+    let field = fixture.by_label("Level").expect("number field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("150");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(*value.borrow() > 100.0, "typed value remains outside the slider range");
+    let pinned = rects(&fixture.frame_shapes());
+    assert!(!end.is_empty() && end == pinned, "slider geometry stays at the end");
+    fixture.drag_at(track.right_center() - Vec2::new(5.0, 0.0), Vec2::new(-track.width() * 0.4, 0.0)).settle();
+    assert!(*value.borrow() < 100.0, "drag returns the value to the slider range");
+}
 
 /// A slider shown in `FIELD` that holds its value and the edit events of every pass.
 struct Slide {

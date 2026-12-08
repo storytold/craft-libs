@@ -4,7 +4,7 @@ use super::key::{EnvKey, Ink};
 use super::look::{DataColor, FocusLook, StyleColor, SurfaceKind, SurfaceLook, TrackFill, TrackLook};
 use super::paint::{
     AutoScrollMarkLook, HandleLook, MarkerLook, ResetMarkLook, RuleKind, RuleLook, ScrollBarKind, ScrollBarLook, auto_scroll_mark_look, handle_look,
-    marker_look, reset_mark_look, rule_look, scroll_bar_look_of,
+    marker_look, reset_mark_look, rule_look,
 };
 use super::surface::{SurfaceStyle, surface_style};
 use super::tokens::UiTokens;
@@ -41,6 +41,18 @@ pub enum GlyphRole {
     /// A stack of small arrow buttons (a gallery's scroll arrows): `size.icon.glyph_sm` whatever the control size, and
     /// a ribbon's small icon side does not widen it.
     Compact,
+    /// The control in a field's lead slot before its label (`ContainerProps::lead`, an inspector's keyframe toggle):
+    /// `size.icon.glyph_sm`, and the button is that glyph's square, so the slot stays a glyph wide; a toggle there
+    /// shows on by lighting its glyph in the accent ink.
+    Lead,
+    /// The quick actions at the end of an app's header bar, roomier than a control's (FilmCraft's): `size.icon.md`,
+    /// and the button is that glyph's square with `space.pad.control` round it, `space.gap.tight` wider than high so
+    /// neighbours an item gap apart keep FilmCraft's 38-point pitch.
+    Header,
+    /// A media transport's buttons (FilmCraft's monitors): a glyph halfway between `size.icon.md` and `size.icon.lg`,
+    /// resting in `text.faint` and in the variant's ink under the pointer, on a button of a header's quick action's
+    /// square (`size.icon.md` with `space.pad.control` round it).
+    Transport,
 }
 
 /// What `fn style` gets. Tokens are read here and nowhere else.
@@ -389,6 +401,7 @@ impl<'a> StyleCx<'a> {
         let (groove, fill) = match self.env::<TrackFill>() {
             TrackFill::Muted => (colors.line.control_edge, colors.text.muted),
             TrackFill::Accent => (colors.line.outline, colors.accent.solid),
+            TrackFill::Plain => (colors.line.control_edge, colors.line.control_edge),
         };
         let (groove, fill) = (self.color(groove), self.color(fill));
         TrackLook {
@@ -435,6 +448,24 @@ impl<'a> StyleCx<'a> {
         match self.size {
             ControlSize::Sm => self.control().height,
             ControlSize::Md => grown(self.tokens, self.tokens.size.button, self.line_ratio),
+        }
+    }
+
+    /// The height of a row the user picks from in a list, tree or table at the ambient size: `size.row.item` at the
+    /// medium size, grown as a control's height is; a small collection's row stands a small control high.
+    pub fn item_row_height(&self) -> f32 {
+        match self.size {
+            ControlSize::Sm => self.control().height,
+            ControlSize::Md => grown(self.tokens, self.tokens.size.row.item, self.line_ratio),
+        }
+    }
+
+    /// The height of a row of a tree at the ambient size: `size.row.tree` at the medium size, grown as a
+    /// control's height is; a small collection's row stands a small control high.
+    pub fn tree_row_height(&self) -> f32 {
+        match self.size {
+            ControlSize::Sm => self.control().height,
+            ControlSize::Md => grown(self.tokens, self.tokens.size.row.tree, self.line_ratio),
         }
     }
 
@@ -516,16 +547,24 @@ impl<'a> StyleCx<'a> {
 
     /// The look of a text or value field: the text well with the failure colour on its edge while its value is
     /// invalid. A focused invalid field keeps the focus colour on its edge and draws the failure colour as a line
-    /// inside it.
+    /// inside it. While its value is written live (`Live::Recording`) its edge is `status.bad.solid`; focused, it keeps
+    /// the focus colour on its edge and draws that line inside it, as an invalid field does.
     pub fn field(&self) -> SurfaceLook {
         let mut look = self.text_well();
         let bad = self.tone(Tone::Bad);
         if let Some(edge) = &mut look.border {
             edge.when.push((Flags::INVALID.into(), bad));
+            edge.when.push((Flags::RECORDING.into(), self.recording_edge()));
             let clear = self.color(Rgba::TRANSPARENT);
-            look.inner = Some(Stateful::new(clear).when(Flags::INVALID | Flags::FOCUSED, bad));
+            look.inner =
+                Some(Stateful::new(clear).when(Flags::INVALID | Flags::FOCUSED, bad).when(Flags::RECORDING | Flags::FOCUSED, self.recording_edge()));
         }
         look
+    }
+
+    /// The edge of a field-like frame whose value is written live (`Flags::RECORDING`): `status.bad.solid`.
+    pub fn recording_edge(&self) -> StyleColor {
+        self.color(self.tokens.color.status.bad.solid)
     }
 
     /// The look of a field that sits in a bar (a title bar's search box,
@@ -553,11 +592,16 @@ impl<'a> StyleCx<'a> {
 
     /// The look of a field set in running text ([`FieldLook::Inline`](crate::style::FieldLook::Inline)): no fill and
     /// no edge at rest, so its text reads as the text around it; the hover fill under the pointer; the field fill and
-    /// the field's focus and invalid edges while it holds focus or its value is invalid. No well bevel.
+    /// the field's focus and invalid edges while it holds focus or its value is invalid. No well bevel. Under
+    /// [`InlineHover::Plain`](crate::style::InlineHover::Plain) there is no hover fill either.
     pub fn inline_field(&self) -> SurfaceLook {
         let mut look = self.field();
         let clear = self.color(Rgba::TRANSPARENT);
-        let (hover, fill) = (self.color(self.tokens.color.state.hover), look.fill.off.rest);
+        let hover = match self.env::<crate::style::InlineHover>() {
+            crate::style::InlineHover::Fill => self.color(self.tokens.color.state.hover),
+            crate::style::InlineHover::Plain => clear,
+        };
+        let fill = look.fill.off.rest;
         look.kind = None;
         look.fill = Stateful::new(clear).off(States::new(clear, hover, hover, clear)).when(Flags::FOCUSED, fill);
         if let Some(edge) = &mut look.border {
@@ -581,9 +625,9 @@ impl<'a> StyleCx<'a> {
         rule_look(self.tokens, kind)
     }
 
-    /// The look of a canvas handle.
+    /// The look of a canvas handle, at the app's [`HandleHover`](crate::style::HandleHover).
     pub fn handle(&self) -> HandleLook {
-        handle_look(self.tokens)
+        handle_look(self.tokens, self.env::<crate::style::HandleHover>())
     }
 
     /// The look of a colour marker.
@@ -593,12 +637,12 @@ impl<'a> StyleCx<'a> {
 
     /// The look of a scroll bar.
     pub fn scroll_bar(&self) -> ScrollBarLook {
-        self.scroll_bar_of(ScrollBarKind::Floating)
+        super::paint::scroll_bar_look(self.tokens, self.env::<super::ScrollBarRest>())
     }
 
-    /// The look of a scroll bar of `kind`.
+    /// The look of a scroll bar of `kind`, at the app's `ScrollBarRest`.
     pub fn scroll_bar_of(&self, kind: ScrollBarKind) -> ScrollBarLook {
-        scroll_bar_look_of(self.tokens, kind)
+        super::paint::scroll_bar_look_at(self.tokens, kind, self.env::<super::ScrollBarRest>())
     }
 
     /// The state layer: the theme's hover and press fills, clear at rest and while disabled. A part declared
@@ -619,7 +663,16 @@ impl<'a> StyleCx<'a> {
 
     /// The look of the instance's variant as style parts.
     pub fn variant_look(&self) -> VariantParts {
-        let look: VariantLook = self.variant.resolve(self.tokens);
+        let mut look: VariantLook = self.variant.resolve(self.tokens);
+        if let craft_theme::Variant::Look { emphasis: craft_theme::variant::Emphasis::Solid, .. } = self.variant
+            && self.env::<super::look::DisabledSolidLook>() == super::look::DisabledSolidLook::Neutral
+        {
+            let neutral =
+                craft_theme::Variant::look(craft_theme::variant::Emphasis::Filled, craft_theme::variant::Tone::Neutral).resolve(self.tokens);
+            look.fill.disabled = neutral.fill.disabled;
+            look.text.disabled = neutral.text.disabled;
+            look.muted.disabled = neutral.muted.disabled;
+        }
         let states = |s: States<Rgba>| {
             let c = |c: Rgba| self.color(c);
             Stateful::new(c(s.rest)).off(States::new(c(s.rest), c(s.hover), c(s.pressed), c(s.disabled)))
