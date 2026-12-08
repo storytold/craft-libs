@@ -110,6 +110,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Value-block samples (`None`) are dropped.
   `Prop::value` is unchanged (the default, else the first sample).
 - Source-compatible for code that builds these types with their constructors; code that matches
+- The `.usdc` reader charges its read budget for path values (relationship targets, connections,
+  path vectors) before copying them.
   `UsdValue` exhaustively or builds `UsdPrim`, `UsdAttr`, `UsdLayer` or `Prop` by struct
   literal needs the new variants and fields.
 

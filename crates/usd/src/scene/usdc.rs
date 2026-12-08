@@ -531,6 +531,19 @@ impl<'a> Crate<'a> {
             .collect()
     }
 
+    /// The text of each path index, charging the list's storage and each path's text before it is
+    /// copied (a file can name one long path many times).
+    fn paths_from_ids(&self, ids: Vec<u32>, budget: &mut Budget) -> Result<Vec<String>> {
+        budget.take(ids.len().saturating_mul(std::mem::size_of::<String>()))?;
+        ids.into_iter()
+            .map(|i| {
+                let text = &self.path(i)?.text;
+                budget.take(text.len())?;
+                Ok(text.clone())
+            })
+            .collect()
+    }
+
     /// Decode a value rep; None for types a neutral layer does not need.
     fn value(&self, rep: u64, budget: &mut Budget) -> Result<Option<Val>> {
         self.value_at_depth(rep, budget, 0)
@@ -562,9 +575,9 @@ impl<'a> Crate<'a> {
             ty::PATH_VECTOR => {
                 let mut c = self.at(payload)?;
                 let n = c.count(4)?;
-                Val::Path((0..n).map(|_| Ok(self.path(c.u32()?)?.text.clone())).collect::<Result<_>>()?)
+                Val::Path(self.paths_from_ids((0..n).map(|_| c.u32()).collect::<Result<_>>()?, budget)?)
             }
-            ty::PATH_LIST_OP => Val::Path(self.list_op(payload)?.into_iter().map(|i| Ok(self.path(i)?.text.clone())).collect::<Result<_>>()?),
+            ty::PATH_LIST_OP => Val::Path(self.paths_from_ids(self.list_op(payload)?, budget)?),
             ty::TOKEN_LIST_OP => Val::Tok(self.strings_from_ids(t, self.list_op(payload)?, budget)?),
             ty::DOUBLE_VECTOR => {
                 let mut c = self.at(payload)?;

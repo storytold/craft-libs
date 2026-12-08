@@ -313,3 +313,47 @@ fn each_usdc_sample_value_is_charged_for_its_numbers() {
     let per_sample = std::mem::size_of::<(f64, Val)>() + 16 * 8;
     assert!(limit - budget.0 >= n as usize * per_sample, "charged {} for {n} matrix samples", limit - budget.0);
 }
+
+#[test]
+fn both_writers_leave_out_time_samples_on_a_relationship() {
+    let mut root = UsdPrim::new("W", "Xform");
+    root.children.push(UsdPrim::new("A", "Xform"));
+    root.attrs.push(UsdAttr::rel("r", "/W/A".into()).with_samples(vec![(1.0, UsdValue::Target("/W/A".into()))]));
+    root.attrs.push(UsdAttr::new("d", "double", None).with_samples(vec![(1.0, UsdValue::Double(2.0))]));
+    let layer = UsdLayer::new(root);
+    let text = write_usda(&layer);
+    assert!(text.contains("rel r = </W/A>"), "{text}");
+    assert!(!text.contains("rel r.timeSamples"), "{text}");
+    assert!(text.contains("double d.timeSamples"), "{text}");
+    for (label, bytes) in [("usda", text.into_bytes()), ("usdc", write_usdc(&layer).unwrap())] {
+        let back = read_layer(&bytes).unwrap();
+        let w = back.prims.iter().find(|p| p.path == "/W").unwrap();
+        let r = w.props.get("r").unwrap();
+        assert_eq!(r.type_name, "rel", "{label}");
+        assert_eq!(r.value, Some(Val::Path(vec!["/W/A".into()])), "{label}");
+        assert!(r.samples.is_empty(), "{label}");
+        assert_eq!(w.props.get("d").unwrap().samples.len(), 1, "{label}");
+    }
+}
+
+#[test]
+fn usdc_path_values_are_charged_for_their_text() {
+    let long = "x".repeat(4000);
+    let layer = |with_rel: bool| {
+        let mut root = UsdPrim::new("W", "Xform");
+        root.children.push(UsdPrim::new(&long, "Xform"));
+        if with_rel {
+            root.attrs.push(UsdAttr::rel("r", format!("/W/{long}")));
+        }
+        write_usdc(&UsdLayer::new(root)).unwrap()
+    };
+    let charged = |bytes: &[u8]| {
+        let limit = 1 << 30;
+        let mut budget = Budget::with_limit(limit);
+        read_layer_with_budget(bytes, &mut budget).unwrap();
+        limit - budget.0
+    };
+    let (without, with) = (charged(&layer(false)), charged(&layer(true)));
+    let path = format!("/W/{long}").len() + std::mem::size_of::<String>();
+    assert!(with - without >= path, "the relationship's target path ({path} bytes) was charged {}", with - without);
+}
