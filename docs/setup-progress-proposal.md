@@ -53,11 +53,13 @@ changing their release assets or asking users to reinstall.
   backend to report that wait or support cancelling it, respectively. Closing
   the view leaves the installer running, and any rollback message requires
   backend confirmation.
-- In [`updater.rs`](../crates/update/src/updater.rs), share a per-job `Stop` handle
-  between the view and the worker and pass it to `prepare_update`. Forward its
+- In [`updater.rs`](../crates/update/src/updater.rs), share a `Stop` handle for each
+  preparation attempt between the view and the worker and pass it to `prepare_update`. Forward its
   `JobPhase` updates to the view so it can offer pause and cancel where the route
   supports them. Report paused and cancelled results separately from failures,
-  and let the user resume a paused download.
+  and let the user resume a paused download. On every resume, give the worker
+  and view a fresh `Stop` and reuse the retained download data. Distinguish
+  `PAUSED` after repeated connection stalls from a pause requested by the user.
 - Keep discovery, package selection, version checks, download verification and
   installation in `craft-update`. The view consumes job state. Apps that already share
   the updater use the same view and need no separate installer profile. Web builds
@@ -67,7 +69,7 @@ changing their release assets or asking users to reinstall.
 
 | Platform | Installation and update path | Progress in the shared view |
 | --- | --- | --- |
-| Windows | Use the existing MSI and `msiexec` path, including its permission prompt and transactional rollback. Follow [the Windows install policy](installation-policy.md) for scope and destination. Preserve the installed copy's context and custom location on upgrade. | Show download bytes and queue status in the shared view. Defer to the native MSI UI when it is shown. For quiet per-user self-updates, explain the handoff before exit. The helper runs the MSI after the app closes, so the in-app view cannot show live transaction progress. Standalone MSI UI authoring remains in [#157](https://github.com/storytold/craft-libs/pull/157). |
+| Windows | Use the existing MSI and `msiexec` path with transactional rollback. Retain the Windows permission prompt for all-users installs and updates that require elevation. Follow [the Windows install policy](installation-policy.md) for scope and destination. Preserve the installed copy's context and custom location on upgrade. Subject to maintainer acceptance, the policy would move a copy whose remembered folder is exactly `%ProgramFiles%\<App>\` to `%ProgramFiles%\ArtCraft\<App>` on its next update. | Show download bytes and queue status in the shared view. Defer to the native MSI UI when it is shown. For quiet per-user self-updates, explain the handoff before exit. The helper runs the MSI after the app closes, so the in-app view cannot show live transaction progress. Standalone MSI UI authoring remains in [#157](https://github.com/storytold/craft-libs/pull/157). |
 | Linux | Route distro packages through the existing package-manager and polkit paths. Respect the source and scope of a Flatpak and leave externally managed packages to their owner. Keep the existing launcher-managed AppImage and sandbox tarball routes. | Use byte progress for launcher downloads. Use phase text for manager work and file staging unless the backend reports a real total. |
 | macOS | Keep the release DMG and signed app bundle. Retain read-only attach, bundle identity and signature checks, existing location and staged replacement. The signing and notarization requirements for release artifacts stay in the release pipeline. | Show download bytes, then the reported phase. Opening the image, checking the signature and copying use Installing, with Waiting available for the signature queue. Retain the OS permission and trust experience. |
 
@@ -131,12 +133,12 @@ ProcessComponents: Windows Installer looked for the original source filename
 during SecureRepair. After the prototype preserved that filename, a repair of
 FigCraft installed from the unrenamed release MSI kept the same machine scope,
 install path and executable hash. Removal then passed. Renamed source packages
-and elevation from a standard account still need coverage.
+and elevation from a standard account still need coverage. The Windows installation
+inventory reports passing repairs for the released FigCraft MSI in both scopes.
+The unsuccessful prototype run encountered a source filename mismatch.
 
-The local Windows x64 prototype reported successful preflight verification of the
-embedded release package for 18 app candidates and the Launcher. Its build matrix
-included AniCraft, Craft Anything, MaterialCraft, TextureCraft and ArtCraft, beyond
-the suite in the [Windows installation policy inventory](windows-installation-adoption.md).
-Runtime qualification remains app-specific. Synthetic MSI cases covered upgrade,
+The local Windows x64 prototype verified embedded release packages during preflight.
+The [Windows installation policy inventory](windows-installation-adoption.md)
+tracks release MSI coverage. Runtime qualification remains app-specific.\nSynthetic MSI cases covered upgrade,
 cancellation and rollback, removal and busy files. Linux and macOS runtime and
 benchmark results are pending.
