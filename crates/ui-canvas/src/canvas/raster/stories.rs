@@ -168,6 +168,22 @@ fn painted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     })
 }
 
+/// A monitor's picture before its first frame is decoded: the host is asked at the laid-out size and has no frame yet,
+/// so the checkerboard and the edge show alone.
+#[story(RasterDisplay<'static>, covers = [Default], drive = Drive::Never)]
+fn provided(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let view = view_values(data, 100.0, 0.0);
+    let checker = checker_of(data);
+    on_canvas_view(ui, view, None, |ui, at, _| {
+        let display = RasterDisplay::provided("Picture", DOCUMENT, |_| None).outlined();
+        match checker {
+            Some(checker) => display.checkerboard(checker),
+            None => display,
+        }
+        .show_at(ui, at)
+    })
+}
+
 /// Copies of the gradient around it, as Pattern Preview shows a seamless tile: zoomed out, the canvas fills with
 /// copies a whole document apart, the edge on the document alone.
 #[story(RasterDisplay<'static>, covers = [Default], drive = Drive::Never)]

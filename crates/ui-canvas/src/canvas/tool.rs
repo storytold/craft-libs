@@ -4,7 +4,7 @@
 //! canvas's press, hover and keys to the trait's calls; pointer positions are screen points, and the tool maps
 //! them to document units with the canvas's view ([`ToolContext::space`]), so it holds no copy of the view.
 
-use super::{CanvasSpace, MARCH_SECONDS, MARCH_TICK, NavigationOptions, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
+use super::{CanvasSpace, EaseToken, MARCH_SECONDS, MARCH_TICK, NavigationOptions, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
 use crate::canvas_controls::Measure;
 use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Tooltip};
 use crate::primitives::{ContentPainterCx, Draw};
@@ -146,6 +146,8 @@ impl ToolKey {
 pub struct ViewEase {
     /// A document point and the screen point it stays at while the change eases, for a zoom about the pointer.
     pub anchor: Option<(Point, Pos2)>,
+    /// The ease's own token: [`CanvasSpace::ease_token`](super::CanvasSpace::ease_token) names it while it runs.
+    pub token: EaseToken,
 }
 
 /// What a tool is to assistive technology this pass: one graphics object over the tool's drawing, with a child for
@@ -294,6 +296,8 @@ pub struct ToolContext<'a> {
     requests: ToolRequests,
     over_drop_target: bool,
     pointer_moved: bool,
+    /// How many eases the canvas's tools asked for before this call: the next ease's number.
+    eases: u64,
 }
 
 /// What a paint call needs to march ants: the motion mode and the ants' dash length.
@@ -355,6 +359,7 @@ impl<'a> ToolContext<'a> {
             requests: ToolRequests::default(),
             over_drop_target: false,
             pointer_moved: false,
+            eases: 0,
         }
     }
 
@@ -383,6 +388,17 @@ impl<'a> ToolContext<'a> {
     pub fn pointer(mut self, pointer: Option<ToolPointer>) -> Self {
         self.pointer = pointer;
         self
+    }
+
+    /// How many eases the canvas's tools asked for before this call, so [`ease_view`](Self::ease_view) numbers the next.
+    pub(crate) fn eases(mut self, asked: u64) -> Self {
+        self.eases = asked;
+        self
+    }
+
+    /// How many eases the canvas's tools asked for, this call's included.
+    pub(crate) fn eases_asked(&self) -> u64 {
+        self.eases
     }
 
     /// The host's event-derived movement fact for this pass, independent of hover and held position.
@@ -507,11 +523,17 @@ impl<'a> ToolContext<'a> {
         }
     }
 
-    /// [`set_view`](Self::set_view) for a change that eases to `view` ([`ZoomAnimation`](super::ZoomAnimation)),
-    /// keeping `anchor` (a document point and the screen point it stays at) fixed on the way.
-    pub fn ease_view(&mut self, view: CanvasView, anchor: Option<(Point, Pos2)>) {
+    /// [`set_view`](Self::set_view) for a change that eases to `view` as a zoom step
+    /// ([`ZoomAnimation`](super::ZoomAnimation), [`spec::ZOOM_STEP`](crate::runtime::motion::spec::ZOOM_STEP)),
+    /// keeping `anchor` (a document point and the screen point it stays at) fixed on the way. Returns the ease's
+    /// token: [`CanvasSpace::ease_token`](super::CanvasSpace::ease_token) is it in the passes this ease runs, and no
+    /// longer once another ease replaced it or it ended.
+    pub fn ease_view(&mut self, view: CanvasView, anchor: Option<(Point, Pos2)>) -> EaseToken {
         self.set_view(view);
-        self.requests.ease = Some(ViewEase { anchor });
+        let token = EaseToken::numbered(self.eases);
+        self.eases += 1;
+        self.requests.ease = Some(ViewEase { anchor, token });
+        token
     }
 
     /// Records a valid discrete click of the built-in Zoom tool, including an unchanged bounded view.
@@ -843,6 +865,11 @@ pub trait CanvasTool {
     /// what runs without the pointer (an animation). Default: nothing.
     fn each_pass(&mut self, _cx: &mut ToolContext<'_>) {}
 
+    /// Called first in every pass a momentary tool stands in for this selected tool, in place of
+    /// [`each_pass`](Self::each_pass): the tool may end what it started before the lend once its keys say so. Default:
+    /// nothing.
+    fn each_pass_lent(&mut self, _cx: &mut ToolContext<'_>) {}
+
     /// A button the tool takes went down on the canvas away from every canvas control.
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction;
 
@@ -970,6 +997,10 @@ pub trait CanvasTool {
 impl<T: CanvasTool + ?Sized> CanvasTool for &mut T {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         (**self).each_pass(cx);
+    }
+
+    fn each_pass_lent(&mut self, cx: &mut ToolContext<'_>) {
+        (**self).each_pass_lent(cx);
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
