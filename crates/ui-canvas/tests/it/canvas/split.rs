@@ -53,6 +53,22 @@ fn clicking_a_control_in_an_inactive_pane_activates_both() {
     assert_eq!(seen.1, 1, "the same click operates the control");
 }
 
+/// Guards the no-edge option losing its meaning: two panes with `ActiveMark::None` paint less than the same panes with
+/// the default edge, which outlines the active pane.
+#[trial]
+fn views_without_an_active_mark_paint_no_edge() {
+    use craft_ui::canvas::ActiveMark;
+    let painted = |mark: ActiveMark| {
+        let mut at = SplitAt::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).active(1).active_mark(mark).show_panes(ui, |_, _, _| {});
+        });
+        fixture.room(ROOM).settle();
+        fixture.frame_shapes().len()
+    };
+    assert!(painted(ActiveMark::None) < painted(ActiveMark::Edge), "the default edge is a shape the no-edge views leave out");
+}
+
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() <= TOLERANCE
 }

@@ -49,6 +49,18 @@ pub enum PanePress {
     Interact,
 }
 
+/// How split views show which pane is active.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ActiveMark {
+    /// A thin edge in the focus colour around the active pane.
+    #[default]
+    Edge,
+    /// No mark: the dividers alone part the panes, and the active pane shows through what its view draws (a 3D view
+    /// beside its UV view, where the tool's cursor and overlays say which one takes the input).
+    None,
+}
+
 /// Where the dividers lie, as fractions of the area counted from its start edge and its top: one entry per column line
 /// and per row line of the layout, in order. A list that does not fit the layout (the wrong length, not ascending, or
 /// outside 0–1) lays out that axis in even cells. A saved value missing a field takes that field's default lines.
@@ -382,6 +394,9 @@ pub struct SplitViews<'a, D: Clone + Send + Sync + 'static = ()> {
     /// How a press in an inactive pane selects it.
     #[prop]
     pane_press: PanePress,
+    /// How the active pane is marked: an edge by default.
+    #[prop]
+    active_mark: ActiveMark,
     /// The documents a tile arrangement shows, one pane each (0 by default); the n-up arrangements show their own
     /// number of panes. [`show_panes`](Self::show_panes) gives each of them a body.
     #[prop]
@@ -404,6 +419,7 @@ impl<'a> SplitViews<'a> {
             at,
             active: 0,
             pane_press: PanePress::default(),
+            active_mark: ActiveMark::default(),
             count: 0,
             activated: None,
             accepts: None,
@@ -416,8 +432,20 @@ impl<'a> SplitViews<'a> {
     /// each whole pane, each only when `accepts` returns true.
     #[must_use]
     pub fn takes_tabs<D: Clone + Send + Sync + 'static>(self, accepts: impl Fn(&[D], TabDropTarget) -> bool + 'a) -> SplitViews<'a, D> {
-        let SplitViews { common, props, layout, at, active, pane_press, count, activated, accepts: _, tab_drop: _ } = self;
-        SplitViews { common, props, layout, at, active, pane_press, count, activated, accepts: Some(Box::new(accepts)), tab_drop: None }
+        let SplitViews { common, props, layout, at, active, pane_press, active_mark, count, activated, accepts: _, tab_drop: _ } = self;
+        SplitViews {
+            common,
+            props,
+            layout,
+            at,
+            active,
+            pane_press,
+            active_mark,
+            count,
+            activated,
+            accepts: Some(Box::new(accepts)),
+            tab_drop: None,
+        }
     }
 
     /// Copies the main view's centre and zoom into the linked panes, each keeping its own rect and rotation.
@@ -596,6 +624,7 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
             }
         }
         if laid.panes.len() > 1
+            && self.active_mark == ActiveMark::Edge
             && let Some(rect) = laid.panes.get(self.active_pane())
         {
             let rect = Flow::new(cx.rect, cx.flow.is_rtl()).to_physical(*rect);
