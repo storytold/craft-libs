@@ -153,13 +153,36 @@ pub fn downmix(channels: &[Vec<f32>]) -> Vec<f32> {
     (0..n).map(|i| channels.iter().map(|c| c[i]).sum::<f32>() * k).collect()
 }
 
-/// Word error rate between a reference and a hypothesis (words compared case-insensitively
-/// without punctuation, hyphenated words split): (substitutions + deletions + insertions) / reference words.
-pub fn word_error_rate(reference: &str, hypothesis: &str) -> f64 {
+/// Integer totals for a word-error-rate comparison.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WordErrorCounts {
+    /// Minimum number of substitutions, deletions and insertions.
+    pub edits: usize,
+    /// Number of words in the normalized reference.
+    pub reference_words: usize,
+}
+
+impl WordErrorCounts {
+    /// Edits per reference word, or 0% when both inputs have no words and 100% when
+    /// only the reference has no words.
+    pub fn rate(self) -> f64 {
+        if self.reference_words > 0 {
+            self.edits as f64 / self.reference_words as f64
+        } else if self.edits == 0 {
+            0.0
+        } else {
+            1.0
+        }
+    }
+}
+
+/// Count word edits and normalized reference words using the same tokenization for both inputs:
+/// compare case-insensitively, remove punctuation, and split hyphenated words.
+pub fn word_error_counts(reference: &str, hypothesis: &str) -> WordErrorCounts {
     let norm = |s: &str| -> Vec<String> { s.split(|c: char| c.is_whitespace() || c == '-').map(normalize_word).filter(|w| !w.is_empty()).collect() };
     let (r, h) = (norm(reference), norm(hypothesis));
     if r.is_empty() {
-        return if h.is_empty() { 0.0 } else { 1.0 };
+        return WordErrorCounts { edits: h.len(), reference_words: 0 };
     }
     let mut prev: Vec<usize> = (0..=h.len()).collect();
     for i in 1..=r.len() {
@@ -170,7 +193,12 @@ pub fn word_error_rate(reference: &str, hypothesis: &str) -> f64 {
         }
         prev = cur;
     }
-    prev[h.len()] as f64 / r.len() as f64
+    WordErrorCounts { edits: prev[h.len()], reference_words: r.len() }
+}
+
+/// Word error rate between a reference and a hypothesis. See [`word_error_counts`] for tokenization.
+pub fn word_error_rate(reference: &str, hypothesis: &str) -> f64 {
+    word_error_counts(reference, hypothesis).rate()
 }
 
 #[cfg(test)]
@@ -191,6 +219,24 @@ mod tests {
         assert_eq!(word_error_rate("the cat sat", "The cat, sat."), 0.0);
         assert!((word_error_rate("the cat sat on the mat", "the cat sat on mat") - 1.0 / 6.0).abs() < 1e-9);
         assert!((word_error_rate("a b", "a x b y") - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn wer_counts_follow_normalization_for_corpus_totals() {
+        let hyphen = word_error_counts("Well-known,", "well");
+        let punct = word_error_counts("The ... end.", "the, end.");
+        assert_eq!(hyphen, WordErrorCounts { edits: 1, reference_words: 2 });
+        assert_eq!(punct, WordErrorCounts { edits: 0, reference_words: 2 });
+        let total = WordErrorCounts { edits: hyphen.edits + punct.edits, reference_words: hyphen.reference_words + punct.reference_words };
+        assert_eq!(total.rate(), 0.25);
+    }
+
+    #[test]
+    fn wer_preserves_empty_reference_rate_but_counts_all_insertions() {
+        let counts = word_error_counts("... !", "One, two.");
+        assert_eq!(counts, WordErrorCounts { edits: 2, reference_words: 0 });
+        assert_eq!(word_error_rate("... !", "One, two."), 1.0);
+        assert_eq!(word_error_rate("... !", "..."), 0.0);
     }
 
     #[test]
