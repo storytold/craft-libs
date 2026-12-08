@@ -246,7 +246,7 @@ fn box_mean_on_grid(v: &[f32], w: usize, h: usize, r: usize, origin: Option<[usi
             }
             let (add, sub) = (row(y as i64 + r as i64 + 1), row(y as i64 - r as i64));
             for ((a, p), m) in acc.iter_mut().zip(add).zip(sub) {
-                *a += (*p - *m) as f64;
+                *a += f64::from(*p) - f64::from(*m);
             }
         }
         out
@@ -527,7 +527,6 @@ fn band_weights_wrap_equivalent_hues_in_both_directions() {
     assert_eq!(band_weights(680.0), weights);
 }
 
-/// Contrast, Highlights, Shadows, Texture and Clarity (the luminance stage) at rest.
 /// The Color Mixer at rest.
 pub(crate) fn hsl_neutral(p: &CameraRaw) -> bool {
     p.hsl_hue.iter().chain(&p.hsl_sat).chain(&p.hsl_lum).all(|v| *v == 0.0)
@@ -618,7 +617,11 @@ impl DevelopRegion {
             let output = detail.as_ref().map_or_else(|| self.axis(axis), |d| detail_input_axis(d, self.axis(axis), limit));
             tone_input_axis(clarity.as_ref(), texture.as_ref(), output, limit)
         });
-        Some(Self { frame_size: self.frame_size, origin: [x.start, y.start], size: [x.len(), y.len()] })
+        let input = Self { frame_size: self.frame_size, origin: [x.start, y.start], size: [x.len(), y.len()] };
+        if p.grain_amount > 0.0 && !grain_coordinates_fit(input, &Grain::new(p, inputs)) {
+            return None;
+        }
+        Some(input)
     }
 }
 
@@ -857,6 +860,10 @@ fn develop_region_until(
     if px.is_empty() || p.is_identity() {
         return true;
     }
+    let grain = (p.grain_amount > 0.0).then(|| Grain::new(p, inputs));
+    if grain.as_ref().is_some_and(|g| !grain_coordinates_fit(region, g)) {
+        return false;
+    }
     if stop() {
         return false;
     }
@@ -1011,13 +1018,13 @@ fn develop_region_until(
     if stop() {
         return false;
     }
-    if p.grain_amount > 0.0 {
-        let Grain { cell, roughness: rough, amount: amt, seed, scale: pscale } = Grain::new(p, inputs);
+    if let Some(grain) = grain {
+        let Grain { roughness: rough, amount: amt, seed, .. } = grain;
         par_rows(px, w, 1, |y, row| {
             for (x, q) in row.iter_mut().enumerate() {
                 // Sample in full-resolution coordinates so previews match the result.
-                let (fx, fy) = ((region.origin[0] + x) as f32 * pscale / cell, (region.origin[1] + y) as f32 * pscale / cell);
-                let n = value_noise(fx, fy, seed) * (1.0 - rough) + (value_noise(fx * 2.3, fy * 2.3, seed + 7) - 0.0) * rough;
+                let (fx, fy) = (grain_coordinate(region.origin[0] + x, &grain), grain_coordinate(region.origin[1] + y, &grain));
+                let n = value_noise(fx, fy, seed) * (1.0 - rough) + value_noise(fx * GRAIN_FINE_OCTAVE, fy * GRAIN_FINE_OCTAVE, seed + 7) * rough;
                 let l = luma([q[0], q[1], q[2]]).clamp(0.0, 1.0);
                 let g = (n - 0.5) * 2.0 * amt * (0.4 + 2.4 * l * (1.0 - l));
                 for c in 0..3 {
@@ -1209,6 +1216,21 @@ fn luminance_points(px: &[[f32; 4]], w: usize, h: usize, enc: Encoding, map: imp
     let bp = pct(cells.iter().map(|c| luma(*c)).collect(), whites_blacks::POINT_QUANTILES[0]);
     let wp = pct(cells.iter().map(|c| c[0].max(c[1]).max(c[2])).collect(), whites_blacks::POINT_QUANTILES[1]);
     (linear_to_srgb(bp), linear_to_srgb(wp))
+}
+
+const GRAIN_FINE_OCTAVE: f32 = 2.3;
+
+fn grain_coordinate(at: usize, grain: &Grain) -> f32 {
+    at as f32 * grain.scale / grain.cell
+}
+
+fn grain_coordinates_fit(region: DevelopRegion, grain: &Grain) -> bool {
+    // The finer octave travels farthest from zero. The upper endpoint rounds to 2^63
+    // in f32, so exclude it to leave space for the next lattice sample.
+    (0..2).all(|axis| {
+        let far = grain_coordinate(region.axis(axis).end.saturating_sub(1), grain) * GRAIN_FINE_OCTAVE;
+        far >= i64::MIN as f32 && far < i64::MAX as f32
+    })
 }
 
 fn value_noise(x: f32, y: f32, seed: u64) -> f32 {
@@ -1458,7 +1480,7 @@ mod tests {
     fn region_grain_and_vignette_match_the_whole_frame() {
         let frame: Vec<_> = (0..19 * 13).map(|i| [0.15 + (i % 7) as f32 * 0.07, 0.43, 0.59, 0.25]).collect();
         let region = DevelopRegion { frame_size: [19, 13], origin: [2, 1], size: [7, 6] };
-        let crop = |px: &[[f32; 4]]| px.chunks_exact(19).skip(1).take(6).flat_map(|row| row[2..9].iter().copied()).collect::<Vec<_>>();
+        let crop = |px: &[[f32; 4]]| px.as_chunks::<19>().0.iter().skip(1).take(6).flat_map(|row| row[2..9].iter().copied()).collect::<Vec<_>>();
         for pixel_scale in [1.0, 0.4] {
             let inputs = DevelopInputs { seed: 17, pixel_scale, ..DevelopInputs::default() };
             for p in [
@@ -1636,7 +1658,8 @@ mod tests {
             let mut whole = frame.clone();
             super::develop(&mut whole, 40, 40, &p, &inputs, false);
             for y in [14, 21] {
-                let crop = |px: &[[f32; 4]]| px.chunks_exact(40).skip(y).take(4).flat_map(|row| row[8..13].iter().copied()).collect::<Vec<_>>();
+                let crop =
+                    |px: &[[f32; 4]]| px.as_chunks::<40>().0.iter().skip(y).take(4).flat_map(|row| row[8..13].iter().copied()).collect::<Vec<_>>();
                 let original = crop(&frame);
                 let expected = crop(&whole);
                 let crop_prepared = PreparedRegionDevelop::new(&original, [5, 4], &p, &inputs).unwrap();
@@ -1762,6 +1785,39 @@ mod tests {
             size: output.size,
         };
         assert_eq!(take(&part, relative, input.size[0]), expected);
+    }
+
+    #[test]
+    fn a_bright_float_sample_does_not_leave_a_box_restart_seam() {
+        let mut column = [0.5; 66];
+        column[0] = 16_777_216.0;
+        let averages = box_mean_on_grid(&column, 1, column.len(), 1, Some([0, 0]));
+        assert!(averages[2..].iter().all(|&v| v == 0.5));
+    }
+
+    #[test]
+    fn texture_support_handles_a_very_wide_frame() {
+        let p = cr! { texture: 40.0 };
+        let output = DevelopRegion { frame_size: [12_000_000, 1], origin: [6_000_000, 0], size: [1, 1] };
+        let input = output.required_input(&p, &DevelopInputs::default()).unwrap();
+        assert!(input.includes(output));
+        // At sigma 24,000 the three boxes should include a narrower box, so
+        // their combined forward reach is below three radii of 24,000.
+        assert!((71_995..72_000).contains(&(input.axis(0).end - output.axis(0).end)));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn grain_rejects_a_crop_outside_the_fine_octave_lattice_before_writing() {
+        let edge = 1usize << 62;
+        let p = cr! { grain_amount: 70.0, grain_size: 25.0, exposure: 1.0 };
+        let inputs = DevelopInputs { pixel_scale: 0.5, ..DevelopInputs::default() };
+        let output = DevelopRegion { frame_size: [edge + 1, 1], origin: [edge, 0], size: [1, 1] };
+        let original = [[0.2, 0.4, 0.7, 0.8]];
+        let mut pixels = original;
+        assert!(output.required_input(&p, &inputs).is_none());
+        assert!(!develop_region(&mut pixels, output, &p, &inputs, true));
+        assert_eq!(pixels, original);
     }
 
     #[test]
