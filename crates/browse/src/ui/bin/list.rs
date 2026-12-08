@@ -441,7 +441,8 @@ impl<K: Clone + Eq + Hash> Walk<'_, K> {
 /// `entries` with bins before items, each kind in the model's order or sorted by `sort` in the interface
 /// language's order: the order the List view shows a bin's children in and the Icon view its tiles. Items sort by the
 /// column (by its [`BinModel::sort_value`] where the model gives one, else by its text), items with the same value by
-/// name. A bin has no value in an item's column, so sorted bins stand in name order, and take the sort's direction
+/// name. A descending sort reverses the whole order of the items, including the group without a value, which then
+/// comes first. A bin has no value in an item's column, so sorted bins stand in name order, and take the sort's direction
 /// only under the Name column. A host that steps through the shown items itself (keyboard selection) orders them
 /// with this, so it follows the order drawn.
 pub fn sorted_entries<K: Clone, M: BinModel<K> + ?Sized>(

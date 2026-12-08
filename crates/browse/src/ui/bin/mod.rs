@@ -158,8 +158,9 @@ pub trait BinModel<K> {
     /// Items in `bin`, sub-bins included (the count line and folded bins).
     fn count(&self, bin: &K) -> usize;
     /// The number `key` sorts by under `column`, for a column whose text does not sort in its value's order (a size
-    /// written `900 bytes` or `12.0 KB`, a rate, a count): items with a number sort by it, before those without,
-    /// which sort by their text. `None`, the default, sorts by [`cell`](BinModel::cell)'s text.
+    /// written `900 bytes` or `12.0 KB`, a rate, a count): in an ascending sort, items with a number come first, in
+    /// ascending order of it, then those without, which sort by their text. A descending sort reverses that whole
+    /// order, so the items without a number come first. `None`, the default, sorts by [`cell`](BinModel::cell)'s text.
     fn sort_value(&self, key: &K, column: &ColumnKey) -> Option<f64> {
         let _ = (key, column);
         None
