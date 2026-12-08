@@ -149,7 +149,9 @@ impl<'a> PathRow<'a> {
             let typed = field.show(ui);
             edit = typed.events;
             let enabled = browse_reason.is_none();
-            let field_pressed = picked_only && enabled && clicked(&typed.response);
+            // A read-only field reports no click, so a picked-only path reads the pointer's own click on it; by key,
+            // Browse is the next Tab stop.
+            let field_pressed = picked_only && enabled && typed.response.contains_pointer() && ui.input(|input| input.pointer.primary_clicked());
             // A disabled button with a reason stays focusable, so the reason is reachable without a pointer. An icon
             // button tells its words in a tooltip.
             let tooltip = match &browse_reason {
