@@ -32,13 +32,13 @@ pub use board::note_unfocused_keys_layer;
 #[cfg(feature = "testing")]
 pub(crate) use board::observe_fired;
 pub(crate) use board::publish as publish_for;
-pub(crate) use board::runs_now;
 pub(crate) use board::take as take_for_instance;
 pub use board::take_key_fired;
 pub(crate) use board::{
     begin, binds_scoped, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,
 };
+pub(crate) use board::{binds_now, runs_now};
 #[doc(hidden)]
 pub use board::{bound_around, held_down, keymap_generation, take_around};
 #[cfg(feature = "testing")]

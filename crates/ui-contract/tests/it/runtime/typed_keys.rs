@@ -6,7 +6,10 @@
 use craft_behavior::{EditCommand, Input};
 use craft_host::target::Os;
 use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
-use craft_ui::runtime::commands::{AppCatalog, Binding, ChromeCommand, CommandDef, CommandInput, CommandSet as _, EditCommands, Scope, TypingRule};
+use craft_ui::contract::Tracked;
+use craft_ui::runtime::commands::{
+    AppCatalog, Binding, ChromeCommand, CommandDef, CommandInput, CommandSet as _, CommandState, CommandStates, EditCommands, Scope, TypingRule,
+};
 use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::{Stop, intents_of, key_release, named_id, register_stop, widget};
@@ -154,6 +157,39 @@ fn a_clipboard_event_with_only_shift_held_is_its_shift_chord() {
         let mut frames = frames_for(chord);
         settle(&mut frames, &mut show, false);
         assert_eq!(ran(&mut frames, &mut show, &field, shift(event)), runs, "{named} with only Shift held");
+    }
+}
+
+/// A Paste or a Cut with only Shift held whose Shift chord is bound to a command that is disabled now is that chord
+/// and nothing else: it runs nothing, and it is not the plain clipboard chord either; with the Shift chord unbound it
+/// is the plain chord (Cmd+V, Cmd+X). Guards against a key stage that fell back to Cmd+V or Cmd+X whenever the Shift
+/// chord could not run, so a disabled Shift+Insert binding still pasted.
+#[trial]
+fn a_shift_clipboard_event_whose_shift_chord_is_bound_but_disabled_runs_nothing_else() {
+    const HELD: &str = "typedTrial.heldShiftChord";
+    let field = RefCell::new(Field::default());
+    let mut show = window(&field);
+    let shift = |event: Event| vec![Event::ModifiersChanged(Modifiers::SHIFT), event];
+    let cases = [(ChordKey::Insert, ChordKey::V, Event::Paste("p".into())), (ChordKey::Delete, ChordKey::X, Event::Cut)];
+    for (shift_key, plain_key, event) in cases {
+        let named = format!("{event:?} with only Shift held");
+        // The plain clipboard chord runs the window's command; the Shift chord is bound to a disabled app command.
+        let mut overrides = Overrides::default();
+        overrides.insert(ChromeCommand::TogglePanels.id(), vec![Chord::new(Mods::CMD, plain_key).to_string()]);
+        let binding = Binding::parse(&Chord::new(Mods::SHIFT, shift_key).to_string()).expect("the trial's chord parses");
+        let catalog = AppCatalog::new(vec![CommandDef::new(HELD, "Held Shift chord", Scope::app()).with_default(binding)], 1)
+            .expect("the trial's catalog is valid");
+        let mut states = CommandStates::new();
+        states.set(HELD, CommandState::new().enabled(false));
+        let mut frames = Frames::new();
+        frames.commands(CommandInput::new().catalog(catalog).states(&Tracked::new(states)).overrides(Arc::new(overrides.clone())));
+        settle(&mut frames, &mut show, false);
+        assert!(!ran(&mut frames, &mut show, &field, shift(event.clone())), "{named}: a disabled Shift chord binding keeps it from the plain chord");
+        // The same window with the Shift chord unbound: the event is the plain clipboard chord.
+        let mut frames = Frames::new();
+        frames.commands(CommandInput::new().overrides(Arc::new(overrides)));
+        settle(&mut frames, &mut show, false);
+        assert!(ran(&mut frames, &mut show, &field, shift(event)), "{named}: with the Shift chord unbound it is the plain chord");
     }
 }
 

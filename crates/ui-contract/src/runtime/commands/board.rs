@@ -1334,13 +1334,23 @@ pub(crate) fn holder(ctx: &Context, chord: &Chord) -> Option<CommandRef> {
 /// that pass resolved it for a surface with no component of its own (the state a menu row shows). A binding in a scope
 /// that is not around the focus (a typing scope with no editor shown) runs nothing. Notes no reader.
 pub(crate) fn runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bool {
+    binds_where(ctx, viewport, chord, &|command| resolve_from(ctx, command, None).0.enabled)
+}
+
+/// Whether the window's keymap binds `chord` in `viewport` to a command in a scope around the focus of the viewport's
+/// last pass, matched as [`runs_now`] matches it, whether or not that command is enabled. Notes no reader.
+pub(crate) fn binds_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bool {
+    binds_where(ctx, viewport, chord, &|_| true)
+}
+
+/// Whether `chord` in `viewport` matches a binding of a command `accept` takes, in a scope around the focus.
+fn binds_where(ctx: &Context, viewport: ViewportId, chord: &Chord, accept: &dyn Fn(&CommandRef) -> bool) -> bool {
     let keys = with(ctx, |board| {
         let chain = board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default();
         board.key_scopes(&chain)
     });
     let Some(keys) = keys else { return false };
-    let enabled = |command: &CommandRef| resolve_from(ctx, command, None).0.enabled;
-    keys.matching(false, |active, outer| !matches!(keys.keymap.lookup_where(chord, false, active, outer, &enabled), craft_keymap::Lookup::None))
+    keys.matching(false, |active, outer| !matches!(keys.keymap.lookup_where(chord, false, active, outer, accept), craft_keymap::Lookup::None))
 }
 
 /// The chords bound to the window's keys, which the input hook takes before any component.

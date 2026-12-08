@@ -69,6 +69,8 @@ struct Strip<'a> {
     alt_code_ended: bool,
     /// Whether the window's keymap binds a chord to a command that is enabled now (`commands::runs_now`).
     bound: &'a dyn Fn(&Chord) -> bool,
+    /// Whether the window's keymap binds a chord to a command at all, enabled or not (`commands::binds_now`).
+    bound_any: &'a dyn Fn(&Chord) -> bool,
     /// A held key's repeats are shortcuts too (`RootEnv::shortcuts_repeat`).
     repeats: bool,
 }
@@ -101,8 +103,9 @@ fn text_key(text: &str) -> Option<Key> {
 
 /// The chord a clipboard event of `command` stands for with `mods` held: Cmd and the command's key, with the modifiers
 /// held beside Cmd (Cmd+Shift+V pastes in place). With Shift alone held the event came from Shift+Insert (a Paste) or
-/// Shift+Delete (a Cut): it is that chord when `bound` says the keymap runs something on it, and otherwise the plain
-/// clipboard chord without Shift (Cmd+V, Cmd+X), never the app's Cmd+Shift one (TextureCraft's paste as instance).
+/// Shift+Delete (a Cut): it is that chord when `bound` says the keymap binds it to a command at all (a disabled one
+/// too, which then runs nothing and the event does nothing else), and only when it is unbound the plain clipboard
+/// chord without Shift (Cmd+V, Cmd+X), never the app's Cmd+Shift one (TextureCraft's paste as instance).
 fn clip_chord(command: EditCommand, mods: Mods, bound: &dyn Fn(&Chord) -> bool) -> (Key, KeyInput) {
     let shift_only = mods.shift && !mods.cmd && !mods.ctrl && !mods.alt;
     let shift_key = match command {
@@ -254,7 +257,7 @@ impl Strip<'_> {
                     content.text = pasted.text.or(content.text.take());
                     content.image = pasted.image.or(content.image.take());
                 }
-                let (key, input) = clip_chord(command, mods, self.bound);
+                let (key, input) = clip_chord(command, mods, self.bound_any);
                 let sent = batch
                     .shortcuts
                     .iter()
@@ -782,6 +785,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     // S-L177: an Alt chord's text is withheld only when the press can run its command; a bound command that is
     // disabled (Word's Alt+Shift+- Collapse outside Outline) leaves the text typed (Option+Shift+- is an em dash).
     let bound = |chord: &Chord| commands::runs_now(ctx, viewport, chord);
+    let bound_any = |chord: &Chord| commands::binds_now(ctx, viewport, chord);
     let press_captured = crate::runtime::pointer::press_captured_in(ctx, viewport) || crate::runtime::drag::running(ctx);
     let repeats = Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat);
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
@@ -816,6 +820,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             in_menu: record.menu.is_some(),
             alt_code_ended,
             bound: &bound,
+            bound_any: &bound_any,
             repeats,
         };
         let mut batch = Batch::default();
