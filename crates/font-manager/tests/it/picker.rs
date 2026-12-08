@@ -1218,6 +1218,32 @@ fn a_squeezed_ribbon_font_box_keeps_a_short_fields_name() {
     assert!(squeezed <= picker_width("Inter", true) + 0.5, "and is no wider than where the room allows");
 }
 
+/// A field outside a ribbon narrows to its least as a text field and a combo box do, its menu arrow's room, so a row
+/// too short for its name (a property row's value column) keeps it in the room left beside the other parts, the start
+/// of the name showing.
+#[trial]
+fn a_squeezed_font_field_stays_in_the_room_its_row_leaves() {
+    use craft_ui::contract::ShowContainer as _;
+    const LEFT: f32 = 60.0;
+    let catalog = catalog_of(&[INTER_REGULAR]);
+    let mut fx = Fixture::new(move |ui| {
+        let mut family = "Inter".to_owned();
+        let rest = ui.available_width() - LEFT;
+        craft_ui::layout_components::Row::new().show(ui, |ui, _| {
+            craft_ui::testing::layout::Block::new(egui::Vec2::new(rest, 20.0)).show(ui);
+            let _ = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).show(ui);
+        });
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    let short = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard).size.length.short;
+    let window = fx.ctx().content_rect();
+    let picker = fx.by_label("Font family").expect("the picker").rect;
+    assert!(LEFT < short, "the row leaves less than a short field");
+    assert!(picker.right() <= window.right() + 0.5, "the field stays inside its row: {picker:?} in {window:?}");
+    assert!(picker.width() > 0.0 && picker.width() < short, "it narrows past a short field to the room it is left: {}", picker.width());
+}
+
 /// The family data builds of the last frame.
 fn family_builds(fx: &Fixture) -> u32 {
     last_frame_derived_builds(fx.ctx()).iter().map(|(_, builds)| builds).sum()

@@ -18,6 +18,245 @@ use craft_ui::runtime::env::{Label, Scale};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, vec2};
 
+use craft_color_ui::ui::{PanelSession, SystemPanel};
+use craft_window::color_panel::SystemPanelState;
+
+struct ScriptedPanel(Rc<RefCell<Result<SystemPanelState, String>>>);
+
+impl PanelSession for ScriptedPanel {
+    fn poll(&self) -> Result<SystemPanelState, String> {
+        self.0.borrow().clone()
+    }
+    fn set(&self, _: [u8; 3]) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// An open session keeps itself read: each poll asks for a later pass, a short wait away, as the system panel wakes
+/// nothing; with the session closed a poll asks for none.
+#[trial]
+fn an_open_system_panel_asks_for_a_later_pass_and_a_closed_one_does_not() {
+    let reading = Rc::new(RefCell::new(Ok(SystemPanelState { color: None, open: true })));
+    let source = reading.clone();
+    let slot = Rc::new(RefCell::new(SystemPanel::with(move |_| Ok(Box::new(ScriptedPanel(source.clone()))))));
+    let polled = slot.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = polled.borrow().poll(ui.ctx());
+    });
+    fixture.settle();
+    let settled = fixture.repaint_delay();
+    slot.borrow_mut().open([0, 0, 0]).expect("the scripted panel opens");
+    fixture.idle(1);
+    let wait = fixture.repaint_delay().expect("an open session asks for a later pass");
+    assert!(wait > std::time::Duration::ZERO && wait < std::time::Duration::from_millis(100), "a short wait, not at once: {wait:?}");
+    assert_ne!(Some(wait), settled, "the wait is the session's, not the settled frame's");
+    slot.borrow_mut().close();
+    fixture.settle();
+    assert_eq!(fixture.repaint_delay(), settled, "a closed session asks for nothing more than a settled frame does");
+}
+
+#[trial]
+fn a_hidden_system_panel_keeps_its_draft_until_the_session_ends() {
+    let reading = Rc::new(RefCell::new(Ok(SystemPanelState { color: Some([30, 60, 90]), open: true })));
+    let source = reading.clone();
+    let opens = Rc::new(std::cell::Cell::new(0));
+    let counted = opens.clone();
+    let slot = Rc::new(RefCell::new(SystemPanel::with(move |_| {
+        counted.set(counted.get() + 1);
+        Ok(Box::new(ScriptedPanel(source.clone())))
+    })));
+    let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::BLACK)));
+    let shown_value = value.clone();
+    let shown_slot = slot.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = shown_value.borrow_mut();
+        let mut slot = shown_slot.borrow_mut();
+        let _ = ColorPicker::new("Color", Bind::bound(&mut *value)).layout(ColorPickerLayout::SystemPanel).system_panel(&mut slot).show(ui);
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial runs a second pass");
+        }
+    });
+    fixture.room(vec2(700.0, 500.0)).idle(2);
+    let button = fixture.by_label("Choose Color…").expect("the panel button");
+    fixture.click(&button).idle(1);
+    fixture.frame(vec![egui::Event::WindowFocused(false)]);
+    *reading.borrow_mut() = Ok(SystemPanelState { color: Some([30, 60, 90]), open: false });
+    fixture.idle(1);
+    assert_eq!(opens.get(), 1, "a click opens once even when the frame has two passes");
+    assert_eq!(&value.borrow().color.to_rgba().0[..3], &[30, 60, 90]);
+    assert!(slot.borrow().is_open(), "a hidden panel with a draft stays owned");
+    fixture.frame(vec![egui::Event::WindowFocused(true)]);
+    fixture.idle(1);
+    assert!(!slot.borrow().is_open(), "the end reading closes the session");
+}
+
+#[trial]
+fn a_failing_system_panel_falls_back_to_the_in_app_picker() {
+    for fail_open in [true, false] {
+        let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::BLACK)));
+        let shown = value.clone();
+        let mut slot = SystemPanel::with(move |_| {
+            if fail_open { Err("Panel failed".into()) } else { Ok(Box::new(ScriptedPanel(Rc::new(RefCell::new(Err("Panel failed".into())))))) }
+        });
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ColorPicker::new("Color", Bind::bound(&mut *shown.borrow_mut()))
+                .layout(ColorPickerLayout::SystemPanel)
+                .system_panel(&mut slot)
+                .show(ui);
+        });
+        fixture.room(vec2(700.0, 500.0)).idle(2);
+        let button = fixture.by_label("Choose Color…").expect("the panel button");
+        fixture.click(&button).idle(2);
+        assert!(fixture.by_label("Panel failed").is_some(), "the failure is shown");
+        type_into(&mut fixture, "Hex color", "336699");
+        assert_eq!(&value.borrow().color.to_rgba().0[..3], &[0x33, 0x66, 0x99], "the fallback remains editable");
+        assert!(fixture.by_label("Choose Color…").is_some(), "the fallback offers a retry");
+    }
+}
+
+/// A host that holds the system panel itself lends no slot: it says whether the panel is offered. Offered, Choose Color
+/// shows and its press reaches the host as `choose`; not offered, the button does not show.
+#[trial]
+fn a_host_held_panel_shows_choose_color_while_offered_and_reports_its_press() {
+    for offered in [true, false] {
+        let chosen = Rc::new(std::cell::Cell::new(false));
+        let seen = chosen.clone();
+        let mut value = PickedColor::rgb(Srgba::BLACK);
+        let mut fixture = Fixture::new(move |ui| {
+            let picker = ColorPicker::new("Color", Bind::bound(&mut value)).layout(ColorPickerLayout::SystemPanel).hosted_panel(offered);
+            if picker.show(ui).choose {
+                seen.set(true);
+            }
+        });
+        fixture.room(vec2(700.0, 500.0)).idle(2);
+        let button = fixture.by_label("Choose Color…");
+        assert_eq!(button.is_some(), offered, "Choose Color shows only while the host offers its panel");
+        if let Some(button) = button {
+            fixture.click(&button).idle(1);
+            assert!(chosen.get(), "the press reaches the host");
+        }
+    }
+}
+
+#[trial]
+fn a_hex_field_keeps_a_partial_entry_and_the_last_colour() {
+    let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::rgb(0.0, 0.0, 0.0).with_alpha(0.5))));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ColorPicker::new("Color", Bind::bound(&mut *shown.borrow_mut())).show(ui);
+    });
+    fixture.room(vec2(700.0, 500.0)).idle(2);
+    let field = fixture.by_label("Hex color").expect("the hex field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND);
+    for digit in ["3", "3", "6", "6", "9"] {
+        fixture.type_text(digit);
+    }
+    let field = fixture.by_label("Hex color").expect("the hex field");
+    assert_eq!(fixture.tree().value_of(field.node), Some("33669"), "the incomplete draft stays in the field");
+    assert_eq!(&value.borrow().color.to_rgba().0[..3], &[0, 0, 0]);
+    fixture.type_text("9");
+    assert_eq!(&value.borrow().color.to_rgba().0[..3], &[0x33, 0x66, 0x99]);
+    fixture.key(Key::Backspace, Modifiers::NONE);
+    assert_eq!(&value.borrow().color.to_rgba().0[..3], &[0x33, 0x66, 0x99]);
+    assert_eq!(value.borrow().color.to_rgba().0[3], 128);
+}
+
+/// With `keeps_incomplete_hex`, leaving the hex field on incomplete digits keeps them in the field and keeps the last
+/// valid colour typed in the same edit, not the colour the edit started from; without it the field puts that start
+/// back.
+#[trial]
+fn leaving_incomplete_hex_keeps_the_last_valid_colour_where_the_host_asks() {
+    for keeps in [true, false] {
+        let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::BLACK)));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ColorPicker::new("Color", Bind::bound(&mut *shown.borrow_mut())).keeps_incomplete_hex(keeps).show(ui);
+        });
+        fixture.room(vec2(700.0, 500.0)).idle(2);
+        let field = fixture.by_label("Hex color").expect("the hex field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND);
+        fixture.type_text("336699");
+        assert_eq!(&value.borrow().color.to_rgba().0[..3], &[0x33, 0x66, 0x99], "six digits set the colour as typed");
+        fixture.key(Key::Backspace, Modifiers::NONE).key(Key::Backspace, Modifiers::NONE);
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let field = fixture.by_label("Hex color").expect("the hex field");
+        let text = fixture.tree().value_of(field.node).map(str::to_owned);
+        let rgb = value.borrow().color.to_rgba().0;
+        if keeps {
+            assert_eq!(text.as_deref(), Some("3366"), "the incomplete digits stay in the field");
+            assert_eq!(&rgb[..3], &[0x33, 0x66, 0x99], "the colour stays the last valid one");
+        } else {
+            assert_ne!(&rgb[..3], &[0x33, 0x66, 0x99], "a plain picker puts the start colour back");
+        }
+    }
+}
+
+/// With `incomplete_hex_note`, a line in the bad tone stands under the hex row while its digits are no colour, while
+/// typing and after leaving the field, and goes once they are; without it no such line shows.
+#[trial]
+fn incomplete_hex_shows_the_hosts_note_while_it_is_no_colour() {
+    const NOTE: &str = "Enter six hex digits, for example FF80C0.";
+    for noted in [true, false] {
+        let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::BLACK)));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = shown.borrow_mut();
+            let picker = ColorPicker::new("Color", Bind::bound(&mut *held)).keeps_incomplete_hex(true);
+            let picker = if noted { picker.incomplete_hex_note(NOTE) } else { picker };
+            let _ = picker.show(ui);
+        });
+        fixture.room(vec2(700.0, 500.0)).idle(2);
+        assert!(fixture.by_label(NOTE).is_none(), "no note over a colour");
+        let field = fixture.by_label("Hex color").expect("the hex field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND);
+        fixture.type_text("33");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(fixture.by_label(NOTE).is_some(), noted, "the note shows over incomplete digits only where asked");
+        let field = fixture.by_label("Hex color").expect("the hex field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND);
+        fixture.type_text("336699");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert!(fixture.by_label(NOTE).is_none(), "the note goes once the digits are a colour");
+    }
+}
+
+/// The note stands under the hex row while the incomplete digits are still being typed, before the field is left.
+#[trial]
+fn incomplete_hex_shows_the_note_while_typing() {
+    const NOTE: &str = "Enter six hex digits, for example FF80C0.";
+    let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::BLACK)));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let _ = ColorPicker::new("Color", Bind::bound(&mut *held)).keeps_incomplete_hex(true).incomplete_hex_note(NOTE).show(ui);
+    });
+    fixture.room(vec2(700.0, 500.0)).idle(2);
+    let field = fixture.by_label("Hex color").expect("the hex field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("FF80");
+    fixture.settle();
+    assert!(fixture.by_label(NOTE).is_some(), "the note shows while the digits are typed");
+}
+
+/// With `hex_unfocused`, the picker's first show leaves the hex field unfocused: typed digits reach no field.
+#[trial]
+fn an_unfocused_picker_takes_no_typing_at_its_first_show() {
+    for unfocused in [false, true] {
+        let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::BLACK)));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = shown.borrow_mut();
+            let _ = ColorPicker::new("Color", Bind::bound(&mut *held)).hex_unfocused(unfocused).show(ui);
+        });
+        fixture.room(vec2(700.0, 500.0)).idle(4);
+        fixture.type_text("336699");
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.settle();
+        let typed = value.borrow().color.to_hex() == "#336699";
+        assert_eq!(typed, !unfocused, "the hex field takes the first typing only when focused at the open (unfocused: {unfocused})");
+    }
+}
+
 fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
     let field = fixture.by_label(label).unwrap_or_else(|| panic!("the picker shows a {label} field"));
     fixture.click(&field);
@@ -1218,6 +1457,26 @@ fn a_request_for_the_swatches_opens_the_picker_on_its_swatch_view() {
     let request = || craft_ui::runtime::requests::ColorRequest::new("fill", red);
     assert!(shows_swatches(request().on_swatches()), "the swatch view shows the library's cells");
     assert!(!shows_swatches(request()), "without it the picker opens on the Color Models");
+}
+
+/// A keyed picker names its saturation and brightness area `<key>.area`, in both layouts, and a drag found by that key
+/// moves the colour.
+#[trial]
+fn a_keyed_picker_names_its_area_and_a_drag_there_moves_the_colour() {
+    for layout in [ColorPickerLayout::Compact, ColorPickerLayout::Full] {
+        let value = Rc::new(RefCell::new(PickedColor::rgb(Srgba::rgb(0.5, 0.25, 0.25))));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = ColorPicker::new("Color", Bind::bound(&mut *shown.borrow_mut())).automation_key("shadow.color").layout(layout).show(ui);
+        });
+        fixture.room(vec2(800.0, 700.0)).idle(2);
+        let keyed = fixture.tree().find_key("shadow.color.area");
+        assert_eq!(keyed.len(), 1, "{layout:?}: one node takes the area's key");
+        let area = fixture.target(keyed[0]).expect("the keyed area has bounds");
+        let before = value.borrow().color.to_rgba();
+        fixture.drag(&area, vec2(-area.rect.width() / 4.0, -area.rect.height() / 4.0)).settle();
+        assert_ne!(value.borrow().color.to_rgba(), before, "{layout:?}: a drag in the keyed area moves the colour");
+    }
 }
 
 /// The actual RGB consumers leave room for their fields and, on Inline rows, a usable track.

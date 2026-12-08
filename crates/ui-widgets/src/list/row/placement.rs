@@ -1,21 +1,21 @@
 //! Where a row's parts lie: its sizes, bands and the placement of label, cells and trailing items.
 
-use super::ListRow;
 use super::show::{TOGGLE_CELL, named};
 use super::style::{ListRowStyle, ThumbRows, TreeIndent};
 use super::thumb::{Thumb, ThumbAspect, ThumbSize};
 use super::trailing::{TrailingFace, TrailingItem, trailing_run};
+use super::{LeadAlign, ListRow, ProgressLayout, StripeLook};
 use crate::buttons::{ControlPlace, Link};
 use crate::contract::{ColumnAlign, PartsCx, RowHeight, RowToggle, WordSetCx as _};
 use crate::layout::{ShrinkOrder, ShrinkUnit, shrink_widths};
 use crate::list::toggle::ToggleState;
 use crate::list::words::ListWords;
-use crate::primitives::{HAlign, TextRun, Wrap};
+use crate::primitives::{HAlign, StrokeWidth, TextRun, Wrap};
 use crate::runtime::env::{EnvView, Label};
-use crate::style::{StyleCx, TextLook};
+use crate::style::{StyleCx, TextLook, UiTokens};
 use craft_behavior::{ColumnKey, Flow};
-use craft_theme::{ControlSize, TypeRole};
-use egui::{Pos2, Rect, Vec2};
+use craft_theme::{ControlSize, StrokeTokens, TypeRole};
+use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 /// The label's least width, in control heights, before the indent and the optional items give way.
 const MIN_LABEL_HEIGHTS: f32 = 3.0;
@@ -44,6 +44,9 @@ pub(super) struct Sizes {
     pub(super) tight: f32,
     /// The room `space_above` adds: `space.gap.row`.
     pub(super) gap_row: f32,
+    /// The room a job card ([`ProgressLayout::Card`]) leaves above itself, parting it from the card or row before:
+    /// `space.gap.item`.
+    pub(super) card_gap: f32,
     pub(super) label_line: f32,
     pub(super) detail_line: f32,
     /// The room a text cell keeps free at each side of its text.
@@ -52,6 +55,26 @@ pub(super) struct Sizes {
     pub(super) cell_pad: f32,
     /// The side of a corner mark: `size.handle.sm`.
     pub(super) handle: f32,
+    /// A `StripeLook::Bar` stripe's inset: `space.gap.inline` from the content's start, `space.pad.control` from the
+    /// row's top and bottom.
+    pub(super) bar_inset: Vec2,
+    /// A `StripeLook::Bar` stripe's corners: `radius.sm`.
+    pub(super) bar_corner: CornerRadius,
+    /// The line widths, for the room a `StripeLook::Bar` stripe takes.
+    stroke: StrokeTokens,
+}
+
+/// The width of a table's leading label column (`ListRow::chip_column`): the chip's slot and the gap after it.
+pub(crate) fn chip_column_width(cx: &StyleCx<'_>) -> f32 {
+    let sizes = Sizes::of(cx, TypeRole::Body, RowHeight::default(), false);
+    sizes.icon + sizes.gap
+}
+
+/// The width of a table's chip strip (`ListRow::chip_strip`): the chip's slot with the row's padding at each side, so
+/// the chip stands centred in it.
+pub(crate) fn chip_strip_width(cx: &StyleCx<'_>) -> f32 {
+    let sizes = Sizes::of(cx, TypeRole::Body, RowHeight::default(), false);
+    sizes.icon + 2.0 * sizes.pad
 }
 
 impl Sizes {
@@ -90,12 +113,26 @@ impl Sizes {
             thumb_row: if tight { row } else { tokens.size.control.md + tokens.space.pad.regular },
             tight: tokens.space.gap.tight,
             gap_row: tokens.space.gap.row,
+            card_gap: tokens.space.gap.item,
             label_line,
             detail_line: tokens.typography.get(TypeRole::Caption).line_height,
             cell_inset: control.pad_x,
             // A text row's wrapped cell keeps the room a text row has around its line.
             cell_pad: if rows == RowHeight::Text { tokens.space.gap.tight } else { control.gap },
             handle: tokens.size.handle.sm,
+            bar_inset: Vec2::new(tokens.space.gap.inline, tokens.space.pad.control),
+            bar_corner: UiTokens::corner(tokens.shape.radius.sm),
+            stroke: tokens.stroke,
+        }
+    }
+
+    /// The width of a line `width` wide as the row lays out its parts; a hairline takes `stroke.thin`'s room.
+    fn line(&self, width: StrokeWidth) -> f32 {
+        match width {
+            StrokeWidth::Medium => self.stroke.medium,
+            StrokeWidth::Thick => self.stroke.thick,
+            StrokeWidth::Heavy => self.stroke.heavy,
+            _ => self.stroke.thin,
         }
     }
 
@@ -104,11 +141,13 @@ impl Sizes {
         (cell - 2.0 * self.cell_inset).max(0.0)
     }
 
-    /// The thumbnail side of `thumb`: a token side, or for a custom size the entered height less the padding.
-    fn side(&self, thumb: ThumbSize) -> f32 {
+    /// The thumbnail side of `thumb` scaled by `scale`: a token side, or for a custom size the scaled entered height
+    /// less the padding.
+    fn side(&self, thumb: ThumbSize, scale: f32) -> f32 {
+        let scale = scale.max(0.0);
         match thumb {
-            ThumbSize::Custom(points) => (points.length() - self.thumb_pad).max(0.0),
-            _ => thumb.pick(self.thumbs),
+            ThumbSize::Custom(points) => (points.length() * scale - self.thumb_pad).max(0.0),
+            _ => thumb.pick(self.thumbs) * scale,
         }
     }
 
@@ -118,12 +157,12 @@ impl Sizes {
         aspect.of((side - frame).max(0.0)) + frame
     }
 
-    /// The height of a row with a thumbnail of `thumb` and, if `detail`, a detail line: the row height, the thumbnail
-    /// with its padding (at least `thumb_row`), or the two lines of text, whichever is tallest. A custom size is the
-    /// row's height itself, at least the label's line.
-    pub(super) fn height(&self, thumb: ThumbSize, detail: bool) -> f32 {
-        let base = match (thumb, self.side(thumb)) {
-            (ThumbSize::Custom(points), _) => points.length().max(self.label_line),
+    /// The height of a row with a thumbnail of `thumb` scaled by `scale` and, if `detail`, a detail line: the row
+    /// height, the thumbnail with its padding (at least `thumb_row`), or the two lines of text, whichever is tallest. A
+    /// custom size is the row's scaled height itself, at least the label's line.
+    pub(super) fn height(&self, thumb: ThumbSize, scale: f32, detail: bool) -> f32 {
+        let base = match (thumb, self.side(thumb, scale)) {
+            (ThumbSize::Custom(points), _) => (points.length() * scale.max(0.0)).max(self.label_line),
             (_, 0.0) => self.row,
             (_, side) => (side + self.thumb_pad).max(self.thumb_row),
         };
@@ -139,10 +178,10 @@ pub(super) fn halign(align: ColumnAlign) -> HAlign {
 }
 
 impl ListRow<'_> {
-    /// The height of a control-high row with a thumbnail of `thumb` and, if `detail`, a detail line, for the item
-    /// layout of a list of such rows.
+    /// The height of a tree's row with a thumbnail of `thumb` and, if `detail`, a detail line, for the item layout of a
+    /// tree of such rows.
     pub fn row_height(cx: &StyleCx<'_>, thumb: ThumbSize, detail: bool) -> f32 {
-        Sizes::of(cx, TypeRole::Body, RowHeight::Control, false).height(thumb, detail)
+        Sizes::of(cx, TypeRole::Body, RowHeight::Tree, false).height(thumb, 1.0, detail)
     }
 
     /// Where this row's disclosure lies when it fills `rect` under `style`, with texts `text_width` wide: the rect at
@@ -167,6 +206,8 @@ pub(super) struct Widths {
     pub(super) items: Vec<ItemWidth>,
     /// The leading text's slot.
     pub(super) lead: Option<f32>,
+    /// The label's own text width, for a row whose trailing items follow its label (`ListRow::trailing_after_label`).
+    pub(super) label_text: Option<f32>,
 }
 
 /// The run of a leading text, without its colour.
@@ -218,6 +259,7 @@ pub(super) struct Placed {
     pub(super) first: Option<Rect>,
     pub(super) extras: Vec<(Rect, Option<Rect>)>,
     pub(super) label: Rect,
+    pub(super) chip: Option<Rect>,
     pub(super) items: Vec<Option<Rect>>,
     /// The row's least width: the label at its least, the required items at theirs.
     pub(super) min_width: f32,
@@ -226,6 +268,10 @@ pub(super) struct Placed {
 }
 
 impl ListRow<'_> {
+    fn thumb_side(&self, sizes: &Sizes) -> f32 {
+        sizes.side(self.thumb, self.thumb_scale)
+    }
+
     /// Whether the detail takes a second line: a heading shows it at the end of the label's line, and a row with
     /// `detail_after` right after the label.
     pub(super) fn detail_line(&self) -> bool {
@@ -244,8 +290,12 @@ impl ListRow<'_> {
     }
 
     /// Whether the leading part holds thumbnails; without a first thumbnail or a thumbnail side none are placed.
-    fn shows_thumbs(&self, sizes: &Sizes) -> bool {
-        self.first.is_some() && sizes.side(self.thumb) > 0.0
+    pub(super) fn shows_thumbs(&self, sizes: &Sizes) -> bool {
+        self.first.is_some() && self.thumb_side(sizes) > 0.0
+    }
+
+    pub(super) fn shows_icon(&self, sizes: &Sizes) -> bool {
+        self.icon.is_some() && self.lead.is_none() && self.lead_paint.is_none() && !self.shows_thumbs(sizes)
     }
 
     /// The size of a row that is its thumbnails (`thumbnails_only`): the leading part wide, a thumbnail high.
@@ -256,7 +306,7 @@ impl ListRow<'_> {
     /// The width of the leading part: every thumbnail and what is between them, the leading text's slot, or the icon;
     /// `None` for a row with none of them.
     fn leading(&self, sizes: &Sizes, widths: &Widths) -> Option<f32> {
-        let side = sizes.side(self.thumb);
+        let side = self.thumb_side(sizes);
         if self.shows_thumbs(sizes) {
             let first = sizes.thumb_width(side, self.thumb_aspect);
             let between = |extra: &Thumb<'_>| if extra.link.is_some() { sizes.icon } else { sizes.gap };
@@ -302,6 +352,7 @@ impl ListRow<'_> {
                 mixed: toggle.state == ToggleState::Mixed,
                 check_box: toggle.check_box,
                 cell: if cells { crate::runtime::access::sub_node_id(id, TOGGLE_CELL.at(at as u64)) } else { id },
+                key: toggle.key.clone(),
             })
             .collect();
         crate::contract::put_toggle_names(cx.ui.ctx(), cx.resolved.id, names);
@@ -314,7 +365,7 @@ impl ListRow<'_> {
 
     /// The thumbnail width and height of this row.
     pub(super) fn thumb_size(&self, sizes: &Sizes) -> Vec2 {
-        let side = sizes.side(self.thumb);
+        let side = self.thumb_side(sizes);
         Vec2::new(sizes.thumb_width(side, self.thumb_aspect), side)
     }
 
@@ -334,18 +385,37 @@ impl ListRow<'_> {
         if self.progress.is_some() { sizes.detail_line } else { 0.0 }
     }
 
-    /// The part of the label band the progress bar takes: its bottom line.
-    pub(super) fn progress_band(&self, label: Rect, sizes: &Sizes) -> Rect {
-        Rect::from_x_y_ranges(label.x_range(), (label.bottom() - self.progress_line(sizes))..=label.bottom())
+    /// The part of the label band the progress bar takes, for wrapped lines `lines` high as `text_block` takes them:
+    /// the band's bottom line, or on a card the line between the label and the detail.
+    pub(super) fn progress_band(&self, label: Rect, sizes: &Sizes, lines: f32) -> Rect {
+        let line = self.progress_line(sizes);
+        let top = match self.progress_layout {
+            ProgressLayout::Line => label.bottom() - line,
+            ProgressLayout::Card => self.text_block(label, sizes, lines).1 + self.label_height(sizes),
+        };
+        Rect::from_x_y_ranges(label.x_range(), top..=top + line)
+    }
+
+    /// The label's line, or its field's height.
+    pub(super) fn label_height(&self, sizes: &Sizes) -> f32 {
+        self.label_field.as_ref().and_then(|field| field.size).map_or(sizes.label_line, |size| size.ideal.y)
     }
 
     /// The label band above the progress line, and the top of the label, detail and wrapped lines centred in it
-    /// together, for wrapped lines `lines` high with the gap above them.
+    /// together, for wrapped lines `lines` high with the gap above them; under `LeadAlign::Top` the block starts as
+    /// far below the band's top as the lead lines do. On a card the progress line is in the block, between the label
+    /// and the detail.
     pub(super) fn text_block(&self, label: Rect, sizes: &Sizes, lines: f32) -> (Rect, f32) {
-        let band = Rect::from_x_y_ranges(label.x_range(), label.top()..=label.bottom() - self.progress_line(sizes));
+        let (under, between) = match self.progress_layout {
+            ProgressLayout::Line => (self.progress_line(sizes), 0.0),
+            ProgressLayout::Card => (0.0, self.progress_line(sizes)),
+        };
+        let band = Rect::from_x_y_ranges(label.x_range(), label.top()..=label.bottom() - under);
         let detail = if self.detail_line() { sizes.detail_line } else { 0.0 };
-        let block = sizes.label_line + detail + lines;
-        (band, band.top() + ((band.height() - block) / 2.0).max(0.0))
+        let block = self.label_height(sizes) + between + detail + lines;
+        let centred = ((band.height() - block) / 2.0).max(0.0);
+        let top = if self.lead.as_ref().is_some_and(|column| column.align == LeadAlign::Top) { centred.min(sizes.gap / 2.0) } else { centred };
+        (band, band.top() + top)
     }
 
     /// The levels of indent: a leaf inside a group indents one more level, past its parent's disclosure column.
@@ -384,8 +454,21 @@ impl ListRow<'_> {
                 ItemWidth { width, least: least(&trailing.item, width), optional: trailing.optional }
             })
             .collect();
-        let lead = self.lead_text.as_ref().map(|(_, widest)| text_width(&lead_run(widest, self.lead_role)));
-        Widths { items, lead }
+        let lead = self.lead.as_ref().map(|column| {
+            column.lines.iter().fold(text_width(&lead_run(&column.widest, column.widest_role(self.lead_role))), |width, line| match line {
+                super::LeadLine::Text(_) | super::LeadLine::Time(_) => width,
+                super::LeadLine::Field(field) => width.max(field.size.map_or(0.0, |size| size.least)),
+            })
+        });
+        Widths { items, lead, label_text: None }
+    }
+
+    /// The room a `StripeLook::Bar` stripe takes before the label: its inset and its width. An `Edge` stripe takes none.
+    pub(super) fn stripe_room(&self, sizes: &Sizes) -> f32 {
+        match self.stripe {
+            Some((_, width)) if self.stripe_look == StripeLook::Bar => sizes.bar_inset.x + sizes.line(width),
+            _ => 0.0,
+        }
     }
 
     /// The indent a row asks for before it gives way to the label's least width.
@@ -495,11 +578,18 @@ impl ListRow<'_> {
         if self.muted.contains(column) { &style.cell_muted } else { &style.cell }
     }
 
+    /// The empty room above the row's content: `space_above`'s gap, and a job card's.
+    pub(super) fn room_above(&self, sizes: &Sizes) -> f32 {
+        let above = if self.space_above { sizes.gap_row } else { 0.0 };
+        above + if self.progress_layout == ProgressLayout::Card { sizes.card_gap } else { 0.0 }
+    }
+
     pub(super) fn place(&self, sizes: &Sizes, widths: &Widths, rect: Rect, rtl: bool) -> Placed {
-        if !self.space_above {
+        let above = self.room_above(sizes);
+        if above <= 0.0 {
             return self.place_in(&self.cells, sizes, widths, rect, rtl);
         }
-        let below = |rect: Rect| Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + sizes.gap_row).min(rect.bottom())), rect.max);
+        let below = |rect: Rect| Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + above).min(rect.bottom())), rect.max);
         let cells: Vec<_> = self.cells.iter().map(|(column, rect)| (column.clone(), below(*rect))).collect();
         self.place_in(&cells, sizes, widths, below(rect), rtl)
     }
@@ -534,8 +624,13 @@ impl ListRow<'_> {
         let disclosure = if self.keeps_disclosure() { sizes.icon } else { 0.0 };
         let marker = if self.clipped { sizes.icon } else { 0.0 };
         let check = if self.check.is_some() { sizes.icon + sizes.gap } else { 0.0 };
-        let column = disclosure + marker + check;
-        let base = sizes.pad;
+        // A table's leading label column holds the chip at the cell's start, before the indent, in every row; else the
+        // chip leads the label after the indent.
+        // A table's chip strip holds the chip outside every column, so it takes no room here.
+        let chip_room = if !self.chip_strip && (self.chip_column || self.label_chip.is_some()) { sizes.icon + sizes.gap } else { 0.0 };
+        let (lead_chip, chip_width) = if self.chip_column { (chip_room, 0.0) } else { (0.0, chip_room) };
+        let column = disclosure + marker + check + chip_width;
+        let base = sizes.pad + lead_chip + self.stripe_room(sizes);
         let indent_full = self.indent_full(sizes);
         let end = band_width - sizes.trailing_pad;
         let required: f32 = items.iter().filter(|item| !item.optional).map(|item| item.width + sizes.gap).sum();
@@ -567,7 +662,15 @@ impl ListRow<'_> {
         let overflow = if in_cell { 0.0 } else { (base + column + leading_width + sizes.min_label - label_end).max(0.0) };
         let label_end = label_end + overflow;
         let indent = indent_given.min((label_end - base - column - leading_width - sizes.min_label).max(0.0));
-        let mut from_end = 0.0;
+        let label_start = base + indent + column + leading_width;
+        // A row whose trailing items follow its label stands them a gap past the label's text, while they fit before the
+        // end; the label keeps the room up to them.
+        let shift = match widths.label_text.filter(|_| self.trailing_after_label && used > 0.0) {
+            Some(text) => (label_end - (label_start + text)).max(0.0),
+            None => 0.0,
+        };
+        let label_end = label_end - shift;
+        let mut from_end = shift;
         let mut given = given.into_iter();
         let items = kept
             .iter()
@@ -582,10 +685,11 @@ impl ListRow<'_> {
             .collect();
         let column_start = base + indent + if self.leading_first { leading_width } else { 0.0 };
         let leading_start = base + indent + if self.leading_first { 0.0 } else { column };
-        let label_start = base + indent + column + leading_width;
         let disclosure_rect = self.group.is_some().then(|| inner.span(column_start, disclosure));
         let marker_rect = (marker > 0.0).then(|| inner.span(column_start + disclosure, marker));
         let check_rect = (check > 0.0).then(|| inner.span(column_start + disclosure + marker, sizes.icon));
+        let chip_at = if self.chip_column { sizes.pad } else { column_start + disclosure + marker + check };
+        let chip = self.label_chip.as_ref().map(|_| if self.chip_strip { flow.span(sizes.pad, sizes.icon) } else { inner.span(chip_at, sizes.icon) });
         let mut at = leading_start;
         let (mut icon, mut first, mut extras) = (None, None, Vec::new());
         match leading {
@@ -638,6 +742,7 @@ impl ListRow<'_> {
             marker: marker_rect,
             check: check_rect,
             icon,
+            chip,
             first,
             extras,
             label,
@@ -691,13 +796,22 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
         thumb_row: 28.0,
         tight: 2.0,
         gap_row: 0.0,
+        card_gap: 0.0,
         label_line: 16.0,
         detail_line: 12.0,
         cell_inset: 6.0,
         cell_pad: 4.0,
         handle: 8.0,
+        // design: allow[literal-size/vec2](the test fixture's fixed sizes, as its other fields)
+        bar_inset: Vec2::new(4.0, 6.0),
+        // design: allow[literal-size/corner-radius](the test fixture's fixed sizes, as its other fields)
+        bar_corner: CornerRadius::same(2),
+        stroke: StrokeTokens { thin: 1.0, medium: 1.5, thick: 2.0, heavy: 3.0, ..StrokeTokens::default() },
     };
-    let widths = row.widths(&sizes, &|run| FIXED_ADVANCE * run.full_text().chars().count() as f32);
+    let mut widths = row.widths(&sizes, &|run| FIXED_ADVANCE * run.full_text().chars().count() as f32);
+    if row.trailing_after_label {
+        widths.label_text = Some(FIXED_ADVANCE * row.common.label.as_str().chars().count() as f32);
+    }
     let placed = row.place(&sizes, &widths, Rect::from_min_size(Pos2::ZERO, Vec2::new(width, sizes.row)), rtl);
     RowPlacement { label: placed.label, items: placed.items, disclosure: placed.disclosure, min_label: sizes.min_label }
 }
