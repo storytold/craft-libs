@@ -93,6 +93,8 @@ pub struct BlendRows<'a> {
     /// Whether the Lock and Fill row shows; the default is true.
     #[prop]
     locks: bool,
+    /// Keeps disabled percent fields out of the keyboard path for a lone Background layer.
+    #[prop(vis = "pub(super)")]
     background_percent_hover_only: bool,
 }
 
@@ -120,12 +122,6 @@ impl<'a> BlendRows<'a> {
     /// `blend_modes`.
     pub fn new(properties: Option<&'a LayerProperties>, blend_modes: &'a [Entry<String>]) -> Self {
         Self { properties, blend_modes, locks: true, background_percent_hover_only: false }
-    }
-
-    /// Keeps disabled percent fields out of the keyboard path for a lone Background layer.
-    pub(super) fn background_percent_hover_only(mut self, enabled: bool) -> Self {
-        self.background_percent_hover_only = enabled;
-        self
     }
 
     /// Draws the rows over the available width.
