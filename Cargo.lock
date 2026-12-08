@@ -2283,6 +2283,7 @@ dependencies = [
  "craft-command",
  "craft-plugin-abi",
  "craft-plugin-host",
+ "craft-testkit",
  "getrandom 0.2.17",
  "notify 8.2.2",
  "serde",

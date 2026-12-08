@@ -14,8 +14,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-fn craft_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_craft")
+/// Looked up when the test runs: CI runs the tests from a nextest archive, where the path the test
+/// was compiled with does not exist.
+fn craft_bin() -> PathBuf {
+    craft_testkit::bin_path!("craft")
 }
 
 /// One cargo target directory for every plugin these tests build, so the SDK compiles once.
