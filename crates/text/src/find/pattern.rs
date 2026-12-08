@@ -21,9 +21,15 @@ pub const BACKTRACK_LIMIT: usize = 1_000_000;
 
 /// The most instructions the backtracking engine's program may hold. Without subroutine calls
 /// (refused) its program grows with the expression, which [`MAX_PATTERN`] bounds far below this;
-/// the cap keeps compiling from allocating without bound should a construct still expand, and
-/// such an expression is refused as [`RegexError::TooBig`].
+/// the cap stops a construct that still expands, and such an expression is refused as
+/// [`RegexError::TooBig`]. It covers the program only: what the program hands to automata (the
+/// linear-time pieces, a variable-length look-behind's reverse automaton) has [`MAX_AUTOMATON`].
 const MAX_PROGRAM: usize = 1 << 16;
+
+/// The most memory, in bytes, each automaton the backtracking engine builds may take: the
+/// linear-time engine's own default (10 MiB). Without it, a variable-length look-behind's reverse
+/// automaton has no limit, and `(?<=(?:a{1000}){1000}b*)x` builds a million states.
+const MAX_AUTOMATON: usize = 10 << 20;
 
 /// The largest count in a wildcard `{n,m}`.
 pub const MAX_COUNT: u32 = 1000;
@@ -209,7 +215,9 @@ impl RegexError {
                 C::InnerError(inner) if inner.size_limit().is_some() => RegexError::TooBig,
                 C::InnerError(inner) => inner.syntax_error().map_or(RegexError::Invalid, RegexError::of_syntax),
                 C::InvalidGroupName | C::InvalidGroupNameBackref(_) => RegexError::BadGroupName,
-                C::PatternTooComplex => RegexError::TooBig,
+                // A variable-length look-behind's reverse automaton past [`MAX_AUTOMATON`] (its other
+                // causes need a pattern that does not parse, and this one did).
+                C::PatternTooComplex | C::DfaBuildError(..) => RegexError::TooBig,
                 C::InvalidBackref(_)
                 | C::NamedBackrefOnly
                 | C::LookBehindNotConst
@@ -541,7 +549,11 @@ fn expression_pattern(pattern: String, spans: bool, options: FindOptions, empty:
                 return Err(FindError::Regex(kind));
             }
         }
-        let built = fancy_regex::RegexBuilder::new(&pattern).backtrack_limit(BACKTRACK_LIMIT).max_prog_size(MAX_PROGRAM).build();
+        let built = fancy_regex::RegexBuilder::new(&pattern)
+            .backtrack_limit(BACKTRACK_LIMIT)
+            .max_prog_size(MAX_PROGRAM)
+            .delegate_size_limit(MAX_AUTOMATON)
+            .build();
         let regex = built.map_err(|error| FindError::Regex(RegexError::of_backtracking(&pattern, &error)))?;
         // The engine takes a repeated group name (and looks names up by the last group) and names
         // regex-syntax refuses, such as digits; refused, as the linear-time engine refuses them.
@@ -638,7 +650,7 @@ fn linear_recursion(pattern: &str) -> bool {
 /// Whether the backtracking engine reads `(?R)` in `pattern` (which it parses). Its parse keeps no
 /// trace of a flag group, so each `R` in turn is made an unknown flag: the parse then refuses it
 /// as a flag group's first flag exactly when the `R` was one, and it was the only one when a `)`
-/// follows it.
+/// follows it, past what the parser skips between flags ([`past_skipped`]).
 fn backtracking_recursion(pattern: &str) -> bool {
     use fancy_regex::{Error, ParseError};
     pattern.match_indices('R').any(|(at, _)| {
@@ -648,8 +660,34 @@ fn backtracking_recursion(pattern: &str) -> bool {
             Err(Error::ParseError(_, ParseError::UnknownFlag(flags))) => flags.chars().filter(|c| !c.is_whitespace()).eq("(?Q".chars()),
             _ => false,
         };
-        first_flag && after.trim_start().starts_with(')')
+        first_flag && past_skipped(after).starts_with(')')
     })
+}
+
+/// `text` past the white space and comments fancy-regex's parser skips between a flag group's
+/// flags: spaces, `#` to the line's end, `(?#…)` (with `\` taking the next character). Only an
+/// expression that parsed is read, so any found there were skipped, whatever its mode.
+fn past_skipped(mut text: &str) -> &str {
+    loop {
+        let trimmed = text.trim_start_matches([' ', '\r', '\n', '\t']);
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            text = rest.split_once('\n').map_or("", |(_, after)| after);
+        } else if let Some(rest) = trimmed.strip_prefix("(?#") {
+            let mut chars = rest.char_indices();
+            let mut end = rest.len();
+            while let Some((i, c)) = chars.next() {
+                if c == '\\' {
+                    chars.next();
+                } else if c == ')' {
+                    end = i + 1;
+                    break;
+                }
+            }
+            text = rest.get(end..).unwrap_or_default();
+        } else {
+            return trimmed;
+        }
+    }
 }
 
 /// Whether the linear-time engine's refusal of `pattern` is at a named back-reference, `\k<name>`

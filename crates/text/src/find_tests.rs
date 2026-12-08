@@ -112,13 +112,31 @@ fn recursion_in_an_extended_mode_comment_is_text() {
         assert!(FindPattern::compile(commented, &regex).is_ok(), "{commented:?}");
     }
     // Also where a flag group follows white space, and after a look-around.
-    for live in ["(?x)a (?-x)# (?R)", "(?x:a)# (?R)", "(?x)a(?-x:#(?R))", "(?x)( ?-x:# (?R))", "(?=a)a(?R)", "(?x)(?=a)( ?-x:# (?R))"] {
+    for live in [
+        "(?x)a (?-x)# (?R)",
+        "(?x:a)# (?R)",
+        "(?x)a(?-x:#(?R))",
+        "(?x)( ?-x:# (?R))",
+        "(?=a)a(?R)",
+        "(?x)(?=a)( ?-x:# (?R))",
+        "(?x)(?=a)a(?R#c\n)",
+        "(?=a)a(?R(?#c))",
+        "(?x)(?=a)a(?R #c\n )",
+    ] {
         assert_eq!(FindPattern::compile(live, &regex).unwrap_err(), FindError::Regex(crate::find::RegexError::Recursion), "{live:?}");
     }
 }
 
 // A subroutine call, which the backtracking engine inlines while compiling (each call doubling the
 // program here), is refused before anything is built.
+#[trial]
+fn a_look_behind_too_big_to_build_is_refused() {
+    let regex = FindOptions { regex: true, ..Default::default() };
+    // A variable-length look-behind's reverse automaton of a million states.
+    assert_eq!(FindPattern::compile(r"(?<=(?:a{1000}){1000}b*)x", &regex).unwrap_err(), FindError::Regex(crate::find::RegexError::TooBig));
+    assert_eq!(compile(r"(?<=ab*)x", regex).find_all("abbx ax x", 10), [span(3, 4), span(6, 7)]);
+}
+
 #[trial]
 fn subroutine_calls_are_refused() {
     let regex = FindOptions { regex: true, ..Default::default() };
