@@ -524,12 +524,21 @@ pub fn ring_band(well: Rect) -> f32 {
 /// Paints `color` as a ring in `well`: a band of the colour round the edge, open in the middle, each side with the
 /// edge and the inner edge (`SwatchStyle::inner_edge`) that stand out from the colour, in `state`.
 pub fn paint_ring(draw: &Draw<'_>, well: Rect, color: Srgba, style: &SwatchStyle, state: &StateSet, radius: CornerRadius) {
+    let shape = PaintShape::Rect(well, radius);
+    draw.stroke(&shape, DataWidth::points(ring_band(well)), DataColor::new(Color32::from(color)));
+    paint_ring_edges(draw, well, Some(color), style, state, radius);
+}
+
+/// Paints the outlines of a ring well: on each side of the band (round the well and round its open middle), the edge
+/// and the inner edge (`SwatchStyle::inner_edge`) that stand out from `color`, or from the mixed well for `None`, in
+/// `state`. [`paint_ring`] draws them over a solid band; a host that fills the band with another paint (a gradient,
+/// a pattern, No Color) draws them over its own band.
+pub fn paint_ring_edges(draw: &Draw<'_>, well: Rect, color: Option<Srgba>, style: &SwatchStyle, state: &StateSet, radius: CornerRadius) {
     let band = ring_band(well);
     let line = draw.width(StrokeWidth::Thin);
-    let contrast = style.inner_edge(Some(color));
+    let contrast = style.inner_edge(color);
     let edge = state.resolve(&style.edge);
     let shape = PaintShape::Rect(well, radius);
-    draw.stroke(&shape, DataWidth::points(band), DataColor::new(Color32::from(color)));
     draw.stroke(&shape, StrokeWidth::Thin, contrast);
     draw.stroke(&PaintShape::Rect(well.expand(line), UiTokens::corner(f32::from(radius.nw) + line)), StrokeWidth::Thin, edge);
     let hole = well.shrink(band);
