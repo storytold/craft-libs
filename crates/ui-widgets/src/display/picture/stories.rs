@@ -172,3 +172,21 @@ fn picture_rendered_without_checker(ui: &mut Ui, _: &mut StoryData) -> StoryOutp
     let source = FakeThumbSource::<u64>::new().later(true);
     Picture::rendered("Mask", 1, &thumbnails, &source).extent(PictureSize::Thumb(ThumbSize::Large)).checker(false).show(ui).into()
 }
+
+/// A picture whose image is made at the side it is drawn at: each thumbnail size renders its own checker of one-pixel
+/// squares, so every size stays sharp.
+#[story(Picture<'static>, covers = [], drive = Drive::Never)]
+fn picture_sized(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let checker = |side: usize| {
+        let pixels = (0..side * side).map(|at| if (at % side + at / side) % 2 == 0 { Color32::WHITE } else { Color32::from_gray(96) }).collect();
+        ColorImage::new([side, side], pixels)
+    };
+    ui.horizontal(|ui| {
+        for step in [ThumbSize::Small, ThumbSize::Medium] {
+            Picture::sized("Checker", 6, checker).extent(PictureSize::Thumb(step)).show(ui);
+        }
+        Picture::sized("Checker", 6, checker).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui)
+    })
+    .inner
+    .into()
+}

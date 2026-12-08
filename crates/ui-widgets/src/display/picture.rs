@@ -67,6 +67,8 @@ type RenderPaint<'a> = Box<dyn Fn(&egui::Context, &ContentPainterCx, Rect, bool)
 enum Source<'a> {
     /// Pixels the caller makes, stored as a texture under `key`.
     Image { key: u64, image: Box<dyn Fn() -> ColorImage + 'a> },
+    /// Pixels the caller makes at the side the picture is drawn at, in device pixels, stored under `key` and that side.
+    Sized { key: u64, image: Box<dyn Fn(usize) -> ColorImage + 'a> },
     /// A content painter that paints into the picture's rect.
     Painter(Paint<'a>),
     /// A picture rendered off the frame by a thumbnail source, shown pending until it arrives.
@@ -111,6 +113,14 @@ impl<'a> Picture<'a> {
     /// one leaves it decorative.
     pub fn new(label: impl Into<Label>, key: u64, image: impl Fn() -> ColorImage + 'a) -> Self {
         Picture::from_source(label, Source::Image { key, image: Box::new(image) })
+    }
+
+    /// A picture of the image `image` makes at the side the picture is drawn at: `image` gets the longer side of the
+    /// picture's rect in device pixels, so a render costs what the screen shows and no more, and a picture drawn at
+    /// another size makes its image again. Stored under `key` and that side; `label` names it for a screen reader, an
+    /// empty one leaves it decorative.
+    pub fn sized(label: impl Into<Label>, key: u64, image: impl Fn(usize) -> ColorImage + 'a) -> Self {
+        Picture::from_source(label, Source::Sized { key, image: Box::new(image) })
     }
 
     /// A picture of what `paint` paints into the picture's rect, whose width is `aspect` times its height. `label`
@@ -167,6 +177,18 @@ impl<'a> Picture<'a> {
         match &self.source {
             Source::Image { key, image } => {
                 let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, *key), self.revision, &**image);
+                let target = fit_rect(rect, texture.size_vec2());
+                // The store packs, so the texture is the picture's part of a shared page.
+                ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
+            }
+            Source::Sized { key, image } => {
+                let side = (rect.width().max(rect.height()) * cx.ctx.pixels_per_point()).round();
+                if !(side >= 1.0) {
+                    return;
+                }
+                // The saturating cast keeps an absurd side finite; the image closure decides what it makes for it.
+                let side = side as usize;
+                let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, sized_key(*key, side)), self.revision, || image(side));
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
@@ -335,6 +357,13 @@ fn svg_ratio(svg: &[u8]) -> Option<f32> {
 
 /// The store key of `svg` drawn at `width` x `height` pixels: the asset's identity and the size, so a resize or a
 /// scale change rasterises again and a static picture rasterises once.
+/// The store key of a sized picture's image at `side` device pixels.
+fn sized_key(key: u64, side: usize) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (key, side).hash(&mut hasher);
+    hasher.finish()
+}
+
 fn svg_key(svg: &'static [u8], width: u32, height: u32) -> u64 {
     let mut hasher = DefaultHasher::new();
     (svg.as_ptr() as usize, svg.len(), width, height).hash(&mut hasher);
