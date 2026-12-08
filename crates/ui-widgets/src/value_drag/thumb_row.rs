@@ -22,7 +22,7 @@ use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, StyleColor, Styl
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_value};
 use craft_behavior::part::PartRef;
 use craft_behavior::{
-    HitLevel, HitPriority, Intent, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense, Wheel, wheel_step, wrap_value,
+    HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense, Wheel, wheel_step, wrap_value,
 };
 use craft_keymap::Mods;
 use craft_theme::{Rgba, Stateful, States};
@@ -1199,8 +1199,15 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             let wheel = if falling { Wheel::new(-wheel.scroll, wheel.mods, wheel.unit, wheel.phase) } else { wheel };
             cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Wheel(wheel, rtl)), &current(&*cx)));
         }
-        // Enter reaches the row only when a thumb opens (`keys`); on any other thumb it stays for the host.
-        if rules.thumbs[thumb].opens && !running && cx.intents().take(Intent::Activate) {
+        // Enter reaches the row only when a thumb opens (`keys`); on any other thumb it stays for the host. The pass
+        // has already turned its `Activate` intent into the keyed activation.
+        if rules.thumbs[thumb].opens {
+            eprintln!(
+                "DIAG on_demand_fields_open_on_a_thumb_double_click_and_close_on_commit_escape_or_blur: focused thumb {thumb}, activation {:?}, running {running}",
+                cx.activation()
+            );
+        }
+        if rules.thumbs[thumb].opens && !running && cx.activation().is_some_and(|activation| activation.by_key) {
             opened = Some(thumb);
         }
         self.opened = opened;
