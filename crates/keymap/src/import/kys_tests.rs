@@ -154,7 +154,7 @@ fn a_written_set_reads_back_with_photoshops_key_spelling() {
 // `<`, `>`); each binds the chord an AZERTY press of that character runs, and the report says it
 // was read that way.
 fn azerty_characters_bind_the_key_that_types_them() {
-    use crate::chord::foreign::ReadNote;
+    use crate::chord::foreign::{ForeignError, ReadNote};
     use crate::{Chord, Key, KeyInput, Layout, Mods};
 
     let xml = set(
@@ -184,6 +184,12 @@ fn azerty_characters_bind_the_key_that_types_them() {
         let chord: Chord = key.trigger.clone().unwrap_or_else(|e| panic!("{name}: {e}")).chord;
         assert!(layout.matches(&chord, &press, Platform::Mac), "{name}: {} is not the AZERTY press", key.text);
         assert!(key.notes.contains(&ReadNote::Azerty), "{name}: the report says how {} was read", key.text);
+    }
+
+    // A tool row's written-out Shift is still a modifier, also before a character that implies one.
+    for text in ["Shift+à", "Shift+&lt;", "Shift+&gt;"] {
+        let row = kys::read(&set(&format!("<tool name=\"Lasso Tool\">{text}</tool>"), "")).unwrap();
+        assert!(matches!(row.entries[0].keys[0].trigger, Err(ForeignError::UnsupportedModifier(_))), "{text}");
     }
 
     // The upper and lower case of a letter are one key, and the reading changes nothing else.

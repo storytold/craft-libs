@@ -177,8 +177,9 @@ pub fn read(text: &str) -> Result<ForeignSet, KysError> {
             let mut key = ForeignKey::read(None, key, flavor);
             // Photoshop's tool shortcuts are single keys: one with modifiers is reported as
             // unreadable and binds nothing, and the tool keeps the key it has. The Shift a
-            // character itself stands for (`>`) is part of that single key.
-            let own_shift = key.notes.contains(&ReadNote::Azerty);
+            // character itself stands for (a bare `>`) is part of that single key; a Shift the row
+            // writes out (`Shift+à`) is not.
+            let own_shift = key.notes.contains(&ReadNote::Azerty) && key.text.trim().chars().count() == 1;
             if row.tool
                 && key.trigger.as_ref().is_ok_and(|t| {
                     let mods = if own_shift { Mods { shift: false, ..t.chord.mods } } else { t.chord.mods };
