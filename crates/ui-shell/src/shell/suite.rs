@@ -36,6 +36,7 @@ pub struct SuiteFollow {
     client: SuiteClient,
     /// The app's own choice in `selection.json`.
     scope: Scope,
+    app: AppId,
     defaults: AppDefaults,
     follows: Follows,
     shown: Followed,
@@ -63,11 +64,11 @@ enum RootTheme {
 impl SuiteFollow {
     /// Follows the suite `client` shows for the app `app` (its `AppInfo::id`), with the app's `defaults`.
     pub fn new(client: SuiteClient, app: AppId, defaults: AppDefaults) -> Self {
-        let scope = Scope::App(app);
+        let scope = Scope::App(app.clone());
         let shown = followed(&client, &scope, &defaults, None);
         let packs = packs_of(&client, &Arc::default());
         let app_icon_sets = app_icon_sets_of(&client, &Arc::default());
-        SuiteFollow { client, scope, defaults, follows: Follows::default(), shown, packs, app_icon_sets }
+        SuiteFollow { client, scope, app, defaults, follows: Follows::default(), shown, packs, app_icon_sets }
     }
 
     /// Takes only what `follows` names from the selection.
@@ -136,7 +137,7 @@ impl SuiteFollow {
 
     /// The app's own choice over the suite's and the library, for its Appearance page.
     pub fn view(&self) -> SuiteView {
-        self.client.view(&self.scope)
+        self.client.app_view(&self.app)
     }
 
     /// The client: notices (conflicts, failures, problems) and the store operations.

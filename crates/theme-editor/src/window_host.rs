@@ -462,7 +462,7 @@ impl WindowCalls {
                 } else {
                     let result = match (cx.suite.conflict(), cx.suite.failure()) {
                         (Some(_), _) => Err(CommandError::new(Code::Conflict).detail("suite")),
-                        (None, Some((_, _, error))) => Err(CommandError::from(error.clone())),
+                        (None, Some((_, error))) => Err(CommandError::from(error.clone())),
                         (None, None) => Ok(true),
                     };
                     let _ = reply.send(Answer::Done(result));
@@ -588,14 +588,14 @@ fn import(cx: &mut WindowCx<'_>, files: Option<&Files>, path: &Path, as_copy: bo
         out.merge(made);
         return request.ok_or_else(|| CommandError::invalid("name"));
     }
-    Ok(cx.suite.watch().request(Op::Import { bytes: Arc::from(bytes), as_copy }))
+    Ok(cx.suite.watch().request(Op::Import { bytes: Arc::from(bytes), as_copy, show_in_apps: false }))
 }
 
 /// The result of an import the window sent itself, once the store answered it. An import the document steps sent
 /// lands through [`DocumentsOutput::imported`] instead, and the store keeps its result too, so either answers it.
 fn direct_import(suite: &SuiteClient, request: u64) -> Option<Result<ThemeId, CommandError>> {
     match suite.snapshot().result(request)? {
-        Ok(OpOutput::Imported(id)) => Some(Ok(id.clone())),
+        Ok(OpOutput::Imported { id, .. }) => Some(Ok(id.clone())),
         Ok(_) => Some(Err(CommandError::invalid("import"))),
         Err(error) => Some(Err(error.clone().into())),
     }

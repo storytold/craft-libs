@@ -88,7 +88,7 @@ fn a_damaged_selection_keeps_the_last_state_and_moves_aside_only_when_written() 
     // failed write.
     store.update(&base, Scope::Suite, SelectionChange::mode(ModeChoice::Light)).unwrap();
     assert!(matches!(store.delete(&id("one")), Err(StoreError::InUse(_))));
-    assert!(matches!(store.import(theme_json("one", "").as_bytes(), false), Err(StoreError::IdExists(_))));
+    assert!(matches!(store.import(theme_json("one", r#","icon_pack":"rounded""#).as_bytes(), false), Err(StoreError::IdExists(_))));
     // Moved aside, then the write fails creating its temporary file: put back.
     let mut failing = Store::open(&SuiteDir::at(tmp.path()), options().file_system(Box::new(FailingFs(FailAt::Create))));
     assert!(failing.update(&base, Scope::Suite, SelectionChange::mode(ModeChoice::Dark)).is_err());
@@ -481,4 +481,69 @@ fn use_shows_a_theme_and_a_theme_in_use_cant_be_hidden_or_deleted() {
 
 fn app(s: &str) -> craft_theme::AppId {
     craft_theme::AppId::parse(s).unwrap()
+}
+
+/// Importing with `show_in_apps` shows the theme in the same library change; the same file again writes nothing; other
+/// content under the id still fails.
+#[trial]
+fn importing_shows_the_theme_and_the_same_file_again_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = open(tmp.path());
+    let file = theme_json("one", "");
+    let first = store.import_with(file.as_bytes(), false, true).unwrap();
+    assert!(!first.already && first.accepted.shown.contains(&id("one")));
+    assert_eq!((first.accepted.revision, first.accepted.library_revision), (1, 1), "one write");
+
+    let again = store.import_with(file.as_bytes(), false, true).unwrap();
+    assert!(again.already);
+    assert_eq!(again.accepted, first.accepted, "nothing written");
+
+    // Hidden, then imported again to show it: only the shown list changes.
+    store.show_in_apps(&id("one"), false).unwrap();
+    let revision = store.accepted().revision;
+    let shown = store.import_with(file.as_bytes(), false, true).unwrap();
+    assert!(shown.already && shown.accepted.shown.contains(&id("one")));
+    assert_eq!((shown.accepted.revision, shown.accepted.library_revision), (revision + 1, 1));
+
+    let other = theme_json("one", r#","icon_pack":"rounded""#);
+    assert!(matches!(store.import_with(other.as_bytes(), false, true), Err(StoreError::IdExists(_))));
+    assert!(store.import(file.as_bytes(), true).unwrap().record.theme.id.as_str() == "one-2", "Keep Both still copies");
+}
+
+/// Favourites are suite-wide, written at schema 2 beside the keys an older build knows, read back from a file
+/// without them, and dropped with the theme.
+#[trial]
+fn favorites_round_trip_at_schema_2_and_leave_with_the_theme() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("selection.json");
+    let mut store = open(tmp.path());
+    store.import(theme_json("one", "").as_bytes(), false).unwrap();
+    assert!(matches!(store.favorite(&id("gone"), true), Err(StoreError::NotFound(_))));
+    store.favorite(&id("one"), true).unwrap();
+    let revision = store.favorite(&id("craft.graphite"), true).unwrap().revision;
+    assert_eq!(store.favorite(&id("craft.graphite"), true).unwrap().revision, revision, "no change, no write");
+
+    let text = fs::read_to_string(&path).unwrap();
+    let raw: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(raw["schema_version"], 2);
+    assert_eq!(raw["favorites"], serde_json::json!(["craft.graphite", "one"]));
+
+    let mut other = open(tmp.path());
+    other.load_selection().unwrap();
+    assert_eq!(other.accepted().favorites, store.accepted().favorites);
+
+    // A file an older build wrote has no favourites key, and keeps its unknown keys through the next write.
+    fs::write(&path, r#"{"schema_version":2,"revision":3,"x_other":[1],"suite":{"theme":{"dark":"craft.graphite"}}}"#).unwrap();
+    let mut older = open(tmp.path());
+    older.load_selection().unwrap();
+    assert!(older.accepted().favorites.is_empty());
+    older.favorite(&id("craft.pro"), true).unwrap();
+    let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!((raw["x_other"].clone(), raw["favorites"].clone()), (serde_json::json!([1]), serde_json::json!(["craft.pro"])));
+
+    // Deleting a library theme drops it from the favourites.
+    let mut store = open(tmp.path());
+    store.import(theme_json("two", "").as_bytes(), false).unwrap();
+    store.favorite(&id("two"), true).unwrap();
+    assert!(!store.delete(&id("two")).unwrap().favorites.contains(&id("two")));
 }

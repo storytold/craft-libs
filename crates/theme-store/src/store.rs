@@ -8,7 +8,7 @@ use std::{
 };
 
 use craft_theme::{
-    AppIconSetId, Appearance, Contrast, ContrastIntent, IconPackId, IdError, Mode, Size, TextSize, ThemeDef, ThemeId, Variants,
+    AppIconSetId, AppId, Appearance, Contrast, ContrastIntent, IconPackId, IdError, Mode, Size, TextSize, ThemeDef, ThemeId, Variants,
     app_icons::{self, AppIconSetDef, MAX_APP_ICONS_BYTES},
     builtins,
     format::{self, ErrorKind, FormatError, FormatErrors, MAX_THEME_BYTES, ThemeFile},
@@ -22,7 +22,8 @@ use crate::{
     backend::{Backend, FileKind, FileStamp, LibraryFile, Lock, LockError, Memory, WriteError},
     copy::{copy_id, edit_top_level, replace_top_level_id},
     selection::{
-        Accepted, MAX_SELECTION_BYTES, Scope, SelectionChange, SelectionDoc, SelectionError, merge_scoped, parse_selection, render_selection, salvage,
+        Accepted, MAX_SELECTION_BYTES, Scope, SelectionChange, SelectionDoc, SelectionError, follow_suite, merge_scoped, parse_selection,
+        render_selection, salvage,
     },
 };
 
@@ -556,6 +557,8 @@ pub struct Imported {
     /// other content is added as a copy, and the stored theme names the copy. Sets the library already had are not
     /// listed.
     pub installed: Vec<FileId>,
+    /// The library already held this theme under its id with the same content: nothing was written for it.
+    pub already: bool,
 }
 
 /// A successful import of an icon pack.
@@ -776,7 +779,51 @@ impl Store {
         self.commit(&disk, next)
     }
 
-    /// Adds a theme file to the library, keeping its bytes exactly. An id that is taken gives
+    /// Removes `app`'s own choice: it follows the suite in every field. Never conflicts; an app with no entry writes
+    /// nothing.
+    pub fn follow_suite(&mut self, app: &AppId) -> Result<Accepted, StoreError> {
+        let _lock = self.lock()?;
+        let base = self.accepted.clone();
+        let disk = self.read_for_write(&base)?;
+        let mut next = follow_suite(&disk.accepted, app);
+        if next == disk.accepted {
+            self.accepted = disk.accepted.clone();
+            return Ok(disk.accepted);
+        }
+        next.revision = next.revision.saturating_add(1);
+        self.commit(&disk, next)
+    }
+
+    /// Marks the theme `id` as a favourite of every app, or unmarks it. A library theme the library lacks is
+    /// [`StoreError::NotFound`]; a theme already in that state writes nothing.
+    pub fn favorite(&mut self, id: &ThemeId, on: bool) -> Result<Accepted, StoreError> {
+        let _lock = self.lock()?;
+        let base = self.accepted.clone();
+        let disk = self.read_for_write(&base)?;
+        let mut next = disk.accepted.clone();
+        if on {
+            if !id.is_builtin() && self.theme_stamp(id)?.is_none() {
+                return Err(StoreError::NotFound(id.clone().into()));
+            }
+            next.favorites.insert(id.clone());
+        } else {
+            next.favorites.remove(id);
+        }
+        if next == disk.accepted {
+            self.accepted = disk.accepted.clone();
+            return Ok(disk.accepted);
+        }
+        next.revision = next.revision.saturating_add(1);
+        self.commit(&disk, next)
+    }
+
+    /// Adds a theme file to the library without showing it in the apps ([`import_with`](Self::import_with)).
+    pub fn import(&mut self, bytes: &[u8], as_copy: bool) -> Result<Imported, StoreError> {
+        self.import_with(bytes, as_copy, false)
+    }
+
+    /// Adds a theme file to the library, keeping its bytes exactly. An id that is taken by a file with the same
+    /// content writes nothing and sets [`Imported::already`]; one taken by other content gives
     /// [`StoreError::IdExists`]; with `as_copy` the theme gets the first free `<id>-<n>` instead,
     /// and only its `id` changes. Contrast findings never block an import, and neither does a library icon pack
     /// the theme names that isn't installed: [`Imported::missing_pack`] names it.
@@ -785,16 +832,11 @@ impl Store {
     /// first, under one lock and in one library change with the theme: a set whose id is free, or taken by a file with
     /// the same content, keeps its id; a set whose id is taken by other content is added as `<id>-<n>`. The stored
     /// theme names the ids the sets got and carries no `embedded` key; nothing else in its bytes changes.
-    pub fn import(&mut self, bytes: &[u8], as_copy: bool) -> Result<Imported, StoreError> {
+    ///
+    /// With `show_in_apps` the same library change adds the theme to [`Accepted::shown`].
+    pub fn import_with(&mut self, bytes: &[u8], as_copy: bool, show_in_apps: bool) -> Result<Imported, StoreError> {
         let shared = format::parse_shared(bytes).map_err(StoreError::Format)?;
-        let (record, accepted, installed) = if shared.embedded.is_empty() {
-            // An `embedded` key holding no set (`{}` or null) is dropped, as an import of sets drops it.
-            let theme = edit_top_level(bytes, &[("embedded", None)]).ok_or_else(|| StoreError::Format(id_error(ErrorKind::Missing)))?;
-            let (record, accepted) = self.import_file::<ThemeRecord>(&theme, as_copy)?;
-            (record, accepted, Vec::new())
-        } else {
-            self.import_embedded(bytes, &shared, as_copy)?
-        };
+        let (record, accepted, installed, already) = self.import_theme(bytes, &shared, as_copy, show_in_apps)?;
         let missing_pack = match &record.theme.icon_pack {
             Some(pack) if !pack.is_builtin() && self.pack_stamp(pack)?.is_none() => Some(pack.clone()),
             _ => None,
@@ -803,17 +845,31 @@ impl Store {
             Some(set) if !set.is_builtin() && self.app_icons_stamp(set)?.is_none() => Some(set.clone()),
             _ => None,
         };
-        Ok(Imported { record, accepted, missing_pack, missing_app_icons, installed })
+        Ok(Imported { record, accepted, missing_pack, missing_app_icons, installed, already })
     }
 
-    fn import_embedded(&mut self, bytes: &[u8], shared: &ThemeFile, as_copy: bool) -> Result<(ThemeRecord, Accepted, Vec<FileId>), StoreError> {
+    /// Places the theme and the sets it carries under one lock and writes one library change: the library revision
+    /// when a file was created, and the theme in `shown` when `show_in_apps`. Nothing is written when there is no change.
+    fn import_theme(
+        &mut self,
+        bytes: &[u8],
+        shared: &ThemeFile,
+        as_copy: bool,
+        show_in_apps: bool,
+    ) -> Result<(ThemeRecord, Accepted, Vec<FileId>, bool), StoreError> {
         let _lock = self.lock()?;
         let base = self.accepted.clone();
         let disk = self.read_for_write(&base)?;
         let mut created = Vec::new();
         let placed = self.place_embedded(bytes, shared, as_copy, &mut created);
-        let result =
-            placed.and_then(|(record, installed)| self.commit(&disk, library_bump(&disk.accepted)).map(|accepted| (record, accepted, installed)));
+        let result = placed.and_then(|(record, installed, new)| {
+            let mut next = if created.is_empty() { disk.accepted.clone() } else { library_bump(&disk.accepted) };
+            if show_in_apps && next.shown.insert(record.theme.id.clone()) && created.is_empty() {
+                next.revision = next.revision.saturating_add(1);
+            }
+            let accepted = if next == disk.accepted { disk.accepted.clone() } else { self.commit(&disk, next)? };
+            Ok((record, accepted, installed, !new))
+        });
         if result.is_err() {
             for (kind, stem) in created {
                 let _ = self.backend.remove_file(kind, &stem);
@@ -829,7 +885,7 @@ impl Store {
         shared: &ThemeFile,
         as_copy: bool,
         created: &mut Vec<(FileKind, String)>,
-    ) -> Result<(ThemeRecord, Vec<FileId>), StoreError> {
+    ) -> Result<(ThemeRecord, Vec<FileId>, bool), StoreError> {
         let mut installed = Vec::new();
         let mut set_ids = Vec::new();
         if let Some(pack) = &shared.embedded.icon_pack {
@@ -856,9 +912,11 @@ impl Store {
         edits.push(("embedded", None));
         let theme = edit_top_level(bytes, &edits).ok_or_else(|| StoreError::Format(id_error(ErrorKind::Missing)))?;
         let record = self.parse_counted::<ThemeRecord>(&theme).map_err(StoreError::Format)?;
-        let (record, _) = self.place(record, if as_copy { Place::Copy } else { Place::New })?;
-        created.push((FileKind::Theme, record.theme.id.as_str().to_owned()));
-        Ok((record, installed))
+        let (record, new) = self.place(record, if as_copy { Place::Copy } else { Place::NewOrReuse })?;
+        if new {
+            created.push((FileKind::Theme, record.theme.id.as_str().to_owned()));
+        }
+        Ok((record, installed, new))
     }
 
     /// Adds an icon pack file to the library's `icons` folder, as [`import`](Self::import) adds a theme.
@@ -902,6 +960,9 @@ impl Store {
         if let Some(stored) = self.stored_same::<R>(R::id_str(&id), record.bytes(), place)? {
             return Ok((stored, false));
         }
+        if place == Place::NewOrReuse {
+            return Err(StoreError::IdExists(id.into()));
+        }
         for n in 2..=MAX_COPIES {
             let copy = copy_id(R::id_str(&id), n, R::user_id).map_err(|e| StoreError::Format(id_error(ErrorKind::BadId(e))))?;
             let bytes = replace_top_level_id(record.bytes(), R::id_str(&copy)).ok_or_else(|| StoreError::Format(id_error(ErrorKind::Missing)))?;
@@ -919,9 +980,9 @@ impl Store {
         Err(StoreError::IdExists(id.into()))
     }
 
-    /// For [`Place::CopyOrReuse`], the library file `stem` when it holds the same content as `bytes`.
+    /// For [`Place::CopyOrReuse`] and [`Place::NewOrReuse`], the library file `stem` when it holds the same content as `bytes`.
     fn stored_same<R: LibraryItem>(&mut self, stem: &str, bytes: &[u8], place: Place) -> Result<Option<R>, StoreError> {
-        if place != Place::CopyOrReuse {
+        if !matches!(place, Place::CopyOrReuse | Place::NewOrReuse) {
             return Ok(None);
         }
         match self.backend.read_file(R::KIND, stem, R::MAX_BYTES)? {
@@ -997,6 +1058,7 @@ impl Store {
             |_, accepted| accepted.in_use().contains(id),
             |next| {
                 next.shown.remove(id);
+                next.favorites.remove(id);
             },
         )
     }
@@ -1308,6 +1370,8 @@ fn user_stem<R: LibraryItem>(id: &R::Id) -> Result<&str, StoreError> {
 enum Place {
     /// Nowhere: [`StoreError::IdExists`].
     New,
+    /// Nowhere, unless the file under the id holds the same content, which is then used as it is.
+    NewOrReuse,
     /// Under the first free `<id>-<n>`.
     Copy,
     /// Under the first `<id>`, `<id>-<n>` that is free or holds the same content, which is then used as it is.

@@ -1129,15 +1129,15 @@ impl ThemeDocuments {
             let Some(result) = snapshot.result(request) else { continue };
             let Some(then) = self.imports.remove(&request) else { continue };
             let landed = match result {
-                Ok(OpOutput::Imported(id)) => Some(Ok(id.clone())),
+                Ok(OpOutput::Imported { id, .. }) => Some(Ok(id.clone())),
                 Ok(_) => None,
                 Err(error) => Some(Err(error.clone())),
             };
             out.imported.extend(landed.map(|landed| (request, landed)));
             match (result, then) {
-                (Ok(OpOutput::Imported(id)), Then::Show(from)) => self.listing.push((id.clone(), from)),
-                (Ok(OpOutput::Imported(_)), Then::Copied(name)) => out.notes.push(copied_note(&name)),
-                (Ok(OpOutput::Imported(id)), Then::Added(name)) => out.notes.push(format!("Added “{name}” to the library as {}", id.as_str())),
+                (Ok(OpOutput::Imported { id, .. }), Then::Show(from)) => self.listing.push((id.clone(), from)),
+                (Ok(OpOutput::Imported { .. }), Then::Copied(name)) => out.notes.push(copied_note(&name)),
+                (Ok(OpOutput::Imported { id, .. }), Then::Added(name)) => out.notes.push(format!("Added “{name}” to the library as {}", id.as_str())),
                 (Ok(_), _) => {}
                 (Err(error), _) => out.notes.push(format!("The theme was not added to the library: {error}")),
             }
@@ -1356,7 +1356,7 @@ impl ThemeDocuments {
     }
 
     fn import(&mut self, suite: &SuiteClient, text: String, then: Then) -> u64 {
-        let request = suite.watch().request(Op::Import { bytes: Arc::from(text.into_bytes()), as_copy: true });
+        let request = suite.watch().request(Op::Import { bytes: Arc::from(text.into_bytes()), as_copy: true, show_in_apps: false });
         self.imports.insert(request, then);
         request
     }

@@ -3,11 +3,12 @@
 
 use std::sync::Arc;
 
-use craft_theme::{AppIconSetId, IconPackId, SuiteChoice, ThemeDef, ThemeId};
+use craft_theme::{AppIconSetId, AppId, IconPackId, SuiteChoice, ThemeDef, ThemeId};
 
 use crate::{
-    Accepted, FileKind, FileStamp, Op, OpOutput, Problem, Scope, SelectionChange, ShownSets, Snapshot, StoreError, SuiteWatch,
-    selection::merge_scoped,
+    Accepted, AppearanceDraft, FileKind, FileStamp, Op, OpOutput, Problem, Scope, SelectionChange, ShownSets, Snapshot, StoreError, SuiteWatch,
+    Target,
+    selection::{follow_suite, merge_scoped},
 };
 
 /// Saves of one kind of library file, one at a time: the save in flight and the answer not yet taken.
@@ -59,8 +60,26 @@ impl<Id> SaveSlot<Id> {
 #[derive(Clone, Debug)]
 struct Pending {
     id: u64,
-    scope: Scope,
-    change: SelectionChange,
+    op: PendingOp,
+}
+
+/// A change to the selection on its way: sent, queued, or failed ([`SuiteClient::failure`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PendingOp {
+    /// Fields written to a scope's choice ([`Op::Update`]).
+    Update(Scope, SelectionChange),
+    /// The app's own choice removed, so it follows the suite ([`Op::FollowSuite`]).
+    FollowSuite(AppId),
+}
+
+impl PendingOp {
+    /// `state` after the store applies this change. Base and disk alike: no conflict is possible.
+    fn applied_to(&self, state: Accepted) -> Accepted {
+        match self {
+            PendingOp::Update(scope, change) => merge_scoped(&state, &state, scope, change).unwrap_or(state),
+            PendingOp::FollowSuite(app) => follow_suite(&state, app),
+        }
+    }
 }
 
 /// The app's view of the suite: the accepted state, the user's changes on their way, and the
@@ -85,9 +104,9 @@ pub struct SuiteClient {
     snapshot: Arc<Snapshot>,
     pending: Option<Pending>,
     /// Changes waiting for the one in flight, in order; picks in a row for one scope merge into one.
-    queued: Vec<(Scope, SelectionChange)>,
+    queued: Vec<PendingOp>,
     conflict: Option<(Accepted, Scope, SelectionChange)>,
-    failure: Option<(Scope, SelectionChange, StoreError)>,
+    failure: Option<(PendingOp, StoreError)>,
     theme_save: SaveSlot<ThemeId>,
     pack_save: SaveSlot<IconPackId>,
     app_icons_save: SaveSlot<AppIconSetId>,
@@ -220,15 +239,13 @@ impl SuiteClient {
             return;
         };
         let accepted = &self.snapshot.accepted;
-        let Pending { scope, change, .. } = pending;
+        let Pending { op, .. } = pending;
         match result {
             Some(Err(StoreError::Conflict { disk, scope, mine })) => self.conflict = Some((*disk, scope, mine)),
-            Some(Err(error)) => self.failure = Some((scope, change, error)),
+            Some(Err(error)) => self.failure = Some((op, error)),
             // More than RESULTS_KEPT other results arrived between two syncs. The accepted
             // state is the only evidence left: a change it doesn't show may have failed.
-            None if merge_scoped(accepted, accepted, &scope, &change).is_some_and(|after| after != *accepted) => {
-                self.failure = Some((scope, change, StoreError::Lost))
-            }
+            None if op.applied_to(accepted.clone()) != *accepted => self.failure = Some((op, StoreError::Lost)),
             Some(Ok(_)) | None => {}
         }
         self.send_next();
@@ -238,42 +255,75 @@ impl SuiteClient {
     /// ([`Scope::App`]), a theme manager the suite's or any app's. Notices about earlier changes are cleared.
     pub fn change(&mut self, scope: Scope, change: SelectionChange) {
         self.dismiss();
-        self.submit(scope, change);
+        self.submit(PendingOp::Update(scope, change));
     }
 
-    fn submit(&mut self, scope: Scope, change: SelectionChange) {
-        if change.is_empty() {
+    /// The app's own choice is removed: it follows the suite in every field ([`Op::FollowSuite`]). Never conflicts.
+    /// Changes made before and after keep their order. Notices about earlier changes are cleared.
+    pub fn follow_suite(&mut self, app: AppId) {
+        self.dismiss();
+        self.submit(PendingOp::FollowSuite(app));
+    }
+
+    /// Applies an Appearance group's draft for `app`: its own choice is cleared first when the draft asks for
+    /// "Same as All Apps", then the change is written to the draft's target. All Apps also clears the fields it sets from
+    /// every app's own choice.
+    pub fn commit(&mut self, app: &AppId, draft: AppearanceDraft) {
+        self.dismiss();
+        if draft.same_as_all_apps {
+            self.submit(PendingOp::FollowSuite(app.clone()));
+        }
+        let scope = match draft.target {
+            Target::ThisApp => Scope::App(app.clone()),
+            Target::AllApps => Scope::Suite,
+        };
+        self.submit(PendingOp::Update(scope, draft.change));
+    }
+
+    fn submit(&mut self, op: PendingOp) {
+        if matches!(&op, PendingOp::Update(_, change) if change.is_empty()) {
             return;
         }
         self.moved = true;
         if self.pending.is_none() && !self.hold {
-            self.send(scope, change);
+            self.send(op);
             return;
         }
         // Only into the last change: a suite change clears app fields, so changes of different scopes keep their order.
-        match self.queued.last_mut() {
-            Some((queued_scope, queued)) if *queued_scope == scope => *queued = std::mem::take(queued).then(change),
-            _ => self.queued.push((scope, change)),
+        match (self.queued.last_mut(), op) {
+            (Some(PendingOp::Update(queued_scope, queued)), PendingOp::Update(scope, change)) if *queued_scope == scope => {
+                *queued = std::mem::take(queued).then(change)
+            }
+            (_, op) => self.queued.push(op),
         }
     }
 
     fn send_next(&mut self) {
         if !self.queued.is_empty() {
-            let (scope, change) = self.queued.remove(0);
-            self.send(scope, change);
+            let op = self.queued.remove(0);
+            self.send(op);
         }
     }
 
-    fn send(&mut self, scope: Scope, change: SelectionChange) {
-        let base = self.snapshot.accepted.clone();
-        let id = self.watch.request(Op::Update { base, scope: scope.clone(), change: change.clone() });
-        self.pending = Some(Pending { id, scope, change });
+    fn send(&mut self, op: PendingOp) {
+        let request = match &op {
+            PendingOp::Update(scope, change) => Op::Update { base: self.snapshot.accepted.clone(), scope: scope.clone(), change: change.clone() },
+            PendingOp::FollowSuite(app) => Op::FollowSuite(app.clone()),
+        };
+        let id = self.watch.request(request);
+        self.pending = Some(Pending { id, op });
     }
 
     /// Shows the library theme `id` in the apps' theme menus and pages, or hides it ([`Op::ShowInApps`]). Returns the
     /// request id; the result is in a later snapshot's [`results`](Snapshot::results).
     pub fn show_in_apps(&mut self, id: ThemeId, shown: bool) -> u64 {
         self.watch.request(Op::ShowInApps { theme: id, shown })
+    }
+
+    /// Marks the library or built-in theme `id` as a favourite of every app, or unmarks it ([`Op::Favorite`]). Returns
+    /// the request id; the result is in a later snapshot's [`results`](Snapshot::results).
+    pub fn favorite(&mut self, id: ThemeId, on: bool) -> u64 {
+        self.watch.request(Op::Favorite(id, on))
     }
 
     /// Whether the suite's selection has been read: false from an open that couldn't read
@@ -300,11 +350,8 @@ impl SuiteClient {
 
     /// The accepted state with the change in flight and the queued ones applied, as the store will apply them.
     fn expected(&self) -> Accepted {
-        let pending = self.pending.iter().map(|p| (&p.scope, &p.change));
-        pending.chain(self.queued.iter().map(|(scope, change)| (scope, change))).fold(self.snapshot.accepted.clone(), |state, (scope, change)| {
-            // Base and disk alike: no conflict is possible.
-            merge_scoped(&state, &state, scope, change).unwrap_or(state)
-        })
+        let pending = self.pending.iter().map(|p| &p.op);
+        pending.chain(self.queued.iter()).fold(self.snapshot.accepted.clone(), |state, op| op.applied_to(state))
     }
 
     /// A built-in or a loaded library theme, for
@@ -335,8 +382,8 @@ impl SuiteClient {
     }
 
     fn is_requested(&self, id: &ThemeId) -> bool {
-        let picked = |c: &SelectionChange| c.picked().any(|p| p == id);
-        self.pending.as_ref().is_some_and(|p| picked(&p.change)) || self.queued.iter().any(|(_, change)| picked(change))
+        let picked = |op: &PendingOp| matches!(op, PendingOp::Update(_, change) if change.picked().any(|p| p == id));
+        self.pending.as_ref().is_some_and(|p| picked(&p.op)) || self.queued.iter().any(picked)
     }
 
     fn has_problem(&self, id: &ThemeId) -> bool {
@@ -369,24 +416,24 @@ impl SuiteClient {
         self.conflict.as_ref()
     }
 
-    /// The last change that failed, whose choice it was for, and the reason. Show it with "Retry". The reason is
+    /// The last change that failed and the reason. Show it with "Retry". The reason is
     /// [`StoreError::Lost`] when the change's result was gone before the client saw it and the
     /// suite's state doesn't show the change.
-    pub fn failure(&self) -> Option<&(Scope, SelectionChange, StoreError)> {
+    pub fn failure(&self) -> Option<&(PendingOp, StoreError)> {
         self.failure.as_ref()
     }
 
     /// Sends the change from the last conflict again, on the state the suite has now.
     pub fn apply_mine(&mut self) {
         if let Some((_, scope, mine)) = self.conflict.take() {
-            self.submit(scope, mine);
+            self.submit(PendingOp::Update(scope, mine));
         }
     }
 
     /// Sends the last failed change again.
     pub fn retry(&mut self) {
-        if let Some((scope, change, _)) = self.failure.take() {
-            self.submit(scope, change);
+        if let Some((op, _)) = self.failure.take() {
+            self.submit(op);
         }
     }
 
@@ -401,9 +448,17 @@ impl SuiteClient {
         &self.snapshot.problems
     }
 
-    /// What a page that only reads `scope`'s choice needs, owned so it can outlive the borrow of the client.
-    pub fn view(&self, scope: &Scope) -> SuiteView {
-        SuiteView { shown: self.shown(scope), snapshot: Arc::clone(&self.snapshot) }
+    /// What the Appearance group of `app` needs, owned so it can outlive the borrow of the client: the suite's choice,
+    /// the app's own entry and what the app shows, each with the changes on their way applied.
+    pub fn app_view(&self, app: &AppId) -> SuiteView {
+        let scope = Scope::App(app.clone());
+        SuiteView {
+            app: app.clone(),
+            suite: self.shown(&Scope::Suite),
+            own: self.expected().entry(&scope),
+            shown: self.shown(&scope),
+            snapshot: Arc::clone(&self.snapshot),
+        }
     }
 
     /// The latest snapshot of the suite folder.
@@ -430,11 +485,16 @@ impl SuiteClient {
 #[cfg(test)]
 pub(crate) mod tests;
 
-/// One scope's choice as a reading page sees it: [`SuiteClient::shown`] and the latest snapshot, as of
-/// [`SuiteClient::view`].
+/// One app's choice as the Appearance group sees it: [`SuiteClient::app_view`], from the latest snapshot.
 #[derive(Clone)]
 pub struct SuiteView {
-    /// The choice to show: the suite's, or an app's own over it.
+    /// The app.
+    pub app: AppId,
+    /// The suite's choice, which every app follows where its own entry leaves a field unset.
+    pub suite: SuiteChoice,
+    /// The fields the app's own entry holds, changes on their way included; empty when the app follows the suite.
+    pub own: SuiteChoice,
+    /// The choice the app shows: its own over the suite's.
     pub shown: SuiteChoice,
     /// The suite folder's library of themes.
     pub snapshot: Arc<Snapshot>,
