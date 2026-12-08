@@ -9,10 +9,23 @@ use super::frame_step;
 use super::navigate::{PanRest, TouchpadGlide, WheelNavigation};
 use crate::runtime::frame;
 use crate::runtime::memory::{global, with_session};
+use crate::runtime::motion::{MotionSpec, spec};
 use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, ZoomScheme};
 use egui::{Context, Id, Pos2, Rect, Vec2};
+
+/// One ease a tool asked for ([`ToolContext::ease_view`](super::ToolContext::ease_view)): no other ease on the same
+/// canvas has the same token, so the tool tells its own ease from one that replaced it toward the same view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EaseToken(u64);
+
+impl EaseToken {
+    /// The token of the canvas's ease number `n`: the tool host counts the eases its tools asked for.
+    pub(crate) fn numbered(n: u64) -> Self {
+        EaseToken(n)
+    }
+}
 
 /// How far the app's view may differ from the zoom anchor, in document units, before the anchor is dropped.
 const ANCHOR_TOLERANCE: f64 = 0.01;
@@ -20,7 +33,7 @@ const ANCHOR_TOLERANCE: f64 = 0.01;
 /// A zoom easing from the view drawn last pass to the app's new view.
 ///
 /// The canvas calls [`begin`](Self::begin) when a zoom starts, feeds [`target`](Self::target) to
-/// `Animate::anim("zoom", target, spec::MOVE)` every pass and passes the answer to [`shown`](Self::shown), which
+/// `Animate::anim("zoom", target, self.spec())` every pass and passes the answer to [`shown`](Self::shown), which
 /// returns the view to draw. A new zoom while one runs starts from the view in between.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ZoomAnimation {
@@ -40,6 +53,10 @@ struct Run {
     goal: Option<(f64, Point)>,
     /// The view drawn last pass: where an ease restarts from.
     shown: CanvasView,
+    /// The token of the tool's ease this is, if a tool asked for it.
+    token: Option<EaseToken>,
+    /// A zoom step (a Zoom tool click, Zoom In, Zoom Out, 100%): it runs on [`spec::ZOOM_STEP`], not [`spec::MOVE`].
+    step: bool,
 }
 
 impl ZoomAnimation {
@@ -54,7 +71,7 @@ impl ZoomAnimation {
     pub fn begin(&mut self, from: &CanvasView, anchor: Option<(Point, Pos2)>, progress: f32) {
         let from = self.run.map_or(*from, |run| run.shown);
         self.generation = self.generation.wrapping_add(1);
-        self.run = Some(Run { from, anchor, base: progress, goal: None, shown: from });
+        self.run = Some(Run { from, anchor, base: progress, goal: None, shown: from, token: None, step: false });
     }
 
     /// The view to draw this pass for the app's `target`, at the owner's `progress`. A target the anchor no longer
@@ -103,6 +120,30 @@ impl ZoomAnimation {
         }
     }
 
+    /// Names the ease just begun with a tool's `token`.
+    pub(crate) fn own(&mut self, token: Option<EaseToken>) {
+        if let Some(run) = self.run.as_mut() {
+            run.token = token;
+        }
+    }
+
+    /// Marks the ease just begun as a zoom step, which speeds up and stops at its zoom, or as another ease.
+    pub(crate) fn as_step(&mut self, step: bool) {
+        if let Some(run) = self.run.as_mut() {
+            run.step = step;
+        }
+    }
+
+    /// The motion the owner's progress runs on: [`spec::ZOOM_STEP`] while a zoom step eases, else [`spec::MOVE`].
+    pub fn spec(&self) -> MotionSpec {
+        if self.run.is_some_and(|run| run.step) { spec::ZOOM_STEP } else { spec::MOVE }
+    }
+
+    /// While a tool's ease runs, its token.
+    pub(crate) fn token(&self) -> Option<EaseToken> {
+        self.run.and_then(|run| run.token)
+    }
+
     /// Whether a zoom is easing.
     pub fn running(&self) -> bool {
         self.run.is_some()
@@ -122,8 +163,9 @@ impl ZoomAnimation {
 /// What a view change asks of a canvas's zoom ease, from outside the canvas's own pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Steer {
-    /// Ease from `from` (the view drawn when the change was asked for) to the canvas's next view, keeping the anchor.
-    Ease { from: CanvasView, anchor: Option<(Point, Pos2)> },
+    /// Ease from `from` (the view drawn when the change was asked for) to the canvas's next view, keeping the anchor;
+    /// a zoom `step` speeds up and stops at its zoom.
+    Ease { from: CanvasView, anchor: Option<(Point, Pos2)>, token: Option<EaseToken>, step: bool },
     /// The view jumped (a tool's pan): the ease stops at the next view.
     Stop,
 }
@@ -349,27 +391,32 @@ impl HoldZoom {
 }
 
 /// A Zoom tool drag. With Scrubby Zoom on (Photoshop's default) the drag zooms continuously, right in and left out,
-/// [`DOUBLING`](Self::DOUBLING) points per doubling past a slower [`SLOW_START`](Self::SLOW_START), about the press
-/// point; at a zoom limit it counts on from the limit, and [`snap`](Self::snap) puts it on the nearest rung. Off, it
-/// draws a rectangle, which Space moves as a marquee ([`shift`](Self::shift)), and the release zooms to fit it (Alt:
-/// out, so the view steps one rung out about the press point). Whether a press is a drag or a click is the host's call (`drag` reached the tool or not), not the drag's.
+/// [`DOUBLING`](Self::DOUBLING) points per doubling, about the press point. The scrub starts at the first move
+/// [`START`](Self::START) points from the press on either axis; that move zooms nothing and later moves count from its
+/// horizontal offset. At a zoom limit it counts on from the limit, and [`snap`](Self::snap) puts it on the nearest
+/// rung. Off, it draws a rectangle, which Space moves as a marquee ([`shift`](Self::shift)), and the release zooms to
+/// fit it (Alt: out, so the view steps one rung out about the press point). Whether a press is a drag or a click is the
+/// host's call (`drag` reached the tool or not) and, for a scrub, [`starts`](Self::starts).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ZoomDrag {
     anchor: Pos2,
     doc: Point,
     zoom0: f64,
+    /// The horizontal offset of the move that started the scrub; `None` until a move reaches [`START`](Self::START).
+    scrub_start: Option<f32>,
     scrub_limit: Option<(f32, f64)>,
     left_first_scrub_limit: bool,
     corner: Option<Pos2>,
+    fill: bool,
 }
 
 impl ZoomDrag {
     /// Horizontal drag in screen points that doubles (or halves) the zoom.
     pub const DOUBLING: f32 = 50.0;
 
-    /// The first stretch of a scrub from the press, in screen points, which zooms at half the rate: a short drag zooms
-    /// a little, and a long one lags the plain rate by half this stretch.
-    pub const SLOW_START: f32 = 24.0;
+    /// How far from the press, in screen points on either axis, a move must reach to start a scrub. Moves short of it
+    /// leave the zoom, so the press is still a click or a press-and-hold zoom.
+    pub const START: f32 = 12.0;
 
     /// A drag pressed at `screen` on `view`. `scrubby` is the Zoom tool's Scrubby Zoom option.
     pub fn begin(view: &CanvasView, screen: Pos2, scrubby: bool, pixels_per_point: f32) -> Self {
@@ -377,9 +424,11 @@ impl ZoomDrag {
             anchor: screen,
             doc: view.to_doc(screen),
             zoom0: zoom::device(view, pixels_per_point),
+            scrub_start: None,
             scrub_limit: None,
             left_first_scrub_limit: false,
             corner: (!scrubby).then_some(screen),
+            fill: false,
         }
     }
 
@@ -389,10 +438,18 @@ impl ZoomDrag {
         match self.corner.as_mut() {
             Some(corner) => *corner = pointer,
             None => {
-                // From the press the scrub starts slow; from a limit it counts on at the plain rate.
+                if !self.starts(pointer) {
+                    return;
+                }
+                // The move that starts the scrub zooms nothing, also from a zoom outside the document's range.
+                let Some(start) = self.scrub_start else {
+                    self.scrub_start = Some(pointer.x - self.anchor.x);
+                    return;
+                };
+                // From the start the scrub counts the offset past it; from a limit it counts on from the limit.
                 let next = match self.scrub_limit {
                     Some((origin_x, limit)) => scheme.clamp(limit * Self::doublings(pointer.x - origin_x).exp2(), size),
-                    None => Self::scrub_zoom(self.zoom0, pointer.x - self.anchor.x, size, scheme),
+                    None => Self::scrub_zoom(self.zoom0, pointer.x - self.anchor.x - start, size, scheme),
                 };
                 if !self.left_first_scrub_limit && pointer.x.is_finite() {
                     match self.scrub_limit {
@@ -421,8 +478,15 @@ impl ZoomDrag {
         }
     }
 
-    /// The button came up: a rectangle zooms `view` to fit it, or with `out` steps the zoom out about the press point;
-    /// a scrub has nothing left to do. A rectangle narrower or shorter than `least` points is too small to zoom to:
+    /// Whether the release fills the view with the rectangle instead of fitting it (Shift held at the release): its
+    /// shorter side, not its longer one, meets the view's edges and the rest of it is cut off. Only a rectangle that lies
+    /// on the document fills; one that runs onto the pasteboard still fits, and `out` at the release wins.
+    pub fn fill(&mut self, fill: bool) {
+        self.fill = fill;
+    }
+
+    /// The button came up: a rectangle zooms `view` to fit it (or to fill the view, see [`fill`](Self::fill)), or with
+    /// `out` steps the zoom out about the press point; a scrub has nothing left to do. A rectangle narrower or shorter than `least` points is too small to zoom to:
     /// the view stays.
     pub fn release(self, view: &mut CanvasView, out: bool, size: Size, pixels_per_point: f32, least: f32, scheme: &ZoomScheme) {
         let Some(corner) = self.corner else { return };
@@ -436,8 +500,13 @@ impl ZoomDrag {
             zoom::anchor(view, self.anchor, self.doc, next, pixels_per_point);
             return;
         }
+        let on_document = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].into_iter().all(|at| {
+            let at = view.to_doc(at);
+            (0.0..=size.width).contains(&at.x) && (0.0..=size.height).contains(&at.y)
+        });
         // The ratio of two screen lengths scales the zoom in any unit.
-        let k = f64::from((view.rect.width() / rect.width()).min(view.rect.height() / rect.height()));
+        let (across, down) = (view.rect.width() / rect.width(), view.rect.height() / rect.height());
+        let k = f64::from(if self.fill && on_document { across.max(down) } else { across.min(down) });
         let next = scheme.clamp(current * k, size);
         let target = view.to_doc(rect.center());
         let middle = view.rect.center();
@@ -467,16 +536,25 @@ impl ZoomDrag {
         }
     }
 
+    /// Whether the pointer at `pointer` has made this a drag: a rectangle at any move the host passes on, a scrub once a
+    /// move has reached [`START`](Self::START) points from the press on either axis (the larger of the two offsets).
+    pub fn starts(&self, pointer: Pos2) -> bool {
+        if self.corner.is_some() || self.scrub_start.is_some() {
+            return true;
+        }
+        let offset = (pointer - self.anchor).abs();
+        offset.is_finite() && offset.x.max(offset.y) >= Self::START
+    }
+
     /// The zoom rectangle on screen while it is drawn (Scrubby Zoom off).
     pub fn rect(&self) -> Option<Rect> {
         self.corner.map(|corner| Rect::from_two_pos(self.anchor, corner))
     }
 
-    /// The scrubby zoom for a horizontal drag of `dx` points from a press at `zoom0`, within the document's range: the
-    /// first [`SLOW_START`](Self::SLOW_START) points at half the rate, then one doubling per [`DOUBLING`](Self::DOUBLING).
+    /// The scrubby zoom for a horizontal drag of `dx` points past the scrub's start from a press at `zoom0`, within the
+    /// document's range: one doubling per [`DOUBLING`](Self::DOUBLING).
     pub fn scrub_zoom(zoom0: f64, dx: f32, size: Size, scheme: &ZoomScheme) -> f64 {
-        let slow = dx.abs().min(Self::SLOW_START) / 2.0;
-        scheme.clamp(zoom0 * Self::doublings(dx - slow.copysign(dx)).exp2(), size)
+        scheme.clamp(zoom0 * Self::doublings(dx).exp2(), size)
     }
 
     /// The doublings in `dx` points at the plain rate. 40 doublings already span far more than the zoom range; the bound

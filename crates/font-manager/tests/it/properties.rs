@@ -874,6 +874,26 @@ fn closed_field_preserves_multiple_steps_while_properties_load() {
     assert_eq!(family.borrow().as_str(), "Poster", "both queued arrows advance the filtered order");
 }
 
+/// The queue of closed-field steps that wait on outline reads holds a bounded number of them: far more arrows than the
+/// cap reach less far than the arrows entered, and the field neither runs to the last family nor stays put.
+#[trial]
+fn closed_field_queue_of_steps_waiting_on_reads_is_capped() {
+    let names: Vec<&'static str> = std::iter::once("Book").chain((0..99).map(|at| &*Box::leak(format!("Fam{at:03}").into_boxed_str()))).collect();
+    let (mut fx, family, jobs) = closed_property_field_from(&names);
+    for _ in 0..200 {
+        fx.key(Key::ArrowDown, Modifiers::NONE);
+    }
+    assert_eq!(family.borrow().as_str(), "Book", "the arrows wait for the outline reads");
+    // Each pass submits at most 64 reads, so the families' reads finish over two passes.
+    while jobs.run_all() > 0 {
+        fx.settle();
+    }
+    fx.settle();
+    let at = names.iter().position(|name| *name == family.borrow().as_str()).expect("a listed family");
+    assert!(at > 0, "the queued arrows replay");
+    assert!(at < names.len() - 1, "the queue held fewer arrows than were entered, so the field stops short of the last family");
+}
+
 #[trial]
 fn closed_field_discards_pending_steps_after_focus_leaves() {
     let (mut fx, family, jobs) = closed_property_field();

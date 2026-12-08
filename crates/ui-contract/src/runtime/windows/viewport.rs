@@ -3,13 +3,13 @@
 use super::host::monitors;
 use super::native::{WindowAction, act, keep_borderless, route_hit_test};
 use super::placement::{record_placement, saved_placement};
-use super::shell::{app_id, base_shell, os_of, refresh};
+use super::shell::{app_id, base_shell, os_of, refresh, shell_of};
 use super::spec::{WindowLevel, WindowSpec, frame_of_spec};
 use super::{Record, refuse_close_under_modal, shared};
 use crate::runtime::egui::viewports;
 use crate::runtime::frame::PerViewport;
 use craft_behavior::placement::{Defaults, place};
-use craft_host::target::{Os, WindowChrome, WindowKind};
+use craft_host::target::{Backend, Os, WindowChrome, WindowKind};
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2, ViewportId};
 
 /// What a viewport mount asks for.
@@ -181,6 +181,13 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         });
         return;
     }
+    // A palette hidden again before its focus came back gives none back: the focus would restore the minimized main
+    // window.
+    if hidden {
+        PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = None);
+    } else {
+        hand_focus_back(ctx, viewport);
+    }
     // The window's pass read where it is now: a palette moved onto a popup or off it is decided again in the next frame.
     if yields_to_root_layers(ctx, viewport) != yields {
         ctx.request_repaint();
@@ -193,9 +200,100 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         (first || changed, changed)
     });
     if hidden && changed {
+        PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = None);
         viewports::set_visible(ctx, viewport, false);
     } else if !hidden && reveal {
+        if changed {
+            // The OS activates a window it shows again: the window that had the focus gets it back.
+            let focused = viewports::reported(ctx).into_iter().find(|(id, facts)| *id != viewport && facts.focus_reported).map(|(id, _)| id);
+            // A windowless root's focus goes to the document window that has it now, not to the one focused last when
+            // the palette takes it.
+            let to = crate::runtime::egui::root::target(ctx, focused.unwrap_or(owner));
+            let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
+            PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = Some((to, due)));
+        }
         viewports::set_visible(ctx, viewport, true);
+    }
+}
+
+/// Gives the focus back to the window that had it when the app's state showed `viewport` again, once `viewport`
+/// reports the focus within [`super::FOCUS_HANDOFF_WAIT`] of being shown. A third window that reports the focus first
+/// ends the wait.
+fn hand_focus_back(ctx: &Context, viewport: ViewportId) {
+    if PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back.is_none()) {
+        return;
+    }
+    let now = crate::runtime::egui::pass::now(ctx);
+    // A child window's own pass reads its facts before the root's listing of it catches up: its recorded facts win.
+    let reported: Vec<(ViewportId, viewports::Facts)> = viewports::reported(ctx)
+        .into_iter()
+        .map(|(id, listed)| {
+            let own = if id == ViewportId::ROOT { None } else { PerViewport::<Record>::with(ctx, id, |record| record.facts) };
+            (id, own.unwrap_or(listed))
+        })
+        .collect();
+    let back = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let (to, due) = record.focus_back?;
+        let elsewhere = reported.iter().any(|(id, facts)| *id != viewport && *id != to && facts.focus_reported);
+        if now > due || elsewhere {
+            record.focus_back = None;
+            return None;
+        }
+        let focused = record.facts.is_some_and(|facts| facts.focus_reported);
+        focused.then(|| {
+            record.focus_back = None;
+            to
+        })
+    });
+    // A window that closed gets no focus.
+    let Some((to, facts)) = back.and_then(|to| reported.iter().find(|(id, _)| *id == to).copied()) else { return };
+    // A child window whose own pass has not run in this frame may have been minimized since: it takes the focus back in
+    // its own pass, which reads it now.
+    let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
+    if to != ViewportId::ROOT && PerViewport::<Record>::with(ctx, to, |record| record.facts_frame) != Some(frame) {
+        let due = now + super::FOCUS_HANDOFF_WAIT;
+        shared(ctx, |shared| {
+            shared.focus_return_pending.retain(|(window, _, _)| *window != to);
+            shared.focus_return_pending.push((to, viewport, due));
+        });
+        crate::runtime::egui::repaint::request_of(ctx, to);
+        return;
+    }
+    return_focus(ctx, to, viewport, &facts);
+}
+
+/// The pass of `viewport` runs with its current `facts`: a focus return decided before it ran ([`hand_focus_back`])
+/// gives it the focus now.
+pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
+    let now = crate::runtime::egui::pass::now(ctx);
+    let pending = shared(ctx, |shared| {
+        let at = shared.focus_return_pending.iter().position(|(to, _, _)| *to == viewport)?;
+        Some(shared.focus_return_pending.remove(at))
+    });
+    if let Some((_, from, _)) = pending.filter(|(_, _, due)| now <= *due) {
+        return_focus(ctx, viewport, from, facts);
+    }
+}
+
+/// Gives the focus back to `to`, whose current facts are `facts`, from the palette `from`.
+fn return_focus(ctx: &Context, to: ViewportId, from: ViewportId, facts: &viewports::Facts) {
+    // A window minimized again gets no focus: the focus would restore it.
+    if facts.minimized {
+        return;
+    }
+    // A Wayland window asks for the user's attention instead of taking the focus: the focus is not given back there.
+    if shell_of(ctx, to).backend == Backend::Wayland {
+        return;
+    }
+    let now = crate::runtime::egui::pass::now(ctx);
+    let viewport = from;
+    if act(ctx, to, WindowAction::Focus) {
+        // Until `to` reports the focus, no window may have it, and the app is not away: its palettes keep their level.
+        let due = now + super::FOCUS_HANDOFF_WAIT;
+        shared(ctx, |shared| {
+            shared.focus_returning.retain(|(window, _, _)| *window != to);
+            shared.focus_returning.push((to, viewport, due));
+        });
     }
 }
 
