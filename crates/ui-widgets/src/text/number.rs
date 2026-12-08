@@ -1083,7 +1083,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let text = placed.text;
         // The look's alignment, face and role were set by `settle`.
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
-        self.options.refuse_keys = self.whole_percent_typing;
+        self.options.refuse_keys = self.whole_percent_typing || self.whole_only;
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));

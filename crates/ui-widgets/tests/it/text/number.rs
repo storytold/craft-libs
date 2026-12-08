@@ -295,6 +295,12 @@ fn a_truncating_field_cuts_a_typed_value_toward_zero_and_keeps_one_at_the_precis
 /// A whole-only field over 1 to 100 under `host`'s locale, with `text` typed over 50 and committed with Tab: the value
 /// kept and the range alert the commit reported.
 fn whole_typed(host: Option<Arc<Host>>, text: &str) -> (Option<f64>, Option<craft_ui::text::RangeAlert>) {
+    whole_entered(host, text, true, true)
+}
+
+/// [`whole_typed`] with the text arriving as keystrokes (`paste` false) or as a paste, into a whole-only field or a
+/// plain one over the same range.
+fn whole_entered(host: Option<Arc<Host>>, text: &str, paste: bool, whole: bool) -> (Option<f64>, Option<craft_ui::text::RangeAlert>) {
     let mut frames = Frames::new();
     if let Some(host) = host {
         frames.host(host);
@@ -304,7 +310,7 @@ fn whole_typed(host: Option<Arc<Host>>, text: &str) -> (Option<f64>, Option<craf
     let at = Cell::new(Pos2::ZERO);
     let mut show = |ui: &mut Ui| {
         let mut guard = value.borrow_mut();
-        let out = NumberField::new("Opacity", Bind::bound(&mut *guard)).id_salt("opacity").range(1.0..=100.0).whole_only(true).show(ui);
+        let out = NumberField::new("Opacity", Bind::bound(&mut *guard)).id_salt("opacity").range(1.0..=100.0).whole_only(whole).show(ui);
         at.set(out.response.rect.center());
         if out.out_of_range.is_some() {
             *alert.borrow_mut() = out.out_of_range.clone();
@@ -315,7 +321,7 @@ fn whole_typed(host: Option<Arc<Host>>, text: &str) -> (Option<f64>, Option<craf
     frames.idle(3, &mut show);
     click(&mut frames, at.get(), &mut show);
     frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
-    frames.frame(vec![Event::Text(text.into())], &mut show);
+    frames.frame(vec![if paste { Event::Paste(text.into()) } else { Event::Text(text.into()) }], &mut show);
     frames.idle(1, &mut show);
     frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
     frames.idle(3, &mut show);
@@ -371,6 +377,20 @@ fn a_whole_only_field_rounds_a_typed_fraction_and_reports_it() {
         assert!(alert.is_some(), "{text} is reported");
     }
     assert_eq!(whole_typed(Some(region_host("en")), "42"), (Some(42.0), None), "a whole number in range reports nothing");
+}
+
+/// A whole-only field ignores a typed decimal separator, "." or ",", as it ignores a typed letter: "5.5" typed is 55,
+/// with nothing to report. A pasted "33,6" still reads whole and rounds to 34 with the alert, and a field that takes
+/// fractions keeps the separator it is typed.
+#[trial]
+fn a_whole_only_field_ignores_a_typed_decimal_separator() {
+    for (tag, text, kept) in [("en", "5.5", 55.0), ("de", "5,5", 55.0), ("de", "5.5", 55.0), ("en", "5,5", 55.0), ("en", "7.", 7.0)] {
+        assert_eq!(whole_entered(Some(region_host(tag)), text, false, true), (Some(kept), None), "{text} typed under {tag}");
+    }
+    let (value, alert) = whole_entered(Some(region_host("de")), "33,6", true, true);
+    assert_eq!(value, Some(34.0), "a pasted fraction rounds");
+    assert!(alert.is_some_and(|alert| alert.whole && alert.kept == 34.0), "and is reported");
+    assert_eq!(whole_entered(Some(region_host("en")), "5.5", false, false).0, Some(5.5), "a fractional field takes the point");
 }
 
 /// A field over 0 to 100 with a popup slider.

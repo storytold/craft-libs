@@ -325,8 +325,10 @@ impl<V: NumberValue> Codec for Ruled<V> {
         self.inner.filter(c) || (!self.names.is_empty() && c.is_alphabetic())
     }
 
+    /// A whole-only field takes no typed decimal separator, "." or "," (or the Arabic one), whichever the locale writes;
+    /// a pasted fraction keeps its separator and rounds on commit.
     fn key_rule(&self, c: char) -> bool {
-        self.inner.key_rule(c)
+        !(self.whole_only && matches!(c, '.' | ',' | '\u{66b}')) && self.inner.key_rule(c)
     }
 
     fn normalise(&self, text: &str, v: &V) -> String {

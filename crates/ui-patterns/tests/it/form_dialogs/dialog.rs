@@ -1612,7 +1612,8 @@ fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
     let typed_enter = |fixture: &mut Fixture, text: &str| {
         let field = fixture.by_label("Opacity").expect("the opacity row has a field");
         fixture.click(&field).settle();
-        fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+        // Pasted: a typed "." never reaches a whole-only field, a pasted fraction reaches the commit.
+        fixture.key(Key::A, Modifiers::COMMAND).frame(vec![egui::Event::Paste(text.into())]);
         fixture.key(Key::Enter, Modifiers::NONE).settle();
     };
     let opacity_of = |answered: &Answered| answered.borrow().as_ref().and_then(|fields| fields.number("opacity"));
