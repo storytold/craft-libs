@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use craft_font_catalog::{Catalog, FaceData, FaceInfo, LocalizedName, Outlines, is_private_family};
+use craft_font_catalog::{Catalog, FaceData, FaceInfo, LocalizedName, Outlines};
 use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
 use craft_host::target::Runtime;
@@ -252,7 +252,11 @@ impl FamilyInfos {
         }
         let families = groups
             .into_iter()
-            .filter_map(|(family, faces)| {
+            .filter_map(|(family, mut faces)| {
+                // A family with listed faces shows only those; a hidden family (a document's) keeps all of its faces.
+                if faces.iter().any(|f| !f.is_hidden()) {
+                    faces.retain(|f| !f.is_hidden());
+                }
                 let regular = regular_face(&faces)?.clone();
                 let localized = faces.iter().flat_map(|f| f.localized_families.iter().cloned()).collect();
                 let format = if faces.iter().any(|f| f.variable) {
@@ -296,9 +300,8 @@ impl FamilyInfos {
         }
         let matcher = Matcher::new(language.folder, listing.query);
         let mut ranked: Vec<(Rank, FamilyRow)> = catalog
-            .families()
+            .listed_families()
             .iter()
-            .filter(|family| !is_private_family(family))
             .filter_map(|family| {
                 let info = self.families.get(family)?;
                 let shown = shown_name(info, family, listing.language, english);
