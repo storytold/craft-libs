@@ -88,25 +88,37 @@ Interlaced streams (`tests/it/h264_encode/interlaced.rs`, and unit tests that al
 to field macroblocks) are equally bit-identical to the reconstruction in ffmpeg and in craft-video's decoder: field
 pairs, MBAFF frames and the default mix of both, the top or the bottom field first, 352x288 to 1920x1080 and
 1440x1080, 25 and 29.97 frames a second, one to four slices, B references, intra-only; ffprobe reports the field order
-of the stream and of every frame, and the SPS signals MBAFF (or not) as configured. 1080i and 1440x1080i MBAFF streams of
-camera footage (every preset, Main, High, High 10 and Baseline, one to seven slices, intra-only, two-pass VBR) also
-decode bit-identically in NVIDIA's hardware decoder (CUDA and D3D11VA).
+of the stream and of every frame, and the SPS signals MBAFF (or not) as configured. 1080i, 576i and 1440x1080i
+streams made from ffmpeg's synthetic sources (each preset, Main, High and Baseline, one, four and seven slices,
+intra-only, two-pass VBR, CRF and QP) also decode bit-identically in NVIDIA's hardware decoder (CUDA and D3D11VA).
 
-Luma PSNR of the default interlaced coding against picture-adaptive coding alone (the encoder before MBAFF), on 1080i
-woven from 1080p50 clips (100 frames at 25 frames a second, two-pass VBR, three B-frames):
+Luma PSNR of picture-adaptive coding alone (the encoder before MBAFF) / the default / MBAFF frames for every frame
+(`MacroblockAdaptive`), on 1080i at 25 frames a second woven from ffmpeg's 50p synthetic sources (50 frames, High,
+Balanced, two-pass VBR, three B-frames, four slices):
 
-| Footage | 8 Mbit/s | 25 Mbit/s |
+| Source | 8 Mbit/s | 25 Mbit/s |
 |---|---|---|
-| fast motion over the whole picture (park_joy, crowd_run): field pairs either way | 0.00 / 0.00 dB | 0.00 / 0.00 dB |
-| birds taking off over water (ducks_take_off), top / bottom field first | +0.07 / +0.07 | +0.06 / +0.07 |
-| slow pans (in_to_tree, old_town_cross) | +0.04 / +0.07 | +0.02 / +0.05 |
-| a still picture with a moving inset | +0.37 | +0.57 |
-| fast and still footage in turn | 0.00 | +0.01 |
-| progressive footage flagged as interlaced (old_town_cross, park_joy) | 0.00 / +0.03 | +0.01 / +0.02 |
+| a zoom into the Mandelbrot set (fast motion over the whole picture), top field first | 32.24 / 32.22 / 31.36 dB | 43.85 / 43.85 / 43.02 dB |
+| the same, bottom field first | 32.20 / 32.22 / 31.36 | 43.82 / 43.82 / 43.01 |
+| `testsrc2` (moving parts over a still pattern), top field first | 46.96 / 48.00 / 47.99 | 66.28 / 68.28 / 68.28 |
+| the same, bottom field first | 46.80 / 47.99 / 47.97 | 66.14 / 68.32 / 68.32 |
+| a still picture with a moving inset | 47.89 / 48.84 / 48.83 | 62.98 / 64.15 / 64.16 |
+| a slow pan over a still picture (4 samples right and 2 down a frame) | 44.66 / 48.66 / 48.69 | 57.56 / 64.92 / 64.93 |
+| the zoom, progressive `testsrc2` and the inset in turn | 39.92 / 40.26 / 39.55 | 52.15 / 52.57 / 52.36 |
+| progressive `testsrc2` flagged as interlaced | 48.91 / 49.25 / 49.25 | 69.53 / 69.53 / 69.53 |
 
-MBAFF frames for every frame (`MacroblockAdaptive`) measure 0.3 to 0.6 dB lower on the fast motion, where a field
-pair's second field predicts from the first, and the same elsewhere. A frame coded as an MBAFF frame takes 1.4 to 2
-times as long as one coded the other way (each pair is coded twice); field pairs take what they took.
+Picture-adaptive coding codes the zoom and the pan as field pairs, `testsrc2` and the progressive source as frame
+pictures and the inset as a mix of both; the default keeps the zoom in field pairs, codes the others as MBAFF frames
+and switches between the two in the clip that alternates. Every stream lands within 3.5 % of its rate except the
+progressive source at 25 Mbit/s (24.4 Mbit/s as frame pictures, 23.8 Mbit/s as MBAFF frames, for the same PSNR).
+MBAFF frames for every frame measure 0.8 to 0.9 dB lower on the zoom, where a field pair's second field predicts
+from the first, and 0.2 to 0.7 dB lower on the alternating clip; elsewhere they are within 0.03 dB of the default.
+
+Encoding time (CRF 23, one pass, Balanced, three B-frames, four slices, the fastest of three runs of 50 frames of
+1080i): on the clips the default codes as MBAFF frames it takes 1.40 to 1.65 times as long as picture-adaptive
+coding on one thread and 1.29 to 1.76 times on eight (each pair is coded both ways), on the alternating clip 1.29 and
+1.36 times, and on the zoom, which stays in field pairs, the same. MBAFF frames for every frame take 1.83 (one
+thread) and 2.03 times (eight threads) as long on the zoom.
 
 The oracle leaves ffmpeg's error concealment on. With `-ec 0`, ffmpeg 7.1 and 8.1 print `corrupt decoded frame`
 for every picture that has more than one slice, libx264's multi-slice streams included, while the decoded pixels
@@ -125,7 +137,7 @@ Results on the synthetic content (moving gradient, grain noise, text-like edges,
 
 - Single reference frame per list in frames (two fields per list in field pairs and in the field macroblocks of
   MBAFF frames); no weighted prediction; in MBAFF frames no temporal direct (spatial only, as everywhere) and the
-  pair structure is found by coding both (1.4 to 2 times the time of a frame picture); no 4:2:2/4:4:4,
+  pair structure is found by coding both (1.3 to 2 times the time of a frame picture or a field pair); no 4:2:2/4:4:4,
   no bit depths above 10, no lossless (transform bypass), no custom scaling matrices, no sub-8x8 partitions, no
   B_8x8 (#1221 plans High 4:2:2, High 4:4:4 Predictive and lossless).
 - CAVLC is used only for Baseline (High/Main always use CABAC); 8x8 transform and MBAFF are therefore CABAC-only.
