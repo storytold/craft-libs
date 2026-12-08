@@ -171,7 +171,7 @@ Grouped by gallery level, then shape, then name.
 | `AboutDialog` | Pattern | `craft_ui_patterns::patterns::form_dialogs::about` | Help > About: tabs About, Contributors and Models over the app's [`AboutInfo`] and [`Credits`], with an OK button |
 | `Alert` | Pattern | `craft_ui_panels::dialog::alert` | A modal notice with one OK button: a prompt whose only answer is OK, which OK, Enter, Escape and the close action all give |
 | `AlignBar` | Pattern | `craft_ui_widgets::bars::align` | The two sections of four align and distribute buttons, then the menu button, shown as children of a `Bar` |
-| `AppearanceGroup` | Pattern | `craft_ui_patterns::patterns::preferences::appearance::group` | The Appearance group every app's Preferences shows over the suite's shared selection: Apply to, Mode, the theme list, Size, UI Font Size, Contrast, Motion |
+| `AppearanceGroup` | Pattern | `craft_ui_patterns::patterns::preferences::appearance::group` | The Appearance group of every app's Preferences over the suite's shared selection: the same rows in every app, with no options |
 | `BarHome` | Pattern | `craft_ui_widgets::bars::lead` | The Home button at the start of an options bar: a toggle with the home icon at the standard control size, as tall as a bar's tool icons, then a rule |
 | `BarTool` | Pattern | `craft_ui_widgets::bars::lead` | The active tool's icon at the start of an options bar, after Home: the icon, the dropdown arrow that tells it has a menu, then a rule |
 | `CanvasSize` | Pattern | `craft_ui_patterns::patterns::form_dialogs::sizing::canvas` | Canvas Size: the current size, the new width and height with a unit each (no chain: the sides are independent), the Relative box, the 3 by 3 anchor and the colour that fills a larger canvas |
