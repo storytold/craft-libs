@@ -84,6 +84,8 @@ impl View {
 pub(crate) struct Anchor {
     pub(crate) child: Id,
     pub(crate) at: Vec2,
+    /// Named as the first child at or after the view's start ([`follow`]), not as a row a zoom or a reveal holds.
+    pub(crate) edge: bool,
 }
 
 /// Where the children of a scroll area started in the real run that laid its content out, from the view's start.
@@ -935,6 +937,21 @@ pub(crate) fn kept_output(ctx: &Context, id: Id) -> Option<Output> {
     with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.settled.as_ref()?.output.clone()))
 }
 
+/// The bindings the last real run of the memoized view `id` read, and whether it read a framework input, for a
+/// replay that layout memory records in place of the run.
+pub(crate) fn kept_reads(ctx: &Context, id: Id) -> Option<(Vec<BindKey>, bool)> {
+    with(ctx, |store, _, _| {
+        let facts = &store.entries.get(&id)?.settled.as_ref()?.record.facts;
+        let sensed = Input::ALL.into_iter().any(|input| facts.inputs.contains(input) && layout_memory::senses(input));
+        Some((facts.reads.iter().copied().collect(), sensed))
+    })
+}
+
+/// The values edited in the running frame (`note_edit`).
+pub(crate) fn edited_in_frame(ctx: &Context) -> Vec<BindKey> {
+    with(ctx, |store, _, frame| store.changes.edited_in(frame).map(|edited| edited.into_keys().collect()).unwrap_or_default())
+}
+
 /// The serial of the last edit (`note_edit`): a run notes it when it starts.
 pub(crate) fn edits(ctx: &Context) -> u64 {
     with(ctx, |store, _, _| store.changes.serial)
@@ -1119,7 +1136,12 @@ pub(crate) fn follow(
     if let Some(named) = anchor.as_mut() {
         named.at -= moved;
         let shows = |at: f32, extent: f32, view: f32| at < view && at + extent.max(0.0) >= 0.0;
+        // A view at its start whose anchor only names its first child stays at its start: content that arrives before
+        // that child shows, as in a view never scrolled (a list at its top shows a row inserted above its first one, as
+        // `ScrollAnchor::Start` says). A row a zoom or a reveal holds keeps its place at any offset.
+        let holds_start = named.edge && (!axes.0 || back.x <= ANCHOR_SLACK) && (!axes.1 || back.y <= ANCHOR_SLACK);
         if let Some((at, extent)) = placed.anchor
+            && !holds_start
             && (!axes.0 || shows(named.at.x, extent.x, view.x))
             && (!axes.1 || shows(named.at.y, extent.y, view.y))
         {
@@ -1130,6 +1152,6 @@ pub(crate) fn follow(
             }
         }
     }
-    *anchor = placed.first.map(|(child, at)| Anchor { child, at });
+    *anchor = placed.first.map(|(child, at)| Anchor { child, at, edge: true });
     None
 }

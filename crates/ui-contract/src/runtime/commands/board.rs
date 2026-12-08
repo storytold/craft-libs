@@ -3,7 +3,7 @@
 
 use super::{
     AppCatalog, CommandChain, CommandGate, CommandInput, CommandScope, CommandSet, CommandState, EditCommands, FirePhase, FireSource, Fired,
-    QuitCommand, ResolvedCommand, WindowShortcut, registry, yields_default,
+    QuitCommand, ResolvedCommand, ToolWindowCommand, WindowShortcut, registry, yields_default,
 };
 use crate::contract::Revision;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
@@ -14,7 +14,7 @@ use crate::runtime::measure::Resolve;
 use crate::runtime::pass_state;
 use crate::runtime::reads::{self, BindKey};
 use crate::runtime::{focus, frame, keys, lazy, measure, overlay, replay, sampler};
-use craft_behavior::{EditCommand, KeyOwner, OwnerClass, pick_instance, resolve_flags};
+use craft_behavior::{CommandFlags, EditCommand, KeyOwner, OwnerClass, pick_instance};
 use craft_keymap::{
     Active, Chord, CommandDef, CommandKind, CommandRef, Dispatch, Hit, KeyInput, Keymap, Layout, Matcher, ModalRule, Overrides, Platform, Press,
     PressKind, Problem, Scopes, Trigger, TypingRule,
@@ -153,9 +153,13 @@ pub(crate) struct Board {
     /// The app-scope states of the app's `Tracked<CommandStates>`, by command number, and the revision they are of.
     app_states: HashMap<AppStateKey, CommandState>,
     app_revision: Option<Revision>,
-    /// The states instances published this frame and last frame; a resolution reads this frame's, else last frame's.
-    this: HashMap<StateKey, CommandState>,
-    last: HashMap<StateKey, CommandState>,
+    /// The state each instance last published, kept while the instance is live: a settled or kept region does not run
+    /// to publish again, and its instance's state holds until it publishes another or leaves (`end`). An instance
+    /// that registers in a pass without publishing a state it held has stopped publishing it: the state goes at that
+    /// pass's end.
+    published: HashMap<StateKey, CommandState>,
+    /// The state keys published in the running pass of their instance's viewport.
+    published_now: HashSet<StateKey>,
     /// The revision of each state key that has changed: the value of `state_seq` when it last did.
     revisions: HashMap<StateKey, u64>,
     /// Moves with every state change.
@@ -218,6 +222,11 @@ pub(crate) struct Board {
     /// The commands fired since the testing kit last took them (`observe_fired`); `None` until it first does.
     #[cfg(feature = "testing")]
     observed: Option<Vec<CommandRef>>,
+    /// App commands kept for independent story readers; frame output remains owned by the host.
+    #[cfg(feature = "testing")]
+    story_commands: Vec<(u64, Fired)>,
+    #[cfg(feature = "testing")]
+    story_sequence: u64,
 }
 
 /// Whether a resolution finds the same state under `a` and `b`: no state is the default one.
@@ -761,7 +770,7 @@ impl Board {
         let viewport = pass::current_viewport(ctx);
         let around = || {
             let (_, chain) = from.focused.iter().find(|(at, _)| *at == viewport).filter(|_| !dialog_open)?;
-            let published = |id: &&Id| [&self.this, &self.last].iter().any(|states| states.contains_key(&(number, Some(**id))));
+            let published = |id: &&Id| self.published.contains_key(&(number, Some(**id)));
             chain.iter().rev().find(published).map(|id| Declaration::Instance(*id))
         };
         let Some(edit) = self.registry.edit_of(&command.id) else { return around() };
@@ -818,14 +827,13 @@ impl Board {
             None if self.in_app_catalog(command) => self.state_key(command, None),
             None => self.state_key(command, instance),
         };
-        // An app-scope state is the app's held one; an instance's is this frame's publish, else last frame's.
-        let (this, last) = match key {
-            Some((number, None)) => (self.app_state(number, command), None),
-            Some(key) => (self.this.get(&key), self.last.get(&key)),
-            None => (None, None),
+        // An app-scope state is the app's held one; an instance's is the one it last published.
+        let state = match key {
+            Some((number, None)) => self.app_state(number, command),
+            Some(key) => self.published.get(&key),
+            None => None,
         };
-        let state = this.or(last);
-        let flags = resolve_flags(this.map(CommandState::flags), last.map(CommandState::flags));
+        let flags = state.map_or(CommandFlags::DEFAULT, CommandState::flags);
         // The focused part answers for a declared edit's flags, but its title and icon stay the app's, so the edit's
         // label does not change language with the focus (#3569). The hint stays the part's: the app's hint describes
         // the app's own enable state, which the part's flags override.
@@ -852,6 +860,12 @@ impl Board {
             };
         let live = app || instance.is_some_and(|id| self.is_live(ctx, id));
         let refused = !(modal && live && !matches!(declaring, Some(Declaration::Focused { inactive: true })));
+        // A component whose chain does not pass through a modal root sits in the window behind the modal layer.
+        let behind_modal = from.modal_open
+            && !modal
+            && live
+            && flags.enabled
+            && matches!(reach, Reach::Chain(chain) if !chain.ids().any(|at| self.is_modal_root(at)));
         let chord = self.keymap.as_ref().and_then(|cache| cache.keymap.shown_chord(command));
         let chord_text = chord.and_then(|chord| self.keymap.as_ref()?.shown_text.get(&chord).cloned());
         let resolved = ResolvedCommand {
@@ -869,6 +883,7 @@ impl Board {
             kind: def.map_or(CommandKind::Command, |def| def.kind.clone()),
             edit: self.registry.edit_of(&command.id).is_some(),
             command: Arc::new(command.clone()),
+            behind_modal,
             instance,
         };
         (resolved, key)
@@ -1170,7 +1185,7 @@ fn platform(ctx: &Context) -> Platform {
     crate::runtime::windows::os_of(ctx)
 }
 
-/// Before each frame: the states instances published last frame are the fallback, the app's states are read again
+/// Before each frame: the app's states are read again
 /// when their revision moved, the gate and the catalog are this frame's, and the keymap follows the user's overrides
 /// and the catalog's generation. The readers of an input that changed run from `begin`, which resolves again what each
 /// was shown.
@@ -1179,13 +1194,6 @@ pub(crate) fn set_input(ctx: &Context, input: &CommandInput) {
     let generation = input.catalog.as_ref().map(AppCatalog::generation);
     let holds = input.holds.is_some();
     let shadowed = with(ctx, |board| {
-        // A published state resolves from this frame's, else the last frame's: one published last frame and not again
-        // is gone now.
-        let gone: Vec<StateKey> = board.last.keys().filter(|key| !board.this.contains_key(key)).copied().collect();
-        board.last = std::mem::take(&mut board.this);
-        for key in gone {
-            board.bump_state(key);
-        }
         if board.modal_published_last.iter().any(|key| !board.modal_published.contains(key)) {
             board.gens.shared += 1;
         }
@@ -1261,11 +1269,13 @@ pub(crate) fn set_input(ctx: &Context, input: &CommandInput) {
 /// Tells the app of a key press `hit` that ran nothing because its command `resolved` is disabled, when the app's own
 /// state of an app-scope command (`app`) is all that disables it, so the app can say why nothing ran
 /// (`FrameOutput::declined`). A refusal by the gate, the modal rule or a declaring instance's state is not the app's to
-/// explain.
-fn decline(ctx: &Context, hit: Hit, app: bool, resolved: &ResolvedCommand, time: f64) {
+/// explain. A declined Paste carries the pass's `pasted` content, as a fired one does, for an app that answers the key
+/// with a paste of its own.
+fn decline(ctx: &Context, hit: Hit, app: bool, resolved: &ResolvedCommand, time: f64, pasted: Option<&super::ClipContent>) {
     if resolved.enabled || !app || resolved.instance.is_some() || resolved.refused {
         return;
     }
+    let pasted = pasted.filter(|_| with(ctx, |board| board.registry.edit_of(&hit.command.id) == Some(EditCommand::Paste))).cloned();
     let declined = Fired {
         command: hit.command,
         target: None,
@@ -1276,7 +1286,7 @@ fn decline(ctx: &Context, hit: Hit, app: bool, resolved: &ResolvedCommand, time:
         mods: hit.trigger.chord.mods,
         time,
         place: None,
-        pasted: None,
+        pasted,
         paste_at: None,
     };
     with(ctx, |board| board.declined.push(declined));
@@ -1348,14 +1358,38 @@ pub(crate) fn window_shortcuts(ctx: &Context) -> Arc<[(WindowShortcut, Chord)]> 
     with(ctx, |board| board.keymap.as_ref().map(|cache| Arc::clone(&cache.window_shortcuts)).unwrap_or_default())
 }
 
+/// Appends an app command to the host output and the independent story journal.
+fn push_app(board: &mut Board, viewport: ViewportId, pass_nr: u64, fired: Fired) {
+    #[cfg(feature = "testing")]
+    {
+        board.story_sequence = board.story_sequence.wrapping_add(1);
+        board.story_commands.push((board.story_sequence, fired.clone()));
+        if board.story_commands.len() > 1024 {
+            board.story_commands.drain(..512);
+        }
+    }
+    board.out.push((viewport, pass_nr, fired));
+}
+
+/// Reads app commands since a story's cursor without taking the host's frame output.
+#[cfg(feature = "testing")]
+pub(crate) fn story_commands(ctx: &Context, cursor: &mut Option<u64>) -> Vec<Fired> {
+    with(ctx, |board| {
+        let commands = cursor
+            .map_or_else(Vec::new, |after| board.story_commands.iter().filter(|(seq, _)| *seq > after).map(|(_, fired)| fired.clone()).collect());
+        *cursor = Some(board.story_sequence);
+        commands
+    })
+}
+
 /// The app-scope commands fired since the last call.
 pub(crate) fn take_fired(ctx: &Context) -> Vec<Fired> {
     with(ctx, |board| std::mem::take(&mut board.out).into_iter().map(|(_, _, fired)| fired).collect())
 }
 
 /// Takes the app-scope commands fired by key events in the running viewport's pass, leaving non-key commands,
-/// other viewports' or passes' commands, and `QuitCommand` in the frame output. Each taken command is recorded
-/// as delivered.
+/// other viewports' or passes' commands, `QuitCommand` and `ToolWindowCommand` in the frame output, which acts on
+/// them. Each taken command is recorded as delivered.
 pub fn take_key_fired(ctx: &Context) -> Vec<Fired> {
     if crate::runtime::measure::active(ctx) {
         return Vec::new();
@@ -1371,6 +1405,7 @@ pub fn take_key_fired(ctx: &Context) -> Vec<Fired> {
                 && fired.source == FireSource::Key
                 && fired.place.is_some()
                 && QuitCommand::from_ref(&fired.command).is_none()
+                && ToolWindowCommand::from_ref(&fired.command).is_none()
             {
                 board.delivered.push(fired.clone());
                 taken.push(fired);
@@ -1573,6 +1608,7 @@ fn resolve_in(
         if gate.is_some_and(|(_, allowed)| !allowed) {
             resolved.enabled = false;
             resolved.refused = true;
+            resolved.behind_modal = false;
         }
         let view = board.view_gens(pass::current_viewport(ctx));
         let key = ResolveKey {
@@ -1960,7 +1996,7 @@ pub(crate) fn deliver_requested_paste(ctx: &Context, viewport: ViewportId, conte
 
 fn push_routed(board: &mut Board, viewport: ViewportId, pass_nr: u64, fired: Fired) {
     if fired.target.is_none() || board.in_app_catalog(&fired.command) {
-        board.out.push((viewport, pass_nr, fired));
+        push_app(board, viewport, pass_nr, fired);
     } else {
         board.queue.push(fired);
     }
@@ -1999,13 +2035,24 @@ fn fire_in(ctx: &Context, command: &CommandRef, source: FireSource, from: Option
 /// A publish is a board effect, which a measuring run skips as it skips registration: the real run of the same content
 /// publishes, and its edit check sees the reads the measuring runs made.
 pub(crate) fn publish(ctx: &Context, chain: &CommandChain, command: &CommandRef, state: CommandState) {
+    publish_at(ctx, None, chain, command, state);
+}
+
+/// Publishes `state` of `command` for the instance of its scope at `at` (a canvas that is one itself) or, when `at` is
+/// no instance of it, for the innermost instance in `around`: the instance [`take_around`] takes the command from.
+#[doc(hidden)]
+pub fn publish_around(ctx: &Context, at: Id, around: &CommandChain, command: &CommandRef, state: CommandState) {
+    publish_at(ctx, Some(at), around, command, state);
+}
+
+fn publish_at(ctx: &Context, at: Option<Id>, chain: &CommandChain, command: &CommandRef, state: CommandState) {
     if !measure::effect(ctx, "commands::publish") {
         return;
     }
     replay::journal(
         ctx,
-        || (chain.clone(), command.clone(), state.clone()),
-        |ctx, (chain, command, state)| publish(ctx, chain, command, state.clone()),
+        || (at, chain.clone(), command.clone(), state.clone()),
+        |ctx, (at, chain, command, state)| publish_at(ctx, *at, chain, command, state.clone()),
     );
     let changed = with(ctx, |board| {
         let scope = board.scope_of(command);
@@ -2016,7 +2063,11 @@ pub(crate) fn publish(ctx: &Context, chain: &CommandChain, command: &CommandRef,
         );
         // A declared app-scope command is published by the innermost instance around the caller, inside whichever
         // modal layer it sits in.
-        let instance = if is_app(scope) { chain.innermost_any() } else { board.innermost(chain, scope) };
+        let instance = match at {
+            _ if is_app(scope) => chain.innermost_any(),
+            Some(at) => board.instance_around(at, chain, scope),
+            None => board.innermost(chain, scope),
+        };
         let instance = instance?;
         let number = board.number(&command.id);
         let key = (number, Some(instance));
@@ -2025,8 +2076,9 @@ pub(crate) fn publish(ctx: &Context, chain: &CommandChain, command: &CommandRef,
         if in_modal && board.modal_published.insert(key) && !board.modal_published_last.contains(&key) {
             board.gens.shared += 1;
         }
-        let changed = !same_state(board.this.get(&key).or_else(|| board.last.get(&key)), Some(&state));
-        board.this.insert(key, state);
+        let changed = !same_state(board.published.get(&key), Some(&state));
+        board.published.insert(key, state);
+        board.published_now.insert(key);
         if changed {
             board.bump_state(key);
         }
@@ -2120,9 +2172,19 @@ pub(crate) fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
         let ids: Vec<Id> = chain.ids().collect();
         let keys = board.key_scopes(&ids)?;
         let hit = keys.press(&layout, &chord_input(chord), false, None)?;
-        // The lookup also ranks panels that share with the focused one and, with fallthrough, every other panel: only
-        // a command of a scope around the focus counts.
-        let command = std::iter::once(&hit.command).chain(&hit.cycle).find(|command| keys.scopes.contains(&board.scope_of(command)))?.clone();
+        // The lookup also ranks panels that share with the focused one and, with fallthrough, every other panel: only a
+        // binding that holds in a scope around the focus counts. That is the command's own scope, or the scope the
+        // binding names: an app command the app binds in a panel's scope (a Script panel's Shift+Right).
+        let platform = keys.keymap.platform();
+        let trigger = hit.trigger.effective(platform);
+        let bound_around = |command: &CommandRef| {
+            let home = board.scope_of(command);
+            keys.keymap.bindings(command).iter().any(|binding| {
+                let scope = binding.scope.as_ref().map_or(home, |scope| scope.as_str());
+                binding.trigger.effective(platform) == trigger && keys.scopes.contains(&scope)
+            })
+        };
+        let command = std::iter::once(&hit.command).chain(&hit.cycle).find(|command| bound_around(command))?.clone();
         let instance = board.innermost(&chain, board.scope_of(&command));
         Some((command, instance, chain))
     });
@@ -2336,7 +2398,7 @@ pub(crate) fn begin(ctx: &Context) {
         let (app, instance) = with(ctx, |board| board.target_of(ctx, &hit.command, &board.here));
         let resolved = resolve_once(ctx, &hit.command, instance, Reach::Focus, None);
         if !resolved.enabled {
-            decline(ctx, hit, app, &resolved, time);
+            decline(ctx, hit, app, &resolved, time, shortcuts.pasted.as_ref());
             return None;
         }
         // An app-scope command a modal layer's instance declares is delivered to that instance.
@@ -2464,7 +2526,7 @@ pub(crate) fn begin(ctx: &Context) {
                         if let Some(hit) = tapped.or(disabled) {
                             let (app, instance) = with(ctx, |board| board.target_of(ctx, &hit.command, &board.here));
                             let resolved = resolve_once(ctx, &hit.command, instance, Reach::Focus, None);
-                            decline(ctx, hit.clone(), app, &resolved, time);
+                            decline(ctx, hit.clone(), app, &resolved, time, shortcuts.pasted.as_ref());
                             dimmed.push(key_fired(hit, instance, time, Some(shortcut.place)));
                         }
                     }
@@ -2522,7 +2584,7 @@ pub(crate) fn begin(ctx: &Context) {
 /// inside them.
 pub(crate) fn end(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
-    with(ctx, |board| {
+    let lapsed = with(ctx, |board| {
         let live = pass::live_viewports(ctx);
         let alive: Vec<bool> = board.instances.iter().map(|i| board.live(ctx, i) && live.contains(&i.viewport)).collect();
         // An instance of this viewport this pass did not register is dead from the viewport's next pass: resolutions
@@ -2533,7 +2595,20 @@ pub(crate) fn end(ctx: &Context) {
         // that holds one stale first.
         if !gone.is_empty() {
             board.revisions.retain(|(_, instance), _| instance.is_none_or(|id| !gone.contains(&id)));
+            board.published.retain(|(_, instance), _| instance.is_none_or(|id| !gone.contains(&id)));
         }
+        // An instance of this viewport that ran this pass (it registered, in a run or a replay of its region) and did
+        // not publish a state it held has stopped publishing it: a conditional publisher's state does not outlive it.
+        let pass_nr = pass::pass_nr(ctx, viewport);
+        let ran_now = |id: Id| board.instances.get(id).is_some_and(|i| i.viewport == viewport && i.stamp == pass_nr);
+        let lapsed: Vec<StateKey> =
+            board.published.keys().filter(|key| !board.published_now.contains(*key) && key.1.is_some_and(ran_now)).copied().collect();
+        for key in &lapsed {
+            board.published.remove(key);
+            board.bump_state(*key);
+        }
+        let instances = &board.instances;
+        board.published_now.retain(|(_, instance)| instance.and_then(|id| instances.get(id)).is_some_and(|i| i.viewport != viewport));
         if dies || !gone.is_empty() {
             board.gens.shared += 1;
         }
@@ -2563,5 +2638,9 @@ pub(crate) fn end(ctx: &Context) {
             Some(oldest) => board.state_log.retain(|(seq, _)| *seq > oldest),
             None => board.state_log.clear(),
         }
+        lapsed
     });
+    for (number, instance) in lapsed {
+        lazy::note_edit(ctx, BindKey::Command(number, instance));
+    }
 }
