@@ -9,7 +9,7 @@ use egui::{CornerRadius, Pos2, Rect as ScreenRect, Vec2};
 use kurbo::Point;
 use serde::{Deserialize, Serialize};
 
-use super::drag::cmd_move_cursor;
+use super::drag::{PressRule, cmd_move_cursor, cursor_over};
 use super::lasso::{DraftKey, draft_command, outline_access};
 use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectionProbe, SelectionShape};
 
@@ -525,12 +525,23 @@ impl<T: EdgeTracer> CanvasTool for SelectToolPass<'_, MagneticLassoTool<T>> {
         if self.tool.outline.as_ref().is_some_and(|o| !o.down) { ToolClaims::NONE.keyboard().deletes() } else { ToolClaims::NONE }
     }
 
-    /// The width circle under the canvas's precise cursor (`width * zoom`, at least the slop); otherwise the arrow on
-    /// the pointer with the lasso icon beside it and the operation's badge: the Lasso's icon during a freehand segment,
-    /// the Polygonal Lasso's in straight-segment mode. With no outline open, Cmd outside the selection shows the Move
-    /// tool's cursor (`cmd_move_cursor`).
+    /// With no outline open, over the selection: the Lasso's cursors there ([`cursor_over`]: the move cursor, the
+    /// scissors with Cmd and Cmd+Shift, the copy badge with Cmd+Alt), also under the precise cursor. With an outline
+    /// open, where a click closes it and while Cmd is held: the close badge. Otherwise the width circle under the
+    /// canvas's precise cursor (`width * zoom`, at least the slop), else the arrow on the pointer with the lasso icon
+    /// beside it and the operation's badge: the Lasso's icon during a freehand segment, the Polygonal Lasso's in
+    /// straight-segment mode. With no outline open, Cmd outside the selection shows the Move tool's cursor
+    /// (`cmd_move_cursor`).
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let tool = &*self.tool;
+        if tool.outline.is_none()
+            && let (Some(pointer), Some(place)) = (cx.pointer, Place::of(cx))
+        {
+            // Only the cursor: what a press there does is unchanged.
+            if let Some(over) = cursor_over(self.probe, place.doc(pointer.pos), cx.mods, tool.bar, PressRule::Drags, None) {
+                return over;
+            }
+        }
         if let Some(o) = &tool.outline
             && let Some(place) = Place::of(cx)
             && (cx.mods.cmd || cx.pointer.is_some_and(|pointer| o.near_start(pointer.pos, &place)))

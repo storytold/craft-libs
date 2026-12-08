@@ -2,6 +2,7 @@
 
 pub(crate) mod crop;
 
+pub(crate) mod display_part;
 pub(crate) mod editor;
 
 pub(crate) mod focus_on_show;
@@ -65,7 +66,11 @@ pub(crate) mod zoom_scheme;
 
 pub(crate) mod birds_eye_view;
 pub(crate) mod zoom_hold_curve;
+#[path = "../../../src/canvas/zoom_motion_alt_release_tests.rs"]
+pub(crate) mod zoom_motion_alt_release;
 pub(crate) mod zoom_motion_scrub_clamp;
+#[path = "../../../src/canvas/zoom_motion_step_easing_tests.rs"]
+pub(crate) mod zoom_motion_step_easing;
 
 #[path = "../../../src/canvas/zoom_motion_scrub_rate_tests.rs"]
 pub(crate) mod zoom_motion_scrub_rate_tests;

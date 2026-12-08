@@ -1,8 +1,8 @@
 //! Stories of `AngleDial`.
 
-use super::{AngleDial, AngleOrientation, FACE};
+use super::{AngleDial, AngleOrientation, DialDrag, DialLook, FACE};
 use crate::contract::{Props as _, Show as _, Validity};
-use crate::runtime::env::Message;
+use crate::runtime::env::{Message, with_env};
 use crate::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use craft_behavior::Mixed;
 use craft_theme::ControlSize;
@@ -35,6 +35,25 @@ fn angle_dial(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(AngleDial<'static>, covers = [], drive = Drive::Drag(Grip::new(FACE)))]
 fn angle_dial_drag(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     AngleDial::new(data.bind("angle", ANGLE)).label("Angle").show(ui).into()
+}
+
+#[story(AngleDial<'static>, covers = [], drive = Drive::Drag(Grip::new(FACE)))]
+fn angle_dial_relative_sweep(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    AngleDial::new(data.bind("angle", 0.0).reset(0.0)).label("Pan").range(-100.0..=100.0).drag(DialDrag::Relative).sweep(135.0).show(ui).into()
+}
+
+/// A pan dial in an app that sets `DialLook::Ring` at its root: an open ring and a needle in the ring's ink, brighter
+/// under the pointer, with nothing filled and no centre dot or sweep arc.
+#[story(AngleDial<'static>, covers = [], drive = Drive::Drag(Grip::new(FACE)), group = "Variants", title = "Ring")]
+fn angle_dial_ring(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(DialLook::Ring);
+        },
+        |ui| AngleDial::new(data.bind("angle", 0.0).reset(0.0)).label("Pan").range(-100.0..=100.0).drag(DialDrag::Relative).sweep(135.0).show(ui),
+    )
+    .into()
 }
 
 #[story(AngleDial<'static>, covers = [Mixed], drive = Drive::Never)]
