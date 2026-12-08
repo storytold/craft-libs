@@ -105,7 +105,7 @@ woven from 1080p50 clips (100 frames at 25 frames a second, two-pass VBR, three 
 | progressive footage flagged as interlaced (old_town_cross, park_joy) | 0.00 / +0.03 | +0.01 / +0.02 |
 
 MBAFF frames for every frame (`MacroblockAdaptive`) measure 0.3 to 0.6 dB lower on the fast motion, where a field
-pair's second field predicts from the first, and the same elsewhere. A frame coded as an MBAFF frame takes 1.4 to 1.9
+pair's second field predicts from the first, and the same elsewhere. A frame coded as an MBAFF frame takes 1.4 to 2
 times as long as one coded the other way (each pair is coded twice); field pairs take what they took.
 
 The oracle leaves ffmpeg's error concealment on. With `-ec 0`, ffmpeg 7.1 and 8.1 print `corrupt decoded frame`
