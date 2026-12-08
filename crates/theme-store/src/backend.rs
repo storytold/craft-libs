@@ -1,12 +1,14 @@
-//! Where the store's files live: the suite folder, or memory.
+//! Where the store's files live: the suite folder, the browser's storage, or memory.
 
 use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc, time::Duration};
 
+#[cfg(any(target_arch = "wasm32", test))]
+use crate::browser::Browser;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::disk::Disk;
 
 /// What changes when a file is replaced: length, modification time and, on Unix, the inode
-/// (every atomic write is a new file). In memory, a counter bumped on every write.
+/// (every atomic write is a new file). In memory, a counter bumped on every write; in the browser, a hash of the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, craft_ui_macros::PlainData)]
 pub struct FileStamp {
     pub(crate) len: u64,
@@ -80,15 +82,14 @@ pub struct LibraryFile {
     pub stamp: FileStamp,
 }
 
-// Only the disk backend fails these ways; web builds have none.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) enum WriteError {
     /// The file changed between the read under the lock and the rename: another writer ignored
-    /// the lock (network file systems). For a theme, also a file that isn't the expected one.
+    /// the lock (network file systems), or another tab wrote. For a theme, also a file that isn't the expected one.
     Raced,
     Io(io::Error),
 }
 
+// Only the disk backend takes a lock; web builds have none.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) enum LockError {
     Busy,
@@ -112,6 +113,8 @@ impl Lock {
 
 pub(crate) enum Backend {
     Memory(Memory),
+    #[cfg(any(target_arch = "wasm32", test))]
+    Browser(Browser),
     #[cfg(not(target_arch = "wasm32"))]
     Disk(Disk),
 }
@@ -160,6 +163,8 @@ impl Backend {
             Backend::Memory(_) => None,
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => Some(d.dir.clone()),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Backend::Browser(_) => None,
         }
     }
 
@@ -171,6 +176,9 @@ impl Backend {
             }
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => d.lock(timeout).map(|f| Lock { _file: Some(f) }),
+            #[cfg(any(target_arch = "wasm32", test))]
+            // The web has no synchronous lock across tabs: see `browser`.
+            Backend::Browser(_) => Ok(Lock::none()),
         }
     }
 
@@ -180,6 +188,8 @@ impl Backend {
             Backend::Memory(m) => Ok(m.selection.as_ref().map(|(b, _)| capped(b, cap))),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => d.read_capped(&d.selection_path(), cap),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Backend::Browser(b) => b.read_selection(cap),
         }
     }
 
@@ -188,6 +198,8 @@ impl Backend {
             Backend::Memory(m) => Ok(m.selection.as_ref().map(|(b, s)| mem_stamp(b, *s))),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => d.stamp(&d.selection_path()),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Backend::Browser(b) => b.selection_stamp(),
         }
     }
 
@@ -201,6 +213,8 @@ impl Backend {
             }
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => d.write_selection(bytes, expected),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Backend::Browser(b) => b.write_selection(bytes, expected),
         }
     }
 
@@ -213,6 +227,8 @@ impl Backend {
             }
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => d.move_aside_selection().map(Some),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Backend::Browser(b) => b.move_aside_selection().map(Some),
         }
     }
 
@@ -225,6 +241,8 @@ impl Backend {
             }
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => d.restore_selection(moved),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Backend::Browser(b) => b.restore_selection(moved),
         }
     }
 
@@ -239,6 +257,8 @@ impl Backend {
                 .collect()),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => d.list(kind),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Backend::Browser(b) => b.list(kind),
         }
     }
 
@@ -247,6 +267,8 @@ impl Backend {
             Backend::Memory(m) => Ok(m.file(kind, stem).map(|(b, _)| capped(b, cap))),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => d.read_capped(&d.file_path(kind, stem), cap),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Backend::Browser(b) => b.read_file(kind, stem, cap),
         }
     }
 
@@ -255,6 +277,8 @@ impl Backend {
             Backend::Memory(m) => Ok(m.file(kind, stem).map(|(b, s)| mem_stamp(b, *s))),
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => d.stamp(&d.file_path(kind, stem)),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Backend::Browser(b) => b.file_stamp(kind, stem),
         }
     }
 
@@ -271,6 +295,8 @@ impl Backend {
             }
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => d.create_file(kind, stem, bytes),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Backend::Browser(b) => b.create_file(kind, stem, bytes),
         }
     }
 
@@ -288,6 +314,8 @@ impl Backend {
             }
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => d.replace_file(kind, stem, bytes, expected),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Backend::Browser(b) => b.replace_file(kind, stem, bytes, expected),
         }
     }
 
@@ -302,6 +330,8 @@ impl Backend {
             }
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => d.hide_file(kind, stem),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Backend::Browser(b) => b.hide_file(kind, stem),
         }
     }
 
@@ -315,6 +345,8 @@ impl Backend {
             }
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => d.unhide_file(kind, stem),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Backend::Browser(b) => b.unhide_file(kind, stem),
         }
     }
 
@@ -326,6 +358,8 @@ impl Backend {
             }
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => d.purge_hidden_file(kind, stem),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Backend::Browser(b) => b.purge_hidden_file(kind, stem),
         }
     }
 
@@ -337,6 +371,8 @@ impl Backend {
             },
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Disk(d) => d.remove_file(kind, stem),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Backend::Browser(b) => b.remove_file(kind, stem),
         }
     }
 }

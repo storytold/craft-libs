@@ -286,7 +286,9 @@ impl Snapshot {
 ///
 /// Without a folder (and on `wasm32`) there is no thread: operations run inside
 /// [`request`](Self::request), with the same snapshots and generations. `wake` is not called
-/// then, since the caller is already in its frame. If the worker thread can't start, the same
+/// then, since the caller is already in its frame. A suite in the browser's storage instead follows the page's
+/// `storage` event, which the browser fires when another tab of the site changes an item: each event for a suite
+/// item runs one poll, publishes and calls `wake`, as the worker's timer does. If the worker thread can't start, the same
 /// form runs on the folder with a [`Problem::Watcher`] in the snapshot: it reads the folder
 /// once and never polls.
 ///
@@ -305,6 +307,9 @@ pub struct SuiteWatch {
     next_request: AtomicU64,
     #[cfg(not(target_arch = "wasm32"))]
     worker: Option<Worker>,
+    /// The `storage` listener of a suite in the browser.
+    #[cfg(target_arch = "wasm32")]
+    listener: Option<crate::browser::Listener>,
 }
 
 impl SuiteWatch {
@@ -322,10 +327,22 @@ impl SuiteWatch {
         if !dir.is_memory() {
             return Self::spawn(store, Box::new(wake), Intervals::default());
         }
+        #[cfg(target_arch = "wasm32")]
+        if dir.is_browser() {
+            return Self::inline(store, wake).following_other_tabs();
+        }
         Self::inline(store, wake)
     }
 
-    /// An in-memory suite, for app constructors, tests, web builds and portable installs.
+    /// Adds the `storage` listener that polls when another tab changes a suite item.
+    #[cfg(target_arch = "wasm32")]
+    fn following_other_tabs(mut self) -> Self {
+        let shared = Arc::clone(&self.shared);
+        self.listener = crate::browser::Listener::add(move |cleared| shared.poll(cleared));
+        self
+    }
+
+    /// An in-memory suite, for app constructors, tests and portable installs.
     pub fn memory() -> Self {
         Self::open(&SuiteDir::memory(), StoreOptions::new(concat!("craft-theme-store ", env!("CARGO_PKG_VERSION"))), || {})
     }
@@ -406,6 +423,8 @@ impl SuiteWatch {
             next_request: AtomicU64::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             worker: None,
+            #[cfg(target_arch = "wasm32")]
+            listener: None,
         };
         (shared, watch)
     }
@@ -447,12 +466,11 @@ impl SuiteWatch {
         watch
     }
 
-    /// Runs one poll on the caller's thread, as the worker does on its timer.
+    /// Runs one poll on the caller's thread, as the worker does on its timer and the browser's `storage` listener
+    /// does on each change.
     #[cfg(test)]
     pub(crate) fn poll_once(&self, verify: bool) {
-        let mut engine = lock(&self.shared.engine);
-        engine.poll(verify);
-        self.shared.publish(&mut engine, true);
+        self.shared.poll(verify);
     }
 }
 
@@ -563,6 +581,14 @@ struct Shared {
 }
 
 impl Shared {
+    /// One poll and its publication, with `wake`: what the browser's `storage` listener runs.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn poll(&self, verify: bool) {
+        let mut engine = lock(&self.engine);
+        engine.poll(verify);
+        self.publish(&mut engine, true);
+    }
+
     /// Publishes a new snapshot when something changed. Called with the engine locked, so
     /// generations never race. `wake` only from the worker.
     fn publish(&self, engine: &mut Engine, wake: bool) {

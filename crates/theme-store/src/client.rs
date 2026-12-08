@@ -153,7 +153,7 @@ impl SuiteClient {
         }
     }
 
-    /// An in-memory suite, for app constructors, tests and web builds.
+    /// An in-memory suite, for app constructors and tests.
     pub fn memory() -> Self {
         Self::new(SuiteWatch::memory())
     }

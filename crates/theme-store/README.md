@@ -11,7 +11,7 @@ describes the file format, the folder and the protocol.
 ```rust,ignore
 use craft_theme_store::{SelectionChange, Store, StoreError, StoreOptions, SuiteDir};
 
-// Desktop shells only; app constructors, tests and web builds use SuiteDir::memory().
+// The suite folder, or the page's localStorage in web builds; app constructors and tests use SuiteDir::memory().
 let mut store = Store::open(&SuiteDir::resolve(false), StoreOptions::new("pdfcraft 0.15.0"));
 let _ = store.load_selection(); // a problem keeps the last accepted state
 // What the app shows while following the suite: chosen fields, its own defaults for the rest.

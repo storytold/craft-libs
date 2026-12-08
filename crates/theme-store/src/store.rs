@@ -649,15 +649,26 @@ impl Store {
     /// [`SuiteWatch`](crate::SuiteWatch) owns it), or apps in the same process won't see each
     /// other's changes.
     pub fn open(dir: &SuiteDir, options: StoreOptions) -> Store {
-        let backend = match dir.path() {
-            None => Backend::Memory(Memory::default()),
-            #[cfg(not(target_arch = "wasm32"))]
-            Some(path) => {
-                Backend::Disk(crate::disk::Disk { dir: path.to_path_buf(), fs: options.fs.unwrap_or_else(|| Box::new(craft_atomic::RealFs)) })
-            }
-            #[cfg(target_arch = "wasm32")]
-            Some(_) => Backend::Memory(Memory::default()),
-        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = dir.path() {
+            let mut options = options;
+            let fs = options.fs.take().unwrap_or_else(|| Box::new(craft_atomic::RealFs));
+            return Self::over(Backend::Disk(crate::disk::Disk { dir: path.to_path_buf(), fs }), options);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if dir.is_browser() {
+            return Self::over(Backend::Browser(crate::browser::Browser::new(Arc::new(craft_settings::LocalStorage))), options);
+        }
+        Self::over(Backend::Memory(Memory::default()), options)
+    }
+
+    /// A store over browser storage `items`, for tests: the store a web build opens, with the page's localStorage.
+    #[cfg(test)]
+    pub(crate) fn in_browser(items: Arc<dyn craft_settings::Items>, options: StoreOptions) -> Store {
+        Self::over(Backend::Browser(crate::browser::Browser::new(items)), options)
+    }
+
+    fn over(backend: Backend, options: StoreOptions) -> Store {
         Store {
             backend,
             written_by: options.written_by,

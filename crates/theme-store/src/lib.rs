@@ -12,9 +12,9 @@
 //! ```
 //!
 //! Writes follow a lock/revision protocol so that several apps can change the selection and the
-//! library at once without losing a change: see [`Store`]. Without a folder (tests, isolated
-//! runs, web builds) the same store keeps everything in memory. No egui; the theme contract is
-//! `craft-theme`.
+//! library at once without losing a change: see [`Store`]. Web builds keep the same files in the page's
+//! localStorage, one item per file under `ArtCraft/themes/`. Without either (tests, isolated runs) the same store
+//! keeps everything in memory. No egui; the theme contract is `craft-theme`.
 //!
 //! ```
 //! use craft_theme::{AppDefaults, AppId, ComponentSet, ModeChoice, Size, ThemeId, ThemePair};
@@ -47,6 +47,8 @@
 
 mod appearance;
 mod backend;
+#[cfg(any(target_arch = "wasm32", test))]
+mod browser;
 pub(crate) mod client;
 mod copy;
 mod dir;
@@ -70,7 +72,7 @@ pub use craft_theme::format;
 pub use craft_theme::format::{FormatError, FormatErrors, MAX_THEME_BYTES};
 /// Icon pack files: [`icon_pack::parse`] and [`icon_pack::write`].
 pub use craft_theme::icon_pack;
-pub use dir::{DirSource, SUITE_DIR_ENV, SuiteDir};
+pub use dir::{BROWSER_BUDGET, DirSource, SUITE_DIR_ENV, SuiteDir};
 pub use selection::{Accepted, MAX_SELECTION_BYTES, SELECTION_SCHEMA_VERSION, Scope, SelectionChange, SelectionError};
 pub use session_key::SessionKey;
 pub use store::{

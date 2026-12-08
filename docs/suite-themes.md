@@ -356,7 +356,9 @@ Each row's command runs `ThemeChoice::from_command(..)`, and the app handles the
 3. `ArtCraft/themes` under the local config folder: `~/.config` on Linux and the BSDs,
    `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows.
 
-Web builds are always in memory, with the same operations.
+Web builds keep the suite in the page's localStorage (see [In the browser](#in-the-browser)): in memory when
+`app_isolated`, or when the page has no localStorage it may use (`DirSource::NoBrowserStorage`: a worker, private
+modes, a sandboxed frame).
 
 ```text
 ArtCraft/themes/selection.json                     suite selection and revisions
@@ -522,6 +524,33 @@ runs without a thread, applying each request before it returns.
 
 The lock file and revision protocol follow
 [pdfcraft#1090](https://github.com/storytold/pdfcraft/pull/1090).
+
+### In the browser
+
+A web build keeps each file as one localStorage item, keyed by its path in the folder above under `ArtCraft/themes/`,
+through craft-settings' `Items` (the layer app settings use too). The value is the file's text.
+
+| Item | Key |
+|---|---|
+| selection | `ArtCraft/themes/selection.json` |
+| user theme, icon pack, app-icon set | `ArtCraft/themes/library/<id>.json`, `icons/<id>.json`, `app-icons/<id>.json` |
+| damaged selection | `ArtCraft/themes/selection.broken-<n>.json`, the first free `n`; every copy is kept |
+
+- **No lock.** The web has no synchronous lock across tabs. Each store operation runs inside one JS task, so nothing
+  else in the page comes between its read and its write, and each write checks the item once more just before it,
+  as on file systems without locks. A file's stamp is its length and a hash of its text. Browsers show a tab another
+  tab's writes a moment later, so two tabs writing at the same moment can both read the same revision and the later
+  write wins.
+- **Room.** Browsers give a site about 5 million characters, shared by everything it stores. The suite's items, broken
+  copies included, may take `BROWSER_BUDGET` (3 MB), so app settings and drafts keep room. An import or save past it,
+  or past the browser's own quota, fails with `io::ErrorKind::QuotaExceeded` ("not enough browser storage: ...") and
+  changes nothing. Selection writes are not held to the budget, so a full library never stops a pick. App-icon sets
+  with PNG masters rarely fit.
+- **Other tabs.** `SuiteWatch::open` adds a listener for the page's `storage` event, which the browser fires in every
+  other tab of the site when an item changes. An event for a suite item runs one poll and calls `wake`, as the
+  desktop worker's timer does. Two watches in one page get no events from each other: open one per page.
+- **Deletes** hold the deleted file in memory until the selection is written, so a delete never needs room for a
+  second copy.
 
 ## Editing themes in ThemeCraft
 

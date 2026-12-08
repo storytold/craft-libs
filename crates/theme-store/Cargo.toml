@@ -27,7 +27,15 @@ serde_json = { workspace = true }
 craft-atomic = { workspace = true }
 dirs = "7"
 
+# The suite in the page's localStorage, and the `storage` listener that follows other tabs.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+craft-settings = { workspace = true }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["EventTarget", "StorageEvent", "Window"] }
+
 [dev-dependencies]
+# The browser backend's trials run over `craft_settings::testing::MemoryItems`.
+craft-settings = { workspace = true, features = ["testing"] }
 craft-ui = { workspace = true, features = ["suite"] }
 tempfile = "3"
 

@@ -4270,6 +4270,7 @@ dependencies = [
  "tempfile",
  "toml",
  "toml_edit",
+ "wasm-bindgen",
  "wasm-bindgen-test",
  "web-sys",
  "web-time",
@@ -4659,6 +4660,7 @@ name = "craft-theme-store"
 version = "0.1.0"
 dependencies = [
  "craft-atomic",
+ "craft-settings",
  "craft-theme",
  "craft-tracked",
  "craft-ui",
@@ -4667,6 +4669,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
