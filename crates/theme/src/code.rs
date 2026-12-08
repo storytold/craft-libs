@@ -115,6 +115,15 @@ pub fn rule_step(source: ColorSource) -> Option<(Seed, usize)> {
     }
 }
 
+/// The scale step a rule is exactly, with no mix, alpha or state shift: the only rules a role can follow to take that
+/// step's colour.
+fn single_step(source: ColorSource) -> Option<(Seed, usize)> {
+    match source {
+        ColorSource::Neutral(_) | ColorSource::Anchored(_) | ColorSource::Accent(_) | ColorSource::Status(..) => rule_step(source),
+        _ => None,
+    }
+}
+
 /// The colour of step `n` of `seed`'s scale in `ramps`.
 pub fn step_color(ramps: &Ramps, seed: Seed, n: usize) -> Rgba {
     match seed {
@@ -141,6 +150,12 @@ fn rule_role(source: ColorSource) -> Option<ColorToken> {
 /// The code of the value `origin`'s rule gives, whatever pin the role holds: the step it takes, the role it reads, or its
 /// fixed colour.
 pub fn derived_code(origin: &ColorOrigin) -> String {
+    // A mix is not its `from` step: `accent-10→11 40%` is 40% of the way from step 10 to step 11.
+    if let ColorSource::AccentMix { from, to, t } | ColorSource::StatusMix { from, to, t, .. } = origin.source
+        && let Some((seed, _)) = rule_step(origin.source)
+    {
+        return format!("{}→{to} {}%", step_code(seed, from), (t * 100.0).round());
+    }
     if let Some((seed, n)) = rule_step(origin.source) {
         step_code(seed, n)
     } else if let Some(role) = rule_role(origin.source) {
@@ -206,7 +221,11 @@ pub fn source_edits(
             SourceInput::Step(seed, n) => {
                 let Some((_, explained)) = modes_of.iter().find(|(shown, _)| *shown == mode) else { continue };
                 let Some(origin) = explained.color(token) else { continue };
-                if rule_step(origin.source) == Some((seed, n)) { RoleWrite::Follow } else { RoleWrite::Color(step_color(&explained.ramps, seed, n)) }
+                if single_step(origin.source) == Some((seed, n)) {
+                    RoleWrite::Follow
+                } else {
+                    RoleWrite::Color(step_color(&explained.ramps, seed, n))
+                }
             }
         };
         edits.extend(role_edit(theme, scope, Modes::One(mode), token, write));

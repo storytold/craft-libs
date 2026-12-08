@@ -175,3 +175,112 @@ fn an_export_without_an_extension_is_a_crafttheme_file_that_imports_back() {
     std::fs::copy(&path, &json_path).expect("copy");
     run(&mut host, "library.import", &json!({ "path": json_path.display().to_string() })).expect("import .json");
 }
+
+fn issue_key(issue: &Value) -> (Value, Value, Value, Value) {
+    (issue["app"].clone(), issue["contrast"].clone(), issue["fg"].clone(), issue["bg"].clone())
+}
+
+#[test]
+fn fix_contrast_apply_never_adds_failing_pairs_and_reports_what_it_skipped() {
+    for seed in ["#e8c800", "#2a1a60"] {
+        let (_dir, mut host) = library();
+        let id = new_theme(&mut host, "Fix Breaks");
+        let theme = id.as_str();
+        run(&mut host, "theme.edit", &json!({ "theme": theme, "ops": [{ "seed": "accent", "color": seed }] })).expect("seed");
+        let dry = run(&mut host, "theme.fixContrast", &json!({ "theme": theme })).expect("dry run");
+        for fix in dry["fixes"].as_array().expect("fixes") {
+            assert!(fix["left"].is_u64() && fix["breaks"].is_u64(), "{fix}");
+            assert_eq!(fix["use"], fix["breaks"] == 0, "{fix}");
+        }
+        let applied = run(&mut host, "theme.fixContrast", &json!({ "theme": theme, "apply": true })).expect("apply");
+        assert_eq!(applied["fixes"], dry["fixes"]);
+        assert_eq!(applied["failing"], dry["failing"]);
+        assert!(applied["failing"]["after"].as_u64() <= applied["failing"]["before"].as_u64(), "{applied}");
+        let after = run(&mut host, "theme.contrast", &json!({ "theme": theme, "app": null })).expect("contrast");
+        assert_eq!(after["issues"], applied["nowFailing"]);
+    }
+}
+
+#[test]
+fn a_step_source_reports_that_it_is_stored_as_a_colour() {
+    let (_dir, mut host) = library();
+    let id = new_theme(&mut host, "Converted");
+    let ops = json!([{ "role": "accent.solid", "source": "accent-10", "mode": "light" }, { "role": "text.normal", "source": "surface.panel", "mode": "light" }]);
+    let edited = run(&mut host, "theme.edit", &json!({ "theme": id.as_str(), "ops": ops })).expect("edit");
+    let converted = edited["converted"].as_array().expect("converted");
+    assert_eq!(converted.len(), 1, "{edited}");
+    assert_eq!((&converted[0]["role"], &converted[0]["mode"], &converted[0]["from"]), (&json!("accent.solid"), &json!("light"), &json!("accent-10")));
+    assert!(converted[0]["to"].as_str().is_some_and(|hex| hex.starts_with('#')), "{edited}");
+}
+
+#[test]
+fn check_and_contrast_list_each_pair_once_in_one_shape() {
+    let (_dir, mut host) = library();
+    let id = new_theme(&mut host, "One Shape");
+    let theme = id.as_str();
+    let edit = json!({ "theme": theme, "ops": [{ "role": "text.normal", "source": "surface.panel" }] });
+    run(&mut host, "theme.edit", &edit).expect("edit");
+    let check = run(&mut host, "theme.check", &json!({ "theme": theme })).expect("check");
+    let warnings = check["warnings"].as_array().expect("warnings");
+    assert!(!warnings.is_empty());
+    let mut keys: Vec<_> = warnings.iter().map(issue_key).collect();
+    keys.sort_by_key(|key| format!("{key:?}"));
+    keys.dedup();
+    assert_eq!(keys.len(), warnings.len(), "a pair is listed once per app and contrast");
+    let contrast = run(&mut host, "theme.contrast", &json!({ "theme": theme })).expect("contrast");
+    let standard: Vec<&Value> = warnings.iter().filter(|w| w["contrast"] == "standard").collect();
+    assert_eq!(standard, contrast["issues"].as_array().expect("issues").iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn describe_lists_each_background_once_and_tells_mixes_apart() {
+    let described = run(&mut Headless::new(None, Files::Trusted), "format.describe", &Value::Null).expect("describe");
+    let roles = described["roles"].as_array().expect("roles");
+    for role in roles {
+        let bgs: Vec<&Value> = role["pairs"].as_array().expect("pairs").iter().map(|pair| &pair["bg"]).collect();
+        let mut once = bgs.clone();
+        once.sort_by_key(|bg| bg.to_string());
+        once.dedup();
+        assert_eq!(once.len(), bgs.len(), "{}", role["role"]);
+    }
+    let rule = |name: &str| roles.iter().find(|role| role["role"] == name).expect("role")["rule"]["light"].clone();
+    assert_ne!(rule("accent.hover"), rule("accent.pressed"));
+}
+
+#[test]
+fn a_controls_op_round_trips_and_a_bad_value_lists_the_valid_ones() {
+    let (_dir, mut host) = library();
+    let id = new_theme(&mut host, "Controls");
+    let theme = id.as_str();
+    let set = |host: &mut Headless, controls: &str| {
+        run(host, "theme.edit", &json!({ "theme": theme, "ops": [{ "app": "photocraft", "controls": controls }] }))
+    };
+    set(&mut host, "distinct").expect("distinct");
+    let changes = run(&mut host, "theme.changes", &json!({ "theme": theme })).expect("changes");
+    assert!(
+        changes["changes"].as_array().expect("changes").iter().any(|c| c["key"] == "controls photocraft" && c["theme"] == "distinct"),
+        "{changes}"
+    );
+    set(&mut host, "same").expect("same");
+    let changes = run(&mut host, "theme.changes", &json!({ "theme": theme })).expect("changes");
+    assert!(changes["changes"].as_array().expect("changes").iter().all(|c| c["key"] != "controls photocraft"), "{changes}");
+
+    let bad = set(&mut host, "other").expect_err("bad controls");
+    assert_eq!(bad.valid, ["same", "distinct"]);
+    let mode = run(&mut host, "theme.edit", &json!({ "theme": theme, "ops": [{ "seed": "accent", "color": "#336699", "mode": "noon" }] }))
+        .expect_err("mode");
+    assert!(mode.valid.contains(&"light".to_owned()));
+}
+
+#[test]
+fn a_step_code_on_a_mix_rule_is_a_colour_pin_and_is_reported() {
+    let (_dir, mut host) = library();
+    let id = new_theme(&mut host, "Mix Rule");
+    let edit = |source: &str| json!({ "theme": id.as_str(), "ops": [{ "role": "accent.pressed", "source": source, "mode": "light" }] });
+    // accent.pressed is a mix of two accent steps, so even its own first step is a different colour.
+    let edited = run(&mut host, "theme.edit", &edit("accent-10")).expect("edit");
+    assert_eq!(edited["converted"][0]["role"], "accent.pressed", "{edited}");
+    // accent.hover is exactly accent-10: following it needs no pin and nothing is converted.
+    let hover = json!({ "theme": id.as_str(), "ops": [{ "role": "accent.hover", "source": "accent-10", "mode": "light" }] });
+    assert!(run(&mut host, "theme.edit", &hover).expect("hover").get("converted").is_none());
+}

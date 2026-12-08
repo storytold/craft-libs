@@ -4,7 +4,7 @@
 use craft_theme::code::{self, SourceInput};
 use craft_theme::edit::{Key, Meta, Seed, ShapeValue, Value as ThemeValue};
 use craft_theme::format::keys::{CONTRAST_INTENT, SHAPE_FIELDS, VARIANTS, lookup, spelling};
-use craft_theme::{AppIconSetId, AppId, ColorToken, Contrast, IconPackId, Mode, Rgba};
+use craft_theme::{AppIconSetId, AppId, ColorToken, Contrast, ControlDerivation, IconPackId, Mode, Rgba};
 use serde_json::{Map, Value, json};
 
 use crate::error::{Code, CommandError};
@@ -47,6 +47,14 @@ pub enum Op {
         value: ShapeValue,
         /// One app's shape; `None` for the theme's.
         app: Option<AppId>,
+    },
+    /// `{app, controls: "same"|"distinct"}`: how the app's controls take their fill from the theme's (the Controls
+    /// toggle of the app's Basics section).
+    Controls {
+        /// The app.
+        app: AppId,
+        /// The derivation.
+        controls: ControlDerivation,
     },
     /// `{name}`, `{author}`, `{description}`, `{variants}`, `{contrastIntent}`, `{iconPack}`, `{appIcons}`.
     Meta(Meta),
@@ -93,15 +101,15 @@ impl Op {
                 Some(_) => Err(CommandError::invalid(field(key))),
             }
         };
-        let mode = || text("mode")?.map(|m| parse_mode(m).ok_or_else(|| CommandError::invalid(field("mode")))).transpose();
+        let mode = || text("mode")?.map(|m| parse_mode(m).ok_or_else(|| CommandError::invalid(field("mode")).valid(&MODE_CODES))).transpose();
         let app = || text("app")?.map(|a| AppId::parse(a).map_err(|_| CommandError::invalid(field("app")))).transpose();
 
         if let Some(seed) = text("seed")? {
-            let seed = parse_seed(seed).ok_or_else(|| CommandError::invalid(field("seed")))?;
+            let seed = parse_seed(seed).ok_or_else(|| CommandError::invalid(field("seed")).valid(&seed_codes()))?;
             if obj.contains_key("clear") {
                 allow(&["seed", "clear", "mode"])?;
                 if text("clear")? != Some("overrides") {
-                    return Err(CommandError::invalid(field("clear")));
+                    return Err(CommandError::invalid(field("clear")).valid(&["overrides"]));
                 }
                 return Ok(Op::ClearOverrides { seed, mode: mode()? });
             }
@@ -119,14 +127,19 @@ impl Op {
             let source = text("source")?.ok_or_else(|| CommandError::invalid(field("source")))?;
             let source = match source {
                 FOLLOW => Source::Follow,
-                other => Source::Input(code::parse(other).ok_or_else(|| CommandError::new(Code::BadSource).detail(field("source")))?),
+                other => {
+                    Source::Input(code::parse(other).ok_or_else(|| CommandError::new(Code::BadSource).detail(field("source")).valid(&SOURCE_FORMS))?)
+                }
             };
-            let contrast = text("contrast")?.map(|c| parse_contrast(c).ok_or_else(|| CommandError::invalid(field("contrast")))).transpose()?;
+            let contrast = text("contrast")?
+                .map(|c| parse_contrast(c).ok_or_else(|| CommandError::invalid(field("contrast")).valid(&CONTRAST_CODES)))
+                .transpose()?;
             return Ok(Op::Role { role, source, mode: mode()?, app: app()?, contrast: contrast.unwrap_or_default() });
         }
         if let Some(name) = text("shape")? {
             allow(&["shape", "value", "app"])?;
-            let shape = lookup(&SHAPE_FIELDS, name).ok_or_else(|| CommandError::invalid(field("shape")))?;
+            let shape = lookup(&SHAPE_FIELDS, name)
+                .ok_or_else(|| CommandError::invalid(field("shape")).valid(&SHAPE_FIELDS.iter().map(|(name, _)| *name).collect::<Vec<_>>()))?;
             let value = obj.get("value").ok_or_else(|| CommandError::invalid(field("value")))?;
             let value = craft_theme::format::shape_value(shape, value).map_err(|e| CommandError::invalid(format!("{}: {e}", field("value"))))?;
             return Ok(Op::Shape { value, app: app()? });
@@ -136,10 +149,20 @@ impl Op {
             let app = text("removeApp")?.and_then(|a| AppId::parse(a).ok()).ok_or_else(|| CommandError::invalid(field("removeApp")))?;
             return Ok(Op::RemoveApp(app));
         }
+        if obj.contains_key("controls") {
+            allow(&["app", "controls"])?;
+            let app = app()?.ok_or_else(|| CommandError::invalid(field("app")))?;
+            let controls = match text("controls")? {
+                Some(SAME) => ControlDerivation::Preserve,
+                Some(DISTINCT) => ControlDerivation::Distinct,
+                _ => return Err(CommandError::invalid(field("controls")).valid(&[SAME, DISTINCT])),
+            };
+            return Ok(Op::Controls { app, controls });
+        }
         if obj.contains_key("revert") {
             allow(&["revert", "keys"])?;
             if text("revert")? != Some("base") {
-                return Err(CommandError::invalid(field("revert")));
+                return Err(CommandError::invalid(field("revert")).valid(&["base"]));
             }
             let keys = match obj.get("keys") {
                 None => None,
@@ -156,7 +179,31 @@ impl Op {
             return Err(CommandError::invalid(obj.keys().next().map_or_else(|| at.to_owned(), |key| field(key))));
         };
         allow(&[key])?;
-        meta(key, &obj[*key]).map(Op::Meta).ok_or_else(|| CommandError::invalid(field(key)))
+        meta(key, &obj[*key]).map(Op::Meta).ok_or_else(|| CommandError::invalid(field(key)).valid(&meta_valid(key)))
+    }
+}
+
+/// The spellings of `controls`: the Controls toggle's two entries.
+const SAME: &str = "same";
+const DISTINCT: &str = "distinct";
+
+/// The modes' codes.
+pub const MODE_CODES: [&str; 2] = ["light", "dark"];
+
+/// The forms of a role source.
+const SOURCE_FORMS: [&str; 4] = ["<seed>-<1..12>: accent-9", "<role path>: surface.panel", "#rrggbb or #rrggbbaa", FOLLOW];
+
+/// The seeds' codes.
+fn seed_codes() -> Vec<&'static str> {
+    Seed::ALL.iter().map(|seed| code::seed_code(*seed)).collect()
+}
+
+/// The values a meta op key takes when it takes a closed set.
+fn meta_valid(key: &str) -> Vec<&'static str> {
+    match key {
+        "variants" => VARIANTS.iter().map(|(name, _)| *name).collect(),
+        "contrastIntent" => CONTRAST_INTENT.iter().map(|(name, _)| *name).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -262,7 +309,8 @@ pub fn value_json(value: Option<&ThemeValue>) -> Value {
         },
         ThemeValue::Shape(shape) => craft_theme::format::shape_json(shape.field(), shape),
         ThemeValue::Section => json!("present"),
-        ThemeValue::Controls(controls) => json!(format!("{controls:?}").to_lowercase()),
+        ThemeValue::Controls(ControlDerivation::Distinct) => json!(DISTINCT),
+        ThemeValue::Controls(_) => json!(SAME),
     }
 }
 

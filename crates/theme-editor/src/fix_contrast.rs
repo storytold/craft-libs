@@ -11,7 +11,7 @@ use super::subject::{ModeExplained, ThemeSubject, explained_modes};
 use super::words::FIX_CONTRAST;
 use craft_behavior::{ColumnKey, ColumnWidth};
 use craft_theme::edit::Scope;
-use craft_theme::report::{Fix, IssueGroup, counted_fixes, fix_edits};
+use craft_theme::report::{Fix, IssueGroup, counted_fixes, default_fixes, fix_edits};
 use craft_theme::{ColorToken, Mode, Rgba, ThemeDef};
 use craft_ui::contract::{Bind, BodyCx, CollectionEvent, ColumnKind, ColumnSpec, ShowCollection as _, ShowContainer as _, ToggleColumn};
 use craft_ui::dialog::Dialog;
@@ -54,9 +54,10 @@ fn proposals(ctx: &egui::Context, subject: &ThemeSubject<'_>, views: &[Arc<ModeE
     })
 }
 
-/// The roles left unchecked in the open dialog.
+/// The roles left unchecked in the open dialog; none stored until a row is toggled, when it starts as the fixes that
+/// break a passing pair (the ones `theme.fixContrast` skips by default).
 #[derive(Clone, Default)]
-struct Unchecked(Vec<ColorToken>);
+struct Unchecked(Option<Vec<ColorToken>>);
 
 /// What the dialog did in one pass.
 pub(crate) struct Answer {
@@ -75,7 +76,10 @@ pub(crate) fn show(
     editable: bool,
 ) -> Answer {
     let fixes = proposals(ui.ctx(), subject, views, groups, scope);
-    let mut unchecked = cx.memory::<Unchecked>().0.clone();
+    let mut unchecked = cx.memory::<Unchecked>().0.clone().unwrap_or_else(|| {
+        let used = default_fixes(&fixes, false);
+        fixes.iter().map(|fix| fix.fg).filter(|fg| used.iter().all(|fix| fix.fg != *fg)).collect()
+    });
     let mut open = true;
     let columns = vec![
         ColumnSpec::new(USE, "Use", ColumnWidth::Controls(2.0)).kind(ColumnKind::Toggle(ToggleColumn::sweepable())),
@@ -125,6 +129,6 @@ pub(crate) fn show(
             answer.edit = Some(fix_edit(subject.theme, scope, &checked, FIX_CONTRAST));
         }
     }
-    cx.memory::<Unchecked>().0 = if answer.closed { Vec::new() } else { unchecked };
+    cx.memory::<Unchecked>().0 = if answer.closed { None } else { Some(unchecked) };
     answer
 }

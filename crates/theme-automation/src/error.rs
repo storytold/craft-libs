@@ -62,7 +62,7 @@ impl fmt::Display for Code {
     }
 }
 
-/// A refusal: `{"error": code, "next"?, "detail"?}` as JSON.
+/// A refusal: `{"error": code, "next"?, "detail"?, "valid"?}` as JSON.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandError {
     /// What went wrong.
@@ -71,12 +71,14 @@ pub struct CommandError {
     pub next: Option<&'static str>,
     /// The param, path or file error it concerns.
     pub detail: Option<String>,
+    /// The values the param accepts, when it takes a closed set.
+    pub valid: Vec<String>,
 }
 
 impl CommandError {
     /// A refusal with `code` alone.
     pub fn new(code: Code) -> Self {
-        CommandError { code, next: None, detail: None }
+        CommandError { code, next: None, detail: None, valid: Vec::new() }
     }
 
     /// An `invalid` refusal naming `detail` (usually the param).
@@ -87,6 +89,12 @@ impl CommandError {
     /// With the command or tool to use instead.
     pub fn next(mut self, next: &'static str) -> Self {
         self.next = Some(next);
+        self
+    }
+
+    /// With the values the param accepts.
+    pub fn valid(mut self, values: &[&str]) -> Self {
+        self.valid = values.iter().map(|value| (*value).to_owned()).collect();
         self
     }
 
@@ -105,6 +113,9 @@ impl CommandError {
         if let Some(detail) = &self.detail {
             out["detail"] = json!(detail);
         }
+        if !self.valid.is_empty() {
+            out["valid"] = json!(self.valid);
+        }
         out
     }
 }
@@ -114,6 +125,9 @@ impl fmt::Display for CommandError {
         f.write_str(self.code.as_str())?;
         if let Some(detail) = &self.detail {
             write!(f, ": {detail}")?;
+        }
+        if !self.valid.is_empty() {
+            write!(f, " (one of: {})", self.valid.join(", "))?;
         }
         if let Some(next) = self.next {
             write!(f, " (next: {next})")?;

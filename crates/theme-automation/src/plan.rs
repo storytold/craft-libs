@@ -60,8 +60,8 @@ pub fn plan(id: &str, params: &Value, loaded: &Loaded) -> Result<Planned, Comman
         "theme.fixContrast" => {
             let scope = scope_of(params)?;
             let theme = loaded.theme();
-            let fixes = fix_proposals(theme, &scope, false);
-            Ok(Planned { label: "Fix Contrast".to_owned(), step: Step::Set(report::fix_edits(theme, &scope, &fixes)) })
+            let used = report::default_fixes(&fix_proposals(theme, &scope), include_breaks(params)?);
+            Ok(fix_planned(theme, &scope, &used))
         }
         _ => Err(CommandError::new(Code::NotFound).detail(id.to_owned())),
     }
@@ -76,7 +76,7 @@ pub(crate) fn scope_of(params: &Value) -> Result<Scope, CommandError> {
     };
     let contrast = match params.get("contrast") {
         None | Some(Value::Null) => Contrast::Standard,
-        Some(Value::String(c)) => parse_contrast(c).ok_or_else(|| CommandError::invalid("contrast"))?,
+        Some(Value::String(c)) => parse_contrast(c).ok_or_else(|| CommandError::invalid("contrast").valid(&crate::ops::CONTRAST_CODES))?,
         Some(_) => return Err(CommandError::invalid("contrast")),
     };
     Ok(Scope::new(app, contrast))
@@ -100,18 +100,28 @@ pub fn borrowed(modes: &[(Mode, Explained)]) -> Vec<(Mode, &Explained)> {
     modes.iter().map(|(mode, explained)| (*mode, explained)).collect()
 }
 
-/// The Fix Contrast proposals for `theme` in `scope`: counted (what each fixes, leaves and breaks) as the dialog shows
-/// them, or uncounted when only their edits are needed.
-pub fn fix_proposals(theme: &ThemeDef, scope: &Scope, counted: bool) -> Vec<Fix> {
+/// The Fix Contrast proposals for `theme` in `scope`, each counted (what it fixes, leaves and breaks) as the dialog shows
+/// them.
+pub fn fix_proposals(theme: &ThemeDef, scope: &Scope) -> Vec<Fix> {
     let explained = explained_modes(theme, scope);
     let modes = borrowed(&explained);
     let groups = report::issue_groups(&modes);
-    if counted {
-        let appearance =
-            Appearance { mode: Mode::Light, contrast: scope.contrast, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
-        report::counted_fixes(theme, scope, appearance, &craft_theme::AppSizes::default(), &modes, &groups)
-    } else {
-        report::fixes(&modes, &groups)
+    let appearance =
+        Appearance { mode: Mode::Light, contrast: scope.contrast, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+    report::counted_fixes(theme, scope, appearance, &craft_theme::AppSizes::default(), &modes, &groups)
+}
+
+/// The change that writes `used` (some of `fix_proposals`) in `scope`.
+pub fn fix_planned(theme: &ThemeDef, scope: &Scope, used: &[Fix]) -> Planned {
+    Planned { label: "Fix Contrast".to_owned(), step: Step::Set(report::fix_edits(theme, scope, used)) }
+}
+
+/// The `includeBreaks` param: whether `theme.fixContrast` also writes fixes that break a passing pair (default no).
+pub(crate) fn include_breaks(params: &Value) -> Result<bool, CommandError> {
+    match params.get("includeBreaks") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(CommandError::invalid("includeBreaks")),
     }
 }
 
@@ -165,11 +175,44 @@ fn edits_of(op: &Op, theme: &ThemeDef) -> Vec<Edit> {
                 }
             }
         }
+        Op::Controls { app, controls } => vec![Edit::SetAppControls { app: app.clone(), controls: *controls }],
         Op::Shape { value, app } => vec![edit::shape_edit(app.as_ref(), *value)],
         Op::Meta(meta) => vec![Edit::SetMeta(meta.clone())],
         Op::RemoveApp(app) => vec![Edit::RemoveApp(app.clone())],
         Op::ClearOverrides { .. } | Op::RevertToBase { .. } => Vec::new(),
     }
+}
+
+/// The step-code sources of `theme.edit`'s ops that were written as a fixed colour: `[{role, mode, from, to}]`, `from` the
+/// step code (`accent-10`) and `to` the hex colour stored. The format has no link to a seed step, so the role stops
+/// following its seed; the editor's step picker writes the same pin through the same function (`code::source_edits`).
+pub fn converted_steps(ops: Option<&Value>, theme: &ThemeDef) -> Vec<Value> {
+    let Some(Value::Array(ops)) = ops else { return Vec::new() };
+    let mut running = theme.clone();
+    let mut converted = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        let Ok(op) = Op::parse(op, &format!("ops[{i}]")) else { return converted };
+        let made = edits_of(&op, &running);
+        if let Op::Role { role, source: Source::Input(SourceInput::Step(seed, n)), .. } = &op {
+            for edit in &made {
+                if let Edit::SetPin { mode, token, color, .. } = edit
+                    && token == role
+                {
+                    converted.push(serde_json::json!({
+                        "role": role.path(),
+                        "mode": code::mode_code(*mode),
+                        "from": code::step_code(*seed, *n),
+                        "to": color.to_hex(),
+                    }));
+                }
+            }
+        }
+        match apply_all(&running, &made) {
+            Ok(next) => running = next,
+            Err(_) => return converted,
+        }
+    }
+    converted
 }
 
 /// The roles set by hand under `seed` in the mode an edit is made in (`mode`, else light), in the theme's own pins:
@@ -224,6 +267,7 @@ fn label(ops: &[Op]) -> String {
         [Op::Seed { seed, .. }] => format!("{} seed", code::seed_code(*seed)),
         [Op::ClearOverrides { seed, .. }] => format!("Clear {} overrides", code::seed_code(*seed)),
         [Op::Role { role, .. }] => role.path().to_owned(),
+        [Op::Controls { .. }] => "Controls".to_owned(),
         [Op::Shape { .. }] => "Shape".to_owned(),
         [Op::Meta(_)] => "Theme Info".to_owned(),
         [Op::RemoveApp(_)] => "Remove App Values".to_owned(),
