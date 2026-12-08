@@ -438,19 +438,25 @@ pub fn open_external(target: &str) -> Result<(), String> {
 /// runs on the host through `flatpak-spawn --host`, since the sandbox may not see the host's paths; the helper gets
 /// the same brief wait, so a failure to reach the host is reported and a helper left running is reaped once it ends.
 ///
-/// A relative `browser`, an empty URL, one a browser would read as an option or one holding a control character (on
-/// Windows also `"`, as in [`open_with`]), and (outside a sandbox) a path that is not an application
-/// ([`is_application`]) are `InvalidInput`. Outside a sandbox a missing `browser` is
+/// A relative `browser`, a URL that does not start with a scheme such as `https:` (so a browser can't read it as an
+/// option), one holding a control character (on Windows also `"`, as in [`open_with`]), and (outside a sandbox) a path
+/// that is not an application ([`is_application`]) are `InvalidInput`. Outside a sandbox a missing `browser` is
 /// [`ErrorKind::NotFound`](std::io::ErrorKind::NotFound), so a caller can fall back to [`open_external`]. Inside a
 /// sandbox the host starts the browser itself, so the browser's path is not checked; a `flatpak-spawn` that exits in
 /// error within the wait is `ErrorKind::Other` with what it wrote to standard error.
+///
+/// `Ok(())` means the launch was handed off and not refused in time, not that the page opened: outside macOS and a
+/// sandbox it returns once the browser's process has started, and elsewhere a refusal after the wait is not reported.
+///
+/// It runs on the caller's thread. On macOS and in a sandbox it can block for about 2.5 s (the wait, then up to 0.5 s
+/// for a refusal's message), so call it from the host's `Jobs`, never from the UI thread.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_url_with(browser: &Path, url: &str) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
     if !browser.is_absolute() {
         return Err(Error::new(ErrorKind::InvalidInput, "the browser path must be absolute"));
     }
-    if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) || (cfg!(windows) && url.contains('"')) {
+    if !starts_with_scheme(url) || url.chars().any(char::is_control) || (cfg!(windows) && url.contains('"')) {
         return Err(Error::new(ErrorKind::InvalidInput, "the URL can't be passed to a browser"));
     }
     if in_flatpak_sandbox() {
@@ -463,6 +469,16 @@ pub fn open_url_with(browser: &Path, url: &str) -> std::io::Result<()> {
         return Err(Error::new(ErrorKind::InvalidInput, format!("{} isn't an application URLs can be opened in", browser.display())));
     }
     launch(browser, Path::new(url))
+}
+
+/// Whether `url` starts with a scheme and its `:` (RFC 3986: a letter, then letters, digits, `+`, `-` or `.`), as
+/// `https:` and `file:` do. A browser reads an argument as an option when it starts with `-` (on Windows also `/`),
+/// some after trimming leading white space, so a URL that starts with a letter can't be one.
+#[cfg(not(target_arch = "wasm32"))]
+fn starts_with_scheme(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once(':') else { return false };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// Whether this process runs inside a Flatpak sandbox (`FLATPAK_ID` is set or `/.flatpak-info` exists). Flatpak is

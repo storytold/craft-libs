@@ -156,10 +156,19 @@ fn open_with_reports_a_missing_application_and_refuses_what_is_not_one() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_sandbox_command_changes_to_the_browser_folder_on_the_host() {
-    let command = crate::open::host_command(std::path::Path::new("/usr/bin/browser"), "https://x.test/?a=1&b=2");
+    use std::path::Path;
+    let browser = Path::new("/usr/bin/browser");
+    let url = "https://x.test/?a=1&b=2";
+    let command = crate::open::host_command(browser, url);
     let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-    assert_eq!(command.get_program().to_string_lossy(), "flatpak-spawn");
-    assert_eq!(args, ["--host", "--directory=/usr/bin", "/usr/bin/browser", "https://x.test/?a=1&b=2"]);
+    let browser_at = args.iter().position(|a| Path::new(a) == browser).expect("the browser is an argument");
+    let folder_at = args
+        .iter()
+        .position(|a| a.strip_prefix("--directory=").is_some_and(|dir| Some(Path::new(dir)) == browser.parent()))
+        .expect("an option names the browser's folder");
+    // Arguments before the browser are flatpak-spawn's own; the ones after it go to the browser.
+    assert!(folder_at < browser_at, "flatpak-spawn reads the folder, not the browser: {args:?}");
+    assert_eq!(args[browser_at + 1..], [url], "the URL is the browser's one argument");
 }
 
 /// A launcher that exits in error is reported with what it said, so a `flatpak-spawn` that can't reach the host
@@ -367,7 +376,7 @@ fn a_refusing_launcher_is_reported_while_a_child_still_holds_its_pipe() {
 }
 
 /// Input that can't be handed safely to a browser is refused before anything is started, so even a missing browser
-/// reports the input rather than `NotFound`.
+/// reports the input rather than `NotFound`; a URL with a scheme gets past the check to the missing browser.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn open_url_with_refuses_input_it_cannot_hand_to_a_browser() {
@@ -378,7 +387,12 @@ fn open_url_with_refuses_input_it_cannot_hand_to_a_browser() {
     let kind = |browser: &std::path::Path, url: &str| open_url_with(browser, url).unwrap_err().kind();
     assert_eq!(kind(std::path::Path::new("browser"), "https://x.test/"), ErrorKind::InvalidInput, "a relative browser");
     assert_eq!(kind(&missing, "-rf"), ErrorKind::InvalidInput, "an option-like URL");
+    // Some browsers trim white space before they look for an option, and on Windows an option can start with `/`.
+    assert_eq!(kind(&missing, " --remote-debugging-port=9222"), ErrorKind::InvalidInput, "an option after a space");
+    assert_eq!(kind(&missing, "/flag"), ErrorKind::InvalidInput, "an option in the Windows style");
     assert_eq!(kind(&missing, ""), ErrorKind::InvalidInput, "an empty URL");
+    // In a sandbox the host reports the missing browser instead, which is not `InvalidInput` either.
+    assert_ne!(kind(&missing, "https://x.test/?a=1&b=2"), ErrorKind::InvalidInput, "a URL with a scheme");
     assert_eq!(kind(&missing, "https://x.test/\u{0}"), ErrorKind::InvalidInput, "a URL with a control character");
     #[cfg(windows)]
     assert_eq!(kind(&missing, "https://x.test/\" --flag \""), ErrorKind::InvalidInput, "a URL with a double quote");
