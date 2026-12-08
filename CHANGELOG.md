@@ -20,6 +20,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and a count that runs downwards (`x{2,1}`).
 - `\K` and `\G` are refused (`RegexError::Unsupported`), so a replacement never gets empty groups for a match that
   depends on where the search started.
+- A look-behind whose reverse automaton would pass 10 MiB, such as `(?<=(?:a{1000}){1000}b*)x`, is refused
+  (`RegexError::TooBig`) instead of being built without a limit.
 - Subroutine calls (`\g<1>`, `(?P>name)`), which the backtracking engine inlines while compiling, are refused
   (`RegexError::Unsupported`), and its program is capped (`RegexError::TooBig`), so a short expression cannot build a
   huge program before the step limit applies.
