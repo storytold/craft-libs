@@ -273,12 +273,10 @@ impl Converter<'_> {
             p.page_break_before = Some(true);
         }
         p.widow_control = Some(pp.widow);
-        // Hangul words wrap as the shape says (on every paragraph of it, a master page's too);
-        // Latin words break inside only where it says so
+        // Hangul and Latin words wrap as the shape says (on every paragraph of it, a master
+        // page's too), so a paragraph keeping words whole isn't overridden by a style breaking them
         p.keep_hangul_words = Some(pp.keep_words);
-        if pp.break_latin {
-            p.word_wrap = Some(false);
-        }
+        p.word_wrap = Some(!pp.break_latin);
         if numbering {
             p.numbering = self.num_ref(pp);
         }

@@ -1256,3 +1256,14 @@ fn a_border_of_any_width_reads() {
     let doc = crate::read(&hwpx_with(head, &section)).unwrap();
     assert!(doc.body.iter().any(|b| b.as_table().is_some()));
 }
+
+/// A paragraph keeping Latin words whole keeps them whole under a style that breaks them: its
+/// own setting is written, not left to the style's.
+#[test]
+fn keeping_latin_words_whole_wins_over_the_style() {
+    let head = r#"<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"><hh:refList><hh:paraProperties><hh:paraPr id="0"><hh:breakSetting breakLatinWord="BREAK_WORD"/></hh:paraPr><hh:paraPr id="1"><hh:breakSetting breakLatinWord="KEEP_WORD"/></hh:paraPr></hh:paraProperties><hh:styles><hh:style id="0" type="PARA" name="바탕글" paraPrIDRef="0" charPrIDRef="0"/></hh:styles></hh:refList></hh:head>"#;
+    let section = format!(r#"<hs:sec {NS}><hp:p paraPrIDRef="1" styleIDRef="0"><hp:run><hp:t>keep words whole</hp:t></hp:run></hp:p></hs:sec>"#);
+    let doc = crate::read(&hwpx_with(head, &section)).unwrap();
+    let p = doc.body.iter().find_map(|b| b.as_para()).expect("the paragraph");
+    assert!(doc.styles.resolve_para(&p.props).word_wrap, "{:?}", p.props.word_wrap);
+}
