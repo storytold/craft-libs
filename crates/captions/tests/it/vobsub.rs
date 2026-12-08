@@ -277,6 +277,24 @@ fn a_field_that_runs_short_does_not_borrow_the_next_fields_data() {
 }
 
 #[test]
+fn a_one_line_field_that_runs_short_does_not_read_the_control_sequences() {
+    // One line of eight pixels of value 1: one byte of pixel data, then the control table.
+    let unit = Spu { pixels: vec![1; 8], ..spu(0, 0, 8, 1, 36) };
+    let mut bytes = encode_spu(&unit).expect("encodes");
+    assert_eq!(&bytes[2..5], &[0, 5, 0x21]);
+    // The pixel data address command follows the delay, the next offset and the colour, contrast
+    // and area commands. The bottom field has no lines: point its address past the table.
+    let fields = 5 + 4 + 3 + 3 + 7;
+    assert_eq!(&bytes[fields..fields + 5], &[0x06, 0, 4, 0, 5]);
+    let past = u16::try_from(bytes.len() - 1).expect("small unit");
+    bytes[fields + 3..fields + 5].copy_from_slice(&past.to_be_bytes());
+    assert_eq!(decode_spu(&bytes).expect("decodes"), unit);
+    // Two one-pixel runs: the line then needs more than the data before the table holds.
+    bytes[4] = 0x55;
+    assert!(matches!(decode_spu(&bytes), Err(Error::Truncated(_))));
+}
+
+#[test]
 fn hostile_units_and_pairs_never_panic() {
     let unit = encode_spu(&spu(3, 4, 40, 9, 11)).expect("encodes");
     craft_media_testkit::hostile::hammer("vobsub unit", &unit, 20_000, |d| {
