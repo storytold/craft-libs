@@ -614,6 +614,9 @@ pub struct HitSizes {
     pub slop: f32,
     /// The least hit size of a part, in logical pixels; a thin handle or line is padded to it.
     pub target: f32,
+    /// The least press side of a small marker or grip (a ruler's indent marker, tab stop or row grip), centred on it,
+    /// even where the drawn mark is smaller: WCAG 2.5.8's 24 px.
+    pub grab: f32,
     /// The band inside the edge of a canvas's view in which a tool that autoscrolls on hover (a Polygonal Lasso's
     /// rubber band) scrolls the view.
     pub edge: f32,
