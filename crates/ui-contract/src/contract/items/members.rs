@@ -14,8 +14,8 @@ use egui::{Context, Id, Rect, Ui, ViewportId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-/// A member with its id, whether it is enabled, its sense and what its run prepared.
-type Prepared<K, I> = (Member<K, ()>, Id, bool, Sense, run::MemberPrep<I>);
+/// A member with its id, whether it is enabled, its sense, its item's automation key and what its run prepared.
+type Prepared<K, I> = (Member<K, ()>, Id, bool, Sense, Option<std::sync::Arc<str>>, run::MemberPrep<I>);
 
 /// A visible item of a members collection, built by the row loop and shown once every member has joined the arena.
 pub(super) struct Member<K, I> {
@@ -58,14 +58,16 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
                 let member_id = item_id(ctx, id, &key);
                 let on = enabled && item.common_mut(Internal::new()).enabled.unwrap_or(true);
                 let item_sense = item.sense();
+                // Read before the run takes the item: the member node carries it.
+                let automation_key = item.common(Internal::new()).automation_key.clone();
                 let prep = run::member_prepare(ui, env, member_id, row, hover.find(|hit| hit.owner == member_id).is_some(), item);
                 let member = Member { at, key, item: (), row, clip, flags, position, renaming, openers, shown };
-                (member, member_id, on, item_sense, prep)
+                (member, member_id, on, item_sense, automation_key, prep)
             })
             .collect();
         let specs: Vec<MemberSpec<'_>> = prepared
             .iter()
-            .map(|(member, member_id, on, _, prep)| MemberSpec {
+            .map(|(member, member_id, on, _, _, prep)| MemberSpec {
                 id: *member_id,
                 rect: member.row,
                 sense: prep.sense,
@@ -76,7 +78,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
         let sensed = sensing::sense_members(ui, ArenaId::new(id), &specs);
         drop(specs);
         let clip = ui.clip_rect();
-        for ((member, member_id, on, item_sense, prep), sensed) in prepared.drain(..).zip(sensed) {
+        for ((member, member_id, on, item_sense, automation_key, prep), sensed) in prepared.drain(..).zip(sensed) {
             let Member { at, key, row, clip: row_clip, flags, position, renaming, openers, shown, .. } = member;
             let node = run::MemberNode {
                 owner: id,
@@ -87,6 +89,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
                 enabled: on,
                 item_sense,
                 reported,
+                automation_key,
             };
             ui.set_clip_rect(row_clip);
             let run::MemberShown { output, tip } = run::member_show(ui, env, (member_id, row), prep, sensed, &node);

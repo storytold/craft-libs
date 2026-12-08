@@ -278,6 +278,8 @@ pub struct RawDevelopWorkspace {
     diagnostic: Option<ClippingDiagnostic>,
     status: Option<Label>,
     last_done: Option<(Duration, Option<Label>)>,
+    /// The develop a slider drag's newer settings wait behind.
+    coalesce: preview::Coalesce,
     queued: Vec<RawDevelopEvent>,
     /// A finish the automation surface asked for; the next pass reports it.
     requested: Option<RawFinish>,
@@ -314,6 +316,7 @@ impl RawDevelopWorkspace {
             diagnostic: None,
             status: None,
             last_done: None,
+            coalesce: preview::Coalesce::default(),
             queued: Vec::new(),
             requested: None,
         }
@@ -636,10 +639,23 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
 
                 // One develop for each settings, demosaic, visible part and zoom: Before and a samplers change start none.
+                // A develop still running for older settings runs on and shows; the newest settings' job is submitted
+                // beside it, and the source decides whether it waits (`Coalesce`).
                 let (visible, zoom) = w.visible();
-                let key = (revision, settings_hash_key, format!("{visible:?}"), zoom.to_bits());
+                let key: preview::PreviewKey = (revision, settings_hash_key, format!("{visible:?}"), zoom.to_bits());
                 let request = RawPreviewRequest::new(revision, w.settings.clone(), w.demosaic, visible, zoom);
-                let status = cx.pending(key, || source.develop(&request)).clone();
+                let status = cx.pending(key.clone(), || source.develop(&request)).clone();
+                let kept_loading = match w.coalesce.kept(&key) {
+                    Some((kept, kept_request)) => {
+                        let kept_status = cx.pending(kept, || source.develop(&kept_request)).clone();
+                        if let Pending::Ready(done) = &kept_status {
+                            w.last_done = Some((done.timing, done.backend.clone()));
+                        }
+                        matches!(kept_status, Pending::Loading { .. })
+                    }
+                    None => false,
+                };
+                w.coalesce.settle(&key, &request, matches!(status, Pending::Loading { .. }), kept_loading);
                 if let Pending::Ready(done) = &status {
                     w.last_done = Some((done.timing, done.backend.clone()));
                 }

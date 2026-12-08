@@ -136,7 +136,9 @@ fn a_nested_body_can_have_different_children_in_its_least_probe() {
             Block::new(Vec2::new(180.0, LINE)).show(ui);
         });
     });
-    fixture.room(Vec2::new(200.0, 300.0)).settle();
+    // Too narrow for the nested body at the width it asks for (300 beside the block's 180) and wide enough at its least
+    // (210): the outer row narrows it, so it runs in a bounded room too, and in no room in the row's sweeps that count.
+    fixture.room(Vec2::new(420.0, 300.0)).settle();
     assert!(!craft_ui::testing::shrink_least_runs(fixture.ctx()).is_empty(), "the outer row ran its least probe");
     let saw = saw.borrow();
     assert!(saw.iter().any(|width| width.is_finite()) && saw.iter().any(|width| !width.is_finite()), "observed {saw:?}");

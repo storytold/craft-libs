@@ -23,6 +23,8 @@ testing = ["appearance"]
 pointer = ["dep:core-graphics"]
 # `usage`: the process's memory use.
 usage = ["dep:sysinfo"]
+# `diagnostics`: a system snapshot for an explicitly requested report.
+diagnostics = ["dep:sysinfo"]
 # Screen capture for the screen colour picker (`craft_platform::screen`).
 screen = ["dep:zbus", "zbus?/blocking-api", "dep:futures-lite", "dep:async-io", "dep:x11rb", "dep:craft-appkit", "dep:objc2-core-graphics", "dep:objc2-core-foundation", "dep:xcap"]
 # `clipboard`: the clipboard handle with size limits, the synthetic-input fence, the paste probe, `EventClipboard` and `MemoryClipboard`; no system crates.
@@ -85,8 +87,8 @@ craft-appkit = { workspace = true, optional = true }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "libc", "CGColorSpace", "CGDataProvider", "CGDirectDisplay", "CGDisplayConfiguration", "CGImage", "CGWindow"], optional = true }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData"], optional = true }
 
-# Linux reads `/proc`; elsewhere `sysinfo` gives the system's available memory (MIT).
-[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+# Diagnostics uses sysinfo (MIT) on the desktop. On macOS and Windows usage also reads the available memory through it.
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 sysinfo = { version = "=0.39.6", default-features = false, features = ["system"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
@@ -100,8 +102,9 @@ xcap = { version = "=0.9.8", optional = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { version = "0.2", optional = true }
 js-sys = { version = "0.3", optional = true }
-web-sys = { version = "0.3", features = ["Window", "Document", "HtmlElement", "HtmlAnchorElement", "Blob", "BlobPropertyBag", "Url", "Node", "Element", "MediaQueryList"], optional = true }
-rfd = { version = "0.17.2", default-features = false, optional = true }
+web-sys = { version = "0.3", features = ["Window", "Document", "HtmlElement", "HtmlAnchorElement", "Blob", "BlobPropertyBag", "Url", "Node", "Element", "MediaQueryList", "File", "Performance"], optional = true }
+# `file-handle-inner`: a by-reference pick keeps the picked `web_sys::File` (`FileHandle::inner`).
+rfd = { version = "0.17.2", default-features = false, features = ["file-handle-inner"], optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
 
 [dev-dependencies]

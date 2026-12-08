@@ -2,6 +2,7 @@
 //! between the app and the pipeline.
 
 use crate::contract::{MemoKey, MemoProps};
+use crate::primitives::LineBreak;
 use crate::runtime::env::Message;
 use crate::runtime::memory::{MemoryStage, Savable, SaveKey, StageAccess};
 use crate::runtime::reads::{self, BindKey};
@@ -654,6 +655,9 @@ pub struct EditResponse<T> {
     pub text_lost_focus: bool,
     /// The edit was abandoned with Escape.
     pub escaped: bool,
+    /// A text part's edit ended on text that does not parse, which the part let go of: focus left it, or Enter in a
+    /// field with `cancel_rejected_submit`. The part restores the value the edit started with.
+    pub rejected: bool,
     /// A text part holds text that does not parse: the value is the last one that did, and a form that commits the
     /// value refuses to until the text parses or is abandoned.
     pub unparsed: bool,
@@ -671,6 +675,9 @@ pub struct EditResponse<T> {
     pub tab: Option<bool>,
     /// The bound caret (byte offset) after the pass.
     pub caret: Option<usize>,
+    /// The line break a `LineBreaks::Host` text part reported in this pass and did not apply; `None` on every other
+    /// component.
+    pub line_break: Option<LineBreak>,
     /// The pointer's stay over the control.
     pub hover: Hover,
 }
@@ -701,12 +708,14 @@ impl<T> EditResponse<T> {
             left_by_tab: None,
             text_lost_focus: false,
             escaped: false,
+            rejected: false,
             unparsed: false,
             validity,
             shown: None,
             value_text: None,
             tab: None,
             caret: None,
+            line_break: None,
             hover: Hover::default(),
         }
     }
@@ -726,12 +735,14 @@ impl<T> EditResponse<T> {
             left_by_tab: None,
             text_lost_focus: false,
             escaped: false,
+            rejected: false,
             unparsed: false,
             validity: Validity::Ok,
             shown,
             value_text: None,
             tab: None,
             caret: None,
+            line_break: None,
             hover: Hover::default(),
         }
     }
@@ -769,12 +780,14 @@ impl<T: Clone> EditResponse<T> {
             left_by_tab: self.left_by_tab,
             text_lost_focus: self.text_lost_focus,
             escaped: self.escaped,
+            rejected: self.rejected,
             unparsed: self.unparsed,
             validity,
             shown,
             value_text: self.value_text,
             tab: self.tab,
             caret: self.caret,
+            line_break: self.line_break,
             hover: self.hover,
         }
     }
