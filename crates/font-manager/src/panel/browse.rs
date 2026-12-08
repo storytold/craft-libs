@@ -27,10 +27,10 @@ use craft_ui::list::{List, ListRow};
 use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::TextRun;
-use craft_ui::runtime::env::{Label, UnitKind};
+use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::sections::Section;
 use craft_ui::style::{ComponentStyle, Ink, RuleKind, Stateful, StyleCx, TextLook, TypeRole, Variant};
-use craft_ui::tabs::{Tab as TabItem, TabKind, TabStrip};
+use craft_ui::tabs::{DialogTabLook, Tab as TabItem, TabStrip};
 use craft_ui::text::TextField;
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 
@@ -179,13 +179,17 @@ impl FontsPanel {
     pub(crate) fn top_bar(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, format: &Format, search: Id) {
         Grid::new(&TOP_BAR).fill_width().show(ui, |ui, _| {
             let counts = [self.catalogue.as_ref().map_or(0, |c| c.index.families().len()), self.installed.len()];
-            let out = TabStrip::new(browse.tabs.clone()).kind(TabKind::Text).shown(self.tab).show_items(ui, &Tabs, &mut |tab, _| {
-                let (label, count) = match tab {
-                    Tab::Catalogue => (&browse.tab_browse, counts[0]),
-                    Tab::Installed => (&browse.tab_installed, counts[1]),
-                };
-                TabItem::new(label.clone()).detail(Label::from(format.integer(count as u64)))
-            });
+            let out = TabStrip::new(browse.tabs.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(self.tab).show_items(
+                ui,
+                &Tabs,
+                &mut |tab, _| {
+                    let (label, count) = match tab {
+                        Tab::Catalogue => (&browse.tab_browse, counts[0]),
+                        Tab::Installed => (&browse.tab_installed, counts[1]),
+                    };
+                    TabItem::new(label.clone()).detail(Label::from(format.integer(count as u64)))
+                },
+            );
             for event in out.response.events {
                 if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                     && let Some(tab) = keys.into_iter().last()

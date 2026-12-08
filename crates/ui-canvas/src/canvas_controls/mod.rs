@@ -19,14 +19,22 @@ pub(crate) mod line_preview;
 pub(crate) mod marquee;
 pub(crate) mod outline;
 pub(crate) mod pixel_grid;
+pub(crate) mod safe_margins;
 pub(crate) mod task_bar;
 
 pub use bands::{range_bands, rect_around};
 pub use grid::{CanvasGrid, GridAxis, GridCrowding, GridLine, GridLines, GridStyle, MAX_LINES};
+
+/// The pixel grid's device-pixel meshes, for the crate's trials.
+#[doc(hidden)]
+pub mod grid_mesh {
+    pub use super::grid::{dash_texture, device_aligned, pixel_crossings, pixel_lines};
+}
 pub use line_preview::{LineGuideStyle, StraightLinePreview};
 pub use marquee::{Marquee, MarqueeLook, MarqueeShape, MarqueeStyle, Run};
-pub use outline::{HoverMask, HoverOutline, HoverShape, OutlineStyle, SelectionOutline, SelectionOutlineLook, line_run, path_runs};
+pub use outline::{HoverMask, HoverOutline, HoverShape, OutlineColor, OutlineStyle, SelectionOutline, SelectionOutlineLook, line_run, path_runs};
 pub use pixel_grid::{GridSegment, PixelGrid, PixelGridStyle};
+pub use safe_margins::{SafeMargins, SafeMarginsStyle};
 pub use task_bar::{TaskBar, TaskBarCx, TaskBarDismiss, TaskBarGrip, TaskBarHang, TaskBarKind, TaskBarOutput, TaskBarPlace};
 // End of canvas-controls-b.
 
