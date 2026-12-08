@@ -242,7 +242,7 @@ fn keep_clear_of_the_taskbar(window: &w::HWND) -> bool {
     let (m, k) = (info.rcMonitor, info.rcWork);
     let (rect, monitor, work) = ((r.left, r.top, r.right, r.bottom), (m.left, m.top, m.right, m.bottom), (k.left, k.top, k.right, k.bottom));
     // The taskbars are looked up only while the window covers its whole monitor, which it no longer does once trimmed.
-    let Some((left, top, right, bottom)) = clamped_rect(rect, monitor, work, frame_limit(window.GetDpiForWindow()))
+    let Some((left, top, right, bottom)) = clamped_rect(rect, monitor, work, frame_limit(craft_win32::window_dpi(window)))
         .or_else(|| covers(rect, monitor).then(|| short_of_autohide_taskbars(rect, monitor, work, &taskbar_edges(monitor))).flatten())
     else {
         return false;
