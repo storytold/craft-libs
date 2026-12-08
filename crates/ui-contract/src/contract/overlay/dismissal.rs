@@ -41,7 +41,7 @@ pub(super) fn dismissal(
     // A popup of the root window that closes on outside presses also closes on a press in another window of the app,
     // such as a palette window that stays shown beside it.
     if !under_modal
-        && dismiss.outside != Outside::Keep
+        && matches!(dismiss.outside, Outside::Close | Outside::Absorb)
         && layer.overlay.rank == Rank::Popup
         && pass::current_viewport(ctx) == egui::ViewportId::ROOT
         && !overlay::opening(ctx, layer.id)
@@ -66,6 +66,8 @@ pub(super) fn dismissal(
         if dismiss.outside == Outside::Close {
             return Some(CloseReason::Outside);
         }
+        // `Keep` and `Ask` leave the layer open and tell its owner. The input hook already marked an `Ask` layer's
+        // press for the canvas tools (`overlay::press_beside_asking`), before any canvas of the pass ran.
         overlay::note_pressed_outside(ctx, layer.id);
     }
     if dismiss.on_activate && overlay::closed_by_activation(ctx, layer.id) {
@@ -106,7 +108,7 @@ pub(super) fn dismissal(
 /// inside it.
 pub(super) fn popup_dismissal(ctx: &Context, layer: &Layer<'_>, rect: Rect, anchor: Rect, popup: egui::ViewportId) -> Option<CloseReason> {
     let here = match layer.overlay.dismiss.outside {
-        Outside::Keep => return None,
+        Outside::Keep | Outside::Ask => return None,
         Outside::Absorb => overlay::absorbed_press(ctx).is_some(),
         Outside::Close => press_outside(ctx, layer, rect, anchor),
     };

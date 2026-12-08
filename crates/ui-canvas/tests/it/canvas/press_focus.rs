@@ -1,10 +1,11 @@
 //! A press on the canvas background focuses the canvas, also while a control in its body holds the framework's focus:
-//! a tool's claimed chords then reach the tool.
+//! a tool's claimed chords then reach the tool. A press that dismisses an asking popover is not the tool's.
 
 use craft_behavior::CancelReason;
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft_ui::contract::overlay::{Dismiss, Outside};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::popover::Popover;
 use craft_ui::primitives::Draw;
@@ -45,6 +46,61 @@ impl CanvasTool for EnterClaimer {
     fn command_form(&self) -> ToolPath {
         ToolPath::Command("the claimer's form")
     }
+}
+
+/// A tool that counts the presses it is offered and claims each.
+#[derive(Default)]
+struct PressCounter {
+    presses: usize,
+}
+
+impl CanvasTool for PressCounter {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        self.presses += 1;
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the counter's form")
+    }
+}
+
+/// Guards a press that closes a colour popover painting a dab: while a popover that asks its owner about outside
+/// presses (`Outside::Ask`) is open, a press on the canvas reaches its owner, which closes it, and not the tool; with
+/// the popover closed, the next press reaches the tool.
+#[trial]
+fn a_press_that_dismisses_an_asking_popover_is_not_a_tool_press() {
+    let open = Rc::new(Cell::new(false));
+    let shown = Rc::clone(&open);
+    let mut canvas = ToolFixture::with_body("Document", PressCounter::default(), move |ui, _| {
+        let opener = Button::new("Colour").show(ui);
+        let mut is_open = shown.get();
+        let out = Popover::new("Colour picker", Bind::bound(&mut is_open))
+            .opened_by(&opener)
+            .dismiss(Dismiss::new().outside(Outside::Ask))
+            .show(ui, |ui, _| {
+                let _ = Button::new("Swatch").show(ui);
+            });
+        shown.set(is_open && !out.pressed_outside);
+    });
+    canvas.fixture().settle();
+    open.set(true);
+    canvas.fixture().idle(4);
+    let background = canvas.canvas().rect.max - vec2(20.0, 20.0);
+    canvas.fixture().click_at(background).settle();
+    assert!(!open.get(), "the owner closed the popover on the press");
+    assert_eq!(canvas.tool().presses, 0, "the press that closed it is not the tool's");
+    canvas.fixture().idle(10);
+    canvas.fixture().click_at(background).settle();
+    assert_eq!(canvas.tool().presses, 1, "with the popover closed, a press reaches the tool");
 }
 
 #[trial]

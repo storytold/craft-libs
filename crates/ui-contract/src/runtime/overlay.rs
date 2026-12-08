@@ -175,6 +175,8 @@ pub struct OpenEntry {
     pub(crate) scoped: bool,
     /// A press outside its family closes it, and a primary one goes no further.
     pub(crate) absorbs: bool,
+    /// A press outside its family is its owner's to close it on (`Outside::Ask`), and no canvas tool's.
+    pub(crate) asks: bool,
     /// A command run from outside it closes it (`Dismiss::commands`).
     pub(crate) closes_on_commands: bool,
     /// A modal opened above it closes it (`Dismiss::modal`).
@@ -240,6 +242,7 @@ impl OpenEntry {
             cover: None,
             scoped: false,
             absorbs: false,
+            asks: false,
             closes_on_commands: true,
             closes_under_modal: true,
             window: false,
@@ -332,6 +335,11 @@ pub(crate) struct Persist {
     absorb_zone: Option<Vec<Rect>>,
     /// An outside press the input hook recorded for the running pass (and removed, for a primary one).
     outside_press: Option<Pos2>,
+    /// The screen rects of the top layer family and its anchors when its top layer asks its owner about outside
+    /// presses (`Outside::Ask`); `None` otherwise.
+    ask_zone: Option<Vec<Rect>>,
+    /// The input hook found a primary press outside `ask_zone` for the running pass.
+    asked_press: bool,
     /// The top live modal layer of the last finished pass in this viewport.
     top_modal: Option<TopModal>,
     /// The live modal layers over the whole window of the last finished pass in this viewport, bottom to top: the last
@@ -817,7 +825,17 @@ pub(crate) fn closed_by_activation(ctx: &Context, id: Id) -> bool {
 /// the menu and opens that part's menu. The record is for the layers open when the press was made: a layer that appears
 /// in this pass was not, and its dismissal reads none of it (`opening`). Returns whether it removed one.
 pub(crate) fn absorb_presses(ctx: &Context, input: &mut crate::runtime::egui::input::RawInput) -> bool {
-    let zone = with_persist(ctx, input.viewport_id, |persist| persist.absorb_zone.clone());
+    let (zone, ask) = with_persist(ctx, input.viewport_id, |persist| (persist.absorb_zone.clone(), persist.ask_zone.clone()));
+    // A primary press beside an asking layer stays in the input, marked for the canvas tools of every pass that reads it.
+    if let Some(ask) = ask {
+        let beside = input.events.iter().any(|event| {
+            matches!(event, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. }
+                if !ask.iter().any(|rect| rect.contains(*pos)))
+        });
+        if beside {
+            with_persist(ctx, input.viewport_id, |persist| persist.asked_press = true);
+        }
+    }
     let Some(zone) = zone else { return false };
     let before = input.events.len();
     let mut first = None;
@@ -840,6 +858,15 @@ pub(crate) fn absorb_presses(ctx: &Context, input: &mut crate::runtime::egui::in
 pub(crate) fn absorbed_press(ctx: &Context) -> Option<Pos2> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Press);
     absorbed_press_raw(ctx)
+}
+
+/// Whether the running pass's primary press landed beside the top layer family while its top layer asks its owner
+/// about such presses (`Outside::Ask`): the press is that layer's, which its owner closes on, and no canvas tool takes
+/// it; navigation still does. Recorded by the input hook from the layers the last pass showed, so a canvas that runs
+/// before the layer's owner in the pass reads it too. A tracked input (`Input::Press`).
+pub fn press_beside_asking(ctx: &Context) -> bool {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Press);
+    with_persist(ctx, pass::current_viewport(ctx), |persist| persist.asked_press)
 }
 
 /// `absorbed_press` without noting the read: for the pointer's begin hook, which moves `Input::Press` by it.
@@ -1148,14 +1175,14 @@ pub(crate) fn end_pass(ctx: &Context) {
             false
         });
         persist.outside_press = None;
-        persist.absorb_zone = families
-            .iter()
-            .rev()
-            .find_map(|members| members.iter().rev().find(|entry| !entry.exiting && entry.takes_keys()).map(|top| (top, members)))
-            .filter(|(top, _)| top.absorbs)
-            .map(|(_, members)| {
-                members.iter().flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied())).collect()
-            });
+        persist.asked_press = false;
+        let top_family =
+            families.iter().rev().find_map(|members| members.iter().rev().find(|entry| !entry.exiting && entry.takes_keys()).map(|top| (top, members)));
+        let zone = |members: &[OpenEntry]| -> Vec<Rect> {
+            members.iter().flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied())).collect()
+        };
+        persist.absorb_zone = top_family.filter(|(top, _)| top.absorbs).map(|(_, members)| zone(members));
+        persist.ask_zone = top_family.filter(|(top, _)| top.asks).map(|(_, members)| zone(members));
         (order, lifted, floats, asked)
     });
     // egui keeps the old order among the layers it moves to the top in one pass. When that order differs from the

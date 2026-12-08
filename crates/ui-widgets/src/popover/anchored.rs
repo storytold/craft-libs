@@ -32,7 +32,7 @@ pub struct PopoverOutput {
     /// fade, while the closed popover's body still runs.
     pub open: bool,
     /// A press landed outside the popover, its opener and the popups opened from it while an
-    /// `Outside::Keep` rule kept it open: the caller decides whether that closes it.
+    /// `Outside::Keep` or `Outside::Ask` rule kept it open: the caller decides whether that closes it.
     pub pressed_outside: bool,
 }
 
@@ -156,7 +156,8 @@ impl<'a> Popover<'a> {
         self.overlay(|overlay| overlay.anchor(Anchor::Pointer))
     }
 
-    /// Replaces the close rules the popover starts with, for callers that close it themselves: `Outside::Keep` with
+    /// Replaces the close rules the popover starts with, for callers that close it themselves: `Outside::Ask` (or
+    /// `Outside::Keep`, whose outside presses stay a canvas tool's) with
     /// [`PopoverOutput::pressed_outside`], or no close when the focus leaves.
     #[must_use]
     pub fn dismiss(self, dismiss: Dismiss) -> Self {

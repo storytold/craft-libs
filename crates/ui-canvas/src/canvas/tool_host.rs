@@ -1404,7 +1404,10 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// tool answers `Ignored` goes to that stand-in too. A refused, ignored or whole press is spent.
     fn begin(&mut self, pointer: ToolPointer) {
         let mut who = None;
-        if !self.pick_as(None).takes(pointer.button, pointer.mods) {
+        // A primary press beside a popup that asks its owner about such presses (a colour popover) is that popup's
+        // dismissal: the selected tool does not take it, while a momentary tool or a held stand-in (navigation) does.
+        let dismissal = self.momentary.is_none() && pointer.button == PointerButton::Primary && overlay::press_beside_asking(self.ctx);
+        if dismissal || !self.pick_as(None).takes(pointer.button, pointer.mods) {
             who = self.stand_for(&pointer);
             if who.is_none() {
                 self.state.spent = true;

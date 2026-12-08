@@ -26,6 +26,11 @@ pub enum Outside {
     /// Closes the layer. A primary press reaches nothing below; a secondary or middle press goes on to the widget
     /// below, so a right-click elsewhere closes a menu and opens the menu there.
     Absorb,
+    /// Asks the owner: the layer stays open and the press is reported (`PopoverOutput::pressed_outside`), so the owner
+    /// closes it or keeps it (a colour popover kept open on an Alt press). The press goes on below as the layer's own:
+    /// a canvas tool does not take a primary one, while navigation does (a momentary or stand-in tool's orbit or pan),
+    /// as [`overlay::press_beside_asking`](crate::runtime::overlay::press_beside_asking) records.
+    Ask,
 }
 
 /// What an untaken Escape at a popup's explicit registered opener does. This does not make the opener a member
