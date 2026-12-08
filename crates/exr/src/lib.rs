@@ -23,8 +23,10 @@
 //! - `cryptomatte_samples`: a file's Cryptomatte layers and their per-pixel (ID, coverage) ranks.
 //!
 //! The `parallel` feature turns on `decode` with the `exr` crate's block decompression on a thread
-//! pool. Without it every decode runs on the calling thread; where a pool cannot start (wasm32)
-//! the `exr` crate falls back to the calling thread.
+//! pool (its `rayon` feature), which `decode`'s whole-part reads use; where a pool cannot start
+//! (wasm32) the `exr` crate falls back to the calling thread. Without the feature those reads
+//! decompress on the calling thread, unless another crate in the build turns on `exr/rayon`.
+//! `seek` runs its own worker threads either way (`Request::workers`).
 
 /// Bounded RLE expansion and inverse byte prediction for EXR blocks.
 pub mod scanline;
