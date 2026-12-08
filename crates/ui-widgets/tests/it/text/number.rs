@@ -443,6 +443,31 @@ fn a_restoring_popup_slider_keeps_its_value_on_enter_or_outside_and_escape_puts_
     }
 }
 
+/// With `popup_slider_escape_restores`, Escape pressed while a drag on the slider's track is still held cancels the
+/// whole edit too: the slider takes the key for its drag, and the field still puts back the value from before the
+/// slider opened and closes it.
+#[trial]
+fn escape_during_a_held_track_drag_puts_back_the_value_before_the_restoring_slider_opened() {
+    use craft_ui::contract::Role;
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_restoring", with_restoring_slider));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    let from = egui::pos2(track.left() + track.width() * 0.6, track.center().y);
+    let by = Vec2::new(track.width() * 0.3, 0.0);
+    fixture.drag_hold_at(from, by);
+    fixture.settle();
+    let held = fixture.data().value("value", Some(50.0)).expect("a value");
+    assert!(held > 50.0, "the held drag raised the value: {held}");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+    fixture.settle();
+    fixture.release_at(from + by);
+    fixture.settle();
+    assert_eq!(*fixture.data().value("value", Some(50.0)), Some(50.0), "Escape puts back the value from before the slider opened");
+    assert!(fixture.by_role(Role::SLIDER).is_empty(), "Escape closes the slider");
+}
+
 /// A glyph label inside the field is a scrub handle at the field's start: it lies before the text without
 /// overlapping it, and a drag on it scrubs the value, in edit too.
 #[trial]

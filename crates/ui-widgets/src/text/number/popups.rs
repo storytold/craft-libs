@@ -90,12 +90,23 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
         // While the slider is open its changes are proposals of one gesture: Escape cancels it, putting back the value
         // from before the slider opened, and any other close (Enter, a press outside, the focus leaving) commits it.
+        let mut escaped = false;
         for event in edit.iter().flat_map(|edit| edit.events.iter()) {
             match event {
                 EditEvent::Update { value, .. } => cx.propose(to_field(*value)),
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => cx.propose(to_field(*after)),
+                // A drag on the track takes Escape before the popup sees it: the slider cancels its drag, and that
+                // cancels the whole edit too.
+                EditEvent::Cancel { reason: CancelReason::Escape, .. } => escaped = true,
                 _ => {}
             }
+        }
+        if escaped {
+            if matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
+                cx.cancel(CancelReason::Escape);
+            }
+            popup.close(cx);
+            return;
         }
         if matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
             match ui.closing(popup) {
