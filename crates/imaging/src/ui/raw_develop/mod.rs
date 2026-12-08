@@ -639,7 +639,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
 
                 // One develop for each settings, demosaic, visible part and zoom: Before and a samplers change start none.
-                // A develop still running for older settings runs on and shows; the newest wait behind it (`Coalesce`).
+                // A develop still running for older settings runs on and shows; the newest settings' job is submitted
+                // beside it, and the source decides whether it waits (`Coalesce`).
                 let (visible, zoom) = w.visible();
                 let key: preview::PreviewKey = (revision, settings_hash_key, format!("{visible:?}"), zoom.to_bits());
                 let request = RawPreviewRequest::new(revision, w.settings.clone(), w.demosaic, visible, zoom);

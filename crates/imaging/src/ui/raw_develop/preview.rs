@@ -17,10 +17,13 @@ use crate::ui::scopes::{ClippingMode, ClippingOverlay, ScopeReadout};
 pub(super) type PreviewKey = (u64, u64, String, u64);
 
 /// Coalesces the develops of a slider drag. A develop still running for older settings of the same source is kept
-/// (asked for beside the newest, so it is not cancelled) and its frame shows, so the preview follows the drag; the
-/// newest settings wait behind it, and a step that is replaced before that develop lands is dropped unstarted. So at
-/// most one develop waits, and it carries the newest settings. A new source revision keeps nothing: the older develop
-/// is cancelled.
+/// (asked for beside the newest, so it is not cancelled) and its frame shows, so the preview follows the drag. The
+/// newest settings are submitted at once, and a step that is replaced before the kept develop lands is dropped, which
+/// cancels its job. So besides the kept develop at most one job is live, and it carries the newest settings. The queue
+/// may start that job beside the kept one: the source's develop decides whether it waits for the running one (a source
+/// that runs one develop at a time holds it until then). It is submitted at once, not after the kept develop lands, so
+/// that finishing the queued jobs (an automation request that waits for the preview) also develops the newest
+/// settings. A new source revision keeps nothing: the older develop is cancelled.
 #[derive(Default)]
 pub(super) struct Coalesce {
     running: Option<(PreviewKey, RawPreviewRequest)>,
@@ -34,7 +37,7 @@ impl Coalesce {
 
     /// Notes the end of a pass that asked for `wanted` (still loading: `wanted_loading`) and for the [`kept`](Self::kept)
     /// develop (still loading: `kept_loading`). The kept develop stays until it lands; then the wanted one, while it
-    /// runs, is the develop the next steps wait behind.
+    /// runs, is the develop kept beside the next steps.
     pub(super) fn settle(&mut self, wanted: &PreviewKey, request: &RawPreviewRequest, wanted_loading: bool, kept_loading: bool) {
         if kept_loading {
             return;
