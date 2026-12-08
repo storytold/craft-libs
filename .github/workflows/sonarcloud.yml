@@ -16,8 +16,8 @@ concurrency:
 
 jobs:
   sonarcloud:
-    # Pin the shared workflow for the pilot until craft-common-actions#498 lands.
-    uses: storytold/craft-common-actions/.github/workflows/sonarcloud.yml@9011a32af75b71092ae68f3e691f3fa0b527e612
+    # Track shared CI improvements on main.
+    uses: storytold/craft-common-actions/.github/workflows/sonarcloud.yml@main
     with:
       sampled-rust-tests: ${{ github.event_name == 'pull_request' }}
       pdf-test-fonts: true
