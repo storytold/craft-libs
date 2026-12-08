@@ -1135,16 +1135,21 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                         }
                         cx.commit();
                     } else if click && start.clicks < 2 {
-                        // A tap off the thumbs focuses the nearest one and, in a row whose thumbs jump, moves it there;
-                        // a tap on a thumb moves none. A second click is the reset, which the pipeline applies.
+                        // A tap on a thumb focuses it and moves none; a tap off the thumbs focuses the nearest one and,
+                        // in a row whose thumbs jump, moves it there. A second click is the reset, which the pipeline
+                        // applies.
                         let layout = Layout::new(rules, rect, size, rtl, reach, false, off);
-                        if let Some(picked @ Press::Jump(thumb)) = layout.press(&rules.placed(&row), start.origin.x) {
-                            if off == OffThumbs::Jump
-                                && let Some(&target) = layout.moved(&row, picked, &press, true)[thumb].same()
-                            {
-                                cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(target)), &row));
+                        match layout.press(&rules.placed(&row), start.origin.x) {
+                            Some(Press::Grab(thumb)) => cx.focus_part(Thumb::PART.at(thumb as u64)),
+                            Some(picked @ Press::Jump(thumb)) => {
+                                if off == OffThumbs::Jump
+                                    && let Some(&target) = layout.moved(&row, picked, &press, true)[thumb].same()
+                                {
+                                    cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(target)), &row));
+                                }
+                                cx.focus_part(Thumb::PART.at(thumb as u64));
                             }
-                            cx.focus_part(Thumb::PART.at(thumb as u64));
+                            _ => {}
                         }
                     }
                 }
