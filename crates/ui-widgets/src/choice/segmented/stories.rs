@@ -169,11 +169,11 @@ fn segmented_folded(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let sizes = optional_sizes();
     crate::testing::memory::scoped(ui, |ui| {
         let shown: StoryOutput = Segmented::new("Combine (folded)", data.bind("mode", 2u8), &modes)
-            .layout(SegmentedLayout::Fold { icon: IconId::new("filter") })
+            .layout(SegmentedLayout::Fold { icon: IconId::new("funnel") })
             .show(ui)
             .into();
         let _ = Segmented::optional("Size (folded)", data.bind("size", None::<u8>), &sizes)
-            .layout(SegmentedLayout::Fold { icon: IconId::new("filter") })
+            .layout(SegmentedLayout::Fold { icon: IconId::new("funnel") })
             .show(ui);
         shown
     })
