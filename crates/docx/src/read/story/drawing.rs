@@ -547,7 +547,7 @@ impl Reader<'_> {
         let txbx = wsp.child("wps:txbx").and_then(|t| t.child("w:txbxContent"));
         let mut kind = preset_kind(prst);
         let is_tb = wsp.child("wps:cNvSpPr").and_then(|c| c.attr("txBox")).is_some_and(|v| v == "1" || v == "true");
-        if is_tb || (txbx.is_some() && kind == ShapeKind::Rectangle) {
+        if (is_tb && kind != ShapeKind::Snip1Rect) || (txbx.is_some() && kind == ShapeKind::Rectangle) {
             kind = ShapeKind::TextBox;
         }
         // Explicit paint, else the theme's through the style references (#611).
@@ -565,7 +565,9 @@ impl Reader<'_> {
         let linked = wsp.child("wps:linkedTxbx").filter(|_| txbx.is_none());
         let story = match linked {
             Some(l) => {
-                kind = ShapeKind::TextBox;
+                if kind != ShapeKind::Snip1Rect {
+                    kind = ShapeKind::TextBox;
+                }
                 let id = l.attr("id").and_then(|v| v.trim().parse::<u32>().ok());
                 let seq = l.attr("seq").and_then(|v| v.trim().parse::<u32>().ok());
                 match (id, seq) {
@@ -621,7 +623,7 @@ impl Reader<'_> {
         // A rounded rectangle's own corner (`adj`, ECMA-376 §20.1.10.56), a frame's own border
         // width (`adj1`); other presets drawn as rounded rectangles keep the default.
         let adj = match prst {
-            "roundRect" => Some("adj"),
+            "roundRect" | "snip1Rect" => Some("adj"),
             "frame" => Some("adj1"),
             _ => None,
         };

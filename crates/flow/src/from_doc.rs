@@ -401,10 +401,23 @@ fn drawing_inline(doc: &Document, o: &InlineObject, opts: FlowOpts, depth: usize
             // straight line.
             // A frame (a border with a hole), which the other formats have no shape for, is the
             // freeform it draws: its outline and, wound the other way, its hole.
-            let frame = (*kind == ShapeKind::Frame).then(|| std::sync::Arc::new(frame_freeform(extra.corner, *w, *h)));
+            let frame = match kind {
+                ShapeKind::Frame => Some(frame_freeform(extra.corner, *w, *h)),
+                ShapeKind::Snip1Rect => {
+                    let pts = craft_wordmodel::wrap::shape_outline(*kind, *w, *h, extra.corner)?.into_iter().map(|(x, y)| [x * w, y * h]).collect();
+                    Some(craft_wordmodel::freeform::Freeform {
+                        w: *w,
+                        h: *h,
+                        paths: vec![craft_wordmodel::freeform::FreePath { pts, closed: true }],
+                        ..Default::default()
+                    })
+                }
+                _ => None,
+            }
+            .map(std::sync::Arc::new);
             let kind = match kind {
                 ShapeKind::StraightConnector | ShapeKind::ElbowConnector | ShapeKind::CurvedConnector if !opts.boxes => ShapeKind::Line,
-                ShapeKind::Frame => ShapeKind::Freeform,
+                ShapeKind::Frame | ShapeKind::Snip1Rect => ShapeKind::Freeform,
                 k => *k,
             };
             let inner = FlowOpts { notes: false, comments: false, boxes: false, ..opts };
