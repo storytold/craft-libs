@@ -292,8 +292,10 @@ impl PairTable {
         self.pairs.iter().any(|(fg, _)| *fg == ink)
     }
 
+    /// Whether the table pairs `ink` with `ground`, in either order: contrast is symmetric, and the contrast pass
+    /// (and `every_variant_pair_is_a_contrast_pair`) counts a rule of `ground` on `ink` as measuring the pair.
     fn lists(&self, ink: Rgba, ground: Rgba) -> bool {
-        self.pairs.contains(&(ink, ground))
+        self.pairs.contains(&(ink, ground)) || self.pairs.contains(&(ground, ink))
     }
 
     /// The tokens with colour `color`, for messages.
