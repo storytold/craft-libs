@@ -6,7 +6,7 @@ use super::paint::{
     quarter_rules, selection_band, selection_edges, selection_shapes, sum, transfer_shapes,
 };
 use super::words::HistogramWords;
-use craft_behavior::{AccessAction, CancelReason, CursorIcon, Flow, IconId, Intent, Metrics, NavMove, PartKey, PressPhase, Sense};
+use craft_behavior::{AccessAction, CancelReason, CursorIcon, Flow, IconId, Intent, Metrics, NavMove, PartKey, PressPhase, PressState, Sense};
 use craft_theme::{Stateful, TypeRole};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Numeric, Outcome,
@@ -506,7 +506,8 @@ impl Component for Histogram<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let bins = self.bins();
         let rect = Geometry::of(cx.style).well(cx.rect);
-        let press = cx.part(PLOT).press;
+        // `parts` declares the plot only over bins; an empty well takes no press.
+        let press = if bins > 0 { cx.part(PLOT).press } else { PressState::IDLE };
         let pointer = match press.phase {
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => Some(pos),
             _ => cx.hover_pos(PLOT),
