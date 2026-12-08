@@ -1,5 +1,6 @@
-//! The preview's controls on the workspace canvas: the colour samplers' readouts and the clipping overlay. The
-//! workspace owns the sampler tool, the points and the cache; these functions read the source for them.
+//! The preview's develops and its controls on the workspace canvas: which develops run while the settings change, the
+//! colour samplers' readouts and the clipping overlay. The workspace owns the sampler tool, the points and the cache;
+//! these functions read the source for them.
 
 use std::sync::Arc;
 
@@ -8,9 +9,42 @@ use craft_theme::Srgba;
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::env::Label;
 
-use super::source::RawDevelopSource;
+use super::source::{RawDevelopSource, RawPreviewRequest};
 use crate::scopes::ClippingMask;
 use crate::ui::scopes::{ClippingMode, ClippingOverlay, ScopeReadout};
+
+/// A develop's pending key: the source revision, the settings' hash, the visible part and the zoom's bits.
+pub(super) type PreviewKey = (u64, u64, String, u64);
+
+/// Coalesces the develops of a slider drag. A develop still running for older settings of the same source is kept
+/// (asked for beside the newest, so it is not cancelled) and its frame shows, so the preview follows the drag. The
+/// newest settings are submitted at once, and a step that is replaced before the kept develop lands is dropped, which
+/// cancels its job. So besides the kept develop at most one job is live, and it carries the newest settings. The queue
+/// may start that job beside the kept one: the source's develop decides whether it waits for the running one (a source
+/// that runs one develop at a time holds it until then). It is submitted at once, not after the kept develop lands, so
+/// that finishing the queued jobs (an automation request that waits for the preview) also develops the newest
+/// settings. A new source revision keeps nothing: the older develop is cancelled.
+#[derive(Default)]
+pub(super) struct Coalesce {
+    running: Option<(PreviewKey, RawPreviewRequest)>,
+}
+
+impl Coalesce {
+    /// The older develop to ask for beside `wanted` in this pass: the one still running for the same source revision.
+    pub(super) fn kept(&self, wanted: &PreviewKey) -> Option<(PreviewKey, RawPreviewRequest)> {
+        self.running.as_ref().filter(|(key, _)| key != wanted && key.0 == wanted.0).cloned()
+    }
+
+    /// Notes the end of a pass that asked for `wanted` (still loading: `wanted_loading`) and for the [`kept`](Self::kept)
+    /// develop (still loading: `kept_loading`). The kept develop stays until it lands; then the wanted one, while it
+    /// runs, is the develop kept beside the next steps.
+    pub(super) fn settle(&mut self, wanted: &PreviewKey, request: &RawPreviewRequest, wanted_loading: bool, kept_loading: bool) {
+        if kept_loading {
+            return;
+        }
+        self.running = wanted_loading.then(|| (wanted.clone(), request.clone()));
+    }
+}
 
 /// The readouts of `samplers` over the picture `before` or after, from `cache` while `revision`, the picture shown and the
 /// points are unchanged. The samplers ask in RGB; with `lab` (Show Lab Color Readouts) each readout also carries its Lab value,
