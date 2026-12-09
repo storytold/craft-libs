@@ -124,7 +124,7 @@ fn push(ctx: &Context, cursor: Cursor, priority: CursorPriority, region: Option<
 }
 
 /// The end hook: records the pass's winner, which in a window an app-modal layer in another window blocks is the
-/// blocked cursor. A system cursor goes out through the viewport's output; a painted cursor hides the system one and
+/// blocked cursor (the crosshair while a window pick is armed, `sampler::arm_window_pick`). A system cursor goes out through the viewport's output; a painted cursor hides the system one and
 /// is left for the overlay host, which paints it or hands it back as an image ([`show_image`]), except a badged
 /// system cursor, which keeps its base and has only the badge painted. The window's image from the last pass is
 /// cleared: egui keeps it until it is replaced. Over the resize areas of a window the OS resizes from its own frame
@@ -137,6 +137,7 @@ pub(crate) fn end_pass(ctx: &Context) {
     let hides = paints(ctx);
     let won = PerViewport::<State>::with(ctx, viewport, |state| {
         let (won, region) = match pick_index(&state.requests) {
+            _ if blocked && crate::runtime::sampler::window_pick_armed(ctx) => (Some(Cursor::System(CursorIcon::Crosshair)), None),
             _ if blocked => (Some(Cursor::System(CursorIcon::NotAllowed)), None),
             _ if to_os => (Some(Cursor::System(CursorIcon::Default)), None),
             Some(at) => (state.requests.get(at).map(|(cursor, _)| cursor.clone()), state.regions.get(at).copied().flatten()),

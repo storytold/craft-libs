@@ -703,6 +703,44 @@ fn an_app_modal_in_one_window_blocks_the_cursor_and_the_close_of_the_others() {
     }
 }
 
+/// An eyedropper in an app-modal window arms a window pick: the press the modal drops in another window reaches none
+/// of that window's controls, the pick reads where it landed, once, and the window shows the crosshair, not the
+/// blocked cursor. Unarmed, the dropped press is no pick.
+#[trial]
+fn a_window_pick_armed_in_an_app_modal_keeps_the_press_another_window_drops() {
+    use craft_ui::runtime::sampler::{arm_window_pick, take_window_pick};
+    use craft_ui::testing::Frames;
+    let dialog = ViewportId::from_hash_of("window_pick_dialog");
+    let at = Pos2::new(10.0, 10.0);
+    for armed in [false, true] {
+        let mut frames = Frames::new();
+        let clicked = Cell::new(false);
+        let mut frame = |frames: &mut Frames, events: Vec<Event>| {
+            frames.frame_in_viewport(dialog, Vec::new(), |ui| {
+                if armed {
+                    arm_window_pick(ui.ctx());
+                }
+            });
+            frames.frame(events, |ui| {
+                let button = ui.button("Under the press");
+                assert!(button.rect.contains(at), "the press lands on the button");
+                clicked.set(clicked.get() | button.clicked());
+            });
+        };
+        frame(&mut frames, Vec::new());
+        frames.app_modal(Some(dialog));
+        for events in [vec![], vec![moved(at)], vec![press(at)], vec![release(at)], vec![]] {
+            frame(&mut frames, events);
+        }
+        assert!(!clicked.get(), "armed {armed}: the press reaches nothing in the blocked window");
+        let cursor = if armed { CursorIcon::Crosshair } else { CursorIcon::NotAllowed };
+        assert_eq!(craft_ui::runtime::cursor::current(&frames.ctx), Some(Cursor::System(cursor)), "armed {armed}: the cursor");
+        let picked = take_window_pick(&frames.ctx);
+        assert_eq!(picked, armed.then_some((ViewportId::ROOT, at)), "armed {armed}: the pick is where the press landed");
+        assert_eq!(take_window_pick(&frames.ctx), None, "armed {armed}: a pick is taken once");
+    }
+}
+
 /// Window facts with the focus as given, at a place the window system tells.
 fn focus(on: bool) -> ViewportInfo {
     ViewportInfo { focused: Some(on), inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0))), ..ViewportInfo::default() }
