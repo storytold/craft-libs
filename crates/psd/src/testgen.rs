@@ -391,7 +391,7 @@ pub fn all_cases() -> Vec<Case> {
 pub fn cases_for_partition(part: usize, parts: NonZeroUsize) -> Vec<Case> {
     let mut index = 0;
     let mut includes_next = || {
-        let included = index % parts.get() == part;
+        let included = index % parts == part;
         index += 1;
         included
     };
