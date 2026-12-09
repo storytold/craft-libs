@@ -35,14 +35,10 @@ pub(super) fn start() -> Option<Instant> {
 }
 
 pub(super) fn record(start: Option<Instant>, field: fn(&mut FrameWork) -> &mut Duration) {
-    if let Some(start) = start {
+    if let (Some(start), Some(mut work)) = (start, FRAME.get()) {
         let elapsed = start.elapsed();
-        FRAME.update(|frame| {
-            frame.map(|mut work| {
-                *field(&mut work) += elapsed;
-                work
-            })
-        });
+        *field(&mut work) += elapsed;
+        FRAME.set(Some(work));
     }
 }
 
