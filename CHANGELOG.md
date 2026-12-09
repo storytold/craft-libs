@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: shared defaults restored after the FilmCraft UI port
+
+craft-libs#5715 changed some shared defaults for FilmCraft's look; they are back for every app, and FilmCraft's look is
+an app root value (`RootEnv::values`) it sets:
+
+- A layer (menu, pick list, popover, dialog) keeps its opener's control size again, so a pick list opened from a status
+  bar's small select has small rows. New `runtime::env::LayerSize`: `Opener` (default) or `Root`, which starts every
+  layer at the medium size (FilmCraft).
+- A point picker's well is a plot at its least again. New `value_drag::PointPickerLeast`: `Plot` (default) or `Grab`,
+  which lets the well narrow to the square that grabs the point (FilmCraft). A picker with its own `least` side (the
+  surround panner) narrows to it either way.
+- The Data Recovery question is listed with no key again (control channel `key: null`). New
+  `StackDialog::look_key`, the key `DialogHost::key_env` reads, which is the dialog's `key` unless it names another;
+  `RecoveryDialog` names `recovery` there, so `key_env("recovery")` still reaches it.
+
 ### API changes from the FilmCraft UI port (storytold/craft-libs#5715)
 
 #5715 changed some public signatures without saying so. Where the old form can stand beside the new one, it is back,
