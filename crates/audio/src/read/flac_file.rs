@@ -51,6 +51,8 @@ pub(super) struct FlacFile {
     pub(super) frames: Vec<FlacFrame>,
     /// The end of the decoded timeline, lost frames included.
     pub(super) end: u64,
+    /// Whether a frame was found that did not decode.
+    pub(super) rejected: bool,
 }
 
 fn malformed(why: &str) -> AudioError {
@@ -101,8 +103,8 @@ pub(super) fn open(src: &Src<'_>, at: u64) -> Result<FlacFile> {
     }
     let info = info.ok_or_else(|| malformed("no STREAMINFO"))?;
     let extradata = extradata(src.read(at + 8, 34)?, comments.as_deref());
-    let (frames, end) = Indexer::new(src, info).index(pos)?;
-    Ok(FlacFile { info, extradata, frames, end })
+    let (frames, end, rejected) = Indexer::new(src, info).index(pos)?;
+    Ok(FlacFile { info, extradata, frames, end, rejected })
 }
 
 /// `fLaC`, the STREAMINFO block and the Vorbis comment block, as one FLAC header.
@@ -236,10 +238,12 @@ impl<'s, 'a> Indexer<'s, 'a> {
         }
     }
 
-    /// The index of the frames from `first`, and the end of the decoded timeline.
-    fn index(mut self, first: u64) -> Result<(Vec<FlacFrame>, u64)> {
+    /// The index of the frames from `first`, the end of the decoded timeline, and whether a frame
+    /// was found that did not decode.
+    fn index(mut self, first: u64) -> Result<(Vec<FlacFrame>, u64, bool)> {
         let total = self.info.total_samples;
         let mut frames = Vec::new();
+        let mut rejected = false;
         let (mut expected, mut timeline) = (0u64, 0u64);
         let mut cand = self.next_header(first)?;
         while let Some((s, h)) = cand {
@@ -267,10 +271,13 @@ impl<'s, 'a> Indexer<'s, 'a> {
                     self.next_header(e)?
                 }
                 // The next frame may start inside this one, where its damage is.
-                None => self.next_header(s + 1)?,
+                None => {
+                    rejected = true;
+                    self.next_header(s + 1)?
+                }
             };
         }
-        Ok((frames, timeline))
+        Ok((frames, timeline, rejected))
     }
 }
 
@@ -455,6 +462,25 @@ mod tests {
         let (info, buf) = crate::decode(&bytes, None).unwrap();
         assert_eq!(info.damaged, 0);
         assert_eq!(buf.channels, vec![samples(&frames)]);
+    }
+
+    /// Without a declared length, a file whose every frame fails is damaged, not an empty track;
+    /// one with no frames at all is empty.
+    #[test]
+    fn a_file_whose_every_frame_fails_is_not_an_empty_track() {
+        // STREAMINFO's 36-bit total sample count: the low nibble of byte 21 and bytes 22 to 25
+        let unknown = |mut bytes: Vec<u8>| {
+            bytes[21] &= 0xF0;
+            bytes[22..26].fill(0);
+            bytes
+        };
+        let mut bytes = unknown(file(&ramps(3)));
+        for n in 0..3 {
+            bytes[42 + 42 * n + 10] ^= 0x01;
+        }
+        assert!(crate::decode(&bytes, None).is_err());
+        let (info, buf) = crate::decode(&unknown(file(&[])), None).unwrap();
+        assert_eq!((info.damaged, buf.frames()), (0, 0));
     }
 
     /// A Rice-coded frame longer than its samples would be verbatim is not taken for damage.

@@ -736,11 +736,12 @@ fn open_flac<'a>(src: &Src<'a>, at: u64) -> Result<Native<'a>> {
         .with_sample_rate(file.info.sample_rate)
         .with_channels(u16::from(file.info.channels))
         .with_extradata(file.extradata);
-    // A declared length ends the stream; without one, the index says how long it is.
+    // A declared length ends the stream; without one, the index says how long it is, unless it
+    // is empty because no frame decoded: that is damage, not an empty track.
     let declared = (file.info.total_samples > 0).then_some(file.info.total_samples);
-    let frames = declared.unwrap_or(file.end);
+    let frames = declared.or((!file.frames.is_empty() || !file.rejected).then_some(file.end));
     let packets = Packets::Flac { frames: file.frames, src: src.clone(), next: 0, counted: false };
-    native(Container::Flac, packets, &params, &[], 0, declared, Some(frames))
+    native(Container::Flac, packets, &params, &[], 0, declared, frames)
         .ok_or_else(|| AudioError::Malformed("FLAC: the STREAMINFO does not configure a decoder".into()))
 }
 
