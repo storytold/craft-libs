@@ -59,9 +59,12 @@ fn phases(seen: &[(usize, NavDrag)]) -> Vec<GesturePhase> {
     seen.iter().map(|(_, drag)| drag.phase).collect()
 }
 
-/// The movement the `Update`s of `seen` carry, summed.
+/// The movement the `Begin` and `Update`s of `seen` carry, summed.
 fn travel(seen: &[(usize, NavDrag)]) -> Vec2 {
-    seen.iter().filter(|(_, drag)| drag.phase == GesturePhase::Update).map(|(_, drag)| drag.delta).fold(Vec2::ZERO, |sum, delta| sum + delta)
+    seen.iter()
+        .filter(|(_, drag)| matches!(drag.phase, GesturePhase::Begin | GesturePhase::Update))
+        .map(|(_, drag)| drag.delta)
+        .fold(Vec2::ZERO, |sum, delta| sum + delta)
 }
 
 #[trial]
@@ -136,7 +139,8 @@ fn a_press_anywhere_in_the_column_reaches_no_tool_and_a_drag_reports_its_phases(
     assert!(take().is_empty(), "a click and a secondary or middle press on a button report no drag");
     assert_eq!(shown.tool().presses, reached, "a secondary or middle press on a button reaches no tool");
 
-    // A drag on a button: Begin where it passes slop, Updates that add up to the travel since, Commit at the release.
+    // A drag on a button: Begin where it passes slop, Commit at the release, and the Begin and Updates between add up
+    // to the whole travel from the press, so the button turns the view as far as the pointer moved.
     let began = start + Vec2::new(0.0, 20.0);
     let path = [began, start + Vec2::new(0.0, 35.0), start + Vec2::new(6.0, 60.0)];
     shown.fixture().frame(vec![moved(start)]).frame(vec![press(start)]);
@@ -151,7 +155,9 @@ fn a_press_anywhere_in_the_column_reaches_no_tool_and_a_drag_reports_its_phases(
     assert_eq!(order.iter().filter(|phase| **phase == GesturePhase::Begin).count(), 1, "the drag begins once: {order:?}");
     assert!(order[1..order.len() - 1].iter().all(|phase| *phase == GesturePhase::Update), "updates run between: {order:?}");
     assert!(drag.iter().all(|(_, drag)| drag.button == 0), "every phase names the pressed button: {drag:?}");
-    assert!((travel(&drag) - (path[2] - began)).length() < 0.5, "the updates add up to the travel: {:?} {drag:?}", path[2] - began);
+    let begin = drag.first().map_or(Vec2::ZERO, |(_, drag)| drag.delta);
+    assert!((begin - (began - start)).length() < 0.5, "the Begin carries the movement past slop: {begin:?} {:?}", began - start);
+    assert!((travel(&drag) - (path[2] - start)).length() < 0.5, "the drag adds up to the travel from the press: {:?} {drag:?}", path[2] - start);
     assert_eq!(shown.tool().presses, reached, "a drag on a button never reaches the tool");
     assert!(shown.gestures().is_empty(), "the tool runs no gesture: {:?}", shown.gestures());
 

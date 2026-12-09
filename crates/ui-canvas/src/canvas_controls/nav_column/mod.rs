@@ -49,9 +49,10 @@ impl NavColumnButton {
 pub struct NavDrag {
     /// The index of the pressed button.
     pub button: usize,
-    /// `Begin` at the press, `Update` with the pass delta, `Commit` at the release, `Cancel` on Escape, blur or removal.
+    /// `Begin` where the press passes slop, `Update` with the pass delta, `Commit` at the release, `Cancel` on Escape,
+    /// blur or removal.
     pub phase: GesturePhase,
-    /// How far the pointer moved in this pass, in screen points.
+    /// How far the pointer moved in this pass, in screen points; a `Begin` carries the movement since the press.
     pub delta: Vec2,
 }
 
@@ -89,8 +90,8 @@ pub struct NavColumnStyle {
     glyph: IconLook,
 }
 
-/// A token-sized column of press-and-drag buttons: Begin at the press, Update with the pass delta, Commit at the
-/// release, and Cancel on Escape, blur or removal. The pressed button takes the accent plate. The buttons are a `Cow`
+/// A token-sized column of press-and-drag buttons: Begin past slop with the movement since the press, Update with the
+/// pass delta, Commit at the release, and Cancel on Escape, blur or removal. The pressed button takes the accent plate. The buttons are a `Cow`
 /// because the furniture builds translated buttons each pass and hands the column to `Placed`, which boxes its child:
 /// a borrow of a local would not outlive it, so the host passes an owned `Vec`. The output comes back through
 /// `Placed::with_output`.
@@ -139,13 +140,14 @@ fn button_rect(content: Rect, side: f32, gap: f32, index: usize) -> Rect {
 }
 
 /// The phase this pass's press on a button reports, and the movement it carries. Only the primary button drags, as
-/// the views' own drags do. `DragStart` begins and `Drag` updates with the pass's own movement, so a pass with none
+/// the views' own drags do. `DragStart` begins with the movement since the press, so the slop the pointer crossed
+/// before the drag began still moves the view, and `Drag` updates with the pass's own movement, so a pass with none
 /// (a second pass of a frame, or a held still button) reports nothing. A press that ends on the button its drag
 /// began on (`began`, the press slot's record of the `Begin`) commits or cancels, and one that never began reports
 /// nothing. The slot decides, not `passed_slop`, which reads false on a `Release`.
 fn drag_phase(press: &PressState, began: bool) -> Option<(GesturePhase, Vec2)> {
     match press.phase {
-        PressPhase::DragStart { start, .. } if start.button == PointerButton::Primary => Some((GesturePhase::Begin, Vec2::ZERO)),
+        PressPhase::DragStart { start, pos } if start.button == PointerButton::Primary => Some((GesturePhase::Begin, pos - start.origin)),
         PressPhase::Drag { start, delta, .. } if start.button == PointerButton::Primary && delta != Vec2::ZERO => Some((GesturePhase::Update, delta)),
         PressPhase::Release { start, .. } if start.button == PointerButton::Primary && began => Some((GesturePhase::Commit, Vec2::ZERO)),
         PressPhase::Cancel { start, .. } if start.button == PointerButton::Primary && began => Some((GesturePhase::Cancel, Vec2::ZERO)),
