@@ -296,7 +296,11 @@ impl ScreenPick {
         }
         self.armed = match self.armed {
             Some(_) => None,
-            None => Some(Self::key(owner)),
+            None => {
+                // The new pick belongs to the target of the next tick.
+                self.target = None;
+                Some(Self::key(owner))
+            }
         };
     }
 
@@ -361,6 +365,11 @@ impl ScreenPick {
         }
         if std::mem::take(&mut self.drop_captures) {
             capture::store(ctx).clear(ctx);
+        }
+        // An armed pick takes the target of its first tick and is cancelled when the target changes, as a running pick
+        // is below.
+        if self.armed.is_some() && self.target.is_some_and(|armed_for| armed_for != target) {
+            self.armed = None;
         }
         if let Some(armed) = self.armed {
             // Both facts are per-window records the OS fills (enter, leave and focus events), not this pass's

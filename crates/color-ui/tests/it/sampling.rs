@@ -515,22 +515,23 @@ fn a_release_outside_the_window_picks_the_colour_under_the_pointer_on_any_monito
 
 /// An armed pick waits while the pointer is over the app's window, on its last pixel too, and the OS reporting the
 /// pointer gone (what it sends one pixel out) starts the capture once, though the pass it left in runs again. The
-/// window losing the focus and a second arm end the wait; a host answer completes it for its owner only, and
-/// `answer_armed` completes the waiting pick once.
+/// window losing the focus, a second arm and a change of the pick's target (the project it picks for closed) end the
+/// wait; a host answer completes it for its owner only, and `answer_armed` completes the waiting pick once.
 #[trial]
 fn an_armed_pick_waits_in_the_app_starts_when_the_pointer_leaves_ends_on_focus_loss_and_takes_a_host_answer() {
     use craft_ui::testing::pointer;
     let pick = Rc::new(RefCell::new(ScreenPick::new()));
     let starts = Rc::new(Cell::new(0_u32));
     let rerun = Rc::new(Cell::new(false));
-    let (shared, counted, discard) = (pick.clone(), starts.clone(), rerun.clone());
+    let target = Rc::new(Cell::new(1_u64));
+    let (shared, counted, discard, ticked_for) = (pick.clone(), starts.clone(), rerun.clone(), target.clone());
     let mut fixture = Fixture::new(move |ui| {
         if frame::discardable(ui.ctx()) && discard.replace(false) {
             frame::discard_pass(ui.ctx(), "rerun the pass the pointer left in");
         }
         let mut pick = shared.borrow_mut();
         let counted = counted.clone();
-        pick.tick_with(ui.ctx(), 1, &move || -> Box<dyn CaptureSource> {
+        pick.tick_with(ui.ctx(), ticked_for.get(), &move || -> Box<dyn CaptureSource> {
             counted.set(counted.get() + 1);
             Box::new(StillCapture::new(Ok(craft_platform::screen::Capture::Images(vec![monitor([0, 0], [200, 150], 1)]))))
         });
@@ -589,6 +590,19 @@ fn an_armed_pick_waits_in_the_app_starts_when_the_pointer_leaves_ends_on_focus_l
     pick.borrow_mut().cancel();
     fixture.settle();
     assert!(!pick.borrow().busy() && pick.borrow_mut().take("a").is_none(), "a cancel ends it without a colour");
+
+    // A change of target ends the wait; a pick armed after it waits for the new target.
+    fixture.frame(vec![pointer::moved(Pos2::new(150.0, 100.0))]);
+    pick.borrow_mut().arm("a");
+    fixture.frame(vec![]);
+    assert_eq!(pick.borrow().armed(), Some(key), "the pick waits for its target");
+    target.set(2);
+    fixture.frame(vec![]);
+    assert_eq!(pick.borrow().armed(), None, "a change of target ends the armed pick");
+    pick.borrow_mut().arm("a");
+    fixture.frame(vec![]).frame(vec![]);
+    assert_eq!(pick.borrow().armed(), Some(key), "a pick armed for the new target waits");
+    assert_eq!(starts.get(), 1, "and no wait since the first leave captured");
 }
 
 #[trial]
