@@ -3,17 +3,10 @@
 use super::placement::{Placed, Sizes, StatusMeasure, action_link};
 use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
-<<<<<<< HEAD
-use super::thumb::{RowThumb, target_at};
-use super::trailing::{TrailingFace, TrailingItem, cell_key, field_key, trailing_run};
-use super::{LabelUnderline, ListRow, RowRun, ThumbTarget};
-use crate::buttons::{IconButton, ToggleButton};
-=======
 use super::thumb::{RowThumb, ThumbTargetLook, target_at};
 use super::trailing::{TrailingFace, TrailingItem, cell_key, disabled_run, field_key, trailing_run};
-use super::{LabelUnderline, ListRow, ProgressLayout, RowRun, StripeLook};
-use crate::buttons::IconButton;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use super::{LabelUnderline, ListRow, ProgressLayout, RowRun, StripeLook, ThumbTarget};
+use crate::buttons::{IconButton, ToggleButton};
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Cx, PaintUi, Pointer as _, Props as _, Role, Styled as _, item_part_open};
 use crate::controls::disclosure::Disclosure;
@@ -131,23 +124,17 @@ impl ListRow<'_> {
                     };
                     if let Some(id) = shown {
                         let spec = IconSpec::svg(id.clone());
-<<<<<<< HEAD
-                        // A toned glyph reads in its tone against the row's surface; a cell that does not flip keeps
-                        // the disabled ink its state gives it.
-                        let spec = match (toggle.fill, toggle.tone.filter(|_| !self.toggle_closed(toggle))) {
-                            (Some(_), _) => spec.ink(Ink::OnDark),
-                            (None, Some(tone)) => {
-                                spec.color(cx.resolve(&ui.with_style(cx.resolved.variant, |scx| row_ink_of(scx, scx.tone(tone), form))))
-                            }
-                            (None, None) => spec.color(glyph_ink(cx, part, toggle.state == ToggleState::On)),
-=======
+                        // An on glyph in a status tone reads in its tone against the row's surface; a cell that does
+                        // not flip keeps the disabled ink its state gives it.
+                        let toned = toggle.state == ToggleState::On
+                            && toggle.on_tone != craft_theme::variant::Tone::Neutral
+                            && !self.toggle_closed(toggle);
                         let spec = if toggle.fill.is_some() {
                             spec.ink(Ink::OnDark)
-                        } else if toggle.state == ToggleState::On && toggle.on_tone != craft_theme::variant::Tone::Neutral {
-                            spec.color(ui.with_style(cx.resolved.variant, |scx| scx.tone(toggle.on_tone)))
+                        } else if toned {
+                            spec.color(cx.resolve(&ui.with_style(cx.resolved.variant, |scx| row_ink_of(scx, scx.tone(toggle.on_tone), form))))
                         } else {
                             spec.color(glyph_ink(cx, part, toggle.state == ToggleState::On))
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
                         };
                         ui.draw().icon(Rect::from_center_size(cell.center(), Vec2::splat(icon)), &spec);
                     }

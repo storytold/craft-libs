@@ -77,19 +77,19 @@ impl PostedNotice {
         }
     }
 
-<<<<<<< HEAD
     /// Hides the notice after `seconds` in place of the center's timeout, as a plain notice and an error last
     /// differently long; `None` takes the center's. A sticky notice stays whatever this says.
     #[must_use]
     pub fn timeout(mut self, seconds: Option<f32>) -> Self {
         self.timeout = seconds;
-=======
+        self
+    }
+
     /// The notice asks the user to decide (a fallback mode with a way back): it shows as a floating card with its
     /// action and a Close as buttons, not as a passing toast.
     #[must_use]
     pub fn card(mut self) -> Self {
         self.kind = ToastKind::Decision;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         self
     }
 }

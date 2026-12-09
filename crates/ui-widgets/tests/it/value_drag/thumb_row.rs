@@ -170,7 +170,6 @@ fn a_tap_off_the_thumbs_focuses_the_nearest_or_does_nothing_as_the_row_says() {
     }
 }
 
-<<<<<<< HEAD
 /// A double click on an opening thumb that has no default reports it opened and changes no value: a thumb that did not
 /// take its own double click would let it reset the whole row.
 #[trial]
@@ -194,7 +193,8 @@ fn a_double_click_on_an_opening_thumb_without_a_default_opens_it_and_changes_not
     fixture.click_at(at).click_at(at).settle();
     assert_eq!(opened.get(), Some(1), "the double click did not open the thumb");
     assert_eq!(*values.borrow(), start, "the double click changed a value");
-=======
+}
+
 /// Equal frequency ratios occupy equal distances, and dragging a thumb cannot cross its neighbour.
 #[trial]
 fn a_log_row_spreads_equal_ratios_evenly_and_keeps_its_thumbs_in_order() {
@@ -321,7 +321,6 @@ fn a_thumb_drag_reports_its_own_gesture_for_the_thumb_moved() {
     assert!(matches!(events.first(), Some((_, EditEvent::Begin { .. }))), "the thumb's gesture begins: {events:?}");
     let Some((_, EditEvent::Commit { after, .. })) = events.last() else { panic!("the thumb's gesture commits: {events:?}") };
     assert!(*after < 0.8, "the committed value is the thumb's own, moved left: {after}");
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// Where the thumbs of the locked rig start; the middle one is locked.

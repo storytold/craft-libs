@@ -1,10 +1,13 @@
 //! `BreadcrumbBar`: how a path splits into crumbs, which crumbs a room shows, the nodes it reports and how a long
 //! ancestor elides.
 
+use craft_behavior::{Mixed, PartKey};
 use craft_ui::bars::{Bar, BarKind, BreadcrumbBar, path_crumbs};
-use craft_ui::contract::{Entry, Show as _, ShowContainer as _};
+use craft_ui::contract::{Entry, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, trial};
-use egui::Vec2;
+use egui::{Id, Vec2};
+use std::cell::Cell;
+use std::rc::Rc;
 
 fn pairs(path: &str) -> Vec<(String, String)> {
     path_crumbs(path).iter().map(|crumb| (crumb.label().as_str().to_owned(), crumb.value().cloned().unwrap_or_default())).collect()
@@ -24,15 +27,6 @@ fn path_crumbs_keep_the_spelling_of_the_path() {
     assert_eq!(pairs("\\\\server\\share\\x"), expected(&[("server", "\\\\server"), ("share", "\\\\server\\share"), ("x", "\\\\server\\share\\x")]));
     assert!(pairs("").is_empty() && pairs("/").is_empty());
 }
-
-<<<<<<< HEAD
-use craft_behavior::{Mixed, PartKey};
-use craft_ui::bars::BreadcrumbBar;
-use craft_ui::contract::{Entry, Props as _, Role, Show as _};
-use craft_ui::testing::Fixture;
-use egui::{Id, Vec2};
-use std::cell::Cell;
-use std::rc::Rc;
 
 /// A fixture showing a bar with level menus over `names`, with the id `id`, in a room `width` wide. The first
 /// level's menu holds "Elsewhere" (10) and the checked "Here" (11), the middle levels have none, and the last crumb's
@@ -99,7 +93,8 @@ fn level_menus_open_from_the_separators_and_report_the_pick() {
     assert!(narrow.by_label("photos").is_none(), "premise: the root crumb is among them");
     assert!(part(level(0)).is_none(), "a hidden crumb's level menu hides with it");
     assert!(part(level(DEEP.len() as u64 - 1)).is_some(), "the trailing button stays");
-=======
+}
+
 /// What a tool bar `width` wide paints for a breadcrumb over `crumbs`: each crumb's painted run, and whether it was cut.
 fn painted(crumbs: &[&str], width: f32) -> Vec<(String, bool)> {
     let entries: Vec<Entry<usize>> = crumbs.iter().enumerate().map(|(at, crumb)| Entry::new(at, (*crumb).to_owned())).collect();
@@ -122,5 +117,4 @@ fn a_crumb_with_room_to_spare_paints_whole() {
         assert_eq!(runs.len(), shown.len(), "every crumb paints: {runs:?}");
         assert!(runs.iter().all(|(_, cut)| !cut), "a crumb with room to spare is cut: {runs:?}");
     }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }

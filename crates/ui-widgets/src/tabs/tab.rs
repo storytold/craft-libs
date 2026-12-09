@@ -287,12 +287,10 @@ pub struct Tab<'a> {
     #[style_key]
     #[prop]
     panel_look: PanelTabLook,
-<<<<<<< HEAD
     /// Whether the tab shows its title or its icon alone.
     #[style_key]
     #[prop]
     shows: TabShows,
-=======
     /// The room after the label, in a strip of text tabs.
     #[style_key]
     #[prop]
@@ -301,7 +299,6 @@ pub struct Tab<'a> {
     #[style_key]
     #[prop]
     width: super::TabWidth,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     /// Secondary text after the label (a colour mode, a zoom).
     #[prop(into)]
     detail: Option<Label>,
@@ -348,12 +345,9 @@ impl<'a> Tab<'a> {
             text_role: None,
             large: false,
             panel_look: PanelTabLook::Plain,
-<<<<<<< HEAD
             shows: TabShows::Title,
-=======
             spacing: super::TabSpacing::Standard,
             width: super::TabWidth::Natural,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             detail: None,
             icon: None,
             modified: false,
@@ -674,16 +668,12 @@ impl Component for Tab<'_> {
         if self.shows_close() {
             parts += sizes.gap + sizes.close_box;
         }
-<<<<<<< HEAD
         // An icon-only tab never shrinks: it is its square (the style's least size) whatever the proposal.
         if self.icon_only() {
             return Vec2::new(parts - sizes.gap, sizes.label_line);
         }
-        // The first letters of the title: the least a shrunk tab shows.
-=======
         // The first letters of the title: the least a shrunk tab shows, and the ellipsis after them where a shrunk
         // panel tab's label ends in one.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let letters = || {
             let first = least_prefix(label, cx.style.least_letters, self.kind == TabKind::Panel && !cx.style.clips);
             cx.layout_at(&self.label_run(cx.style, &first), f32::INFINITY).size().x
@@ -814,17 +804,11 @@ impl Component for Tab<'_> {
             draw.stroke(&line, StrokeWidth::Thick, style.underline);
         }
         let role = if selected { style.label.role } else { style.idle_role };
-<<<<<<< HEAD
-        if !self.icon_only() {
-            let label = label_text(style, &*shown).role(role).color(cx.resolve(&style.label.color));
-            draw.text(placed.label, &if self.kind.clips_label() { label.wrap(Wrap::Clip) } else { label.elide() });
-=======
         let label = label_text(style, &*shown).role(role).color(cx.resolve(&style.label.color));
-        // A label given no room shows nothing: an elided run still paints its ellipsis, which a narrow tab clips to a
-        // stray dot.
+        // A label given no room shows nothing, an icon-only tab's included: an elided run still paints its ellipsis,
+        // which a narrow tab clips to a stray dot.
         if placed.label.width() > 0.0 {
             draw.text(placed.label, &if style.clips { label.wrap(Wrap::Clip) } else { label.elide() });
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
         if let (Some(at), Some(detail)) = (placed.detail, self.detail_text()) {
             draw.text(at, &TextRun::new(detail).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide());

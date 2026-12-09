@@ -2,28 +2,18 @@
 
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
-<<<<<<< HEAD
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Politeness, Props as _, Show as _};
-use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeId, NoticeLayout, PostedNotice, ToastStack};
-use craft_ui::runtime::env::WindowKey;
-use craft_ui::runtime::memory::set_saved_value;
-use craft_ui::runtime::toast::ToastId;
-use craft_ui::testing::access::Declared;
-use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer::moved;
-=======
 use craft_ui::contract::{CommandSet, Politeness, Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
-use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeLayout, PostedNotice, ToastStack};
+use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeId, NoticeLayout, PostedNotice, ToastStack};
 use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::memory::set_saved_value;
+use craft_ui::runtime::toast::ToastId;
 use craft_ui::style::TypeRole;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use craft_ui::testing::pointer::{self, moved};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Rect, Vec2};
 use std::cell::{Cell, RefCell};
