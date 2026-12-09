@@ -291,12 +291,26 @@ impl Tool {
             self.moved = true;
         }
         // Bounded: a frame holds a handful of button events. In a flood from a broken compositor
-        // only each button's latest change stays, which is all the frame needs for its final state.
+        // only each button's latest change stays, with the press before it when that is a release,
+        // so a tap within the frame still arrives as a press and a release.
         if self.changes.len() >= MOST_CHANGES {
-            let mut seen = [false; 3];
-            self.changes.reverse();
-            self.changes.retain(|&(b, _)| !std::mem::replace(&mut seen[b.index()], true) && b != button);
-            self.changes.reverse();
+            let mut keep = vec![false; self.changes.len()];
+            for b in Button::ALL {
+                let last = self.changes.iter().rposition(|&(c, _)| c == b);
+                if let Some(last) = last {
+                    keep[last] = true;
+                    if !self.changes[last].1
+                        && let Some(press) = self.changes[..last].iter().rposition(|&(c, pressed)| c == b && pressed)
+                    {
+                        keep[press] = true;
+                    }
+                }
+            }
+            let mut at = 0;
+            self.changes.retain(|_| {
+                at += 1;
+                keep[at - 1]
+            });
         }
         self.changes.push((button, pressed));
     }
@@ -769,6 +783,7 @@ mod tests {
         let a = run(&mut tool, &events);
         let tip = |pressed| a.iter().filter(|&&action| action == Action::Button { button: Button::Primary, pressed }).count();
         assert_eq!(tip(true), tip(false), "{a:?}");
+        assert_eq!(tip(true), 1, "the tap within the frame still arrives: {a:?}");
     }
 
     #[test]
