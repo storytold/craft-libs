@@ -345,7 +345,8 @@ fn oracle(chans: &[Vec<f32>], fpb: usize, fanout: usize, level: u32, j: usize, c
     let finite: Vec<f32> = run.iter().copied().filter(|s| s.is_finite()).collect();
     let min = finite.iter().copied().fold(f32::INFINITY, f32::min);
     let max = finite.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let ms = finite.iter().map(|&s| f64::from(s) * f64::from(s)).sum::<f64>() / run.len() as f64;
+    // A mean square past the largest f32 is stored as the largest f32.
+    let ms = (finite.iter().map(|&s| f64::from(s) * f64::from(s)).sum::<f64>() / run.len() as f64).min(f64::from(f32::MAX));
     if finite.is_empty() { (0.0, 0.0, ms) } else { (min, max, ms) }
 }
 
@@ -385,6 +386,12 @@ fn buckets_with_no_finite_sample_give_no_extremes_to_coarser_levels() {
     let levels = build(&[silence], PeakOptions::default().with_frames_per_bucket(16).with_fanout(2));
     let b = levels.level(1).unwrap()[0];
     assert_eq!((b.min, b.max), (0.0, 0.5));
+    // Above level 1 too: a level-1 bucket of no finite sample gives level 2 no extremes.
+    let mut late = vec![f32::NAN; 32];
+    late.extend([0.5; 32]);
+    let levels = build(&[late], PeakOptions::default().with_frames_per_bucket(16).with_fanout(2));
+    let b = levels.level(2).unwrap()[0];
+    assert_eq!((b.min, b.max), (0.5, 0.5));
 }
 
 #[test]
@@ -428,6 +435,21 @@ fn every_level_agrees_with_the_samples_it_covers() {
     let negative: Vec<f32> = (0..4_000).map(|i| if (i / 16) % 3 == 0 { f32::NAN } else { -0.2 - (i % 9) as f32 * 0.05 }).collect();
     check_against_samples(&[mixed, negative], 16, 2);
     check_against_samples(&[vec![f32::NAN; 1_000]], 16, 3);
+    // Mean squares past the largest f32: coarser levels saturate too, rather than averaging the
+    // saturated value with quieter buckets.
+    let mut loud = vec![1e20; 16];
+    loud.extend([0.0; 48]);
+    loud.extend([1e19; 64]);
+    check_against_samples(&[loud], 16, 2);
+}
+
+#[test]
+fn a_builder_over_its_size_limit_stays_failed() {
+    let mut b = PeakBuilder::new(1, PeakOptions::default().with_frames_per_bucket(16)).unwrap().with_max_bytes(24);
+    b.push_interleaved(&[0.5; 32]).unwrap();
+    assert!(matches!(b.push_interleaved(&[0.5; 16]), Err(PeakFileError::TooLarge(_))));
+    assert!(matches!(b.push_interleaved(&[0.5]), Err(PeakFileError::TooLarge(_))), "a push after the limit must fail too");
+    assert!(matches!(b.finish(), Err(PeakFileError::TooLarge(_))));
 }
 
 #[test]

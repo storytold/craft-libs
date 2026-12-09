@@ -17,7 +17,9 @@
 //! min, max and mean square of the frames it covers. Non-finite samples (NaN, ±∞) are left out of
 //! min and max and count as 0 in the mean square. A bucket with no finite sample stores min and max
 //! 0; a coarser bucket takes its min and max only from the finer buckets that had a finite sample,
-//! so such a bucket never adds a 0 to them.
+//! so such a bucket never adds a 0 to them. A mean square past the largest `f32` is stored as the
+//! largest `f32`; coarser levels are summed from the exact squares, so they saturate only where
+//! their own mean square does.
 //!
 //! | Offset | Size | Field |
 //! |---|---|---|
@@ -235,7 +237,8 @@ pub struct PeakBucket {
     pub min: f32,
     /// Highest finite sample, or 0 when the bucket has none.
     pub max: f32,
-    /// Mean of the squares of the bucket's samples; non-finite samples count as 0.
+    /// Mean of the squares of the bucket's samples; non-finite samples count as 0. A mean square
+    /// past the largest `f32` (samples beyond about 1.8 × 10¹⁹) is stored as the largest `f32`.
     pub mean_square: f32,
 }
 
@@ -401,17 +404,27 @@ fn mean_square(squares: f64, frames: u64) -> f32 {
     (squares / frames.max(1) as f64).min(f64::from(f32::MAX)) as f32
 }
 
+/// What a builder keeps of each bucket to sum the next level from.
+#[derive(Debug, Clone, Copy)]
+struct Sums {
+    /// Sum of the squares of the bucket's finite samples.
+    squares: f64,
+    /// Whether the bucket saw a finite sample.
+    finite: bool,
+}
+
 /// Builds the overview of a source from its samples, in one pass and in pieces of any size.
 #[derive(Debug, Clone)]
 pub struct PeakBuilder {
     channels: u16,
     options: PeakOptions,
     level0: Vec<PeakBucket>,
-    /// Per level-0 bucket: whether it saw a finite sample. Kept only while building.
-    finite: Vec<bool>,
+    /// Per level-0 bucket, kept only while building: what coarser levels are summed from.
+    sums: Vec<Sums>,
     acc: Vec<Acc>,
     filled: u64,
     frames: u64,
+    max_bytes: u64,
 }
 
 impl PeakBuilder {
@@ -422,11 +435,19 @@ impl PeakBuilder {
             channels,
             options,
             level0: Vec::new(),
-            finite: Vec::new(),
+            sums: Vec::new(),
             acc: vec![Acc::EMPTY; usize::from(channels)],
             filled: 0,
             frames: 0,
+            max_bytes: MAX_FILE_BYTES,
         })
+    }
+
+    /// A lower size limit, so tests can reach it.
+    #[cfg(test)]
+    pub(crate) fn with_max_bytes(mut self, bytes: u64) -> Self {
+        self.max_bytes = bytes;
+        self
     }
 
     /// Frames pushed so far.
@@ -470,17 +491,18 @@ impl PeakBuilder {
     fn advance(&mut self) -> Result<()> {
         self.filled += 1;
         self.frames += 1;
-        if self.filled == u64::from(self.options.frames_per_bucket) { self.flush() } else { Ok(()) }
+        // `>=`: after a flush fails, every later push tries it again and fails too.
+        if self.filled >= u64::from(self.options.frames_per_bucket) { self.flush() } else { Ok(()) }
     }
 
     fn flush(&mut self) -> Result<()> {
         let bytes = (self.level0.len() as u64 / u64::from(self.channels) + 1) * BUCKET_BYTES * u64::from(self.channels);
-        if bytes > MAX_FILE_BYTES {
+        if bytes > self.max_bytes {
             return Err(PeakFileError::TooLarge("the overview is over the peak file size limit"));
         }
         let filled = self.filled;
         self.level0.extend(self.acc.iter().map(|a| a.bucket(filled)));
-        self.finite.extend(self.acc.iter().map(|a| a.min <= a.max));
+        self.sums.extend(self.acc.iter().map(|a| Sums { squares: a.squares, finite: a.min <= a.max }));
         self.acc.fill(Acc::EMPTY);
         self.filled = 0;
         Ok(())
@@ -494,30 +516,31 @@ impl PeakBuilder {
         let layout = Layout::derive(self.channels, self.frames, self.options, CHUNK_BUCKETS)?;
         let ch = usize::from(self.channels);
         let fanout = usize::from(self.options.fanout);
-        // Whether each bucket of the level below saw a finite sample: only those give extremes.
-        let mut finite = std::mem::take(&mut self.finite);
+        // Coarser buckets sum the exact squares of the buckets below, not their stored (and
+        // possibly saturated) mean squares, and take extremes only from buckets that saw a finite
+        // sample.
+        let mut sums = std::mem::take(&mut self.sums);
         let mut levels = vec![self.level0];
-        for pair in layout.levels.windows(2) {
-            let (Some(child), Some(parent), Some(below)) = (pair.first(), pair.get(1), levels.last()) else { break };
+        for parent in layout.levels.iter().skip(1) {
+            let Some(below) = levels.last() else { break };
             let mut up = Vec::with_capacity(parent.buckets as usize * ch);
-            let mut up_finite = Vec::with_capacity(parent.buckets as usize * ch);
-            for (j, (group, seen)) in below.chunks(fanout * ch).zip(finite.chunks(fanout * ch)).enumerate() {
+            let mut up_sums = Vec::with_capacity(parent.buckets as usize * ch);
+            for (j, (group, group_sums)) in below.chunks(fanout * ch).zip(sums.chunks(fanout * ch)).enumerate() {
                 for c in 0..ch {
                     let mut acc = Acc::EMPTY;
-                    for (k, (b, &any)) in group.iter().zip(seen).skip(c).step_by(ch).enumerate() {
-                        if any {
+                    for (b, s) in group.iter().zip(group_sums).skip(c).step_by(ch) {
+                        if s.finite {
                             acc.min = acc.min.min(b.min);
                             acc.max = acc.max.max(b.max);
                         }
-                        let frames = layout.frames_in(child.frames_per_bucket, (j * fanout + k) as u64);
-                        acc.squares += f64::from(b.mean_square) * frames as f64;
+                        acc.squares += s.squares;
                     }
-                    up_finite.push(acc.min <= acc.max);
+                    up_sums.push(Sums { squares: acc.squares, finite: acc.min <= acc.max });
                     up.push(acc.bucket(layout.frames_in(parent.frames_per_bucket, j as u64)));
                 }
             }
             levels.push(up);
-            finite = up_finite;
+            sums = up_sums;
         }
         Ok(PeakLevels { layout, levels })
     }
