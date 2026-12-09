@@ -6,7 +6,7 @@ use super::form::{read_bind, write_bind};
 use super::param::fill_defaults;
 use super::{DialogFields, FormDialog, HostRequests, Param, ParamDialog, ParamRows, ParamRowsOutput, ParamTab, SectionList, SharedRows, open_fields};
 use crate::buttons::Button;
-use crate::contract::{Bind, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, Show as _, ShowCollection as _, clicked};
+use crate::contract::{Bind, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, Sampler as _, Show as _, ShowCollection as _, clicked};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
 use crate::display::Text;
 use crate::list::ListRow;
@@ -16,7 +16,7 @@ use crate::runtime::overlay::CloseReason;
 use crate::runtime::requests::{ColorRequest, HostAnswer};
 use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
-use crate::tabs::{Tab, TabKind, TabStrip};
+use crate::tabs::{DialogTabLook, Tab, TabStrip};
 use craft_behavior::{DisplayOrder, ItemSource, SelectionChange};
 use craft_theme::variant::Tone;
 use egui::{Context, Response, Ui};
@@ -228,6 +228,11 @@ pub struct PropertiesDialog<'a> {
     /// The Preview check box; the host previews while it is on.
     #[prop]
     preview: Option<Bind<'a, bool>>,
+    /// The document canvas (the canvas component's id) the dialog previews on. While the dialog shows, the canvas's
+    /// view stays usable under the modal layer (`Sampler::keep_view_open`), and the rows' droppers sample it
+    /// (`ParamRows::canvas`).
+    #[prop]
+    canvas: Option<egui::Id>,
     /// Whether OK is enabled.
     #[prop]
     ok_enabled: bool,
@@ -269,6 +274,7 @@ impl<'a> PropertiesDialog<'a> {
             tab: None,
             answers: Vec::new(),
             preview: None,
+            canvas: None,
             ok_enabled: true,
             ok_reason: None,
             hold_ok: false,
@@ -290,9 +296,9 @@ impl<'a> PropertiesDialog<'a> {
     /// }));
     /// ```
     pub fn into_param_dialog(self) -> ParamDialog<'a> {
-        let PropertiesDialog { key, title, tabs, values, read_only, open, tab, extra_buttons, shared, shared_rows, .. } = self;
+        let PropertiesDialog { key, title, tabs, values, read_only, open, tab, canvas, extra_buttons, shared, shared_rows, .. } = self;
         let tabs: Vec<ParamTab> = tabs.iter().enumerate().map(|(at, tab)| tab.param_tab(at)).collect();
-        let extra_buttons = extra_buttons.into_iter().map(|(id, label)| (id, FooterButton::new(label, DialogRole::Other))).collect();
+        let extra_buttons = extra_buttons.into_iter().map(|(id, label)| (id, FooterButton::new(label, DialogRole::Other).stays_open(true))).collect();
         let mut dialog = ParamDialog::new(key, title, params(&shared, "properties.shared"))
             .tabs(tabs)
             .shared_rows(shared_rows)
@@ -304,6 +310,9 @@ impl<'a> PropertiesDialog<'a> {
         }
         if let Some(tab) = tab {
             dialog = dialog.tab(tab);
+        }
+        if let Some(canvas) = canvas {
+            dialog = dialog.canvas(canvas);
         }
         dialog
     }
@@ -341,6 +350,7 @@ impl<'a> PropertiesDialog<'a> {
             tab: mut tab_bind,
             answers,
             preview,
+            canvas,
             ok_enabled,
             ok_reason,
             hold_ok,
@@ -380,7 +390,9 @@ impl<'a> PropertiesDialog<'a> {
             dialog = dialog.preview(Some(preview));
         }
         let rows = RefCell::new(None::<ParamRowsOutput>);
-        let (shown_tab, mut latest) = (Cell::new(0), None::<DialogFields>);
+        // The tab the body showed; none when the body did not run (a closed dialog, or a measuring run that ends before
+        // the body), and then the bound tab keeps its value.
+        let (shown_tab, mut latest) = (Cell::new(None::<usize>), None::<DialogFields>);
         let shown = dialog.show(ui, |ui, form, fields| {
             if form.first() {
                 let all: Vec<Param> = per_tab.iter().flatten().cloned().collect();
@@ -396,9 +408,16 @@ impl<'a> PropertiesDialog<'a> {
             if finish_held && !crate::runtime::measure::active(ui.ctx()) {
                 form.request_close_as(CloseReason::Activated);
             }
+            if let Some(canvas) = canvas {
+                form.keep_view_open(canvas);
+            }
             let mut show_rows = |ui: &mut Ui, current: usize| {
                 if let Some(params) = per_tab.get(current) {
-                    *rows.borrow_mut() = Some(ParamRows::new(title.clone(), params, Bind::bound(&mut *fields)).read_only(read_only).show(ui));
+                    let mut tab_rows = ParamRows::new(title.clone(), params, Bind::bound(&mut *fields)).read_only(read_only);
+                    if let Some(canvas) = canvas {
+                        tab_rows = tab_rows.canvas(canvas);
+                    }
+                    *rows.borrow_mut() = Some(tab_rows.show(ui));
                 }
             };
             let titles = Titles(&tabs);
@@ -410,10 +429,11 @@ impl<'a> PropertiesDialog<'a> {
                     current = picked.map_or(current, |key| key.min(last));
                 }
                 (true, TabLayout::Strip) => {
-                    let strip = TabStrip::new(title.clone())
-                        .kind(TabKind::Text)
-                        .shown(current)
-                        .show_items(ui, &titles, &mut |key, _| Tab::new(title_of(key)));
+                    let strip = TabStrip::new(title.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(current).show_items(
+                        ui,
+                        &titles,
+                        &mut |key, _| Tab::new(title_of(key)),
+                    );
                     for event in strip.response.events {
                         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                             && let Some(key) = keys.into_iter().last()
@@ -429,7 +449,7 @@ impl<'a> PropertiesDialog<'a> {
                 Notice::new(Tone::Bad, reason.clone()).layout(NoticeLayout::Inline).show(ui);
             }
             form.memory::<OpenTab>().0 = current;
-            shown_tab.set(current);
+            shown_tab.set(Some(current));
             resettable.set(tabs.get(current).is_some_and(|tab| tab.resettable));
             if hold {
                 latest = Some(fields.clone());
@@ -437,14 +457,15 @@ impl<'a> PropertiesDialog<'a> {
             true
         });
         if let Some(bind) = tab_bind.as_mut()
-            && read_bind(bind) != Some(shown_tab.get())
+            && let Some(at) = shown_tab.get()
+            && read_bind(bind) != Some(at)
         {
-            write_bind(bind, shown_tab.get());
+            write_bind(bind, at);
         }
         let tab_reset = pressed.get();
-        if tab_reset && let Some(tab) = tabs.get(shown_tab.get()) {
+        if tab_reset && let Some((at, tab)) = shown_tab.get().and_then(|at| tabs.get(at).map(|tab| (at, tab))) {
             let mut fields = read_bind(&mut values).unwrap_or_default();
-            Self::reset_tab(tab, shown_tab.get(), &mut fields);
+            Self::reset_tab(tab, at, &mut fields);
             write_bind(&mut values, fields);
         }
         let result = match shown.closed {

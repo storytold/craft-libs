@@ -8,6 +8,9 @@
 //! The syntax half is [`check`]: it parses the configured directories and reports
 //! literal sizes, named colour constants, style mutation and crate-wide clippy allows as a [`Report`].
 //! A [`Baseline`] records the findings of an existing code base so a check fails only on new ones.
+//!
+//! [`check_time_bounds`] reports test code that bounds wall-clock time (`time-bound`); the `time-bounds` command
+//! checks the counts against the baseline in [`TIME_BOUNDS_BASELINE`].
 #![warn(missing_docs)]
 
 mod baseline;
@@ -17,6 +20,7 @@ mod contract;
 mod markers;
 mod report;
 mod rules;
+mod time_bounds;
 
 // --- structure checks (layer map, exceptions, crate graph, clones): one `mod` and `pub use` line per concern ---
 mod clones;
@@ -48,6 +52,9 @@ pub use markers::{Marked, analyze_with_markers};
 pub use report::{Finding, Report, Severity};
 use resolve::Parsed;
 pub use rules::{Analysis, RULES, analyze_source};
+pub use time_bounds::{
+    TIME_BOUND, TIME_BOUND_MARKER, TIME_BOUNDS_BASELINE, analyze_time_bounds, check_time_bounds, is_test_source, render_check, run_time_bounds,
+};
 
 /// The `disallowed-methods` and `disallowed-types` entries every app's `clippy.toml` carries.
 pub const CLIPPY_TEMPLATE: &str = include_str!("../clippy.template.toml");
@@ -183,6 +190,10 @@ fn area_of(base: &Path, file: &Path) -> String {
 
 /// Every `.rs` file under `path` (or `path` itself), sorted, skipping hidden directories and `target`.
 fn collect_rust_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
+    collect_files(path, out, &|entry| entry.extension().is_some_and(|e| e == "rs"))
+}
+
+fn collect_files(path: &Path, out: &mut Vec<PathBuf>, include: &impl Fn(&Path) -> bool) -> Result<(), Error> {
     let io = |source| Error::Io { path: path.to_owned(), source };
     if path.is_file() {
         out.push(path.to_owned());
@@ -194,9 +205,9 @@ fn collect_rust_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> 
         let name = entry.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         if entry.is_dir() {
             if !name.starts_with('.') && name != "target" {
-                collect_rust_files(&entry, out)?;
+                collect_files(&entry, out, include)?;
             }
-        } else if entry.extension().is_some_and(|e| e == "rs") {
+        } else if include(&entry) {
             out.push(entry);
         }
     }
