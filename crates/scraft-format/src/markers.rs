@@ -55,4 +55,10 @@ pub struct Group {
     /// Shared attributes linked by the group (volume, mute, solo, rec, etc.).
     #[serde(default)]
     pub attributes: Vec<String>,
+    /// The group links the session's default attributes ([`crate::Session::group_attribute_defaults`])
+    /// in place of its own, and follows them when they change. A writer still keeps `attributes`
+    /// equal to the set the group links, so a reader that predates this field links the same
+    /// controls. Not written when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_defaults: bool,
 }
