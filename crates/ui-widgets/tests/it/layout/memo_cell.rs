@@ -1284,6 +1284,7 @@ enum CenteringContent {
     Block,
     Multiline,
     Mixed,
+    Nested,
 }
 
 fn scrolled_gridless_centering(
@@ -1294,6 +1295,9 @@ fn scrolled_gridless_centering(
     fn contents(content: &mut u32, ui: &mut Ui) -> Rect {
         if *content == CenteringContent::Block as u32 {
             return Block::new(Vec2::new(100.0, 20.0)).show(ui).rect;
+        }
+        if *content == CenteringContent::Nested as u32 {
+            return MemoView::new("nested centered control", 100, block_of).show(ui).unwrap_or(Rect::NOTHING);
         }
         let multiline = Stack::new()
             .show(ui, |ui, _| {
@@ -1343,24 +1347,26 @@ fn a_naturally_measured_memoized_child_centers_into_view_on_its_first_wrapped_li
 }
 
 #[trial]
-fn a_mixed_memoized_view_runs_when_its_centered_control_reaches_the_viewport() {
-    let mut frames = Frames::new();
-    let short = (true, CenteringContent::Mixed, true, 72.0);
-    for _ in 0..4 {
-        scrolled_gridless_centering(&mut frames, short, vec![]);
+fn a_mixed_or_nested_memoized_view_shows_its_centered_control() {
+    for content in [CenteringContent::Mixed, CenteringContent::Nested] {
+        let mut frames = Frames::new();
+        let short = (true, content, true, 72.0);
+        for _ in 0..4 {
+            scrolled_gridless_centering(&mut frames, short, vec![]);
+        }
+        let view = scrolled_gridless_centering(&mut frames, short, vec![]).2;
+        scrolled_gridless_centering(&mut frames, short, vec![pointer::moved(view.center())]);
+        let culled = (true, content, false, 72.0);
+        scrolled_gridless_centering(&mut frames, culled, vec![pointer::wheel(-200.0)]);
+        for _ in 0..3 {
+            scrolled_gridless_centering(&mut frames, culled, vec![]);
+        }
+        let tall = (true, content, false, 400.0);
+        let (control, row, view) = scrolled_gridless_centering(&mut frames, tall, vec![]);
+        assert!(row.top() + 56.0 < view.top() && view.contains(row.center()), "{row:?} in {view:?}");
+        let control = control.expect("the centered control is visible");
+        assert!(control.intersects(view) && (control.center().y - row.center().y).abs() <= SLACK, "{control:?} and {row:?}");
     }
-    let view = scrolled_gridless_centering(&mut frames, short, vec![]).2;
-    scrolled_gridless_centering(&mut frames, short, vec![pointer::moved(view.center())]);
-    let culled = (true, CenteringContent::Mixed, false, 72.0);
-    scrolled_gridless_centering(&mut frames, culled, vec![pointer::wheel(-200.0)]);
-    for _ in 0..3 {
-        scrolled_gridless_centering(&mut frames, culled, vec![]);
-    }
-    let tall = (true, CenteringContent::Mixed, false, 400.0);
-    let (control, row, view) = scrolled_gridless_centering(&mut frames, tall, vec![]);
-    assert!(row.top() + 56.0 < view.top() && view.contains(row.center()), "{row:?} in {view:?}");
-    let control = control.expect("the centered control is visible");
-    assert!(control.intersects(view) && (control.center().y - row.center().y).abs() <= SLACK, "{control:?} and {row:?}");
 }
 
 #[trial]
