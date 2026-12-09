@@ -532,6 +532,11 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
             // flight still ends, or is withdrawn, as above.
             return !lane.queue.is_empty();
         }
+        // Cancellation or retargeting can leave tagged input without its original flight.
+        // Drain those records before a replacement flight can claim their delivery or supply its pen sample.
+        if held_pointer {
+            return !lane.queue.is_empty();
+        }
         if let Some(step) = lane.queue.pop_front() {
             input.events.extend(step.events.iter().cloned());
             if let Some(files) = &step.files {

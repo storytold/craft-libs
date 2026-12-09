@@ -764,3 +764,52 @@ fn pointer_input_held_when_injection_ends_cannot_take_a_physical_origin() {
         }
     }
 }
+
+#[trial]
+fn a_cancelled_held_move_does_not_deliver_the_replacement_pen_sample() {
+    use craft_keymap::Mods;
+    use craft_ui::runtime::windows::{InjectedPointer, WindowHost};
+    for end_session in [false, true] {
+        let source = PenSource::default();
+        let mut frames = Frames::uninstalled();
+        craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+        frames.idle(2, |_| {});
+        let physical = Pos2::new(10.0, 10.0);
+        let legacy = Pos2::new(20.0, 10.0);
+        let replacement = Pos2::new(30.0, 10.0);
+        let host = WindowHost::of(&frames.ctx);
+        host.inject_move(ViewportId::ROOT, legacy, Mods::NONE, 0.0);
+        frames.frame(vec![pointer::press(physical)], |_| {});
+        if end_session {
+            host.end_injection();
+        } else {
+            assert!(host.cancel_injected());
+        }
+        host.inject_pointer(ViewportId::ROOT, InjectedPointer::move_to(replacement, Mods::NONE, Some(PointerSample::new(0.9))));
+        source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+        // H0 delivers the old move, but a second physical press would hold a newly dequeued move.
+        frames.frame(
+            vec![
+                pointer::release(physical),
+                Event::PointerButton { pos: physical, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE },
+            ],
+            |ui| {
+                with_pass_pointer(ui.ctx(), |pass| {
+                    assert!(pass.events.iter().any(|event| matches!(event, PointerEvent::Moved { at, .. } if *at == legacy)));
+                    assert!(!pass.events.iter().any(|event| matches!(event, PointerEvent::Moved { at, .. } if *at == replacement)));
+                    assert_eq!(pass.frame.as_ref().unwrap().verified_kind, None, "the old legacy move cannot deliver a newer pen flight");
+                });
+            },
+        );
+        let delivered = RefCell::new(Vec::new());
+        frames.idle(4, |ui| {
+            with_pass_pointer(ui.ctx(), |pass| {
+                if pass.events.iter().any(|event| matches!(event, PointerEvent::Moved { at, .. } if *at == replacement)) {
+                    let frame = pass.frame.as_ref().unwrap();
+                    delivered.borrow_mut().push((frame.verified_kind, frame.sample.map(|sample| sample.pressure)));
+                }
+            });
+        });
+        assert_eq!(&*delivered.borrow(), &[(Some(PointerKind::Pen), Some(0.9))], "the replacement sample arrives with its own move");
+    }
+}
