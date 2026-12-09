@@ -595,13 +595,13 @@ fn para_end(p: &Para) -> Option<(usize, usize)> {
 /// Trim leading characters in `trim` from `p`'s `Inline::Text` head before `stop`, stopping
 /// immediately if a non-`Text` inline or a character outside `trim` is reached.
 fn trim_lead_before(p: &mut Para, stop: (usize, usize), trim: &[char]) {
-    let mut remaining_idx = stop.0;
-    while !p.inlines.is_empty() {
-        let cap = if remaining_idx == 0 { stop.1 } else { usize::MAX };
+    let mut drop = 0;
+    for idx in 0..p.inlines.len() {
+        let cap = if idx >= stop.0 { stop.1 } else { usize::MAX };
         if cap == 0 {
             break;
         }
-        let Inline::Text(t, _) = &mut p.inlines[0] else {
+        let Inline::Text(t, _) = &mut p.inlines[idx] else {
             break;
         };
         let limit = cap.min(t.len());
@@ -609,12 +609,14 @@ fn trim_lead_before(p: &mut Para, stop: (usize, usize), trim: &[char]) {
         if cut > 0 {
             t.drain(..cut);
         }
-        if t.is_empty() && remaining_idx > 0 {
-            p.inlines.remove(0);
-            remaining_idx -= 1;
+        if t.is_empty() && idx < stop.0 {
+            drop = idx + 1;
         } else {
             break;
         }
+    }
+    if drop > 0 {
+        p.inlines.drain(..drop);
     }
 }
 
