@@ -302,3 +302,28 @@ fn the_escape_of_a_keeping_tools_drag_session_is_not_claimed_and_cancels_the_ges
     assert_eq!(canvas.tool().0.count(|seen| matches!(seen, Seen::Key(_))), 0, "no key reaches the tool: {seen:?}");
     assert_eq!(canvas.tool().0.count(|seen| matches!(seen, Seen::Cancelled(CancelReason::Escape))), 1, "Escape cancels once: {seen:?}");
 }
+
+/// The first move and a plain Escape in one frame, the frame right after the press: the Escape was claimed at the end
+/// of the press's pass, before the move started the drag session. The claimed Escape still ends the session and
+/// cancels the gesture, as the Escape of every other session does, so the claim cannot leave the session running.
+#[trial]
+fn an_escape_in_the_frame_a_keeping_tools_drag_session_starts_cancels_the_gesture_and_its_session() {
+    let mut canvas = ToolFixture::new("Document", SessionTool(BoxTool { keeps: true, takes: true, seen: Vec::new() }));
+    let ctx = canvas.fixture().ctx().clone();
+    let from = canvas.canvas().center();
+    canvas.press_at(from);
+    canvas.fixture().frame(vec![pointer::moved(from + BY * 0.5), key_press(Key::Escape, Modifiers::NONE)]).idle(1);
+    let seen = canvas.tool().0.seen();
+    assert!(seen.contains(&Seen::Drag), "the move reached the tool in the Escape's frame: {seen:?}");
+    assert!(craft_ui::runtime::drag::active::<u32>(&ctx).is_none(), "the session ends with the Escape: {seen:?}");
+    canvas.move_to(from + BY);
+    canvas.release_at(from + BY);
+    let seen = canvas.tool().0.seen();
+    assert_eq!(canvas.tool().0.count(|seen| matches!(seen, Seen::Key(_))), 0, "no key reaches the tool: {seen:?}");
+    assert_eq!(canvas.tool().0.count(|seen| matches!(seen, Seen::Cancelled(CancelReason::Escape))), 1, "Escape cancels once: {seen:?}");
+    let at = seen.iter().position(|seen| matches!(seen, Seen::Cancelled(_))).expect("the tool is cancelled");
+    assert!(seen[at + 1..].is_empty(), "nothing follows the cancel: {seen:?}");
+    let phases = canvas.gestures();
+    assert_eq!(phases.iter().filter(|phase| **phase == GesturePhase::Cancel).count(), 1, "one Cancel phase: {phases:?}");
+    assert_eq!(phases.iter().filter(|phase| **phase == GesturePhase::Commit).count(), 0, "no Commit: {phases:?}");
+}

@@ -1819,11 +1819,19 @@ impl<'a, 't: 'a> Run<'a, 't> {
         // The Escape of a gesture whose tool keeps its press was claimed at the end of the last pass: with the
         // gesture still open it reaches this tool as `Cancel`, and no other taker sees it. A `Cancel` the tool leaves
         // reaches no one either, as a claimed key the tool refuses does. With the gesture already ended - the release
-        // or a cancel came in this pass - the claim is not read: it ends with its gesture.
+        // or a cancel came in this pass - the claim is not read: it ends with its gesture. A gesture whose first move in
+        // this pass started a drag session has no press to keep: the claimed Escape cancels it and ends its session, as
+        // the Escape of every other session does, and the rest of its press is spent.
         if self.state.keeps_escape && self.state.gesture.is_some() && keys::take_claimed(ctx, canvas, Chord::new(Mods::NONE, Key::Escape)) {
-            let cancel = ToolKey::Cancel;
-            if self.call(None, |tool, cx| tool.key(&cancel, cx)) {
-                self.response.took_key = Some(cancel);
+            if self.state.gesture.is_some_and(|active| active.started) {
+                self.cancel(CancelReason::Escape);
+                self.state.spent = true;
+                self.state.secondary = None;
+            } else {
+                let cancel = ToolKey::Cancel;
+                if self.call(None, |tool, cx| tool.key(&cancel, cx)) {
+                    self.response.took_key = Some(cancel);
+                }
             }
         }
         for chord in delete_chords(claims).filter(|chord| keys::take_claimed(ctx, canvas, *chord)) {
