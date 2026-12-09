@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -353,16 +355,97 @@ fn check_folder_only_entries(canonical: &Path, folder_only_entries: &[&str]) -> 
 
 const SINGLE_INSTANCE_DIR: &str = "single-instance";
 
+/// The top-level folder for disposable, regenerable data. A spec that lists it in
+/// `folder_only_entries` lets its files be hard-linked to each other (see [`CacheLinks`]).
+const CACHE_DIR: &str = "Caches";
+
 fn validate_tree_contents(canonical: &Path, folder_only_entries: &[&str]) -> Result<(), ProfileError> {
     let mut stack = vec![(canonical.to_path_buf(), 0usize)];
+    let mut cache_links = CacheLinks::default();
     while let Some((dir, depth)) = stack.pop() {
         let entries = fs::read_dir(&dir).map_err(|source| ProfileError::Io { path: dir.clone(), source })?;
         for entry_res in entries {
             let entry = entry_res.map_err(|source| ProfileError::Io { path: dir.clone(), source })?;
-            validate_tree_entry(canonical, entry.path(), depth, folder_only_entries, &mut stack)?;
+            validate_tree_entry(canonical, entry.path(), depth, folder_only_entries, &mut stack, &mut cache_links)?;
         }
     }
-    Ok(())
+    cache_links.finish()
+}
+
+/// What a regular file's link count says about it: which file it is on its volume, and how many
+/// directory entries (links) name it.
+#[derive(Clone, Copy)]
+struct FileLinks {
+    /// Volume and file number: equal for every link to one file.
+    id: (u64, u64),
+    nlink: u64,
+}
+
+/// The hard-linked files met inside the profile's cache folder.
+///
+/// A file with more than one link is refused anywhere in the profile, because the other links
+/// could be outside it: nightly would then write through to a file that belongs to something
+/// else, such as the stable build's data. A cache folder is the one place an app links its own
+/// files to each other (a cache serving one entry under a second key). A linked file there is
+/// accepted only once every one of its links has been met inside that folder: the number of
+/// entries found for it must equal its link count, so no link is left anywhere else.
+#[derive(Default)]
+struct CacheLinks {
+    files: HashMap<(u64, u64), CacheLink>,
+}
+
+struct CacheLink {
+    /// The first link met (named in the error).
+    path: PathBuf,
+    nlink: u64,
+    /// Links met inside the cache folder.
+    seen: u64,
+}
+
+impl CacheLinks {
+    fn record(&mut self, path: &Path, links: FileLinks) {
+        let link = self.files.entry(links.id).or_insert_with(|| CacheLink { path: path.to_path_buf(), nlink: links.nlink, seen: 0 });
+        link.seen += 1;
+    }
+
+    /// Refuses the first file (by path, so the error is the same on every run) that has a link
+    /// outside the cache folder.
+    fn finish(self) -> Result<(), ProfileError> {
+        match self.files.into_values().filter(|link| link.seen != link.nlink).min_by(|a, b| a.path.cmp(&b.path)) {
+            Some(link) => Err(ProfileError::HardlinkedEntry { path: link.path, nlink: link.nlink }),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Whether `path` is inside the cache folder of a profile whose spec declares it.
+fn is_cache_path(canonical: &Path, path: &Path, folder_only_entries: &[&str]) -> bool {
+    folder_only_entries.contains(&CACHE_DIR)
+        && path
+            .strip_prefix(canonical)
+            .ok()
+            .and_then(|rel| rel.components().next())
+            .is_some_and(|first| first == Component::Normal(OsStr::new(CACHE_DIR)))
+}
+
+/// A regular file has one link, unless it is in the cache folder and all its links are too.
+fn check_file_links(
+    canonical: &Path,
+    path: &Path,
+    meta: &fs::Metadata,
+    folder_only_entries: &[&str],
+    cache_links: &mut CacheLinks,
+) -> Result<(), ProfileError> {
+    let links = regular_file_links(path, meta)?;
+    if links.nlink == 1 {
+        return Ok(());
+    }
+    if is_cache_path(canonical, path, folder_only_entries) {
+        // (judged once the whole folder is read: `CacheLinks::finish`)
+        cache_links.record(path, links);
+        return Ok(());
+    }
+    Err(ProfileError::HardlinkedEntry { path: path.to_path_buf(), nlink: links.nlink })
 }
 
 fn validate_tree_entry(
@@ -371,6 +454,7 @@ fn validate_tree_entry(
     depth: usize,
     folder_only_entries: &[&str],
     stack: &mut Vec<(PathBuf, usize)>,
+    cache_links: &mut CacheLinks,
 ) -> Result<(), ProfileError> {
     let meta = fs::symlink_metadata(&path).map_err(|source| ProfileError::Io { path: path.clone(), source })?;
     if is_allowed_single_instance_socket(canonical, &path, &meta, folder_only_entries)? {
@@ -392,7 +476,7 @@ fn validate_tree_entry(
         }
         stack.push((entry_canonical, depth + 1));
     } else if file_type.is_file() {
-        check_regular_file_nlink(&path, &meta)?;
+        check_file_links(canonical, &path, &meta, folder_only_entries, cache_links)?;
     } else {
         return Err(ProfileError::UnsupportedEntryType(path));
     }
@@ -484,13 +568,9 @@ fn is_allowed_single_instance_socket(
 }
 
 #[cfg(unix)]
-fn check_regular_file_nlink(path: &Path, meta: &fs::Metadata) -> Result<(), ProfileError> {
+fn regular_file_links(_path: &Path, meta: &fs::Metadata) -> Result<FileLinks, ProfileError> {
     use std::os::unix::fs::MetadataExt;
-    let nlink = meta.nlink();
-    if nlink != 1 {
-        return Err(ProfileError::HardlinkedEntry { path: path.to_path_buf(), nlink });
-    }
-    Ok(())
+    Ok(FileLinks { id: (meta.dev(), meta.ino()), nlink: meta.nlink() })
 }
 
 #[cfg(windows)]
@@ -518,20 +598,16 @@ fn windows_reparse_file_info(path: &Path) -> Result<winsafe::BY_HANDLE_FILE_INFO
 }
 
 #[cfg(windows)]
-fn check_regular_file_nlink(path: &Path, _meta: &fs::Metadata) -> Result<(), ProfileError> {
+fn regular_file_links(path: &Path, _meta: &fs::Metadata) -> Result<FileLinks, ProfileError> {
     let info = windows_reparse_file_info(path)?;
     if info.dwFileAttributes.has(winsafe::co::FILE_ATTRIBUTE::REPARSE_POINT) {
         return Err(ProfileError::SymlinkEntry(path.to_path_buf()));
     }
-    let nlink = u64::from(info.nNumberOfLinks);
-    if nlink != 1 {
-        return Err(ProfileError::HardlinkedEntry { path: path.to_path_buf(), nlink });
-    }
-    Ok(())
+    Ok(FileLinks { id: (u64::from(info.dwVolumeSerialNumber), info.nFileIndex()), nlink: u64::from(info.nNumberOfLinks) })
 }
 
 #[cfg(not(any(unix, windows)))]
-fn check_regular_file_nlink(path: &Path, _meta: &fs::Metadata) -> Result<(), ProfileError> {
+fn regular_file_links(path: &Path, _meta: &fs::Metadata) -> Result<FileLinks, ProfileError> {
     Err(ProfileError::UnsupportedEntryType(path.to_path_buf()))
 }
 
@@ -772,6 +848,106 @@ mod tests {
 
         let good_env = test_env_with_home(&home).with_var("FLATPAK_ID", "ai.storyteller.photocraft.nightly");
         assert!(validate_and_prepare_root_with(&profile, &spec, &good_env, None).is_ok());
+    }
+
+    /// A profile under a temp dir, with the cache folder declared as a folder-only entry, and a
+    /// file outside the profile that no link to it may reach. Returns the profile root, the
+    /// spec and the file outside.
+    #[cfg(any(unix, windows))]
+    fn cache_profile(tmp: &TempDir, declare_cache: bool) -> (PathBuf, AppProfileSpec, PathBuf) {
+        let profile = tmp.path().join("profile");
+        fs::create_dir_all(profile.join("Caches").join("Disk Cache").join("v1").join("frames").join("06")).expect("create cache dirs");
+        fs::create_dir_all(profile.join("config")).expect("create config dir");
+        let outside = tmp.path().join("outside.txt");
+        fs::write(&outside, b"belongs to someone else").expect("write outside file");
+        let mut spec = test_spec(Vec::new());
+        spec.folder_only_entries = if declare_cache { &["config", "Caches"] } else { &["config"] };
+        (profile, spec, outside)
+    }
+
+    #[cfg(any(unix, windows))]
+    fn frames_dir(profile: &Path) -> PathBuf {
+        profile.join("Caches").join("Disk Cache").join("v1").join("frames")
+    }
+
+    #[cfg(any(unix, windows))]
+    fn validate_profile(tmp: &TempDir, profile: &Path, spec: &AppProfileSpec) -> Result<PathBuf, ProfileError> {
+        validate_and_prepare_root_with(profile, spec, &test_env_with_home(&tmp.path().join("home")), None)
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn accepts_files_hard_linked_to_each_other_inside_the_cache_folder() {
+        let tmp = TempDir::new("cache-links");
+        let (profile, spec, _outside) = cache_profile(&tmp, true);
+        let frames = frames_dir(&profile);
+        let first = frames.join("06").join("0635.ecc");
+        fs::write(&first, b"frame").expect("write cache file");
+        // Linked from the same folder, a sibling folder and another cache folder.
+        fs::hard_link(&first, frames.join("06").join("0636.ecc")).expect("link in the same folder");
+        fs::create_dir_all(frames.join("07")).expect("create sibling folder");
+        fs::hard_link(&first, frames.join("07").join("0700.ecc")).expect("link in a sibling folder");
+        fs::hard_link(&first, profile.join("Caches").join("other.bin")).expect("link in the cache folder");
+        // A second linked file, with its own links.
+        let second = frames.join("06").join("0640.ecc");
+        fs::write(&second, b"other frame").expect("write second cache file");
+        fs::hard_link(&second, frames.join("07").join("0741.ecc")).expect("link second file");
+        // And a file with one link, as always.
+        fs::write(profile.join("config").join("settings.toml"), b"x = 1").expect("write settings");
+
+        let canonical = validate_profile(&tmp, &profile, &spec).expect("links inside the cache folder are accepted");
+        assert_eq!(canonical, fs::canonicalize(&profile).expect("canonicalize profile"));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn rejects_a_hard_linked_file_outside_the_cache_folder() {
+        let tmp = TempDir::new("cache-links-other");
+        let (profile, spec, _outside) = cache_profile(&tmp, true);
+        // Both links inside the profile, but not in the cache folder.
+        let settings = profile.join("config").join("settings.toml");
+        fs::write(&settings, b"x = 1").expect("write settings");
+        fs::hard_link(&settings, profile.join("config").join("copy.toml")).expect("link settings");
+        assert!(matches!(validate_profile(&tmp, &profile, &spec), Err(ProfileError::HardlinkedEntry { nlink: 2, .. })));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn rejects_a_cache_file_hard_linked_to_a_file_outside_the_profile() {
+        let tmp = TempDir::new("cache-links-outside");
+        let (profile, spec, outside) = cache_profile(&tmp, true);
+        fs::hard_link(&outside, frames_dir(&profile).join("06").join("0635.ecc")).expect("link the outside file in");
+        assert!(matches!(validate_profile(&tmp, &profile, &spec), Err(ProfileError::HardlinkedEntry { nlink: 2, .. })));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn rejects_a_cache_file_with_a_link_outside_the_cache_folder() {
+        let tmp = TempDir::new("cache-links-escape");
+        let (profile, spec, _outside) = cache_profile(&tmp, true);
+        let frames = frames_dir(&profile);
+        let first = frames.join("06").join("0635.ecc");
+        fs::write(&first, b"frame").expect("write cache file");
+        // Two links in the cache folder and a third elsewhere in the profile, then a third outside
+        // the profile: the links met in the cache folder do not add up to the file's three.
+        fs::hard_link(&first, frames.join("06").join("0636.ecc")).expect("link in the cache folder");
+        fs::hard_link(&first, profile.join("config").join("frame.ecc")).expect("link in the profile");
+        assert!(matches!(validate_profile(&tmp, &profile, &spec), Err(ProfileError::HardlinkedEntry { nlink: 3, .. })));
+        fs::remove_file(profile.join("config").join("frame.ecc")).expect("remove the link in the profile");
+        validate_profile(&tmp, &profile, &spec).expect("without it the two links are all inside the cache folder");
+        fs::hard_link(&first, tmp.path().join("outside-link.ecc")).expect("link outside the profile");
+        assert!(matches!(validate_profile(&tmp, &profile, &spec), Err(ProfileError::HardlinkedEntry { nlink: 3, .. })));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn rejects_cache_hard_links_unless_the_spec_declares_the_cache_folder() {
+        let tmp = TempDir::new("cache-links-undeclared");
+        let (profile, spec, _outside) = cache_profile(&tmp, false);
+        let first = frames_dir(&profile).join("06").join("0635.ecc");
+        fs::write(&first, b"frame").expect("write cache file");
+        fs::hard_link(&first, frames_dir(&profile).join("06").join("0636.ecc")).expect("link in the cache folder");
+        assert!(matches!(validate_profile(&tmp, &profile, &spec), Err(ProfileError::HardlinkedEntry { nlink: 2, .. })));
     }
 
     #[cfg(unix)]

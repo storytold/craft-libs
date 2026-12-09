@@ -55,7 +55,8 @@ pub enum ProfileError {
     ExpectedDirectoryEntry(PathBuf),
     /// A canonicalized entry resolved outside the canonical profile root.
     PathEscape { path: PathBuf, root: PathBuf },
-    /// A regular file inside the profile root has more than one hard link.
+    /// A regular file inside the profile root has more than one hard link, other than the links a
+    /// cache folder keeps between its own files (see the crate README).
     HardlinkedEntry { path: PathBuf, nlink: u64 },
     /// An unsupported filesystem entry type (such as a FIFO or socket) was found.
     UnsupportedEntryType(PathBuf),

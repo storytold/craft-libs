@@ -24,6 +24,13 @@ Shared nightly-v1 startup and profile-root validation, for use by desktop apps a
   Test existing stable and nightly settings, direct launch and launcher launch, overrides,
   literal arguments, and platform-specific storage behavior before rollout.
 
+Profile files must have a single hard link. The one exception is the top-level `Caches` folder,
+when the spec lists `Caches` in `folder_only_entries`: an app may hard-link its own cache files
+to each other there (EffectCraft serves an unchanged frame under a second key that way). Such a
+file is accepted only if every one of its links is found inside `Caches`; a link anywhere else,
+in the profile or outside it, is refused, so no profile file can alias data that belongs to
+something else. Apps still need not link: copying keeps every file single-linked.
+
 The validator checks the profile at startup; it is not a sandbox or a replacement for safe
 filesystem operations in applications. Keep launcher-side transaction and installation
 protections when adopting this crate. Windows uses the same safe Win32 wrapper already used
