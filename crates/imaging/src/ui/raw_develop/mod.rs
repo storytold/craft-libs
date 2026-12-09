@@ -29,12 +29,12 @@ use std::time::Duration;
 
 use craft_behavior::edit_history::Step;
 use craft_behavior::kurbo::Rect as DocRect;
-use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize};
+use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize, Selection};
 use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerCache, SamplerEvent};
 use craft_host::target::WindowChrome;
 use craft_theme::TypeRole;
 use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ToolHost, ViewCommands, ZoomTool};
-use craft_ui::contract::{Bind, Pattern, Remember as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Pattern, Politeness, Remember as _, Show as _, ShowContainer as _, announce};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
     FullWindowWorkspace, FullWindowZoomBar, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
@@ -177,6 +177,17 @@ pub enum RawDevelopEvent {
     Settings(Box<EditEvent<RawDevelopSettings>>),
     /// A filmstrip pick: the app keeps the current raw's settings and calls `show_item`.
     Show(usize),
+    /// An edit of the shown raw, or its undo or redo, changed filmstrip raw `index`, selected beside it: the app keeps
+    /// its settings and demosaic for that raw.
+    #[non_exhaustive]
+    Item {
+        /// The raw's place in the filmstrip.
+        index: usize,
+        /// Its settings now.
+        settings: Box<RawDevelopSettings>,
+        /// Its demosaic now.
+        demosaic: Option<Demosaic>,
+    },
     /// Load Settings asks the app for a file.
     LoadSettings,
     /// Save Settings asks the app for a file.
@@ -205,6 +216,17 @@ pub struct RawDevelopResult {
     pub settings: RawDevelopSettings,
     /// The demosaic, while raws are being opened.
     pub demosaic: Option<Demosaic>,
+    /// The filmstrip raws selected at the end, in filmstrip order, the shown one among them: the ones Open opens. Empty
+    /// without a filmstrip.
+    pub selected: Vec<usize>,
+}
+
+/// What one history step restores: the shown raw's settings and those of the other filmstrip raws, so the undo of an
+/// edit made with several raws selected restores each of them.
+#[derive(Clone, Debug, PartialEq)]
+struct Develop {
+    settings: RawDevelopSettings,
+    items: Arc<Vec<Option<RawDevelopSettings>>>,
 }
 
 /// The tool the canvas runs; the Hand tool is the canvas's own navigation.
@@ -235,12 +257,19 @@ enum Action {
     Show(usize),
     /// An undo or redo.
     Step(Step),
+    /// The panel's demosaic choice.
+    Demosaic(Demosaic),
 }
 
 /// The RAW Develop workspace, titled "RAW Develop (name)" or "RAW Develop Filter (layer)".
 ///
 /// Keys: Y shows the picture before the settings while held; S, H and Z pick the Color Sampler, Hand and Zoom tools; U
 /// and O toggle the clipping warnings ([`ScopeCommand`]); ⌘Z and ⇧⌘Z step the history; Enter OK; Esc Cancel.
+///
+/// The filmstrip selects several raws beside the one shown ([`RawFilmstrip::selected`], ⌘A selects all of them): an edit
+/// changes what it changed on each selected raw too, in the same history step, and reports their settings
+/// ([`RawDevelopEvent::Item`]); Open's result names the selected raws. The title reads "name (2 of 4)", or "name (3/4
+/// Selected)" with several selected, and a change of the count is announced.
 ///
 /// A pass applies only its own input: the edits, steps and picks it reports come from that pass's events, and what the
 /// automation surface queued (`set_json_field`) is reported once, by the first pass that runs after it.
@@ -255,9 +284,15 @@ pub struct RawDevelopWorkspace {
     stored: RawDevelopSettings,
     original: RawDevelopSettings,
     demosaic: Option<Demosaic>,
-    history: EditHistory<RawDevelopSettings>,
+    history: EditHistory<Develop>,
     filmstrip: Vec<RawFilmItem>,
     current: usize,
+    /// The filmstrip raws selected beside the current one, which always stays among them.
+    selected: Selection<usize>,
+    /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's slot is unused.
+    items: Arc<Vec<Option<RawDevelopSettings>>>,
+    /// How many raws were selected when the count was last announced.
+    announced: usize,
     navigation: NavigationOptions,
     checkerboard: Option<Checker>,
     view: FullWindowView,
@@ -278,6 +313,8 @@ pub struct RawDevelopWorkspace {
     diagnostic: Option<ClippingDiagnostic>,
     status: Option<Label>,
     last_done: Option<(Duration, Option<Label>)>,
+    /// The develop a slider drag's newer settings wait behind.
+    coalesce: preview::Coalesce,
     queued: Vec<RawDevelopEvent>,
     /// A finish the automation surface asked for; the next pass reports it.
     requested: Option<RawFinish>,
@@ -285,12 +322,20 @@ pub struct RawDevelopWorkspace {
 
 impl RawDevelopWorkspace {
     /// A workspace over `open`.
-    pub fn new(open: RawDevelopOpen) -> Self {
+    pub fn new(mut open: RawDevelopOpen) -> Self {
+        // The shown raw's tile carries the demosaic it opens with.
+        if let (Some(item), Some(demosaic)) = (open.filmstrip.get_mut(open.current), open.demosaic) {
+            item.demosaic = Some(demosaic);
+        }
+        let items: Arc<Vec<Option<RawDevelopSettings>>> = Arc::new(open.filmstrip.iter().map(|item| item.settings.clone()).collect());
         Self {
             subject: open.subject,
             size: open.size,
             target: open.target,
-            history: EditHistory::new(&open.settings),
+            history: EditHistory::new(&Develop { settings: open.settings.clone(), items: items.clone() }),
+            selected: Selection::single(open.current),
+            items,
+            announced: 1,
             stored: open.settings.clone(),
             settings: open.settings,
             original: open.original,
@@ -314,6 +359,7 @@ impl RawDevelopWorkspace {
             diagnostic: None,
             status: None,
             last_done: None,
+            coalesce: preview::Coalesce::default(),
             queued: Vec::new(),
             requested: None,
         }
@@ -332,14 +378,165 @@ impl RawDevelopWorkspace {
 
     /// Shows raw `current` with its `settings`, the `original` Reset restores and its `demosaic`. The history starts
     /// over.
+    ///
+    /// The raw shown before keeps its settings and demosaic in the filmstrip, and `current` is selected alone.
     pub fn show_item(&mut self, current: usize, settings: RawDevelopSettings, original: RawDevelopSettings, demosaic: Option<Demosaic>) {
-        self.history = EditHistory::new(&settings);
+        let left = self.current;
+        let items = Arc::make_mut(&mut self.items);
+        if let Some(slot) = items.get_mut(left) {
+            *slot = Some(self.settings.clone());
+        }
+        if let Some(slot) = items.get_mut(current) {
+            *slot = Some(settings.clone());
+        }
+        if let Some(item) = self.filmstrip.get_mut(left) {
+            item.demosaic = self.demosaic;
+        }
+        if let Some(item) = self.filmstrip.get_mut(current) {
+            item.demosaic = demosaic;
+        }
+        self.history = EditHistory::new(&Develop { settings: settings.clone(), items: self.items.clone() });
         self.stored = settings.clone();
         self.settings = settings;
         self.original = original;
         self.demosaic = demosaic;
         self.current = current;
+        self.selected = Selection::single(current);
         self.diagnostic = None;
+    }
+
+    /// The filmstrip's tiles; their `settings` are the ones they came with ([`item_settings`](Self::item_settings) has
+    /// them as edits left them), their `demosaic` the one now.
+    pub fn filmstrip(&self) -> &[RawFilmItem] {
+        &self.filmstrip
+    }
+
+    /// The settings of filmstrip raw `index` now: the shown raw's session, another raw's as the edits made with it
+    /// selected left them. `None` past the filmstrip, or for a raw that came without settings and was not edited.
+    pub fn item_settings(&self, index: usize) -> Option<&RawDevelopSettings> {
+        if index == self.current && index < self.filmstrip.len() {
+            return Some(&self.settings);
+        }
+        self.items.get(index).and_then(Option::as_ref)
+    }
+
+    /// The filmstrip raws selected, in filmstrip order: the shown one and the ones selected beside it. Empty without a
+    /// filmstrip.
+    pub fn selected(&self) -> Vec<usize> {
+        let len = self.filmstrip.len();
+        let mut selected: Vec<usize> = self.selected.items.iter().copied().chain([self.current]).filter(|index| *index < len).collect();
+        selected.sort_unstable();
+        selected.dedup();
+        selected
+    }
+
+    /// Selects the filmstrip raws `indices` beside the shown one, which stays selected. A place past the filmstrip is
+    /// refused and changes nothing.
+    pub fn select(&mut self, indices: &[usize]) -> Result<(), String> {
+        if let Some(bad) = indices.iter().find(|index| **index >= self.filmstrip.len()) {
+            return Err(format!("no raw at place {bad} of the filmstrip"));
+        }
+        let mut items = vec![self.current];
+        items.extend(indices.iter().copied().filter(|index| *index != self.current));
+        self.selected = Selection::new(items, Some(self.current), Some(self.current));
+        Ok(())
+    }
+
+    /// The history's value now.
+    fn develop(&self) -> Develop {
+        Develop { settings: self.settings.clone(), items: self.items.clone() }
+    }
+
+    /// Gives the other selected raws what changed from `before` to `after` in the shown raw's settings; each keeps its
+    /// other settings. Reports each raw it changed.
+    fn sync(&mut self, before: &RawDevelopSettings, after: &RawDevelopSettings) -> Vec<RawDevelopEvent> {
+        let others: Vec<usize> = self.selected().into_iter().filter(|index| *index != self.current).collect();
+        if before == after || others.is_empty() {
+            return Vec::new();
+        }
+        let (Ok(old), Ok(new)) = (serde_json::to_value(before), serde_json::to_value(after)) else { return Vec::new() };
+        let mut changed = Vec::new();
+        for index in others {
+            let base = self.items.get(index).cloned().flatten().unwrap_or_default();
+            let Ok(mut merged) = serde_json::to_value(&base) else { continue };
+            merge_changes(&old, &new, &mut merged);
+            let Ok(next) = serde_json::from_value::<RawDevelopSettings>(merged) else { continue };
+            // The shown raw's curve passed its checks; this guards the merge.
+            if next == base || next.validate_changes(&base).is_err() {
+                continue;
+            }
+            if let Some(slot) = Arc::make_mut(&mut self.items).get_mut(index) {
+                *slot = Some(next);
+                changed.push(index);
+            }
+        }
+        changed.into_iter().map(|index| self.item_event(index)).collect()
+    }
+
+    /// Sets the demosaic of the shown raw and of the other selected raws, reporting each of those it changed.
+    fn set_demosaic(&mut self, demosaic: Demosaic) -> Vec<RawDevelopEvent> {
+        self.demosaic = Some(demosaic);
+        if let Some(item) = self.filmstrip.get_mut(self.current) {
+            item.demosaic = Some(demosaic);
+        }
+        let others: Vec<usize> = self.selected().into_iter().filter(|index| *index != self.current).collect();
+        let mut events = Vec::new();
+        for index in others {
+            if let Some(item) = self.filmstrip.get_mut(index)
+                && item.demosaic != Some(demosaic)
+            {
+                item.demosaic = Some(demosaic);
+                events.push(self.item_event(index));
+            }
+        }
+        events
+    }
+
+    /// The report of filmstrip raw `index`'s settings and demosaic.
+    fn item_event(&self, index: usize) -> RawDevelopEvent {
+        let settings = self.items.get(index).cloned().flatten().unwrap_or_default();
+        let demosaic = self.filmstrip.get(index).and_then(|item| item.demosaic);
+        RawDevelopEvent::Item { index, settings: Box::new(settings), demosaic }
+    }
+
+    /// Gives the other raws the settings a history step holds, reporting each that changed.
+    fn restore_items(&mut self, items: Arc<Vec<Option<RawDevelopSettings>>>) -> Vec<RawDevelopEvent> {
+        let changed: Vec<usize> =
+            (0..items.len().max(self.items.len())).filter(|index| *index != self.current && items.get(*index) != self.items.get(*index)).collect();
+        self.items = items;
+        changed.into_iter().map(|index| self.item_event(index)).collect()
+    }
+
+    /// The title's subject: the shown raw's name with its place in the filmstrip, or with how many raws are selected.
+    fn subject_label(&self, env: &Env, words: &RawDevelopWords) -> String {
+        let Some(item) = self.filmstrip.get(self.current).filter(|_| self.filmstrip.len() > 1) else { return self.subject.clone() };
+        let format = env.format();
+        let count = format.integer(self.filmstrip.len() as u64);
+        let selected = self.selected().len();
+        if selected > 1 {
+            words.title_selected.fill(&[("name", item.name.as_str()), ("k", format.integer(selected as u64).as_str()), ("count", count.as_str())])
+        } else {
+            words.title_place.fill(&[
+                ("name", item.name.as_str()),
+                ("n", format.integer(self.current as u64 + 1).as_str()),
+                ("count", count.as_str()),
+            ])
+        }
+    }
+
+    /// Announces how many raws are selected when that changed.
+    fn announce_selection(&mut self, ctx: &Context, words: &RawDevelopWords) {
+        let selected = self.selected().len();
+        if selected == self.announced || self.filmstrip.len() < 2 {
+            return;
+        }
+        self.announced = selected;
+        let env = Env::of_root(ctx);
+        let format = env.format();
+        let text = words
+            .selected_count
+            .fill(&[("k", format.integer(selected as u64).as_str()), ("count", format.integer(self.filmstrip.len() as u64).as_str())]);
+        announce(ctx, text, Politeness::Polite);
     }
 
     /// Sets the picture of filmstrip tile `index` and whether the raw is edited.
@@ -361,50 +558,75 @@ impl RawDevelopWorkspace {
         if next == self.settings {
             return false;
         }
-        let event = EditEvent::set(Mixed::Same(self.settings.clone()), next.clone(), name, None);
-        self.history.record(&event);
+        let event = EditEvent::set(Mixed::Same(self.settings.clone()), next.clone(), name.clone(), None);
+        let was = self.develop();
+        let items = self.sync(&was.settings, &next);
         self.settings = next;
+        self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), name, None));
         self.queued.push(RawDevelopEvent::Settings(Box::new(event)));
+        self.queued.extend(items);
         true
     }
 
-    /// Takes in one edit event of the panel or the scope strip: records it and moves the settings to what it says.
-    fn take_edit(&mut self, event: EditEvent<RawDevelopSettings>, alt: bool) -> RawDevelopEvent {
-        self.history.record(&event);
+    /// Takes in one edit event of the panel or the scope strip: records it and moves the settings to what it says. A
+    /// finished edit changes the other selected raws too, in the same history step.
+    fn take_edit(&mut self, event: EditEvent<RawDevelopSettings>, alt: bool) -> Vec<RawDevelopEvent> {
+        let mut items = Vec::new();
         match &event {
+            EditEvent::Begin { id, label, doc_key, .. } => {
+                self.history.record(&EditEvent::begin(*id, Mixed::Same(self.develop()), label.clone(), *doc_key));
+            }
             EditEvent::Update { value, .. } => {
                 self.diagnostic = alt.then(|| diagnostic_of(&self.settings, value)).flatten().or(self.diagnostic);
                 self.settings = value.clone();
             }
-            EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => {
+            EditEvent::Set { before, after, label, doc_key, .. } => {
+                let was = Develop { settings: before.same().cloned().unwrap_or_else(|| self.settings.clone()), items: self.items.clone() };
+                items = self.sync(&was.settings, after);
                 self.settings = after.clone();
+                self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), label.clone(), *doc_key));
                 self.diagnostic = None;
             }
-            EditEvent::Cancel { before, .. } => {
+            EditEvent::Commit { id, before, after, .. } => {
+                let was = Develop { settings: before.same().cloned().unwrap_or_else(|| self.settings.clone()), items: self.items.clone() };
+                items = self.sync(&was.settings, after);
+                self.settings = after.clone();
+                self.history.record(&EditEvent::commit(*id, Mixed::Same(was), self.develop()));
+                self.diagnostic = None;
+            }
+            EditEvent::Cancel { id, reason, before, .. } => {
                 if let Some(Mixed::Same(before)) = before {
                     self.settings = before.clone();
                 }
+                self.history.record(&EditEvent::cancel(*id, *reason, None));
                 self.diagnostic = None;
             }
             _ => {}
         }
-        RawDevelopEvent::Settings(Box::new(event))
+        let mut events = vec![RawDevelopEvent::Settings(Box::new(event))];
+        events.extend(items);
+        events
     }
 
     /// Steps the history and reports the step as a change of the settings named `name`.
-    fn step(&mut self, step: Step, name: Arc<str>) -> Option<RawDevelopEvent> {
+    /// The other raws a step's edit changed step with it.
+    fn step(&mut self, step: Step, name: Arc<str>) -> Vec<RawDevelopEvent> {
         let before = self.settings.clone();
-        if !self.history.step(&mut self.settings, step) {
-            return None;
+        let mut now = self.develop();
+        if !self.history.step(&mut now, step) {
+            return Vec::new();
         }
         self.diagnostic = None;
+        self.settings = now.settings;
         let event = EditEvent::set(Mixed::Same(before), self.settings.clone(), name, None);
-        Some(RawDevelopEvent::Settings(Box::new(event)))
+        let mut events = vec![RawDevelopEvent::Settings(Box::new(event))];
+        events.extend(self.restore_items(now.items));
+        events
     }
 
     /// The result the button `finish` answers.
     fn result(&self, finish: RawFinish) -> RawDevelopResult {
-        RawDevelopResult { finish, settings: self.settings.clone(), demosaic: self.demosaic }
+        RawDevelopResult { finish, settings: self.settings.clone(), demosaic: self.demosaic, selected: self.selected() }
     }
 
     /// The part of the picture the preview shows, in document pixels, and the zoom (screen pixels per document
@@ -508,6 +730,34 @@ fn diagnostic_of(before: &RawDevelopSettings, after: &RawDevelopSettings) -> Opt
     }
 }
 
+/// `target` with what changed from `old` to `new`: one number at a time, so a slider, one band of the Color Mixer or one
+/// part of a grading wheel changes alone; a point curve whole. Ported from texjer's filmstrip sync in photocraft#12273.
+fn merge_changes(old: &serde_json::Value, new: &serde_json::Value, target: &mut serde_json::Value) {
+    use serde_json::Value;
+    if old == new {
+        return;
+    }
+    match (old, new, &mut *target) {
+        (Value::Object(old), Value::Object(new), Value::Object(target)) => {
+            for (key, value) in new {
+                if let (Some(was), Some(slot)) = (old.get(key), target.get_mut(key)) {
+                    merge_changes(was, value, slot);
+                }
+            }
+        }
+        (Value::Array(old), Value::Array(new), Value::Array(target))
+            if old.len() == new.len() && target.len() == new.len() && new.iter().chain(old.iter()).all(Value::is_number) =>
+        {
+            for ((was, value), slot) in old.iter().zip(new).zip(target.iter_mut()) {
+                if was != value {
+                    *slot = value.clone();
+                }
+            }
+        }
+        _ => *target = new.clone(),
+    }
+}
+
 /// The boolean an action field asks for.
 fn flag(field: &str, value: &serde_json::Value) -> Result<bool, String> {
     value.as_bool().ok_or_else(|| FieldRefusal::Rejects(value).message(field))
@@ -530,7 +780,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         self.open_scope(&ctx, source);
 
         let name = if self.target == RawTarget::OpenRaw { words.name.clone() } else { words.name_filter.clone() };
-        let title: Label = FullWindowTitle::new(name).subject(self.subject.clone()).zoom(self.view.zoom_percent()).label(&env);
+        let title: Label = FullWindowTitle::new(name).subject(self.subject_label(&env, &words)).zoom(self.view.zoom_percent()).label(&env);
         // A held OK files its answer for the app and keeps the workspace open until the app answers; the buttons that finish wait meanwhile.
         let finishing = |button: FooterButton| button.stays_open(hold_ok).enabled(!ok_waits);
         let mut plan =
@@ -598,7 +848,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         queued.push(Action::Auto);
                     }
                     if let Some(next) = out.demosaic {
-                        w.demosaic = Some(next);
+                        queued.push(Action::Demosaic(next));
                     }
                     w.floating = floating;
                 });
@@ -631,15 +881,32 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             w.end_gesture(&ctx, CancelReason::Removed);
                             w.tool = RawTool::Zoom;
                         }
+                        (RawDevelopCommands::SelectAll, FirePhase::Press) if w.filmstrip.len() > 1 => {
+                            let all: Vec<usize> = (0..w.filmstrip.len()).collect();
+                            let _ = w.select(&all);
+                        }
                         _ => {}
                     }
                 }
 
                 // One develop for each settings, demosaic, visible part and zoom: Before and a samplers change start none.
+                // A develop still running for older settings runs on and shows; the newest settings' job is submitted
+                // beside it, and the source decides whether it waits (`Coalesce`).
                 let (visible, zoom) = w.visible();
-                let key = (revision, settings_hash_key, format!("{visible:?}"), zoom.to_bits());
+                let key: preview::PreviewKey = (revision, settings_hash_key, format!("{visible:?}"), zoom.to_bits());
                 let request = RawPreviewRequest::new(revision, w.settings.clone(), w.demosaic, visible, zoom);
-                let status = cx.pending(key, || source.develop(&request)).clone();
+                let status = cx.pending(key.clone(), || source.develop(&request)).clone();
+                let kept_loading = match w.coalesce.kept(&key) {
+                    Some((kept, kept_request)) => {
+                        let kept_status = cx.pending(kept, || source.develop(&kept_request)).clone();
+                        if let Pending::Ready(done) = &kept_status {
+                            w.last_done = Some((done.timing, done.backend.clone()));
+                        }
+                        matches!(kept_status, Pending::Loading { .. })
+                    }
+                    None => false,
+                };
+                w.coalesce.settle(&key, &request, matches!(status, Pending::Loading { .. }), kept_loading);
                 if let Pending::Ready(done) = &status {
                     w.last_done = Some((done.timing, done.backend.clone()));
                 }
@@ -685,7 +952,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     }
                     Row::new().fill().show(ui, |ui, _| {
                         if show_strip {
-                            let _ = RawFilmstrip::new(&w.filmstrip, Bind::bound(&mut current)).show(ui);
+                            let _ = RawFilmstrip::new(&w.filmstrip, Bind::bound(&mut current)).selected(&mut w.selected).show(ui);
                             if current != w.current {
                                 picked = Some(current);
                             }
@@ -793,7 +1060,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         }
         for action in actions.into_inner() {
             match action {
-                Action::Edit(event) => events.push(self.take_edit(*event, alt)),
+                Action::Edit(event) => events.extend(self.take_edit(*event, alt)),
+                Action::Demosaic(demosaic) => events.extend(self.set_demosaic(demosaic)),
                 Action::Auto => self.run_auto(source, Arc::from(words.auto.as_str())),
                 Action::Show(index) => events.push(RawDevelopEvent::Show(index)),
                 Action::Step(_) => {}
@@ -801,6 +1069,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         }
         events.append(&mut self.queued);
         self.save_scope(&ctx);
+        self.announce_selection(&ctx, &words);
 
         let footer = output.picked.and_then(|index| kinds.get(index)).copied();
         match footer {
@@ -835,6 +1104,16 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             let read = |at: [f64; 2]| preview::readout_json(source, at, self.before, lab);
             map.insert("pointerReadout".to_owned(), self.hover.map_or(serde_json::Value::Null, read));
             map.insert("samplerReadouts".to_owned(), self.samplers.points().iter().copied().map(read).collect());
+            if !self.filmstrip.is_empty() {
+                let selected = self.selected();
+                let items: Vec<serde_json::Value> = self
+                    .filmstrip
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| serde_json::json!({"name": item.name, "edited": item.edited, "selected": selected.contains(&index)}))
+                    .collect();
+                map.insert("filmstrip".to_owned(), serde_json::json!({"current": self.current, "selected": selected, "items": items}));
+            }
         }
         Some(fields)
     }
@@ -881,7 +1160,29 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 if self.demosaic.is_none() {
                     return Err(FieldRefusal::Inactive.message(field));
                 }
-                self.demosaic = Some(serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?);
+                let demosaic = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
+                let events = self.set_demosaic(demosaic);
+                self.queued.extend(events);
+                Ok(())
+            }
+            "select" | "selectAll" | "show" if self.filmstrip.len() < 2 => Err(FieldRefusal::Inactive.message(field)),
+            "select" => {
+                let indices: Vec<usize> = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
+                self.select(&indices)
+            }
+            "selectAll" => {
+                if flag(field, &value)? {
+                    let all: Vec<usize> = (0..self.filmstrip.len()).collect();
+                    self.select(&all)?;
+                }
+                Ok(())
+            }
+            "show" => {
+                let index = value.as_u64().and_then(|index| usize::try_from(index).ok()).filter(|index| *index < self.filmstrip.len());
+                let index = index.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+                if index != self.current {
+                    self.queued.push(RawDevelopEvent::Show(index));
+                }
                 Ok(())
             }
             "view" => self.set_view(&value),
