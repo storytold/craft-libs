@@ -96,24 +96,6 @@ pub(super) fn dismissal(
     None
 }
 
-/// Whether an Escape reaches the layer `layer`: it is the top layer that takes keys, or every layer that takes keys
-/// above it was shown from inside it with no opener control, leaves the focus where it was and holds none of it
-/// (`Initial::Keep`; a callout a palette shows beside a control): such a layer is not where the keys go, so the
-/// Escape of the layer that showed it stays that layer's. A layer a control opened keeps the Escape at that control
-/// to its own rule (`Dismiss::opener_escape`), and a keep-anchor layer (a dropdown) counts its opener's focus as its own.
-fn escape_reaches(ctx: &Context, layer: egui::Id) -> bool {
-    let Some(top) = overlay::top(ctx) else { return false };
-    if top == layer {
-        return true;
-    }
-    let family = overlay::family(ctx, layer);
-    family.contains(&top)
-        && family
-            .iter()
-            .filter_map(|id| overlay::entry(ctx, *id).filter(|entry| entry.id != layer && !entry.exiting && entry.takes_keys()))
-            .all(|entry| !entry.opened && focus::keeps_focus_elsewhere(ctx, entry.id))
-}
-
 /// The dismissal of a layer shown in the popup window `popup`, decided in its opener's pass, beside what the popup's
 /// own pass decides: a layer that closes on outside presses closes on one in the opener outside it and its anchor
 /// (absorbed or not, as its rule says), and on one in any other window of the app; a popup also closes once the app
@@ -156,7 +138,7 @@ fn focus_in_no_layer(ctx: &Context) -> bool {
 /// dialog (`focus::escape_closes_dialog`).
 fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: Option<bool>) -> Option<CloseReason> {
     let policy = scope?;
-    if policy.cancel == CancelRule::Ignore || !escape_reaches(ctx, layer.id) {
+    if policy.cancel == CancelRule::Ignore || !overlay::escape_reaches(ctx, layer.id) {
         return None;
     }
     // A modal on top also owns Escape while the focus is in no layer (nothing focused, or a stop of the window

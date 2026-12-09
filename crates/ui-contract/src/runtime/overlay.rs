@@ -558,6 +558,25 @@ pub fn top(ctx: &Context) -> Option<Id> {
     })
 }
 
+/// Whether an Escape reaches the layer `layer`: it is the top layer that takes keys, or every layer that takes keys
+/// above it was shown from inside it with no opener control, leaves the focus where it was and holds none of it
+/// (`Initial::Keep`; a callout a palette shows beside a control): such a layer is not where the keys go, so the
+/// Escape of the layer that showed it stays that layer's. A layer a control opened keeps the Escape at that control
+/// to its own rule (`Dismiss::opener_escape`), and a keep-anchor layer (a dropdown) counts its opener's focus as its own.
+/// A layer's dismissal and the dialog Escape rules of the fields in it (`focus::escaping_dialog`) both read it.
+pub(crate) fn escape_reaches(ctx: &Context, layer: Id) -> bool {
+    let Some(top) = top(ctx) else { return false };
+    if top == layer {
+        return true;
+    }
+    let members = family(ctx, layer);
+    members.contains(&top)
+        && members
+            .iter()
+            .filter_map(|id| entry(ctx, *id).filter(|entry| entry.id != layer && !entry.exiting && entry.takes_keys()))
+            .all(|entry| !entry.opened && crate::runtime::focus::keeps_focus_elsewhere(ctx, entry.id))
+}
+
 /// Whether `layer` is the layer of a popup open above `below` in last pass's overlay stack: `layer` belongs to a
 /// non-exiting popup entry, and `below` is the window's base layer (no entry's layer) or the layer of an entry
 /// opened before it. The stack, not egui's area order, says which layer was opened above which.
