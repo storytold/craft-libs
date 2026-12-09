@@ -478,10 +478,9 @@ pub fn member_gesture_running(ctx: &Context, viewport: ViewportId, arena: Id) ->
     let held = PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
         arenas.by_root.get(&arena).is_some_and(|state| state.machine.target().is_some_and(|hit| hit.owner != arena))
     });
-    held
-        || members(ctx, viewport, ArenaId::new(arena))
-            .into_iter()
-            .any(|member| MemoryStage::peek_with::<RemovalWatch, _>(ctx, gesture_key(member), RemovalWatch::armed))
+    held || members(ctx, viewport, ArenaId::new(arena))
+        .into_iter()
+        .any(|member| MemoryStage::peek_with::<RemovalWatch, _>(ctx, gesture_key(member), RemovalWatch::armed))
 }
 
 /// Ends the press `owner` holds open the way Escape ends a captured press: the next lifecycle run of the arena it is
