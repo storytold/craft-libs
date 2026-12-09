@@ -119,6 +119,7 @@ pub struct Fixture {
     states: Tracked<CommandStates>,
     room: Vec2,
     tree: AccessTree,
+    platform_tree: AccessTree,
     shown: Rect,
     data: Rc<RefCell<StoryData>>,
     outputs: Rc<RefCell<Vec<StoryOutput>>>,
@@ -159,6 +160,7 @@ impl Fixture {
             states: Tracked::default(),
             room: Vec2::new(400.0, 300.0),
             tree: AccessTree::none(),
+            platform_tree: AccessTree::none(),
             shown: Rect::NOTHING,
             data: Rc::default(),
             outputs: Rc::default(),
@@ -193,6 +195,7 @@ impl Fixture {
         let mut fixture = Fixture::new(move |ui| {
             let number = shared_pass.get() + 1;
             shared_pass.set(number);
+            shared_data.borrow_mut().sync_commands(ui.ctx());
             // What fired before the story's code ran (a shortcut the input hook took) is not the story's.
             crate::runtime::commands::observe_fired(ui.ctx());
             let mut output = if shared_probed.get() {
@@ -450,8 +453,8 @@ impl Fixture {
         self.frames.copied()
     }
 
-    /// Every URL the fixture's frames asked to open, in order, each with whether it asked for a new tab.
-    pub fn opened(&self) -> &[(String, bool)] {
+    /// Every open request the fixture's frames made, in order.
+    pub fn opened(&self) -> &[crate::runtime::open::OpenRequest] {
         self.frames.opened()
     }
 
@@ -509,6 +512,7 @@ impl Fixture {
             *shown = used;
         });
         self.tree = self.frames.tree();
+        self.platform_tree = self.frames.platform_tree();
         self
     }
 
@@ -608,6 +612,12 @@ impl Fixture {
     /// The AccessKit tree of the latest frame.
     pub fn tree(&self) -> &AccessTree {
         &self.tree
+    }
+
+    /// The AccessKit tree of the latest frame as the platform got it: each node's bounds clamped into the clip it shows
+    /// under, so a node a scrolling body hides has bounds only inside the body's view.
+    pub fn platform_tree(&self) -> &AccessTree {
+        &self.platform_tree
     }
 
     /// The node by key, with its bounds, when the latest tree has it.
