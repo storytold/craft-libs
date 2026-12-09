@@ -238,6 +238,11 @@ impl Lazy {
         }
         if real {
             layout_memory::backstop(&ctx, id, line_extent);
+            if env.grid.is_some() && cell.is_some_and(|cell| cell.fill != content_facts.single_grid_fill) {
+                // The child's painted bounds changed even if its measured height did not.
+                use crate::runtime::egui::sizing::{Rerun, request_discard};
+                request_discard(&ctx, Rerun::Layout);
+            }
         }
         if memo {
             place_unit(ui, &env, (shrink, fills.filter(|_| !real), true), id, rect, line_extent.y);
@@ -486,7 +491,7 @@ fn decided_extent(ui: &Ui, env: &Env, id: egui::Id, available: Rect) -> (Option<
     let cell = crate::layout::view_cell(ui, env, id);
     let row = cell.and_then(|cell| cell.row).or_else(|| {
         crate::layout::next_grid_cell(ctx, env, Vec2::ZERO)
-            .filter(|_| !env.grid_top)
+            .filter(|_| !env.grid_top || cell.is_some_and(|cell| cell.fill))
             .map(|_| crate::layout::next_grid_row(ctx, env).unwrap_or(available.y_range()))
     });
     (cell.map(|cell| cell.width), row)

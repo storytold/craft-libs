@@ -2103,9 +2103,9 @@ pub(crate) fn view_cell(ui: &Ui, env: &Env, id: Id) -> Option<ViewCell> {
         .map(|cell| {
             let fill = crate::runtime::lazy::content_facts(ctx, id, ui.is_sizing_pass()).single_grid_fill;
             let row = fill.then(|| next_grid_row(ctx, env)).flatten();
-            ViewCell { view: id, width: cell.width(), content: in_grid_content_column(ctx, env), row }
+            ViewCell { view: id, width: cell.width(), content: in_grid_content_column(ctx, env), fill, row }
         })
-        .or_else(|| env.view_cell.filter(|_| env.flow_body.is_none()).map(|cell| ViewCell { view: id, row: None, ..cell }))
+        .or_else(|| env.view_cell.filter(|_| env.flow_body.is_none()).map(|cell| ViewCell { view: id, fill: false, row: None, ..cell }))
 }
 
 /// The line of the wrapping `Row` body placing the children under `env` that the memoized view `id` goes on, at the

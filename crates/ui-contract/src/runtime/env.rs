@@ -168,6 +168,8 @@ pub(crate) struct ViewCell {
     pub width: f32,
     /// Whether the column lets the child widen its cell.
     pub content: bool,
+    /// Whether this view's known content is one Fill child in the grid's own cell.
+    pub fill: bool,
     /// The settled row in which a Fill child is placed.
     pub row: Option<egui::Rangef>,
 }
