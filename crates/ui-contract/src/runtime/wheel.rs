@@ -361,12 +361,18 @@ impl State {
 /// Registers a taker for next pass's split. A layer that fades out takes no input, so a taker in its body registers
 /// none: it would hold the wheel over what already shows through it.
 pub(crate) fn register(ctx: &Context, taker: WheelTaker<Id>) {
+    register_in(ctx, taker, crate::runtime::overlay::drawing_parent(ctx));
+}
+
+/// [`register`] for a taker drawn in the layer `layer`. A memoized view's replay registers its takers in the layers its
+/// run drew them in: an overlay it shows (a menu's submenu) is not the layer drawing while it replays, and a taker of
+/// the window's base there would hold no wheel over the overlay.
+fn register_in(ctx: &Context, taker: WheelTaker<Id>, layer: Option<Id>) {
     if crate::runtime::overlay::drawing_exiting(ctx) {
         return;
     }
-    crate::runtime::replay::journal(ctx, || taker, |ctx, &taker| register(ctx, taker));
+    crate::runtime::replay::journal(ctx, || (taker, layer), |ctx, &(taker, layer)| register_in(ctx, taker, layer));
     crate::runtime::replay::note_taker(ctx, taker.owner);
-    let layer = crate::runtime::overlay::drawing_parent(ctx);
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
         state.this_layers.insert(taker.owner, layer);
         state.this.push(taker);
