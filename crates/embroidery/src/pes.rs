@@ -165,11 +165,12 @@ pub fn write(design: &Design, options: &WriteOptions) -> Result<Written, WriteEr
         };
         // After a colour change the thread is already cut, and before the first run there is
         // none, so only a move between runs of one colour asks for a trim.
+        let between = index > 0 && !changed;
         let flag = match options.travel {
-            Travel::Trim if index > 0 && !changed => FLAG_TRIM,
+            Travel::Trim if between => FLAG_TRIM,
             _ => FLAG_JUMP,
         };
-        stream.travel(start, flag)?;
+        stream.travel(start, flag, between)?;
         for &point in points {
             stream.stitch(point, colour)?;
         }
@@ -265,11 +266,18 @@ impl Stream {
     }
 
     /// Moves to `to` without sewing, in as many steps as the distance needs. The first step
-    /// carries `flag`, the rest are jumps.
-    fn travel(&mut self, to: Grid, flag: u8) -> Result<(), WriteError> {
+    /// carries `flag`, the rest are jumps. When the needle is already there, a move on the spot
+    /// is written only if `mark` is set: between two runs of one colour it is what keeps them
+    /// two runs, and what cuts the thread when `flag` is a trim.
+    fn travel(&mut self, to: Grid, flag: u8, mark: bool) -> Result<(), WriteError> {
         let from = self.at;
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         if (dx, dy) == (0, 0) {
+            if mark {
+                self.record()?;
+                self.bytes.extend_from_slice(&long_form(0, flag));
+                self.bytes.extend_from_slice(&long_form(0, flag));
+            }
             return Ok(());
         }
         let longest = dx.unsigned_abs().max(dy.unsigned_abs());
@@ -597,6 +605,37 @@ mod tests {
         let second = MAX_STITCHES - 3 - first;
         readable(&Design::new(vec![zigzag(0, first, 0.0), zigzag(1, second, 5.0)], 2));
         assert_eq!(write(&Design::new(vec![zigzag(0, first, 0.0), zigzag(1, second + 1, 5.0)], 2), &options), Err(WriteError::TooManyStitches));
+    }
+
+    #[test]
+    fn runs_that_meet_stay_separate_runs() {
+        // The second run starts where the first ends, the third where the second ends once both
+        // are on the grid, and the fourth is the next colour, starting where the third ends.
+        let design = Design::new(
+            vec![
+                run(0, &[(0.0, 0.0), (2.0, 0.0), (4.0, 0.0)]),
+                run(0, &[(4.0, 0.0), (4.0, 2.0), (4.0, 4.0)]),
+                run(0, &[(4.02, 4.01), (6.0, 4.0)]),
+                run(1, &[(6.0, 4.0), (6.0, 6.0)]),
+            ],
+            2,
+        );
+        for travel in [Travel::Trim, Travel::Jump] {
+            let written = write(&design, &WriteOptions { travel, ..WriteOptions::default() }).unwrap();
+            let decoded = decode(&written.bytes);
+            assert_eq!(decoded.sewn_runs(), expected(&design));
+            let read = read_back(&written.bytes);
+            assert_eq!(read.runs.iter().map(|r| r.colour).collect::<Vec<_>>(), [0, 0, 0, 1]);
+            // The two boundaries inside the first colour are marked on the spot, with the
+            // travel asked for; the colour change needs no mark of its own.
+            let on_the_spot: Vec<Event> =
+                decoded.events.windows(2).filter(|pair| !matches!(pair[1], Event::Stitch(_) | Event::ColourChange(_))).map(|pair| pair[1]).collect();
+            let expected_marks = match travel {
+                Travel::Trim => vec![Event::Trim((40, 0)), Event::Trim((40, 40))],
+                Travel::Jump => vec![Event::Jump((40, 0)), Event::Jump((40, 40))],
+            };
+            assert_eq!(on_the_spot, expected_marks);
+        }
     }
 
     #[test]
