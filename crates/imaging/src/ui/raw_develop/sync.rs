@@ -23,7 +23,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
-use egui::{Response, Ui};
+use egui::Ui;
 use serde_json::Value;
 
 use super::commands::RawDevelopCommands;
@@ -379,14 +379,12 @@ pub(super) fn settings_button(ui: &mut Ui, words: &RawDevelopWords) {
     Menu::new(words.more_settings.clone()).opened_by(&button, Trigger::Press).show(ui, |ui, _| menu_rows(ui));
 }
 
-/// The settings menu as the right-click menu of `opener` (the filmstrip), with the Save Image rows after it when `save`
-/// has the words of Save Images.
-pub(super) fn settings_context_menu(ui: &mut Ui, opener: &Response, words: &RawDevelopWords, save: Option<&super::save_images::SaveImagesWords>) {
-    Menu::context(words.more_settings.clone(), opener).show(ui, |ui, _| {
-        menu_rows(ui);
-        if let Some(save) = save {
-            Divider::horizontal().show(ui);
-            super::save_images::menu_rows(ui, save);
-        }
-    });
+/// The settings rows of the filmstrip's right-click menu, in the reference application's order: the copy rows, then
+/// Sync Settings.
+pub(super) fn strip_rows(ui: &mut Ui) {
+    MenuItem::command(RawDevelopCommands::CopySettings).show(ui);
+    MenuItem::command(RawDevelopCommands::CopySelectedSettings).show(ui);
+    MenuItem::command(RawDevelopCommands::PasteSettings).show(ui);
+    Divider::horizontal().show(ui);
+    MenuItem::command(RawDevelopCommands::SyncSettings).show(ui);
 }

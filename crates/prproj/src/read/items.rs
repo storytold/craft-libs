@@ -10,6 +10,7 @@ use crate::Result;
 use craft_timeline::report::Report;
 use craft_timeline::time::Tick;
 use roxmltree::{Node, NodeId};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 const MAX_ENTRIES: usize = 100_000;
@@ -53,9 +54,9 @@ pub(super) fn read<'a, 'i>(
 }
 
 /// A panel item's name; a smart bin keeps it in its `BinProjectItem` part.
-fn name<'a>(item: Node<'a, '_>) -> &'a str {
+fn name<'a>(item: Node<'a, '_>) -> Cow<'a, str> {
     let base = child(item, "ProjectItem").or_else(|| child(item, "BinProjectItem").and_then(|b| child(b, "ProjectItem")));
-    base.and_then(|p| child_text(p, "Name")).unwrap_or("")
+    base.and_then(|p| child_text(p, "Name")).unwrap_or_default()
 }
 
 /// `name`, refused past 4,096 bytes.
@@ -80,7 +81,8 @@ impl<'a, 'i> Walk<'a, 'i, '_> {
             if !self.seen.insert(item.id()) {
                 continue;
             }
-            let label = checked_name(name(item))?;
+            let label = name(item);
+            let label = checked_name(&label)?;
             match item.tag_name().name() {
                 "BinProjectItem" if depth + 1 >= MAX_DEPTH => {
                     warning(self.report, format!("bins nested deeper than {MAX_DEPTH} levels were not read"));
@@ -113,7 +115,7 @@ impl<'a, 'i> Walk<'a, 'i, '_> {
         let Some(master) = reference(child(item, "MasterClip"), self.ids, self.uids) else { return Ok(None) };
         spend(self.work, master)?;
         // Renaming a subclip renames its master clip; the panel item can keep the media's name.
-        let label = checked_name(child_text(master, "Name").filter(|n| !n.is_empty()).unwrap_or_else(|| name(item)))?.to_string();
+        let label = checked_name(&child_text(master, "Name").filter(|n| !n.is_empty()).unwrap_or_else(|| name(item)))?.to_string();
         let mut sources = Vec::new();
         for pointer in child(master, "Clips").into_iter().flat_map(|c| c.children()).filter(Node::is_element) {
             let Some(clip) = referred(Some(pointer), self.ids, "ObjectRef") else { continue };
@@ -152,21 +154,30 @@ impl<'a, 'i> Walk<'a, 'i, '_> {
         }
         // A subclip's boundaries are on the media source that has them; otherwise the first media source.
         let content = |s: Node<'a, 'i>| child(s, "MediaSource").and_then(|m| child(m, "Content"));
-        let bounded = sources.iter().find(|(s, _)| content(*s).and_then(|c| child(c, "StartBoundary")).is_some());
+        let boundary = |s: Node<'a, 'i>| content(s).is_some_and(|c| child(c, "StartBoundary").is_some() || child(c, "EndBoundary").is_some());
+        let bounded = sources.iter().find(|(s, _)| boundary(*s));
         let Some(&(source, out)) = bounded.or_else(|| sources.iter().find(|(s, _)| child(*s, "MediaSource").is_some())) else { return Ok(None) };
-        if let Some(content) = content(source)
-            && let (Some(start), Some(end)) = (child_text(content, "StartBoundary"), child_text(content, "EndBoundary"))
-        {
-            let bound = |s: &str| s.parse::<i64>().ok().filter(|t| (0..=Tick::MAX.0).contains(t)).map(Tick);
-            let (Some(start), Some(end)) = (bound(start), bound(end)) else {
-                warning(self.report, format!("{}: subclip boundaries could not be read; subclip skipped", entry.name));
-                return Ok(None);
-            };
-            if end <= start {
-                warning(self.report, format!("{}: subclip ends before it starts; subclip skipped", entry.name));
-                return Ok(None);
+        if let Some(content) = content(source) {
+            match (child_text(content, "StartBoundary"), child_text(content, "EndBoundary")) {
+                (None, None) => {}
+                (Some(start), Some(end)) => {
+                    let bound = |s: &str| s.parse::<i64>().ok().filter(|t| (0..=Tick::MAX.0).contains(t)).map(Tick);
+                    let (Some(start), Some(end)) = (bound(&start), bound(&end)) else {
+                        warning(self.report, format!("{}: subclip boundaries could not be read; subclip skipped", entry.name));
+                        return Ok(None);
+                    };
+                    if end <= start {
+                        warning(self.report, format!("{}: subclip ends before it starts; subclip skipped", entry.name));
+                        return Ok(None);
+                    }
+                    entry.subclip = Some(SubclipRange { start, end, hard: flag(content, "BoundariesAreHard") });
+                }
+                // Read as whole media, a range with one end would play the clip the subclip trims.
+                _ => {
+                    warning(self.report, format!("{}: subclip has only one boundary; subclip skipped", entry.name));
+                    return Ok(None);
+                }
             }
-            entry.subclip = Some(SubclipRange { start, end, hard: flag(content, "BoundariesAreHard") });
         }
         // An adjustment layer's master clip is flagged over generated black video.
         if entry.subclip.is_none() && flag(master, "IsAdjustmentLayer") {

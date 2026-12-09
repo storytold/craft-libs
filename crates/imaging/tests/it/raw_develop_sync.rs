@@ -397,7 +397,7 @@ fn a_right_click_on_an_unselected_tile_keeps_the_selection_for_the_settings_menu
     let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
     harness.fixture.frame(vec![egui::Event::PointerMoved(at)]).frame(vec![button(true)]).frame(vec![button(false)]).idle(4);
     assert_eq!(selected(&harness), vec![0, 1], "the menu acts on the selection, so the right-click leaves it as it was");
-    assert!(harness.named(Role::MENU_ITEM, "Reset to Open").is_some(), "the right-click opens the settings menu");
+    assert!(harness.named(Role::MENU_ITEM, "Copy Edit Settings").is_some(), "the right-click menu has the settings rows");
 }
 
 #[trial]
