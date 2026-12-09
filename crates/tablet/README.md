@@ -11,6 +11,17 @@ pointer moves. `spawn` reports the pressure alone. `pen` is the pure mapping fro
 the one to pressure alone. Under Xwayland a pen reads no rotation and no wheel, since Xwayland sends both summed on one
 valuator.
 
+A numeric rotation of zero can mean either a real reading or an axis the producer did not supply. The additive
+`Reading` envelope keeps `Sample` unchanged and carries `rotation_available`: `Some(true)` for a valid reading,
+including zero, `Some(false)` for known missing/invalid input, and `None` when the producer cannot establish it.
+Use `spawn_readings`, the native monitors' `install_readings`, `wintab::poll_readings`, or
+`WaylandPointer::drain_readings` for paired updates. The egui adapter exposes the same pair through
+`Options::reading_sink` and `Tablet::reading`; lifting preserves its evidence and another pointer clears it.
+Windows Ink uses each frame's mask, WinTab uses that context's orientation axis, and X11/Wayland use actual
+rotation events scoped to the device/tool. AppKit exposes no capability bit: zero alone stays unknown, while
+an observed finite nonzero angle establishes rotation for that device's current proximity visit. Legacy
+sample-only entry points retain their numeric values and event ordering.
+
 A native Wayland window gets no tablet input through X, so an app starts the X reader only for an X11 or Xwayland
 window. For a native Wayland window, `spawn_wayland_pen` binds the tablet v2 protocol on the window's own connection
 and reports a `wayland::PenEvent` for each frame of a tool over one of the app's surfaces: the `Sample`, whether the

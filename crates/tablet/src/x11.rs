@@ -15,7 +15,8 @@ use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
 use x11rb::rust_connection::RustConnection;
 
 use crate::Error;
-use crate::pen::{Device, Sample, State, Update};
+use crate::ReadingUpdate as Update;
+use crate::pen::{Device, State};
 use crate::xi::{self, PenCompanions, RawCopies, Rediscovery, fp3232, valuators};
 
 /// `XIAllDevices`: slaves included.
@@ -23,7 +24,7 @@ const ALL_DEVICES: u16 = 0;
 
 pub(crate) fn spawn(
     thread_name: &str,
-    mut on_update: impl FnMut(Option<Sample>) + Send + 'static,
+    mut on_update: impl FnMut(Option<crate::Reading>) + Send + 'static,
     on_closed: impl FnOnce() + Send + 'static,
 ) -> Result<(), Error> {
     let unavailable = Error::Unavailable;
@@ -79,7 +80,7 @@ struct Reader {
 impl Reader {
     /// Ends when the X connection closes. `retry_kinds` asks for another device query because the
     /// first one could not read the devices' XInput types.
-    fn run(&mut self, conn: &RustConnection, retry_kinds: bool, on_update: &mut dyn FnMut(Option<Sample>)) {
+    fn run(&mut self, conn: &RustConnection, retry_kinds: bool, on_update: &mut dyn FnMut(Option<crate::Reading>)) {
         let mut rediscovery = Rediscovery::default();
         let mut copies = RawCopies::default();
         let mut companions = PenCompanions::default();
@@ -136,14 +137,14 @@ impl Reader {
                     let raw = valuators(&e.valuator_mask, &raw).map(|(_, r)| r).chain(std::iter::repeat(f64::NAN));
                     let valuators = valuators(&e.valuator_mask, &values).zip(raw).map(|((n, v), r)| (n, v, r));
                     if self.lookups.get(&e.sourceid).is_some_and(|&lookup| sequence < lookup) {
-                        self.state.handle_raw_before_tool_read(e.sourceid, valuators)
+                        self.state.handle_raw_reading_before_tool_read(e.sourceid, valuators)
                     } else {
-                        self.state.handle_raw(e.sourceid, valuators)
+                        self.state.handle_raw_reading(e.sourceid, valuators)
                     }
                 }
                 _ => Update::Keep,
             };
-            if let Update::Set(sample) = companions.filter(time, kind, from_xwayland, update) {
+            if let Update::Set(sample) = companions.filter_reading(time, kind, from_xwayland, update) {
                 // A panic in the app's callback must not end the reader thread, which nothing joins: the pen would
                 // silently become a mouse. The next event calls it again.
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_update(sample)));
