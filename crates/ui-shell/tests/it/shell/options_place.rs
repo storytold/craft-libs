@@ -14,6 +14,7 @@ struct Seen {
     grip: Rect,
     body: Rect,
     options: Option<Rect>,
+    clip: Rect,
 }
 
 /// A window shell whose options bar holds a grip, with the place the bar writes.
@@ -22,34 +23,40 @@ struct Window {
     place: OptionsBarPlace,
     /// Whether the bottom band docks the bar.
     bottom_dock: bool,
+    fixed_float: bool,
+    wide_content: bool,
 }
 
 impl Window {
     fn new() -> Self {
-        Window { frames: Frames::new(), place: OptionsBarPlace::default(), bottom_dock: true }
+        Window { frames: Frames::new(), place: OptionsBarPlace::default(), bottom_dock: true, fixed_float: false, wide_content: false }
     }
 
     fn pass(&mut self, events: Vec<Event>) -> Seen {
-        let Window { frames, place, bottom_dock } = self;
+        let Window { frames, place, bottom_dock, fixed_float, wide_content } = self;
         let bottom_dock = *bottom_dock;
-        let mut seen = Seen { grip: Rect::NOTHING, body: Rect::NOTHING, options: None };
+        let mut seen = Seen { grip: Rect::NOTHING, body: Rect::NOTHING, options: None, clip: Rect::NOTHING };
         frames.frame(events, |ui| {
             let mut grip = Rect::NOTHING;
-            let out = AppShell::new(WindowKey::main())
-                .options_place(Bind::bound(&mut *place))
+            let mut clip = Rect::NOTHING;
+            let shell = AppShell::new(WindowKey::main());
+            let shell = if *fixed_float { shell.fixed_floating_options_bar(320.0, 14.0) } else { shell };
+            let out = shell.options_place(Bind::bound(&mut *place))
                 .options_bottom_dock(bottom_dock)
                 .options_bar(
                     true,
                     |_| None,
                     |ui, _, _: &mut ()| {
                         grip = BarGrip::new().show(ui).rect;
-                        Text::new("Options").show(ui);
+                        clip = ui.clip_rect();
+                        let contents = if *wide_content { "Options with far more than one fixed bar's worth of controls ".repeat(10) } else { "Options".into() };
+                        Text::new(contents).show(ui);
                     },
                 )
                 .body(|_, _, _| {})
                 .show(ui, &mut ());
             let options = out.regions.slots.iter().find(|(key, _)| *key == "options").map(|(_, rect)| *rect);
-            seen = Seen { grip, body: out.regions.body, options };
+            seen = Seen { grip, body: out.regions.body, options, clip };
         });
         seen
     }
@@ -177,4 +184,36 @@ fn without_the_bottom_dock_the_lower_half_of_a_short_room_floats_the_options_bar
     window.hold(upper);
     window.drop_at(upper);
     assert!(!window.place.floating && !window.place.bottom, "a release in the upper half still docks the bar at the top");
+}
+
+#[trial]
+fn fixed_float_keeps_its_width_and_reachable_drag_strip() {
+    let mut window = Window::new();
+    window.frames.screen(vec2(640.0, 400.0));
+    window.fixed_float = true;
+    window.bottom_dock = false;
+    let body = window.settle().body;
+
+    window.hold(body.center());
+    let short = window.drop_at(body.center());
+    assert!(window.place.floating);
+    assert!((short.grip.width() - 14.0).abs() < 1.0, "the floating grip is a strip");
+    assert!((short.clip.width() - 320.0).abs() < 1.0, "the bar is 320 points wide");
+
+    window.wide_content = true;
+    let wide = window.settle();
+    assert_eq!(short.grip, wide.grip, "a tool change leaves the strip in place");
+    assert_eq!(short.clip, wide.clip, "wider content is clipped");
+
+    let edge = pos2(body.right() - 1.0, body.center().y);
+    window.hold(edge);
+    let outside = window.drop_at(edge);
+    assert!(window.place.floating);
+    assert!(outside.clip.width() < short.clip.width(), "part of the bar can extend past the window");
+    assert!(outside.grip.intersect(outside.clip).width() > 1.0, "the strip remains reachable");
+
+    let band = pos2(body.center().x, body.top() + 1.0);
+    window.hold(band);
+    assert!(!window.drop_at(band).options.expect("the bar docked again").is_negative());
+    assert!(!window.place.floating);
 }
