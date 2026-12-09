@@ -147,7 +147,7 @@ fn button_rect(content: Rect, side: f32, gap: f32, index: usize) -> Rect {
 /// nothing. The slot decides, not `passed_slop`, which reads false on a `Release`.
 fn drag_phase(press: &PressState, began: bool) -> Option<(GesturePhase, Vec2)> {
     match press.phase {
-        PressPhase::DragStart { start, pos } if start.button == PointerButton::Primary => Some((GesturePhase::Begin, pos - start.origin)),
+        PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => Some((GesturePhase::Begin, pos - start.origin)),
         PressPhase::Drag { start, delta, .. } if start.button == PointerButton::Primary && delta != Vec2::ZERO => Some((GesturePhase::Update, delta)),
         PressPhase::Release { start, .. } if start.button == PointerButton::Primary && began => Some((GesturePhase::Commit, Vec2::ZERO)),
         PressPhase::Cancel { start, .. } if start.button == PointerButton::Primary && began => Some((GesturePhase::Cancel, Vec2::ZERO)),
