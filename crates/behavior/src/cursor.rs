@@ -319,7 +319,7 @@ pub enum PaintedCursor {
     },
     /// No cursor at all.
     Hidden,
-    /// A plain I-beam, visible on light and dark.
+    /// A plain I-beam with a tick across its stem at the baseline, visible on light and dark.
     IBeam,
 }
 
