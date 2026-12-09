@@ -24,7 +24,8 @@ use crate::style::{ComponentStyle, RuleKind, StyleColor, StyleCx, TextLook, Type
 use craft_behavior::geometry::{across_axis, coordinate_across, motion_across};
 use craft_behavior::kurbo::Point;
 use craft_behavior::{
-    Axis, CanvasView, CursorIcon, GesturePhase, HitLevel, HitPriority, Metrics, PartKey, PointerButton, PressPhase, RulerUnits, Sense, resize_cursor,
+    Axis, CanvasView, CursorIcon, GesturePhase, HitLevel, HitPriority, Intent, Metrics, PartKey, PointerButton, PressPhase, RulerUnits, Sense,
+    resize_cursor,
 };
 use craft_keymap::Mods;
 use craft_theme::Stateful;
@@ -503,11 +504,15 @@ impl Component for Rulers<'_> {
         }
 
         // Without the corner's menu the corner still senses the secondary click and takes the Menu key and Shift+F10,
-        // then opens nothing, so neither reaches anything beneath or around it.
+        // then opens nothing, so neither reaches anything beneath or around it. It is not asked for a menu at all, so
+        // it neither offers one nor records a context request.
+        if !self.corner_menu && focused {
+            cx.intents().take(Intent::ContextMenu);
+        }
         let opened = [RulerPart::Horizontal, RulerPart::Vertical, RulerPart::Corner]
             .into_iter()
-            .find_map(|part| context_menu(cx, part.part()).map(|at| (part, at)))
-            .filter(|&(part, _)| part != RulerPart::Corner || self.corner_menu);
+            .filter(|&part| part != RulerPart::Corner || self.corner_menu)
+            .find_map(|part| context_menu(cx, part.part()).map(|at| (part, at)));
         if let Some((part, at)) = opened.filter(|_| self.interactive) {
             self.context = Some(part);
             if self.units.is_some() {
