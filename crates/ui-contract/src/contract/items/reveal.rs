@@ -93,20 +93,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             if unmeasured.is_empty() {
                 // The revealed row is the anchor: rows that came or went before it this pass (an undo that put a row
                 // back above the view) do not move it out of view again. The anchor's place is at the offset the pass
-<<<<<<< HEAD
                 // read, as the anchor rule takes the reveal's own move off it. The body below the rows names no row:
                 // the anchor rule names the first row in view.
                 if let Some(at) = last {
                     let read = layout.rect(at, ScrollPos { x: self.offset_x, y: self.offset_at_read });
                     let child = super::members::item_id(&ctx, id, &self.source.key(at));
-                    self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y) });
+                    self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y), edge: false });
                 }
-=======
-                // read, as the anchor rule takes the reveal's own move off it.
-                let read = layout.rect(at, ScrollPos { x: self.offset_x, y: self.offset_at_read });
-                let child = super::members::item_id(&ctx, id, &self.source.key(at));
-                self.anchor = Some(lazy::Anchor { child, at: Vec2::new(0.0, read.min.y), edge: false });
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
                 return measured;
             }
             let mut memory = MemoryStage::open_peek(&ctx, id);
@@ -138,11 +131,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
                 measured.push(row);
             }
-<<<<<<< HEAD
-            self.content = Self::content_extent(comp, &ctx, id, &**layout);
-=======
-            self.take_extent(&**layout, comp.items().lead_room);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+            self.take_extent(comp, &ctx, id, &**layout);
         }
     }
 
@@ -165,10 +154,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let (top, bottom) = (f64::from(top) - self.offset, f64::from(bottom) - self.offset);
         if top < 0.0 {
             self.offset += top;
+            self.follows_end = false;
         } else if bottom > f64::from(view) {
             self.offset += bottom - f64::from(view);
         }
-        self.offset = self.offset.clamp(0.0, self.max_offset(view));
+        self.offset = self.in_range(self.offset, view);
     }
 
     /// Where the body below the rows starts in the rows' content, by `layout`: under the last row, or, in an empty

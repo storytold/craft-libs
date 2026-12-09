@@ -306,10 +306,10 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         .or(own.description)
         .or(own.validity)
         .or(own.hint)
-<<<<<<< HEAD
         .or_else(|| own.tooltip.filter(|tip| own.display || name.text.as_deref() != Some(*tip)));
     // A cut text the name and the description do not already read (a select's picked entry, cut on its face) is read
-    // in full after the description.
+    // in full after the description, or is the description where there is none, as the tooltip a sighted user sees
+    // shows it (`contract::tooltip`).
     let cut = own
         .elided
         .map(str::trim)
@@ -318,21 +318,14 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         (Some(described), Some(cut)) => Some(format!("{described}. {cut}")),
         (described, cut) => described.or(cut).map(str::to_owned),
     };
-=======
-        // The tooltip a sighted user sees describes the node: the given one, else the whole text of a cut run
-        // (`contract::tooltip`), which describes it where it is not already its name.
-        .or_else(|| match own.tooltip {
-            Some(tip) => Some(tip).filter(|tip| own.display || name.text.as_deref() != Some(*tip)),
-            None => own.elided.filter(|full| name.text.as_deref() != Some(*full)),
-        });
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     let popup = own.popups.first();
     let expanded = expanded_of(own.flags, access.expanded.or_else(|| popup.filter(|_| !own.popups_by_part).map(|popup| popup.open)));
     let mut relations = access.relations.clone();
     relations.labelled_by.extend(name.labelled_by.iter().copied());
     relations.controls.extend(own.popups.iter().filter(|popup| popup.open).map(|popup| layer_root(popup.id)));
     let numeric = access.numeric.as_ref();
-    let rect = access.bounds.unwrap_or(own.rect);
+    // `own.rect` already holds the node's own bounds (`Access::bounds`), out of the component's sublayer.
+    let rect = own.rect;
     let mut spec = NodeSpec::new(own.role);
     spec.author_id = own.automation_key.map(std::sync::Arc::from);
     spec.rect = Some(rect);

@@ -960,14 +960,9 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
             body.entries(|_| true, true).into_iter().next().map(|entry| entry.arrival().clone())
         })
         .flatten();
-<<<<<<< HEAD
-    let pick = match policy.initial {
+    let pick = match initial {
         // A layer's host settles `FirstUnlessPointed` for its appearance; any other scope has no pointer that opened it.
         Initial::First | Initial::FirstUnlessPointed => entry.as_ref(),
-=======
-    let pick = match initial {
-        Initial::First => entry.as_ref(),
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         Initial::Default => stops.iter().find(|rec| rec.stop.default).or(entry.as_ref()),
         // Read-only text is press-only (Tab passes over it), so it is not the field a dialog opens on.
         Initial::FirstField => {

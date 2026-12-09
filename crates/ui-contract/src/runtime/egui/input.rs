@@ -949,17 +949,12 @@ pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, Vec2, bool) {
     let (zoom_modifier, line) = ctx.options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed));
     let page = ctx.content_rect().height();
     let speed = crate::runtime::frame::root_input(ctx).wheel;
-<<<<<<< HEAD
-    let folded = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| (state.folded_lines, state.folded_zoom_fine));
-    let (lines, fine) = ctx.input(|input| {
-=======
     // A Ctrl+wheel step folded into a pinch counts as fine.
     let folded = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| {
         let lines = state.folded.iter().fold(Vec2::ZERO, |sum, fold| sum + wheel_lines(fold.unit, fold.delta, line, 0.0));
         (lines, !state.folded.is_empty())
     });
-    ctx.input(|input| {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    let (lines, fine) = ctx.input(|input| {
         input.raw.events.iter().fold(folded, |(sum, fine), event| match event {
             Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.matches_any(zoom_modifier) => {
                 let lines = wheel_lines(*unit, unscaled(*unit, *delta, modifiers, speed), line, page);

@@ -373,8 +373,6 @@ impl WindowHost {
         PerViewport::<Record>::with(&self.ctx, ViewportId::ROOT, |record| record.native.clone())?.raw_handle()
     }
 
-<<<<<<< HEAD
-=======
     /// The Win32 HWND of the given viewport's window, for owning a native dialog. Returns
     /// `None` if the viewport has no native window handle.
     pub fn native_window_handle(&self, viewport: ViewportId) -> Option<std::num::NonZeroIsize> {
@@ -387,13 +385,6 @@ impl WindowHost {
         super::native::native_of(&self.ctx, viewport)?.raw_handle()
     }
 
-    /// Moves the system pointer to `to` in desktop points; false where the platform cannot.
-    pub fn warp_pointer(&self, to: Pos2) -> bool {
-        let system = shared(&self.ctx, |shared| shared.system.clone());
-        system.is_some_and(|system| system.warp_pointer([to.x, to.y]))
-    }
-
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     /// `viewport`'s window facts, once it has reported its inner rect.
     pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;

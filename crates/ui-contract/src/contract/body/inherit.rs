@@ -179,28 +179,7 @@ impl BodyHooks<'_> {
                 if real && !self.held && !self.passes { self.wanted_width(props).map_or(room.x, |wanted| wanted.min(room.x)) } else { room.x };
             (offered - beside - label_width).max(0.0)
         });
-<<<<<<< HEAD
-        if real
-            && matches!(props.layout, crate::layout::BodyLayout::Row { wrap: false, .. })
-            && (self.wanted_width(props).is_some_and(|wanted| (430.0..445.0).contains(&wanted)) || (400.0..445.0).contains(&room.x))
-            && std::thread::current()
-                .name()
-                .is_some_and(|name| name.ends_with("an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour"))
-        {
-            eprintln!(
-                "DIAG an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour: row body {id:?} given {:?} passes {} across {} held {} room {:?} offered {:?} wanted {:?}",
-                self.given,
-                self.passes,
-                self.across,
-                self.held,
-                room,
-                scoped.offered,
-                self.wanted_width(props)
-            );
-        }
-=======
         scoped.shown_least = (content_column && self.least_width > 0.0).then(|| (self.least_width - beside - label_width).max(0.0));
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         if scroll.is_some() || props.scroll_owner {
             scoped.scroll_owner = Some(ScrollOwner { id, view: scroll.is_none() });
         }

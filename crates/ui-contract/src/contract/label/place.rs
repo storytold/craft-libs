@@ -173,13 +173,14 @@ pub(super) fn column_floor(env: &Env, glyph: bool) -> f32 {
     }
 }
 
-/// Decides the column of a beside label of natural size `natural`: the group's column, or the label's own width.
+/// Decides the column of a beside label of natural size `natural`, which holds the child `inset` it starts past: the
+/// group's column, or the label's own width.
 fn beside_column(
     ctx: &egui::Context,
     env: &Env,
     input: &LabelIn<'_>,
     (kids, leaf): (&Ui, &mut LabelLeaf),
-    (gap, glyph): (f32, bool),
+    (gap, glyph, inset): (f32, bool, f32),
     mut natural: Vec2,
 ) -> Beside {
     let own = natural.x.max(column_floor(env, glyph));
@@ -197,7 +198,9 @@ fn beside_column(
     let read = column.is_some_and(|width| shared && width > 0.0);
     if !glyph && shared && column.is_some() && natural.x > width {
         leaf.wrap_name = true;
-        natural = leaf.measure_in(kids, craft_behavior::Proposal::Width(width));
+        // The text wraps in the column past the inset.
+        natural = leaf.measure_in(kids, craft_behavior::Proposal::Width((width - inset).max(0.0)));
+        natural.x += inset;
     }
     Beside { width, read, grouped: shared, natural }
 }
@@ -249,19 +252,16 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
     }
     let key = if glyph { crate::layout::GLYPHS } else { crate::layout::LABELS };
     let mut read = false;
-<<<<<<< HEAD
     // A label before its control takes its inset as part of its width, so the column holds it.
     let label_natural = natural;
     if input.side.layout != FieldLayout::After {
         natural.x += inset;
     }
-=======
     // The beside label takes the group's column, not its own width.
     let mut grouped = false;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     let (column, stack_below) = match input.side.layout {
         FieldLayout::Beside => {
-            let beside = beside_column(ctx, env, input, (kids, leaf), (gap, glyph), natural);
+            let beside = beside_column(ctx, env, input, (kids, leaf), (gap, glyph, inset), natural);
             (read, grouped, natural) = (beside.read, beside.grouped, beside.natural);
             (beside.width, beside.width + gap + input.control_min)
         }
