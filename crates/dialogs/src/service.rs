@@ -353,6 +353,10 @@ pub struct FilePanels {
     backend_problem: fn() -> Option<String>,
     /// Whether the app runs in a sandbox, where a Save panel answers a path in the document portal.
     sandboxed: fn() -> bool,
+    /// Whether no panel shows: a request waits in `held` for a forced answer ([`Files::answer_next`]).
+    hold: bool,
+    /// The requests waiting for a forced answer while the panels are held, oldest first.
+    held: Vec<(PickId, PickRequest)>,
     /// The replace questions [`pump_with`](FilePanels::pump_with) put on the app's dialog host.
     #[cfg(feature = "ui")]
     prompts: Vec<AskedPrompt>,
@@ -403,6 +407,8 @@ impl FileService {
             format_label: None,
             backend_problem: probe::known_problem,
             sandboxed: in_sandbox,
+            hold: false,
+            held: Vec::new(),
             #[cfg(feature = "ui")]
             prompts: Vec::new(),
             #[cfg(feature = "ui")]
@@ -476,6 +482,21 @@ impl FilePanels {
         self.format_label = Some(label.into());
     }
 
+    /// Holds the panels, for an app with no window (a test, a headless install), where a native
+    /// panel cannot show and would answer [`Answer::Unavailable`] at once: while held, a request
+    /// that finds no forced answer waiting opens no panel, native or in-app, and waits for the next
+    /// [`Files::answer_next`]. A held pick that is forgotten is dropped. Released (`false`), the
+    /// waiting requests go to the panels on the next pump.
+    pub fn held(mut self, held: bool) -> Self {
+        self.hold = held;
+        self
+    }
+
+    /// [`held`](FilePanels::held) on panels the app already keeps.
+    pub fn set_held(&mut self, held: bool) {
+        self.hold = held;
+    }
+
     /// [`extension_policy`](FilePanels::extension_policy) on panels the app already keeps, for a
     /// preference that changes while the app runs.
     pub fn set_extension_policy(&mut self, policy: ExtensionPolicy) {
@@ -528,8 +549,8 @@ impl FilePanels {
     pub fn pump_with<W: HasWindowHandle + HasDisplayHandle>(&mut self, dialogs: &mut craft_ui::dialog::DialogHost, parent: Option<&W>) {
         self.collect_prompt_answers(dialogs);
         self.collect_chooser_answers(dialogs);
-        while let Ok((id, request)) = self.requests.try_recv() {
-            if let Some(answer) = self.forced_answer(id) {
+        for (id, request, forced) in self.incoming() {
+            if let Some(answer) = forced {
                 if let Some(question) = self.finish(id, answer, false) {
                     self.prompts.push(AskedPrompt { id, question, dialog: None });
                 }
@@ -681,13 +702,38 @@ impl FilePanels {
     /// caller to settle.
     fn start_requests(&mut self) -> Vec<(PickId, Answer)> {
         let mut forced = Vec::new();
-        while let Ok((id, request)) = self.requests.try_recv() {
-            match self.forced_answer(id) {
+        for (id, request, answer) in self.incoming() {
+            match answer {
                 Some(answer) => forced.push((id, answer)),
                 None => self.ask_panel(id, &request),
             }
         }
         forced
+    }
+
+    /// The requests this pump starts, oldest first: the held ones, then those the service queued
+    /// since, each with the forced answer it takes. While the panels are held, a request with no
+    /// forced answer waiting stays held instead, and a forgotten one is dropped, since nothing
+    /// would answer it.
+    fn incoming(&mut self) -> Vec<(PickId, PickRequest, Option<Answer>)> {
+        let mut requests = std::mem::take(&mut self.held);
+        while let Ok(request) = self.requests.try_recv() {
+            requests.push(request);
+        }
+        let mut incoming = Vec::new();
+        for (id, request) in requests {
+            if self.hold && !lock(&self.inner).wanted(&id) {
+                lock(&self.inner).pending.remove(&id);
+                continue;
+            }
+            let forced = self.forced_answer(id);
+            if self.hold && forced.is_none() {
+                self.held.push((id, request));
+                continue;
+            }
+            incoming.push((id, request, forced));
+        }
+        incoming
     }
 
     /// The oldest answer [`Files::answer_next`] gave, taken for pick `id`. A ticket forgotten
