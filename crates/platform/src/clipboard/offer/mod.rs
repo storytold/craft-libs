@@ -66,11 +66,9 @@ impl Offer {
         None
     }
 
-    pub(super) fn attach_wayland_client(&mut self, client: WaylandClient) {
+    pub(super) fn attach_wayland_client(&mut self, #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] client: WaylandClient) {
         #[cfg(target_os = "linux")]
         self.state.attach_wayland_client(client);
-        #[cfg(not(target_os = "linux"))]
-        let _ = client;
     }
 }
 
