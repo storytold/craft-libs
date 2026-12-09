@@ -415,6 +415,7 @@ fn a_slider_released_after_a_settings_command_is_its_own_undo_step() {
 
     harness.set("undo", json!(true)).expect("undo");
     assert_eq!(harness.item(1).exposure, 0.0, "the first undo takes back the release, which history recorded");
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().exposure), dragged, "and leaves the shown raw where the release found it");
     assert_eq!(harness.item(1).temperature, 20.0, "and only the release");
     harness.set("undo", json!(true)).expect("undo");
     assert_eq!(harness.item(1).temperature, -10.0, "the second takes back the sync");
@@ -429,8 +430,13 @@ fn a_refused_batch_of_fields_leaves_every_raw_and_the_copy_as_they_were() {
         ("selectAll".to_owned(), json!(true)),
         ("exposure".to_owned(), json!(2.0)),
         ("copySettings".to_owned(), json!(true)),
+        ("scope".to_owned(), json!({"labReadouts": true})),
         ("select".to_owned(), json!([99])),
     ];
+    let scope_key = craft_ui::runtime::memory::SaveKey::new("craft_imaging.raw_develop.scope");
+    let saved_scope = |ctx: &egui::Context| craft_ui::runtime::memory::saved_value::<craft_imaging::ui::scopes::ScopeSettings>(ctx, &scope_key);
+    let scope_before = saved_scope(&ctx);
+    let _ = craft_ui::runtime::frame::take_output(&ctx);
     let refused = harness.with(|hosted| hosted.set_json_fields(&ctx, &fields));
     assert!(refused.is_err(), "a place past the filmstrip refuses the batch");
     harness.fixture.idle(2);
@@ -441,6 +447,9 @@ fn a_refused_batch_of_fields_leaves_every_raw_and_the_copy_as_they_were() {
     }
     assert!(harness.events().iter().all(|event| !matches!(event, RawDevelopEvent::Item { .. })), "and nothing is reported as changed");
     assert_eq!(harness.fields()["copiedGroups"], Value::Null, "the copy made in the batch is taken back");
+    assert_eq!(saved_scope(&ctx), scope_before, "the refused scope is not saved");
+    let announced = craft_ui::runtime::frame::take_output(&ctx).announcements;
+    assert!(!announced.iter().any(|text| text.contains("copied")), "nor is the copy announced: {announced:?}");
     assert!(harness.set("undo", json!(true)).is_ok());
     assert_eq!(harness.with(|hosted| hosted.workspace().session().exposure), 1.0, "and history holds no step of it");
 }
@@ -454,14 +463,28 @@ fn a_copied_curve_that_fails_its_checks_is_refused_on_the_other_raw() {
         RawFilmItem::new(NAMES[2]),
         RawFilmItem::new(NAMES[3]),
     ];
-    let mut harness = Harness::new(open_with(legacy, items));
+    let mut harness = Harness::new(open_with(legacy.clone(), items));
     harness.set("copySettings", json!(["toneCurve"])).expect("a legacy curve can be copied");
     harness.select(&[1]);
     let refused = harness.set("pasteSettings", json!(true));
-    assert!(refused.is_err(), "pasting a one-point curve onto a raw with a linear curve is refused: {refused:?}");
+    let check = legacy.validate_changes(&RawDevelopSettings::default()).expect_err("a one-point curve fails its check");
+    assert!(
+        refused.as_ref().is_err_and(|e| e.contains(&check)),
+        "pasting it onto a raw with a linear curve is refused with the check's reason: {refused:?}"
+    );
     assert!(harness.item(1).point_curve.is_empty(), "and the raw keeps its curve");
     assert!(harness.set("syncSettings", json!(["toneCurve"])).is_err(), "so is synchronizing it");
     assert!(harness.item(1).point_curve.is_empty());
+
+    // A two-point curve whose inputs fall is refused for that, not for its number of points.
+    let falling = RawDevelopSettings { point_curve: vec![[200.0, 40.0], [100.0, 220.0]], ..settings(1.0, 20.0) };
+    let items =
+        [RawFilmItem::new(NAMES[0]).settings(falling.clone()), RawFilmItem::new(NAMES[1]), RawFilmItem::new(NAMES[2]), RawFilmItem::new(NAMES[3])];
+    let mut harness = Harness::new(open_with(falling.clone(), items));
+    harness.select(&[1]);
+    let refused = harness.set("syncSettings", json!(["toneCurve"]));
+    let check = falling.validate_changes(&RawDevelopSettings::default()).expect_err("falling inputs fail their check");
+    assert!(refused.as_ref().is_err_and(|e| e.contains(&check)), "{refused:?}");
 }
 
 #[trial]

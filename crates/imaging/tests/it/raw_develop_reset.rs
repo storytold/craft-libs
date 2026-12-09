@@ -100,3 +100,14 @@ fn reset_to_open_reads_the_shown_raws_opening_settings_when_its_tile_has_none() 
     harness.set("resetToOpen", json!(true)).expect("reset to open");
     assert_eq!(harness.with(|hosted| hosted.workspace().session().exposure), 1.0, "back to the opening Exposure, not the defaults");
 }
+
+#[trial]
+fn reset_to_open_gives_back_a_legacy_curve_the_raw_opened_with() {
+    let legacy = RawDevelopSettings { point_curve: vec![[128.0, 140.0]], ..Default::default() };
+    let open = RawDevelopOpen::new("Layer 1", PixelSize::new(400, 200), RawTarget::SmartFilter, legacy.clone());
+    let mut harness = Harness::new(open);
+    harness.set("pointCurve", json!([])).expect("the curve made linear");
+    assert!(harness.enabled("resetToOpen"), "the raw's own opening curve can come back");
+    harness.set("resetToOpen", json!(true)).expect("reset to open");
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().point_curve.clone()), legacy.point_curve);
+}

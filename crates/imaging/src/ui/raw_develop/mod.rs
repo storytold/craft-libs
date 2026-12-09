@@ -82,16 +82,15 @@ const CLIPBOARD_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.clipboard
 #[derive(Default)]
 struct Plan {
     changes: Vec<(usize, RawDevelopSettings)>,
-    refused: Vec<usize>,
+    /// The raws left alone, each with the check's refusal.
+    refused: Vec<(usize, String)>,
 }
 
 /// Refuses an automation request whose plan would give a raw settings that fail their checks, so it is never answered
 /// as done for raws it left alone.
 fn refuse_invalid(field: &str, plan: &Plan) -> Result<(), String> {
     match plan.refused.first() {
-        Some(index) => {
-            Err(format!("{field}: the settings are not valid for the raw at place {index} of the filmstrip (a curve needs two or more points)"))
-        }
+        Some((index, refusal)) => Err(format!("{field}: not applied to the raw at place {index} of the filmstrip: {refusal}")),
         None => Ok(()),
     }
 }
@@ -360,6 +359,8 @@ pub struct RawDevelopWorkspace {
     previous: Option<RawDevelopSettings>,
     /// The copied settings, as last read from the run slot.
     copied: Option<Copied>,
+    /// A batch of automation fields runs: what waits for it to succeed.
+    batch: Option<Batch>,
     navigation: NavigationOptions,
     checkerboard: Option<Checker>,
     view: FullWindowView,
@@ -410,6 +411,7 @@ impl RawDevelopWorkspace {
             picking: None,
             previous: None,
             copied: None,
+            batch: None,
             stored: open.settings.clone(),
             settings: open.settings,
             original: open.original,
@@ -659,6 +661,7 @@ impl RawDevelopWorkspace {
                 self.diagnostic = None;
             }
             EditEvent::Commit { id, before, after, .. } => {
+                let before_release = self.develop();
                 let was = Develop { settings: before.same().cloned().unwrap_or_else(|| self.settings.clone()), items: self.items.clone() };
                 items = self.sync(&was.settings, after);
                 self.settings = after.clone();
@@ -667,7 +670,7 @@ impl RawDevelopWorkspace {
                 if self.history.is_open() {
                     self.history.record(&EditEvent::commit(*id, Mixed::Same(was), self.develop()));
                 } else {
-                    self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), name.clone(), None));
+                    self.history.record(&EditEvent::set(Mixed::Same(before_release), self.develop(), name.clone(), None));
                 }
                 self.diagnostic = None;
             }
@@ -835,6 +838,13 @@ fn merge_changes(old: &serde_json::Value, new: &serde_json::Value, target: &mut 
     }
 }
 
+/// What a running batch of automation fields holds back until it succeeds.
+#[derive(Default)]
+struct Batch {
+    /// A copy to announce.
+    copied: bool,
+}
+
 /// What a batch of automation fields can change, kept so a refused batch puts it back.
 struct Checkpoint {
     settings: RawDevelopSettings,
@@ -850,6 +860,7 @@ struct Checkpoint {
     picking: Option<sync::Picking>,
     queued: usize,
     requested: Option<RawFinish>,
+    diagnostic: Option<ClippingDiagnostic>,
 }
 
 impl Checkpoint {
@@ -868,6 +879,7 @@ impl Checkpoint {
             picking: w.picking.clone(),
             queued: w.queued.len(),
             requested: w.requested,
+            diagnostic: w.diagnostic,
         }
     }
 
@@ -882,10 +894,8 @@ impl Checkpoint {
         }
         w.before = self.before;
         w.view = self.view;
-        if w.scope != self.scope {
-            w.scope = self.scope;
-            w.save_scope(ctx);
-        }
+        // The batch wrote no saved scope, so only the state goes back.
+        w.scope = self.scope;
         if w.copied != self.copied {
             set_run_value(ctx, &CLIPBOARD_KEY, self.copied.clone());
             w.copied = self.copied;
@@ -893,7 +903,7 @@ impl Checkpoint {
         w.picking = self.picking;
         w.queued.truncate(self.queued);
         w.requested = self.requested;
-        w.diagnostic = None;
+        w.diagnostic = self.diagnostic;
     }
 }
 
@@ -1371,7 +1381,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             "scope" => {
                 let settings: ScopeSettings = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
                 self.scope.get_or_insert_with(ScopePanelState::default).settings = settings;
-                self.save_scope(ctx);
+                // In a batch the saved slot is written once the batch succeeds.
+                if self.batch.is_none() {
+                    self.save_scope(ctx);
+                }
                 Ok(())
             }
             _ => {
@@ -1392,11 +1405,19 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         // refused batch puts the whole state back rather than replaying the fields (which would sync old values onto
         // the selection).
         let checkpoint = Checkpoint::of(self);
+        self.batch = Some(Batch::default());
         for (field, value) in fields {
             if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                self.batch = None;
                 checkpoint.restore(self, ctx);
                 return Err(refusal);
             }
+        }
+        let batch = self.batch.take().unwrap_or_default();
+        self.save_scope(ctx);
+        if batch.copied {
+            let words = Env::of_root(ctx).words::<RawDevelopWords>();
+            announce(ctx, words.copied.as_str().to_owned(), Politeness::Polite);
         }
         Ok(())
     }
@@ -1463,15 +1484,16 @@ impl RawDevelopWorkspace {
 
     /// What `next` gives each of `targets`: the raws it changes, and those it would give settings that fail their checks
     /// against the raw's own (a copied one-point curve), which it leaves alone.
-    fn plan_for(&self, targets: Vec<usize>, next: impl Fn(usize, &RawDevelopSettings) -> Option<RawDevelopSettings>) -> Plan {
+    /// With `checked` off the new settings are the raw's own (Reset to Open's snapshot, a legacy curve included) and
+    /// are not checked.
+    fn plan_for(&self, targets: Vec<usize>, checked: bool, next: impl Fn(usize, &RawDevelopSettings) -> Option<RawDevelopSettings>) -> Plan {
         let mut plan = Plan::default();
         for index in targets {
             let now = self.settings_of(index);
             let Some(next) = next(index, &now).filter(|next| *next != now) else { continue };
-            if next.validate_changes(&now).is_ok() {
-                plan.changes.push((index, next));
-            } else {
-                plan.refused.push(index);
+            match next.validate_changes(&now) {
+                Err(refusal) if checked => plan.refused.push((index, refusal)),
+                _ => plan.changes.push((index, next)),
             }
         }
         plan
@@ -1480,7 +1502,7 @@ impl RawDevelopWorkspace {
     /// What `command` (Reset to Open, Reset to Default, Apply Previous Settings or Paste Edit Settings) gives each
     /// selected raw.
     fn planned(&self, command: RawDevelopCommands) -> Plan {
-        self.plan_for(self.targets(), |index, now| match command {
+        self.plan_for(self.targets(), command != RawDevelopCommands::ResetToOpen, |index, now| match command {
             RawDevelopCommands::ResetToOpen => Some(self.opened_of(index)),
             RawDevelopCommands::ResetToDefault => Some(self.default_of(index)),
             RawDevelopCommands::ApplyPrevious => self.previous.clone(),
@@ -1492,7 +1514,7 @@ impl RawDevelopWorkspace {
     /// What Synchronize gives each other selected raw: the shown raw's `fields`.
     fn sync_plan(&self, fields: &sync::Fields) -> Plan {
         let others = self.targets().into_iter().filter(|index| *index != self.current).collect();
-        self.plan_for(others, |_, now| Some(sync::copy_fields(&self.settings, now, fields)))
+        self.plan_for(others, true, |_, now| Some(sync::copy_fields(&self.settings, now, fields)))
     }
 
     /// Gives each raw of `changes` its settings as one history step named `name`, and reports each. Nothing changes,
@@ -1540,7 +1562,11 @@ impl RawDevelopWorkspace {
         let copied = Copied { settings: self.settings.clone(), fields };
         set_run_value(ctx, &CLIPBOARD_KEY, Some(copied.clone()));
         self.copied = Some(copied);
-        announce(ctx, words.copied.as_str().to_owned(), Politeness::Polite);
+        match self.batch.as_mut() {
+            // In a batch the copy is announced once the batch succeeds.
+            Some(batch) => batch.copied = true,
+            None => announce(ctx, words.copied.as_str().to_owned(), Politeness::Polite),
+        }
     }
 
     /// Runs the settings command `command`: the windows open, the copies copy and the rest change the selected raws.
