@@ -13,6 +13,12 @@
 
 use serde::Serialize;
 
+mod parts;
+pub use parts::{
+    DateOrder, MAX_SERIAL_DIGITS, NameCase, NamePart, begin_number_text, example_name, name_from_parts, names_from_parts, next_begin_number,
+    serial_width,
+};
+
 /// The English month names `%B` / `%b` give, the same in every interface language so folder names
 /// stay put.
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
