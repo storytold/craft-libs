@@ -4,50 +4,11 @@
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
 use craft_ui::canvas::{Canvas, CanvasSpace, PixelRect, RasterDisplay};
-use craft_ui::canvas_controls::{CanvasGrid, GridCrowding, GridSegment, PixelGrid};
+use craft_ui::canvas_controls::{CanvasGrid, GridCrowding, PixelGrid};
 use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::testing::canvas_story::StoryPicture;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Pos2, Rect, Shape, TextureId, Vec2};
-use std::collections::BTreeMap;
-
-/// The colour of the pixel at (`x`, `y`) of a document the tests draw: some see-through, the rest in four greys.
-fn pixel(x: i32, y: i32, shift: i32) -> [f32; 4] {
-    let grey = ((x * 3 + y * 2 + shift).rem_euclid(4)) as f32 / 3.0;
-    [grey, grey, grey, if (x + y).rem_euclid(5) == 0 { 0.0 } else { 1.0 }]
-}
-
-fn pixels(rect: PixelRect, shift: impl Fn(i32, i32) -> i32) -> Vec<[f32; 4]> {
-    (rect.y0..rect.y1).flat_map(|y| (rect.x0..rect.x1).map(move |x| (x, y))).map(|(x, y)| pixel(x, y, shift(x, y))).collect()
-}
-
-/// Every unit edge the segments cover, with its colour, so runs split differently still compare equal.
-fn edges(segments: &[GridSegment]) -> BTreeMap<(bool, i32, i32), Color32> {
-    let mut edges = BTreeMap::new();
-    for segment in segments {
-        if segment.from[0] == segment.to[0] {
-            (segment.from[1]..segment.to[1]).for_each(|y| {
-                edges.insert((true, segment.from[0], y), segment.color);
-            });
-        } else {
-            (segment.from[0]..segment.to[0]).for_each(|x| {
-                edges.insert((false, x, segment.from[1]), segment.color);
-            });
-        }
-    }
-    edges
-}
-
-#[trial]
-fn redrawing_a_damaged_part_of_the_pixel_grid_matches_drawing_the_region_again() {
-    let region = PixelRect::new(0, 0, 12, 10);
-    let dirty = PixelRect::new(3, 2, 7, 6);
-    let old = PixelGrid::segments(&pixels(region, |_, _| 0), region);
-    let inside = |x: i32, y: i32| if (dirty.x0..dirty.x1).contains(&x) && (dirty.y0..dirty.y1).contains(&y) { 1 } else { 0 };
-    let patched = PixelGrid::patched(&old, &pixels(dirty, |_, _| 1), dirty);
-    let again = PixelGrid::segments(&pixels(region, inside), region);
-    assert_eq!(edges(&patched), edges(&again));
-}
 
 /// The major lines `grid` draws on the x axis in a 400 by 300 point view at `zoom`.
 fn majors(grid: &CanvasGrid, zoom: f64) -> Vec<f64> {
@@ -111,9 +72,11 @@ fn grid_step_follows_spacing_and_rejects_unusable_values() {
 fn the_grid_colour_follows_the_pixel_below() {
     let grey = |v: f32, alpha: f32| [v, v, v, alpha];
     let row = [grey(0.0, 1.0), grey(1.0, 1.0), grey(0.0, 0.0), grey(0.54, 1.0), grey(0.56, 1.0), grey(0.0, 0.5)];
-    let edges = edges(&PixelGrid::segments(&row, PixelRect::new(0, 0, 6, 1)));
-    // Each pixel owns its left edge: the vertical edge at its x, as unmultiplied grey and alpha.
-    let line = |x: i32| edges.get(&(true, x, 0)).map(|color| color.to_srgba_unmultiplied()).map(|[grey, _, _, alpha]| (grey, alpha));
+    let colors = PixelGrid::line_colors(&row, PixelRect::new(0, 0, 6, 1));
+    // Each pixel owns its left edge: the texel at its x, as unmultiplied grey and alpha.
+    let line = |x: usize| {
+        Some(colors.pixels[x]).filter(|color| color.a() > 0).map(|color| color.to_srgba_unmultiplied()).map(|[grey, _, _, alpha]| (grey, alpha))
+    };
     let (dark, light) = (line(0).expect("a black pixel has a line"), line(1).expect("a white pixel has a line"));
     assert_eq!(dark, (255, 64), "a dark pixel gets a quarter white");
     assert_eq!(light.0, 0, "a light pixel gets a black line: {light:?}");
