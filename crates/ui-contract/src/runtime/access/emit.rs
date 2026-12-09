@@ -293,13 +293,23 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     if own.names_nothing {
         name.text = None;
     }
-    let description = access
+    let described = access
         .description
         .as_deref()
         .or(own.description)
         .or(own.validity)
         .or(own.hint)
         .or_else(|| own.tooltip.filter(|tip| own.display || name.text.as_deref() != Some(*tip)));
+    // A cut text the name and the description do not already read (a select's picked entry, cut on its face) is read
+    // in full after the description.
+    let cut = own
+        .elided
+        .map(str::trim)
+        .filter(|cut| !cut.is_empty() && ![name.text.as_deref(), described].into_iter().flatten().any(|read| read.contains(cut)));
+    let description = match (described, cut) {
+        (Some(described), Some(cut)) => Some(format!("{described}. {cut}")),
+        (described, cut) => described.or(cut).map(str::to_owned),
+    };
     let popup = own.popups.first();
     let expanded = expanded_of(own.flags, access.expanded.or_else(|| popup.filter(|_| !own.popups_by_part).map(|popup| popup.open)));
     let mut relations = access.relations.clone();
@@ -311,7 +321,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     spec.clip = own.clip;
     spec.hidden = name.hidden;
     spec.label = name.text.clone();
-    spec.description = description.map(str::to_owned);
+    spec.description = description;
     spec.placeholder = access.placeholder.clone();
     spec.value = access.value.clone();
     spec.color = access.color;

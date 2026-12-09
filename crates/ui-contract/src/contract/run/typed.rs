@@ -740,17 +740,18 @@ pub(crate) fn measured_extent<C: Component>(
 
 /// A face run is steps 1, 2, 4 (read only), 12 and 13 of the face component, inside the composite's step 13, under
 /// the composite's `env` at the composite's resolved size (`PaintUi::face_with`). It registers no id, senses nothing, opens no memory stage and fires nothing. Returns the
-/// face's first text baseline and, for a reported face (`FaceSource::reported`), the record step 16 fills the part's
-/// sub-node from, with the facts the face's `access` declared.
+/// face's first text baseline; the full text of a run the face cut when the face has no node to read it (the host's to
+/// read); and, for a reported face (`FaceSource::reported`), the record step 16 fills the part's sub-node from, with
+/// the facts the face's `access` declared.
 pub(crate) fn paint_face<C: Show>(
     ui: &mut Ui,
     env: &Env,
     source: &super::FaceSource<'_>,
     part: PartRef,
     mut face: C,
-) -> (Option<f32>, Option<FaceRecord>) {
+) -> (Option<f32>, Option<String>, Option<FaceRecord>) {
     if face.inert() {
-        return (None, None);
+        return (None, None, None);
     }
     let ctx = ui.ctx().clone();
     let common = std::mem::take(face.common_mut(Internal::new()));
@@ -815,9 +816,14 @@ pub(crate) fn paint_face<C: Show>(
         };
         face.paint(&mut pui, &cx);
     }
-    let baseline = cx.core.paint.borrow().baseline;
+    let (baseline, cut) = {
+        let paint = cx.core.paint.borrow();
+        (paint.baseline, paint.elided.clone())
+    };
+    // A face with no node of its own (unreported, or a look with no role) leaves its cut text to the host's node.
+    let cut = cut.filter(|_| !source.reported || !matches!(C::ROLE, crate::contract::Role::Node(_)));
     if !source.reported {
-        return (baseline, None);
+        return (baseline, cut, None);
     }
     // The face's own `access` adds its facts; the composite's step 16 fills the part's sub-node from the record.
     let mut access = Access::default();
@@ -845,7 +851,7 @@ pub(crate) fn paint_face<C: Show>(
         color: access.color,
         orientation: access.orientation,
     };
-    (baseline, Some(record))
+    (baseline, cut, Some(record))
 }
 
 /// A member of a collection's run (`Collection::MEMBERS`) after steps 1, 2, 4 (read only) and 7: what the batch join
