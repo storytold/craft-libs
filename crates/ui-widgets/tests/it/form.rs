@@ -486,16 +486,20 @@ fn spin(fixture: &Fixture, name: &str) -> Target {
 }
 
 /// The slider handoff starts a fresh text session in the slider's number field: Undo there cannot step back through
-/// text typed before the release.
+/// text typed before the release. The typed text commits 50 on Tab and the click on the track's centre sets 50 again, so
+/// the bound value does not change at the release and a host resync cannot be what ends the history.
 #[trial]
 fn a_slider_handoff_starts_a_fresh_text_history_in_its_number_field() {
-    let mut value = 20.0;
+    let model = Rc::new(Cell::new(20.0));
+    let shown = model.clone();
     let mut fixture = Fixture::new(move |ui| {
+        let mut value = shown.get();
         SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0)
             .layout(SliderFieldLayout::Stacked)
             .edit_target(1)
             .after_slider(AfterSlider::FocusNumber)
             .show(ui);
+        shown.set(value);
     });
     fixture.settle();
     let caption = label(&fixture);
@@ -504,63 +508,108 @@ fn a_slider_handoff_starts_a_fresh_text_history_in_its_number_field() {
     fixture.type_text("+0").advance(2.0).settle();
     assert!(fixture.texts().iter().any(|text| text.text == "25+25+0"), "the typed text shows");
     fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(model.get(), 50.0, "Tab committed the typed sum");
     let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
     fixture.click(&slider).settle();
     assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "the release handed focus to the number field");
+    assert_eq!(model.get(), 50.0, "the release left the bound value at the committed one, so no resync ends the history");
+    assert!(fixture.texts().iter().any(|text| text.text == "50"), "the field shows the committed value");
     fixture.key(Key::Z, Modifiers::COMMAND).settle();
     let texts = fixture.texts();
     assert!(!texts.iter().any(|text| text.text == "25+25" || text.text == "25+25+0"), "Undo does not step back through the old typing");
+    assert_eq!(model.get(), 50.0, "Undo changed nothing");
 }
 
-/// A slider handoff leaves an unrelated number field alone: its typed text is committed when focus leaves it, as for
-/// any focus move, not cancelled by a change to its edit target (only the slider's own field is re-keyed).
+/// A slider handoff leaves an unrelated number field alone. Pressing the slider blurs the other field, which commits its
+/// draft (14) before the handoff, so no draft survives to the release; what the handoff must not do is re-key or reset
+/// that field. Through the release and the handoff pass the field keeps its committed value, and refocused afterwards it
+/// still takes a draft and steps back through its own history, which the slider's handoff never started afresh.
 #[trial]
 fn a_slider_handoff_leaves_an_unrelated_fields_draft_alone() {
+    let other = Rc::new(Cell::new(Some(5.0)));
+    let shown = other.clone();
     let mut value = 20.0;
-    let mut other = Some(5.0);
     let mut fixture = Fixture::new(move |ui| {
         SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0)
             .layout(SliderFieldLayout::Stacked)
             .edit_target(1)
             .after_slider(AfterSlider::FocusNumber)
             .show(ui);
-        NumberField::new("Other", Bind::bound(&mut other)).show(ui);
+        let mut field = shown.get();
+        NumberField::new("Other", Bind::bound(&mut field)).show(ui);
+        shown.set(field);
     });
     fixture.settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
     fixture.click(&spin(&fixture, "Other")).key(Key::A, Modifiers::COMMAND).type_text("7+7").settle();
     assert!(fixture.texts().iter().any(|text| text.text == "7+7"), "the other field's draft shows");
-    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
-    fixture.click(&slider).settle();
+    fixture.press(&slider).release(&slider);
+    assert_eq!(other.get(), Some(14.0), "the press committed the other field's draft before the handoff");
+    fixture.settle();
     assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "the release handed focus to the slider's number field");
-    assert!(fixture.texts().iter().any(|text| text.text == "14"), "the unrelated field committed its typed text");
-    assert!(!fixture.texts().iter().any(|text| text.text == "5"), "the unrelated field was not reset to its old value");
+    assert_eq!(other.get(), Some(14.0), "the handoff pass left the other field's value alone");
+    assert!(fixture.texts().iter().any(|text| text.text == "14"), "the other field still shows its committed value");
+
+    // Back in the other field a new draft and its history work as in any field.
+    fixture.click(&spin(&fixture, "Other")).key(Key::A, Modifiers::COMMAND).type_text("3+3").settle();
+    fixture.advance(2.0).settle();
+    fixture.type_text("+1").advance(2.0).settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "3+3+1"), "the other field takes a new draft");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "3+3"), "Undo steps back through the other field's own history");
 }
 
 /// A release whose handoff is still pending when the option goes off is spent: turning the option back on while the
-/// slider is still focused does not move focus without a new release.
+/// slider is still focused does not move focus without a new release. Consuming it also leaves the number field's draft
+/// and Undo history as they were, in both layouts.
 #[trial]
 fn a_pending_handoff_does_not_survive_the_option_going_off() {
-    let handoff = Rc::new(Cell::new(true));
-    let shown = handoff.clone();
-    let mut value = 20.0;
-    let mut fixture = Fixture::new(move |ui| {
-        let after = if shown.get() { AfterSlider::FocusNumber } else { AfterSlider::Stay };
-        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).layout(SliderFieldLayout::Stacked).edit_target(1).after_slider(after).show(ui);
-    });
-    fixture.settle();
-    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
-    // The release only queues the handoff: the slider still holds focus until the next painted frame takes it.
-    fixture.press(&slider).release(&slider);
-    assert_eq!(focused(&fixture), size(Role::SLIDER), "the slider holds focus on release");
-    handoff.set(false);
-    fixture.settle();
-    assert_eq!(focused(&fixture), size(Role::SLIDER), "Stay leaves focus on the slider");
-    handoff.set(true);
-    fixture.settle();
-    assert_eq!(focused(&fixture), size(Role::SLIDER), "the stale release does not move focus");
-    // A new release still hands off.
-    fixture.click(&slider).settle();
-    assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "a new release hands off");
+    for layout in [SliderFieldLayout::Inline, SliderFieldLayout::Stacked] {
+        let handoff = Rc::new(Cell::new(true));
+        let shown = handoff.clone();
+        let mut value = 20.0;
+        let mut fixture = Fixture::new(move |ui| {
+            let after = if shown.get() { AfterSlider::FocusNumber } else { AfterSlider::Stay };
+            fn field(value: &mut f64, layout: SliderFieldLayout, after: AfterSlider) -> SliderField<'_> {
+                SliderField::new("Size", Bind::bound(value), 0.0..=100.0).layout(layout).edit_target(1).after_slider(after)
+            }
+            if matches!(layout, SliderFieldLayout::Inline) {
+                Field::new("Size").show(ui, |ui, _| field(&mut value, layout, after).show(ui));
+            } else {
+                field(&mut value, layout, after).show(ui);
+            }
+        });
+        fixture.settle();
+        // Pressing the slider blurs the number field and commits any draft, so none can be pending across the release:
+        // the draft this trial watches is typed once the handoff is spent.
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+        // The release only queues the handoff: the slider still holds focus until the next painted frame takes it.
+        fixture.press(&slider).release(&slider);
+        assert_eq!(focused(&fixture), size(Role::SLIDER), "the slider holds focus on release ({layout:?})");
+        handoff.set(false);
+        fixture.settle();
+        assert_eq!(focused(&fixture), size(Role::SLIDER), "Stay leaves focus on the slider ({layout:?})");
+        handoff.set(true);
+        fixture.settle();
+        assert_eq!(focused(&fixture), size(Role::SLIDER), "the stale release does not move focus ({layout:?})");
+
+        // The number field's draft and history, typed after the consume, behave as usual across a further flip.
+        let caption = label(&fixture);
+        fixture.click(&caption).key(Key::A, Modifiers::COMMAND).type_text("9+9").settle();
+        fixture.advance(2.0).settle();
+        fixture.type_text("+1").advance(2.0).settle();
+        handoff.set(false);
+        fixture.settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "the draft survives the flip ({layout:?})");
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "9+9"), "the history survives the flip ({layout:?})");
+
+        // A new release still hands off.
+        handoff.set(true);
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+        fixture.click(&slider).settle();
+        assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "a new release hands off ({layout:?})");
+    }
 }
 
 /// A slider field over two targets, shown stacked, whose drags a trial holds open; the target is the index into the
