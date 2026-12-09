@@ -796,7 +796,7 @@ impl Scoped {
 
     /// The key of everything a memoized view shown in this scope inherits beyond `key` and `flow` (the style inputs and
     /// the flow facts, which its place compares): the scope's state (enabled, read-only, size, glyphs, ink, surface,
-    /// wheel, directions), the containers around it (arena, roving group, view scale, collection item and row, inside
+    /// wheel and a bar's area, directions), the containers around it (arena, roving group, view scale, collection item and row, inside
     /// label, footer slot, line length, scroll owner), the command chain, motion, the host's formats and date, and every
     /// app value. Computed once per scope, on the first view that asks; the bytes it fed are counted then. The flag says
     /// whether the key follows every input it holds (`MemoKey::follows`).
@@ -805,6 +805,9 @@ impl Scoped {
             use crate::contract::{MemoKey, MemoProps as _};
             let mut key = MemoKey::of_view(ctx);
             key.feed_hash(&(self.enabled, self.read_only, self.size, self.glyphs, self.ink, self.surface, self.wheel));
+            // The area a bar scope gives its fields (`wheel_area`): a view under a bar that shrinks runs, so its fields take
+            // the wheel only over what shows now.
+            key.feed_hash(&self.wheel_area.map(|area| [area.min.x, area.min.y, area.max.x, area.max.y].map(f32::to_bits)));
             key.feed_hash(&(self.direction, self.text_direction, self.ids_stable));
             key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
