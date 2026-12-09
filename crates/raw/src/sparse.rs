@@ -108,6 +108,18 @@ impl Ranges {
         start >= end || self.0.iter().any(|&(a, b)| a <= start && end <= b)
     }
 
+    /// Whether some byte is in both: one pass over the two sorted, disjoint span lists.
+    pub fn intersects(&self, other: &Ranges) -> bool {
+        let (mut i, mut j) = (0, 0);
+        while let (Some(&(a, b)), Some(&(c, d))) = (self.0.get(i), other.0.get(j)) {
+            if a < d && c < b {
+                return true;
+            }
+            if b <= d { i += 1 } else { j += 1 }
+        }
+        false
+    }
+
     /// Whether some of `[start, end)` is covered.
     pub fn overlaps(&self, start: u64, end: u64) -> bool {
         start < end && self.0.iter().any(|&(a, b)| a < end && start < b)
@@ -286,8 +298,8 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     };
     let mut holes = Ranges::new();
     let mut spans = Vec::new();
-    // the NEF raw bytes the header probe decodes: no hole may cover them
-    let mut probed = Ranges::new();
+    // the NEF raw bytes the header probe decodes: no hole may cover them (merged once, as `spans`)
+    let mut probed = Vec::new();
     for ifd in tiff.all_ifds() {
         if let Some(raw) = nef_raw
             && std::ptr::eq(raw, ifd)
@@ -296,6 +308,11 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
             // (the probe reads the top rows of every tile across: one prefix budget fits strips only)
             if matches!(info.layout, craft_tiff::image::Layout::Tiles { .. }) {
                 return HeaderPlan::Whole("a tiled NEF");
+            }
+            // (the row bounds below hold for uncompressed and Nikon data; other coding, a lossless JPEG with its
+            // segments before the frame, can put what the probe reads anywhere in the strip)
+            if info.compression != t::compression::NONE && info.compression != t::compression::NIKON {
+                return HeaderPlan::Whole("a NEF neither uncompressed nor Nikon-compressed");
             }
             let chunks = info.chunks(len);
             if chunks.len() > 1 {
@@ -311,7 +328,7 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
                     if u64::from(c.y) > NEF_PROBE_ROWS {
                         spans.push((c.offset, end));
                     } else {
-                        probed.insert(c.offset, end);
+                        probed.push((c.offset, end));
                     }
                 }
                 continue;
@@ -322,7 +339,7 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
             for c in &chunks {
                 let end = c.offset.saturating_add(c.len).min(len);
                 let start = c.offset.saturating_add(keep);
-                probed.insert(c.offset, start.min(end));
+                probed.push((c.offset, start.min(end)));
                 if start < end {
                     spans.push((start, end));
                 }
@@ -352,7 +369,12 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     }
     holes.extend(spans);
     // (strips may share bytes: another strip's or image's hole over the probed rows would zero them)
-    if holes.spans().iter().any(|&(a, b)| probed.overlaps(a, b)) {
+    let probed = {
+        let mut r = Ranges::new();
+        r.extend(probed);
+        r
+    };
+    if holes.intersects(&probed) {
         return HeaderPlan::Whole("NEF probe rows shared with skipped data");
     }
     // A Panasonic RW2 keeps its raw data from `RawDataOffset` to the end, outside any TIFF image.
@@ -646,6 +668,21 @@ pub(crate) mod tests {
             }
         }
         panic!("no answer after 32 rounds");
+    }
+
+    #[test]
+    fn ranges_intersect_when_they_share_a_byte() {
+        let r = |spans: &[(u64, u64)]| {
+            let mut r = Ranges::new();
+            r.extend(spans.iter().copied());
+            r
+        };
+        let a = r(&[(0, 10), (20, 30), (40, 50)]);
+        assert!(!a.intersects(&r(&[(10, 20), (30, 40), (50, 60)])), "touching is not sharing");
+        assert!(a.intersects(&r(&[(10, 21)])));
+        assert!(a.intersects(&r(&[(45, 46)])));
+        assert!(r(&[(5, 100)]).intersects(&a));
+        assert!(!a.intersects(&Ranges::new()));
     }
 
     #[test]

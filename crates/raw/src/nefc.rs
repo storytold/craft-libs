@@ -869,6 +869,16 @@ mod tests {
         assert!(matches!(plan, HeaderPlan::Whole(_)), "{plan:?}");
     }
 
+    /// The prefix bound holds for uncompressed and Nikon data only: a NEF coded otherwise (a lossless JPEG, whose
+    /// segments before the frame can push what the probe reads past any prefix) is read whole.
+    #[test]
+    fn a_nef_coded_otherwise_is_read_whole() {
+        use crate::sparse::{HeaderPlan, tests::run};
+        let file = nef_in_strips(1600, 192, 192, 7, vec![vec![0; 600_000]]);
+        let (plan, _, _) = run(&file, 4096, 0);
+        assert!(matches!(plan, HeaderPlan::Whole(_)), "{plan:?}");
+    }
+
     /// Strips that all point at one payload: a later strip's hole would cover the rows the probe reads from the
     /// first, so the NEF is read whole and its probe sees what the whole file gives.
     #[test]
