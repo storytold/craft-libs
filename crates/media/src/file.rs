@@ -202,6 +202,12 @@ impl ByteSource for FileReader {
         self.len
     }
 
+    /// The file's length, modification time… as the file system reports them now; `None` when
+    /// it cannot, or when the file is now shorter than when it was opened (reads fail then too).
+    fn content_version(&self) -> Option<Vec<u8>> {
+        crate::source::file_version(&self.file().ok()?.metadata().ok()?)
+    }
+
     /// Positional reads: threads decoding different parts of the file do not share a cursor.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         if offset.checked_add(buf.len() as u64).is_none_or(|e| e > self.len) {

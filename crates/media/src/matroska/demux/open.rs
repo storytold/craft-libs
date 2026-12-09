@@ -26,8 +26,9 @@ pub fn open<S: ByteSource>(src: S) -> Result<MkvFile> {
 ///
 /// A full index (`opts.index`, without `verify_crc` or an `index_limit`) is taken from the
 /// [`crate::matroska::IndexStore`] registered with [`crate::matroska::set_index_store`] when it
-/// holds this file's, and saved there after a scan (see the `index_store` module for how a file is
-/// known and its saved tables are checked).
+/// holds this file's, and saved there after a scan. Only a source with a
+/// [`ByteSource::content_version`] (a file on disk) uses the store; see the `index_store` module
+/// for how a file is known and its saved tables are checked.
 pub fn open_with<S: ByteSource>(src: S, opts: &OpenOptions) -> Result<MkvFile> {
     let mut cache = Cache::default();
     open_stored(&src, opts, &mut cache)

@@ -274,6 +274,25 @@ impl crate::matroska::IndexStore for CountingStore {
     }
 }
 
+/// Held by each test that registers a store: one store serves the whole process.
+static STORE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Bytes in memory with a content version, as a file on disk has one, so the store is used for
+/// them (a plain buffer has none, and is scanned at every open).
+struct Versioned<'a>(&'a [u8]);
+
+impl ByteSource for Versioned<'_> {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.0.read_at(offset, buf)
+    }
+    fn content_version(&self) -> Option<Vec<u8>> {
+        Some(vec![1])
+    }
+}
+
 /// A store registered for as long as this lives: dropping it (at the end of a scope, or when an
 /// assertion fails) registers again the store that was registered before.
 struct Registered(Option<std::sync::Arc<dyn crate::matroska::IndexStore>>);
@@ -303,33 +322,43 @@ fn scanned(f: &MkvFile) -> String {
 /// its Tags after them, in an unknown-size Segment). Tables that do not fit the file, or that were
 /// damaged in the store, are not used: it is scanned again (and saved again). Elements after the
 /// clusters are read in the scan's order, not first those the SeekHead points at, and the scan's
-/// warnings come back with the tables.
-///
-/// (One test, as the store is registered for the whole process.)
+/// warnings come back with the tables. A buffer without a content version does not use the store.
 #[test]
 fn an_index_store_keeps_the_scan() {
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let bytes = synthetic();
     let plain = OpenOptions { index: true, verify_crc: false, index_limit: None };
     let reference = open_with(&bytes[..], &plain).unwrap();
-    let key = crate::matroska::index_store::key_of(&bytes[..]).unwrap();
+    assert!(crate::matroska::index_store::key_of(&bytes[..]).is_none());
+    let key = crate::matroska::index_store::key_of(&Versioned(&bytes)).unwrap();
     let store = std::sync::Arc::new(CountingStore::new(key.clone()));
     let registered = Registered::new(store.clone());
     let counts = || store.counts();
     // Scanned and saved.
-    let first = open_with(&bytes[..], &plain).unwrap();
+    let first = open_with(Versioned(&bytes), &plain).unwrap();
     assert_eq!(counts(), (1, 1));
     // Taken from the store: the same file.
-    let second = open_with(&bytes[..], &plain).unwrap();
+    let second = open_with(Versioned(&bytes), &plain).unwrap();
     assert_eq!(counts(), (2, 1));
+    // A buffer without a content version is scanned, and nothing is saved for it.
+    let plain_buffer = open_with(&bytes[..], &plain).unwrap();
+    assert_eq!(scanned(&plain_buffer), scanned(&reference));
+    assert_eq!(counts(), (2, 1));
+    assert_eq!(store.kept.lock().unwrap().len(), 1);
     assert_eq!(scanned(&first), scanned(&reference));
     assert_eq!(scanned(&second), scanned(&reference));
     assert_eq!(second.info.title.as_deref(), Some("Synthetic"));
-    // A Demuxer opens through the store too (the packets are read through one).
+    // The packets of a Demuxer over a plain buffer (no store), and the samples of the file from it.
     assert_synthetic_packets(&second, &bytes);
-    assert_eq!(counts(), (3, 1));
-    let demuxer = Demuxer::new(&bytes[..]).unwrap();
+    assert_eq!(counts(), (2, 1));
+    // A Demuxer opens through the store too, and reads the same packets.
+    let demuxer = Demuxer::new(Versioned(&bytes)).unwrap();
     assert_eq!(scanned(demuxer.file()), scanned(&reference));
-    assert_eq!(counts(), (4, 1));
+    assert_eq!(counts(), (3, 1));
+    let packets: Vec<String> = demuxer.map(|packet| format!("{:?}", packet.unwrap())).collect();
+    let scanned_packets: Vec<String> = Demuxer::from_slice(&bytes).unwrap().map(|packet| format!("{:?}", packet.unwrap())).collect();
+    assert_eq!(packets, scanned_packets);
+    assert_eq!(counts(), (3, 1));
     // Saved clusters that are not Clusters in the file (an index saved whole, its checksum
     // matching): scanned again, and saved again.
     {
@@ -342,9 +371,9 @@ fn an_index_store_keeps_the_scan() {
         saved.truncate(saved.len() - 8);
         crate::matroska::index_store::seal(saved);
     }
-    let third = open_with(&bytes[..], &plain).unwrap();
+    let third = open_with(Versioned(&bytes), &plain).unwrap();
     assert_eq!(scanned(&third), scanned(&reference));
-    assert_eq!(counts(), (5, 2));
+    assert_eq!(counts(), (4, 2));
     // An index damaged in the store (its checksum does not match): scanned again, and saved again.
     {
         let mut kept = store.kept.lock().unwrap();
@@ -352,12 +381,12 @@ fn an_index_store_keeps_the_scan() {
         let middle = saved.len() / 2;
         saved[middle] ^= 0x10;
     }
-    let fourth = open_with(&bytes[..], &plain).unwrap();
+    let fourth = open_with(Versioned(&bytes), &plain).unwrap();
     assert_eq!(scanned(&fourth), scanned(&reference));
-    assert_eq!(counts(), (6, 3));
+    assert_eq!(counts(), (5, 3));
     // With CRC checks or an index limit the store is not used.
-    let _ = open_with(&bytes[..], &OpenOptions { index: true, verify_crc: true, index_limit: None }).unwrap();
-    assert_eq!(counts(), (6, 3));
+    let _ = open_with(Versioned(&bytes), &OpenOptions { index: true, verify_crc: true, index_limit: None }).unwrap();
+    assert_eq!(counts(), (5, 3));
     drop(registered);
     the_store_keeps_the_order_of_elements_after_the_clusters();
     the_store_keeps_the_scan_warnings();
@@ -421,10 +450,10 @@ fn the_store_keeps_the_order_of_elements_after_the_clusters() {
     let values: Vec<String> = reference.tags.iter().map(|t| format!("{t:?}")).collect();
     assert_eq!(values.len(), 2, "{values:?}");
     assert!(values[0].contains("\"A\"") && values[1].contains("\"B\""), "{values:?}");
-    let store = std::sync::Arc::new(CountingStore::new(crate::matroska::index_store::key_of(&f[..]).unwrap()));
+    let store = std::sync::Arc::new(CountingStore::new(crate::matroska::index_store::key_of(&Versioned(&f)).unwrap()));
     let registered = Registered::new(store.clone());
-    let scan = open_with(&f[..], &plain).unwrap();
-    let from_store = open_with(&f[..], &plain).unwrap();
+    let scan = open_with(Versioned(&f), &plain).unwrap();
+    let from_store = open_with(Versioned(&f), &plain).unwrap();
     drop(registered);
     assert_eq!(store.counts(), (2, 1));
     assert_eq!(scanned(&scan), scanned(&reference));
@@ -464,14 +493,89 @@ fn the_store_keeps_the_scan_warnings() {
     let reference = open_with(&f[..], &plain).unwrap();
     assert!(reference.warnings.iter().any(|w| w.starts_with("damaged cluster")), "{:?}", reference.warnings);
     assert_eq!(reference.clusters.len(), 2);
-    let store = std::sync::Arc::new(CountingStore::new(crate::matroska::index_store::key_of(&f[..]).unwrap()));
+    let store = std::sync::Arc::new(CountingStore::new(crate::matroska::index_store::key_of(&Versioned(&f)).unwrap()));
     let registered = Registered::new(store.clone());
-    let _ = open_with(&f[..], &plain).unwrap();
-    let from_store = open_with(&f[..], &plain).unwrap();
+    let _ = open_with(Versioned(&f), &plain).unwrap();
+    let from_store = open_with(Versioned(&f), &plain).unwrap();
     drop(registered);
     assert_eq!(store.counts(), (2, 1));
     assert_eq!(from_store.warnings, reference.warnings);
     assert_eq!(scanned(&from_store), scanned(&reference));
+}
+
+/// `clusters` Clusters 40 ms apart, each with one keyframe of `payload` bytes; the block of
+/// Cluster `edited` sits `shift` ms after its Cluster's timestamp, the others at it.
+fn spread_clusters(clusters: u64, payload: usize, edited: u64, shift: i16) -> Vec<u8> {
+    let mut info = Vec::new();
+    el_uint(&mut info, TIMESTAMP_SCALE, 1_000_000);
+    let mut v = Vec::new();
+    el_uint(&mut v, TRACK_NUMBER, 1);
+    el_uint(&mut v, TRACK_TYPE, 1);
+    el_str(&mut v, CODEC_ID, "V_MPEG4/ISO/AVC");
+    let mut tracks = Vec::new();
+    el(&mut tracks, TRACK_ENTRY, &v);
+    let mut f = Vec::new();
+    let mut h = Vec::new();
+    el_str(&mut h, DOC_TYPE, "matroska");
+    el(&mut f, EBML, &h);
+    write_id(&mut f, SEGMENT);
+    write_unknown_size(&mut f, 8);
+    el(&mut f, INFO, &info);
+    el(&mut f, TRACKS, &tracks);
+    let data = vec![0x65; payload];
+    for n in 0..clusters {
+        let mut c = Vec::new();
+        el_uint(&mut c, TIMESTAMP, n * 40);
+        el(&mut c, SIMPLE_BLOCK, &block(1, if n == edited { shift } else { 0 }, 0x80, &data));
+        el(&mut f, CLUSTER, &c);
+    }
+    f
+}
+
+/// A file on disk whose tables were saved, then edited in the middle: one block's timestamp
+/// changed, its length and its first and last 64 KiB as they were, its modification time not. An
+/// open then gives what a scan of the edited file gives, not the saved tables, through a
+/// `std::fs::File` and through a [`crate::file::FileReader`].
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_file_edited_in_the_middle_is_not_taken_from_the_store() {
+    use std::time::{Duration, SystemTime};
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = spread_clusters(6, 40_000, 3, 0);
+    let after = spread_clusters(6, 40_000, 3, 7);
+    assert_eq!(before.len(), after.len());
+    let window = 64 * 1024;
+    let changed: Vec<usize> = (0..before.len()).filter(|&i| before[i] != after[i]).collect();
+    assert!(!changed.is_empty() && changed.iter().all(|&i| i >= window && i < before.len() - window), "{changed:?}");
+    let plain = OpenOptions::default();
+    let scan_before = scanned(&open_with(&before[..], &plain).unwrap());
+    let scan_after = scanned(&open_with(&after[..], &plain).unwrap());
+    assert_ne!(scan_before, scan_after);
+    let dir = craft_media_testkit::private_dir("mkv-index-store-edit");
+    let path = dir.join("edited.mkv");
+    let write = |bytes: &[u8], modified: u64| {
+        std::fs::write(&path, bytes).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(modified)).unwrap();
+    };
+    write(&before, 1_600_000_000);
+    let key = crate::matroska::index_store::key_of(&std::fs::File::open(&path).unwrap()).unwrap();
+    let store = std::sync::Arc::new(CountingStore::new(key));
+    let registered = Registered::new(store.clone());
+    let open_file = || open_with(std::fs::File::open(&path).unwrap(), &plain).unwrap();
+    // Scanned and saved, then taken from the store.
+    assert_eq!(scanned(&open_file()), scan_before);
+    assert_eq!(scanned(&open_file()), scan_before);
+    assert_eq!(store.counts(), (2, 1));
+    // Edited in the middle: what a scan of the edited file gives.
+    write(&after, 1_700_000_000);
+    assert_eq!(scanned(&open_file()), scan_after);
+    assert_eq!(scanned(&open_file()), scan_after);
+    let reader = crate::file::FileReader::open(&path).unwrap();
+    assert_eq!(scanned(&open_with(&reader, &plain).unwrap()), scan_after);
+    drop(reader);
+    drop(registered);
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A Cluster at timestamp `ts` with one keyframe of track 1.
