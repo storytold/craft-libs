@@ -28,6 +28,7 @@ pub(crate) mod raw_develop_coalesce;
 pub(crate) mod raw_develop_grid;
 pub(crate) mod raw_develop_ratings;
 pub(crate) mod raw_develop_reset;
+pub(crate) mod raw_develop_save_images;
 pub(crate) mod raw_develop_selection;
 pub(crate) mod raw_develop_sync;
 pub(crate) mod scopes;

@@ -10,7 +10,7 @@
 //! labels, marks, sort, filter and grid view, `commands.rs` the keys, `words.rs` the words of the workspace and of the
 //! components below, `controls.rs` the panel, `mixer.rs` the Color Mixer, `scopes.rs` the scope strips, `preview.rs`
 //! the samplers' readouts and the clipping overlay, `sync.rs` the settings groups that Synchronize, Copy and Paste
-//! carry, their window and the settings menu.
+//! carry, their window and the settings menu, `save_images.rs` the Save Options window and the Save Image menu rows.
 //!
 //! [`FullWindowWorkspace`]: craft_ui::dialog::FullWindowWorkspace
 
@@ -20,6 +20,7 @@ pub(crate) mod filmstrip;
 mod grid;
 mod mixer;
 mod preview;
+mod save_images;
 pub(crate) mod scopes;
 mod source;
 #[cfg(feature = "suite")]
@@ -59,6 +60,7 @@ pub use commands::RawDevelopCommands;
 pub use controls::{RawDevelopPanel, RawDevelopPanelOutput};
 pub use filmstrip::{RawFilmItem, RawFilmstrip, RawFilmstripOutput};
 pub use grid::{RatingCompare, RawBrowse, RawFilmMeta, RawFilter, RawLabel, RawSortBy, StripOrientation};
+pub use save_images::SaveImagesWords;
 pub use scopes::{RawFloatingScope, RawScopeStrip, RawScopeStripOutput};
 pub use source::{RawDevelopSource, RawPreviewRequest};
 pub use sync::group_fields;
@@ -68,6 +70,7 @@ pub use craft_develop_model::SettingsGroup;
 
 pub use crate::raw::Demosaic;
 use crate::raw::RawDevelopSettings;
+use crate::save_images::{NameInput, SaveDestination, SaveFormat, SaveImagesOptions, SavePreset};
 use crate::ui::live_preview::settings_hash;
 use crate::ui::scopes::{ClippingDiagnostic, ClippingMode, ScopeCommand, ScopePanel, ScopePanelState, ScopeSettings};
 use grid::Mark;
@@ -82,6 +85,10 @@ const PREVIOUS_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.previous")
 
 /// The run slot of the copied settings, so a copy made while one raw is open pastes onto the next.
 const CLIPBOARD_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.clipboard");
+
+/// The saved slot of the options the last Save Images used, Begin Numbering moved on: the next Save Options window
+/// starts from them.
+const SAVE_OPTIONS_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.save_options");
 
 /// What a settings command gives the raws it acts on: the changes, and the raws whose new settings would fail their
 /// checks (left alone).
@@ -156,6 +163,11 @@ pub struct RawDevelopOpen {
     pub navigation: NavigationOptions,
     /// The user's transparency grid.
     pub checkerboard: Option<Checker>,
+    /// The formats Save Images may write; empty, there is no Save Images (a filter).
+    pub save_formats: Vec<SaveFormat>,
+    /// What the file names of Save Images read from each filmstrip raw (from the shown raw without a filmstrip): its
+    /// file name, folder and date.
+    pub save_inputs: Vec<NameInput>,
 }
 
 impl RawDevelopOpen {
@@ -174,7 +186,18 @@ impl RawDevelopOpen {
             current: 0,
             navigation: NavigationOptions::default(),
             checkerboard: None,
+            save_formats: Vec::new(),
+            save_inputs: Vec::new(),
         }
+    }
+
+    /// Offers Save Images, writing `formats`; `inputs` are what the file names read from each filmstrip raw, in
+    /// filmstrip order (one, the shown raw's, without a filmstrip).
+    #[must_use]
+    pub fn save_images(mut self, formats: Vec<SaveFormat>, inputs: Vec<NameInput>) -> Self {
+        self.save_formats = formats;
+        self.save_inputs = inputs;
+        self
     }
 
     /// Sets the settings Reset restores.
@@ -244,6 +267,42 @@ pub enum RawDevelopEvent {
     LoadSettings,
     /// Save Settings asks the app for a file.
     SaveSettings,
+    /// Save Images: the app writes raws `raws` (filmstrip places, or `[0]` without a filmstrip) with `options`, in the
+    /// background, and reports how far it got with `set_save_progress` and the end with `save_ended`. The window stays
+    /// open meanwhile.
+    #[non_exhaustive]
+    SaveImages {
+        /// The raws saved, in filmstrip order.
+        raws: Vec<usize>,
+        /// How they are saved.
+        options: Box<SaveImagesOptions>,
+    },
+    /// Select Folder of the Save Options window: the app asks for a folder and answers with `set_save_folder`.
+    ChooseSaveFolder,
+    /// Stop Saving: the app stops the running Save Images after the file it is writing.
+    StopSaving,
+}
+
+/// How far a running Save Images has got: `done` of `count` files.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct SaveProgress {
+    /// Files finished, written or failed.
+    pub done: usize,
+    /// Files in the save.
+    pub count: usize,
+}
+
+impl SaveProgress {
+    /// `done` of `count` files.
+    pub fn new(done: usize, count: usize) -> Self {
+        SaveProgress { done, count }
+    }
+
+    /// The share done, 0 to 1.
+    pub(super) fn fraction(self) -> f32 {
+        if self.count == 0 { 0.0 } else { (self.done as f32 / self.count as f32).clamp(0.0, 1.0) }
+    }
 }
 
 /// How the workspace finished.
@@ -319,6 +378,12 @@ enum Action {
     Settings(RawDevelopCommands),
     /// The Synchronize or Copy Edit Settings window's OK or Copy, with the fields it ticked.
     Picked(sync::Purpose, sync::Fields),
+    /// A Save Images command: the button, a menu row of Save Image.
+    Save(RawDevelopCommands),
+    /// The Save Options window's Save, with its options.
+    Saved(SaveImagesOptions),
+    /// Stop Saving.
+    StopSaving,
 }
 
 /// The RAW Develop workspace, titled "RAW Develop (name)" or "RAW Develop Filter (layer)".
@@ -337,6 +402,12 @@ enum Action {
 /// [`remember_previous`](Self::remember_previous) kept), Sync Settings (⌥S, the ticked groups of the shown raw onto the
 /// others), Copy Edit Settings (⌘C, every group), Copy Selected Edit Settings (⌥⌘C, the ticked groups) and Paste Edit
 /// Settings (⌘V). A row that would change nothing is disabled.
+///
+/// Save Images (the button beside the "…", and the filmstrip's right-click menu › Save Image) saves the selected raws as
+/// files, in the background, while the window stays open: Save Image… opens the Save Options window, Save as DNG and
+/// Save as JPEG save at once with those built-in presets. The workspace reports [`RawDevelopEvent::SaveImages`]; the app
+/// writes the files and reports progress ([`set_save_progress`](Self::set_save_progress)), which shows with a Stop Saving
+/// button, and the end ([`save_ended`](Self::save_ended)). The options a save used are remembered, Begin Numbering moved on.
 ///
 /// A pass applies only its own input: the edits, steps and picks it reports come from that pass's events, and what the
 /// automation surface queued (`set_json_field`) is reported once, by the first pass that runs after it.
@@ -370,6 +441,14 @@ pub struct RawDevelopWorkspace {
     previous: Option<RawDevelopSettings>,
     /// The copied settings, as last read from the run slot.
     copied: Option<Copied>,
+    /// The formats Save Images writes; empty, no Save Images.
+    save_formats: Vec<SaveFormat>,
+    /// What the file names read from each raw.
+    save_inputs: Vec<NameInput>,
+    /// The open Save Options window.
+    saving: Option<save_images::SaveWindow>,
+    /// How far the running Save Images has got.
+    save_progress: Option<SaveProgress>,
     /// A batch of automation fields runs: what waits for it to succeed.
     batch: Option<Batch>,
     navigation: NavigationOptions,
@@ -430,6 +509,10 @@ impl RawDevelopWorkspace {
             picking: None,
             previous: None,
             copied: None,
+            save_formats: open.save_formats,
+            save_inputs: open.save_inputs,
+            saving: None,
+            save_progress: None,
             batch: None,
             stored: open.settings.clone(),
             settings: open.settings,
@@ -983,6 +1066,8 @@ fn merge_changes(old: &serde_json::Value, new: &serde_json::Value, target: &mut 
 struct Batch {
     /// A copy to announce.
     copied: bool,
+    /// The options a Save Images started in the batch leaves for the next save, written once the batch succeeds.
+    save_options: Option<SaveImagesOptions>,
 }
 
 /// What a batch of automation fields can change, kept so a refused batch puts it back.
@@ -1001,6 +1086,8 @@ struct Checkpoint {
     scope: Option<ScopePanelState>,
     copied: Option<Copied>,
     picking: Option<sync::Picking>,
+    saving: Option<save_images::SaveWindow>,
+    save_progress: Option<SaveProgress>,
     queued: usize,
     requested: Option<RawFinish>,
     diagnostic: Option<ClippingDiagnostic>,
@@ -1022,6 +1109,8 @@ impl Checkpoint {
             scope: w.scope.clone(),
             copied: w.copied.clone(),
             picking: w.picking.clone(),
+            saving: w.saving.clone(),
+            save_progress: w.save_progress,
             queued: w.queued.len(),
             requested: w.requested,
             diagnostic: w.diagnostic,
@@ -1052,6 +1141,8 @@ impl Checkpoint {
             w.copied = self.copied;
         }
         w.picking = self.picking;
+        w.saving = self.saving;
+        w.save_progress = self.save_progress;
         w.queued.truncate(self.queued);
         w.requested = self.requested;
         w.diagnostic = self.diagnostic;
@@ -1075,12 +1166,16 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let env = Env::of(ui);
         let words = env.words::<RawDevelopWords>();
         let common = env.words::<CommonWords>();
+        let save_words = env.words::<SaveImagesWords>();
         let ctx = ui.ctx().clone();
         let alt = craft_ui::runtime::pointer::mods(&ctx).alt;
         self.open_scope(&ctx, source);
         self.read_slots(&ctx);
-        let settings_states: Vec<(RawDevelopCommands, bool)> =
-            SETTINGS_FIELDS.iter().map(|(_, command)| (*command, self.settings_enabled(*command))).collect();
+        let settings_states: Vec<(RawDevelopCommands, bool)> = SETTINGS_FIELDS
+            .iter()
+            .map(|(_, command)| (*command, self.settings_enabled(*command)))
+            .chain(SAVE_COMMANDS.map(|command| (command, self.save_enabled(command))))
+            .collect();
         self.open_browse(&ctx);
 
         let name = if self.target == RawTarget::OpenRaw { words.name.clone() } else { words.name_filter.clone() };
@@ -1118,8 +1213,19 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let original = w.original.clone();
                 let (before, floating_now) = (w.before, w.floating);
                 let (at, has_selection) = (w.hover, source.has_selection());
+                let (offers_save, save_on, progress) = (!w.save_formats.is_empty(), w.save_enabled(RawDevelopCommands::SaveImages), w.save_progress);
                 FullWindowSide::new(words.settings.clone()).fill_rest().show(ui, |ui, _| {
-                    sync::settings_button(ui, &words);
+                    Row::new().show(ui, |ui, _| {
+                        if offers_save && save_images::save_button(ui, &save_words, save_on) {
+                            actions.borrow_mut().push(Action::Save(RawDevelopCommands::SaveImages));
+                        }
+                        sync::settings_button(ui, &words);
+                    });
+                    if let Some(progress) = progress
+                        && save_images::progress_row(ui, progress, &save_words)
+                    {
+                        actions.borrow_mut().push(Action::StopSaving);
+                    }
                     let mut floating = floating_now;
                     if let Some(state) = w.scope.as_mut()
                         && !floating_now
@@ -1205,6 +1311,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         (command, FirePhase::Press) if SETTINGS_FIELDS.iter().any(|(_, settings)| *settings == command) => {
                             actions.borrow_mut().push(Action::Settings(command));
                         }
+                        (command, FirePhase::Press) if SAVE_COMMANDS.contains(&command) => {
+                            actions.borrow_mut().push(Action::Save(command));
+                        }
                         _ => {}
                     }
                 }
@@ -1267,6 +1376,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     (browse.orientation == StripOrientation::Vertical, show_strip && browse.grid)
                 };
                 let marks_on = w.target == RawTarget::OpenRaw && !items.is_empty();
+                let offers_save = !w.save_formats.is_empty();
                 let current = Cell::new(w.current);
                 let selected = RefCell::new(w.selected.clone());
                 let rated = RefCell::new(None::<(Vec<usize>, u8)>);
@@ -1283,6 +1393,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         .order(&order)
                         .orientation(browse_now.orientation)
                         .shows(browse_now.show_names, browse_now.show_marks)
+                        .save_rows(offers_save)
                         .show(ui);
                     current.set(at);
                     if let Some(found) = out.rated {
@@ -1450,6 +1561,22 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         None => {}
                     }
                 }
+
+                // The Save Options window, over the workspace.
+                let first = w.targets().first().and_then(|index| w.save_inputs.get(*index)).cloned();
+                let formats = w.save_formats.clone();
+                if let Some(window) = w.saving.as_mut() {
+                    let view = save_images::SaveView { formats: &formats, first: first.as_ref(), running: w.save_progress.is_some() };
+                    match save_images::show_window(ui, window, &view, &save_words, &common) {
+                        Some(save_images::SaveOutcome::Save(options)) => {
+                            actions.borrow_mut().push(Action::Saved(options));
+                            w.saving = None;
+                        }
+                        Some(save_images::SaveOutcome::Cancel) => w.saving = None,
+                        Some(save_images::SaveOutcome::ChooseFolder) => w.queued.push(RawDevelopEvent::ChooseSaveFolder),
+                        None => {}
+                    }
+                }
             });
 
         let output = shown.output;
@@ -1465,6 +1592,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Action::Show(index) => events.push(RawDevelopEvent::Show(index)),
                 Action::Settings(command) => self.run_settings(&ctx, command, &words),
                 Action::Picked(purpose, fields) => self.take_picked(&ctx, purpose, fields, &words),
+                Action::Save(command) => self.run_save(&ctx, command),
+                Action::Saved(options) => self.start_save(&ctx, options, true),
+                Action::StopSaving => events.push(RawDevelopEvent::StopSaving),
                 Action::Mark(mark) => {
                     let targets = self.targets();
                     self.mark(mark, &targets);
@@ -1552,6 +1682,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             map.insert("settingsMenu".to_owned(), serde_json::Value::Object(menu));
             let copied = self.copied.as_ref().map_or(serde_json::Value::Null, |copied| serde_json::Value::from(sync::group_names(&copied.fields)));
             map.insert("copiedGroups".to_owned(), copied);
+            if !self.save_formats.is_empty() {
+                map.insert("saveImages".to_owned(), self.save_fields());
+            }
         }
         Some(fields)
     }
@@ -1626,6 +1759,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Ok(())
             }
             "view" => self.set_view(&value),
+            _ if SAVE_FIELDS.contains(&field) => self.set_save_field(ctx, field, value),
             _ if SETTINGS_FIELDS.iter().any(|(name, _)| *name == field) => {
                 let command = SETTINGS_FIELDS.iter().find(|(name, _)| *name == field).map(|(_, command)| *command);
                 match command {
@@ -1744,6 +1878,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         }
         let batch = self.batch.take().unwrap_or_default();
         self.save_scope(ctx);
+        if let Some(options) = batch.save_options {
+            set_saved_value(ctx, &SAVE_OPTIONS_KEY, Some(options));
+        }
         if batch.copied {
             let words = Env::of_root(ctx).words::<RawDevelopWords>();
             announce(ctx, words.copied.as_str().to_owned(), Politeness::Polite);
@@ -1762,6 +1899,14 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         Some(self.result(self.target.accept()))
     }
 }
+
+/// The Save Images commands, in the Save Image submenu's order.
+const SAVE_COMMANDS: [RawDevelopCommands; 3] = [RawDevelopCommands::SaveImages, RawDevelopCommands::SaveAsDng, RawDevelopCommands::SaveAsJpeg];
+
+/// The automation fields of Save Images: `saveImages` opens the Save Options window, `saveOptions` sets what it shows
+/// (a part of the options object), `saveImagesSave` and `saveImagesCancel` are its buttons, `saveAsDng` and
+/// `saveAsJpeg` save at once, `stopSaving` stops a running save.
+const SAVE_FIELDS: [&str; 7] = ["saveImages", "saveOptions", "saveImagesSave", "saveImagesCancel", "saveAsDng", "saveAsJpeg", "stopSaving"];
 
 /// The settings commands with the automation field that runs each, in the settings menu's order.
 const SETTINGS_FIELDS: [(&str, RawDevelopCommands); 7] = [
@@ -1977,6 +2122,177 @@ impl RawDevelopWorkspace {
             }
         }
         Ok(())
+    }
+
+    /// The options the next Save Options window starts from: those the last save used, Begin Numbering moved on.
+    fn remembered_options(ctx: &Context) -> SaveImagesOptions {
+        saved_value::<Option<SaveImagesOptions>>(ctx, &SAVE_OPTIONS_KEY).unwrap_or_default()
+    }
+
+    /// Whether the Save Images command `command` can run now: the app writes its format and no save is running.
+    fn save_enabled(&self, command: RawDevelopCommands) -> bool {
+        if self.save_formats.is_empty() || self.save_progress.is_some() {
+            return false;
+        }
+        match command {
+            RawDevelopCommands::SaveAsDng => self.save_formats.contains(&SaveFormat::Dng),
+            RawDevelopCommands::SaveAsJpeg => self.save_formats.contains(&SaveFormat::Jpeg),
+            _ => true,
+        }
+    }
+
+    /// Runs a Save Images command: Save Image… opens the window, the presets save at once.
+    fn run_save(&mut self, ctx: &Context, command: RawDevelopCommands) {
+        if !self.save_enabled(command) {
+            return;
+        }
+        let remembered = Self::remembered_options(ctx);
+        match command {
+            RawDevelopCommands::SaveAsDng => self.start_save(ctx, remembered.with_preset(SavePreset::SaveAsDng), false),
+            RawDevelopCommands::SaveAsJpeg => self.start_save(ctx, remembered.with_preset(SavePreset::SaveAsJpeg), false),
+            _ => self.saving = Some(save_images::SaveWindow { draft: remembered }),
+        }
+    }
+
+    /// Reports a save of the selected raws with `options` and remembers what the next save starts from: the options
+    /// themselves when they come from the window (`keep`), else the remembered ones; Begin Numbering moves on either way.
+    fn start_save(&mut self, ctx: &Context, options: SaveImagesOptions, keep: bool) {
+        // One save at a time: a second one would move Begin Numbering on again and replace the first one's progress.
+        if self.save_progress.is_some() {
+            return;
+        }
+        let raws = self.targets();
+        let base = if keep { options.clone() } else { Self::remembered_options(ctx) };
+        let next = base.after_save(raws.len());
+        // In a batch of automation fields the saved slot is written once the batch succeeds.
+        match self.batch.as_mut() {
+            Some(batch) => batch.save_options = Some(next),
+            None => set_saved_value(ctx, &SAVE_OPTIONS_KEY, Some(next)),
+        }
+        self.save_progress = Some(SaveProgress::new(0, raws.len()));
+        self.queued.push(RawDevelopEvent::SaveImages { raws, options: Box::new(options) });
+    }
+
+    /// Sets the folder of Save in New Location: the app's answer to [`RawDevelopEvent::ChooseSaveFolder`].
+    pub fn set_save_folder(&mut self, folder: impl Into<String>) {
+        if let Some(window) = self.saving.as_mut() {
+            window.draft.folder = folder.into();
+            window.draft.destination = SaveDestination::NewLocation;
+            window.draft.preset = SavePreset::Custom;
+        }
+    }
+
+    /// Shows how far the running Save Images has got; `None` once it has ended.
+    pub fn set_save_progress(&mut self, progress: Option<SaveProgress>) {
+        self.save_progress = progress;
+    }
+
+    /// Ends the running Save Images: `message` (how many files were written, which failed) shows in the status line and
+    /// is announced.
+    pub fn save_ended(&mut self, ctx: &Context, message: Label) {
+        self.save_progress = None;
+        announce(ctx, message.as_str().to_owned(), Politeness::Polite);
+        self.status = Some(message);
+    }
+
+    /// The `saveImages` reply: whether the window is open, the options it shows, the formats the app writes, the
+    /// Example line, the running save and whether a save can start.
+    fn save_fields(&self) -> serde_json::Value {
+        let options = self.saving.as_ref().map(|window| window.draft.clone());
+        let first = self.targets().first().and_then(|index| self.save_inputs.get(*index)).cloned();
+        let progress = self.save_progress.map_or(serde_json::Value::Null, |p| serde_json::json!({"done": p.done, "count": p.count}));
+        serde_json::json!({
+            "windowOpen": self.saving.is_some(),
+            "options": options.as_ref().map_or(serde_json::Value::Null, |o| serde_json::to_value(o).unwrap_or(serde_json::Value::Null)),
+            "example": options.as_ref().zip(first.as_ref()).map(|(o, first)| o.example(first)),
+            "formats": self.save_formats.iter().map(|format| format.id()).collect::<Vec<_>>(),
+            "progress": progress,
+            "enabled": SAVE_COMMANDS.iter().any(|command| self.save_enabled(*command)),
+        })
+    }
+
+    /// An automation field of Save Images ([`SAVE_FIELDS`]).
+    fn set_save_field(&mut self, ctx: &Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+        if self.save_formats.is_empty() {
+            return Err(FieldRefusal::Inactive.message(field));
+        }
+        match field {
+            "saveOptions" => {
+                let window = self.saving.as_mut().ok_or_else(|| format!("{field}: the Save Options window is not open; send saveImages first"))?;
+                let mut merged = serde_json::to_value(&window.draft).map_err(|e| e.to_string())?;
+                let (serde_json::Value::Object(target), serde_json::Value::Object(changes)) = (&mut merged, &value) else {
+                    return Err(FieldRefusal::Rejects(&value).message(field));
+                };
+                for (key, change) in changes {
+                    target.insert(key.clone(), change.clone());
+                }
+                let next: SaveImagesOptions = serde_json::from_value(merged).map_err(|e| format!("{field}: {e}"))?;
+                // A preset picks its format, so the writer is checked on the options the preset gives.
+                let next = if changes.contains_key("preset") {
+                    next.clone().with_preset(next.preset)
+                } else {
+                    SaveImagesOptions { preset: SavePreset::Custom, ..next }
+                };
+                if !self.save_formats.contains(&next.format) {
+                    return Err(format!("{field}: there is no writer for {} files yet", next.format.id()));
+                }
+                window.draft = next;
+                Ok(())
+            }
+            "stopSaving" => {
+                if flag(field, &value)? {
+                    if self.save_progress.is_none() {
+                        return Err(format!("{field}: no save is running"));
+                    }
+                    self.queued.push(RawDevelopEvent::StopSaving);
+                }
+                Ok(())
+            }
+            "saveImagesCancel" => {
+                if flag(field, &value)? {
+                    self.saving.take().ok_or_else(|| format!("{field}: the Save Options window is not open"))?;
+                }
+                Ok(())
+            }
+            "saveImagesSave" => {
+                if !flag(field, &value)? {
+                    return Ok(());
+                }
+                let window = self.saving.as_ref().ok_or_else(|| format!("{field}: the Save Options window is not open; send saveImages first"))?;
+                if self.save_progress.is_some() {
+                    return Err(format!("{field}: a save is still running"));
+                }
+                if let Some(problem) = window.draft.problem() {
+                    return Err(format!("{field}: {problem}"));
+                }
+                if !self.save_formats.contains(&window.draft.format) {
+                    return Err(format!("{field}: there is no writer for {} files yet", window.draft.format.id()));
+                }
+                let options = window.draft.clone();
+                self.saving = None;
+                self.start_save(ctx, options, true);
+                Ok(())
+            }
+            _ => {
+                if !flag(field, &value)? {
+                    return Ok(());
+                }
+                let command = match field {
+                    "saveAsDng" => RawDevelopCommands::SaveAsDng,
+                    "saveAsJpeg" => RawDevelopCommands::SaveAsJpeg,
+                    _ => RawDevelopCommands::SaveImages,
+                };
+                if !self.save_enabled(command) {
+                    return Err(if self.save_progress.is_some() {
+                        format!("{field}: a save is still running")
+                    } else {
+                        format!("{field}: there is no writer for this format yet")
+                    });
+                }
+                self.run_save(ctx, command);
+                Ok(())
+            }
+        }
     }
 
     /// The label of the default footer button: OK for a filter, Open for raws being opened.

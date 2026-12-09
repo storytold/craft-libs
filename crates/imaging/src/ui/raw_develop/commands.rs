@@ -48,6 +48,15 @@ pub enum RawDevelopCommands {
     /// Gives every selected raw the settings of the raw last opened, or finished with Done.
     #[command(modal = "in_dialogs", label = "Apply Previous Settings")]
     ApplyPrevious,
+    /// Opens the Save Options window, which saves the selected raws as files.
+    #[command(modal = "in_dialogs", label = "Save Images…")]
+    SaveImages,
+    /// Saves the selected raws with the built-in Save as DNG preset, without the window.
+    #[command(modal = "in_dialogs", label = "Save as DNG")]
+    SaveAsDng,
+    /// Saves the selected raws with the built-in Save as JPEG preset, without the window.
+    #[command(modal = "in_dialogs", label = "Save as JPEG")]
+    SaveAsJpeg,
     /// Clears the stars.
     #[command(modal = "in_dialogs", label = "No Rating", default = "0")]
     RateNone,
