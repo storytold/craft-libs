@@ -253,3 +253,27 @@ fn a_menu_only_entry_shows_only_in_the_folded_menu() {
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(usize::from(picked.get()), SIZES.len(), "the keyboard reaches the menu-only entry in the menu and picks it");
 }
+
+/// An icon-only segment is a square the control height, as an icon button is, so a `Fold` strip of icons stays unfolded
+/// in a room of its squares and the item gaps between them, where a segment padded at both sides would fold it.
+#[trial]
+fn icon_segments_are_square_so_a_strip_of_them_fits_its_squares_and_gaps() {
+    const ICONS: u8 = 8;
+    let id = Id::unique("icon segmented");
+    let mut fixture = Fixture::new(move |ui| {
+        let entries: Vec<Entry<u8>> = (0..ICONS).map(|at| Entry::new(at, format!("Type {at}")).icon(IconId::new("funnel"))).collect();
+        let _ = Segmented::new("Type", Bind::given(0_u8), &entries).layout(SegmentedLayout::Fold { icon: IconId::new("funnel") }).id(id).show(ui);
+    });
+    let (side, gap) = craft_ui::style::StyleCx::with_root(fixture.ctx(), |cx| (cx.control().height, cx.tokens.space.gap.item));
+    let count = f32::from(ICONS);
+    let room = count * side + (count - 1.0) * gap + 1.0;
+    fixture.room(Vec2::new(room, 300.0)).settle();
+    assert!(fixture.part(id, PartKey::new("fold")).is_none(), "a room of the squares and their gaps holds the strip: room {room}");
+    let segments = fixture.by_role(Role::RADIO_BUTTON);
+    assert_eq!(segments.len(), usize::from(ICONS), "the unfolded strip shows a segment per entry");
+    for segment in &segments {
+        let rect = segment.rect;
+        assert!((rect.width() - rect.height()).abs() < 0.5, "an icon-only segment is square: {rect:?}");
+        assert!((rect.height() - side).abs() < 0.5, "at the control height {side}: {rect:?}");
+    }
+}
