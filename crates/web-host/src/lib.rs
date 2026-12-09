@@ -54,8 +54,7 @@
 //! `files` (wasm32 only) is the `craft_host::Files` service of a web build, whose Save and Save As go to
 //! the page through that bridge when one hosts the app, and whose copies (Save a Copy, Export) and other non-Save intents go
 //! to it only when the host advertised `export` in its `host` message, and download otherwise.
-//! In page mode the advertisement belongs to the canvas that heard it: a newly mounted canvas needs its own `host`
-//! reply with `export: true`, so a page host that announced `export` only once must now answer `ready` on every canvas.
+//! In page mode, each newly mounted canvas needs its own `host` reply with `export: true`.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 

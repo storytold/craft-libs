@@ -250,36 +250,27 @@ thread_local! {
     /// ([`crate::files::BrowserFiles`]).
     static CONNECTED: RefCell<Option<Host>> = const { RefCell::new(None) };
     /// The export flag of every host this page connected to, by app id and target, so a reconnect to an earlier host
-    /// finds the flag its messages still update. Entries only the registry holds are pruned on each connect; [`HARD_MAX_HOSTS`] bounds the rest. An entry holds its canvas or windows, and
-    /// is dropped by the cap (least recently used first) and by `forget_connection` in the tests.
+    /// finds the flag its messages still update. An entry holds its canvas or windows. It leaves the registry by the
+    /// prune on each connect (a connection that never listened, so nothing else holds its flag) and by
+    /// `forget_connection` in the tests. A canvas that listened stays for the life of the page: its listener is
+    /// leaked, and holds the flag and the canvas.
     static EXPORT_FLAGS: RefCell<Vec<KnownHost>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A host this page connected to: app id, target, and its export flag.
 type KnownHost = (&'static str, Transport, Rc<Cell<bool>>);
 
-/// A safety net on the registry: past it the least recently used entry goes even when something still holds its flag.
-const HARD_MAX_HOSTS: usize = 256;
-
 /// The export flag for a connection to `app` at `transport`: the one a connection to the same host already has, or a
 /// new one (no export support until the host advertises it).
 fn export_flag(app: &'static str, transport: &Transport) -> Rc<Cell<bool>> {
     EXPORT_FLAGS.with(|flags| {
         let mut flags = flags.borrow_mut();
-        // An entry only the registry holds has no connection and no listener to update it, so a fresh flag loses
-        // nothing; dropping it also lets a detached canvas go. An entry still held (by a connection, or a listener
-        // that lives as long as the page) is never evicted by the soft rule, or a reconnect to its host would get a
-        // flag its listener never updates.
+        // Drop the entries only the registry holds: no connection and no listener can update them, so a fresh flag
+        // loses nothing, and the canvas they hold can go. Every other entry has a connection or a leaked listener
+        // that still updates its flag, so it stays: a reconnect to that host must find the same flag.
         flags.retain(|(.., flag)| Rc::strong_count(flag) > 1);
-        if let Some(at) = flags.iter().position(|(known, target, _)| *known == app && target.same_target(transport)) {
-            // Most recently used goes last, so the hard cap evicts the entry unused the longest.
-            let entry = flags.remove(at);
-            let flag = entry.2.clone();
-            flags.push(entry);
-            return flag;
-        }
-        if flags.len() >= HARD_MAX_HOSTS {
-            flags.remove(0);
+        if let Some((.., flag)) = flags.iter().find(|(known, target, _)| *known == app && target.same_target(transport)) {
+            return flag.clone();
         }
         let flag = Rc::new(Cell::new(false));
         flags.push((app, transport.clone(), flag.clone()));
