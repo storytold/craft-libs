@@ -13,6 +13,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const DOCUMENT: Size = Size::new(3000.0, 2000.0);
+/// The tests press Ctrl+Home/End, which lead only off macOS (Cmd leads there); pin the platform so the host does not matter.
+const PC: craft_host::target::Os = craft_host::target::Os::Windows;
 
 #[trial]
 fn ctrl_home_and_end_keep_one_hundred_screen_points_of_the_corner_at_every_zoom() {
@@ -77,6 +79,7 @@ fn ctrl_corner_jumps_keep_a_fitting_rotated_image_fully_visible() {
                 let canvas = Canvas::new("Document").document(document).navigation(options).view(given).show(ui, |_, _| {});
                 shown.set(canvas.output.view.unwrap_or(given));
             });
+            fixture.os(PC);
             fixture.room(vec2(60.0, 60.0)).settle();
             let initial = view.get();
             assert!(corners.iter().all(|corner| initial.rect.contains(initial.to_screen(*corner))), "the whole projected image initially fits");
@@ -114,6 +117,7 @@ fn canvas_keeps_ctrl_corner_jumps_across_idle_passes_with_overscroll_on_and_off(
                 let canvas = Canvas::new("Document").document(DOCUMENT).navigation(options).view(given).show(ui, |_, _| {});
                 shown.set(canvas.output.view.unwrap_or(given));
             });
+            fixture.os(PC);
             fixture.room(vec2(1456.0, 800.0)).settle();
             fixture.key(Key::Tab, Modifiers::NONE);
             for (key, corner) in [(Key::Home, Point::ORIGIN), (Key::End, Point::new(3000.0, 2000.0))] {
@@ -188,6 +192,7 @@ fn ordinary_home_restores_a_fit_and_end_keeps_a_visible_corner_after_ctrl_jumps(
                 let canvas = Canvas::new("Document").document(document).navigation(options).view(given).show(ui, |_, _| {});
                 shown.set(canvas.output.view.unwrap_or(given));
             });
+            fixture.os(PC);
             fixture.room(vec2(400.0, 300.0)).settle();
             assert_eq!(view.get().center, Point::new(20.0, 20.0));
             fixture.key(Key::Tab, Modifiers::NONE);
@@ -221,6 +226,7 @@ fn retained_corner_fixture(document: Size) -> (Fixture, Rc<Cell<CanvasView>>) {
         let canvas = Canvas::new("Document").document(document).navigation(options).view(given).show(ui, |_, _| {});
         shown.set(canvas.output.view.unwrap_or(given));
     });
+    fixture.os(PC);
     fixture.room(vec2(500.0, 500.0)).settle();
     fixture.key(Key::Tab, Modifiers::NONE);
     fixture.key(Key::End, Modifiers::CTRL | Modifiers::COMMAND).idle(3);
@@ -286,6 +292,7 @@ fn a_stationary_hand_click_keeps_the_fractional_corner_placement() {
         });
         shown.set(reply.or(canvas.output.view).unwrap_or(given));
     });
+    fixture.os(PC);
     fixture.pixels_per_point(1.0).room(vec2(500.0, 500.0)).settle();
     fixture.key(Key::Tab, Modifiers::NONE).key(Key::End, Modifiers::CTRL | Modifiers::COMMAND).idle(3);
     let jumped = view.get();
@@ -337,6 +344,7 @@ fn a_tool_pan_leaves_the_retained_corner_but_a_zero_pan_and_idle_do_not() {
         });
         shown.set(reply.unwrap_or_default().view.or(canvas.output.view).unwrap_or(given));
     });
+    fixture.os(PC);
     fixture.room(vec2(500.0, 500.0)).settle();
     fixture.key(Key::Tab, Modifiers::NONE);
     fixture.key(Key::End, Modifiers::CTRL | Modifiers::COMMAND).idle(3);
