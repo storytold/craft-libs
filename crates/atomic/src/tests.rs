@@ -874,11 +874,7 @@ fn portal_copy_refuses_a_hidden_name_and_keeps_recovery_bytes() -> io::Result<()
         if existed {
             std::fs::write(&target, ORIGINAL)?;
         }
-        let fs = Faulty {
-            refuse_renames: true,
-            portal_names: Some((target.clone(), PathBuf::from("/host/.xdp-staging"))),
-            ..Default::default()
-        };
+        let fs = Faulty { refuse_renames: true, portal_names: Some((target.clone(), PathBuf::from("/host/.xdp-staging"))), ..Default::default() };
         let err = copying().atomic_write_custom(&fs, NO_RETRY, &target, b"recoverable").unwrap_err();
         assert!(err.to_string().contains("document portal"), "{err}");
         assert!(err.to_string().contains("new content is kept"), "{err}");
@@ -903,11 +899,7 @@ fn portal_write_new_preserves_the_name_error_on_link_and_copy() -> io::Result<()
     for refuse_hard_links in [false, true] {
         let d = TempDir::new("portal_create");
         let target = d.0.join("edit.psd");
-        let fs = Faulty {
-            refuse_hard_links,
-            portal_names: Some((target.clone(), PathBuf::from("/host/.xdp-staging"))),
-            ..Default::default()
-        };
+        let fs = Faulty { refuse_hard_links, portal_names: Some((target.clone(), PathBuf::from("/host/.xdp-staging"))), ..Default::default() };
         let err = write_new_custom(&fs, &target, b"new content").unwrap_err();
         assert!(err.to_string().contains("document portal"), "{err}");
         assert!(!read_only_location(&err));
@@ -920,8 +912,8 @@ fn portal_write_new_preserves_the_name_error_on_link_and_copy() -> io::Result<()
 #[cfg(target_os = "linux")]
 #[test]
 fn checked_portal_cleanup_uses_its_open_directory_and_published_identity() -> io::Result<()> {
-    use std::ffi::OsStr;
     use rustix::fs::{Mode, OFlags, fstat, open};
+    use std::ffi::OsStr;
     let d = TempDir::new("portal_anchored");
     let opened = d.0.join("opened");
     std::fs::create_dir(&opened)?;

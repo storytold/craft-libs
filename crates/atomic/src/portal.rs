@@ -1,7 +1,7 @@
 //! A successful write in the Linux document portal can still have a different name on the host.
 
-use std::{fmt, io};
 use std::path::{Path, PathBuf};
+use std::{fmt, io};
 
 /// A refused file name is distinct from a read-only folder.
 #[derive(Debug)]

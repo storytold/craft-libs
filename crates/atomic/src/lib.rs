@@ -1363,7 +1363,9 @@ fn write_bytes(f: &mut File, bytes: &[u8]) -> io::Result<()> {
 /// file is in place and only its folder flush failed ([`written_but_not_flushed`]).
 pub fn read_only_location(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::PermissionDenied)
-        && !error.get_ref().is_some_and(|e| e.is::<RecoveryError>() || e.is::<CallbackError>() || e.is::<NotFlushed>() || e.is::<portal::PortalNameError>())
+        && !error
+            .get_ref()
+            .is_some_and(|e| e.is::<RecoveryError>() || e.is::<CallbackError>() || e.is::<NotFlushed>() || e.is::<portal::PortalNameError>())
 }
 
 /// Whether creating the stage failed because something already has its name: a file, a link
