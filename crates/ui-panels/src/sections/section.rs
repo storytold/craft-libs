@@ -7,8 +7,7 @@ use super::title_row::{GateLook, HeaderAction, HeaderStrength, MenuRows, TitleRo
 use super::words::SectionWords;
 use crate::contract::overlay::Popup;
 use crate::contract::{
-    Access, Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Edit as _, Gap, HeaderRegion, Outcome,
-    Pad,
+    Access, Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Edit as _, Gap, HeaderRegion, Outcome, Pad,
     Pointer as _, Props as _, REORDER_BAND, Role, SaveKey, Show as _, Sizing, WordSetCx as _, reorder,
 };
 use crate::runtime::env::Label;

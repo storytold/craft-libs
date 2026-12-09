@@ -133,15 +133,7 @@ impl NoticeAction {
 
     /// An action that shows `command`'s label and fires it when taken; the notice reports it as well.
     pub fn command(command: impl Into<CommandRef>) -> Self {
-        NoticeAction {
-            label: Label::Empty,
-            command: Some(command.into()),
-            enabled: true,
-            default: false,
-            reason: None,
-            tooltip: None,
-            part: None,
-        }
+        NoticeAction { label: Label::Empty, command: Some(command.into()), enabled: true, default: false, reason: None, tooltip: None, part: None }
     }
 
     /// Sets whether the action can be focused or taken. Disabled actions remain visible.

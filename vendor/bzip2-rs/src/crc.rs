@@ -7,10 +7,7 @@ pub struct Hasher {
 
 impl Hasher {
     pub fn new() -> Self {
-        Self {
-            val: crc32fast::Hasher::new(),
-            bytes: [0; 512],
-        }
+        Self { val: crc32fast::Hasher::new(), bytes: [0; 512] }
     }
 
     pub fn update(&mut self, mut bytes: &[u8]) {

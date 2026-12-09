@@ -126,9 +126,8 @@ impl ListRow<'_> {
                         let spec = IconSpec::svg(id.clone());
                         // An on glyph in a status tone reads in its tone against the row's surface; a cell that does
                         // not flip keeps the disabled ink its state gives it.
-                        let toned = toggle.state == ToggleState::On
-                            && toggle.on_tone != craft_theme::variant::Tone::Neutral
-                            && !self.toggle_closed(toggle);
+                        let toned =
+                            toggle.state == ToggleState::On && toggle.on_tone != craft_theme::variant::Tone::Neutral && !self.toggle_closed(toggle);
                         let spec = if toggle.fill.is_some() {
                             spec.ink(Ink::OnDark)
                         } else if toned {

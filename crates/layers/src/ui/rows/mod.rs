@@ -249,11 +249,7 @@ fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, toolti
             .pointer_caret_on_focus(true)
             .popup_slider(PERCENT)
             .show(ui);
-        out = PercentField {
-            id: field.response.id,
-            left_by_tab: field.edit.left_by_tab.is_some(),
-            edits: percent_events(field.edit.events, value),
-        };
+        out = PercentField { id: field.response.id, left_by_tab: field.edit.left_by_tab.is_some(), edits: percent_events(field.edit.events, value) };
     });
     out
 }
@@ -279,7 +275,12 @@ pub(crate) fn percent_number(name: &Label, value: f64, enabled: bool, reason: Op
 
 /// The 0 to 100 % field a drag on it scrubs, named `name`, with `tooltip`: what every percent field of the rows shares.
 fn percent_base(name: &Label, value: f64, enabled: bool, tooltip: TooltipSpec) -> NumberField<'static> {
-    NumberField::new(name.clone(), Bind::given(Some(value))).range(PERCENT).unit_kind(UnitKind::Percent).scrub_by_label().enabled(enabled).tooltip(tooltip)
+    NumberField::new(name.clone(), Bind::given(Some(value)))
+        .range(PERCENT)
+        .unit_kind(UnitKind::Percent)
+        .scrub_by_label()
+        .enabled(enabled)
+        .tooltip(tooltip)
 }
 
 /// The percent field's edits as values: a cleared field keeps `value`.

@@ -167,7 +167,10 @@ pub(super) enum MenuAt {
 /// The menu a context request or a click on the empty mask slot opened, kept until the next request.
 #[derive(Clone, Debug)]
 pub(super) enum OpenMenu<Id> {
-    Row { target: MenuTarget<Id>, at: MenuAt },
+    Row {
+        target: MenuTarget<Id>,
+        at: MenuAt,
+    },
     /// The eye's menu of `layer`; its colours go to `rows`, which share `current`. The layer's visibility is read
     /// from the tree while the menu shows, so a change while it is open names and records the visibility it has then.
     Eye {

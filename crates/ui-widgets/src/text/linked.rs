@@ -633,8 +633,12 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
                             let side = self.caption_side(Some(i), &captions[i]);
                             Part::Number(ui.labelled_in_column_after(("field", i), place(cell), lead, captions[i].clone(), side, field))
                         }
-                        (None, true) => Part::Slider(ui.child(("field", i), place(bare(cell)), self.slider(i, &group, &words, cx.format(), shown[i]))),
-                        (None, false) => Part::Number(ui.child(("field", i), place(bare(cell)), self.field(i, &group, &words, cx.format(), shown[i]))),
+                        (None, true) => {
+                            Part::Slider(ui.child(("field", i), place(bare(cell)), self.slider(i, &group, &words, cx.format(), shown[i])))
+                        }
+                        (None, false) => {
+                            Part::Number(ui.child(("field", i), place(bare(cell)), self.field(i, &group, &words, cx.format(), shown[i])))
+                        }
                     }
                 }
             })
