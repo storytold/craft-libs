@@ -286,6 +286,8 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     };
     let mut holes = Ranges::new();
     let mut spans = Vec::new();
+    // the NEF raw bytes the header probe decodes: no hole may cover them
+    let mut probed = Ranges::new();
     for ifd in tiff.all_ifds() {
         if let Some(raw) = nef_raw
             && std::ptr::eq(raw, ifd)
@@ -297,12 +299,19 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
             }
             let chunks = info.chunks(len);
             if chunks.len() > 1 {
+                // (the Nikon decoder reads its strips as one bit stream from the first strip's start, whatever
+                // rows a strip says it holds)
+                if info.compression == t::compression::NIKON {
+                    return HeaderPlan::Whole("a Nikon-compressed NEF in several strips");
+                }
                 // several strips: keep each strip holding a probed row whole (a strip's padding is its own,
                 // so an average row length says nothing about where the next strip's rows start)
-                for c in chunks.iter().filter(|c| u64::from(c.y) > NEF_PROBE_ROWS) {
+                for c in &chunks {
                     let end = c.offset.saturating_add(c.len).min(len);
-                    if c.offset < end {
+                    if u64::from(c.y) > NEF_PROBE_ROWS {
                         spans.push((c.offset, end));
+                    } else {
+                        probed.insert(c.offset, end);
                     }
                 }
                 continue;
@@ -313,6 +322,7 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
             for c in &chunks {
                 let end = c.offset.saturating_add(c.len).min(len);
                 let start = c.offset.saturating_add(keep);
+                probed.insert(c.offset, start.min(end));
                 if start < end {
                     spans.push((start, end));
                 }
@@ -341,6 +351,10 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
         }));
     }
     holes.extend(spans);
+    // (strips may share bytes: another strip's or image's hole over the probed rows would zero them)
+    if holes.spans().iter().any(|&(a, b)| probed.overlaps(a, b)) {
+        return HeaderPlan::Whole("NEF probe rows shared with skipped data");
+    }
     // A Panasonic RW2 keeps its raw data from `RawDataOffset` to the end, outside any TIFF image.
     if holes.is_empty()
         && bytes.starts_with(b"IIU\0")
