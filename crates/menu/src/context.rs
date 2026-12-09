@@ -326,7 +326,7 @@ fn command_row<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>)
     }
     // The row is disabled by the item, by the command it runs now (the alternate's while its modifiers are held) and by
     // the scope around it, as `MenuItem` decides.
-    row = tooltip(row, item, || item.enabled && Env::of(ui).enabled && commands::resolve(ui.ctx(), command).enabled);
+    row = tooltip(row, item, || item.enabled && Env::of(ui).enabled && command_enabled(ui, command));
     if let Some((aspect, face)) = &item.sample {
         row = row.sample(*aspect, face.clone());
     }
@@ -342,6 +342,13 @@ fn takes_no_letter(node: &Node) -> bool {
 /// The checked state the command itself reports.
 fn checked(ui: &Ui, command: &CommandRef) -> Option<bool> {
     commands::resolve(ui.ctx(), command.clone()).checked
+}
+
+/// Whether `command` is enabled for a row in `ui`, resolved against the command chain around the row as `MenuItem` resolves its
+/// bound command, so a row inside one panel instance reads that instance's state, not the focused one's. A scoped command
+/// with no instance in the chain is read as the window reads it, which is where a menu row reaches it.
+fn command_enabled(ui: &Ui, command: CommandRef) -> bool {
+    commands::resolver_in(ui)(command.clone()).unwrap_or_else(|| commands::resolve(ui.ctx(), command)).enabled
 }
 
 /// Whether no row of `nodes` can be chosen.
