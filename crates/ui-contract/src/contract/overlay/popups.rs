@@ -11,7 +11,7 @@ use crate::runtime::overlay::{self, CloseReason};
 use crate::runtime::pass_state;
 use craft_behavior::Intent;
 use craft_behavior::{EditEvent, Mixed};
-use egui::{Context, Id, IdMap};
+use egui::{Context, Id, IdMap, IdSet};
 
 /// An id and a name; `Copy`, never a snapshot of the open state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +75,9 @@ pub(crate) struct Popups {
     /// The opener that opened each layer with openers, by the layer's first opener: its id and trigger (two
     /// openers on one response differ by trigger) and how it fired.
     pub(super) opened_by: IdMap<(Id, Trigger, Opening)>,
+    /// The popups a pointer press or click on a toggling part opened, until a toggle opens or closes them otherwise or
+    /// their layer hides: an `Initial::FirstUnlessPointed` layer then leaves the focus where it was.
+    pointed: IdSet,
     /// The popups whose layer is a container running now (`OverlayUi::show_container`), innermost last.
     pub(super) layers: Vec<PopupLayer>,
     visits: Visits,
@@ -184,6 +187,28 @@ fn registered_by(ctx: &Context, owner: Id) -> Vec<Id> {
         popups.visits.add(registered.len());
         registered.to_vec()
     })
+}
+
+/// Notes how a toggle of `popup` in this pass went: `pointed` when a pointer press or click on the toggling part opened
+/// it; a toggle that closes it, or opens it by key or accessibility action, notes false.
+pub(super) fn note_pointed(ctx: &Context, popup: Id, pointed: bool) {
+    with_popups(ctx, |popups| {
+        if pointed {
+            popups.pointed.insert(popup);
+        } else {
+            popups.pointed.remove(&popup);
+        }
+    });
+}
+
+/// Whether a pointer press or click on a toggling part opened `popup`, the layer of the same id.
+pub(super) fn pointed(ctx: &Context, popup: Id) -> bool {
+    with_popups(ctx, |popups| popups.pointed.contains(&popup))
+}
+
+/// The layer `popup` hid: its next opening decides afresh how it was made.
+pub(super) fn forget_pointed(ctx: &Context, popup: Id) {
+    with_popups(ctx, |popups| popups.pointed.remove(&popup));
 }
 
 pub(super) fn queue(ctx: &Context, popup: Id, op: OpenOp) {

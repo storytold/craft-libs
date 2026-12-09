@@ -4,6 +4,7 @@ use super::dismissal::{dismissal, popup_dismissal};
 use super::opener::{Opening, Trigger};
 use super::place::{OverlayFit, Place};
 use super::placement::{anchor_rect, layer_covers_anchor, opened_overlay, placement};
+use super::popups;
 use super::props::{Outside, Overlay};
 use crate::runtime::access::{self};
 use crate::runtime::egui::areas::{self, LayerSpec};
@@ -63,6 +64,8 @@ pub(super) struct LayerMemory {
     family_closed: bool,
     /// The layer's focus scope has run in a pass that showed it: the scope takes its initial focus once per appearance.
     scope_entered: bool,
+    /// A pointer press or click on the part that toggles the layer opened it, as the pass it appeared in read.
+    pointed: bool,
 }
 
 pub(super) fn memory_slot(id: Id) -> Id {
@@ -79,7 +82,7 @@ fn recall(layer: &Layer<'_>, ctx: &Context) -> LayerMemory {
 /// the new pointer.
 fn recall_shown(layer: &Layer<'_>, ctx: &Context, appears: bool) -> LayerMemory {
     if appears {
-        return LayerMemory::default();
+        return LayerMemory { pointed: popups::pointed(ctx, layer.id), ..LayerMemory::default() };
     }
     let mut memory = recall(layer, ctx);
     let pointed = layer
@@ -100,6 +103,16 @@ fn remember(layer: &Layer<'_>, ctx: &Context, memory: LayerMemory) {
     stage.write_back();
 }
 
+/// The focus rules of a layer's scope for this appearance: `Initial::FirstUnlessPointed` keeps the focus where it is
+/// when a pointer on the layer's toggling part opened it (`pointed`), else takes the first stop.
+fn scope_focus(policy: FocusPolicy, pointed: bool) -> FocusPolicy {
+    match policy.initial {
+        focus::Initial::FirstUnlessPointed if pointed => policy.initial(focus::Initial::Keep),
+        focus::Initial::FirstUnlessPointed => policy.initial(focus::Initial::First),
+        _ => policy,
+    }
+}
+
 /// The layer `id` is hidden: it forgets what it remembered, so its next appearance starts fresh. Every host caller
 /// calls it when the layer's presence is hidden. A measuring run writes nothing; the real run forgets.
 pub(crate) fn forget_layer(ctx: &Context, id: Id, owner: Id) {
@@ -109,6 +122,7 @@ pub(crate) fn forget_layer(ctx: &Context, id: Id, owner: Id) {
     let mut stage = MemoryStage::open_owned(ctx, memory_slot(id), owner);
     let taken = stage.take::<LayerMemory>(memory_slot(id));
     stage.write_back();
+    popups::forget_pointed(ctx, id);
     if taken.is_some_and(|memory| !memory.family_closed) {
         overlay::close_descendants(ctx, id);
     }
@@ -244,7 +258,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         // not those of the scope it was opened in, so a trap around it leaves them out (a menu's companion bar).
         if real {
             let entering = !std::mem::replace(&mut memory.scope_entered, true);
-            focus::push_scope_from(ctx, layer.id, overlay.focus, None, opener, layer.exiting, Some(entering));
+            focus::push_scope_from(ctx, layer.id, scope_focus(overlay.focus, memory.pointed), None, opener, layer.exiting, Some(entering));
             if let Some(adopted) = adopted {
                 focus::nest_scope(ctx, layer.id, adopted);
             }
@@ -448,7 +462,7 @@ fn show_in_popup(
         // back when the popup closes (`windows::close_popup`).
         if real {
             let entering = !std::mem::replace(&mut memory.scope_entered, true);
-            focus::push_scope_from(&ctx, layer.id, overlay.focus, None, None, layer.exiting, Some(entering));
+            focus::push_scope_from(&ctx, layer.id, scope_focus(overlay.focus, memory.pointed), None, None, layer.exiting, Some(entering));
             if let Some(adopted) = adopted {
                 focus::nest_scope(&ctx, layer.id, adopted);
             }

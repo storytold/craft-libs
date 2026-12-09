@@ -12,6 +12,10 @@ pub enum Initial {
     Keep,
     /// The scope's first stop.
     First,
+    /// A layer's first stop, as `First`, unless a pointer press or click on the part that toggles it opened it: then
+    /// focus stays where it is, so the user works on where they pointed from with the layer beside it (a collapsed
+    /// column's flyout). The keyboard, an accessibility action and the app opening it move focus in.
+    FirstUnlessPointed,
     /// The scope's first editable text or number field (read-only text is passed over), else its default stop, else the
     /// first stop of its body, else nothing: a dialog's default. A footer's or a header's buttons are not taken by the
     /// last rule.
