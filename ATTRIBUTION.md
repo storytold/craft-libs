@@ -1,5 +1,29 @@
 # Attribution
 
+## Vendored bzip2 decoder
+
+`vendor/bzip2-rs` contains the production Rust modules and licence texts of
+crates.io `bzip2-rs` 0.1.2, by Paolo Barbolini, licensed MIT OR Apache-2.0.
+The source hashes, scope and local borrowed-slice adapter are recorded in
+`vendor/bzip2-rs/upstream-source.json` and `vendor/bzip2-rs/README.craft.md`.
+
+## Vendored bzip2 test inputs
+
+`vendor/bzip2-rs/tests/fixtures/` contains original deterministic text, periodic
+byte and repeated-byte streams, licensed MIT OR Apache-2.0. The directory README
+records the complete Python standard-library generation recipe; `receipt.json`
+records plaintext and compressed hashes. They replace references to upstream
+sample files that are not bundled. No upstream samples were copied or fetched.
+
+## Full-block bzip2 regression inputs
+
+`crates/zip/tests/fixtures/bzip2/full-block-{1,9}.bz2` are original synthetic
+byte streams, licensed MIT OR Apache-2.0 with this repository. The committed
+`generate_fixtures.py` creates deterministic xorshift bytes from seed `0x2721`
+and compresses them with Python's standard-library `bz2` at levels 1 and 9.
+`reference-receipt.json` records compressed and plaintext SHA-256 hashes.
+The input contains no documents, third-party assets or personal data.
+
 Third-party assets bundled in this repository (fonts, icons, images, test data), each with its
 author, source and license. Library code and original assets are under the repository license
 (MIT OR Apache-2.0, see [NOTICE](NOTICE)).
@@ -16,6 +40,7 @@ author, source and license. Library code and original assets are under the repos
 | `crates/font-store/index/indexes/google-fonts.json.gz` (unmodified) | craft-font-index contributors; generated from the METADATA.pb files of [google/fonts](https://github.com/google/fonts) at `45e3d5269e4a17d823f6d84470bc084dc5ae46f6` | [storytold/craft-font-index@995ef20](https://github.com/storytold/craft-font-index/tree/995ef2000a0159d70da245e22cfa0797a0756ae8) | Apache-2.0 |
 | `crates/font-store/index/indexes/noto.json.gz` (unmodified) | craft-font-index contributors; generated from [notofonts/notofonts.github.io](https://github.com/notofonts/notofonts.github.io) at `93fac8abebe6c7fed0c5b7d2456d8fa484fa146c` and [noto-cjk](https://github.com/notofonts/noto-cjk) releases | [storytold/craft-font-index@995ef20](https://github.com/storytold/craft-font-index/tree/995ef2000a0159d70da245e22cfa0797a0756ae8) | Apache-2.0 |
 | `crates/font-manager/tests/data/preview-vectors.json` (sample sentences) | Google Fonts `lang/` contributors; texts from the Universal Declaration of Human Rights via Eric Muller's UDHR in Unicode (translations' own terms not checked); the Iroha poem is public domain | [google/fonts `lang/`](https://github.com/google/fonts/tree/45e3d5269e4a17d823f6d84470bc084dc5ae46f6/lang) at `45e3d52` | Apache-2.0 |
+| `crates/font-manager/src/panel/samples.rs` (the Gujarati `gu` sample sentence) | craft-libs contributors; an original sentence written for this table and chosen by a native Gujarati speaker, not taken from another text | this repository | MIT OR Apache-2.0 |
 | `crates/cms/tests/data/FOGRA39.txt` (unmodified) | Fogra | [Fogra characterisation data](https://fogra.org/en/downloads/work-tools/characterisation-data), `FOGRA39_to_FOGRA60_v2.zip` | Fogra terms: free use and redistribution, unmodified, with Fogra identified as the source; "FOGRA39" identifies the reference data only and implies no certification, approval or endorsement by Fogra (full text in [NOTICE](NOTICE)) |
 | `crates/cms/data/FOGRA51.txt`, `crates/cms/data/FOGRA52.txt` (unmodified) | Fogra | [Fogra characterisation data](https://fogra.org/en/downloads/work-tools/characterisation-data), `F51-52.zip` | Fogra terms: free use and redistribution, unmodified, with Fogra identified as the source; "FOGRA51" and "FOGRA52" identify the reference data only and imply no certification, approval or endorsement by Fogra (full text in [NOTICE](NOTICE)) |
 | `vendor/linesweeper/tests/regression/`, `vendor/linesweeper/proptest-regressions/`, the `.snap` files under `vendor/linesweeper/src/` and the path data in `vendor/linesweeper/benches/painted_dreams.rs` (all unmodified; hashes in `vendor/linesweeper/SOURCE.json`) | As published in the package, whose manifest names Joe Neeman as author and records no other source | [linesweeper 0.5.0](https://crates.io/crates/linesweeper/0.5.0) | MIT OR Apache-2.0 (the package's `license` field) |

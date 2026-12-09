@@ -2,16 +2,19 @@
 //! well, which then shows that glyph and reports no colour; a host that names nothing keeps the colour it always
 //! showed. Either well still files its colour request when it is clicked: what the host makes of that answer is its own.
 //!
+//! #12061: the type bar's orientation toggle. The host says whether it has a text layer to convert, and a greyed
+//! toggle takes no click; a host that says nothing keeps the toggle it always had.
+//!
 //! The type bar's font style select keeps the wheel out once it has focus; the anti-aliasing select beside it still
 //! steps on the wheel with focus.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_behavior::{GESTURE_GAP, IconId};
+use craft_behavior::{EditEvent, GESTURE_GAP, IconId};
 use craft_text::ui::character::{CharacterChange, CharacterValues, ParagraphValues};
 use craft_text::ui::type_bar::{TypeBar, TypeBarChange};
-use craft_text::ui::type_options::TextAntiAlias;
+use craft_text::ui::type_options::{TextAntiAlias, TextOrientation};
 use craft_theme::Rgba;
 use craft_ui::contract::Role;
 use craft_ui::runtime::requests::ColorRequest;
@@ -60,7 +63,7 @@ const INK: Rgba = Rgba([51, 102, 153, 255]);
 
 /// The bar over `color`, naming `glyph` for its well when the host has no colour to show, collecting the colour
 /// requests that well files.
-fn bar(color: Option<Rgba>, glyph: Option<IconId>) -> (Fixture, Rc<RefCell<Vec<ColorRequest>>>) {
+fn well_bar(color: Option<Rgba>, glyph: Option<IconId>) -> (Fixture, Rc<RefCell<Vec<ColorRequest>>>) {
     let asked = Rc::new(RefCell::new(Vec::new()));
     let sink = asked.clone();
     let fixture = Fixture::new(move |ui| {
@@ -89,7 +92,7 @@ fn well(fixture: &mut Fixture) -> craft_ui::testing::Target {
 /// opens at that colour.
 #[trial]
 fn the_well_of_a_host_that_names_no_glyph_shows_the_colour() {
-    let (mut fixture, asked) = bar(Some(INK), None);
+    let (mut fixture, asked) = well_bar(Some(INK), None);
     let target = well(&mut fixture);
     assert_eq!(fixture.tree().role_of(target.node), Some(Role::COLOR_WELL), "the well is a colour well");
     let shown = fixture.tree().value_of(target.node).unwrap_or_default().to_string();
@@ -105,10 +108,10 @@ fn the_well_of_a_host_that_names_no_glyph_shows_the_colour() {
 /// not the shape of any drawing.
 #[trial]
 fn a_well_named_a_glyph_shows_no_colour() {
-    let (mut fixture, _) = bar(Some(INK), None);
+    let (mut fixture, _) = well_bar(Some(INK), None);
     let plain = well(&mut fixture);
     assert!(fixture.tree().value_of(plain.node).is_some(), "a well that names no glyph has a colour to read");
-    let (mut fixture, _) = bar(Some(INK), Some(IconId::new("text_cursor")));
+    let (mut fixture, _) = well_bar(Some(INK), Some(IconId::new("text_cursor")));
     let target = well(&mut fixture);
     assert_eq!(fixture.tree().value_of(target.node), None, "a placeholder well has no colour value");
     assert_eq!(fixture.tree().role_of(target.node), Some(Role::LIST_BOX_OPTION), "the framework's glyph cell, named as before");
@@ -119,7 +122,7 @@ fn a_well_named_a_glyph_shows_no_colour() {
 /// host decides what a pick does. Again the glyph is the borrowed stand-in, not a claim about the mark's shape.
 #[trial]
 fn a_well_named_a_glyph_still_files_its_request() {
-    let (mut fixture, asked) = bar(Some(INK), Some(IconId::new("text_cursor")));
+    let (mut fixture, asked) = well_bar(Some(INK), Some(IconId::new("text_cursor")));
     let target = well(&mut fixture);
     fixture.click(&target).idle(4);
     let asked = asked.borrow();
@@ -133,7 +136,7 @@ fn a_well_named_a_glyph_still_files_its_request() {
 #[trial]
 fn the_suites_own_placeholder_mark_reaches_the_well() {
     assert!(craft_ui::primitives::has_icon(&IconId::new("question_mark")), "the catalogue holds `question_mark`");
-    let (mut fixture, asked) = bar(Some(INK), Some(IconId::new("question_mark")));
+    let (mut fixture, asked) = well_bar(Some(INK), Some(IconId::new("question_mark")));
     let target = well(&mut fixture);
     assert_eq!(fixture.tree().value_of(target.node), None, "the well named with the suite's mark shows no colour value");
     fixture.click(&target).idle(4);
@@ -143,9 +146,79 @@ fn the_suites_own_placeholder_mark_reaches_the_well() {
 /// A mixed selection keeps its mixed well and its request when the host names no glyph, as before.
 #[trial]
 fn a_mixed_selection_without_a_named_glyph_keeps_the_mixed_well() {
-    let (mut fixture, asked) = bar(None, None);
+    let (mut fixture, asked) = well_bar(None, None);
     let target = well(&mut fixture);
     assert_eq!(fixture.tree().value_of(target.node), Some("Mixed"), "the mixed well reads Mixed as it did");
     fixture.click(&target).idle(4);
     assert_eq!(asked.borrow().len(), 1, "and its click still files its request");
+}
+
+/// The changes the edits carry, in order.
+fn changes(edits: &RefCell<Vec<EditEvent<TypeBarChange>>>) -> Vec<TypeBarChange> {
+    edits.borrow().iter().filter_map(|edit| edit.value().cloned()).collect()
+}
+
+/// The orientation changes of this pass.
+fn orientations(edits: &RefCell<Vec<EditEvent<TypeBarChange>>>) -> Vec<TypeBarChange> {
+    changes(edits).into_iter().filter(|change| matches!(change, TypeBarChange::Orientation(_))).collect()
+}
+
+/// A bar over empty values with a `target` orientation, saying whether it has a text target, collecting its edits.
+fn bar(target: TextOrientation, has_text_target: bool) -> (Fixture, Rc<RefCell<Vec<EditEvent<TypeBarChange>>>>) {
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let fixture = Fixture::new(move |ui| {
+        let (character, paragraph, families, styles) =
+            (CharacterValues::default(), ParagraphValues::default(), Vec::<String>::new(), Vec::<String>::new());
+        sink.borrow_mut().extend(bar_of(&character, &paragraph, &families, &styles, target, has_text_target).show(ui).edits);
+    });
+    (fixture, edits)
+}
+
+fn bar_of<'a>(
+    character: &'a CharacterValues,
+    paragraph: &'a ParagraphValues,
+    families: &'a [String],
+    styles: &'a [String],
+    target: TextOrientation,
+    has_text_target: bool,
+) -> TypeBar<'a> {
+    let bar = TypeBar::new(character, paragraph, families, styles).orientation(target);
+    if has_text_target { bar } else { bar.can_orient(false) }
+}
+
+/// The toggle's access node: the bar names it, so the greyed node is the greyed state a reader hears.
+fn toggle(fixture: &mut Fixture) -> craft_ui::testing::Target {
+    fixture.idle(4);
+    fixture.by_label("Toggle text orientation").expect("the bar shows the orientation toggle")
+}
+
+/// A host without a text layer greys the toggle, and its click changes nothing.
+#[trial]
+fn a_bar_without_a_text_target_greys_the_toggle_and_its_click_changes_nothing() {
+    let (mut fixture, edits) = bar(TextOrientation::Horizontal, false);
+    let target = toggle(&mut fixture);
+    assert!(fixture.tree().is_disabled_key(target.node), "the toggle is greyed when the host has no text target");
+    fixture.click(&target).idle(4);
+    assert!(orientations(&edits).is_empty(), "a click on the greyed toggle asks for no orientation: {:?}", changes(&edits));
+}
+
+/// A host that says nothing keeps the clickable toggle it always had, and its click still converts.
+#[trial]
+fn the_bar_of_a_host_that_says_nothing_keeps_the_toggle_clickable() {
+    let (mut fixture, edits) = bar(TextOrientation::Horizontal, true);
+    let target = toggle(&mut fixture);
+    assert!(!fixture.tree().is_disabled_key(target.node), "a host that says nothing keeps the toggle live");
+    fixture.click(&target).idle(4);
+    assert_eq!(orientations(&edits), vec![TypeBarChange::Orientation(TextOrientation::Vertical)], "its click asks for the other orientation");
+}
+
+/// The toggle of a vertical target is greyed by the same word and takes no click.
+#[trial]
+fn a_vertical_target_is_greyed_by_the_same_word() {
+    let (mut fixture, edits) = bar(TextOrientation::Vertical, false);
+    let target = toggle(&mut fixture);
+    assert!(fixture.tree().is_disabled_key(target.node), "the vertical bar is greyed by the same word");
+    fixture.click(&target).idle(4);
+    assert!(orientations(&edits).is_empty(), "the greyed vertical toggle asks for nothing: {:?}", changes(&edits));
 }
