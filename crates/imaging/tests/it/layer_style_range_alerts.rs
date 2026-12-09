@@ -27,7 +27,10 @@ fn rig() -> (Fixture, Rc<RefCell<DialogHost>>) {
 }
 
 fn commit(fixture: &mut Fixture, label: &str, text: &str) -> Target {
-    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(label))
+    let field = fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|node| fixture.tree().name_of(node.node) == Some(label))
         .unwrap_or_else(|| panic!("{label} field"));
     fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Tab, Modifiers::NONE).idle(4);
     field

@@ -438,7 +438,8 @@ impl StackDialog for HostedLayerStyle {
             draft.preview = preview;
         }
         *comparing = shown.comparing;
-        if range_alert.is_none() && stack.is_top(*id)
+        if range_alert.is_none()
+            && stack.is_top(*id)
             && let Some(field) = *alert_return
             && focus::request(ui.ctx(), FocusTarget::Id(field))
         {
