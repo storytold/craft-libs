@@ -157,6 +157,20 @@ fn the_strip_turns_horizontal_and_its_tiles_hide_names_and_marks() {
 }
 
 #[trial]
+fn in_the_grid_a_photo_the_filter_hides_takes_no_marks() {
+    let (host, mut fixture) = opened();
+    focus_canvas(&mut fixture);
+    set(&host, &mut fixture, "browse", json!({"grid": true, "filter": {"stars": 3}}));
+    assert_eq!(order(&host), json!([1]), "only the three-star photo shows; the shown one is hidden");
+    fixture.key(Key::Num5, Modifiers::NONE).idle(4);
+    assert_eq!(fields(&host)["photos"][0]["rating"], json!(0), "the hidden shown photo keeps its stars");
+    assert!(fixture.by_label("Star Rating").is_none(), "no star bar for a photo the grid hides");
+    let ctx = fixture.ctx().clone();
+    let refused = host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), "rating", json!(4));
+    assert!(refused.is_err(), "the automation field is refused too");
+}
+
+#[trial]
 fn order_and_filter_rules() {
     let items = three();
     let mut browse = RawBrowse { sort: RawSortBy::Rating, reverse: true, ..RawBrowse::default() };

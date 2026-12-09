@@ -384,8 +384,15 @@ impl RawDevelopWorkspace {
 
     /// The photos the ratings, labels and marks act on: the selected ones, the shown one first, so a toggle follows
     /// what the shown photo has.
+    ///
+    /// In the grid view only the photos the filter shows: a shown photo the filter hides is not in the grid, so the marks
+    /// leave it alone (the preview still shows it outside the grid view).
     fn targets(&self) -> Vec<usize> {
         let mut targets = self.selected();
+        if let Some(browse) = self.browse.as_ref().filter(|browse| browse.grid && self.filmstrip.len() > 1) {
+            let shown = browse.order(&self.filmstrip);
+            targets.retain(|index| shown.contains(index));
+        }
         if let Some(at) = targets.iter().position(|index| *index == self.current) {
             targets.swap(0, at);
         }
@@ -402,7 +409,7 @@ impl RawDevelopWorkspace {
     /// Runs `set` on each photo the marks act on, for the automation surface. Refused for a filter, which has no
     /// photos to mark.
     fn set_marks(&mut self, field: &str, set: impl Fn(&mut RawFilmItem)) -> Result<(), String> {
-        if self.target != RawTarget::OpenRaw || self.filmstrip.is_empty() {
+        if self.target != RawTarget::OpenRaw || self.targets().is_empty() {
             return Err(FieldRefusal::Inactive.message(field));
         }
         for i in self.targets() {
@@ -463,7 +470,7 @@ impl RawDevelopWorkspace {
     /// The state of the commands the menus show checked or greyed.
     fn command_states(&self) -> Vec<(RawDevelopCommands, CommandState)> {
         let browse = self.browse.clone().unwrap_or_default();
-        let marks = self.target == RawTarget::OpenRaw && !self.filmstrip.is_empty();
+        let marks = self.target == RawTarget::OpenRaw && !self.targets().is_empty();
         let shown = self.filmstrip.get(self.current);
         let strip = self.filmstrip.len() > 1;
         let checked = |on: bool| CommandState::new().checked(on);
@@ -1112,7 +1119,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         let mut body = Stack::new().fill();
                         if marks_on || (show_strip && !vertical) {
                             body = body.footer(|ui, _| {
-                                if marks_on && let Some(item) = items.get(current.get()) {
+                                if marks_on
+                                    && (!grid_on || order.contains(&current.get()))
+                                    && let Some(item) = items.get(current.get())
+                                {
                                     Row::new().fill_width().align(craft_ui::layout::RowAlign::Center).show(ui, |ui, _| {
                                         if let Some(mark) = grid::star_bar(ui, &words, item) {
                                             star_mark.set(Some(mark));
