@@ -53,7 +53,7 @@ License: MIT OR Apache-2.0.
 | `tonemap::Eetf` | The reference EETF from a mastering display to a target display, with the black lift, on PQ values or nits. When the target peak is below a third of the source range in PQ, where the Annex's knee would be negative, the knee is 0 and the spline starts with a slope of 3 × maxLum. When minLum is above 0.25, where the Annex's lift minLum × (1 − E2)⁴ would make the output fall near black and raise the peak above the target peak, the lift is minLum × (1 − E2 / r)ᵏ with r = max(T, min(1, 2 − 4 minLum)) and k = min(4, r / minLum), where T is the smaller of maxLum and 1. This equals the Annex's lift up to minLum 0.25, keeps the output rising, changes continuously with the target black, and from minLum 0.5 reaches 0 at the top of the output. A target black above the source peak reads as the source peak. Both rules are the crate's own. | Report ITU-R BT.2408-8, Annex 5 |
 | `tonemap::ToneMap` | The EETF applied to linear RGB by max(R, G, B) as a ratio, with 1.0 at the 203-nit reference white. | Report ITU-R BT.2408-8, Annex 5 (the maxRGB option) |
 | `hlg::hlg_system_gamma` | The HLG system gamma of a display, 1.2 · 1.111^log2(peak / 1000): 1.2 at the 1000 cd/m² reference display, ≈ 0.846 at the 100 cd/m² SDR display (`hlg::SDR_PEAK_NITS`). | Report ITU-R BT.2390 (the extended form of BT.2100's system gamma) |
-| `hlg::Ootf` | The HLG OOTF of a display, Fd = E · Ys^(γ−1) with Ys the BT.2020 luminance, from scene light (HLG 100% = 1) to display light relative to the display's peak. Light whose luminance is not above 0 is black. `weights` and `exponent` give a shader the same numbers. | Recommendation ITU-R BT.2100 (the HLG OOTF) |
+| `hlg::Ootf` | The HLG OOTF of a display, Fd = E · Ys^(γ−1) with Ys the BT.2020 luminance, from scene light (HLG 100% = 1) to display light relative to the display's peak, and its inverse `apply_inverse`, E = Fd · Yd^((1−γ)/γ) with Yd the BT.2020 luminance of Fd, from display light back to scene light with the same weights and gamma. The inverse clamps nothing, so light above the display's peak goes back to light above HLG 100%. Light whose luminance is not above 0 is black either way. `weights`, `exponent` and `inverse_exponent` give a shader the same numbers. | Recommendation ITU-R BT.2100 (the HLG OOTF) |
 | `hlg::hlg_to_sdr` | An HLG signal to SDR display light on BT.2020 primaries: `craft_color::hlg_inverse_oetf`, then the OOTF of the SDR display, which puts HLG 100% on SDR white with no further tone mapping. | Recommendation ITU-R BT.2100 |
 | `hlg::REFERENCES` | Eleven HLG signals (four greys, skin, foliage, denim, bark and the BT.2020 primaries) with the SDR light a double-precision model gives them, for apps' CPU and GPU tests. | Recommendation ITU-R BT.2100 |
 
@@ -73,8 +73,9 @@ License: MIT OR Apache-2.0.
 - Luminances are clamped to 0..10 000 nits. A target peak that is NaN or not above 0 gives an
   EETF and a `ToneMap` that pass values through.
 - `hlg_system_gamma` and `hlg::Ootf` read a display peak above 10 000 cd/m² as 10 000, and one
-  that is NaN or not above 0 as the 1000 cd/m² reference display. `Ootf::apply` reads a NaN
-  channel as 0 and an infinite one as the largest finite value, and its result is finite.
+  that is NaN or not above 0 as the 1000 cd/m² reference display. `Ootf::apply` and
+  `Ootf::apply_inverse` read a NaN channel as 0 and an infinite one as the largest finite value,
+  and their results are finite. `Ootf::inverse_exponent` is finite for any peak.
   `hlg_to_sdr` clamps the signal to 0..1, NaN to 0, so its result is finite and not below 0.
 
 ## Tests
@@ -86,4 +87,5 @@ illuminant A and D65 from CIE 15:2004 (temperature, Duv, CIE 1960 coordinates), 
 OkLab table, the OkLab value CSS Color Module Level 4 gives for `#7654CD`, the PQ levels of
 BT.2408, EETF values computed from the BT.2408 Annex 5 equations by a separate
 implementation, BT.2100's system gamma formula for 400 to 2000 cd/m², and the HLG reference
-values against a double-precision model of BT.2100's inverse OETF and OOTF.
+values against a double-precision model of BT.2100's inverse OETF and OOTF. The inverse OOTF is
+checked by undoing the OOTF both ways on displays from 100 to 10 000 cd/m².
