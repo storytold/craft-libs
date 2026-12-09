@@ -284,7 +284,7 @@ impl Strip<'_> {
                 // on top of the command.
                 false
             }
-            KeyEvent::PointerPress => {
+            KeyEvent::PointerPress | KeyEvent::PointerUse => {
                 alt.other_key = true;
                 true
             }
