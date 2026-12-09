@@ -37,8 +37,9 @@
 //! 3. **Breath is not voice.** A level threshold cannot tell a breath, a lip smack or a click
 //!    from a word, so an edge that borders a pause is checked for pitch: the normalised
 //!    autocorrelation of a 30 ms window over 60–400 Hz. This pass looks only at words longer than
-//!    60 ms, and only at an edge with at least 100 ms to the neighbouring word (or no neighbour);
-//!    edges in running speech are left to passes 1 and 2. From such an edge it looks up to 5 s
+//!    60 ms, and only at an edge with at least 100 ms to the neighbouring word (or no neighbour),
+//!    measured where that word's voice starts, so a first consonant kept ahead of the voice does
+//!    not close the pause; edges in running speech are left to passes 1 and 2. From such an edge it looks up to 5 s
 //!    into the word for a voiced frame, and an edge with none is left as it was. The two edges
 //!    follow different rules:
 //!    - **Tail.** After its last voiced frame a word keeps 80 ms of unvoiced sound whatever it
@@ -53,8 +54,9 @@
 //!      loudest frame at least 8 dB under the word's voiced peak, the loudest voiced frame in the
 //!      300 ms from the word's first one. Such a lead is a breath, and the word starts after the
 //!      last silent frame in the 250 ms before its voice instead (120 ms ahead of the voice when
-//!      the breath runs straight into it, which keeps an unvoiced first consonant), never so
-//!      late that the word is left shorter than 60 ms. A shorter lead, or one as loud as the
+//!      the breath runs straight into it, which keeps an unvoiced first consonant, or all of a
+//!      quiet one that hisses up to the voice), never so late that the word is left shorter than
+//!      60 ms. A shorter lead, or one as loud as the
 //!      word, is a consonant and stays.
 
 use crate::transcribe::{SAMPLE_RATE, TICKS_PER_SAMPLE, Word};
@@ -291,10 +293,14 @@ fn split_at_pauses(voiced: &[bool], sound: &[bool], pitch: &mut Pitch, words: &m
 }
 
 /// Pass 2 of the module docs: move word bounds inward past silent frames. A start stops at an
-/// unvoiced first consonant (`sound`).
-fn trim_edges(voiced: &[bool], sound: &[bool], words: &mut [Word], frame_ticks: i64) {
+/// unvoiced first consonant (`sound`). Returns the frame where each word's voice starts, its start
+/// before a first consonant was kept, which pass 3 measures pauses from.
+fn trim_edges(voiced: &[bool], sound: &[bool], words: &mut [Word], frame_ticks: i64) -> Vec<usize> {
+    let mut voice_starts = Vec::with_capacity(words.len());
     for w in words {
         let (a, b) = frames_of(w, frame_ticks, voiced.len());
+        // a word this pass leaves alone: its voice starts at its first voiced frame
+        voice_starts.push((a..b).find(|&f| voiced.get(f).copied().unwrap_or(false)).unwrap_or(a));
         if b <= a + MIN_WORD_FRAMES {
             continue;
         }
@@ -313,6 +319,9 @@ fn trim_edges(voiced: &[bool], sound: &[bool], words: &mut [Word], frame_ticks: 
         if voiced.get(s..e).is_none_or(|f| !f.iter().any(|&v| v)) {
             continue;
         }
+        if let Some(voice) = voice_starts.last_mut() {
+            *voice = s;
+        }
         if start > a {
             w.start = Tick((start as i64).saturating_mul(frame_ticks));
         }
@@ -320,6 +329,7 @@ fn trim_edges(voiced: &[bool], sound: &[bool], words: &mut [Word], frame_ticks: 
             w.end = Tick((e as i64).saturating_mul(frame_ticks)).max(w.start);
         }
     }
+    voice_starts
 }
 
 /// Tighten word bounds against the audio (see the module docs): pauses inside a word's span end
@@ -336,8 +346,8 @@ pub fn tighten_words(audio: &[f32], words: &mut [Word]) {
     let sound = onset_sound(audio, &voiced);
     let mut pitch = Pitch::new(audio, &voiced);
     split_at_pauses(&voiced, &sound, &mut pitch, words, frame_ticks);
-    trim_edges(&voiced, &sound, words, frame_ticks);
-    trim_unvoiced_edges(audio, &db, &voiced, &sound, &mut pitch, words, frame_ticks);
+    let voice_starts = trim_edges(&voiced, &sound, words, frame_ticks);
+    trim_unvoiced_edges(&db, &sound, &voice_starts, &mut pitch, words, frame_ticks);
 }
 
 /// Pitch per frame, computed on first use: only frames at word edges and around short dips are
@@ -430,7 +440,8 @@ fn periodicity(audio: &[f32], frame: usize) -> f32 {
 }
 
 /// Pass 3 of the module docs. Only words longer than [`MIN_WORD_FRAMES`] are looked at, and only
-/// at an edge with at least [`PAUSE_EDGE_FRAMES`] to the neighbouring word (or no neighbour). From
+/// at an edge with at least [`PAUSE_EDGE_FRAMES`] to the neighbouring word (or no neighbour), with
+/// starts taken from `voice_starts` (pass 2's, before a first consonant was kept). From
 /// such an edge the first (or last) voiced frame is searched for up to [`PITCH_SCAN`] frames into
 /// the word; an edge with none is left unchanged. The two edges follow different rules:
 ///
@@ -443,26 +454,33 @@ fn periodicity(audio: &[f32], frame: usize) -> f32 {
 /// - **Lead:** unvoiced sound before the first voiced frame is cut only when it is longer than
 ///   [`ONSET_FRAMES`] and its peak is at least [`BREATH_DB`] under the word's voiced peak over the
 ///   [`PEAK_WINDOW_FRAMES`] from that frame. The word then starts after the last silent frame in
-///   the [`SILENT_SEARCH_FRAMES`] before its voice, or [`ONSET_KEEP_FRAMES`] ahead of it when there
-///   is none, but never later than [`MIN_WORD_FRAMES`] before its (possibly trimmed) end. A
+///   the [`SILENT_SEARCH_FRAMES`] before its voice, or when there is none [`ONSET_KEEP_FRAMES`]
+///   ahead of it, or earlier at the start of a quiet consonant (`sound` under the level gate,
+///   hissing at least [`HISS`]) that runs up to the voice, but never later than
+///   [`MIN_WORD_FRAMES`] before its (possibly trimmed) end. A
 ///   shorter or louder lead is a consonant and stays.
-fn trim_unvoiced_edges(audio: &[f32], db: &[f32], loud: &[bool], sound: &[bool], pitch: &mut Pitch, words: &mut [Word], frame_ticks: i64) {
+fn trim_unvoiced_edges(db: &[f32], sound: &[bool], voice_starts: &[usize], pitch: &mut Pitch, words: &mut [Word], frame_ticks: i64) {
+    // the clip and its level gate, as pitch measures them
+    let (audio, loud) = (pitch.audio, pitch.loud);
     let tick = |frame: usize| Tick((frame as i64).saturating_mul(frame_ticks));
     let mut voiced_at = |f: usize| pitch.voiced(f);
     let level = |f: usize| db.get(f).copied().unwrap_or(f32::NEG_INFINITY);
     let n = words.len();
     for i in 0..n {
+        // starts are measured where the voice starts, so a first consonant kept ahead of it does
+        // not close a pause that pass 3 trimmed before consonants were kept
         let (prev_end, next_start) = (
             i.checked_sub(1).and_then(|p| words.get(p)).map(|w| frames_of(w, frame_ticks, loud.len()).1),
-            words.get(i + 1).map(|w| frames_of(w, frame_ticks, loud.len()).0),
+            words.get(i + 1).map(|w| voice_starts.get(i + 1).copied().unwrap_or(frames_of(w, frame_ticks, loud.len()).0)),
         );
         let Some(w) = words.get(i) else { return };
         let (a, b) = frames_of(w, frame_ticks, loud.len());
         if b <= a + MIN_WORD_FRAMES {
             continue;
         }
+        let voice_start = voice_starts.get(i).copied().unwrap_or(a).max(a);
         let pause_after = next_start.is_none_or(|s| s >= b + PAUSE_EDGE_FRAMES);
-        let pause_before = prev_end.is_none_or(|e| a >= e + PAUSE_EDGE_FRAMES);
+        let pause_before = prev_end.is_none_or(|e| voice_start >= e + PAUSE_EDGE_FRAMES);
         let mut new_end = b;
         if pause_after {
             // the last voiced frame, looking back from the end
@@ -522,7 +540,18 @@ fn trim_unvoiced_edges(audio: &[f32], db: &[f32], loud: &[bool], sound: &[bool],
                     let from = v.saturating_sub(SILENT_SEARCH_FRAMES).max(a);
                     let start = match (from..v).rev().find(|&f| !sound.get(f).copied().unwrap_or(true)) {
                         Some(silent) => silent + 1,
-                        None => v.saturating_sub(ONSET_KEEP_FRAMES),
+                        // no silence: keep at least ONSET_KEEP_FRAMES, and all of a quiet first
+                        // consonant that hisses up to the voice (a breath is darker, and loud
+                        // sound under the level gate's threshold is not a consonant)
+                        None => {
+                            let consonant =
+                                |f: usize| sound.get(f).copied().unwrap_or(false) && !loud.get(f).copied().unwrap_or(true) && hiss(audio, f) >= HISS;
+                            let mut c = v;
+                            while c > from && consonant(c - 1) {
+                                c -= 1;
+                            }
+                            c.min(v.saturating_sub(ONSET_KEEP_FRAMES))
+                        }
                     };
                     new_start = start.min(new_end.saturating_sub(MIN_WORD_FRAMES)).max(a);
                 }
@@ -1058,6 +1087,29 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_first_consonant_does_not_keep_the_previous_word_s_breath() {
+        // "yeah" 0.0–0.4 and a breath to 0.7, 50 ms of room tone, then "so": a 200 ms "s" under
+        // the level threshold and the vowel 0.95–1.3. The alignment starts "so" in the room tone.
+        // "so" starts at its "s", 50 ms after the breath, but the pause before it is measured
+        // from its voice, so "yeah" still loses its breath, as it does with no "s"; and the whole
+        // "s" stays with "so", though no silence separates it from the voice.
+        let run = |consonant: bool| {
+            let mut a = room(1.6, &[(0.0, 0.4), (0.95, 1.3)]);
+            add_breath(&mut a, 0.4, 0.7, -40.0);
+            if consonant {
+                add_noise(&mut a, 0.75, 0.95, -52.0);
+            }
+            let mut w = vec![word("yeah", 0.0, 0.72), word("so", 0.72, 1.3)];
+            tighten_words(&a, &mut w);
+            bounds(&w)
+        };
+        let (with, without) = (run(true), run(false));
+        assert!(without[0].1 < 0.6, "the breath is trimmed without the \"s\": {without:?}");
+        assert_eq!(with[0].1, without[0].1, "the \"s\" moved the end of \"yeah\"");
+        assert!((0.74..=0.76).contains(&with[1].0), "\"so\" starts at {}: its \"s\" starts at 0.75", with[1].0);
+    }
+
+    #[test]
     fn a_quiet_breath_before_a_word_is_still_trimmed() {
         // the same as a quiet first consonant, but dark (a breath): it is not the word
         let mut a = room(1.2, &[(0.42, 0.9)]);
@@ -1084,7 +1136,7 @@ mod tests {
     #[test]
     fn fricative_onsets_start_within_20_ms() {
         let mut errors = Vec::new();
-        for (len, db) in [(0.06, -50.0), (0.09, -53.0), (0.12, -52.0), (0.15, -55.0), (0.1, -48.0)] {
+        for (len, db) in [(0.06, -50.0), (0.09, -53.0), (0.12, -52.0), (0.15, -55.0), (0.1, -48.0), (0.2, -52.0), (0.24, -54.0)] {
             let onset = 0.4;
             let mut a = room(1.2, &[(onset + len, 1.0)]);
             add_noise(&mut a, onset, onset + len, db);
