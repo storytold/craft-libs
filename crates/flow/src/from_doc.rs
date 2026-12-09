@@ -285,6 +285,7 @@ fn props_kind(doc: &Document, props: &ParaProps, blank: bool) -> (Kind, Option<L
             level: n.level.min(8),
             start: lv.start,
             list: n.num,
+            num: n.num,
             label: Some(super::types::Label::of_level(lv.format, &lv.text).placed(lv.indent, lv.hanging, lv.align)),
         })
     });
@@ -498,6 +499,9 @@ fn numbered_by_outline(doc: &Document, p: &Paragraph, li: &ListInfo) -> bool {
 /// numbers instead, in its first six levels.
 fn flow_list(doc: &Document, kind: Kind, list: Option<ListInfo>, p: &Paragraph, opts: FlowOpts) -> Option<ListInfo> {
     let mut li = list?;
+    if !opts.numbering {
+        li.num = 0;
+    }
     if !opts.lists {
         (li.list, li.label) = (0, None);
     } else if matches!(kind, Kind::Heading(_)) && li.level < 6 && (p.props.numbering.is_none() || numbered_by_outline(doc, p, &li)) {
@@ -720,6 +724,11 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         out.fmt_change = p.props.fmt_change.as_deref().map(|c| {
             let blank = out.inlines.is_empty();
             let (kind, mut list) = props_kind(doc, &c.old, blank);
+            if let Some(li) = &mut list
+                && !opts.numbering
+            {
+                li.num = 0;
+            }
             if !opts.lists
                 && let Some(li) = &mut list
             {
