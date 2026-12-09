@@ -1279,13 +1279,30 @@ fn a_narrowed_memoized_block_is_visible_when_only_its_new_line_is_in_view() {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CenteringContent {
+    Block,
+    Multiline,
+    Mixed,
+}
+
 fn scrolled_gridless_centering(
     frames: &mut Frames,
-    (wrap, multiline, warm, height): (bool, bool, bool, f32),
+    (wrap, content, warm, height): (bool, CenteringContent, bool, f32),
     events: Vec<egui::Event>,
 ) -> (Option<Rect>, Rect, Rect) {
-    fn contents(multiline: &mut bool, ui: &mut Ui) -> Rect {
-        if *multiline { Text::new("Upper line\nLower line").show(ui).rect } else { Block::new(Vec2::new(100.0, 20.0)).show(ui).rect }
+    fn contents(content: &mut CenteringContent, ui: &mut Ui) -> Rect {
+        if *content == CenteringContent::Block {
+            return Block::new(Vec2::new(100.0, 20.0)).show(ui).rect;
+        }
+        let multiline = Stack::new()
+            .show(ui, |ui, _| {
+                Text::new("Upper line").show(ui);
+                Text::new("Lower line").show(ui);
+            })
+            .output
+            .rect;
+        if *content == CenteringContent::Mixed { Block::new(Vec2::new(100.0, 20.0)).show(ui).rect } else { multiline }
     }
 
     let mut seen = (None, Rect::NOTHING, Rect::NOTHING);
@@ -1295,7 +1312,7 @@ fn scrolled_gridless_centering(
                 seen.2 = cx.rect;
                 Row::new().wrap(wrap).fill_width().show(ui, |ui, _| {
                     Block::new(Vec2::new(300.0, 20.0)).show(ui);
-                    let view = MemoView::new("child that can move to a wrapping line", multiline, contents);
+                    let view = MemoView::new("child that can move to a wrapping line", content, contents);
                     seen.0 = if warm { view.shown_out_of_view().show(ui) } else { view.show(ui) };
                     seen.1 = Block::new(Vec2::new(100.0, height)).show(ui).rect;
                 });
@@ -1309,36 +1326,57 @@ fn scrolled_gridless_centering(
 #[trial]
 fn a_naturally_measured_memoized_child_centers_into_view_on_its_first_wrapped_line() {
     let mut frames = Frames::new();
-    let short = (false, false, true, 20.0);
+    let short = (false, CenteringContent::Block, true, 20.0);
     for _ in 0..4 {
         scrolled_gridless_centering(&mut frames, short, vec![]);
     }
     let view = scrolled_gridless_centering(&mut frames, short, vec![]).2;
     scrolled_gridless_centering(&mut frames, short, vec![pointer::moved(view.center())]);
-    scrolled_gridless_centering(&mut frames, (false, false, false, 20.0), vec![pointer::wheel(-200.0)]);
+    scrolled_gridless_centering(&mut frames, (false, CenteringContent::Block, false, 20.0), vec![pointer::wheel(-200.0)]);
     for _ in 0..3 {
-        scrolled_gridless_centering(&mut frames, (false, false, false, 20.0), vec![]);
+        scrolled_gridless_centering(&mut frames, (false, CenteringContent::Block, false, 20.0), vec![]);
     }
-    let (child, row, view) = scrolled_gridless_centering(&mut frames, (true, false, false, 400.0), vec![]);
+    let (child, row, view) = scrolled_gridless_centering(&mut frames, (true, CenteringContent::Block, false, 400.0), vec![]);
     assert!(row.top() < view.top() && view.contains(row.center()), "{row:?} in {view:?}");
     let child = child.expect("the previously natural child appears on its first centered line");
     assert!(child.intersects(view) && (child.center().y - row.center().y).abs() <= SLACK, "{child:?} and {row:?}");
 }
 
 #[trial]
-fn a_top_aligned_memoized_multiline_child_stays_culled_when_only_the_lines_middle_is_visible() {
+fn a_mixed_memoized_view_runs_when_its_centered_control_reaches_the_viewport() {
     let mut frames = Frames::new();
-    let short = (true, true, true, 72.0);
+    let short = (true, CenteringContent::Mixed, true, 72.0);
     for _ in 0..4 {
         scrolled_gridless_centering(&mut frames, short, vec![]);
     }
     let view = scrolled_gridless_centering(&mut frames, short, vec![]).2;
     scrolled_gridless_centering(&mut frames, short, vec![pointer::moved(view.center())]);
-    scrolled_gridless_centering(&mut frames, (true, true, false, 72.0), vec![pointer::wheel(-200.0)]);
+    let culled = (true, CenteringContent::Mixed, false, 72.0);
+    scrolled_gridless_centering(&mut frames, culled, vec![pointer::wheel(-200.0)]);
     for _ in 0..3 {
-        scrolled_gridless_centering(&mut frames, (true, true, false, 72.0), vec![]);
+        scrolled_gridless_centering(&mut frames, culled, vec![]);
     }
-    let (child, row, view) = scrolled_gridless_centering(&mut frames, (true, true, false, 400.0), vec![]);
+    let tall = (true, CenteringContent::Mixed, false, 400.0);
+    let (control, row, view) = scrolled_gridless_centering(&mut frames, tall, vec![]);
+    assert!(row.top() + 56.0 < view.top() && view.contains(row.center()), "{row:?} in {view:?}");
+    let control = control.expect("the centered control is visible");
+    assert!(control.intersects(view) && (control.center().y - row.center().y).abs() <= SLACK, "{control:?} and {row:?}");
+}
+
+#[trial]
+fn a_top_aligned_memoized_multiline_child_stays_culled_when_only_the_lines_middle_is_visible() {
+    let mut frames = Frames::new();
+    let short = (true, CenteringContent::Multiline, true, 72.0);
+    for _ in 0..4 {
+        scrolled_gridless_centering(&mut frames, short, vec![]);
+    }
+    let view = scrolled_gridless_centering(&mut frames, short, vec![]).2;
+    scrolled_gridless_centering(&mut frames, short, vec![pointer::moved(view.center())]);
+    scrolled_gridless_centering(&mut frames, (true, CenteringContent::Multiline, false, 72.0), vec![pointer::wheel(-200.0)]);
+    for _ in 0..3 {
+        scrolled_gridless_centering(&mut frames, (true, CenteringContent::Multiline, false, 72.0), vec![]);
+    }
+    let (child, row, view) = scrolled_gridless_centering(&mut frames, (true, CenteringContent::Multiline, false, 400.0), vec![]);
     assert!(row.top() + 60.0 < view.top() && view.contains(row.center()), "{row:?} in {view:?}");
     assert!(child.is_none(), "multiline content stays above the visible portion: {child:?}");
 }
