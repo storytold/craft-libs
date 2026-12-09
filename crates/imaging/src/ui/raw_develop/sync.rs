@@ -123,9 +123,10 @@ pub(super) fn all_fields() -> Fields {
     SettingsGroup::ALL.into_iter().flat_map(|group| group_fields(group).iter().copied()).collect()
 }
 
-/// The fields of the groups whose settings differ from the defaults in `source`.
-fn modified_fields(source: &RawDevelopSettings) -> Fields {
-    let (Ok(now), Ok(default)) = (serde_json::to_value(source), serde_json::to_value(RawDevelopSettings::default())) else { return Fields::new() };
+/// The fields of the groups whose settings in `source` differ from `defaults`, the raw's own defaults (those Reset to
+/// Default gives it).
+fn modified_fields(source: &RawDevelopSettings, defaults: &RawDevelopSettings) -> Fields {
+    let (Ok(now), Ok(default)) = (serde_json::to_value(source), serde_json::to_value(defaults)) else { return Fields::new() };
     SettingsGroup::ALL
         .into_iter()
         .filter(|group| group_fields(*group).iter().any(|field| now.get(field) != default.get(field)))
@@ -178,6 +179,9 @@ pub(super) fn group_names(fields: &Fields) -> Vec<Value> {
         .collect()
 }
 
+/// The shown raw's settings and its defaults, which the Modified subset compares.
+pub(super) type Shown<'a> = (&'a RawDevelopSettings, &'a RawDevelopSettings);
+
 /// What the Subset list picks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Subset {
@@ -192,12 +196,12 @@ enum Subset {
 }
 
 impl Subset {
-    /// The fields the entry picks; `None` for Custom Subset, which picks nothing itself.
-    fn fields(self, source: &RawDevelopSettings) -> Option<Fields> {
+    /// The fields the entry picks for `source` and its defaults; `None` for Custom Subset, which picks nothing itself.
+    fn fields(self, (source, defaults): Shown<'_>) -> Option<Fields> {
         match self {
             // Every row with settings starts checked, so Default is All until RAW Develop has a group that starts off.
             Subset::All | Subset::Default => Some(all_fields()),
-            Subset::Modified => Some(modified_fields(source)),
+            Subset::Modified => Some(modified_fields(source, defaults)),
             Subset::None => Some(Fields::new()),
             Subset::Row(at) => ROWS.get(at).map(|row| row.fields().collect()),
             Subset::Custom => None,
@@ -205,10 +209,10 @@ impl Subset {
     }
 
     /// The entry `chosen` matches, in the list's order; Custom Subset when none does.
-    fn of(chosen: &Fields, source: &RawDevelopSettings) -> Subset {
+    fn of(chosen: &Fields, shown: Shown<'_>) -> Subset {
         // None before Modified, so a pick of nothing on an unedited raw reads as None.
         let mut named = [Subset::All, Subset::None, Subset::Modified].into_iter().chain((0..ROWS.len()).map(Subset::Row));
-        named.find(|subset| subset.fields(source).as_ref() == Some(chosen)).unwrap_or(Subset::Custom)
+        named.find(|subset| subset.fields(shown).as_ref() == Some(chosen)).unwrap_or(Subset::Custom)
     }
 }
 
@@ -244,15 +248,9 @@ pub(super) enum Picked {
     Cancel,
 }
 
-/// Shows the window over `picking`; `source` is the shown raw's settings, which Modified reads. `None` while it stays
-/// open.
-pub(super) fn show_picker(
-    ui: &mut Ui,
-    picking: &mut Picking,
-    source: &RawDevelopSettings,
-    words: &RawDevelopWords,
-    common: &CommonWords,
-) -> Option<Picked> {
+/// Shows the window over `picking`; `source` is the shown raw's settings and defaults, which Modified compares. `None`
+/// while it stays open.
+pub(super) fn show_picker(ui: &mut Ui, picking: &mut Picking, source: Shown<'_>, words: &RawDevelopWords, common: &CommonWords) -> Option<Picked> {
     let sync = picking.purpose == Purpose::Sync;
     let (title, accept) = if sync { (words.sync_title.clone(), common.ok.clone()) } else { (words.copy_title.clone(), words.copy.clone()) };
     let mut buttons = vec![

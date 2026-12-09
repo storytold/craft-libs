@@ -77,6 +77,25 @@ const PREVIOUS_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.previous")
 /// The run slot of the copied settings, so a copy made while one raw is open pastes onto the next.
 const CLIPBOARD_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.clipboard");
 
+/// What a settings command gives the raws it acts on: the changes, and the raws whose new settings would fail their
+/// checks (left alone).
+#[derive(Default)]
+struct Plan {
+    changes: Vec<(usize, RawDevelopSettings)>,
+    refused: Vec<usize>,
+}
+
+/// Refuses an automation request whose plan would give a raw settings that fail their checks, so it is never answered
+/// as done for raws it left alone.
+fn refuse_invalid(field: &str, plan: &Plan) -> Result<(), String> {
+    match plan.refused.first() {
+        Some(index) => {
+            Err(format!("{field}: the settings are not valid for the raw at place {index} of the filmstrip (a curve needs two or more points)"))
+        }
+        None => Ok(()),
+    }
+}
+
 /// What Copy Edit Settings copied: the shown raw's settings and the fields of the groups copied.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Copied {
@@ -370,7 +389,13 @@ pub struct RawDevelopWorkspace {
 
 impl RawDevelopWorkspace {
     /// A workspace over `open`.
-    pub fn new(open: RawDevelopOpen) -> Self {
+    pub fn new(mut open: RawDevelopOpen) -> Self {
+        // A shown raw's tile without settings opened with the workspace's: Reset to Open gives those back.
+        if let Some(tile) = open.filmstrip.get_mut(open.current)
+            && tile.settings.is_none()
+        {
+            tile.settings = Some(open.settings.clone());
+        }
         let items: Arc<Vec<Option<RawDevelopSettings>>> = Arc::new(open.filmstrip.iter().map(|item| item.settings.clone()).collect());
         Self {
             subject: open.subject,
@@ -616,7 +641,7 @@ impl RawDevelopWorkspace {
 
     /// Takes in one edit event of the panel or the scope strip: records it and moves the settings to what it says. A
     /// finished edit changes the other selected raws too, in the same history step.
-    fn take_edit(&mut self, event: EditEvent<RawDevelopSettings>, alt: bool) -> Vec<RawDevelopEvent> {
+    fn take_edit(&mut self, event: EditEvent<RawDevelopSettings>, alt: bool, name: &Arc<str>) -> Vec<RawDevelopEvent> {
         let mut items = Vec::new();
         match &event {
             EditEvent::Begin { id, label, doc_key, .. } => {
@@ -637,7 +662,13 @@ impl RawDevelopWorkspace {
                 let was = Develop { settings: before.same().cloned().unwrap_or_else(|| self.settings.clone()), items: self.items.clone() };
                 items = self.sync(&was.settings, after);
                 self.settings = after.clone();
-                self.history.record(&EditEvent::commit(*id, Mixed::Same(was), self.develop()));
+                // A settings command, or a step, that ran during the gesture closed it: the commit is its own step then,
+                // so what it changed on the other raws can be undone.
+                if self.history.is_open() {
+                    self.history.record(&EditEvent::commit(*id, Mixed::Same(was), self.develop()));
+                } else {
+                    self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), name.clone(), None));
+                }
                 self.diagnostic = None;
             }
             EditEvent::Cancel { id, reason, before, .. } => {
@@ -801,6 +832,68 @@ fn merge_changes(old: &serde_json::Value, new: &serde_json::Value, target: &mut 
             }
         }
         _ => *target = new.clone(),
+    }
+}
+
+/// What a batch of automation fields can change, kept so a refused batch puts it back.
+struct Checkpoint {
+    settings: RawDevelopSettings,
+    items: Arc<Vec<Option<RawDevelopSettings>>>,
+    history: EditHistory<Develop>,
+    selected: Selection<usize>,
+    demosaic: Option<Demosaic>,
+    demosaics: Vec<Option<Demosaic>>,
+    before: bool,
+    view: FullWindowView,
+    scope: Option<ScopePanelState>,
+    copied: Option<Copied>,
+    picking: Option<sync::Picking>,
+    queued: usize,
+    requested: Option<RawFinish>,
+}
+
+impl Checkpoint {
+    fn of(w: &RawDevelopWorkspace) -> Self {
+        Checkpoint {
+            settings: w.settings.clone(),
+            items: w.items.clone(),
+            history: w.history.clone(),
+            selected: w.selected.clone(),
+            demosaic: w.demosaic,
+            demosaics: w.filmstrip.iter().map(|item| item.demosaic).collect(),
+            before: w.before,
+            view: w.view,
+            scope: w.scope.clone(),
+            copied: w.copied.clone(),
+            picking: w.picking.clone(),
+            queued: w.queued.len(),
+            requested: w.requested,
+        }
+    }
+
+    fn restore(self, w: &mut RawDevelopWorkspace, ctx: &Context) {
+        w.settings = self.settings;
+        w.items = self.items;
+        w.history = self.history;
+        w.selected = self.selected;
+        w.demosaic = self.demosaic;
+        for (item, demosaic) in w.filmstrip.iter_mut().zip(self.demosaics) {
+            item.demosaic = demosaic;
+        }
+        w.before = self.before;
+        w.view = self.view;
+        if w.scope != self.scope {
+            w.scope = self.scope;
+            w.save_scope(ctx);
+        }
+        if w.copied != self.copied {
+            set_run_value(ctx, &CLIPBOARD_KEY, self.copied.clone());
+            w.copied = self.copied;
+        }
+        w.picking = self.picking;
+        w.queued.truncate(self.queued);
+        w.requested = self.requested;
+        w.diagnostic = None;
     }
 }
 
@@ -1111,8 +1204,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
 
                 // The Synchronize or Copy Edit Settings window, over the workspace.
                 let source_settings = w.settings.clone();
+                let source_defaults = w.default_of(w.current);
                 if let Some(picking) = w.picking.as_mut() {
-                    match sync::show_picker(ui, picking, &source_settings, &words, &common) {
+                    match sync::show_picker(ui, picking, (&source_settings, &source_defaults), &words, &common) {
                         Some(sync::Picked::Accept(fields)) => {
                             actions.borrow_mut().push(Action::Picked(picking.purpose, fields));
                             w.picking = None;
@@ -1130,7 +1224,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         }
         for action in actions.into_inner() {
             match action {
-                Action::Edit(event) => events.extend(self.take_edit(*event, alt)),
+                Action::Edit(event) => events.extend(self.take_edit(*event, alt, &Arc::from(words.name.as_str()))),
                 Action::Demosaic(demosaic) => events.extend(self.set_demosaic(demosaic)),
                 Action::Auto => self.run_auto(source, Arc::from(words.auto.as_str())),
                 Action::Show(index) => events.push(RawDevelopEvent::Show(index)),
@@ -1293,6 +1387,20 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         }
     }
 
+    fn set_json_fields(&mut self, ctx: &Context, source: &Self::Source, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        // An edit with several raws selected, a settings command and a step change more than their own field, so a
+        // refused batch puts the whole state back rather than replaying the fields (which would sync old values onto
+        // the selection).
+        let checkpoint = Checkpoint::of(self);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                checkpoint.restore(self, ctx);
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn confirm(&mut self, ctx: &Context, source: &Self::Source) -> Option<Self::Result> {
         let _ = (ctx, source);
         self.settings.validate_changes(&self.stored).ok()?;
@@ -1353,36 +1461,38 @@ impl RawDevelopWorkspace {
         }
     }
 
+    /// What `next` gives each of `targets`: the raws it changes, and those it would give settings that fail their checks
+    /// against the raw's own (a copied one-point curve), which it leaves alone.
+    fn plan_for(&self, targets: Vec<usize>, next: impl Fn(usize, &RawDevelopSettings) -> Option<RawDevelopSettings>) -> Plan {
+        let mut plan = Plan::default();
+        for index in targets {
+            let now = self.settings_of(index);
+            let Some(next) = next(index, &now).filter(|next| *next != now) else { continue };
+            if next.validate_changes(&now).is_ok() {
+                plan.changes.push((index, next));
+            } else {
+                plan.refused.push(index);
+            }
+        }
+        plan
+    }
+
     /// What `command` (Reset to Open, Reset to Default, Apply Previous Settings or Paste Edit Settings) gives each
-    /// selected raw it changes.
-    fn planned(&self, command: RawDevelopCommands) -> Vec<(usize, RawDevelopSettings)> {
-        let next = |index: usize, now: &RawDevelopSettings| match command {
+    /// selected raw.
+    fn planned(&self, command: RawDevelopCommands) -> Plan {
+        self.plan_for(self.targets(), |index, now| match command {
             RawDevelopCommands::ResetToOpen => Some(self.opened_of(index)),
             RawDevelopCommands::ResetToDefault => Some(self.default_of(index)),
             RawDevelopCommands::ApplyPrevious => self.previous.clone(),
             RawDevelopCommands::PasteSettings => self.copied.as_ref().map(|copied| sync::copy_fields(&copied.settings, now, &copied.fields)),
             _ => None,
-        };
-        self.targets()
-            .into_iter()
-            .filter_map(|index| {
-                let now = self.settings_of(index);
-                next(index, &now).filter(|next| *next != now).map(|next| (index, next))
-            })
-            .collect()
+        })
     }
 
-    /// What Synchronize gives each other selected raw it changes: the shown raw's `fields`.
-    fn sync_plan(&self, fields: &sync::Fields) -> Vec<(usize, RawDevelopSettings)> {
-        self.targets()
-            .into_iter()
-            .filter(|index| *index != self.current)
-            .filter_map(|index| {
-                let now = self.settings_of(index);
-                let next = sync::copy_fields(&self.settings, &now, fields);
-                (next != now).then_some((index, next))
-            })
-            .collect()
+    /// What Synchronize gives each other selected raw: the shown raw's `fields`.
+    fn sync_plan(&self, fields: &sync::Fields) -> Plan {
+        let others = self.targets().into_iter().filter(|index| *index != self.current).collect();
+        self.plan_for(others, |_, now| Some(sync::copy_fields(&self.settings, now, fields)))
     }
 
     /// Gives each raw of `changes` its settings as one history step named `name`, and reports each. Nothing changes,
@@ -1416,10 +1526,11 @@ impl RawDevelopWorkspace {
     fn settings_enabled(&self, command: RawDevelopCommands) -> bool {
         match command {
             RawDevelopCommands::SyncSettings => self.targets().len() > 1,
-            RawDevelopCommands::PasteSettings => self.copied.is_some(),
-            RawDevelopCommands::ResetToOpen | RawDevelopCommands::ResetToDefault | RawDevelopCommands::ApplyPrevious => {
-                !self.planned(command).is_empty()
-            }
+            // 7: Paste with a copy that changes no selected raw has nothing to do either.
+            RawDevelopCommands::PasteSettings
+            | RawDevelopCommands::ResetToOpen
+            | RawDevelopCommands::ResetToDefault
+            | RawDevelopCommands::ApplyPrevious => !self.planned(command).changes.is_empty(),
             _ => true,
         }
     }
@@ -1456,16 +1567,16 @@ impl RawDevelopWorkspace {
             RawDevelopCommands::PasteSettings => &words.paste_settings,
             _ => return,
         };
-        let changes = self.planned(command);
-        self.apply_changes(changes, Arc::from(name.as_str()));
+        let plan = self.planned(command);
+        self.apply_changes(plan.changes, Arc::from(name.as_str()));
     }
 
     /// Acts on the Synchronize or Copy Edit Settings window's OK or Copy.
     fn take_picked(&mut self, ctx: &Context, purpose: sync::Purpose, fields: sync::Fields, words: &RawDevelopWords) {
         match purpose {
             sync::Purpose::Sync => {
-                let changes = self.sync_plan(&fields);
-                self.apply_changes(changes, Arc::from(words.sync_title.as_str()));
+                let plan = self.sync_plan(&fields);
+                self.apply_changes(plan.changes, Arc::from(words.sync_title.as_str()));
             }
             sync::Purpose::Copy => self.copy(ctx, fields, words),
         }
@@ -1486,6 +1597,7 @@ impl RawDevelopWorkspace {
                 if self.targets().len() < 2 {
                     return Err(format!("{field} needs two or more selected raws"));
                 }
+                refuse_invalid(field, &self.sync_plan(&fields))?;
                 self.take_picked(ctx, sync::Purpose::Sync, fields, &words);
             }
             _ => {
@@ -1497,7 +1609,10 @@ impl RawDevelopWorkspace {
                         return Err(format!("{field}: no raw has been opened yet, so there are no previous settings"));
                     }
                     RawDevelopCommands::PasteSettings if self.copied.is_none() => return Err(format!("{field}: no settings have been copied")),
-                    _ => self.run_settings(ctx, command, &words),
+                    _ => {
+                        refuse_invalid(field, &self.planned(command))?;
+                        self.run_settings(ctx, command, &words);
+                    }
                 }
             }
         }

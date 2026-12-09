@@ -52,6 +52,25 @@ pub trait FullWindowWorkspace: Send + 'static {
         Err(FieldRefusal::NoFields.message(field))
     }
 
+    /// Sets every field of `fields` or none. The default sets each in turn and, on the first refusal, sets the fields
+    /// [`json_fields`](FullWindowWorkspace::json_fields) reported before back, as `StackDialog::set_json_fields` does. A
+    /// workspace whose fields change more than themselves (an edit that reaches other items, a step in its history)
+    /// overrides it to put its whole state back.
+    fn set_json_fields(&mut self, ctx: &Context, source: &Self::Source, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let snapshot = self.json_fields(source);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                if let Some(serde_json::Value::Object(before)) = &snapshot {
+                    for (name, old) in before {
+                        let _ = self.set_json_field(ctx, source, name, old.clone());
+                    }
+                }
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     /// Answers OK for the automation surface; `None` when the workspace has no answer to give.
     fn confirm(&mut self, ctx: &Context, source: &Self::Source) -> Option<Self::Result> {
         let _ = (ctx, source);
@@ -348,6 +367,10 @@ impl<W: FullWindowWorkspace> StackDialog for HostedWorkspace<W> {
 
     fn set_json_field(&mut self, ctx: &Context, field: &str, value: serde_json::Value) -> Result<(), String> {
         self.workspace.set_json_field(ctx, &*self.source, field, value)
+    }
+
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        self.workspace.set_json_fields(ctx, &*self.source, fields)
     }
 
     #[cfg(feature = "testing")]
