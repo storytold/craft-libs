@@ -1079,7 +1079,8 @@ mod tests {
         let blue = [0.1f32, 0.2, 0.8];
         let kept = points.apply(blue);
         assert!(kept.iter().zip(blue).all(|(a, b)| (a - b).abs() < 1e-3), "blue stays: {kept:?}");
-        let still = CameraRaw { point_colors: vec![craft_develop_model::PointColor { hue_shift: 0.0, ..sample }], ..CameraRaw::default() };
+        let still =
+            CameraRaw { point_colors: vec![craft_develop_model::PointColor { hue_shift: 0.0, lum_shift: 0.0, ..sample }], ..CameraRaw::default() };
         assert!(PointColors::new(&still, enc).is_empty() && still.is_identity());
         assert!(!p.is_identity());
         let mut px = vec![[red[0], red[1], red[2], 1.0]];
