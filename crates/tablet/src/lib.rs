@@ -12,6 +12,9 @@
 //!   the app's window supplies pressure, tilt, rotation, an airbrush's finger wheel, the eraser end and the pen's
 //!   buttons, polled once per frame.
 //!
+//! - **Browsers** (`web`, feature `web`): a pen's pressure from the page's `PointerEvent.pressure`, which eframe's
+//!   egui events leave out.
+//!
 //! - **egui apps** (`egui::Tablet`, feature `egui`): one call starts the reader that fits the window, and each frame
 //!   gets the pen's pressure (`egui::pen_force`), the pen's moves and presses on native Wayland, and a sample callback.
 //!
@@ -54,6 +57,7 @@ mod w3c;
 pub mod wayland;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 mod wayland_reader;
+pub mod web;
 pub mod windows_ink;
 #[cfg(all(windows, feature = "wintab"))]
 pub mod wintab;
