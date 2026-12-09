@@ -567,3 +567,146 @@ fn over_type_the_group_hides_split_greys_grid_and_lists_custom_greyed() {
     assert!(named("Arc").iter().any(|key| !tree.is_disabled_key(*key)), "a preset stays enabled");
     assert!(named("None").is_empty(), "None is not offered over type");
 }
+
+/// The bend handle over a bend that starts at 50: the handle sits 1.2 units above (190, 80) per unit of Bend, the
+/// way a horizontal arch's lifts, and `rule` (when given) turns the dragged handle's place into a bend.
+struct BendHarness {
+    fixture: Fixture,
+    bend: Rc<RefCell<f64>>,
+    view: Rc<Cell<Option<CanvasView>>>,
+    seen: Rc<RefCell<Vec<Seen>>>,
+}
+
+const BEND_BASE: Point = Point::new(190.0, 80.0);
+const BEND_PER_UNIT: DocVec = DocVec::new(0.0, -1.2);
+
+fn bend_handle_at(bend: f64) -> Point {
+    BEND_BASE + BEND_PER_UNIT * bend
+}
+
+fn bend_harness(rule: Option<fn(f64, Point) -> f64>) -> BendHarness {
+    let bend = Rc::new(RefCell::new(50.0));
+    let view = Rc::new(Cell::new(None));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let shown = (Rc::clone(&bend), Rc::clone(&view), Rc::clone(&seen));
+    let mut fixture = Fixture::new(move |ui| {
+        let (bend, view, seen) = &shown;
+        let room = ui.available_rect_before_wrap();
+        let shown_view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+        view.set(Some(shown_view));
+        let canvas = Canvas::new("Document").view(shown_view).show(ui, |ui, body| {
+            let mut held = bend.borrow_mut();
+            let at = bend_handle_at(*held);
+            let handle = craft_imaging::ui::warp::WarpBend::new("Bend", Bind::bound(&mut *held), at, BEND_PER_UNIT);
+            match rule {
+                Some(rule) => handle.rule(rule).show_at(ui, body.rect),
+                None => handle.show_at(ui, body.rect),
+            }
+        });
+        if let Some(output) = canvas.inner {
+            seen.borrow_mut().extend(output.bend.events.iter().map(|event| match event {
+                EditEvent::Begin { .. } => Seen::Begin,
+                EditEvent::Update { .. } => Seen::Update,
+                EditEvent::Commit { .. } => Seen::Commit,
+                EditEvent::Cancel { .. } => Seen::Cancel,
+                _ => Seen::Set,
+            }));
+        }
+    });
+    fixture.settle();
+    BendHarness { fixture, bend, view, seen }
+}
+
+impl BendHarness {
+    fn handle(&self) -> Pos2 {
+        self.view.get().expect("drawn").to_screen(bend_handle_at(self.bend()))
+    }
+
+    fn bend(&self) -> f64 {
+        *self.bend.borrow()
+    }
+
+    fn count(&self, phase: Seen) -> usize {
+        self.seen.borrow().iter().filter(|seen| **seen == phase).count()
+    }
+}
+
+#[trial]
+fn the_bend_handle_follows_the_pointer_along_its_axis() {
+    // Up 12 at 1.2 units per unit of Bend: 10 more, as one gesture.
+    let mut h = bend_harness(None);
+    let from = h.handle();
+    drag_frames(&mut h.fixture, from, from + shift(0.0, -12.0));
+    assert!((h.bend() - 60.0).abs() < 1e-6, "dragged up, Bend grows by the drag over the unit: {}", h.bend());
+    assert_eq!(h.seen.borrow().first(), Some(&Seen::Begin));
+    assert_eq!(h.count(Seen::Commit), 1, "one drag commits once");
+    // Across the axis it does not move; far along it Bend stops at 100.
+    let from = h.handle();
+    drag_frames(&mut h.fixture, from, from + shift(30.0, 0.0));
+    assert!((h.bend() - 60.0).abs() < 1e-6, "a drag across the axis keeps Bend: {}", h.bend());
+    let from = h.handle();
+    drag_frames(&mut h.fixture, from, from + shift(0.0, -200.0));
+    assert_eq!(h.bend(), 100.0, "Bend stays within 100");
+
+    // A host rule gets the dragged handle's place: here Bend is its depth below the base, so 15 down from 50 units up
+    // gives -45.
+    let mut h = bend_harness(Some(|_, at: Point| at.y - BEND_BASE.y));
+    let from = h.handle();
+    drag_frames(&mut h.fixture, from, from + shift(0.0, 15.0));
+    assert!((h.bend() + 45.0).abs() < 1e-6, "the rule's bend for the dragged place: {}", h.bend());
+
+    // Escape puts the bend back.
+    let mut h = bend_harness(None);
+    let from = h.handle();
+    h.fixture.frame(vec![pointer::moved(from)]);
+    h.fixture.frame(vec![pointer::press(from)]);
+    h.fixture.frame(vec![pointer::moved(from + shift(0.0, -9.0))]);
+    h.fixture.frame(vec![pointer::moved(from + shift(0.0, -18.0))]);
+    assert!(h.bend() > 50.0, "the drag moved Bend: {}", h.bend());
+    h.fixture.key(egui::Key::Escape, Modifiers::NONE);
+    h.fixture.frame(vec![pointer::release(from + shift(0.0, -18.0))]);
+    h.fixture.frame(Vec::new());
+    assert_eq!(h.bend(), 50.0, "Escape");
+    assert_eq!(h.count(Seen::Cancel), 1);
+
+    // A rule with no answer for a place keeps the bend the drag reached: here none above the document's top edge.
+    let mut h = bend_harness(Some(|_, at: Point| if at.y < 0.0 { f64::NAN } else { (BEND_BASE.y - at.y) / 1.2 }));
+    let from = h.handle();
+    h.fixture.frame(vec![pointer::moved(from)]);
+    h.fixture.frame(vec![pointer::press(from)]);
+    h.fixture.frame(vec![pointer::moved(from + shift(0.0, -6.0))]);
+    h.fixture.frame(vec![pointer::moved(from + shift(0.0, -12.0))]);
+    assert!((h.bend() - 60.0).abs() < 1e-6, "the drag reached 60: {}", h.bend());
+    h.fixture.frame(vec![pointer::moved(from + shift(0.0, -40.0))]);
+    h.fixture.frame(vec![pointer::release(from + shift(0.0, -40.0))]);
+    h.fixture.frame(Vec::new());
+    assert!((h.bend() - 60.0).abs() < 1e-6, "no answer keeps 60, not the press's 50: {}", h.bend());
+
+    // An arrow during a drag changes nothing, and Escape still puts back the bend from before the drag.
+    let mut h = bend_harness(None);
+    let from = h.handle();
+    h.fixture.frame(vec![pointer::moved(from)]);
+    h.fixture.frame(vec![pointer::press(from)]);
+    h.fixture.frame(vec![pointer::moved(from + shift(0.0, -6.0))]);
+    h.fixture.frame(vec![pointer::moved(from + shift(0.0, -12.0))]);
+    h.fixture.key(egui::Key::ArrowUp, Modifiers::SHIFT);
+    assert!((h.bend() - 60.0).abs() < 1e-6, "an arrow mid-drag does not move Bend: {}", h.bend());
+    h.fixture.key(egui::Key::Escape, Modifiers::NONE);
+    h.fixture.frame(vec![pointer::release(from + shift(0.0, -12.0))]);
+    h.fixture.frame(Vec::new());
+    assert_eq!(h.bend(), 50.0, "Escape after the arrow");
+    assert_eq!(h.count(Seen::Set), 0, "no Set during the drag");
+
+    // With the handle focused, the arrow along the axis steps Bend by 1, Shift 10, each a Set; across it, nothing.
+    let mut h = bend_harness(None);
+    let at = h.handle();
+    h.fixture.click_at(at);
+    assert_eq!(h.bend(), 50.0, "a click changes nothing");
+    h.fixture.key(egui::Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(h.bend(), 51.0, "an arrow along the axis");
+    h.fixture.key(egui::Key::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(h.bend(), 41.0, "Shift and the arrow back");
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(h.bend(), 41.0, "an arrow across the axis");
+    assert_eq!(h.count(Seen::Set), 2);
+}
