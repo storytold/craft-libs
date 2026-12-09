@@ -1561,6 +1561,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 GroupParts { titles, hosted, states }
             })
         };
+        // A flyout's Float button floats the shown panel where the flyout is, as far as the panel may float.
+        let floats_out = scene.permissions(shown).movable && scene.permissions(shown).floatable;
         // The group with `members[at]` shown: as it shows, or as it is measured.
         let make = |at: usize, minimized: bool| {
             let panels = &panels;
@@ -1578,6 +1580,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .command_states(states.clone());
             if look.in_window {
                 group = group.in_window();
+            }
+            if look.flyout && floats_out {
+                group = group.float_button();
             }
             let spec = scene.spec(&members[at]);
             if minimized {
@@ -1775,6 +1780,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             });
         }
         self.report.actions.extend(torn);
+        // The Float button of a flyout's group: the shown panel floats at the flyout's rect, and the flyout closes.
+        if output.float && floats_out {
+            self.report.actions.push(Action::float(shown.clone(), rect));
+            let label = Arc::from(body.words::<DockWords>().float_panel.as_str());
+            self.report.flyout.push(EditEvent::set(Mixed::Same(Some(shown.clone())), None, label, None));
+        }
         None
     }
 

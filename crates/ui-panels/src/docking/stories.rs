@@ -184,6 +184,14 @@ fn a_group_in_a_window(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     DockGroup::new(LAYERS, Titles::from_content(panels.clone()), panels[0].key).in_window().show(ui, |_, _| ()).output.into()
 }
 
+/// A group in an iconic column's flyout: its header shows the Float button, which floats the shown panel where the
+/// flyout is.
+#[story(DockGroup<'static, usize>, covers = [Default])]
+fn a_group_in_a_flyout(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let panels = titles(&[LAYERS, CHANNELS]);
+    DockGroup::new(LAYERS, Titles::from_content(panels.clone()), panels[0].key).float_button().show(ui, |_, _| ()).output.into()
+}
+
 /// A group whose panel has a footer of actions pinned under its body, which stays in view while the body scrolls.
 #[story(DockGroup<'static, usize>, covers = [Default])]
 fn a_group_with_a_footer(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {

@@ -243,6 +243,8 @@ fn host_items_key(body: Id) -> Id {
 
 /// The panel menu button at the header's end edge.
 pub(super) const MENU: PartKey = PartKey::new("panel_menu");
+/// The Float button of a group in a flyout, before the panel menu button: [`float_button`](DockGroup::float_button).
+const FLOAT: PartKey = PartKey::new("float");
 /// Where the group menu hangs while a context request on a tab holds it open: the request's point.
 const MENU_AT: &str = "menu_at";
 /// The point of a context request on a tab in the last pass, which opens the group menu.
@@ -311,6 +313,9 @@ pub struct DockGroupOutput {
     /// The collapse arrow, or a double click on the band or the strip's empty room, asked to minimize or expand the
     /// group.
     pub toggle_minimized: bool,
+    /// The Float button ([`float_button`](DockGroup::float_button)) was pressed this pass: the host floats the shown
+    /// panel where the group is.
+    pub float: bool,
     /// A tab was dragged out of the dock's windows.
     pub torn_off: Option<TornOff<PanelKey>>,
     /// A drag started on the group this pass: of the whole group on its band or its strip's empty room, or of a tab.
@@ -357,6 +362,7 @@ struct Reported {
     item: Option<GroupItem>,
     commands: Vec<DockCommands>,
     toggle_minimized: bool,
+    float: bool,
     torn_off: Option<TornOff<PanelKey>>,
     drag_started: bool,
     /// A drag started on the strip's empty room, which `finish` starts as a drag of the group.
@@ -426,6 +432,10 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The panel menu button's icon: `more` unless the dock gives another (`DockConfig::panel_menu_icon`).
     #[prop]
     panel_menu_icon: IconId,
+    /// The header shows a Float button before the panel menu button, which reports [`DockGroupOutput::float`]: the
+    /// group shows in an iconic column's flyout, and the button floats its shown panel where the flyout is.
+    #[prop(flag)]
+    float_button: bool,
     /// The state of each panel command for the shown panel, published in the group's scope every pass.
     #[prop]
     command_states: Vec<(DockCommands, CommandState)>,
@@ -471,6 +481,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             menu: None,
             panel_menu_shown: true,
             panel_menu_icon: IconId::new("more"),
+            float_button: false,
             command_states: Vec::new(),
             extra: None,
             footer: None,
@@ -545,6 +556,21 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         if self.shows_menu_button() { cx.tokens.space.gap.item + cx.face(self.menu_face(cx.words::<DockWords>().panel_menu.clone())).x } else { 0.0 }
     }
 
+    /// The Float button's face.
+    fn float_face(name: Label) -> IconButton<'static> {
+        IconButton::new(IconId::new("float")).size(ControlSize::Sm).label(name)
+    }
+
+    /// The room the Float button takes past the drag band, with the gap before it; none when it does not show.
+    fn float_room(&self, cx: &MeasureCx<'_, Self>) -> f32 {
+        if self.float_button { cx.tokens.space.gap.item + cx.face(Self::float_face(cx.words::<DockWords>().float_panel.clone())).x } else { 0.0 }
+    }
+
+    /// The room the header's buttons take past the drag band.
+    fn buttons_room(&self, cx: &MeasureCx<'_, Self>) -> f32 {
+        self.menu_room(cx) + self.float_room(cx)
+    }
+
     /// The least room the strip takes to show the shown tab's first letters: the tab as the strip builds it (icon,
     /// count, mark and close button) with only those letters of its title, and beside other tabs the overflow
     /// button, which is as wide as the tab is high.
@@ -589,31 +615,42 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         Sense::SURFACE
     }
 
-    /// The band the group is dragged by and the panel menu button, at the end of the header: the band first. The
-    /// button sits at the strip's top, level with the tab labels' caps, as the "…" of the old tab strips did; beside
-    /// [`PanelTabLook::Pill`], [`PanelTabLook::PillCaption`] and [`PanelTabLook::Block`] tabs, in the strip's middle.
+    /// The band the group is dragged by, the Float button and the panel menu button, at the end of the header: the band
+    /// first, the panel menu button last. The buttons sit at the strip's top, level with the tab labels' caps, as the
+    /// "…" of the old tab strips did; beside [`PanelTabLook::Pill`], [`PanelTabLook::PillCaption`] and
+    /// [`PanelTabLook::Block`] tabs, in the strip's middle.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(slot) = cx.header_slot(HeaderEdge::End) else { return };
         let words = cx.words::<DockWords>();
         let flow = craft_behavior::Flow::new(slot, cx.flow.is_rtl());
-        // The band takes what the slot leaves past the panel menu button, which a narrowed header takes from the band.
-        let width = (slot.width() - self.menu_room(cx)).clamp(0.0, grip_width(cx.tokens));
+        let gap = cx.tokens.space.gap.item;
+        let (menu_room, float_room) = (self.menu_room(cx), self.float_room(cx));
+        // The band takes what the slot leaves past the buttons, which a narrowed header takes from the band.
+        let width = (slot.width() - menu_room - float_room).clamp(0.0, grip_width(cx.tokens));
         let (band, rest) = flow.take_start(width);
         let sense = if self.movable { Sense::CLICK | Sense::DRAG | Sense::FOCUS } else { Sense::CLICK | Sense::FOCUS };
         let _ = cx.header_part(HeaderEdge::End, GRIP, band).sense(sense).focusable();
+        // An icon button is square: its side is its room past the gap before it, at most the slot's height.
+        let plain = self.tab_look == PanelTabLook::Plain;
+        let square = |end: Rect| {
+            let height = end.width().min(slot.height());
+            let top = if plain { slot.top() } else { slot.center().y - height / 2.0 };
+            Rect::from_min_size(egui::Pos2::new(end.left(), top), Vec2::new(end.width(), height))
+        };
+        // The panel menu button takes the end; the Float button the room before it.
+        let (menu, rest) = rest.take_end((menu_room - gap).max(0.0));
         if self.shows_menu_button() {
-            // An icon button is square: its side is the slot's room past the band and the gap.
-            let side = (slot.width() - width - cx.tokens.space.gap.item).max(0.0);
-            let end = rest.take_end(side).0;
-            let height = side.min(slot.height());
-            let top = if self.tab_look == PanelTabLook::Plain { slot.top() } else { slot.center().y - height / 2.0 };
-            let button = Rect::from_min_size(egui::Pos2::new(end.left(), top), Vec2::new(end.width(), height));
             let _ = cx
-                .header_part(HeaderEdge::End, MENU, button)
+                .header_part(HeaderEdge::End, MENU, square(menu))
                 .sense(Sense::CLICK | Sense::FOCUS)
                 .focusable()
                 .toggles("panel_menu")
                 .tooltip(words.panel_menu.clone());
+        }
+        let rest = if self.shows_menu_button() { rest.take_end(gap).1 } else { rest };
+        if self.float_button {
+            let float = rest.take_end((float_room - gap).max(0.0)).0;
+            let _ = cx.header_part(HeaderEdge::End, FLOAT, square(float)).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(words.float_panel.clone());
         }
     }
 
@@ -630,6 +667,9 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         }
         if cx.part_if_declared(MENU).is_some() {
             access.node(MENU, Role::BUTTON).name = Name::Text(words.panel_menu.as_str().to_owned());
+        }
+        if cx.part_if_declared(FLOAT).is_some() {
+            access.node(FLOAT, Role::BUTTON).name = Name::Text(words.float_panel.as_str().to_owned());
         }
     }
 
@@ -659,9 +699,12 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         }
     }
 
-    /// The panel menu button, over the header's band, and the group's frame, over the tabs and the body so the strip's
-    /// tabs meet it.
+    /// The Float and panel menu buttons, over the header's band, and the group's frame, over the tabs and the body so
+    /// the strip's tabs meet it.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if cx.part_if_declared(FLOAT).is_some() {
+            ui.face(FLOAT, Self::float_face(cx.words::<DockWords>().float_panel.clone()));
+        }
         if cx.part_if_declared(MENU).is_some() {
             ui.face(MENU, self.menu_face(cx.words::<DockWords>().panel_menu.clone()));
         }
@@ -683,6 +726,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         if self.take_focus && self.titled && cx.part_if_declared(GRIP).is_some() {
             focus::request(&cx.core.ctx, FocusTarget::Part(cx.core.id, GRIP.into()));
         }
+        self.reported.float |= cx.part_activated(FLOAT).is_some();
         if let Some(grip) = cx.part_if_declared(GRIP).map(|grip| grip.press) {
             self.reported.toggle_minimized |= grip.double_pressed();
             if self.movable && matches!(grip.phase, PressPhase::DragStart { .. }) {
@@ -726,6 +770,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             item,
             commands,
             toggle_minimized,
+            float,
             torn_off,
             drag_started,
             tabs,
@@ -742,6 +787,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             item,
             commands,
             toggle_minimized,
+            float,
             torn_off,
             drag_started,
             tabs,
@@ -758,12 +804,12 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         Some(self.open.reborrow())
     }
 
-    /// The drag band, then the panel menu button when it shows, at the header's end edge. In a header too narrow for
-    /// them, the host's items and the shown tab's least room, the band narrows to an icon's room, so the shown tab stays
-    /// visible. The host's items count with the width the header last handed forward for them; before it has, they
-    /// count as none.
+    /// The drag band, then the Float and panel menu buttons when they show, at the header's end edge. In a header too
+    /// narrow for them, the host's items and the shown tab's least room, the band narrows to an icon's room, so the
+    /// shown tab stays visible. The host's items count with the width the header last handed forward for them; before
+    /// it has, they count as none.
     fn header_parts(&self, cx: &MeasureCx<'_, Self>) -> HeaderParts {
-        let button = self.menu_room(cx);
+        let button = self.buttons_room(cx);
         let parts = HeaderParts::NONE.end(grip_width(cx.tokens) + button);
         if self.titled {
             return parts;

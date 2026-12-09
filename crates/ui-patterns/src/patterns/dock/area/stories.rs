@@ -171,6 +171,19 @@ fn rail_with_fixed_controls(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     DockArea::new("Rail dock", workspace_at.bind(&mut *workspace), &*SPECS, &mut demo, config).rail_footer(LAYERS).show(ui).into()
 }
 
+/// A column collapsed to icons beside the canvas: an icon opens its panel's flyout, whose header's Float button floats
+/// the panel in a window where the flyout was and closes the flyout.
+#[story(DockArea<'static, usize>, covers = [Default], drive = Drive::Never)]
+fn a_flyout_that_floats_its_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (workspace, workspace_at) = data.value_at("flyout float workspace", {
+        let icons = Column::new(vec![Group::new(vec![SWATCHES], 0), Group::new(vec![NAVIGATOR], 0)]).with_iconic(true).with_width(SIDE);
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.8), Node::tabs(vec![CANVAS], 0), Node::dock(DockEdge::End, vec![icons]));
+        Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))
+    });
+    let mut demo = Demo { canvas_view: false, host_rows: false };
+    DockArea::new("Flyout dock", workspace_at.bind(&mut *workspace), &*SPECS, &mut demo, DockConfig::default()).show(ui).into()
+}
+
 /// VectorCraft 0.24's dock frame: only the stepped tool column is a card (`ColumnCards::Stepped`); the docks stand flush
 /// against the canvas, the column of icons framed as the panel column is (`DockConfig::flush_docks`); the panel tabs and
 /// the column bars in the block look (`PanelTabLook::Block`).
