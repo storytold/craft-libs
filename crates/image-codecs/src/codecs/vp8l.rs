@@ -118,7 +118,7 @@ fn encode_tuned(data: &[u8], channels: usize, w: u32, h: u32, tuning: Tuning) ->
     bw.put(1, 1);
     bw.put(TRANSFORM_SUBTRACT_GREEN, 2);
     write_predicted(&mut bw, Pixels::Color { data, channels }, wu, hu, tuning)?;
-    Ok(bw.finish())
+    bw.finish()
 }
 
 /// An `ALPH` chunk's lossless bitstream for a `w × h` alpha plane: the VP8L image stream
@@ -130,7 +130,7 @@ pub(crate) fn encode_alpha(alpha: &[u8], w: u32, h: u32) -> Result<Vec<u8>, Code
     }
     let mut bw = BitWriter::new();
     write_predicted(&mut bw, Pixels::Alpha(alpha), wu, hu, Tuning::default())?;
-    Ok(bw.finish())
+    bw.finish()
 }
 
 /// The predictor transform (with its sub-image of per-tile predictors), the end of the

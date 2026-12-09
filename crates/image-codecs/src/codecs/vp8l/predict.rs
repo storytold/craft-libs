@@ -37,24 +37,30 @@ pub(super) fn residuals(src: Pixels<'_>, w: usize, h: usize, forced: Option<u8>)
     let mut px = alloc_zeroed::<u32>(w * h)?;
     let tiles_x = w.div_ceil(TILE);
     let bands = par_chunks_map(&mut px, w * TILE, |i, out| band(src, w, i * TILE, out, forced));
-    let modes = bands.into_iter().flatten().map(|m| u32::from(m) << 8).collect();
+    let mut modes = alloc_zeroed(h.div_ceil(TILE) * tiles_x)?;
+    for (out, band) in modes.chunks_exact_mut(tiles_x).zip(bands) {
+        for (out, mode) in out.iter_mut().zip(band?) {
+            *out = u32::from(mode) << 8;
+        }
+    }
     Ok(Residuals { px, modes, tiles_x })
 }
 
 /// One band of tile rows starting at row `y0`, written to `out`; returns the band's modes.
-fn band(src: Pixels<'_>, w: usize, y0: usize, out: &mut [u32], forced: Option<u8>) -> Vec<u8> {
+fn band(src: Pixels<'_>, w: usize, y0: usize, out: &mut [u32], forced: Option<u8>) -> Result<Vec<u8>, CodecError> {
     let y1 = y0 + out.len() / w;
     let first = y0.saturating_sub(1);
-    let mut rows = vec![0u8; (y1 - first) * w * 4];
+    let mut rows = alloc_zeroed((y1 - first) * w * 4)?;
     for (y, row) in (first..y1).zip(rows.chunks_exact_mut(w * 4)) {
         src.argb_row(y, w, row);
     }
     let band = Band { rows: &rows, w, first };
-    let modes = match forced {
-        Some(m) => vec![m; w.div_ceil(TILE)],
-        None => band.choose(y0, y1),
-    };
-    let mut pred = vec![0u8; w * 4];
+    let mut modes = alloc_zeroed(w.div_ceil(TILE))?;
+    let mut pred = alloc_zeroed(w * 4)?;
+    match forced {
+        Some(mode) => modes.fill(mode),
+        None => band.choose(y0, y1, &mut pred, &mut modes)?,
+    }
     for (y, out_row) in (y0..y1).zip(out.chunks_exact_mut(w)) {
         band.predict_row(y, &modes, &mut pred);
         // The residuals as one byte loop over the row (in place of the prediction), then stored
@@ -66,7 +72,7 @@ fn band(src: Pixels<'_>, w: usize, y0: usize, out: &mut [u32], forced: Option<u8
             *o = u32::from_le_bytes(r);
         }
     }
-    modes
+    Ok(modes)
 }
 
 /// The converted rows `first..` of a band.
@@ -96,22 +102,23 @@ impl Band<'_> {
 
     /// The predictor per tile with the smallest sum of absolute residuals over sampled rows of
     /// the band.
-    fn choose(&self, y0: usize, y1: usize) -> Vec<u8> {
+    fn choose(&self, y0: usize, y1: usize, pred: &mut [u8], modes: &mut [u8]) -> Result<(), CodecError> {
         const N: usize = CANDIDATES.len();
-        let tiles = self.w.div_ceil(TILE);
-        let mut cost = vec![0u64; tiles * N];
-        let mut pred = vec![0u8; self.w * 4];
+        let mut cost = alloc_zeroed::<u64>(modes.len() * N)?;
         for y in CHOOSE_ROWS.iter().map(|&r| y0 + r).filter(|&y| y >= 1 && y < y1) {
             let (cur, up) = (self.cur(y), self.up(y));
             for (j, &mode) in CANDIDATES.iter().enumerate() {
                 predict(mode, cur, up, 1, self.w, &mut pred[4..]);
-                for tx in 0..tiles {
+                for tx in 0..modes.len() {
                     let (x0, x1) = self.span(tx);
                     cost[tx * N + j] += sad(&cur[x0 * 4..x1 * 4], &pred[x0 * 4..x1 * 4]);
                 }
             }
         }
-        cost.as_chunks::<N>().0.iter().map(|c| (0..N).min_by_key(|&j| c[j]).map_or(CANDIDATES[0], |j| CANDIDATES[j])).collect()
+        for (mode, c) in modes.iter_mut().zip(cost.as_chunks::<N>().0) {
+            *mode = (0..N).min_by_key(|&j| c[j]).map_or(CANDIDATES[0], |j| CANDIDATES[j]);
+        }
+        Ok(())
     }
 
     /// The decoder's prediction for every pixel of row `y`.

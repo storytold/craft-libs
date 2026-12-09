@@ -194,12 +194,13 @@ fn encode_lossy(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
     let yuv = vp8::Yuv::from_rgb(rgb.data(), w, h, stride);
     let frame = vp8::encode_frame(&yuv, vp8::Params { quality: opts.webp_quality.min(100) }).map_err(|e| CodecError::encode(F, e))?;
     let alpha: Option<Vec<u8>> = if has_alpha {
-        let a: Vec<u8> = rgb.data().iter().skip(3).step_by(4).copied().collect();
+        let mut a = reserved(w as usize * h as usize)?;
+        a.extend(rgb.data().iter().skip(3).step_by(4).copied());
         if a.iter().all(|&v| v == 255) { None } else { Some(a) }
     } else {
         None
     };
-    let alph = alpha.map(|a| alph_payload(a, w, h)).transpose()?;
+    let alph = alpha.map(|a| alph_payload(a, |plane| super::vp8l::encode_alpha(plane, w, h))).transpose()?;
     riff(w, h, Picture::Lossy { frame: &frame, alph: alph.as_deref() }, &Extras::of(img, opts))
 }
 
@@ -207,8 +208,8 @@ fn encode_lossy(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
 /// compressed losslessly (method 1, a VP8L image stream with the values in green), or stored
 /// raw (method 0) when compression would not make it smaller, or when the memory to compress it
 /// cannot be had.
-fn alph_payload(alpha: Vec<u8>, w: u32, h: u32) -> Result<Vec<u8>, CodecError> {
-    let packed = match super::vp8l::encode_alpha(&alpha, w, h) {
+fn alph_payload(alpha: Vec<u8>, compress: impl FnOnce(&[u8]) -> Result<Vec<u8>, CodecError>) -> Result<Vec<u8>, CodecError> {
+    let packed = match compress(&alpha) {
         Ok(packed) => Some(packed),
         Err(CodecError::LimitExceeded(_)) => None,
         Err(e) => return Err(e),
@@ -359,4 +360,12 @@ mod riff_sizing_tests {
         assert_eq!(riff_body_len([payload, 0]).unwrap() as usize, max_body);
         assert!(matches!(riff_body_len([payload, 1]), Err(CodecError::LimitExceeded(_))));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn lossy_alpha_uses_raw_plane_when_compression_runs_out_of_memory() {
+    let alpha = vec![0, 64, 128, 255];
+    let payload = alph_payload(alpha, |_| Err(CodecError::LimitExceeded("compression buffer".into()))).unwrap();
+    assert_eq!(payload, [0, 0, 64, 128, 255]);
 }

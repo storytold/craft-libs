@@ -7,6 +7,8 @@
 //! parallel, each with its own hash table, so the output does not depend on the number of threads.
 
 use super::par_map;
+use crate::error::CodecError;
+use crate::options::alloc_zeroed;
 
 /// The shortest match worth a length and a distance code.
 const MIN_MATCH: usize = 4;
@@ -69,24 +71,25 @@ const NEIGHBOURS: [(i8, i8); 120] = [
 
 /// The smallest neighbour code per distance at this width (0: none), indexed by distance. A
 /// code whose offset lands at or before the current pixel means distance 1 to the decoder.
-fn neighbour_codes(w: usize) -> Vec<u8> {
+fn neighbour_codes(w: usize) -> Result<Vec<u8>, CodecError> {
     let dist = |(dx, dy): (i8, i8)| (i64::from(dx) + i64::from(dy) * w as i64).max(1) as usize;
     let max = NEIGHBOURS.iter().map(|&n| dist(n)).max().unwrap_or(1);
-    let mut codes = vec![0u8; max + 1];
+    let mut codes = alloc_zeroed(max + 1)?;
     for (i, &n) in NEIGHBOURS.iter().enumerate() {
         let d = dist(n);
         if codes[d] == 0 {
             codes[d] = i as u8 + 1;
         }
     }
-    codes
+    Ok(codes)
 }
 
 /// The backward references of `px` (`w` pixels wide), in position order, one list per piece of
 /// [`PIECE`] pixels; none crosses into the next piece.
-pub(super) fn find(px: &[u32], w: usize) -> Vec<Vec<BackRef>> {
-    let codes = neighbour_codes(w);
-    par_map(px.len().div_ceil(PIECE), |k| Matcher::new(px, w, &codes).run(k * PIECE, ((k + 1) * PIECE).min(px.len())))
+pub(super) fn find(px: &[u32], w: usize) -> Result<Vec<Vec<BackRef>>, CodecError> {
+    let codes = neighbour_codes(w)?;
+    let pieces = par_map(px.len().div_ceil(PIECE), |k| Matcher::new(px, w, &codes)?.run(k * PIECE, ((k + 1) * PIECE).min(px.len())));
+    pieces.into_iter().collect()
 }
 
 struct Matcher<'a> {
@@ -98,8 +101,14 @@ struct Matcher<'a> {
 }
 
 impl<'a> Matcher<'a> {
-    fn new(px: &'a [u32], w: usize, codes: &'a [u8]) -> Self {
-        Self { px, w, codes, head: vec![NONE; 1 << HASH_BITS], chain: vec![NONE; WINDOW] }
+    fn new(px: &'a [u32], w: usize, codes: &'a [u8]) -> Result<Self, CodecError> {
+        let table = |len| {
+            let mut table = Vec::new();
+            table.try_reserve_exact(len).map_err(|_| CodecError::LimitExceeded("cannot allocate a WebP match table".into()))?;
+            table.resize(len, NONE);
+            Ok::<_, CodecError>(table)
+        };
+        Ok(Self { px, w, codes, head: table(1 << HASH_BITS)?, chain: table(WINDOW)? })
     }
 
     /// Matches for positions `start..end`; none reaches past `end`.
@@ -107,7 +116,7 @@ impl<'a> Matcher<'a> {
     /// The first [`TRIAL`] pixels of the piece decide whether the hash chain is worth searching
     /// for the rest: when matches only it found cover less than 1/[`TRIAL_SHARE`] of them, the
     /// rest of the piece uses the neighbour checks alone (noisy content such as photographs).
-    fn run(mut self, start: usize, end: usize) -> Vec<BackRef> {
+    fn run(mut self, start: usize, end: usize) -> Result<Vec<BackRef>, CodecError> {
         let mut refs = Vec::new();
         let mut i = start;
         let mut misses = 0usize;
@@ -144,6 +153,9 @@ impl<'a> Matcher<'a> {
                 continue;
             }
             misses = 0;
+            if refs.len() == refs.capacity() {
+                refs.try_reserve(1).map_err(|_| CodecError::LimitExceeded("cannot grow the WebP match list".into()))?;
+            }
             refs.push(BackRef { pos: i as u32, len: len as u32, code: self.code(dist) });
             let skip = if len <= INSERT_ALL_MAX { 1 } else { len - INSERT_TAIL };
             if chain_on {
@@ -153,7 +165,7 @@ impl<'a> Matcher<'a> {
             }
             i += len;
         }
-        refs
+        Ok(refs)
     }
 
     /// The first position from `i` up to `last` whose pixel repeats its left or upper

@@ -13,6 +13,7 @@ use super::bits::BitWriter;
 use super::huffman::{self, Code};
 use super::{par_map, par_map_owned};
 use crate::error::CodecError;
+use crate::options::alloc_zeroed;
 
 /// Color cache sizes (in bits; 0 is none) tried for the main image.
 pub(super) const CACHE_CANDIDATES: [u32; 3] = [0, 6, 10];
@@ -34,15 +35,15 @@ enum Token {
 }
 
 /// The color cache as the decoder keeps it: every decoded pixel goes into the slot its hash names.
-#[derive(Clone)]
 struct Cache {
     slots: Vec<u32>,
     shift: u32,
 }
 
 impl Cache {
-    fn new(bits: u32) -> Self {
-        Self { slots: if bits > 0 { vec![0; 1 << bits] } else { Vec::new() }, shift: 32 - bits }
+    fn new(bits: u32) -> Result<Self, CodecError> {
+        let slots = alloc_zeroed(if bits > 0 { 1 << bits } else { 0 })?;
+        Ok(Self { slots, shift: 32 - bits })
     }
 
     #[inline]
@@ -75,9 +76,9 @@ impl Cache {
     }
 
     /// The last pixel of `px` per slot, `None` for slots none of them hash to.
-    fn lasts(&self, px: &[u32]) -> Vec<Option<u32>> {
+    fn lasts(&self, px: &[u32]) -> Result<Vec<Option<u32>>, CodecError> {
         // From the end back, stopping once every slot has its last pixel.
-        let mut last = vec![None; self.slots.len()];
+        let mut last = alloc_zeroed::<Option<u32>>(self.slots.len())?;
         let mut open = last.len();
         for &p in px.iter().rev() {
             let k = self.slot(p);
@@ -89,7 +90,7 @@ impl Cache {
                 }
             }
         }
-        last
+        Ok(last)
     }
 }
 
@@ -104,23 +105,24 @@ fn pieces<'a>(len: usize, refs: &'a [Vec<BackRef>]) -> Vec<Piece<'a>> {
 }
 
 /// The decoder's color cache where each piece starts.
-fn cache_starts(px: &[u32], pieces: &[Piece<'_>], bits: u32) -> Vec<Cache> {
-    let empty = Cache::new(bits);
+fn cache_starts(px: &[u32], pieces: &[Piece<'_>], bits: u32) -> Result<Vec<Cache>, CodecError> {
     if bits == 0 {
-        return vec![empty; pieces.len()];
+        return (0..pieces.len()).map(|_| Cache::new(0)).collect();
     }
-    let lasts = par_map(pieces.len(), |k| empty.lasts(&px[pieces[k].range.clone()]));
-    let mut cur = empty;
+    let mut cur = Cache::new(bits)?;
+    let lasts = par_map(pieces.len(), |k| cur.lasts(&px[pieces[k].range.clone()]));
     let mut starts = Vec::with_capacity(pieces.len());
     for last in lasts {
-        starts.push(cur.clone());
-        for (slot, p) in cur.slots.iter_mut().zip(last) {
+        let mut start = Cache::new(bits)?;
+        start.slots.copy_from_slice(&cur.slots);
+        starts.push(start);
+        for (slot, p) in cur.slots.iter_mut().zip(last?) {
             if let Some(p) = p {
                 *slot = p;
             }
         }
     }
-    starts
+    Ok(starts)
 }
 
 /// Calls `f` with every token of the pixels in `range` in order, given the backward references
@@ -166,6 +168,7 @@ fn write_piece(px: &[u32], piece: &Piece<'_>, hits: &[u64], cache_bits: u32, cod
         i = pos + r.len as usize;
     }
     literals(&mut bw, i, piece.range.end);
+    bw.check_allocation()?;
     Ok(bw)
 }
 
@@ -174,32 +177,33 @@ fn write_piece(px: &[u32], piece: &Piece<'_>, hits: &[u64], cache_bits: u32, cod
 struct Histograms([Vec<u32>; 5]);
 
 impl Histograms {
-    fn new(cache_bits: u32) -> Self {
+    fn new(cache_bits: u32) -> Result<Self, CodecError> {
         let green = LITERALS + LENGTH_CODES + if cache_bits > 0 { 1 << cache_bits } else { 0 };
-        Self([vec![0u32; green], vec![0; 256], vec![0; 256], vec![0; 256], vec![0; DISTANCE_CODES]])
+        Ok(Self([alloc_zeroed(green)?, alloc_zeroed(256)?, alloc_zeroed(256)?, alloc_zeroed(256)?, alloc_zeroed(DISTANCE_CODES)?]))
     }
 
     /// The counts of the whole image, and per piece which of its pixels are cache hits (one bit
     /// each, from the piece's start), so writing needs no cache of its own.
-    fn of(px: &[u32], pieces: &[Piece<'_>], starts: Vec<Cache>, cache_bits: u32) -> (Self, Vec<Vec<u64>>) {
+    fn of(px: &[u32], pieces: &[Piece<'_>], starts: Vec<Cache>, cache_bits: u32) -> Result<(Self, Vec<Vec<u64>>), CodecError> {
         let parts = par_map_owned(starts, |k, cache| Self::count_piece(px, &pieces[k], cache, cache_bits));
-        let mut total = Self::new(cache_bits);
+        let mut total = Self::new(cache_bits)?;
         let mut hits = Vec::with_capacity(parts.len());
-        for (part, piece_hits) in parts {
+        for part in parts {
+            let (part, piece_hits) = part?;
             for (t, p) in total.0.iter_mut().zip(part.0) {
                 t.iter_mut().zip(p).for_each(|(t, p)| *t += p);
             }
             hits.push(piece_hits);
         }
-        (total, hits)
+        Ok((total, hits))
     }
 
     /// The counts of one piece starting from `cache`, and its cache hits (see [`Self::of`]). One
     /// loop with the counts and the cache local.
-    fn count_piece(px: &[u32], piece: &Piece<'_>, mut cache: Cache, cache_bits: u32) -> (Self, Vec<u64>) {
-        let mut h = Self::new(cache_bits);
+    fn count_piece(px: &[u32], piece: &Piece<'_>, mut cache: Cache, cache_bits: u32) -> Result<(Self, Vec<u64>), CodecError> {
+        let mut h = Self::new(cache_bits)?;
         let start = piece.range.start;
-        let mut hits = vec![0u64; if cache_bits > 0 { piece.range.len().div_ceil(64) } else { 0 }];
+        let mut hits = alloc_zeroed::<u64>(if cache_bits > 0 { piece.range.len().div_ceil(64) } else { 0 })?;
         let literals = |h: &mut Self, cache: &mut Cache, hits: &mut [u64], from: usize, to: usize| {
             for (j, &p) in px[from..to].iter().enumerate() {
                 let t = cache.literal(p);
@@ -219,13 +223,13 @@ impl Histograms {
             cache.insert_all(&px[pos..i]);
         }
         literals(&mut h, &mut cache, &mut hits, i, piece.range.end);
-        (h, hits)
+        Ok((h, hits))
     }
 
     /// Counts for every [`SAMPLE_EVERY`]th block of [`SAMPLE_BLOCK`] pixels, each coded on its
     /// own from an empty cache: enough to compare cache sizes at a fraction of the cost.
-    fn sampled(px: &[u32], pieces: &[Piece<'_>], cache_bits: u32) -> Self {
-        let mut h = Self::new(cache_bits);
+    fn sampled(px: &[u32], pieces: &[Piece<'_>], cache_bits: u32) -> Result<Self, CodecError> {
+        let mut h = Self::new(cache_bits)?;
         // Blocks by position in the image, each cut where it crosses into the next piece.
         for block in (0..px.len()).step_by(SAMPLE_BLOCK * SAMPLE_EVERY) {
             let block_end = (block + SAMPLE_BLOCK).min(px.len());
@@ -233,10 +237,10 @@ impl Histograms {
                 let (start, end) = (block.max(piece.range.start), block_end.min(piece.range.end));
                 let first = piece.refs.partition_point(|r| (r.pos as usize) < start);
                 let inside = piece.refs[first..].partition_point(|r| r.pos as usize + r.len as usize <= end);
-                tokens(px, start..end, &piece.refs[first..first + inside], Cache::new(cache_bits), |t| h.add(t));
+                tokens(px, start..end, &piece.refs[first..first + inside], Cache::new(cache_bits)?, |t| h.add(t));
             }
         }
-        h
+        Ok(h)
     }
 
     #[inline(always)]
@@ -312,7 +316,7 @@ fn choose_cache(costs: &[(u32, f64)]) -> u32 {
 /// image the (absent) meta prefix codes flag, the five prefix codes and the pixels. Sub-images
 /// (`main` false) use no color cache.
 pub(super) fn write_image(bw: &mut BitWriter, px: &[u32], w: usize, main: bool, cache: Option<u32>) -> Result<(), CodecError> {
-    let refs = backref::find(px, w);
+    let refs = backref::find(px, w)?;
     let pieces = pieces(px.len(), &refs);
     let candidates: &[u32] = match (main, &cache) {
         (_, Some(bits)) => std::slice::from_ref(bits),
@@ -321,11 +325,17 @@ pub(super) fn write_image(bw: &mut BitWriter, px: &[u32], w: usize, main: bool, 
     };
     let cache_bits = match candidates {
         [only] => *only,
-        _ => choose_cache(&par_map(candidates.len(), |i| (candidates[i], Histograms::sampled(px, &pieces, candidates[i]).cost()))),
+        _ => {
+            let costs = par_map(candidates.len(), |i| {
+                let bits = candidates[i];
+                Ok((bits, Histograms::sampled(px, &pieces, bits)?.cost()))
+            });
+            choose_cache(&costs.into_iter().collect::<Result<Vec<_>, CodecError>>()?)
+        }
     };
-    let starts = cache_starts(px, &pieces, cache_bits);
+    let starts = cache_starts(px, &pieces, cache_bits)?;
     // Without a cache this walks only the pixels no reference copies.
-    let (hist, hits) = Histograms::of(px, &pieces, starts, cache_bits);
+    let (hist, hits) = Histograms::of(px, &pieces, starts, cache_bits)?;
     if cache_bits > 0 {
         bw.put(1, 1);
         bw.put(cache_bits, 4);
