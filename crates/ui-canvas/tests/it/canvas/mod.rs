@@ -79,3 +79,5 @@ pub(crate) mod zoom_motion_step_easing;
 #[path = "../../../src/canvas/zoom_motion_scrub_rate_tests.rs"]
 pub(crate) mod zoom_motion_scrub_rate_tests;
 pub(crate) mod zoom_wheel_pref_ctrl;
+
+pub(crate) mod rotate_angle_label_scrub;
