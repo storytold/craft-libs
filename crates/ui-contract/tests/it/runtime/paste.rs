@@ -383,10 +383,7 @@ fn expired_request_paste_restarts_acquisition_without_dropping_queued_commands()
     assert!(craft_ui::runtime::commands::request_paste(&frames.ctx, CommandRef::new("edit.pasteText"), FireSource::Menu));
     frames.advance(1.5);
     frames.idle(1, &mut show);
-    assert!(
-        !frames.ctx.viewport(|v| v.commands.contains(&ViewportCommand::RequestPaste)),
-        "prior RequestPaste was drained in the earlier frame"
-    );
+    assert!(!frames.ctx.viewport(|v| v.commands.contains(&ViewportCommand::RequestPaste)), "prior RequestPaste was drained in the earlier frame");
 
     assert!(craft_ui::runtime::commands::request_paste(&frames.ctx, CommandRef::new("edit.pasteMerge"), FireSource::Menu));
     assert!(
