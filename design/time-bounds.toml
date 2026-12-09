@@ -118,9 +118,6 @@ time-bound = 1
 ["crates/trace/src/tests.rs"]
 time-bound = 1
 
-["crates/update/src/install/tests.rs"]
-time-bound = 1
-
 ["crates/video/tests/it/vmd/main.rs"]
 time-bound = 1
 
