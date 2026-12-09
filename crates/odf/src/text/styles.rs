@@ -730,12 +730,13 @@ fn style_child(name: &str, q: &str, a: &Attrs, s: &mut StyleInfo) -> bool {
     true
 }
 
-/// The text direction a `style:writing-mode` names: top to bottom turned down, bottom to top
-/// turned up, the rest across.
+/// The text direction a `style:writing-mode` names: top to bottom turned down (its lines
+/// stacking from left to right for `tb-lr`), bottom to top turned up, the rest across.
 pub(super) fn writing_direction(m: &str) -> craft_wordmodel::props::TextDirection {
     use craft_wordmodel::props::TextDirection;
     match m.trim() {
-        "tb-rl" | "tb-lr" | "tb" => TextDirection::Down,
+        "tb-rl" | "tb" => TextDirection::Down,
+        "tb-lr" => TextDirection::DownLeftToRight,
         "bt-lr" => TextDirection::Up,
         _ => TextDirection::Horizontal,
     }
