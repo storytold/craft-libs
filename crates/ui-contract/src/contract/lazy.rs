@@ -117,7 +117,9 @@ impl Lazy {
         let available = room_of(ui, &env, (id, memo), cap.map(|cap| cap.width));
         // A memoized view's direct children take the height of the wrapping row's line it goes on, which its place
         // holds, so a line of another height runs it.
-        let (row, wrap_line) = if memo { (centered_grid_row(ui, &env), crate::layout::view_line(ui, &env, id)) } else { (None, None) };
+        let cell = memo.then(|| crate::layout::view_cell(ui, &env, id)).flatten();
+        let row = cell.and_then(|cell| cell.row).or_else(|| memo.then(|| centered_grid_row(ui, &env)).flatten());
+        let wrap_line = memo.then(|| crate::layout::view_line(ui, &env, id)).flatten();
         let owner = view.map(|view| view.owner);
         // A run around this one that is replayed later keeps the child's entry.
         replay::journal(&ctx, || (owner, id), |ctx, &(owner, id)| lazy::keep(ctx, owner, id));
@@ -215,7 +217,8 @@ impl Lazy {
         let rect = measured_rect(ui, &env, available, rect, (memo, real));
         let (fills, content_facts) = if memo {
             let stretched = wrap_line.and_then(|line| line.height).is_some();
-            (crate::layout::take_view_fill(&ctx, id), crate::layout::close_view_children(&ctx, id, wrap_line.map(|_| rect.size()), stretched))
+            let content = (wrap_line.is_some() || cell.is_some()).then(|| rect.size());
+            (crate::layout::take_view_fill(&ctx, id), crate::layout::close_view_children(&ctx, id, content, stretched))
         } else {
             (None, lazy::ContentFacts::default())
         };
@@ -480,10 +483,13 @@ fn visibility_rect(ui: &Ui, env: &Env, (id, memo): (egui::Id, bool), available: 
 /// within its row, so it runs whenever its row is in view.
 fn decided_extent(ui: &Ui, env: &Env, id: egui::Id, available: Rect) -> (Option<f32>, Option<egui::Rangef>) {
     let ctx = ui.ctx();
-    let row = crate::layout::next_grid_cell(ctx, env, Vec2::ZERO)
-        .filter(|_| !env.grid_top)
-        .map(|_| crate::layout::next_grid_row(ctx, env).unwrap_or(available.y_range()));
-    (crate::layout::view_cell(ui, env, id).map(|cell| cell.width), row)
+    let cell = crate::layout::view_cell(ui, env, id);
+    let row = cell.and_then(|cell| cell.row).or_else(|| {
+        crate::layout::next_grid_cell(ctx, env, Vec2::ZERO)
+            .filter(|_| !env.grid_top)
+            .map(|_| crate::layout::next_grid_row(ctx, env).unwrap_or(available.y_range()))
+    });
+    (cell.map(|cell| cell.width), row)
 }
 
 /// The vertical span of the row of the next cell under `env`, when that cell is in a `Grid` that sets its cells in the

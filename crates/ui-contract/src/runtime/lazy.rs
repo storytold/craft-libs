@@ -222,6 +222,8 @@ struct Entry {
 pub(crate) struct ContentFacts {
     /// Every direct child sat on the content's first line; true for content with no direct children.
     pub(crate) one_line: bool,
+    /// The cell contains only one direct child, which fills the grid row.
+    pub(crate) single_grid_fill: bool,
     /// The content's height at its direct children's own heights, when they took the height of the wrapping row's line
     /// the view goes on and all stayed on that line; `None` when they kept their own heights, whose height the extent
     /// is.
@@ -230,7 +232,7 @@ pub(crate) struct ContentFacts {
 
 impl Default for ContentFacts {
     fn default() -> Self {
-        Self { one_line: true, own_height: None }
+        Self { one_line: true, single_grid_fill: false, own_height: None }
     }
 }
 
@@ -318,7 +320,9 @@ impl Place {
     fn interactive_rect(&self, rect: Rect) -> Rect {
         let Some(width) = self.flow.cell_width() else { return rect };
         let left = if self.layout.prefer_right_to_left() { self.room.right() - width } else { self.room.left() };
-        rect.union(Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(width, rect.height())))
+        let cell = Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(width, rect.height()));
+        let cell = self.flow.grid_row(self.room.top()).map_or(cell, |row| Rect::from_x_y_ranges(cell.x_range(), row).union(cell));
+        rect.union(cell)
     }
 
     /// How a run at this place that took `rect` replays at `now`, or `None` when it cannot. The room may have moved;

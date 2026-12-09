@@ -163,6 +163,7 @@ pub(crate) struct ViewLine {
 /// The resolved bounds of a memoized view's grid cell and whether its content can widen it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ViewCell {
+    pub view: Id,
     /// The width resolved for the cell before the view's content runs.
     pub width: f32,
     /// Whether the column lets the child widen its cell.
@@ -182,6 +183,13 @@ impl Flow {
     /// `Grid` cell it takes (`layout::view_cell`).
     pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>, cell: Option<ViewCell>) -> Flow {
         Flow { start, gap: gap.map(f32::to_bits), cell: cell.map(|cell| (cell.width.to_bits(), cell.content)), ..self }
+    }
+
+    pub(crate) fn grid_row(self, room_top: f32) -> Option<egui::Rangef> {
+        self.grid_row.map(|(offset, height)| {
+            let top = room_top + f32::from_bits(offset);
+            egui::Rangef::new(top, top + f32::from_bits(height))
+        })
     }
 
     pub(crate) fn on_grid_row(self, placement: Option<(f32, egui::Rangef)>) -> Flow {
