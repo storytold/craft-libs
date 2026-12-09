@@ -24,6 +24,19 @@ Layer modes, colour tags and composite settings stay numbers: what they mean to 
 is not decided here. Paths, layer effects and text or vector layer data are not read (their
 presence is reported). There is no writer.
 
+## Tile framing
+
+The tile range checks derive from the [published XCF format specification](https://developer.gimp.org/core/standards/xcf/),
+using the sections “XCF file”, “Basic data types”, “Pixel data: Tiles”, “The hierarchy structure” and “Levels”
+as available on December 9, 2026. The first level lists a tile offset for each grid position and ends with a zero.
+A drawable's ordered tile data occupies one contiguous region and can appear before or after its level structure.
+The reader protects the parsed hierarchy header and the active level structure, including the tile table terminator.
+Dummy levels remain unused.
+
+The framing tests generate original byte fixtures from these layouts. They cover both pointer widths and
+structural boundaries. The reader-level uncompressed fixture checks a complete tile before its level table and
+rejects a short tile at the same boundary.
+
 ## Limits
 
 | Limit | Value |
