@@ -17,9 +17,10 @@ harness = false
 workspace = true
 
 [features]
+suite = ["screen-testing", "craft-ui/suite"]
 default = []
 # The browsing widgets (`craft_browse::ui`) and `FileThumbSource`.
-ui = ["dep:craft-behavior", "dep:craft-ui", "dep:egui", "dep:kurbo"]
+ui = ["dep:craft-behavior", "dep:craft-ui", "dep:egui", "dep:kurbo", "dep:craft-keymap"]
 # The widgets' stories and trials (`tests/it`).
 screen-testing = ["ui", "craft-ui/testing"]
 
@@ -28,6 +29,7 @@ craft-behavior = { workspace = true, optional = true }
 craft-docpath = { workspace = true }
 craft-host = { workspace = true }
 craft-i18n = { workspace = true }
+craft-keymap = { workspace = true, optional = true }
 craft-platform = { workspace = true }
 craft-settings = { workspace = true }
 craft-theme = { workspace = true }
@@ -37,6 +39,6 @@ kurbo = { workspace = true, optional = true }
 serde = { workspace = true }
 
 [dev-dependencies]
-craft-ui = { workspace = true, features = ["testing"] }
+craft-ui = { workspace = true, features = ["suite"] }
 egui = { workspace = true }
 tempfile = "3"

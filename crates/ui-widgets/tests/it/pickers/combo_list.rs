@@ -2,7 +2,7 @@
 //! back what was typed. The option under the pointer is previewed without changing the field.
 
 use craft_behavior::Preview;
-use craft_ui::contract::{Bind, Entry, Role, Show as _};
+use craft_ui::contract::{Entry, Role, Show as _};
 use craft_ui::pickers::ComboBox;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
@@ -12,14 +12,14 @@ const FAMILIES: [&str; 3] = ["Garamond", "Georgia", "Arial"];
 
 fn combo(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let options: Vec<Entry<String>> = FAMILIES.iter().map(|family| Entry::new((*family).to_owned(), *family)).collect();
-    ComboBox::new("Font", Bind::bound(data.value("font", "Arial".to_owned())), &options).show(ui).edit.into()
+    ComboBox::new("Font", data.bind("font", "Arial".to_owned()), &options).show(ui).edit.into()
 }
 
 /// The combo box that stores the last preview change it reported and how many passes reported one; with `twice` set,
 /// every frame runs two passes.
 fn previewing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let options: Vec<Entry<String>> = FAMILIES.iter().map(|family| Entry::new((*family).to_owned(), *family)).collect();
-    let shown = ComboBox::new("Font", Bind::bound(data.value("font", "Arial".to_owned())), &options).show(ui);
+    let shown = ComboBox::new("Font", data.bind("font", "Arial".to_owned()), &options).show(ui);
     if shown.preview != Preview::Unchanged {
         *data.value("reports", 0_u32) += 1;
         *data.value("preview", Preview::<String>::Unchanged) = shown.preview.clone();
@@ -36,6 +36,18 @@ fn preview(fixture: &mut Fixture) -> Preview<String> {
 
 fn reports(fixture: &mut Fixture) -> u32 {
     *fixture.data().value("reports", 0_u32)
+}
+
+#[trial]
+fn closed_combo_steps_for_each_arrow_in_one_frame() {
+    use craft_ui::testing::{focus, input};
+
+    let mut fixture = Fixture::story(&Story::new("combo_moves", combo));
+    fixture.settle().key(Key::Tab, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture), "the combo's list stays closed");
+    let step = || [input::key_press(Key::ArrowUp, Modifiers::NONE), focus::key_release(Key::ArrowUp, Modifiers::NONE)];
+    fixture.frame([step(), step()].into_iter().flatten().collect()).settle();
+    assert_eq!(font(&mut fixture), "Garamond", "the two ArrowUp presses should advance through Georgia");
 }
 
 #[trial]
@@ -105,4 +117,65 @@ fn keys_in_the_open_list_put_the_option_in_and_escape_puts_the_typed_text_back()
     fixture.settle();
     assert!(!list_open(&mut fixture), "Escape closes the list");
     assert_eq!(font(&mut fixture), "G", "and puts back the typed text");
+}
+
+/// A combo reused for a second object with the same text drops the first object's typed draft, or the option its
+/// keys put in, when its edit target changes: the list closes and Enter commits nothing. Without an edit target the
+/// draft and its list stay.
+#[trial]
+fn changing_a_combo_edit_target_retires_its_open_draft_without_moving_focus() {
+    use craft_ui::contract::Bind;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    for (configured, navigated) in [(true, false), (true, true), (false, false)] {
+        let target = Rc::new(Cell::new(0usize));
+        let values = Rc::new(RefCell::new(["Arial".to_owned(), "Arial".to_owned()]));
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let (shown_target, shown_values, shown_id) = (target.clone(), values.clone(), id.clone());
+        let options: Vec<_> = FAMILIES.iter().map(|&family| Entry::new(family.to_owned(), family)).collect();
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let mut values = shown_values.borrow_mut();
+            let field = ComboBox::new("Font", Bind::given(values[current].clone()), &options);
+            let field = if configured { field.edit_target(current) } else { field };
+            let out = field.show(ui);
+            shown_id.set(out.edit.response.id);
+            if let Some(value) = out.edit.events.committed() {
+                values[current] = value.clone();
+            }
+        });
+        fixture.settle();
+        let field = fixture.by_label("Font").expect("the combo field");
+        fixture.click(&field);
+        let draft = if navigated {
+            fixture.key(Key::ArrowDown, Modifiers::ALT).key(Key::ArrowUp, Modifiers::NONE).settle();
+            "Georgia"
+        } else {
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("Geo").settle();
+            "Geo"
+        };
+        let focus = fixture.focused_stop().expect("the combo has focus");
+        assert!(list_open(&mut fixture), "the draft is shown with its suggestions open");
+        let shows_draft = |fixture: &Fixture| fixture.texts().iter().any(|text| text.text == draft && field.rect.contains(text.rect.center()));
+        assert!(shows_draft(&fixture), "the field shows {draft:?}");
+        assert_eq!(&*values.borrow(), &["Arial", "Arial"]);
+
+        target.set(1);
+        fixture.settle();
+        assert_eq!(fixture.focused_stop(), Some(focus), "switching edit targets keeps keyboard focus");
+        let retained = shows_draft(&fixture);
+        if configured {
+            assert!(!retained, "the previous ComboBox target's draft still shows");
+            assert_eq!(fixture.tree().value(id.get()), Some("Arial"), "the field's node reads the new target's text");
+            let suggestions_open = list_open(&mut fixture);
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(&*values.borrow(), &["Arial", "Arial"], "Enter accepted the previous target's option");
+            assert!(!suggestions_open, "the previous draft's suggestions close");
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("Verdana").key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(&*values.borrow(), &["Arial", "Verdana"]);
+        } else {
+            assert!(retained && list_open(&mut fixture), "an unconfigured combo keeps its open draft");
+        }
+    }
 }

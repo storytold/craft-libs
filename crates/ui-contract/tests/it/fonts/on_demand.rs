@@ -348,3 +348,24 @@ fn the_deflated_defaults_are_eguis_default_faces_and_draw_its_icons() {
         }
     }
 }
+
+/// A kept region still contributes missing glyphs to the on-demand font scan.
+#[trial]
+fn retained_paint_loads_a_missing_script_face() {
+    let arabic = write("retained-arabic.ttf", ARABIC);
+    let files = Files::new(vec![("Arab", vec![arabic.clone()])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    for _ in 0..10 {
+        frames.frame(vec![], |ui| {
+            let color = egui::Color32::WHITE;
+            let galley = ui.painter().layout_no_wrap("\u{639}".to_owned(), FontId::proportional(14.0), color);
+            let text = egui::epaint::TextShape::new(ui.cursor().min, galley, color);
+            let clipped = egui::epaint::ClippedShape::new(ui.clip_rect(), egui::Shape::Text(text));
+            ui.painter().add(egui::Shape::PaintChunk(Arc::from([clipped])));
+        });
+    }
+    assert_eq!(registered(&frames), [(arabic, 0)]);
+    assert!(draws(&frames, '\u{639}'));
+    assert_eq!(files.checks(), 1, "later retained frames reuse the registered face");
+}

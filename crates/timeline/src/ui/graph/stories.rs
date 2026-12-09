@@ -1,7 +1,7 @@
 //! Stories of the graph editor: Position X and Y curves with four keys, one selected with its handles, in the value
 //! graph; a range that differs across a selection; and one the check refuses.
 
-use super::{GraphCurve, GraphEditor, GraphKey, GraphMode, GraphRange};
+use super::{GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, GraphRange, GraphScale};
 use crate::time::{Tick, TimeView};
 use crate::timecode::TimeFormat;
 use crate::ui::keyframes::{KeyframeId, KeyframeInterpolation};
@@ -97,12 +97,12 @@ impl Demo {
 }
 
 /// Shows the editor over `range` in a strip view over `demo`'s view.
-fn shown(ui: &mut Ui, demo: &mut Demo, mut range: Bind<'_, GraphRange>) -> StoryOutput {
+fn shown(ui: &mut Ui, demo: &mut Demo, mut range: Bind<'_, GraphRange>, layout: GraphLayout) -> StoryOutput {
     let Demo { view, curves, selection } = demo;
     let (curves, selection) = (&*curves, &*selection);
     TimelineView::new("Time", Bind::bound(view), format(), secs(END_SECONDS))
         .strip()
-        .show(ui, |ui, _cx| GraphEditor::new("Graph", range.reborrowed(), curves, selection).playhead(secs(3.0)).show(ui))
+        .show(ui, |ui, _cx| GraphEditor::new("Graph", range.reborrowed(), curves, selection).layout(layout).playhead(secs(3.0)).show(ui))
         .inner
         .map(StoryOutput::from)
         .unwrap_or_default()
@@ -120,8 +120,8 @@ fn show_the_speed_graph(fixture: &mut Fixture) {
 #[story(GraphEditor<'static>, covers = [Default], drive = Drive::Custom(show_the_speed_graph))]
 fn position_curves(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut demo = data.value("demo", Demo::new()).clone();
-    let range = data.value("range", GraphRange::default());
-    let out = shown(ui, &mut demo, Bind::bound(range));
+    let (range, range_at) = data.value_at("range", GraphRange::default());
+    let out = shown(ui, &mut demo, range_at.bind(range), GraphLayout::Full);
     *data.value("demo", Demo::new()) = demo;
     out
 }
@@ -130,8 +130,8 @@ fn position_curves(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn speed_graph(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut demo = data.value("demo", Demo::new()).clone();
     let start = GraphRange { mode: GraphMode::Speed, ..GraphRange::default() };
-    let range = data.value("range", start);
-    let out = shown(ui, &mut demo, Bind::bound(range));
+    let (range, range_at) = data.value_at("range", start);
+    let out = shown(ui, &mut demo, range_at.bind(range), GraphLayout::Full);
     *data.value("demo", Demo::new()) = demo;
     out
 }
@@ -139,8 +139,8 @@ fn speed_graph(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(GraphEditor<'static>, covers = [Mixed])]
 fn ranges_that_differ(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut demo = data.value("demo", Demo::new()).clone();
-    let range = data.value("range", Mixed::<GraphRange>::Mixed);
-    let out = shown(ui, &mut demo, Bind::bound_mixed(range));
+    let (range, range_at) = data.value_at("range", Mixed::<GraphRange>::Mixed);
+    let out = shown(ui, &mut demo, range_at.bind_mixed(range), GraphLayout::Full);
     *data.value("demo", Demo::new()) = demo;
     out
 }
@@ -149,11 +149,40 @@ fn ranges_that_differ(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn range_wider_than_the_limit(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut demo = data.value("demo", Demo::new()).clone();
     let wide = GraphRange { high: WIDEST + 1.0, ..GraphRange::default() };
-    let range = data.value("range", wide);
+    let (range, range_at) = data.value_at("range", wide);
     let narrow = |range: &GraphRange| {
         if range.high - range.low > WIDEST { Validity::Refuse(Message::new("The range is wider than the graph shows")) } else { Validity::Ok }
     };
-    let out = shown(ui, &mut demo, Bind::bound(range).check(narrow));
+    let out = shown(ui, &mut demo, range_at.bind(range).check(narrow), GraphLayout::Full);
     *data.value("demo", Demo::new()) = demo;
     out
+}
+
+#[story(GraphEditor<'static>, covers = [])]
+fn graph_inline_value(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut demo = data.value("demo", Demo::new()).clone();
+    let (range, range_at) = data.value_at("range", GraphRange::default());
+    let out = shown(ui, &mut demo, range_at.bind(range), GraphLayout::Inline);
+    *data.value("demo", Demo::new()) = demo;
+    out
+}
+
+#[story(GraphEditor<'static>, covers = [])]
+fn graph_inline_speed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut demo = data.value("demo", Demo::new()).clone();
+    let start = GraphRange { mode: GraphMode::Speed, ..GraphRange::default() };
+    let (range, range_at) = data.value_at("range", start);
+    let out = shown(ui, &mut demo, range_at.bind(range), GraphLayout::Inline);
+    *data.value("demo", Demo::new()) = demo;
+    out
+}
+
+#[story(GraphScale, covers = [Default], drive = Drive::Never)]
+fn graph_scale_value(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    GraphScale::new("Value", GraphMode::Value, "1532.0").low("168.0").legend(["X", "Y"]).show(ui).into()
+}
+
+#[story(GraphScale, covers = [], drive = Drive::Never)]
+fn graph_scale_speed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    GraphScale::new("Velocity", GraphMode::Speed, "209.4/s").show(ui).into()
 }

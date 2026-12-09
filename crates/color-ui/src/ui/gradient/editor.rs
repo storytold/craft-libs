@@ -17,13 +17,25 @@ use crate::gradient::{GradientStops, Sampler, StopRules};
 
 mod bar;
 mod fields;
-#[cfg(feature = "screen-testing")]
-mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 use bar::GradientBar;
 pub use bar::StopDrop;
 pub use bar::marker_texts;
 use fields::{FIRST_FIELD, PickerSetup, Row, stop_color};
+
+/// How the selected stop's fields read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StopFields {
+    /// An "Opacity" and a "Location" number field and a Delete icon button (a photo editor's gradient panel).
+    #[default]
+    Opacity,
+    /// A "Position" number field, a "Transparency" slider with its value (100 % less the opacity) and a "Remove stop"
+    /// text button (a slide editor's format pane).
+    Transparency,
+}
 
 /// The key of the colour request a stop's colour well files.
 const REQUEST_KEY: &str = "gradient-stop";
@@ -72,7 +84,8 @@ impl<P> Outcome for GradientEditorOutput<P> {
 /// Pointer: a press on a marker or diamond selects and grabs it without a jump; a drag moves it (stops pass their
 /// neighbours and the selection follows) and is one gesture. A stop dragged more than the tear-off distance above or
 /// below the ramp is removed while its row is above the minimum, and comes back on re-entry within the drag. Alt held
-/// at the press drags a copy, which can't be torn off. A click on empty space adds a stop there (under `Split`, above
+/// at the press drags a copy, which can't be torn off; under `AltDrop::Swap` a colour stop held over another colour
+/// stop swaps their colours instead (locations, opacities and midpoints stay). A click on empty space adds a stop there (under `Split`, above
 /// the ramp's centre an opacity stop) as one Set; a press and drag on empty space does nothing. A double click on a
 /// colour stop asks for its colour.
 ///
@@ -87,7 +100,8 @@ impl<P> Outcome for GradientEditorOutput<P> {
 /// for the colour, or opens the colour popover with `color_popover`) and, under `Combined`, an "Opacity"; an opacity
 /// stop has an "Opacity"; a stop has a "Location" and a Delete button, disabled at the row's minimum; a midpoint has a
 /// "Midpoint" in the rules' range. The number fields are percent, and their labels scrub them. A Location run that
-/// passes a neighbour keeps the selection on its stop.
+/// passes a neighbour keeps the selection on its stop. Under `StopFields::Transparency` a stop has a "Position" field,
+/// then a "Transparency" slider in place of the Opacity field, and a "Remove stop" text button.
 ///
 /// The selection is the host's `shared_selection` binding when given (the canvas gradient line shares it), else the editor's
 /// own: the first colour stop until set.
@@ -103,6 +117,7 @@ pub struct GradientEditor<'a, P: Clone + Send + Sync + 'static = ()> {
     sampler: Option<&'a Sampler>,
     location_decimals: usize,
     fields: bool,
+    stop_fields: StopFields,
     color_popover: bool,
     picker: Option<PickerSetup<'a>>,
     shared_selection: Option<Bind<'a, Option<StopRef>>>,
@@ -124,6 +139,7 @@ impl<'a> GradientEditor<'a> {
             sampler: None,
             location_decimals: 0,
             fields: true,
+            stop_fields: StopFields::Opacity,
             color_popover: false,
             picker: None,
             shared_selection: None,
@@ -174,6 +190,12 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
         self
     }
 
+    /// How the selected stop's fields read; `StopFields::Opacity` by default.
+    pub fn stop_fields(mut self, stop_fields: StopFields) -> Self {
+        self.stop_fields = stop_fields;
+        self
+    }
+
     /// Whether the editor edits a colour stop's colour in a colour popover itself, anchored on the Color well (on the bar
     /// without the fields); off by default, when the request goes to the host in `color_requested`.
     pub fn color_popover(mut self, popover: bool) -> Self {
@@ -218,6 +240,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             sampler,
             location_decimals,
             fields,
+            stop_fields,
             color_popover,
             picker,
             shared_selection,
@@ -234,6 +257,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             sampler,
             location_decimals,
             fields,
+            stop_fields,
             color_popover,
             picker,
             shared_selection,
@@ -255,6 +279,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             sampler,
             location_decimals,
             fields,
+            stop_fields,
             color_popover,
             picker,
             shared_selection: mut selected,
@@ -297,6 +322,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                     location_decimals,
                     enabled,
                     fields,
+                    stop_fields,
                     color_popover,
                     picker: &picker,
                     sampled,
@@ -315,10 +341,10 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                     stops.reborrow().write(cx, &event);
                     edit.events.push(event);
                 }
-                color_requested = color_requested.filter(|i| *i < now.color.len());
-                if let Some(i) = color_requested {
+                color_requested = color_requested.filter(|(i, _)| *i < now.color.len());
+                if let Some((i, rect)) = color_requested {
                     let request = ColorRequest::new(REQUEST_KEY, stop_color(&now, rules.rows, i)).title(label.clone());
-                    output = Some(StopColor::new(i, now.color[i].tag, request));
+                    output = Some(StopColor::new(i, now.color[i].tag, request).at(rect));
                 }
             }
             if now_selected != held {

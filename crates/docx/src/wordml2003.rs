@@ -7,7 +7,7 @@
 //! renames what changed (hyphenated names, `w:hlink`, `w:listPr`, `w:nfc`, `w:vmerge`…), moves
 //! what 2003 keeps inline into parts (lists into numbering, headers and footers, footnotes,
 //! endnotes, comments, `w:binData` pictures into media) and turns `aml:annotation` bookmarks,
-//! comments and tracked insertions/deletions into their ECMA-376 elements. Bounded: the parser
+//! comments and tracked insertions, deletions and formatting revisions into their ECMA-376 elements. Bounded: the parser
 //! caps depth and element count, pictures are capped in number and size.
 
 use std::collections::{BTreeMap, HashMap};
@@ -81,7 +81,7 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Package, DocxError> {
     // Body: `wx:sect` / `wx:sub-section` wrappers unwrapped; the last section's properties last.
     let mut body = El { name: "w:body".into(), ..El::default() };
     if let Some(b) = root.child("w:body") {
-        body.kids = c.kids(b, DOC, 1);
+        body.kids = c.kids(b, DOC, "w:body", 1);
     }
     let last_sect = body.kids.iter().rposition(|n| matches!(n, Node::El(e) if e.name == "w:sectPr"));
     if let Some(i) = last_sect {
@@ -207,29 +207,29 @@ impl Conv {
     }
 
     /// The converted children of `e`.
-    fn kids(&mut self, e: &El, part: usize, depth: usize) -> Vec<Node> {
+    fn kids(&mut self, e: &El, part: usize, parent: &str, depth: usize) -> Vec<Node> {
         let mut out = Vec::with_capacity(e.kids.len());
         for n in &e.kids {
             match n {
                 Node::Text(t) => out.push(Node::Text(t.clone())),
-                Node::El(k) => out.extend(self.node(k, part, depth + 1)),
+                Node::El(k) => out.extend(self.node(k, part, parent, depth + 1)),
             }
         }
         out
     }
 
     /// `e` converted: nothing (dropped), its children (unwrapped) or one element.
-    fn node(&mut self, e: &El, part: usize, depth: usize) -> Vec<Node> {
+    fn node(&mut self, e: &El, part: usize, parent: &str, depth: usize) -> Vec<Node> {
         if depth > MAX_DEPTH {
             return Vec::new();
         }
         match e.name.as_str() {
-            "wx:sect" | "wx:sub-section" | "wx:pBdrGroup" => return self.kids(e, part, depth),
+            "wx:sect" | "wx:sub-section" | "wx:pBdrGroup" => return self.kids(e, part, parent, depth),
             "w:binData" | "w:fonts" | "w:docPr" | "w:lists" | "w:styles" | "w:latentStyles" | "w:versionOfBuiltInStyleNames" => return Vec::new(),
             "w:hlink" => return vec![Node::El(self.hyperlink(e, part, depth))],
             "w:listPr" => return vec![Node::El(list_pr(e))],
             "w:footnote" | "w:endnote" => return self.note(e, depth).into_iter().map(Node::El).collect(),
-            "aml:annotation" => return self.annotation(e, part, depth),
+            "aml:annotation" => return self.annotation(e, part, parent, depth),
             "w:sectPr" => return vec![Node::El(self.section(e, part, depth))],
             "w:nfc" => return vec![Node::El(num_fmt(e))],
             _ => {}
@@ -237,7 +237,7 @@ impl Conv {
         if !keep(&e.name) {
             return Vec::new();
         }
-        let mut el = El { name: rename(&e.name), attrs: attrs(e), kids: self.kids(e, part, depth) };
+        let mut el = El { name: rename(&e.name), attrs: attrs(e), kids: self.kids(e, part, &e.name, depth) };
         if el.name == "v:imagedata"
             && let Some(target) = e.attr("src").and_then(|s| self.media.get(s)).cloned()
             && let Some(r) = self.rels.get_mut(part)
@@ -269,7 +269,7 @@ impl Conv {
                 attrs.push((to.into(), v.to_string()));
             }
         }
-        El { name: "w:hyperlink".into(), attrs, kids: self.kids(e, part, depth) }
+        El { name: "w:hyperlink".into(), attrs, kids: self.kids(e, part, "w:hlink", depth) }
     }
 
     /// A footnote or endnote written inline in its run → a reference, the note in its part.
@@ -283,7 +283,7 @@ impl Conv {
         let id = self.next_note.to_string();
         self.next_note = self.next_note.saturating_add(1);
         let part = if foot { FOOTNOTES } else { ENDNOTES };
-        let kids = self.kids(e, part, depth);
+        let kids = self.kids(e, part, &e.name, depth);
         let note = El { name: e.name.clone(), attrs: vec![("w:id".into(), id.clone())], kids };
         if foot {
             self.footnotes.push(Node::El(note));
@@ -294,8 +294,8 @@ impl Conv {
         Some(El { name: name.into(), attrs: vec![("w:id".into(), id)], kids: Vec::new() })
     }
 
-    /// `aml:annotation`: bookmarks, comments and tracked insertions/deletions.
-    fn annotation(&mut self, e: &El, part: usize, depth: usize) -> Vec<Node> {
+    /// `aml:annotation`: bookmarks, comments and tracked insertions, deletions and formatting.
+    fn annotation(&mut self, e: &El, part: usize, parent: &str, depth: usize) -> Vec<Node> {
         let id = e.attr("aml:id").filter(|v| v.parse::<i64>().is_ok()).unwrap_or("0").to_string();
         let el = |name: &str, attrs: Vec<(String, String)>| vec![Node::El(El { name: name.into(), attrs, kids: Vec::new() })];
         let author_date = |e: &El| {
@@ -308,7 +308,7 @@ impl Conv {
             }
             a
         };
-        let content = |c: &mut Conv, part: usize| e.child("aml:content").map(|k| c.kids(k, part, depth + 1)).unwrap_or_default();
+        let content = |c: &mut Conv, part: usize| e.child("aml:content").map(|k| c.kids(k, part, "aml:content", depth + 1)).unwrap_or_default();
         match e.attr("w:type").unwrap_or("") {
             "Word.Bookmark.Start" => {
                 el("w:bookmarkStart", vec![("w:id".into(), id.clone()), ("w:name".into(), e.attr("w:name").unwrap_or("").to_string())])
@@ -333,6 +333,10 @@ impl Conv {
                 let name = if t == "Word.Insertion" { "w:ins" } else { "w:del" };
                 vec![Node::El(El { name: name.into(), attrs: author_date(e), kids: content(self, part) })]
             }
+            "Word.Formatting" => {
+                let Some(name) = fmt_change_name(parent) else { return Vec::new() };
+                vec![Node::El(El { name: name.into(), attrs: author_date(e), kids: content(self, part) })]
+            }
             _ => Vec::new(),
         }
     }
@@ -353,14 +357,14 @@ impl Conv {
                 };
                 let idx = self.stories.len() + 4;
                 self.rels.push(PartRels::default());
-                let kids = self.kids(k, idx, depth + 1);
+                let kids = self.kids(k, idx, &k.name, depth + 1);
                 let file = format!("{}{}.xml", if footer { "footer" } else { "header" }, self.stories.len() + 1);
                 self.stories.push((file.clone(), El { name: k.name.clone(), attrs: xml::body_ns(), kids }));
                 let id = self.rels.get_mut(part).map(|r| r.add(if footer { rt::FOOTER } else { rt::HEADER }, &file, false)).unwrap_or_default();
                 let name = if footer { "w:footerReference" } else { "w:headerReference" };
                 refs.push(Node::El(El { name: name.into(), attrs: vec![("w:type".into(), kind.into()), ("r:id".into(), id)], kids: Vec::new() }));
             } else if k.name != "w:hdr" && k.name != "w:ftr" {
-                rest.extend(self.node(k, part, depth + 1));
+                rest.extend(self.node(k, part, "w:sectPr", depth + 1));
             }
         }
         refs.extend(rest);
@@ -378,7 +382,7 @@ impl Conv {
         }
         if let Some(s) = root.child("w:styles") {
             for st in s.children("w:style") {
-                kids.extend(self.node(st, DOC, 2));
+                kids.extend(self.node(st, DOC, "w:styles", 2));
             }
         }
         El { name: "w:styles".into(), attrs: xml::body_ns(), kids }
@@ -402,7 +406,7 @@ impl Conv {
                     }
                     "w:lsid" => vec![Node::El(val_el("w:nsid", k.attr("w:val").unwrap_or("")))],
                     "w:listStyleLink" => vec![Node::El(val_el("w:numStyleLink", k.attr("w:val").unwrap_or("")))],
-                    _ => self.node(k, DOC, 2),
+                    _ => self.node(k, DOC, "w:abstractNum", 2),
                 };
                 a.kids.extend(converted);
             }
@@ -414,11 +418,24 @@ impl Conv {
             let mut n =
                 El { name: "w:num".into(), attrs: vec![("w:numId".into(), id.to_string())], kids: vec![Node::El(val_el("w:abstractNumId", abs))] };
             for o in list.children("w:lvlOverride") {
-                n.kids.extend(self.node(o, DOC, 2));
+                n.kids.extend(self.node(o, DOC, "w:num", 2));
             }
             kids.push(Node::El(n));
         }
         El { name: "w:numbering".into(), attrs: xml::body_ns(), kids }
+    }
+}
+
+/// The ECMA-376 `*PrChange` element for a `Word.Formatting` annotation inside `parent`.
+fn fmt_change_name(parent: &str) -> Option<&'static str> {
+    match parent {
+        "w:rPr" => Some("w:rPrChange"),
+        "w:pPr" => Some("w:pPrChange"),
+        "w:tblPr" => Some("w:tblPrChange"),
+        "w:trPr" => Some("w:trPrChange"),
+        "w:tcPr" => Some("w:tcPrChange"),
+        "w:sectPr" => Some("w:sectPrChange"),
+        _ => None,
     }
 }
 

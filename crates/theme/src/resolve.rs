@@ -210,7 +210,11 @@ fn resolve_concrete(theme: &ThemeDef, appearance: Appearance, app: Option<&AppId
         color,
         shape,
         space: preset.space,
-        size: SizeTokens { length: preset.size.length.text_scaled(text_factor), ..preset.size },
+        size: SizeTokens {
+            length: preset.size.length.text_scaled(text_factor),
+            tag: preset.size.tag.text_scaled(text_factor, values::TYPE_ROUNDING),
+            ..preset.size
+        },
         stroke: preset.stroke,
         typography,
         elevation,
@@ -220,6 +224,7 @@ fn resolve_concrete(theme: &ThemeDef, appearance: Appearance, app: Option<&AppId
             r#move: motion(move_),
             caret: motion_ms(values::MOTION_CARET_MS, values::MOTION_CARET_EASING),
             outline: motion_ms(values::MOTION_OUTLINE_MS, values::MOTION_OUTLINE_EASING),
+            zoom_step: motion_ms(values::MOTION_ZOOM_STEP_MS, values::MOTION_ZOOM_STEP_EASING),
             slide: values::MOTION_SLIDE_PT,
             reduced: appearance.reduced_motion,
         },

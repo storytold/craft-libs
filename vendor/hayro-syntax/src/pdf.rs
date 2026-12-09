@@ -6,7 +6,7 @@ use crate::page::Pages;
 use crate::page::cached::CachedPages;
 use crate::reader::Reader;
 use crate::sync::Arc;
-use crate::xref::{XRef, XRefError};
+use crate::xref::{XRef, XRefError, cut_off_update_follows, fallback_controlled, root_xref_controlled};
 
 pub use crate::crypto::DecryptionError;
 use crate::metadata::Metadata;
@@ -101,6 +101,8 @@ pub struct Pdf {
     header_version: PdfVersion,
     pages: CachedPages,
     data: PdfData,
+    /// PdfCraft patch: (hayro-syntax (45)) see [`Pdf::rebuilt_unlinked_update`].
+    rebuilt_unlinked_update: bool,
 }
 
 /// An error that occurred while loading a PDF file.
@@ -173,12 +175,46 @@ impl Pdf {
     fn load(data: PdfData, password: &str, limits: DecodeLimits, control: Option<crate::cancel::Control>) -> Result<Self, LoadPdfError> {
         let password = password.as_bytes();
         let version = find_version(data.as_ref()).unwrap_or(PdfVersion::Pdf10);
-        let xref = match crate::xref::root_xref_controlled(data.clone(), password, limits, control.clone()) {
-            Ok(x) => x,
+        // PdfCraft patch: (hayro-syntax (43)) a last update cut off before its trailer is read by
+        // rebuilding the table from object headers, the latest definition of each object
+        // winning, as the document model reads such a file. Only when that finds no page is the
+        // older table the last `startxref` names read instead (a file cut short in the middle of
+        // the update, whose new page tree names pages that are not there).
+        // The table the last `startxref` names is read first either way: a wrong password is
+        // refused through it, and the rebuilt table must be encrypted exactly when it is, so a
+        // rebuild that missed the encryption dictionary is not taken.
+        let root = root_xref_controlled(data.clone(), password, limits, control.clone());
+        if let Err(XRefError::Encryption(e)) = root {
+            return Err(LoadPdfError::Decryption(e));
+        }
+        let root_encrypted = root.as_ref().ok().map(|(x, _)| x.has_decryptor());
+        // PdfCraft patch: (hayro-syntax (45)) said of the file whichever table is kept, as
+        // `pdfcraft-cos` says it under the same conditions.
+        let rebuilt_unlinked_update = root.as_ref().is_ok_and(|(_, rebuilt)| *rebuilt);
+        if cut_off_update_follows(data.as_ref())
+            && let Some(xref) = fallback_controlled(data.clone(), password, limits, control.clone())
+                .filter(|x| root_encrypted.is_none_or(|e| e == x.has_decryptor()))
+        {
+            let xref = Arc::new(xref);
+            crate::cancel::check(control.as_ref()).ok_or(LoadPdfError::Invalid)?;
+            if let Some(pages) = CachedPages::new(xref.clone())
+                && !pages.get().is_empty()
+            {
+                return Ok(Self {
+                    xref,
+                    header_version: version,
+                    pages,
+                    data,
+                    rebuilt_unlinked_update,
+                });
+            }
+        }
+        let xref = match root {
+            Ok((x, _)) => x,
             Err(e) => match e {
                 XRefError::Unknown => {
                     crate::cancel::check(control.as_ref()).ok_or(LoadPdfError::Invalid)?;
-                    crate::xref::fallback_controlled(data.clone(), password, limits, control.clone()).ok_or(LoadPdfError::Invalid)?
+                    fallback_controlled(data.clone(), password, limits, control.clone()).ok_or(LoadPdfError::Invalid)?
                 }
                 XRefError::Encryption(e) => return Err(LoadPdfError::Decryption(e)),
             },
@@ -188,12 +224,19 @@ impl Pdf {
         crate::cancel::check(control.as_ref()).ok_or(LoadPdfError::Invalid)?;
         let pages = CachedPages::new(xref.clone()).ok_or(LoadPdfError::Invalid)?;
 
-        Ok(Self { xref, header_version: version, pages, data })
+        Ok(Self { xref, header_version: version, pages, data, rebuilt_unlinked_update })
     }
 
     /// Return this document's immutable stream expansion limits.
     pub fn decode_limits(&self) -> DecodeLimits {
         self.xref.decode_limits()
+    }
+
+    /// PdfCraft patch: (hayro-syntax (45)) whether the newest cross-reference section has no
+    /// `/Prev`, so the page tree in the revisions before it could only be found by rebuilding the
+    /// table from the file's objects.
+    pub fn rebuilt_unlinked_update(&self) -> bool {
+        self.rebuilt_unlinked_update
     }
 
     /// Return the number of objects present in the PDF file.
@@ -299,13 +342,14 @@ impl PdfVersion {
 #[cfg(test)]
 mod tests {
     use crate::pdf::{Pdf, PdfVersion};
+    use alloc::vec::Vec;
 
     #[test]
     fn issue_49() {
         let _ = Pdf::new(Vec::new());
     }
 
-    fn version_pdf(header: &str, catalog_version: &str) -> alloc::vec::Vec<u8> {
+    fn version_pdf(header: &str, catalog_version: &str) -> Vec<u8> {
         alloc::format!(
             "%PDF-{header}\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R {catalog_version} >>\nendobj\n\
              2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n\

@@ -31,7 +31,7 @@ pub trait Focus {
     fn is_focused(&self) -> bool;
     /// The component holds focus and shows it.
     fn focus_visible(&self) -> bool;
-    /// Asks the nearest scroll owner to bring `rect` into view.
+    /// Asks the scroll owner around the component to bring `rect` into view.
     fn reveal(&mut self, rect: Rect);
     /// For a container that is its body's scroll owner with a view of its own (`ContainerProps::scroll_owner`): the
     /// page and end moves its focused children left untaken, with their modifiers, in the order they arrived.
@@ -98,7 +98,9 @@ impl Focus for CxCore<'_> {
 
     fn take_reveal(&mut self, view: Rect) -> Option<Vec2> {
         let quiet = measure::active(&self.ctx);
-        let rect = if quiet { crate::contract::peek_reveal(&self.ctx, self.id) } else { crate::contract::take_reveal(&self.ctx, self.id) }?;
+        let into = Some(self.response.layer_id);
+        let rect =
+            if quiet { crate::contract::peek_reveal(&self.ctx, self.id, into) } else { crate::contract::take_reveal(&self.ctx, self.id, into) }?;
         let (by, shown) = crate::contract::steps::reveal_move(rect, view);
         if !quiet {
             self.reveal = Some(shown);

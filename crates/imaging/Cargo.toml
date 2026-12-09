@@ -17,6 +17,7 @@ harness = false
 workspace = true
 
 [features]
+suite = ["screen-testing", "craft-ui/suite"]
 default = []
 # The editing widgets (`craft_imaging::ui`).
 ui = ["craft-color-ui/ui", "dep:serde_json", "dep:craft-behavior", "dep:craft-keymap", "dep:craft-ui", "dep:egui", "dep:kurbo"]
@@ -25,6 +26,7 @@ screen-testing = ["ui", "craft-ui/testing"]
 
 [dependencies]
 craft-behavior = { workspace = true, optional = true }
+craft-color = { workspace = true }
 craft-color-ui = { workspace = true }
 craft-host = { workspace = true }
 craft-i18n = { workspace = true }
@@ -37,7 +39,7 @@ serde = { workspace = true }
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
-craft-ui = { workspace = true, features = ["testing"] }
+craft-ui = { workspace = true, features = ["suite"] }
 craft-ui-test-kit = { workspace = true }
 craft-window = { workspace = true }
 egui = { workspace = true }

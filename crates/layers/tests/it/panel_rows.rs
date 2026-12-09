@@ -4,8 +4,11 @@
 use craft_behavior::{EditEvent, Mixed, SelectionChange};
 use craft_layers::testing;
 use craft_layers::ui::mock::{FakeLayers, sub_row};
+use craft_layers::ui::options::LayersSettings;
 use craft_layers::ui::panel::{ActivateOn, LayerDrop, LayersEvent, LayersPanel, MaskMove};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo, SubRow, SubRowGroup, SubRows};
+use craft_ui::contract::Tracked;
+use craft_ui::list::{ThumbPoints, ThumbSize};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
@@ -19,7 +22,7 @@ const SMART: u32 = 2;
 
 /// The app around the panel: the tree it shows, what it reported and the layer it last called hovered.
 struct App {
-    tree: FakeLayers,
+    tree: Tracked<FakeLayers>,
     events: Vec<LayersEvent<u32>>,
     hovered: Option<u32>,
 }
@@ -58,12 +61,21 @@ fn apply(tree: &mut FakeLayers, event: &LayersEvent<u32>) {
 }
 
 fn rig(tree: FakeLayers) -> (Fixture, Shared) {
-    let app = Rc::new(RefCell::new(App { tree, events: Vec::new(), hovered: None }));
+    rig_with(tree, None)
+}
+
+/// [`rig`] with the panel's saved `settings`, when given.
+fn rig_with(tree: FakeLayers, settings: Option<LayersSettings>) -> (Fixture, Shared) {
+    let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new(), hovered: None }));
     let shared = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
         let mut app = shared.borrow_mut();
         let App { tree, events, hovered } = &mut *app;
-        let out = LayersPanel::new(&*tree).show(ui);
+        let panel = LayersPanel::new(tree);
+        let out = match &settings {
+            Some(settings) => panel.settings(settings).show(ui),
+            None => panel.show(ui),
+        };
         for event in &out.events {
             apply(tree, event);
         }
@@ -266,6 +278,61 @@ fn a_double_click_on_a_thumbnail_activates_it_once() {
     assert!(thumb_activations(&named).is_empty(), "a double click on the name is no thumbnail activation: {named:?}");
 }
 
+/// Whether a rename field is open in the panel.
+fn renaming(fixture: &Fixture) -> bool {
+    !fixture.by_role(craft_ui::runtime::access::Role::TEXT_INPUT).is_empty()
+}
+
+/// A double click on a layer's name opens its rename field; one on the empty part of the row after the name activates
+/// the row instead (the app opens Layer Style there), as in the reference application.
+#[trial]
+fn a_double_click_renames_only_on_the_name_and_activates_the_row_elsewhere() {
+    let (mut fixture, app) = rig(tree());
+    take(&app);
+    let row = node(&fixture, "Background").rect;
+    let text = fixture.texts().iter().find(|run| run.text == "Background").map(|run| run.rect).expect("the layer's name is painted");
+    let blank = egui::pos2((text.right() + row.right()) / 2.0, text.center().y);
+    assert!(blank.x > text.right() + 20.0 && row.contains(blank), "room after the name: {text:?} in {row:?}");
+
+    fixture.click_at(blank).settle();
+    fixture.click_at(blank).settle();
+    let events = take(&app);
+    assert!(!renaming(&fixture), "no rename field after a double click beside the name");
+    assert!(
+        events.iter().any(|event| matches!(event, LayersEvent::Activate { row: LayerRowKey::Layer(3), on: ActivateOn::Row, .. })),
+        "the double click beside the name activates the row: {events:?}"
+    );
+
+    fixture.click_at(text.center()).settle();
+    fixture.click_at(text.center()).settle();
+    let events = take(&app);
+    assert!(renaming(&fixture), "a double click on the name opens its rename field");
+    assert!(!events.iter().any(|event| matches!(event, LayersEvent::Activate { .. })), "and activates nothing: {events:?}");
+}
+
+/// In a row taller than the name's line (a large thumbnail size), a double click above the name, over its text,
+/// activates the row: only the name's line renames.
+#[trial]
+fn a_double_click_above_the_name_in_a_tall_row_activates_the_row() {
+    let mut settings = LayersSettings::default();
+    settings.options.thumbnail_size = ThumbSize::Custom(ThumbPoints::new(72));
+    let (mut fixture, app) = rig_with(tree(), Some(settings));
+    take(&app);
+    let row = node(&fixture, "Background").rect;
+    let text = fixture.texts().iter().find(|run| run.text == "Background").map(|run| run.rect).expect("the layer's name is painted");
+    let above = egui::pos2(text.center().x, row.top() + 2.0);
+    assert!(text.top() > above.y + 20.0, "room above the name: {text:?} in {row:?}");
+
+    fixture.click_at(above).settle();
+    fixture.click_at(above).settle();
+    let events = take(&app);
+    assert!(!renaming(&fixture), "no rename field after a double click above the name");
+    assert!(
+        events.iter().any(|event| matches!(event, LayersEvent::Activate { row: LayerRowKey::Layer(3), on: ActivateOn::Row, .. })),
+        "the double click above the name activates the row: {events:?}"
+    );
+}
+
 /// A double click whose two clicks arrive in one frame, on a Smart Filter row of a smart object that is not active,
 /// selects the row and then activates it, as two clicks in two frames do. No selection follows the activation: the app
 /// opens the filter's editor on the selection the activation found.
@@ -400,12 +467,11 @@ fn long(count: usize) -> (FakeLayers, u32) {
     layer.effects_open = true;
     layer.smart_filters = Some(SubRows::new(SubRow::new("Smart Filters"), vec![sub_row("Gaussian Blur"), sub_row("Sharpen")]));
     tree.selection = LayerSelection::new(vec![1], Some(1), LayerPart::Pixels);
-    tree.revision = Some(1);
     (tree, id)
 }
 
-/// FW15: a long layer list asks the app only for the rows in view: a settled frame makes as many `info` and
-/// `sub_rows` calls for 2,000 layers as for 200, and an off-screen group or Smart Filter row lays out nothing.
+/// FW15: a long layer list builds only the rows in view: a settled frame builds as many rows for 2,000 layers as
+/// for 200, and an off-screen group or Smart Filter row lays out nothing.
 /// Scrolled into view they show; a filter selected there stays selected after it scrolls away again.
 #[trial]
 fn a_long_layer_list_asks_only_for_the_rows_in_view() {
@@ -413,9 +479,8 @@ fn a_long_layer_list_asks_only_for_the_rows_in_view() {
     for count in [200, 2_000] {
         let (tree, smart) = long(count);
         let (mut fixture, app) = rig(tree);
-        let _ = (app.borrow().tree.take_info_calls(), app.borrow().tree.take_sub_rows_calls());
         fixture.frame(vec![]);
-        calls.push((app.borrow().tree.take_info_calls(), app.borrow().tree.take_sub_rows_calls()));
+        calls.push(craft_ui::testing::row_builds(fixture.ctx()).iter().map(|(_, builds)| builds).sum::<u32>());
         for name in ["Closed Group", "Smart Object", "Gaussian Blur", "Sharpen"] {
             assert!(fixture.by_label(name).is_none(), "{count} layers: the off-screen row {name:?} lays out nothing");
         }
@@ -444,5 +509,6 @@ fn a_long_layer_list_asks_only_for_the_rows_in_view() {
         assert!(take(&app).iter().all(|event| !matches!(event, LayersEvent::Select(_))), "{count} layers: scrolling selects nothing");
         assert_eq!(app.borrow().tree.selection.sub_row, selected, "{count} layers: the filter stays selected");
     }
-    assert_eq!(calls[0], calls[1], "a settled frame asks for as many rows for 2,000 layers as for 200 (info, sub_rows)");
+    assert!(calls[0] > 0, "the rows in view are built");
+    assert_eq!(calls[0], calls[1], "a settled frame builds as many rows for 2,000 layers as for 200");
 }

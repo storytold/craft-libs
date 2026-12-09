@@ -1,16 +1,14 @@
-//! The menu bar: what the help search finds.
+//! The menu bar: what the help search finds, and the width its titles take.
 
 use craft_host::target::Os;
 use craft_i18n::Direction;
-use craft_ui::contract::{Lazy, Show as _};
+use craft_ui::contract::Show as _;
 use craft_ui::menu::MenuItem;
 use craft_ui::menu::bar::{MenuBar, MenuHelp, MenuTitle};
 use craft_ui::menu::search::HelpEntry;
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
-use std::cell::Cell;
-use std::rc::Rc;
 
 /// A menu bar with File, Edit and Help.
 struct Rig {
@@ -18,7 +16,8 @@ struct Rig {
 }
 
 fn entries() -> Vec<HelpEntry> {
-    // The help rows show their command's label, so each entry has its own command.
+    // A help row shows its entry's label and runs its command; the results keep one row per command, so each entry has
+    // its own.
     vec![
         HelpEntry::new(EditCommands::Paste, "Café").with_path(["Edit"]),
         HelpEntry::new(EditCommands::Copy, "Copy").with_english("Duplicate").with_path(["Edit"]),
@@ -54,6 +53,23 @@ impl Rig {
     }
 }
 
+/// Regression: a view's own bar (`in_view`) followed the app menu's placement, so where the app menu lives in the OS
+/// bar at the top of the screen (macOS) it showed nothing, as the app menu's bar rightly does there.
+#[trial]
+fn a_views_own_bar_shows_its_titles_where_the_app_menu_lives_in_the_os_bar() {
+    for in_view in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let titles = vec![MenuTitle::new("&File", |ui| {
+                MenuItem::new("&New").show(ui);
+            })];
+            MenuBar::new("Menu", titles).in_view(in_view).keyboard(false).show(ui);
+        });
+        fixture.os(Os::Mac);
+        fixture.settle();
+        assert_eq!(fixture.by_label("File").is_some(), in_view, "in_view {in_view}: the bar shows its titles only as a view's own bar");
+    }
+}
+
 #[trial]
 fn help_search_ignores_accents_and_matches_the_english_label_and_the_path() {
     let mut rig = rig(Direction::Ltr);
@@ -62,13 +78,41 @@ fn help_search_ignores_accents_and_matches_the_english_label_and_the_path() {
     rig.fixture.settle();
     let search = rig.fixture.by_label("Search menus").expect("the search field");
     rig.fixture.click(&search);
-    for (typed, found, absent) in [("cafe", "Paste", "Copy"), ("duplic", "Copy", "Paste"), ("clipboard", "Cut", "Copy")] {
+    // A row is found by the label it shows. "Café" runs Paste, but no node is named "Paste": the row's shortcut part is
+    // named by its chord spoken, not by the command's label.
+    for (typed, found, absent) in [("cafe", "Café", "Copy"), ("duplic", "Copy", "Café"), ("clipboard", "Cut", "Copy")] {
         rig.fixture.key(Key::A, Modifiers::COMMAND);
         rig.fixture.type_text(typed);
         rig.fixture.settle();
-        assert!(rig.open(found), "{typed:?} finds the entry whose command row reads {found:?}");
+        assert!(rig.open(found), "{typed:?} finds the entry whose row reads {found:?}");
         assert!(!rig.open(absent), "{typed:?} leaves {absent:?} out");
     }
+}
+
+/// A keyed title's key names that title's node: a click on it opens its own menu.
+#[trial]
+fn a_keyed_title_names_the_title_that_opens_its_menu() {
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![
+            MenuTitle::new("&File", |ui| {
+                MenuItem::new("&New").show(ui);
+            })
+            .automation_key("menu.File"),
+            MenuTitle::new("&Edit", |ui| {
+                MenuItem::new("Cu&t").show(ui);
+            })
+            .automation_key("menu.Edit"),
+        ];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let nodes = fixture.tree().find_key("menu.Edit");
+    assert_eq!(nodes.len(), 1, "the key names one title");
+    let edit = fixture.target(nodes[0]).expect("the title has bounds");
+    fixture.click_at(edit.center());
+    fixture.settle();
+    assert!(fixture.by_label("Cut").is_some() && fixture.by_label("New").is_none(), "the keyed title opened its own menu");
 }
 
 /// A menu a title click opened takes the letter a row marks: the row runs and the run closes the menu.
@@ -97,6 +141,40 @@ fn a_letter_runs_the_row_it_marks_in_a_menu_a_title_click_opened() {
     fixture.settle();
     assert_eq!(saved.get(), 1, "the letter runs the row it marks");
     assert!(fixture.by_label("Save").is_none(), "and the run closes the menu");
+}
+
+/// The output's `natural` is the width of every title side by side: the titles' width in a room that holds them all, and
+/// the same width in a room that folds some into "…", where the drawn titles are narrower.
+#[trial]
+fn the_output_reports_the_width_every_title_takes_in_any_room() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let seen = Rc::new(Cell::new([(0.0, 0.0); 2]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = || {
+            ["&File", "&Edit", "&Image", "&Layer", "&Select", "&View", "&Window", "&Help"]
+                .into_iter()
+                .map(|title| {
+                    MenuTitle::new(title, |ui: &mut egui::Ui| {
+                        MenuItem::new("&New").show(ui);
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let top = ui.max_rect().left_top();
+        let wide = MenuBar::new("Wide menu", titles()).show_at(ui, egui::Rect::from_min_size(top, egui::vec2(800.0, 24.0)));
+        let below = top + egui::vec2(0.0, 40.0);
+        let narrow = MenuBar::new("Narrow menu", titles()).show_at(ui, egui::Rect::from_min_size(below, egui::vec2(120.0, 24.0)));
+        out.set([(wide.natural, wide.titles.width()), (narrow.natural, narrow.titles.width())]);
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let [(wide, wide_titles), (narrow, narrow_titles)] = seen.get();
+    assert!(wide > 0.0, "the bar reports a width");
+    assert!((wide - wide_titles).abs() < 0.5, "with room for every title the natural width {wide} is the titles' width {wide_titles}");
+    assert!((narrow - wide).abs() < 0.5, "a narrow bar reports the same natural width {narrow} as a wide one {wide}");
+    assert!(narrow_titles < narrow, "a narrow bar draws titles {narrow_titles} narrower than its natural width {narrow}");
 }
 
 /// The pass a pointer move over a menu's rows runs paints the row under the pointer as the active row and no other,
@@ -241,22 +319,31 @@ fn a_row_whose_label_changed_since_the_menu_last_opened_takes_its_new_letter() {
     assert_eq!(runs.get(), 1, "O runs the row that reads Open");
 }
 
-/// A menu bar that settles (in a title bar slot with a content version) still takes its keys while it replays its
-/// last run: F10 takes the focus to the bar, and Alt with a title's marked letter opens that menu.
+/// A view of a menu bar with a File menu.
+#[derive(craft_ui::contract::MemoProps)]
+struct MainMenu {}
+
+fn main_menu(_: &mut MainMenu, ui: &mut egui::Ui) {
+    let titles = vec![MenuTitle::new("&File", |ui| {
+        MenuItem::new("&New").show(ui);
+    })];
+    MenuBar::new("Main menu", titles).show(ui);
+}
+
+/// A menu bar in a memoized view still takes its keys while the view replays its last run: F10 takes the focus to the
+/// bar, and Alt with a title's marked letter opens that menu.
 #[trial]
 fn a_settled_menu_bar_takes_its_mnemonics_and_f10() {
-    use craft_ui::contract::Lazy;
+    use craft_ui::contract::MemoView;
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs};
     let mut fixture = Fixture::new(|ui| {
-        Lazy::new("title", 0.0).settles(true).content(1).show(ui, |ui| {
-            let titles = vec![MenuTitle::new("&File", |ui| {
-                MenuItem::new("&New").show(ui);
-            })];
-            MenuBar::new("Main menu", titles).show(ui);
-        });
+        MemoView::new("title", MainMenu {}, main_menu).show(ui);
     });
     fixture.os(Os::Linux);
     fixture.settle().idle(2);
     assert!(fixture.focused_stop().is_none(), "nothing holds the focus at the start");
+    let runs = last_frame_memo_runs(fixture.ctx());
+    assert!(runs.iter().all(|(_, _, run)| *run == MemoRun::Replayed) && !runs.is_empty(), "the bar's view replays: {runs:?}");
     fixture.key(Key::F10, Modifiers::NONE);
     fixture.settle();
     assert!(fixture.focused_stop().is_some(), "F10 takes the focus to the bar");
@@ -267,19 +354,104 @@ fn a_settled_menu_bar_takes_its_mnemonics_and_f10() {
     assert!(fixture.by_label("New").is_some(), "Alt+F opens File");
 }
 
+/// An Alt+letter the keymap binds to an enabled command runs that command and opens no menu, as a shortcut comes before
+/// a mnemonic; without the binding the same chord opens the menu.
+#[trial]
+fn a_bound_alt_letter_runs_its_command_instead_of_the_mnemonic() {
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use craft_ui::runtime::frame::take_output;
+    const RULERS: &str = "barTrial.rulers";
+    let mut rig = rig(Direction::Ltr);
+    let binding = Binding::parse("Alt+F").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(vec![CommandDef::new(RULERS, "Rulers", Scope::app()).with_default(binding)], 1).expect("the trial's catalog");
+    rig.fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    take_output(rig.fixture.ctx());
+    rig.fixture.key(Key::F, Modifiers::ALT);
+    rig.fixture.settle();
+    let fired: Vec<String> = take_output(rig.fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
+    assert_eq!(fired, [RULERS], "the bound Alt+F runs its command once");
+    assert!(!rig.open("New"), "and does not also open File");
+
+    rig.fixture.commands(CommandInput::new()).settle();
+    rig.fixture.key(Key::F, Modifiers::ALT);
+    rig.fixture.settle();
+    assert!(rig.open("New"), "unbound, Alt+F opens File");
+}
+
+/// `MenuBarOutput::opened` is true in the one pass where a menu opened while none was open: a held menu, a switch from
+/// one title to another and the passes a frame reruns report false.
+#[trial]
+fn a_bar_menu_opening_is_reported_once() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let passes: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let seen = passes.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![
+            MenuTitle::new("&File", |ui| {
+                MenuItem::new("&New").show(ui);
+            }),
+            MenuTitle::new("&Edit", |ui| {
+                MenuItem::new("&Undo").show(ui);
+            }),
+        ];
+        let out = MenuBar::new("Main menu", titles).show(ui);
+        seen.borrow_mut().push(out.opened);
+    });
+    fixture.os(Os::Linux);
+    let reports = || {
+        let count = passes.borrow().iter().filter(|opened| **opened).count();
+        passes.borrow_mut().clear();
+        count
+    };
+    fixture.settle();
+    assert_eq!(reports(), 0, "a closed bar reports no opening");
+
+    let file = fixture.by_label("File").expect("the File title");
+    fixture.click(&file);
+    fixture.settle();
+    assert!(fixture.by_label("New").is_some(), "File is open");
+    assert_eq!(reports(), 1, "the click that opened File reports once across every pass it ran");
+
+    fixture.settle().idle(2);
+    assert_eq!(reports(), 0, "a menu held open reports nothing");
+
+    fixture.key(Key::E, Modifiers::ALT);
+    fixture.settle();
+    assert!(fixture.by_label("Undo").is_some() && fixture.by_label("New").is_none(), "Alt+E switches to Edit");
+    assert_eq!(reports(), 0, "a switch from one open title to another reports nothing");
+
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.settle();
+    assert!(fixture.by_label("Undo").is_none(), "Edit is closed");
+    assert_eq!(reports(), 0, "closing reports nothing");
+
+    let file = fixture.by_label("File").expect("the File title");
+    fixture.click(&file);
+    fixture.settle();
+    assert_eq!(reports(), 1, "opening again reports once more");
+}
+
+/// A view beside the menu bar that reads nothing the menu changes.
+#[derive(craft_ui::contract::MemoProps)]
+struct Status {}
+
+fn status(_: &mut Status, ui: &mut egui::Ui) {
+    craft_ui::display::Text::new("Ready").show(ui);
+}
+
 #[trial]
 fn switching_sibling_submenus_paints_only_the_new_submenu() {
     use craft_behavior::MotionMode;
+    use craft_ui::contract::MemoView;
     use craft_ui::menu::Menu;
     use craft_ui::runtime::env::Scale;
-    use craft_ui::testing::pointer;
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs, pointer};
     use egui::Shape;
 
     for motion in [MotionMode::Full, MotionMode::Off] {
-        let runs = Rc::new(Cell::new(0));
-        let counted = Rc::clone(&runs);
         let mut fixture = Fixture::new(move |ui| {
-            Lazy::new("status", 0.0).settles(true).content(1).show(ui, |_| counted.set(counted.get() + 1));
+            MemoView::new("status", Status {}, status).show(ui);
             let titles = vec![MenuTitle::new("Filter", |ui| {
                 Menu::submenu_row(ui, "Blur", |ui, _| {
                     MenuItem::new("Gaussian Blur").show(ui);
@@ -300,9 +472,10 @@ fn switching_sibling_submenus_paints_only_the_new_submenu() {
         assert!(fixture.texts().iter().any(|run| run.text == "Gaussian Blur"), "the first submenu starts open");
 
         for (next, previous, shown, hidden) in [(sharpen, blur, "Unsharp Mask", "Gaussian Blur"), (blur, sharpen, "Gaussian Blur", "Unsharp Mask")] {
-            runs.set(0);
             let shapes = fixture.frame_shapes_with(vec![pointer::moved(next.center())]);
-            assert_eq!(runs.get(), 0, "switching submenus leaves unrelated regions settled");
+            let ran =
+                last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(name, _, run)| name.contains("Status") && *run == MemoRun::Ran).count();
+            assert_eq!(ran, 0, "switching submenus leaves an unrelated view replaying");
             let painted = |label: &str| fixture.texts().iter().any(|run| run.text == label);
             assert!(painted(shown), "the switch frame paints {shown}");
             assert!(!painted(hidden), "the switch frame no longer paints {hidden}");
@@ -337,33 +510,247 @@ fn switching_sibling_submenus_paints_only_the_new_submenu() {
     }
 }
 
-/// A menu bar in a settled region with a content version underlines its mnemonics while Alt is held: the modifiers
-/// it paints by are a recorded read, so the frame Alt goes down runs the region, and so does the frame it comes up,
-/// though the version stays the same. In between the region settles again.
+/// A menu bar in a memoized view underlines its mnemonics while Alt is held: the modifiers it paints by are a tracked
+/// input, so the frame Alt goes down runs the view, and so does the frame it comes up, though its props stay the same.
+/// In between the view replays again.
 #[trial]
-fn holding_alt_runs_the_settled_region_of_a_menu_bar() {
-    let runs = Rc::new(Cell::new(0));
-    let counted = Rc::clone(&runs);
-    let mut fixture = Fixture::new(move |ui| {
-        Lazy::new("title", 0.0).settles(true).content(1).show(ui, |ui| {
-            counted.set(counted.get() + 1);
-            let titles = vec![MenuTitle::new("&File", |ui| {
-                MenuItem::new("&New").show(ui);
-            })];
-            MenuBar::new("Main menu", titles).show(ui);
-        });
+fn holding_alt_runs_the_memoized_view_of_a_menu_bar() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs};
+    let mut fixture = Fixture::new(|ui| {
+        MemoView::new("title", MainMenu {}, main_menu).show(ui);
     });
     fixture.os(Os::Linux);
     fixture.settle();
     let frame = |fixture: &mut Fixture| {
-        runs.set(0);
         fixture.frame(Vec::new());
-        runs.get()
+        last_frame_memo_runs(fixture.ctx()).iter().filter(|(_, _, run)| *run == MemoRun::Ran).count()
     };
-    assert_eq!(frame(&mut fixture), 0, "the region settles");
+    assert_eq!(frame(&mut fixture), 0, "the view replays");
     fixture.hold(Modifiers::ALT);
-    assert_eq!(frame(&mut fixture), 1, "Alt going down runs the region, which underlines the mnemonics");
-    assert_eq!(frame(&mut fixture), 0, "with Alt held the region settles again");
+    assert!(frame(&mut fixture) > 0, "Alt going down runs the view, which underlines the mnemonics");
+    assert_eq!(frame(&mut fixture), 0, "with Alt held the view replays again");
     fixture.hold(Modifiers::NONE);
-    assert_eq!(frame(&mut fixture), 1, "Alt coming up runs the region, which drops the underlines");
+    assert!(frame(&mut fixture) > 0, "Alt coming up runs the view, which drops the underlines");
+}
+
+/// What a window's own Space does: the canvas's momentary Hand, say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui::contract::CommandSet)]
+#[command(prefix = "trialHand", scope = "trial.hand")]
+#[non_exhaustive]
+pub enum HandCommand {
+    #[command(label = "Hand", default = "Space")]
+    Hand,
+}
+
+/// Space on the menu bar that F10 or a lone Alt focused opens no menu: the press goes on to the window's own Space
+/// command (a canvas's Hand), as in the reference application, where Space is always the Hand, and the shortcut gives
+/// the keyboard back to the stop the bar took it from. Enter and Down still open the focused title's menu.
+#[trial]
+fn space_on_the_focused_bar_opens_no_menu_and_reaches_the_window() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::commands::Commands as _;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (hands, clicks, button) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
+    let (seen_hands, seen_clicks, seen_button) = (Rc::clone(&hands), Rc::clone(&clicks), Rc::clone(&button));
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&File", |ui| {
+            MenuItem::new("&New").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        Stack::new().command_scope(<HandCommand as craft_ui::contract::CommandSet>::SCOPE).show(ui, |ui, cx| {
+            while cx.take_command::<HandCommand>().is_some() {
+                seen_hands.set(seen_hands.get() + 1);
+            }
+            let shown = Button::new("Layer").show(ui);
+            if shown.clicked() {
+                seen_clicks.set(seen_clicks.get() + 1);
+            }
+            seen_button.set(Some(shown.response.id));
+        });
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let layer = button.get().expect("the button ran");
+    for (enter, alt) in [(None, false), (None, true), (Some(Key::Enter), false), (Some(Key::ArrowDown), false)] {
+        request(fixture.ctx(), FocusTarget::Id(layer));
+        fixture.settle();
+        let before = (hands.get(), clicks.get());
+        if alt {
+            fixture.hold(Modifiers::ALT).settle();
+            fixture.hold(Modifiers::NONE).settle();
+        } else {
+            fixture.key(Key::F10, Modifiers::NONE);
+            fixture.settle();
+        }
+        assert!(fixture.focused_stop().is_some_and(|(id, _)| id != layer), "the bar takes the keyboard (alt {alt})");
+        if let Some(key) = enter {
+            fixture.key(key, Modifiers::NONE);
+            fixture.settle();
+            assert!(fixture.by_label("New").is_some(), "{key:?} opens the focused title's menu");
+            assert_eq!((hands.get(), clicks.get()), before, "{key:?} reaches neither the window nor the button");
+            fixture.key(Key::Escape, Modifiers::NONE);
+            fixture.key(Key::Escape, Modifiers::NONE);
+            fixture.settle();
+            continue;
+        }
+        fixture.key(Key::Space, Modifiers::NONE);
+        fixture.settle();
+        assert!(fixture.by_label("New").is_none(), "Space opens no menu (alt {alt})");
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(layer), "Space takes the keyboard off the bar, back to the button (alt {alt})");
+        assert_eq!(hands.get(), before.0 + 1, "the press reaches the window's Space command (alt {alt})");
+        assert_eq!(clicks.get(), before.1, "and activates nothing else (alt {alt})");
+    }
+}
+
+/// With nothing focused the window's document canvas is the key target: a bar that F10 or a lone Alt focused then
+/// gives the keyboard back to the canvas, so Space, the canvas's Hand, matches there and leaves the bar in one press.
+#[trial]
+fn space_on_a_bar_focused_from_nothing_goes_to_the_document_canvas() {
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::commands::Commands as _;
+    use craft_ui::runtime::focus::{KeyUse, host_canvas};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let canvas = egui::Id::unique("document canvas");
+    let hands = Rc::new(Cell::new(0));
+    let seen_hands = Rc::clone(&hands);
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&File", |ui| {
+            MenuItem::new("&New").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        Stack::new().command_scope(<HandCommand as craft_ui::contract::CommandSet>::SCOPE).show(ui, |ui, cx| {
+            while cx.take_command::<HandCommand>().is_some() {
+                seen_hands.set(seen_hands.get() + 1);
+            }
+            let rect = ui.available_rect_before_wrap();
+            ui.interact(rect, canvas, egui::Sense::click());
+            host_canvas(ui.ctx(), canvas, KeyUse::CANVAS);
+        });
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    for alt in [false, true] {
+        assert!(fixture.focused_stop().is_none_or(|(id, _)| id == canvas), "nothing but the canvas holds the keyboard (alt {alt})");
+        if alt {
+            fixture.hold(Modifiers::ALT).settle();
+            fixture.hold(Modifiers::NONE).settle();
+        } else {
+            fixture.key(Key::F10, Modifiers::NONE);
+            fixture.settle();
+        }
+        assert!(fixture.focused_stop().is_some_and(|(id, _)| id != canvas), "the bar takes the keyboard (alt {alt})");
+        let before = hands.get();
+        fixture.key(Key::Space, Modifiers::NONE);
+        fixture.settle();
+        assert!(fixture.by_label("New").is_none(), "Space opens no menu (alt {alt})");
+        assert_eq!(hands.get(), before + 1, "Space reaches the canvas's command (alt {alt})");
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(canvas), "and the keyboard goes to the canvas (alt {alt})");
+    }
+}
+
+/// Tc-9 (3): the selection of a focused field holds while a menu the window's menu bar opened has the keyboard, which
+/// goes back to the field: the bar's Edit menu shows Copy enabled for it. The field kept its selection only for its own
+/// edit menu, so Copy was disabled there.
+#[trial]
+fn a_fields_selection_holds_while_the_menu_bar_has_the_keyboard() {
+    use craft_ui::contract::{Bind, Props as _};
+    use craft_ui::text::TextField;
+    use std::cell::RefCell;
+    let text = RefCell::new("hello".to_owned());
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&Edit", |ui| {
+            MenuItem::command(EditCommands::Copy).show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        TextField::new("Name", Bind::bound(&mut *text.borrow_mut())).id_salt("name").show(ui);
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let field = fixture.by_label("Name").expect("the field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::CTRL).settle();
+    let edit = fixture.by_label("Edit").expect("the Edit title");
+    fixture.click(&edit).settle();
+    let copy = fixture.by_label("Copy").expect("the Edit menu is open");
+    assert!(!fixture.tree().is_disabled_key(copy.node), "Copy applies to the field's selection");
+}
+
+/// Whether the latest frame paints a focus ring (a stroke at least two points wide) close around `target`, not around
+/// the whole bar.
+fn ringed(fixture: &mut Fixture, target: egui::Rect) -> bool {
+    let around = |ring: egui::Rect| ring.expand(1.0).contains_rect(target) && target.expand(4.0).contains_rect(ring);
+    fixture.frame_shapes().iter().any(|shape| match shape {
+        egui::Shape::Rect(rect) if rect.stroke.width >= 2.0 => around(rect.rect),
+        egui::Shape::Path(path) if path.stroke.width >= 2.0 => around(egui::Rect::from_points(&path.points)),
+        _ => false,
+    })
+}
+
+/// The title that Tab, F10 or an arrow key moves the keyboard to is ringed, as a focused button is, and the title the
+/// keyboard left is not.
+#[trial]
+fn the_focused_title_shows_the_focus_ring() {
+    let mut rig = rig(Direction::Ltr);
+    let fixture = &mut rig.fixture;
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let (bar, file) = fixture.focused_stop().and_then(|(bar, part)| Some((bar, part?))).expect("Tab focuses a title");
+    let file_rect = fixture.part_rect(bar, file).expect("the focused title's rect");
+    assert!(ringed(fixture, file_rect), "Tab rings the title it focuses");
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    let edit = fixture.focused_stop().and_then(|(_, part)| part).expect("Right focuses the next title");
+    assert_ne!(edit, file, "Right moves to another title");
+    let edit_rect = fixture.part_rect(bar, edit).expect("the next title's rect");
+    assert!(ringed(fixture, edit_rect), "Right rings the title it moves to");
+    assert!(!ringed(fixture, file_rect), "the title the keyboard left loses its ring");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    fixture.key(Key::F10, Modifiers::NONE).settle();
+    let first = fixture.focused_stop().and_then(|(_, part)| part).expect("F10 focuses the first title");
+    let first_rect = fixture.part_rect(bar, first).expect("the first title's rect");
+    assert!(ringed(fixture, first_rect), "F10 rings the title it focuses");
+}
+
+/// Whether a frame painted any underlined text: a mnemonic underline is a text format's underline.
+fn underlines_text(shapes: &[egui::Shape]) -> bool {
+    shapes.iter().any(|shape| match shape {
+        egui::Shape::Text(text) => !text.underline.is_empty() || text.galley.job.sections.iter().any(|section| !section.format.underline.is_empty()),
+        _ => false,
+    })
+}
+
+/// Regression: a view's own bar with its keyboard off takes no Alt+letter (those stay with the app menu), yet it
+/// underlined its titles' mnemonics while Alt was held, promising a key that opens nothing. A bar that takes the keyboard
+/// still underlines them. The title carries its access key in the accessibility tree on the same terms.
+#[trial]
+fn a_bar_without_the_keyboard_underlines_no_mnemonic_while_alt_is_held() {
+    for keyboard in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let titles = vec![MenuTitle::new("&Scene", |ui| {
+                MenuItem::new("Sphere").show(ui);
+            })];
+            MenuBar::new("View menu", titles).in_view(true).keyboard(keyboard).show(ui);
+        });
+        fixture.os(Os::Linux);
+        fixture.settle();
+        let title = fixture.by_label("Scene").expect("the title is in the access tree");
+        assert_eq!(
+            fixture.tree().access_key_of(title.node).is_some(),
+            keyboard,
+            "keyboard {keyboard}: the title carries its access key only where Alt+letter opens it"
+        );
+        assert!(!underlines_text(&fixture.frame_shapes()), "keyboard {keyboard}: no underline without Alt");
+        fixture.hold(Modifiers::ALT);
+        let shapes = fixture.frame_shapes();
+        assert_eq!(
+            underlines_text(&shapes),
+            keyboard,
+            "keyboard {keyboard}: the mnemonic is underlined while Alt is held only where Alt+letter opens it"
+        );
+    }
 }

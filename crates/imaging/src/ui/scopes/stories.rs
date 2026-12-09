@@ -6,17 +6,18 @@
 
 use super::zones::ZONE;
 use super::{
-    COLORS_CHANNEL, ChannelOverlay, ClipWarning, ClippingFrame, ClippingMode, ClippingOverlay, ClippingWarnings, HistogramSet, ScopeChannel,
-    ScopeFrame, ScopePanel, ScopePanelState, ScopeSettings, ScopeSource, ScopeView, ToneZone, ToneZones, VectorscopeFrame, VectorscopePlot,
-    ZoneScale, ZoneValues,
+    COLORS_CHANNEL, ChannelOverlay, ClipWarning, ClippingFrame, ClippingMode, ClippingOverlay, ClippingWarnings, HistogramSet, LevelCodes,
+    LevelFrame, LevelScale, ScopeCells, ScopeChannel, ScopeFrame, ScopePanel, ScopePanelState, ScopeSettings, ScopeSource, ScopeTarget, ScopeView,
+    ToneZone, ToneZones, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues,
 };
 use crate::scopes::{ChannelMask, ClippingMask, HUES, SATURATIONS, Vectorscope, hue_saturation};
 use crate::ui::histogram::ChannelColor;
 use crate::ui::mock_image::{MockImage, StoryView, story_canvas};
 use craft_behavior::Mixed;
+use craft_theme::variant::Tone;
 use craft_ui::contract::{Bind, Show as _, Validity};
 use craft_ui::primitives::Revision;
-use craft_ui::runtime::env::{Label, Message};
+use craft_ui::runtime::env::{Label, Message, with_env};
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use egui::{Ui, vec2};
 
@@ -208,12 +209,12 @@ fn first_values() -> ZoneValues {
 #[story(ScopePanel<'static>, covers = [Default], drive = Drive::Never)]
 fn tone_zones(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let start = (ScopePanelState { settings: view(ScopeView::Expanded), ..ScopePanelState::default() }, first_values());
-    let (state, values) = data.value("zones", start);
+    let ((state, values), zones_at) = data.value_at("zones", start);
     let curves = curves(Mode::Rgb, 0.0);
     let channels = scope_channels(&curves);
     let frame = ScopeFrame::histogram(HistogramSet::new(&channels));
     let (zones, scales, texts) = (ToneZone::CAMERA_RAW, zone_scales(), zone_texts(Some(&*values)));
-    ScopePanel::new(state).frame(&frame).zones(&zones, &scales, &texts, Bind::bound(values)).show(ui).into()
+    ScopePanel::new(state).frame(&frame).zones(&zones, &scales, &texts, zones_at.bind(values)).show(ui).into()
 }
 
 /// Generated pixels in a skin cluster, a sky and some foliage, with a few saturated ones.
@@ -247,7 +248,7 @@ fn vectorscope_with_skin_tone(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
     let channels = scope_channels(&curves);
     let counts = Vectorscope::from_rgba(&scope_pixels());
     let (hue, saturation) = hue_saturation([0.88, 0.66, 0.54]);
-    let scope = VectorscopeFrame { counts: &counts.counts, hues: HUES, saturations: SATURATIONS, hover: Some([hue, saturation]) };
+    let scope = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, Some([hue, saturation]));
     let frame = ScopeFrame::histogram(HistogramSet::new(&channels)).vectorscope(scope);
     ScopePanel::new(state).frame(&frame).show(ui).into()
 }
@@ -255,8 +256,112 @@ fn vectorscope_with_skin_tone(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
 #[story(VectorscopePlot<'static>, covers = [Default], drive = Drive::Never)]
 fn vectorscope_alone(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let counts = Vectorscope::from_rgba(&scope_pixels());
-    let scope = VectorscopeFrame { counts: &counts.counts, hues: HUES, saturations: SATURATIONS, hover: None };
+    let scope = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, None);
     VectorscopePlot::new("Vectorscope", &scope).red_right(true).show(ui).into()
+}
+
+#[story(VectorscopePlot<'static>, covers = [], drive = Drive::Never)]
+fn vectorscope_targets(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let counts = Vectorscope::from_rgba(&scope_pixels());
+    let targets = [ScopeTarget::new(0.0, 0.75, "R", true), ScopeTarget::new(0.5, 0.6, "C", false)];
+    let frame = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, None).targets(&targets);
+    VectorscopePlot::new("Vectorscope", &frame).show(ui).into()
+}
+
+/// [`VectorscopeGraticule::Degrees`], a video editor's graticule: the ticked outer ring, the half ring and the axes,
+/// hairline targets captioned out along their hues; and with no targets, plain hue letters.
+#[story(VectorscopePlot<'static>, covers = [], drive = Drive::Never, title = "Degrees graticule")]
+fn vectorscope_degrees(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let counts = Vectorscope::from_rgba(&scope_pixels());
+    let targets = [ScopeTarget::new(0.0, 0.75, "R", true), ScopeTarget::new(0.5, 0.6, "C", false)];
+    let with_targets = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, None).targets(&targets);
+    let lettered = VectorscopeFrame::new(&counts.counts, HUES, SATURATIONS, None);
+    with_env(
+        ui,
+        |env| {
+            env.values.set(VectorscopeGraticule::Degrees);
+        },
+        |ui| {
+            ui.horizontal(|ui| {
+                VectorscopePlot::new("Vectorscope with targets", &with_targets).show(ui);
+                VectorscopePlot::new("Vectorscope", &lettered).show(ui).into()
+            })
+            .inner
+        },
+    )
+}
+
+fn video_story(ui: &mut Ui, shown: &[VideoScope], scale: LevelScale) -> StoryOutput {
+    video_story_outlined(ui, shown, scale, None)
+}
+
+fn video_story_outlined(ui: &mut Ui, shown: &[VideoScope], scale: LevelScale, outline: Option<Tone>) -> StoryOutput {
+    let counts: Vec<u32> = (0..256).map(|i| ((i * 17) % 73) as u32).collect();
+    let vectors = Vectorscope::from_rgba(&scope_pixels());
+    let vector = VectorscopeFrame::new(&vectors.counts, HUES, SATURATIONS, None);
+    let curves = curves(Mode::Rgb, 0.0);
+    let channels = scope_channels(&curves);
+    let histogram = HistogramSet::new(&channels).colors(ChannelOverlay::Light);
+    let frame = VideoScopeFrame::new(scale)
+        .levels(LevelFrame::new(&counts, 16, 16, 1, 0))
+        .parade(LevelFrame::new(&counts, 4, 16, 4, 0))
+        .histogram(&histogram)
+        .yuv(&vector)
+        .hls(&vector);
+    let scopes = VideoScopes::new("Video scopes", shown, &frame);
+    let scopes = match outline {
+        Some(tone) => scopes.outline(tone),
+        None => scopes,
+    };
+    scopes.show(ui).into()
+}
+
+/// A monitor's scopes while ganged: outlined in the accent's ink.
+#[story(VideoScopes<'static>, covers = [], drive = Drive::Never)]
+fn video_scopes_outlined(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    video_story_outlined(ui, &[VideoScope::Waveform], LevelScale::percent((0.0, 1.0), LevelCodes::Bits8), Some(Tone::Accent))
+}
+
+#[story(VideoScopes<'static>, covers = [Default], drive = Drive::Never)]
+fn video_scopes_default(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    video_story(ui, &[VideoScope::Waveform], LevelScale::percent((0.0, 1.0), LevelCodes::Bits8))
+}
+
+#[story(VideoScopes<'static>, covers = [], drive = Drive::Never)]
+fn video_scopes_many(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    video_story(
+        ui,
+        &[VideoScope::Waveform, VideoScope::Parade, VideoScope::Histogram, VideoScope::VectorscopeYuv, VideoScope::VectorscopeHls],
+        LevelScale::percent((0.0, 1.0), LevelCodes::Bits8),
+    )
+}
+
+/// The app-wide [`ScopeCells::Plot`]: each plot fills its cell, its name a caption over the plot.
+#[story(VideoScopes<'static>, covers = [], drive = Drive::Never, title = "Plots edge to edge")]
+fn video_scopes_plot_cells(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ScopeCells::Plot);
+        },
+        |ui| {
+            video_story(
+                ui,
+                &[VideoScope::Waveform, VideoScope::Parade, VideoScope::Histogram, VideoScope::VectorscopeYuv],
+                LevelScale::percent((0.0, 1.0), LevelCodes::Bits8),
+            )
+        },
+    )
+}
+
+#[story(VideoScopes<'static>, covers = [], drive = Drive::Never)]
+fn video_scopes_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    video_story(ui, &[], LevelScale::percent((0.0, 1.0), LevelCodes::None))
+}
+
+#[story(VideoScopes<'static>, covers = [], drive = Drive::Never)]
+fn video_scopes_hdr(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    video_story(ui, &[VideoScope::Waveform, VideoScope::Histogram], LevelScale::nits(1000.0))
 }
 
 const IMAGE_SIZE: [usize; 2] = [96, 64];
@@ -315,21 +420,21 @@ fn clipping_warnings_on(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 
 #[story(ClipWarning<'static>, covers = [Default], drive = Drive::Activate)]
 fn clip_warning(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let on = data.value("on", true);
-    ClipWarning::new("Highlight Clipping Warning (O)", Bind::bound(on), ChannelMask::R).show(ui).into()
+    let (on, on_at) = data.value_at("on", true);
+    ClipWarning::new("Highlight Clipping Warning (O)", on_at.bind(on), ChannelMask::R).show(ui).into()
 }
 
 #[story(ClipWarning<'static>, covers = [Mixed], drive = Drive::Never)]
 fn clip_warning_that_differs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let on = data.value("mixed", Mixed::<bool>::Mixed);
-    ClipWarning::new("Highlight Clipping Warning (O)", Bind::bound_mixed(on), ChannelMask::R).show(ui).into()
+    let (on, on_at) = data.value_at("mixed", Mixed::<bool>::Mixed);
+    ClipWarning::new("Highlight Clipping Warning (O)", on_at.bind_mixed(on), ChannelMask::R).show(ui).into()
 }
 
 #[story(ClipWarning<'static>, covers = [Invalid], drive = Drive::Never)]
 fn clip_warning_that_is_refused(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let on = data.value("refused", false);
+    let (on, on_at) = data.value_at("refused", false);
     let refuse = |_: &bool| Validity::Refuse(Message::new("Not available"));
-    ClipWarning::new("Highlight Clipping Warning (O)", Bind::bound(on).check(refuse), ChannelMask::R).show(ui).into()
+    ClipWarning::new("Highlight Clipping Warning (O)", on_at.bind(on).check(refuse), ChannelMask::R).show(ui).into()
 }
 
 /// The zones of a story over a picture, with each zone's scale and value text, and the story's canvas.
@@ -343,23 +448,23 @@ fn zones_story(ui: &mut Ui, mut value: Bind<'_, ZoneValues>, texts: &[Label]) ->
 
 #[story(ToneZones<'static>, covers = [Default], drive = Drive::Drag(Grip::part(ZONE.at(1)).toward(vec2(1.0, 0.0))))]
 fn zones_over_a_plot(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let values = data.value("values", first_values());
+    let (values, values_at) = data.value_at("values", first_values());
     let texts = zone_texts(Some(&*values));
-    zones_story(ui, Bind::bound(values), &texts)
+    zones_story(ui, values_at.bind(values), &texts)
 }
 
 #[story(ToneZones<'static>, covers = [Mixed], drive = Drive::Never)]
 fn zones_that_differ(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let values = data.value("mixed", Mixed::<ZoneValues>::Mixed);
-    zones_story(ui, Bind::bound_mixed(values), &zone_texts(None))
+    let (values, values_at) = data.value_at("mixed", Mixed::<ZoneValues>::Mixed);
+    zones_story(ui, values_at.bind_mixed(values), &zone_texts(None))
 }
 
 #[story(ToneZones<'static>, covers = [Invalid], drive = Drive::Never)]
 fn zones_that_are_refused(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let values = data.value("refused", first_values());
+    let (values, values_at) = data.value_at("refused", first_values());
     let texts = zone_texts(Some(&*values));
     let refuse = |_: &ZoneValues| Validity::Refuse(Message::new("Not available"));
-    zones_story(ui, Bind::bound(values).check(refuse), &texts)
+    zones_story(ui, values_at.bind(values).check(refuse), &texts)
 }
 
 #[story(ClippingOverlay<'static>, covers = [Default], drive = Drive::Never)]

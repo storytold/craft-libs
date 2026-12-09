@@ -9,9 +9,17 @@ reason = "The artboard background is document data in a story, not a UI colour."
 count = 2
 
 [[exception]]
-name = "convert-point-cursor-tip"
+name = "transform-box-measured-control-bands"
 kind = "marker"
-rule = "literal-size/vec2"
-path = "crates/draw/src/ui/pen/anchor_tool.rs"
-reason = "The cursor art's hot spot offset is in icon units, not a layout size."
+rule = "props/point-size"
+path = "crates/draw/src/ui/transform/transform_box.rs"
+reason = "The selection control bands are screen distances the host measured and supplies, not a size the transform box chooses."
 count = 1
+
+[[exception]]
+name = "transform-box-hit-probe-points"
+kind = "marker"
+rule = "test/literal-size"
+path = "crates/draw/src/ui/transform/transform_box.rs"
+reason = "The hit trials probe screen-space points around the box, some as screen-space offsets from a corner; the numbers are positions and offsets, not sizes."
+count = 4
