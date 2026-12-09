@@ -350,7 +350,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 nested.map(|hit| crate::runtime::egui::access::offers_context_menu(&ctx, hit.owner)),
             );
         }
-        let menu_at =if released.release == Some(craft_behavior::PointerButton::Secondary)
+        let menu_at = if released.release == Some(craft_behavior::PointerButton::Secondary)
             && cx.core.response.hovered()
             && hover
                 .find(|hit| {

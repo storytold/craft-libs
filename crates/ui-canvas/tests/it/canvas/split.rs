@@ -3,6 +3,7 @@
 
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CancelReason, CanvasView, PartKey, PointerButton};
+use craft_keymap::Mods;
 use craft_ui::canvas::{
     Canvas, CanvasTool, PanePress, SplitAt, SplitLayout, SplitViews, TabDrop, TabDropTarget, ToolAction, ToolContext, ToolHost, ToolPath,
     ToolPointer, tool_pass,
@@ -12,7 +13,6 @@ use craft_ui::primitives::Draw;
 use craft_ui::runtime::env::Direction;
 use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, pointer, trial};
-use craft_keymap::Mods;
 use egui::{Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
