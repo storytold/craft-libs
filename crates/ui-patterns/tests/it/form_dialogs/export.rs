@@ -197,7 +197,7 @@ fn the_quality_scale_fits_the_settings_a_host_comes_back_with() {
     };
     assert_eq!((fitted("jpg", 85), fitted("jpg", 0), fitted("jpg", 4)), (7, 1, 4), "a stepped format keeps its quality inside its steps");
     assert_eq!((fitted("webp", 85), fitted("webp", 140), fitted("webp", 0)), (85, 100, 1), "a format without a scale keeps 1 to 100");
-    let reversed = [ExportFormat::new("jpg", "JPG").quality(true).quality_scale(7..=1)];
+    let reversed = [ExportFormat::new("jpg", "JPG").quality(true).quality_scale(std::ops::RangeInclusive::new(7, 1))];
     assert_eq!(reversed[0].quality_steps(), 1..=7, "a scale named back to front holds the same steps");
     let mut options = ExportOptions::default();
     options.format = "jpg".to_owned();

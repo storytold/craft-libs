@@ -833,8 +833,8 @@ impl Pass<'_> {
         }
     }
 
-    /// The format list picked `index`: the format takes the app's default quality, in its own scale
-    /// when it declares one.
+    /// The format list picked `index`: JPG and WebP take the app's default quality, and every format holds the
+    /// quality to its own scale.
     fn switch(&self, options: &mut ExportOptions, index: usize) {
         let Some(format) = self.formats.get(index) else { return };
         options.format = format.id.to_owned();
@@ -846,8 +846,8 @@ impl Pass<'_> {
                 options.quality = clamp(self.defaults.webp_quality);
                 options.lossless = self.defaults.webp_lossless;
             }
-            _ if format.quality_scale.is_some() => options.quality = clamp(options.quality),
-            _ => {}
+            // Every other format keeps the quality it is given, held to its own scale (1 to 100 unless it names one).
+            _ => options.quality = clamp(options.quality),
         }
     }
 
