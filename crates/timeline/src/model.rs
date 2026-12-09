@@ -5,7 +5,7 @@
 use std::ops::RangeInclusive;
 
 use crate::clips::{ClipEdge, ClipEdit, TrimKind};
-use crate::markers::{Marker, MarkerColor};
+use crate::markers::{Marker, MarkerColor, Srgb8};
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
 
@@ -71,6 +71,8 @@ pub struct TrackInfo<'a> {
     pub actions: &'a [TrackAction<'a>],
     /// A second line under the name, when the row holds two lines.
     pub detail: Option<&'a str>,
+    /// The track's own colour, drawn in place of its label's; none by default.
+    pub custom: Option<Srgb8>,
 }
 
 /// The three panes the tracks stand in.
@@ -219,18 +221,78 @@ pub struct ValueLineInfo<'a> {
     pub name: Option<&'a str>,
     /// The line's automation key.
     pub key: &'a str,
+    /// A second line drawn beside the points, such as the signal the line controls; none by default.
+    pub trace: Option<&'a [(Tick, f32)]>,
+    /// The indices of the selected points of `points`.
+    pub selected: &'a [usize],
+    /// The bends of the segments between points.
+    pub bends: &'a [ValueBend],
 }
 
 impl<'a> ValueLineInfo<'a> {
     /// A line through `points` with `keys`, automation key `key`.
     pub const fn new(points: &'a [(Tick, f32)], keys: &'a [ValueKey], key: &'a str) -> Self {
-        ValueLineInfo { points, keys, name: None, key }
+        ValueLineInfo { points, keys, name: None, key, trace: None, selected: &[], bends: &[] }
+    }
+
+    /// The line drawn beside the points.
+    pub const fn trace(mut self, trace: &'a [(Tick, f32)]) -> Self {
+        self.trace = Some(trace);
+        self
+    }
+
+    /// The selected points, by index.
+    pub const fn selected(mut self, selected: &'a [usize]) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// The bends of the segments.
+    pub const fn bends(mut self, bends: &'a [ValueBend]) -> Self {
+        self.bends = bends;
+        self
     }
 
     /// The line's accessible name.
     pub const fn name(mut self, name: &'a str) -> Self {
         self.name = Some(name);
         self
+    }
+}
+
+/// The bend of one segment of a [`ValueLineInfo`]: where its midpoint stands between the two points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ValueBend {
+    /// The segment, counted from the first point.
+    pub segment: usize,
+    /// The time of the bend handle.
+    pub at: Tick,
+    /// The handle's position, 0 to 1.
+    pub position: f32,
+}
+
+impl ValueBend {
+    /// A bend of `segment` with its handle at `at` and `position`.
+    pub const fn new(segment: usize, at: Tick, position: f32) -> Self {
+        ValueBend { segment, at, position }
+    }
+}
+
+/// The gain and fade handles of a clip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipHandles {
+    /// The gain as a 0 to 1 position.
+    pub gain: f32,
+    /// The length of the fade at the start.
+    pub fade_in: Tick,
+    /// The length of the fade at the end.
+    pub fade_out: Tick,
+}
+
+impl ClipHandles {
+    /// Handles at `gain` with fades of `fade_in` and `fade_out`.
+    pub const fn new(gain: f32, fade_in: Tick, fade_out: Tick) -> Self {
+        ClipHandles { gain, fade_in, fade_out }
     }
 }
 
@@ -272,6 +334,10 @@ pub struct ClipInfo<'a> {
     /// The ghost of the copy a copying drag will make of this clip: drawn outlined where the copy lands, over the
     /// clips there, keyed `<timeline key>.clip.<id>.copy`, and taking no input; the clip itself stays at home.
     pub copy: bool,
+    /// The clip's gain and fade handles, when it shows them.
+    pub handles: Option<ClipHandles>,
+    /// The clip's own colour, drawn in place of its label's; none by default.
+    pub custom: Option<Srgb8>,
 }
 
 /// The sequence the timeline panel shows.

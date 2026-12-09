@@ -40,6 +40,8 @@ pub struct DropHover<'p, P> {
     pub pointer: Pos2,
     /// The modifiers held in the running pass.
     pub mods: craft_keymap::Mods,
+    /// Whether the pointer is over a track's lane, as against its header or the room beside the rows.
+    pub in_lane: bool,
 }
 
 /// What a host's rule draws for a hovering drop: bands, an outline, a span with its cut, or a placeholder.
@@ -205,7 +207,8 @@ pub(crate) fn show_bands(
     let target =
         Target { rule: &rule, area, rows, axis, targets, overlay, mods: Mods::NONE, drop_mods: Mods::NONE, reach: 0.0, payload: PhantomData };
     let lane_left = target.lane_left();
-    let hover = DropHover { payload: &(), track: None, new_track: None, at: Tick::ZERO, op: DropOperation::Move, pointer, mods: Mods::NONE };
+    let hover =
+        DropHover { payload: &(), track: None, new_track: None, at: Tick::ZERO, op: DropOperation::Move, pointer, mods: Mods::NONE, in_lane: false };
     let (_, mut shapes, parts) = target.shown(&DropPreview::Bands(bands.to_vec()), &hover, lane_left);
     for shape in &mut shapes {
         shape.fill = true;
@@ -248,7 +251,7 @@ impl<P: Clone> DropTarget<P> for Target<'_, P> {
         let lane_left = row.map_or_else(|| self.lane_left(), |row| row.lane_left);
         let time = self.snapped(self.axis.tick_at(at.x, lane_left).max(Tick::ZERO));
         let track = row.map(|row| row.track);
-        let hover = DropHover { payload, track, new_track, at: time, op, pointer: at, mods: self.mods };
+        let hover = DropHover { payload, track, new_track, at: time, op, pointer: at, mods: self.mods, in_lane: false }; // P3(editors-w1): ed.E13
         let preview = (self.rule)(&hover)?;
         let (mark, shapes, parts) = self.shown(&preview, &hover, lane_left);
         self.overlay.show_drop(shapes, parts);

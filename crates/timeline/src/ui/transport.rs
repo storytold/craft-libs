@@ -55,6 +55,10 @@ craft_ui::words! {
         toolbar: "transport.toolbar" = "Transport";
         media_controls: "transport.mediaControls" = "Media controls";
         record: "transport.record" = "Record";
+        mode: "transport.mode" = "Pattern / song mode";
+        pattern: "transport.pattern" = "PAT";
+        song: "transport.song" = "SONG";
+        stop: "transport.stop" = "Stop";
     }
 }
 
@@ -93,6 +97,11 @@ pub enum TransportButton {
     Loop,
     /// A toggle bound to the bar's `recording`; an icon-only filled circle.
     Record,
+    /// The pattern/song switch of the [`TransportLook::Sequencer`] face: one click target that reports itself pressed
+    /// and leaves the toggle to the host.
+    Mode,
+    /// A plain Stop button, never shown pressed; reports itself pressed.
+    Stop,
     /// An app-defined button.
     #[non_exhaustive]
     Custom {
@@ -168,6 +177,8 @@ impl TransportButton {
             Self::ExportFrame => "exportFrame",
             Self::Loop => "loop",
             Self::Record => "record",
+            Self::Mode => "mode",
+            Self::Stop => "stop",
             Self::Custom { id, .. } => id,
         }
     }
@@ -197,6 +208,8 @@ impl TransportButton {
                 Self::ExportFrame => IconId::new("image"),
                 Self::Loop => IconId::new("refresh"),
                 Self::Record => IconId::new("circle_filled"),
+                Self::Mode => IconId::new("refresh"),
+                Self::Stop => IconId::new("square"),
                 Self::Custom { icon, .. } => icon.clone(),
             };
         }
@@ -217,6 +230,8 @@ impl TransportButton {
             Self::ExportFrame => IconId::new("camera"),
             Self::Loop => IconId::new("loop"),
             Self::Record => IconId::new("circle_filled"),
+            Self::Mode => IconId::new("refresh"),
+            Self::Stop => IconId::new("square"),
             Self::Custom { icon, .. } => icon.clone(),
         }
     }
@@ -238,6 +253,8 @@ impl TransportButton {
             Self::ExportFrame => words.export_frame.as_str(),
             Self::Loop => words.loop_playback.as_str(),
             Self::Record => words.record.as_str(),
+            Self::Mode => words.mode.as_str(),
+            Self::Stop => words.stop.as_str(),
             Self::Custom { label, .. } => label.as_str(),
         }
     }
@@ -541,6 +558,9 @@ pub enum TransportLook {
     /// steps, a camera, a loop) at the tool glyph size, a lit toggle's glyph in the accent with no plate (Play-Stop
     /// unlit while pressed), and the buttons that do not fit moved into a More menu, Play-Stop last.
     Media,
+    /// The sequencer's capsule: the pattern/song switch, then Play-Stop and Stop joined in one capsule, then Record in
+    /// its own slot; no button editor and no More. Play-Stop keeps the play glyph and shows the on look while playing.
+    Sequencer,
 }
 
 /// A monitor's transport row (Premiere's, as FilmCraft draws it): a tool `Bar` of icon buttons centred in the room the
@@ -574,6 +594,9 @@ pub struct TransportBar<'a> {
     /// Whether Record is on; the Record button shows pressed.
     #[prop]
     recording: bool,
+    /// Whether the song side of the [`TransportButton::Mode`] switch is lit.
+    #[prop]
+    song: bool,
     /// The custom toggles that are on.
     #[prop]
     toggled: &'a [TransportButton],
@@ -613,6 +636,7 @@ impl<'a> TransportBar<'a> {
             looping: false,
             editable: true,
             recording: false,
+            song: false,
             toggled: &[],
             reset_to: TransportBarSettings::default(),
             ids: &[],
@@ -634,6 +658,7 @@ impl<'a> TransportBar<'a> {
             looping,
             editable,
             recording,
+            song: _,
             toggled,
             reset_to,
             ids,

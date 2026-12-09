@@ -28,6 +28,7 @@
 //! The label colours are an app value, [`LabelPalette`]; a component reads them with [`label_palette`].
 
 pub mod angles;
+pub mod cell_cursor;
 pub mod clips;
 pub mod drops;
 pub mod graph;
@@ -51,9 +52,10 @@ pub mod view;
 pub mod waveform;
 
 pub use angles::{AngleCell, AngleGrid, AngleGridOutput, AngleSecondary, AngleWords};
+pub use cell_cursor::CellMove;
 pub use clips::{
-    ClipContent, ClipFace, ClipFill, ClipLane, ClipLaneEvents, ClipLaneOutput, ClipLaneStyle, ClipLook, ContextTarget, LineOwner, LockedClips,
-    ThumbnailMode, TimelineTool, eased_thumbnail_tiles, edge_trim, thumbnail_tiles,
+    ClipContent, ClipFace, ClipFill, ClipHandleEdit, ClipLane, ClipLaneEvents, ClipLaneOutput, ClipLaneStyle, ClipLook, ClipMenu, ContextTarget,
+    LineOwner, LockedClips, ThumbnailMode, TimelineTool, eased_thumbnail_tiles, edge_trim, thumbnail_tiles,
 };
 pub use drops::{DropBand, DropHover, DropPreview, TimelineDrop};
 pub use graph::{
@@ -65,10 +67,10 @@ pub use keyframes::{
     KeyframeNavigatorOutput, KeyframeWords,
 };
 pub use markers::{
-    MARKER_POINT, MarkerDialog, MarkerDialogAction, MarkerDialogResult, MarkerDraft, MarkerEdit, MarkerFields, MarkerNames, MarkerPlacement,
-    MarkerSpan, MarkerStrip, MarkerStripOutput, MarkerWords, RulerWithMarkers,
+    MARKER_POINT, MarkerDialog, MarkerDialogAction, MarkerDialogResult, MarkerDraft, MarkerEdit, MarkerFields, MarkerGestures, MarkerNames,
+    MarkerPlacement, MarkerSpan, MarkerStrip, MarkerStripOutput, MarkerWords, RulerWithMarkers,
 };
-pub use overview::{OverviewRun, OverviewRuns, TimelineOverview, TimelineOverviewOutput, overview_runs};
+pub use overview::{OverviewClip, OverviewRun, OverviewRuns, TimelineOverview, TimelineOverviewOutput, overview_runs};
 pub use panel::{Timeline, TimelineEdit, TimelineOutput, TimelineRow, TimelineToolbar, ToolbarLead, TopStrip, TopStripStyle, TrackSwitch};
 pub use preview::{FrameFit, FramePreview, Letterbox, OutlineAround, frame_rect};
 pub use property_rows::{
@@ -79,8 +81,8 @@ pub use render_queue::{
     RenderQueueWords, RenderStatus, format_eta,
 };
 pub use ruler::{
-    InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerHead, RulerLook, SplitMarks, TimeTick, TimelineRuler, TimelineRulerResponse, ruler_ladder,
-    ruler_ticks,
+    InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerHead, RulerLook, RulerSpan, SplitMarks, TimeTick, TimelineRuler, TimelineRulerResponse,
+    ruler_ladder, ruler_ticks,
 };
 pub use script::{
     LinedScript, LinedScriptOutput, LinedScriptStyle, ScriptEditor, ScriptEvent, ScriptField, ScriptGeometry, ScriptHit, ScriptMargins,
@@ -100,9 +102,13 @@ pub use transport::{
     MediaControls, MediaControlsOutput, TransportBar, TransportBarOutput, TransportBarSettings, TransportButton, TransportLook, TransportWords,
 };
 pub use trim::{TrimButton, TrimMonitor, TrimMonitorOutput, TrimPicture, TrimSide, TrimWords};
-pub use value_line::{ValueLine, ValueLineEdit, ValueLineEvents, ValueLineLook, line_part_owner};
-pub use view::{Overlay, PressView, TimeAxis, TimelineLook, TimelineView, TimelineWords, WheelScroll, time_axis};
-pub use waveform::{WaveData, WaveformStrip, WaveformStripOutput, WaveformWords};
+pub use value_line::{ValueLine, ValueLineEdit, ValueLineEvents, ValueLineLook, ValueTool, line_part_owner};
+pub use view::{
+    AltWheel, DivisionLook, Overlay, PressView, TimeAxis, TimeKeys, TimelineLook, TimelineView, TimelineWords, WheelScroll, time_axis, time_divisions,
+};
+pub use waveform::{
+    RegionLook, WaveContent, WaveData, WaveGrip, WaveRegion, WaveStroke, WaveTool, WaveformStrip, WaveformStripOutput, WaveformWords,
+};
 
 use craft_ui::runtime::env::{EnvValue, EnvView};
 use craft_ui::style::DataColor;

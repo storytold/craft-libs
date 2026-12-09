@@ -94,6 +94,8 @@ pub struct SwatchPalette<'a> {
     other: Option<(String, Label)>,
     /// The recent row: its caption and colours.
     recent: Option<(Label, &'a [Srgba])>,
+    /// A fixed number of cells to a row, passed on to its `SwatchTable`.
+    per_row: Option<usize>,
 }
 
 /// What a palette binds: a colour, or a colour that may be none.
@@ -166,6 +168,7 @@ impl<'a> SwatchPalette<'a> {
             drag: None,
             other: None,
             recent: None,
+            per_row: None,
         }
     }
 
@@ -185,6 +188,7 @@ impl<'a> SwatchPalette<'a> {
             drag: None,
             other: None,
             recent: None,
+            per_row: None,
         }
     }
 
@@ -225,6 +229,12 @@ impl<'a> SwatchPalette<'a> {
         self
     }
 
+    /// The grid holds `columns` cells per row, passed on to its `SwatchTable` as `per_row`.
+    pub fn per_row(mut self, columns: usize) -> Self {
+        self.per_row = Some(columns);
+        self
+    }
+
     /// The payload a cell drags, passed on to its `SwatchTable`.
     pub fn drag_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(&ListDrag<usize>) -> Option<P> + Send + Sync + 'static) -> Self {
         let map = Arc::new(map);
@@ -250,7 +260,21 @@ impl<'a> SwatchPalette<'a> {
 
     /// Shows the palette.
     pub fn show(self, ui: &mut Ui) -> SwatchPaletteOutput {
-        let SwatchPalette { label, mut color, swatches, selected_swatch, select_by_color, spacing, wells, follow_width, drag, other, recent } = self;
+        let SwatchPalette {
+            label,
+            mut color,
+            swatches,
+            selected_swatch,
+            select_by_color,
+            spacing,
+            wells,
+            follow_width,
+            drag,
+            other,
+            recent,
+            per_row,
+        } = self;
+        let _ = per_row; // P3(controls-w3): cw.C12
         let recent = recent.filter(|(_, colors)| !colors.is_empty());
         let recent_cells: Vec<(Label, Srgba)> =
             recent.iter().flat_map(|(_, colors)| colors.iter()).map(|color| (Label::from(color.to_hex()), *color)).collect();

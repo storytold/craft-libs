@@ -21,7 +21,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow, ProgressLayout, RowProgress};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::GlyphRole;
-use egui::{Response, Ui};
+use egui::{Rect, Response, Ui};
 
 craft_ui::words! {
     /// The queue's words, English by default (FilmCraft's).
@@ -46,6 +46,8 @@ craft_ui::words! {
         down: "renderQueue.down" = "Down";
         show_finished: "renderQueue.showFinished" = "Show finished jobs";
         no_jobs: "renderQueue.noJobs" = "No background jobs.";
+        reveal: "renderQueue.reveal" = "Show in file manager";
+        dismiss: "renderQueue.dismiss" = "Dismiss";
     }
 }
 
@@ -125,6 +127,9 @@ pub enum RenderQueueStyle {
     Queue,
     /// Background jobs: each item's source as its name, its status line and progress, and Cancel while it runs.
     Jobs,
+    /// A compact strip of background jobs and results: running rows with Cancel, done rows with Reveal and Dismiss,
+    /// failed rows with Dismiss; it shows itself as a toast at the corner of [`RenderQueueList::corner`] when given.
+    Strip,
 }
 
 /// How a [`RenderQueueList`] in the [`Queue`](RenderQueueStyle::Queue) style lays out its rows and footer, app-wide.
@@ -176,18 +181,35 @@ pub struct RenderQueueItem {
     pub id: RenderItemId,
     /// The source name, such as the sequence.
     pub source: String,
-    /// The output file name.
+    /// The output file name under `Jobs` and `Queue`; the host's detail text under `Strip`.
     pub file: String,
     /// The name of the export preset.
     pub preset: String,
     /// The item's state.
     pub status: RenderStatus,
+    /// Whether the output can be shown in the file manager (the `Strip`'s Reveal button).
+    pub revealable: bool,
+    /// The row's automation key, in place of `{list}.item.{id}`; its buttons are `<key>.cancel`, `<key>.reveal` and
+    /// `<key>.dismiss`.
+    pub key: Option<Arc<str>>,
 }
 
 impl RenderQueueItem {
     /// An item `id` that renders `source` to `file` with `preset`, in `status`.
     pub fn new(id: RenderItemId, source: impl Into<String>, file: impl Into<String>, preset: impl Into<String>, status: RenderStatus) -> Self {
-        RenderQueueItem { id, source: source.into(), file: file.into(), preset: preset.into(), status }
+        RenderQueueItem { id, source: source.into(), file: file.into(), preset: preset.into(), status, revealable: false, key: None }
+    }
+
+    /// Whether the output can be shown in the file manager.
+    pub fn revealable(mut self, on: bool) -> Self {
+        self.revealable = on;
+        self
+    }
+
+    /// Keys the row `key`, and its buttons `<key>.cancel`, `<key>.reveal` and `<key>.dismiss`.
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 }
 
@@ -205,6 +227,8 @@ pub enum RenderQueueEvent {
     Retry(RenderItemId),
     /// The row's Remove button, or Delete or Backspace on the selection (one event per item, in order).
     Remove(RenderItemId),
+    /// The `Strip`'s Reveal button: show the item's output in the file manager.
+    Reveal(RenderItemId),
     /// Start the queue.
     Start,
     /// Stop the queue.
@@ -457,17 +481,30 @@ pub struct RenderQueueList<'a> {
     /// The prefix of the list's automation keys.
     #[prop(into, name = "automation_key")]
     key: Option<Arc<str>>,
+    /// The body the `Strip` style lays itself over as a toast at its end-bottom corner; none: it lays out in place.
+    #[prop(into)]
+    corner: Option<Rect>,
 }
 
 impl<'a> RenderQueueList<'a> {
     /// A list named `label` of `items` with the app's `selection`.
     pub fn new(label: impl Into<Label>, items: &'a [RenderQueueItem], selection: Bind<'a, Selection<RenderItemId>>) -> Self {
-        RenderQueueList { label: label.into(), items, selection, running: false, style: RenderQueueStyle::Queue, show_finished: None, key: None }
+        RenderQueueList {
+            label: label.into(),
+            items,
+            selection,
+            running: false,
+            style: RenderQueueStyle::Queue,
+            show_finished: None,
+            key: None,
+            corner: None,
+        }
     }
 
     /// Shows the list and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> RenderQueueListOutput {
-        let RenderQueueList { label, items, selection, running, style, show_finished, key } = self;
+        let RenderQueueList { label, items, selection, running, style, show_finished, key, corner } = self;
+        let _ = corner; // P3(browser-w3): br.F12
         let env = Env::of(ui);
         let words = env.words::<RenderQueueWords>();
         let stacked = env.get::<RenderQueueLook>() == RenderQueueLook::Stacked;

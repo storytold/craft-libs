@@ -6,7 +6,7 @@ use std::rc::Rc;
 use craft_behavior::{EditEvent, Selection, SelectionChange};
 use craft_timeline::ui::keyframes::KeyGroup;
 use craft_timeline::ui::{
-    KeyframeId, KeyframeInterpolation, KeyframeLane, KeyframeMark, LabelPalette, TimelineOverview, TimelineView, overview_runs,
+    KeyframeId, KeyframeInterpolation, KeyframeLane, KeyframeMark, LabelPalette, OverviewClip, TimelineOverview, TimelineView, overview_runs,
 };
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeRange, TimeView, format_time};
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
@@ -29,11 +29,13 @@ fn format() -> TimeFormat {
 fn every_track_has_a_row_inside_the_overview() {
     const TRACKS: usize = 8;
     let palette = LabelPalette::default().0;
-    let tracks: Vec<_> = (0..TRACKS).map(|track| vec![(TimeRange::new(seconds(0.0), seconds(20.0)), palette[track])]).collect();
+    let tracks: Vec<_> = (0..TRACKS)
+        .map(|track| vec![OverviewClip { range: TimeRange::new(seconds(0.0), seconds(20.0)), color: palette[track], muted: false }])
+        .collect();
     let mut fixture = Fixture::new(move |ui| {
         let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
         let runs = overview_runs(&tracks, seconds(40.0), ui.available_width());
-        TimelineOverview::new("Overview", &runs, Bind::bound(&mut view), seconds(40.0)).show(ui);
+        TimelineOverview::new("Overview", &runs, Bind::bound(&mut view)).show(ui);
     });
     fixture.room(vec2(ROOM.x, ROOM.y * 10.0));
     fixture.settle();

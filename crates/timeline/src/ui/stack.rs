@@ -109,6 +109,8 @@ pub enum HeaderLayout {
     /// detail line the room the switches leave it. A track without a targeting switch shows its name in that column as
     /// plain text.
     LabelTarget,
+    /// The track's name above its switches, on a line of its own.
+    NameAbove,
 }
 
 /// The switch columns in header order, each with its face.
@@ -634,6 +636,14 @@ pub struct TrackEvent {
     pub transitions: TransitionSpanEvents,
     /// What a value line's edit reported, with the owner the line was built for.
     pub line: Option<(LineOwner, EditEvent<ValueLineEdit>)>,
+    /// A change of the selected points of a value line, with the owner of the line.
+    pub line_select: Option<(LineOwner, SelectionChange<usize>)>,
+    /// The name was activated (a double click or Enter on it).
+    pub name_activated: bool,
+    /// A drag of the row's edge by steps: the height change and whether it applies to the whole pane.
+    pub height_steps: Option<DragEvent<(f32, bool)>>,
+    /// The cell the row was activated at.
+    pub activate_at: Option<Tick>,
     /// A press the lock or the host's `allows` refused.
     pub refused: bool,
     /// The colour strip was clicked: the app shows the label menu.
@@ -685,6 +695,9 @@ pub struct TrackStack<'a> {
     /// The vertical scroll the host binds.
     #[prop]
     scroll: Option<Bind<'a, ScrollPos>>,
+    /// The cell cursor: the time and the track the keyboard cursor stands at.
+    #[prop]
+    cursor: Option<Bind<'a, (Tick, TrackId)>>,
 }
 
 impl<'a> TrackStack<'a> {
@@ -719,6 +732,7 @@ impl<'a> TrackStack<'a> {
             items: CollectionProps::new().select(SelectMode::None).columns(columns).header(false).item_keys(ItemKeys::Owner),
             heights: Vec::new(),
             scroll: None,
+            cursor: None,
         }
         .label(label)
     }

@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use craft_behavior::{
-    CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Mixed, PartKey, PartRef, PointerButton, PressPhase, Sense,
+    CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Mixed, PartKey, PartRef, PointerButton, PressPhase,
+    SelectionChange, Sense,
 };
 use craft_ui::contract::{Access, Component, ContentPainter, Cx, Focus as _, Name, PaintUi, PartsCx, Pointer as _, Remember as _, Role, Styled as _};
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
@@ -56,6 +57,35 @@ pub enum ValueLineEdit {
         /// The key's time.
         at: Tick,
     },
+    /// The curve of a segment between two points was bent.
+    #[non_exhaustive]
+    Bend {
+        /// The segment, counted from the first point.
+        segment: usize,
+        /// The bend handle's new position, 0 to 1.
+        position: f32,
+    },
+    /// A stroke of the Draw tool: the points it passed.
+    #[non_exhaustive]
+    Stroke {
+        /// The points, as time and position.
+        points: Vec<(Tick, f32)>,
+    },
+}
+
+/// What a drag on a [`ValueLine`] does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ValueTool {
+    /// Moves keys and levels.
+    #[default]
+    Edit,
+    /// Draws a stroke.
+    Draw,
+    /// Draws a straight line between two points.
+    Line,
+    /// Selects points.
+    Select,
 }
 
 /// What a [`ValueLine`] reports in a pass.
@@ -70,6 +100,10 @@ pub struct ValueLineEvents {
     /// host applies it as a click on what lies under the line at that origin, so the line's rank does not swallow a
     /// click on the clip body.
     pub passed: Option<(craft_keymap::Mods, Pos2)>,
+    /// A bend handle asked for its menu: its segment, a rect at the place to open it and the pointer's position.
+    pub bend_context: Option<(usize, Rect, Option<Pos2>)>,
+    /// A change of the selected points.
+    pub select: Option<SelectionChange<usize>>,
 }
 
 /// A band under this share of the control height is too short to edit a level on: the line is not drawn and takes no
@@ -181,6 +215,8 @@ fn owner_index(owner: LineOwner) -> u64 {
     match owner {
         LineOwner::Clip(clip) => clip.0.wrapping_mul(2),
         LineOwner::Track(track) => track.0.wrapping_mul(2).wrapping_add(1),
+        // P3(editors-w3): ed.E20, an index of its own
+        LineOwner::Strip => u64::MAX,
     }
 }
 
@@ -218,6 +254,8 @@ pub struct ValueLine<'a> {
     owner: LineOwner,
     info: ValueLineInfo<'a>,
     band: Rect,
+    #[allow(dead_code)] // P3(editors-w3): ed.E25
+    tool: ValueTool,
 }
 
 impl<'a> ValueLine<'a> {
@@ -227,7 +265,14 @@ impl<'a> ValueLine<'a> {
     // The signature carries no lane rect, so `band` must be lane-wide for the times to land; a clip's band is the
     // lane's width over the clip's line height.
     pub fn new(owner: LineOwner, info: ValueLineInfo<'a>, band: Rect) -> Self {
-        ValueLine { owner, info, band }
+        ValueLine { owner, info, band, tool: ValueTool::Edit }
+    }
+
+    /// What a drag on the line does.
+    #[must_use]
+    pub fn tool(mut self, tool: ValueTool) -> Self {
+        self.tool = tool;
+        self
     }
 
     /// The keys in time order.

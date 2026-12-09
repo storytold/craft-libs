@@ -6,6 +6,7 @@
 
 use super::ruler::{SHIFT_STEP_FRAMES, STEP_FRAMES};
 use crate::clock::{Follow, FollowMode};
+use crate::grid::TimeDivisions;
 use crate::time::{Tick, TimeRange, TimeView, VIEW_EXTENT_PAST_END};
 use crate::timecode::TimeFormat;
 use craft_behavior::scroll::ScrollSpan;
@@ -451,6 +452,90 @@ pub struct TimelineView<'a> {
     press_view: PressView,
     /// Under [`PressView::Held`], the view this pass shows in place of the bound one.
     held_view: Option<TimeView>,
+    /// The grid the time area snaps to and draws; the body reads it through [`time_divisions`].
+    #[prop]
+    divisions: Option<Arc<dyn TimeDivisions>>,
+    /// How the divisions are drawn.
+    #[prop]
+    division_look: DivisionLook,
+    /// What Alt+wheel does.
+    #[prop]
+    alt_wheel: AltWheel,
+    /// What the time keys move.
+    #[prop]
+    time_keys: TimeKeys,
+}
+
+/// How the time area draws its divisions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DivisionLook {
+    /// Grid lines by level.
+    #[default]
+    Lines,
+    /// Grid lines by level, and the bands of the phrases the divisions group.
+    Phrases,
+}
+
+/// What Alt+wheel does over the time area.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AltWheel {
+    /// Zooms time about the pointer.
+    #[default]
+    Zoom,
+    /// Scrolls the pane.
+    Pane,
+}
+
+/// What the time area's keys move.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TimeKeys {
+    /// The arrows step the playhead.
+    #[default]
+    Playhead,
+    /// The arrows step the cell cursor of the grid.
+    Cells,
+}
+
+/// The env value that carries the divisions of the innermost [`TimelineView`] and how they are drawn.
+#[derive(Clone, craft_ui::contract::MemoProps)]
+#[memo_props(every_pass = "the divisions the timeline rebuilds each pass from its props")]
+struct InDivisions(Option<Arc<dyn TimeDivisions>>, DivisionLook);
+
+impl PartialEq for InDivisions {
+    fn eq(&self, other: &Self) -> bool {
+        let same = match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        same && self.1 == other.1
+    }
+}
+
+impl std::fmt::Debug for InDivisions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("InDivisions").field(&self.0.is_some()).field(&self.1).finish()
+    }
+}
+
+impl EnvValue for InDivisions {
+    fn root() -> Self {
+        InDivisions(None, DivisionLook::Lines)
+    }
+}
+
+/// The divisions of the `TimelineView` around the component, or `None` outside one or without any.
+pub fn time_divisions(env: &EnvView<'_>) -> Option<Arc<dyn TimeDivisions>> {
+    env.get::<InDivisions>().0
+}
+
+/// How the divisions of the `TimelineView` around the component are drawn.
+#[allow(dead_code)] // P3(editors-w1): ed.E52
+pub(crate) fn division_look(env: &EnvView<'_>) -> DivisionLook {
+    env.get::<InDivisions>().1
 }
 
 /// What a [`TimelineView`] shows while a gesture a descendant holds in its time area runs.
@@ -523,6 +608,10 @@ impl<'a> TimelineView<'a> {
             bar_keys: None,
             press_view: PressView::Follow,
             held_view: None,
+            divisions: None,
+            division_look: DivisionLook::Lines,
+            alt_wheel: AltWheel::Zoom,
+            time_keys: TimeKeys::Playhead,
         }
         .label(label)
     }
@@ -965,7 +1054,7 @@ impl Component for TimelineView<'_> {
         // Follow: while playing the view follows the playhead; a jump while stopped reveals it. A playhead outside the
         // times a sequence can hold moves nothing: before zero, or at a bound a non-finite time clamps to.
         let sane = (Tick::ZERO..Tick::MAX).contains(&self.playhead);
-        let mut moved = sane.then(|| self.anim.follow.update(self.follow, self.playing, &next, width, self.playhead)).flatten();
+        let mut moved = sane.then(|| self.anim.follow.update(self.follow, self.playing, &next, width, self.playhead, None)).flatten(); // P3(editors-w1): ed.E8
         if sane
             && moved.is_none()
             && !self.playing
@@ -988,6 +1077,7 @@ impl Component for TimelineView<'_> {
 
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut AppValues) {
         values.set(InTimeline(Some(self.axis(cx))));
+        values.set(InDivisions(self.divisions.clone(), self.division_look));
     }
 
     /// The time area under the panes, from the end of the headers to the end edge, and the bar in its row under them.

@@ -3,7 +3,9 @@
 //! reports the gesture, the app applies it.
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
+use crate::grid::TimeDivisions;
 use crate::model::ClipId;
 use crate::time::{Tick, TimeRange, TimeView};
 
@@ -216,12 +218,46 @@ pub enum ClipEdit {
 /// Times a drag snaps to: clip starts and ends (but the dragged clips'), the playhead (but not
 /// for the playhead's own drag), markers, In and Out, work-area ends, keyframes. The app fills
 /// it per gesture.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub struct SnapTargets {
     times: Vec<(Option<ClipId>, Tick)>,
+    grid: Option<Arc<dyn TimeDivisions>>,
+    suspended: bool,
+}
+
+impl std::fmt::Debug for SnapTargets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SnapTargets")
+            .field("times", &self.times)
+            .field("grid", &if self.grid.is_some() { "present" } else { "absent" })
+            .field("suspended", &self.suspended)
+            .finish()
+    }
+}
+
+impl PartialEq for SnapTargets {
+    fn eq(&self, other: &Self) -> bool {
+        let grids = match (&self.grid, &other.grid) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        self.times == other.times && self.suspended == other.suspended && grids
+    }
 }
 
 impl SnapTargets {
+    /// Snaps to the cells of `divisions`: with a grid, a drag quantises to the nearer edge of the cell holding the
+    /// time, whatever the reach; a point target within reach still wins.
+    pub fn grid(&mut self, divisions: Arc<dyn TimeDivisions>) {
+        self.grid = Some(divisions);
+    }
+
+    /// While `on`, the gesture neither quantises nor snaps.
+    pub fn suspend(&mut self, on: bool) {
+        self.suspended = on;
+    }
+
     /// An empty set.
     pub fn new() -> Self {
         Self::default()
@@ -256,6 +292,12 @@ impl Extend<Tick> for SnapTargets {
     fn extend<I: IntoIterator<Item = Tick>>(&mut self, iter: I) {
         self.times.extend(iter.into_iter().map(|t| (None, t)));
     }
+}
+
+/// `t` floored to the start of its grid cell when the targets have a grid and are not suspended, else `t`.
+pub fn snap_floor(targets: &SnapTargets, t: Tick) -> Tick {
+    let _ = (targets, t);
+    todo!("ed.E5")
 }
 
 /// `t` snapped to the nearest target within `tolerance` points at this zoom (the

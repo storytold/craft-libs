@@ -37,6 +37,7 @@ pub mod fcp7;
 pub mod fcpxml;
 pub mod frames;
 pub mod fx;
+pub mod grid;
 pub mod interchange;
 pub mod markers;
 pub mod model;
@@ -57,14 +58,15 @@ pub mod ui;
 
 pub use build::Imported;
 pub use cache::{FrameCache, FrameCacheKey, FramePlayhead, FrameSize};
-pub use clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, selection_trim, snap_time};
+pub use clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, selection_trim, snap_floor, snap_time};
 pub use clock::{ClockEvent, Follow, FollowMode, PlaybackClock, PlaybackState};
 pub use frames::{CancelToken, FrameRenderer, FrameServer, FrameStats, PlaybackRequest, playback_plan, prefetch_depth};
+pub use grid::{Division, Phrase, TimeDivisions};
 pub use interchange::{Error, ExportOptions, FcpxmlVersion, Format, ImportOptions, Result, decode_text, detect_text};
 pub use markers::{Marker, MarkerColor, MarkerId, Srgb8};
 pub use model::{
-    ActionId, ActionKind, ClipId, ClipInfo, EditPointInfo, MasterVolume, SourcePatch, TimelineModel, TrackAction, TrackId, TrackInfo, TrackKind,
-    TrackPane, ValueKey, ValueLineInfo,
+    ActionId, ActionKind, ClipHandles, ClipId, ClipInfo, EditPointInfo, MasterVolume, SourcePatch, TimelineModel, TrackAction, TrackId, TrackInfo,
+    TrackKind, TrackPane, ValueBend, ValueKey, ValueLineInfo,
 };
 pub use rates::{FrameRate, PixelAspect, SampleRate};
 pub use report::{Level, Report, ReportEntry};

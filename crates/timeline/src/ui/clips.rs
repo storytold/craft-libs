@@ -27,7 +27,7 @@ use craft_ui::style::{ComponentStyle, DataColor, Stateful, States, StyleColor, S
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
 use super::transition::{TransitionInfo, TransitionSpanEvents, TransitionSpans};
-use super::value_line::{ValueLine, ValueLineEdit, ValueLineLook};
+use super::value_line::{ValueLine, ValueLineEdit, ValueLineLook, ValueTool};
 use super::view::{TimelineLook, TimelineWords, time_axis};
 use super::{TimeAxis, label_palette};
 use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_time};
@@ -188,6 +188,14 @@ pub enum ContextTarget {
         /// The key's time.
         at: Tick,
     },
+    /// A bend handle between two points of a value line.
+    #[non_exhaustive]
+    Bend {
+        /// The line's owner.
+        line: LineOwner,
+        /// The segment, counted from the first point.
+        segment: usize,
+    },
     /// A transition, by its id.
     Transition(u64),
     /// The time area's empty room above or below a pane's rows, where no track is: the panel builds it, and a host
@@ -203,6 +211,8 @@ pub enum LineOwner {
     Clip(ClipId),
     /// A track's line.
     Track(TrackId),
+    /// The line of a [`WaveformStrip`](super::WaveformStrip), which has no clip or track to own it.
+    Strip,
 }
 
 /// The tiles of a clip's thumbnails at the settled zoom, stretched while a zoom eases: `(x, width, time)`.
@@ -330,6 +340,45 @@ pub struct ClipFace {
     /// The picture's width at the zoom the view settled at before the ease that runs ([`TimeAxis::settled_scale`]): its
     /// width now while no zoom eases. [`eased_thumbnail_tiles`] lays tiles out at it.
     pub settled_width: f32,
+    /// The rects of the gain handle and the two fade handles, when the clip shows them.
+    pub handles: Option<[Rect; 3]>,
+}
+
+/// What a drag of a clip's gain or fade handle does.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum ClipHandleEdit {
+    /// The gain moved to this 0 to 1 position.
+    Gain(f32),
+    /// The gain went back to its default.
+    GainReset,
+    /// A fade's length changed.
+    #[non_exhaustive]
+    FadeLength {
+        /// The edge the fade is at.
+        edge: ClipEdge,
+        /// The fade's new length.
+        length: Tick,
+    },
+    /// A fade's curve was bent.
+    #[non_exhaustive]
+    FadeBend {
+        /// The edge the fade is at.
+        edge: ClipEdge,
+        /// The new bend.
+        bend: f32,
+    },
+}
+
+/// What a secondary click on a clip's name band opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ClipMenu {
+    /// The clip's context menu from anywhere on it.
+    #[default]
+    None,
+    /// A menu on the name band.
+    NameBand,
 }
 
 type ClipContentFn<'a> = Rc<dyn Fn(&ContentPainterCx<'_>, &ClipFace, Rect, &ClipInfo<'_>) + 'a>;
@@ -508,6 +557,10 @@ pub struct ClipLaneEvents {
     pub transitions: TransitionSpanEvents,
     /// What a value line's edit reported this pass, with the owner the line was built with.
     pub line: Option<(LineOwner, EditEvent<ValueLineEdit>)>,
+    /// A change of the selected points of a value line, with the owner of the line.
+    pub line_select: Option<(LineOwner, SelectionChange<usize>)>,
+    /// A drag of a gain or fade handle, with the clip it is on.
+    pub handle: Option<(ClipId, EditEvent<ClipHandleEdit>)>,
     /// A drag the track's lock refused.
     pub refused: bool,
     /// Where a drag snapped this pass.
@@ -728,6 +781,12 @@ pub struct ClipLane<'a> {
     /// lanes are not changed by it.
     #[prop]
     output_off: bool,
+    /// What a drag on a value line does.
+    #[prop]
+    line_tool: ValueTool,
+    /// What a secondary click on a clip's name band opens.
+    #[prop]
+    clip_menu: ClipMenu,
     /// A tool is set: with none (`tool(None)`) the lane only shows its clips.
     editing: bool,
     /// What the lane on its own reported in its pass.
@@ -765,6 +824,8 @@ impl<'a> ClipLane<'a> {
             clip_word: "clip",
             edges_inside: false,
             output_off: false,
+            line_tool: ValueTool::Edit,
+            clip_menu: ClipMenu::None,
             editing: true,
             events: ClipLaneEvents::default(),
             edit: None,
@@ -1040,6 +1101,7 @@ impl<'a> ClipLane<'a> {
                 && let Some(clip) = match owner {
                     LineOwner::Clip(clip) => Some(clip),
                     LineOwner::Track(_) => geometry.clip_at(at.x),
+                    LineOwner::Strip => None, // P3(editors-w3): ed.E20
                 }
             {
                 let (change, unlinked) = geometry.pick(clip, mods);
@@ -1762,10 +1824,10 @@ impl Lane<'_> {
         if self.splits(whole.height()) {
             let name_band = top_band(whole);
             let picture = Rect::from_min_max(pos2(whole.left(), name_band.bottom()), whole.max);
-            ClipFace { fill, name_band, picture, settled_width: picture.width() * scale }
+            ClipFace { fill, name_band, picture, settled_width: picture.width() * scale, handles: None }
         } else {
             let picture = whole.shrink(hairline);
-            ClipFace { fill, name_band: top_band(picture), picture, settled_width: picture.width() * scale }
+            ClipFace { fill, name_band: top_band(picture), picture, settled_width: picture.width() * scale, handles: None }
         }
     }
 

@@ -38,6 +38,33 @@ pub struct OverviewRun {
     pub span: Rangef,
     /// The run's fill colour.
     pub color: Color32,
+    /// Whether the run's clips are muted: drawn dimmed.
+    pub muted: bool,
+}
+
+/// A clip as the overview shows it: its range, its colour, and whether it is muted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverviewClip {
+    /// The clip's place on the timeline.
+    pub range: TimeRange,
+    /// The clip's fill colour.
+    pub color: Color32,
+    /// Whether the clip is muted: drawn dimmed.
+    pub muted: bool,
+}
+
+impl OverviewClip {
+    /// An unmuted clip over `range` filled `color`.
+    pub fn new(range: TimeRange, color: Color32) -> Self {
+        let _ = (range, color);
+        todo!("ed.E40")
+    }
+
+    /// The clip muted or not.
+    pub fn muted(self, muted: bool) -> Self {
+        let _ = muted;
+        todo!("ed.E40")
+    }
 }
 
 /// The runs of every track of a timeline, laid out along an overview of some width; [`TimelineOverview`] spreads the
@@ -47,6 +74,8 @@ pub struct OverviewRun {
 pub struct OverviewRuns {
     /// The number of tracks, each a row.
     pub tracks: usize,
+    /// The time the runs span: the content's end the runs were laid out over.
+    pub span: Tick,
     /// The width the runs were laid out for, in points.
     pub width: f32,
     /// The runs, track by track.
@@ -59,13 +88,15 @@ pub struct OverviewRuns {
 /// order (a drum edit holds tens of thousands of clips under a point wide). The app caches the result per document
 /// revision and width.
 // soundcraft: crates/ui-egui/src/edit_window/universe.rs:15 `universe_runs`.
-pub fn overview_runs(tracks: &[Vec<(TimeRange, Color32)>], end: Tick, width: f32) -> OverviewRuns {
+pub fn overview_runs(tracks: &[Vec<OverviewClip>], span: Tick, width: f32) -> OverviewRuns {
+    let end = span;
     let total = overview_total(end).0.max(1) as f32;
     let mut runs = Vec::new();
     for (track, clips) in tracks.iter().enumerate() {
-        let block = |from: f32, to: f32, color: Color32| OverviewRun { track, span: Rangef::new(from, to), color };
+        // P3(editors-w8): ed.E42, muted runs
+        let block = |from: f32, to: f32, color: Color32| OverviewRun { track, span: Rangef::new(from, to), color, muted: false };
         let mut run: Option<(f32, f32, Color32)> = None;
-        for &(range, color) in clips {
+        for &OverviewClip { range, color, .. } in clips {
             let from = range.start.0 as f32 / total * width;
             let to = (range.end().0 as f32 / total * width).max(from + RUN_MIN_WIDTH);
             run = match run {
@@ -81,7 +112,7 @@ pub fn overview_runs(tracks: &[Vec<(TimeRange, Color32)>], end: Tick, width: f32
             runs.push(block(a, b, held));
         }
     }
-    OverviewRuns { tracks: tracks.len(), width, runs }
+    OverviewRuns { tracks: tracks.len(), span, width, runs }
 }
 
 /// The style of the overview.
@@ -92,6 +123,8 @@ pub struct OverviewStyle {
     metrics: Metrics,
     /// The outline of the box that marks the visible window.
     window: StyleColor,
+    /// The fill of a track's row behind its runs.
+    track: StyleColor,
     /// The playhead's line.
     playhead: StyleColor,
     /// The window box's corners.
@@ -123,7 +156,8 @@ pub struct TimelineOverview<'a> {
 
 impl<'a> TimelineOverview<'a> {
     /// An overview named `label` of `runs` over `end`, that edits `view`.
-    pub fn new(label: impl Into<Label>, runs: &'a OverviewRuns, view: Bind<'a, TimeView>, end: Tick) -> Self {
+    pub fn new(label: impl Into<Label>, runs: &'a OverviewRuns, view: Bind<'a, TimeView>) -> Self {
+        let end = runs.span; // P3(editors-w8): ed.E43
         TimelineOverview { common: Common::new(), runs, view, end, shown_width: 0.0, playhead: None }.label(label).ltr_axis()
     }
 
@@ -174,6 +208,7 @@ impl Component for TimelineOverview<'_> {
         OverviewStyle {
             metrics: Metrics::new(),
             window: cx.color(tokens.color.overlay.line),
+            track: cx.color(tokens.color.overlay.line), // P3(editors-w8): ed.E46
             // the playhead's colour of the app's timeline look
             playhead: cx.color(match cx.env::<super::view::TimelineLook>() {
                 super::view::TimelineLook::Video => tokens.color.line.focus,

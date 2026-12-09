@@ -219,6 +219,8 @@ fn dragged_range(grab: RangeGrab, anchor: TimeRange, moved: Tick, frame: Tick, s
             TimeRange::from_bounds(start, anchor.end())
         }
         RangeGrab::End => TimeRange::from_bounds(anchor.start, settle((anchor.end() + moved).max(anchor.start + frame))),
+        // P3(editors-w1): ed.E10
+        RangeGrab::Sweep => anchor,
     }
 }
 
@@ -431,6 +433,9 @@ pub struct TimelineRuler<'a> {
     /// How the ruler looks.
     #[prop]
     look: RulerLook,
+    /// A sweep over the ruler's ticks with the modifiers sets the span beside them.
+    #[prop]
+    sweeps: &'a [(craft_keymap::Mods, RulerSpan)],
     work: Option<DragEvent<TimeRange>>,
     in_out_drag: Option<DragEvent<InOutDrag>>,
     snapped: Option<Tick>,
@@ -469,6 +474,7 @@ impl<'a> TimelineRuler<'a> {
             range_keys: None,
             range_body_key: None,
             look: RulerLook::Timeline,
+            sweeps: &[],
             work: None,
             in_out_drag: None,
             snapped: None,
@@ -1263,6 +1269,7 @@ impl Component for TimelineRuler<'_> {
             context: self.context,
             in_out: self.in_out_drag,
             head: self.overhang,
+            sweep_click: None, // P3(editors-w1): ed.E11
         }
     }
 }
@@ -1287,6 +1294,8 @@ pub struct TimelineRulerResponse {
     /// Under `TimelineLook::Video`, the playhead's head where it reaches past the ruler's ends, for the view to draw
     /// whole ([`Overlay::head`](super::view::Overlay::head)).
     pub head: Option<RulerHead>,
+    /// A click with one of the [`sweeps`](TimelineRuler::sweeps) modifiers: the span it sets and where the click was.
+    pub sweep_click: Option<(RulerSpan, Tick)>,
 }
 
 /// How a [`TimelineRuler`] looks.
@@ -1313,6 +1322,18 @@ pub enum RangeGrab {
     Start,
     /// The Out end.
     End,
+    /// A range swept out with a [`TimelineRuler::sweeps`] modifier, from where the press began.
+    Sweep,
+}
+
+/// The range a ruler sweep with a modifier sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RulerSpan {
+    /// The work area.
+    WorkArea,
+    /// The In and Out marks.
+    InOut,
 }
 
 /// An In/Out drag of a [`TimelineRuler`] with the [`RulerLook::Monitor`] look: what it grabbed and the range it gives.

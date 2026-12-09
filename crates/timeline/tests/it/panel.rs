@@ -152,6 +152,7 @@ impl TimelineModel for Sequence {
                 source_patch: (self.source_patch == Some(*id)).then(|| SourcePatch::new(PATCHED_SOURCE, true)),
                 actions: self.actions.iter().find(|(track, _)| track == id).map(|(_, actions)| *actions).unwrap_or(&[]),
                 detail: None,
+                custom: None,
             })
             .collect()
     }

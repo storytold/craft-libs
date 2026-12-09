@@ -9,6 +9,7 @@
 //! [`Follow`] scrolls a [`TimeView`] with the playhead while playing, unless something else moved
 //! the view during playback.
 
+use crate::grid::TimeDivisions;
 use crate::time::{Tick, TimeRange, TimeView};
 
 /// How long playback waits for the first frames before its clock starts anyway, in seconds
@@ -297,7 +298,16 @@ impl Follow {
     // soundcraft: crates/ui-egui/src/edit_window/scroll.rs:121 `follow_update` (the hold);
     // filmcraft: crates/ui-egui/src/panels/timeline.rs:513 (the 95 % / 5 % page rule and the
     // centred smooth scroll).
-    pub fn update(&mut self, mode: FollowMode, playing: bool, view: &TimeView, width: f32, playhead: Tick) -> Option<Tick> {
+    pub fn update(
+        &mut self,
+        mode: FollowMode,
+        playing: bool,
+        view: &TimeView,
+        width: f32,
+        playhead: Tick,
+        divisions: Option<&dyn TimeDivisions>,
+    ) -> Option<Tick> {
+        let _ = divisions; // P3(editors-w1): ed.E8
         let was_playing = std::mem::replace(&mut self.was_playing, playing);
         let start = view.start;
         let moved_by_other = self.last_start.is_some_and(|last| last != start) && self.last_target != Some(start);

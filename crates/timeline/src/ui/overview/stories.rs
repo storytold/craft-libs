@@ -3,9 +3,9 @@
 use craft_ui::contract::{Bind, Show as _, Validity};
 use craft_ui::runtime::env::Message;
 use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, story};
-use egui::{Color32, Pos2, Ui, Vec2};
+use egui::{Pos2, Ui, Vec2};
 
-use super::{TimelineOverview, overview_runs};
+use super::{OverviewClip, TimelineOverview, overview_runs};
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::ui::LabelPalette;
 
@@ -14,7 +14,7 @@ const TRACKS: usize = 8;
 const CLIPS: usize = 6;
 
 /// Eight tracks of six clips in the label colours, of uneven lengths and gaps, and the end of the last clip.
-fn tracks() -> (Vec<Vec<(TimeRange, Color32)>>, Tick) {
+fn tracks() -> (Vec<Vec<OverviewClip>>, Tick) {
     let palette = LabelPalette::default();
     let mut end = Tick::ZERO;
     let tracks = (0..TRACKS)
@@ -26,7 +26,7 @@ fn tracks() -> (Vec<Vec<(TimeRange, Color32)>>, Tick) {
                     let range = TimeRange::new(Tick::from_seconds_f64(at), Tick::from_seconds_f64(length));
                     at += length + 1.0 + ((track + 2 * clip) % 3) as f64 * 2.0;
                     end = end.max(range.end());
-                    (range, palette.0[(track * 2 + clip) % palette.0.len()])
+                    OverviewClip { range, color: palette.0[(track * 2 + clip) % palette.0.len()], muted: false }
                 })
                 .collect()
         })
@@ -57,7 +57,7 @@ fn shown(ui: &mut Ui, view: Bind<'_, TimeView>) -> StoryOutput {
     let width = ui.available_width();
     let (tracks, end) = tracks();
     let runs = overview_runs(&tracks, end, width);
-    TimelineOverview::new("Overview", &runs, view, end).shown_width(width).playhead(Tick::from_seconds_f64(PLAYHEAD)).show(ui).into()
+    TimelineOverview::new("Overview", &runs, view).shown_width(width).playhead(Tick::from_seconds_f64(PLAYHEAD)).show(ui).into()
 }
 
 #[story(TimelineOverview<'static>, covers = [Default], drive = Drive::Custom(centre_the_window))]

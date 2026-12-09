@@ -280,13 +280,37 @@ pub struct MarkerStrip<'a> {
     /// and its end `<panel>.markerEnd.<id>`); they are keyed under the strip's own key otherwise.
     #[prop(into)]
     marker_keys: Option<std::sync::Arc<str>>,
+    /// Whether a drag makes a range or a point marker.
+    #[prop]
+    gestures: MarkerGestures,
     report: Report,
+}
+
+/// What a drag on a [`MarkerStrip`] makes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MarkerGestures {
+    /// A drag makes a range marker.
+    #[default]
+    Range,
+    /// Every marker is a point.
+    Point,
 }
 
 impl<'a> MarkerStrip<'a> {
     /// A strip named `label` for `markers`.
     pub fn new(label: impl Into<Label>, markers: &'a [Marker]) -> Self {
-        MarkerStrip { common: Common::new(), markers, snap: None, bin: false, marker_keys: None, report: Report::default() }.label(label).ltr_axis()
+        MarkerStrip {
+            common: Common::new(),
+            markers,
+            snap: None,
+            bin: false,
+            marker_keys: None,
+            gestures: MarkerGestures::Range,
+            report: Report::default(),
+        }
+        .label(label)
+        .ltr_axis()
     }
 
     fn sorted(&self) -> Vec<&'a Marker> {

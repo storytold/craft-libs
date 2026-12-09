@@ -35,6 +35,7 @@ fn track(id: u64, name: &str) -> TrackInfo<'_> {
         source_patch: None,
         actions: &[],
         detail: None,
+        custom: None,
     }
 }
 

@@ -3,18 +3,25 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::{Axis, CancelReason, Metrics, PartKey, PointerButton, PressPhase, Sense};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use craft_behavior::{Axis, CancelReason, EditEvent, Metrics, PartKey, PointerButton, PressPhase, Sense};
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Outcome, PaintUi, PartsCx, Pointer as _, Props, Role, Styled as _,
     WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
+use craft_ui::primitives::{ContentPainterCx, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::drag::DragPreview;
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, FocusLook, Stateful, StyleColor, StyleCx, TextLook, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
+use super::DragEvent;
+use super::value_line::ValueLineEdit;
 use super::view::{TimelineLook, time_axis};
+use crate::model::ValueLineInfo;
+use crate::time::TimeRange;
 
 // Production's waveform occupies 45% of the height on each side of the centre.
 const WAVE_HALF_HEIGHT: f32 = 0.45;
@@ -41,6 +48,97 @@ pub enum WaveData<'a> {
         /// The time of the first bucket.
         start: Tick,
     },
+    /// Min and max per bucket, for each lane.
+    #[non_exhaustive]
+    Lanes {
+        /// The `(min, max)` of each bucket, per lane.
+        lanes: &'a [&'a [(f32, f32)]],
+        /// The seconds a bucket covers.
+        bucket: f64,
+        /// The time of the first bucket.
+        start: Tick,
+    },
+    /// Drawn by the host's [`painter`](WaveformStrip::painter), `lanes` rows of it.
+    #[non_exhaustive]
+    Painted {
+        /// How many rows the painter draws.
+        lanes: usize,
+    },
+}
+
+/// The host's painter of a [`WaveData::Painted`] strip: it gets the painter's context, the lane and the lane's rect.
+#[derive(Clone)]
+pub struct WaveContent<'a>(#[allow(dead_code)] Rc<dyn Fn(&ContentPainterCx<'_>, usize, Rect) + 'a>); // P3(editors-w2): ed.E17
+
+impl<'a> WaveContent<'a> {
+    /// A painter that draws each lane with `paint`.
+    pub fn new(paint: impl Fn(&ContentPainterCx<'_>, usize, Rect) + 'a) -> Self {
+        WaveContent(Rc::new(paint))
+    }
+}
+
+/// What the pointer does on a [`WaveformStrip`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WaveTool {
+    /// A press or drag scrubs the playhead.
+    #[default]
+    Scrub,
+    /// A drag selects a range.
+    Select,
+    /// A drag draws a stroke.
+    Draw,
+    /// A drag edits the envelope line.
+    Envelope,
+    /// A drag moves the view.
+    View,
+}
+
+/// A stroke drawn on a [`WaveformStrip`] with [`WaveTool::Draw`]: the lane it began in and its points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaveStroke {
+    /// The lane the stroke is in, when the strip has lanes.
+    pub lane: Option<usize>,
+    /// The stroke's points: time and position.
+    pub points: Vec<(Tick, f32)>,
+}
+
+/// How a [`WaveRegion`] is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RegionLook {
+    /// A shaded band.
+    Band,
+    /// A band struck through with a cross.
+    Cross,
+}
+
+/// A range of a [`WaveformStrip`] drawn over its waveform.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaveRegion {
+    /// The time the region covers.
+    pub range: TimeRange,
+    /// How the region is drawn.
+    pub look: RegionLook,
+    /// The text drawn on the region.
+    pub caption: Option<Label>,
+}
+
+/// A grip over a [`WaveformStrip`]: a value the user drags, drawn with its label.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaveGrip {
+    /// The grip's automation key.
+    pub key: Arc<str>,
+    /// The grip's label.
+    pub label: Label,
+    /// The mark drawn on the grip's line.
+    pub mark: Option<Label>,
+    /// Whether the mark stands at the end of the line.
+    pub mark_end: bool,
+    /// Whether the grip is drawn in the accent.
+    pub accent: bool,
+    /// The value a double click restores.
+    pub reset: f64,
 }
 
 impl<'a> WaveData<'a> {
@@ -85,6 +183,18 @@ pub struct WaveformStripOutput {
     pub response: Response,
     /// The playhead a press or horizontal drag scrubbed.
     pub playhead: EditResponse<Tick>,
+    /// The time a press in a tool other than scrub set the cursor to.
+    pub cursor: Option<Tick>,
+    /// The range a [`WaveTool::Select`] drag selects.
+    pub selection: Option<DragEvent<Option<TimeRange>>>,
+    /// The stroke a [`WaveTool::Draw`] drag draws.
+    pub stroke: Option<DragEvent<WaveStroke>>,
+    /// An edit of the [`envelope`](WaveformStrip::envelope) line.
+    pub envelope: Option<EditEvent<ValueLineEdit>>,
+    /// A secondary click on the envelope: the time, the rect of the line, and the pointer, so a menu opens at the pointer.
+    pub envelope_context: Option<(Tick, Rect, Option<Pos2>)>,
+    /// The grips the user moved, by index into the [`grips`](WaveformStrip::grips), each with its edit.
+    pub grips: Vec<(usize, EditEvent<f64>)>,
 }
 
 impl Outcome for WaveformStripOutput {
@@ -115,12 +225,72 @@ pub struct WaveformStrip<'a> {
     #[prop]
     playhead: Bind<'a, Tick>,
     source: Option<DragSource<'a>>,
+    /// The host's painter of a [`WaveData::Painted`] strip.
+    #[prop]
+    painter: Option<WaveContent<'a>>,
+    /// What the pointer does.
+    #[prop]
+    tool: WaveTool,
+    /// The selected range.
+    #[prop]
+    selection: Option<TimeRange>,
+    /// The cursor time.
+    #[prop]
+    cursor: Option<Tick>,
+    /// Marks drawn at times.
+    #[prop]
+    marks: &'a [Tick],
+    /// The envelope line drawn over the waveform.
+    envelope: Option<ValueLineInfo<'a>>,
+    /// Whether the waveform is drawn reversed.
+    #[prop]
+    reversed: bool,
+    /// Ranges drawn over the waveform.
+    #[prop]
+    regions: &'a [WaveRegion],
+    /// The grips over the strip.
+    grips: &'a [WaveGrip],
+    /// The values of the grips, by index.
+    grip_values: Option<Bind<'a, Vec<f64>>>,
 }
 
 impl<'a> WaveformStrip<'a> {
     /// A strip named `label` of `data`.
     pub fn new(label: impl Into<Label>, data: WaveData<'a>) -> Self {
-        Self { common: Common::new(), data, in_out: (None, None), playhead: Bind::kept(), source: None }.label(label).ltr_axis()
+        Self {
+            common: Common::new(),
+            data,
+            in_out: (None, None),
+            playhead: Bind::kept(),
+            source: None,
+            painter: None,
+            tool: WaveTool::Scrub,
+            selection: None,
+            cursor: None,
+            marks: &[],
+            envelope: None,
+            reversed: false,
+            regions: &[],
+            grips: &[],
+            grip_values: None,
+        }
+        .label(label)
+        .ltr_axis()
+    }
+
+    /// The envelope line drawn and edited over the waveform.
+    #[must_use]
+    pub fn envelope(mut self, line: ValueLineInfo<'a>) -> Self {
+        self.envelope = Some(line);
+        self
+    }
+
+    /// The grips over the strip, with the `values` they edit.
+    #[must_use]
+    pub fn grips(mut self, grips: &'a [WaveGrip], values: Bind<'a, Vec<f64>>) -> Self {
+        self.grips = grips;
+        self.grip_values = Some(values);
+        self
     }
 
     /// The drag a vertical drag starts: `payload` shown as `preview`.
@@ -269,6 +439,15 @@ impl Component for WaveformStrip<'_> {
         }
     }
     fn finish(self, cx: Cx<'_, Self>) -> WaveformStripOutput {
-        WaveformStripOutput { response: cx.response.clone(), playhead: cx.edit_response() }
+        WaveformStripOutput {
+            response: cx.response.clone(),
+            playhead: cx.edit_response(),
+            cursor: None,
+            selection: None,
+            stroke: None,
+            envelope: None,
+            envelope_context: None,
+            grips: Vec::new(),
+        }
     }
 }
