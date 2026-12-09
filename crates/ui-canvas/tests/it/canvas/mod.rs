@@ -40,6 +40,8 @@ pub(crate) mod rulers;
 
 pub(crate) mod rotate_compass_overlay;
 
+pub(crate) mod rotate_view_cursor;
+
 pub(crate) mod scrollbars;
 
 pub(crate) mod scroll_limit_keys_wheel;
