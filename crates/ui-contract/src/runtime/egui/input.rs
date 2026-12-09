@@ -210,6 +210,8 @@ pub(crate) enum KeyEvent {
     Clip { command: craft_behavior::EditCommand, pasted: Option<ClipContent>, mods: craft_keymap::Mods },
     /// A pointer press, which ends keyboard modality.
     PointerPress,
+    /// A wheel turn or a touch, which keeps keyboard modality but makes a held Alt no lone Alt.
+    PointerUse,
     /// An AccessKit action request.
     Access(Action),
     /// The held modifiers changed.
@@ -274,6 +276,7 @@ pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)], held
             mods: held,
         },
         Event::PointerButton { pressed: true, .. } => KeyEvent::PointerPress,
+        Event::MouseWheel { .. } | Event::Touch { .. } => KeyEvent::PointerUse,
         Event::AccessKitActionRequest(request) => KeyEvent::Access(Action(request.clone(), None)),
         _ => KeyEvent::Other,
     }
