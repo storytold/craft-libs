@@ -843,8 +843,6 @@ pub(crate) fn absorb_presses(ctx: &Context, input: &mut crate::runtime::egui::in
     });
     if let Some((pos, modifiers)) = press {
         let navigates = navigation.iter().any(|(rect, hold)| rect.contains(pos) && hold.held(&modifiers));
-        let alt = modifiers.alt;
-        eprintln!("DIAG an_alt_orbit_keeps_the_brush_presets_open: press {pos:?} alt {alt} zone {navigation:?} navigates {navigates}");
         with_persist(ctx, input.viewport_id, |persist| persist.navigation_press = navigates);
     }
     // A primary press beside an asking layer stays in the input, marked for the canvas tools of every pass that reads it.

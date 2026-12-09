@@ -1353,9 +1353,6 @@ pub(crate) fn press_winners(ctx: &Context, at: Pos2, targets: PressTargets, butt
         return found;
     }
     let under = find_under(ctx, viewport, at, targets, false);
-    let layer = areas::layer_at(ctx, at);
-    let body = layer.and_then(|layer| PerViewport::<Shapes>::with(ctx, viewport, |record| record.last_bodies.get(&layer).copied()));
-    eprintln!("DIAG pressing_on_the_divider_neither_paints_nor_moves_the_camera: press at {at:?} layer {layer:?} body {body:?} under {under:?}");
     let found = under.press;
     PerViewport::<Shapes>::with(ctx, viewport, |record| record.winner = Some((at, targets, under)));
     found
