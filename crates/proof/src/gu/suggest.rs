@@ -20,9 +20,20 @@ pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
     let word = word.trim();
     let mut out = Vec::new();
     if let Some(plain) = super::without_nukta(word) {
-        // The shared search leaves out its own input (`plain`), not the word as typed.
-        out = crate::affix_suggest::suggest_in(d, &plain, max.saturating_add(1), &Tuning::DEFAULT);
-        out.retain(|s| s != word);
+        // The shared search leaves out its own input (`plain`), so the plain spelling itself
+        // comes first when the dictionary offers it, as shown (`OCONV`, as the shared search's
+        // results are); the word as typed is left out.
+        if d.can_suggest_cased(&plain, &plain) {
+            let shown = d.output(&plain).into_owned();
+            if shown != word {
+                out.push(shown);
+            }
+        }
+        for s in crate::affix_suggest::suggest_in(d, &plain, max.saturating_add(1), &Tuning::DEFAULT) {
+            if s != word && !out.contains(&s) {
+                out.push(s);
+            }
+        }
         out.truncate(max);
         if out.len() >= max {
             return out;
@@ -138,6 +149,13 @@ mod tests {
 
         assert_eq!(suggest_in(&d, "ફ\u{0ABC}િઝ\u{0ABC}િક્સ", 1), ["ફિઝિક્સસ"]);
         assert_eq!(suggest_in(&d, "  ફ\u{0ABC}િઝ\u{0ABC}િક્સ ", 1), ["ફિઝિક્સસ"]);
+        // A forbidden nukta spelling whose plain form is listed gets the plain form first, ahead
+        // of the plain form's own neighbours.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\nREP 1\nREP ળ ણ\n", "3\nફળ\nફણ\nફ\u{0ABC}ળ/F\n", &[]).unwrap();
+        assert_eq!(suggest_in(&d, "ફ\u{0ABC}ળ", 1), ["ફળ"]);
+        // It is shown as the dictionary's output conversion writes it.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\nOCONV 1\nOCONV ળ ણ\n", "2\nફળ\nફ\u{0ABC}ળ/F\n", &[]).unwrap();
+        assert_eq!(suggest_in(&d, "ફ\u{0ABC}ળ", 1), ["ફણ"]);
     }
 
     #[test]
