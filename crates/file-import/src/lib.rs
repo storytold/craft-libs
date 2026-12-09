@@ -16,6 +16,7 @@ const MM_PER_PT: f64 = 25.4 / 72.0;
 
 /// A product-neutral input family supported by this reader registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImportFormat {
     Svg,
     Svgz,
@@ -122,7 +123,8 @@ pub struct SceneShape {
     pub tag: Option<String>,
     pub class: Option<String>,
     pub stroke: Option<String>,
-    /// Parsed RGB stroke color when the source stroke is a concrete CSS color.
+    /// Parsed RGB stroke color: the source stroke when it is a concrete CSS color, or a color the
+    /// importer assigned itself (embroidery threads have no `stroke`).
     pub stroke_rgb: Option<[u8; 3]>,
     pub layer: Option<String>,
 }
@@ -204,7 +206,8 @@ pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
     use craft_file_formats::Format as F;
     // Stitch files have no entry in the shared detector. PES has a signature; DST, EXP and JEF
     // are named by their extension unless the content has another format's signature. EXP data
-    // may start with the bytes "BM", so a BMP must also have its reserved zeros and a DIB size.
+    // has no header, so its first stitch can spell a short signature ("BM", "%!", "8BPS", ...):
+    // those only count as another format when more than the short signature is there.
     let stitch = craft_embroidery::Format::detect(name, bytes);
     if stitch == Some(craft_embroidery::Format::Pes) {
         return Some(ImportFormat::Embroidery);
@@ -212,7 +215,14 @@ pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
     let detected = craft_file_formats::detect(name, bytes);
     let bmp_header =
         || matches!(bytes.get(6..10), Some([0, 0, 0, 0])) && matches!(bytes.get(14..18), Some(&[12 | 40 | 52 | 56 | 64 | 108 | 124, 0, 0, 0]));
-    if stitch.is_some() && detected.is_none_or(|format| format == F::Bmp && !bmp_header()) {
+    let postscript_header = || bytes.starts_with(b"%!PS-Adobe") || bytes.starts_with(b"%PDF-") || bytes.starts_with(&[0xC5, 0xD0, 0xD3, 0xC6]);
+    let short_signature = |format: F| match format {
+        F::Bmp => !bmp_header(),
+        F::Eps | F::PostScript | F::Illustrator => !postscript_header(),
+        F::Psd | F::Ase | F::Pdn | F::Tiff => true,
+        _ => false,
+    };
+    if stitch.is_some() && detected.is_none_or(short_signature) {
         return Some(ImportFormat::Embroidery);
     }
     match detected? {
@@ -366,7 +376,7 @@ fn import_embroidery(name: &str, bytes: &[u8], format: ImportFormat, limits: Lim
         width_mm: bounds.width().max(1.0),
         height_mm: bounds.height().max(1.0),
         shapes,
-        warnings: Vec::new(),
+        warnings: vec!["Thread colours are not read from stitch files; generated colours are shown.".to_string()],
         dropped_warnings: 0,
     }))
 }
@@ -523,7 +533,16 @@ mod format_tests {
         assert_eq!(scene.shapes[1].layer.as_deref(), Some("Thread 2"));
         assert_ne!(scene.shapes[0].stroke_rgb, scene.shapes[1].stroke_rgb);
         assert!((scene.width_mm - 20.0).abs() < 1e-9, "{}", scene.width_mm);
-        assert!(supported_extensions().contains(&"pes"));
+        assert!(!scene.warnings.is_empty(), "generated thread colours are reported");
+        // A PES file is recognised by its signature whatever its name, and imports.
+        let mut pes = b"#PES0001".to_vec();
+        pes.extend_from_slice(&12u32.to_le_bytes());
+        pes.resize(12 + 528, 0);
+        pes.extend_from_slice(&[10, 0x7B, 20, 0x7B, 0xFF, 0x00]);
+        assert_eq!(format_for("design.bin", &pes), Some(ImportFormat::Embroidery));
+        let Imported::Vector(scene) = import("design.pes", &pes, Limits::default()).unwrap() else { panic!("a vector scene") };
+        assert_eq!(scene.format, ImportFormat::Embroidery);
+        assert_eq!(scene.shapes.len(), 1);
         // A DST whose first record ends the design has nothing to import.
         let mut empty = vec![b' '; 512];
         empty.extend_from_slice(&[0, 0, 0xF3]);
@@ -540,6 +559,12 @@ mod format_tests {
         bmp.resize(14, 0);
         bmp.extend_from_slice(&40u32.to_le_bytes());
         assert_eq!(format_for("scan.exp", &bmp), Some(ImportFormat::Raster));
+        // First stitches that spell "%!", "8BPS" or a TIFF header are still stitch data...
+        assert_eq!(format_for("rose.exp", &[b'%', b'!', 10, 0, 10, 0]), Some(ImportFormat::Embroidery));
+        assert_eq!(format_for("rose.dst", b"8BPS\x0a\x00\x0a\x00"), Some(ImportFormat::Embroidery));
+        assert_eq!(format_for("rose.jef", b"II*\0\x0a\x00\x0a\x00"), Some(ImportFormat::Embroidery));
+        // ...while a real PostScript header keeps its reader.
+        assert_eq!(format_for("figure.exp", b"%!PS-Adobe-3.0 EPSF-3.0\n"), Some(ImportFormat::Eps));
     }
 
     #[test]

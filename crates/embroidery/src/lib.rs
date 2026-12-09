@@ -10,13 +10,15 @@
 
 use kurbo::{BezPath, Point};
 
-/// The most stitches read from one file.
+/// The most records read from one file: stitches, jumps and colour changes all count.
 pub const MAX_STITCHES: usize = 2_000_000;
-/// How far from the start any stitch may land, in millimetres.
+/// How far from the start the needle may move, in millimetres: a stitch, jump or colour change
+/// may not land farther away.
 pub const MAX_EXTENT_MM: f64 = 10_000.0;
 
 /// The stitch-file families this crate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Format {
     Dst,
     Exp,
@@ -43,6 +45,7 @@ impl Format {
 
 /// One run of stitches sewn without a jump, in one colour block.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Run {
     /// The colour block, counting from 0 at each colour change.
     pub colour: usize,
@@ -67,20 +70,22 @@ impl Run {
 
 /// A design: its stitch runs and how many colour blocks it has.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct Design {
     pub runs: Vec<Run>,
     pub colours: usize,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     #[error("{0}: the file is too short")]
     Truncated(&'static str),
     #[error("{0}: {1}")]
     Invalid(&'static str, String),
-    #[error("more than {MAX_STITCHES} stitches")]
+    #[error("more than {MAX_STITCHES} stitch, jump and colour-change records")]
     TooManyStitches,
-    #[error("a stitch lands more than {MAX_EXTENT_MM} mm from the start")]
+    #[error("a move lands more than {MAX_EXTENT_MM} mm from the start")]
     TooFar,
 }
 
@@ -262,6 +267,7 @@ fn read_jef(bytes: &[u8]) -> Result<Design, Error> {
 /// 528 bytes in. Writers that store an origin put it there as a first 12-bit jump (bytes
 /// 528-531), so reading from 528 takes both layouts. Each coordinate is 7 bits (one byte) or, with the high bit set, 12 bits (two
 /// bytes, 0x10 marking a jump and 0x20 a trim); 0xFE 0xB0 and a byte change colour; 0xFF ends.
+/// Any other 0xFE command is an error.
 fn read_pes(bytes: &[u8]) -> Result<Design, Error> {
     const NAME: &str = "PES";
     if !bytes.starts_with(b"#PES") {
@@ -290,7 +296,14 @@ fn read_pes(bytes: &[u8]) -> Result<Design, Error> {
         if lead == 0xFF {
             break;
         }
-        if lead == 0xFE && data.get(i + 1) == Some(&0xB0) {
+        if lead == 0xFE {
+            // The escape prefix: only the colour change follows it; a 12-bit lead byte never
+            // has bit 0x40 set, so 0xFE is not a coordinate.
+            match data.get(i + 1) {
+                None => return Err(Error::Truncated(NAME)),
+                Some(0xB0) => {}
+                Some(other) => return Err(Error::Invalid(NAME, format!("unknown command 0xfe 0x{other:02x}"))),
+            }
             if data.get(i + 2).is_none() {
                 return Err(Error::Truncated(NAME));
             }
@@ -447,6 +460,12 @@ mod tests {
         pes.resize(12 + 528, 0);
         pes.extend_from_slice(&[10, 0, 0xFE, 0xB0]);
         assert_eq!(read(Format::Pes, &pes), Err(Error::Truncated("PES")));
+        // An escape other than the colour change is not read as a jump coordinate.
+        let mut pes = b"#PES0001".to_vec();
+        pes.extend_from_slice(&12u32.to_le_bytes());
+        pes.resize(12 + 528, 0);
+        pes.extend_from_slice(&[10, 10, 0xFE, 0x20, 10, 10, 0xFF]);
+        assert!(matches!(read(Format::Pes, &pes), Err(Error::Invalid("PES", _))));
     }
 
     #[test]
