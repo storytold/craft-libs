@@ -269,6 +269,33 @@ fn a_catalog_face_loads_off_the_pass_and_is_ready_in_the_pass_after_its_load() {
     assert_eq!(tally.loads(), 3, "each face loads once, however many passes asked");
 }
 
+/// The queue of face loads lives in the context's memory and holds the context only while loads are queued or
+/// running, so a context whose faces loaded is freed when the app drops it.
+#[trial]
+fn a_context_whose_face_loads_ended_is_freed_when_dropped() {
+    let (mut frames, jobs, tally) = rig();
+    let mark = Arc::new(());
+    let watch = Arc::downgrade(&mark);
+    frames.ctx.data_mut(|data| data.insert_temp(egui::Id::unique("freed watch"), mark));
+    shown(&mut frames, &jobs, &tally, &keys(0..2));
+    drop((frames, jobs));
+    assert!(watch.upgrade().is_none(), "the context is freed");
+}
+
+/// A context whose only face load panicked is freed when the app drops it, with no pass after the panic: the queue
+/// ends the load without a result and without a wake.
+#[trial]
+fn a_context_whose_face_load_panicked_is_freed_when_dropped() {
+    let (mut frames, jobs, tally) = rig();
+    let mark = Arc::new(());
+    let watch = Arc::downgrade(&mark);
+    frames.ctx.data_mut(|data| data.insert_temp(egui::Id::unique("freed watch"), mark));
+    frame(&mut frames, &tally, &["panic".to_owned()]);
+    jobs.run_all();
+    drop((frames, jobs));
+    assert!(watch.upgrade().is_none(), "the context is freed");
+}
+
 #[trial]
 fn faces_arriving_keep_the_fonts_egui_made() {
     let (mut frames, jobs, tally) = rig();

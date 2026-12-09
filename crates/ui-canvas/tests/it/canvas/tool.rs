@@ -2324,6 +2324,33 @@ fn repeats_of_a_canvas_space_that_fired_no_held_command_activate_no_control() {
     fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
 }
 
+/// An app's own document canvas (`host_canvas`) binds nothing to Space that the framework knows of: with the pointer
+/// resting on it, Space still activates the control that has the focus instead of running nothing.
+#[trial]
+fn space_over_an_apps_own_canvas_activates_the_focused_control() {
+    use craft_ui::runtime::focus::{KeyUse, host_canvas};
+    let canvas = craft_ui::testing::focus::named_id("app canvas");
+    let clicks = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&clicks);
+    let mut fixture = Fixture::new(move |ui| {
+        if Button::new("Elsewhere").show(ui).clicked() {
+            counted.set(counted.get() + 1);
+        }
+        let room = ui.available_rect_before_wrap();
+        let _ = ui.interact(room, canvas, egui::Sense::click());
+        craft_ui::testing::focus::press_shape(ui, room, craft_behavior::Sense::CLICK, canvas);
+        host_canvas(ui.ctx(), canvas, KeyUse::CANVAS);
+    });
+    fixture.settle();
+    fixture.frame(vec![key_press(Key::Tab, Modifiers::NONE)]).settle();
+    assert!(fixture.focused().is_some_and(|id| id != canvas), "Tab gives the button the focus");
+    let at = fixture.by_label("Elsewhere").expect("the button shows").rect.center() + Vec2::new(0.0, 200.0);
+    fixture.frame(vec![pointer::moved(at)]).settle();
+    fixture.frame(vec![key_press(Key::Space, Modifiers::NONE), craft_ui::testing::input::text(" ")]).settle();
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    assert!(clicks.get() > 0, "Space over the app's canvas activates the focused button");
+}
+
 /// The fixture's command input with the Hand bound to H alone.
 fn hand_on_h() -> CommandInput {
     let mut overrides = Overrides::default();

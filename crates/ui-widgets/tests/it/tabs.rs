@@ -58,6 +58,23 @@ fn overflowing_document_tabs_remain_readable_and_list_every_document() {
     }
 }
 
+/// The strip's layout of the last pass stays in the context's memory, so it holds no handle to the context: a context
+/// that showed document tabs is freed when the app drops it.
+#[trial]
+fn a_context_that_showed_document_tabs_is_freed_when_dropped() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    let mut frames = Frames::new();
+    let mark = std::sync::Arc::new(());
+    let watch = std::sync::Arc::downgrade(&mark);
+    frames.ctx.data_mut(|data| data.insert_temp(egui::Id::unique("freed watch"), mark));
+    let tabs = [DocumentTab::new(0_usize, "One"), DocumentTab::new(1, "Two")];
+    frames.idle(3, |ui| {
+        let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+    });
+    drop(frames);
+    assert!(watch.upgrade().is_none(), "the context is freed");
+}
+
 /// The tabs' rects and the overflow button's in a 600-point room, aligned to `align`, with `count` tabs named `name`.
 fn aligned_tabs(align: craft_ui::tabs::TabAlign, count: usize, name: &'static str, shown: usize) -> (Vec<(usize, Rect)>, Option<Rect>, Rect) {
     use craft_ui::tabs::{DocumentTab, DocumentTabs};
@@ -454,6 +471,70 @@ fn the_close_button_and_its_node_close_a_tab() {
     let first = fixture.by_label("Close One").expect("the close button's node");
     fixture.access(AccessActionKind::Click, &first).idle(1);
     assert_eq!(closed.borrow().clone(), vec![1, 0], "an AccessKit Click on the close node closes its tab");
+}
+
+/// Scrolling the strip exposes hidden tabs while its selection and the collection's source order stay put.
+#[trial]
+fn vertical_and_horizontal_wheels_browse_overflow_without_selecting_a_document() {
+    use craft_ui::testing::pointer;
+    let visible = Rc::new(RefCell::new(Vec::new()));
+    let seen = visible.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..20).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let id = ui.scope_id().with("tab viewport");
+        let out = TabStrip::new("Documents")
+            .shown(0)
+            .wheel_browse(id)
+            .show_items(ui, &source, &mut |key, _| Tab::new(format!("Document number {key}.pdf")));
+        assert!(!out.response.events.iter().any(|e| matches!(e, CollectionEvent::Selection { .. } | CollectionEvent::Activate(_))));
+        *seen.borrow_mut() = out.tab_rects.iter().map(|(key, _)| *key).collect();
+    });
+    fixture.root_value(DocumentTabLook::Shrinking);
+    fixture.room(egui::vec2(520.0, 100.0)).settle();
+    let before = visible.borrow().clone();
+    assert!(before.len() > 1 && before.len() < 20);
+    assert_eq!(before[0], 0);
+    let at = fixture.by_label("Document number 0.pdf").unwrap().center();
+    fixture.frame(vec![pointer::moved(at)]).idle(1);
+    fixture.frame(vec![pointer::wheel_lines(-1.0)]).idle(2);
+    assert_eq!(visible.borrow()[0], 1);
+    let mut horizontal = pointer::wheel_lines(1.0);
+    if let egui::Event::MouseWheel { delta, .. } = &mut horizontal {
+        *delta = egui::vec2(1.0, 0.0);
+    }
+    fixture.frame(vec![horizontal]).idle(2);
+    assert_eq!(*visible.borrow(), before);
+}
+
+/// With just one slot, the active last tab is the initial visible anchor and browsing can reach index zero.
+#[trial]
+fn a_backward_wheel_from_the_only_visible_last_tab_reaches_the_first() {
+    use craft_ui::testing::pointer;
+    let visible = Rc::new(RefCell::new(Vec::new()));
+    let seen = visible.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let id = ui.scope_id().with("narrow tab viewport");
+        let out = TabStrip::new("Documents")
+            .shown(2)
+            .wheel_browse(id)
+            .show_items(ui, &source, &mut |key, _| Tab::new(format!("Office document number {key}.pdf")));
+        assert!(!out.response.events.iter().any(|e| matches!(e, CollectionEvent::Selection { .. })));
+        *seen.borrow_mut() = out.tab_rects.iter().map(|(key, _)| *key).collect();
+    });
+    fixture.root_value(DocumentTabLook::Shrinking);
+    fixture.room(egui::vec2(125.0, 100.0)).settle();
+    assert_eq!(visible.borrow().as_slice(), &[2]);
+    let at = fixture.by_label("Office document number 2.pdf").unwrap().center();
+    fixture.frame(vec![pointer::moved(at)]).idle(1);
+    for expected in [1, 0, 0] {
+        fixture.frame(vec![pointer::wheel_lines(1.0)]).idle(2);
+        assert_eq!(visible.borrow().as_slice(), &[expected]);
+    }
+    fixture.frame(vec![pointer::wheel_lines(-1.0)]).idle(2);
+    assert_eq!(visible.borrow().as_slice(), &[1]);
 }
 
 /// A tab is a member of the strip's run, reported as a sub-node of the strip's node: that node offers the context menu,
