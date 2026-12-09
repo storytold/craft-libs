@@ -220,13 +220,19 @@ struct Entry {
     touched: u64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CenteredChildren {
+    pub(crate) x: egui::Rangef,
+    pub(crate) height: f32,
+}
+
 /// What the direct children of a memoized view's content did in one run.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ContentFacts {
     /// Every direct child sat on the content's first line; true for content with no direct children.
     pub(crate) one_line: bool,
-    /// Natural height of the tallest child that centers on a wrapping line.
-    pub(crate) centered_height: Option<f32>,
+    /// Bounds of the children centered on a wrapping line, relative to the content's left edge.
+    pub(crate) centered: Option<CenteredChildren>,
     /// The content's height at its direct children's own heights, when they took the height of the wrapping row's line
     /// the view goes on and all stayed on that line; `None` when they kept their own heights, whose height the extent
     /// is.
@@ -235,7 +241,7 @@ pub(crate) struct ContentFacts {
 
 impl Default for ContentFacts {
     fn default() -> Self {
-        Self { one_line: true, centered_height: None, own_height: None }
+        Self { one_line: true, centered: None, own_height: None }
     }
 }
 
@@ -589,7 +595,7 @@ pub(crate) fn decide(
     at: impl FnOnce(Vec2) -> [Option<Rect>; 3],
     sizing: bool,
     estimate: Vec2,
-    wrapping_line_visible: impl FnOnce(Option<Vec2>) -> bool,
+    wrapping_line_visible: impl FnOnce(Option<(f32, CenteredChildren)>) -> bool,
 ) -> Decision {
     let targets = crate::runtime::focus::targets(ctx);
     write(ctx, id, |store, pass_nr, frame| {
@@ -607,7 +613,7 @@ pub(crate) fn decide(
         let centered = || {
             last_measurement(entry, pass_nr)
                 .or(entry.sizes[0])
-                .and_then(|result| result.content_facts.centered_height.map(|height| Vec2::new(result.size.x, height)))
+                .and_then(|result| result.content_facts.centered.map(|centered| (result.size.x, centered)))
         };
         let promoted = skip && wrapping_line_visible(centered());
         let skip = skip && !promoted;
