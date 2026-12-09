@@ -205,7 +205,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         id,
         component: facts.name,
         role,
-        rect: crate::runtime::egui::areas::out_of_sublayer(ctx, core.response.layer_id, core.rect),
+        rect: crate::runtime::egui::areas::out_of_sublayer(ctx, core.response.layer_id, access.bounds.unwrap_or(core.rect)),
         clip: crate::runtime::egui::areas::out_of_sublayer(ctx, core.response.layer_id, core.clip),
         label: resolved.label,
         names_nothing: access.value.is_none() && carried.as_deref() == Some(resolved.label),

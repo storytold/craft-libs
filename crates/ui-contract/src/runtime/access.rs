@@ -326,9 +326,19 @@ pub struct Access {
     pub(crate) pans: (bool, bool),
     pub(crate) nodes: Vec<SubNode>,
     pub(crate) text_selection: Option<(TextEnd, TextEnd)>,
+    /// The node's rectangle when it is not the component's (`bounds`).
+    pub(crate) bounds: Option<egui::Rect>,
 }
 
 impl Access {
+    /// The node's rectangle on screen, for a component that draws what its node stands for at one spot of the area it
+    /// is shown over (a canvas marker at a document point), as [`SubNode::bounds`] places a sub-node. Without it the
+    /// node is the component's rect.
+    pub fn bounds(&mut self, rect: egui::Rect) -> &mut Self {
+        self.bounds = Some(rect);
+        self
+    }
+
     /// The axis along which the value increases.
     pub fn orientation(&mut self, axis: craft_behavior::Axis) -> &mut Self {
         self.orientation = Some(axis);
