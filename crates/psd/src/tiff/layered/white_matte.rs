@@ -73,7 +73,10 @@ pub fn recover_single_layer_alpha(
     let header = Header { version: source.version, reserved: [0; 6], channels: 3, height, width, depth: 8, color_mode: ColorMode::Rgb };
     let file = source.into_psd(header, Vec::new(), ImageData::new(Compression::Raw, Vec::new()));
     let layer = file.layer(0)?.rgba8().ok()?;
-    let mut rgba = vec![0; pixels.checked_mul(4)?];
+    let rgba_len = pixels.checked_mul(4)?;
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(rgba_len).ok()?;
+    rgba.resize(rgba_len, 0);
     copy_layer(width, height, &mut rgba, &layer);
 
     let mut transparent = false;
