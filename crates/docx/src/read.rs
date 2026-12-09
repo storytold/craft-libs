@@ -50,6 +50,7 @@ use toc::{is_toc, toc_control_to_toc, toc_field_to_heading, unstyle_toc_links};
 
 use chunk::ChunkState;
 pub use chunk::{AltChunk, ChunkImporter, ReadOptions};
+pub use props::lang_script;
 
 /// Most fonts read from a font table, and the longest name (hostile files).
 const MAX_TABLE_FONTS: usize = 2000;
@@ -76,6 +77,8 @@ pub(crate) struct Reader<'p> {
     revs: HashMap<(u8, String, String, Option<String>, Option<String>), u32>,
     /// Move ranges (`w:moveFromRangeStart` …) seen so far.
     pub moves: MoveCtx,
+    /// Bytes of drawing hyperlink targets copied into this document.
+    drawing_link_bytes: usize,
     media_by_path: HashMap<String, String>,
     hf_by_path: HashMap<String, u32>,
     /// Header/footer parts being read right now (see [`MAX_HF_DEPTH`]).
@@ -178,6 +181,7 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
         pc: PropCtx::default(),
         revs: HashMap::new(),
         moves: MoveCtx::default(),
+        drawing_link_bytes: 0,
         media_by_path: HashMap::new(),
         hf_by_path: HashMap::new(),
         hf_depth: 0,

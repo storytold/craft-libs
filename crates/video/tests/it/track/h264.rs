@@ -22,6 +22,17 @@ fn mp4_avcc() {
     common::check_track(&track, &f);
 }
 
+/// High 4:2:2 at 10 bits comes out as 4:2:2 frames of 10-bit samples, like the reference decode.
+#[test]
+fn mp4_avcc_422_10bit() {
+    let args: Vec<&str> = X264.iter().map(|&a| if a == "yuv420p" { "yuv422p10le" } else { a }).collect();
+    let Some(f) = common::fixture("h264_avcc_422_10bit", "mp4", &args, "yuv422p10le") else { return };
+    let track = common::mp4(&f.file);
+    let frames = common::decode(&track);
+    assert!(!frames.is_empty() && frames.iter().all(|f| f.bit_depth() == 10 && f.subsampling() == craft_video::frame::Subsampling::S422));
+    common::check_track(&track, &f);
+}
+
 #[test]
 fn ts_annex_b() {
     let Some(f) = common::fixture("h264", "ts", X264, "yuv420p") else { return };
