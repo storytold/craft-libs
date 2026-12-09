@@ -25,6 +25,13 @@ pub enum StoreError {
     },
     /// The plugin id cannot name a directory.
     BadId(String),
+    /// Another plugin's id differs from this one only by letter case. On a case-insensitive file
+    /// system (macOS and Windows by default) both would name one directory, and the second save
+    /// would replace the first plugin, so every file system refuses it.
+    IdClash {
+        id: String,
+        installed: String,
+    },
     Io(String),
     /// A file exists and does not parse.
     Corrupt(String),
@@ -35,6 +42,7 @@ impl fmt::Display for StoreError {
         match self {
             StoreError::QuotaExceeded { needed, quota } => write!(f, "state would use {needed} bytes, quota is {quota}"),
             StoreError::BadId(id) => write!(f, "plugin id {id:?} cannot name a directory"),
+            StoreError::IdClash { id, installed } => write!(f, "plugin id {id:?} differs only by letter case from the installed {installed:?}"),
             StoreError::Io(m) => write!(f, "store I/O: {m}"),
             StoreError::Corrupt(m) => write!(f, "store file is corrupt: {m}"),
         }
@@ -341,6 +349,25 @@ mod dir {
             Ok(self.root.join("plugins").join(checked_id(id)?))
         }
 
+        /// Refuse an id that differs only by letter case from a directory already in `plugins/`.
+        /// Without this a case-insensitive file system maps both ids to one directory, so the save
+        /// replaces the first plugin and the directory name no longer matches the id inside it.
+        fn refuse_case_clash(&self, id: &str) -> Result<(), StoreError> {
+            let root = self.root.join("plugins");
+            let entries = match fs::read_dir(&root) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(io_err(&root, e)),
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if let Some(name) = name.to_str().filter(|name| *name != id && name.eq_ignore_ascii_case(id)) {
+                    return Err(StoreError::IdClash { id: id.to_owned(), installed: name.to_owned() });
+                }
+            }
+            Ok(())
+        }
+
         /// The generation `current` names. `None` when there is no `current`: nothing was committed.
         fn live_generation(dir: &Path) -> Result<Option<u64>, StoreError> {
             let path = dir.join(CURRENT);
@@ -467,6 +494,7 @@ mod dir {
             };
             let meta_bytes = serde_json::to_vec_pretty(&meta).map_err(|e| StoreError::Corrupt(e.to_string()))?;
             let _io = lock(&self.io);
+            self.refuse_case_clash(&plugin.id)?;
             fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
             let n = Self::next_generation(&dir)?;
             let name = generation_name(n);
