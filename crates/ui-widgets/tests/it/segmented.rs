@@ -254,8 +254,10 @@ fn a_menu_only_entry_shows_only_in_the_folded_menu() {
     assert_eq!(usize::from(picked.get()), SIZES.len(), "the keyboard reaches the menu-only entry in the menu and picks it");
 }
 
-/// An icon-only segment is a square the control height, as an icon button is, so a `Fold` strip of icons stays unfolded
-/// in a room of its squares and the item gaps between them, where a segment padded at both sides would fold it.
+/// An icon-only segment is a square the control height, as an icon button is, and a strip whose segments are all
+/// icon-only packs them the tight gap apart, as a row of icon buttons does: a `Fold` strip of eight icons stays unfolded
+/// in a room of its squares and the tight gaps between them, where padded segments or item gaps would fold it. A strip
+/// of words keeps the item gap between its segments.
 #[trial]
 fn icon_segments_are_square_so_a_strip_of_them_fits_its_squares_and_gaps() {
     const ICONS: u8 = 8;
@@ -264,16 +266,31 @@ fn icon_segments_are_square_so_a_strip_of_them_fits_its_squares_and_gaps() {
         let entries: Vec<Entry<u8>> = (0..ICONS).map(|at| Entry::new(at, format!("Type {at}")).icon(IconId::new("funnel"))).collect();
         let _ = Segmented::new("Type", Bind::given(0_u8), &entries).layout(SegmentedLayout::Fold { icon: IconId::new("funnel") }).id(id).show(ui);
     });
-    let (side, gap) = craft_ui::style::StyleCx::with_root(fixture.ctx(), |cx| (cx.control().height, cx.tokens.space.gap.item));
+    let (side, tight, item) =
+        craft_ui::style::StyleCx::with_root(fixture.ctx(), |cx| (cx.control().height, cx.tokens.space.gap.tight, cx.tokens.space.gap.item));
+    assert!(tight < item - 0.5, "premise: the tight gap is narrower than the item gap ({tight} against {item})");
     let count = f32::from(ICONS);
-    let room = count * side + (count - 1.0) * gap + 1.0;
+    let room = count * side + (count - 1.0) * tight + 1.0;
     fixture.room(Vec2::new(room, 300.0)).settle();
-    assert!(fixture.part(id, PartKey::new("fold")).is_none(), "a room of the squares and their gaps holds the strip: room {room}");
-    let segments = fixture.by_role(Role::RADIO_BUTTON);
+    assert!(fixture.part(id, PartKey::new("fold")).is_none(), "a room of the squares and their tight gaps holds the strip: room {room}");
+    let mut segments: Vec<Rect> = fixture.by_role(Role::RADIO_BUTTON).iter().map(|segment| segment.rect).collect();
     assert_eq!(segments.len(), usize::from(ICONS), "the unfolded strip shows a segment per entry");
-    for segment in &segments {
-        let rect = segment.rect;
+    for rect in &segments {
         assert!((rect.width() - rect.height()).abs() < 0.5, "an icon-only segment is square: {rect:?}");
         assert!((rect.height() - side).abs() < 0.5, "at the control height {side}: {rect:?}");
+    }
+    segments.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+    for pair in segments.windows(2) {
+        let between = pair[1].min.x - pair[0].max.x;
+        assert!(between > -0.5 && between < item - 0.5, "icon segments stand closer than the item gap ({between} against {item}): {segments:?}");
+    }
+
+    let (row, words, item) = shown(SegmentedLayout::Wrap);
+    let neighbours: Vec<&[Rect]> = words.windows(2).filter(|pair| (pair[0].top() - pair[1].top()).abs() < 0.5).collect();
+    assert!(!neighbours.is_empty(), "premise: two word segments share a line: {row:?}: {words:?}");
+    for pair in neighbours {
+        let between = pair[1].min.x - pair[0].max.x;
+        assert!(between > tight + 0.5, "word segments stand wider apart than icon segments ({between} against {tight}): {row:?}: {words:?}");
+        assert!((between - item).abs() < 0.5, "word segments keep the item gap ({between} against {item}): {row:?}: {words:?}");
     }
 }
