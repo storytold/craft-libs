@@ -1,0 +1,145 @@
+use crate::blend::BlendMode;
+use crate::compression::{Compression, inflate_buffer_len};
+use crate::header::{ColorMode, Header};
+use crate::image_data::ImageData;
+use crate::layer::MaskData;
+use crate::pixels::RgbaImage;
+use crate::{resources, tiff};
+
+const MAX_OPTIONAL_TAG_BYTES: usize = 16 << 20;
+
+/// Recovers straight RGBA8 from a single plain Photoshop raster layer when its white-matted
+/// pixels exactly match the decoded RGB8 TIFF composite. Inputs come from the same TIFF IFD:
+/// tightly packed row-major RGB, ImageSourceData (37724), and optional image resources (34377).
+///
+/// Returns `None` for unsupported, malformed or ambiguous layer data. In that case, keep the
+/// TIFF composite. `allowance` bounds the estimated combined pixel and temporary tag storage.
+pub fn recover_single_layer_alpha(
+    width: u32, height: u32, flat_rgb: &[u8], layers: &[u8], image_resources: Option<&[u8]>, allowance: u64,
+) -> Option<Vec<u8>> {
+    let pixels = usize::try_from(u64::from(width) * u64::from(height)).ok()?;
+    if pixels == 0 || pixels.checked_mul(3)? != flat_rgb.len() {
+        return None;
+    }
+    let resource_len = image_resources.map_or(0, <[u8]>::len);
+    // Include the existing RGB buffer and output, and leave room for copies, parsed records and
+    // endian conversion of the optional tags.
+    let used = (pixels as u64)
+        .saturating_mul(7)
+        .saturating_add((layers.len() as u64).saturating_mul(32))
+        .saturating_add((resource_len as u64).saturating_mul(32));
+    if layers.len() > MAX_OPTIONAL_TAG_BYTES || resource_len > MAX_OPTIONAL_TAG_BYTES || used > allowance {
+        return None;
+    }
+    if let Some(blocks) = image_resources.filter(|blocks| !blocks.is_empty()) {
+        let (resources, warnings) = tiff::resources_from_bytes(blocks).ok()?;
+        if !warnings.is_empty() || resources.iter().any(|resource| resource.id == resources::ids::CLIPPING_PATH) {
+            return None;
+        }
+    }
+    let (source, _) = tiff::ImageSourceData::from_bytes(layers).ok()?;
+    let [record] = source.layer_info.as_ref()?.layers.as_slice() else { return None };
+    let (layer_width, layer_height) = record.rect.size().ok()?;
+    // Layer::rgba8 keeps the decoded color and alpha planes alongside its RGBA output.
+    let layer_pixels = u64::try_from(layer_width.checked_mul(layer_height)?).ok()?;
+    let zip_buffer = if record.channels.iter().any(|channel| matches!(channel.compression, Some(Compression::Zip | Compression::ZipPrediction))) {
+        inflate_buffer_len(layer_pixels)
+    } else {
+        0
+    };
+    let layer_bytes = layer_pixels.checked_mul(9)?.checked_add(zip_buffer)?;
+    let (blend, remainder) = record.blending_ranges.data.as_chunks::<8>();
+    if used.saturating_add(layer_bytes) > allowance
+        || !record.is_visible()
+        || record.blend_mode != BlendMode::Normal
+        || record.opacity != 255
+        || record.clipping != 0
+        || record.flags.pixel_data_irrelevant()
+        || !matches!(&record.mask, MaskData::None)
+        || !remainder.is_empty()
+        || blend.iter().any(|range| *range != [0, 0, 255, 255, 0, 0, 255, 255])
+        || record.channels.len() != 4
+        || [-1, 0, 1, 2].iter().any(|&id| record.channel(id).is_none())
+        || record.extra_trailing.iter().any(|&byte| byte != 0)
+        || record
+            .blocks
+            .iter()
+            .any(|block| !matches!(&block.key, b"luni" | b"lnsr" | b"lyid" | b"clbl" | b"infx" | b"knko" | b"lspf" | b"lclr" | b"shmd" | b"fxrp"))
+        || source.layer_info_key != *b"Layr"
+        || source.global_blocks.iter().any(|block| matches!(&block.key, b"Layr" | b"Lr16" | b"Lr32"))
+    {
+        return None;
+    }
+    let header = Header { version: source.version, reserved: [0; 6], channels: 3, height, width, depth: 8, color_mode: ColorMode::Rgb };
+    let file = source.into_psd(header, Vec::new(), ImageData::new(Compression::Raw, Vec::new()));
+    let layer = file.layer(0)?.rgba8().ok()?;
+    let mut rgba = vec![0; pixels.checked_mul(4)?];
+    copy_layer(width, height, &mut rgba, &layer);
+
+    let mut transparent = false;
+    for (layer_pixel, flat_pixel) in rgba.as_chunks::<4>().0.iter().zip(flat_rgb.as_chunks::<3>().0) {
+        let alpha = u16::from(layer_pixel[3]);
+        transparent |= alpha < 255;
+        for channel in 0..3 {
+            let on_white = (u16::from(layer_pixel[channel]) * alpha + 255 * (255 - alpha) + 127) / 255;
+            if on_white != u16::from(flat_pixel[channel]) {
+                return None;
+            }
+        }
+    }
+    transparent.then_some(rgba)
+}
+
+/// Copies only the intersection with the TIFF canvas. The size checks and PSD decoder guarantee
+/// that each row and the result fit in memory.
+fn copy_layer(width: u32, height: u32, rgba: &mut [u8], layer: &RgbaImage) {
+    let left = i64::from(layer.left);
+    let top = i64::from(layer.top);
+    let x = left.max(0);
+    let y = top.max(0);
+    let right = (left + i64::from(layer.width)).min(i64::from(width));
+    let bottom = (top + i64::from(layer.height)).min(i64::from(height));
+    if right <= x || bottom <= y {
+        return;
+    }
+    let pixels_per_row = (right - x) as usize;
+    let src_x = (x - left) as usize;
+    for row in y..bottom {
+        let dst = (row as usize * width as usize + x as usize) * 4;
+        let src = ((row - top) as usize * layer.width as usize + src_x) * 4;
+        rgba[dst..dst + pixels_per_row * 4].copy_from_slice(&layer.data[src..src + pixels_per_row * 4]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{LayerSpec, PixelData, PsdBuilder};
+
+    #[test]
+    fn recovery_requires_the_matching_white_composite_and_no_clipping_path() {
+        let layer = vec![12, 200, 70, 255, 1, 3, 5, 128];
+        let mut builder = PsdBuilder::new(2, 2).compression(Compression::Zip);
+        builder.push_layer(LayerSpec::new("Raster layer", -1, 1, 2, 1, PixelData::Rgba8(layer)));
+        builder.composite(PixelData::Rgba8(vec![255; 16]));
+        let source = tiff::ImageSourceData::take_from_psd(&mut builder.build().unwrap());
+        let (layers, warnings) = source.into_bytes(tiff::ByteOrder::Little).unwrap();
+        assert!(warnings.is_empty());
+
+        let mut flat = [255; 12];
+        flat[6..9].copy_from_slice(&[128, 129, 130]);
+        let recover = |flat: &[u8], resources, limit| recover_single_layer_alpha(2, 2, flat, &layers, resources, limit);
+        let rgba = recover(&flat, None, u64::MAX).expect("the clipped layer matches the white composite");
+        assert_eq!(rgba, [0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 5, 128, 0, 0, 0, 0]);
+        assert!(recover(&flat, None, 1).is_none(), "over-budget tags are ignored");
+        let without_zip_buffer = 4 * 7 + layers.len() as u64 * 32 + 2 * 9;
+        assert!(recover(&flat, None, without_zip_buffer).is_none(), "ZIP scratch space counts toward the allowance");
+        assert!(recover(&flat[..11], None, u64::MAX).is_none(), "RGB data must match dimensions");
+
+        let clip = resources::ImageResource::new(resources::ids::CLIPPING_PATH, vec![1, b'P']);
+        let tags = tiff::resources_to_bytes(&[clip]).unwrap();
+        assert!(recover(&flat, Some(&tags), u64::MAX).is_none(), "a named clipping path keeps the original composite");
+        flat[6] = 129;
+        assert!(recover(&flat, None, u64::MAX).is_none(), "different stored colors forbid recovery");
+    }
+}
