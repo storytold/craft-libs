@@ -8,7 +8,7 @@ use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{click, drag};
 use craft_ui::testing::{Frames, trial};
-use craft_ui::text::{FieldLook, NumberField, NumberPick};
+use craft_ui::text::{FieldLook, NumberField, NumberPick, PopupSliderEscape};
 use egui::{Event, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::ops::RangeInclusive;
@@ -468,6 +468,165 @@ fn a_drag_from_the_slider_chevron_moves_the_value_and_its_release_closes_the_sli
     fixture.release_at(chevron + Vec2::new(30.0, 0.0));
     fixture.settle();
     assert!(fixture.by_role(Role::SLIDER).is_empty(), "the release closed the slider");
+}
+
+/// How the popup slider is closed after a click near its track's end raised the value.
+#[derive(Clone, Copy, Debug)]
+enum SliderClose {
+    Escape,
+    Enter,
+    Outside,
+}
+
+/// A field over 0 to 100 whose popup slider is one edit (`PopupSliderEscape::Restore`).
+fn with_restoring_slider(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+    NumberField::new("Opacity", data.bind("value", Some(50.0)))
+        .range(0.0..=100.0)
+        .popup_slider(0.0..=100.0)
+        .popup_slider_escape(PopupSliderEscape::Restore)
+        .show(ui)
+        .into()
+}
+
+/// With `PopupSliderEscape::Restore`, a click on the chevron opens the slider and a click on its track sets the
+/// value and leaves it open; Escape then closes it and puts back the value from before it opened, Enter and a press
+/// outside close it and keep the value.
+#[trial]
+fn a_restoring_popup_slider_keeps_its_value_on_enter_or_outside_and_escape_puts_back_the_value_before_it_opened() {
+    use craft_ui::contract::Role;
+    for close in [SliderClose::Escape, SliderClose::Enter, SliderClose::Outside] {
+        let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_restoring", with_restoring_slider));
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        fixture.click(&chevron).settle();
+        let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+        fixture.click_at(egui::pos2(track.left() + track.width() * 0.9, track.center().y)).settle();
+        let set = fixture.data().value("value", Some(50.0)).expect("a value");
+        assert!(set > 50.0, "{close:?}: the track click raised the value: {set}");
+        assert!(!fixture.by_role(Role::SLIDER).is_empty(), "{close:?}: the slider stays open after a track click");
+        match close {
+            SliderClose::Escape => fixture.key(egui::Key::Escape, egui::Modifiers::NONE),
+            SliderClose::Enter => fixture.key(egui::Key::Enter, egui::Modifiers::NONE),
+            SliderClose::Outside => fixture.click_at(egui::pos2(track.left() - 200.0, track.bottom() + 200.0)),
+        };
+        fixture.settle();
+        assert!(fixture.by_role(Role::SLIDER).is_empty(), "{close:?} closes the slider");
+        let after = *fixture.data().value("value", Some(50.0));
+        match close {
+            SliderClose::Escape => assert_eq!(after, Some(50.0), "Escape puts back the value from before the slider opened"),
+            SliderClose::Enter | SliderClose::Outside => assert_eq!(after, Some(set), "{close:?} keeps the slider's value"),
+        }
+    }
+}
+
+/// With `PopupSliderEscape::Restore`, Escape pressed while a drag on the slider's track is still held cancels the
+/// whole edit too: the slider takes the key for its drag, and the field still puts back the value from before the
+/// slider opened and closes it.
+#[trial]
+fn escape_during_a_held_track_drag_puts_back_the_value_before_the_restoring_slider_opened() {
+    use craft_ui::contract::Role;
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_restoring", with_restoring_slider));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    let from = egui::pos2(track.left() + track.width() * 0.6, track.center().y);
+    let by = Vec2::new(track.width() * 0.3, 0.0);
+    fixture.drag_hold_at(from, by);
+    fixture.settle();
+    let held = fixture.data().value("value", Some(50.0)).expect("a value");
+    assert!(held > 50.0, "the held drag raised the value: {held}");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+    fixture.settle();
+    fixture.release_at(from + by);
+    fixture.settle();
+    assert_eq!(*fixture.data().value("value", Some(50.0)), Some(50.0), "Escape puts back the value from before the slider opened");
+    assert!(fixture.by_role(Role::SLIDER).is_empty(), "Escape closes the slider");
+}
+
+/// With `PopupSliderEscape::Restore`, a drag the slider cancels for another reason than Escape (the window lost focus)
+/// puts back the value from before the slider opened too, and the release does not bring it back.
+#[trial]
+fn a_restoring_popup_slider_puts_back_the_value_when_the_slider_cancels_its_drag_for_another_reason() {
+    use craft_ui::contract::Role;
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_restoring", with_restoring_slider));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    let from = egui::pos2(track.left() + track.width() * 0.6, track.center().y);
+    let by = Vec2::new(track.width() * 0.3, 0.0);
+    fixture.drag_hold_at(from, by);
+    fixture.settle();
+    let held = fixture.data().value("value", Some(50.0)).expect("a value");
+    assert!(held > 50.0, "the held drag raised the value: {held}");
+    fixture.frame(vec![Event::WindowFocused(false)]).settle();
+    assert_eq!(*fixture.data().value("value", Some(50.0)), Some(50.0), "the cancelled drag puts back the value from before the slider opened");
+    fixture.release_at(from + by);
+    fixture.settle();
+    assert_eq!(*fixture.data().value("value", Some(50.0)), Some(50.0), "the release keeps the value put back");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(*fixture.data().value("value", Some(50.0)), Some(50.0), "Enter has no cancelled value to commit");
+}
+
+/// With `PopupSliderEscape::Restore`, a close queued from outside (a command, a modal) ends the slider's edit with a
+/// commit of its last value, as Enter does.
+#[trial]
+fn a_restoring_popup_slider_closed_by_a_queued_request_commits_its_value() {
+    use craft_ui::contract::Role;
+    let value = std::rc::Rc::new(Cell::new(Some(50.0)));
+    let events = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let (shown, seen) = (value.clone(), events.clone());
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let out = NumberField::new("Opacity", Bind::bound(&mut now))
+            .range(0.0..=100.0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui);
+        shown.set(now);
+        seen.borrow_mut().extend(out.edit.events.iter().map(step_name));
+    });
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    fixture.click_at(egui::pos2(track.left() + track.width() * 0.9, track.center().y)).settle();
+    let set = value.get().unwrap_or_default();
+    assert!(set > 50.0, "the track click raised the value: {set}");
+    events.borrow_mut().clear();
+    craft_ui::runtime::overlay::close_popups(fixture.ctx());
+    fixture.settle();
+    assert!(fixture.by_role(Role::SLIDER).is_empty(), "the queued close closes the slider");
+    assert_eq!(value.get(), Some(set), "the value stays");
+    assert_eq!(events.borrow().last().copied(), Some("commit"), "the edit ends with a commit: {:?}", events.borrow());
+}
+
+/// A restoring popup slider rounds to the field's commit decimals, so a percent field of whole numbers stores the whole
+/// number it shows.
+#[trial]
+fn a_restoring_popup_slider_rounds_to_the_commit_decimals() {
+    use craft_ui::contract::Role;
+    fn whole_percent(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Opacity", data.bind("value", Some(50.0)))
+            .range(1.0..=100.0)
+            .commit_decimals(0)
+            .popup_slider(1.0..=100.0)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_whole", whole_percent));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    fixture.click_at(egui::pos2(track.left() + track.width() * 0.9, track.center().y)).settle();
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    let stored: f64 = fixture.data().value("value", Some(50.0)).expect("a value");
+    assert!(stored > 50.0 && stored.fract() == 0.0, "the track click stores a whole number: {stored}");
 }
 
 /// A glyph label inside the field is a scrub handle at the field's start: it lies before the text without
