@@ -367,9 +367,9 @@ fn parse_finding(e: &syn::Error) -> Finding {
     Finding::new(PARSE, start.line.max(1), start.column + 1, start.line.max(1), e.to_string())
 }
 
-fn explicit_targets(root: &Path, files: &[Source]) -> Result<HashSet<PathBuf>, Error> {
+fn explicit_targets(root: &Path, files: &[Source]) -> Result<HashMap<PathBuf, bool>, Error> {
     let directories: BTreeSet<_> = files.iter().flat_map(|file| file.relative.ancestors().skip(1)).collect();
-    let mut targets = HashSet::new();
+    let mut targets = HashMap::new();
     for directory in directories {
         let path = root.join(directory).join("Cargo.toml");
         let source = match std::fs::read_to_string(&path) {
@@ -378,11 +378,13 @@ fn explicit_targets(root: &Path, files: &[Source]) -> Result<HashSet<PathBuf>, E
             Err(source) => return Err(Error::Io { path, source }),
         };
         let Ok(manifest) = source.parse::<toml::Table>() else { continue };
-        let lib = manifest.get("lib").into_iter();
-        let others = ["bin", "test", "bench", "example"].into_iter().filter_map(|key| manifest.get(key).and_then(toml::Value::as_array)).flatten();
-        for target in lib.chain(others) {
+        let lib = manifest.get("lib").into_iter().map(|target| (target, false));
+        let others = ["bin", "test", "bench", "example"]
+            .into_iter()
+            .flat_map(|key| manifest.get(key).and_then(toml::Value::as_array).into_iter().flatten().map(move |target| (target, key == "test")));
+        for (target, test) in lib.chain(others) {
             if let Some(path) = target.get("path").and_then(toml::Value::as_str) {
-                targets.insert(normalize(&directory.join(path)));
+                *targets.entry(normalize(&directory.join(path))).or_insert(false) |= test;
             }
         }
     }
@@ -390,9 +392,12 @@ fn explicit_targets(root: &Path, files: &[Source]) -> Result<HashSet<PathBuf>, E
 }
 
 /// Which files are test code by path, by an inner attribute, or by a declaration in test code.
-fn test_files(files: &[Source], targets: &HashSet<PathBuf>) -> Vec<bool> {
+fn test_files(files: &[Source], targets: &HashMap<PathBuf, bool>) -> Vec<bool> {
     let index: HashMap<&Path, usize> = files.iter().enumerate().map(|(i, f)| (f.relative.as_path(), i)).collect();
-    let test: Vec<bool> = files.iter().map(|f| is_test_source(&f.relative) || f.tree.attrs.iter().any(is_test_attr)).collect();
+    let test: Vec<bool> = files
+        .iter()
+        .map(|f| targets.get(&f.relative).copied().unwrap_or(false) || is_test_source(&f.relative) || f.tree.attrs.iter().any(is_test_attr))
+        .collect();
     let decls: Vec<_> = files.iter().map(|f| [declared_modules(f, false), declared_modules(f, true)]).collect();
     let referenced: HashSet<&Path> = decls.iter().flatten().flatten().flat_map(|decl| decl.candidates.iter().map(PathBuf::as_path)).collect();
     let roots = (0..files.len()).filter(|&i| !referenced.contains(files[i].relative.as_path()));
@@ -401,7 +406,7 @@ fn test_files(files: &[Source], targets: &HashSet<PathBuf>) -> Vec<bool> {
     for root in roots.chain(0..files.len()) {
         let path = &files[root].relative;
         let parent = path.parent().unwrap_or(Path::new(""));
-        let crate_root = targets.contains(path)
+        let crate_root = targets.contains_key(path)
             || parent.ends_with("src/bin")
             || (parent.ends_with("src") && matches!(path.file_name().and_then(|n| n.to_str()), Some("lib.rs" | "main.rs")))
             || (path.ends_with("main.rs") && parent.parent().is_some_and(|p| p.ends_with("src/bin")))

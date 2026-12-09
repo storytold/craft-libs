@@ -20,6 +20,32 @@ fn in_test(body: &str) -> String {
 }
 
 #[test]
+fn explicit_integration_test_roots_and_modules_are_test_code() {
+    let root = tree(
+        "explicit-test-context",
+        &[
+            (
+                "crates/a/Cargo.toml",
+                "[package]\nname = 'a'\nversion = '0.1.0'\n[lib]\npath = 'code/entry.rs'\n[[bin]]\nname = 'tool'\npath = 'tools/run.rs'\n[[test]]\nname = 'smoke'\npath = 'checks/smoke.rs'\n",
+            ),
+            ("crates/a/checks/smoke.rs", &format!("mod child;\n{HELPER}")),
+            ("crates/a/checks/child.rs", &format!("mod nested;\n{HELPER}")),
+            ("crates/a/checks/child/nested.rs", HELPER),
+            ("crates/a/code/entry.rs", &format!("mod child;\n{HELPER}")),
+            ("crates/a/code/child.rs", HELPER),
+            ("crates/a/tools/run.rs", &format!("mod child;\n{HELPER}")),
+            ("crates/a/tools/child.rs", HELPER),
+        ],
+    );
+    let report = check_time_bounds(&root).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule)).collect();
+    assert_eq!(
+        found,
+        ["crates/a/checks/child/nested.rs", "crates/a/checks/child.rs", "crates/a/checks/smoke.rs"].map(|path| (path.to_owned(), TIME_BOUND))
+    );
+}
+
+#[test]
 fn repair_explicit_target_layouts() {
     let root = tree(
         "explicit-targets",
