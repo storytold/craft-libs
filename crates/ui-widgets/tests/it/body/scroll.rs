@@ -4,6 +4,7 @@
 use craft_behavior::{ColumnWidth, PartKey};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, ContainerProps, MemoProps, MemoView, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft_ui::display::Text;
 use craft_ui::layout_components::Grid;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::focus::{FocusTarget, request};
@@ -333,6 +334,35 @@ fn a_fresh_multirow_grid_culls_lazy_cells_at_their_rows() {
         wheel_at(&mut frames, ORIGIN + VIEW / 2.0, -BIG_STEP, &mut show);
     }
     assert!(runs[CELLS - 1].get() > 0, "the last row runs when scrolled into view");
+}
+
+/// Text can wrap much more in the minimum-width sweep than in the layout shown on screen.
+/// A visible cell beneath it still supplies the width that tells the grid to stack.
+#[trial]
+fn a_visible_lazy_cell_can_make_a_grid_stack_during_the_width_probe() {
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content; 2];
+    let second = Cell::new(Rect::NOTHING);
+    let paragraph = "word ".repeat(48);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("minimum_width_grid").show(ui, |ui, _| {
+                Grid::new(COLUMNS).show(ui, |ui, _| {
+                    Text::new(paragraph.as_str()).wrap(true).show(ui);
+                    let block = Block::new(Vec2::new(VIEW.x * 0.62, LINE.y)).show(ui);
+                    if !ui.is_sizing_pass() {
+                        second.set(block.rect);
+                    }
+                    craft_ui::contract::Lazy::new("visible_lower_row", LINE.y).show(ui, |ui| {
+                        Block::new(Vec2::new(VIEW.x * 0.62, LINE.y)).show(ui);
+                    });
+                    Block::new(Vec2::new(LINE.y, LINE.y)).show(ui);
+                });
+            });
+        });
+    };
+    Frames::new().frame(vec![], &mut show);
+    let cell = second.get();
+    assert!(cell.is_finite() && cell.top() > ORIGIN.y + LINE.y, "the two wide columns stack below the paragraph: {cell:?}");
 }
 
 /// Regression: a Lazy card that fills its grid cell took the cell the row's kept measure gave it, so content that grew
