@@ -40,7 +40,7 @@ impl Window {
             let mut grip = Rect::NOTHING;
             let mut clip = Rect::NOTHING;
             let shell = AppShell::new(WindowKey::main());
-            let shell = if *fixed_float { shell.fixed_floating_options_bar(320.0, 14.0) } else { shell };
+            let shell = if *fixed_float { shell.fixed_floating_options_bar(160, 7, 18) } else { shell };
             let out = shell
                 .options_place(Bind::bound(&mut *place))
                 .options_bottom_dock(bottom_dock)
@@ -194,13 +194,15 @@ fn fixed_float_keeps_its_width_and_reachable_drag_strip() {
     window.frames.window(vec2(640.0, 400.0));
     window.fixed_float = true;
     window.bottom_dock = false;
-    let body = window.settle().body;
+    let docked = window.settle();
+    let body = docked.body;
+    let bar_height = docked.options.expect("the bar starts in the top slot").height();
 
     window.hold(body.center());
     let short = window.drop_at(body.center());
     assert!(window.place.floating);
-    assert!((short.grip.width() - 14.0).abs() < 1.0, "the floating grip is a strip");
-    assert!((short.clip.width() - 320.0).abs() < 1.0, "the bar is 320 points wide");
+    assert!((short.grip.width() - bar_height * 7.0 / 18.0).abs() < 1.0, "the floating grip follows the configured strip ratio");
+    assert!((short.clip.width() - bar_height * 160.0 / 18.0).abs() < 1.0, "the bar follows the configured aspect ratio");
 
     window.wide_content = true;
     let wide = window.settle();

@@ -653,7 +653,7 @@ pub struct AppShell<'a, S> {
     /// drop anywhere else floats it.
     #[prop(name = "options_bottom_dock")]
     bottom_dock: bool,
-    floating_options: Option<FloatingOptionsBar>,
+    floating_options: Option<[u16; 3]>,
     /// The body, shown in what the slots leave.
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>, &mut S)")]
     body: Option<SlotBody<'a, S>>,
@@ -695,9 +695,10 @@ impl<'a, S> AppShell<'a, S> {
     }
 
     /// Use a fixed-width floating bar with a full-height drag strip in place of its leftmost [`BarGrip`](super::BarGrip).
-    /// Values are logical points. Invalid dimensions leave the default content-sized floating bar in use.
-    pub fn fixed_floating_options_bar(mut self, width: f32, strip_width: f32) -> Self {
-        self.floating_options = (width.is_finite() && strip_width > 0.0 && strip_width <= width).then_some(FloatingOptionsBar { width, strip_width });
+    /// The ratios `wide:high` and `strip:high` use the theme's options bar height as their shared reference.
+    /// A zero part or a strip wider than the bar leaves the default content-sized floating bar in use.
+    pub fn fixed_floating_options_bar(mut self, wide: u16, strip: u16, high: u16) -> Self {
+        self.floating_options = (strip > 0 && strip <= wide && high > 0).then_some([wide, strip, high]);
         self
     }
 
@@ -908,6 +909,10 @@ impl<'a, S> AppShell<'a, S> {
         let outer = env.get::<ShellEntry>().0;
         let words = env.words::<ShellWords>();
         let tokens = env.tokens.clone();
+        let floating_options = floating_options.map(|[wide, strip, high]| {
+            let unit = tokens.size.bar.options / f32::from(high);
+            FloatingOptionsBar { width: f32::from(wide) * unit, strip_width: f32::from(strip) * unit }
+        });
         let body_label = body_label.unwrap_or_else(|| words.document.clone());
         let held = match place.reborrow().get() {
             Some(Mixed::Same(held)) => held,
