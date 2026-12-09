@@ -620,7 +620,7 @@ pub(crate) fn parse_tracks(d: &[u8], timestamp_scale: u64) -> Vec<Track> {
         }
         // After the whole entry: a mapping may come before `TrackType`.
         if t.kind == TrackKind::Video {
-            t.dolby_vision = parse_dolby_vision(te.data);
+            t.dolby_vision = parse_dolby_vision(te);
         }
         // CodecPrivate may itself be header-stripped (scope bit 2 = private data)
         // Prepends in list order, built in one pass: a hostile entry can list millions.

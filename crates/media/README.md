@@ -441,11 +441,17 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
   `craft_media::dolby_vision::DolbyVisionSummary` (see [Dolby Vision summary](#dolby-vision-summary)).
   It is read from the `BlockAddIDExtraData` of the track's `BlockAdditionMapping` whose
   `BlockAddIDType` is `dvcC`, `dvvC` or `dvwC` (an unsigned integer, so at most 8 bytes), a record
-  of 5 to 24 bytes as in ISO BMFF. It is `None` when the track has a second Dolby Vision mapping,
-  when the mapping, its type or its record is cut short, when it states its type or record twice,
-  when the record is of another length, or when a header in the track entry or in one of its
-  mappings doesn't decode, since a second mapping, type or record could follow it; the rest of the
-  track reads as without it.
+  of 5 to 24 bytes as in ISO BMFF. It reads only when the track states one such configuration
+  unambiguously: the track entry, the one mapping that could be a Dolby Vision one, and that
+  mapping's type and record are each whole — they state a size and hold every byte they state — with
+  children that all decode and state a size, and their type and record each stated once; a sibling
+  mapping is set aside as not a Dolby Vision one only when it is whole with children that all decode
+  and state a size and a type that is whole and not one, or is cut short after holding 8 bytes — its
+  whole then declares more than an unsigned integer holds (RFC 8794 §7.2). An element cut short, or
+  stating no size (which EBML allows only for a master its schema marks for streaming, RFC 8794
+  §6.2), doesn't say which bytes after it are its own, so what it lacks or takes in could be a
+  second mapping, type or record; a header that doesn't decode hides what follows it for the same
+  reason. Otherwise the track reads as without a Dolby Vision configuration.
   `MkvWriter` writes no block addition mappings (`TrackSpec` has none), so a file it writes has
   no Dolby Vision configuration.
   Sources: RFC 9559 §5.1.4.1.17 for the elements, and the Block Additional Mappings of the

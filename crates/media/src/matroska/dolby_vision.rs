@@ -18,32 +18,54 @@ fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
     items.next().filter(|_| items.next().is_none())
 }
 
-/// The children of `master`, or `None` when one of their headers doesn't decode: a scan stops
-/// there, so what follows, such as a second mapping, type or record, is unseen.
+/// The children of `master`, or `None` when one of their headers doesn't decode or one of them
+/// states no size: a scan stops at the first, and the second takes in everything after it, so
+/// either hides what follows, such as a second mapping, type or record.
 fn children(master: &[u8]) -> Option<Children<'_>> {
     let mut scan = Children::new(master);
-    scan.by_ref().for_each(drop);
-    (!scan.damaged()).then(|| Children::new(master))
+    let sized = scan.by_ref().all(|e| !e.unknown_size);
+    (sized && !scan.damaged()).then(|| Children::new(master))
 }
 
-/// True for a `BlockAdditionMapping` that states a `BlockAddIDType` of a Dolby Vision
-/// configuration, or whose children don't all decode, since that type could be among them. A type
-/// longer than the 8 bytes of an unsigned integer (RFC 8794 §7.2) is none of them: [`uint`] reads
-/// only its first 8, which would give a value the element doesn't state.
-fn is_dolby_vision(mapping: &Elem<'_>) -> bool {
-    let is_type = |e: Elem<'_>| e.id == BLOCK_ADD_ID_TYPE && e.data.len() <= 8 && DOLBY_VISION_TYPES.contains(&uint(e.data));
-    mapping.id == BLOCK_ADDITION_MAPPING && children(mapping.data).is_none_or(|mut c| c.any(is_type))
+/// True when `e` is whole: it states its size and the element around it holds every byte it states.
+/// An element that states no size — EBML reserves that for a master whose schema marks it for
+/// streaming (RFC 8794 §6.2) — doesn't say which of the bytes after it are its own, and one cut
+/// short stops before the bytes it states. Either way, what it hides could be a second mapping,
+/// type or record.
+fn whole(e: &Elem<'_>) -> bool {
+    !e.truncated && !e.unknown_size
 }
 
-/// The Dolby Vision configuration in `entry`, the body of a `TrackEntry`. Only an entry with
-/// exactly one Dolby Vision mapping has one: with two, even if one of them doesn't read, which
-/// record applies is unknown, as with a second configuration box in ISO BMFF.
-pub(crate) fn parse_dolby_vision(entry: &[u8]) -> Option<DolbyVisionSummary> {
-    let mapping = only(children(entry)?.filter(is_dolby_vision)).filter(|m| !m.truncated)?;
-    // RFC 9559 allows each child once. A type or record stated twice, or cut short by the end of
-    // its mapping or track entry, is not one the muxer wrote: a type cut short reads as fewer bytes
-    // than it states, so as another value.
-    let field = |id: u32| only(children(mapping.data)?.filter(move |e| e.id == id)).filter(|e| !e.truncated);
+/// True for a `BlockAdditionMapping` that may hold a Dolby Vision configuration. A mapping is set
+/// aside only when it shows it isn't: it is whole, its children all decode and state their size,
+/// and each `BlockAddIDType` among them is whole and not one of the Dolby Vision types, or is cut
+/// short after holding at least 8 bytes — its whole then declares more than an unsigned integer
+/// holds (RFC 8794 §7.2), so even the 8 bytes [`uint`] reads state no type the element states. What
+/// an element that isn't whole lacks or takes in, and what follows a header that doesn't decode,
+/// could make a Dolby Vision type, so only whole, decoded content shows anything.
+fn may_be_dolby_vision(mapping: &Elem<'_>) -> bool {
+    let may_be_type = |e: Elem<'_>| {
+        e.id == BLOCK_ADD_ID_TYPE
+            && ((e.truncated && e.data.len() < 8) || (whole(&e) && e.data.len() <= 8 && DOLBY_VISION_TYPES.contains(&uint(e.data))))
+    };
+    mapping.id == BLOCK_ADDITION_MAPPING && (!whole(mapping) || children(mapping.data).is_none_or(|mut c| c.any(may_be_type)))
+}
+
+/// The Dolby Vision configuration in `entry`, the `TrackEntry` element of a video track. The
+/// entry, the one mapping that reads, and its type and record must all be whole: what an element
+/// that isn't whole lacks or takes in could be a second mapping, type or record, beside whatever
+/// its held bytes say. Only an entry with exactly one mapping that may be Dolby Vision's has one:
+/// with two, even if one of them doesn't read, which record applies is unknown, as with a second
+/// configuration box in ISO BMFF.
+pub(crate) fn parse_dolby_vision(entry: Elem<'_>) -> Option<DolbyVisionSummary> {
+    if !whole(&entry) {
+        return None;
+    }
+    let mapping = only(children(entry.data)?.filter(may_be_dolby_vision)).filter(|m| whole(m))?;
+    // RFC 9559 allows each child once. A type or record stated twice, or one that isn't whole, is
+    // not one the muxer wrote: what it states and what it holds are not the same bytes, so it could
+    // state another value, or hide a second of them.
+    let field = |id: u32| only(children(mapping.data)?.filter(move |e| e.id == id)).filter(|e| whole(e));
     field(BLOCK_ADD_ID_TYPE)?;
     DolbyVisionSummary::from_record(field(BLOCK_ADD_ID_EXTRA_DATA)?.data)
 }

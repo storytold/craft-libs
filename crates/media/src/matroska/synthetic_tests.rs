@@ -230,6 +230,13 @@ fn synthetic_file() {
 /// A file with a track for each of `entries`, the bodies of its `TrackEntry` elements, and one
 /// cluster at timestamp `ts` holding `content`.
 fn with_tracks(entries: &[Vec<u8>], ts: u64, content: &[u8]) -> Vec<u8> {
+    let built: Vec<Vec<u8>> = entries.iter().map(|body| el_to(TRACK_ENTRY, body)).collect();
+    with_track_entries(&built, ts, content)
+}
+
+/// A file whose `Tracks` holds `elements`, whole `TrackEntry` elements or ones cut short by the
+/// end of `Tracks`, and one cluster at timestamp `ts` holding `content`.
+fn with_track_entries(elements: &[Vec<u8>], ts: u64, content: &[u8]) -> Vec<u8> {
     let mut f = Vec::new();
     let mut h = Vec::new();
     el_str(&mut h, DOC_TYPE, "matroska");
@@ -240,8 +247,8 @@ fn with_tracks(entries: &[Vec<u8>], ts: u64, content: &[u8]) -> Vec<u8> {
     el_uint(&mut info, TIMESTAMP_SCALE, 1_000_000);
     el(&mut f, INFO, &info);
     let mut tr = Vec::new();
-    for entry in entries {
-        el(&mut tr, TRACK_ENTRY, entry);
+    for element in elements {
+        tr.extend_from_slice(element);
     }
     el(&mut f, TRACKS, &tr);
     write_id(&mut f, CLUSTER);
@@ -249,6 +256,13 @@ fn with_tracks(entries: &[Vec<u8>], ts: u64, content: &[u8]) -> Vec<u8> {
     el_uint(&mut f, TIMESTAMP, ts);
     f.extend_from_slice(content);
     f
+}
+
+/// A whole element of `id` holding `data`.
+fn el_to(id: u32, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    el(&mut out, id, data);
+    out
 }
 
 /// One video track and one cluster at timestamp `ts` holding `content`.
