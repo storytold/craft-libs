@@ -16,8 +16,9 @@
 //! nothing, so it runs no shortcut.
 //! Down and Enter open the focused title's menu; Space opens none. A `&` in a title's words row marks its mnemonic; without
 //! one the title takes the first letter no earlier title holds. The mnemonic is underlined while Alt is held or the bar
-//! has focus, on a bar that takes the keyboard only. A bar with `alt_keys` off leaves a lone Alt and Alt with a letter
-//! to the app: F10 and the letters of the focused bar still work, and the mnemonic is underlined only while it has focus.
+//! has focus, on a bar that takes the keyboard only. On a bar with `alt_keys` off a lone Alt does not focus the bar and
+//! Alt with a letter opens no menu: F10 and the letters of the focused bar still work, and the mnemonic is underlined
+//! only while the bar has focus.
 //!
 //! The Help menu can start with a search field over a list of `HelpEntry` commands: typing lists up to `search::MAX_RESULTS`
 //! matches by label, English label, menu path or command id, each as a command row with its path as detail.
@@ -386,8 +387,9 @@ pub struct MenuBar<'a> {
     #[prop]
     keyboard: bool,
     /// Whether Alt reaches a bar that takes the keyboard: a lone Alt focuses it and Alt+letter opens a menu (on by
-    /// default). Off, both stay the app's. F10 still focuses the bar, a letter on the focused bar still opens its
-    /// title, and the titles underline and report their access keys only while the bar has focus.
+    /// default). Off, a lone Alt does not focus it and Alt+letter opens no menu. F10 still focuses the bar, a letter on
+    /// the focused bar still opens its title, and the titles underline and report their access keys only while the bar
+    /// has focus.
     #[prop]
     alt_keys: bool,
     /// Whether the bar belongs to a view: it is then drawn in its window under every `MenuPlacement`, including

@@ -49,8 +49,8 @@ pub trait Focus {
     /// shortcut.
     fn register_menu_bar_by_claim(&mut self);
     /// Registers this component as a menu bar like [`register_menu_bar`](Focus::register_menu_bar) that Alt does not
-    /// reach: a lone Alt does not focus it and Alt with a letter is no mnemonic, so both stay the app's. F10 still
-    /// focuses it, and a letter on the focused bar still opens the title that holds it.
+    /// reach: a lone Alt does not focus it and Alt with a letter is no mnemonic. F10 still focuses it, and a letter on
+    /// the focused bar still opens the title that holds it.
     fn register_menu_bar_without_alt(&mut self);
     /// The earliest of `chords` that arrived this pass for this component, consuming it, so a caller applies the
     /// claimed keys of a frame in the order they were pressed.

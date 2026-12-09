@@ -186,9 +186,11 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
   Alt with a letter opens the menu with that mnemonic. A Mac, also in a browser, has no mnemonics
   and leaves Alt alone; F10 still reaches the in-window bar of a browser. `.keyboard(false)`
   turns the bar's keys off (a modal dialog or the shortcut recorder has them); on `Target::Mac`
-  they are off unless set. `.alt_keys(false)` leaves a tap on Alt and Alt with a letter to the
-  app's shortcuts: F10 still puts the keyboard on the bar, a letter on the focused bar still opens
-  its menu, and the titles show their mnemonics only while the bar has focus. `.mnemonics(&[("View", 'W'), ("file.open", 'P')])` names preferred
+  they are off unless set. With `.alt_keys(false)` a tap on Alt does not put the keyboard on the
+  bar, and Alt with a letter opens no menu (a keymap shortcut on it still runs). F10 still puts the
+  keyboard on the bar, a letter on the focused bar still opens its menu, and the titles underline
+  their mnemonics only while the bar has focus. A CJK title still shows its letter after the
+  label, as described below. `.mnemonics(&[("View", 'W'), ("file.open", 'P')])` names preferred
   letters by title as shown or by command id. A label without an ASCII letter or digit takes its
   English label's letter when the item, submenu or menu carries that English label
   (`Item::english`, `Node::english`, `Menu::english`). In a CJK interface language the letter

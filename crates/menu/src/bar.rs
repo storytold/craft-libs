@@ -133,9 +133,9 @@ impl<'a> MenuBarUi<'a> {
     }
 
     /// Whether Alt reaches the bar when it takes the keyboard (on by default). Off, a released lone Alt does not focus
-    /// the bar and Alt with a letter opens no menu, so both stay the app's shortcuts. F10 still focuses the bar, a
-    /// letter on the focused bar still opens its title, and the titles show their mnemonics only while the bar has
-    /// focus.
+    /// the bar, and Alt with a letter opens no menu: a keymap shortcut on it still runs. F10 still focuses the bar, a
+    /// letter on the focused bar still opens its title, and the titles underline their mnemonics only while the bar
+    /// has focus.
     pub fn alt_keys(mut self, on: bool) -> MenuBarUi<'a> {
         self.alt_keys = on;
         self
