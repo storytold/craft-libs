@@ -1291,8 +1291,8 @@ fn scrolled_gridless_centering(
     (wrap, content, warm, height): (bool, CenteringContent, bool, f32),
     events: Vec<egui::Event>,
 ) -> (Option<Rect>, Rect, Rect) {
-    fn contents(content: &mut CenteringContent, ui: &mut Ui) -> Rect {
-        if *content == CenteringContent::Block {
+    fn contents(content: &mut u32, ui: &mut Ui) -> Rect {
+        if *content == CenteringContent::Block as u32 {
             return Block::new(Vec2::new(100.0, 20.0)).show(ui).rect;
         }
         let multiline = Stack::new()
@@ -1302,7 +1302,7 @@ fn scrolled_gridless_centering(
             })
             .output
             .rect;
-        if *content == CenteringContent::Mixed { Block::new(Vec2::new(100.0, 20.0)).show(ui).rect } else { multiline }
+        if *content == CenteringContent::Mixed as u32 { Block::new(Vec2::new(100.0, 20.0)).show(ui).rect } else { multiline }
     }
 
     let mut seen = (None, Rect::NOTHING, Rect::NOTHING);
@@ -1312,7 +1312,7 @@ fn scrolled_gridless_centering(
                 seen.2 = cx.rect;
                 Row::new().wrap(wrap).fill_width().show(ui, |ui, _| {
                     Block::new(Vec2::new(300.0, 20.0)).show(ui);
-                    let view = MemoView::new("child that can move to a wrapping line", content, contents);
+                    let view = MemoView::new("child that can move to a wrapping line", content as u32, contents);
                     seen.0 = if warm { view.shown_out_of_view().show(ui) } else { view.show(ui) };
                     seen.1 = Block::new(Vec2::new(100.0, height)).show(ui).rect;
                 });
