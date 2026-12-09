@@ -15,6 +15,9 @@ use crate::wayland::{PenEvent, Tool, ToolAxis, ToolKind};
 /// The most actions [`spawn_pointer`] queues before the oldest moves make way (see [`pointer::trim`]).
 const MOST_QUEUED: usize = 4096;
 
+/// How far below [`MOST_QUEUED`] a trim cuts the queue.
+const TRIM_MARGIN: usize = MOST_QUEUED / 8;
+
 /// The actions queued for the app, each with the protocol id of its tool.
 pub(crate) type Queue = Arc<Mutex<Vec<(u32, Action)>>>;
 
@@ -38,7 +41,11 @@ where
         {
             let mut queued = pushed.lock().unwrap_or_else(PoisonError::into_inner);
             queued.extend(actions);
-            pointer::trim_by(&mut queued, MOST_QUEUED, |&(tool, action)| (tool, matches!(action, Action::Move { .. })));
+            // Past the cap, trim to a margin below it, so an app that does not drain pays for a trim once per
+            // margin of events, not once per event.
+            if queued.len() > MOST_QUEUED {
+                pointer::trim_by(&mut queued, MOST_QUEUED - TRIM_MARGIN, |&(tool, action)| (tool, matches!(action, Action::Move { .. })));
+            }
         }
         // A panic in `wake` would stop the reader (craft-wayland ends it on a callback panic); the queue keeps going.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&wake));
