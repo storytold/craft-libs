@@ -174,14 +174,16 @@ fn memoized_grid_fill_rechecks_a_wider_column_with_the_same_props() {
         if ui.available_width() >= 145.0 { fill_stack(&mut (), ui) } else { Block::new(Vec2::new(80.0, 20.0)).show(ui).rect }
     }
 
-    fn show(frames: &mut Frames, width: f32, events: Vec<egui::Event>) -> (Option<Rect>, Rect) {
+    fn show(frames: &mut Frames, wide: bool, events: Vec<egui::Event>) -> (Option<Rect>, Rect) {
+        const NARROW: &[ColumnWidth] = &[ColumnWidth::Fixed(100.0), ColumnWidth::Fixed(100.0)];
+        const WIDE: &[ColumnWidth] = &[ColumnWidth::Fixed(175.0), ColumnWidth::Fixed(100.0)];
         let (mut fill, mut view) = (None, Rect::NOTHING);
-        let columns = [ColumnWidth::Fixed(width), ColumnWidth::Fixed(100.0)];
+        let columns = if wide { WIDE } else { NARROW };
         frames.frame(events, |ui| {
             in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(340.0, 200.0)), |ui| {
                 Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
                     view = cx.rect;
-                    Grid::new(&columns).cells(CellAlign::Top).show(ui, |ui, _| {
+                    Grid::new(columns).cells(CellAlign::Top).show(ui, |ui, _| {
                         fill = MemoView::new("width-dependent fill", (), content).show(ui);
                         Block::new(Vec2::new(100.0, 400.0)).show(ui);
                     });
@@ -194,14 +196,14 @@ fn memoized_grid_fill_rechecks_a_wider_column_with_the_same_props() {
 
     let mut frames = Frames::new();
     for _ in 0..3 {
-        show(&mut frames, 100.0, vec![]);
+        show(&mut frames, false, vec![]);
     }
-    let (short, view) = show(&mut frames, 100.0, vec![]);
+    let (short, view) = show(&mut frames, false, vec![]);
     assert!(short.is_some_and(|rect| rect.height() < 30.0));
-    show(&mut frames, 100.0, vec![pointer::moved(view.center())]);
-    show(&mut frames, 100.0, vec![pointer::wheel(-170.0)]);
-    assert!(show(&mut frames, 100.0, vec![]).0.is_none());
-    let (fill, view) = show(&mut frames, 175.0, vec![]);
+    show(&mut frames, false, vec![pointer::moved(view.center())]);
+    show(&mut frames, false, vec![pointer::wheel(-170.0)]);
+    assert!(show(&mut frames, false, vec![]).0.is_none());
+    let (fill, view) = show(&mut frames, true, vec![]);
     assert!(fill.is_some_and(|rect| rect.intersect(view).is_positive()), "the wider cell fills the visible part of its row: {fill:?}");
 }
 
