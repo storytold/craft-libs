@@ -91,6 +91,58 @@ fn a_memoized_line_lands_where_a_direct_one_does() {
     assert!(off.is_empty(), "a memoized line lands where a direct one does:\n{}", off.join("\n"));
 }
 
+#[trial]
+fn a_memoized_fill_stack_takes_the_same_grid_row_height_as_direct() {
+    use craft_ui::contract::{Props as _, Sizing};
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs};
+
+    fn fill_stack(_: &mut (), ui: &mut Ui) -> Rect {
+        Stack::new()
+            .sizing(Sizing::Fill)
+            .show(ui, |ui, _| {
+                Block::new(Vec2::new(32.0, 20.0)).show(ui);
+            })
+            .output
+            .rect
+    }
+
+    let sample = |align, memoized| {
+        let mut frames = Frames::new();
+        let mut samples = Vec::new();
+        for height in [64.0, 112.0, 76.0] {
+            let mut seen = (Rect::NOTHING, Rect::NOTHING);
+            frames.idle(4, |ui| {
+                Grid::new(&HALVES).cells(align).show(ui, |ui, _| {
+                    seen.0 = if memoized {
+                        MemoView::new("fill stack", (), fill_stack).show(ui).unwrap_or(Rect::NOTHING)
+                    } else {
+                        fill_stack(&mut (), ui)
+                    };
+                    seen.1 = Block::new(Vec2::new(100.0, height)).show(ui).rect;
+                });
+            });
+            if memoized {
+                assert!(last_frame_memo_runs(&frames.ctx).into_iter().any(|(_, _, run)| run == MemoRun::Replayed));
+            }
+            samples.push(seen);
+        }
+        samples
+    };
+
+    for align in [CellAlign::Center, CellAlign::Top] {
+        let direct = sample(align, false);
+        let memoized = sample(align, true);
+        for ((direct_fill, direct_sibling), (memo_fill, memo_sibling)) in direct.into_iter().zip(memoized) {
+            assert!(direct_sibling.is_positive() && memo_sibling.is_positive(), "both siblings must be placed");
+            assert!((direct_fill.top() - direct_sibling.top()).abs() <= SLACK, "direct Fill starts at the row top");
+            assert!((direct_fill.bottom() - direct_sibling.bottom()).abs() <= SLACK, "direct Fill reaches the row bottom");
+            assert!(memo_fill.is_positive(), "the memoized Fill must be placed: {memo_fill:?}");
+            assert!((memo_fill.top() - memo_sibling.top()).abs() <= SLACK, "{align:?}: {memo_fill:?} starts at the top of {memo_sibling:?}");
+            assert!((memo_fill.bottom() - memo_sibling.bottom()).abs() <= SLACK, "{align:?}: {memo_fill:?} reaches the bottom of {memo_sibling:?}");
+        }
+    }
+}
+
 /// Where a line of text lands in the first cell of a grid whose first column takes its content's width, above a wider
 /// block in that column, in `direction`, in the last of four frames: shown directly or, with `memo`, in a `MemoView`.
 fn line_above_a_wider_block(direction: Direction, memo: bool) -> Rect {

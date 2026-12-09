@@ -182,18 +182,18 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         let (key, follows) = Self::key(&ctx, &env, &props, show);
         let on_line = super::lazy::children_on_line(&ctx, &env, id, ui.is_sizing_pass());
         let wrap_line = crate::layout::view_line(ui, &env, id);
+        let cell = crate::layout::view_cell(ui, &env, id);
         let shown = lazy.run_keyed((ui, env.clone()), std::any::type_name::<P>(), crate::runtime::lazy::Key::Memo(key), |ui, run| {
             // The content is a layout room of its own: the flow of the body around it does not reach in. It keeps how
             // that body sizes from its content, whether its leaves fit their room and which axis it shares among the
             // children that fill it (`Scoped::start_view_room`), so the view takes what its content used there, as the
             // same content shown without the view would.
             // Its direct children go on with the flow the view stands in (`layout::open_view_flow`), and take the width
-            // of the `Grid` cell it takes (`layout::view_cell_width`). While all stay on their first line they also take
-            // the height of the wrapping row's line it goes on (`layout::view_line`).
+            // of the `Grid` cell it takes (`layout::view_cell`). A filling child also takes the settled grid row.
+            // While the children stay on their first line they take the wrapping row's line height (`layout::view_line`).
             // Its key is its content's version, or the layout version it was given: a body inside measures under it
             // (`Scoped::view_version`).
             let flow = crate::layout::open_view_flow(&ctx, &env, id);
-            let cell = crate::layout::view_cell_width(&ctx, &env, id);
             let installed = Env::install_for(
                 ui,
                 env.derive_local(|scoped| {

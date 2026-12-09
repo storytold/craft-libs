@@ -140,6 +140,8 @@ pub(crate) struct Flow {
     gap: Option<u32>,
     /// The width bits and content sizing of the `Grid` cell the view takes (`Scoped::view_cell`).
     cell: Option<(u32, bool)>,
+    /// Top relative to the view's room, and height, of the settled grid row its Fill child takes.
+    grid_row: Option<(u32, u32)>,
     /// The bits of the centre and height of the row line a memoized view's children take their slots on
     /// (`Flow::on_line`), so a moved line runs the view.
     line: Option<(u32, u32)>,
@@ -158,13 +160,15 @@ pub(crate) struct ViewLine {
     pub height: Option<f32>,
 }
 
-/// The resolved width of a memoized view's grid cell and whether its content can widen it.
+/// The resolved bounds of a memoized view's grid cell and whether its content can widen it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ViewCell {
     /// The width resolved for the cell before the view's content runs.
     pub width: f32,
     /// Whether the column lets the child widen its cell.
     pub content: bool,
+    /// The settled row in which a Fill child is placed.
+    pub row: Option<egui::Rangef>,
 }
 
 impl Flow {
@@ -175,9 +179,13 @@ impl Flow {
 
     /// These facts for a view that stands at `start` in the flow of the body around it (`layout::flow_start`), with
     /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`) and `cell` the width and content sizing of the
-    /// `Grid` cell it takes (`layout::view_cell_width`).
+    /// `Grid` cell it takes (`layout::view_cell`).
     pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>, cell: Option<ViewCell>) -> Flow {
         Flow { start, gap: gap.map(f32::to_bits), cell: cell.map(|cell| (cell.width.to_bits(), cell.content)), ..self }
+    }
+
+    pub(crate) fn on_grid_row(self, placement: Option<(f32, egui::Rangef)>) -> Flow {
+        Flow { grid_row: placement.map(|(room_top, row)| ((row.min - room_top).to_bits(), (row.max - row.min).to_bits())), ..self }
     }
 
     /// These facts for a view whose direct children take the height `line` of the wrapping row's line it goes on
@@ -732,7 +740,7 @@ impl Scoped {
     /// `fills` is the body's measuring axis for separate content-fill bookkeeping (`layout::view_fill_axis`).
     /// `flow` is the flow the content's direct children go on with (`view_flow`, from `layout::open_view_flow`): they
     /// keep the gap a `Stack` body around the view leaves before it. `cell` is the width and content sizing of the
-    /// `Grid` cell the view takes (`view_cell`, from `layout::view_cell_width`): its direct children take that width,
+    /// `Grid` cell the view takes (`view_cell`, from `layout::view_cell`): its direct children take that width,
     /// widened for their content in a content column. `wrap_line` is the line of a wrapping row the view goes on
     /// (`view_line`, from `layout::view_line`): its direct children take its height while all stay on their first line.
     /// `on_line` says whether they take their own slots on the line of the row around the view
@@ -872,6 +880,7 @@ impl Scoped {
             start: None,
             gap: None,
             cell: None,
+            grid_row: None,
             line: None,
             wrap_line: None,
         }

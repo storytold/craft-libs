@@ -155,7 +155,7 @@ impl Lazy {
             access_map: access.then(|| crate::runtime::egui::areas::to_parent(&ctx, ui.layer_id())).flatten(),
             opacity: ui.opacity(),
             env: env.key,
-            flow: flow_around(&ctx, &env, memo, id, sizing).on_wrap_line(wrap_line),
+            flow: flow_around(ui, &env, memo, id, sizing, real.then_some(available.top())).on_wrap_line(wrap_line),
         };
         if real && memo {
             crate::runtime::memory::claim_id(&ctx, id, "two memoized views share an id in one pass");
@@ -385,20 +385,25 @@ fn open_record(ctx: &egui::Context, audited: bool) {
 
 /// The flow facts of the body around a child shown under `env` (`Place::flow`). A memoized view's also hold where it
 /// stands in that body's flow, which its content goes on with (`layout::open_view_flow`), the width of the `Grid` cell
-/// it takes, which its content's direct children take (`layout::view_cell_width`), and the row line its children
+/// it takes, which its content's direct children take (`layout::view_cell`), and the row line its children
 /// take their slots on (`children_on_line`) of the view `id` in a run of this kind (`sizing`), and the share of the body
 /// its filling children take, when its content filled the axis that body shares.
-fn flow_around(ctx: &egui::Context, env: &Env, memo: bool, id: egui::Id, sizing: bool) -> Flow {
+fn flow_around(ui: &Ui, env: &Env, memo: bool, id: egui::Id, sizing: bool, room_top: Option<f32>) -> Flow {
     if !memo {
         return env.flow();
     }
+    let ctx = ui.ctx();
     let line = env.row_line.filter(|_| children_on_line(ctx, env, id, sizing)).map(|line| (line.centre, line.height));
     // Only a view whose content filled the axis the body shares takes the body's share into its place.
     let share = env
         .shares()
         .and_then(|axis| lazy::fills(ctx, id, sizing).filter(|(along, _)| *along == axis).and_then(|_| crate::layout::fill_share(env, axis)));
-    let cell = crate::layout::view_cell_width(ctx, env, id);
-    env.flow().in_flow(crate::layout::flow_start(ctx, env), env.flow_gap(), cell).with_share(share).on_line(line)
+    let cell = crate::layout::view_cell(ui, env, id);
+    env.flow()
+        .in_flow(crate::layout::flow_start(ctx, env), env.flow_gap(), cell)
+        .with_share(share)
+        .on_line(line)
+        .on_grid_row(room_top.zip(cell.and_then(|cell| cell.row)))
 }
 
 /// Where content of `size` starts in `region`: at its start edge, the right one in a right-to-left layout.
@@ -446,7 +451,7 @@ fn wrapping_width(ui: &Ui, env: &Env) -> Option<f32> {
 /// top; and, where the row can wrap the view, the whole width of the next line, which new content can take. The facts
 /// are read here, before the decision, which calls the returned closure.
 fn visibility_rect(ui: &Ui, env: &Env, (id, memo): (egui::Id, bool), available: Rect) -> impl Fn(Vec2) -> [Option<Rect>; 3] {
-    let (width, row) = if memo { decided_extent(ui.ctx(), env, id, available) } else { (None, None) };
+    let (width, row) = if memo { decided_extent(ui, env, id, available) } else { (None, None) };
     let rtl = ui.layout().prefer_right_to_left();
     let line = (memo && in_wrapping_row(ui, env)).then(|| (flow_region(ui, env), ui.min_rect().bottom() + ui.spacing().item_spacing.y));
     // The next line as the row wraps a child there: in a row of finite line width, once its current line has begun.
@@ -473,11 +478,12 @@ fn visibility_rect(ui: &Ui, env: &Env, (id, memo): (egui::Id, bool), available: 
 /// children take; and, in a cell of a grid that sets its cells in the middle of their row, the whole of its row
 /// (`layout::next_grid_row`), or the room's height in a row no pass measured yet. A view whose content changes moves
 /// within its row, so it runs whenever its row is in view.
-fn decided_extent(ctx: &egui::Context, env: &Env, id: egui::Id, available: Rect) -> (Option<f32>, Option<egui::Rangef>) {
+fn decided_extent(ui: &Ui, env: &Env, id: egui::Id, available: Rect) -> (Option<f32>, Option<egui::Rangef>) {
+    let ctx = ui.ctx();
     let row = crate::layout::next_grid_cell(ctx, env, Vec2::ZERO)
         .filter(|_| !env.grid_top)
         .map(|_| crate::layout::next_grid_row(ctx, env).unwrap_or(available.y_range()));
-    (crate::layout::view_cell_width(ctx, env, id).map(|cell| cell.width), row)
+    (crate::layout::view_cell(ui, env, id).map(|cell| cell.width), row)
 }
 
 /// The vertical span of the row of the next cell under `env`, when that cell is in a `Grid` that sets its cells in the
