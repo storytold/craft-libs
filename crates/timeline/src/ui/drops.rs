@@ -5,10 +5,12 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use craft_behavior::DropOperation;
+use craft_behavior::{Metrics, Sense};
 use craft_keymap::Mods;
-use craft_ui::contract::{Component, Cx, DropMark, DropTarget, Pointer as _};
+use craft_ui::contract::{Common, Component, Cx, DropMark, DropTarget, NoValue, Outcome, Pointer as _, Role};
 use craft_ui::runtime::env::Label;
-use egui::{Pos2, Rect};
+use craft_ui::style::{ComponentStyle, StyleCx};
+use egui::{Pos2, Rect, Response};
 
 use super::panel::TimelineRow;
 use super::view::{DropPart, DropShape, Overlay, TimeAxis};
@@ -376,5 +378,83 @@ impl<P> Target<'_, P> {
                 (DropMark::line(from, to), vec![shape], Vec::new())
             }
         }
+    }
+}
+
+/// The drop layer of a timeline: shown last in a `TimelineView` body over the panes' `area`, it takes drops of payload
+/// type `P` on the rows, reads the time axis from the env, snaps the time with `targets` and draws the bands into
+/// `overlay`; `rule` answers each hover with a [`DropPreview`] or refuses it.
+#[derive(Component)]
+#[component(probe(TimelineDropLayer<'static, u32>))]
+#[allow(dead_code)] // P3(editors-w1): ed.E12
+pub struct TimelineDropLayer<'a, P: Clone + Send + Sync + 'static> {
+    #[common]
+    common: Common,
+    rule: &'a dyn Fn(&DropHover<'_, P>) -> Option<DropPreview>,
+    area: Rect,
+    rows: &'a [TimelineRow],
+    targets: &'a SnapTargets,
+    overlay: &'a Overlay,
+}
+
+impl<'a, P: Clone + Send + Sync + 'static> TimelineDropLayer<'a, P> {
+    /// A layer over `area` whose hovers `rule` answers, over `rows`, snapping to `targets` and drawing into `overlay`.
+    pub fn new(
+        rule: &'a dyn Fn(&DropHover<'_, P>) -> Option<DropPreview>,
+        area: Rect,
+        rows: &'a [TimelineRow],
+        targets: &'a SnapTargets,
+        overlay: &'a Overlay,
+    ) -> Self {
+        TimelineDropLayer { common: Common::new(), rule, area, rows, targets, overlay }
+    }
+}
+
+/// The drop layer has no look of its own: the view's overlay draws the bands.
+#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub struct TimelineDropLayerStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+}
+
+impl<P: Clone + Send + Sync + 'static> Component for TimelineDropLayer<'_, P> {
+    const ROLE: Role = Role::None;
+    const OVERLAYS: bool = false;
+    type Style = TimelineDropLayerStyle;
+    type Output = TimelineDropOutput<P>;
+
+    fn style(_: &StyleCx<'_>, _: TimelineDropLayerStyleKey<P>) -> TimelineDropLayerStyle {
+        TimelineDropLayerStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn update(&mut self, _cx: &mut Cx<'_, Self>) {
+        todo!("ed.E12")
+    }
+
+    fn finish(self, _cx: Cx<'_, Self>) -> TimelineDropOutput<P> {
+        todo!("ed.E12")
+    }
+}
+
+/// What a [`TimelineDropLayer`] reported: its response and the drop a release made, if any.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct TimelineDropOutput<P> {
+    /// The layer's response.
+    pub response: Response,
+    /// The drop a release made over the panes.
+    pub drop: Option<TimelineDrop<P>>,
+}
+
+impl<P> Outcome for TimelineDropOutput<P> {
+    type Value = NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
     }
 }

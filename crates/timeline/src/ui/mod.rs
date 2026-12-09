@@ -57,7 +57,7 @@ pub use clips::{
     ClipContent, ClipFace, ClipFill, ClipHandleEdit, ClipLane, ClipLaneEvents, ClipLaneOutput, ClipLaneStyle, ClipLook, ClipMenu, ContextTarget,
     LineOwner, LockedClips, ThumbnailMode, TimelineTool, eased_thumbnail_tiles, edge_trim, thumbnail_tiles,
 };
-pub use drops::{DropBand, DropHover, DropPreview, TimelineDrop};
+pub use drops::{DropBand, DropHover, DropPreview, TimelineDrop, TimelineDropLayer, TimelineDropOutput};
 pub use graph::{
     GraphAction, GraphCurve, GraphEditor, GraphEditorOutput, GraphInks, GraphKey, GraphKeyDrag, GraphKeyMove, GraphLayout, GraphMode, GraphRange,
     GraphScale, HandleMove, HandleSide, auto_range, nice_step,
