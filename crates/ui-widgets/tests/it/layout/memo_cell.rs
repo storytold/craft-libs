@@ -63,6 +63,43 @@ fn memoized_grid_fill_does_not_overlap_another_child_in_its_view() {
 }
 
 #[trial]
+fn memoized_grid_fill_stops_stretching_when_a_sibling_appears_at_the_same_natural_height() {
+    use craft_ui::contract::{Props as _, Sizing};
+
+    fn changed_content(two: &mut bool, ui: &mut Ui) -> (Rect, Option<Rect>) {
+        let height = if *two { 20.0 } else { 44.0 };
+        let fill = Stack::new()
+            .sizing(Sizing::Fill)
+            .show(ui, |ui, _| {
+                Block::new(Vec2::new(32.0, height)).show(ui);
+            })
+            .output
+            .rect;
+        let sibling = two.then(|| Block::new(Vec2::new(32.0, 20.0)).show(ui).rect);
+        (fill, sibling)
+    }
+
+    let mut frames = Frames::new();
+    let show = |frames: &mut Frames, two| {
+        let mut seen = None;
+        frames.frame(vec![], |ui| {
+            Grid::new(&HALVES).cells(CellAlign::Top).show(ui, |ui, _| {
+                seen = MemoView::new("changing fill", two, changed_content).show(ui);
+                Block::new(Vec2::new(100.0, 160.0)).show(ui);
+            });
+        });
+        seen.expect("the cell is visible")
+    };
+    for _ in 0..3 {
+        show(&mut frames, false);
+    }
+    assert!(show(&mut frames, false).0.height() > 140.0);
+    let (fill, sibling) = show(&mut frames, true);
+    let sibling = sibling.expect("the new sibling is shown immediately");
+    assert!(fill.bottom() <= sibling.top() + SLACK, "the fill {fill:?} must stop before the new child {sibling:?}");
+}
+
+#[trial]
 fn memoized_grid_fill_keeps_running_during_a_press_below_its_natural_height() {
     use craft_ui::testing::{MemoRun, last_pass_memo_runs};
 
