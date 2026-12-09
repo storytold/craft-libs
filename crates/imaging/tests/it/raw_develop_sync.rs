@@ -1,0 +1,368 @@
+//! RAW Develop's Synchronize, Copy Edit Settings and Paste Edit Settings: the groups each carries, the window that picks
+//! them, the keys, and the same through the automation fields.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use craft_behavior::{Mixed, PixelSize};
+use craft_imaging::raw::{Demosaic, RawDevelopSettings};
+use craft_imaging::scopes::ClippingMask;
+use craft_imaging::ui::raw_develop::{
+    RawDevelopEvent, RawDevelopOpen, RawDevelopSource, RawDevelopWorkspace, RawFilmItem, RawPreviewRequest, RawTarget, SettingsGroup, group_fields,
+};
+use craft_imaging::ui::scopes::{ScopeFrame, ScopeReadout};
+use craft_imaging::ui::wide_angle::PreviewDone;
+use craft_ui::canvas::{PixelRect, RasterSource};
+use craft_ui::dialog::{DialogHost, FullWindowWorkspace as _, HostedWorkspace};
+use craft_ui::primitives::Revision;
+use craft_ui::runtime::access::Role;
+use craft_ui::runtime::pending::Job;
+use craft_ui::testing::{Fixture, Target, trial};
+use egui::{Color32, ColorImage, Key, Modifiers, Vec2};
+use serde_json::{Value, json};
+
+const IMAGE: [u32; 2] = [400, 200];
+pub(crate) const NAMES: [&str; 4] = ["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0003.CR3", "IMG_0004.CR3"];
+
+/// A flat grey picture.
+struct Grey;
+
+impl RasterSource for Grey {
+    fn size(&self) -> PixelSize {
+        PixelSize::new(IMAGE[0], IMAGE[1])
+    }
+
+    fn revision(&self) -> Revision {
+        Revision::new(1)
+    }
+
+    fn damage(&self, since: Revision) -> Option<PixelRect> {
+        (since == self.revision()).then(PixelRect::default)
+    }
+
+    fn read(&self, _: PixelRect, _: u32, out: &mut ColorImage) {
+        out.pixels.fill(Color32::from_gray(0x80));
+    }
+}
+
+/// The app's side: one picture for before and after, Auto that changes nothing.
+struct Source(Grey);
+
+impl RawDevelopSource for Source {
+    fn after(&self) -> &dyn RasterSource {
+        &self.0
+    }
+
+    fn before(&self) -> &dyn RasterSource {
+        &self.0
+    }
+
+    fn develop(&self, _: &RawPreviewRequest) -> Job<PreviewDone, String> {
+        Job::new(|_, _| Ok(PreviewDone::new(Duration::from_millis(5))))
+    }
+
+    fn auto(&self, settings: &RawDevelopSettings) -> RawDevelopSettings {
+        settings.clone()
+    }
+
+    fn scope(&self, _: bool, _: bool, _: Option<[f64; 2]>, show: &mut dyn FnMut(Option<ScopeFrame<'_>>)) {
+        show(None);
+    }
+
+    fn clipping(&self) -> Option<(Arc<ClippingMask>, Revision)> {
+        None
+    }
+
+    fn sample(&self, _: [f64; 2], _: bool, _: bool) -> Option<ScopeReadout> {
+        None
+    }
+
+    fn has_selection(&self) -> bool {
+        false
+    }
+}
+
+type Hosted = HostedWorkspace<RawDevelopWorkspace>;
+
+/// Settings with `exposure` and `temperature`.
+pub(crate) fn settings(exposure: f32, temperature: f32) -> RawDevelopSettings {
+    RawDevelopSettings { exposure, temperature, ..Default::default() }
+}
+
+/// Four raws being opened, the first shown with `shown`; the others open with their own settings.
+pub(crate) fn open_with(shown: RawDevelopSettings, items: [RawFilmItem; 4]) -> RawDevelopOpen {
+    RawDevelopOpen::new(NAMES[0], PixelSize::new(IMAGE[0], IMAGE[1]), RawTarget::OpenRaw, shown).demosaic(Demosaic::Ahd).filmstrip(items.to_vec(), 0)
+}
+
+/// Four raws: the first shown with Exposure 1 and Temperature 20, the others each with their own Temperature.
+fn open() -> RawDevelopOpen {
+    let items = [
+        RawFilmItem::new(NAMES[0]).settings(settings(1.0, 20.0)),
+        RawFilmItem::new(NAMES[1]).settings(settings(0.0, -10.0)),
+        RawFilmItem::new(NAMES[2]).settings(settings(0.0, -30.0)),
+        RawFilmItem::new(NAMES[3]).settings(settings(0.0, -50.0)),
+    ];
+    open_with(settings(1.0, 20.0), items)
+}
+
+pub(crate) struct Harness {
+    host: Rc<RefCell<DialogHost>>,
+    pub(crate) fixture: Fixture,
+}
+
+impl Harness {
+    pub(crate) fn new(open: RawDevelopOpen) -> Self {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(Vec2::new(1400.0, 1000.0));
+        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Arc::new(Source(Grey))));
+        fixture.idle(10);
+        Harness { host, fixture }
+    }
+
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&mut Hosted) -> R) -> R {
+        f(self.host.borrow_mut().get_mut::<Hosted>().expect("the workspace is open"))
+    }
+
+    /// The settings of filmstrip raw `index` now.
+    pub(crate) fn item(&self, index: usize) -> RawDevelopSettings {
+        self.with(|hosted| hosted.workspace().item_settings(index).cloned().unwrap_or_default())
+    }
+
+    pub(crate) fn events(&self) -> Vec<RawDevelopEvent> {
+        self.with(Hosted::take_events)
+    }
+
+    pub(crate) fn fields(&self) -> Value {
+        self.with(|hosted| hosted.workspace().json_fields(&**hosted.source())).expect("fields")
+    }
+
+    /// Whether the settings menu's row of the automation field `field` is enabled.
+    pub(crate) fn enabled(&self, field: &str) -> bool {
+        self.fields()["settingsMenu"][field].as_bool().unwrap_or_else(|| panic!("no settings menu row {field}"))
+    }
+
+    pub(crate) fn set(&mut self, field: &str, value: Value) -> Result<(), String> {
+        let ctx = self.fixture.ctx().clone();
+        let result = self.with(|hosted| {
+            let source = hosted.source().clone();
+            hosted.workspace_mut().set_json_field(&ctx, &*source, field, value)
+        });
+        self.fixture.idle(2);
+        result
+    }
+
+    pub(crate) fn select(&mut self, indices: &[usize]) {
+        self.set("select", json!(indices)).expect("select");
+    }
+
+    pub(crate) fn focus_canvas(&mut self) {
+        let canvas = self.fixture.by_role(Role::CANVAS).into_iter().next().expect("the workspace shows a canvas");
+        self.fixture.click(&canvas).idle(2);
+    }
+
+    pub(crate) fn key(&mut self, key: Key, modifiers: Modifiers) {
+        self.focus_canvas();
+        self.fixture.key(key, modifiers).idle(4);
+    }
+
+    /// The node of `role` named `name`.
+    pub(crate) fn named(&self, role: Role, name: &str) -> Option<Target> {
+        let tree = self.fixture.tree();
+        self.fixture.by_role(role).into_iter().find(|target| tree.name_of(target.node).is_some_and(|text| text.starts_with(name)))
+    }
+
+    pub(crate) fn click(&mut self, role: Role, name: &str) {
+        let target = self.named(role, name).unwrap_or_else(|| panic!("no {role:?} named {name}"));
+        self.fixture.click(&target).idle(4);
+    }
+
+    /// Whether a node of the accessibility tree is named `text`.
+    pub(crate) fn shows(&self, text: &str) -> bool {
+        let tree = self.fixture.tree();
+        tree.keys().into_iter().any(|key| tree.name_of(key) == Some(text))
+    }
+}
+
+/// The settings the events last reported for filmstrip raw `index`.
+pub(crate) fn reported(events: &[RawDevelopEvent], index: usize) -> Option<RawDevelopSettings> {
+    events.iter().rev().find_map(|event| match event {
+        RawDevelopEvent::Item { index: at, settings, .. } if *at == index => Some((**settings).clone()),
+        _ => None,
+    })
+}
+
+#[trial]
+fn every_setting_belongs_to_exactly_one_group() {
+    let Value::Object(fields) = serde_json::to_value(RawDevelopSettings::default()).expect("settings serialize") else { panic!("an object") };
+    for field in fields.keys() {
+        let groups: Vec<SettingsGroup> = SettingsGroup::ALL.into_iter().filter(|group| group_fields(*group).contains(&field.as_str())).collect();
+        assert_eq!(groups.len(), 1, "{field} is carried by {groups:?}: Synchronize, Copy and Paste must carry each setting once");
+    }
+    for group in SettingsGroup::ALL {
+        for field in group_fields(group) {
+            assert!(fields.contains_key(*field), "{group:?} names {field}, which the settings do not have");
+        }
+    }
+}
+
+#[trial]
+fn sync_copies_the_ticked_groups_from_the_shown_raw_to_the_other_selected_raws_in_one_step() {
+    let mut harness = Harness::new(open());
+    assert!(!harness.enabled("syncSettings"), "Sync Settings needs two or more selected raws");
+    harness.key(Key::S, Modifiers::ALT);
+    assert!(!harness.shows("Synchronize"), "Alt+S with one raw selected opens nothing");
+
+    harness.select(&[1, 2]);
+    assert!(harness.enabled("syncSettings"));
+    harness.key(Key::S, Modifiers::ALT);
+    assert!(harness.shows("Synchronize"), "Alt+S opens the Synchronize window");
+    // Untick Color (White Balance and Color): Temperature stays each raw's own.
+    harness.click(Role::CHECK_BOX, "Color");
+    let _ = harness.events();
+    harness.click(Role::BUTTON, "OK");
+    assert!(!harness.shows("Synchronize"), "OK closes the window");
+
+    let events = harness.events();
+    for (index, temperature) in [(1, -10.0), (2, -30.0)] {
+        let synced = reported(&events, index).unwrap_or_else(|| panic!("raw {index} is reported"));
+        assert_eq!(synced.exposure, 1.0, "raw {index} takes the shown raw's Light");
+        assert_eq!(synced.temperature, temperature, "and keeps its own Color, which was unticked");
+    }
+    assert!(reported(&events, 3).is_none(), "a raw not selected is left alone");
+    assert_eq!(harness.item(3).exposure, 0.0);
+
+    harness.key(Key::Z, Modifiers::COMMAND);
+    let events = harness.events();
+    assert_eq!(reported(&events, 1).map(|s| s.exposure), Some(0.0), "one undo takes the sync back on each raw");
+    assert_eq!(reported(&events, 2).map(|s| s.exposure), Some(0.0));
+}
+
+#[trial]
+fn the_synchronize_window_greys_groups_without_settings_and_expands_light() {
+    let mut harness = Harness::new(open());
+    harness.select(&[1]);
+    harness.key(Key::S, Modifiers::ALT);
+    let tree = harness.fixture.tree();
+    for greyed in ["Profile", "High Dynamic Range", "Optics", "Lens Blur", "Process Version", "Crop & Geometry", "Remove", "Masking"] {
+        let row = harness.named(Role::CHECK_BOX, greyed).unwrap_or_else(|| panic!("{greyed} is listed"));
+        assert!(tree.is_disabled_key(row.node), "{greyed} has no settings yet and is greyed");
+        assert_eq!(tree.toggled_of(row.node), Some(Mixed::Same(false)), "{greyed} is not shown as copied");
+    }
+    assert!(harness.shows("Not in RAW Develop yet"), "a greyed group says why");
+    for ticked in ["Light", "Color", "Effects", "Curve", "Detail", "Color Mixer", "Color Grading", "Calibration"] {
+        let row = harness.named(Role::CHECK_BOX, ticked).unwrap_or_else(|| panic!("{ticked} is listed"));
+        assert!(!tree.is_disabled_key(row.node), "{ticked} can be picked");
+        assert_eq!(tree.toggled_of(row.node), Some(Mixed::Same(true)), "{ticked} starts ticked");
+    }
+    assert!(harness.named(Role::CHECK_BOX, "Exposure").is_none(), "Light's sliders show once it is expanded");
+
+    harness.click(Role::BUTTON, "Light");
+    for slider in ["Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks"] {
+        assert!(harness.named(Role::CHECK_BOX, slider).is_some(), "Light expands to {slider}");
+    }
+    harness.click(Role::CHECK_BOX, "Contrast");
+    let light = harness.named(Role::CHECK_BOX, "Light").expect("Light");
+    assert_eq!(harness.fixture.tree().toggled_of(light.node), Some(Mixed::Mixed), "Light with a slider unticked reads mixed");
+
+    harness.click(Role::BUTTON, "Check None");
+    let ok = harness.named(Role::BUTTON, "OK").expect("OK");
+    assert!(harness.fixture.tree().is_disabled_key(ok.node), "with nothing ticked OK has nothing to do");
+    harness.click(Role::BUTTON, "Check All");
+    let ok = harness.named(Role::BUTTON, "OK").expect("OK");
+    assert!(!harness.fixture.tree().is_disabled_key(ok.node));
+
+    harness.click(Role::BUTTON, "Cancel");
+    assert!(!harness.shows("Synchronize"));
+    assert!(reported(&harness.events(), 1).is_none(), "Cancel changes no raw");
+}
+
+#[trial]
+fn copy_then_paste_carries_the_shown_raws_settings_onto_the_selection() {
+    let mut harness = Harness::new(open());
+    assert!(!harness.enabled("pasteSettings"), "Paste is disabled until something is copied");
+    harness.key(Key::C, Modifiers::COMMAND);
+    assert!(harness.enabled("pasteSettings"), "Cmd+C copies the shown raw's settings");
+
+    // The raw shown changes; its settings and another selected raw's take the copy.
+    harness.with(|hosted| hosted.workspace_mut().show_item(1, settings(0.0, -10.0), settings(0.0, -10.0), Some(Demosaic::Ahd)));
+    harness.fixture.idle(4);
+    harness.select(&[2]);
+    let _ = harness.events();
+    harness.key(Key::V, Modifiers::COMMAND);
+    let shown = harness.with(|hosted| hosted.workspace().session().clone());
+    assert_eq!((shown.exposure, shown.temperature), (1.0, 20.0), "the shown raw takes the copy");
+    assert_eq!(harness.item(2).temperature, 20.0, "so does every other selected raw");
+    assert_eq!(harness.item(3).temperature, -50.0, "a raw not selected is left alone");
+
+    harness.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().temperature), -10.0, "one undo takes the paste back");
+    assert_eq!(harness.item(2).temperature, -30.0);
+}
+
+#[trial]
+fn copy_selected_copies_only_the_ticked_groups() {
+    let mut harness = Harness::new(open());
+    harness.key(Key::C, Modifiers::COMMAND | Modifiers::ALT);
+    assert!(harness.shows("Copy Edit Settings"), "Cmd+Alt+C opens the Copy Edit Settings window");
+    assert!(harness.named(Role::BUTTON, "Check All").is_none(), "it has Copy and Cancel only");
+    harness.click(Role::CHECK_BOX, "Light");
+    harness.click(Role::BUTTON, "Copy");
+    let copied = harness.fields()["copiedGroups"].clone();
+    assert!(!copied.as_array().is_some_and(|groups| groups.contains(&json!("light"))), "Light was unticked: {copied}");
+    assert!(copied.as_array().is_some_and(|groups| groups.contains(&json!("whiteBalance"))), "the other groups are copied: {copied}");
+
+    harness.select(&[1]);
+    harness.key(Key::V, Modifiers::COMMAND);
+    assert_eq!(harness.item(1).temperature, 20.0, "a ticked group is pasted");
+    assert_eq!(harness.item(1).exposure, 0.0, "an unticked one is not");
+}
+
+#[trial]
+fn the_more_settings_button_opens_the_settings_menu() {
+    let mut harness = Harness::new(open());
+    harness.click(Role::BUTTON, "More image settings");
+    for row in [
+        "Reset to Open",
+        "Reset to Default",
+        "Apply Previous Settings",
+        "Sync Settings…",
+        "Copy Edit Settings",
+        "Copy Selected Edit Settings…",
+        "Paste Edit Settings",
+    ] {
+        assert!(harness.named(Role::MENU_ITEM, row).is_some(), "the menu has {row}");
+    }
+    let paste = harness.named(Role::MENU_ITEM, "Paste Edit Settings").expect("Paste");
+    assert!(harness.fixture.tree().is_disabled_key(paste.node), "Paste is disabled until something is copied");
+    harness.click(Role::MENU_ITEM, "Copy Edit Settings");
+    assert!(harness.enabled("pasteSettings"), "the menu row runs its command");
+}
+
+#[trial]
+fn automation_syncs_copies_and_pastes_by_group() {
+    let mut harness = Harness::new(open());
+    assert!(harness.set("syncSettings", json!(true)).is_err(), "Sync needs two or more selected raws");
+    assert!(harness.set("pasteSettings", json!(true)).is_err(), "Paste needs a copy");
+
+    harness.select(&[1, 3]);
+    harness.set("syncSettings", json!(["light"])).expect("sync Light");
+    assert_eq!((harness.item(1).exposure, harness.item(1).temperature), (1.0, -10.0), "only the named group is synced");
+    assert_eq!(harness.item(3).exposure, 1.0);
+    assert_eq!(harness.item(2).exposure, 0.0, "a raw not selected is left alone");
+
+    assert!(harness.set("syncSettings", json!(["optics"])).is_err(), "a group without settings is refused, not reported as done");
+    assert!(harness.set("syncSettings", json!(["notAGroup"])).is_err());
+    assert!(harness.set("syncSettings", json!(false)).is_err());
+
+    harness.set("copySettings", json!(["whiteBalance"])).expect("copy White Balance");
+    assert_eq!(harness.fields()["copiedGroups"], json!(["whiteBalance"]));
+    harness.set("show", json!(2)).expect("show");
+    harness.with(|hosted| hosted.workspace_mut().show_item(2, settings(0.0, -30.0), settings(0.0, -30.0), Some(Demosaic::Ahd)));
+    harness.set("pasteSettings", json!(true)).expect("paste");
+    let shown = harness.with(|hosted| hosted.workspace().session().clone());
+    assert_eq!((shown.exposure, shown.temperature), (0.0, 20.0), "Paste carries the copied group only");
+}

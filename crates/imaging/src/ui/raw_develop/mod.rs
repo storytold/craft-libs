@@ -8,7 +8,8 @@
 //!
 //! Files: `mod.rs` the workspace, `source.rs` the app's side, `filmstrip.rs` the raw tiles, `commands.rs` the keys,
 //! `words.rs` the words of the workspace and of the components below, `controls.rs` the panel, `mixer.rs` the Color
-//! Mixer, `scopes.rs` the scope strips, `preview.rs` the samplers' readouts and the clipping overlay.
+//! Mixer, `scopes.rs` the scope strips, `preview.rs` the samplers' readouts and the clipping overlay, `sync.rs` the
+//! settings groups that Synchronize, Copy and Paste carry, their window and the settings menu.
 //!
 //! [`FullWindowWorkspace`]: craft_ui::dialog::FullWindowWorkspace
 
@@ -21,6 +22,7 @@ pub(crate) mod scopes;
 mod source;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+mod sync;
 mod words;
 
 use std::cell::RefCell;
@@ -42,9 +44,9 @@ use craft_ui::dialog::{
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::Checker;
-use craft_ui::runtime::commands::{CommandSet as _, Commands as _, FirePhase};
+use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FirePhase};
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+use craft_ui::runtime::memory::{SaveKey, run_value, saved_value, set_run_value, set_saved_value};
 use craft_ui::runtime::pending::Pending;
 use craft_ui::runtime::windows::WindowSpec;
 use craft_ui::runtime::words::CommonWords;
@@ -56,7 +58,10 @@ pub use controls::{RawDevelopPanel, RawDevelopPanelOutput};
 pub use filmstrip::{RawFilmItem, RawFilmstrip};
 pub use scopes::{RawFloatingScope, RawScopeStrip, RawScopeStripOutput};
 pub use source::{RawDevelopSource, RawPreviewRequest};
+pub use sync::group_fields;
 pub use words::RawDevelopWords;
+
+pub use craft_develop_model::SettingsGroup;
 
 pub use crate::raw::Demosaic;
 use crate::raw::RawDevelopSettings;
@@ -65,6 +70,19 @@ use crate::ui::scopes::{ClippingDiagnostic, ClippingMode, ScopeCommand, ScopePan
 
 /// The saved slot of the scope's settings, shared by every open of the workspace.
 const SCOPE_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.scope");
+
+/// The saved slot of the settings Apply Previous Settings applies: those of the raw last opened or finished with Done.
+const PREVIOUS_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.previous");
+
+/// The run slot of the copied settings, so a copy made while one raw is open pastes onto the next.
+const CLIPBOARD_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.clipboard");
+
+/// What Copy Edit Settings copied: the shown raw's settings and the fields of the groups copied.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Copied {
+    settings: RawDevelopSettings,
+    fields: sync::Fields,
+}
 
 /// Where the workspace's result goes: the footer's buttons follow it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +120,8 @@ pub struct RawDevelopOpen {
     pub settings: RawDevelopSettings,
     /// The settings Reset restores.
     pub original: RawDevelopSettings,
+    /// The default settings Reset to Default gives a workspace without a filmstrip; a filmstrip raw's are its tile's.
+    pub defaults: RawDevelopSettings,
     /// The demosaic, while raws are being opened.
     pub demosaic: Option<Demosaic>,
     /// The filmstrip tiles, one per raw.
@@ -124,6 +144,7 @@ impl RawDevelopOpen {
             target,
             original: settings.clone(),
             settings,
+            defaults: RawDevelopSettings::default(),
             demosaic: None,
             filmstrip: Vec::new(),
             current: 0,
@@ -136,6 +157,13 @@ impl RawDevelopOpen {
     #[must_use]
     pub fn original(mut self, original: RawDevelopSettings) -> Self {
         self.original = original;
+        self
+    }
+
+    /// Sets the default settings Reset to Default gives a workspace without a filmstrip.
+    #[must_use]
+    pub fn defaults(mut self, defaults: RawDevelopSettings) -> Self {
+        self.defaults = defaults;
         self
     }
 
@@ -177,8 +205,8 @@ pub enum RawDevelopEvent {
     Settings(Box<EditEvent<RawDevelopSettings>>),
     /// A filmstrip pick: the app keeps the current raw's settings and calls `show_item`.
     Show(usize),
-    /// An edit of the shown raw, or its undo or redo, changed filmstrip raw `index`, selected beside it: the app keeps
-    /// its settings and demosaic for that raw.
+    /// An edit of the shown raw, its undo or redo, or a row of the settings menu changed filmstrip raw `index`, selected
+    /// beside it: the app keeps its settings and demosaic for that raw.
     #[non_exhaustive]
     Item {
         /// The raw's place in the filmstrip.
@@ -259,6 +287,10 @@ enum Action {
     Step(Step),
     /// The panel's demosaic choice.
     Demosaic(Demosaic),
+    /// A settings command: a row of the settings menu, or its key.
+    Settings(RawDevelopCommands),
+    /// The Synchronize or Copy Edit Settings window's OK or Copy, with the fields it ticked.
+    Picked(sync::Purpose, sync::Fields),
 }
 
 /// The RAW Develop workspace, titled "RAW Develop (name)" or "RAW Develop Filter (layer)".
@@ -270,6 +302,12 @@ enum Action {
 /// changes what it changed on each selected raw too, in the same history step, and reports their settings
 /// ([`RawDevelopEvent::Item`]); Open's result names the selected raws. The title reads "name (2 of 4)", or "name (3/4
 /// Selected)" with several selected, and a change of the count is announced.
+///
+/// The settings menu (the "…" button over the panel, and the filmstrip's right-click menu) acts on the selected raws, each
+/// as one history step: Reset to Open (the settings each had when the window opened), Reset to Default (each tile's
+/// [`RawFilmItem::defaults`]), Apply Previous Settings (those [`remember_previous`](Self::remember_previous) kept), Sync
+/// Settings (⌥S, the ticked groups of the shown raw onto the others), Copy Edit Settings (⌘C, every group), Copy Selected
+/// Edit Settings (⌥⌘C, the ticked groups) and Paste Edit Settings (⌘V). A row that would change nothing is disabled.
 ///
 /// A pass applies only its own input: the edits, steps and picks it reports come from that pass's events, and what the
 /// automation surface queued (`set_json_field`) is reported once, by the first pass that runs after it.
@@ -293,6 +331,16 @@ pub struct RawDevelopWorkspace {
     items: Arc<Vec<Option<RawDevelopSettings>>>,
     /// How many raws were selected when the count was last announced.
     announced: usize,
+    /// The settings the workspace opened with, which Reset to Open gives it without a filmstrip.
+    opened: RawDevelopSettings,
+    /// The defaults Reset to Default gives it without a filmstrip.
+    defaults: RawDevelopSettings,
+    /// The open Synchronize or Copy Edit Settings window.
+    picking: Option<sync::Picking>,
+    /// The settings Apply Previous Settings applies, as last read from the saved slot.
+    previous: Option<RawDevelopSettings>,
+    /// The copied settings, as last read from the run slot.
+    copied: Option<Copied>,
     navigation: NavigationOptions,
     checkerboard: Option<Checker>,
     view: FullWindowView,
@@ -332,6 +380,11 @@ impl RawDevelopWorkspace {
             selected: Selection::single(open.current),
             items,
             announced: 1,
+            opened: open.settings.clone(),
+            defaults: open.defaults,
+            picking: None,
+            previous: None,
+            copied: None,
             stored: open.settings.clone(),
             settings: open.settings,
             original: open.original,
@@ -771,6 +824,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let ctx = ui.ctx().clone();
         let alt = craft_ui::runtime::pointer::mods(&ctx).alt;
         self.open_scope(&ctx, source);
+        self.read_slots(&ctx);
+        let settings_states: Vec<(RawDevelopCommands, bool)> =
+            SETTINGS_FIELDS.iter().map(|(_, command)| (*command, self.settings_enabled(*command))).collect();
 
         let name = if self.target == RawTarget::OpenRaw { words.name.clone() } else { words.name_filter.clone() };
         let title: Label = FullWindowTitle::new(name).subject(self.subject_label(&env, &words)).zoom(self.view.zoom_percent()).label(&env);
@@ -808,6 +864,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let (before, floating_now) = (w.before, w.floating);
                 let (at, has_selection) = (w.hover, source.has_selection());
                 FullWindowSide::new(words.settings.clone()).fill_rest().show(ui, |ui, _| {
+                    sync::settings_button(ui, &words);
                     let mut floating = floating_now;
                     if let Some(state) = w.scope.as_mut()
                         && !floating_now
@@ -853,6 +910,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     w.end_gesture(&ctx, CancelReason::UndoDuringGesture);
                     actions.borrow_mut().push(Action::Step(step));
                 }
+                for (command, enabled) in &settings_states {
+                    cx.publish(*command, CommandState::new().enabled(*enabled));
+                }
                 let mut view = w.view;
                 while let Some((command, _)) = cx.take_command::<ViewCommands>() {
                     view.apply(command);
@@ -877,6 +937,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         (RawDevelopCommands::SelectAll, FirePhase::Press) if w.filmstrip.len() > 1 => {
                             let all: Vec<usize> = (0..w.filmstrip.len()).collect();
                             let _ = w.select(&all);
+                        }
+                        (command, FirePhase::Press) if SETTINGS_FIELDS.iter().any(|(_, settings)| *settings == command) => {
+                            actions.borrow_mut().push(Action::Settings(command));
                         }
                         _ => {}
                     }
@@ -945,7 +1008,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     }
                     Row::new().fill().show(ui, |ui, _| {
                         if show_strip {
-                            let _ = RawFilmstrip::new(&w.filmstrip, Bind::bound(&mut current)).selected(&mut w.selected).show(ui);
+                            let strip = RawFilmstrip::new(&w.filmstrip, Bind::bound(&mut current)).selected(&mut w.selected).show(ui);
+                            sync::settings_context_menu(ui, &strip, &words);
                             if current != w.current {
                                 picked = Some(current);
                             }
@@ -1044,6 +1108,19 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     }
                     w.floating = floating;
                 }
+
+                // The Synchronize or Copy Edit Settings window, over the workspace.
+                let source_settings = w.settings.clone();
+                if let Some(picking) = w.picking.as_mut() {
+                    match sync::show_picker(ui, picking, &source_settings, &words, &common) {
+                        Some(sync::Picked::Accept(fields)) => {
+                            actions.borrow_mut().push(Action::Picked(picking.purpose, fields));
+                            w.picking = None;
+                        }
+                        Some(sync::Picked::Cancel) => w.picking = None,
+                        None => {}
+                    }
+                }
             });
 
         let output = shown.output;
@@ -1057,6 +1134,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Action::Demosaic(demosaic) => events.extend(self.set_demosaic(demosaic)),
                 Action::Auto => self.run_auto(source, Arc::from(words.auto.as_str())),
                 Action::Show(index) => events.push(RawDevelopEvent::Show(index)),
+                Action::Settings(command) => self.run_settings(&ctx, command, &words),
+                Action::Picked(purpose, fields) => self.take_picked(&ctx, purpose, fields, &words),
                 Action::Step(_) => {}
             }
         }
@@ -1107,6 +1186,13 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     .collect();
                 map.insert("filmstrip".to_owned(), serde_json::json!({"current": self.current, "selected": selected, "items": items}));
             }
+            let menu: serde_json::Map<String, serde_json::Value> = SETTINGS_FIELDS
+                .iter()
+                .map(|(field, command)| ((*field).to_owned(), serde_json::Value::Bool(self.settings_enabled(*command))))
+                .collect();
+            map.insert("settingsMenu".to_owned(), serde_json::Value::Object(menu));
+            let copied = self.copied.as_ref().map_or(serde_json::Value::Null, |copied| serde_json::Value::from(sync::group_names(&copied.fields)));
+            map.insert("copiedGroups".to_owned(), copied);
         }
         Some(fields)
     }
@@ -1179,6 +1265,13 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Ok(())
             }
             "view" => self.set_view(&value),
+            _ if SETTINGS_FIELDS.iter().any(|(name, _)| *name == field) => {
+                let command = SETTINGS_FIELDS.iter().find(|(name, _)| *name == field).map(|(_, command)| *command);
+                match command {
+                    Some(command) => self.set_settings_field(ctx, field, command, &value),
+                    None => Err(FieldRefusal::Rejects(&value).message(field)),
+                }
+            }
             "scope" => {
                 let settings: ScopeSettings = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
                 self.scope.get_or_insert_with(ScopePanelState::default).settings = settings;
@@ -1205,7 +1298,210 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
     }
 }
 
+/// The settings commands with the automation field that runs each, in the settings menu's order.
+const SETTINGS_FIELDS: [(&str, RawDevelopCommands); 7] = [
+    ("resetToOpen", RawDevelopCommands::ResetToOpen),
+    ("resetToDefault", RawDevelopCommands::ResetToDefault),
+    ("applyPrevious", RawDevelopCommands::ApplyPrevious),
+    ("syncSettings", RawDevelopCommands::SyncSettings),
+    ("copySettings", RawDevelopCommands::CopySettings),
+    ("copySelectedSettings", RawDevelopCommands::CopySelectedSettings),
+    ("pasteSettings", RawDevelopCommands::PasteSettings),
+];
+
 impl RawDevelopWorkspace {
+    /// Keeps `settings` as the ones Apply Previous Settings applies, across later opens and runs: the app calls it once a
+    /// raw has opened, or finished with Done, with that raw's settings.
+    pub fn remember_previous(ctx: &Context, settings: &RawDevelopSettings) {
+        set_saved_value(ctx, &PREVIOUS_KEY, Some(settings.clone()));
+    }
+
+    /// Reads the settings Apply Previous applies and the copied ones from their slots.
+    fn read_slots(&mut self, ctx: &Context) {
+        self.previous = saved_value::<Option<RawDevelopSettings>>(ctx, &PREVIOUS_KEY);
+        self.copied = run_value::<Option<Copied>>(ctx, &CLIPBOARD_KEY);
+    }
+
+    /// The raws the settings menu acts on: the selected ones, or the one shown without a filmstrip.
+    fn targets(&self) -> Vec<usize> {
+        if self.filmstrip.is_empty() { vec![self.current] } else { self.selected() }
+    }
+
+    /// The settings of raw `index` now.
+    fn settings_of(&self, index: usize) -> RawDevelopSettings {
+        if index == self.current {
+            return self.settings.clone();
+        }
+        self.items.get(index).cloned().flatten().unwrap_or_default()
+    }
+
+    /// The settings raw `index` had when the window opened: its tile's, or the workspace's without a filmstrip.
+    fn opened_of(&self, index: usize) -> RawDevelopSettings {
+        match self.filmstrip.get(index) {
+            Some(item) => item.settings.clone().unwrap_or_default(),
+            None => self.opened.clone(),
+        }
+    }
+
+    /// The default settings of raw `index`: its tile's, or the workspace's without a filmstrip.
+    fn default_of(&self, index: usize) -> RawDevelopSettings {
+        match self.filmstrip.get(index) {
+            Some(item) => item.defaults.clone().unwrap_or_default(),
+            None => self.defaults.clone(),
+        }
+    }
+
+    /// What `command` (Reset to Open, Reset to Default, Apply Previous Settings or Paste Edit Settings) gives each
+    /// selected raw it changes.
+    fn planned(&self, command: RawDevelopCommands) -> Vec<(usize, RawDevelopSettings)> {
+        let next = |index: usize, now: &RawDevelopSettings| match command {
+            RawDevelopCommands::ResetToOpen => Some(self.opened_of(index)),
+            RawDevelopCommands::ResetToDefault => Some(self.default_of(index)),
+            RawDevelopCommands::ApplyPrevious => self.previous.clone(),
+            RawDevelopCommands::PasteSettings => self.copied.as_ref().map(|copied| sync::copy_fields(&copied.settings, now, &copied.fields)),
+            _ => None,
+        };
+        self.targets()
+            .into_iter()
+            .filter_map(|index| {
+                let now = self.settings_of(index);
+                next(index, &now).filter(|next| *next != now).map(|next| (index, next))
+            })
+            .collect()
+    }
+
+    /// What Synchronize gives each other selected raw it changes: the shown raw's `fields`.
+    fn sync_plan(&self, fields: &sync::Fields) -> Vec<(usize, RawDevelopSettings)> {
+        self.targets()
+            .into_iter()
+            .filter(|index| *index != self.current)
+            .filter_map(|index| {
+                let now = self.settings_of(index);
+                let next = sync::copy_fields(&self.settings, &now, fields);
+                (next != now).then_some((index, next))
+            })
+            .collect()
+    }
+
+    /// Gives each raw of `changes` its settings as one history step named `name`, and reports each. Nothing changes,
+    /// and no step is recorded, when `changes` is empty.
+    fn apply_changes(&mut self, changes: Vec<(usize, RawDevelopSettings)>, name: Arc<str>) -> bool {
+        if changes.is_empty() {
+            return false;
+        }
+        let was = self.develop();
+        let mut others = Vec::new();
+        for (index, next) in changes {
+            if index == self.current {
+                self.settings = next;
+            } else if let Some(slot) = Arc::make_mut(&mut self.items).get_mut(index) {
+                *slot = Some(next);
+                others.push(index);
+            }
+        }
+        self.diagnostic = None;
+        let before = was.settings.clone();
+        self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), name.clone(), None));
+        if self.settings != before {
+            self.queued.push(RawDevelopEvent::Settings(Box::new(EditEvent::set(Mixed::Same(before), self.settings.clone(), name, None))));
+        }
+        let reports: Vec<RawDevelopEvent> = others.into_iter().map(|index| self.item_event(index)).collect();
+        self.queued.extend(reports);
+        true
+    }
+
+    /// Whether the settings menu's row of `command` would do something now.
+    fn settings_enabled(&self, command: RawDevelopCommands) -> bool {
+        match command {
+            RawDevelopCommands::SyncSettings => self.targets().len() > 1,
+            RawDevelopCommands::PasteSettings => self.copied.is_some(),
+            RawDevelopCommands::ResetToOpen | RawDevelopCommands::ResetToDefault | RawDevelopCommands::ApplyPrevious => {
+                !self.planned(command).is_empty()
+            }
+            _ => true,
+        }
+    }
+
+    /// Copies the shown raw's `fields` for Paste Edit Settings, and announces it.
+    fn copy(&mut self, ctx: &Context, fields: sync::Fields, words: &RawDevelopWords) {
+        let copied = Copied { settings: self.settings.clone(), fields };
+        set_run_value(ctx, &CLIPBOARD_KEY, Some(copied.clone()));
+        self.copied = Some(copied);
+        announce(ctx, words.copied.as_str().to_owned(), Politeness::Polite);
+    }
+
+    /// Runs the settings command `command`: the windows open, the copies copy and the rest change the selected raws.
+    fn run_settings(&mut self, ctx: &Context, command: RawDevelopCommands, words: &RawDevelopWords) {
+        if !self.settings_enabled(command) {
+            return;
+        }
+        let name = match command {
+            RawDevelopCommands::SyncSettings => {
+                self.picking = Some(sync::Picking::new(sync::Purpose::Sync));
+                return;
+            }
+            RawDevelopCommands::CopySelectedSettings => {
+                self.picking = Some(sync::Picking::new(sync::Purpose::Copy));
+                return;
+            }
+            RawDevelopCommands::CopySettings => {
+                self.copy(ctx, sync::all_fields(), words);
+                return;
+            }
+            RawDevelopCommands::ResetToOpen => &words.reset_to_open,
+            RawDevelopCommands::ResetToDefault => &words.reset_to_default,
+            RawDevelopCommands::ApplyPrevious => &words.apply_previous,
+            RawDevelopCommands::PasteSettings => &words.paste_settings,
+            _ => return,
+        };
+        let changes = self.planned(command);
+        self.apply_changes(changes, Arc::from(name.as_str()));
+    }
+
+    /// Acts on the Synchronize or Copy Edit Settings window's OK or Copy.
+    fn take_picked(&mut self, ctx: &Context, purpose: sync::Purpose, fields: sync::Fields, words: &RawDevelopWords) {
+        match purpose {
+            sync::Purpose::Sync => {
+                let changes = self.sync_plan(&fields);
+                self.apply_changes(changes, Arc::from(words.sync_title.as_str()));
+            }
+            sync::Purpose::Copy => self.copy(ctx, fields, words),
+        }
+    }
+
+    /// The automation field `field` of the settings menu: `value` is `true`, or the settings groups for
+    /// `copySettings` and `syncSettings`.
+    fn set_settings_field(&mut self, ctx: &Context, field: &str, command: RawDevelopCommands, value: &serde_json::Value) -> Result<(), String> {
+        let words = Env::of_root(ctx).words::<RawDevelopWords>();
+        self.read_slots(ctx);
+        match command {
+            RawDevelopCommands::CopySettings | RawDevelopCommands::CopySelectedSettings => {
+                let fields = sync::requested_fields(field, value)?;
+                self.copy(ctx, fields, &words);
+            }
+            RawDevelopCommands::SyncSettings => {
+                let fields = sync::requested_fields(field, value)?;
+                if self.targets().len() < 2 {
+                    return Err(format!("{field} needs two or more selected raws"));
+                }
+                self.take_picked(ctx, sync::Purpose::Sync, fields, &words);
+            }
+            _ => {
+                if !flag(field, value)? {
+                    return Ok(());
+                }
+                match command {
+                    RawDevelopCommands::ApplyPrevious if self.previous.is_none() => {
+                        return Err(format!("{field}: no raw has been opened yet, so there are no previous settings"));
+                    }
+                    RawDevelopCommands::PasteSettings if self.copied.is_none() => return Err(format!("{field}: no settings have been copied")),
+                    _ => self.run_settings(ctx, command, &words),
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The label of the default footer button: OK for a filter, Open for raws being opened.
     fn target_label(&self, words: &RawDevelopWords, common: &CommonWords) -> Label {
         match self.target {

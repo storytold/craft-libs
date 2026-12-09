@@ -30,12 +30,22 @@ pub struct RawFilmItem {
     pub settings: Option<RawDevelopSettings>,
     /// The demosaic the raw opens with, while raws are being opened.
     pub demosaic: Option<Demosaic>,
+    /// The raw's default settings, which Reset to Default gives it (the app's defaults for raws, without the raw's
+    /// sidecar). `None`: the settings' defaults.
+    pub defaults: Option<RawDevelopSettings>,
 }
 
 impl RawFilmItem {
     /// A tile for the raw `name`, unedited and without a picture yet.
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), edited: false, picture: None, settings: None, demosaic: None }
+        Self { name: name.into(), edited: false, picture: None, settings: None, demosaic: None, defaults: None }
+    }
+
+    /// Sets the raw's default settings, which Reset to Default gives it.
+    #[must_use]
+    pub fn defaults(mut self, defaults: RawDevelopSettings) -> Self {
+        self.defaults = Some(defaults);
+        self
     }
 
     /// Sets the settings the raw opens with.
