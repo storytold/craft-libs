@@ -1,0 +1,227 @@
+//! Normalized grayscale sampling and dependency-ordered filter passes shared by CPU and device callers.
+use crate::{Image, ImageError, Kind, Limits};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Precision {
+    U8,
+    U16,
+}
+impl Precision {
+    pub fn maximum(self) -> u32 {
+        match self {
+            Self::U8 => 255,
+            Self::U16 => 65535,
+        }
+    }
+    /// Fixed-point conversion with ties toward the lower stored code.
+    pub fn store(self, v: f32) -> f32 {
+        let scale = match self {
+            Self::U8 => 4096.0,
+            Self::U16 => 1048576.0,
+        };
+        let max = f64::from(self.maximum());
+        let fixed = (f64::from(v).clamp(0.0, 1.0) * scale).floor() / scale;
+        ((fixed * max - 0.5).ceil() as u32) as f32 / self.maximum() as f32
+    }
+}
+
+/// Four integer texels with eight-bit fixed-point filter weights. Each axis tiles independently.
+pub fn sample_gray(image: &Image, uv: [f32; 2], repeat: [bool; 2]) -> Option<f32> {
+    if !image.is_gray() || !image.integer_sampling() || !image.is_normalized() {
+        return None;
+    }
+    if !uv.iter().all(|v| v.is_finite()) {
+        return Some(0.0);
+    }
+    let axis = |u: f32, n: u32, tile: bool| {
+        let u = if tile { u.fract() } else { u.clamp(-1.0, 2.0) };
+        let p = f64::from(u) * f64::from(n) - 0.5;
+        (p.floor() as i64, ((p - p.floor()) * 256.0).round() as u32)
+    };
+    let (x, dx) = axis(uv[0], image.width(), repeat[0]);
+    let (y, dy) = axis(uv[1], image.height(), repeat[1]);
+    let diagonal = (dx * dy + 128) / 256;
+    let weights = [256 - dx - (dy - diagonal), dx - diagonal, dy - diagonal, diagonal];
+    let coords = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)];
+    let sum: u32 =
+        coords.into_iter().zip(weights).map(|((ix, iy), weight)| (image.get_axes(ix, iy, repeat)[0] * 65535.0).round() as u32 * weight).sum();
+    Some(((sum + 128) / 256) as f32 / 65535.0)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum GrayFilter {
+    Warp { source: usize, map: usize, uv_step: [f32; 2], repeat: [bool; 2], precision: Precision },
+    Blend { foreground: usize, background: usize, opacity: f32, precision: Precision },
+}
+impl GrayFilter {
+    pub fn inputs(self) -> [usize; 2] {
+        match self {
+            Self::Warp { source, map, .. } => [source, map],
+            Self::Blend { foreground, background, .. } => [foreground, background],
+        }
+    }
+    pub fn precision(self) -> Precision {
+        match self {
+            Self::Warp { precision, .. } | Self::Blend { precision, .. } => precision,
+        }
+    }
+    fn valid(self) -> bool {
+        match self {
+            Self::Warp { uv_step, .. } => uv_step.iter().all(|v| v.is_finite()),
+            Self::Blend { opacity, .. } => (0.0..=1.0).contains(&opacity),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Pass {
+    pub filter: GrayFilter,
+    /// Input and scratch buffer indices in the physical plan.
+    pub sources: [usize; 2],
+    pub destination: usize,
+}
+
+#[derive(Debug)]
+pub struct FilterPlan {
+    inputs: usize,
+    planes: usize,
+    output: usize,
+    passes: Vec<Pass>,
+}
+
+impl FilterPlan {
+    /// Slots begin with the input images followed by one slot per operation. Build an iterative
+    /// postorder over the requested output, consuming the deeper sibling first. In-place writes
+    /// never alias either input of the same dispatch.
+    pub fn new(input_count: usize, filters: &[GrayFilter], output: usize) -> Option<Self> {
+        let count = input_count.checked_add(filters.len())?;
+        if output >= count || output < input_count {
+            return None;
+        }
+        let mut depth = vec![0usize; count];
+        for (i, &filter) in filters.iter().enumerate() {
+            let [a, b] = filter.inputs();
+            let dest = input_count + i;
+            if a >= dest || b >= dest || !filter.valid() {
+                return None;
+            }
+            depth[dest] = 1 + depth[a].max(depth[b]);
+        }
+        let mut order = Vec::new();
+        let mut seen = vec![false; count];
+        let mut stack = vec![(output, false)];
+        let mut reads = vec![0usize; count];
+        while let Some((id, expanded)) = stack.pop() {
+            if id < input_count {
+                continue;
+            }
+            if expanded {
+                order.push(id);
+                continue;
+            }
+            if std::mem::replace(&mut seen[id], true) {
+                continue;
+            }
+            let [a, b] = filters[id - input_count].inputs();
+            reads[a] += 1;
+            reads[b] += 1;
+            stack.push((id, true));
+            let [deep, other] = if depth[a] >= depth[b] { [a, b] } else { [b, a] };
+            stack.push((other, false));
+            stack.push((deep, false));
+        }
+        let mut physical: Vec<_> = (0..count).collect();
+        let mut next = input_count;
+        let mut free = Vec::new();
+        let mut passes = Vec::with_capacity(order.len());
+        for id in order {
+            let filter = filters[id - input_count];
+            let args = filter.inputs();
+            let destination = free.pop().unwrap_or_else(|| {
+                let slot = next;
+                next += 1;
+                slot
+            });
+            physical[id] = destination;
+            passes.push(Pass { filter, sources: args.map(|n| physical[n]), destination });
+            for n in args {
+                reads[n] -= 1;
+                if n >= input_count && reads[n] == 0 {
+                    free.push(physical[n]);
+                }
+            }
+        }
+        Some(Self { inputs: input_count, planes: next - input_count, output: physical[output], passes })
+    }
+    pub fn inputs(&self) -> usize {
+        self.inputs
+    }
+    pub fn working_planes(&self) -> usize {
+        self.planes
+    }
+    pub fn output(&self) -> usize {
+        self.output
+    }
+    pub fn passes(&self) -> &[Pass] {
+        &self.passes
+    }
+
+    pub fn evaluate(&self, inputs: &[&Image], limits: &Limits) -> Result<Option<Image>, ImageError> {
+        let Some(grid) = inputs.first() else { return Ok(None) };
+        let (w, h) = (grid.width(), grid.height());
+        if inputs.len() != self.inputs
+            || inputs.iter().any(|im| !im.is_gray() || !im.integer_sampling() || !im.is_normalized() || (im.width(), im.height()) != (w, h))
+        {
+            return Ok(None);
+        }
+        let mut planes: Vec<Option<Image>> = inputs.iter().map(|im| Some((**im).clone())).collect();
+        planes.resize(self.inputs + self.planes, None);
+        for pass in &self.passes {
+            let [a, b] = pass.sources;
+            let (Some(a), Some(b)) = (&planes[a], &planes[b]) else { return Ok(None) };
+            let im = Image::try_generate(w, h, Kind::Gray, limits, |x, y| {
+                let at = |im: &Image| im.get(i64::from(x), i64::from(y), false)[0];
+                let value = match pass.filter {
+                    GrayFilter::Warp { uv_step, repeat, .. } => {
+                        let uv = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
+                        let amount = at(b);
+                        sample_gray(a, [uv_step[0].mul_add(amount, uv[0]), uv_step[1].mul_add(amount, uv[1])], repeat).unwrap_or_default()
+                    }
+                    GrayFilter::Blend { opacity, .. } => at(b).mul_add(1.0 - opacity, at(a) * opacity),
+                };
+                [pass.filter.precision().store(value); 4]
+            })?;
+            planes[pass.destination] = Some(im.with_integer_sampling(true));
+        }
+        Ok(planes[self.output].take())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn interleaving_four_samples_limits_live_planes_and_preserves_operand_order() {
+        let warp = GrayFilter::Warp { source: 0, map: 1, uv_step: [0.0; 2], repeat: [true, false], precision: Precision::U16 };
+        let mut filters = vec![warp; 4];
+        let mut bg = 1;
+        for fg in 2..6 {
+            filters.push(GrayFilter::Blend { foreground: fg, background: bg, opacity: 0.25, precision: Precision::U8 });
+            bg = filters.len() + 1;
+        }
+        let plan = FilterPlan::new(2, &filters, bg).unwrap();
+        assert!(plan.working_planes() < 4);
+        let (a, b) = (
+            Image::from_unorm16(2, 1, Kind::Gray, vec![65535, 0], &Limits::default()).unwrap(),
+            Image::from_unorm8(2, 1, Kind::Gray, vec![0, 255], &Limits::default()).unwrap(),
+        );
+        let im = plan.evaluate(&[&a, &b], &Limits::default()).unwrap().unwrap();
+        let mut expected = 0.0f32;
+        for _ in 0..4 {
+            expected = Precision::U8.store(expected.mul_add(0.75, 0.25));
+        }
+        assert_eq!(im.get(0, 0, false)[0], expected);
+        assert_eq!(sample_gray(&a, [-0.25, 0.5], [true, false]), Some(0.0));
+        assert_eq!(sample_gray(&a, [-0.25, 0.5], [false, false]), Some(1.0));
+    }
+}
