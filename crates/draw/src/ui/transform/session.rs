@@ -545,7 +545,7 @@ impl<W: TransformWarp> TransformSession<W> {
     /// preset in the Warp phase are disabled. Puppet Warp and Content-Aware Scale rows are the app's to
     /// add, after Warp, with [`TransformOverlay::menu_rows`](super::TransformOverlay::menu_rows).
     ///
-    /// With the [placement menu](Self::placement_menu) on, the list is [`placement_entries`](Self::placement_entries).
+    /// With the [placement menu](Self::placement_menu) on, the list follows the placement order instead: Place and Cancel first, no Free Transform row.
     pub fn menu(&self, words: &TransformMenuWords) -> Vec<Entry<TransformChoice>> {
         // pc: crates/ui-egui/src/canvas/canvas_tool_menu.rs:75 (`TRANSFORM_MENU`).
         if self.placement_menu {
