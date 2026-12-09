@@ -35,7 +35,7 @@ fn assemble(objects: &[String]) -> Vec<u8> {
 }
 
 fn picture(bytes: &[u8]) -> craft_metafile::Picture {
-    let emf = Pictures::open(bytes, Limits::default()).unwrap().page(0, "test", "page").unwrap();
+    let emf = Pictures::open(bytes, Limits::default()).unwrap().page(0, &InterpreterSettings::default(), "test", "page").unwrap();
     assert!((emf.size.0 - 200.0).abs() < 0.5 && (emf.size.1 - 100.0).abs() < 0.5, "{:?}", emf.size);
     craft_metafile::parse(&emf.bytes).unwrap()
 }
@@ -43,6 +43,10 @@ fn picture(bytes: &[u8]) -> craft_metafile::Picture {
 /// The `[x0, y0, x1, y1]` bounds of a path item's points.
 fn bounds(item: &craft_metafile::Item) -> Option<[f32; 4]> {
     let craft_metafile::Item::Path { segs, .. } = item else { return None };
+    Some(seg_bounds(segs))
+}
+
+fn seg_bounds(segs: &[craft_metafile::Seg]) -> [f32; 4] {
     let points: Vec<(f32, f32)> = segs
         .iter()
         .flat_map(|s| match s {
@@ -54,7 +58,7 @@ fn bounds(item: &craft_metafile::Item) -> Option<[f32; 4]> {
     let (xs, ys): (Vec<f32>, Vec<f32>) = points.into_iter().unzip();
     let min = |v: &[f32]| v.iter().copied().fold(f32::INFINITY, f32::min);
     let max = |v: &[f32]| v.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    Some([min(&xs), min(&ys), max(&xs), max(&ys)])
+    [min(&xs), min(&ys), max(&xs), max(&ys)]
 }
 
 #[test]
@@ -81,24 +85,33 @@ fn pages_gdi_cannot_draw_are_handed_back_for_raster_printing() {
     let translucent = "<< /ExtGState << /G1 << /ca 0.5 >> >> >>";
     let multiply = "<< /ExtGState << /G1 << /BM /Multiply >> >> >>";
     for (resources, content) in [(translucent, "/G1 gs 1 0 0 rg 10 10 50 50 re f"), (multiply, "/G1 gs 1 0 0 rg 10 10 50 50 re f")] {
-        let result = Pictures::open(&pdf(content, resources), Limits::default()).and_then(|p| p.page(0, "test", "page"));
+        let result =
+            Pictures::open(&pdf(content, resources), Limits::default()).and_then(|p| p.page(0, &InterpreterSettings::default(), "test", "page"));
         assert!(matches!(result, Err(Error::NeedsRaster(_))), "{result:?}");
     }
     // The same drawing without the graphics state is drawn.
-    assert!(Pictures::open(&pdf("1 0 0 rg 10 10 50 50 re f", "<< >>"), Limits::default()).and_then(|p| p.page(0, "test", "page")).is_ok());
+    assert!(
+        Pictures::open(&pdf("1 0 0 rg 10 10 50 50 re f", "<< >>"), Limits::default())
+            .and_then(|p| p.page(0, &InterpreterSettings::default(), "test", "page"))
+            .is_ok()
+    );
 }
 
 #[test]
 fn clips_are_kept_and_limits_hold() {
     let content = "q 0 0 50 50 re W n 0 g 0 0 200 100 re f Q 0 g 150 50 10 10 re f";
     let items = picture(&pdf(content, "<< >>")).items;
-    let clipped = items.iter().filter(|i| matches!(i, craft_metafile::Item::Path { clips, .. } if !clips.is_empty())).count();
-    let free = items.iter().filter(|i| matches!(i, craft_metafile::Item::Path { clips, .. } if clips.is_empty())).count();
+    // Everything is inside the page's own clip.
+    let clipped = items.iter().filter(|i| matches!(i, craft_metafile::Item::Path { clips, .. } if clips.len() > 1)).count();
+    let free = items.iter().filter(|i| matches!(i, craft_metafile::Item::Path { clips, .. } if clips.len() == 1)).count();
     assert!(clipped >= 1 && free >= 1, "{items:?}");
     let tight = Limits { max_ops: 1, ..Limits::default() };
-    assert!(matches!(Pictures::open(&pdf(content, "<< >>"), tight).and_then(|p| p.page(0, "test", "page")), Err(Error::OutputLimit)));
     assert!(matches!(
-        Pictures::open(&pdf(content, "<< >>"), Limits::default()).and_then(|p| p.page(1, "test", "page")),
+        Pictures::open(&pdf(content, "<< >>"), tight).and_then(|p| p.page(0, &InterpreterSettings::default(), "test", "page")),
+        Err(Error::OutputLimit)
+    ));
+    assert!(matches!(
+        Pictures::open(&pdf(content, "<< >>"), Limits::default()).and_then(|p| p.page(1, &InterpreterSettings::default(), "test", "page")),
         Err(Error::PageIndex { .. })
     ));
 }
@@ -110,7 +123,7 @@ fn pictures_can_move_to_a_print_thread() {
 }
 
 fn drawn(content: &str) -> Result<PageEmf, Error> {
-    Pictures::open(&pdf(content, "<< >>"), Limits::default()).and_then(|p| p.page(0, "test", "page"))
+    Pictures::open(&pdf(content, "<< >>"), Limits::default()).and_then(|p| p.page(0, &InterpreterSettings::default(), "test", "page"))
 }
 
 #[test]
@@ -133,7 +146,7 @@ fn an_image_is_drawn_and_one_that_cannot_be_decoded_is_handed_back() {
 }
 
 fn drawn_with(content: &str, resources: &str, extra: &[String], limits: Limits) -> Result<PageEmf, Error> {
-    Pictures::open(&pdf_with(content, resources, extra), limits).and_then(|p| p.page(0, "test", "page"))
+    Pictures::open(&pdf_with(content, resources, extra), limits).and_then(|p| p.page(0, &InterpreterSettings::default(), "test", "page"))
 }
 
 #[test]
@@ -155,7 +168,7 @@ endstream"
             .to_string(),
     ];
     let bytes = assemble(&objects);
-    let result = Pictures::open(&bytes, Limits::default()).and_then(|p| p.page(0, "test", "page"));
+    let result = Pictures::open(&bytes, Limits::default()).and_then(|p| p.page(0, &InterpreterSettings::default(), "test", "page"));
     assert!(matches!(result, Err(Error::ContentTruncated)), "{result:?}");
     // The first stream alone is a picture.
     assert!(drawn("1 0 0 rg 10 10 20 20 re f").is_ok());
@@ -173,8 +186,8 @@ fn a_refusal_after_the_limit_is_passed_still_reports_the_limit() {
 fn clips_closed_at_the_end_of_the_page_count_against_the_op_limit() {
     // The stray `Q` undoes the page's own save, so the clip is still in force at the end.
     let content = "Q 0 0 50 50 re W n 0 g 0 0 10 10 re f";
-    assert!(drawn_with(content, "<< >>", &[], Limits { max_ops: 3, ..Limits::default() }).is_ok());
-    let result = drawn_with(content, "<< >>", &[], Limits { max_ops: 2, ..Limits::default() });
+    assert!(drawn_with(content, "<< >>", &[], Limits { max_ops: 5, ..Limits::default() }).is_ok());
+    let result = drawn_with(content, "<< >>", &[], Limits { max_ops: 4, ..Limits::default() });
     assert!(matches!(result, Err(Error::OutputLimit)), "{result:?}");
 }
 
@@ -246,4 +259,133 @@ fn clips_in_force_at_once_are_capped() {
     assert!(drawn_with(content, "<< >>", &[], Limits { max_clip_depth: 3, ..Limits::default() }).is_ok());
     let result = drawn_with(content, "<< >>", &[], Limits { max_clip_depth: 2, ..Limits::default() });
     assert!(matches!(result, Err(Error::OutputLimit)), "{result:?}");
+}
+
+fn multiplied_then_clipped() -> (&'static str, &'static str) {
+    ("/G1 gs 0 g 0 0 10 10 re f 0 0 50 50 re W n 0 0 40 40 re W n", "<< /ExtGState << /G1 << /BM /Multiply >> >> >>")
+}
+
+#[test]
+fn clips_after_a_refusal_do_not_turn_it_into_the_limit() {
+    let (content, resources) = multiplied_then_clipped();
+    let result = drawn_with(content, resources, &[], Limits { max_clip_depth: 1, ..Limits::default() });
+    assert!(matches!(result, Err(Error::NeedsRaster(_))), "{result:?}");
+}
+
+#[test]
+fn overprint_is_handed_back() {
+    for key in ["op", "OP"] {
+        let resources = format!("<< /ExtGState << /G1 << /{key} true >> >> >>");
+        let result = drawn_with("/G1 gs 0 1 0 0 k 10 10 50 50 re f", &resources, &[], Limits::default());
+        assert!(matches!(result, Err(Error::NeedsRaster("overprint"))), "{key}: {result:?}");
+    }
+}
+
+/// A page with `page` in its dictionary, drawing `content`.
+fn page_pdf(page: &str, content: &str) -> Vec<u8> {
+    assemble(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        format!("<< /Type /Page /Parent 2 0 R {page} /Resources << >> /Contents 4 0 R >>"),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len() + 1),
+    ])
+}
+
+/// The bounds of the clips on each path of the picture of `page_pdf`'s page.
+fn clip_bounds(page: &str, content: &str) -> Vec<Vec<[f32; 4]>> {
+    let emf =
+        Pictures::open(&page_pdf(page, content), Limits::default()).and_then(|p| p.page(0, &InterpreterSettings::default(), "test", "page")).unwrap();
+    let items = craft_metafile::parse(&emf.bytes).unwrap().items;
+    let of = |c: &Arc<craft_metafile::ClipPath>| seg_bounds(&c.segs).map(f32::round);
+    items
+        .iter()
+        .filter_map(|i| match i {
+            craft_metafile::Item::Path { clips, .. } => Some(clips.iter().map(of).collect()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_picture_is_clipped_to_the_crop_box() {
+    let bleed = "0 g 0 0 612 792 re f";
+    assert_eq!(clip_bounds("/MediaBox [0 0 612 792] /CropBox [36 36 576 756]", bleed), [[[0.0, 0.0, 540.0, 720.0]]]);
+    assert_eq!(clip_bounds("/MediaBox [0 0 612 792] /CropBox [36 36 576 756] /Rotate 90", bleed), [[[0.0, 0.0, 720.0, 540.0]]]);
+}
+
+#[test]
+fn a_clip_is_dropped_only_when_it_covers_the_picture() {
+    // In the picture this clip is [0 0 100 180] of 100 x 200; as numbers it covers the crop box.
+    let page = "/MediaBox [100 0 300 100] /Rotate 90";
+    let hiding = "100 0 180 100 re W n 0 g 100 0 200 100 re f";
+    assert_eq!(clip_bounds(page, hiding), [[[0.0, 0.0, 100.0, 200.0], [0.0, 0.0, 100.0, 180.0]]]);
+    assert_eq!(clip_bounds(page, "100 0 200 100 re W n 0 g 100 0 200 100 re f"), [[[0.0, 0.0, 100.0, 200.0]]]);
+    // Offset boxes: user-space x 0 to 40 is the picture's 10 to 50.
+    let offset = "/MediaBox [-10 -10 30 30]";
+    assert_eq!(clip_bounds(offset, "0 0 40 40 re W n 0 g -10 -10 40 40 re f"), [[[0.0, 0.0, 40.0, 40.0], [10.0, -10.0, 50.0, 30.0]]]);
+}
+
+#[test]
+fn a_text_clip_is_the_glyphs_outline_in_page_space() {
+    let font = "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
+    let items = picture(&pdf("BT /F1 24 Tf 7 Tr 10 20 Td (H) Tj ET 0 g 0 0 200 100 re f", font)).items;
+    let [craft_metafile::Item::Path { clips, .. }] = items.as_slice() else { panic!("{items:?}") };
+    assert_eq!(clips.len(), 2);
+    // The H stands on y = 20 from the page's bottom, so 80 down, and is about 17 pt tall.
+    for seg in &clips[1].segs {
+        if let craft_metafile::Seg::Move(x, y) | craft_metafile::Seg::Line(x, y) = seg {
+            assert!((10.0..30.0).contains(x) && (60.0..81.0).contains(y), "{seg:?}");
+        }
+    }
+}
+
+fn drawn_as(bytes: &[u8], settings: &InterpreterSettings) -> Result<PageEmf, Error> {
+    Pictures::open(bytes, Limits::default()).and_then(|p| p.page(0, settings, "test", "page"))
+}
+
+#[test]
+fn the_hosts_settings_decide_what_is_drawn() {
+    let bytes = assemble(&[
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << >> >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Properties << /L 5 0 R >> >> /Contents 4 0 R >>".to_string(),
+        "<< /Length 41 >>\nstream\n/OC /L BDC 0 g 10 10 50 50 re f EMC       \nendstream".to_string(),
+        "<< /Type /OCG /Name (Layer) >>".to_string(),
+    ]);
+    let items = |settings: &InterpreterSettings| craft_metafile::parse(&drawn_as(&bytes, settings).unwrap().bytes).unwrap().items.len();
+    assert_eq!(items(&InterpreterSettings::default()), 1);
+    let off = InterpreterSettings { ocg_overrides: Arc::new(vec![(5, 0, false)]), ..Default::default() };
+    assert_eq!(items(&off), 0);
+}
+
+#[test]
+fn the_hosts_warnings_and_cancellation_are_kept() {
+    let told = Arc::new(AtomicBool::new(false));
+    let sink = told.clone();
+    let settings = InterpreterSettings { warning_sink: Arc::new(move |_| sink.store(true, Ordering::Relaxed)), ..Default::default() };
+    let broken = pdf("q 50 0 0 50 10 10 cm BI /W 2 /H 1 /CS /G /BPC 8 /F /DCT ID notajpeg EI Q", "<< >>");
+    assert!(drawn_as(&broken, &settings).is_err());
+    assert!(told.load(Ordering::Relaxed));
+
+    let plain = pdf("0 g 0 0 10 10 re f", "<< >>");
+    let cancelled = |set| InterpreterSettings { cancelled: Some(Arc::new(AtomicBool::new(set))), ..Default::default() };
+    assert!(matches!(drawn_as(&plain, &cancelled(true)), Err(Error::Cancelled)));
+    assert!(drawn_as(&plain, &cancelled(false)).is_ok());
+}
+
+fn luma(width: u32, height: u32, data: Vec<u8>) -> LumaData {
+    LumaData { data, width, height, interpolate: false, scale_factors: (1.0, 1.0) }
+}
+
+#[test]
+fn a_stencil_whose_samples_do_not_fill_it_is_not_drawn() {
+    assert_eq!(stencil_rgba(&luma(2, 1, vec![0]), [1, 2, 3]), None);
+    assert_eq!(stencil_rgba(&luma(2, 1, vec![0, 255, 9]), [1, 2, 3]), Some(vec![1, 2, 3, 0, 1, 2, 3, 255]));
+}
+
+#[test]
+fn an_image_whose_alpha_does_not_fill_it_is_not_drawn_opaque() {
+    let image = hayro_interpret::ImageData::Luma(luma(2, 1, vec![7, 8]));
+    assert_eq!(rgba(&image, Some(&luma(2, 1, vec![0]))), None);
+    assert_eq!(rgba(&image, Some(&luma(2, 1, vec![0, 128]))), Some(vec![7, 7, 7, 0, 8, 8, 8, 128]));
 }

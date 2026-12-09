@@ -11,10 +11,10 @@
 use craft_metafile::write::{Dash, Image as Bitmap, Op, Pen};
 use hayro_interpret::font::Glyph;
 use hayro_interpret::{
-    BlendMode, ClipPath, Device, FillRule, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, LumaData, Paint, PathDrawMode, RectExt,
-    SoftMask, StrokeProps, TransformExt,
+    BlendMode, ClipPath, Device, FillRule, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, LumaData, Paint, PathDrawMode, SoftMask,
+    StrokeProps, TransformExt,
 };
-use kurbo::{Affine, BezPath, Rect};
+use kurbo::{Affine, BezPath, Rect, Shape};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -29,7 +29,8 @@ pub struct Limits {
     pub max_path_elements: usize,
     /// The most image pixels over all images.
     pub max_image_pixels: u64,
-    /// The most clips in force at once (each is a saved device context in the picture).
+    /// The most clips in force at once, the page's own edge aside (each is a saved device context in
+    /// the picture).
     pub max_clip_depth: usize,
 }
 
@@ -60,6 +61,9 @@ pub enum Error {
     /// content stream could not be decoded), so neither a picture nor pixels would be complete.
     #[error("the page's content was cut short by the interpreter")]
     ContentTruncated,
+    /// The settings' `cancelled` flag is set.
+    #[error("drawing the page was cancelled")]
+    Cancelled,
     #[error("the page has an empty or unusable size")]
     EmptyPage,
     /// The page uses something GDI cannot draw; draw it as pixels instead.
@@ -99,32 +103,45 @@ impl Pictures {
         self.len() == 0
     }
 
-    /// Page `index` as an EMF whose description names `app` and `title`.
-    pub fn page(&self, index: usize, app: &str, title: &str) -> Result<PageEmf, Error> {
+    /// Page `index` as an EMF whose description names `app` and `title`. `settings` decide what is
+    /// drawn (layers, annotations, fonts), as they do for a page drawn as pixels.
+    pub fn page(&self, index: usize, settings: &InterpreterSettings, app: &str, title: &str) -> Result<PageEmf, Error> {
+        let cancelled = || settings.cancelled.as_ref().is_some_and(|c| c.load(Ordering::Relaxed));
         let page = self.pdf.pages().get(index).ok_or(Error::PageIndex { index })?;
         let (width, height) = page.render_dimensions();
         let size = (f64::from(width), f64::from(height));
         if !(size.0.is_finite() && size.1.is_finite() && size.0 > 0.0 && size.1 > 0.0) {
             return Err(Error::EmptyPage);
         }
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
         let cache = InterpreterCache::new();
         let initial = page.initial_transform(true).to_kurbo();
-        let crop = page.intersected_crop_box().to_kurbo();
+        let area = Rect::new(0.0, 0.0, size.0, size.1);
         let truncated = Arc::new(AtomicBool::new(false));
         let flag = truncated.clone();
+        let host_sink = settings.warning_sink.clone();
         let settings = InterpreterSettings {
             warning_sink: Arc::new(move |warning| {
                 if matches!(warning, hayro_interpret::InterpreterWarning::ContentTruncated) {
                     flag.store(true, Ordering::Relaxed);
                 }
+                host_sink(warning);
             }),
-            ..InterpreterSettings::default()
+            ..settings.clone()
         };
-        let mut context = hayro_interpret::Context::new(initial, crop, &cache, self.pdf.xref(), settings);
+        let mut context = hayro_interpret::Context::new(initial, area, &cache, self.pdf.xref(), settings);
         let mut device = Emitter::new(self.limits);
+        // Nothing shows past the page's edge.
+        device.push(Op::Clip { path: area.to_path(0.1), even_odd: false });
         crate::read::interpret_page(page, &mut context, &mut device)?;
-        // Clips still in force at the end are closed within the same budget as the rest.
-        for _ in 0..device.clips {
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        // The page's clip and those still in force at the end are closed within the same budget as
+        // the rest.
+        for _ in 0..=device.clips {
             device.push(Op::Unclip);
         }
         // Once a limit is passed nothing more is recorded, so a refusal after it says nothing.
@@ -137,7 +154,7 @@ impl Pictures {
         if let Some(reason) = device.refused {
             return Err(Error::NeedsRaster(reason));
         }
-        let emf = craft_metafile::write::emf(&device.ops, Rect::new(0.0, 0.0, size.0, size.1), app, title).ok_or(Error::EmptyPage)?;
+        let emf = craft_metafile::write::emf(&device.ops, area, app, title).ok_or(Error::EmptyPage)?;
         Ok(PageEmf { bytes: emf, size })
     }
 }
@@ -271,8 +288,8 @@ impl Emitter {
                         if !fits(luma.width, luma.height) {
                             over = true;
                         } else if let Some(Ok([r, g, b, 255])) = paint_rgb {
-                            let rgba = luma.data.iter().flat_map(|&a| [r, g, b, a]).collect();
-                            decoded = Some((Bitmap { width: luma.width, height: luma.height, rgba }, luma.scale_factors));
+                            decoded = stencil_rgba(&luma, [r, g, b])
+                                .map(|rgba| (Bitmap { width: luma.width, height: luma.height, rgba }, luma.scale_factors));
                         }
                     },
                     None,
@@ -302,8 +319,14 @@ impl Emitter {
     }
 }
 
+/// Straight-alpha RGBA of a stencil painted `rgb`; `None` when its samples don't fill it.
+fn stencil_rgba(luma: &LumaData, [r, g, b]: [u8; 3]) -> Option<Vec<u8>> {
+    let count = (luma.width as usize).checked_mul(luma.height as usize)?;
+    Some(luma.data.get(..count)?.iter().flat_map(|&a| [r, g, b, a]).collect())
+}
+
 /// Straight-alpha RGBA of an image and its alpha (stretched to the image's size when it is
-/// coarser); `None` when the samples don't fill the image.
+/// coarser); `None` when the samples of either don't fill it.
 fn rgba(data: &hayro_interpret::ImageData, alpha: Option<&LumaData>) -> Option<Vec<u8>> {
     let (width, height) = (data.width() as usize, data.height() as usize);
     let count = width.checked_mul(height)?;
@@ -323,7 +346,7 @@ fn rgba(data: &hayro_interpret::ImageData, alpha: Option<&LumaData>) -> Option<V
     if let Some(alpha) = alpha {
         let (aw, ah) = (alpha.width as usize, alpha.height as usize);
         if aw == 0 || ah == 0 || alpha.data.len() < aw.checked_mul(ah)? {
-            return Some(out);
+            return None;
         }
         for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (x, y) = ((i % width) as u64, (i / width) as u64);
@@ -414,6 +437,9 @@ impl<'a> Device<'a> for Emitter {
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
+        if self.stopped() {
+            return;
+        }
         if self.clips >= self.limits.max_clip_depth {
             self.exceeded = true;
             return;
