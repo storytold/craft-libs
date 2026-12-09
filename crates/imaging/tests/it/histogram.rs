@@ -6,16 +6,10 @@ use std::cell::RefCell;
 use craft_imaging::ui::histogram::paint::{HistogramInks, PlotOrientation, outline_shapes, plot_shapes, rgb_heights, rgb_mesh, tone_heights};
 use craft_imaging::ui::histogram::{Blend, ChannelColor, Histogram, HistogramAxis, HistogramData, HistogramLook, HistogramScale, LevelRange};
 use craft_ui::contract::{Bind, Show as _};
-<<<<<<< HEAD
-use craft_ui::style::DataChannel;
-use craft_ui::testing::{Frames, pointer, trial};
-use egui::{Color32, Mesh, Pos2, Rect, Ui, Vec2, pos2};
-=======
 use craft_ui::runtime::env::Env;
-use craft_ui::style::StyleCx;
+use craft_ui::style::{DataChannel, StyleCx};
 use craft_ui::testing::{Fixture, Frames, pointer, trial};
 use egui::{Color32, Mesh, Pos2, Rect, Shape, Ui, Vec2, pos2};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 
 const PLOT: Vec2 = Vec2::new(256.0, 100.0);
 const TOLERANCE: f32 = 1e-5;

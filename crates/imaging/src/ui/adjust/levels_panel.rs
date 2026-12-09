@@ -222,13 +222,8 @@ impl<'a> LevelsPanel<'a> {
             let counts = histograms.get(channel);
             // Nothing to measure in an all-zero histogram: Auto would only move the inputs to 253 and 255.
             let measurable = counts.filter(|counts| Levels::has_samples(counts));
-<<<<<<< HEAD
             let color = channels.as_slice().get(channel).map_or(ChannelColor::Channel(DataChannel::Luma), |c| c.color());
-            let data = counts.map(|counts| HistogramData::tone(counts, color));
-=======
-            let color = channels.as_slice().get(channel).map_or(ChannelColor::Neutral, |c| c.color());
             let data = counts.map(|counts| HistogramData::tone(counts, color).scale(HistogramScale::ClipSpikes));
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             let name = channels.as_slice().get(channel).map(|c| c.label(&words)).unwrap_or(craft_ui::runtime::env::Label::Empty);
 
             let mut picked = channel;

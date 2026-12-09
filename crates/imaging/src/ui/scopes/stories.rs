@@ -17,12 +17,8 @@ use craft_behavior::Mixed;
 use craft_theme::variant::Tone;
 use craft_ui::contract::{Bind, Show as _, Validity};
 use craft_ui::primitives::Revision;
-<<<<<<< HEAD
-use craft_ui::runtime::env::{Label, Message};
-use craft_ui::style::DataChannel;
-=======
 use craft_ui::runtime::env::{Label, Message, with_env};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use craft_ui::style::DataChannel;
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use egui::{Ui, vec2};
 

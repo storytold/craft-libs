@@ -1,11 +1,7 @@
 //! Stories of the histogram: one per state the plot shows.
 
 use super::plot::PLOT;
-<<<<<<< HEAD
-use super::{ChannelColor, Histogram, HistogramData, HistogramScale, LevelRange, QuarterGuides, StaleMark};
-=======
-use super::{ChannelColor, Histogram, HistogramAxis, HistogramData, HistogramScale, LevelRange, StaleMark};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use super::{ChannelColor, Histogram, HistogramAxis, HistogramData, HistogramScale, LevelRange, QuarterGuides, StaleMark};
 use craft_behavior::Mixed;
 use craft_ui::contract::{Bind, Show as _, Validity};
 use craft_ui::runtime::env::Message;
