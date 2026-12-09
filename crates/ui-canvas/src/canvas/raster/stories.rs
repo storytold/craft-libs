@@ -106,6 +106,33 @@ fn document(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     on_canvas_view(ui, view, None, |ui, at, _| gradient(ui, at, checker))
 }
 
+/// A document preview with a scoped overlay, whose label follows the enclosing surface's ink in every theme.
+#[story(RasterDisplay<'static>, covers = [], drive = Drive::Never)]
+fn scoped_overlay(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    use crate::canvas::canvas_space;
+    use crate::contract::ShowContainer as _;
+    use crate::layout_components::Stack;
+    use crate::primitives::TextRun;
+    use crate::style::SurfaceKind;
+
+    on_canvas_view(
+        ui,
+        |room, ppp| story_view(room, ppp, CENTER, 100.0),
+        None,
+        |ui, at, _| {
+            let output = gradient(ui, at, Some(Checker::new()));
+            Stack::new().surface(SurfaceKind::Brand).show_at(ui, at, |ui, body| {
+                if let Some(space) = canvas_space(&body.env) {
+                    space.paint_overlay(ui, |draw, _| {
+                        draw.text(at, &TextRun::new("Preview"));
+                    });
+                }
+            });
+            output
+        },
+    )
+}
+
 #[story(RasterDisplay<'static>, covers = [Default], drive = Drive::Never)]
 fn magnified(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let view = view_values(data, MAGNIFIED * 100.0, 0.0);
@@ -141,6 +168,22 @@ fn painted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     })
 }
 
+/// A monitor's picture before its first frame is decoded: the host is asked at the laid-out size and has no frame yet,
+/// so the checkerboard and the edge show alone.
+#[story(RasterDisplay<'static>, covers = [Default], drive = Drive::Never)]
+fn provided(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let view = view_values(data, 100.0, 0.0);
+    let checker = checker_of(data);
+    on_canvas_view(ui, view, None, |ui, at, _| {
+        let display = RasterDisplay::provided("Picture", DOCUMENT, |_| None).outlined();
+        match checker {
+            Some(checker) => display.checkerboard(checker),
+            None => display,
+        }
+        .show_at(ui, at)
+    })
+}
+
 /// Copies of the gradient around it, as Pattern Preview shows a seamless tile: zoomed out, the canvas fills with
 /// copies a whole document apart, the edge on the document alone.
 #[story(RasterDisplay<'static>, covers = [Default], drive = Drive::Never)]
@@ -150,6 +193,34 @@ fn tiled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     on_canvas_view(ui, view, None, |ui, at, _| {
         let source = StoryPicture::new(DOCUMENT.width, DOCUMENT.height, gradient_pixel);
         let display = RasterDisplay::new("Picture", &source).outlined().extent(Extent::Tiled);
+        match checker {
+            Some(checker) => display.checkerboard(checker),
+            None => display,
+        }
+        .show_at(ui, at)
+    })
+}
+
+/// The side of the small tile the uncapped story repeats, in pixels: at 100 percent a canvas holds far more than 31
+/// copies of it along each axis.
+const SMALL_TILE: u32 = 12;
+
+/// A small seamless tile: a dark diagonal on a light ground, so every copy shows where it starts.
+fn small_tile_pixel(p: Point) -> Color32 {
+    if (p.x - p.y).abs() < 2.0 { Color32::from_rgb(40, 60, 120) } else { Color32::from_rgb(200, 210, 230) }
+}
+
+/// A small tile repeated over the whole view by texture wrap, as a 2D view tiles its texture: far more copies along
+/// each axis than the capped run's 31, and every visible cell shows the tile.
+#[story(RasterDisplay<'static>, covers = [Default], drive = Drive::Never)]
+fn tiled_uncapped(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let zoom = *data.ranged("zoom", 100.0, 10.0..=800.0);
+    let center = Point::new(f64::from(SMALL_TILE) / 2.0, f64::from(SMALL_TILE) / 2.0);
+    let view = move |room, ppp| story_view(room, ppp, center, zoom);
+    let checker = checker_of(data);
+    on_canvas_view(ui, view, None, |ui, at, _| {
+        let source = StoryPicture::new(SMALL_TILE, SMALL_TILE, small_tile_pixel);
+        let display = RasterDisplay::new("Picture", &source).outlined().extent(Extent::Tiled).uncapped(true);
         match checker {
             Some(checker) => display.checkerboard(checker),
             None => display,

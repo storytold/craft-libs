@@ -405,7 +405,8 @@ impl Component for BlurPinsOverlay<'_> {
                         .priority(mark.priority)
                         .cursor(cursor)
                         .drag_cursor(cursor)
-                        .focusable();
+                        .focusable()
+                        .deletes();
                     if selected == Some(pin) {
                         part.selected();
                     }
