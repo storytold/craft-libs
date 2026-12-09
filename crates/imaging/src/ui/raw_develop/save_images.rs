@@ -49,7 +49,7 @@ craft_ui::words! {
         /// The preset entry that saves the options as a new preset.
         preset_save_as: "rawDevelopSave.presetSaveAs" = "Save Custom Preset As…";
         /// Why Save Custom Preset As is disabled.
-        preset_save_as_note: "rawDevelopSave.presetSaveAsNote" = "Saving your own presets is not in PhotoCraft yet";
+        preset_save_as_note: "rawDevelopSave.presetSaveAsNote" = "Saving your own presets is not available yet";
         /// The built-in DNG preset and its menu row.
         save_as_dng: "rawDevelopSave.saveAsDng" = "Save as DNG";
         /// The built-in JPEG preset and its menu row.
@@ -99,7 +99,7 @@ craft_ui::words! {
         /// The Format section and list.
         format: "rawDevelopSave.format" = "Format";
         /// Why a format is disabled.
-        format_missing: "rawDevelopSave.formatMissing" = "PhotoCraft can't write this format yet";
+        format_missing: "rawDevelopSave.formatMissing" = "No writer for this format yet";
         /// Digital Negative.
         format_dng: "rawDevelopSave.formatDng" = "Digital Negative";
         /// JPEG.
@@ -121,17 +121,17 @@ craft_ui::words! {
         /// Metadata: the copyright only.
         metadata_copyright: "rawDevelopSave.metadataCopyright" = "Copyright Only";
         /// Metadata: copyright and contact.
-        metadata_contact: "rawDevelopSave.metadataContact" = "Copyright & Contact Info Only";
+        metadata_contact: "rawDevelopSave.metadataContact" = "Copyright and Contact Only";
         /// Metadata: all but the develop settings.
-        metadata_no_develop: "rawDevelopSave.metadataNoDevelop" = "All Except Camera Raw Info";
+        metadata_no_develop: "rawDevelopSave.metadataNoDevelop" = "All Except Develop Settings";
         /// Metadata: all but camera data and develop settings.
-        metadata_no_camera: "rawDevelopSave.metadataNoCamera" = "All Except Camera & Camera Raw Info";
+        metadata_no_camera: "rawDevelopSave.metadataNoCamera" = "All Except Camera Data and Develop Settings";
         /// Metadata: everything.
         metadata_all: "rawDevelopSave.metadataAll" = "All";
         /// Remove Location Info.
         remove_location: "rawDevelopSave.removeLocation" = "Remove Location Info";
         /// Why the metadata choices are disabled.
-        metadata_note: "rawDevelopSave.metadataNote" = "Choosing which metadata to keep is not in PhotoCraft yet";
+        metadata_note: "rawDevelopSave.metadataNote" = "Choosing which metadata to keep is not available yet";
         /// The JPEG Quality field.
         quality: "rawDevelopSave.quality" = "Quality";
         /// The quality band list.
@@ -154,8 +154,8 @@ craft_ui::words! {
         space: "rawDevelopSave.space" = "Space";
         /// sRGB.
         space_srgb: "rawDevelopSave.spaceSrgb" = "sRGB IEC61966-2.1";
-        /// Adobe RGB.
-        space_adobe: "rawDevelopSave.spaceAdobe" = "Adobe RGB (1998)";
+        /// Adobe RGB (1998) compatible.
+        space_adobe: "rawDevelopSave.spaceAdobe" = "Adobe RGB (1998) compatible";
         /// ProPhoto RGB.
         space_prophoto: "rawDevelopSave.spaceProphoto" = "ProPhoto RGB";
         /// Display P3.
@@ -430,7 +430,7 @@ pub(super) fn show_window(
 
 /// The Preset list; whether a preset was picked this pass.
 fn preset_row(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, words: &SaveImagesWords) -> bool {
-    /// The list's entries: the presets, then the action that saves a preset, which is not in PhotoCraft yet.
+    /// The list's entries: the presets, then the action that saves a preset, which is not available yet.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     enum Pick {
         Preset(SavePreset),

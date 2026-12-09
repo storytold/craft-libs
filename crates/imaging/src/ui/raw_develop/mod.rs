@@ -1732,7 +1732,7 @@ impl RawDevelopWorkspace {
                 }
                 let next: SaveImagesOptions = serde_json::from_value(merged).map_err(|e| format!("{field}: {e}"))?;
                 if !self.save_formats.contains(&next.format) {
-                    return Err(format!("{field}: PhotoCraft can't write {} files yet", next.format.id()));
+                    return Err(format!("{field}: there is no writer for {} files yet", next.format.id()));
                 }
                 let picked = changes.contains_key("preset");
                 window.draft = if picked { next.clone().with_preset(next.preset) } else { SaveImagesOptions { preset: SavePreset::Custom, ..next } };
@@ -1782,7 +1782,7 @@ impl RawDevelopWorkspace {
                     return Err(if self.save_progress.is_some() {
                         format!("{field}: a save is still running")
                     } else {
-                        format!("{field}: PhotoCraft can't write this format yet")
+                        format!("{field}: there is no writer for this format yet")
                     });
                 }
                 self.run_save(ctx, command);

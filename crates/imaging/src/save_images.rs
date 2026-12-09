@@ -146,7 +146,7 @@ pub enum SaveSpace {
     /// sRGB.
     #[default]
     Srgb,
-    /// Adobe RGB (1998).
+    /// Adobe RGB (1998) compatible.
     AdobeRgb,
     /// ProPhoto RGB.
     ProPhoto,
