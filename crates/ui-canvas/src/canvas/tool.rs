@@ -848,12 +848,23 @@ impl ToolClaims {
 pub struct ToolRegion {
     /// The corners in order, in document units.
     pub points: Vec<Point>,
+    /// A recorded primary-button qualifier. Hover follows held modifiers; presses use button-down modifiers.
+    pub primary_modifiers: Option<Mods>,
 }
 
 impl ToolRegion {
+    /// Qualifies this predeclared region for primary presses with exactly `mods`. Its geometry is recorded
+    /// before a press arrives; a same-batch modifier release cannot give that press to a canvas control.
+    /// Hover uses held modifiers. Other buttons and nonmatching presses keep the ordinary controls.
+    #[must_use]
+    pub fn primary_modifiers(mut self, mods: Mods) -> Self {
+        self.primary_modifiers = Some(mods);
+        self
+    }
+
     /// The polygon with the corners `points`, in document units.
     pub fn polygon(points: Vec<Point>) -> Self {
-        ToolRegion { points }
+        ToolRegion { points, primary_modifiers: None }
     }
 }
 
@@ -900,7 +911,8 @@ pub trait CanvasTool {
     /// reach). The app asks it before it shows the canvas and hands the result to
     /// [`Canvas::tool_regions`](super::Canvas::tool_regions); a press there is the canvas's background press. A tool
     /// that runs a gesture from a press in a region keeps claiming that region until the release: a region that is
-    /// gone in the next pass takes the press with it. Default: none.
+    /// gone in the next pass takes the press with it. For a modifier-dependent override, predeclare the geometry
+    /// with [`ToolRegion::primary_modifiers`] instead of adding it only after a modifier event arrives. Default: none.
     fn regions(&self) -> Vec<ToolRegion> {
         Vec::new()
     }

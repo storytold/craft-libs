@@ -2,6 +2,7 @@
 
 use crate::part::PartRef;
 use crate::sense::Sense;
+use craft_keymap::Mods;
 use emath::{Pos2, Rect, Vec2};
 use std::cmp::Ordering;
 
@@ -314,6 +315,10 @@ pub struct Shape<O> {
     pub stacking: u32,
     /// Whether a passed drag targets the arena root instead of the next shape.
     pub drag_to_root: bool,
+    /// An optional runtime hit qualification: only a primary press with exactly these button-down modifiers.
+    /// The pointer runtime filters the recorded shape before geometric resolution; hover uses held modifiers.
+    /// None preserves ordinary routing, and nonmatching presses pass through.
+    pub primary_modifiers: Option<Mods>,
 }
 
 impl<O: Clone> Shape<O> {
@@ -335,7 +340,19 @@ impl<O: Clone> Shape<O> {
 impl<O> Shape<O> {
     /// A shape of `owner` at stack `position`.
     pub const fn new(shape: HitShape, sense: Sense, owner: O, part: Option<PartRef>, priority: HitPriority, position: u32) -> Self {
-        Shape { shape, sense, owner, part, priority, position, local: false, min_across: 0.0, stacking: 0, drag_to_root: false }
+        Shape {
+            shape,
+            sense,
+            owner,
+            part,
+            priority,
+            position,
+            local: false,
+            min_across: 0.0,
+            stacking: 0,
+            drag_to_root: false,
+            primary_modifiers: None,
+        }
     }
 
     /// The hit area is at least `across` points wide and high.

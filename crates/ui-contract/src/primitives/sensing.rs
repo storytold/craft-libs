@@ -150,6 +150,7 @@ pub(crate) struct PartDecl {
     /// The named stacking order among parts of one priority (default 0).
     pub stacking: u32,
     pub drag_to_root: bool,
+    pub primary_modifiers: Option<Mods>,
 }
 
 impl PartDecl {
@@ -170,6 +171,7 @@ impl PartDecl {
             exact: false,
             stacking: 0,
             drag_to_root: false,
+            primary_modifiers: None,
         }
     }
 
@@ -407,6 +409,7 @@ fn own_part_shape(part: &PartDecl, root: Id, position: u32, target: f32) -> Shap
         .stacking(part.stacking)
         .min_across(part.min_across(target));
     shape.drag_to_root = part.drag_to_root;
+    shape.primary_modifiers = part.primary_modifiers;
     shape
 }
 
@@ -437,6 +440,7 @@ fn member_part_shape(member: &MemberDecl, part: &PartDecl, position: u32, target
         .local(member.local)
         .min_across(part.min_across(target));
     shape.drag_to_root = part.drag_to_root;
+    shape.primary_modifiers = part.primary_modifiers;
     shape
 }
 

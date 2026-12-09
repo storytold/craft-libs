@@ -1191,3 +1191,82 @@ fn a_move_that_changes_the_nearest_part_needs_a_pass() {
     assert!(!needs(Pos2::new(60.0, 50.0), Pos2::new(65.0, 50.0)), "both points nearer the left part's centre");
     assert!(needs(Pos2::new(60.0, 50.0), Pos2::new(80.0, 50.0)), "the right part's centre is nearer at the end");
 }
+
+#[trial]
+fn a_passed_drag_keeps_the_qualified_targets_original_primary_modifiers() {
+    let page = rect(100.0, 100.0, 400.0, 300.0);
+    let link_rect = rect(150.0, 150.0, 60.0, 20.0);
+    let surface = ProbePart::new(SURFACE, page, Sense::DRAG).level(HitLevel::Background, 0).primary_modifiers(craft_keymap::Mods::ALT);
+    let link = ProbePart::new(LINK, link_rect, Sense::CLICK | Sense::PASSES_DRAG).level(HitLevel::Edge, 0);
+    let (mut show, log) = scene(vec![ProbeRoot::new("qualified page", page, Sense::empty()).part(surface).part(link)]);
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let at = link_rect.center();
+    let down = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::ALT };
+    frames.frame(vec![egui::Event::ModifiersChanged(egui::Modifiers::ALT), pointer::moved(at), down], &mut show);
+    frames.frame(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE), pointer::moved(at + Vec2::new(40.0, 30.0))], &mut show);
+    frames.frame(vec![pointer::release(at + Vec2::new(40.0, 30.0))], &mut show);
+    frames.idle(2, &mut show);
+    let phases = log.borrow().root_phases(0, Some(SURFACE));
+    assert_eq!(drags(&phases), 1, "the initial Alt still qualifies the target when a drag passes after Alt is up: {phases:?}");
+    assert!(matches!(phases.last(), Some(PressPhase::Release { .. })));
+}
+
+#[trial]
+fn a_primary_modifier_qualified_part_leaves_secondary_clicks_to_the_context_part() {
+    let page = rect(100.0, 100.0, 400.0, 300.0);
+    let area = rect(150.0, 150.0, 60.0, 40.0);
+    for mods in [egui::Modifiers::NONE, egui::Modifiers::ALT] {
+        let surface = ProbePart::new(SURFACE, page, Sense::CONTEXT_CLICK).level(HitLevel::Background, 0);
+        let top = ProbePart::new(CORNER, area, Sense::CLICK | Sense::DRAG).level(HitLevel::Handle, 0).primary_modifiers(craft_keymap::Mods::ALT);
+        let (mut show, log) = scene(vec![ProbeRoot::new("qualified context", page, Sense::empty()).part(surface).part(top)]);
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show);
+        let at = area.center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: mods };
+        frames.frame(vec![egui::Event::ModifiersChanged(mods), pointer::moved(at), button(true), button(false)], &mut show);
+        frames.idle(2, &mut show);
+        let log = log.borrow();
+        assert!(
+            log.root_phases(0, Some(SURFACE))
+                .iter()
+                .any(|phase| matches!(phase, PressPhase::Release { start, click: true, .. } if start.button == PointerButton::Secondary))
+        );
+        assert!(log.root_phases(0, Some(CORNER)).is_empty(), "a primary qualifier never takes another button");
+    }
+}
+
+#[trial]
+fn a_qualified_press_focus_uses_its_down_modifiers_but_later_predictions_use_held_modifiers() {
+    use craft_behavior::focus::PressFocus;
+    let area = rect(100.0, 100.0, 250.0, 180.0);
+    let bottom = ProbePart::new(SURFACE, area, Sense::CLICK | Sense::KEEP_FOCUS).level(HitLevel::Background, 0);
+    let top = ProbePart::new(CORNER, area, Sense::CLICK | Sense::TAKE_FOCUS).level(HitLevel::Handle, 0).primary_modifiers(craft_keymap::Mods::ALT);
+    let (mut body, _) = scene(vec![ProbeRoot::new("qualified focus", area, Sense::empty()).part(bottom).part(top)]);
+    let at = area.center();
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&observed);
+    let mut show = move |ui: &mut Ui| {
+        body(ui);
+        if craft_ui::runtime::pointer::frame(ui.ctx()).press.is_some_and(|press| press.button == PointerButton::Primary) {
+            seen.borrow_mut().push(craft_ui::testing::sensing::press_focus(ui.ctx(), at));
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    frames.frame(vec![pointer::moved(at)], &mut show);
+    assert_eq!(craft_ui::testing::sensing::press_focus(&frames.ctx, at), Some(PressFocus::Keep));
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::ALT };
+    frames.frame(
+        vec![egui::Event::ModifiersChanged(egui::Modifiers::ALT), button(true), button(false), egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+        &mut show,
+    );
+    frames.idle(3, &mut show);
+    assert!(!observed.borrow().is_empty(), "the actual down was observed");
+    assert!(observed.borrow().iter().all(|focus| *focus == Some(PressFocus::Take)));
+    assert_eq!(
+        craft_ui::testing::sensing::press_focus(&frames.ctx, at),
+        Some(PressFocus::Keep),
+        "the old Alt press cannot affect a later plain hover query"
+    );
+}
