@@ -280,13 +280,39 @@ fn token_conflict() -> AutomationError {
 /// The most a token file read takes: a token, its newline and room for stray whitespace.
 const TOKEN_FILE_MAX_BYTES: u64 = 4096;
 
+/// A token failure retains its I/O kind internally; the public error text/API stays unchanged.
+#[derive(Debug)]
+pub(crate) struct TokenFileError {
+    pub(crate) error: AutomationError,
+    pub(crate) kind: Option<std::io::ErrorKind>,
+}
+
+impl From<AutomationError> for TokenFileError {
+    fn from(error: AutomationError) -> Self {
+        Self { error, kind: None }
+    }
+}
+
+impl TokenFileError {
+    fn io(error: std::io::Error, text: String) -> Self {
+        Self { error: AutomationError::Io(text), kind: Some(error.kind()) }
+    }
+}
+
 /// Validates what was opened, not just the name: the file must be a regular file of at most
 /// 4096 bytes that no other local principal can read, so a group- or world-readable token is
 /// refused rather than trusted. Anything but a regular file is refused before it is opened (a FIFO
 /// would block the open).
 pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
-    let io = |e: std::io::Error| AutomationError::Io(format!("{}: {e}", path.display()));
-    let not_regular = || AutomationError::Io(format!("{}: control token file is not a regular file", path.display()));
+    read_token_file_classified(path).map_err(|TokenFileError { error, kind: _kind }| error)
+}
+
+fn read_token_file_classified(path: &Path) -> Result<String, TokenFileError> {
+    let io = |e: std::io::Error| {
+        let text = format!("{}: {e}", path.display());
+        TokenFileError::io(e, text)
+    };
+    let not_regular = || AutomationError::Io(format!("{}: control token file is not a regular file", path.display())).into();
     if !std::fs::metadata(path).map_err(io)?.is_file() {
         return Err(not_regular());
     }
@@ -296,7 +322,7 @@ pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
         return Err(not_regular());
     }
     if meta.len() > TOKEN_FILE_MAX_BYTES {
-        return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())));
+        return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())).into());
     }
     #[cfg(unix)]
     {
@@ -306,7 +332,8 @@ pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
                 "{}: control token file is readable by group or others (mode {:o}); restrict it to its owner (e.g. chmod 600)",
                 path.display(),
                 meta.mode() & 0o777
-            )));
+            ))
+            .into());
         }
     }
     // A Windows file inherits its folder's access list, so the owner and the access list are read with the contents
@@ -322,7 +349,8 @@ pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
             return Err(AutomationError::Io(format!(
                 "{}: control token file can be reached by others: {problem}; restrict it to its owner",
                 path.display()
-            )));
+            ))
+            .into());
         }
         String::from_utf8(bytes).map_err(|e| AutomationError::Io(format!("{}: {e}", path.display())))?
     };
@@ -332,7 +360,7 @@ pub(crate) fn read_token_file(path: &Path) -> Result<String, AutomationError> {
         // The file can grow after the size check; the read stops one byte past the limit.
         let token = std::io::read_to_string((&file).take(TOKEN_FILE_MAX_BYTES + 1)).map_err(io)?;
         if token.len() as u64 > TOKEN_FILE_MAX_BYTES {
-            return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())));
+            return Err(AutomationError::Io(format!("{}: control token file is larger than {TOKEN_FILE_MAX_BYTES} bytes", path.display())).into());
         }
         token
     };
@@ -400,8 +428,22 @@ fn server_token_with(
     token_file: Option<&Path>,
     create: impl FnOnce(&Path, &str) -> std::io::Result<()>,
 ) -> Result<String, AutomationError> {
+    server_token_classified_with(supplied, token_file, create).map_err(|TokenFileError { error, kind: _kind }| error)
+}
+
+/// The server token with its original I/O failure kind, for the link's retry policy.
+#[cfg(all(feature = "ui", feature = "agents"))]
+pub(crate) fn server_token_classified(token_file: &Path) -> Result<String, TokenFileError> {
+    server_token_classified_with(None, Some(token_file), create_token_file)
+}
+
+fn server_token_classified_with(
+    supplied: Option<&str>,
+    token_file: Option<&Path>,
+    create: impl FnOnce(&Path, &str) -> std::io::Result<()>,
+) -> Result<String, TokenFileError> {
     if supplied.is_some() && token_file.is_some() {
-        return Err(token_conflict());
+        return Err(token_conflict().into());
     }
     if let Some(token) = supplied {
         validate_token(token)?;
@@ -411,13 +453,16 @@ fn server_token_with(
     let Some(path) = token_file else {
         return Ok(token);
     };
-    match read_token_file(path) {
+    match read_token_file_classified(path) {
         Ok(existing) => Ok(existing.to_ascii_lowercase()),
-        Err(AutomationError::Io(_)) if !path.exists() => match create(path, &token) {
+        Err(TokenFileError { error: AutomationError::Io(_), .. }) if !path.exists() => match create(path, &token) {
             Ok(()) => Ok(token),
             // Another process won the create-new race. A file left by a create that ran out of time is this one's.
-            Err(e) if e.kind() != std::io::ErrorKind::TimedOut && path.exists() => read_token_file(path).map(|v| v.to_ascii_lowercase()),
-            Err(e) => Err(AutomationError::Io(e.to_string())),
+            Err(e) if e.kind() != std::io::ErrorKind::TimedOut && path.exists() => read_token_file_classified(path).map(|v| v.to_ascii_lowercase()),
+            Err(e) => {
+                let text = e.to_string();
+                Err(TokenFileError::io(e, text))
+            }
         },
         Err(e) => Err(e),
     }

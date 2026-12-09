@@ -19,11 +19,9 @@ const CONVERT_TIP: Vec2 = Vec2::new(ICON_BOX / 2.0, 5.5);
 /// - The open pen draft ([`draft`](Self::draft)), when the host passes it, is drawn and keeps its keys (Enter,
 ///   Escape, and Delete unless the draft is [`PenDraft::Foreign`](super::PenDraft::Foreign)) as [`PathMode`](super::PathMode)
 ///   describes; it takes no press.
-/// - Cursor off the overlay's parts: the crosshair under the canvas's precise cursor
-///   ([`CanvasSpace::precise`](craft_ui::canvas::CanvasSpace::precise)); with ⌘ Direct Selection's arrow; else Add
-///   Anchor the arrow (a click there adds nothing; with ⌥ the arrow with "+"), Delete Anchor the pen
-///   with "-" (with ⌥, Add Anchor, the pen with "+"), Convert Point its icon, Direct Selection the arrow. Over a part
-///   the overlay sets its own cursor.
+/// - Cursor off the overlay parts: the crosshair with precise cursors, Direct Selection's arrow under the command
+///   modifier, Add Anchor's arrow (with "+" under Alt), Delete Anchor's white arrow until an editable path overlay
+///   supplies its cursor, Convert Point's icon, or Direct Selection's arrow. The overlay sets the cursor over its parts.
 #[derive(Debug)]
 pub struct AnchorTool<'a> {
     tool: PathTool,
@@ -45,16 +43,13 @@ impl<'a> AnchorTool<'a> {
     }
 }
 
-/// The cursor of `tool` off the overlay's parts with `mods` held; `precise` is the canvas's precise cursor.
-pub(super) fn cursor_of(tool: PathTool, mods: Mods, precise: bool) -> PaintedCursor {
-    // The pen's tip where an icon set names none; each set's own drawing names where its nib is.
-    let pen = |badge| PaintedCursor::tool(ToolIcon::Pen.icon(), Vec2::Y * ICON_BOX, Some(badge));
+/// The cursor off the overlay parts. `targeted` says the overlay has editable paths.
+pub(super) fn cursor_of(tool: PathTool, mods: Mods, precise: bool, targeted: bool) -> PaintedCursor {
     match tool {
         _ if precise => PaintedCursor::Crosshair,
         _ if mods.cmd => PaintedCursor::arrow(false),
-        PathTool::AddAnchor if mods.alt => PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add),
-        PathTool::DeleteAnchor if mods.alt => pen(CursorBadge::Add),
-        PathTool::DeleteAnchor => pen(CursorBadge::Subtract),
+        PathTool::DeleteAnchor if !targeted => PaintedCursor::arrow(true),
+        PathTool::AddAnchor | PathTool::DeleteAnchor if mods.alt => PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add),
         PathTool::ConvertPoint => PaintedCursor::tool(ToolIcon::ConvertPoint.icon(), CONVERT_TIP, None),
         _ => PaintedCursor::arrow(false),
     }
@@ -97,7 +92,7 @@ impl CanvasTool for AnchorTool<'_> {
     }
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        Cursor::Painted(cursor_of(self.tool, cx.mods, cx.precise()))
+        Cursor::Painted(cursor_of(self.tool, cx.mods, cx.precise(), false))
     }
 
     fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
