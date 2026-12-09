@@ -2,7 +2,7 @@
 //! a tool's claimed chords then reach the tool. A press that dismisses an asking popover is not the tool's, nor a canvas
 //! control's.
 
-use craft_behavior::CancelReason;
+use craft_behavior::{CancelReason, PointerButton};
 use craft_behavior::kurbo::{Rect as DocRect, Size};
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_ui::buttons::Button;
@@ -53,13 +53,19 @@ impl CanvasTool for EnterClaimer {
     }
 }
 
-/// A tool that counts the presses it is offered and claims each.
+/// A tool that counts the presses it is offered and claims each. With `leaves_alt` it does not take a press made with
+/// Alt held, which the host then offers to the Alt stand-in.
 #[derive(Default)]
 struct PressCounter {
     presses: usize,
+    leaves_alt: bool,
 }
 
 impl CanvasTool for PressCounter {
+    fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        button == PointerButton::Primary && !(self.leaves_alt && mods.alt)
+    }
+
     fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
         self.presses += 1;
         ToolAction::Claimed
@@ -178,10 +184,13 @@ impl CanvasTool for Orbit {
 
 /// q189: a popover that closes on a press beside it (`Outside::Close`) stays open over a press navigation takes (the
 /// canvas's Alt stand-in orbit), as every popup stayed open on an Alt press; a plain press on the canvas still closes it.
+/// The selected tool leaves Alt presses to the stand-in, as a tool does under the app's Alt navigation: the host offers
+/// a press to the selected tool first, and one it takes is no navigation.
 #[trial]
 fn a_press_navigation_takes_leaves_a_closing_popover_open() {
     let open = Rc::new(Cell::new(false));
-    let (orbit, main) = (Rc::new(RefCell::new(Orbit::default())), Rc::new(RefCell::new(PressCounter::default())));
+    let selected = PressCounter { leaves_alt: true, ..PressCounter::default() };
+    let (orbit, main) = (Rc::new(RefCell::new(Orbit::default())), Rc::new(RefCell::new(selected)));
     let (shown, orbiting, selected) = (Rc::clone(&open), Rc::clone(&orbit), Rc::clone(&main));
     let mut fixture = Fixture::new(move |ui| {
         let opener = Button::new("Colour").show(ui);
