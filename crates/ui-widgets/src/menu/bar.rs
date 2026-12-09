@@ -6,8 +6,8 @@
 //! of the menu move to the previous and next one. Titles that do not fit go into a trailing "…" menu that holds them
 //! as submenus, or all of them into one "Menu". Under `MenuPlacement::ScreenTop` the bar shows nothing: the OS menu
 //! bar takes the same items. A bar that belongs to a view (`in_view`) is always drawn in its window, with the same
-//! hover switching, mnemonics and Tab stop; the app's F10, Alt and Alt+letter keys stay with the app menu, so the
-//! caller turns `keyboard` off on it.
+//! hover switching and Tab stop; the app's F10, Alt and Alt+letter keys stay with the app menu, so the caller turns `keyboard` off
+//! on it, and a bar with its keyboard off has no mnemonics, underlines or access keys.
 //!
 //! Keys follow spec 9.7: Alt and a letter open the menu with that mnemonic (also while another is open). F10 or a
 //! lone Alt closes an open menu; with none open it moves focus to the first title, and the next F10 or lone Alt, an
@@ -15,7 +15,10 @@
 //! On the focused bar a letter without Alt is a mnemonic too: it opens the title it marks, and one no title marks does
 //! nothing, so it runs no shortcut.
 //! Down and Enter open the focused title's menu; Space opens none. A `&` in a title's words row marks its mnemonic; without
-//! one the title takes the first letter no earlier title holds. The mnemonic is underlined while Alt is held.
+//! one the title takes the first letter no earlier title holds. The mnemonic is underlined while Alt is held or the bar
+//! has focus, on a bar that takes the keyboard only. On a bar with `alt_keys` off a lone Alt does not focus the bar and
+//! Alt with a letter opens no menu: F10 and the letters of the focused bar still work, and the mnemonic is underlined
+//! only while the bar has focus.
 //!
 //! The Help menu can start with a search field over a list of `HelpEntry` commands: typing lists up to `search::MAX_RESULTS`
 //! matches by label, English label, menu path or command id, each as a command row with its path as detail.
@@ -98,7 +101,7 @@ struct TitleFaceStyle {
 }
 
 /// The face of a menu title: lit while its menu is open or the keyboard is on it, its mnemonic underlined while Alt
-/// is held or the bar has focus.
+/// is held or the bar has focus, on a bar that takes the keyboard only.
 #[derive(crate::contract::Component)]
 #[component(sample = TitleFace::sample)]
 struct TitleFace {
@@ -216,12 +219,21 @@ pub struct MenuTitle<'a> {
     holds: Arc<[CommandRef]>,
     /// The letter that opens the menu in place of the bar's own pick.
     mnemonic: Option<char>,
+    /// The title's whole automation key.
+    key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> MenuTitle<'a> {
     /// A menu titled `label` (a `&` marks the mnemonic) whose rows `body` shows.
     pub fn new(label: impl Into<Label>, body: impl FnMut(&mut Ui) + 'a) -> Self {
-        MenuTitle { label: label.into(), body: Box::new(body), holds: Arc::default(), mnemonic: None }
+        MenuTitle { label: label.into(), body: Box::new(body), holds: Arc::default(), mnemonic: None, key: None }
+    }
+
+    /// Names the title for automation with `key`, a whole key the host supplies (a host's `menu.File`).
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// The letter that opens the menu, in place of the bar's own pick. A letter the title lacks still opens it, with
@@ -361,7 +373,7 @@ fn declared(cx: &impl crate::contract::Pointer) -> Declared {
 /// A menu bar. Titles are the caller's `MenuTitle`s; the bar itself shows no menu rows.
 ///
 /// AccessKit: the bar is a `MenuBar`; titles are `MenuItem`s that have a menu popup, report `expanded` while their
-/// menu is open and carry their access key.
+/// menu is open and, on a bar that takes the keyboard, carry their access key.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(overlay)]
 pub struct MenuBar<'a> {
@@ -374,6 +386,12 @@ pub struct MenuBar<'a> {
     /// Whether the bar takes F10, Alt and Alt+letter. Off while a dialog or the shortcut recorder owns the keys.
     #[prop]
     keyboard: bool,
+    /// Whether Alt reaches a bar that takes the keyboard: a lone Alt focuses it and Alt+letter opens a menu (on by
+    /// default). Off, a lone Alt does not focus it and Alt+letter opens no menu. F10 still focuses the bar, a letter on
+    /// the focused bar still opens its title, and the titles underline and report their access keys only while the bar
+    /// has focus.
+    #[prop]
+    alt_keys: bool,
     /// Whether the bar belongs to a view: it is then drawn in its window under every `MenuPlacement`, including
     /// `ScreenTop`, which hides the app menu's bar. Off by default.
     #[prop]
@@ -388,7 +406,18 @@ pub struct MenuBar<'a> {
 impl<'a> MenuBar<'a> {
     /// A bar named `label` with one title per menu, in reading order.
     pub fn new(label: impl Into<Label>, titles: Vec<MenuTitle<'a>>) -> Self {
-        MenuBar { common: Common::new(), titles, help: None, keyboard: true, in_view: false, open: false, natural: 0.0, opened: false }.label(label)
+        MenuBar {
+            common: Common::new(),
+            titles,
+            help: None,
+            keyboard: true,
+            alt_keys: true,
+            in_view: false,
+            open: false,
+            natural: 0.0,
+            opened: false,
+        }
+        .label(label)
     }
 
     fn in_window(&self, env: &EnvView<'_>) -> bool {
@@ -561,7 +590,11 @@ impl Component for MenuBar<'_> {
         let texts = self.texts(&cx.env);
         let opened = Self::opened(cx, &slots, found);
         let keys = if self.keyboard && self.in_window(&cx.env) {
-            cx.register_menu_bar();
+            if self.alt_keys {
+                cx.register_menu_bar();
+            } else {
+                cx.register_menu_bar_without_alt();
+            }
             cx.take_menu_keys()
         } else {
             Vec::new()
@@ -736,10 +769,17 @@ impl Component for MenuBar<'_> {
             let node = access.node(Self::slot_part(*slot), Role::MENU_ITEM);
             node.name = Name::Text(name);
             node.has_popup(PopupKind::Menu);
-            if let Open::Title(title) = slot
-                && let Some((letter, _)) = texts[*title].1
-            {
-                node.access_key(letter);
+            if let Open::Title(title) = slot {
+                // Without Alt the letter opens the title only on the focused bar, so it is an access key only there.
+                if self.keyboard
+                    && (self.alt_keys || cx.is_focused())
+                    && let Some((letter, _)) = texts[*title].1
+                {
+                    node.access_key(letter);
+                }
+                if let Some(key) = &self.titles[*title].key {
+                    node.full_key(key.clone());
+                }
             }
             node.position = Some(SetPosition::new(at).of(slots.len()));
         }
@@ -749,7 +789,9 @@ impl Component for MenuBar<'_> {
         let found = declared(cx);
         let texts = self.texts(&cx.env);
         let words = cx.env.words::<MenuWords>();
-        let underlined = cx.modifiers().alt || cx.is_focused();
+        // A bar whose keyboard is off (a view's own bar) takes no Alt+letter or letter, so it marks none. A bar Alt does
+        // not reach marks its letters only while it has focus.
+        let underlined = self.keyboard && ((self.alt_keys && cx.modifiers().alt) || cx.is_focused());
         for slot in Self::slots(found) {
             let part = Self::slot_part(slot);
             let text = match slot {
