@@ -26,7 +26,7 @@
 //! Optional speaker labelling runs afterwards ([`crate::transcribe::diarize`]).
 
 mod align;
-mod model;
+pub(crate) mod model;
 pub mod tokenizer;
 
 use std::path::Path;

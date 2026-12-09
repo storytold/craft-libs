@@ -11,6 +11,8 @@
 //! ([arXiv:2212.04356](https://arxiv.org/abs/2212.04356)).
 
 mod mel;
+#[cfg(test)]
+mod shared;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
