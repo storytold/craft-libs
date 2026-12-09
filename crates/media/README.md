@@ -273,6 +273,9 @@ whole: the scan of top-level boxes ends at the box, or the box header, that the 
 fragmented file, a `moof` the file ends inside is left out, since the media data its runs point to
 follows it (`fragment_count` counts only the `moof`s read). When the cut falls in the media data of the
 last `moof`, each track ends at the last of its samples in that `moof` whose bytes are in the file.
+A run there with no per-sample fields (all its samples of the default size) lists only the samples
+whose bytes are in the file, as a constant-size `stsz` count is clamped to what fits in the file; the
+samples it leaves out keep their place, so the runs after them start where they would.
 The track and movie durations of a fragmented file cut short are those of the samples it holds, even
 where `mdhd` and `mvhd` declare more, as they may for the fragments the cut lost. A file that ends
 exactly where a fragment's media data ends cannot be told from a whole file and keeps the durations
@@ -1189,9 +1192,9 @@ than the stream's previous packet.
 - `tests/roundtrip.rs`: property tests that write random multi-track files (progressive and
   fragmented) and read them back.
 - `tests/fragment_cut.rs`: a fragmented file cut at every length after its `moov` opens and lists
-  exactly the samples whose `moof` and bytes are in the file, and lasts as long as they do even where
-  `mdhd` and `mvhd` declare more; damage before the end of the file still fails to open, or stays
-  listed.
+  exactly the samples whose `moof` and bytes are in the file, also when its last `moof` gives them
+  one default size, and lasts as long as they do even where `mdhd` and `mvhd` declare more; damage
+  before the end of the file still fails to open, or stays listed.
 - `tests/oracle_demux.rs` and `tests/oracle_mux.rs` compare the demuxer and muxer with ffprobe and
   ffmpeg on generated fixtures in `target/fixtures/isobmff/` (`$CRAFT_MEDIA_FIXTURES_DIR`
   overrides it). Fixtures are never committed. `chapters_are_listed_by_ffprobe` checks that

@@ -2,15 +2,26 @@
 
 use super::{Cur, Error, HashMap, Result, Sample, SampleBudget, Track, Trex, boxes};
 
+/// A top-level `moof` box.
+pub(super) struct Moof<'a> {
+    /// Byte offset of the box in the file.
+    pub(super) offset: u64,
+    /// The box body.
+    pub(super) body: &'a [u8],
+    /// The length of the file when this is its last `moof`, which a cut may have left without
+    /// some of its media data.
+    pub(super) file_end: Option<u64>,
+}
+
 pub(super) fn parse_moof(
-    moof_off: u64,
-    moof: &[u8],
+    moof: Moof<'_>,
     tracks: &mut [Track],
     track_index: &HashMap<u32, usize>,
     trex: &HashMap<u32, Trex>,
     next_dts: &mut [i64],
     budget: &mut SampleBudget,
 ) -> Result<()> {
+    let Moof { offset: moof_off, body: moof, file_end } = moof;
     // End of data of the previous traf, for the base-offset default of subsequent trafs.
     let mut prev_end: Option<u64> = None;
     for b in boxes(moof) {
@@ -61,18 +72,30 @@ pub(super) fn parse_moof(
             let n = c.u32()? as usize;
             if per > 0 {
                 c.check_count(n, per)?;
-            } else {
-                let implied = (n as u64).saturating_mul(def_size.max(1) as u64);
-                budget.implied_bytes = budget.implied_bytes.checked_sub(implied).ok_or(Error::TooLarge("trun sample count"))?;
             }
-            budget.take(n)?;
             if tf & 1 != 0 {
                 data_pos = base.wrapping_add_signed(c.i32()? as i64);
             }
             let first_flags = if tf & 4 != 0 { Some(c.u32()?) } else { None };
+            // A run with no per-sample fields lists samples of the default size, each claiming at
+            // least a byte of the file. In the last `moof`, which a cut may have left without some
+            // of its media data, it lists only the samples whose bytes are in the file.
+            let listed = if per > 0 {
+                n
+            } else {
+                let listed = match file_end {
+                    Some(end) if data_pos > end => 0,
+                    Some(end) if def_size > 0 => n.min(usize::try_from((end - data_pos) / u64::from(def_size)).unwrap_or(usize::MAX)),
+                    _ => n,
+                };
+                let implied = (listed as u64).saturating_mul(def_size.max(1) as u64);
+                budget.implied_bytes = budget.implied_bytes.checked_sub(implied).ok_or(Error::TooLarge("trun sample count"))?;
+                listed
+            };
+            budget.take(listed)?;
             let t = &mut tracks[ti];
-            t.samples.reserve(n);
-            for i in 0..n {
+            t.samples.reserve(listed);
+            for i in 0..listed {
                 let dur = if tf & 0x100 != 0 { c.u32()? } else { def_dur };
                 let size = if tf & 0x200 != 0 { c.u32()? } else { def_size };
                 let flags = if tf & 0x400 != 0 { c.u32()? } else { def_flags };
@@ -97,6 +120,11 @@ pub(super) fn parse_moof(
                 data_pos = data_pos.saturating_add(size as u64);
                 next_dts[ti] = dts.saturating_add(dur as i64);
             }
+            // The samples left out still take their place: later runs start after them.
+            let left_out = n.saturating_sub(listed) as u64;
+            data_pos = data_pos.saturating_add(left_out.saturating_mul(u64::from(def_size)));
+            let left_out_time = i64::try_from(left_out.saturating_mul(u64::from(def_dur))).unwrap_or(i64::MAX);
+            next_dts[ti] = next_dts[ti].saturating_add(left_out_time);
         }
         prev_end = Some(data_pos);
     }

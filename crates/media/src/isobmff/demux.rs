@@ -541,7 +541,8 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
         if i + 1 == moofs.len() {
             before_last_moof = file.tracks.iter().map(|t| t.samples.len()).collect();
         }
-        parse_moof(*moof_off, moof, &mut file.tracks, &track_index, &trex, &mut next_dts, &mut budget)?;
+        let moof = Moof { offset: *moof_off, body: moof, file_end: (i + 1 == moofs.len()).then_some(len) };
+        parse_moof(moof, &mut file.tracks, &track_index, &trex, &mut next_dts, &mut budget)?;
     }
     // A file cut inside the media data of its last fragment still lists the samples of that
     // fragment whose bytes it lost. Each track ends at its last sample there that the file holds.
@@ -780,5 +781,5 @@ mod moof;
 mod stbl;
 
 use metadata::{parse_meta, parse_udta};
-use moof::parse_moof;
+use moof::{Moof, parse_moof};
 use stbl::parse_stbl;

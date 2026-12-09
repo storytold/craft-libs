@@ -115,6 +115,80 @@ fn a_fragmented_file_cut_short_lasts_as_long_as_the_samples_it_holds() {
     }
 }
 
+/// A box of type `kind` around `body`.
+fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut b = u32::try_from(8 + body.len()).unwrap().to_be_bytes().to_vec();
+    b.extend_from_slice(kind);
+    b.extend_from_slice(body);
+    b
+}
+
+/// Video and audio in four fragments. The last `moof` gives each track one run of five samples
+/// with no per-sample fields: video samples of 4096 bytes, more than the rest of the file, then
+/// audio samples of 100 bytes right after them. The `tfhd`s give the default size and duration,
+/// and only the video `trun` a data offset.
+fn default_size_last_fragment() -> Vec<u8> {
+    let mut w = FragmentedWriter::new(Vec::new(), WriterOptions::new(Brand::Mp4));
+    let avc = AvcConfig::new(vec![vec![0x67, 0x64, 0, 0x1F]], vec![vec![0x68]], 4);
+    let v = w.add_track(TrackConfig::new(SampleEntry::avc(avc, 64, 64), 90_000)).unwrap();
+    let a = w.add_track(TrackConfig::new(SampleEntry::aac(vec![0x11, 0x90], 2, 48_000), 48_000)).unwrap();
+    for fragment in 0..4u8 {
+        for i in 0..5u8 {
+            let (video, audio) = if fragment == 3 { (4096, 100) } else { (20 + usize::from(i) * 7, 9 + usize::from(i)) };
+            let data = vec![fragment * 16 + i; video];
+            w.write_sample(v, WriteSample { data: &data, duration: 3003, composition_offset: 0, is_sync: true }).unwrap();
+            w.write_sample(a, WriteSample { data: &data[..audio], duration: 1024, composition_offset: 0, is_sync: true }).unwrap();
+        }
+        w.flush_fragment().unwrap();
+    }
+    let mut out = w.finish().unwrap();
+    let ids: Vec<u32> = open(out.as_slice()).unwrap().tracks.iter().map(|t| t.id).collect();
+    let (start, end) = *moofs(&out).last().unwrap();
+    let mdat_header = BoxIter::new(&out).map(Result::unwrap).find(|b| b.offset == end).unwrap().header_len;
+    let traf = |id: u32, tfhd_flags: u32, duration: u32, size: u32, data_offset: Option<i32>| {
+        let mut tfhd = tfhd_flags.to_be_bytes().to_vec();
+        for field in [id, duration, size] {
+            tfhd.extend_from_slice(&field.to_be_bytes());
+        }
+        let mut trun = u32::from(data_offset.is_some()).to_be_bytes().to_vec();
+        trun.extend_from_slice(&5u32.to_be_bytes());
+        trun.extend(data_offset.map(i32::to_be_bytes).into_iter().flatten());
+        mp4_box(b"traf", &[mp4_box(b"tfhd", &tfhd), mp4_box(b"trun", &trun)].concat())
+    };
+    // The video run's data starts after the `moof` (0x20000); the audio run's after the video run.
+    let moof = |data_offset: i32| {
+        let mfhd = mp4_box(b"mfhd", &[0, 0, 0, 0, 0, 0, 0, 4]);
+        mp4_box(b"moof", &[mfhd, traf(ids[0], 0x2_0018, 3003, 4096, Some(data_offset)), traf(ids[1], 0x18, 1024, 100, None)].concat())
+    };
+    let data_offset = i32::try_from(moof(0).len() + mdat_header).unwrap();
+    out.splice(start..end, moof(data_offset));
+    out
+}
+
+#[test]
+fn a_cut_last_fragment_of_default_size_samples_lists_the_samples_it_holds() {
+    let file = default_size_last_fragment();
+    let whole = open(file.as_slice()).unwrap();
+    for (track, size) in [(0, 4096), (1, 100)] {
+        let samples = &whole.tracks[track].samples;
+        assert_eq!(samples.len(), 20);
+        for (i, s) in samples.iter().enumerate().skip(15) {
+            assert_eq!(whole.read_sample(file.as_slice(), track, i).unwrap(), vec![48 + i as u8 - 15; size]);
+            assert_eq!(s.size as usize, size);
+        }
+    }
+    let moofs = moofs(&file);
+    let moov_end = BoxIter::new(&file).map(Result::unwrap).find(|b| b.kind == b"moov").unwrap().end();
+    for len in moov_end..=file.len() {
+        let f = open(&file[..len]).unwrap_or_else(|e| panic!("cut at {len} of {}: {e}", file.len()));
+        for (t, w) in f.tracks.iter().zip(&whole.tracks) {
+            let held = held(w, &moofs, len);
+            assert_eq!(t.samples, held, "track {} cut at {len} of {}", t.id, file.len());
+            assert_eq!(t.duration, duration(&held), "track {} cut at {len}", t.id);
+        }
+    }
+}
+
 #[test]
 fn damage_before_the_end_of_a_fragmented_file_is_not_taken_for_a_cut() {
     let file = fragmented_file();
