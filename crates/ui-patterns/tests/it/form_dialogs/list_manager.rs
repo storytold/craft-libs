@@ -269,7 +269,6 @@ fn a_committed_rename_reports_entry_and_name_and_escape_keeps_it() {
     assert_eq!(renames(), 1, "an entry of another kind does not rename");
 }
 
-<<<<<<< HEAD
 // A rename to a name another entry has, also in other letters (the manager's name rule folds case), is refused and
 // says why until the next edit; a rename to the entry's own name in other letters, or to a free name, reports.
 #[trial]
@@ -328,7 +327,8 @@ fn a_rename_to_a_name_another_entry_has_is_refused_until_the_next_edit() {
     assert_eq!(renames().last().map(|choice| choice.name.clone()), Some("Charlie".to_owned()), "a free name renames");
     assert_eq!(renames().len(), 2, "each accepted rename reports once");
     assert!(!painted(&fixture), "a free name shows no refusal");
-=======
+}
+
 // The standard Rename action: offered only on entries of its kind; its press reports nothing and keeps the dialog
 // open, but opens the named row's rename field, whose commit reports the RENAME choice with entry and name.
 #[trial]
@@ -367,7 +367,6 @@ fn the_rename_button_starts_the_rows_rename_and_a_commit_reports_it() {
     assert_eq!(choice.entry.as_deref(), Some("a"), "it names the row the button renamed");
     assert_eq!(choice.name, "Zed", "it carries the typed name");
     assert!(!closed.get(), "the dialog stays open after the commit");
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 // On the dialog host an action that keeps the list open reaches the host once through `take_choice`, new entries show

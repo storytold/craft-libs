@@ -80,7 +80,15 @@ pub enum PresetEvent<K> {
     Footer(PresetFooterEvent<K>),
     /// An action row (`PresetBrowser::actions`) was clicked or took Enter: its index among the actions.
     Action(usize),
-<<<<<<< HEAD
+    /// A press on a row's mark (`PresetBrowser::mark`): `on` is the state the toggle asks for. It does not select, pick or
+    /// activate.
+    #[non_exhaustive]
+    Mark {
+        /// The preset.
+        target: K,
+        /// The asked state.
+        on: bool,
+    },
 }
 
 /// `at` with its keys mapped through `f`; `None` when one does not map, or for a place the browser never reports.
@@ -103,25 +111,6 @@ fn map_some<K, U>(key: Option<K>, f: &impl Fn(K) -> Option<U>) -> Option<Option<
 /// Every key of `keys` mapped through `f`; `None` when one does not map.
 fn map_all<K, U>(keys: Vec<K>, f: &impl Fn(K) -> Option<U>) -> Option<Vec<U>> {
     keys.into_iter().map(f).collect()
-=======
-    /// A press on a row's mark (`PresetBrowser::mark`): `on` is the state the toggle asks for. It does not select, pick or
-    /// activate.
-    #[non_exhaustive]
-    Mark {
-        /// The preset.
-        target: K,
-        /// The asked state.
-        on: bool,
-    },
-    /// A row the host added to the context menu was chosen for `target`.
-    #[non_exhaustive]
-    Menu {
-        /// The preset or group the menu was opened on.
-        target: K,
-        /// The command the host gave the row.
-        command: String,
-    },
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl<K> PresetEvent<K> {
@@ -155,6 +144,7 @@ impl<K> PresetEvent<K> {
                 PresetFooterEvent::CustomDrop { index, keys } => PresetFooterEvent::CustomDrop { index, keys: map_all(keys, f)? },
             }),
             PresetEvent::Action(at) => PresetEvent::Action(at),
+            PresetEvent::Mark { target, on } => PresetEvent::Mark { target: f(target)?, on },
         })
     }
 

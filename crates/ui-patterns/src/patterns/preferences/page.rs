@@ -23,11 +23,7 @@ use crate::runtime::requests::ColorRequest;
 use crate::sections::{GroupBox, Section};
 use crate::style::{SurfaceKind, TypeRole};
 use crate::text::TextField;
-<<<<<<< HEAD
-use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed};
-=======
-use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, ItemSource, Mixed, Proposal};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Proposal};
 use craft_i18n::matcher::Matcher;
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};

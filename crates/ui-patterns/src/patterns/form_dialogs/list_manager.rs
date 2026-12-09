@@ -683,20 +683,14 @@ fn is_enabled(
 ///   given order (with `cancel_last`, Cancel after them). The app replaces `entries` between passes; the name box keeps its text.
 /// - The name box's text is one binding: the caller's with [`name_box`](ListManager::name_box), else the dialog's
 ///   memory, which each open starts from the `name` prop.
-<<<<<<< HEAD
-/// - Rename: with `renames`, F2 on an entry of that kind edits its name in the row. A commit puts the name in the name
-///   box, reports a choice whose action is [`ListManagerChoice::RENAME`] and leaves the dialog open; Escape reports
-///   nothing. A commit to a name another entry has (by the name box's rule: case and accents ignored) reports nothing
-///   and shows [`ListManagerWords::name_taken`] until the next edit of a name.
-=======
 /// - Rename: with `renames`, F2 on an entry of that kind edits its name in the row; with a
 ///   [`ListManagerAction::rename`] action, its press (or F2) does so for the entries the action accepts. A commit puts
 ///   the name in the name box, reports a choice whose action is [`ListManagerChoice::RENAME`] and leaves the dialog
-///   open; Escape reports nothing.
+///   open; Escape reports nothing. A commit to a name another entry has (by the name box's rule: case and accents
+///   ignored) reports nothing and shows [`ListManagerWords::name_taken`] until the next edit of a name.
 /// - Independent selection: with `independent_selection` the list's selection is its own: a click or the arrow keys
 ///   set it, typing in the name box does not. Selecting an entry puts its edit name in the box; the entry actions act
 ///   on the selected entry, whose description shows under the list.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 pub struct ListManager<'a> {
@@ -894,17 +888,14 @@ impl<'a> ListManager<'a> {
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
-<<<<<<< HEAD
         // The body copies its remembered refusal here in every run; the dialog reads it after the body ran.
         let refused = Rc::new(Cell::new(false));
         let shown_refused = Rc::clone(&refused);
         let name_taken = words.name_taken.clone();
         dialog = dialog.refusal(move || shown_refused.get().then(|| name_taken.clone()));
-=======
         if let Some(key) = &automation_key {
             dialog = dialog.automation_key(key.clone());
         }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 
         let folder = env.folder();
         let activated = Cell::new(None::<usize>);
@@ -926,11 +917,8 @@ impl<'a> ListManager<'a> {
             let selected = RefCell::new(selected_opened);
             let text = RefCell::new(opened);
             let mut field = field.borrow_mut();
-<<<<<<< HEAD
-            let mut extra = field.as_mut().map(|(_, bind)| text_of(bind, cx));
-            let taken = Cell::new(cx.memory::<NameTaken>().0);
-=======
             let extra = RefCell::new(field.as_mut().map(|(_, bind)| text_of(bind, cx)));
+            let taken = Cell::new(cx.memory::<NameTaken>().0);
             let name_field = |ui: &mut Ui, text: &mut String| {
                 let field = TextField::new(name_label.clone(), Bind::bound(text)).select_on_focus().drives(list_id);
                 let field = match &automation_key {
@@ -939,7 +927,6 @@ impl<'a> ListManager<'a> {
                 };
                 field.show(ui);
             };
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             Stack::new()
                 .header(|ui, _| {
                     if stacked {
@@ -1104,17 +1091,14 @@ impl<'a> ListManager<'a> {
                 let event = EditEvent::set(Mixed::Same(before), text.clone(), Arc::from(name_label.as_str()), None);
                 let _ = bind.reborrow().write(cx, &event);
             }
-<<<<<<< HEAD
             cx.memory::<NameTaken>().0 = taken.get();
             refused.set(taken.get());
-=======
             let selected = selected.into_inner();
             if independent_selection && selected != selected_before {
                 let event = EditEvent::set(Mixed::Same(selected_before), selected.clone(), Arc::from(title.as_str()), None);
                 let _ = selection_bind.reborrow().write(cx, &event);
             }
             *chosen.borrow_mut() = selected;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             typed.borrow_mut().clone_from(&text);
             if let Some((label, bind)) = field.as_mut()
                 && let Some(extra) = extra.into_inner()

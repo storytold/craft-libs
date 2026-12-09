@@ -126,27 +126,19 @@ impl<'a> PathRow<'a> {
             placeholder: None,
             pick: None,
             browse_reason: None,
-<<<<<<< HEAD
-            browse_look: BrowseLook::Text,
-            entry: PathEntry::Typed,
-=======
             automation_key: None,
             browse_key: None,
             sizing: Sizing::FillWidth,
             browse_look: BrowseLook::Text,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+            entry: PathEntry::Typed,
         }
     }
 
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> PathRowOutput {
-<<<<<<< HEAD
-        let PathRow { name, mut value, button, placeholder, pick, browse_reason, browse_look, entry } = self;
+        let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key, sizing, browse_look, entry } = self;
         let picked_only = entry == PathEntry::Picked;
-=======
-        let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key, sizing, browse_look } = self;
         let browse_key = browse_key.or_else(|| automation_key.as_deref().map(|key| crate::runtime::access::part_key(key, "browse")));
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let button = button.unwrap_or_else(|| Env::of(ui).words::<PathRowWords>().browse.clone());
         let mut edit = EditEvents::new();
         let mut browse = false;
@@ -160,13 +152,9 @@ impl<'a> PathRow<'a> {
                 cx.memory::<Ticket>().0 = None;
                 picked = answer.first_path().map(|path| path.to_string_lossy().into_owned());
             }
-<<<<<<< HEAD
             // A picked-only path may be longer than the field: its tooltip shows it whole.
             let whole = value.value().filter(|path| picked_only && !path.is_empty()).cloned();
-            let mut field =
-                TextField::new(name.clone(), value.reborrowed()).limit(None).sizing(Sizing::FillWidth).id_salt("path").read_only(picked_only);
-=======
-            let mut field = TextField::new(name.clone(), value.reborrowed()).limit(None).id_salt("path");
+            let mut field = TextField::new(name.clone(), value.reborrowed()).limit(None).id_salt("path").read_only(picked_only);
             // A filling row's field takes the row's room; a content-sized row's field asks for the field length.
             if sizing != Sizing::Content {
                 field = field.sizing(sizing);
@@ -174,7 +162,6 @@ impl<'a> PathRow<'a> {
             if let Some(key) = &automation_key {
                 field = field.automation_key(key.clone());
             }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             if let Some(placeholder) = placeholder.clone() {
                 field = field.placeholder(placeholder);
             }

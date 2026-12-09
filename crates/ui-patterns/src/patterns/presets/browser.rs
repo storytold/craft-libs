@@ -21,15 +21,9 @@ use super::words::PresetWords;
 use crate::bars::{Bar, BarKind};
 use crate::choice::Segmented;
 use crate::contract::{
-<<<<<<< HEAD
-    Bind, BodyCx, CollectionEvent, DragPayload, DragPicture, DropAt, DropKind, DropMark, DropPayload, DropPlace, DropTarget, DropZone, Entry,
-    ListDrag, MemoProps, MemoView, OpenChange, Outbox, Pattern, Props, Rename, ReorderMove, ReorderRule, RowHeight, RowPreview, SelectMode,
-    Show as _, ShowCollection as _, ShowContainer as _, request_rename,
-=======
-    Bind, BodyCx, CollectionEvent, ColumnSpec, DragPayload, DropAt, DropKind, DropMark, DropPayload, DropPlace, DropTarget, DropZone, Entry,
-    ListDrag, MemoProps, MemoView, OpenChange, Outbox, Pattern, Props, Rename, ReorderMove, ReorderRule, RowHeight, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _, ToggleColumn, ToggleEdit, TooltipSpec, request_rename,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    Bind, BodyCx, CollectionEvent, ColumnSpec, DragPayload, DragPicture, DropAt, DropKind, DropMark, DropPayload, DropPlace, DropTarget,
+    DropZone, Entry, ListDrag, MemoProps, MemoView, OpenChange, Outbox, Pattern, Props, Rename, ReorderMove, ReorderRule, RowHeight,
+    RowPreview, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn, ToggleEdit, request_rename,
 };
 use crate::display::Divider;
 use crate::layout_components::Stack;
@@ -41,16 +35,11 @@ use crate::runtime::drag;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::Remember as _;
 use crate::text::TextField;
-<<<<<<< HEAD
-use crate::tile_grid::{BadgeKind, CaptionPlace, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom};
-use craft_behavior::{DisplayOrder, DropOperation, EditEvent, GesturePhase, IconId, ItemSource, Mixed, Selection, SelectionChange, SelectionModel};
-=======
-use crate::tile_grid::{CaptionPlace, CardMark, CardText, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom};
+use crate::tile_grid::{BadgeKind, CaptionPlace, CardMark, CardText, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom};
 use craft_behavior::{
     ColumnKey, ColumnWidth, DisplayOrder, DropOperation, EditEvent, GesturePhase, IconId, ItemSource, Mixed, Selection, SelectionChange,
     SelectionModel,
 };
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 use craft_i18n::matcher::Matcher;
 use craft_theme::variant::Tone;
 use egui::{Id, Pos2, Rect, Ui};
@@ -306,7 +295,6 @@ impl<'a> BrowserTools<'a> {
     }
 }
 
-<<<<<<< HEAD
 /// The host's body below the last row, inside the browser's own scroll ([`PresetBrowser::after`]).
 pub struct BrowserAfter<'a>(Box<dyn FnMut(&mut Ui) + 'a>);
 
@@ -319,7 +307,9 @@ impl<'a> BrowserAfter<'a> {
     /// Draws the body.
     fn show(&mut self, ui: &mut Ui) {
         (self.0)(ui);
-=======
+    }
+}
+
 /// The mark column of a browser's list view.
 #[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
 pub struct PresetMark {
@@ -348,7 +338,6 @@ impl PresetMark {
     pub fn tooltip(mut self, text: impl Into<Label>) -> Self {
         self.tooltip = Some(text.into());
         self
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 }
 
@@ -383,12 +372,8 @@ impl<'a, K> BrowserBand<'a, K> {
 ///   Enter go from the field to the presets.
 /// - **Selection.** The host's `selection`, in the collection's modes (`select`): `Single` by default, `Multi` for
 ///   Shift ranges and Cmd/Ctrl toggles. `PresetEvent::Select` reports a plain pick only.
-<<<<<<< HEAD
-/// - **Row menu.** Rename, Move to, Delete and the host's `row_body` (`row_menu`) act on the row the menu was asked
-=======
 /// - **Marks.** A list view can show a toggle for each marked row; pressing it reports `PresetEvent::Mark` without selecting.
-/// - **Row menu.** Rename, Move to, Delete and the host's `row_items` (`row_menu`) act on the row the menu was asked
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+/// - **Row menu.** Rename, Move to, Delete and the host's `row_body` (`row_menu`) act on the row the menu was asked
 ///   for, which the browser keeps until the menu closes, else on the selection's lead.
 /// - **Actions.** Rows after the presets, below a divider (`actions`): Down from the last preset reaches them, and a
 ///   click or Enter reports `PresetEvent::Action`. They are never selected, dragged or renamed.
@@ -478,7 +463,15 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// accessible name on rows whose visible label is empty.
     #[prop]
     allow_empty_inline_rename: bool,
-<<<<<<< HEAD
+    /// Delete and Backspace on the presets report `PresetEvent::Delete` (on by default). Off, the keys go on to the
+    /// app, as in a panel whose presets are deleted only by its menu and buttons; the row menu's Delete still reports.
+    #[prop]
+    delete_keys: bool,
+    /// A double click on a name renames it in place: a preset's or a group's label in the list, a group's header in
+    /// the grid. A double click elsewhere on a list row applies the preset or opens the group, on the release. Off by
+    /// default.
+    #[prop]
+    label_double_click_rename: bool,
     /// The host's part of the row menu, drawn for the target row: after the standard rows (or alone with
     /// `PresetRowMenu::Host`).
     #[prop(boxed = "Fn(&mut Ui, &K) + 'a")]
@@ -489,20 +482,6 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// The presets in use, which get the current ring.
     #[prop]
     current: Vec<K>,
-=======
-    /// Delete and Backspace on the presets report `PresetEvent::Delete` (on by default). Off, the keys go on to the
-    /// app, as in a panel whose presets are deleted only by its menu and buttons; the row menu's Delete still reports.
-    #[prop]
-    delete_keys: bool,
-    /// A double click on a name renames it in place: a preset's or a group's label in the list, a group's header in
-    /// the grid. A double click elsewhere on a list row applies the preset or opens the group, on the release. Off by
-    /// default.
-    #[prop]
-    label_double_click_rename: bool,
-    /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`).
-    #[prop(func = "Fn(&K) -> Vec<Entry<String>>")]
-    row_items: Option<RowItems<'a, K>>,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     /// Presets drag out as `ListDrag<K>`, without reorder or a drop zone.
     #[prop]
     drags: bool,
@@ -606,15 +585,11 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             band: None,
             row_menu: PresetRowMenu::Standard,
             allow_empty_inline_rename: false,
-<<<<<<< HEAD
+            delete_keys: true,
+            label_double_click_rename: false,
             row_body: None,
             caption_place: None,
             current: Vec::new(),
-=======
-            delete_keys: true,
-            label_double_click_rename: false,
-            row_items: None,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             drags: false,
             group_heads: GroupHeads::Titled,
             view_lock: None,
@@ -1006,16 +981,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             mut band,
             row_menu,
             allow_empty_inline_rename,
-<<<<<<< HEAD
+            delete_keys,
+            label_double_click_rename,
             row_body,
             after,
             caption_place,
             current,
-=======
-            delete_keys,
-            label_double_click_rename,
-            row_items,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             drags,
             group_heads,
             view_lock,
@@ -1448,22 +1419,21 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
     };
 
-<<<<<<< HEAD
-    // An empty browser with a body after it shows its message as the list's empty state, so the body follows it.
+    // An empty browser with a body after it shows its message as the list's empty state, so the body follows it. A
+    // group search that matches nothing leaves the presets blank, with no message.
     let nothing = shown.is_empty() && actions.is_empty();
-    let (response, map, pass) = if nothing && after.is_none() {
-        let message = if query.is_empty() { props.empty.clone().unwrap_or_else(|| words.empty.clone()) } else { words.no_match.clone() };
-=======
-    let (response, map, pass) = if shown.is_empty() && actions.is_empty() && (query.is_empty() || !props.group_search) {
-        let message = if query.is_empty() {
+    let blank = nothing && !query.is_empty() && props.group_search;
+    let message = || {
+        if query.is_empty() {
             props.empty.clone().unwrap_or_else(|| words.empty.clone())
         } else {
             props.no_match.clone().unwrap_or_else(|| words.no_match.clone())
-        };
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
-        let response = Notice::new(Tone::Neutral, message).layout(NoticeLayout::Centred).show(ui).response;
+        }
+    };
+    let (response, map, pass) = if nothing && !blank && after.is_none() {
+        let response = Notice::new(Tone::Neutral, message()).layout(NoticeLayout::Centred).show(ui).response;
         (response, Rc::new(RowMap { rows, displayed: Vec::new() }), Pass { seen: Vec::new(), grid: Vec::new() })
-    } else if view == PresetView::Grid && !nothing {
+    } else if view == PresetView::Grid && (!nothing || blank) {
         let plan = grid_plan(rows, &shown, |at| open_flags[at], counted, select_groups);
         let tiles = Shown::new(rows, plan.tiles.clone(), vec![false; plan.tiles.len()], (false, false), 0);
         // The grid's positions count its group header rows as the list's count its group rows: the shown rows.
@@ -1532,13 +1502,10 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         if let Some(rows) = max_rows {
             grid = grid.max_rows(rows);
         }
-<<<<<<< HEAD
+        grid = grid.min_rows(min_rows);
         if let Some(after) = after {
             grid = grid.tail_body(move |ui| after.borrow_mut().show(ui));
         }
-=======
-        grid = grid.min_rows(min_rows);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let aspect = cell_shape.aspect();
         let out = grid.show_items(ui, &tiles, &mut |key, icx| {
             let Some(row) = tiles.index_of(key).and_then(|at| tiles.row(at)) else { return Tile::new(Label::default()) };
@@ -1625,17 +1592,13 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         if let Some(rows) = max_rows {
             list = list.max_rows(rows);
         }
-<<<<<<< HEAD
+        list = list.min_rows(min_rows);
         if let Some(after) = after {
             list = list.tail_body(move |ui| after.borrow_mut().show(ui));
         }
-        if nothing {
-            let message = if query.is_empty() { props.empty.clone().unwrap_or_else(|| words.empty.clone()) } else { words.no_match.clone() };
-            list = list.empty(message);
+        if nothing && !blank {
+            list = list.empty(message());
         }
-=======
-        list = list.min_rows(min_rows);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let aspect = cell_shape.aspect();
         let out = list.show_items(ui, &source_rows, &mut |key, icx| {
             let Some(&at) = source_rows.at.get(icx.at) else {
@@ -1696,7 +1659,6 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             for (icon, name) in &row.trailing {
                 line = line.trailing_icon(icon.clone(), name.clone());
             }
-<<<<<<< HEAD
             // A list row has no corners: a badge trails the label as its glyph or its text, named by its tooltip.
             for badge in &row.badges {
                 line = match &badge.kind {
@@ -1704,10 +1666,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                     BadgeKind::Text(text) => line.trailing_named(text.clone(), badge.tip.clone().unwrap_or_else(|| text.clone())),
                     _ => line,
                 };
-=======
+            }
             if names {
                 return line;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             }
             if let Some(size) = thumb_size {
                 let draw = paint(row, icx.row.selected);

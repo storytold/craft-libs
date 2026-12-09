@@ -1822,14 +1822,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 GroupParts { titles, hosted, states }
             })
         };
-<<<<<<< HEAD
         // A flyout's Float button floats the shown panel where the flyout is, as far as the panel may float.
         let floats_out = scene.permissions(shown).movable && scene.permissions(shown).floatable;
-=======
         // The host's key of each source the group emits (its tabs and its bar), asked while the group reports its nodes:
         // the borrow lasts the call, never across the header hook, which borrows the host mutably.
         let source_key = |kind: &SourceKind<P>| panels.borrow().source_key(kind);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         // The group with `members[at]` shown: as it shows, or as it is measured.
         let make = |at: usize, minimized: bool| {
             let panels = &panels;
@@ -1859,16 +1856,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if look.in_window {
                 group = group.in_window();
             }
-<<<<<<< HEAD
             if look.flyout && floats_out {
                 group = group.float_button();
-=======
+            }
             if scene.config.current_outline && scene.current_panel == Some(&members[at]) {
                 group = group.current();
             }
             if let Some(key) = panel_key {
                 group = group.automation_key(key);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             }
             let spec = scene.spec(&members[at]);
             if minimized {
