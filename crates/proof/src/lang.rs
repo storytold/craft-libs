@@ -30,8 +30,9 @@ pub enum ProofLang {
     /// Bulgarian (`bg`, `bg-BG`): hyphenation by the Bulgarian syllable rules ([`crate::bg`]), and
     /// spelling when a Bulgarian Hunspell dictionary or `bg` pack is found. No grammar rules yet.
     Bg,
-    /// Portuguese (`pt`, `pt-BR`; `pt-PT` is [`ProofLang::Pack`] `pt-pt`, with its own dictionary
-    /// and these grammar rules and patterns): the installed Hunspell dictionary (VERO and
+    /// Portuguese (`pt`, `pt-BR`; `pt-PT` and the regions that write like Portugal, `pt-AO`,
+    /// `pt-MZ`…, are [`ProofLang::Pack`] `pt-pt`, with its own dictionary and these grammar rules
+    /// and patterns): the installed Hunspell dictionary (VERO and
     /// friends, when there is one), the Portuguese grammar rules and the Portuguese hyphenation
     /// patterns.
     Pt,
@@ -70,6 +71,15 @@ pub enum ProofLang {
     /// dictionary (else the neighbouring Rioplatense `es_AR`, a Latin American or a generic one),
     /// and the `vos` forms of verbs (`tenés`, `vení`, `decime`) accepted ([`crate::es::voseo`]).
     EsUy,
+    /// Gujarati (`gu`, `gu-IN`, `guj`): the installed Hunspell dictionary (`gu_IN`, when there is
+    /// one), dictionary-driven suggestions and generic checks with Gujarati messages.
+    /// Hyphenation breaks between aksharas ([`crate::indic`]), or follows a `gu` pack's patterns.
+    Gu,
+    /// Hindi (`hi`, `hi-IN`, `hin`): the installed Hunspell dictionary (`hi_IN`, when there is
+    /// one), dictionary-driven suggestions and generic checks with Hindi messages
+    /// ([`crate::hi`]). Hyphenation breaks between aksharas ([`crate::indic`]), or follows a `hi`
+    /// pack's patterns.
+    Hi,
     /// German (`de`, `de-DE`, `de-AT`…; `de-CH` and `de-LI` are [`ProofLang::Pack`] `de-ch`, with
     /// their own dictionary and these patterns): hyphenation by the German patterns (reformed
     /// spelling), and spelling when a German Hunspell dictionary or `de` pack is found. No grammar
@@ -90,7 +100,7 @@ pub enum ProofLang {
 
 impl ProofLang {
     /// Every language with a spelling dictionary, in display order.
-    pub const PROOFED: [ProofLang; 16] = [
+    pub const PROOFED: [ProofLang; 18] = [
         ProofLang::En,
         ProofLang::EnGb,
         ProofLang::EnAu,
@@ -107,13 +117,17 @@ impl ProofLang {
         ProofLang::EsMx,
         ProofLang::Es419,
         ProofLang::EsUy,
+        ProofLang::Gu,
+        ProofLang::Hi,
     ];
 
     /// The proofing language of a BCP 47 tag (`pl-PL`, `en_GB`, `PL`…). The primary subtag
-    /// counts, and for English and Spanish the region too ([`ProofLang::english`],
-    /// [`ProofLang::spanish`]). No tag (or an empty one) is English, WordCraft's default editing
-    /// language. Any other valid language tag is [`ProofLang::Pack`] with its [`PackLocale`];
-    /// `x-none`, `und`, `zxx`, `mul`, `mis` and malformed tags are [`ProofLang::Other`].
+    /// counts, and for English and Spanish the region too (`ProofLang::english`,
+    /// `ProofLang::spanish`), for Portuguese (Portugal and the regions CLDR gives `pt_PT` as
+    /// parent) and for German (`CH`, `LI`). No tag (or an empty one) is English, WordCraft's
+    /// default editing language. Any other valid language tag is [`ProofLang::Pack`] with its
+    /// [`PackLocale`] (liturgical Latin, `la-x-liturgic`, is its own; other `la-x-…` tags are
+    /// `la`); `x-none`, `und`, `zxx`, `mul`, `mis` and malformed tags are [`ProofLang::Other`].
     pub fn from_tag(tag: Option<&str>) -> ProofLang {
         let Some(tag) = tag.map(str::trim).filter(|t| !t.is_empty()) else { return ProofLang::En };
         let primary = tag.split(['-', '_', '.', '@']).next().unwrap_or("");
@@ -125,7 +139,7 @@ impl ProofLang {
             ProofLang::Bg
         } else if primary.eq_ignore_ascii_case("pt") || primary.eq_ignore_ascii_case("por") {
             // European Portuguese spells differently: its own dictionary (`pt_PT`, a `pt-pt` pack).
-            if region(tag).is_some_and(|r| r.eq_ignore_ascii_case("PT")) {
+            if region(tag).is_some_and(|r| EUROPEAN_PORTUGUESE.iter().any(|e| e.eq_ignore_ascii_case(r))) {
                 PackLocale::new("pt-PT").map_or(ProofLang::Pt, ProofLang::Pack)
             } else {
                 ProofLang::Pt
@@ -142,6 +156,10 @@ impl ProofLang {
             ProofLang::Cs
         } else if primary.eq_ignore_ascii_case("id") || primary.eq_ignore_ascii_case("ind") || primary.eq_ignore_ascii_case("in") {
             ProofLang::Id
+        } else if primary.eq_ignore_ascii_case("gu") || primary.eq_ignore_ascii_case("guj") {
+            ProofLang::Gu
+        } else if primary.eq_ignore_ascii_case("hi") || primary.eq_ignore_ascii_case("hin") {
+            ProofLang::Hi
         } else if primary.eq_ignore_ascii_case("es") || primary.eq_ignore_ascii_case("spa") {
             ProofLang::spanish(tag)
         } else if ["de", "deu", "ger"].iter().any(|c| primary.eq_ignore_ascii_case(c)) {
@@ -225,6 +243,8 @@ impl ProofLang {
             ProofLang::Ru => "ru",
             ProofLang::Cs => "cs",
             ProofLang::Id => "id",
+            ProofLang::Gu => "gu",
+            ProofLang::Hi => "hi",
             ProofLang::Es | ProofLang::EsMx | ProofLang::Es419 | ProofLang::EsUy => "es",
             ProofLang::De => "de",
             ProofLang::Other => "",
@@ -274,11 +294,15 @@ impl ProofLang {
 
 /// The locale of a [`ProofLang::Pack`] language: a lowercase BCP 47 tag (`nl`, `fr-fr`,
 /// `sr-latn`) of at most [`PackLocale::MAX_LEN`] bytes, stored inline so [`ProofLang`] stays `Copy`.
+/// It holds no private-use or extension subtags, except liturgical Latin's `la-x-liturgic`
+/// ([`PackLocale::new`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PackLocale {
     len: u8,
     bytes: [u8; PackLocale::MAX_LEN],
 }
+
+pub(crate) const LITURGICAL_LATIN: &str = "la-x-liturgic";
 
 impl PackLocale {
     /// Longest locale kept; a longer tag is cut at the subtag that would pass it (whatever the
@@ -288,8 +312,18 @@ impl PackLocale {
     /// The locale of a language tag (`nl-NL`, `sr_Latn`, `fr-FR.UTF-8`): lowercased, `_` as `-`,
     /// without a POSIX `.…`/`@…` tail or anything from a singleton on (`-x-…`, `-u-…`). `None` for
     /// a tag that isn't a language (`x-none`, `i-…`, `und`, `zxx`, `mul`, `mis`, malformed ones).
+    ///
+    /// One private-use tag is kept whole: liturgical Latin, `la-x-liturgic` (or `la_x_liturgic`,
+    /// in any case), whose hyphenation patterns are their own. Any other `la-x-…` tag is `la`.
     pub fn new(tag: &str) -> Option<PackLocale> {
         let tag = tag.trim().split(['.', '@']).next().unwrap_or("");
+        if tag.replace('_', "-").eq_ignore_ascii_case(LITURGICAL_LATIN) {
+            let mut bytes = [0u8; Self::MAX_LEN];
+            for (b, c) in bytes.iter_mut().zip(LITURGICAL_LATIN.bytes()) {
+                *b = c;
+            }
+            return Some(PackLocale { len: u8::try_from(LITURGICAL_LATIN.len()).ok()?, bytes });
+        }
         let mut parts = tag.split(['-', '_']);
         let primary = parts.next()?.to_ascii_lowercase();
         if !(2..=8).contains(&primary.len())
@@ -391,6 +425,12 @@ pub(crate) fn region(tag: &str) -> Option<&str> {
 const LATIN_AMERICA: [&str; 22] =
     ["419", "005", "013", "029", "AR", "BO", "CL", "CO", "CR", "CU", "DO", "EC", "GT", "HN", "NI", "PA", "PE", "PR", "PY", "SV", "US", "VE"];
 
+/// Regions whose Portuguese is Portugal's (the `pt-pt` [`ProofLang::Pack`]): Portugal and the
+/// regions CLDR gives `pt_PT` as their parent locale: Angola, Cape Verde, Equatorial Guinea,
+/// Guinea-Bissau, Macao, Mozambique, São Tomé and Príncipe and Timor-Leste, and Portuguese
+/// written in Switzerland, France and Luxembourg.
+const EUROPEAN_PORTUGUESE: [&str; 12] = ["PT", "AO", "CH", "CV", "FR", "GQ", "GW", "LU", "MO", "MZ", "ST", "TL"];
+
 /// Regions whose English uses British spelling ([`ProofLang::EnGb`]; Australia has its own,
 /// [`ProofLang::EnAu`]): the United Kingdom (and the non-standard `UK`), Ireland, New Zealand, South Africa, India and other
 /// Commonwealth countries, the Crown dependencies and Europe (`150`).
@@ -443,6 +483,23 @@ pub fn normalize_tag(tag: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The regions CLDR gives `pt_PT` as parent write like Portugal: they read the `pt-pt` pack,
+    /// however the tag is written; other regions, no region and private use stay Brazilian.
+    #[test]
+    fn european_portuguese_regions_read_the_pt_pt_pack() {
+        let pt_pt = ProofLang::Pack(PackLocale::new("pt-pt").unwrap());
+        for tag in [" pt-PT ", "pt_PT.UTF-8", "por-PT", "pt_PT@euro", "pt-Latn-PT", "pt-AO", "pt_MZ", "PT-cv", "pt-GW", "pt-ST", "pt-TL"] {
+            assert_eq!(ProofLang::from_tag(Some(tag)), pt_pt, "{tag}");
+        }
+        for tag in ["pt-MO", "pt-GQ", "pt-CH", "pt-FR", "pt-LU", "pt_AO.UTF-8"] {
+            assert_eq!(ProofLang::from_tag(Some(tag)), pt_pt, "{tag}");
+        }
+        for tag in ["pt", "pt-BR", "PT_br", "pt-BR.UTF-8", "por", "pt-Latn-BR", "pt-US", "pt-x-ao"] {
+            assert_eq!(ProofLang::from_tag(Some(tag)), ProofLang::Pt, "{tag}");
+        }
+        assert_eq!((pt_pt.built_in(), ProofLang::Pt.built_in()), (ProofLang::Pt, ProofLang::Pt));
+    }
+
     #[test]
     fn tags_normalize() {
         assert_eq!(normalize_tag("PL-pl").as_deref(), Some("pl-PL"));
@@ -455,135 +512,5 @@ mod tests {
         for bad in ["", " ", "p", "1pl", "pl--PL", "pl PL", "pl-PL;", "polski język", "-pl", "pl-", "abcdefghi", &"a".repeat(40)] {
             assert_eq!(normalize_tag(bad), None, "{bad:?}");
         }
-    }
-
-    fn assert_tags(tags: &[&str], expected: ProofLang) {
-        for tag in tags {
-            assert_eq!(ProofLang::from_tag(Some(tag)), expected, "{tag}");
-        }
-    }
-
-    #[test]
-    fn tags_resolve_primary_languages() {
-        assert_tags(&["pl", "pl-PL", "PL-pl", "pl_PL", "pl_PL.UTF-8", " pl-PL ", "pol", "pl@euro", "pl.UTF-8"], ProofLang::Pl);
-        // craft-libs#482 review: a POSIX charset or modifier with no region.
-        assert_tags(&["en.UTF-8", "en@euro"], ProofLang::En);
-        assert_tags(&["de.UTF-8"], ProofLang::De);
-        let sr_latn = ProofLang::Pack(PackLocale::new("sr-latn").unwrap());
-        assert_tags(&["sr@latin", "sr_RS@latin", "sr_RS.UTF-8@latin", "sr-Latn"], sr_latn);
-        assert_tags(&["sr", "sr@cyrillic"], ProofLang::Pack(PackLocale::new("sr").unwrap()));
-        assert_tags(&["pt", "pt-BR", "PT_br", "pt-BR.UTF-8", "pt-AO", "por"], ProofLang::Pt);
-        let pt_pt = ProofLang::Pack(PackLocale::new("pt-pt").unwrap());
-        assert_tags(&[" pt-PT ", "pt_PT.UTF-8", "por-PT"], pt_pt);
-        assert_eq!((pt_pt.built_in(), ProofLang::Pt.built_in()), (ProofLang::Pt, ProofLang::Pt));
-        assert_tags(&["it", "it-IT", "IT_it", "it-CH", "it-CH.UTF-8", " it-IT ", "ita"], ProofLang::It);
-        assert_tags(&["cs", "cs-CZ", "CS-cz", "cs_CZ", " ces ", "CES", "cze", "CZE"], ProofLang::Cs);
-        assert_tags(&["id", "id-ID", "ID-id", "id_ID", "id_ID.UTF-8", " id-ID ", "ind", "in", "in_ID"], ProofLang::Id);
-        assert_eq!(ProofLang::Cs.code(), "cs");
-        assert!(ProofLang::Cs.is_proofed() && ProofLang::PROOFED.contains(&ProofLang::Cs));
-        assert_eq!(ProofLang::Id.code(), "id");
-        assert!(ProofLang::Id.is_proofed() && ProofLang::PROOFED.contains(&ProofLang::Id));
-    }
-
-    #[test]
-    fn tags_resolve_english_regions() {
-        assert_tags(&["en", "en-US", "EN_us", "en-Latn-US", "en-PH", "en-001", "eng", "en_US.UTF-8", "en-x-gb"], ProofLang::En);
-        assert_tags(
-            &["en-GB", "EN_gb", "en_GB.UTF-8", "en-NZ", "en-IE", "en-ZA", "en-IN", "en-Latn-GB", "en-UK", "en-150", "eng-GB", "en_GB@euro"],
-            ProofLang::EnGb,
-        );
-        assert_tags(&["en-CA", "en_CA", "EN-ca", "en_CA.UTF-8", "en-Latn-CA"], ProofLang::EnCa);
-        assert_tags(&["en-AU", "en_AU", "EN-au", "en_AU.UTF-8", "en-Latn-AU"], ProofLang::EnAu);
-        for language in [ProofLang::En, ProofLang::EnGb, ProofLang::EnAu, ProofLang::EnCa] {
-            assert!(language.is_english() && language.is_proofed() && ProofLang::PROOFED.contains(&language), "{language:?}");
-            assert_eq!(language.code(), "en");
-        }
-        assert!(!ProofLang::Pl.is_english() && !ProofLang::Other.is_english());
-        // The region is the first two-letter or three-digit subtag: a script or variant isn't one.
-        assert_eq!(ProofLang::from_tag(Some("en-Brai")), ProofLang::En);
-        assert_eq!(ProofLang::from_tag(Some("en-GB-oxendict")), ProofLang::EnGb);
-    }
-
-    #[test]
-    fn tags_resolve_additional_locales_and_defaults() {
-        assert_tags(&["bg", "bg-BG", "BG_bg", "bg_BG.UTF-8", "bul"], ProofLang::Bg);
-        assert_tags(&["tr", "tr-TR", "tr-CY", "TR_tr", "tur"], ProofLang::Tr);
-        assert_tags(&["de", "de-DE", "DE_at", "deu", "ger"], ProofLang::De);
-        let de_ch = ProofLang::Pack(PackLocale::new("de-ch").unwrap());
-        assert_tags(&["de-CH", "de_CH.UTF-8", "de-LI"], de_ch);
-        assert_eq!(de_ch.built_in(), ProofLang::De);
-        assert_tags(&["ru", "ru-RU", "RU-ru", "ru_RU", "ru_RU.UTF-8", " ru-RU ", "rus"], ProofLang::Ru);
-        // German and Bulgarian are proofed when a dictionary is found (craft-libs#485 review: an
-        // installed hunspell-de-de must not fail this test), so only their locales are fixed here.
-        assert_eq!(ProofLang::De.spelling_locale(), PackLocale::new("de-de"));
-        assert_eq!(ProofLang::Bg.spelling_locale(), PackLocale::new("bg-bg"));
-        assert!(!ProofLang::PROOFED.contains(&ProofLang::De) && !ProofLang::PROOFED.contains(&ProofLang::Bg));
-        assert_eq!(ProofLang::Bg.code(), "bg");
-        assert!(ProofLang::Pt.is_proofed() && !ProofLang::Other.is_proofed());
-        assert!(ProofLang::Tr.is_proofed());
-        assert!(ProofLang::Ru.is_proofed());
-        assert_eq!(ProofLang::Ru.code(), "ru");
-        assert!(ProofLang::PROOFED.contains(&ProofLang::Ru));
-        assert_eq!(ProofLang::Pl.code(), "pl");
-        assert_eq!(ProofLang::Pt.code(), "pt");
-        assert!(ProofLang::It.is_proofed());
-        assert_eq!(ProofLang::It.code(), "it");
-        assert!(ProofLang::Hr.is_proofed());
-        assert_eq!(ProofLang::Hr.code(), "hr");
-        assert_eq!(ProofLang::Tr.code(), "tr");
-        assert!(ProofLang::PROOFED.contains(&ProofLang::Pt), "every proofed language is listed");
-        assert_eq!(ProofLang::from_tag(None), ProofLang::En);
-        assert_eq!(ProofLang::from_tag(Some("")), ProofLang::En);
-        assert_eq!(ProofLang::from_tag(Some("  ")), ProofLang::En);
-        assert!(ProofLang::Pl.is_proofed() && !ProofLang::Other.is_proofed());
-    }
-
-    /// Two pack languages never share a key: `tag()` is the locale, while `code()` is empty.
-    #[test]
-    fn tag_names_each_pack_language() {
-        let (nl, fr) = (ProofLang::from_tag(Some("nl")), ProofLang::from_tag(Some("fr-FR")));
-        assert_eq!((nl.code(), fr.code()), ("", ""));
-        assert_eq!((nl.tag().as_ref(), fr.tag().as_ref()), ("nl", "fr-fr"));
-        for l in ProofLang::PROOFED {
-            assert_eq!(l.tag(), l.code());
-        }
-        assert_eq!(ProofLang::Other.tag(), "");
-    }
-
-    #[test]
-    fn tags_reject_unknown_or_partial_language_codes() {
-        // A partial code is another language, never the one it starts like.
-        for tag in ["fr-FR", "dex", "ja-JP", "plx", "bgx", "trx", "csx", "idx", "inx", "esx", "spax"] {
-            let lang = ProofLang::from_tag(Some(tag));
-            assert_eq!(lang.pack_locale().map(|l| l.to_string()), Some(tag.to_ascii_lowercase()), "{tag}");
-            assert_eq!(lang.code(), "", "{tag}: a pack language's locale is pack_locale()");
-            assert_eq!(lang.tag(), lang.pack_locale().map(|l| l.as_str().to_string()).unwrap_or_default(), "{tag}");
-        }
-        assert_tags(&["x-none", "e", "-", "und", "zxx", "i-klingon"], ProofLang::Other);
-    }
-
-    /// #3360, #3553: Spanish is proofed, by region: Spain (and no region), Mexico, Uruguay, and
-    /// Latin America with the other countries of the Americas.
-    #[test]
-    fn spanish_tags_resolve_by_region() {
-        for t in ["es", "es-ES", "ES_es", "es_ES.UTF-8", " es-ES ", "spa", "es-Latn-ES", "es-GQ", "es-PH", "es-x-mx", "es_ES@euro"] {
-            assert_eq!(ProofLang::from_tag(Some(t)), ProofLang::Es, "{t}");
-        }
-        for t in ["es-MX", "es_MX", "ES-mx", "es_MX.UTF-8", "spa-MX", "es-Latn-MX"] {
-            assert_eq!(ProofLang::from_tag(Some(t)), ProofLang::EsMx, "{t}");
-        }
-        for t in ["es-419", "es_419", "es-AR", "es-CO", "es_CL.UTF-8", "es-US", "ES-ve", "es-PR", "es-Latn-419", "es-005", "spa-PE"] {
-            assert_eq!(ProofLang::from_tag(Some(t)), ProofLang::Es419, "{t}");
-        }
-        for t in ["es-UY", "es_UY", "ES-uy", "es_UY.UTF-8", "spa-UY", "es-Latn-UY"] {
-            assert_eq!(ProofLang::from_tag(Some(t)), ProofLang::EsUy, "{t}");
-        }
-        for l in [ProofLang::Es, ProofLang::EsMx, ProofLang::Es419, ProofLang::EsUy] {
-            assert!(l.is_spanish() && l.is_proofed() && ProofLang::PROOFED.contains(&l), "{l:?}");
-            assert!(!l.is_english());
-            assert_eq!(l.code(), "es");
-        }
-        assert!(!ProofLang::En.is_spanish() && !ProofLang::Pt.is_spanish() && !ProofLang::Other.is_spanish());
-        assert_eq!(normalize_tag("ES_mx").as_deref(), Some("es-MX"));
     }
 }

@@ -374,6 +374,92 @@ fn jbig2_refined_text_region() -> Vec<u8> {
     text
 }
 
+/// A Huffman-coded symbol dictionary of one exported symbol of width 0 in a height class of 65535
+/// rows.
+fn tall_zero_width_jbig2_dictionary() -> Vec<u8> {
+    let mut dictionary = vec![0x00, 0x01]; // Huffman, tables B.4, B.2, B.1, B.1
+    dictionary.extend_from_slice(&1u32.to_be_bytes()); // exported
+    dictionary.extend_from_slice(&1u32.to_be_bytes()); // new
+    let mut bits = Bits::default();
+    bits.put(0b11111, 5); // height class delta, the upper line of table B.4
+    bits.put(65_535 - 76, 32);
+    bits.put(0, 1); // width delta 0 (B.2)
+    bits.put(0b111111, 6); // end of the class (B.2)
+    bits.put(0, 5); // BMSIZE 0, uncompressed (B.1)
+    bits.align();
+    bits.table_b1(0); // the first export run isn't exported
+    bits.table_b1(1);
+    dictionary.extend_from_slice(&bits.bytes);
+    dictionary
+}
+
+/// A 1 × 65535 text region placing one instance of symbol 0 of one, refined from width 0 and
+/// height 1 to 1 × 65535, Huffman-coded.
+fn jbig2_tall_refined_text_region() -> Vec<u8> {
+    jbig2_refined_text_region_from(1)
+}
+
+/// A 1 × 65535 text region placing one instance of symbol 0 of one, refined from width 0 and
+/// `reference_height` rows to 1 × 65535, Huffman-coded.
+fn jbig2_refined_text_region_from(reference_height: u32) -> Vec<u8> {
+    let mut text = jbig2_region_info(1, 65_535);
+    text.extend_from_slice(&[0x80, 0x13]); // Huffman, refined by template 1, top left
+    text.extend_from_slice(&[0x01, 0x40]); // table B.15 for the width and height deltas
+    text.extend_from_slice(&1u32.to_be_bytes());
+    let mut bits = Bits::default();
+    for code in 0..35 {
+        bits.put(u32::from(code == 1), 4); // only run code 1, one bit long
+    }
+    bits.put(0, 1); // symbol 0 is one bit long
+    bits.align();
+    bits.put(0, 1); // the first strip's T (B.11)
+    bits.put(0, 1); // delta T 1 (B.11)
+    bits.put(0, 9); // first S 0 (B.6)
+    bits.put(0, 1); // symbol 0
+    bits.put(1, 1); // refined
+    bits.put(0b101, 3); // width delta 1 (B.15)
+    match 65_535 - reference_height {
+        0 => bits.put(0, 1), // height delta 0 (B.15)
+        delta => {
+            bits.put(0b111_1111, 7); // height delta, the upper line of table B.15
+            bits.put(delta - 25, 32);
+        }
+    }
+    bits.put(0, 2); // no change of offset (B.14)
+    bits.table_b1(0); // no refinement data (B.1)
+    bits.align();
+    bits.put(0b01, 2); // end of the strip (B.8)
+    text.extend_from_slice(&bits.bytes);
+    text
+}
+
+/// Craft patch: a limit of 65535 pixels decodes a bitmap of 1 × 65535 coded as a refined text
+/// instance. Its refinement alone costs more than decoding the same bitmap as a generic region, and
+/// copying it into its text region and setting up the region cost more again.
+#[test]
+fn jbig2_a_low_limit_decodes_a_refined_instance_it_allows() {
+    let mut stream = black_jbig2_page_of(1, 65_535);
+    jbig2_segment(&mut stream, 1, 0, &[], &zero_width_jbig2_dictionary(1, true));
+    jbig2_segment(&mut stream, 2, 6, &[1], &jbig2_tall_refined_text_region());
+    let limits = crate::Limits::with_max_pixels(65_535);
+    let mut count = Count::default();
+    let decoded = Image::new_embedded_with_limits(&stream, None, limits).and_then(|image| image.decode(&mut count));
+    assert_eq!(decoded, Ok(()));
+}
+
+/// Craft patch: the same refined instance decodes at a limit of 65535 pixels when its reference
+/// symbol has no width and a height class of 65535 rows, which the dictionary charges row by row.
+#[test]
+fn jbig2_a_low_limit_decodes_a_refined_instance_of_a_tall_reference() {
+    let mut stream = black_jbig2_page_of(1, 65_535);
+    jbig2_segment(&mut stream, 1, 0, &[], &tall_zero_width_jbig2_dictionary());
+    jbig2_segment(&mut stream, 2, 6, &[1], &jbig2_refined_text_region_from(65_535));
+    let limits = crate::Limits::with_max_pixels(65_535);
+    let mut count = Count::default();
+    let decoded = Image::new_embedded_with_limits(&stream, None, limits).and_then(|image| image.decode(&mut count));
+    assert_eq!(decoded, Ok(()));
+}
+
 /// A generic refinement region of 1 × 1, with whatever its data decodes to.
 fn jbig2_refinement_region() -> Vec<u8> {
     let mut region = jbig2_region_info(1, 1);
@@ -399,6 +485,62 @@ fn jbig2_classes_of_no_symbols_decode_no_bitmap() {
     // This takes milliseconds now and took a quarter of an hour, so a margin this wide can't fail on
     // a busy machine.
     assert_eq!(finished.recv_timeout(std::time::Duration::from_secs(120)), Ok(true));
+}
+
+/// A symbol dictionary may hold as many pixels as the largest page bitmap, 2^28, and no more.
+#[test]
+fn jbig2_a_symbol_dictionary_holds_as_many_pixels_as_a_page() {
+    let stream = |heights: &[u32]| {
+        let mut stream = black_jbig2_page();
+        jbig2_segment(&mut stream, 1, 0, &[], &wide_jbig2_dictionary(65535, heights));
+        stream
+    };
+    assert!(jbig2_image_draws(&stream(&[1100])), "72,088,500 pixels, past 2^26");
+    assert!(jbig2_image_draws(&stream(&[2047, 2048])), "268,365,825 pixels, within 2^28");
+    assert!(!jbig2_image_draws(&stream(&[2048, 2049])), "268,496,895 pixels, past 2^28");
+}
+
+/// New symbols count towards the page's bound as they are decoded, whatever the dictionary
+/// exports: a row takes a word at least, so symbols of one column held hundreds of MiB within the
+/// bound on a dictionary's pixels, and exporting none of them they were never counted at all.
+#[test]
+fn jbig2_new_symbols_count_towards_a_pages_bound() {
+    let stream = |height: u32| {
+        let mut stream = black_jbig2_page();
+        jbig2_segment(&mut stream, 1, 0, &[], &narrow_jbig2_dictionary(65534, height));
+        stream
+    };
+    assert!(jbig2_image_draws(&stream(100)), "65,534 symbols of 100 rows fit");
+    assert!(!jbig2_image_draws(&stream(300)), "of 300 rows they don't");
+}
+
+/// New symbols are held to what the page has left, headers included, not to the whole bound. These
+/// four regions leave it 512 words, and the dictionary after them exports nothing, so only that
+/// check can refuse it.
+#[test]
+fn jbig2_new_symbols_are_held_to_what_a_page_has_left() {
+    // The words a stored white region of `width` x `height` takes (`PageState::store_region`).
+    let stored = |width: u32, height: u32| {
+        u64::from(width.div_ceil(crate::bitmap::WORD_BITS)) * u64::from(height) + crate::bitmap::BITMAP_WORDS as u64 + crate::ENTRY_WORDS
+    };
+    let left = 512;
+    let room = crate::MAX_RETAINED_WORDS - 2 * stored(16384, 16384) - left;
+    // A region 16,384 wide takes 512 words a row, and one 32 wide a word a row, for the rest.
+    let wide = u32::try_from((room - stored(16384, 0) - stored(32, 0) - 1) / 512).unwrap();
+    let narrow = u32::try_from(room - stored(16384, wide) - stored(32, 0)).unwrap();
+    let stream = |dictionary: &[u8]| {
+        let mut stream = black_jbig2_page();
+        jbig2_segment(&mut stream, 1, 36, &[], &jbig2_white_region(16384, 16384));
+        jbig2_segment(&mut stream, 2, 36, &[], &jbig2_white_region(16384, 16384));
+        jbig2_segment(&mut stream, 3, 36, &[], &jbig2_white_region(16384, wide));
+        jbig2_segment(&mut stream, 4, 36, &[], &jbig2_white_region(32, narrow));
+        jbig2_segment(&mut stream, 5, 0, &[], dictionary);
+        stream
+    };
+    assert!(jbig2_image_draws(&stream(&narrow_jbig2_dictionary(1, 100))), "100 rows fit");
+    assert!(!jbig2_image_draws(&stream(&narrow_jbig2_dictionary(1, 1000))), "1,000 rows don't");
+    assert!(jbig2_image_draws(&stream(&zero_width_jbig2_dictionary(10, false))), "10 headers fit");
+    assert!(!jbig2_image_draws(&stream(&zero_width_jbig2_dictionary(100, false))), "100 headers don't");
 }
 
 /// Each item a JBIG2 stream decodes costs its work, and the stream may ask for 2^30: four of the
@@ -649,7 +791,8 @@ fn jbig2_symbol_dictionaries_that_never_advance_terminate() {
             }
             let _ = tx.send(());
         });
-        rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap_or_else(|_| panic!("{what}: a JBIG2 symbol dictionary must not stall the decoder"));
+        rx.recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("{what}: a JBIG2 symbol dictionary must not stall the decoder"));
     }
 }
 
@@ -716,4 +859,3 @@ fn jbig2_placements_at_the_end_of_an_i32_draw_nothing() {
     assert_eq!(ink(hex(UPPER_LINE), 16, 12), 0, "an upper range line past an i32");
     assert_eq!(ink(hex(LOWER_LINE), 16, 12), 0, "a lower range line past an i32");
 }
-

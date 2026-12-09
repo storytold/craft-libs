@@ -30,8 +30,16 @@
 #![forbid(unsafe_code)]
 
 /// DWG version codes we can write.
-pub const VERSIONS: &[(&str, &str)] =
-    &[("AC1015", "2000"), ("AC1018", "2004"), ("AC1021", "2007"), ("AC1024", "2010"), ("AC1027", "2013"), ("AC1032", "2018")];
+pub const VERSIONS: &[(&str, &str)] = &[
+    ("AC1012", "R13"),
+    ("AC1014", "R14"),
+    ("AC1015", "2000"),
+    ("AC1018", "2004"),
+    ("AC1021", "2007"),
+    ("AC1024", "2010"),
+    ("AC1027", "2013"),
+    ("AC1032", "2018"),
+];
 
 /// True when the bytes look like a DWG file (`AC10xx` magic).
 pub fn is_dwg(bytes: &[u8]) -> bool {
@@ -153,7 +161,8 @@ mod native {
         let mut out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
         let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
             acadrust::DxfWriter::new(&doc).write_to_writer(&mut out)?;
-            mtext_contents(&doc, &mut out)
+            mtext_contents(&doc, &mut out)?;
+            table_style_xdata_to_dxf(&doc, &mut out)
         }))
         .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
         if out.exceeded {
@@ -166,6 +175,293 @@ mod native {
         }
         written.map_err(|e| format!("DWG→DXF: {e}"))?;
         Ok((add_header_vars(out.buf, &doc.header), notes))
+    }
+
+    /// The xdata application CADCraft keeps its own data under (DXF APPID `CADCRAFT`).
+    const CADCRAFT_APP: &str = "CADCRAFT";
+
+    /// CADCraft's xdata strings on table styles (custom cell styles, #3132). acadrust 0.6.6's DXF
+    /// reader keeps a TABLESTYLE's xdata only in its raw groups, which its DWG writer ignores, so
+    /// before a DWG is written the strings after `1001 CADCRAFT` are made the style's object xdata.
+    ///
+    /// A DWG's EED string is at most 255 bytes in its code page before R2007, and acadrust writes
+    /// an application's block only when it is at most 32 767 bytes, silently leaving it out
+    /// otherwise. A DWG before AutoCAD 2004 has no table styles (its writer leaves them out), so
+    /// nothing is checked or stored for one. So each string is re-split by its encoded length (the strings are joined when
+    /// read, so the split points don't matter), and a block that would not be written is an error.
+    fn table_style_xdata_from_dxf(doc: &mut acadrust::CadDocument) -> Result<(), String> {
+        use acadrust::io::dxf::code_page::{dwg_code_page_index, encode_legacy_string, encoding_from_dwg_code_page};
+        use acadrust::objects::ObjectType;
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        if doc.version < MIN_DWG_VERSION {
+            return Ok(());
+        }
+        let wide = doc.version >= acadrust::DxfVersion::AC1021;
+        let encoding = encoding_from_dwg_code_page(dwg_code_page_index(&doc.header.code_page));
+        let mut records = Vec::new();
+        for o in doc.objects.values() {
+            let ObjectType::TableStyle(s) = o else { continue };
+            let Some(codes) = &s.raw_dxf_codes else { continue };
+            let mut ours = false;
+            let mut record = ExtendedDataRecord::new(CADCRAFT_APP);
+            let mut size = 0usize;
+            'codes: for (code, value) in codes {
+                match code {
+                    1001 => ours = value.trim() == CADCRAFT_APP,
+                    1000 if ours => {
+                        let mut rest = value.as_str();
+                        while !rest.is_empty() {
+                            let mut end = 0;
+                            let mut bytes = 0;
+                            for ch in rest.chars() {
+                                let n = if wide { 0 } else { encode_legacy_string(ch.encode_utf8(&mut [0u8; 4]), encoding).len() };
+                                if !wide && bytes + n > usize::from(u8::MAX) {
+                                    break;
+                                }
+                                bytes += n;
+                                end += ch.len_utf8();
+                            }
+                            // A character that alone is over the limit cannot happen (an escape is 7 bytes).
+                            let (chunk, tail) = rest.split_at(end.max(rest.chars().next().map_or(0, char::len_utf8)));
+                            size += if wide { 3 + 2 * chunk.encode_utf16().count() } else { 4 + bytes };
+                            // Past the limit the block is an error: stop building it.
+                            if size > usize::from(i16::MAX.unsigned_abs()) {
+                                break 'codes;
+                            }
+                            record.add_value(XDataValue::String(chunk.to_string()));
+                            rest = tail;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if size > usize::from(i16::MAX.unsigned_abs()) {
+                return Err(format!(
+                    "DWG: the custom cell styles of table style \"{}\" take more than the {} bytes a DWG can keep for one object; \
+                     remove some cell styles or shorten their names",
+                    s.name,
+                    i16::MAX
+                ));
+            }
+            if !record.is_empty() {
+                records.push((s.handle, record));
+            }
+        }
+        for (handle, record) in records {
+            doc.set_object_xdata_record(handle, record);
+        }
+        Ok(())
+    }
+
+    /// The other half of [`table_style_xdata_from_dxf`]: acadrust 0.6.6 reads a TABLESTYLE's
+    /// xdata from DWG into the object xdata, but its DXF writer writes a table style's xdata only
+    /// from raw groups, which a style read from DWG has none of. The CADCraft strings are added
+    /// after the style's groups in the DXF it wrote; every other group stays byte-for-byte.
+    fn table_style_xdata_to_dxf(doc: &acadrust::CadDocument, out: &mut CappedWriter) -> acadrust::Result<()> {
+        use acadrust::io::dxf::{DxfStreamWriter, DxfTextWriter};
+        use acadrust::objects::ObjectType;
+        use acadrust::xdata::XDataValue;
+        let strings: std::collections::HashMap<u64, Vec<&str>> = doc
+            .objects
+            .iter()
+            .filter(|(_, o)| matches!(o, ObjectType::TableStyle(_)))
+            .filter_map(|(h, _)| {
+                let record = doc.object_xdata.get(h)?.get_record(CADCRAFT_APP)?;
+                let values: Vec<&str> = record
+                    .values
+                    .iter()
+                    .filter_map(|v| match v {
+                        XDataValue::String(s) => Some(s.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                (!values.is_empty()).then_some((h.value(), values))
+            })
+            .collect();
+        if strings.is_empty() {
+            return Ok(());
+        }
+        let dxf = std::mem::take(&mut out.buf);
+        let mut lines = dxf.split_inclusive(|b| *b == b'\n');
+        let (mut style, mut pending) = (false, None);
+        while let Some(code) = lines.next() {
+            let value = lines.next().ok_or_else(|| std::io::Error::other("incomplete DWG bridge DXF pair"))?;
+            match code.trim_ascii() {
+                b"0" => {
+                    if let Some(values) = pending.take() {
+                        let mut writer = DxfTextWriter::new(&mut *out);
+                        if doc.version < acadrust::DxfVersion::AC1021
+                            && let Some(encoding) = acadrust::io::dxf::code_page::encoding_from_code_page(&doc.header.code_page)
+                        {
+                            writer.set_encoding(encoding);
+                        }
+                        writer.write_string(1001, CADCRAFT_APP)?;
+                        let encoding = (doc.version < acadrust::DxfVersion::AC1021)
+                            .then(|| acadrust::io::dxf::code_page::encoding_from_code_page(&doc.header.code_page))
+                            .flatten();
+                        for &v in values {
+                            // A group 1000 holds at most 255 bytes as written (escapes and the code
+                            // page included): a longer string is split, and the pieces join again.
+                            let mut rest: &str = v;
+                            while !rest.is_empty() {
+                                let (mut end, mut bytes) = (0, 0);
+                                for ch in rest.chars() {
+                                    let mut buf = [0u8; 4];
+                                    let escaped: &str = match ch {
+                                        '^' => "^ ",
+                                        '\r' => "^M",
+                                        '\n' => "^J",
+                                        '\t' => "^I",
+                                        _ => ch.encode_utf8(&mut buf),
+                                    };
+                                    let n = encoding.map_or(escaped.len(), |e| acadrust::io::dxf::code_page::encode_legacy_string(escaped, e).len());
+                                    if bytes + n > 255 && end > 0 {
+                                        break;
+                                    }
+                                    bytes += n;
+                                    end += ch.len_utf8();
+                                }
+                                let (chunk, tail) = rest.split_at(end);
+                                writer.write_xrecord_string(1000, chunk)?;
+                                rest = tail;
+                            }
+                        }
+                    }
+                    style = value.trim_ascii() == b"TABLESTYLE";
+                }
+                b"5" if style => {
+                    pending =
+                        std::str::from_utf8(value.trim_ascii()).ok().and_then(|s| u64::from_str_radix(s, 16).ok()).and_then(|h| strings.get(&h));
+                    style = false;
+                }
+                _ => {}
+            }
+            out.write_all(code)?;
+            out.write_all(value)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_goes_after_the_styles_groups_only() -> acadrust::Result<()> {
+        use acadrust::objects::{ObjectType, TableStyle};
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        let mut doc = acadrust::CadDocument::new();
+        let mut style = TableStyle::new("Costs");
+        style.handle = acadrust::Handle::new(0x2A);
+        doc.objects.insert(style.handle, ObjectType::TableStyle(style));
+        let mut record = ExtendedDataRecord::new(CADCRAFT_APP);
+        record.add_value(XDataValue::String("CELLSTYLES".into()));
+        record.add_value(XDataValue::String("{\"v\":1}".into()));
+        doc.set_object_xdata_record(acadrust::Handle::new(0x2A), record);
+        // Another style (5 2B) and the style's own groups are left as they are.
+        let style = b"  0\r\nTABLESTYLE\r\n  5\r\n2A\r\n100\r\nAcDbTableStyle\r\n";
+        let rest = b"  0\r\nTABLESTYLE\r\n  5\r\n2B\r\n  0\r\nENDSEC\r\n";
+        let mut out = CappedWriter { buf: [style.as_slice(), rest].concat(), limit: 4096, exceeded: false };
+        table_style_xdata_to_dxf(&doc, &mut out)?;
+        let xdata = b"1001\r\nCADCRAFT\r\n1000\r\nCELLSTYLES\r\n1000\r\n{\"v\":1}\r\n";
+        assert_eq!(out.buf, [style.as_slice(), xdata, rest].concat());
+        let mut limited = CappedWriter { buf: [style.as_slice(), rest].concat(), limit: 1, exceeded: false };
+        assert!(table_style_xdata_to_dxf(&doc, &mut limited).is_err());
+        assert!(limited.exceeded);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn doc_with_cadcraft_strings(version: acadrust::DxfVersion, strings: &[String]) -> acadrust::CadDocument {
+        use acadrust::objects::{ObjectType, TableStyle};
+        let mut doc = acadrust::CadDocument::new();
+        doc.version = version;
+        let mut style = TableStyle::new("Costs");
+        style.handle = acadrust::Handle::new(0x2A);
+        let mut codes = vec![(1001, CADCRAFT_APP.to_string())];
+        codes.extend(strings.iter().map(|s| (1000, s.clone())));
+        style.raw_dxf_codes = Some(codes);
+        doc.objects.insert(style.handle, ObjectType::TableStyle(style));
+        doc
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_strings_fit_the_legacy_string_limit() -> Result<(), String> {
+        use acadrust::io::dxf::code_page::{dwg_code_page_index, encode_legacy_string, encoding_from_dwg_code_page};
+        use acadrust::xdata::XDataValue;
+        // 80 characters the code page lacks: each is a 7-byte `\U+XXXX` escape, 560 bytes in all.
+        let long = "中".repeat(80);
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1018, std::slice::from_ref(&long));
+        table_style_xdata_from_dxf(&mut doc)?;
+        let record = doc.object_xdata.get(&acadrust::Handle::new(0x2A)).and_then(|x| x.get_record(CADCRAFT_APP)).ok_or("no record")?;
+        let encoding = encoding_from_dwg_code_page(dwg_code_page_index(&doc.header.code_page));
+        let mut joined = String::new();
+        for v in &record.values {
+            let XDataValue::String(s) = v else { return Err("not a string".into()) };
+            assert!(encode_legacy_string(s, encoding).len() <= 255, "chunk of {} bytes", encode_legacy_string(s, encoding).len());
+            joined.push_str(s);
+        }
+        assert!(record.values.len() > 1);
+        assert_eq!(joined, long);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_too_big_for_a_dwg_is_an_error() {
+        let strings = vec!["x".repeat(255); 140];
+        for version in [acadrust::DxfVersion::AC1018, acadrust::DxfVersion::AC1032] {
+            let mut doc = doc_with_cadcraft_strings(version, &strings);
+            let err = table_style_xdata_from_dxf(&mut doc).err().unwrap_or_default();
+            assert!(err.contains("Costs"), "{version:?}: {err:?}");
+            assert!(doc.object_xdata.is_empty(), "{version:?}: nothing is stored for a style that cannot be written");
+        }
+    }
+
+    /// A block of exactly 32 767 bytes is kept; one more byte is an error; before AutoCAD 2004 (no
+    /// table styles in the DWG) nothing is checked (review on #4972).
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_size_limit_is_inclusive_and_only_for_versions_with_table_styles() {
+        // 126 strings of 255 bytes at 4 bytes of overhead each, and one of 129 or 130 bytes.
+        let strings = |last: usize| {
+            let mut v = vec!["x".repeat(255); 126];
+            v.push("x".repeat(last));
+            v
+        };
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1018, &strings(129));
+        assert!(table_style_xdata_from_dxf(&mut doc).is_ok(), "32 767 bytes fit");
+        assert!(!doc.object_xdata.is_empty());
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1018, &strings(130));
+        assert!(table_style_xdata_from_dxf(&mut doc).is_err(), "32 768 bytes don't");
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1015, &strings(130));
+        assert!(table_style_xdata_from_dxf(&mut doc).is_ok(), "R2000 writes no table styles");
+        assert!(doc.object_xdata.is_empty());
+    }
+
+    /// A string over 255 bytes (R2007 and later keep them whole) is written to the DXF as groups
+    /// of at most 255 bytes that join to the string, after one `1001 CADCRAFT` (review on #4972).
+    #[cfg(test)]
+    #[test]
+    fn long_table_style_strings_are_split_into_groups_of_255_bytes() -> acadrust::Result<()> {
+        use acadrust::objects::{ObjectType, TableStyle};
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        let long = format!("{}^{}", "a".repeat(300), "é".repeat(200));
+        let mut doc = acadrust::CadDocument::new();
+        doc.version = acadrust::DxfVersion::AC1032;
+        let mut style = TableStyle::new("Costs");
+        style.handle = acadrust::Handle::new(0x2A);
+        doc.objects.insert(style.handle, ObjectType::TableStyle(style));
+        let mut record = ExtendedDataRecord::new(CADCRAFT_APP);
+        record.add_value(XDataValue::String(long.clone()));
+        doc.set_object_xdata_record(acadrust::Handle::new(0x2A), record);
+        let mut out = CappedWriter { buf: b"  0\r\nTABLESTYLE\r\n  5\r\n2A\r\n  0\r\nENDSEC\r\n".to_vec(), limit: 1 << 20, exceeded: false };
+        table_style_xdata_to_dxf(&doc, &mut out)?;
+        let text = String::from_utf8(out.buf).map_err(|e| std::io::Error::other(e.to_string()))?;
+        assert_eq!(text.matches("1001\r\nCADCRAFT\r\n").count(), 1);
+        let groups: Vec<&str> = text.split("1000\r\n").skip(1).map(|g| g.split("\r\n").next().unwrap_or_default()).collect();
+        assert!(groups.len() > 1);
+        assert!(groups.iter().all(|g| g.len() <= 255), "{:?}", groups.iter().map(|g| g.len()).collect::<Vec<_>>());
+        assert_eq!(groups.concat().replace("^ ", "^"), long);
+        Ok(())
     }
 
     /// acadrust 0.6.6's ASCII writer treats a caret followed by a literal space as already
@@ -419,13 +715,65 @@ mod native {
         table_merges(doc);
         table_cell_heights(doc);
         table_style_rows(doc, false);
+        drop_built_rows(doc);
         keep_sort_handles(doc);
+        jog_angles(doc);
         drop_orphaned_dgn_components(doc)
+    }
+
+    /// Dimension styles' jog angles in a DWG older than 2007 (AC1021), whose DIMSTYLE objects
+    /// have no DIMJOGANG (ODA DWG specification, DIMSTYLE: R2007+). acadrust 0.6.6 leaves 0
+    /// there, and its DXF writer then gives every style a group 50 of 5° (0 clamped to the
+    /// shortest jog) that isn't in the file. Its default, 45°, is left out of the DXF instead, so
+    /// a style's jog angle comes from its xdata or the reader's default.
+    fn jog_angles(doc: &mut acadrust::CadDocument) {
+        if doc.version >= acadrust::DxfVersion::AC1021 {
+            return;
+        }
+        for s in doc.dim_styles.iter_mut() {
+            s.dimjogang = std::f64::consts::FRAC_PI_4;
+        }
     }
 
     /// Runs `f`, turning a panic into an error (the reader and writer are guarded the same way).
     fn guarded<R>(f: impl FnOnce() -> R + std::panic::UnwindSafe) -> Result<R, ()> {
         std::panic::catch_unwind(f).map_err(|_| ())
+    }
+
+    /// Drop only rows which the DXF-to-DWG conversion can regenerate byte-for-byte.
+    /// Real named cell styles, including modified built-in rows, remain in the DXF.
+    fn drop_built_rows(doc: &mut acadrust::CadDocument) {
+        use acadrust::objects::ObjectType;
+        if doc.version < acadrust::DxfVersion::AC1024
+            || !doc.objects.values().any(|object| matches!(object, ObjectType::TableStyle(style) if style.modern_overrides.iter().any(|(_, row)| ROW_NAMES.contains(&row.name.as_str()))))
+        {
+            return;
+        }
+        let mut rebuilt = acadrust::CadDocument::new();
+        rebuilt.version = doc.version;
+        rebuilt.text_styles = doc.text_styles.clone();
+        rebuilt.objects = doc
+            .objects
+            .iter()
+            .filter_map(|(h, o)| {
+                let ObjectType::TableStyle(style) = o else { return None };
+                let mut style = style.clone();
+                style.modern_overrides.retain(|(_, row)| !ROW_NAMES.contains(&row.name.as_str()));
+                Some((*h, ObjectType::TableStyle(style)))
+            })
+            .collect();
+        if table_style_row_margins(&mut rebuilt).is_err() {
+            return;
+        }
+        for (h, object) in &mut doc.objects {
+            let ObjectType::TableStyle(style) = object else { continue };
+            let Some(ObjectType::TableStyle(generated)) = rebuilt.objects.get(h) else { continue };
+            let unique = ROW_NAMES.map(|name| style.modern_overrides.iter().filter(|(_, row)| row.name == name).count() == 1);
+            style.modern_overrides.retain(|(key, row)| {
+                !ROW_NAMES.iter().zip(unique).any(|(name, one)| *name == row.name && one)
+                    || !generated.modern_overrides.iter().any(|(generated_key, generated_row)| key == generated_key && row == generated_row)
+            });
+        }
     }
 
     /// The version a proxy record of a DWG of `version` names its format by (Open Design
@@ -749,6 +1097,45 @@ mod native {
         }
     }
 
+    /// Application name of the record version xdata on a pre-R2010 MLEADERSTYLE.
+    pub(super) const MLEADER_VERSION_APP: &str = "ACAD_MLEADERVER";
+
+    /// Every multileader style written before 2010 (AC1024) gets the `ACAD_MLEADERVER` xdata
+    /// (1070 = 2) that AutoCAD and ZWCAD write on it. A style read from DXF has none, and ZWCAD
+    /// 2025 AUDIT drops such a 2004 (AC1018) style as an invalid, doubly owned dictionary entry,
+    /// then clears `CMLEADERSTYLE` (#2875). acadrust adds it itself from hakanaktt/acadrust#351;
+    /// this fix-up can go when CADCraft moves to a release with it.
+    pub(super) fn mleader_style_versions(doc: &mut acadrust::CadDocument) {
+        use acadrust::objects::ObjectType;
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        if doc.version >= acadrust::DxfVersion::AC1024 {
+            return;
+        }
+        // The APPID goes in whenever there is a style: one read with the xdata but no APPID would
+        // otherwise lose the record in the DWG.
+        if !doc.objects.values().any(|o| matches!(o, ObjectType::MultiLeaderStyle(_))) {
+            return;
+        }
+        let styles: Vec<acadrust::Handle> = doc
+            .objects
+            .iter()
+            .filter(|(h, o)| {
+                matches!(o, ObjectType::MultiLeaderStyle(_)) && doc.object_xdata.get(h).and_then(|x| x.get_record(MLEADER_VERSION_APP)).is_none()
+            })
+            .map(|(h, _)| *h)
+            .collect();
+        if !doc.app_ids.contains(MLEADER_VERSION_APP) {
+            let mut app = acadrust::tables::AppId::new(MLEADER_VERSION_APP);
+            app.handle = doc.allocate_handle();
+            let _ = doc.app_ids.add(app);
+        }
+        for h in styles {
+            let mut record = ExtendedDataRecord::new(MLEADER_VERSION_APP);
+            record.add_value(XDataValue::Integer16(2));
+            doc.object_xdata.entry(h).or_default().add_record(record);
+        }
+    }
+
     /// The DWG dimension flags byte. Its bit 1 is DXF group 70's bit 32 (ODA DWG specification,
     /// common dimension data), which acadrust keeps no copy of from DXF: it is set here as
     /// CADCraft's DXF writer always sets it (#1094). Bit 0, the opposite of group 70's bit 128,
@@ -816,12 +1203,153 @@ mod native {
         orphans.len()
     }
 
+    /// The old fixed-property layout cannot be written faithfully as DWG 2007 (#3240).
+    /// Inspect the original tags: an explicitly present zero 176/177 group is still modern.
+    pub(super) fn fixed_visualstyles(dxf: &[u8], doc: &acadrust::CadDocument) -> Result<std::collections::HashSet<acadrust::Handle>, String> {
+        use acadrust::objects::ObjectType;
+        let mut fixed = std::collections::HashSet::new();
+        if doc.version != acadrust::DxfVersion::AC1021 || !doc.objects.values().any(|o| matches!(o, ObjectType::VisualStyle(_))) {
+            return Ok(fixed);
+        }
+        let keep = |record: &VisualStyleRecord, fixed: &mut std::collections::HashSet<_>| {
+            if record.candidate
+                && record.fixed
+                && !record.modern
+                && let Some(handle) = record.handle.filter(|h| matches!(doc.objects.get(h), Some(ObjectType::VisualStyle(_))))
+            {
+                fixed.insert(handle);
+            }
+        };
+        let mut in_section = false;
+        let mut section_name = false;
+        let mut objects = false;
+        let mut record = VisualStyleRecord::default();
+        // Every encoded tag takes at least one input byte. Inspect each tag once without
+        // retaining geometry or a second drawing-wide tag list beside the decoded document.
+        craft_dxf::visit_with_limit(dxf, dxf.len(), |tag| {
+            if section_name {
+                objects = tag.code == 2 && tag.str_ref().is_some_and(|name| name.trim_end() == "OBJECTS");
+                in_section = true;
+                section_name = false;
+                return;
+            }
+            if !in_section {
+                section_name = tag.code == 0 && tag.str_ref().is_some_and(|name| name.trim_end() == "SECTION");
+                return;
+            }
+            if tag.code == 0 && tag.str_ref().is_some_and(|name| matches!(name.trim_end(), "ENDSEC" | "EOF")) {
+                keep(&record, &mut fixed);
+                record = VisualStyleRecord::default();
+                in_section = false;
+            } else if objects {
+                if tag.code == 0 {
+                    keep(&record, &mut fixed);
+                    record = VisualStyleRecord { candidate: tag.str_ref() == Some("VISUALSTYLE"), ..VisualStyleRecord::default() };
+                } else {
+                    record.read(&tag);
+                }
+            }
+        })
+        .map_err(|e| format!("DXF: the VISUALSTYLE layout couldn't be read ({e})"))?;
+        keep(&record, &mut fixed);
+        Ok(fixed)
+    }
+
+    #[derive(Default)]
+    struct VisualStyleRecord {
+        candidate: bool,
+        handle: Option<acadrust::Handle>,
+        handle_seen: bool,
+        visual_style: bool,
+        fixed: bool,
+        modern: bool,
+    }
+
+    impl VisualStyleRecord {
+        fn read(&mut self, tag: &craft_dxf::Tag) {
+            if !self.candidate {
+                return;
+            }
+            if tag.code == 5 && !self.handle_seen {
+                self.handle_seen = true;
+                self.handle = tag.str_ref().and_then(|h| u64::from_str_radix(h.trim(), 16).ok().map(acadrust::Handle::new));
+            }
+            if tag.code == 100 {
+                self.visual_style = tag.str_ref() == Some("AcDbVisualStyle");
+            } else if self.visual_style {
+                self.fixed |= matches!(tag.code, 40..=44 | 62..=67 | 70..=79 | 90..=93 | 170 | 171 | 173..=175 | 290 | 291 | 421);
+                self.modern |= matches!(tag.code, 176 | 177);
+            }
+        }
+    }
+
+    fn clear_style_handle(handle: &mut acadrust::Handle, removed: &std::collections::HashSet<acadrust::Handle>) {
+        if removed.contains(handle) {
+            *handle = acadrust::Handle::NULL;
+        }
+    }
+
+    fn clear_style_common(common: &mut acadrust::entities::EntityCommon, removed: &std::collections::HashSet<acadrust::Handle>) {
+        for handle in [&mut common.full_visual_style_handle, &mut common.face_visual_style_handle, &mut common.edge_visual_style_handle] {
+            if handle.is_some_and(|h| removed.contains(&h)) {
+                *handle = None;
+            }
+        }
+    }
+
+    fn clear_style_object(object: &mut acadrust::objects::ObjectType, removed: &std::collections::HashSet<acadrust::Handle>) {
+        use acadrust::objects::ObjectType;
+        match object {
+            ObjectType::Dictionary(d) => {
+                let mut keys: std::collections::HashSet<String> =
+                    d.entries.iter().filter(|(_, h)| removed.contains(h)).map(|(key, _)| key.to_ascii_lowercase()).collect();
+                d.entries.retain(|(_, h)| !removed.contains(h));
+                // A duplicate key can still have a retained entry. Do not change unrelated
+                // ownership metadata, including metadata that was already orphaned.
+                for (key, _) in &d.entries {
+                    keys.remove(&key.to_ascii_lowercase());
+                }
+                d.hard_owner_entries.retain(|key| !keys.contains(&key.to_ascii_lowercase()));
+            }
+            ObjectType::DictionaryWithDefault(d) => {
+                clear_style_handle(&mut d.default_handle, removed);
+                d.entries.retain(|(_, h)| !removed.contains(h));
+            }
+            ObjectType::Layout(layout) => clear_style_handle(&mut layout.visual_style_handle, removed),
+            ObjectType::PlotSettings(settings) => clear_style_handle(&mut settings.visual_style_handle, removed),
+            ObjectType::TableContent(table) => clear_style_common(&mut table.common, removed),
+            _ => {}
+        }
+    }
+
+    fn clear_style_references(doc: &mut acadrust::CadDocument, removed: &std::collections::HashSet<acadrust::Handle>) {
+        if removed.is_empty() {
+            return;
+        }
+        for object in doc.objects.values_mut() {
+            clear_style_object(object, removed);
+        }
+        for view in doc.views.iter_mut() {
+            clear_style_handle(&mut view.visual_style_handle, removed);
+        }
+        for vport in doc.vports.iter_mut() {
+            clear_style_handle(&mut vport.visual_style_handle, removed);
+        }
+        for entity in doc.entities_mut() {
+            clear_style_common(entity.common_mut(), removed);
+            if let acadrust::entities::EntityType::Viewport(viewport) = entity {
+                clear_style_handle(&mut viewport.visual_style_handle, removed);
+                clear_style_handle(&mut viewport.shade_plot_handle, removed);
+            }
+        }
+    }
+
     /// Leave out what acadrust can't write as this DWG version: other programs' custom entities
     /// and objects without raw DWG data of that version. acadrust 0.6.4 refuses the whole file
     /// for one of them (0.6.3 left them out); CADCraft already tells the user which entity types
     /// a DWG doesn't keep (`not_saved`), so the rest of the drawing is written. Returns how many
     /// records of each DXF type were left out, so a save can say so.
-    fn drop_unwritable(doc: &mut acadrust::CadDocument) -> super::Unwritten {
+    pub(super) fn drop_unwritable(doc: &mut acadrust::CadDocument, fixed_styles: &std::collections::HashSet<acadrust::Handle>) -> super::Unwritten {
         let version = doc.version;
         let mut dropped = super::Unwritten::new();
         let mut count = |name: &str| {
@@ -847,6 +1375,10 @@ mod native {
             .objects
             .iter()
             .filter_map(|(h, o)| match o {
+                acadrust::objects::ObjectType::VisualStyle(_) if version == acadrust::DxfVersion::AC1021 && fixed_styles.contains(h) => {
+                    count("VISUALSTYLE");
+                    Some(*h)
+                }
                 acadrust::objects::ObjectType::Unknown { type_name, raw_dwg_data, raw_dwg_version, .. }
                     if raw_dwg_data.is_none() || raw_dwg_version.is_some_and(|v| v != version) || version == acadrust::DxfVersion::AC1009 =>
                 {
@@ -856,9 +1388,11 @@ mod native {
                 _ => None,
             })
             .collect();
+        let removed_styles = objects.iter().filter(|h| fixed_styles.contains(h)).copied().collect();
         for h in &objects {
             doc.objects.remove(h);
         }
+        clear_style_references(doc, &removed_styles);
         dropped
     }
 
@@ -958,7 +1492,7 @@ mod native {
     /// differently by version: read as R2000, an AC1032 file's mental ray render settings came out
     /// a class version too high, for which the ODA rejects the whole DWG, and a field lost its
     /// cached value. So the DXF is read as `kept` declares; the formats of the DXF's own pre-2007
-    /// fields, which the reader skips then, are restored ([`legacy_field_formats`]). A `kept`
+    /// fields, which the reader skips then, are restored. A `kept`
     /// version that is unknown, or not newer than the DXF's own, changes nothing.
     pub fn dxf_to_dwg_kept_as(dxf: &[u8], version: &str, kept: &str) -> Result<Vec<u8>, String> {
         dxf_to_dwg_kept_noted(dxf, version, kept).map(|(dwg, _)| dwg)
@@ -975,6 +1509,8 @@ mod native {
     /// The DWG version for a code from [`super::VERSIONS`].
     fn writable(version: &str) -> Result<acadrust::DxfVersion, String> {
         Ok(match version.trim().to_ascii_uppercase().as_str() {
+            "AC1012" => acadrust::DxfVersion::AC1012,
+            "AC1014" => acadrust::DxfVersion::AC1014,
             "AC1015" => acadrust::DxfVersion::AC1015,
             "AC1018" => acadrust::DxfVersion::AC1018,
             "AC1021" => acadrust::DxfVersion::AC1021,
@@ -988,8 +1524,9 @@ mod native {
     /// The ASCII DXF with its `$ACADVER` set to `kept` when that is newer than the version it
     /// declares, or `None` to read it as it is (binary, no `$ACADVER`, or non-ASCII text without a
     /// `$DWGCODEPAGE` to decode it by). From AutoCAD 2007 (AC1021) a DXF is UTF-8, so other bytes
-    /// are first decoded with the code page the DXF declares; `\U+XXXX` escapes read the same in
-    /// every version, and CADCraft's R2000 DXF is ASCII with such escapes.
+    /// are first decoded with the code page the DXF declares. The code-page escapes an older DXF
+    /// writes (`\U+XXXX`, `\M+`; CADCraft's R2000 DXF is ASCII with such escapes) stay: `convert`
+    /// decodes them once its own scans are done ([`decode_escapes`]).
     pub(super) fn declare_version(dxf: &[u8], kept: acadrust::DxfVersion) -> Option<Vec<u8>> {
         if dxf.starts_with(b"AutoCAD Binary DXF") {
             return None;
@@ -1022,6 +1559,30 @@ mod native {
         out.extend_from_slice(text.get(..at)?);
         out.extend_from_slice(code.as_bytes());
         out.extend_from_slice(text.get(at.checked_add(value.len())?..)?);
+        Some(out)
+    }
+
+    /// DXF text with the code-page escapes (`\U+XXXX`, `\M+`) of each line decoded, as acadrust's
+    /// reader decodes them in a DXF before 2007, or `None` when it has none. A line whose escapes
+    /// stand for a line break keeps them, so no value is cut in two.
+    pub(super) fn decode_escapes(s: &str) -> Option<String> {
+        use acadrust::io::dxf::code_page::{decode_legacy_escapes, has_legacy_escape};
+        if !has_legacy_escape(s) {
+            return None;
+        }
+        let mut out = String::with_capacity(s.len());
+        for line in s.split_inclusive('\n') {
+            let body = line.trim_end_matches(['\r', '\n']);
+            if has_legacy_escape(body) {
+                let decoded = decode_legacy_escapes(body);
+                if !decoded.contains(['\r', '\n']) {
+                    out.push_str(&decoded);
+                    out.push_str(line.get(body.len()..).unwrap_or_default());
+                    continue;
+                }
+            }
+            out.push_str(line);
+        }
         Some(out)
     }
 
@@ -1110,6 +1671,316 @@ mod native {
         let name = doc.header.current_text_style_name.clone();
         if let Some(h) = doc.text_styles.iter().find(|ts| ts.name.eq_ignore_ascii_case(&name)).map(|ts| ts.handle) {
             doc.header.current_text_style_handle = h;
+        }
+    }
+
+    /// The R2010+ row cell styles of a table style, in their order.
+    const ROW_NAMES: [&str; 3] = ["_TITLE", "_HEADER", "_DATA"];
+
+    /// Whether a table style carries no cell style named `name` (cell style names ignore case).
+    fn missing(s: &acadrust::objects::TableStyle, name: &str) -> bool {
+        !s.modern_overrides.iter().any(|(_, o)| o.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether a table style gets row cell styles: it lacks some and they all fit. The DWG reader
+    /// keeps only 64 cell styles per table style, so a style with no room for every missing row gets
+    /// none (nothing added, nothing dropped; the rows it has still get their margins, see
+    /// [`table_style_row_margins`]) and the drawing still converts.
+    fn gets_rows(s: &acadrust::objects::TableStyle) -> bool {
+        let missing_rows = ROW_NAMES.iter().filter(|n| missing(s, n)).count();
+        missing_rows > 0 && s.modern_overrides.len().saturating_add(missing_rows) <= 64
+    }
+
+    /// The spacing between cells of the base cell style the DWG writer builds for a table style
+    /// that has none of its own (`modern_style` `None`): the fallback when the style has no base.
+    const ROW_SPACING: f64 = 0.18;
+
+    /// The margins and spacing of a table style's cell styles: vertical, horizontal, bottom and
+    /// right margin, horizontal and vertical spacing.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Margins {
+        vertical: f64,
+        horizontal: f64,
+        bottom: f64,
+        right: f64,
+        horizontal_spacing: f64,
+        vertical_spacing: f64,
+    }
+
+    /// What the DWG writer's own default base cell style carries for the style: its margins, and
+    /// [`ROW_SPACING`]. Rows added to a style whose base carries no margins get these.
+    fn default_base(s: &acadrust::objects::TableStyle) -> Margins {
+        Margins {
+            vertical: s.vertical_margin,
+            horizontal: s.horizontal_margin,
+            bottom: s.vertical_margin,
+            right: s.horizontal_margin,
+            horizontal_spacing: ROW_SPACING,
+            vertical_spacing: ROW_SPACING,
+        }
+    }
+
+    /// The margins and spacing of the base cell style the writer actually emits for the style, if
+    /// that carries any: the style's own `modern_style` when it has cell style data with margin
+    /// overrides (the writer writes nothing past the data flags otherwise, as after reading a DWG
+    /// whose base has none), or the writer's default base ([`default_base`]) when it has none.
+    /// `None` when the base it emits has no margins: there is nothing to copy to a row then.
+    fn base_margins(s: &acadrust::objects::TableStyle) -> Option<Margins> {
+        let Some(m) = &s.modern_style else { return Some(default_base(s)) };
+        let c = &m.cell_style;
+        (c.data_flags != 0 && c.margin_override_flags != 0).then_some(Margins {
+            vertical: c.vertical_margin,
+            horizontal: c.horizontal_margin,
+            bottom: c.bottom_margin,
+            right: c.right_margin,
+            horizontal_spacing: c.horizontal_spacing,
+            vertical_spacing: c.vertical_spacing,
+        })
+    }
+
+    /// The cell styles of the table style a built-in row name stands for: every one spelled
+    /// exactly so (the DWG reader applies each in turn, so the last decides), else the first one
+    /// spelled in another case (cell style names ignore case; the reader only takes the exact
+    /// spelling for the row).
+    fn row_indices(s: &acadrust::objects::TableStyle, name: &str) -> Vec<usize> {
+        let at = |exact: bool| -> Vec<usize> {
+            let same = |n: &str| if exact { n == name } else { n.eq_ignore_ascii_case(name) };
+            s.modern_overrides.iter().enumerate().filter(|(_, (_, o))| same(&o.name)).map(|(i, _)| i).collect()
+        };
+        let exact = at(true);
+        if exact.is_empty() { at(false).into_iter().take(1).collect() } else { exact }
+    }
+
+    /// Whether a row cell style needs no margins of its own: it carries margin overrides, judged as
+    /// the DWG writer and reader judge them (any nonzero `margin_override_flags`), or has no cell
+    /// style data at all (`data_flags` 0: the writer leaves everything past the flag out, so the
+    /// row sets nothing and the base cell style, which carries the style's margins, applies).
+    fn has_margins(c: &acadrust::objects::TableCellStyleData) -> bool {
+        c.data_flags == 0 || c.margin_override_flags != 0
+    }
+
+    /// Whether any of the three built-in rows a table style carries needs work: the row is not
+    /// spelled as the DWG reader knows it (`_title`, which it would take for a custom cell style,
+    /// not the title row), or it has no margins ([`has_margins`]; the writer then reads the style's
+    /// margins as 0.06) and the style's base has margins to give it ([`base_margins`]). Every row
+    /// of a name is looked at, not only the first.
+    fn rows_need_work(s: &acadrust::objects::TableStyle) -> bool {
+        let fillable = base_margins(s).is_some();
+        ROW_NAMES.iter().any(|n| {
+            row_indices(s, n)
+                .into_iter()
+                .filter_map(|i| s.modern_overrides.get(i))
+                .any(|(_, o)| o.name != *n || (fillable && !has_margins(&o.cell_style)))
+        })
+    }
+
+    /// The lowest cell style id from 101 up to `max` that nothing in `held` holds; `None` when
+    /// they are all held.
+    fn free_id(held: &std::collections::HashSet<i32>, max: i32) -> Option<i32> {
+        (101..=max).find(|n| !held.contains(n))
+    }
+
+    /// Table styles' R2010+ row cell styles (`_TITLE`, `_HEADER`, `_DATA`) with the style's cell
+    /// margins (#2920). Without row cell styles of its own (as after reading a DXF), acadrust
+    /// 0.6.6's DWG writer builds them with no margin override, and the reference app then reads
+    /// the style's margins as 0.06 where the drawing has another value. They are built here the
+    /// way that writer builds them, with the margins the writer gives the base `Table` cell
+    /// style. Only missing rows are added, so every style ends with all three (when they fit): a
+    /// row a style carries already keeps its values, except that one with no margin overrides
+    /// gets the margins and spacing of the base cell style the writer emits (the style's own
+    /// `modern_style` when it carries margins, else the writer's default base; none when its base
+    /// has none, and then nothing is copied), and one spelled `_title` takes
+    /// the reader's spelling `_TITLE` only when the style has no exact `_TITLE` (with one, `_title`
+    /// is left as it is); a row whose id another cell style holds gets a free one.
+    ///
+    /// Versions before 2010 return at once, as does a drawing none of whose styles is missing a
+    /// row or has a row that needs work (see above): it is left exactly as it is. Otherwise the
+    /// one thing changed besides the rows is the
+    /// handle of a text style that an added row names and that was read without one (R12,
+    /// HANDLING 0): it is numbered here, as the writer would number it later, so the row finds
+    /// its style as it would there rather than falling to Standard. Other table entries without
+    /// a handle are left for the writer, so the drawing's handle numbering stays the writer's
+    /// own. A style with no room for all its missing rows (64 cell styles at most) gets none, and
+    /// is otherwise changed only as above. An `Err` means a style has no free cell style id (not
+    /// possible short of two billion cell styles).
+    fn table_style_row_margins(doc: &mut acadrust::CadDocument) -> Result<(), String> {
+        table_style_row_margins_up_to(doc, i32::MAX)
+    }
+
+    /// [`table_style_row_margins`] with cell style ids numbered up to `max_id` at most.
+    fn table_style_row_margins_up_to(doc: &mut acadrust::CadDocument, max_id: i32) -> Result<(), String> {
+        use acadrust::objects::{
+            NamedTableCellStyle, ObjectType, RowCellStyle, TableCellBorder, TableCellStyleData, TableContentFormat, TableGridFormat,
+        };
+        use acadrust::types::{Color, Handle};
+        if doc.version < acadrust::DxfVersion::AC1024 {
+            return Ok(());
+        }
+        // The text styles the added rows name that have no handle: the writer gives them one
+        // before it looks rows up, so they get it here, and nothing else is numbered.
+        let mut unnumbered: Vec<String> = Vec::new();
+        for o in doc.objects.values() {
+            let ObjectType::TableStyle(s) = o else { continue };
+            if !gets_rows(s) {
+                continue;
+            }
+            let rows = [&s.title_row_style, &s.header_row_style, &s.data_row_style];
+            for (name, row) in ROW_NAMES.iter().zip(rows) {
+                if !missing(s, name) {
+                    continue;
+                }
+                let by_handle = row.text_style_handle.is_some_and(|h| !h.is_null() && doc.text_styles.iter().any(|ts| ts.handle == h));
+                if !by_handle && doc.text_styles.get(&row.text_style_name).is_some_and(|ts| ts.handle.is_null()) {
+                    unnumbered.push(row.text_style_name.clone());
+                }
+            }
+        }
+        for name in unnumbered {
+            if doc.text_styles.get(&name).is_some_and(|ts| ts.handle.is_null()) {
+                let handle = doc.allocate_handle();
+                if let Some(ts) = doc.text_styles.get_mut(&name) {
+                    ts.handle = handle;
+                }
+            }
+        }
+        // A row's text style as the writer finds it: its handle when it is a text style's, else
+        // its name's; a null handle is left for the writer, which gives such a row Standard.
+        let text_styles = &doc.text_styles;
+        let handles: std::collections::HashSet<Handle> = text_styles.iter().map(|ts| ts.handle).filter(|h| !h.is_null()).collect();
+        let text_style = |row: &RowCellStyle| {
+            row.text_style_handle
+                .filter(|h| handles.contains(h))
+                .or_else(|| text_styles.get(&row.text_style_name).map(|ts| ts.handle))
+                .unwrap_or(Handle::NULL)
+        };
+        for o in doc.objects.values_mut() {
+            let ObjectType::TableStyle(s) = o else { continue };
+            let adds_rows = gets_rows(s);
+            if !adds_rows && !rows_need_work(s) {
+                continue;
+            }
+            let base = base_margins(s);
+            // Added rows get the base's margins, or when it has none the default base's ones.
+            let m = base.unwrap_or_else(|| default_base(s));
+            // The rows the style carries already. A built-in row spelled in another case (and
+            // with no exact spelling in the style) takes the DWG reader's spelling, keeping its id
+            // and formatting, so the reader takes it for the row. One with no margin overrides gets
+            // the base's margins and spacing (nothing when the base the writer emits has none); an
+            // override it has, in any of its flags, is its own and stays. When the style holds the exact spelling too, only that
+            // row is the row (all of them, if it holds it more than once): the other spelling is
+            // left as it is.
+            for name in ROW_NAMES {
+                for i in row_indices(s, name) {
+                    let Some((_, o)) = s.modern_overrides.get_mut(i) else { continue };
+                    o.name = name.to_string();
+                    let c = &mut o.cell_style;
+                    if let Some(b) = base.filter(|_| !has_margins(c)) {
+                        c.margin_override_flags |= 1;
+                        (c.vertical_margin, c.bottom_margin) = (b.vertical, b.bottom);
+                        (c.horizontal_margin, c.right_margin) = (b.horizontal, b.right);
+                        (c.horizontal_spacing, c.vertical_spacing) = (b.horizontal_spacing, b.vertical_spacing);
+                    }
+                }
+            }
+            if !adds_rows {
+                continue;
+            }
+            let row_style = |row: &RowCellStyle, id: i32, style_type: i32, name: &str, merge_flags: i32| {
+                // R2010+ edge order; the grid flag is set for a hidden edge, the reverse of the
+                // row border's `is_invisible`.
+                let borders = [
+                    (1, &row.top_border),
+                    (2, &row.horizontal_inside_border),
+                    (4, &row.bottom_border),
+                    (8, &row.left_border),
+                    (16, &row.vertical_inside_border),
+                    (32, &row.right_border),
+                ]
+                .into_iter()
+                .map(|(index_mask, border)| TableGridFormat {
+                    index_mask,
+                    border: TableCellBorder { is_invisible: !border.is_invisible, ..border.clone() },
+                    line_type: Handle::NULL,
+                })
+                .collect();
+                NamedTableCellStyle {
+                    cell_style: TableCellStyleData {
+                        style_type: 5,
+                        data_flags: 1,
+                        merge_flags,
+                        background_color: if row.fill_enabled { row.fill_color } else { Color::None },
+                        content_layout: 1,
+                        content_format: TableContentFormat {
+                            value_data_type: row.data_type,
+                            value_unit_type: row.unit_type,
+                            value_format_string: row.format_string.clone(),
+                            block_scale: 1.0,
+                            cell_alignment: row.alignment as i32,
+                            content_color: row.text_color,
+                            text_style: text_style(row),
+                            text_height: row.text_height,
+                            ..TableContentFormat::default()
+                        },
+                        margin_override_flags: 1,
+                        vertical_margin: m.vertical,
+                        horizontal_margin: m.horizontal,
+                        bottom_margin: m.bottom,
+                        right_margin: m.right,
+                        horizontal_spacing: m.horizontal_spacing,
+                        vertical_spacing: m.vertical_spacing,
+                        borders,
+                        ..TableCellStyleData::default()
+                    },
+                    id,
+                    style_type,
+                    name: name.to_string(),
+                }
+            };
+            // Only the rows the style doesn't already carry (a DXF's CELLSTYLEMAP may hold some of
+            // them); the ones it has are dealt with above. A row's id held already by another cell
+            // style (as key or id) gives the row a free id instead, so no two styles share one. An
+            // added row goes right after the last row that comes before it (or first), so the rows
+            // keep _TITLE, _HEADER, _DATA order.
+            let rank = |name: &str| ROW_NAMES.iter().position(|r| r.eq_ignore_ascii_case(name)).unwrap_or(ROW_NAMES.len());
+            let rows = [(1, 1, 0x8000, s.title_row_style.clone()), (2, 1, 0, s.header_row_style.clone()), (3, 2, 0, s.data_row_style.clone())];
+            // A set of the numbers held, kept up to date as rows go in, keeps the search linear.
+            let mut held: std::collections::HashSet<i32> = s.modern_overrides.iter().flat_map(|(k, o)| [*k, o.id]).collect();
+            for (name, (id, style_type, merge_flags, row)) in ROW_NAMES.iter().zip(rows) {
+                if !missing(s, name) {
+                    continue;
+                }
+                let id = if held.contains(&id) {
+                    free_id(&held, max_id).ok_or_else(|| format!("table style {}: no free cell style id for {name}", s.name))?
+                } else {
+                    id
+                };
+                let at = s.modern_overrides.iter().rposition(|(_, o)| rank(&o.name) < rank(name)).map_or(0, |j| j + 1);
+                let row = row_style(&row, id, style_type, name, merge_flags);
+                held.insert(id);
+                s.modern_overrides.insert(at, (id, row));
+            }
+        }
+        Ok(())
+    }
+
+    /// Table style rows' text style handles from their names, else Standard. acadrust 0.6.6
+    /// writes a pre-R2010 row without a handle as null, which ZWCAD's AUDIT reports (#2871).
+    pub(super) fn table_style_text_styles(doc: &mut acadrust::CadDocument) {
+        // Names uppercased as acadrust's tables key them; the first style of a name wins.
+        let handles: std::collections::HashSet<_> = doc.text_styles.iter().map(|ts| ts.handle).collect();
+        let mut by_name = std::collections::HashMap::new();
+        for ts in doc.text_styles.iter() {
+            by_name.entry(ts.name.to_uppercase()).or_insert(ts.handle);
+        }
+        let standard = by_name.get("STANDARD").copied();
+        for o in doc.objects.values_mut() {
+            let acadrust::objects::ObjectType::TableStyle(s) = o else { continue };
+            for row in [&mut s.data_row_style, &mut s.header_row_style, &mut s.title_row_style] {
+                if row.text_style_handle.is_some_and(|h| handles.contains(&h)) {
+                    continue;
+                }
+                row.text_style_handle = by_name.get(&row.text_style_name.to_uppercase()).copied().or(standard);
+            }
         }
     }
 
@@ -1281,6 +2152,9 @@ mod native {
                 mb(Limits::DEFAULT.max_dxf_bytes as u64)
             ));
         }
+        let older = header_value(dxf, b"$ACADVER")
+            .and_then(|(_, v)| std::str::from_utf8(v).ok())
+            .is_some_and(|v| acadrust::DxfVersion::from_version_string(v) < acadrust::DxfVersion::AC1021);
         // Decoding a code page to UTF-8 can grow the text, so the limit applies again.
         let (data, legacy) = match kept.and_then(|k| declare_version(dxf, k).map(|d| (k, d))) {
             Some((_, d)) if d.len() > Limits::DEFAULT.max_dxf_bytes => {
@@ -1294,11 +2168,16 @@ mod native {
             Some((k, d)) => (d, k >= acadrust::DxfVersion::AC1021),
             None => (dxf.to_vec(), false),
         };
-        let (classes, source, legacy) = guarded(AssertUnwindSafe(|| {
+        // An older DXF read as 2007 or later: its escapes, decoded by the scans below, are text to
+        // acadrust (0.6.9) in a UTF-8 DXF, so its reader gets them decoded.
+        let escapes = legacy && older;
+        let (classes, source, legacy, numbers) = guarded(AssertUnwindSafe(|| {
             let legacy = if legacy { legacy_field_formats(&data) } else { Vec::new() };
-            (dxf_class_names(&data), super::proxy_transport::source_classes(&data), legacy)
+            let numbers = super::proxy_transport::file_class_numbers(&data);
+            (dxf_class_names(&data), super::proxy_transport::source_classes(&data), legacy, numbers)
         }))
         .map_err(|_| "the DXF proxy class conversion failed".to_string())?;
+        let data = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes).map_or(data, String::into_bytes) } else { data };
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
             .map_err(|_| "the DXF→DWG conversion failed".to_string())?
             .map_err(|e| format!("DXF: {e}"))?;
@@ -1310,9 +2189,13 @@ mod native {
             None if doc.version < MIN_DWG_VERSION => doc.version = MIN_DWG_VERSION,
             None => {}
         }
+        let fixed_styles = guarded(AssertUnwindSafe(|| fixed_visualstyles(dxf, &doc)))
+            .map_err(|()| "the DXF visual style inspection failed on this file".to_string())??;
         // The fix-ups run on the third-party reader's document, so a panic in one is an error, not a crash.
+        let mut margin_error: Option<String> = None;
         let unwritten = guarded(AssertUnwindSafe(|| {
             super::fail_in_test("convert");
+            super::proxy_transport::keep_file_class_numbers(&mut doc, &numbers);
             // From 2013 the DWG takes the source classes as they are, duplicates and metadata
             // included; otherwise (before 2013, a binary DXF, classes that can't be written back)
             // proxies are matched to classes by name or left out.
@@ -1327,8 +2210,12 @@ mod native {
             other_layout_owners(&mut doc);
             table_style_rows(&mut doc, true);
             field_formats(&mut doc, &legacy);
+            margin_error = table_style_row_margins(&mut doc).err();
+            mleader_style_versions(&mut doc);
+            table_style_xdata_from_dxf(&mut doc)?;
             dimension_flags(&mut doc);
-            let mut unwritten = drop_unwritable(&mut doc);
+            heavy_polylines(&mut doc);
+            let mut unwritten = drop_unwritable(&mut doc, &fixed_styles);
             for (kind, n) in proxies {
                 let total = unwritten.entry(kind).or_insert(0);
                 *total = total.saturating_add(n);
@@ -1336,14 +2223,56 @@ mod native {
             current_dimstyle(&mut doc);
             add_variable_dictionary(&mut doc);
             current_text_style(&mut doc);
+            table_style_text_styles(&mut doc);
             current_layer(&mut doc);
-            unwritten
+            Ok::<_, String>(unwritten)
         }))
-        .map_err(|()| "the DXF to DWG conversion failed on this file".to_string())?;
+        .map_err(|()| "the DXF to DWG conversion failed on this file".to_string())??;
+        if let Some(e) = margin_error {
+            return Err(e);
+        }
         let dwg = std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DwgWriter::write_to_vec(&doc)))
             .map_err(|_| "the DWG writer failed on this drawing".to_string())?
             .map_err(|e| format!("DWG write: {e}"))?;
         Ok((dwg, unwritten))
+    }
+
+    /// Before R14 (AC1014) a DWG has no LWPOLYLINE, so each one becomes the 2D POLYLINE those
+    /// versions have, with the same handle, vertices, bulges, widths, elevation, thickness and
+    /// extrusion, as craft-dxf writes it before R14 (`heavy` in `craft-dxf`'s `model/write.rs`).
+    fn heavy_polylines(doc: &mut acadrust::CadDocument) {
+        use acadrust::entities::{EntityType, Polyline2D, PolylineFlags, Vertex2D};
+        if doc.version >= acadrust::DxfVersion::AC1014 {
+            return;
+        }
+        for entity in doc.entities_mut() {
+            let EntityType::LwPolyline(p) = entity else { continue };
+            let plinegen = if p.plinegen { PolylineFlags::LINETYPE_CONTINUOUS.bits() } else { 0 };
+            let flags = PolylineFlags::from_bits(u16::from(p.is_closed) | plinegen);
+            let vertices = p
+                .vertices
+                .iter()
+                .map(|v| {
+                    let mut vertex = Vertex2D::new(acadrust::types::Vector3::new(v.location.x, v.location.y, p.elevation));
+                    vertex.bulge = v.bulge;
+                    vertex.start_width = v.start_width;
+                    vertex.end_width = v.end_width;
+                    vertex
+                })
+                .collect();
+            let heavy = Polyline2D {
+                common: p.common.clone(),
+                flags,
+                start_width: p.constant_width,
+                end_width: p.constant_width,
+                thickness: p.thickness,
+                elevation: p.elevation,
+                normal: p.normal,
+                vertices,
+                ..Polyline2D::new()
+            };
+            *entity = EntityType::Polyline2D(heavy);
+        }
     }
 
     /// `AutoCAD`'s entry name for the drawing variables dictionary (the DXF Reference calls it the
@@ -1366,22 +2295,17 @@ mod native {
     /// dictionary, with the variables it keeps there, when the drawing has none (#1813).
     /// Vectric Aspire 10.5 reads a 2004 (AC1018) DWG without it as empty ("No data was imported
     /// from the DXF / DWG file"), though it reads the same drawing as DXF — which has no such
-    /// dictionary either, as CADCraft's and ezdxf's writers don't make one. `AutoCAD`'s AC1032 DWGs
-    /// read there without it, so newer output is left as it was, and a dictionary the drawing
-    /// does have keeps its own entries and values.
+    /// dictionary either, as CADCraft's and ezdxf's writers don't make one. ZWCAD 2025's AUDIT reports
+    /// an AC1032 DWG without it as an error, so every version gets it. A dictionary the drawing
+    /// does have keeps its own entries and values. An empty one counts as none: acadrust (0.6.9)
+    /// gives every document it starts, a DXF's included, an empty dictionary.
     fn add_variable_dictionary(doc: &mut acadrust::CadDocument) {
-        use acadrust::objects::{Dictionary, DictionaryVariable, ObjectType};
-        if doc.version >= acadrust::DxfVersion::AC1032 {
+        use acadrust::objects::ObjectType;
+        let Some(ObjectType::Dictionary(root)) = doc.objects.get(&doc.header.named_objects_dict_handle) else { return };
+        if let Some(handle) = root.get(VARIABLE_DICTIONARY)
+            && !matches!(doc.objects.get(&handle), Some(ObjectType::Dictionary(d)) if d.entries.is_empty())
+        {
             return;
-        }
-        let root_handle = doc.header.named_objects_dict_handle;
-        match doc.objects.get(&root_handle) {
-            Some(ObjectType::Dictionary(root)) => {
-                if root.get(VARIABLE_DICTIONARY).is_some() {
-                    return;
-                }
-            }
-            _ => return,
         }
         // The variables AutoCAD writes for a drawing with default styles and a 1:1 annotation
         // scale. DIMASSOC and HIDETEXT keep the drawing's own header values; LAYEREVAL and
@@ -1395,21 +2319,9 @@ mod native {
             ("LAYEREVAL", "0".to_string()),
             ("LAYERNOTIFY", "0".to_string()),
         ];
-        let dictionary_handle = doc.allocate_handle();
-        let mut dictionary = Dictionary::new();
-        dictionary.handle = dictionary_handle;
-        dictionary.owner = root_handle;
+        // Makes the dictionary when there is none and adds each variable to it.
         for (name, value) in variables {
-            let handle = doc.allocate_handle();
-            let mut variable = DictionaryVariable::new(name, &value);
-            variable.handle = handle;
-            variable.owner_handle = dictionary_handle;
-            dictionary.add_entry(name, handle);
-            doc.objects.insert(handle, ObjectType::DictionaryVariable(variable));
-        }
-        doc.objects.insert(dictionary_handle, ObjectType::Dictionary(dictionary));
-        if let Some(ObjectType::Dictionary(root)) = doc.objects.get_mut(&root_handle) {
-            root.add_entry(VARIABLE_DICTIONARY, dictionary_handle);
+            doc.set_drawing_variable(name, &value);
         }
     }
 
@@ -1443,6 +2355,51 @@ mod native {
         use super::*;
         use acadrust::entities::{CellRange, EntityType, Table};
 
+        #[test]
+        fn generated_rows_are_removed_but_custom_rows_are_kept() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            table_style_row_margins(&mut doc).expect("generate rows");
+            for object in doc.objects.values_mut() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                if let Some((_, row)) = style.modern_overrides.iter_mut().find(|(_, row)| row.name == "_HEADER") {
+                    row.cell_style.content_format.text_height += 1.0;
+                }
+                style.modern_overrides.push((101, NamedTableCellStyle { id: 101, name: "Custom".into(), ..Default::default() }));
+            }
+            drop_built_rows(&mut doc);
+            let mut checked = 0;
+            for object in doc.objects.values() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                checked += 1;
+                assert_eq!(style.modern_overrides.iter().map(|(_, row)| row.name.as_str()).collect::<Vec<_>>(), ["_HEADER", "Custom"]);
+            }
+            assert!(checked > 0);
+        }
+
+        #[test]
+        fn built_row_cleanup_preserves_aliases_and_reserved_ids() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            table_style_row_margins(&mut doc).expect("generate rows");
+            for object in doc.objects.values_mut() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                style.modern_overrides.push((101, NamedTableCellStyle { id: 1, name: "Custom".into(), ..Default::default() }));
+                style.modern_overrides.push((102, NamedTableCellStyle { id: 102, name: "_title".into(), ..Default::default() }));
+            }
+            drop_built_rows(&mut doc);
+            let mut checked = 0;
+            for object in doc.objects.values() {
+                let ObjectType::TableStyle(style) = object else { continue };
+                checked += 1;
+                let names: Vec<_> = style.modern_overrides.iter().map(|(_, row)| row.name.as_str()).collect();
+                assert!(names.contains(&"_TITLE"));
+                assert!(names.contains(&"_title"));
+                assert!(names.contains(&"Custom"));
+            }
+            assert!(checked > 0);
+        }
+
         fn doc_with_table(rows: usize, cols: usize, ranges: usize) -> acadrust::CadDocument {
             let mut t = Table::new(acadrust::types::Vector3::new(0.0, 0.0, 0.0), rows, cols);
             t.merged_ranges = (0..ranges).map(|_| CellRange::new(0, 0, rows - 1, cols - 1)).collect();
@@ -1458,6 +2415,590 @@ mod native {
             assert_eq!(table_merges_within(&mut doc, 250), 200, "two whole-table ranges fit, the rest are skipped");
             let mut doc = doc_with_table(10, 10, 1);
             assert_eq!(table_merges_within(&mut doc, usize::MAX), 100);
+        }
+
+        /// A style that carries some row cell styles already (a DXF's partial CELLSTYLEMAP) gets
+        /// the missing rows, and the ones it has keep their values: a margin of its own is not
+        /// replaced (review on #2921).
+        #[test]
+        fn partial_row_cell_styles_get_the_missing_rows() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            doc.version = acadrust::DxfVersion::AC1032;
+            let mut styles = 0;
+            for o in doc.objects.values_mut() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                s.horizontal_margin = 1.0;
+                s.vertical_margin = 0.25;
+                // A _DATA row of its own, seeded here rather than taken from the default style,
+                // under a key lower than the rows that go before it.
+                let mut data = NamedTableCellStyle { id: 3, name: "_DATA".into(), ..NamedTableCellStyle::default() };
+                data.cell_style.horizontal_margin = 9.0;
+                s.modern_overrides = vec![(0, data)];
+                let custom = NamedTableCellStyle { id: 101, name: "Highlight".into(), ..NamedTableCellStyle::default() };
+                s.modern_overrides.push((101, custom));
+                styles += 1;
+            }
+            assert!(styles > 0, "the drawing has no table style");
+            table_style_row_margins(&mut doc).expect("row ids");
+            for o in doc.objects.values() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                let rows: Vec<_> = s.modern_overrides.iter().map(|(k, row)| (*k, row.name.as_str())).collect();
+                assert_eq!(rows, [(1, "_TITLE"), (2, "_HEADER"), (0, "_DATA"), (101, "Highlight")], "rows in order, custom one kept");
+                for (_, row) in &s.modern_overrides {
+                    let c = &row.cell_style;
+                    let margins = (c.margin_override_flags, c.horizontal_margin, c.vertical_margin, c.right_margin, c.bottom_margin);
+                    match row.name.as_str() {
+                        "_TITLE" | "_HEADER" => assert_eq!(margins, (1, 1.0, 0.25, 1.0, 0.25), "{} gets the style's margins", row.name),
+                        "_DATA" => assert_eq!(c.horizontal_margin, 9.0, "the _DATA row keeps its value"),
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        /// A drawing none of whose styles needs a row keeps its table entries' handles as they
+        /// are: the writer gives them their own later, in its own order (review on #2921).
+        #[test]
+        fn a_drawing_needing_no_rows_keeps_its_unnumbered_entries() {
+            use acadrust::objects::ObjectType;
+            let layer_handle = |doc: &acadrust::CadDocument| doc.layers.get("NoHandle").map(|l| l.handle);
+            for no_styles in [true, false] {
+                let mut doc = acadrust::CadDocument::new();
+                doc.version = acadrust::DxfVersion::AC1032;
+                if no_styles {
+                    doc.objects.retain(|_, o| !matches!(o, ObjectType::TableStyle(_)));
+                } else {
+                    table_style_row_margins(&mut doc).expect("row ids");
+                }
+                assert!(doc.layers.add(acadrust::tables::Layer::new("NoHandle")).is_ok());
+                assert!(layer_handle(&doc).is_some_and(|h| h.is_null()));
+                table_style_row_margins(&mut doc).expect("row ids");
+                assert!(layer_handle(&doc).is_some_and(|h| h.is_null()), "no_styles {no_styles}: the layer was numbered");
+            }
+            // A style that does need rows numbers only the text style its row names, not the
+            // layer (the writer numbers that one in its own order).
+            let mut doc = acadrust::CadDocument::new();
+            doc.version = acadrust::DxfVersion::AC1032;
+            assert!(doc.layers.add(acadrust::tables::Layer::new("NoHandle")).is_ok());
+            table_style_row_margins(&mut doc).expect("row ids");
+            assert!(layer_handle(&doc).is_some_and(|h| h.is_null()), "the layer was numbered");
+        }
+
+        /// With no free cell style id the conversion is an error, not a row silently left out.
+        #[test]
+        fn no_free_cell_style_id_is_an_error() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            doc.version = acadrust::DxfVersion::AC1032;
+            for o in doc.objects.values_mut() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                let held = NamedTableCellStyle { id: 1, name: "Highlight".into(), ..NamedTableCellStyle::default() };
+                s.modern_overrides = vec![(101, held)];
+            }
+            assert!(table_style_row_margins_up_to(&mut doc, 100).is_err());
+            assert!(table_style_row_margins_up_to(&mut doc, 102).is_ok());
+        }
+
+        /// The DWG reader keeps only 64 cell styles per table style, so a style with no room for
+        /// every missing row is left exactly as it is (no error, nothing added or dropped) and the
+        /// drawing still converts; one with room gets its rows. The decoded cell styles (ids and
+        /// names) are those expected, not only as many.
+        #[test]
+        fn a_style_with_no_room_for_its_rows_is_left_as_it_is() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            // `names` as the style's cell styles, ids as given.
+            let doc_with = |names: &[(i32, String)]| {
+                let mut doc = acadrust::CadDocument::new();
+                doc.version = acadrust::DxfVersion::AC1032;
+                for o in doc.objects.values_mut() {
+                    let ObjectType::TableStyle(s) = o else { continue };
+                    s.modern_overrides = names
+                        .iter()
+                        .map(|(id, name)| (*id, NamedTableCellStyle { id: *id, name: name.clone(), ..NamedTableCellStyle::default() }))
+                        .collect();
+                }
+                doc
+            };
+            // Every table style's cell styles as (id, name), sorted by id.
+            let styles = |doc: &acadrust::CadDocument| -> Vec<Vec<(i32, String)>> {
+                let mut all: Vec<Vec<(i32, String)>> = doc
+                    .objects
+                    .values()
+                    .filter_map(|o| if let ObjectType::TableStyle(s) = o { Some(s) } else { None })
+                    .map(|s| {
+                        let mut v: Vec<(i32, String)> = s.modern_overrides.iter().map(|(_, o)| (o.id, o.name.clone())).collect();
+                        v.sort();
+                        v
+                    })
+                    .collect();
+                all.sort();
+                all
+            };
+            // _TITLE and _HEADER, then custom styles up to `count`; no _DATA.
+            let names = |count: i32| -> Vec<(i32, String)> {
+                let mut v = vec![(1, "_TITLE".to_string()), (2, "_HEADER".to_string())];
+                v.extend((0..count - 2).map(|i| (101 + i, format!("Custom{i}"))));
+                v
+            };
+            for (given, gets_data) in [(names(64), false), (names(63), true)] {
+                let mut doc = doc_with(&given);
+                let before = styles(&doc);
+                assert!(!before.is_empty(), "the drawing has a table style");
+                table_style_row_margins(&mut doc).expect("converts");
+                let mut expected = given.clone();
+                if gets_data {
+                    expected.push((3, "_DATA".to_string()));
+                }
+                expected.sort();
+                let after = styles(&doc);
+                assert!(after.iter().all(|s| *s == expected), "{} cell styles in: {after:?}", given.len());
+                if !gets_data {
+                    assert_eq!(after, before, "left as it is");
+                }
+                // The DWG keeps the same cell styles.
+                let decoded = styles(&through_dwg(&doc));
+                assert!(!decoded.is_empty() && decoded.iter().all(|s| *s == expected), "{} cell styles round trip: {decoded:?}", given.len());
+            }
+            // Two missing rows and room for one: all or nothing.
+            let mut given = names(64);
+            given.remove(1);
+            let mut doc = doc_with(&given);
+            table_style_row_margins(&mut doc).expect("converts");
+            let mut expected = given.clone();
+            expected.sort();
+            assert!(styles(&doc).iter().all(|s| *s == expected));
+        }
+
+        /// The DWG as the writer makes it from `doc`, read back.
+        fn through_dwg(doc: &acadrust::CadDocument) -> acadrust::CadDocument {
+            let dwg = acadrust::DwgWriter::write_to_vec(doc).expect("the DWG writes");
+            acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg)).read().expect("the DWG reads")
+        }
+
+        /// A row whose text style names nothing is written with the Standard style, not a null
+        /// handle: the writer resolves a row built as a finished cell style the same way (review
+        /// on #2921, finding 1).
+        #[test]
+        fn a_row_with_an_unknown_text_style_is_written_with_standard() {
+            use acadrust::objects::ObjectType;
+            let mut doc = acadrust::CadDocument::new();
+            doc.version = acadrust::DxfVersion::AC1032;
+            for o in doc.objects.values_mut() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                s.data_row_style.text_style_name = "NoSuchStyle".into();
+                s.data_row_style.text_style_handle = None;
+            }
+            table_style_row_margins(&mut doc).expect("row ids");
+            let back = through_dwg(&doc);
+            let standard = back.text_styles.get("Standard").map(|t| t.handle);
+            assert!(standard.is_some_and(|h| !h.is_null()));
+            let mut rows = 0;
+            for o in back.objects.values() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                for (_, row) in s.modern_overrides.iter().filter(|(_, r)| r.name == "_DATA") {
+                    assert_eq!(Some(row.cell_style.content_format.text_style), standard);
+                    rows += 1;
+                }
+            }
+            assert!(rows > 0);
+        }
+
+        /// A row a style carries already gets the style's margins and spacing when it has no margin
+        /// override, and keeps the ones it has (review on #1960). After a DWG save and reopen the
+        /// cases are told apart: `_TITLE` (no override) carries the style's margins and the base
+        /// spacing, `_HEADER` (flags 2, which the writer and reader also take for margins) its own
+        /// margins and spacing, `_DATA` (no cell style data at all) nothing, so it inherits the
+        /// base cell style, which carries the style's margins.
+        #[test]
+        fn an_existing_row_gets_the_style_margins_only_where_it_has_no_override() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            doc.version = acadrust::DxfVersion::AC1032;
+            for o in doc.objects.values_mut() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                s.horizontal_margin = 1.0;
+                s.vertical_margin = 0.25;
+                let mut title = NamedTableCellStyle { id: 1, style_type: 1, name: "_TITLE".into(), ..NamedTableCellStyle::default() };
+                title.cell_style.data_flags = 1;
+                assert_eq!(title.cell_style.margin_override_flags, 0);
+                let mut header = NamedTableCellStyle { id: 2, style_type: 1, name: "_HEADER".into(), ..NamedTableCellStyle::default() };
+                header.cell_style.data_flags = 1;
+                header.cell_style.margin_override_flags = 2;
+                (header.cell_style.horizontal_margin, header.cell_style.right_margin) = (9.0, 9.0);
+                (header.cell_style.vertical_margin, header.cell_style.bottom_margin) = (7.0, 7.0);
+                (header.cell_style.horizontal_spacing, header.cell_style.vertical_spacing) = (5.0, 4.0);
+                let data = NamedTableCellStyle { id: 3, style_type: 2, name: "_DATA".into(), ..NamedTableCellStyle::default() };
+                s.modern_overrides = vec![(1, title), (2, header), (3, data)];
+            }
+            table_style_row_margins(&mut doc).expect("row ids");
+            let back = through_dwg(&doc);
+            let mut styles = 0;
+            for o in back.objects.values() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                let rows: Vec<_> = s
+                    .modern_overrides
+                    .iter()
+                    .map(|(_, r)| {
+                        let c = &r.cell_style;
+                        let margins = (c.margin_override_flags, c.horizontal_margin, c.vertical_margin, c.right_margin, c.bottom_margin);
+                        (r.name.as_str(), margins, (c.horizontal_spacing, c.vertical_spacing))
+                    })
+                    .collect();
+                assert_eq!(
+                    rows,
+                    [
+                        ("_TITLE", (1, 1.0, 0.25, 1.0, 0.25), (0.18, 0.18)),
+                        ("_HEADER", (2, 9.0, 7.0, 9.0, 7.0), (5.0, 4.0)),
+                        ("_DATA", (0, 0.0, 0.0, 0.0, 0.0), (0.0, 0.0)),
+                    ],
+                    "an existing row without margins takes the style's margins and spacing, one with its own keeps them"
+                );
+                let base = s
+                    .modern_style
+                    .as_ref()
+                    .map(|b| (b.cell_style.margin_override_flags, b.cell_style.horizontal_margin, b.cell_style.vertical_margin));
+                assert_eq!(base, Some((1, 1.0, 0.25)), "the base cell style carries the margins the _DATA row inherits");
+                styles += 1;
+            }
+            assert!(styles > 0);
+        }
+
+        /// With both spellings in a style only the exact one (`_TITLE`) is the row, as the DWG reader
+        /// takes it: it gets the margins, and `_title` (a custom cell style to the reader) is left
+        /// as it is, name and values.
+        #[test]
+        fn with_both_spellings_only_the_exact_row_is_filled() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            doc.version = acadrust::DxfVersion::AC1032;
+            for o in doc.objects.values_mut() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                s.horizontal_margin = 1.0;
+                s.vertical_margin = 0.25;
+                s.modern_overrides = [(5, "_title"), (1, "_TITLE")]
+                    .map(|(k, n)| {
+                        let mut row = NamedTableCellStyle { id: k, name: n.into(), ..NamedTableCellStyle::default() };
+                        row.cell_style.data_flags = 1;
+                        (k, row)
+                    })
+                    .into();
+            }
+            table_style_row_margins(&mut doc).expect("row ids");
+            let mut styles = 0;
+            for o in doc.objects.values() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                let rows: Vec<_> = s.modern_overrides.iter().map(|(_, r)| (r.name.as_str(), r.cell_style.margin_override_flags != 0)).collect();
+                assert_eq!(rows, [("_title", false), ("_TITLE", true), ("_HEADER", true), ("_DATA", true)]);
+                let filled: Vec<_> = s.modern_overrides.iter().filter(|(_, r)| r.cell_style.margin_override_flags != 0).collect();
+                assert!(
+                    filled.iter().all(|(_, r)| r.cell_style.horizontal_margin == s.horizontal_margin),
+                    "the filled rows carry the style's margins"
+                );
+                styles += 1;
+            }
+            assert!(styles > 0);
+        }
+
+        /// The margins and spacing of a cell style, to compare as relations.
+        fn margins_of(c: &acadrust::objects::TableCellStyleData) -> Margins {
+            Margins {
+                vertical: c.vertical_margin,
+                horizontal: c.horizontal_margin,
+                bottom: c.bottom_margin,
+                right: c.right_margin,
+                horizontal_spacing: c.horizontal_spacing,
+                vertical_spacing: c.vertical_spacing,
+            }
+        }
+
+        /// A style whose base cell style (`modern_style`) is as given, with a `_TITLE` row that has
+        /// cell style data but no margin override.
+        fn style_with_base(base: acadrust::objects::NamedTableCellStyle) -> acadrust::CadDocument {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            doc.version = acadrust::DxfVersion::AC1032;
+            for o in doc.objects.values_mut() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                s.horizontal_margin = 1.0;
+                s.vertical_margin = 0.25;
+                s.modern_style = Some(base.clone());
+                let mut title = NamedTableCellStyle { id: 1, style_type: 1, name: "_TITLE".into(), ..NamedTableCellStyle::default() };
+                title.cell_style.data_flags = 1;
+                s.modern_overrides = vec![(1, title)];
+            }
+            doc
+        }
+
+        /// A style read from a DWG has a base cell style of its own, which the writer emits as it
+        /// is: the rows filled and added here carry its margins and spacing, not the style's own
+        /// margin fields or the default 0.18, so rows and base agree.
+        #[test]
+        fn filled_and_added_rows_equal_the_base_cell_style_the_writer_emits() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut base = NamedTableCellStyle { id: 4, style_type: 5, name: "Table".into(), ..NamedTableCellStyle::default() };
+            base.cell_style.data_flags = 1;
+            base.cell_style.margin_override_flags = 1;
+            base.cell_style.vertical_margin = 0.5;
+            base.cell_style.horizontal_margin = 0.7;
+            base.cell_style.bottom_margin = 0.6;
+            base.cell_style.right_margin = 0.8;
+            (base.cell_style.horizontal_spacing, base.cell_style.vertical_spacing) = (0.45, 0.35);
+            let mut doc = style_with_base(base);
+            table_style_row_margins(&mut doc).expect("row ids");
+            let mut rows = 0;
+            for o in doc.objects.values() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                let Some(base) = s.modern_style.as_ref() else { continue };
+                assert!(margins_of(&base.cell_style) != default_base(s), "the base differs from the style's own fields");
+                for (_, r) in &s.modern_overrides {
+                    assert_eq!(margins_of(&r.cell_style), margins_of(&base.cell_style), "{} takes the base's margins and spacing", r.name);
+                    assert!(r.cell_style.margin_override_flags != 0);
+                    rows += 1;
+                }
+            }
+            assert_eq!(rows, 3, "the existing row and the two added ones");
+        }
+
+        /// A base cell style that carries no margins (no cell style data, or no margin override) is
+        /// emitted by the writer without any, so there is nothing to copy: the existing row is left
+        /// as it is and the added rows get what they got before, the style's margins and 0.18.
+        #[test]
+        fn a_base_without_margins_leaves_existing_rows_unfilled() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            for (data_flags, margin_flags) in [(1, 0), (0, 1)] {
+                let mut base = NamedTableCellStyle { id: 4, style_type: 5, name: "Table".into(), ..NamedTableCellStyle::default() };
+                base.cell_style.data_flags = data_flags;
+                base.cell_style.margin_override_flags = margin_flags;
+                let mut doc = style_with_base(base);
+                table_style_row_margins(&mut doc).expect("row ids");
+                let mut styles = 0;
+                for o in doc.objects.values() {
+                    let ObjectType::TableStyle(s) = o else { continue };
+                    let rows: Vec<_> = s.modern_overrides.iter().map(|(_, r)| r).collect();
+                    assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["_TITLE", "_HEADER", "_DATA"]);
+                    assert_eq!(rows[0].cell_style.margin_override_flags, 0, "{data_flags}/{margin_flags}: the existing row stays unfilled");
+                    for r in &rows[1..] {
+                        assert_eq!(margins_of(&r.cell_style), default_base(s), "{data_flags}/{margin_flags}: {} gets the style's margins", r.name);
+                    }
+                    styles += 1;
+                }
+                assert!(styles > 0);
+            }
+        }
+
+        /// With all three rows present and the first `_TITLE` carrying margins, the style still
+        /// needs work when a second `_TITLE` has none: every row of the name is looked at.
+        #[test]
+        fn a_second_exact_row_without_margins_is_found_and_filled() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            doc.version = acadrust::DxfVersion::AC1032;
+            for o in doc.objects.values_mut() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                s.horizontal_margin = 1.0;
+                s.vertical_margin = 0.25;
+                s.modern_overrides = [(1, "_TITLE", true), (2, "_HEADER", true), (3, "_DATA", true), (7, "_TITLE", false)]
+                    .map(|(id, n, margins)| {
+                        let mut row = NamedTableCellStyle { id, name: n.into(), ..NamedTableCellStyle::default() };
+                        row.cell_style.data_flags = 1;
+                        row.cell_style.margin_override_flags = i16::from(margins);
+                        (id, row)
+                    })
+                    .into();
+                assert!(!gets_rows(s), "every row is there");
+                assert!(rows_need_work(s));
+            }
+            table_style_row_margins(&mut doc).expect("row ids");
+            let mut styles = 0;
+            for o in doc.objects.values() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                let second = s.modern_overrides.iter().find(|(k, _)| *k == 7).map(|(_, r)| r);
+                assert!(second.is_some_and(|r| r.cell_style.margin_override_flags != 0 && r.cell_style.horizontal_margin == s.horizontal_margin));
+                assert!(!rows_need_work(s));
+                styles += 1;
+            }
+            assert!(styles > 0);
+        }
+
+        /// A style holding the exact spelling twice: the reader applies each in turn, so the last one
+        /// decides, and every one of them gets the margins.
+        #[test]
+        fn every_row_of_the_exact_spelling_is_filled() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            doc.version = acadrust::DxfVersion::AC1032;
+            for o in doc.objects.values_mut() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                s.horizontal_margin = 1.0;
+                s.vertical_margin = 0.25;
+                s.modern_overrides = [(1, 1), (7, 7)]
+                    .map(|(k, id)| {
+                        let mut row = NamedTableCellStyle { id, name: "_TITLE".into(), ..NamedTableCellStyle::default() };
+                        row.cell_style.data_flags = 1;
+                        (k, row)
+                    })
+                    .into();
+            }
+            table_style_row_margins(&mut doc).expect("row ids");
+            let mut styles = 0;
+            for o in doc.objects.values() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                let titles: Vec<_> = s.modern_overrides.iter().filter(|(_, r)| r.name == "_TITLE").collect();
+                assert_eq!(titles.len(), 2);
+                assert!(titles.iter().all(|(_, r)| r.cell_style.margin_override_flags != 0 && r.cell_style.horizontal_margin == s.horizontal_margin));
+                styles += 1;
+            }
+            assert!(styles > 0);
+        }
+
+        /// A built-in row in another case (`_title`) is written under the spelling the DWG reader
+        /// knows, with its id and formatting, so its formatting survives a reopen; a style holding
+        /// both spellings keeps both as they are.
+        #[test]
+        fn a_title_row_in_lower_case_keeps_its_formatting_through_a_dwg() {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            doc.version = acadrust::DxfVersion::AC1032;
+            for o in doc.objects.values_mut() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                let mut title = NamedTableCellStyle { id: 5, style_type: 1, name: "_title".into(), ..NamedTableCellStyle::default() };
+                title.cell_style.data_flags = 1;
+                title.cell_style.content_format.text_height = 2.5;
+                s.modern_overrides = vec![(5, title)];
+            }
+            table_style_row_margins(&mut doc).expect("row ids");
+            let back = through_dwg(&doc);
+            let mut styles = 0;
+            for o in back.objects.values() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                let title: Vec<_> = s.modern_overrides.iter().filter(|(_, r)| r.name.eq_ignore_ascii_case("_TITLE")).collect();
+                assert_eq!(title.len(), 1);
+                assert_eq!((title[0].1.name.as_str(), title[0].1.id, title[0].1.cell_style.content_format.text_height), ("_TITLE", 5, 2.5));
+                assert_eq!(s.title_row_style.text_height, 2.5, "the reader applies the title height");
+                styles += 1;
+            }
+            assert!(styles > 0);
+            // Both spellings are left alone.
+            for o in doc.objects.values_mut() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                s.modern_overrides = [(5, "_title"), (1, "_TITLE")]
+                    .map(|(k, n)| (k, NamedTableCellStyle { id: k, name: n.into(), ..NamedTableCellStyle::default() }))
+                    .into();
+            }
+            table_style_row_margins(&mut doc).expect("row ids");
+            for o in doc.objects.values() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                let names: Vec<_> = s.modern_overrides.iter().map(|(_, r)| r.name.as_str()).collect();
+                assert_eq!(names, ["_title", "_TITLE", "_HEADER", "_DATA"]);
+            }
+        }
+
+        /// `(key, id, name)` of each cell style a table style ends with when it starts with `start`.
+        fn rows_after(start: &[(i32, i32, &str)]) -> Vec<Vec<(i32, i32, String)>> {
+            use acadrust::objects::{NamedTableCellStyle, ObjectType};
+            let mut doc = acadrust::CadDocument::new();
+            doc.version = acadrust::DxfVersion::AC1032;
+            for o in doc.objects.values_mut() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                s.horizontal_margin = 1.0;
+                s.modern_overrides =
+                    start.iter().map(|&(k, id, name)| (k, NamedTableCellStyle { id, name: name.into(), ..NamedTableCellStyle::default() })).collect();
+            }
+            table_style_row_margins(&mut doc).expect("row ids");
+            let mut out = Vec::new();
+            for o in doc.objects.values() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                for (_, row) in s.modern_overrides.iter().filter(|(_, r)| !start.iter().any(|&(_, _, n)| n.eq_ignore_ascii_case(&r.name))) {
+                    assert_eq!((row.cell_style.margin_override_flags, row.cell_style.horizontal_margin), (1, 1.0), "{} has the margins", row.name);
+                }
+                out.push(s.modern_overrides.iter().map(|(k, row)| (*k, row.id, row.name.clone())).collect());
+            }
+            assert!(!out.is_empty(), "the drawing has no table style");
+            out
+        }
+
+        fn owned(rows: &[(i32, i32, &str)]) -> Vec<(i32, i32, String)> {
+            rows.iter().map(|&(k, id, n)| (k, id, n.to_string())).collect()
+        }
+
+        /// A row whose id another cell style holds already (as key or as id) is still added, with
+        /// its margins, under a free id: no two styles share one, and no row goes without.
+        #[test]
+        fn a_row_takes_a_free_id_when_another_cell_style_holds_its_own() {
+            for rows in rows_after(&[(101, 1, "Highlight"), (2, 102, "Note")]) {
+                let want = [(103, 103, "_TITLE"), (104, 104, "_HEADER"), (3, 3, "_DATA"), (101, 1, "Highlight"), (2, 102, "Note")];
+                assert_eq!(rows, owned(&want));
+            }
+            // An id at the top of the range leaves a free one all the same.
+            for rows in rows_after(&[(1, i32::MAX, "Huge")]) {
+                assert_eq!(rows, owned(&[(101, 101, "_TITLE"), (2, 2, "_HEADER"), (3, 3, "_DATA"), (1, i32::MAX, "Huge")]));
+            }
+            // Keys and ids together can fill more than len + 1 numbers above 100.
+            for rows in rows_after(&[(1, 101, "A"), (102, 103, "B")]) {
+                let want = [(104, 104, "_TITLE"), (2, 2, "_HEADER"), (3, 3, "_DATA"), (1, 101, "A"), (102, 103, "B")];
+                assert_eq!(rows, owned(&want));
+            }
+            // Every row needs a free id, and each one added takes a number from the next search.
+            for rows in rows_after(&[(1, 101, "A"), (2, 102, "B"), (3, 103, "C"), (104, 105, "D")]) {
+                let want =
+                    [(106, 106, "_TITLE"), (107, 107, "_HEADER"), (108, 108, "_DATA"), (1, 101, "A"), (2, 102, "B"), (3, 103, "C"), (104, 105, "D")];
+                assert_eq!(rows, owned(&want));
+            }
+        }
+
+        /// A row present under another case is the row (cell style names ignore case), and added
+        /// rows go after the rows before them, whatever the keys: _TITLE, _HEADER, _DATA stay in order.
+        #[test]
+        fn rows_are_found_in_any_case_and_added_in_row_order() {
+            for rows in rows_after(&[(5, 5, "_title")]) {
+                assert_eq!(rows, owned(&[(5, 5, "_TITLE"), (2, 2, "_HEADER"), (3, 3, "_DATA")]));
+            }
+            for rows in rows_after(&[(101, 101, "Custom"), (2, 2, "_HEADER")]) {
+                assert_eq!(rows, owned(&[(1, 1, "_TITLE"), (101, 101, "Custom"), (2, 2, "_HEADER"), (3, 3, "_DATA")]));
+            }
+        }
+
+        /// Before 2010 a DWG has no row cell styles: the style is left as it is.
+        #[test]
+        fn pre_2010_table_styles_get_no_row_cell_styles() {
+            for version in [acadrust::DxfVersion::AC1018, acadrust::DxfVersion::AC1021] {
+                let mut doc = acadrust::CadDocument::new();
+                doc.version = version;
+                table_style_row_margins(&mut doc).expect("row ids");
+                for o in doc.objects.values() {
+                    let acadrust::objects::ObjectType::TableStyle(s) = o else { continue };
+                    assert!(s.modern_overrides.is_empty(), "{version:?}");
+                }
+            }
+        }
+
+        /// A row whose text style was read without a handle (R12, HANDLING 0) still finds it by
+        /// name, as the writer would after giving it a handle, rather than falling to Standard.
+        #[test]
+        fn a_row_finds_a_text_style_read_without_a_handle() {
+            let mut doc = acadrust::CadDocument::new();
+            doc.version = acadrust::DxfVersion::AC1032;
+            let romans = acadrust::tables::TextStyle::new("ROMANS");
+            assert!(romans.handle.is_null());
+            assert!(doc.text_styles.add(romans).is_ok());
+            for o in doc.objects.values_mut() {
+                let acadrust::objects::ObjectType::TableStyle(s) = o else { continue };
+                s.data_row_style.text_style_name = "ROMANS".into();
+                s.data_row_style.text_style_handle = None;
+            }
+            table_style_row_margins(&mut doc).expect("row ids");
+            let romans = doc.text_styles.get("ROMANS").map(|ts| ts.handle);
+            assert!(romans.is_some_and(|h| !h.is_null()), "ROMANS has a handle now");
+            let mut rows = 0;
+            for o in doc.objects.values() {
+                let acadrust::objects::ObjectType::TableStyle(s) = o else { continue };
+                for (_, row) in s.modern_overrides.iter().filter(|(_, r)| r.name == "_DATA") {
+                    assert_eq!(Some(row.cell_style.content_format.text_style), romans);
+                    rows += 1;
+                }
+            }
+            assert!(rows > 0);
         }
 
         /// A height marked only in the style's override flags (as newer files store it) is kept,
@@ -1770,6 +3311,104 @@ mod tests {
         assert!(err.contains("the DXF to DWG conversion failed on this file"), "{err}");
     }
 
+    /// A 2018 (AC1032) DWG gets the drawing variables dictionary too: ZWCAD 2025's AUDIT reports
+    /// one without it as an error.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn an_ac1032_dwg_gets_the_variable_dictionary() {
+        let dwg = dxf_to_dwg_as(MINIMAL_DXF.as_bytes(), "AC1032").unwrap();
+        assert!(dwg.starts_with(b"AC1032"));
+        // acadrust's reader starts every document with an empty dictionary, so the dictionary being
+        // there proves nothing: its variables and their values do (review on #4971).
+        let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg)).read().unwrap();
+        for (name, value) in [
+            ("CMLEADERSTYLE", "Standard"),
+            ("CTABLESTYLE", "Standard"),
+            ("CANNOSCALE", "1:1"),
+            ("DIMASSOC", "2"),
+            ("HIDETEXT", "1"),
+            ("LAYEREVAL", "0"),
+            ("LAYERNOTIFY", "0"),
+        ] {
+            assert_eq!(back.drawing_variable(name), Some(value), "{name}");
+        }
+    }
+
+    /// A multileader style written to a 2004 (AC1018) DWG carries the `ACAD_MLEADERVER` xdata
+    /// that AutoCAD and ZWCAD write before 2010; without it ZWCAD's AUDIT drops the style and
+    /// clears `CMLEADERSTYLE` (#2875). A DXF style has none.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn mleader_styles_carry_their_record_version() {
+        let dwg = dxf_to_dwg_as(MINIMAL_DXF.as_bytes(), "AC1018").unwrap();
+        let doc = acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg)).read().unwrap();
+        let mut styles = 0;
+        for (h, o) in &doc.objects {
+            let acadrust::objects::ObjectType::MultiLeaderStyle(s) = o else { continue };
+            let record = doc.object_xdata.get(h).and_then(|x| x.get_record("ACAD_MLEADERVER"));
+            assert_eq!(record.map(|r| r.values.clone()), Some(vec![acadrust::xdata::XDataValue::Integer16(2)]), "{}", s.name);
+            styles += 1;
+        }
+        assert!(styles > 0);
+    }
+
+    /// Styles that already carry the xdata still get its APPID when the document lacks it.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn mleader_version_app_registered_for_styles_with_the_xdata() {
+        let mut doc = acadrust::CadDocument::new();
+        doc.version = acadrust::DxfVersion::AC1018;
+        native::mleader_style_versions(&mut doc);
+        doc.app_ids.remove(native::MLEADER_VERSION_APP);
+        native::mleader_style_versions(&mut doc);
+        assert!(doc.app_ids.contains(native::MLEADER_VERSION_APP));
+    }
+
+    /// Every table style row in the DWG points at a text style: the default AC1018 writer
+    /// writes a missing handle as null, which ZWCAD's AUDIT reports as invalid (#2871).
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn table_style_rows_get_a_text_style() {
+        // The DWG reader fills a null handle in again, so the check is on the document written.
+        // A DXF TABLESTYLE names its text style (group 7) without a handle, as CADCraft writes it.
+        let read = |dxf: Vec<u8>| acadrust::DxfReader::from_reader(std::io::Cursor::new(dxf)).unwrap().read().unwrap();
+        let mut doc = read(acadrust::DxfWriter::new(&read(MINIMAL_DXF.into())).write_to_vec().unwrap());
+        native::table_style_text_styles(&mut doc);
+        let styles: Vec<_> = doc.text_styles.iter().map(|ts| ts.handle).collect();
+        let mut rows = 0;
+        for o in doc.objects.values() {
+            let acadrust::objects::ObjectType::TableStyle(s) = o else { continue };
+            for row in [&s.data_row_style, &s.header_row_style, &s.title_row_style] {
+                assert!(row.text_style_handle.is_some_and(|h| styles.contains(&h)), "{}: {:?}", s.name, row.text_style_handle);
+                rows += 1;
+            }
+        }
+        assert!(rows > 0);
+    }
+
+    /// A row's text style name matches a style's whatever its case, non-ASCII letters included.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn table_style_rows_match_text_style_names_in_any_case() {
+        let mut doc = acadrust::CadDocument::new();
+        let mut style = acadrust::tables::TextStyle::new(char::from(0xc4u8).to_string());
+        style.handle = doc.allocate_handle();
+        let wanted = style.handle;
+        doc.text_styles.add(style).unwrap();
+        for o in doc.objects.values_mut() {
+            let acadrust::objects::ObjectType::TableStyle(s) = o else { continue };
+            s.data_row_style.text_style_name = char::from(0xe4u8).to_string();
+            s.data_row_style.text_style_handle = None;
+        }
+        native::table_style_text_styles(&mut doc);
+        let rows: Vec<_> = doc
+            .objects
+            .values()
+            .filter_map(|o| if let acadrust::objects::ObjectType::TableStyle(s) = o { Some(s.data_row_style.text_style_handle) } else { None })
+            .collect();
+        assert!(!rows.is_empty() && rows.iter().all(|h| *h == Some(wanted)), "{rows:?}");
+    }
+
     #[test]
     fn detects_magic() {
         assert!(is_dwg(b"AC1032\0\0\0\0"));
@@ -1791,6 +3430,264 @@ mod tests {
         let romans = doc.text_styles.iter().find(|ts| ts.name == "ROMANS").map(|ts| ts.handle);
         assert!(romans.is_some(), "ROMANS is missing from the DWG");
         assert_eq!(Some(doc.header.current_text_style_handle), romans);
+    }
+
+    /// What a table style gives one of its rows, written out by hand for
+    /// `table_style_row_cell_styles_keep_the_style`: the six edges as (grid mask, hidden in the
+    /// source, line weight, colour index) in the order top, horizontal inside, bottom, left,
+    /// vertical inside, right; the fill (enabled, colour index), text style, alignment, height and
+    /// text colour index; and what the DWG row carries besides.
+    #[cfg(not(no_dwg_bridge))]
+    struct StyleRow {
+        name: &'static str,
+        edges: [(i32, bool, i16, i16); 6],
+        fill: (bool, i16),
+        text_style: &'static str,
+        alignment: acadrust::objects::CellAlignment,
+        height: f64,
+        text_colour: i16,
+        merge_flags: i32,
+        style_type: i32,
+    }
+
+    /// The three rows' values; every edge differs from every other, in the rows and between them.
+    #[cfg(not(no_dwg_bridge))]
+    fn style_rows() -> [StyleRow; 3] {
+        use acadrust::objects::CellAlignment;
+        [
+            StyleRow {
+                name: "_TITLE",
+                edges: [(1, false, 5, 11), (2, true, 9, 12), (4, false, 13, 13), (8, true, 15, 14), (16, false, 18, 15), (32, true, 20, 16)],
+                fill: (true, 30),
+                text_style: "Standard",
+                alignment: CellAlignment::TopCenter,
+                height: 0.5,
+                text_colour: 1,
+                merge_flags: 0x8000,
+                style_type: 1,
+            },
+            StyleRow {
+                name: "_HEADER",
+                edges: [(1, true, 25, 21), (2, false, 30, 22), (4, true, 35, 23), (8, false, 40, 24), (16, true, 50, 25), (32, false, 53, 26)],
+                fill: (false, 40),
+                text_style: "ROMANS",
+                alignment: CellAlignment::MiddleRight,
+                height: 0.3,
+                text_colour: 3,
+                merge_flags: 0,
+                style_type: 1,
+            },
+            StyleRow {
+                name: "_DATA",
+                edges: [(1, false, 60, 31), (2, true, 70, 32), (4, true, 80, 33), (8, false, 90, 34), (16, true, 100, 35), (32, false, 106, 36)],
+                fill: (true, 50),
+                text_style: "Standard",
+                alignment: CellAlignment::BottomLeft,
+                height: 0.2,
+                text_colour: 5,
+                merge_flags: 0,
+                style_type: 2,
+            },
+        ]
+    }
+
+    /// Gives a table style the margins and the three rows' values.
+    #[cfg(not(no_dwg_bridge))]
+    fn give_style_rows(s: &mut acadrust::objects::TableStyle, rows: &[StyleRow]) {
+        use acadrust::types::{Color, LineWeight};
+        // Different margins each way, so a swapped pair shows.
+        s.horizontal_margin = 1.0;
+        s.vertical_margin = 0.25;
+        for r in rows {
+            let row = match r.name {
+                "_TITLE" => &mut s.title_row_style,
+                "_HEADER" => &mut s.header_row_style,
+                _ => &mut s.data_row_style,
+            };
+            for &(mask, hidden, weight, colour) in &r.edges {
+                let b = match mask {
+                    1 => &mut row.top_border,
+                    2 => &mut row.horizontal_inside_border,
+                    4 => &mut row.bottom_border,
+                    8 => &mut row.left_border,
+                    16 => &mut row.vertical_inside_border,
+                    _ => &mut row.right_border,
+                };
+                b.is_invisible = hidden;
+                b.line_weight = LineWeight::Value(weight);
+                b.color = Color::from_index(colour);
+            }
+            row.fill_enabled = r.fill.0;
+            row.fill_color = Color::from_index(r.fill.1);
+            row.text_style_name = r.text_style.to_string();
+            row.text_style_handle = None;
+            row.alignment = r.alignment;
+            row.text_height = r.height;
+            row.text_color = Color::from_index(r.text_colour);
+        }
+    }
+
+    /// Asserts a DWG table style row has what `want` says; `tag` names it in a failure.
+    #[cfg(not(no_dwg_bridge))]
+    fn assert_style_row(
+        tag: &str,
+        row: &acadrust::objects::NamedTableCellStyle,
+        want: &StyleRow,
+        text_styles: &acadrust::tables::Table<acadrust::tables::TextStyle>,
+    ) {
+        use acadrust::objects::TableBorderType;
+        use acadrust::types::{Color, LineWeight};
+        let c = &row.cell_style;
+        assert_eq!(
+            (c.margin_override_flags, c.horizontal_margin, c.vertical_margin, c.right_margin, c.bottom_margin),
+            (1, 1.0, 0.25, 1.0, 0.25),
+            "{tag}: margins"
+        );
+        assert_eq!(c.merge_flags, want.merge_flags, "{tag}: merge flags");
+        assert_eq!(row.style_type, want.style_type, "{tag}: style type");
+        // The grid flag is set for a hidden edge: the reverse of `is_invisible`. A DXF table style
+        // holds no border type or double spacing, so those stay the default.
+        assert_eq!(c.borders.len(), 6, "{tag}: borders");
+        for (got, &(mask, hidden, weight, colour)) in c.borders.iter().zip(&want.edges) {
+            assert_eq!(got.index_mask, mask, "{tag}: border order");
+            let b = &got.border;
+            assert_eq!(b.is_invisible, !hidden, "{tag}: border {mask} visibility");
+            assert_eq!(b.border_type, TableBorderType::Single, "{tag}: border {mask} type");
+            assert_eq!(b.line_weight, LineWeight::Value(weight), "{tag}: border {mask} weight");
+            assert_eq!(b.color, Color::from_index(colour), "{tag}: border {mask} colour");
+            assert_eq!(b.double_line_spacing, 0.0, "{tag}: border {mask} spacing");
+        }
+        let fill = if want.fill.0 { Color::from_index(want.fill.1) } else { Color::None };
+        assert_eq!(c.background_color, fill, "{tag}: fill");
+        let f = &c.content_format;
+        assert_eq!(f.cell_alignment, want.alignment as i32, "{tag}: alignment");
+        assert_eq!(f.text_height, want.height, "{tag}: text height");
+        assert_eq!(f.content_color, Color::from_index(want.text_colour), "{tag}: text colour");
+        // Handles are the DWG's own: compare the style they name.
+        let got = text_styles.iter().find(|t| t.handle == f.text_style).map(|t| t.name.as_str());
+        assert_eq!(got.map(str::to_ascii_lowercase), Some(want.text_style.to_ascii_lowercase()), "{tag}: text style");
+    }
+
+    /// A 2010+ DWG's table style row cell styles carry the style's margins, as the reference app
+    /// writes them: without them it reads the margins as 0.06 where the drawing has 1.0 (#2920).
+    /// DWG 2004 has no row cell styles and keeps the margins in the style itself. The rows also
+    /// keep the attributes the style gives them: borders, fill, text style, alignment, height and
+    /// colour. The style is given a value of its own for each of them, differing between the six
+    /// edges and between the rows, and the expected values are written out by hand, so a swapped
+    /// edge, a swapped row or a broken lookup fails.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn table_style_row_cell_styles_keep_the_style() {
+        use acadrust::objects::ObjectType;
+        // A drawing with a ROMANS text style, for one row to use.
+        let style = "  0\nSTYLE\n  5\n1F0\n100\nAcDbSymbolTableRecord\n100\nAcDbTextStyleTableRecord\n  2\nROMANS\n 70\n0\n";
+        let style = format!("{style} 40\n0\n 41\n1\n 50\n0\n 71\n0\n 42\n2.5\n  3\nromans.shx\n  4\n\n");
+        let head = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n";
+        let dxf = format!("{head}  0\nSECTION\n  2\nTABLES\n  0\nTABLE\n  2\nSTYLE\n 70\n1\n{style}  0\nENDTAB\n  0\nENDSEC\n  0\nEOF\n");
+        let rows = style_rows();
+        // Parsed once; the DWG is made from the DXF it is written to at each version.
+        let mut doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(dxf.into_bytes())).unwrap().read().unwrap();
+        let mut styles = 0;
+        for o in doc.objects.values_mut() {
+            let ObjectType::TableStyle(s) = o else { continue };
+            give_style_rows(s, &rows);
+            styles += 1;
+        }
+        assert!(styles > 0, "the drawing has no table style");
+        let dxf = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+        for version in ["AC1024", "AC1027", "AC1032"] {
+            let dwg = dxf_to_dwg_as(&dxf, version).unwrap();
+            let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg)).read().unwrap();
+            let mut checked = 0;
+            for o in back.objects.values() {
+                let ObjectType::TableStyle(s) = o else { continue };
+                assert_eq!((s.horizontal_margin, s.vertical_margin), (1.0, 0.25), "{version} {}", s.name);
+                let names: Vec<_> = s.modern_overrides.iter().map(|(_, r)| r.name.as_str()).collect();
+                assert_eq!(names, ["_TITLE", "_HEADER", "_DATA"], "{version} {}: rows", s.name);
+                for (_, row) in &s.modern_overrides {
+                    let want = rows.iter().find(|r| r.name == row.name).expect("a row of the three");
+                    assert_style_row(&format!("{version} {} {}", s.name, row.name), row, want, &back.text_styles);
+                    checked += 1;
+                }
+            }
+            assert_eq!(checked, 3 * styles, "{version}: rows checked");
+        }
+    }
+
+    /// A 2010+ DWG written from a DXF whose table styles carry the rows' values, and the DXF it
+    /// reads back as: the style's margins and the rows' values survive both ways, and the rows
+    /// added for the DWG (which a DWG 2010+ keeps in the style, not as a CELLSTYLEMAP) don't add
+    /// cell style entries to the DXF (review on #2921).
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn table_style_survives_dxf_to_dwg_to_dxf() {
+        use acadrust::objects::ObjectType;
+        let rows = style_rows();
+        let head = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nEOF\n";
+        let mut doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(head.as_bytes().to_vec())).unwrap().read().unwrap();
+        let mut styles = 0;
+        for o in doc.objects.values_mut() {
+            let ObjectType::TableStyle(s) = o else { continue };
+            give_style_rows(s, &rows);
+            styles += 1;
+        }
+        assert!(styles > 0, "the drawing has no table style");
+        let dxf = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+        let dwg = dxf_to_dwg_as(&dxf, "AC1032").unwrap();
+        // The DWG itself carries the three rows with the style's margins as an override: without
+        // them the reference app reads the margins as 0.06 (#2920).
+        let in_dwg = acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg)).read().unwrap();
+        let mut in_dwg_styles = 0;
+        for o in in_dwg.objects.values() {
+            let ObjectType::TableStyle(s) = o else { continue };
+            let got: Vec<_> = s
+                .modern_overrides
+                .iter()
+                .map(|(_, r)| {
+                    let c = &r.cell_style;
+                    (r.name.as_str(), c.margin_override_flags, c.horizontal_margin, c.vertical_margin)
+                })
+                .collect();
+            assert_eq!(got, [("_TITLE", 1, 1.0, 0.25), ("_HEADER", 1, 1.0, 0.25), ("_DATA", 1, 1.0, 0.25)], "{}: rows in the DWG", s.name);
+            in_dwg_styles += 1;
+        }
+        assert_eq!(in_dwg_styles, styles);
+        let out = dwg_to_dxf(&dwg).unwrap();
+        let text = String::from_utf8_lossy(&out);
+        assert_eq!(text.matches("CELLSTYLEMAP").count(), String::from_utf8_lossy(&dxf).matches("CELLSTYLEMAP").count(), "cell style maps");
+        for name in ["_TITLE", "_HEADER", "_DATA"] {
+            assert_eq!(text.matches(name).count(), String::from_utf8_lossy(&dxf).matches(name).count(), "{name} entries");
+        }
+        // Read back, the style has the margins and the rows' values, as before.
+        let back = acadrust::DxfReader::from_reader(std::io::Cursor::new(out)).unwrap().read().unwrap();
+        let mut checked = 0;
+        for o in back.objects.values() {
+            let ObjectType::TableStyle(s) = o else { continue };
+            assert_eq!((s.horizontal_margin, s.vertical_margin), (1.0, 0.25), "{}", s.name);
+            for r in &rows {
+                let row = match r.name {
+                    "_TITLE" => &s.title_row_style,
+                    "_HEADER" => &s.header_row_style,
+                    _ => &s.data_row_style,
+                };
+                let got: Vec<_> = [
+                    &row.top_border,
+                    &row.horizontal_inside_border,
+                    &row.bottom_border,
+                    &row.left_border,
+                    &row.vertical_inside_border,
+                    &row.right_border,
+                ]
+                .iter()
+                .map(|b| b.is_invisible)
+                .collect();
+                let want: Vec<_> = r.edges.iter().map(|e| e.1).collect();
+                assert_eq!(got, want, "{} {}: edges hidden", s.name, r.name);
+                assert_eq!(row.text_height, r.height, "{} {}: height", s.name, r.name);
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, styles);
     }
 
     #[test]
@@ -1974,6 +3871,7 @@ mod tests {
                 is_scale_independent: false,
                 is_snappable: false,
                 root_component: root,
+                undecoded_fields: None,
                 properties: vec![],
             },
         );
@@ -2030,6 +3928,51 @@ mod tests {
         let dxf = r2000(b"A\\U+00E7\\U+00E3o");
         let out = native::declare_version(&dxf, acadrust::DxfVersion::AC1032).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), String::from_utf8(dxf).unwrap().replacen("AC1015", "AC1032", 1));
+    }
+
+    /// The code-page escapes of each line are decoded as acadrust decodes them before 2007
+    /// (a surrogate pair into one character, `\M+` too); a line whose escapes stand for a line
+    /// break keeps them, and text without escapes gives nothing.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn decode_escapes_decodes_each_line_once_and_keeps_line_breaks() {
+        let line = "A\\U+00E7\\U+00E3o \\U+D83D\\U+DE00 \\M+182A1 \\U+005CU+0041";
+        let text = format!("  1\r\n{line}\r\n  1\r\none\\U+000Atwo \\U+00E7\r\n");
+        let out = native::decode_escapes(&text).unwrap();
+        let want = acadrust::io::dxf::code_page::decode_legacy_escapes(line);
+        assert!(want.starts_with("Ação 😀 ") && want.ends_with(" \\U+0041"), "{want}");
+        assert_eq!(out, format!("  1\r\n{want}\r\n  1\r\none\\U+000Atwo \\U+00E7\r\n"));
+        assert_eq!(native::decode_escapes("  1\nplain\n"), None);
+    }
+
+    /// An older DXF saved as a newer kept version has its escapes decoded once: text reaches the
+    /// DWG as the characters it escapes, and an escaped backslash stays a backslash in a class's
+    /// application name, which the DWG takes from the bridge's own scan of the CLASSES. A DXF of
+    /// 2007 or later is UTF-8, where acadrust reads escapes as text: they stay.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn kept_versions_decode_an_older_dxfs_escapes_once() {
+        let older = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n0\nENDSEC\n0\nSECTION\n2\nCLASSES\n\
+                   0\nCLASS\n1\nCUSTOM\n2\nFirst\n3\n\\U+005CU+0041pp\n90\n1025\n91\n1\n280\n1\n281\n1\n0\nENDSEC\n\
+                   0\nSECTION\n2\nENTITIES\n\
+                   0\nTEXT\n5\n30\n100\nAcDbEntity\n8\n0\n100\nAcDbText\n10\n0\n20\n0\n30\n0\n40\n1\n1\nA\\U+00E7\\U+00E3o\n100\nAcDbText\n\
+                   0\nACAD_PROXY_ENTITY\n5\n20\n100\nAcDbEntity\n8\n0\n100\nAcDbProxyEntity\n90\n498\n91\n500\n92\n0\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n\
+                   0\nENDSEC\n0\nEOF\n";
+        let newer = older.replacen("AC1015", "AC1021", 1);
+        for (dxf, want) in [(older, "Ação"), (newer.as_str(), "A\\U+00E7\\U+00E3o")] {
+            let (dwg, unwritten) = dxf_to_dwg_kept_noted(dxf.as_bytes(), "AC1032", "AC1032").unwrap();
+            assert!(unwritten.is_empty(), "{unwritten:?}");
+            let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+            let text = back.entities().find_map(|e| match e {
+                acadrust::EntityType::Text(t) => Some(t.value.clone()),
+                _ => None,
+            });
+            assert_eq!(text.as_deref(), Some(want));
+            if dxf == older {
+                let class = back.classes.iter().find(|c| c.dxf_name == "CUSTOM").map(|c| c.application_name.clone());
+                assert_eq!(class.as_deref(), Some("\\U+0041pp"));
+            }
+        }
     }
 
     /// A kept version not newer than the declared one, a binary DXF and a DXF without `$ACADVER`
@@ -2112,8 +4055,8 @@ mod tests {
     /// AutoCAD's DWG scale action (BLOCKSCALEACTION) ends with a byte after its three
     /// connections that DXF doesn't carry. acadrust 0.6.4 neither read nor wrote it, so AutoCAD
     /// read past the object and refused every DWG CADCraft wrote with a dynamic block that scales
-    /// ("Error Decrypting Data"); 0.6.5 added it and 0.6.6, which this uses, still keeps it (0.6.6 also
-    /// fixes multi-layout DWGs, #1463). The byte reaches the DWG, and a scale action
+    /// ("Error Decrypting Data"); 0.6.5 added it, and 0.6.9, which this uses, still keeps it
+    /// (multi-layout DWGs were fixed in 0.6.6, #1463). The byte reaches the DWG, and a scale action
     /// from DXF is written whole, with the byte AutoCAD writes (0).
     #[cfg(not(no_dwg_bridge))]
     #[test]
@@ -2174,6 +4117,151 @@ mod tests {
         }
         let (_, unwritten) = dxf_to_dwg_noted(dxf(line).as_bytes(), "AC1032").unwrap();
         assert!(unwritten.is_empty(), "{unwritten:?}");
+    }
+
+    /// Proxies keep the classes the DXF numbers them by in a 2018 DWG, two classes with one name
+    /// included, and a proxy whose number names no class of the DXF, or that has no handle to
+    /// find its number by, is left out and counted. The DXF reader renumbers proxies by class name
+    /// (acadrust 0.6.9); the bridge maps the file's own numbers. An application's 91 before the
+    /// proxy's own groups is not its class number.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn proxies_keep_the_classes_the_dxf_numbers_them_by() {
+        let mut dxf = String::from("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n0\nENDSEC\n0\nSECTION\n2\nCLASSES\n");
+        for (cpp, entity) in [("First", 1), ("Second", 1), ("Object", 0)] {
+            dxf.push_str(&format!("0\nCLASS\n1\nCUSTOM\n2\n{cpp}\n3\nSynthetic\n90\n1025\n91\n1\n280\n1\n281\n{entity}\n"));
+        }
+        dxf.push_str("0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
+        for (handle, class) in [("5\n20\n", 501), ("5\n21\n102\n{APP\n91\n7\n102\n}\n", 500), ("5\n22\n", 537), ("", 500)] {
+            dxf.push_str(&format!(
+                "0\nACAD_PROXY_ENTITY\n{handle}100\nAcDbEntity\n8\n0\n100\nAcDbProxyEntity\n90\n498\n91\n{class}\n92\n0\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n"
+            ));
+        }
+        dxf.push_str("0\nENDSEC\n0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nCUSTOM_OBJECT\n350\n30\n");
+        dxf.push_str("0\nACAD_PROXY_OBJECT\n5\n30\n330\nC\n100\nAcDbProxyObject\n90\n499\n91\n502\n93\n9\n310\nA580\n94\n0\n95\n33\n70\n0\n0\nENDSEC\n0\nEOF\n");
+        let (dwg, unwritten) = dxf_to_dwg_noted(dxf.as_bytes(), "AC1032").unwrap();
+        assert_eq!(unwritten, [("ACAD_PROXY_ENTITY".to_string(), 2)].into_iter().collect::<Unwritten>());
+        let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        let class = |id: i32| back.classes.iter().find(|c| i32::from(c.class_number) == id).map(|c| format!("{} {}", c.dxf_name, c.cpp_class_name));
+        let mut classes: Vec<(u64, Option<String>)> = back
+            .entities()
+            .filter_map(|e| match e {
+                acadrust::EntityType::Extended(x) => match &x.data {
+                    acadrust::entities::ExtendedEntityData::Proxy(p) => Some((x.common.handle.value(), class(p.class_id))),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        classes.extend(back.objects.iter().filter_map(|(h, o)| match o {
+            acadrust::objects::ObjectType::ProxyObject(p) => Some((h.value(), class(p.class_id))),
+            _ => None,
+        }));
+        classes.sort();
+        let want = [(0x20, "CUSTOM Second"), (0x21, "CUSTOM First"), (0x30, "CUSTOM Object")].map(|(h, c)| (h, Some(c.to_string())));
+        assert_eq!(classes, want);
+    }
+
+    /// A DWG before 2018 gets the drawing variables dictionary with the drawing's own `$DIMASSOC`
+    /// and `$HIDETEXT`: acadrust (0.6.9) starts every document with an empty one, which counts as
+    /// none.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn an_older_dwg_gets_the_drawing_variables() {
+        let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$DIMASSOC\n70\n1\n9\n$HIDETEXT\n70\n0\n0\nENDSEC\n0\nEOF\n";
+        let dwg = dxf_to_dwg_as(dxf.as_bytes(), "AC1018").unwrap();
+        let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap();
+        assert_eq!(back.drawing_variable("DIMASSOC"), Some("1"));
+        assert_eq!(back.drawing_variable("HIDETEXT"), Some("0"));
+        assert_eq!(back.drawing_variable("CTABLESTYLE"), Some("Standard"));
+    }
+
+    /// An R13 or R14 DWG keeps a drawing's layer, line, circle and text through a read back to DXF.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn r13_and_r14_dwg_round_trip_through_the_reader() {
+        use acadrust::entities::EntityType;
+        let layer = "  0\nLAYER\n  5\n1A0\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n  2\nWALLS\n 70\n0\n 62\n3\n  6\nCONTINUOUS\n";
+        let tables = format!("  0\nSECTION\n  2\nTABLES\n  0\nTABLE\n  2\nLAYER\n 70\n1\n{layer}  0\nENDTAB\n  0\nENDSEC\n");
+        let line = "  0\nLINE\n  8\nWALLS\n 10\n1.5\n 20\n2.0\n 30\n0.0\n 11\n7.25\n 21\n-3.0\n 31\n0.0\n";
+        let circle = "  0\nCIRCLE\n  8\nWALLS\n 10\n4.0\n 20\n5.0\n 30\n0.0\n 40\n2.5\n";
+        let text = "  0\nTEXT\n  8\n0\n 10\n1.0\n 20\n1.0\n 30\n0.0\n 40\n0.75\n  1\nDoor 12\n";
+        for (code, acadver) in [("R13", "AC1012"), ("R14 as lower case", "ac1014")] {
+            let dxf = format!(
+                "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n{tables}  0\nSECTION\n  2\nENTITIES\n{line}{circle}{text}  0\nENDSEC\n  0\nEOF\n"
+            );
+            let dwg = dxf_to_dwg_as(dxf.as_bytes(), acadver).unwrap_or_else(|e| panic!("{code}: {e}"));
+            assert_eq!(version(&dwg).as_deref(), Some(acadver.to_ascii_uppercase().as_str()), "{code}: file version");
+            let back = dwg_to_dxf(&dwg).unwrap_or_else(|e| panic!("{code}: {e}"));
+            let doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(back)).and_then(acadrust::DxfReader::read).unwrap();
+            let walls = doc.layers.iter().find(|l| l.name == "WALLS").unwrap_or_else(|| panic!("{code}: WALLS is missing"));
+            assert_eq!(walls.color, acadrust::types::Color::from_index(3), "{code}: layer colour");
+            let (mut lines, mut circles, mut texts) = (0, 0, 0);
+            for e in doc.entities() {
+                match e {
+                    EntityType::Line(l) => {
+                        lines += 1;
+                        assert_eq!(l.common.layer, "WALLS", "{code}: line layer");
+                        assert_eq!((l.start.x, l.start.y, l.end.x, l.end.y), (1.5, 2.0, 7.25, -3.0), "{code}: line ends");
+                    }
+                    EntityType::Circle(c) => {
+                        circles += 1;
+                        assert_eq!((c.center.x, c.center.y, c.radius), (4.0, 5.0, 2.5), "{code}: circle");
+                    }
+                    EntityType::Text(t) => {
+                        texts += 1;
+                        assert_eq!((t.value.as_str(), t.height), ("Door 12", 0.75), "{code}: text");
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!((lines, circles, texts), (1, 1, 1), "{code}: entities");
+        }
+    }
+
+    /// An R13 DWG, which has no LWPOLYLINE, gets a 2D POLYLINE with the same shape in its place;
+    /// R14 keeps the LWPOLYLINE.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn lightweight_polylines_become_2d_polylines_before_r14() {
+        use acadrust::entities::EntityType;
+        let lw = concat!(
+            "  0\nLWPOLYLINE\n  5\n2A0\n  8\n0\n100\nAcDbEntity\n100\nAcDbPolyline\n 90\n3\n 70\n129\n 43\n0.5\n 38\n2.0\n 39\n1.25\n",
+            " 10\n0.0\n 20\n0.0\n 42\n0.5\n 10\n4.0\n 20\n0.0\n 10\n4.0\n 20\n3.0\n"
+        );
+        let dxf =
+            format!("  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nSECTION\n  2\nENTITIES\n{lw}  0\nENDSEC\n  0\nEOF\n");
+        let read = |version: &str| {
+            let dwg = dxf_to_dwg_as(dxf.as_bytes(), version).unwrap();
+            assert!(dwg_to_dxf(&dwg).is_ok(), "{version}: the DWG reads back");
+            acadrust::DwgReader::from_stream(std::io::Cursor::new(dwg)).read().unwrap()
+        };
+        let r13 = read("AC1012");
+        assert!(!r13.entities().any(|e| matches!(e, EntityType::LwPolyline(_))), "R13 has no LWPOLYLINE");
+        let heavy: Vec<_> = r13
+            .entities()
+            .filter_map(|e| match e {
+                EntityType::Polyline2D(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        let [p] = heavy.as_slice() else { panic!("one 2D polyline, got {}", heavy.len()) };
+        assert!(p.flags.is_closed(), "closed");
+        assert_eq!(p.flags.bits() & 128, 128, "linetype generation");
+        assert_eq!((p.start_width, p.end_width, p.elevation, p.thickness), (0.5, 0.5, 2.0, 1.25), "widths, elevation and thickness");
+        let points: Vec<_> = p.vertices.iter().map(|v| (v.location.x, v.location.y, v.bulge)).collect();
+        assert_eq!(points, [(0.0, 0.0, 0.5), (4.0, 0.0, 0.0), (4.0, 3.0, 0.0)], "vertices and bulges");
+        assert!(read("AC1014").entities().any(|e| matches!(e, EntityType::LwPolyline(l) if l.vertices.len() == 3)), "R14 keeps the LWPOLYLINE");
+    }
+
+    /// A version the bridge doesn't write is an error naming the ones it does.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn unwritable_dwg_versions_are_refused() {
+        for asked in ["AC1009", "AC1013", ""] {
+            let err = dxf_to_dwg_as(MINIMAL_DXF.as_bytes(), asked).unwrap_err();
+            assert!(err.contains("can't be written") && err.contains("R13, R14, 2000"), "{asked}: {err}");
+        }
     }
 
     /// An OLE2FRAME, which CADCraft keeps as its DXF groups without modelling it, is written to
@@ -2320,5 +4408,250 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, not(no_dwg_bridge)))]
+mod bridge {
+    use std::io::Cursor;
+
+    use super::*;
+
+    /// Original fixture from Autodesk's 2007/2010 DXF VISUALSTYLE fields, for BreenMac's
+    /// report #3240 (CADCraft #3393). No CAD application or external drawing produced it.
+    fn visualstyle_dxf(tail: &str) -> Vec<u8> {
+        format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1021\n0\nENDSEC\n\
+             0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n50\n100\nAcDbEntity\n8\n0\n\
+             100\nAcDbLine\n10\n1\n20\n2\n30\n0\n11\n4\n21\n6\n31\n0\n0\nENDSEC\n\
+             0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nACAD_VISUALSTYLE\n350\nD\n\
+             0\nDICTIONARY\n5\nD\n330\nC\n100\nAcDbDictionary\n281\n1\n3\nFixed\n350\nE\n\
+             0\nVISUALSTYLE\n5\nE\n330\nD\n100\nAcDbVisualStyle\n2\nFixed\n70\n0\n71\n1\n72\n1\n73\n0\n\
+             90\n0\n40\n0.6\n41\n0.6\n62\n7\n63\n7\n74\n1\n91\n0\n291\n0\n{tail}0\nENDSEC\n0\nEOF\n"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn dwg2007_reports_fixed_visualstyle_omissions() {
+        let dxf = visualstyle_dxf("");
+        let original = dxf.clone();
+        let source = acadrust::DxfReader::from_reader(Cursor::new(dxf.clone())).unwrap().read().unwrap();
+        assert!(matches!(source.objects.get(&acadrust::Handle::new(0xE)), Some(acadrust::objects::ObjectType::VisualStyle(_))));
+        assert_eq!(source.entities().filter(|e| matches!(e, acadrust::entities::EntityType::Line(_))).count(), 1);
+        let (dwg, unwritten) = dxf_to_dwg_noted(&dxf, "AC1021").unwrap();
+        assert!(is_dwg(&dwg));
+        assert_eq!(version(&dwg).as_deref(), Some("AC1021"));
+        assert_eq!(dxf, original, "conversion leaves the caller's original DXF unchanged");
+        assert_eq!(
+            unwritten,
+            [("VISUALSTYLE".to_string(), 1)].into_iter().collect::<Unwritten>(),
+            "fixed-property VISUALSTYLE omission must be reported"
+        );
+        let back = acadrust::DwgReader::from_stream(Cursor::new(dwg)).read().unwrap();
+        assert_eq!(back.entities().filter(|e| matches!(e, acadrust::entities::EntityType::Line(_))).count(), 1);
+        assert!(!matches!(back.objects.get(&acadrust::Handle::new(0xE)), Some(acadrust::objects::ObjectType::VisualStyle(_))));
+    }
+
+    #[test]
+    fn fixed_visualstyle_tag_presence_survives_text_and_binary() {
+        for (tail, omitted) in
+            [("", true), ("176\n0\n", false), ("177\n0\n", false), ("176\n0\n177\n0\n", false), ("100\nOtherSubclass\n176\n0\n", true)]
+        {
+            let ascii = visualstyle_dxf(tail);
+            let tags = craft_dxf::parse_with_limit(&ascii, ascii.len()).unwrap();
+            let binary = craft_dxf::write_binary(&tags, true).unwrap();
+            for bytes in [&ascii, &binary] {
+                let doc = acadrust::DxfReader::from_reader(Cursor::new(bytes.to_vec())).unwrap().read().unwrap();
+                assert!(matches!(doc.objects.get(&acadrust::Handle::new(0xE)), Some(acadrust::objects::ObjectType::VisualStyle(_))));
+                let fixed = native::fixed_visualstyles(bytes, &doc).unwrap();
+                assert_eq!(fixed.contains(&acadrust::Handle::new(0xE)), omitted, "tail {tail:?}, binary {}", craft_dxf::is_binary(bytes));
+                let (_, report) = dxf_to_dwg_noted(bytes, "AC1021").unwrap();
+                assert_eq!(report.get("VISUALSTYLE").copied().unwrap_or(0), usize::from(omitted));
+            }
+        }
+        // Opacity is a fixed field in Autodesk's 2007 VISUALSTYLE table too, even without
+        // the smaller set of fixed fields exposed directly by acadrust's typed model.
+        let full = visualstyle_dxf("");
+        let fixed = full.windows(b"70\n0\n".len()).position(|w| w == b"70\n0\n").unwrap();
+        let mut opacity = full[..fixed].to_vec();
+        opacity.extend_from_slice(b"40\n0.6\n0\nENDSEC\n0\nEOF\n");
+        let tags = craft_dxf::parse_with_limit(&opacity, opacity.len()).unwrap();
+        let binary = craft_dxf::write_binary(&tags, true).unwrap();
+        for bytes in [&opacity, &binary] {
+            let doc = acadrust::DxfReader::from_reader(Cursor::new(bytes.to_vec())).unwrap().read().unwrap();
+            assert!(matches!(doc.objects.get(&acadrust::Handle::new(0xE)), Some(acadrust::objects::ObjectType::VisualStyle(_))));
+            assert!(native::fixed_visualstyles(bytes, &doc).unwrap().contains(&acadrust::Handle::new(0xE)));
+            let (_, report) = dxf_to_dwg_noted(bytes, "AC1021").unwrap();
+            assert_eq!(report.get("VISUALSTYLE"), Some(&1), "opacity-only fixed style, binary {}", craft_dxf::is_binary(bytes));
+        }
+        let doc = acadrust::DxfReader::from_reader(Cursor::new(full.clone())).unwrap().read().unwrap();
+        for (tail, omitted) in
+            [("0\nXRECORD\n5\nF\n100\nAcDbVisualStyle\n176\n0\n", true), ("176\n0\n0\nXRECORD\n5\nF\n100\nAcDbVisualStyle\n70\n0\n", false)]
+        {
+            let ascii = visualstyle_dxf(tail);
+            let tags = craft_dxf::parse_with_limit(&ascii, ascii.len()).unwrap();
+            let binary = craft_dxf::write_binary(&tags, true).unwrap();
+            for bytes in [&ascii, &binary] {
+                let fixed = native::fixed_visualstyles(bytes, &doc).unwrap();
+                assert_eq!(fixed.contains(&acadrust::Handle::new(0xE)), omitted, "an adjacent record cannot change the style layout");
+            }
+        }
+        let malformed = String::from_utf8(full).unwrap().replace("0\nENDSEC\n0\nEOF\n", "broken\nvalue\n");
+        assert!(native::fixed_visualstyles(malformed.as_bytes(), &doc).is_err(), "later malformed data cannot leave a partial success");
+    }
+
+    #[test]
+    fn omitted_visualstyle_references_are_cleared() {
+        use acadrust::entities::{EntityType, Table, Viewport};
+        use acadrust::objects::{DictionaryWithDefault, Layout, ObjectType, PlotSettings, VisualStyle};
+        use acadrust::tables::{VPort, View};
+        use acadrust::{Handle, types::Vector3};
+
+        let dxf = visualstyle_dxf("");
+        let mut doc = acadrust::DxfReader::from_reader(Cursor::new(dxf.clone())).unwrap().read().unwrap();
+        let gone = Handle::new(0xE);
+        let dictionary = Handle::new(0xD);
+        let kept = doc.allocate_handle();
+        let mut style = VisualStyle::new();
+        style.handle = kept;
+        style.owner = dictionary;
+        style.description = "Kept".to_string();
+        doc.objects.insert(kept, ObjectType::VisualStyle(style));
+        let Some(ObjectType::Dictionary(entries)) = doc.objects.get_mut(&dictionary) else { panic!("fixture style dictionary") };
+        entries.add_entry("Kept", kept);
+        entries.add_entry("Duplicate", gone);
+        entries.add_entry("Duplicate", kept);
+        entries.hard_owner_entries = ["FIXED", "Kept", "Duplicate", "already-orphan"].map(str::to_string).into();
+        doc.header.acad_visualstyle_dict_handle = dictionary;
+        let root = doc.header.acad_visualstyle_dict_handle;
+        let mut default_dictionaries = Vec::new();
+        for (name, target) in [("OmittedDefault", gone), ("RetainedDefault", kept)] {
+            let mut defaults = DictionaryWithDefault::new();
+            defaults.handle = doc.allocate_handle();
+            defaults.owner = dictionary;
+            defaults.default_handle = target;
+            defaults.entries = vec![("Omitted".to_string(), gone), ("Retained".to_string(), kept)];
+            let handle = defaults.handle;
+            doc.objects.insert(handle, ObjectType::DictionaryWithDefault(defaults));
+            let Some(ObjectType::Dictionary(entries)) = doc.objects.get_mut(&dictionary) else { panic!("style dictionary retained") };
+            entries.add_entry(name, handle);
+            default_dictionaries.push((handle, target));
+        }
+        let Some(line) = doc.entities_mut().find(|e| matches!(e, EntityType::Line(_))) else { panic!("fixture LINE") };
+        line.common_mut().full_visual_style_handle = Some(gone);
+        line.common_mut().face_visual_style_handle = Some(kept);
+        line.common_mut().edge_visual_style_handle = Some(gone);
+        let mut handles = Vec::new();
+        for (name, target) in [("Dropped", gone), ("Retained", kept)] {
+            let mut view = View::new(name);
+            view.handle = doc.allocate_handle();
+            view.visual_style_handle = target;
+            doc.views.add(view).unwrap();
+            let mut vport = VPort::new(name);
+            vport.handle = doc.allocate_handle();
+            vport.visual_style_handle = target;
+            doc.vports.add(vport).unwrap();
+            let mut viewport = Viewport::new();
+            viewport.visual_style_handle = target;
+            viewport.shade_plot_handle = target;
+            viewport.common.full_visual_style_handle = Some(target);
+            let viewport = doc.add_entity(EntityType::Viewport(Box::new(viewport))).unwrap();
+            let mut layout = Layout::new(name);
+            layout.handle = doc.allocate_handle();
+            layout.visual_style_handle = target;
+            let layout_handle = layout.handle;
+            doc.objects.insert(layout_handle, ObjectType::Layout(layout));
+            let mut settings = PlotSettings::new(name);
+            settings.handle = doc.allocate_handle();
+            settings.visual_style_handle = target;
+            let settings_handle = settings.handle;
+            doc.objects.insert(settings_handle, ObjectType::PlotSettings(settings));
+            handles.push((name, target, viewport, layout_handle, settings_handle));
+        }
+        let mut table = Table::new(Vector3::ZERO, 1, 1);
+        table.common.full_visual_style_handle = Some(gone);
+        table.common.edge_visual_style_handle = Some(kept);
+        let table_handle = doc.allocate_handle();
+        table.common.handle = table_handle;
+        doc.objects.insert(table_handle, ObjectType::TableContent(table));
+        let fixed = native::fixed_visualstyles(&dxf, &doc).unwrap();
+        assert_eq!(fixed, [gone].into_iter().collect());
+        let report = native::drop_unwritable(&mut doc, &fixed);
+        assert_eq!(report, [("VISUALSTYLE".to_string(), 1)].into_iter().collect::<Unwritten>());
+        assert!(!doc.objects.contains_key(&gone));
+        assert!(matches!(doc.objects.get(&kept), Some(ObjectType::VisualStyle(_))));
+        assert_eq!(doc.header.acad_visualstyle_dict_handle, root, "the retained dictionary's header handle stays valid");
+        let Some(ObjectType::Dictionary(entries)) = doc.objects.get(&dictionary) else { panic!("style dictionary retained") };
+        assert!(!entries.entries.iter().any(|(_, h)| *h == gone));
+        assert!(entries.entries.iter().any(|(name, h)| name == "Kept" && *h == kept));
+        assert_eq!(entries.hard_owner_entries, ["Kept", "Duplicate", "already-orphan"]);
+        for (handle, target) in default_dictionaries {
+            let Some(ObjectType::DictionaryWithDefault(defaults)) = doc.objects.get(&handle) else { panic!("default dictionary retained") };
+            let expected = if target == gone { Handle::NULL } else { kept };
+            assert_eq!(defaults.default_handle, expected, "only an omitted default is cleared");
+            assert_eq!(defaults.entries, [("Retained".to_string(), kept)], "retained entries stay reachable");
+        }
+        let line = doc.entities().find(|e| matches!(e, EntityType::Line(_))).unwrap();
+        assert_eq!(line.common().full_visual_style_handle, None);
+        assert_eq!(line.common().edge_visual_style_handle, None);
+        assert_eq!(line.common().face_visual_style_handle, Some(kept));
+        for (name, target, viewport, layout, settings) in handles {
+            let expected = if target == gone { Handle::NULL } else { kept };
+            assert_eq!(doc.views.get(name).unwrap().visual_style_handle, expected);
+            assert_eq!(doc.vports.get(name).unwrap().visual_style_handle, expected);
+            let Some(EntityType::Viewport(view)) = doc.get_entity(viewport) else { panic!("viewport retained") };
+            assert_eq!(view.visual_style_handle, expected);
+            assert_eq!(view.shade_plot_handle, expected);
+            assert_eq!(view.common.full_visual_style_handle, (!expected.is_null()).then_some(kept));
+            let Some(ObjectType::Layout(layout)) = doc.objects.get(&layout) else { panic!("layout retained") };
+            assert_eq!(layout.visual_style_handle, expected);
+            let Some(ObjectType::PlotSettings(settings)) = doc.objects.get(&settings) else { panic!("plot settings retained") };
+            assert_eq!(settings.visual_style_handle, expected);
+        }
+        let Some(ObjectType::TableContent(table)) = doc.objects.get(&table_handle) else { panic!("table content retained") };
+        assert_eq!(table.common.full_visual_style_handle, None);
+        assert_eq!(table.common.edge_visual_style_handle, Some(kept));
+    }
+
+    #[test]
+    fn visualstyle_controls_keep_modern_and_other_paths() {
+        use acadrust::objects::ObjectType;
+        let original = visualstyle_dxf("");
+        let source = String::from_utf8(original.clone()).unwrap();
+        for target in ["AC1018", "AC1024", "AC1032"] {
+            let (dwg, report) = dxf_to_dwg_noted(&original, target).unwrap();
+            assert_eq!(version(&dwg).as_deref(), Some(target));
+            assert!(report.is_empty(), "{target}: {report:?}");
+        }
+        let default = dxf_to_dwg(&original).unwrap();
+        assert_eq!(version(&default).as_deref(), Some("AC1021"));
+        let (_, report) = dxf_to_dwg_kept_noted(source.replace("AC1021", "AC1015").as_bytes(), "AC1021", "AC1032").unwrap();
+        assert_eq!(report.get("VISUALSTYLE"), Some(&1), "final target, not kept/source version, selects the omission");
+        let newer = source.replace("AC1021", "AC1032").into_bytes();
+        let (dwg, report) = dxf_to_dwg_noted(&newer, "AC1032").unwrap();
+        assert!(report.is_empty());
+        let dxf = dwg_to_dxf(&dwg).unwrap();
+        let back = acadrust::DxfReader::from_reader(Cursor::new(dxf)).unwrap().read().unwrap();
+        assert!(
+            back.objects.values().any(|o| matches!(o, ObjectType::VisualStyle(s) if s.description == "Fixed")),
+            "the DXF read path retains the style"
+        );
+        let mut no_style = acadrust::CadDocument::new();
+        no_style.objects.retain(|_, object| !matches!(object, ObjectType::VisualStyle(_)));
+        assert!(!no_style.objects.values().any(|object| matches!(object, ObjectType::VisualStyle(_))));
+        no_style.version = acadrust::DxfVersion::AC1021;
+        assert!(native::fixed_visualstyles(b"not DXF", &no_style).unwrap().is_empty(), "no style needs no extra parse");
+        let mut doc = acadrust::DxfReader::from_reader(Cursor::new(original.clone())).unwrap().read().unwrap();
+        assert!(native::fixed_visualstyles(b"not DXF", &doc).is_err(), "inspection failure cannot silently write a known candidate");
+        doc.version = acadrust::DxfVersion::AC1032;
+        assert!(native::fixed_visualstyles(b"not DXF", &doc).unwrap().is_empty(), "other targets need no extra parse");
+        let empty = original.windows(b"70\n0\n".len()).position(|w| w == b"70\n0\n").unwrap();
+        let mut empty_subclass = original.clone();
+        empty_subclass.splice(empty.., b"0\nENDSEC\n0\nEOF\n".iter().copied());
+        let doc = acadrust::DxfReader::from_reader(Cursor::new(empty_subclass.clone())).unwrap().read().unwrap();
+        assert!(matches!(doc.objects.get(&acadrust::Handle::new(0xE)), Some(ObjectType::VisualStyle(_))));
+        assert!(native::fixed_visualstyles(&empty_subclass, &doc).unwrap().is_empty(), "no fixed fields is not fixed-layout evidence");
+        assert_eq!(original, visualstyle_dxf(""));
     }
 }
