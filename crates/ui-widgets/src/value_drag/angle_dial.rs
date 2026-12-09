@@ -293,8 +293,12 @@ impl Pointing {
             angle = snap_angle(angle, OCTANT);
         }
         let current = current.unwrap_or(self.min);
-        let nearest = (-2..=2)
-            .map(|turns| angle + TURN * f64::from(turns))
+        // The nearest in-range equivalent is one of the two turns around the range-clamped current value.
+        // Keep the lower turn first so equal distances retain the existing lower-angle tie choice.
+        let turn = ((current.clamp(self.min, self.max) - angle) / TURN).floor();
+        let nearest = [turn, turn + 1.0]
+            .into_iter()
+            .map(|turns| angle + TURN * turns)
             .filter(|candidate| (self.min..=self.max).contains(candidate))
             .min_by(|a, b| (a - current).abs().total_cmp(&(b - current).abs()));
         Some(match nearest {
