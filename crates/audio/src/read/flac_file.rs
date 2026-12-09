@@ -23,6 +23,11 @@ const HEADER: usize = 16;
 /// The longest run of lost audio believed when STREAMINFO gives no length; a frame number that
 /// jumps further is not a loss.
 const MAX_GAP: u64 = 1 << 20;
+/// The most bytes a frame is read from while indexing. STREAMINFO's maximum frame size is a
+/// 24-bit field, so no stream can declare a frame this long, and it is over seven times what the
+/// largest frame takes verbatim (65,536 samples of 8 channels at 33 bits). A frame that needs more
+/// is taken for damage, so a damaged frame cannot make indexing read most of the file at once.
+const MAX_FRAME: u64 = 1 << 24;
 
 /// One frame of the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,9 +206,9 @@ impl<'s, 'a> Indexer<'s, 'a> {
 
     /// Where the frame `h` at `s` ends, or `None` when it does not decode. Its subframes fix its
     /// length and its CRC-16 confirms it. It is read from the bound's bytes, doubled while it
-    /// needs more and the file has them.
+    /// needs more and the file has them, up to [`MAX_FRAME`].
     fn frame_end(&mut self, s: u64, h: &HeaderFields) -> Result<Option<u64>> {
-        let left = self.size - s;
+        let left = (self.size - s).min(MAX_FRAME);
         let mut n = self.bound(h).min(left);
         loop {
             let dec = self.dec;
@@ -269,6 +274,10 @@ impl<'s, 'a> Indexer<'s, 'a> {
 #[cfg(test)]
 mod tests {
     use crate::flac_decode::crc16_update;
+    use crate::read::source::Src;
+    use craft_media::ByteSource;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const BLOCK: usize = 16;
 
@@ -425,6 +434,45 @@ mod tests {
         let ch = &buf.channels[0];
         assert_eq!(ch.len(), 3 * BLOCK);
         assert!(ch[BLOCK..2 * BLOCK].iter().all(|&s| s == -1.0));
+    }
+
+    /// `prefix` and then zeros, `len` bytes in all, keeping the length of the longest read.
+    struct Zeros {
+        prefix: Vec<u8>,
+        len: u64,
+        longest: Arc<AtomicUsize>,
+    }
+
+    impl ByteSource for Zeros {
+        fn len(&self) -> u64 {
+            self.len
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            self.longest.fetch_max(buf.len(), Ordering::Relaxed);
+            buf.fill(0);
+            let from = usize::try_from(offset).unwrap_or(usize::MAX).min(self.prefix.len());
+            let n = (self.prefix.len() - from).min(buf.len());
+            buf[..n].copy_from_slice(&self.prefix[from..from + n]);
+            Ok(())
+        }
+    }
+
+    /// A frame whose Rice-coded residual runs into zeros reads as one ever longer unary code; the
+    /// indexer gives up on it well before reading the rest of the file at once.
+    #[test]
+    fn a_frame_running_into_zeros_is_not_read_to_the_end_of_the_file() {
+        let frames = ramps(3);
+        let mut prefix = file(&frames);
+        prefix.extend(header(3));
+        // fixed order 0, then the zeros: one partition of Rice parameter 0 and a unary code
+        prefix.push(0x10);
+        let rest = (40 << 20) - prefix.len();
+        let longest = Arc::new(AtomicUsize::new(0));
+        let zeros = Zeros { len: (prefix.len() + rest) as u64, prefix, longest: longest.clone() };
+        let indexed = super::open(&Src::Shared(Arc::new(zeros)), 0).unwrap();
+        assert_eq!(indexed.frames.len(), 3);
+        let longest = longest.load(Ordering::Relaxed);
+        assert!(longest < rest / 2, "a read of {longest} bytes, with {rest} left after the frame");
     }
 
     /// A last frame longer than verbatim is kept when a tag follows it.
