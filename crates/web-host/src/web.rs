@@ -250,10 +250,11 @@ thread_local! {
     /// ([`crate::files::BrowserFiles`]).
     static CONNECTED: RefCell<Option<Host>> = const { RefCell::new(None) };
     /// The export flag of every host this page connected to, by app id and target, so a reconnect to an earlier host
-    /// finds the flag its messages still update. An entry holds its canvas or windows. It leaves the registry by the
-    /// prune on each connect (a connection that never listened, so nothing else holds its flag) and by
-    /// `forget_connection` in the tests. A canvas that listened stays for the life of the page: its listener is
-    /// leaked, and holds the flag and the canvas.
+    /// finds the flag its messages still update. An entry holds its canvas or windows. It is pruned on the next
+    /// connect once no `Host` and no listener holds its flag, and by `forget_connection` in the tests. Any connection
+    /// that listened, page or parent, stays for the life of the page, because its leaked listener holds the flag. The
+    /// registry therefore grows by one entry per listening canvas, and `connect` scans it linearly; that is accepted
+    /// because a page mounts few canvases.
     static EXPORT_FLAGS: RefCell<Vec<KnownHost>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -816,7 +817,7 @@ mod tests {
         let first = Host::connect("evict-test", &c1).unwrap();
         first.listen(|_| {});
         announce_export(&c1, "evict-test", true);
-        // More live (listening) hosts than the old cap of 16.
+        // Many live (listening) hosts: later connections must never evict a live entry.
         let others: Vec<Host> = (0..20)
             .map(|_| {
                 let host = Host::connect("evict-test", &page_canvas()).unwrap();
