@@ -1916,6 +1916,24 @@ fn a_whole_only_length_popup_row_ignores_a_step_that_is_a_fraction_of_the_shown_
     assert!(two.is_some_and(|points| (points - 288.0).abs() < 1e-6), "a two-inch step is kept, 2 in to 4 in: {two:?}");
 }
 
+/// A whole-only length popup row judges its set step in the shown unit: half an inch stored is 36 pt shown, a whole
+/// step, so ArrowUp moves by it and not by one point.
+#[trial]
+fn a_whole_only_length_popup_row_keeps_a_step_that_is_whole_in_the_shown_unit() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0);
+    let depth =
+        Param::new("depth", "Depth", ParamKind::range(0.0, 10.0, 2.0, SliderScale::Linear)).length(lengths).popup_slider().step(0.5).whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("depth", FieldValue::Number(2.0));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let after = values.borrow().number("depth");
+    assert!(after.is_some_and(|inches| (inches - 2.5).abs() < 1e-6), "the step is 0.5 in (36 pt), not 1 pt: {after:?}");
+}
+
 /// A row marked `beside_previous` stands on the line of the row before it, where an unmarked one stands below.
 #[trial]
 fn a_row_beside_the_previous_one_shares_its_line() {
