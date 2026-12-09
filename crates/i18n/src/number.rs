@@ -370,6 +370,7 @@ mod tests {
             let text = f.integer(1_234_567);
             assert_eq!(f.parse(&text), Ok(1_234_567.0), "{text:?}");
         }
+        assert_eq!(Format::from_tag("hi-IN").integer(1_234_567), "12,34,567");
     }
 
     /// Digits of every script come back in ASCII with the caller's other characters kept, so its own grammar reads
