@@ -16,7 +16,8 @@
 //!   egui events leave out.
 //!
 //! - **egui apps** (`egui::Tablet`, feature `egui`): one call starts the reader that fits the window, and each frame
-//!   gets the pen's pressure (`egui::pen_force`), the pen's moves and presses on native Wayland, and a sample callback.
+//!   gets the pen's pressure (`egui::pen_force`), the pen's moves and presses on native Wayland (with feature `wayland`
+//!   as well), and a sample callback.
 //!
 //! The `unsafe` platform calls those need live in `craft-appkit` (macOS), in `craft-win32` (the Windows Ink hooks) and in
 //! the `wintab` crate (WinTab); this crate has none.
@@ -67,6 +68,8 @@ mod wintab_feed;
 mod x11;
 pub mod xi;
 
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub use craft_wayland::compositor_offers_tablet;
 /// The cursor a pen shows over the window, for [`WaylandPointer::set_cursor`].
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 pub use craft_wayland::{Cursor as WaylandCursor, CursorShape};
@@ -212,8 +215,9 @@ impl WaylandPointer {
     }
 
     /// Shows `cursor` for the tools over the window, now and whenever one comes in over it (the default arrow until
-    /// this is called). Needs the compositor's `wp_cursor_shape_manager_v1`; without it the compositor keeps its own
-    /// cursor.
+    /// this is called). Without the compositor's `wp_cursor_shape_manager_v1` every cursor but
+    /// [`WaylandCursor::Hidden`] shows as a crosshair, if the compositor offers `wl_compositor` and `wl_shm` and the
+    /// bitmap can be made; otherwise the cursor is left to the compositor.
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     pub fn set_cursor(&self, cursor: WaylandCursor) {
         self.tablet.set_cursor(cursor);
