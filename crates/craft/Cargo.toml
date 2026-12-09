@@ -249,6 +249,9 @@ craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
+craft-plugin-abi = { workspace = true, optional = true }
+craft-plugin-sdk = { workspace = true, optional = true }
+craft-plugin-sdk-macros = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -815,6 +818,12 @@ plist = ["dep:craft-plist"]
 
 plotter = ["dep:craft-plotter"]
 plotter-serde = ["plotter", "craft-plotter/serde"]
+
+plugin-abi = ["dep:craft-plugin-abi"]
+
+plugin-sdk = ["dep:craft-plugin-sdk"]
+
+plugin-sdk-macros = ["dep:craft-plugin-sdk-macros"]
 
 png = ["dep:craft-png"]
 
