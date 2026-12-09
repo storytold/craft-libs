@@ -818,6 +818,58 @@ impl craft_ui::contract::Component for Tall {
     }
 }
 
+/// A leaf whose least width is a third of its ideal one, to show an optional field narrowing before it drops.
+#[derive(craft_ui::contract::Component)]
+struct Narrows {
+    #[common]
+    common: craft_ui::contract::Common,
+}
+
+impl craft_ui::contract::Component for Narrows {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::IMAGE;
+    const SHOWS_LABEL: bool = false;
+    type Style = super::label::kit::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: NarrowsStyleKey) -> super::label::kit::PlainStyle {
+        super::label::kit::PlainStyle::default()
+    }
+
+    fn measure(&mut self, cx: &craft_ui::contract::MeasureCx<'_, Self>) -> Vec2 {
+        let width = if cx.proposal == craft_behavior::Proposal::Min { 40.0 } else { 120.0 };
+        Vec2::new(width, 16.0)
+    }
+
+    fn sense(&self) -> craft_behavior::Sense {
+        craft_behavior::Sense::empty()
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// An optional field narrows toward its least width before it drops: across list widths, some width shows it
+/// narrower than its ideal width and not under its least, inside its row; a list too narrow for its least drops it.
+#[trial]
+fn an_optional_field_narrows_to_its_least_before_it_drops() {
+    let row = |key: usize| ListRow::new(NAMES[key]).optional_field(Narrows { common: craft_ui::contract::Common::new() }.label("Narrows"), |_| {});
+    let (wide, _) = rows_rig(Vec2::new(800.0, 200.0), row);
+    let ideal = wide.by_label("Narrows").expect("a wide list shows the optional field").rect.width();
+    let mut narrowed = false;
+    for width in (4..=40).rev().map(|step| step as f32 * 10.0) {
+        let (fixture, _) = rows_rig(Vec2::new(width, 200.0), row);
+        let Some(field) = fixture.by_label("Narrows").map(|field| field.rect) else { continue };
+        let row_rect = fixture.by_label(NAMES[0]).expect("the row shows").rect;
+        assert!(field.right() <= row_rect.right() + 0.5, "at {width}: the field stays inside its row: {field:?} in {row_rect:?}");
+        assert!(field.width() >= ideal / 3.0 - 0.5, "at {width}: the field keeps its least width: {field:?}");
+        narrowed |= field.width() < ideal - 0.5;
+    }
+    assert!(narrowed, "some list width shows the optional field narrowed from {ideal} rather than dropped or whole");
+    let (narrow, _) = rows_rig(Vec2::new(40.0, 200.0), row);
+    assert!(narrow.by_label("Narrows").is_none(), "a list too narrow for the field at its least drops it");
+}
+
 /// A hosted field, required or optional, takes its own height up to its row's, as a cell field does: in a row taller
 /// than the base row (a large thumbnail) it gets the whole row, centred, not one base row.
 #[trial]

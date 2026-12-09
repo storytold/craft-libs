@@ -73,3 +73,48 @@ fn both_arrangements_keep_the_mode_and_the_opacity_apart_inside_the_cell() {
         assert!(opacity.get() > START, "{arrangement:?}: the step raises the opacity: {}", opacity.get());
     }
 }
+
+/// An inline pair a panel's rows host as a cell that drops first narrows toward its least before it drops: across
+/// panel widths, some width shows the pair narrower than at a wide panel, inside its row, its two controls apart.
+#[trial]
+fn an_inline_pair_in_a_drops_first_cell_narrows_before_it_drops() {
+    use craft_layers::ui::panel::{LayersPanel, TrailingFit};
+    use craft_layers::ui::tree::{LayerInfo, LayerKind};
+    use craft_ui::contract::{Role, Tracked};
+
+    let words = BlendPairWords::default();
+    let (mode_name, field_name) = (words.blend_mode_of.fill(&[("owner", OWNER)]).to_string(), words.opacity_of.fill(&[("owner", OWNER)]).to_string());
+    // The pair's span and its row at a panel `width` wide, while the row shows it.
+    let shown = |width: f32| {
+        let mut tree = FakeLayers::default();
+        tree.add(None, LayerInfo::new(OWNER, LayerKind::Pixel), false);
+        let modes = tree.blend_modes(false, "normal");
+        let tree = Tracked::new(tree);
+        let mut fixture = Fixture::new(move |ui| {
+            let cell = |row: &craft_layers::ui::tree::LayerRowKey<u32>, _: &LayerInfo| {
+                row.is_layer().then(|| BlendPair::new(modes.clone(), "normal", START).arrangement(BlendArrangement::Inline).name(OWNER))
+            };
+            let _ = LayersPanel::new(&tree).trailing(cell, |_, _| {}).trailing_fit(TrailingFit::DropsFirst).show(ui);
+        });
+        fixture.room(egui::vec2(width, 300.0)).settle();
+        let row = fixture.by_role(Role::TREE_ITEM).first().map(|row| row.rect).expect("the layer's row");
+        let mode = fixture.by_label(&mode_name).map(|mode| mode.rect);
+        let field = fixture.by_label(&field_name).map(|field| field.rect);
+        (mode.zip(field), row)
+    };
+    let (wide, _) = shown(700.0);
+    let (wide_mode, wide_field) = wide.expect("a wide panel shows the pair");
+    let wide_span = wide_mode.union(wide_field).width();
+    let mut narrowed = false;
+    for width in (8..=34).rev().map(|step| step as f32 * 20.0) {
+        let (pair, row) = shown(width);
+        let Some((mode, field)) = pair else { continue };
+        let span = mode.union(field);
+        assert!(span.min.x >= row.min.x - 0.5 && span.max.x <= row.max.x + 0.5, "at {width}: the pair stays in its row: {span:?} in {row:?}");
+        assert!(!mode.intersect(field).is_positive(), "at {width}: the controls do not overlap: {mode:?}, {field:?}");
+        narrowed |= span.width() < wide_span - 0.5;
+    }
+    assert!(narrowed, "some panel width shows the pair narrowed from its {wide_span} rather than dropped or whole");
+    let (gone, _) = shown(160.0);
+    assert!(gone.is_none(), "a panel too narrow for the pair at its least drops it");
+}

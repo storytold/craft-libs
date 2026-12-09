@@ -169,7 +169,7 @@ pub enum TrailingFit {
     /// The host cell stays and the name gets narrower.
     #[default]
     Kept,
-    /// The host cell drops before the name gets narrower than its least width.
+    /// The host cell narrows toward its least width, and drops before the name gets narrower than its least width.
     DropsFirst,
 }
 
