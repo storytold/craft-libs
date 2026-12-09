@@ -74,11 +74,6 @@ fn a_flyout_takes_the_key_focus_only_when_the_keyboard_opens_it() {
 
     let (mut fixture, icon) = dock();
     for _ in 0..16 {
-        eprintln!(
-            "DIAG a_flyout_takes_the_key_focus_only_when_the_keyboard_opens_it: focus {:?} at {:?}, icon {icon:?}",
-            fixture.focused_stop(),
-            focus_rect(&fixture)
-        );
         if on_icon(&fixture, icon) {
             break;
         }
@@ -86,11 +81,6 @@ fn a_flyout_takes_the_key_focus_only_when_the_keyboard_opens_it() {
     }
     assert!(on_icon(&fixture, icon), "Tab reaches the icon");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
-    eprintln!(
-        "DIAG a_flyout_takes_the_key_focus_only_when_the_keyboard_opens_it: after Enter focus {:?}, flyout open {}",
-        fixture.focused_stop(),
-        fixture.by_label("Inside").is_some()
-    );
     let inside = fixture.by_label("Inside").expect("Enter opens the flyout").rect;
     let focus = focus_rect(&fixture);
     assert!(

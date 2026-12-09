@@ -89,12 +89,6 @@ fn recall_shown(layer: &Layer<'_>, ctx: &Context, appears: bool) -> LayerMemory 
         let pointed = popups::pointed(ctx, layer.id);
         let keeps = pointed && layer.overlay.focus.initial == focus::Initial::FirstUnlessPointed;
         let kept_on = if keeps { focus::focused_stop(ctx) } else { None };
-        if keeps {
-            eprintln!(
-                "DIAG a_popover_a_flyout_opens_on_the_dialog_host_leaves_the_flyout_open: layer {:?} appears pointed, kept_on {kept_on:?}",
-                layer.id
-            );
-        }
         return LayerMemory { pointed, kept_on, ..LayerMemory::default() };
     }
     let mut memory = recall(layer, ctx);
@@ -249,12 +243,6 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         let recorded = overlay.opener.as_ref().and_then(|first| focus::stop_rec(ctx, (first.id, None))).map(|rec| rec.stop.key());
         owned.map(|rec| rec.stop.key()).or(pressed).or(recorded).or_else(|| focus::focused_stop(ctx))
     });
-    if appears && adopted.is_some() {
-        eprintln!(
-            "DIAG a_popover_a_flyout_opens_on_the_dialog_host_leaves_the_flyout_open: adopted layer {:?} under {adopted:?} opens from {opener:?}",
-            layer.id
-        );
-    }
     // A modal closes the popups beneath it in the pass it first shows; `appears` is false in a discard pass that repeats
     // the frame, so the close is queued once. A popup opened above it later is not touched.
     if overlay.rank.is_modal() && appears {
