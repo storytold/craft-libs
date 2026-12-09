@@ -359,7 +359,7 @@ pub(crate) struct Entries {
     /// The bodies whose records a kept transcript gave in this pass, with that transcript.
     served: IdMap<Arc<Transcript>>,
     measuring: Vec<Open>,
-    /// How many runs open now measure afresh (`measuring_afresh`): a record this pass left serves none of them.
+    /// How many open runs require exact inputs for reusing a measurement from this pass (`measuring_afresh`).
     afresh: usize,
     scopes: Vec<Scope>,
     /// What the real runs of each body's content read in a frame (`note_measured_read`, `note_sensed` outside a
@@ -1654,22 +1654,53 @@ pub(crate) fn shrink(ctx: &Context, id: Id) -> Option<(Measured, ShrinkGiven)> {
 pub(crate) fn run_found(ctx: &Context, id: Id) -> bool {
     let moment = Moment::of(ctx);
     let pass = ctx.cumulative_pass_nr();
-    with(ctx, &moment, |memory| {
-        !memory.probing() && memory.afresh == 0 && memory.measured.get(&id).is_some_and(|found| found.pass == pass && found.kept.is_none())
-    })
+    with(ctx, &moment, |memory| !memory.probing() && memory.measured.get(&id).is_some_and(|found| found.pass == pass && found.kept.is_none()))
 }
 
-/// Runs `f`, a measuring run whose bodies measure their content again: no record a run of this pass left and no kept
-/// transcript serves a body inside it (`run_found`, `kept_serves`), while what it records stands for the runs after it.
-/// A row sweeps its units this way at the widths it gave them when a content-sized column in one of them ran in no
-/// room in its counting sweep: the unit's record from that sweep kept the column's held children at the widths they
-/// measured at (`layout::run_column`).
+/// Runs `f` without reusing kept transcripts (`kept_serves`). A measurement from this pass serves a body inside
+/// `f` only when the inputs match exactly. A row uses this when its counting sweep measured a content-sized column
+/// without a width constraint. Its next sweep gives the column an assigned width for its held children.
 pub(crate) fn measuring_afresh<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
+    struct Afresh<'a> {
+        ctx: &'a Context,
+        moment: &'a Moment,
+        before: usize,
+    }
+
+    impl Drop for Afresh<'_> {
+        fn drop(&mut self) {
+            with(self.ctx, self.moment, |memory| memory.afresh = self.before);
+        }
+    }
+
     let moment = Moment::of(ctx);
-    with(ctx, &moment, |memory| memory.afresh += 1);
-    let out = f();
-    with(ctx, &moment, |memory| memory.afresh = memory.afresh.saturating_sub(1));
-    out
+    let before = with(ctx, &moment, |memory| {
+        let before = memory.afresh;
+        memory.afresh += 1;
+        before
+    });
+    let _afresh = Afresh { ctx, moment: &moment, before };
+    f()
+}
+
+pub(crate) fn measures_afresh(ctx: &Context) -> bool {
+    with(ctx, &Moment::of(ctx), |memory| memory.afresh > 0)
+}
+
+#[cfg(test)]
+#[test]
+fn measuring_afresh_restores_the_outer_scope_after_unwinding() {
+    let ctx = Context::default();
+    let depth = || with(&ctx, &Moment::of(&ctx), |memory| memory.afresh);
+    measuring_afresh(&ctx, || {
+        assert_eq!(depth(), 1);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            measuring_afresh(&ctx, || panic!("measurement interrupted"));
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(depth(), 1);
+    });
+    assert_eq!(depth(), 0);
 }
 
 /// Whether the transcript kept for `id` was measured under a key of type `K` that `matches` accepts.

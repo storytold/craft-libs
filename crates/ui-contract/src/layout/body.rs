@@ -1301,7 +1301,10 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
         }
         pass_state::with::<CountedRows, _>(&ctx, |open| open.0.push((id, false)));
         let inner = sweep(&mut first, Shrink::Count(id), &mut body);
-        let no_room = pass_state::with::<CountedRows, _>(&ctx, |open| open.0.pop()).is_some_and(|(_, no_room)| no_room);
+        let no_room = pass_state::with::<CountedRows, _>(&ctx, |open| {
+            let reported = open.0.pop().is_some_and(|(_, no_room)| no_room);
+            reported && open.0.is_empty()
+        });
         let leaves = pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
         let fills = pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
         let rect = first.min_rect();
@@ -1316,8 +1319,8 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
         let again = !probe && settle(&leaves, fixed);
         ((inner, rect, leaves, fixed, fills, probe, again, no_room), probe || again || no_room)
     });
-    // A unit whose content column ran in no room is swept again at the width the row gives it, even at its ideal, and
-    // measures afresh there: its record from the counting sweep kept the column's held children at their own widths.
+    // An enclosing row's counting sweep also receives the report and will sweep its units at their assigned widths.
+    // The outermost counting row repeats the sweep even at the ideal width so its columns can measure held children.
     let again = again || probe || no_room;
     if probe {
         #[cfg(feature = "testing")]

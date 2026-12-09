@@ -439,6 +439,47 @@ fn a_square_picture_in_a_stack_unit_of_a_row_pushes_what_follows_below_it() {
 }
 
 #[trial]
+fn nested_content_columns_bound_the_picture_sweeps() {
+    fn nested(ui: &mut Ui, depth: usize, sweeps: &Cell<usize>, seen: &Rc<RefCell<Seen>>, measures: &Measures) {
+        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt(depth).show(ui, |ui, _| {
+            Block::new(Vec2::new(8.0, LINE)).show(ui);
+            Panel::new().id_salt("unit").show(ui, |ui, _| {
+                let local = RefCell::new(Seen::default());
+                let picture = Picture { common: Common::new(), least: 60.0, square: true, seen: if depth == 1 { seen } else { &local }, measures };
+                picture.id_salt("picture").show(ui);
+                Block::new(Vec2::new(300.0, LINE)).show(ui);
+                if depth > 1 {
+                    nested(ui, depth - 1, sweeps, seen, measures);
+                } else if is_measuring(ui.ctx()) {
+                    sweeps.set(sweeps.get() + 1);
+                }
+            });
+        });
+    }
+
+    let count = |depth| {
+        let sweeps = Rc::new(Cell::new(0));
+        let picture = Rc::new(RefCell::new(Seen::default()));
+        let under = Rc::new(RefCell::new(Seen::default()));
+        let (counted, shown, below) = (Rc::clone(&sweeps), Rc::clone(&picture), Rc::clone(&under));
+        let measures = Measures::default();
+        let mut fixture = Fixture::new(move |ui| {
+            Panel::new().sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
+                nested(ui, depth, &counted, &shown, &measures);
+                Probe::new(&below).size(Vec2::new(40.0, LINE)).id_salt("under").show(ui);
+            });
+        });
+        fixture.room(Vec2::new(600.0, 2400.0)).settle();
+        assert!(under.borrow().rect.top() >= picture.borrow().rect.bottom() - SLACK, "depth {depth}");
+        sweeps.get()
+    };
+
+    let shallow = count(3);
+    let deep = count(6);
+    assert!(shallow > 0 && deep <= shallow * 3, "three rows swept {shallow} times, six rows swept {deep} times");
+}
+
+#[trial]
 fn a_space_between_child_leaves_room_for_the_siblings_after_it() {
     let (first, last) = (Rc::new(RefCell::new(Seen::default())), Rc::new(RefCell::new(Seen::default())));
     let rects = Rc::new(Cell::new([Rect::NOTHING; 2]));
