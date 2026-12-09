@@ -1,7 +1,6 @@
 //! The text nodes of AccessKit: a text component's value, actions and selection, and the `TextRun` nodes below it.
 
 use egui::{Context, Id, Rect};
-use std::ops::Range;
 
 /// A selection end as AccessKit names it: a run node's key and a character index in the run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,25 +9,18 @@ pub(crate) struct NodeEnd {
     pub character: usize,
 }
 
-/// A link inside a run: the characters it covers and where it leads.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct RunLink {
-    pub chars: Range<usize>,
-    pub target: String,
-}
-
 /// One `TextRun` node.
 pub(crate) struct RunNode<'a> {
     pub id: Id,
     pub parent: Id,
     pub rect: Rect,
+    /// The part of the screen the run can show in; see [`super::node::NodeSpec::clip`].
+    pub clip: Rect,
     pub text: &'a str,
     pub rtl: bool,
     /// Each character's start offset from the run's left edge, and its advance.
     pub positions: &'a [f32],
     pub widths: &'a [f32],
-    /// The links in the run, each written as a `Link` child of the run node.
-    pub links: &'a [RunLink],
 }
 
 /// What a text component's own node says beyond the common facts.
@@ -59,11 +51,21 @@ fn word_starts(text: &str) -> Vec<u8> {
     starts
 }
 
+/// The character positions AccessKit takes for a run `width` wide: each one counts from the edge the text starts at,
+/// so a right-to-left run's count from its right edge to each character's right edge. `positions` count from the left
+/// edge to each character's left edge, and `widths` are the advances.
+fn directional(rtl: bool, width: f32, positions: &[f32], widths: &[f32]) -> Vec<f32> {
+    if !rtl {
+        return positions.to_vec();
+    }
+    positions.iter().zip(widths.iter().chain(std::iter::repeat(&0.0))).map(|(at, advance)| width - at - advance).collect()
+}
+
 /// Creates and fills the `TextRun` node of `run` below its parent.
 pub(crate) fn write_run(ctx: &Context, run: &RunNode<'_>) {
     super::register_parent(ctx, run.id, run.parent);
     crate::runtime::egui::widgets::note_node(ctx, run.id);
-    ctx.accesskit_node_builder(run.id, |node| {
+    let written = ctx.accesskit_node_builder(run.id, |node| {
         node.set_role(accesskit::Role::TextRun);
         node.set_bounds(accesskit::Rect {
             x0: f64::from(run.rect.min.x),
@@ -73,39 +75,14 @@ pub(crate) fn write_run(ctx: &Context, run: &RunNode<'_>) {
         });
         node.set_value(run.text.to_owned());
         node.set_character_lengths(lengths(run.text));
-        node.set_character_positions(run.positions.to_vec());
+        node.set_character_positions(directional(run.rtl, run.rect.width(), run.positions, run.widths));
         node.set_character_widths(run.widths.to_vec());
         node.set_word_starts(word_starts(run.text));
         node.set_text_direction(if run.rtl { accesskit::TextDirection::RightToLeft } else { accesskit::TextDirection::LeftToRight });
     });
-    for (at, link) in run.links.iter().enumerate() {
-        write_link(ctx, run, at, link);
+    if written.is_some() && run.clip != Rect::EVERYTHING {
+        super::note_clip(ctx, run.id, run.clip);
     }
-}
-
-/// The `Link` child of a run for `link`: named by the characters it covers, bounded by their extent in the run.
-fn write_link(ctx: &Context, run: &RunNode<'_>, at: usize, link: &RunLink) {
-    let end = link.chars.end.min(run.positions.len()).min(run.widths.len());
-    let start = link.chars.start.min(end);
-    if start == end {
-        return;
-    }
-    let name: String = run.text.chars().skip(start).take(end - start).collect();
-    let (from, to) = (run.positions[start], run.positions[end - 1] + run.widths[end - 1]);
-    let id = run.id.with(("link", at));
-    super::register_parent(ctx, id, run.id);
-    crate::runtime::egui::widgets::note_node(ctx, id);
-    ctx.accesskit_node_builder(id, |node| {
-        node.set_role(accesskit::Role::Link);
-        node.set_bounds(accesskit::Rect {
-            x0: f64::from(run.rect.min.x + from.min(to)),
-            y0: f64::from(run.rect.min.y),
-            x1: f64::from(run.rect.min.x + from.max(to)),
-            y1: f64::from(run.rect.max.y),
-        });
-        node.set_label(name);
-        node.set_url(link.target.clone());
-    });
 }
 
 /// Adds the text value, the text actions and the selection to the node of `id`.
@@ -180,7 +157,18 @@ pub(crate) fn requested_value(request: &craft_behavior::AccessRequest) -> Option
     }
 }
 
+/// The text a `ReplaceSelectedText` request puts in place of the selection.
+pub(crate) fn requested_insert(request: &craft_behavior::AccessRequest) -> Option<String> {
+    if request.action != accesskit::Action::ReplaceSelectedText {
+        return None;
+    }
+    match &request.data {
+        Some(accesskit::ActionData::Value(text)) => Some(text.to_string()),
+        _ => None,
+    }
+}
+
 /// Whether `request` is one the text adapter serves.
 pub(crate) fn is_text_request(request: &craft_behavior::AccessRequest) -> bool {
-    requested_selection(request).is_some() || requested_value(request).is_some()
+    requested_selection(request).is_some() || requested_value(request).is_some() || requested_insert(request).is_some()
 }

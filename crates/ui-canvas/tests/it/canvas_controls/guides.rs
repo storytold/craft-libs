@@ -4,10 +4,11 @@ use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{Axis, CancelReason, CanvasView};
 use craft_ui::canvas::{CanvasTool, Guide, GuideKey, Snap, ToolAction, ToolContext, ToolPath, ToolPointer};
-use craft_ui::canvas_controls::Guides;
 use craft_ui::canvas_controls::reading::{GuideReading, running};
-use craft_ui::contract::{Bind, BodyCx, Show as _};
-use craft_ui::primitives::Draw;
+use craft_ui::canvas_controls::{CanvasControlWords, GuideReadout, Guides, Measure, SmartGuides, SmartLine};
+use craft_ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _};
+use craft_ui::primitives::{Draw, StrokeWidth};
+use craft_ui::style::{DataColor, StyleColor};
 use craft_ui::testing::{ToolFixture, pointer, tool_fixture, trial};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -140,6 +141,19 @@ const BOUNDS: DocRect = DocRect::new(100.0, 100.0, 600.0, 400.0);
 /// showing interactive guides kept inside [`BOUNDS`], in a room that holds the bounds with a margin, so a release outside them
 /// still lands on the canvas.
 fn ruled(zoom: f64, guides: &Shared<Vec<Guide>>) -> ToolFixture<Recorder> {
+    ruled_with(zoom, guides, GuideReadout::Ruler, Some(BOUNDS), false).0
+}
+
+/// The ruler fixture and its scoped words, with the readout, bounds and pass count chosen by the trial.
+fn ruled_with(
+    zoom: f64,
+    guides: &Shared<Vec<Guide>>,
+    readout: GuideReadout,
+    bounds: Option<DocRect>,
+    twice: bool,
+) -> (ToolFixture<Recorder>, Arc<CanvasControlWords>) {
+    let words: Shared<Option<Arc<CanvasControlWords>>> = Rc::default();
+    let seen_words = Rc::clone(&words);
     let mut targets = SnapTargets::new();
     targets.add(SnapTarget::new(Axis::X, 224.3, SnapKind::Guide));
     targets.add(SnapTarget::new(Axis::X, 250.3, SnapKind::Guide));
@@ -154,12 +168,102 @@ fn ruled(zoom: f64, guides: &Shared<Vec<Guide>>) -> ToolFixture<Recorder> {
         CanvasView::new(room, Point::new(f64::from(centre.x), f64::from(centre.y)), zoom)
     };
     let mut fixture = ToolFixture::with_rulers("Document", Recorder::default(), view, snap, zero, move |ui, cx| {
+        *seen_words.borrow_mut() = Some(cx.env.words::<CanvasControlWords>());
         moved.set(cx.rect.min.to_vec2());
         let mut guides = shown.borrow_mut();
-        let _ = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *guides)).interactive(true).bounds(BOUNDS).show_at(ui, cx.rect);
+        let mut control = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *guides)).interactive(true).readout(readout);
+        if let Some(bounds) = bounds {
+            control = control.bounds(bounds);
+        }
+        let _ = control.show_at(ui, cx.rect);
+        if twice && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the guide trial runs the frame twice");
+        }
     });
     fixture.fixture().room(Vec2::new(700.0, 500.0)).settle();
-    fixture
+    let words = words.borrow().clone().expect("the canvas body resolves its words");
+    (fixture, words)
+}
+
+#[trial]
+fn a_guide_dragged_under_the_centre_readout_names_its_side_and_its_distance_from_the_bounds_centre() {
+    // At zoom 1 the inset-adjusted view makes document and screen points coincide. BOUNDS has centre
+    // (350, 250): x = 230 is 120 left of centre, while y = 130 is 120 above it.
+    let read = |mode, bounds, along, position, pending, twice| {
+        let initial = if along == Axis::Y { 200.0 } else { 180.0 };
+        let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(if pending { Vec::new() } else { vec![guide(1, along, initial)] }));
+        let (mut fixture, words) = ruled_with(1.0, &guides, mode, bounds, twice);
+        let before: Vec<String> = fixture.fixture().texts().iter().map(|run| run.text.clone()).collect();
+        let from = if pending {
+            let room = fixture.canvas().rect;
+            pos2(450.0, room.min.y + 4.0)
+        } else if along == Axis::Y {
+            pos2(initial as f32, 300.0)
+        } else {
+            pos2(450.0, initial as f32)
+        };
+        let to = if along == Axis::Y { pos2(position, 300.0) } else { pos2(450.0, position) };
+        fixture.fixture().frame(vec![pointer::moved(from)]);
+        fixture.fixture().frame(vec![pointer::press(from)]);
+        // Control turns snapping off. It goes down after the press: on macOS a Control press is a secondary click.
+        fixture.fixture().hold(Modifiers::CTRL);
+        fixture.fixture().frame(vec![pointer::moved(from.lerp(to, 0.5))]);
+        fixture.fixture().frame(vec![pointer::moved(to)]);
+        let painted: Vec<String> =
+            fixture.fixture().texts().iter().filter(|run| !run.text.is_empty() && !before.contains(&run.text)).map(|run| run.text.clone()).collect();
+        fixture.fixture().frame(vec![pointer::release(to)]);
+        fixture.fixture().frame(Vec::new());
+        assert!(painted.iter().all(|text| fixture.fixture().texts().iter().all(|run| &run.text != text)), "the readout ends with the drag");
+        let landed = guides.borrow().clone();
+        assert_eq!(landed.len(), 1, "one press places or moves one guide, including a rerun");
+        assert!(landed.iter().any(|guide| guide.along == along && (guide.position - f64::from(position)).abs() < 1e-6));
+        (painted, words)
+    };
+    let ruler = |along| read(GuideReadout::Ruler, None, along, 120.0, false, false);
+    let (horizontal_distance, words) = ruler(Axis::Y);
+    let (vertical_distance, _) = ruler(Axis::X);
+    assert!(horizontal_distance.iter().any(|text| text == words.x.as_str()));
+    assert!(vertical_distance.iter().any(|text| text == words.y.as_str()));
+    let distance = horizontal_distance.iter().find(|text| text.as_str() != words.x.as_str()).expect("the ruler paints its value");
+    assert!(vertical_distance.contains(distance), "both pixel rulers give the distance in the same units");
+    for (along, position, sentence) in [
+        (Axis::Y, 230.0, &words.left_of_centre),
+        (Axis::Y, 470.0, &words.right_of_centre),
+        (Axis::X, 130.0, &words.above_centre),
+        (Axis::X, 370.0, &words.below_centre),
+    ] {
+        let (text, _) = read(GuideReadout::FromCentre, Some(BOUNDS), along, position, false, false);
+        let expected = sentence.fill(&[("distance", distance.as_str())]);
+        assert!(text.contains(&expected), "absolute ruler distance and side: {text:?}");
+    }
+    for (along, centre) in [(Axis::Y, 350.0), (Axis::X, 250.0)] {
+        for position in [centre - 0.01, centre, centre + 0.01] {
+            let (text, scoped_words) = read(GuideReadout::FromCentre, Some(BOUNDS), along, position, false, false);
+            assert!(
+                text.iter().any(|text| text == scoped_words.at_centre.as_str()),
+                "a distance that displays as zero has the centre word: {text:?}"
+            );
+        }
+        assert_eq!(read(GuideReadout::FromCentre, None, along, 120.0, false, false).0, ruler(along).0, "no bounds uses the ruler");
+    }
+    let above = words.above_centre.fill(&[("distance", distance.as_str())]);
+    let (pending, _) = read(GuideReadout::FromCentre, Some(BOUNDS), Axis::X, 130.0, true, false);
+    assert!(pending.contains(&above), "ruler-created guides use the same readout");
+    let (default_pending, _) = read(GuideReadout::Ruler, Some(BOUNDS), Axis::X, 130.0, true, false);
+    assert!(
+        !default_pending.contains(&above) && default_pending.iter().all(|text| text != words.at_centre.as_str()),
+        "centre sentences belong to the named option"
+    );
+    // A rerun paints the held drag once; the release checks in read also guard against placing a second guide.
+    for (along, position, pending, sentence) in [(Axis::Y, 470.0, false, &words.right_of_centre), (Axis::X, 130.0, true, &words.above_centre)] {
+        let (text, _) = read(GuideReadout::FromCentre, Some(BOUNDS), along, position, pending, true);
+        let expected = sentence.fill(&[("distance", distance.as_str())]);
+        assert_eq!(
+            text.iter().filter(|text| text.as_str() == expected.as_str()).count(),
+            1,
+            "the final pass paints one readout for the held drag: {text:?}"
+        );
+    }
 }
 
 /// A drag with `mods` held from `from` to `to`.
@@ -228,6 +332,141 @@ fn a_dragged_guide_is_removed_off_the_bounds_or_on_a_ruler_and_alt_and_shift_cha
     assert!(matches!(landed.as_slice(), [tick] if tick.fract() == 0.0), "Shift deep in lands on a whole pixel: {landed:?}");
 }
 
+// A double press on a strip places a guide at once, at the pointer, with the drag-out's Alt and Shift rules. The
+// pointer lies on the strip, so the guide lands only where the bounds take it: Alt turns it to the strip's across
+// axis, which runs inside them. A press and drag out of a strip still adds exactly one guide.
+#[trial]
+fn a_double_press_on_a_ruler_places_a_guide_at_once() {
+    let placed = |mods: Modifiers, at: &dyn Fn(Rect) -> Pos2| -> Vec<Guide> {
+        let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(Vec::new()));
+        let mut fixture = ruled(1.0, &guides);
+        let rect = fixture.canvas().rect;
+        fixture.fixture().hold(mods);
+        fixture.double_press_at(at(rect));
+        fixture.fixture().hold(Modifiers::NONE);
+        guides.borrow().clone()
+    };
+    let top = |x: f32| move |rect: Rect| pos2(x, rect.min.y + 4.0);
+    let left = |y: f32| move |rect: Rect| pos2(rect.min.x + 4.0, y);
+
+    let turned = placed(Modifiers::ALT, &top(300.4));
+    assert!(
+        matches!(turned.as_slice(), [one] if one.along == Axis::Y && (one.position - 300.4).abs() < 1e-3),
+        "Alt on the top ruler places a vertical guide at the pointer: {turned:?}"
+    );
+    let ticked = placed(Modifiers::ALT | Modifiers::SHIFT, &top(300.4));
+    assert!(matches!(ticked.as_slice(), [one] if one.position.fract() == 0.0), "Shift lands on a whole pixel: {ticked:?}");
+    let side = placed(Modifiers::ALT, &left(300.4));
+    assert!(matches!(side.as_slice(), [one] if one.along == Axis::X), "Alt on the left ruler places a horizontal guide: {side:?}");
+    assert!(placed(Modifiers::ALT, &top(650.0)).is_empty(), "a double press outside the bounds adds none");
+
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(Vec::new()));
+    let mut fixture = ruled(1.0, &guides);
+    let rect = fixture.canvas().rect;
+    drag_with(&mut fixture, Modifiers::NONE, pos2(300.0, rect.min.y + 4.0), pos2(300.0, 247.6));
+    assert_eq!(guides.borrow().len(), 1, "a press and drag out of a strip adds exactly one guide: {:?}", guides.borrow());
+}
+
+/// The long level lines `shapes` paints: each one's screen row, width and colour.
+fn level_lines(shapes: &[egui::Shape]) -> Vec<(f32, f32, egui::Color32)> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::LineSegment { points: [a, b], stroke } if (a.y - b.y).abs() < 0.5 && (a.x - b.x).abs() > 100.0 => {
+                Some((a.y, (a.x - b.x).abs(), stroke.color))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The lines among `lines` within a pixel of the screen row `y`.
+fn lines_at(lines: &[(f32, f32, egui::Color32)], y: f32) -> Vec<(f32, egui::Color32)> {
+    lines.iter().filter(|(row, ..)| (row - y).abs() <= 1.0).map(|&(_, width, color)| (width, color)).collect()
+}
+
+fn brightness(color: egui::Color32) -> u32 {
+    u32::from(color.r()) + u32::from(color.g()) + u32::from(color.b())
+}
+
+// While a guide is dragged out of a ruler, the guide itself does not follow the pointer: a line darker than the guides
+// does, as wide as a guide. The released guide takes the guide colour and is not selected. Moving that guide leaves it
+// drawn at its old place until the release, with the dark line at the pointer.
+#[trial]
+fn a_dragged_guide_is_a_dark_line_at_the_pointer_and_a_new_guide_is_not_selected() {
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(Vec::new()));
+    let selected: Shared<Vec<GuideKey>> = Rc::default();
+    let (shown, picked) = (Rc::clone(&guides), Rc::clone(&selected));
+    let snap = Snap::new(Arc::new(SnapTargets::new()), SnapOptions::default());
+    let zero = Rc::new(RefCell::new(Point::ZERO));
+    let mut fixture = ToolFixture::with_rulers("Document", Recorder::default(), view_at(1.0), snap, zero, move |ui, cx| {
+        let mut list = shown.borrow_mut();
+        let current = picked.borrow().clone();
+        let built = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *list)).interactive(true).selected_guides(&current);
+        if let Some(select) = built.show_at(ui, cx.rect).select {
+            *picked.borrow_mut() = select.into_iter().collect();
+        }
+    });
+    fixture.fixture().room(Vec2::new(700.0, 500.0)).settle();
+    let rect = fixture.canvas().rect;
+    let (x, from, to) = (rect.center().x, rect.min.y + 4.0, rect.center().y);
+
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, from))]);
+    fixture.fixture().frame(vec![pointer::press(pos2(x, from))]);
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, to - 20.0))]);
+    let dragging = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, to))]));
+    fixture.fixture().frame(vec![pointer::release(pos2(x, to))]);
+    fixture.fixture().frame(Vec::new());
+    assert_eq!(guides.borrow().len(), 1, "the release adds the guide: {:?}", guides.borrow());
+    assert!(selected.borrow().is_empty(), "the new guide is not selected: {:?}", selected.borrow());
+    let placed = level_lines(&fixture.fixture().frame_shapes());
+    let Some(&(guide_width, guide_color)) = lines_at(&placed, to).first() else { panic!("the guide is drawn where it was released: {placed:?}") };
+    let live = lines_at(&dragging, to);
+    assert!(
+        matches!(live.as_slice(), [(width, color)] if brightness(*color) < brightness(guide_color) && *width >= guide_width - 1.0),
+        "during the drag one line follows the pointer, as wide as the guide and darker than its {guide_color:?}: {live:?}"
+    );
+
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, to))]);
+    fixture.fixture().frame(vec![pointer::press(pos2(x, to))]);
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, to + 20.0))]);
+    let moving = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, to + 40.0))]));
+    let (old, new) = (lines_at(&moving, to), lines_at(&moving, to + 40.0));
+    assert!(
+        matches!(old.as_slice(), [(_, color)] if brightness(*color) > brightness(live[0].1)),
+        "while moving, the guide stays drawn at its old place: {old:?}"
+    );
+    assert!(matches!(new.as_slice(), [(_, color)] if *color == live[0].1), "and the dark line is at the pointer: {new:?}");
+    fixture.fixture().frame(vec![pointer::release(pos2(x, to + 40.0))]);
+    fixture.fixture().frame(Vec::new());
+    let moved = level_lines(&fixture.fixture().frame_shapes());
+    assert!(lines_at(&moved, to).is_empty() && !lines_at(&moved, to + 40.0).is_empty(), "the release moves the guide: {moved:?}");
+}
+
+// A guide moved past its bounds onto the pasteboard keeps its edit at the bounds' edge, but the dark line stays at the
+// pointer, beyond that edge, as it does for a guide dragged out of a ruler.
+#[trial]
+fn a_guide_dragged_past_its_bounds_has_the_dark_line_at_the_pointer_beyond_the_edge() {
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::X, 200.0)]));
+    let mut fixture = ruled(1.0, &guides);
+    let (x, edge) = (450.0, BOUNDS.max_y() as f32);
+    let past = edge + 40.0;
+    assert!(fixture.canvas().rect.contains(pos2(x, past)), "the pointer stays on the pasteboard, inside the canvas");
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, 200.0))]);
+    fixture.fixture().frame(vec![pointer::press(pos2(x, 200.0))]);
+    fixture.fixture().frame(vec![pointer::moved(pos2(x, 300.0))]);
+    let dragging = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, past))]));
+    let kept = guides.borrow()[0].position;
+    assert!(kept <= f64::from(edge), "the edit keeps the guide inside the bounds: {kept}");
+    let Some(&(_, guide_color)) = lines_at(&dragging, 200.0).first() else { panic!("the guide stays at its old place: {dragging:?}") };
+    let dark: Vec<f32> = dragging.iter().filter(|(_, _, color)| brightness(*color) < brightness(guide_color)).map(|&(row, ..)| row).collect();
+    assert!(
+        matches!(dark.as_slice(), [row] if (row - past).abs() <= 1.0 && *row > edge),
+        "the dark line is at the pointer, past the edge at {edge}: {dragging:?}"
+    );
+    fixture.fixture().frame(vec![pointer::release(pos2(x, past))]);
+}
+
 // Delete on a focused guide removes it, and the focus the removal hands to the next guide selects nothing: no guide is
 // selected after a delete, as in Photoshop.
 #[trial]
@@ -237,11 +476,8 @@ fn a_deleted_guide_hands_focus_on_without_selecting_the_next_guide() {
     let (shown, picked) = (Rc::clone(&guides), Rc::clone(&selected));
     let mut fixture = ToolFixture::with_view("Document", Recorder::default(), view_at(1.0), move |ui, cx| {
         let mut list = shown.borrow_mut();
-        let mut built = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *list)).interactive(true);
-        let current = *picked.borrow();
-        if let Some(key) = current {
-            built = built.selected_guide(key);
-        }
+        let current: Vec<GuideKey> = picked.borrow().iter().copied().collect();
+        let built = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *list)).interactive(true).selected_guides(&current);
         if let Some(select) = built.show_at(ui, cx.rect).select {
             *picked.borrow_mut() = select;
         }
@@ -251,4 +487,297 @@ fn a_deleted_guide_hands_focus_on_without_selecting_the_next_guide() {
     fixture.fixture().key(Key::Delete, Modifiers::NONE).idle(3);
     assert!(at(&guides, Axis::Y, 200.0).is_none(), "Delete removes it: {:?}", guides.borrow());
     assert_eq!(*selected.borrow(), None, "and selects no other guide");
+}
+
+// A right-click on an unlocked guide is the guide's: the guides report its menu request and the tool host under them
+// reports none. Off the guide the right-click reaches the host, which asks for its own menu.
+#[trial]
+fn a_right_click_on_a_guide_asks_for_the_guide_menu_not_the_tools() {
+    use craft_ui::canvas::{Canvas, ToolHost, tool_pass};
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::tool_fixture::DOCUMENT;
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::Y, 200.0)]));
+    let asked: Shared<(Option<GuideKey>, bool)> = Rc::new(RefCell::new((None, false)));
+    let (shown, seen) = (Rc::clone(&guides), Rc::clone(&asked));
+    let tool = RefCell::new(Recorder::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let canvas = Canvas::new("Document").id(tool_fixture::canvas_id("Document")).document(DOCUMENT).view(view_at(1.0)(room));
+        let _ = canvas.show(ui, |ui, body| {
+            let out = Guides::new("Guides", canvas_of(body), Bind::bound(&mut *shown.borrow_mut())).interactive(true).show_at(ui, body.rect);
+            let mut seen = seen.borrow_mut();
+            seen.0 = seen.0.or(out.context.map(|(key, _)| key));
+            if let Some(pass) = tool_pass(&body.env) {
+                seen.1 |= ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()).context.is_some();
+            }
+        });
+    });
+    fixture.settle();
+    let mut right_click = |at: Pos2| {
+        *asked.borrow_mut() = (None, false);
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::secondary(at, true)]);
+        fixture.frame(vec![pointer::secondary(at, false)]);
+        fixture.settle();
+        *asked.borrow()
+    };
+    assert_eq!(right_click(pos2(200.0, 300.0)), (Some(GuideKey::new(1)), false), "on the guide: its menu, not the tool's");
+    assert_eq!(right_click(pos2(400.0, 300.0)), (None, true), "off the guide: the tool's menu");
+}
+
+/// A tool that paints a dashed smart guide extension along y 100 and a line in the theme's dash pattern along y 200.
+struct DashedPair;
+
+impl CanvasTool for DashedPair {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let lines = [SmartLine::new(Point::new(100.0, 100.0), Point::new(500.0, 100.0)).dashed()];
+        cx.paint_smart_guides(&SmartGuides::new(&lines, &[]));
+        draw.dashed(&[pos2(100.0, 200.0), pos2(500.0, 200.0)], draw.dashes(), StrokeWidth::Thin, StyleColor(egui::Color32::RED));
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the guide commands")
+    }
+}
+
+// A smart guide extension is dashed in the theme's dash pattern, as the guides and every other dashed line, so it reads
+// as a dashed line and not as dots.
+#[trial]
+fn a_smart_guide_extension_takes_the_themes_dash_pattern() {
+    let mut fixture = ToolFixture::with_view("Document", DashedPair, view_at(1.0), |_, _| {});
+    let shapes = fixture.fixture().frame_shapes();
+    let starts = |y: f32| {
+        let mut xs: Vec<f32> = shapes
+            .iter()
+            .map(egui::Shape::visual_bounding_rect)
+            .filter(|bounds| bounds.height() < 3.0 && bounds.width() < 20.0 && (bounds.center().y - y).abs() < 1.5)
+            .map(|bounds| bounds.min.x)
+            .collect();
+        xs.sort_by(f32::total_cmp);
+        xs
+    };
+    let pitch = |xs: &[f32]| xs.windows(2).map(|pair| pair[1] - pair[0]).fold(f32::INFINITY, f32::min);
+    let (smart, theme) = (starts(100.0), starts(200.0));
+    assert!(smart.len() > 2 && theme.len() > 2, "both lines are dashed: {smart:?} {theme:?}");
+    assert!((pitch(&smart) - pitch(&theme)).abs() < 0.5, "the extension repeats as the theme's dashes: {smart:?} against {theme:?}");
+}
+
+// A selected guide is drawn in the theme's selected-guide colour, which stands apart from the guide colour and is not
+// the theme's accent; the guide beside it keeps the guide colour (photocraft#19592).
+#[trial]
+fn a_selected_guide_is_drawn_in_the_selected_guide_colour_not_the_accent() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::testing::style::tokens;
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::Y, 200.0), guide(2, Axis::Y, 400.0)]));
+    let shown = Rc::clone(&guides);
+    let selected = [GuideKey::new(1)];
+    let mut fixture = ToolFixture::with_view("Document", Recorder::default(), view_at(1.0), move |ui, cx| {
+        let mut list = shown.borrow_mut();
+        let _ = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *list)).interactive(true).selected_guides(&selected).show_at(ui, cx.rect);
+    });
+    let shapes = fixture.fixture().frame_shapes();
+    let upright_at = |x: f32| -> Vec<egui::Color32> {
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::LineSegment { points: [a, b], stroke } if (a.x - x).abs() < 1.5 && (b.x - x).abs() < 1.5 && (a.y - b.y).abs() > 50.0 => {
+                    Some(stroke.color)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let rgba = |color: craft_theme::Rgba| {
+        let [r, g, b, a] = color.0;
+        egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+    };
+    for mode in [Mode::Dark, Mode::Light] {
+        let overlay = tokens(mode, Contrast::Standard).color;
+        let (chosen, line, accent) = (overlay.overlay.guide_selected, overlay.overlay.guide, overlay.accent.solid);
+        assert!(chosen != line && chosen != accent, "{mode:?}: the selected-guide colour is its own: {chosen:?} {line:?} {accent:?}");
+    }
+    let theme = tokens(Mode::Dark, Contrast::Standard).color;
+    let (selected_line, other_line) = (upright_at(200.0), upright_at(400.0));
+    assert_eq!(selected_line, vec![rgba(theme.overlay.guide_selected)], "the selected guide takes the selected-guide colour");
+    assert_eq!(other_line, vec![rgba(theme.overlay.guide)], "the other guide keeps the guide colour");
+}
+
+/// The colour [`Measured`] paints in, so its shapes are told from the fixture's.
+const MEASURED: egui::Color32 = egui::Color32::from_rgb(0x0b, 0xd4, 0x31);
+
+/// A tool that paints a dotted extension down x 300 from y 100 to 140, a level distance along y 200 from x 100 to 300
+/// and an upright one down x 400 from y 100 to 300.
+struct Measured;
+
+impl CanvasTool for Measured {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, cx: &ToolContext<'_>) {
+        let lines = [SmartLine::new(Point::new(300.0, 100.0), Point::new(300.0, 140.0)).dotted()];
+        let measures = [
+            Measure::new(Point::new(100.0, 200.0), Point::new(300.0, 200.0)).labelled("200 px"),
+            Measure::new(Point::new(400.0, 100.0), Point::new(400.0, 300.0)).labelled("200 px"),
+        ];
+        cx.paint_smart_guides(&SmartGuides::new(&lines, &measures).color(DataColor::new(MEASURED)));
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the guide commands")
+    }
+}
+
+// A distance's label sits beside the line's middle, clear of an upright line, and centred on a level one with as many
+// pixels above it as below; a dotted extension is dots as long as the line is wide, with gaps as long.
+#[trial]
+fn a_distance_label_sits_beside_the_middle_and_a_dotted_extension_alternates_dots_and_gaps() {
+    for ppp in [1.0, 2.0] {
+        let mut fixture = ToolFixture::with_view("Document", Measured, view_at(1.0), |_, _| {});
+        fixture.fixture().pixels_per_point(ppp);
+        let shapes = fixture.fixture().frame_shapes();
+        // A label is a few rects that touch, one band across it and a shorter one above and below, so each corner is notched.
+        let parts: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.fill == MEASURED => Some(rect.rect),
+                _ => None,
+            })
+            .collect();
+        let mut labels: Vec<Rect> = Vec::new();
+        for part in parts {
+            match labels.iter_mut().find(|label| label.expand(0.01).intersects(part)) {
+                Some(label) => *label = label.union(part),
+                None => labels.push(part),
+            }
+        }
+        let [level, upright] = labels[..] else { panic!("two labels at {ppp}: {labels:?}") };
+        // A line through y (points) covers this physical pixel row or column; a line `ppp` pixels wide is centred on a
+        // pixel's middle when that is odd and on a pixel edge when even.
+        let pixel = |v: f32| (v * ppp).floor();
+        let px = |v: f32| v * ppp;
+        let centre = if ppp % 2.0 == 1.0 { pixel(200.0) + 0.5 } else { px(200.0).round() };
+        // Level line at y 200: the label is centred on the line, beside the middle (x 200), not over it.
+        assert_eq!(centre - px(level.top()), px(level.bottom()) - centre, "as much label above the line as below at {ppp}: {level:?}");
+        assert!(px(level.left()) > pixel(200.0) + 1.0, "the label starts right of the middle at {ppp}: {level:?}");
+        // Upright line at x 400: the label is clear of it, its middle row the line's middle (y 200).
+        assert!(px(upright.left()) > pixel(400.0) + 1.0, "the label leaves the upright line free at {ppp}: {upright:?}");
+        assert_eq!(centre - px(upright.top()), px(upright.bottom()) - centre, "centred on the middle at {ppp}: {upright:?}");
+        assert_eq!(px(level.left()) - pixel(200.0), px(upright.left()) - pixel(400.0), "one rule for both axes at {ppp}");
+        assert!(level.height() > level.width() / 4.0 && (level.min.x * ppp).fract() == 0.0, "a whole-pixel label at {ppp}: {level:?}");
+
+        // The dotted extension: dots down x 300 between y 100 and 140.
+        let mut dots: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.vertices.iter().all(|v| v.color == MEASURED) => {
+                    Some(mesh.vertices.chunks(4).map(|quad| Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>())))
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        dots.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert!(dots.len() > 5, "the extension is dotted at {ppp}: {dots:?}");
+        assert!(dots.iter().all(|dot| (dot.height() - dot.width()).abs() < 1e-3 && dot.top() >= 100.0 && dot.bottom() <= 140.0), "{dots:?}");
+        for pair in dots.windows(2) {
+            assert!((pair[1].top() - pair[0].bottom() - pair[0].height()).abs() < 1e-3, "each gap is a dot long at {ppp}: {pair:?}");
+        }
+    }
+}
+
+/// A tool that paints, in [`MEASURED`], a level distance along y 200 from x 100 to 300 with an arrowhead at its end,
+/// an upright one down x 400 from y 100 to 300 with an arrowhead at its start, and a plain level one along y 260.
+struct EdgeMeasured;
+
+impl CanvasTool for EdgeMeasured {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, cx: &ToolContext<'_>) {
+        let measures = [
+            Measure::new(Point::new(100.0, 200.0), Point::new(300.0, 200.0)).with_end_arrowhead(),
+            Measure::new(Point::new(400.0, 100.0), Point::new(400.0, 300.0)).with_start_arrowhead(),
+            Measure::new(Point::new(100.0, 260.0), Point::new(300.0, 260.0)),
+        ];
+        cx.paint_smart_guides(&SmartGuides::new(&[], &measures).color(DataColor::new(MEASURED)));
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the guide commands")
+    }
+}
+
+/// The slanted segments stroked in `color` among `shapes`.
+fn slanted_in(shape: &egui::Shape, color: egui::Color32, legs: &mut Vec<[Pos2; 2]>) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| slanted_in(shape, color, legs)),
+        egui::Shape::LineSegment { points, stroke } if stroke.color == color && (points[1] - points[0]).abs().min_elem() > 0.5 => {
+            legs.push(*points);
+        }
+        _ => {}
+    }
+}
+
+// A distance marked to end in an arrowhead there (photocraft#19848, a distance to the canvas edge) gets an open head
+// at that end only: two legs from a tip on the end, one each side of the line, reaching back along it as far as across
+// it, the same size in points at every zoom and display scale. Unmarked ends and distances keep their caps.
+#[trial]
+fn a_marked_distance_end_gets_an_open_arrowhead_of_one_size_at_every_zoom() {
+    let mut reach = Vec::new();
+    for (zoom, ppp) in [(1.0, 1.0), (2.0, 1.0), (0.5, 2.0)] {
+        let mut fixture = ToolFixture::with_view("Document", EdgeMeasured, view_at(zoom), |_, _| {});
+        fixture.fixture().pixels_per_point(ppp);
+        let mut legs = Vec::new();
+        for shape in &fixture.fixture().frame_shapes() {
+            slanted_in(shape, MEASURED, &mut legs);
+        }
+        assert_eq!(legs.len(), 4, "two legs at each of the two marked ends, none elsewhere, at {zoom} {ppp}: {legs:?}");
+        // Each leg runs from a tip it shares with one other leg, at 45 degrees to the line.
+        let mut heads: Vec<(Pos2, Vec<Vec2>)> = Vec::new();
+        for leg in &legs {
+            let tip = [leg[0], leg[1]]
+                .into_iter()
+                .find(|p| legs.iter().filter(|other| other[0].distance(*p) < 0.01 || other[1].distance(*p) < 0.01).count() == 2)
+                .unwrap_or_else(|| panic!("each leg meets another at its tip at {zoom} {ppp}: {legs:?}"));
+            let back = if leg[0] == tip { leg[1] - tip } else { leg[0] - tip };
+            assert!((back.x.abs() - back.y.abs()).abs() < 0.05, "45 degrees to the line at {zoom} {ppp}: {back:?}");
+            reach.push(back.x.abs());
+            match heads.iter_mut().find(|(t, _)| t.distance(tip) < 0.01) {
+                Some((_, backs)) => backs.push(back),
+                None => heads.push((tip, vec![back])),
+            }
+        }
+        // The level head (left of the upright one) points right, at the distance's end: its legs open back to the
+        // left, one above the line and one below. The upright head points up, at the distance's start.
+        heads.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        let [(level_tip, level), (upright_tip, upright)] = &heads[..] else { panic!("one head per marked end at {zoom} {ppp}: {heads:?}") };
+        assert!(upright_tip.y < level_tip.y, "the upright head is at its top end: {heads:?}");
+        assert!(level.iter().all(|back| back.x < 0.0) && level[0].y * level[1].y < 0.0, "{level:?}");
+        assert!(upright.iter().all(|back| back.y > 0.0) && upright[0].x * upright[1].x < 0.0, "{upright:?}");
+    }
+    assert!(reach.iter().all(|r| *r > 2.0 && (r - reach[0]).abs() < 0.05), "one size in points at every zoom and scale: {reach:?}");
 }

@@ -13,10 +13,15 @@ use std::any::Any;
 use std::sync::Arc;
 
 /// The width of a thumbnail as a multiple of its height.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps, crate::contract::PlainData)]
 pub struct ThumbAspect(f32);
 
 impl ThumbAspect {
+    /// Keeps a positive finite ratio, or uses a square for any other value.
+    pub fn from_ratio(ratio: f32) -> Self {
+        if ratio.is_finite() && ratio > 0.0 { Self(ratio) } else { Self::SQUARE }
+    }
+
     /// As wide as high.
     pub const SQUARE: Self = Self(1.0);
 
@@ -25,8 +30,19 @@ impl ThumbAspect {
         Self((f32::from(wide) / f32::from(high.max(1))).max(f32::EPSILON))
     }
 
+    pub(crate) fn high(self, width: f32) -> f32 {
+        width / self.0
+    }
+
     pub(crate) fn of(self, height: f32) -> f32 {
         self.0 * height
+    }
+
+    /// The shape of a picture `width` by `height`; a square for a size that is not positive and finite.
+    pub fn of_size(width: f32, height: f32) -> Self {
+        // Both sides are checked: two negative sides would make a positive ratio.
+        let side = |length: f32| length.is_finite() && length > 0.0;
+        if side(width) && side(height) { Self::from_ratio(width / height) } else { Self::SQUARE }
     }
 }
 
@@ -43,19 +59,24 @@ pub enum ThumbSize {
     Medium,
     /// `size.thumb.lg`.
     Large,
+    /// A size the user enters: a list row is that many points high and its thumbnail is the row less the thumbnail
+    /// padding; a picture or a tile of this size is that many points on a side.
+    Custom(ThumbPoints),
 }
 
 impl ThumbSize {
-    /// Every setting a user picks from.
+    /// Every named setting a user picks from; [`ThumbSize::Custom`] is entered as a number instead.
     pub const ALL: [ThumbSize; 4] = [ThumbSize::None, ThumbSize::Small, ThumbSize::Medium, ThumbSize::Large];
 
-    /// The side the setting takes from the small, medium and large sides; 0 for `None`.
+    /// The side the setting takes from the small, medium and large sides; 0 for `None`, the entered points for
+    /// `Custom`.
     pub(crate) const fn pick(self, sides: [f32; 3]) -> f32 {
         match self {
             ThumbSize::None => 0.0,
             ThumbSize::Small => sides[0],
             ThumbSize::Medium => sides[1],
             ThumbSize::Large => sides[2],
+            ThumbSize::Custom(points) => points.length(),
         }
     }
 
@@ -66,7 +87,56 @@ impl ThumbSize {
             ThumbSize::Small => words.thumb_small.clone(),
             ThumbSize::Medium => words.thumb_medium.clone(),
             ThumbSize::Large => words.thumb_large.clone(),
+            ThumbSize::Custom(_) => words.thumb_custom.clone(),
         }
+    }
+}
+
+/// The size of [`ThumbSize::Custom`]: whole points from [`ThumbPoints::MIN`] to [`ThumbPoints::MAX`]. A value outside
+/// that range is clamped into it, both by [`ThumbPoints::new`] and when a saved setting is read, so a row is never
+/// drawn at a size outside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(from = "u16", into = "u16")]
+pub struct ThumbPoints(u16);
+
+impl ThumbPoints {
+    /// The smallest size, in points.
+    pub const MIN: u16 = 12;
+    /// The largest size, in points.
+    pub const MAX: u16 = 100;
+
+    /// `points` whole points, clamped to `MIN..=MAX`.
+    pub const fn new(points: u16) -> Self {
+        Self(if points < Self::MIN {
+            Self::MIN
+        } else if points > Self::MAX {
+            Self::MAX
+        } else {
+            points
+        })
+    }
+
+    /// The size in whole points.
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+
+    /// The size as a length in points.
+    pub(crate) const fn length(self) -> f32 {
+        self.0 as f32
+    }
+}
+
+impl From<u16> for ThumbPoints {
+    /// [`ThumbPoints::new`]: clamped to `MIN..=MAX`.
+    fn from(points: u16) -> Self {
+        Self::new(points)
+    }
+}
+
+impl From<ThumbPoints> for u16 {
+    fn from(points: ThumbPoints) -> Self {
+        points.get()
     }
 }
 
@@ -124,6 +194,17 @@ impl<const N: usize> From<[ThumbTarget; N]> for ThumbTargets {
     }
 }
 
+/// How a row frames the thumbnails its editing is aimed at ([`ListRow::thumb_target`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ThumbTargetLook {
+    /// Four corner brackets just outside the thumbnails.
+    #[default]
+    Brackets,
+    /// A thin continuous line all round, a small gap outside the thumbnails' frame (a Layers panel's targeted layer).
+    Ring,
+}
+
 /// Paints into a thumbnail's rect through the content painter, which is clipped to it.
 pub type ThumbPaint<'a> = Box<dyn FnOnce(&ContentPainterCx, Rect) + 'a>;
 
@@ -132,6 +213,8 @@ pub(in crate::list) struct Thumb<'a> {
     pub paint: Option<ThumbPaint<'a>>,
     /// The state of the link glyph before an extra thumbnail and its name, a whole pattern with `{row}`.
     pub link: Option<(bool, Label)>,
+    /// The picture's own shape in a row of fitted thumbnails; `None` keeps the first thumbnail's.
+    pub aspect: Option<ThumbAspect>,
 }
 
 /// The payload a thumbnail's drag session carries.
