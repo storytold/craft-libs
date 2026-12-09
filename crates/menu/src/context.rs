@@ -372,7 +372,6 @@ fn command_enabled(ui: &Ui, command: CommandRef) -> bool {
     commands::resolver_in(ui)(command.clone()).unwrap_or_else(|| commands::resolve(ui.ctx(), command)).enabled
 }
 
-
 /// Whether no row of `nodes` can be chosen. `drawn` says the bar has a drawer, so an enabled submenu the app draws is a row
 /// that can be chosen, with or without children.
 fn is_dead(nodes: &[Node], drawn: bool) -> bool {
