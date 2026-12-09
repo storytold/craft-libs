@@ -40,10 +40,10 @@ use std::ffi::c_void;
 use std::rc::Rc;
 use std::time::Instant;
 
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::HWND;
 
 use crate::w3c::Degrees;
-use crate::wintab_feed::{Feed, Notice, due, is_airbrush, notice, wheel};
+use crate::wintab_feed::{Feed, Notices, due, is_airbrush, is_wintab, notice, wheel};
 use crate::{Error, Sample};
 
 wintab::packet! {
@@ -103,7 +103,6 @@ impl From<PressureWheelPacket> for Raw {
 /// An open context, whatever its packet type.
 trait Context {
     fn overlap(&self, top: bool) -> wintab::Result<()>;
-    fn message(&self, message: u32, wparam: usize, lparam: isize) -> Option<wintab::Message>;
     fn drain(&self, packets: &mut Vec<Raw>);
     /// The context's handle value and message base, as its window's messages name them.
     fn id(&self) -> (usize, u32);
@@ -115,10 +114,6 @@ where
 {
     fn overlap(&self, top: bool) -> wintab::Result<()> {
         wintab::Context::overlap(self, top)
-    }
-
-    fn message(&self, message: u32, wparam: usize, lparam: isize) -> Option<wintab::Message> {
-        wintab::Context::message(self, message, WPARAM(wparam), LPARAM(lparam))
     }
 
     fn drain(&self, packets: &mut Vec<Raw>) {
@@ -216,9 +211,10 @@ thread_local! {
     static WAKE: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
     /// The open context's handle value and message base, for the driver's notices about it.
     static CONTEXT: Cell<Option<(usize, u32)>> = const { Cell::new(None) };
-    /// The driver's notices since the last poll: the context was closed, the driver's information changed. The driver
-    /// can send them during a driver call of [`poll`], while [`STATE`] is borrowed, so they wait here.
-    static NOTICES: Cell<(bool, bool)> = const { Cell::new((false, false)) };
+    /// The driver's notices since the last poll: the context was closed, the driver's information changed, the pen
+    /// came or went. The driver can send them during a driver call of [`poll`], while [`STATE`] is borrowed, so they
+    /// wait here.
+    static NOTICES: Cell<Notices> = const { Cell::new(Notices::NONE) };
 }
 
 /// What [`install`] needs besides the window: the context's name and the wake-up callback. Built with [`Options::new`];
@@ -244,7 +240,8 @@ impl Options {
 /// app's normal single-window lifetime. The context is polled with [`poll`]. `options.wake` is called from
 /// the thread's message hooks for every WinTab message: a frame is then requested even when the
 /// pen only changes pressure (no cursor movement, no other input event). A panic in `wake` is
-/// caught, since it runs inside a Win32 hook.
+/// caught, since it runs inside a Win32 hook. It can run during a driver call of [`poll`], so it must not call
+/// [`install`], [`poll`] or [`uninstall`]; requesting a frame is what it is for.
 ///
 /// Fails when there is no window or no WinTab driver (`wintab32.dll` is missing or incomplete).
 /// When the driver is there but the context cannot be opened yet (no tablet, the driver's service
@@ -300,6 +297,7 @@ pub fn poll(focused: bool, callback: &dyn Fn(Option<Sample>)) {
 }
 
 /// Whether this thread's context is open now; after [`install`] it may still be waiting for the driver.
+#[cfg(feature = "egui")]
 pub(crate) fn is_open() -> bool {
     STATE.with(|cell| cell.try_borrow().is_ok_and(|slot| slot.as_ref().is_some_and(|s| s.open.is_some())))
 }
@@ -315,14 +313,17 @@ pub fn buttons() -> u32 {
 impl State {
     fn poll(&mut self, focused: bool, now: Instant) -> Vec<Option<Sample>> {
         let mut reports = Vec::new();
-        let (closed, info_changed) = NOTICES.take();
-        if closed && let Some(open) = self.open.take() {
+        let notices = NOTICES.take();
+        self.feed.notices(notices);
+        if notices.closed
+            && let Some(open) = self.open.take()
+        {
             CONTEXT.set(None);
             // The driver closed the context: its handle is no longer valid, so it is not closed again.
             std::mem::forget(open.context);
-            reports.extend(self.feed.leave());
+            reports.extend(self.feed.closed());
         }
-        if info_changed {
+        if notices.info_changed {
             reports.extend(self.close());
         }
         if self.open.is_none() && due(self.open_failed, now) {
@@ -379,33 +380,19 @@ impl State {
         CONTEXT.set(None);
         self.open = None;
         self.open_failed = None;
-        self.feed.leave()
+        self.feed.closed()
     }
 }
 
 /// Handles a message the UI thread takes from its queue ([`crate::windows_ink`]'s `WH_GETMESSAGE` hook).
 ///
 /// A hardware proximity leave is a `WT_PROXIMITY` message, not a packet status: the context's
-/// `TPS_PROXIMITY` status only says the cursor left the context. Clearing the feed here covers
-/// drivers that send the hardware leave without a following out-of-context packet.
+/// `TPS_PROXIMITY` status only says the cursor left the context. Noting it here covers drivers
+/// that send the hardware leave without a following out-of-context packet.
 pub(crate) fn on_message(message: u32, wparam: usize, lparam: isize) {
-    // This runs inside the Win32 hook, where a panic aborts the app: a driver call under `poll`
-    // that pumps this thread's messages would find `STATE` borrowed. Such a message is skipped.
-    let ours = STATE
-        .try_with(|cell| {
-            let Ok(mut slot) = cell.try_borrow_mut() else { return false };
-            let Some(state) = slot.as_mut() else { return false };
-            let Some(open) = &state.open else { return false };
-            let decoded = open.context.message(message, wparam, lparam);
-            if let Some(wintab::Message::Proximity { entering, hardware: true }) = decoded {
-                state.feed.proximity(entering);
-            }
-            decoded.is_some()
-        })
-        .unwrap_or(false);
-    // The driver's notices may also be posted.
-    if note(message, wparam) || ours {
-        // Packets can arrive with no cursor movement; the frame then polls them.
+    note(message, wparam, lparam);
+    // Packets can arrive with no cursor movement; the frame then polls them.
+    if CONTEXT.try_with(Cell::get).ok().flatten().is_some_and(|(_, base)| is_wintab(message, base)) {
         wake();
     }
 }
@@ -413,26 +400,27 @@ pub(crate) fn on_message(message: u32, wparam: usize, lparam: isize) {
 /// Handles a message sent to one of the UI thread's windows ([`crate::windows_ink`]'s `WH_CALLWNDPROC` hook),
 /// where the driver's `WT_CTXCLOSE` and `WT_INFOCHANGE` arrive.
 pub(crate) fn on_sent(message: u32, wparam: usize) {
-    if note(message, wparam) {
+    // Neither notice reads `lParam`; the hook does not pass it.
+    if note(message, wparam, 0) {
         wake();
     }
 }
 
-/// Notes the driver's notice about the open context in `message`, for the next [`poll`]. Returns whether it was one.
-fn note(message: u32, wparam: usize) -> bool {
+/// Notes the driver's notice about the open context in `message`, for the next [`poll`], without touching [`STATE`],
+/// which a driver call of [`poll`] may hold. Returns whether it was one.
+fn note(message: u32, wparam: usize, lparam: isize) -> bool {
     let Some((handle, base)) = CONTEXT.try_with(Cell::get).ok().flatten() else { return false };
-    let Some(notice) = notice(message, wparam, base, handle) else { return false };
+    let Some(notice) = notice(message, wparam, lparam, base, handle) else { return false };
     let _ = NOTICES.try_with(|n| {
-        let (closed, info_changed) = n.get();
-        n.set(match notice {
-            Notice::Closed => (true, info_changed),
-            Notice::InfoChanged => (closed, true),
-        });
+        let mut notices = n.get();
+        notices.add(notice);
+        n.set(notices);
     });
     true
 }
 
-/// Calls the app's `wake` from a hook: with no state borrowed, and a panic caught rather than unwound through Win32.
+/// Calls the app's `wake` from a hook, with a panic caught rather than unwound through Win32. It can run during a
+/// driver call of [`poll`], with this thread's WinTab state borrowed.
 fn wake() {
     let wake = WAKE.try_with(|w| w.try_borrow().ok().and_then(|w| w.clone())).ok().flatten();
     if let Some(wake) = wake {
@@ -446,7 +434,7 @@ pub fn uninstall() {
     // Taken out first: closing the context sends this thread's windows a message, and the hooks look at the state.
     let state = STATE.with_borrow_mut(Option::take);
     drop(state);
-    NOTICES.set((false, false));
+    NOTICES.take();
     WAKE.with_borrow_mut(|w| *w = None);
 }
 

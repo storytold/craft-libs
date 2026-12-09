@@ -174,7 +174,8 @@ impl Monitor {
     }
 
     /// Whether the `WH_CALLWNDPROC` hook installed. Without it the pen leaving range may be
-    /// missed: the last pen end and barrel state stay until the next pointer message.
+    /// missed (the last pen end and barrel state stay until the pen's next pointer message), and
+    /// the WinTab reader does not see the driver closing or changing its context.
     pub fn tracks_leave(&self) -> bool {
         self.hooks.sees_sent()
     }
@@ -202,8 +203,9 @@ fn posted(message: u32, w_param: usize, l_param: isize) {
     handle_pointer_message(message, w_param, craft_win32::pointer_hooks::pen_flags);
 }
 
-/// `WH_CALLWNDPROC`: messages sent to the thread's windows. Only `WM_POINTERENTER` and
-/// `WM_POINTERLEAVE` matter here; down, update and up are posted and reach [`posted`].
+/// `WH_CALLWNDPROC`: messages sent to the thread's windows. `WM_POINTERENTER` and `WM_POINTERLEAVE`
+/// matter here, and, with the `wintab` feature, the WinTab driver's `WT_CTXCLOSE` and `WT_INFOCHANGE`;
+/// down, update and up are posted and reach [`posted`].
 #[cfg(windows)]
 fn sent(message: u32, w_param: usize) {
     // The WinTab reader takes the driver's context notices, which are sent, from here.

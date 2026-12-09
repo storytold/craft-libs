@@ -16,9 +16,11 @@ pub(crate) const RETRY: Duration = Duration::from_secs(2);
 /// leaving (`WT_PROXIMITY`).
 const SILENT_LEAVE: Duration = Duration::from_secs(60);
 
-/// `WT_CTXCLOSE` and `WT_INFOCHANGE` past the context's message base (`wintab.h`).
+/// `WT_CTXCLOSE`, `WT_PROXIMITY`, `WT_INFOCHANGE` and `WT_MAXOFFSET` past the context's message base (`wintab.h`).
 const CTXCLOSE: u32 = 2;
+const PROXIMITY: u32 = 5;
 const INFOCHANGE: u32 = 6;
+const MAXOFFSET: u32 = 0xF;
 
 /// Whether a cursor of this `CSR_TYPE` is an airbrush (Wintab basics: `(CSR_TYPE & 0x0F06) == 0x0902`).
 pub(crate) fn is_airbrush(csr_type: u32) -> bool {
@@ -49,14 +51,56 @@ pub(crate) enum Notice {
     Closed,
     /// The driver's information changed (`WT_INFOCHANGE`), for example a tablet was plugged in.
     InfoChanged,
+    /// The pen came into or left the tablet's range (`WT_PROXIMITY` for the hardware, not just the context).
+    Proximity { entering: bool },
 }
 
 /// The notice in `message`, for the context `handle` whose messages start at `base`.
-pub(crate) fn notice(message: u32, wparam: usize, base: u32, handle: usize) -> Option<Notice> {
+pub(crate) fn notice(message: u32, wparam: usize, lparam: isize, base: u32, handle: usize) -> Option<Notice> {
+    let (low, high) = (lparam as u32 & 0xFFFF, lparam as u32 >> 16);
     match message.checked_sub(base)? {
         CTXCLOSE if wparam == handle => Some(Notice::Closed),
+        PROXIMITY if wparam == handle && high != 0 => Some(Notice::Proximity { entering: low != 0 }),
         INFOCHANGE => Some(Notice::InfoChanged),
         _ => None,
+    }
+}
+
+/// Whether `message` is one of the WinTab messages of a context whose messages start at `base`.
+pub(crate) fn is_wintab(message: u32, base: u32) -> bool {
+    message.checked_sub(base).is_some_and(|offset| offset <= MAXOFFSET)
+}
+
+/// The driver's notices since the last poll. The hooks note them without touching the reader's state, which a driver
+/// call of the poll may be holding when the driver pumps this thread's messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Notices {
+    pub closed: bool,
+    pub info_changed: bool,
+    /// The pen left the tablet at least once.
+    left: bool,
+    /// The last proximity notice was the pen coming into range.
+    entered_last: bool,
+}
+
+impl Default for Notices {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+impl Notices {
+    pub const NONE: Self = Self { closed: false, info_changed: false, left: false, entered_last: false };
+
+    pub fn add(&mut self, notice: Notice) {
+        match notice {
+            Notice::Closed => self.closed = true,
+            Notice::InfoChanged => self.info_changed = true,
+            Notice::Proximity { entering } => {
+                self.left |= !entering;
+                self.entered_last = entering;
+            }
+        }
     }
 }
 
@@ -88,12 +132,29 @@ impl Feed {
         self.reports_leave |= !entering;
     }
 
+    /// The proximity notices since the last poll, in their order: a leave and a return both count.
+    pub fn notices(&mut self, notices: Notices) {
+        if notices.left {
+            self.proximity(false);
+        }
+        if notices.entered_last {
+            self.proximity(true);
+        }
+    }
+
     /// After the packets of a poll: the pen has gone when the driver said it left the tablet or, for a driver that has
     /// never said so, it has sent nothing for a long time. A pen held still sends no packets, so a quiet spell alone is
     /// not a leave.
     pub fn settle(&mut self, now: Instant) -> Option<Option<Sample>> {
         let silent = self.last_packet.is_some_and(|at| now.saturating_duration_since(at) >= SILENT_LEAVE);
         if self.away || (silent && !self.reports_leave) { self.leave() } else { None }
+    }
+
+    /// The context closed: the pen leaves, and the next context starts with no word of it having left the tablet,
+    /// since a return while no context was open sends nothing.
+    pub fn closed(&mut self) -> Option<Option<Sample>> {
+        self.away = false;
+        self.leave()
     }
 
     /// The pen has gone, or the context closed: `None` once, if a sample was reported.
@@ -158,11 +219,60 @@ mod tests {
     #[test]
     fn only_a_close_of_this_context_closes_it() {
         let (base, ours, theirs) = (0x7FF0, 0x1234, 0x5678);
-        assert_eq!(notice(base + CTXCLOSE, ours, base, ours), Some(Notice::Closed));
-        assert_eq!(notice(base + CTXCLOSE, theirs, base, ours), None);
-        assert_eq!(notice(base + INFOCHANGE, 0, base, ours), Some(Notice::InfoChanged));
-        assert_eq!(notice(base, ours, base, ours), None, "a packet is no notice");
-        assert_eq!(notice(0x0010, ours, base, ours), None);
+        assert_eq!(notice(base + CTXCLOSE, ours, 0, base, ours), Some(Notice::Closed));
+        assert_eq!(notice(base + CTXCLOSE, theirs, 0, base, ours), None);
+        assert_eq!(notice(base + INFOCHANGE, 0, 0, base, ours), Some(Notice::InfoChanged));
+        assert_eq!(notice(base, ours, ours as isize, base, ours), None, "a packet is no notice");
+        assert_eq!(notice(0x0010, ours, 0, base, ours), None);
+    }
+
+    #[test]
+    fn only_the_hardware_proximity_of_this_context_is_a_notice() {
+        let (base, ours, theirs) = (0x7FF0, 0x1234, 0x5678);
+        let (hardware_enter, hardware_leave, context_enter) = (0x0001_0001, 0x0001_0000, 0x0000_0001);
+        assert_eq!(notice(base + PROXIMITY, ours, hardware_enter, base, ours), Some(Notice::Proximity { entering: true }));
+        assert_eq!(notice(base + PROXIMITY, ours, hardware_leave, base, ours), Some(Notice::Proximity { entering: false }));
+        assert_eq!(notice(base + PROXIMITY, ours, context_enter, base, ours), None, "the cursor entering the context only");
+        assert_eq!(notice(base + PROXIMITY, theirs, hardware_leave, base, ours), None);
+        assert!(is_wintab(base, base) && is_wintab(base + MAXOFFSET, base));
+        assert!(!is_wintab(base - 1, base) && !is_wintab(base + MAXOFFSET + 1, base));
+    }
+
+    #[test]
+    fn a_leave_noted_while_the_poll_ran_still_ends_the_pen() {
+        let now = Instant::now();
+        let mut feed = Feed::default();
+        feed.packet(sample(), now);
+        let mut notices = Notices::default();
+        notices.add(Notice::Proximity { entering: false });
+        feed.notices(notices);
+        assert_eq!(feed.settle(now), Some(None));
+    }
+
+    #[test]
+    fn a_leave_and_a_return_between_polls_keep_the_pen_and_trust_the_driver() {
+        let now = Instant::now();
+        let mut feed = Feed::default();
+        feed.packet(sample(), now);
+        let mut notices = Notices::default();
+        notices.add(Notice::Proximity { entering: false });
+        notices.add(Notice::Proximity { entering: true });
+        feed.notices(notices);
+        assert_eq!(feed.settle(now + SILENT_LEAVE * 2), None, "back in range, and the driver reports leaving");
+        assert!(feed.has_pen());
+    }
+
+    #[test]
+    fn a_new_context_forgets_that_the_pen_had_left() {
+        let now = Instant::now();
+        let mut feed = Feed::default();
+        feed.packet(sample(), now);
+        feed.proximity(false);
+        assert_eq!(feed.closed(), Some(None));
+        // The pen came back while no context was open, so its return was never reported.
+        assert_eq!(feed.packet(sample(), now), Some(sample()));
+        assert_eq!(feed.settle(now), None, "a pen sending packets in the new context is in use");
+        assert!(feed.has_pen());
     }
 
     fn sample() -> Option<Sample> {

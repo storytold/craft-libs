@@ -244,7 +244,9 @@ impl Tablet {
         match crate::windows_ink::Monitor::install() {
             Ok(monitor) => {
                 if !monitor.tracks_leave() {
-                    log::warn!("tablet: the WH_CALLWNDPROC hook did not install, so the pen leaving the window may be missed");
+                    log::warn!(
+                        "tablet: the WH_CALLWNDPROC hook did not install, so the pen leaving the window, and WinTab's driver closing its context, may be missed"
+                    );
                 }
                 self._ink = Some(monitor);
             }
