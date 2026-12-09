@@ -101,7 +101,8 @@ pub(super) fn ruler_cursor(precise: bool, protractor: bool) -> Cursor {
 ///   vertex for the protractor's arm), at the pointer's distance from it. Alt-press on an end starts the protractor
 ///   arm at that vertex (the ends swap first when the far end was pressed). A press within the reach of a plain
 ///   ruler's line, or on a protractor's vertex with or without Alt, moves the whole ruler by the drag; a protractor's
-///   arm lines take no press. Escape puts the line back.
+///   arm lines take no press. Escape puts the line back. With the command key held at the press the ruler takes no
+///   press: it goes to the canvas tool under it.
 /// - **Cursor:** the Ruler's arrow with a ruler; with a protractor where an Alt press starts the protractor arm; the
 ///   crosshair while the canvas shows precise cursors.
 /// - **Keyboard:** the points are one Tab stop; Page Up and Page Down pick a point, the arrows move it 1 unit and
@@ -193,9 +194,14 @@ impl Component for RulerOverlay<'_> {
     }
 
     /// The points: drag parts at handle priority in one roving group, in keyboard order; a plain ruler's line: a drag
-    /// part under them.
+    /// part under them. None while the command key is held and no grab of the ruler runs: a command press on the ruler
+    /// is the canvas tool's (the app's temporary Move tool), as off it; a grab begun without the key keeps its parts.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         if cx.resolved.read_only {
+            return;
+        }
+        let held = cx.press_slot::<Grab>().is_some_and(|grab| grab.0.is_some()) || cx.gesture_running();
+        if craft_ui::runtime::pointer::mods(cx.ui.ctx()).cmd && !held {
             return;
         }
         let (Some(space), Some(line)) = (canvas_space(&cx.env), cx.value().copied().flatten()) else { return };
