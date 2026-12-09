@@ -1,5 +1,7 @@
 //! Device-bound execution of normalized image filters. A group uploads immutable inputs once,
 //! uses a last-use scratch plan, and reads only the requested output back to the CPU.
+#[cfg(test)]
+mod tests;
 use crate::{Backing, WgpuContext};
 use craft_gpu_device::{DeviceHealth, WaitOutcome};
 use craft_texture::{

@@ -54,6 +54,8 @@ fn warp(@builtin(global_invocation_id) id: vec3<u32>) {
 fn blend_switch(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= s.width || id.y >= s.height { return; }
     let index = id.y * s.width + id.x;
-    let foreground = source[index] * s.step_x;
+    // Inputs are normalized. Materialize the rounded foreground product before the background
+    // multiply-add: FXC can otherwise contract the other product across a stored-code boundary.
+    let foreground = max(0.0, source[index] * s.step_x);
     result[index] = store_channel(fma(amount[index], 1.0 - s.step_x, foreground));
 }
