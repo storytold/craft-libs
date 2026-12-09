@@ -305,6 +305,36 @@ fn a_column_change_of_lazy_grid_cells_runs_only_the_cells_in_view() {
     }
 }
 
+/// A single grid culls rows at their own positions, including in the first sizing sweep.
+#[trial]
+fn a_fresh_multirow_grid_culls_lazy_cells_at_their_rows() {
+    const CELLS: usize = 24;
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::fill(1.0); 2];
+    let runs = [const { Cell::new(0) }; CELLS];
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("multirow_lazy").show(ui, |ui, _| {
+                Grid::new(COLUMNS).show(ui, |ui, _| {
+                    for (index, runs) in runs.iter().enumerate() {
+                        craft_ui::contract::Lazy::new(index, HUNDRED).show(ui, |ui| {
+                            runs.set(runs.get() + 1);
+                            Block::new(Vec2::new(LINE.x, HUNDRED)).show(ui);
+                        });
+                    }
+                });
+            });
+        });
+    };
+    let mut frames = Frames::new();
+    frames.frame(vec![], &mut show);
+    assert!(runs[0].get() > 0 && runs[1].get() > 0, "both cells in the first row run");
+    assert_eq!(runs[CELLS - 1].get(), 0, "the last row starts outside the view");
+    for _ in 0..10 {
+        wheel_at(&mut frames, ORIGIN + VIEW / 2.0, -BIG_STEP, &mut show);
+    }
+    assert!(runs[CELLS - 1].get() > 0, "the last row runs when scrolled into view");
+}
+
 /// Regression: a Lazy card that fills its grid cell took the cell the row's kept measure gave it, so content that grew
 /// inside it stayed clipped at the old row height. A change inside a Lazy reaches the bodies around it: the row grows
 /// to the card's new content in the frame of the change.
