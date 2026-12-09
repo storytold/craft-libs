@@ -80,7 +80,8 @@ impl WhisperEngine {
     /// Load the Whisper model `manifest` describes from `dir`, with the same checks as
     /// [`WhisperEngine::load`]. The manifest must list `config.json`, `tokenizer.json` and
     /// `model.safetensors`; any catalogue model ([`crate::transcribe::models::ModelInfo::manifest`])
-    /// does.
+    /// does. The tokenizer must have Whisper's timestamp tokens (`<|0.00|>` and up), as every
+    /// published Whisper model's does.
     pub fn load_manifest(dir: &Path, manifest: &ModelManifest) -> Result<Self, AsrError> {
         manifest.validate().map_err(|error| AsrError::provider(format!("the model manifest is damaged: {error}")))?;
         let mut assets = verified_assets(dir, manifest)?;
@@ -99,8 +100,7 @@ impl WhisperEngine {
         let (sot, transcribe, no_ts, eot) =
             (special("<|startoftranscript|>")?, special("<|transcribe|>")?, special("<|notimestamps|>")?, special("<|endoftext|>")?);
         let no_speech = NO_SPEECH_TOKENS.iter().filter_map(|token| tokenizer.special_id(token)).collect();
-        // Timestamp tokens are the top of the vocabulary; a tokenizer without them masks nothing.
-        let timestamp_begin = tokenizer.special_id("<|0.00|>").unwrap_or(u32::MAX);
+        let timestamp_begin = tokenizer.timestamp_begin;
         let languages: Vec<(String, u32)> =
             LANGUAGE_CODES.iter().filter_map(|code| tokenizer.special_id(&format!("<|{code}|>")).map(|id| ((*code).to_string(), id))).collect();
         // Every id the decoder indexes a logit row with must be inside the vocabulary.
@@ -721,6 +721,18 @@ mod tests {
         assert!(load(&config).contains("could not be built"), "a matching tokenizer gets as far as the weights");
         config["vocab_size"] = 1_000.into();
         assert!(load(&config).contains("vocabulary"), "{}", load(&config));
+    }
+
+    #[test]
+    fn a_tokenizer_without_timestamps_is_refused() {
+        let config = br#"{"num_mel_bins":80,"max_source_positions":1500,"d_model":384,"encoder_attention_heads":6,"encoder_layers":4,
+            "vocab_size":51865,"max_target_positions":448,"decoder_attention_heads":6,"decoder_layers":4}"#;
+        let tokenizer = br#"{"model":{"vocab":{"a":0}},"added_tokens":[
+            {"id":50257,"content":"<|endoftext|>"},{"id":50258,"content":"<|startoftranscript|>"},{"id":50259,"content":"<|en|>"},
+            {"id":50359,"content":"<|transcribe|>"},{"id":50363,"content":"<|notimestamps|>"}]}"#;
+        let (dir, manifest) = model_dir(&[("config.json", config), ("tokenizer.json", tokenizer), ("model.safetensors", b"not safetensors")]);
+        let error = WhisperEngine::load_manifest(dir.path(), &manifest).err().map(|error| error.to_string()).unwrap_or_default();
+        assert!(error.contains("cannot read the tokenizer") && error.contains("<|0.00|>"), "{error}");
     }
 
     fn running(limits: Limits) -> WhisperRecognizer {
