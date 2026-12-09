@@ -400,18 +400,21 @@ struct CacheLink {
     nlink: u64,
     /// Links met inside the cache folder.
     seen: u64,
+    /// Whether a later visit reported another link count: a link was made or removed meanwhile.
+    changed: bool,
 }
 
 impl CacheLinks {
     fn record(&mut self, path: &Path, links: FileLinks) {
-        let link = self.files.entry(links.id).or_insert_with(|| CacheLink { path: path.to_path_buf(), nlink: links.nlink, seen: 0 });
+        let link = self.files.entry(links.id).or_insert_with(|| CacheLink { path: path.to_path_buf(), nlink: links.nlink, seen: 0, changed: false });
+        link.changed |= link.nlink != links.nlink;
         link.seen += 1;
     }
 
     /// Refuses the first file (by path, so the error is the same on every run) that has a link
     /// outside the cache folder.
     fn finish(self) -> Result<(), ProfileError> {
-        match self.files.into_values().filter(|link| link.seen != link.nlink).min_by(|a, b| a.path.cmp(&b.path)) {
+        match self.files.into_values().filter(|link| link.changed || link.seen != link.nlink).min_by(|a, b| a.path.cmp(&b.path)) {
             Some(link) => Err(ProfileError::HardlinkedEntry { path: link.path, nlink: link.nlink }),
             None => Ok(()),
         }
@@ -937,6 +940,21 @@ mod tests {
         validate_profile(&tmp, &profile, &spec).expect("without it the two links are all inside the cache folder");
         fs::hard_link(&first, tmp.path().join("outside-link.ecc")).expect("link outside the profile");
         assert!(matches!(validate_profile(&tmp, &profile, &spec), Err(ProfileError::HardlinkedEntry { nlink: 3, .. })));
+    }
+
+    #[test]
+    fn cache_links_refuse_a_file_whose_link_count_changed_during_the_walk() {
+        use crate::validate::{CacheLinks, FileLinks};
+        let at = |nlink| FileLinks { id: (1, 7), nlink };
+        let mut steady = CacheLinks::default();
+        steady.record(Path::new("a"), at(2));
+        steady.record(Path::new("b"), at(2));
+        assert!(steady.finish().is_ok());
+        // Two visits, so the count met matches the first count, but a link was made in between.
+        let mut grown = CacheLinks::default();
+        grown.record(Path::new("a"), at(2));
+        grown.record(Path::new("b"), at(3));
+        assert!(matches!(grown.finish(), Err(ProfileError::HardlinkedEntry { nlink: 2, .. })));
     }
 
     #[cfg(any(unix, windows))]
