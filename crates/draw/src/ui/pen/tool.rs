@@ -400,6 +400,15 @@ impl PenTool {
         self.sensing && self.drag.is_none() && self.closes_at(&self.shown, pointer.pos, &space.view, reach(cx))
     }
 
+    /// What Auto Add/Delete would do to the draft for a press at the pointer: sensing, no button down.
+    fn auto_edit_at(&self, cx: &ToolContext<'_>) -> Option<AutoEdit> {
+        let (Some(space), Some(pointer)) = (cx.space(), cx.pointer) else { return None };
+        if !self.sensing || self.drag.is_some() {
+            return None;
+        }
+        self.auto_edit(&self.shown, pointer.pos, cx.mods, &space.view, reach(cx))
+    }
+
     /// Whether a press at the pointer would continue an open path: sensing, no draft, no button down and the pointer
     /// over an end point of [`ends`](Self::ends).
     fn continues(&self, cx: &ToolContext<'_>) -> bool {
@@ -787,7 +796,17 @@ impl CanvasTool for PenTool {
             PenMode::Curvature => ToolIcon::CurvaturePen,
         };
         // The pen's tip where an icon set names none; each set's own drawing names where its nib is.
-        let badge = if self.closes(cx) { Some(CursorBadge::Close) } else { self.continues(cx).then_some(CursorBadge::Continue) };
+        let badge = if self.closes(cx) {
+            Some(CursorBadge::Close)
+        } else if self.continues(cx) {
+            Some(CursorBadge::Continue)
+        } else {
+            // Auto Add/Delete on the draft: the plus over a segment a press splits, the minus over an anchor it removes.
+            self.auto_edit_at(cx).map(|edit| match edit {
+                AutoEdit::Insert { .. } => CursorBadge::Add,
+                AutoEdit::Delete { .. } => CursorBadge::Subtract,
+            })
+        };
         Cursor::Painted(PaintedCursor::tool(icon.icon(), Vec2::Y * ICON_BOX, badge))
     }
 
