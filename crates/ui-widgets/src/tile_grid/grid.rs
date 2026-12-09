@@ -247,8 +247,6 @@ impl GridSizes {
             cx.tokens.space.gap.inline,
             grid.items.row_height.of(cx),
         );
-        // Bare tiles sit with no gap between them: the room around each picture keeps them apart.
-        let bare_spacing = if card { spacing } else { ArrangeSpacing { gap: 0.0, ..spacing } };
         GridSizes {
             card: Self::card_side(cx),
             thumbs: [cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg],
@@ -261,9 +259,9 @@ impl GridSizes {
                 PictureLook { action_place: grid.action_place, edge: grid.picture_edge },
                 grid.name_lines,
             ),
-            // Ruled rows touch, so a fill across a cell meets the dividers above and below it.
-            spacing: if grid.ruled_rows() { bare_spacing } else { spacing },
-            bare_spacing,
+            spacing,
+            // Bare tiles sit with no gap between them: the room around each picture keeps them apart.
+            bare_spacing: if card { spacing } else { ArrangeSpacing { gap: 0.0, ..spacing } },
         }
     }
 
@@ -424,12 +422,15 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// of its titled head.
     #[prop]
     group_heads: GroupHeads,
-    /// A divider ends every row of tiles, as in a list: one between each two rows and one under the last, on the rows'
-    /// cell edges and across the content width, also in a grid of several columns. The rows touch, with no gap between
-    /// them, and the dividers paint over the tiles, so a fill across the cell (`PictureEdge::Fill`, or a band tile's)
-    /// runs from the divider above its row to the row's own, and has square corners. A `GroupHeads::Rule` head and the
-    /// tail rows draw no divider of their own, since the row above them already ends on one. Framed cards (`card`)
-    /// stand apart on their own surfaces and ignore this. The dividers are decoration: no node, no focus stop.
+    /// Bare tiles (`CaptionPlace::None`, not cards) end with a divider along the bottom edge of their cells, as the rows
+    /// of a list do: each row of tiles has one under it, and the first row has none above it. Bare rows touch, so a
+    /// fill across the cell (`PictureEdge::Fill`, or a band tile's) runs from the divider of the row above to its own,
+    /// with square corners. A tile paints its divider over its fill and under its focus ring; a band tile's selection
+    /// outline stands in for its divider while it shows. In a grid of several columns the dividers of a row's cells
+    /// join into one line under the tiles. A `GroupHeads::Rule` head takes no height and draws no line, so the last
+    /// row of a group ends on the divider that sets the groups apart; the tail rows draw no divider of their own under
+    /// a row of tiles. Grids of captioned tiles or cards ignore this. The dividers are decoration: no node, no focus
+    /// stop.
     #[prop(flag)]
     row_rules: bool,
     /// The layout of this pass, kept for the headers' parts and paint.
@@ -438,9 +439,6 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     placed: Vec<Placed>,
     /// The tail rows this pass shows, in the grid's layer space: the row's index and its rect.
     placed_tail: Vec<(usize, Rect)>,
-    /// Under `row_rules`, the rows of tiles this pass shows, in the grid's layer space: each row's band across the
-    /// content, whose bottom edge takes the row's divider.
-    placed_rows: Vec<Rect>,
     /// Under `row_rules`, a row of tiles ends right above the first tail row, so the tail draws no divider of its own.
     tail_under_row: bool,
     /// The insert gaps this pass shows, in the grid's layer space: the display position and the gap's rect.
@@ -576,7 +574,6 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             laid: RefCell::new(None),
             placed: Vec::new(),
             placed_tail: Vec::new(),
-            placed_rows: Vec::new(),
             tail_under_row: false,
             placed_gaps: Vec::new(),
             group_gaps: Vec::new(),
@@ -712,8 +709,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     fn laid_out(&self, source: &dyn ItemSource<K>, room: Vec2, item: Option<Vec2>, cx: &StyleCx<'_>) -> GridLayout {
         let width = room.x.max(1.0);
         let style = GridSizes::of(cx, self);
-        let ruled = self.group_heads == GroupHeads::Rule;
-        let mut spacing = style.spacing(self.caption).ruled(ruled);
+        let mut spacing = self.arrange_spacing(&style);
         let around = style.around.get(self.caption, self.detail_line);
         // A card never outgrows the grid: in a column narrower than a card the card takes the column.
         let mut side = self.picture_side(&style, item, around).min(width - 2.0 * spacing.inset - around.size().x).max(1.0);
@@ -721,7 +717,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         let tail_height = self.items.row_height.of(cx);
         let groups = self.shown_groups();
         let rule = if self.justified { ColumnRule::Zoom } else { self.column_rule };
-        let arranged = self.justified || !self.groups.is_empty() || !self.tail.is_empty() || rule != ColumnRule::Zoom || self.ruled_rows();
+        let arranged = self.justified || !self.groups.is_empty() || !self.tail.is_empty() || rule != ColumnRule::Zoom;
         let aspects = if arranged { aspects_of(source) } else { Vec::new() };
         let mut columns = None;
         let mut fitted = false;
@@ -759,12 +755,11 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
                     fitted = true;
                 } else {
                     // Fixed headers and tails can exceed the room; ordinary scrolling keeps them reachable.
-                    spacing = style.spacing(self.caption).ruled(ruled);
+                    spacing = self.arrange_spacing(&style);
                 }
             }
         }
-        // Ruled rows need the arrangement's rows to draw their dividers on.
-        if self.justified || !self.groups.is_empty() || !self.tail.is_empty() || columns.is_some() || self.ruled_rows() {
+        if self.justified || !self.groups.is_empty() || !self.tail.is_empty() || columns.is_some() {
             let tiling = if self.justified {
                 Tiling::justified(side)
             } else if let Some(columns) = columns {
@@ -842,9 +837,17 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         }
     }
 
-    /// A divider ends every row of tiles: `row_rules`, which framed cards ignore.
+    /// Every tile ends on a divider: `row_rules`, for bare tiles only.
     fn ruled_rows(&self) -> bool {
-        self.row_rules && !self.card
+        self.row_rules && !self.card && self.caption == CaptionPlace::None
+    }
+
+    /// The spacing of this grid's arrangement: a divider head under ruled rows takes no height, since the row above
+    /// it already ends on a divider.
+    fn arrange_spacing(&self, style: &GridSizes) -> ArrangeSpacing {
+        let ruled = self.group_heads == GroupHeads::Rule;
+        let spacing = style.spacing(self.caption).ruled(ruled);
+        if ruled && self.ruled_rows() { ArrangeSpacing { group_header: 0.0, ..spacing } } else { spacing }
     }
 
     /// Group headers open and close their group: only titled heads do.
@@ -936,7 +939,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
     fn parts(&mut self, area: Rect, cx: &mut PartsCx<'_, Self>) {
         self.placed.clear();
         self.placed_tail.clear();
-        self.placed_rows.clear();
         self.tail_under_row = false;
         self.placed_gaps.clear();
         self.group_gaps.clear();
@@ -1000,14 +1002,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             cx.part(section_part(&row.key), rect).sense(Sense::CLICK | Sense::TAKE_FOCUS).priority(priority).over().pointer_only(TAIL_KEYS);
         }
         if self.ruled_rows() {
-            let top = offset.y as f32;
-            let bands = self.laid.borrow().as_ref().map(|layout| layout.row_bands(top, top + view.height())).unwrap_or_default();
-            self.placed_rows.extend(
-                bands
-                    .into_iter()
-                    .map(|band| clear_of_bar(Self::group_rect(band.translate(shift), view, rtl)))
-                    .filter(|band| band.width() > 0.0 && band.intersects(clip)),
-            );
             let last_row_end = arrangement.rows.last().map(|row| row.top + row.height);
             self.tail_under_row = last_row_end.zip(arrangement.tails.first()).is_some_and(|(end, tail)| (tail.top() - end).abs() < 0.5);
         }
@@ -1172,10 +1166,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
         let lead = self.lead_slot(cx);
-        // Under the headers, so a pinned header covers the dividers of the rows scrolled under it.
-        for band in &self.placed_rows {
-            ui.draw().edge_rule(RuleKind::Divider, *band, RectSide::Bottom);
-        }
         for placed in &self.placed {
             let Some(group) = self.groups.get(placed.group) else { continue };
             if self.renaming_group == Some(placed.group) {

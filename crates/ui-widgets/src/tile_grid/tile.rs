@@ -17,12 +17,12 @@ use crate::contract::{
 };
 use crate::display::{Badge, Picture};
 use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ToggleState};
-use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, StrokePlace, StrokeWidth, TextRun, Wrap};
+use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, RectSide, StrokePlace, StrokeWidth, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{Label, Units};
 use crate::style::{
-    ComponentStyle, Corners, DataColor, Flags, FocusLook, IconLook, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle,
-    TextLook, UiTokens,
+    ComponentStyle, Corners, DataColor, Flags, FocusLook, IconLook, RuleKind, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook,
+    SurfaceStyle, TextLook, UiTokens,
 };
 use craft_behavior::{
     AccessAction, AccessData, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, PartRef, PressPhase, Proposal, Roving, Sense,
@@ -558,8 +558,8 @@ pub struct Tile<'a> {
     #[style_key]
     #[prop]
     picture_edge: PictureEdge,
-    /// The tile is in a row that dividers close (the grid's `row_rules`): its fill has square corners, so it meets the
-    /// dividers above and below it along its whole width.
+    /// The tile ends on a divider along the bottom edge of its cell (the grid's `row_rules`), and its fill has square
+    /// corners, so it meets that divider and the one above it along its whole width.
     #[style_key]
     #[prop]
     ruled_row: bool,
@@ -1456,6 +1456,13 @@ impl Component for Tile<'_> {
         let Some(placed) = self.placed.take() else { return };
         let style = cx.style;
         let picture = placed.picture;
+        // Painted after the surface's fill and before the pipeline's focus ring, so the fill meets the divider and the
+        // ring stays whole. A band tile's selection outline is drawn with the surface, under this paint; it stands in for
+        // the divider while it shows.
+        let outlined = self.action_place == TileActionPlace::Band && cx.resolved.selected == Some(true);
+        if self.ruled_row && !outlined {
+            ui.draw().edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
+        }
         if let Some(action) = self.summary_action.clone() {
             self.paint_summary_card(ui, cx, &placed, action.as_str());
             return;

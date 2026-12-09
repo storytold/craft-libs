@@ -601,21 +601,6 @@ impl GridLayout {
         }
     }
 
-    /// The band of every row that crosses `top..bottom` (from the layout's top): the row's height across the
-    /// content, from the start edge of its first card to as far from the layout's end edge, so a row of fewer tiles
-    /// spans as wide as a full one. None for a plain equal grid, which has no rows of its own.
-    pub(super) fn row_bands(&self, top: f32, bottom: f32) -> Vec<Rect> {
-        let Kind::Arranged { arrangement, width, around, .. } = &self.kind else { return Vec::new() };
-        arrangement.rows[arrangement.rows_between(top, bottom)]
-            .iter()
-            .filter_map(|row| {
-                let first = arrangement.tiles.get(row.tiles.start).filter(|picture| **picture != Rect::NOTHING)?;
-                let start = first.left() - around.start;
-                Some(Rect::from_min_max(pos2(start, row.top), pos2((width - start).max(start), row.top + row.height)))
-            })
-            .collect()
-    }
-
     /// How many tiles the layout places, not counting group headers and tail rows.
     pub(super) fn tiles(&self) -> usize {
         match &self.kind {
