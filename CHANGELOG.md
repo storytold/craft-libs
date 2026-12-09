@@ -13,8 +13,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   refuses a mapping value under 2, a value with type 0 (whose `BlockAddID` is 1, under the value's range) or a
   name that isn't printable ASCII, which RFC 9559 doesn't allow.
 - `BlockAdditionMapping::dolby_vision` (with the `isobmff` feature) is the mapping for an
-  `isobmff::DolbyVisionConfig`: its box type as a big-endian integer and its record. A Matroska file written from a
-  Dolby Vision source keeps the configuration, and `Track::dolby_vision` reads it back (storytold/craft-libs#7155).
+  `isobmff::DolbyVisionConfig`: its box type as a big-endian integer and its record. A Matroska file keeps a Dolby
+  Vision source's configuration when the writer adds this mapping to the track's `block_addition_mappings`, which
+  `TrackSpec::new` leaves empty, and `Track::dolby_vision` reads back its summary (storytold/craft-libs#7155).
 - **Breaking:** a `matroska::TrackSpec` written as a struct literal adds `block_addition_mappings: Vec::new()`. No
   app builds one: the main branches of craft-launcher, designcraft, effectcraft, figcraft, filmcraft, lightcraft,
   pdfcraft, photocraft and vectorcraft use `TrackSpec::new`.
