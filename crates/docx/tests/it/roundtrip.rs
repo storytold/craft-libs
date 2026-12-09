@@ -2691,6 +2691,31 @@ fn a_source_translator_round_trips() {
     let got = &back.sources[0];
     assert_eq!(got.translator, d.sources[0].translator);
     assert_eq!((got.author.as_str(), got.editor.as_str()), (d.sources[0].author.as_str(), d.sources[0].editor.as_str()));
+
+    // `b:Author` containers and the roles in them may repeat (ECMA-376 `CT_SourceType`,
+    // `CT_AuthorType`): translators and editors from every one are read and saved.
+    let xml = br#"<b:Sources xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography">
+  <b:Source><b:Tag>Tra22</b:Tag><b:SourceType>Book</b:SourceType>
+    <b:Author>
+      <b:Author><b:NameList><b:Person><b:Last>Ortega</b:Last><b:First>Lucia</b:First></b:Person></b:NameList></b:Author>
+      <b:Translator><b:NameList><b:Person><b:Last>Park</b:Last><b:First>Jamie</b:First></b:Person></b:NameList></b:Translator>
+      <b:Translator><b:NameList><b:Person><b:Last>Moreau</b:Last><b:First>Anne</b:First></b:Person></b:NameList></b:Translator>
+    </b:Author>
+    <b:Author>
+      <b:Editor><b:NameList><b:Person><b:Last>Brandt</b:Last><b:First>Nils</b:First></b:Person></b:NameList></b:Editor>
+      <b:Translator><b:NameList><b:Person><b:Last>Sato</b:Last><b:First>Ren</b:First></b:Person></b:NameList></b:Translator>
+    </b:Author>
+    <b:Title>Rivers in Winter</b:Title></b:Source>
+</b:Sources>"#;
+    let mut d = Document::new();
+    d.sources = craft_docx::read_sources(xml).expect("read sources").sources;
+    let back = craft_docx::read(&craft_docx::write(&d).expect("write")).expect("read");
+    let got = &back.sources[0];
+    for name in ["Park, Jamie", "Moreau, Anne", "Sato, Ren"] {
+        assert!(got.translator.contains(name), "{name} kept as translator: {:?}", got.translator);
+    }
+    assert!(got.editor.contains("Brandt, Nils"), "an editor in a later container is kept: {:?}", got.editor);
+    assert!(!got.translator.contains("Ortega") && got.author.contains("Ortega, Lucia"), "{got:?}");
 }
 
 fn assert_bibliography_parts(bytes: &[u8]) {
