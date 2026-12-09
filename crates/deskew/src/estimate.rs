@@ -1,14 +1,14 @@
 //! The two estimators: ink projection, and the edge vote for pages it cannot judge.
 
-use crate::grid::{Grid, INK};
+use crate::grid::{EDGE_STEP, Grid, INK};
 use crate::search::{MAX_POINTS, Point, search};
 
 /// The fewest ink points a projection needs. Below it the page is blank or nearly so.
 const MIN_INK_POINTS: usize = 64;
 
-/// A Sobel response (|gx| + |gy| on 0–255 levels) below this is noise, not an edge: a quarter
-/// of the response to a sharp step from paper to full ink, 4 × 255.
-const MIN_EDGE: f64 = 255.0;
+/// A Sobel response (|gx| + |gy| on 0–255 levels) below this is noise, not an edge. A straight
+/// edge's response is four times its step.
+const MIN_EDGE: f64 = 4.0 * EDGE_STEP as f64;
 
 /// Project the grid's ink pixels. `None` when the ink is too little or too much to be lines:
 /// less than two lines' worth along the grid's longer side is a lone rule or stray marks, whose

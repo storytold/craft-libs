@@ -19,7 +19,7 @@ match straighten(&image, &Options::default()) {
 
 - `estimate_skew` measures within ±15° to 0.05°, with a confidence from 0 to 1. It projects
   ink pixels at each angle and keeps the most sharply peaked profile; text lines, rules and
-  title blocks all work, with no OCR. A dark frame touching the edge (a scanner border) is
+  title blocks all work, with no OCR. A dark frame along the edge (a scanner border) is
   ignored. A page too sparse or too dark to project falls back to a vote by its edges.
 - `rotate` turns the content about the centre into an image of the same size and layout.
   Uncovered corners take the most common border colour. 8- and 16-bit images are resampled

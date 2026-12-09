@@ -252,6 +252,71 @@ fn hostile_layouts_are_errors_and_odd_shapes_do_not_panic() {
     }
 }
 
+/// Rules 1 px thick fall between the points of a 150 dpi page's grid at one of two phases. They
+/// must be measured at both.
+#[test]
+fn thin_rules_survive_the_grid_at_every_phase() {
+    let size = (1240, 1754);
+    let grey = Layout::grey8(size.0, size.1);
+    let inverted = Layout::new(size.0, size.1, 1, 8, Paper::Zero);
+    let cases: [(&str, Layout, u32, u32); 3] = [("grey", grey, 0, 255), ("inverted", inverted, 255, 0), ("indexed", grey.as_indexed(), 7, 2)];
+    for (name, layout, ink, paper) in cases {
+        for phase in 0..2 {
+            let rules = |x: u32, y: u32| (100..1140).contains(&x) && y >= 100 && y % 150 == phase;
+            let samples = pack(layout, rules, &[ink], &[paper]);
+            let got = measure(layout, &samples);
+            assert!(got.is_some_and(|got| got.abs() < 0.1), "{name}, phase {phase}: {got:?}");
+        }
+    }
+}
+
+/// Rules running off both sides of the page are its content, not a scanner's frame.
+#[test]
+fn rules_running_off_the_page_are_measured() {
+    let (sin, cos) = f64::to_radians(3.0).sin_cos();
+    let rules = |x: u32, y: u32| {
+        let across = (f64::from(x) - 500.0) * sin + (f64::from(y) - 650.0) * cos;
+        across.abs() < 450.0 && (across + 500.0).rem_euclid(100.0) < 2.0
+    };
+    let samples = pack(Layout::grey8(W, H), rules, &[0], &[255]);
+    let got = measure(Layout::grey8(W, H), &samples);
+    assert!(got.is_some_and(|got| (got - 3.0).abs() < 0.1), "measured {got:?}");
+}
+
+/// A grey border is too light for ink, but its edges are strong enough to vote.
+#[test]
+fn a_mid_grey_border_does_not_vote() {
+    let rule = |x: u32, y: u32| {
+        let (u, v) = (f64::from(x) - 500.0, f64::from(y) - 650.0);
+        let (sin, cos) = 4f64.to_radians().sin_cos();
+        (u * cos - v * sin).abs() < 200.0 && (u * sin + v * cos).abs() < 1.0
+    };
+    let frame = |x: u32, y: u32| x < 70 || y < 70 || x >= W - 70 || y >= H - 70;
+    for (paper, ink, blank) in [(Paper::Max, 0, 255), (Paper::Max, 0, 230), (Paper::Zero, 255, 0)] {
+        let layout = Layout::new(W, H, 1, 8, paper);
+        for grey in [100, 128, 150] {
+            let mut samples = pack(layout, rule, &[ink], &[blank]);
+            for (i, sample) in samples.iter_mut().enumerate() {
+                if frame(i as u32 % W, i as u32 / W) {
+                    *sample = grey;
+                }
+            }
+            let got = measure(layout, &samples);
+            assert!(got.is_some_and(|got| (got - 4.0).abs() < 0.2), "{paper:?}, paper {blank}, border {grey}: {got:?}");
+        }
+    }
+}
+
+/// Paper dark enough to pass for a pale border is still paper: what is printed on it counts.
+#[test]
+fn a_page_on_tinted_paper_is_measured() {
+    for tint in [200, 170, 140] {
+        let samples = pack(Layout::grey8(W, H), |x, y| text_ink(x, y, 3.0), &[0], &[tint]);
+        let got = measure(Layout::grey8(W, H), &samples);
+        assert!(got.is_some_and(|got| (got - 3.0).abs() < 0.1), "tint {tint}: {got:?}");
+    }
+}
+
 /// Scattered dots, sparse or dense, have no lines: whatever they measure, it is not acted on.
 #[test]
 fn noise_is_never_straightened() {

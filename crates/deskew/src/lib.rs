@@ -7,7 +7,7 @@
 //! **Measuring** ([`estimate_skew`]) projects ink pixels perpendicular to each candidate
 //! angle within ±[`MAX_SKEW_DEGREES`] and keeps the angle whose profile is most sharply
 //! peaked: lines of text, table rules and title blocks all make that peak, with no OCR and no
-//! language. A dark frame touching the image edge is ignored. A page too sparse or too dark to
+//! language. A dark frame along the image edge is ignored. A page too sparse or too dark to
 //! project falls back to a vote by its edges. Both report a confidence; the caller picks the
 //! floor.
 //!
@@ -27,6 +27,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod estimate;
+mod frame;
 mod grid;
 mod image;
 mod rotate;
