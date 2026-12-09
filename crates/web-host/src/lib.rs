@@ -54,6 +54,8 @@
 //! `files` (wasm32 only) is the `craft_host::Files` service of a web build, whose Save and Save As go to
 //! the page through that bridge when one hosts the app, and whose copies (Save a Copy, Export) and other non-Save intents go
 //! to it only when the host advertised `export` in its `host` message, and download otherwise.
+//! In page mode the advertisement belongs to the canvas that heard it: a newly mounted canvas needs its own `host`
+//! reply with `export: true`, so a page host that announced `export` only once must now answer `ready` on every canvas.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -398,7 +400,8 @@ mod tests {
         assert_eq!(SaveKind::from_save_as(false), SaveKind::Save);
     }
 
-    /// Guards the boolean `page_saves` path of [`SaveKind::deliverable`], which the wasm tests do not reach.
+    /// The one native check of the copy/export truth table: it runs in every `cargo test`, while the wasm tests run
+    /// only in CI.
     #[test]
     fn a_copy_goes_to_the_page_only_when_the_host_exports() {
         for exports in [false, true] {

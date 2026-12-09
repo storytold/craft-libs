@@ -31,7 +31,7 @@ The crate has three parts:
 | Save As | `true` | `false` | stores a new file; the document is that file from now on, so its next Save writes there |
 | Save a Copy, Export | `false` | `true` | stores a separate file; the document keeps its own, so its next Save writes the original |
 
-`SaveKind` (`Save`, `SaveAs`, `Export`) sets the pair. Before receiving exports, the host replies to `ready` with `export: true` on its `<app>:host` message. It must do so again after each reload. `Host::post_save_kind` refuses an export until this reply arrives. `Host::post_save(.., save_as)` still posts `Save` or `SaveAs` to older hosts.
+`SaveKind` (`Save`, `SaveAs`, `Export`) sets the pair. Before receiving exports, the host replies to `ready` with `export: true` on its `<app>:host` message. It must do so again after each reload, and in page mode from each newly mounted canvas: export support belongs to the canvas that heard the reply, so a page host that announced `export` only once, on its first canvas, is not credited on a canvas mounted later (a behaviour change; such hosts must answer `ready` with `host` on every canvas). `Host::post_save_kind` refuses an export until this reply arrives. `Host::post_save(.., save_as)` still posts `Save` or `SaveAs` to older hosts.
 
 In an app's file service, install `craft_web_host::files::page_save_for` with `BrowserFiles::page_saves_for` to send a `WriteIntent::Copy` to an export-capable host. The browser downloads the copy when the host does not advertise export support or when the app uses the older boolean `page_saves` hook.
 

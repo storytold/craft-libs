@@ -250,7 +250,7 @@ thread_local! {
     /// ([`crate::files::BrowserFiles`]).
     static CONNECTED: RefCell<Option<Host>> = const { RefCell::new(None) };
     /// The export flag of every host this page connected to, by app id and target, so a reconnect to an earlier host
-    /// finds the flag its messages still update. Bounded by [`MAX_HOSTS`]. An entry holds its canvas or windows, and
+    /// finds the flag its messages still update. Entries only the registry holds are pruned on each connect; [`HARD_MAX_HOSTS`] bounds the rest. An entry holds its canvas or windows, and
     /// is dropped by the cap (least recently used first) and by `forget_connection` in the tests.
     static EXPORT_FLAGS: RefCell<Vec<KnownHost>> = const { RefCell::new(Vec::new()) };
 }
@@ -258,22 +258,27 @@ thread_local! {
 /// A host this page connected to: app id, target, and its export flag.
 type KnownHost = (&'static str, Transport, Rc<Cell<bool>>);
 
-/// The most hosts whose export flag is remembered; the least recently used is forgotten past it.
-const MAX_HOSTS: usize = 16;
+/// A safety net on the registry: past it the least recently used entry goes even when something still holds its flag.
+const HARD_MAX_HOSTS: usize = 256;
 
 /// The export flag for a connection to `app` at `transport`: the one a connection to the same host already has, or a
 /// new one (no export support until the host advertises it).
 fn export_flag(app: &'static str, transport: &Transport) -> Rc<Cell<bool>> {
     EXPORT_FLAGS.with(|flags| {
         let mut flags = flags.borrow_mut();
+        // An entry only the registry holds has no connection and no listener to update it, so a fresh flag loses
+        // nothing; dropping it also lets a detached canvas go. An entry still held (by a connection, or a listener
+        // that lives as long as the page) is never evicted by the soft rule, or a reconnect to its host would get a
+        // flag its listener never updates.
+        flags.retain(|(.., flag)| Rc::strong_count(flag) > 1);
         if let Some(at) = flags.iter().position(|(known, target, _)| *known == app && target.same_target(transport)) {
-            // Most recently used goes last, so the cap evicts the entry unused the longest.
+            // Most recently used goes last, so the hard cap evicts the entry unused the longest.
             let entry = flags.remove(at);
             let flag = entry.2.clone();
             flags.push(entry);
             return flag;
         }
-        if flags.len() >= MAX_HOSTS {
+        if flags.len() >= HARD_MAX_HOSTS {
             flags.remove(0);
         }
         let flag = Rc::new(Cell::new(false));
@@ -810,6 +815,27 @@ mod tests {
         announce_export(&new, "remount-test", true);
         assert!(remounted.supports_export(), "its own host answered with export");
         assert!(first.supports_export());
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn a_live_canvas_is_not_evicted_by_later_connections() {
+        forget_connection();
+        let c1 = page_canvas();
+        let first = Host::connect("evict-test", &c1).unwrap();
+        first.listen(|_| {});
+        announce_export(&c1, "evict-test", true);
+        // More live (listening) hosts than the old cap of 16.
+        let others: Vec<Host> = (0..20)
+            .map(|_| {
+                let host = Host::connect("evict-test", &page_canvas()).unwrap();
+                host.listen(|_| {});
+                host
+            })
+            .collect();
+        assert!(others.iter().all(|host| !host.supports_export()));
+        let again = Host::connect("evict-test", &c1).unwrap();
+        assert!(again.supports_export(), "the live canvas's listener still updates the flag a reconnect finds");
         forget_connection();
     }
 
