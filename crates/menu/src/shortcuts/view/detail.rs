@@ -43,7 +43,7 @@ pub(super) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, now: f64, env: &mut Env<'_
 }
 
 fn scope_name(env: &Env<'_>, scope: &Scope) -> String {
-    if scope.is_app() { env.text.words().application.as_str().to_owned() } else { env.text.segment(scope.as_str()).into_owned() }
+    env.text.scope_name(env.keymap.scopes(), scope)
 }
 
 /// A binding as text, with its scope when that is not the command's home scope.

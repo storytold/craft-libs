@@ -12,14 +12,72 @@ use crate::menu::{Menu, MenuItem};
 use crate::primitives::{AppIcons, HAlign, IconMark, IconSpec, register_app_icons};
 use crate::runtime::commands::{CommandState, CommandStates, EditCommands};
 use crate::runtime::env::{Message, with_env};
-use crate::style::{DataColor, SurfaceKind};
+use crate::style::{DataColor, SurfaceKind, TextInk};
 use crate::testing::pictures::sample_picture;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use craft_behavior::{ColumnWidth, IconId, Mixed, Proposal};
+use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{ControlSize, Variant};
 use egui::{Color32, Key, Modifiers, Ui};
 
 const SIZES: [(&str, ControlSize); 2] = [("Sm", ControlSize::Sm), ("Md", ControlSize::Md)];
+
+/// Accent ink on a ghost face, with and without an icon.
+#[story(Button<'static>, covers = [], drive = Drive::Never)]
+fn button_ghost_accent(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .show(ui, |ui, _| {
+            for enabled in [true, false] {
+                for icon in [false, true] {
+                    let mut button = Button::new("Hear this voice")
+                        .variant(Variant::look(Emphasis::Ghost, Tone::Accent))
+                        .enabled(enabled)
+                        .id_salt((enabled, icon));
+                    if icon {
+                        button = button.icon(IconId::new("play"));
+                    }
+                    button.show(ui);
+                }
+            }
+        })
+        .into()
+}
+
+/// Effect slots, as closed dropdowns (`ButtonFrame::Dropdown`) with the menu arrow: an item in use, a set-aside one in
+/// the muted text ink (a bypassed effect: still on and usable) and a disabled one, so the muted ink reads between the
+/// two.
+#[story(Button<'static>, covers = [], drive = Drive::Never, title = "Muted ink")]
+fn button_muted_ink(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .show(ui, |ui, _| {
+            for (label, ink, enabled) in [("Reverb", TextInk::Normal, true), ("Delay", TextInk::Muted, true), ("Chorus", TextInk::Normal, false)] {
+                Button::new(label)
+                    .frame(super::ButtonFrame::Dropdown)
+                    .size(ControlSize::Sm)
+                    .align(HAlign::Start)
+                    .trailing_icon(IconId::new("chevron_down"))
+                    .ink(ink)
+                    .enabled(enabled)
+                    .id_salt(label)
+                    .show(ui);
+            }
+        })
+        .into()
+}
+
+/// Drag-only source controls, including an unavailable source.
+#[story(IconButton<'static>, covers = [], drive = Drive::Never)]
+fn icon_button_drag_source(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    for (icon, label, enabled) in [("film", "Drag video", true), ("audio", "Drag audio", true), ("copy", "Drag both", false)] {
+        IconButton::new(IconId::new(icon))
+            .label(label)
+            .tooltip(label)
+            .enabled(enabled)
+            .drag_source(label, crate::contract::DragPreview::None)
+            .show(ui);
+    }
+    StoryOutput::default()
+}
 
 /// Every variant at each size (rows, each under its name) at rest, disabled and loading (columns). Where the full grid
 /// is wider than the room, the loading column is left out.
@@ -433,6 +491,96 @@ fn toggle_button_double_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
     StoryOutput::from(shown).readout(words)
 }
 
+/// Icon-only toggles in the glyph-only on looks, off and on: [`ActiveLook::Ink`] (the glyph in the accent while on, a
+/// keyframe stopwatch) and [`ActiveLook::Bare`] (no change but the on icon, an effect's on/off switch).
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Glyph-only on looks")]
+fn toggle_button_glyph_looks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = Row::new().show(ui, |ui, _| {
+        for (look, name) in [(super::ActiveLook::Ink, "ink"), (super::ActiveLook::Bare, "bare")] {
+            crate::runtime::env::with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| {
+                    let keys: [(&'static str, bool); 2] =
+                        if name == "ink" { [("ink.off", false), ("ink.on", true)] } else { [("bare.off", false), ("bare.on", true)] };
+                    for (key, on) in keys {
+                        ToggleButton::new(key, data.bind(key, on)).icon(IconId::new("eye")).icon_only().id_salt(key).show(ui);
+                    }
+                },
+            );
+        }
+    });
+    shown.into()
+}
+
+/// Labelled toggles that ask for their own on look, off and on: [`ActiveLook::Solid`](super::ActiveLook::Solid), a
+/// track's name on its targeting switch, a solid accent tile while on.
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Own on look")]
+fn toggle_button_own_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = Row::new().show(ui, |ui, _| {
+        for (key, on) in [("V1", false), ("A1", true)] {
+            ToggleButton::new(key, data.bind(key, on))
+                .variant(Variant::GHOST)
+                .active_look(super::ActiveLook::Solid)
+                .size(ControlSize::Sm)
+                .id_salt(key)
+                .show(ui);
+        }
+    });
+    shown.into()
+}
+
+/// An app whose labelled toggles have their own on look ([`TextToggleLook`](super::TextToggleLook)): its icon toggles
+/// show on in the scope's [`ActiveLook::Pressed`](super::ActiveLook::Pressed) fill, its labelled ones as a solid accent
+/// tile, side by side in one panel.
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Labelled toggles' own look")]
+fn toggle_button_text_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::ActiveLook::Pressed);
+            overrides.values.set(super::TextToggleLook::new(super::ActiveLook::Solid));
+        },
+        |ui| {
+            Row::new().show(ui, |ui, _| {
+                for (key, on) in [("bold", true), ("italic", false)] {
+                    ToggleButton::new(key, data.bind(key, on))
+                        .icon(IconId::new(if on { "text_bold" } else { "text_italic" }))
+                        .icon_only()
+                        .id_salt(key)
+                        .show(ui);
+                }
+                for (key, on) in [("L", true), ("R", false)] {
+                    ToggleButton::new(key, data.bind(key, on)).size(ControlSize::Sm).id_salt(key).show(ui);
+                }
+            })
+        },
+    );
+    shown.into()
+}
+
+/// An app whose labelled toggles are flat while off ([`TextToggleLook::flat`](super::TextToggleLook::flat)): an off
+/// toggle is its label alone until the pointer is over it, an on one the solid accent tile (FilmCraft's effect editors).
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Labelled toggles flat while off")]
+fn toggle_button_text_look_flat(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::TextToggleLook::new(super::ActiveLook::Solid).flat());
+        },
+        |ui| {
+            Row::new().show(ui, |ui, _| {
+                for (key, on) in [("Solo", true), ("Bypass", false), ("Limiter", false)] {
+                    ToggleButton::new(key, data.bind(key, on)).id_salt(key).show(ui);
+                }
+            })
+        },
+    );
+    shown.into()
+}
+
 #[story(ToggleButton<'static>, covers = [Default])]
 fn toggle_button(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let size = *data.choice("size", ControlSize::Md, &SIZES);
@@ -452,6 +600,31 @@ fn toggle_button_stacked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             .id_salt("rulers")
             .show(ui);
     });
+    shown.into()
+}
+
+/// Dropdown buttons in a rack of dense rows, as a mixer strip's effect slots: a caption line high, an empty slot's
+/// box as tall as a named one.
+#[story(Button<'static>, covers = [], drive = Drive::Never, title = "In a rack")]
+fn button_in_rack(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
+    let shown = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::ControlPlace::Rack);
+        },
+        |ui| {
+            Stack::new().gap(crate::contract::Gap::Tight).show(ui, |ui, _| {
+                for (at, name) in ["Reverb", "Compressor", ""].into_iter().enumerate() {
+                    Button::new(name.to_owned())
+                        .frame(super::ButtonFrame::Dropdown)
+                        .sizing(Sizing::FillWidth)
+                        .trailing_icon(IconId::new("chevron_down"))
+                        .id_salt(at)
+                        .show(ui);
+                }
+            })
+        },
+    );
     shown.into()
 }
 
@@ -482,6 +655,39 @@ fn toggle_button_stacked_in_ribbon(ui: &mut Ui, data: &mut StoryData) -> StoryOu
                     .icon(IconId::new("eye"))
                     .arrangement(Arrangement::Stacked)
                     .id_salt("select")
+                    .show(ui);
+            })
+        },
+    );
+    shown.into()
+}
+
+/// A strip's Mute, Solo and Record under the status look (`SwitchTones::Status`): small filled tiles, Mute and Record on
+/// in their own tones, Solo off; a transport's icon-only Record lit in its tone; and a labelled Record pill that lights
+/// only its dot (`ActiveLook::Ink`).
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Status tones")]
+fn toggle_button_status_tones(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::SwitchTones::Status);
+        },
+        |ui| {
+            Row::new().show(ui, |ui, _| {
+                ToggleButton::new("M", data.bind("mute", true)).meaning(super::SwitchMeaning::Mute).id_salt("mute").show(ui);
+                ToggleButton::new("S", data.bind("solo", false)).meaning(super::SwitchMeaning::Solo).id_salt("solo").show(ui);
+                ToggleButton::new("R", data.bind("arm", true)).meaning(super::SwitchMeaning::Record).id_salt("arm").show(ui);
+                ToggleButton::new("Record", data.bind("record", true))
+                    .icon(IconId::new("circle_filled"))
+                    .icon_only()
+                    .meaning(super::SwitchMeaning::Record)
+                    .id_salt("record")
+                    .show(ui);
+                ToggleButton::new("Record", data.bind("pill", true))
+                    .icon(IconId::new("circle_filled"))
+                    .meaning(super::SwitchMeaning::Record)
+                    .active_look(super::ActiveLook::Ink)
+                    .id_salt("pill")
                     .show(ui);
             })
         },
