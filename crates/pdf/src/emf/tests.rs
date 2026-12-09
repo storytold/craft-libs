@@ -230,19 +230,22 @@ fn a_pattern_painted_stencil_past_the_pixel_budget_is_the_limit() {
     assert!(matches!(result, Err(Error::NeedsRaster(_))), "{result:?}");
 }
 
+/// A one-row grey image XObject `width` samples wide, with `entries` in its dictionary.
+fn grey_image(width: u32, hex: &str, entries: &str) -> String {
+    format!(
+        "<< /Type /XObject /Subtype /Image /Width {width} /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 {entries} /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}\nendstream",
+        hex.len()
+    )
+}
+
 /// A 1 x 1 grey image XObject (object 5) with `smask` in its dictionary.
 fn masked_image(smask: &str) -> String {
-    format!(
-        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 {smask} /Filter /ASCIIHexDecode /Length 3 >>\nstream\n00>\nendstream"
-    )
+    grey_image(1, "00>", smask)
 }
 
 /// A one-row grey soft mask `width` samples wide.
 fn mask(width: u32, hex: &str) -> String {
-    format!(
-        "<< /Type /XObject /Subtype /Image /Width {width} /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}\nendstream",
-        hex.len()
-    )
+    grey_image(width, hex, "")
 }
 
 #[test]
@@ -251,6 +254,45 @@ fn a_soft_mask_finer_than_its_image_is_handed_back() {
     let finer = drawn_with(content, resources, &[masked_image("/SMask 6 0 R"), mask(2, "00ff>")], Limits::default());
     assert!(matches!(finer, Err(Error::NeedsRaster(_))), "{finer:?}");
     assert!(drawn_with(content, resources, &[masked_image("/SMask 6 0 R"), mask(1, "ff>")], Limits::default()).is_ok());
+}
+
+#[test]
+fn a_coarser_mask_is_kept_only_when_its_samples_cover_whole_image_pixels() {
+    let (resources, content) = ("<< /XObject << /I 5 0 R >> >>", "q 50 0 0 50 10 10 cm /I Do Q");
+    let page = |image: String, mask: String| drawn_with(content, resources, &[image, mask], Limits::default());
+    let (three, four) = (grey_image(3, "000000>", "/SMask 6 0 R"), grey_image(4, "00000000>", "/SMask 6 0 R"));
+    let uneven = page(three, mask(2, "00ff>"));
+    assert!(matches!(uneven, Err(Error::NeedsRaster(_))), "{uneven:?}");
+    assert!(page(four.clone(), mask(2, "00ff>")).is_ok());
+    let smooth = page(four, grey_image(2, "00ff>", "/Interpolate true"));
+    assert!(matches!(smooth, Err(Error::NeedsRaster(_))), "{smooth:?}");
+}
+
+#[test]
+fn a_page_or_pen_past_the_metafiles_range_is_handed_back() {
+    let page = |unit: u32| {
+        let bytes = page_pdf(&format!("/MediaBox [0 0 200 100] /UserUnit {unit}"), "0 g 0 0 10 10 re f");
+        drawn_as(&bytes, &InterpreterSettings::default())
+    };
+    let vast = page(75_000);
+    assert!(matches!(vast, Err(Error::NeedsRaster(_))), "{vast:?}");
+    assert!(page(50_000).is_ok());
+
+    let wide = drawn("200000000 w 10 10 m 150 10 l S");
+    assert!(matches!(wide, Err(Error::NeedsRaster(_))), "{wide:?}");
+    assert!(drawn("10000000 w 10 10 m 150 10 l S").is_ok());
+}
+
+#[test]
+fn a_clip_to_a_path_without_lines_hides_what_follows() {
+    for clip in ["20 20 m h W n", "20 20 m W n"] {
+        let items = picture(&pdf(&format!("{clip} 0 g 0 0 200 100 re f"), "<< >>")).items;
+        for item in &items {
+            let craft_metafile::Item::Path { clips, .. } = item else { panic!("{item:?}") };
+            let off_page = |c: &Arc<craft_metafile::ClipPath>| seg_bounds(&c.segs)[2] < 0.0;
+            assert!(clips.iter().any(off_page), "{clip}: {item:?}");
+        }
+    }
 }
 
 #[test]
@@ -337,6 +379,27 @@ fn a_text_clip_is_the_glyphs_outline_in_page_space() {
             assert!((10.0..30.0).contains(x) && (60.0..81.0).contains(y), "{seg:?}");
         }
     }
+    // Down the middle the H is only its crossbar: open above and below it.
+    let path = outline(&clips[1].segs);
+    let area = path.bounding_box();
+    let inside = |down: f64| path.contains(kurbo::Point::new(area.center().x, area.y0 + area.height() * down));
+    assert!((30..70).any(|percent| inside(f64::from(percent) / 100.0)));
+    assert!(!inside(0.15) && !inside(0.85));
+}
+
+/// `segs` as one path.
+fn outline(segs: &[craft_metafile::Seg]) -> BezPath {
+    let point = |x: &f32, y: &f32| (f64::from(*x), f64::from(*y));
+    let mut path = BezPath::new();
+    for seg in segs {
+        match seg {
+            craft_metafile::Seg::Move(x, y) => path.move_to(point(x, y)),
+            craft_metafile::Seg::Line(x, y) => path.line_to(point(x, y)),
+            craft_metafile::Seg::Cubic(a, b, c, d, e, f) => path.curve_to(point(a, b), point(c, d), point(e, f)),
+            craft_metafile::Seg::Close => path.close_path(),
+        }
+    }
+    path
 }
 
 fn drawn_as(bytes: &[u8], settings: &InterpreterSettings) -> Result<PageEmf, Error> {

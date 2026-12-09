@@ -15,9 +15,12 @@ use hayro_interpret::{
     BlendMode, ClipPath, Device, FillRule, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, LumaData, Paint, PathDrawMode, SoftMask,
     StrokeProps, TransformExt,
 };
-use kurbo::{Affine, BezPath, Rect, Shape};
+use kurbo::{Affine, BezPath, PathEl, Rect, Shape};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The longest page side and widest pen, in points, that the EMF writer's 32-bit fields hold.
+const MAX_POINTS: f64 = 12_000_000.0;
 
 /// Bounds on one page's picture.
 #[derive(Debug, Clone, Copy)]
@@ -114,6 +117,9 @@ impl Pictures {
         if !(size.0.is_finite() && size.1.is_finite() && size.0 > 0.0 && size.1 > 0.0) {
             return Err(Error::EmptyPage);
         }
+        if size.0.max(size.1) > MAX_POINTS {
+            return Err(Error::NeedsRaster("a page larger than a metafile can describe"));
+        }
         if cancelled() {
             return Err(Error::Cancelled);
         }
@@ -156,6 +162,9 @@ impl Pictures {
             return Err(Error::NeedsRaster(reason));
         }
         let emf = craft_metafile::write::emf(&device.ops, area, app, title).ok_or(Error::EmptyPage)?;
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
         Ok(PageEmf { bytes: emf, size })
     }
 }
@@ -240,7 +249,11 @@ impl Emitter {
                 if dash.as_ref().is_some_and(|d| d.pattern.iter().any(|v| *v > 0.0) && !d.emf_pen_draws()) {
                     return self.refuse("a dash pattern a pen cannot draw");
                 }
-                self.push(Op::Stroke { path: transform * path.clone(), pen: pen(rgb, props, f64::from(props.line_width) * scale, dash) });
+                let width = f64::from(props.line_width) * scale;
+                if width > MAX_POINTS {
+                    return self.refuse("a stroke wider than a pen can be");
+                }
+                self.push(Op::Stroke { path: transform * path.clone(), pen: pen(rgb, props, width, dash) });
             }
             // A pen is round in the picture's space; under a squashed or skewed transform the
             // stroke's outline is filled instead. Dashing that outline has no bound on the number of
@@ -261,7 +274,7 @@ impl Emitter {
         let left = self.limits.max_image_pixels.saturating_sub(self.pixels);
         let fits = |width: u32, height: u32| u64::from(width) * u64::from(height) <= left;
         let mut over = false;
-        let mut mask_finer = false;
+        let mut mask_off_grid = false;
         let mut decoded: Option<(Bitmap, (f32, f32))> = None;
         match image {
             Image::Raster(raster) => raster.with_rgba(
@@ -269,9 +282,8 @@ impl Emitter {
                     let (width, height, factors) = (data.width(), data.height(), data.scale_factors());
                     if !fits(width, height) {
                         over = true;
-                    } else if alpha.as_ref().is_some_and(|a| a.width > width || a.height > height) {
-                        // Sampling a finer mask down to the image's pixels would lose its detail.
-                        mask_finer = true;
+                    } else if alpha.as_ref().is_some_and(|a| !mask_fits_grid(a, width, height)) {
+                        mask_off_grid = true;
                     } else {
                         decoded = rgba(&data, alpha.as_ref()).map(|rgba| (Bitmap { width, height, rgba }, factors));
                     }
@@ -308,8 +320,8 @@ impl Emitter {
             self.exceeded = true;
             return;
         }
-        if mask_finer {
-            return self.refuse("a soft mask finer than its image");
+        if mask_off_grid {
+            return self.refuse("a mask whose samples do not line up with its image's pixels");
         }
         let Some((bitmap, (sx, sy))) = decoded else {
             return self.refuse("an image that could not be decoded");
@@ -324,6 +336,20 @@ impl Emitter {
 fn stencil_rgba(luma: &LumaData, [r, g, b]: [u8; 3]) -> Option<Vec<u8>> {
     let count = (luma.width as usize).checked_mul(luma.height as usize)?;
     Some(luma.data.get(..count)?.iter().flat_map(|&a| [r, g, b, a]).collect())
+}
+
+/// Whether giving each image pixel the mask sample over it draws the mask as it is: every sample
+/// covers whole pixels, and is not to be blended with its neighbours.
+fn mask_fits_grid(mask: &LumaData, width: u32, height: u32) -> bool {
+    let same = mask.width == width && mask.height == height;
+    same || (!mask.interpolate && width.is_multiple_of(mask.width) && height.is_multiple_of(mask.height))
+}
+
+/// The path clipped to for `clip`. The writer sets no clip for a path without a line or curve,
+/// which should hide everything: that one becomes a square off the page.
+fn clip_outline(clip: &BezPath) -> BezPath {
+    let draws = clip.elements().iter().any(|e| !matches!(e, PathEl::MoveTo(_) | PathEl::ClosePath));
+    if draws { clip.clone() } else { Rect::new(-2.0, -2.0, -1.0, -1.0).to_path(0.1) }
 }
 
 /// Straight-alpha RGBA of an image and its alpha (stretched to the image's size when it is
@@ -425,6 +451,9 @@ impl<'a> Device<'a> for Emitter {
     }
 
     fn draw_path(&mut self, path: &BezPath, transform: Affine, paint: &Paint<'a>, draw_mode: &PathDrawMode) {
+        if self.stopped() {
+            return;
+        }
         match draw_mode {
             PathDrawMode::Fill(rule) => self.fill(path, transform, paint, *rule),
             PathDrawMode::Stroke(props) => self.stroke(path, transform, paint, props),
@@ -440,7 +469,7 @@ impl<'a> Device<'a> for Emitter {
             return;
         }
         self.clips = self.clips.saturating_add(1);
-        self.push(Op::Clip { path: clip_path.path.clone(), even_odd: matches!(clip_path.fill, FillRule::EvenOdd) });
+        self.push(Op::Clip { path: clip_outline(&clip_path.path), even_odd: matches!(clip_path.fill, FillRule::EvenOdd) });
     }
 
     fn push_transparency_group(&mut self, opacity: f32, mask: Option<SoftMask<'a>>, blend_mode: BlendMode) {
@@ -450,6 +479,9 @@ impl<'a> Device<'a> for Emitter {
     }
 
     fn draw_glyph(&mut self, glyph: &Glyph<'a>, transform: Affine, glyph_transform: Affine, paint: &Paint<'a>, draw_mode: &GlyphDrawMode) {
+        if self.stopped() {
+            return;
+        }
         match (glyph, draw_mode) {
             (_, GlyphDrawMode::Clip | GlyphDrawMode::Invisible) => {}
             (Glyph::Type3(g), _) => g.interpret(self, transform, glyph_transform, paint),
