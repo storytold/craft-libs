@@ -266,6 +266,17 @@ fn list_row_thumb_status(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     show_as_only_item(ui, row).into()
 }
 
+/// A thumbnail that acts as a button of its own, which opens and closes what it shows (a layer's effect stack): a
+/// focus stop of the row that reads out whether that is open.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_thumb_button(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let row = ListRow::new("Rust")
+        .thumb(ThumbSize::Medium, thumb)
+        .thumb_name(ThumbTarget::First, "Effects of {row}", None)
+        .thumb_button(ThumbTarget::First, Some(false));
+    show_as_only_item(ui, row).into()
+}
+
 /// A cell holding a stack of two controls, one over the other: the row is as tall as the stack.
 #[story(ListRow<'static>, covers = [], drive = Drive::Never)]
 fn list_row_composite_cell(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {

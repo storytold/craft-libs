@@ -480,6 +480,66 @@ fn pointer_commands_name_the_thumbnail_and_leave_the_selection() {
     assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Selection { .. })), "the selection is left alone");
 }
 
+/// A thumbnail that acts as a button (a layer's content, which opens its effect stack) takes keyboard focus as a
+/// button that reads out the expanded state its host gives; Enter there is its click, and the focus stays on it
+/// through the host's change; the menu key there asks for the row's menu and names the thumbnail, as a right-click on
+/// it does.
+#[trial]
+fn a_thumbnail_button_takes_the_focus_enter_and_the_menu_key() {
+    use craft_ui::contract::Role;
+    use craft_ui::list::{ThumbSize, ThumbTarget};
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let open = Rc::new(Cell::new(false));
+    let (held, shown) = (seen.clone(), open.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let expanded = shown.get();
+        let out = List::new("Layers").show_items(ui, &source, &mut |key, _| {
+            ListRow::new(NAMES[*key])
+                .thumb(ThumbSize::Medium, |_, _| {})
+                .thumb_name(ThumbTarget::First, "Content of {row}", None)
+                .thumb_button(ThumbTarget::First, Some(expanded && *key == 0))
+        });
+        for event in &out.events {
+            if let CollectionEvent::Item(0, RowEvent::ThumbClicked { target: ThumbTarget::First, .. }) = event {
+                shown.set(!shown.get());
+            }
+        }
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.settle();
+    let name = format!("Content of {}", NAMES[0]);
+    let thumb = fixture.by_label(&name).expect("the thumbnail is a named node");
+    {
+        let tree = fixture.tree();
+        assert_eq!(tree.role_of(thumb.node), Some(Role::BUTTON), "a thumbnail that is a button reads as one");
+        assert_eq!(tree.expanded_of(thumb.node), Some(false), "it reads out that what it opens is closed");
+    }
+    fixture.access(AccessActionKind::Focus, &thumb).settle();
+    assert_eq!(fixture.tree().focused_key(), thumb.node, "the thumbnail takes the focus");
+
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(open.get(), "Enter on the focused thumbnail is its click");
+    let thumb = fixture.by_label(&name).expect("the thumbnail stays");
+    {
+        let tree = fixture.tree();
+        assert_eq!(tree.expanded_of(thumb.node), Some(true), "it reads out the state its host changed");
+        assert_eq!(tree.focused_key(), thumb.node, "the focus stays on the thumbnail");
+    }
+
+    seen.borrow_mut().clear();
+    fixture.key(Key::F10, Modifiers::SHIFT).settle();
+    let menu = seen.borrow().iter().find_map(|event| match event {
+        CollectionEvent::ContextMenu(request) => Some((request.key, request.part.and_then(ThumbTarget::of_part))),
+        _ => None,
+    });
+    assert_eq!(menu, Some((0, Some(ThumbTarget::First))), "the menu key on the focused thumbnail asks for its row's menu and names it");
+}
+
 /// A thumbnails-only row is its thumbnails: no label band, so it is narrower than a plain row, it paints no label, and
 /// the label is still its accessible name.
 #[trial]

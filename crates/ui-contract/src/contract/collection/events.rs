@@ -146,7 +146,8 @@ pub struct ContextMenuRequest<K> {
     /// The column the press landed in (a toggle, a text or the label column); `None` from the keyboard and in a list
     /// without columns.
     pub column: Option<ColumnKey>,
-    /// The part of the item under the pointer (a thumbnail); `None` on the item's own area and from the keyboard.
+    /// The part of the item under the pointer (a thumbnail), or from the keyboard the item's focused part; `None` on the
+    /// item's own area and from the keyboard on the item itself.
     pub part: Option<PartRef>,
 }
 

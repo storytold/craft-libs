@@ -272,7 +272,33 @@ impl Component for ListRow<'_> {
                 cx.part(CELL_TIP.at(*position as u64), Rect::from_x_y_ranges(cell.x_range(), rect.y_range())).tooltip(tip.clone());
             }
         }
+        // The thumbnails come first among the focusable parts, as they come first on the row.
         let mut focusable = false;
+        let thumbs = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb));
+        for (at, thumb) in thumbs.enumerate() {
+            let target = target_at(at);
+            let sense =
+                if self.drag_at(RowDragSpot::Thumb(target)).is_some() { Sense::CLICK | Sense::DRAG } else { Sense::CLICK } | Sense::PICKS_ITEM;
+            let button = self.thumb_button_of(target).is_some();
+            let part = cx.part(target.part(), thumb);
+            let part = if button {
+                part.sense(sense | Sense::FOCUS).focusable()
+            } else {
+                part.sense(sense).pointer_only("A thumbnail is a pointer target; the keys act on the row")
+            };
+            if let Some((_, cursor)) = self.cursors.iter().find(|(held, _)| *held == target) {
+                part.cursor(cursor.clone());
+            }
+            focusable |= button;
+        }
+        // Declared after the thumbnails, so its tip shows over the first one's corner; it senses nothing, so a press
+        // there stays the thumbnail's.
+        if let (Some(status), Some(badge)) = (&self.thumb_status, badge) {
+            let part = cx.part(THUMB_STATUS, badge).pointer_only("A status badge is described in the row's access tree; the keys act on the row");
+            if let Some(tip) = &status.tip {
+                let _ = part.tooltip(tip.clone());
+            }
+        }
         let role = cx.style.cell.role;
         for (at, position, cell) in &placed.statuses {
             let cell = Rect::from_x_y_ranges(cell.x_range(), rect.y_range());
@@ -340,24 +366,6 @@ impl Component for ListRow<'_> {
         if focusable {
             cx.roving(Roving::new(NavShape::Flat));
         }
-        let thumbs = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb));
-        for (at, thumb) in thumbs.enumerate() {
-            let target = target_at(at);
-            let sense =
-                if self.drag_at(RowDragSpot::Thumb(target)).is_some() { Sense::CLICK | Sense::DRAG } else { Sense::CLICK } | Sense::PICKS_ITEM;
-            let part = cx.part(target.part(), thumb).sense(sense).pointer_only("A thumbnail is a pointer target; the keys act on the row");
-            if let Some((_, cursor)) = self.cursors.iter().find(|(held, _)| *held == target) {
-                part.cursor(cursor.clone());
-            }
-        }
-        // Declared after the thumbnails, so its tip shows over the first one's corner; it senses nothing, so a press
-        // there stays the thumbnail's.
-        if let (Some(status), Some(badge)) = (&self.thumb_status, badge) {
-            let part = cx.part(THUMB_STATUS, badge).pointer_only("A status badge is described in the row's access tree; the keys act on the row");
-            if let Some(tip) = &status.tip {
-                let _ = part.tooltip(tip.clone());
-            }
-        }
         if let (Some(slot), Some(_)) = (placed.icon, &self.lead_text) {
             let rect = Rect::from_x_y_ranges(slot.x_range(), rect.y_range());
             cx.part(LEAD, rect).sense(Sense::CLICK | Sense::PICKS_ITEM).pointer_only("The leading text is a pointer target; the keys act on the row");
@@ -407,6 +415,23 @@ impl Component for ListRow<'_> {
         }
         for at in 0..=self.extras.len() {
             let target = target_at(at);
+            // An AccessKit Expand or Collapse on a thumbnail that opens something is its click: the router hands it over
+            // only when it changes the state.
+            if self.thumb_button_of(target).is_some_and(|expanded| expanded.is_some()) {
+                let part = target.part();
+                let by_access = cx
+                    .intents()
+                    .take_access_where(|request| {
+                        request.target == Some(part)
+                            && matches!(request.action, craft_behavior::AccessAction::Expand | craft_behavior::AccessAction::Collapse)
+                    })
+                    .is_some();
+                if by_access {
+                    let rect = cx.part_if_declared(part).map_or(Rect::NOTHING, |result| result.rect);
+                    self.event = Some(RowEvent::ThumbClicked { target, mods: Mods::NONE, clicks: 1, rect });
+                    continue;
+                }
+            }
             let Some(result) = cx.part_if_declared(target.part()) else { continue };
             let phase = result.press.phase;
             if let (PressPhase::DragStart { start, .. }, Some(payload)) = (phase, self.drag_at(RowDragSpot::Thumb(target)))
@@ -585,10 +610,14 @@ impl Component for ListRow<'_> {
         // A thumbnail the row does not show has no recorded rect, so it gets no node.
         for (target, name, description) in &self.thumb_names {
             let Some(rect) = self.cell_rect(target.part()) else { continue };
-            let node = access.node(target.part(), Role::IMAGE);
+            let button = self.thumb_button_of(*target);
+            let node = access.node(target.part(), if button.is_some() { Role::BUTTON } else { Role::IMAGE });
             node.bounds(rect);
             node.name = Name::Text(named(name, label));
             node.description = description.as_ref().map(|text| text.as_str().to_owned());
+            if let Some(Some(open)) = button {
+                node.expanded(open);
+            }
         }
         if let (Some(status), Some(rect)) = (&self.thumb_status, self.cell_rect(THUMB_STATUS)) {
             let node = access.node(THUMB_STATUS, Role::IMAGE);
@@ -891,6 +920,11 @@ impl ListRow<'_> {
         let badge = badge.map(|rect| (PartRef::from(THUMB_STATUS), rect));
         self.cell_bounds =
             std::iter::once((LABEL_CELL.into(), placed.band)).chain(toggles).chain(texts).chain(statuses).chain(thumbs).chain(badge).collect();
+    }
+
+    /// Whether the thumbnail `target` acts as a button (`ListRow::thumb_button`), and the expanded state of what it opens.
+    fn thumb_button_of(&self, target: super::ThumbTarget) -> Option<Option<bool>> {
+        self.thumb_buttons.iter().find(|(held, _)| *held == target).map(|(_, expanded)| *expanded)
     }
 
     /// The placed rect of the cell node `part`, which `parts` recorded.

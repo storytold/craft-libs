@@ -452,6 +452,8 @@ pub struct ListRow<'a> {
     pub(super) thumb_outlines: Vec<(ThumbTarget, Tone)>,
     /// The names, each a pattern with `{row}`, and descriptions of thumbnails (`thumb_name`), each once.
     pub(super) thumb_names: Vec<(ThumbTarget, Label, Option<Label>)>,
+    /// The thumbnails that act as buttons (`thumb_button`), each once, with the expanded state of what they open.
+    pub(super) thumb_buttons: Vec<(ThumbTarget, Option<bool>)>,
     /// The status badge at the first thumbnail's end-bottom corner (`thumb_status`).
     pub(super) thumb_status: Option<CellStatus>,
     pub(super) trailing: Vec<Trailing<'a>>,
@@ -588,6 +590,7 @@ impl<'a> ListRow<'a> {
             targets: ThumbTargets::default(),
             thumb_outlines: Vec::new(),
             thumb_names: Vec::new(),
+            thumb_buttons: Vec::new(),
             thumb_status: None,
             trailing: Vec::new(),
             below: Vec::new(),
@@ -883,6 +886,19 @@ impl<'a> ListRow<'a> {
     pub fn thumb_name(mut self, target: ThumbTarget, name: impl Into<Label>, description: Option<Label>) -> Self {
         self.thumb_names.retain(|(held, ..)| *held != target);
         self.thumb_names.push((target, name.into(), description));
+        self
+    }
+
+    /// The thumbnail `target` acts as a button of its own (a layer's content or mask, which opens its effect stack): a
+    /// focus stop among the row's parts, in reading order, that Enter and Space activate as a click does
+    /// ([`RowEvent::ThumbClicked`], with no modifiers), and whose menu key asks for the row's menu with the thumbnail as
+    /// the request's part, as a secondary click on it does. `expanded` is the state of what it opens and closes, read
+    /// out and offered as Expand or Collapse (which report the same click); `None` when it opens nothing. Name it with
+    /// [`thumb_name`](Self::thumb_name). Without this a thumbnail is a pointer target only, and the keys act on the row.
+    #[must_use]
+    pub fn thumb_button(mut self, target: ThumbTarget, expanded: Option<bool>) -> Self {
+        self.thumb_buttons.retain(|(held, _)| *held != target);
+        self.thumb_buttons.push((target, expanded));
         self
     }
 
