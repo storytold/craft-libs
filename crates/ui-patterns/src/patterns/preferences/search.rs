@@ -10,9 +10,17 @@ pub fn matches(matcher: &Matcher, label: &str, keywords: &str, key: &str) -> boo
     matcher.is_empty() || [label, keywords, key].iter().any(|text| matcher.score(text).is_some())
 }
 
+<<<<<<< HEAD
 /// Whether `row` matches the matcher's query: its label, keywords, key, help or tooltip.
 pub fn row_matches(matcher: &Matcher, row: &RowSpec<'_>) -> bool {
     matches(matcher, row.label, row.keywords, row.key) || [row.help, row.tooltip].into_iter().flatten().any(|text| matches(matcher, text, "", ""))
+=======
+/// Whether `row` matches the matcher's query: its label, keywords, key, help line or hover text.
+pub fn row_matches(matcher: &Matcher, row: &RowSpec<'_>) -> bool {
+    matches(matcher, row.label, row.keywords, row.key)
+        || row.help.is_some_and(|help| matches(matcher, help, "", ""))
+        || row.tooltip.is_some_and(|tooltip| matches(matcher, tooltip, "", ""))
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// A page that the page list shows.

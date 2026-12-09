@@ -25,6 +25,7 @@ fn runs_on_apple_silicon() -> bool {
 
 /// Leaves wgpu's indirect-call validation out of the instance eframe creates on an Intel Mac
 /// ([`skips_indirect_validation`]). `WGPU_VALIDATION_INDIRECT_CALL=1` still turns it back on.
+/// Called by `device::configure_indirect_validation` for each start-up mode.
 #[cfg(target_os = "macos")]
 pub(crate) fn configure(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
     let x86_64_build = cfg!(target_arch = "x86_64");

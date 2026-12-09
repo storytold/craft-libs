@@ -10,8 +10,11 @@ use crate::contract::{
     Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, GlyphLabel, LabelKind, MeasureCx, Outcome, PaintUi, Props as _,
     Remember as _, Role, SideLabel, WordSetCx as _,
 };
+<<<<<<< HEAD
 use crate::form::{FieldDecimals, SliderField, SliderFieldLayout, SliderFieldOutput};
 use crate::primitives::TextRun;
+=======
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::{EditEvents, Flow, IconId, Metrics, Mixed, Proposal, Sense};
@@ -62,6 +65,7 @@ pub enum LinkedLayout {
     Column,
     /// Two columns of fields (the first half, the second half) with the link between them, centred on their height.
     Columns,
+<<<<<<< HEAD
     /// Each field a slider line, a track and then its number field (`SliderField`'s `Inline` layout), the lines
     /// stacked and the link at the end of the last line. Every line keeps the link's room at its end, so the tracks end
     /// together, also on a pair shown without its link ([`linkable`](LinkedFields::linkable)) under a linked one. While
@@ -70,6 +74,12 @@ pub enum LinkedLayout {
     /// a value past the track puts the thumb at its nearer end. With `Sizing::FillWidth` the tracks take the width the
     /// row offers.
     Sliders,
+=======
+    /// The fields stacked, the link before their captions, centred on their height: in a field group the link and the
+    /// captions share the group's label column (`PaintUi::labelled_in_column_after`), each caption against its field,
+    /// so the fields start at the group's control edge, as an inspector shows width and height.
+    Gutter,
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// The chain toggle as a `ToggleButton` face: an unlinked chain while off, a linked chain while on, named by `label`
@@ -293,7 +303,9 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
     }
 
     /// Shows a caption with each field that also scrubs it, and names the field: inside the field at its start in the
-    /// `Row` layout, beside it in the others. Without captions a field is named by the group's label and its position.
+    /// `Row` layout, beside it in the others. A caption beside its field joins the label column of the field group
+    /// around (`PaintUi::labelled_in_column`, after the link in the `Gutter` layout), so the fields start at the
+    /// group's control edge. Without captions a field is named by the group's label and its position.
     #[must_use]
     pub fn captions(mut self, captions: [impl Into<Label>; N]) -> Self {
         self.captions = Some(captions.map(Into::into));
@@ -363,7 +375,11 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
         }
         match self.layout {
             LinkedLayout::Row => side.kind(LabelKind::Glyph(GlyphLabel::text(caption.clone()))).layout(FieldLayout::Inside),
+<<<<<<< HEAD
             LinkedLayout::Column | LinkedLayout::Columns | LinkedLayout::Sliders => side,
+=======
+            LinkedLayout::Column | LinkedLayout::Columns | LinkedLayout::Gutter => side,
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
     }
 
@@ -497,6 +513,7 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let group = cx.label();
         let words = cx.words::<LinkedWords>();
         let gap = cx.gap();
+<<<<<<< HEAD
         let colon = cx.layout(&TextRun::new(crate::contract::colon_of(&cx.words::<crate::runtime::words::CommonWords>()))).size().x;
         let sliders = self.layout == LinkedLayout::Sliders;
         let lines = self.lines();
@@ -518,10 +535,25 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
                 None => (cx.child(("field", i), &mut self.field(i, &group, &words, cx.format(), *value), Proposal::Ideal), 0.0),
             };
             cell = cell.max(Vec2::new(size.x + caption, size.y));
+=======
+        // Each field's size and its caption beside it, if any (`None`: no caption, or one inside the field).
+        let mut fields: Vec<(Vec2, Option<Beside<'_>>)> = Vec::with_capacity(self.field_count());
+        for (i, value) in shown.iter().enumerate() {
+            let mut field = self.field(i, &group, &words, cx.format(), *value);
+            fields.push(match &self.captions {
+                Some(captions) => {
+                    let side = self.caption_side(Some(i), &captions[i]);
+                    let size = cx.labelled(("field", i), &side, &mut field, Proposal::Ideal);
+                    (size, (side.layout != FieldLayout::Inside).then_some((&captions[i], side, ("field", i))))
+                }
+                None => (cx.child(("field", i), &mut field, Proposal::Ideal), None),
+            });
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
         if let Some((base, captions)) = &self.scales {
             for (i, caption) in captions.iter().enumerate().take(lines) {
                 let side = self.caption_side(None, caption);
+<<<<<<< HEAD
                 let size = if sliders {
                     cx.labelled(("scale", i), &side, &mut self.scale_slider(i, base[i], caption, shown[i]), Proposal::Ideal)
                 } else {
@@ -537,11 +569,36 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         // The link's square room and the gap before it, where the layout keeps it.
         let room = if self.link_room() { cell.y + gap } else { 0.0 };
         let count = self.field_count(lines);
+=======
+                let size = cx.labelled(("scale", i), &side, &mut field, Proposal::Ideal);
+                fields.push((size, (side.layout != FieldLayout::Inside).then_some((caption, side, ("scale", i)))));
+            }
+        }
+        let link = cx.child("link", &mut link_toggle("", Bind::given(false)), Proposal::Ideal);
+        let side = fields.iter().fold(link.y, |side, (size, _)| side.max(size.y));
+        // In the gutter layout the link, as wide as a row is high, and the gap come before every caption.
+        let lead = if self.layout == LinkedLayout::Gutter { side + gap } else { 0.0 };
+        // A caption beside its field adds its label column and the gap; a field without one in the gutter, the lead.
+        let cell = fields.iter().fold(Vec2::new(0.0, side), |cell, (size, caption)| {
+            let room = match caption {
+                Some((caption, label, key)) => cx.label_column(*key, caption, label, lead) + gap,
+                None => lead,
+            };
+            cell.max(Vec2::new(size.x + room, size.y))
+        });
+        let count = self.field_count();
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let n = count as f32;
         let gaps = |fields: f32| (fields - 1.0).max(0.0) * gap;
         match self.layout {
+<<<<<<< HEAD
             LinkedLayout::Row => Vec2::new(n * cell.x + gaps(n) + room, cell.y),
             LinkedLayout::Column | LinkedLayout::Sliders => Vec2::new(cell.x + room, n * cell.y + gaps(n)),
+=======
+            LinkedLayout::Row => Vec2::new(n * cell.x + side + n * gap, cell.y),
+            LinkedLayout::Column => Vec2::new(cell.x + gap + side, n * cell.y + (n - 1.0).max(0.0) * gap),
+            LinkedLayout::Gutter => Vec2::new(cell.x, n * cell.y + (n - 1.0).max(0.0) * gap),
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             LinkedLayout::Columns => {
                 let rows = count.div_ceil(2) as f32;
                 Vec2::new(2.0 * cell.x + gap + room, rows * cell.y + gaps(rows))
@@ -588,6 +645,9 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let (cells, link_cell) = arrange(self.layout, self.field_count(lines), self.link_room(), cx.rect.size(), cx.style.metrics.gap);
         let flow = Flow::new(cx.rect, cx.env.direction().is_rtl());
         let place = |logical: Rect| flow.to_physical(logical.translate(cx.rect.min.to_vec2()));
+        // In the gutter layout every caption keeps the link and the gap free before it; a field without one starts past them.
+        let lead = if self.layout == LinkedLayout::Gutter { link_cell.width() + cx.style.metrics.gap } else { 0.0 };
+        let bare = |cell: Rect| Rect::from_min_max(pos2((cell.min.x + lead).min(cell.max.x), cell.min.y), cell.max);
 
         // The fields are shown first, so the Tab order is the fields, then the link. The link's own pipeline reads,
         // applies and records its edit; the fields follow the state it shows after the pass, so their edits are
@@ -599,6 +659,7 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
             .map(|(i, cell)| {
                 let (i, scale) = self.view(lines, i);
                 if let Some((base, caption)) = scale {
+<<<<<<< HEAD
                     let side = self.caption_side(None, caption);
                     if sliders {
                         Part::Slider(ui.labelled(("scale", i), place(cell), caption.clone(), side, self.scale_slider(i, base, caption, shown[i])))
@@ -618,6 +679,29 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
                         }
                         (None, true) => Part::Slider(ui.child(("field", i), place(cell), self.slider(i, &group, &words, cx.format(), shown[i]))),
                         (None, false) => Part::Number(ui.child(("field", i), place(cell), self.field(i, &group, &words, cx.format(), shown[i]))),
+=======
+                    let field = self.scale_field(i, base, caption, shown[i]);
+                    ui.labelled_in_column_after(
+                        ("scale", i),
+                        place(cell),
+                        lead,
+                        caption.clone(),
+                        self.caption_side(None, caption),
+                        field.scrub_by_label(),
+                    )
+                } else {
+                    let field = self.field(i, &group, &words, cx.format(), shown[i]);
+                    match &self.captions {
+                        Some(captions) => ui.labelled_in_column_after(
+                            ("field", i),
+                            place(cell),
+                            lead,
+                            captions[i].clone(),
+                            self.caption_side(Some(i), &captions[i]),
+                            field.scrub_by_label(),
+                        ),
+                        None => ui.child(("field", i), place(bare(cell)), field),
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
                     }
                 }
             })
@@ -646,6 +730,9 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         LinkedOutput { edit, link: self.link_event, caption_link: self.caption_link }
     }
 }
+
+/// A caption beside its field, as the measure sizes it: its text, its side label and its key.
+type Beside<'a> = (&'a Label, SideLabel, (&'static str, usize));
 
 /// The rects of the `n` fields and of the link in a room of `size`, in logical coordinates from its start edge and top.
 /// Without `link_room` the fields take the link's room, and the link's rect is empty.
@@ -686,6 +773,11 @@ fn arrange(layout: LinkedLayout, n: usize, link_room: bool, size: Vec2, gap: f32
             let top = |i: usize| i as f32 * (height + gap);
             let cells = (0..n).map(|i| rect(0.0, top(i), width, height)).collect();
             (cells, rect(width + gap, top(n.max(1) - 1), side, side))
+        }
+        LinkedLayout::Gutter => {
+            let height = ((size.y - (count - 1.0) * gap) / count).max(0.0);
+            let cells = (0..n).map(|i| rect(0.0, i as f32 * (height + gap), size.x, height)).collect();
+            (cells, rect(0.0, (size.y - height) / 2.0, height, height))
         }
         LinkedLayout::Columns => {
             let first = n.div_ceil(2);

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use craft_host::{FileError, FileFilter, Files, PickId, PickRequest, Picked, WriteIntent};
-use craft_platform::watch::FileWatch;
+use craft_platform::watch::{FileStamp, FileWatch};
 
 use crate::save::{Compare, SaveDocument, SaveFlow, SaveStep, SaveTarget, WriteId, save_dialog_folder};
 
@@ -553,6 +553,160 @@ fn a_duplicate_copy_success_leaves_the_watcher_and_pending_save_unchanged() {
     assert!(!watch.wait_for_digest(&7), "the duplicate Copy success left the baseline unchanged");
     flow.failed_id(pending);
     assert!(!flow.is_busy(), "the pending save's failure freed the flow");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+// Two Copies of a document to one file, the first canceled while it writes: when the second's success is reported
+// first, the first stays a Copy and its late success leaves the watcher unchanged.
+#[trial]
+fn a_late_canceled_copy_stays_a_copy_after_a_newer_copy() {
+    let dir = scratch("late-copy");
+    let c = dir.join("c.pdf");
+    std::fs::write(&c, [0u8]).unwrap();
+    let (files, mut watch, mut flow) = (ScriptedFiles::default(), watch(), SaveFlow::new());
+    save_write(&files, &watch, &mut flow, 7, &c, SaveTarget::Copy, Compare::Bytes);
+    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    save_write(&files, &watch, &mut flow, 7, &c, SaveTarget::Copy, Compare::Bytes);
+    flow.written(&mut watch, 7, &c);
+    assert!(!flow.is_busy(), "the newer Copy freed the flow");
+    flow.written(&mut watch, 7, &c);
+    assert!(!watch.wait_for_digest(&7), "the late Copy did not record its path as the document's file");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// Starts a save of a new document with key `key` that picks `path`, up to its write step, without taking the
+/// write's id, as an app that reports results through `written` does.
+fn legacy_write(
+    files: &ScriptedFiles,
+    watch: &FileWatch<u32>,
+    flow: &mut SaveFlow<u32>,
+    key: u32,
+    path: &Path,
+    target: SaveTarget,
+    compare: Compare,
+) {
+    let mut new = document(None, "New");
+    new.key = key;
+    assert_eq!(flow.start_comparing(files, watch, new, target, compare), SaveStep::Picking);
+    files.answer(files.last_ticket(), Picked::Saved { path: path.to_path_buf(), file_type: None });
+    assert_eq!(flow.take_pick(files, watch), Some(SaveStep::Write { key, path: path.to_path_buf(), target, file_type: None }));
+}
+
+// An app that never takes write ids cancels a Save As before its write started and never reports it. A Copy to the
+// same file canceled while it writes is reported through `written`, and stays a Copy: the older, unstarted Save As
+// does not take its result.
+#[trial]
+fn an_unstarted_canceled_save_as_does_not_take_a_later_copy_result() {
+    let dir = scratch("unstarted-save-as");
+    let a = dir.join("a.pdf");
+    std::fs::write(&a, [0u8]).unwrap();
+    let (files, mut watch, mut flow) = (ScriptedFiles::default(), watch(), SaveFlow::new());
+    legacy_write(&files, &watch, &mut flow, 7, &a, SaveTarget::As, Compare::Bytes);
+    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    legacy_write(&files, &watch, &mut flow, 7, &a, SaveTarget::Copy, Compare::Bytes);
+    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    flow.written(&mut watch, 7, &a);
+    assert!(!watch.wait_for_digest(&7), "the Copy's result did not record the file as the document's");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+// An app that never takes write ids cancels two Copies to one file while both write: each result through `written`
+// stays a Copy and leaves the watcher unchanged.
+#[trial]
+fn two_canceled_legacy_copies_to_one_file_both_stay_copies() {
+    let dir = scratch("two-legacy-copies");
+    let c = dir.join("c.pdf");
+    std::fs::write(&c, [0u8]).unwrap();
+    let (files, mut watch, mut flow) = (ScriptedFiles::default(), watch(), SaveFlow::new());
+    legacy_write(&files, &watch, &mut flow, 7, &c, SaveTarget::Copy, Compare::Bytes);
+    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    legacy_write(&files, &watch, &mut flow, 7, &c, SaveTarget::Copy, Compare::Bytes);
+    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    flow.written(&mut watch, 7, &c);
+    flow.written(&mut watch, 7, &c);
+    assert!(!watch.wait_for_digest(&7), "neither Copy recorded its path as the document's file");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[trial]
+fn a_replacement_canceled_legacy_save_as_keeps_stamp_only() {
+    let dir = scratch("legacy-replacement-stamp-only");
+    let a = dir.join("a.pdf");
+    std::fs::write(&a, [0u8]).unwrap();
+    let (files, mut watch, mut flow) = (ScriptedFiles::default(), watch(), SaveFlow::new());
+    legacy_write(&files, &watch, &mut flow, 7, &a, SaveTarget::As, Compare::StampOnly);
+    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    legacy_write(&files, &watch, &mut flow, 7, &a, SaveTarget::As, Compare::Bytes);
+    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    flow.written(&mut watch, 7, &a);
+    assert!(!watch.wait_for_digest(&7), "the replacement kept the older canceled write's stamp-only comparison");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+// An app that takes write ids keeps every canceled write of a document to one file: the first of two canceled
+// writes still records its stamp-only version when its result comes after the second was canceled.
+#[trial]
+fn two_canceled_writes_with_ids_to_one_file_both_stay_outstanding() {
+    let dir = scratch("two-canceled-ids");
+    let a = dir.join("a.pdf");
+    std::fs::write(&a, [0u8]).unwrap();
+    let (files, mut watch, mut flow) = (ScriptedFiles::default(), watch(), SaveFlow::new());
+    let first = save_as_write(&files, &watch, &mut flow, 7, &a, Compare::StampOnly);
+    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    let second = save_as_write(&files, &watch, &mut flow, 7, &a, Compare::Bytes);
+    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+    flow.written_id(&mut watch, first, 7, &a, Compare::Bytes);
+    assert!(!watch.wait_for_digest(&7), "the first canceled write kept its stamp-only comparison");
+    std::fs::write(&a, [0u8, 1, 2]).unwrap();
+    assert!(watch.check_stamp(&7, &a).wait(), "the first canceled write recorded its stamp");
+    flow.written_id(&mut watch, second, 7, &a, Compare::Bytes);
+    assert!(watch.wait_for_digest(&7), "the second canceled write recorded its version");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+// A write reported with the stamp the app took after writing records that stamp: a later change of the file is a
+// change on disk, even though the stamp was taken before it.
+#[trial]
+fn a_stamped_write_records_the_given_stamp() {
+    let dir = scratch("stamped");
+    let a = dir.join("a.pdf");
+    std::fs::write(&a, [0u8]).unwrap();
+    let stamp = FileStamp::at(&a);
+    std::fs::write(&a, [0u8, 1, 2]).unwrap();
+    let (files, mut watch, mut flow) = (ScriptedFiles::default(), watch(), SaveFlow::new());
+    let id = save_as_write(&files, &watch, &mut flow, 7, &a, Compare::StampOnly);
+    flow.written_id_stamped(&mut watch, id, 7, &a, Compare::StampOnly, stamp);
+    assert!(!flow.is_busy(), "the write freed the flow");
+    assert!(watch.check_stamp(&7, &a).wait(), "the file no longer has the recorded stamp");
+    let id = save_as_write(&files, &watch, &mut flow, 7, &a, Compare::StampOnly);
+    flow.written_id_stamped(&mut watch, id, 7, &a, Compare::StampOnly, FileStamp::at(&a));
+    assert!(!watch.check_stamp(&7, &a).wait(), "the file has the recorded stamp");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+// A write reported with the digest of the bytes the app wrote keeps that digest when another app puts the same
+// bytes back as a new file before the app reports the write: the next Save does not ask. Other bytes of the same
+// length still ask.
+#[cfg(unix)]
+#[trial]
+fn a_write_reported_with_its_digest_saves_without_asking_after_the_same_bytes_return() {
+    let dir = scratch("stamped-digest");
+    let a = dir.join("a.pdf");
+    std::fs::write(&a, b"one").unwrap();
+    let (files, mut watch, mut flow) = (ScriptedFiles::default(), watch(), SaveFlow::new());
+    let id = save_as_write(&files, &watch, &mut flow, 7, &a, Compare::Bytes);
+    std::fs::write(&a, b"two").unwrap();
+    let stamp = FileStamp::at(&a);
+    replace(&a, b"two");
+    flow.written_id_stamped_digest(&mut watch, id, 7, &a, Compare::Bytes, stamp.map(|stamp| (stamp, craft_platform::watch::content_digest(b"two"))));
+    assert!(!flow.is_busy(), "the write freed the flow");
+    let write = SaveStep::Write { key: 7, path: a.clone(), target: SaveTarget::InPlace, file_type: None };
+    let step = flow.start(&files, &watch, document(Some(&a), "a.pdf"), SaveTarget::InPlace);
+    assert_eq!(after_check(&mut flow, step), write, "the same bytes as a new file");
+    flow.failed(&7);
+    replace(&a, b"six");
+    let step = flow.start(&files, &watch, document(Some(&a), "a.pdf"), SaveTarget::InPlace);
+    assert_eq!(after_check(&mut flow, step), SaveStep::AskChangedOnDisk { key: 7, path: a.clone() }, "other bytes of the same length");
     std::fs::remove_dir_all(dir).ok();
 }
 

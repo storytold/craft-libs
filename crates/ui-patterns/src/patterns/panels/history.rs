@@ -2,8 +2,8 @@
 
 use super::words::PanelWords;
 use crate::contract::{
-    Bind, CollectionEvent, ColumnSpec, ListDrag, NoValue, Outcome, Pattern, Props as _, ScrollAnchor, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, Sizing, ToggleColumn, request_rename,
+    Bind, CollectionEvent, ColumnSpec, ListDrag, NoValue, Outcome, Pattern, Props as _, RowHeight, ScrollAnchor, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, request_rename,
 };
 use crate::layout_components::Stack;
 use crate::list::{List, ListRow, RowInk, ThumbSize, ToggleCell, ToggleState};
@@ -29,6 +29,20 @@ const NAME: ColumnKey = ColumnKey::new("historyName");
 /// The width in points a snapshot's picture is requested for.
 const THUMB_POINTS: f32 = 32.0;
 
+/// The ink of the steps Redo would bring back. An app sets it once at its root (`RootEnv::values`); the default is
+/// the faint ink, held to the text contrast minimum.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum RedoStepInk {
+    /// `text.faint` (`RowInk::Dimmed`).
+    #[default]
+    Faint,
+    /// `text.disabled` (`RowInk::Disabled`): the undone steps read clearly apart from the done ones, as FilmCraft's
+    /// production History panel greyed them.
+    Disabled,
+}
+
 /// What a history row stands for: a named snapshot or a state of the undo stack, by number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -51,15 +65,33 @@ pub struct HistoryRow {
     pub icon: Option<IconId>,
     /// The state is one that was undone and can be redone.
     pub redo: bool,
+<<<<<<< HEAD
     /// The row reads dimmed, as an undone state does: a step the history starts from ("Project opened").
     pub dimmed: bool,
     /// The row's hover text: what a click on it does ("Return to this step").
     pub tip: Option<Label>,
+=======
+    /// The name in italics, on top of whatever ink the row has.
+    pub italic: bool,
+    /// The row's script name, which the row's list row takes as its automation key; without one the row has no key.
+    pub automation_key: Option<Arc<str>>,
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl HistoryRow {
     fn new(key: HistoryKey, label: Label) -> Self {
+<<<<<<< HEAD
         HistoryRow { key, label, icon: None, redo: false, dimmed: false, tip: None }
+=======
+        HistoryRow { key, label, icon: None, redo: false, italic: false, automation_key: None }
+    }
+
+    /// Sets the row's script name, which its list row takes as its automation key.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// A row for the snapshot `id` named `label`.
@@ -86,6 +118,7 @@ impl HistoryRow {
         self
     }
 
+<<<<<<< HEAD
     /// Draws the row dimmed, as an undone state, without making it one: the step the history starts from.
     #[must_use]
     pub fn dimmed(mut self, dimmed: bool) -> Self {
@@ -97,6 +130,12 @@ impl HistoryRow {
     #[must_use]
     pub fn tip(mut self, tip: impl Into<Label>) -> Self {
         self.tip = Some(tip.into());
+=======
+    /// Draws the name in italics; it composes with [`HistoryRow::redo`], which dims the row, and it changes no ink.
+    #[must_use]
+    pub fn italic(mut self, italic: bool) -> Self {
+        self.italic = italic;
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         self
     }
 }
@@ -352,8 +391,11 @@ impl<'a> HistoryPanel<'a> {
             let removable = |key: &HistoryKey| enabled && deletable.contains(key);
             let mut held = current.map_or_else(Selection::default, Selection::single);
             let set = Arc::clone(&deletable);
+            // The steps, as a tree's rows, take the tree row height (`size.row.tree`, which follows `size.row.item`
+            // unless the app sets it).
             let mut list = List::<HistoryKey>::new(words.history_list.clone())
                 .id(list_id)
+                .row_height(RowHeight::Tree)
                 .select(SelectMode::Single)
                 .rename(true)
                 .can_rename(|key: &HistoryKey| matches!(key, HistoryKey::Snapshot(_)))
@@ -372,15 +414,34 @@ impl<'a> HistoryPanel<'a> {
             if let Some(key) = reveal {
                 list = list.reveal(key);
             }
+            let iconed = rows.iter().any(|row| row.icon.is_some());
+            let redo_ink = match Env::of(ui).get::<RedoStepInk>() {
+                RedoStepInk::Disabled => RowInk::Disabled,
+                _ => RowInk::Dimmed,
+            };
             let items = keyed(rows, |row: &HistoryRow| row.key).with_toggled(move |row, _| source == Some(row.key));
             let out = list.show_items(ui, &items, &mut |_, icx| {
                 let row = &rows[icx.at];
                 let mut item = ListRow::new(row.label.clone()).cells(icx.cells()).state(icx.row.clone());
+                if let Some(key) = &row.automation_key {
+                    item = item.automation_key(key.clone());
+                }
                 if let Some(icon) = row.icon.clone() {
                     item = item.icon(IconSpec::svg(icon));
+                } else if iconed {
+                    // A step without an icon ('Open') keeps the icon column, so every step's name starts in one column.
+                    item = item.lead_painter(|_, _| {});
                 }
+<<<<<<< HEAD
                 if row.redo || row.dimmed {
                     item = item.ink(RowInk::Dimmed);
+=======
+                if row.redo {
+                    item = item.ink(redo_ink);
+                }
+                if row.italic {
+                    item = item.italic(true);
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
                 }
                 if let Some(tip) = &row.tip {
                     item = item.tooltip(tip.clone());

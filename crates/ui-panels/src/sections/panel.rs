@@ -2,9 +2,9 @@
 //! titled panel shows it in a `TitleRow` header with optional icon, subtitle and actions. Its body scrolls vertically
 //! and an optional footer sits under the body. The panel is one pane for F6.
 
-use super::FooterBar;
 use super::title_row::{HeaderAction, HeaderCommand, HeaderStrength, MenuRows, TitleRow};
 use super::words::SectionWords;
+use super::{FooterBar, FooterEdge};
 use crate::contract::overlay::Popup;
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, FooterRegion, HeaderRegion, LabelScheme, NoValue, Outcome, Pad, PaintUi,
@@ -70,7 +70,9 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 /// - Body: scrolls vertically; the panel fills the width and height offered. `past_end` adds room after its content.
 /// - Selected: `selected(true)` draws an accent ring inside the panel's edge, so a host can mark the picked panel.
 /// - Framed: `framed()` outlines the panel's edge in the border line colour.
-/// - Footer: the closure given to `footer` fills a footer bar under the body; a bar of panel actions draws the rule above it.
+/// - Footer: the closure given to `footer` fills a footer bar under the body; a bar of panel actions draws the rule above it,
+///   `footer_edge(FooterEdge::Ruled)` rules off any other footer, and `footer_edge(FooterEdge::Spaced)` stands it a
+///   section gap below the body's view.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
 pub struct Panel<'a> {
@@ -96,16 +98,25 @@ pub struct Panel<'a> {
     actions: Vec<HeaderAction>,
     commands: Vec<HeaderCommand>,
     footer: Option<FooterFn<'a>>,
+<<<<<<< HEAD
     /// A band between the title row (or the top edge) and the scrolling body, outside the scroll view.
     strip: Option<FooterFn<'a>>,
     /// Whether the header draws its title row: set by `titled` and `band`.
     title_row: bool,
+=======
+    /// What separates the footer from the body.
+    #[prop]
+    footer_edge: FooterEdge,
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     taken: Option<HeaderAction>,
     menu_opener: Option<Id>,
     closed: Option<CloseReason>,
     pickable: bool,
     framed: bool,
     strength: HeaderStrength,
+    /// Names the title row for automation with `key`, a whole key the host supplies.
+    #[prop(into)]
+    header_key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> Panel<'a> {
@@ -128,14 +139,19 @@ impl<'a> Panel<'a> {
             actions: Vec::new(),
             commands: Vec::new(),
             footer: None,
+<<<<<<< HEAD
             strip: None,
             title_row: false,
+=======
+            footer_edge: FooterEdge::Open,
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             taken: None,
             menu_opener: None,
             closed: None,
             pickable: false,
             framed: false,
             strength: HeaderStrength::Strong,
+            header_key: None,
         }
         .label(title)
     }
@@ -316,6 +332,9 @@ impl Panel<'_> {
     /// the panel to close and Menu hangs the panel's menu from the row.
     fn show_title_row(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let mut row = TitleRow::new(cx.label()).strength(self.strength).actions(self.actions.iter().copied()).commands(self.commands.iter().cloned());
+        if let Some(key) = &self.header_key {
+            row = row.automation_key(key.clone());
+        }
         if let Some(note) = self.note.clone() {
             row = row.note(note);
         }
@@ -335,4 +354,17 @@ impl Panel<'_> {
             self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu_of(title.as_str()));
         }
     }
+<<<<<<< HEAD
+=======
+
+    fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if let Some(content) = self.footer.as_mut() {
+            FooterBar::body().edge(self.footer_edge).show(ui, |ui, bar| content(ui, bar));
+        }
+    }
+
+    fn closed(&mut self, why: CloseReason) {
+        self.closed.get_or_insert(why);
+    }
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }

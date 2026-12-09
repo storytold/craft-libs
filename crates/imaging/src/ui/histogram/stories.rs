@@ -1,7 +1,11 @@
 //! Stories of the histogram: one per state the plot shows.
 
 use super::plot::PLOT;
+<<<<<<< HEAD
 use super::{ChannelColor, Histogram, HistogramData, HistogramScale, LevelRange, QuarterGuides, StaleMark};
+=======
+use super::{ChannelColor, Histogram, HistogramAxis, HistogramData, HistogramScale, LevelRange, StaleMark};
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 use craft_behavior::Mixed;
 use craft_ui::contract::{Bind, Show as _, Validity};
 use craft_ui::runtime::env::Message;
@@ -61,6 +65,24 @@ fn rgb(ui: &mut Ui, story: &mut StoryData) -> StoryOutput {
     let data = HistogramData::rgb([&r, &g, &b]).scale(scale);
     let histogram = Histogram::new("RGB histogram", &data).value("Red, green and blue channels");
     if marker { histogram.marker(100.0) } else { histogram }.show(ui).into()
+}
+
+#[story(Histogram<'static>, covers = [], drive = Drive::Never)]
+fn histogram_levels_up(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let data = HistogramData::tone(&humps(), ChannelColor::Red);
+    Histogram::new("Histogram", &data).axis(HistogramAxis::LevelsUp).show(ui).into()
+}
+
+#[story(Histogram<'static>, covers = [], drive = Drive::Never)]
+fn histogram_sqrt(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let data = HistogramData::tone(&humps(), ChannelColor::Red).scale(HistogramScale::Sqrt);
+    Histogram::new("Histogram", &data).show(ui).into()
+}
+
+#[story(Histogram<'static>, covers = [], drive = Drive::Never)]
+fn histogram_gain(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let data = HistogramData::tone(&humps(), ChannelColor::Red);
+    Histogram::new("Histogram", &data).gain(0.5).show(ui).into()
 }
 
 #[story(Histogram<'static>, covers = [], drive = Drive::Never)]

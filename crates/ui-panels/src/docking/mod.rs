@@ -31,28 +31,28 @@ mod commands;
 pub mod cross_window;
 pub mod native;
 
-pub use config::{DockConfig, DockSides};
+pub use config::{DockConfig, DockMenuOrder, DockSides};
 #[doc(hidden)]
 pub use drop::{Arrangement, end_replaced_drags};
 pub use drop::{DockDrag, DockDropTarget, DockDropped, DragUnit, float_drop, resolve_drop, start_group_drag, start_icon_drag};
 pub use event::{DockEvent, FloatSpace, HidePanels};
-pub use group::{DockGroup, DockGroupOutput, DockGroupStyle, GroupGrip, GroupGripOutput, GroupGripStyle, HeaderHook, MenuRows};
+pub use group::{DockGripMarks, DockGroup, DockGroupOutput, DockGroupStyle, GroupGrip, GroupGripOutput, GroupGripStyle, HeaderHook, MenuRows};
 
 pub use floating::{FloatingGroup, FloatingGroupLook, FloatingGroupOutput, FloatingGroupStyle, WindowColumn};
-pub use panels::{DockPanels, PanelSpecs, SpecSource, request_actions};
+pub use panels::{DockPanels, HeaderPlace, HeaderShare, PanelSpecs, SpecSource, open_panel_menu, request_actions};
 #[doc(hidden)]
 pub use panels::{close_requests, open_requests};
 pub use placed::{Placing, placed_rect, with_area_rules};
 pub use root::{DockRoot, DockRootOutput, DockRootStyle};
 pub use sources::{DividerKind, DockSource, SourceKind};
 pub use spec::{DockGrid, DockHeights, FlyoutHeight, PanelDocument, PanelSpec};
-pub use splitter::{Splitter, SplitterStyle};
+pub use splitter::{Splitter, SplitterRest, SplitterStyle};
 pub use targets::{CardInset, ColumnCards, DockSizes, DockSpot, DockTargets, GroupDrag, ZoneRule};
 pub use words::DockWords;
 
 pub use commands::{
-    ArrangeCommands, ArrangeSpace, Arranged, DockCommands, DockScene, DockTo, WorkspaceAsk, WorkspaceCommands, actions, arrange, arrange_states,
-    dock_states, move_actions, run_workspace, workspace_states,
+    ArrangeCommands, ArrangeSpace, Arranged, DockCommandNames, DockCommandWords, DockCommands, DockScene, DockTo, WorkspaceAsk, WorkspaceCommands,
+    actions, arrange, arrange_states, dock_states, move_actions, run_workspace, workspace_states,
 };
 
 pub(crate) mod dock_column;
@@ -85,6 +85,9 @@ use std::fmt::Debug;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use tree::{FrameRules, SplitHandle};
+
+/// The host's script name for a source's access node.
+type SourceKeyFn<'a, P> = &'a dyn Fn(&SourceKind<P>) -> Option<Arc<str>>;
 
 const HANDLE: PartKey = PartKey::new("handle");
 /// The fold button at the centre of a pair's handle (`SplitArea::fold_second`).
@@ -321,17 +324,26 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     /// preview", "Resize timeline".
     #[prop(into)]
     divider_label: Option<Label>,
+    /// The script name the host gives each source's access node; none from the host, no key.
+    #[prop]
+    source_key: Option<SourceKeyFn<'a, P>>,
     /// The paths of the splits whose handles `parts` declared this pass, by handle index.
     declared: Vec<Vec<bool>>,
     /// The path of the split whose handle was double-clicked this pass.
     reset: Option<Vec<bool>>,
     /// The frames of this run: the ones its revision keys, or those of the layout its own edit set.
     frames: Option<Arc<SplitFrames<P>>>,
+<<<<<<< HEAD
     /// The fold option of a pair ([`SplitArea::fold_second`]): whether the second body is folded, and the name of the
     /// pane it folds.
     fold: Option<(bool, Label)>,
     /// The fold state the fold button asked for this pass.
     asked: Option<bool>,
+=======
+    /// Whether the root split shows only its first body when both bodies' least sizes do not fit
+    /// ([`Self::first_alone_when_tight`]).
+    first_alone: bool,
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> {
@@ -346,11 +358,19 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
             rules,
             revision,
             divider_label: None,
+<<<<<<< HEAD
             declared: Vec::new(),
             reset: None,
             frames: None,
             fold: None,
             asked: None,
+=======
+            source_key: None,
+            declared: Vec::new(),
+            reset: None,
+            frames: None,
+            first_alone: false,
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
         .label(label)
     }
@@ -372,6 +392,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         Self::new(label, Bind::given(Layout::new(Some(root), Vec::new())), rules, key.finish())
     }
 
+<<<<<<< HEAD
     /// A named option on the two-body [`pair`](SplitArea::pair): the divider handle carries a fold button named for
     /// `pane` that folds or unfolds the second body. `folded` is the state the host holds; the area reports the state
     /// asked for in [`SplitAreaOutput::fold`]. Folded, the second body takes no room and the divider stays as the handle.
@@ -400,6 +421,29 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         let words = cx.words::<DockWords>();
         let template = if folded { &words.show_pane } else { &words.hide_pane };
         template.fill(&[("pane", cx.env.resolve(pane).as_str())])
+=======
+    /// Shows only the first body, over the whole area and with no divider, in a pass where the bodies' least sizes
+    /// do not fit: along the axis both with the divider between them, across it the second body's. The frames take
+    /// their least sizes from the rules' limits, which the host builds from its content's measured sizes and size
+    /// tokens. The share is kept, and the pair comes back once there is room.
+    #[must_use]
+    pub fn first_alone_when_tight(mut self) -> Self {
+        self.first_alone = true;
+        self
+    }
+
+    /// The layout as shown in `rect`: with [`Self::first_alone_when_tight`] and a root split whose bodies do not fit,
+    /// the layout with only the root's first child; else `None`, the layout itself.
+    fn alone(&self, layout: &Layout<P>, rect: Rect, sizes: &DockSizes) -> Option<Layout<P>> {
+        let root = layout.root.as_ref().filter(|_| self.first_alone)?;
+        let Node::Split { first, .. } = root else { return None };
+        if tree::pair_fits(root, rect, sizes, &self.rules) {
+            return None;
+        }
+        let mut shown = layout.clone();
+        shown.root = Some((**first).clone());
+        Some(shown)
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// The frames of this run (`SplitArea::frames`), else the ones derived for the caller's revision of `layout` in
@@ -408,6 +452,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         if let Some(frames) = &self.frames {
             return Arc::clone(frames);
         }
+<<<<<<< HEAD
         let folded = self.folded();
         let key = FramesKey { revision: self.revision, rect, sizes: *sizes, rtl, folded };
         derived(ctx, id.with("frames"), &key, || SplitFrames::of(layout, rect, sizes, &self.rules, rtl, folded))
@@ -416,13 +461,32 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
 
 /// What a split area's frames are built from: the caller's revision of the layout and rules, the room, the sizes, the
 /// direction and whether a pair's second body is folded.
+=======
+        let key = FramesKey { revision: self.revision, rect, sizes: *sizes, rtl, first_alone: self.first_alone };
+        derived(ctx, id.with("frames"), &key, || self.laid_out(layout, rect, sizes, rtl))
+    }
+
+    /// The frames of `layout` in `rect` as shown: the first body alone where [`Self::alone`] says so.
+    fn laid_out(&self, layout: &Layout<P>, rect: Rect, sizes: &DockSizes, rtl: bool) -> SplitFrames<P> {
+        let alone = self.alone(layout, rect, sizes);
+        SplitFrames::of(alone.as_ref().unwrap_or(layout), rect, sizes, &self.rules, rtl)
+    }
+}
+
+/// What a split area's frames are built from: the caller's revision of the layout and rules, the room, the sizes,
+/// the direction and whether the first body may show alone.
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 #[derive(crate::contract::MemoProps)]
 struct FramesKey {
     revision: u128,
     rect: Rect,
     sizes: DockSizes,
     rtl: bool,
+<<<<<<< HEAD
     folded: bool,
+=======
+    first_alone: bool,
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// A split area's layout laid out in its rect: each group as its anchor panel and rect, each dock as its window edge
@@ -580,6 +644,17 @@ fn moved<P: Clone>(
     Some(next)
 }
 
+/// `edited`, an edit of the layout [`SplitArea::alone`] showed, put back into `layout`: its root as the first child of
+/// `layout`'s root split, which keeps its second child and its share.
+fn with_first<P: Clone>(layout: &Layout<P>, mut edited: Layout<P>) -> Layout<P> {
+    let mut root = layout.root.clone();
+    if let (Some(Node::Split { first, .. }), Some(body)) = (root.as_mut(), edited.root.take()) {
+        **first = body;
+    }
+    edited.root = root;
+    edited
+}
+
 impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitArea<'_, P> {
     const ROLE: Role = Role::GROUP;
     /// The dividers' arrows, and Enter and Space for a pair's fold button: a part stop takes its component's keys.
@@ -636,11 +711,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let (rect, rtl, sizes, rules) = (cx.rect, cx.flow.is_rtl(), self.sizes_of(&cx.style), self.rules);
         let folded = self.folded();
         let frames = self.frames_of(&cx.core.ctx, cx.core.id, &layout, rect, &sizes, rtl);
+<<<<<<< HEAD
         if let Some((shown_folded, _)) = &self.fold
             && cx.part_activated(FOLD).is_some()
         {
             self.asked = Some(!*shown_folded);
         }
+=======
+        // The divider edits apply to the layout as shown; with the first body alone, the edited body goes back in as the
+        // root's first child, so the second body stays in the layout.
+        let alone = self.alone(&layout, rect, &sizes);
+        let shown = alone.as_ref().unwrap_or(&layout);
+        let whole = |next: Layout<P>| if alone.is_some() { with_first(&layout, next) } else { next };
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let mut edited = false;
         for (at, (handle, _)) in frames.handles.iter().enumerate() {
             if cx.part(HANDLE.at(at as u64)).press.double_pressed() {
@@ -655,8 +738,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
             // The drag's start moves the handle as each later move does, in the same pass.
             match dragged {
                 Some(Drag::Start(coord) | Drag::To(coord)) => {
-                    if let Some(next) = moved(&layout, rect, &sizes, &rules, handle, coord - divider.at) {
-                        cx.propose(next);
+                    if let Some(next) = moved(shown, rect, &sizes, &rules, handle, coord - divider.at) {
+                        cx.propose(whole(next));
                         edited = true;
                     }
                 }
@@ -671,15 +754,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         {
             let divider = divider_of(handle, *range, rect, &sizes, rtl);
             if let Some((_, coord)) = divider::keys(cx, HANDLE, &[(index, divider)], sizes.step, sizes.jump)
-                && let Some(next) = moved(&layout, rect, &sizes, &rules, handle, coord - divider.at)
+                && let Some(next) = moved(shown, rect, &sizes, &rules, handle, coord - divider.at)
             {
-                cx.set(next);
+                cx.set(whole(next));
                 edited = true;
             }
         }
         // The layout this pass edited lays out from its own frames, in this pass.
         let frames = match cx.value() {
+<<<<<<< HEAD
             Some(shown) if edited => Arc::new(SplitFrames::of(shown, rect, &sizes, &rules, rtl, folded)),
+=======
+            Some(shown) if edited => Arc::new(self.laid_out(shown, rect, &sizes, rtl)),
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             _ => frames,
         };
         self.frames = Some(frames);
@@ -715,14 +802,24 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let Some(layout) = cx.value() else { return };
+<<<<<<< HEAD
         let (rect, rtl, sizes) = (cx.rect, cx.flow.is_rtl(), self.sizes_of(&cx.style));
+=======
+        let (rect, rtl, sizes) = (cx.rect, cx.flow.is_rtl(), cx.style.sizes);
+        let alone = self.alone(layout, rect, &sizes);
+        let layout = alone.as_ref().unwrap_or(layout);
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let words = cx.words::<DockWords>();
         let given = self.divider_label.as_ref().map(|label| cx.env.resolve(label));
         let name = given.as_ref().map_or_else(|| words.resize.as_str(), Label::as_str);
         let frames = self.frames_of(&cx.core.ctx, cx.core.id, layout, rect, &sizes, rtl);
         for (at, (handle, range)) in frames.handles.iter().enumerate() {
             let divider = divider_of(handle, *range, rect, &sizes, rtl);
-            divider::describe(access, HANDLE, at as u64, &divider, name, sizes.step);
+            let node = divider::describe(access, HANDLE, at as u64, &divider, name, sizes.step);
+            // The node the area's divider source names (`SplitAreaOutput::dividers`) carries the host's whole key.
+            if let Some(key) = self.source_key.and_then(|source_key| source_key(&SourceKind::Divider(DividerKind::Split(handle.path.clone())))) {
+                node.full_key(key);
+            }
         }
         if let Some((folded, pane)) = &self.fold
             && !frames.handles.is_empty()

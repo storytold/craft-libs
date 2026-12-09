@@ -194,7 +194,7 @@ fn track_part_presses(core: &mut CxCore<'_>) {
 /// [`scrub_by_label`] apart from the component type. It reads the component's scrub twice, once for its sources and
 /// its numbers and once for the press (`ValueSteps::scrub_press`).
 fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
-    use craft_behavior::{PressCancel, PressPhase};
+    use craft_behavior::PressPhase;
     let has_scrub = v.read_scrub();
     let core = v.core();
     if !has_scrub || core.memory.recall_press::<PartPresses>(sub(core.id, "part_presses")).is_some() {
@@ -287,6 +287,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
                 v.scrub_to(next);
             }
         }
+<<<<<<< HEAD
         PressPhase::Drag { .. } => {
             if drag.holds_pointer() {
                 hold_pointer(&core.ctx);
@@ -309,6 +310,10 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             PressCancel::Removed => CancelReason::Removed,
             _ => CancelReason::Blur,
         }),
+=======
+        PressPhase::Release { .. } if running => v.commit(),
+        PressPhase::Cancel { reason, .. } if running => v.cancel(reason.into()),
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         _ => {}
     }
 }

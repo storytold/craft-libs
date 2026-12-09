@@ -1,5 +1,7 @@
 use super::*;
-use crate::{Decoded, Samples, decode};
+// The reference for every band test is the whole-image decode, which `decode` itself only
+// falls back to for these frames.
+use crate::{Decoded, Samples, decode_whole_image as decode};
 
 // --- Helpers ----------------------------------------------------------------------------------
 
@@ -670,4 +672,56 @@ fn four_component_samples_are_ink_amounts() {
         let whole = decode(&s, &Limits::default(), Some(transform)).unwrap();
         assert!(eight(&whole) == seq, "transform {transform}");
     }
+}
+
+/// `decode` reads a frame in bands only where that gives the whole-image decode's result:
+/// segments after the scan that the whole-image decode parses and ignores, and damaged data past
+/// the first MCU, keep the band path; segments it acts on or refuses, data that fails at once
+/// and a frame over its own limit send the file to it.
+#[test]
+fn decode_reads_in_bands_only_where_the_result_is_the_same() {
+    let s = Stream { restart: 4, ..Stream::new(61, 45, &[(2, 2), (1, 1), (1, 1)], 0, 3) }.encode();
+    let body = &s[..s.len() - 2];
+    let with = |tail: &[u8]| [body, tail].concat();
+    let table = [&[0xFF, 0xDB, 0x00, 0x43, 0x00][..], &[1; 64], &[0xFF, 0xD9]].concat();
+    // Damaged data in a file with restart intervals: the bands do not resume at the next marker,
+    // as the whole-image decode does not.
+    let mut flipped = s.clone();
+    let at = flipped.len() / 2;
+    flipped[at] ^= 0x5A;
+    assert!(decode(&flipped, &Limits::default(), None).is_ok_and(|d| d.damaged));
+    let sos = s.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+    let data = sos + 2 + usize::from(u16::from_be_bytes([s[sos + 2], s[sos + 3]]));
+    let cases = [
+        (s.clone(), true, "the plain file"),
+        (with(&[0xFF, 0xE1, 0x00, 0x04, 0x01, 0x02, 0xFF, 0xD9]), true, "application data after the scan"),
+        (with(&table), true, "a table after the scan"),
+        (with(&[0xFF, 0xDB, 0x00, 0x05, 0x00, 0xFF, 0xD9]), false, "a table that does not parse"),
+        (with(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]), false, "another scan"),
+        (with(&[0xFF, 0xC0, 0x00, 0x02]), false, "another frame"),
+        (with(&[0xFF, 0xE1, 0x00, 0x40]), false, "a segment past the end"),
+        (s[..s.len() * 3 / 4].to_vec(), true, "data cut short"),
+        (flipped, true, "a corrupt byte"),
+        (s[..data].to_vec(), false, "no data: the first MCU fails"),
+    ];
+    for (t, banded, what) in &cases {
+        assert_eq!(super::decode_whole(t, &Limits::default(), None).is_some(), *banded, "{what}");
+        assert_eq!(crate::decode(t, &Limits::default(), None), decode(t, &Limits::default(), None), "{what}");
+    }
+    // A limit the bands' buffers meet and the whole-image decode's do not: refused as before.
+    let b = Bands::new(&s, &Limits::default(), None).unwrap();
+    let limits = Limits { max_alloc: b.reader_bytes() + b.map_bytes(), ..Limits::default() };
+    let refused = decode(&s, &limits, None);
+    assert!(matches!(refused, Err(Error::LimitExceeded(_))), "{refused:?}");
+    assert_eq!(crate::decode(&s, &limits, None), refused);
+    // A short, wide frame, where a reader's lines outweigh the whole-image buffers: a limit that
+    // both checks meet but the output and a reader's buffers together pass. The whole-image
+    // decode reads it.
+    let wide = Stream::new(512, 16, &[(2, 2), (1, 1), (1, 1)], 0, 3).encode();
+    let b = Bands::new(&wide, &Limits::default(), None).unwrap();
+    let limits = Limits { max_alloc: b.reader_bytes() + b.map_bytes(), ..Limits::default() };
+    assert!(Bands::new(&wide, &limits, None).is_ok());
+    assert!(decode(&wide, &limits, None).is_ok());
+    assert!(super::decode_whole(&wide, &limits, None).is_none());
+    assert_eq!(crate::decode(&wide, &limits, None), decode(&wide, &limits, None));
 }

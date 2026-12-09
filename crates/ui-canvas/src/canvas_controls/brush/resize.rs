@@ -134,14 +134,23 @@ pub struct BrushResizeOptions {
     pub travel: f32,
     /// The preview's tint: the user's Brush Preview colour. `None` uses the preview's themed tint.
     pub tint: Option<DataColor>,
+<<<<<<< HEAD
     /// The chord set that starts a resize; [`ResizeChords::CommandDrag`] also gives Shift its fine steps.
     pub chords: ResizeChords,
+=======
+    /// Classify each pointer movement by its dominant axis and clamp the level after each movement.
+    pub step_by_axis: bool,
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl BrushResizeOptions {
     /// Hardness, `max_diameter`, [`RESIZE_TRAVEL`], the themed tint and [`ResizeChords::AltDrag`].
     pub fn new(max_diameter: f64) -> Self {
+<<<<<<< HEAD
         BrushResizeOptions { level: BrushLevel::Hardness, max_diameter, travel: RESIZE_TRAVEL, tint: None, chords: ResizeChords::AltDrag }
+=======
+        BrushResizeOptions { level: BrushLevel::Hardness, max_diameter, travel: RESIZE_TRAVEL, tint: None, step_by_axis: false }
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// The chord set that starts a resize.
@@ -162,6 +171,13 @@ impl BrushResizeOptions {
     #[must_use]
     pub fn travel(mut self, travel: f32) -> Self {
         self.travel = travel;
+        self
+    }
+
+    /// Use per-movement axes instead of measuring both values from the original press.
+    #[must_use]
+    pub const fn step_by_axis(mut self, on: bool) -> Self {
+        self.step_by_axis = on;
         self
     }
 
@@ -194,12 +210,23 @@ struct ResizeRun {
     start: BrushDimensions,
     now: BrushDimensions,
     options: BrushResizeOptions,
+<<<<<<< HEAD
     axes: ResizeAxes,
     /// The screen point of the latest call, from which the next call's travel is measured.
     last: Pos2,
     /// The screen points travelled since the press, each call's share already scaled by its fine factor, so Shift
     /// pressed or released mid-drag changes the rate from there on without a jump.
     travel: Vec2,
+=======
+    event: Option<AxisMovement>,
+}
+
+/// Keep fractional movement even when the readout still shows the same whole value.
+#[derive(Clone, Copy, Debug)]
+struct AxisMovement {
+    previous: Pos2,
+    unrounded: BrushDimensions,
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl ResizeRun {
@@ -264,6 +291,7 @@ pub struct BrushResize {
 }
 
 impl BrushResize {
+<<<<<<< HEAD
     /// Starts a resize of `axes` at the screen point `at` from the brush's `start` values. A resize whose release
     /// was lost is dropped first without a step. Returns `Begin`, or `None` when `view` cannot map `at` (a
     /// non-finite point or zoom): the press is then not a resize.
@@ -275,6 +303,75 @@ impl BrushResize {
         start: BrushDimensions,
         options: &BrushResizeOptions,
     ) -> Option<ResizeStep> {
+=======
+    /// The values for the pointer at `at`: [`track`](Self::track)'s rule.
+    fn values(run: &ResizeRun, view: &CanvasView, at: Pos2) -> BrushDimensions {
+        let zoom = if view.zoom.is_finite() && view.zoom > 0.0 { view.zoom } else { 1.0 };
+        let from = view.to_screen(run.anchor);
+        let finite = |v: f32| if v.is_finite() { f64::from(v) } else { 0.0 };
+        let (dx, dy) = (finite(at.x - from.x) / zoom, finite(at.y - from.y) / zoom);
+        let max = run.options.max_diameter.max(MIN_DIAMETER);
+        let diameter = (run.start.diameter + 2.0 * dx).round().clamp(MIN_DIAMETER, max);
+        let travel = f64::from(run.options.travel);
+        let shift = if travel.is_finite() && travel > 0.0 { dy * zoom / travel } else { 0.0 };
+        let level = ((run.start.level + shift).clamp(0.0, 1.0) * PERCENT).round() / PERCENT;
+        BrushDimensions::new(diameter, level)
+    }
+
+    fn pointer_values(run: &mut ResizeRun, view: &CanvasView, at: Pos2) -> BrushDimensions {
+        let Some(event) = &mut run.event else { return Self::values(run, view, at) };
+        // A non-finite offset counts as 0, as in the default mode; the finite one still moves. The previous point takes
+        // each finite coordinate as reported (adding the offset back can miss it by a rounding step, which would move
+        // the next offset across a boundary) and keeps the last finite one on the other axis.
+        let delta = at - event.previous;
+        let (dx, dy) = (if delta.x.is_finite() { delta.x } else { 0.0 }, if delta.y.is_finite() { delta.y } else { 0.0 });
+        if dx == 0.0 && dy == 0.0 {
+            return run.now;
+        }
+        if delta.x.is_finite() {
+            event.previous.x = at.x;
+        }
+        if delta.y.is_finite() {
+            event.previous.y = at.y;
+        }
+        let (dx, dy) = (f64::from(dx), f64::from(dy));
+        let mut now = run.now;
+        if dx.abs() >= 2.0 * dy.abs() {
+            let zoom = if view.zoom.is_finite() && view.zoom > 0.0 { view.zoom } else { 1.0 };
+            event.unrounded.diameter += 2.0 * dx / zoom;
+            now.diameter = event.unrounded.diameter.round().clamp(MIN_DIAMETER, run.options.max_diameter.max(MIN_DIAMETER));
+        } else if dy.abs() > 3.0 * dx.abs() {
+            let travel = f64::from(run.options.travel);
+            if travel.is_finite() && travel > 0.0 {
+                event.unrounded.level = (event.unrounded.level + dy / travel).clamp(0.0, 1.0);
+                now.level = (event.unrounded.level * PERCENT).round() / PERCENT;
+            }
+        }
+        now
+    }
+
+    /// Whether a press of `button` with `mods` is a resize: Alt with the secondary button (Photoshop on Windows and
+    /// Linux), or Control and Alt with the primary button (Control and Option on a Mac). Alt with the primary button
+    /// alone is not (the painting tools' eyedropper), and Shift+Alt with the secondary button is not (the HUD colour
+    /// picker's chord). [`takes`](Self::takes) lets the secondary button through.
+    pub fn chord(button: PointerButton, mods: Mods) -> bool {
+        let alt_secondary = button == PointerButton::Secondary && mods.alt && !mods.shift;
+        let control_alt_primary = button == PointerButton::Primary && mods.alt && mods.ctrl;
+        alt_secondary || control_alt_primary
+    }
+
+    /// Whether a brush tool takes a press of `button` with `mods`: the primary button always, the secondary only with
+    /// Alt and without Shift (Photoshop's Alt + right-drag resize), so a plain right click stays the canvas menu's and
+    /// Shift+Alt + right click the HUD colour picker's. Pass it to `CanvasTool::takes` beside [`chord`](Self::chord).
+    pub fn takes(button: PointerButton, mods: Mods) -> bool {
+        button == PointerButton::Primary || (button == PointerButton::Secondary && mods.alt && !mods.shift)
+    }
+
+    /// Starts a resize at the screen point `at` from the brush's `start` values. A resize whose release was lost is
+    /// dropped first without a step. Returns `Begin`, or `None` when `view` cannot map `at` (a non-finite point or
+    /// zoom): the press is then not a resize.
+    pub fn begin(&mut self, view: &CanvasView, at: Pos2, start: BrushDimensions, options: &BrushResizeOptions) -> Option<ResizeStep> {
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         self.run = None;
         if !(at.x.is_finite() && at.y.is_finite() && view.zoom.is_finite() && view.zoom > 0.0) {
             return None;
@@ -283,12 +380,18 @@ impl BrushResize {
         if !(anchor.x.is_finite() && anchor.y.is_finite()) {
             return None;
         }
+<<<<<<< HEAD
         let run = ResizeRun { anchor, start, now: start, options: *options, axes, last: at, travel: Vec2::ZERO };
+=======
+        let event = options.step_by_axis.then_some(AxisMovement { previous: at, unrounded: start });
+        let run = ResizeRun { anchor, start, now: start, options: *options, event };
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let step = run.step(GesturePhase::Begin, start);
         self.run = Some(run);
         Some(step)
     }
 
+<<<<<<< HEAD
     /// The pointer moved to `at` (screen) with `mods` held. Each call adds the screen travel since the previous one
     /// (a tenth of it while Shift is held under [`ResizeChords::CommandDrag`]). With `t` the travel so far:
     /// - [`ResizeAxes::DiameterLevel`]: `diameter = start + 2 t.x / zoom`, rounded, clamped to 1 through
@@ -302,6 +405,18 @@ impl BrushResize {
         let run = self.run.as_mut()?;
         run.advance(at, mods);
         let now = run.values(view);
+=======
+    /// The pointer moved to `at` (screen). With `d` the screen offset from the anchor's screen point over the zoom:
+    /// `diameter = start + 2 d.x`, rounded, clamped to 1 through `max_diameter`; `level = start + d.y * zoom /
+    /// travel`, clamped to 0 through 1 and rounded to a whole percent. Non-finite offsets count as 0, a non-finite or
+    /// non-positive zoom as 1. With `step_by_axis`, each movement affects only the diameter if it is at least twice
+    /// as horizontal as vertical, or only the level if more than three times as vertical as horizontal. A diagonal
+    /// in between changes neither, and excess travel past either level limit is discarded.
+    /// Returns `Update` when either value changed since the last report, else `None`.
+    pub fn track(&mut self, view: &CanvasView, at: Pos2) -> Option<ResizeStep> {
+        let run = self.run.as_mut()?;
+        let now = Self::pointer_values(run, view, at);
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         if now == run.now {
             return None;
         }
@@ -313,8 +428,12 @@ impl BrushResize {
     /// when they equal the start (a click without a drag changes nothing). `None` when no resize runs.
     pub fn finish(&mut self, view: &CanvasView, at: Pos2, mods: Mods) -> Option<ResizeStep> {
         let mut run = self.run.take()?;
+<<<<<<< HEAD
         run.advance(at, mods);
         run.now = run.values(view);
+=======
+        run.now = Self::pointer_values(&mut run, view, at);
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         Some(run.step(GesturePhase::Commit, run.now))
     }
 

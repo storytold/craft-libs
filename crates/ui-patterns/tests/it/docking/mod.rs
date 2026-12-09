@@ -6,10 +6,16 @@ use craft_ui::testing::style::{tokens, with_cx};
 
 pub(crate) mod render;
 
+<<<<<<< HEAD
 pub(crate) mod flyout_float;
 pub(crate) mod flyout_focus;
+=======
+pub(crate) mod body_drag;
+pub(crate) mod current_outline;
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 pub(crate) mod flyout_passes;
 pub(crate) mod focus;
+pub(crate) mod menu_requests;
 pub(crate) mod panel_menu;
 pub(crate) mod runs;
 
@@ -25,6 +31,7 @@ pub(crate) mod floating_area;
 pub(crate) mod floating_rail;
 pub(crate) mod hidden;
 pub(crate) mod rail_look;
+pub(crate) mod source_keys;
 pub(crate) mod sources;
 
 pub(crate) mod app_modal;
@@ -35,6 +42,7 @@ pub(crate) mod group_view;
 pub(crate) mod host_body;
 pub(crate) mod host_keys;
 pub(crate) mod host_runs;
+pub(crate) mod panel_scope;
 pub(crate) mod tab_focus;
 pub(crate) mod workspace_dialogs;
 

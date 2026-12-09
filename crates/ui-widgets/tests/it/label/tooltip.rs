@@ -142,6 +142,94 @@ fn an_elided_label_shows_its_full_text_as_its_tooltip() {
     assert_eq!(shown, [long], "the cut label's tooltip is its whole text, shown once");
 }
 
+const CLIP: craft_behavior::PartKey = craft_behavior::PartKey::new("clip");
+const CLIP_NAME: &str = "Harbour at dusk, seen from the lighthouse on the northern breakwater";
+
+/// A track row: a label it paints nowhere, and a clip part, with no tooltip, whose name the row's paint cuts.
+#[derive(craft_ui::contract::Component)]
+struct Track {
+    #[common]
+    common: Common,
+}
+
+impl Track {
+    fn clip(rect: Rect) -> Rect {
+        Rect::from_min_size(rect.min, Vec2::new(rect.width() / 3.0, rect.height()))
+    }
+}
+
+impl Component for Track {
+    const ROLE: Role = Role::ROW;
+    const SHOWS_LABEL: bool = false;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: TrackStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(240.0, 32.0)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::FOCUS
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        let _ = cx.part(CLIP, Self::clip(rect)).sense(Sense::CLICK).pointer_only("the row's keys reach its clips");
+    }
+
+    fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, cx: &Cx<'_, Self>) {
+        ui.draw_part(CLIP).text(Self::clip(cx.rect), &craft_ui::primitives::TextRun::new(CLIP_NAME).elide());
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// The texts a tooltip adds once Tab brings the keyboard to what `show` shows, after the tooltip delay.
+fn texts_added_by_tab(show: impl Fn(&mut Ui) + 'static) -> Vec<String> {
+    let mut fixture = Fixture::new(show);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    assert!(fixture.focused().is_some(), "Tab reaches the control");
+    let before: Vec<(String, bool)> = fixture.texts().iter().map(|run| (run.text.clone(), run.elided)).collect();
+    fixture.advance(DELAY);
+    fixture.settle();
+    let after = fixture.texts().iter().map(|run| (run.text.clone(), run.elided));
+    after.filter(|run| !before.contains(run)).map(|(text, _)| text).collect()
+}
+
+/// A component does not take a part's cut text as its own tooltip: a rest on the row away from the clip does not show
+/// the clip's name, and the keyboard on the root of a component with parts shows no tooltip, neither the clip's name
+/// nor the row's label hung under the whole row. A single control whose label is cut still shows it whole, on a
+/// rest and on the keyboard.
+#[trial]
+fn a_component_with_parts_takes_no_parts_cut_text_as_its_tooltip() {
+    let track =
+        |ui: &mut Ui| Track { common: Common::new() }.label("A1").show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(240.0, 32.0)));
+    let rested = texts_added_by_hover(move |ui| {
+        let rect = track(ui).rect;
+        Rect::from_min_max(Pos2::new(rect.center().x + rect.width() / 6.0, rect.top()), rect.max)
+    });
+    assert!(!rested.iter().any(|text| text == CLIP_NAME), "a rest on the row shows no clip's name: {rested:?}");
+
+    let keyed = texts_added_by_tab(move |ui| {
+        track(ui);
+    });
+    assert!(keyed.is_empty(), "the keyboard on the row shows no tooltip: {keyed:?}");
+
+    let button = |ui: &mut Ui| ui.allocate_ui(Vec2::new(72.0, 32.0), |ui| Button::new(CLIP_NAME).show(ui).rect).inner;
+    assert_eq!(texts_added_by_hover(button), [CLIP_NAME], "a rest on a cut button shows its whole label");
+    let keyed = texts_added_by_tab(move |ui| {
+        button(ui);
+    });
+    assert_eq!(keyed, [CLIP_NAME], "the keyboard on a cut button shows its whole label");
+}
+
 const SPOT: craft_behavior::PartKey = craft_behavior::PartKey::new("spot");
 
 /// A layer of pointer-only spots over content it does not paint (comments over a page): it takes no room of its own,

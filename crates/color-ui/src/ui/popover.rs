@@ -4,14 +4,19 @@ use craft_behavior::EditEvents;
 use craft_behavior::overlay::{Align, Side};
 use craft_theme::Srgba;
 use craft_ui::choice::Swatch;
+<<<<<<< HEAD
 use craft_ui::contract::overlay::{Anchor, Dismiss, DragBounds, Place};
 use craft_ui::contract::{Bind, Outcome, Pattern, Props as _, Remember as _, SaveKey, Show as _, ShowContainer as _, Sizing};
+=======
+use craft_ui::contract::{Bind, Outcome, Pattern, Props, Remember as _, Show as _, ShowContainer as _, Sizing};
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::sections::{HeaderAction, HeaderStrength, TitleRow};
 use egui::{Response, Ui};
+use std::sync::Arc;
 
 use super::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PickedColor, ScreenPickGesture, ShownSpace};
 
@@ -44,10 +49,13 @@ struct Session {
 ///   it), moved by its title, resized at its edges to a size kept under [`remember`](ColorPopover::remember), and
 ///   closed by its Close button.
 #[must_use = "show the popover with `show`"]
-#[derive(Pattern)]
+#[derive(Pattern, Props)]
 pub struct ColorPopover<'a> {
     label: Label,
     value: Bind<'a, PickedColor>,
+    /// A stable script name for the well.
+    #[prop(into)]
+    automation_key: Option<Arc<str>>,
     setup: Option<Setup<'a>>,
     anchor: Option<(Response, Bind<'a, bool>)>,
     wide: bool,
@@ -111,6 +119,7 @@ impl Outcome for ColorPopoverOutput {
 impl<'a> ColorPopover<'a> {
     /// A well named `label` (its accessible name, translated: "Fill colour") over `value`, opening a picker.
     pub fn new(label: impl Into<Label>, value: Bind<'a, PickedColor>) -> Self {
+<<<<<<< HEAD
         ColorPopover {
             label: label.into(),
             value,
@@ -122,6 +131,9 @@ impl<'a> ColorPopover<'a> {
             remember: None,
             below: None,
         }
+=======
+        ColorPopover { label: label.into(), value, automation_key: None, setup: None, anchor: None, wide: false }
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// Sets up the picker in the popover (alpha, eyedropper, constraint, models): `setup` gets the Compact picker the
@@ -173,7 +185,11 @@ impl<'a> ColorPopover<'a> {
 
     /// Shows the well and, while open, the popover.
     pub fn show(self, ui: &mut Ui) -> ColorPopoverOutput {
+<<<<<<< HEAD
         let ColorPopover { label, mut value, setup, anchor, wide, kind, dismiss, remember, mut below } = self;
+=======
+        let ColorPopover { label, mut value, automation_key, setup, anchor, wide } = self;
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         if let Some((opener, mut open)) = anchor {
             let opens = Opens { kind, dismiss, remember, below: below.as_deref_mut() };
             return popover(ui, &label, &mut value, setup.as_ref(), &opener, open.reborrowed(), opens);
@@ -181,8 +197,14 @@ impl<'a> ColorPopover<'a> {
         let stack = if wide { Stack::new().fill_width() } else { Stack::new() };
         let shown = stack.show(ui, |ui, cx| {
             let color = value.reborrow().read(cx).and_then(|held| held.same().map(|picked| picked.color)).unwrap_or(Srgba::rgb(0.0, 0.0, 0.0));
-            let well = Swatch::new(label.clone(), color);
-            let well = if wide { well.sizing(Sizing::FillWidth) } else { well }.show(ui);
+            let mut well = Swatch::new(label.clone(), color);
+            if let Some(key) = &automation_key {
+                well = well.automation_key(key.clone());
+            }
+            if wide {
+                well = well.sizing(Sizing::FillWidth);
+            }
+            let well = well.show(ui);
             let state = cx.memory::<Session>();
             if well.clicked {
                 state.open = !state.open;

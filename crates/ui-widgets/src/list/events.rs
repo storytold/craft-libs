@@ -13,7 +13,7 @@ use crate::contract::{
 use crate::notices::tone_icon;
 use crate::primitives::{IconSpec, Span};
 use crate::runtime::env::{Label, WordSet as _};
-use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
+use crate::style::{ComponentStyle, Stateful, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::{DisplayOrder, IconId, ItemSource, Metrics, Selection, SpanLayout};
 use craft_i18n::Format;
 use craft_theme::TypeRole;
@@ -38,12 +38,23 @@ pub enum EventLevel {
 }
 
 impl EventLevel {
+<<<<<<< HEAD
     fn icon(self) -> IconId {
         // Every level's tone has a mark; the fallback only satisfies the neutral tones, which no level has.
         IconId::new(tone_icon(self.tone()).unwrap_or("info"))
+=======
+    /// The icon of the level: the one level-to-icon mapping.
+    pub fn icon(self) -> IconId {
+        match self {
+            EventLevel::Info => IconId::new("info"),
+            EventLevel::Warning => IconId::new("warning"),
+            EventLevel::Error => IconId::new("error"),
+        }
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
-    fn tone(self) -> Tone {
+    /// The semantic tone of the level.
+    pub fn tone(self) -> Tone {
         match self {
             EventLevel::Info => Tone::Info,
             EventLevel::Success => Tone::Good,
@@ -52,7 +63,8 @@ impl EventLevel {
         }
     }
 
-    fn word(self, words: &EventWords) -> &str {
+    /// The localized name of the level.
+    pub fn word(self, words: &EventWords) -> &str {
         match self {
             EventLevel::Info => words.info.as_str(),
             EventLevel::Success => words.success.as_str(),
@@ -239,12 +251,37 @@ impl DisplayOrder<u64> for EventLog<'_> {
 
 impl ItemSource<u64> for EventLog<'_> {}
 
-/// The style of the event list: it has no look of its own beyond its container's surface.
+/// The ground of the lists an app logs records in: the event list and the findings list. An app sets it once at its
+/// root (`RootEnv::values`); the lists read it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum LogListLook {
+    /// The rows lie in a sunken well, set off from the panel around them.
+    #[default]
+    Well,
+    /// FilmCraft's: the rows lie straight on the panel's surface, with no well or edge of their own.
+    Plain,
+}
+
+impl LogListLook {
+    /// The surface a log list paints under its rows in `cx`: the sunken well, or none.
+    pub(super) fn surface(cx: &StyleCx<'_>) -> Option<SurfaceLook> {
+        match cx.env::<LogListLook>() {
+            LogListLook::Well => Some(SurfaceLook::new(Stateful::new(cx.color(cx.tokens.color.surface.sunken))).kind(SurfaceKind::Sunken)),
+            LogListLook::Plain => None,
+        }
+    }
+}
+
+/// The style of the event list: the ground its app's [`LogListLook`] names.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct EventListStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(surface)]
+    surface: Option<SurfaceLook>,
 }
 
 /// The list of events: one selected event in the log layout, several in the console; an empty log says so.
@@ -266,7 +303,7 @@ impl<'a> EventList<'a> {
     pub fn new(label: impl Into<Label>) -> Self {
         EventList {
             common: Common::new(),
-            props: ContainerProps::new().surface(SurfaceKind::Sunken).sizing(Sizing::Fill),
+            props: ContainerProps::new().sizing(Sizing::Fill),
             items: CollectionProps::new()
                 .select(SelectMode::Single)
                 .striped(true)
@@ -303,8 +340,8 @@ impl Component for EventList<'_> {
     type Style = EventListStyle;
     type Output = CollectionResponse<u64, RowEvent>;
 
-    fn style(_: &StyleCx<'_>, _: EventListStyleKey) -> EventListStyle {
-        EventListStyle::default()
+    fn style(cx: &StyleCx<'_>, _: EventListStyleKey) -> EventListStyle {
+        EventListStyle { metrics: Metrics::default(), surface: LogListLook::surface(cx) }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {

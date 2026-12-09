@@ -48,7 +48,10 @@ fn behind_modal(ctx: &Context, viewport: ViewportId, layer: egui::LayerId) -> bo
 /// Whether a modal is open in `viewport`, the running one: a framework modal layer, or a modal egui alone shows. The
 /// access tree ([`hide_behind_modal`]) and [`bounds`] both ask this.
 fn modal_open(ctx: &Context, viewport: ViewportId) -> bool {
-    crate::runtime::commands::modal_root(ctx, viewport).is_some() || ctx.memory(|memory| memory.top_modal_layer()).is_some()
+    // egui's modal is the last pass's: an overlay modal that closed in this pass no longer counts, so the pass a
+    // dialog closes in reports the window behind it.
+    crate::runtime::commands::modal_root(ctx, viewport).is_some()
+        || ctx.memory(|memory| memory.top_modal_layer()).is_some_and(|layer| !crate::runtime::overlay::modal_closed_this_pass(ctx, layer))
 }
 
 /// The AccessKit id of a node, as a host test holds it.

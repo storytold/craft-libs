@@ -50,16 +50,22 @@ pub(super) fn dismissal(
         return Some(CloseReason::Outside);
     }
     // The input hook recorded the press (and removed a primary one) as the lone point it landed on; the record stands
-    // for the layers the pass already had, and presses inside the family and its anchors never get here.
+    // for the layers the pass already had. A press outside the top absorbing chain may still be inside an ancestor
+    // chain, so each absorbing layer checks its own zone.
     if under_modal {
         // The modal's press, not one beside this layer.
     } else if dismiss.outside == Outside::Absorb {
         // A layer that appears in this pass opened after the press was made, so the press is not outside it: `opening`
+<<<<<<< HEAD
         // is what tells it from the layers the record stands for. While a child that lets presses through stands on top
         // of the family (a popover a flyout's button opened on the dialog host), the hook takes none: a press beside
         // the family reaches the pass and closes this layer as it closes the child.
         let outside = overlay::absorbed_press(ctx).is_some() || (!overlay::absorbs_presses(ctx) && press_outside(ctx, layer, rect, anchor));
         if outside && !overlay::opening(ctx, layer.id) {
+=======
+        // is what tells it from the layers the record stands for.
+        if overlay::absorbed_press_outside(ctx, layer.id) && !overlay::opening(ctx, layer.id) {
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             return Some(CloseReason::Outside);
         }
     } else if press_outside(ctx, layer, rect, anchor) {
@@ -117,9 +123,15 @@ pub(super) fn dismissal(
 /// inside it.
 pub(super) fn popup_dismissal(ctx: &Context, layer: &Layer<'_>, rect: Rect, anchor: Rect, popup: egui::ViewportId) -> Option<CloseReason> {
     let here = match layer.overlay.dismiss.outside {
+<<<<<<< HEAD
         Outside::Keep | Outside::Ask => return None,
         Outside::Absorb => overlay::absorbed_press(ctx).is_some(),
         Outside::Close => press_outside(ctx, layer, rect, anchor) && !overlay::press_navigates(ctx),
+=======
+        Outside::Keep => return None,
+        Outside::Absorb => overlay::absorbed_press_outside(ctx, layer.id),
+        Outside::Close => press_outside(ctx, layer, rect, anchor),
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     };
     let away = layer.overlay.rank == Rank::Popup && crate::runtime::windows::app_away(ctx);
     let appeared = overlay::appeared_this_frame(ctx, layer.id);
@@ -154,7 +166,7 @@ fn focus_in_no_layer(ctx: &Context) -> bool {
 /// Escape closes the dialog.
 fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: Option<bool>, was_inside: bool) -> Option<CloseReason> {
     let policy = scope?;
-    if policy.cancel == CancelRule::Ignore || overlay::top(ctx) != Some(layer.id) {
+    if policy.cancel == CancelRule::Ignore || !overlay::escape_reaches(ctx, layer.id) {
         return None;
     }
     // A modal on top also owns Escape while the focus is in no layer (nothing focused, or a stop of the window

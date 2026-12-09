@@ -11,6 +11,7 @@ use crate::text::TextField;
 use craft_behavior::{EditEvents, IconId};
 use craft_host::{PickId, PickRequest};
 use egui::{Response, Ui};
+use std::sync::Arc;
 
 craft_ui::words! {
     /// The words of the path row.
@@ -92,6 +93,17 @@ pub struct PathRow<'a> {
     /// Browse is disabled and this tells why.
     #[prop(into)]
     browse_reason: Option<Label>,
+    /// Gives the text field the automation key `key` and the Browse button `<key>.browse`. Without a key nothing is keyed.
+    #[prop(into)]
+    automation_key: Option<Arc<str>>,
+    /// Gives the Browse button the automation key `key`, in place of `<key>.browse` under the field's key.
+    #[prop(into)]
+    browse_key: Option<Arc<str>>,
+    /// How the row takes its width: across the room it is given (`Sizing::FillWidth`, the default), or the field length
+    /// (`size.length.field`) with Browse after it (`Sizing::Content`), for a row that shares its line with controls
+    /// beside it.
+    #[prop]
+    sizing: Sizing,
     /// Whether Browse shows its words or a folder icon.
     #[prop]
     browse_look: BrowseLook,
@@ -114,21 +126,33 @@ impl<'a> PathRow<'a> {
             placeholder: None,
             pick: None,
             browse_reason: None,
+<<<<<<< HEAD
             browse_look: BrowseLook::Text,
             entry: PathEntry::Typed,
+=======
+            automation_key: None,
+            browse_key: None,
+            sizing: Sizing::FillWidth,
+            browse_look: BrowseLook::Text,
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
     }
 
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> PathRowOutput {
+<<<<<<< HEAD
         let PathRow { name, mut value, button, placeholder, pick, browse_reason, browse_look, entry } = self;
         let picked_only = entry == PathEntry::Picked;
+=======
+        let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key, sizing, browse_look } = self;
+        let browse_key = browse_key.or_else(|| automation_key.as_deref().map(|key| crate::runtime::access::part_key(key, "browse")));
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let button = button.unwrap_or_else(|| Env::of(ui).words::<PathRowWords>().browse.clone());
         let mut edit = EditEvents::new();
         let mut browse = false;
         let mut browsing = None;
         let mut picked = None;
-        let shown = Row::new().sizing(Sizing::FillWidth).show(ui, |ui, cx| {
+        let shown = Row::new().sizing(sizing).show(ui, |ui, cx| {
             if pick.is_some()
                 && let Some(ticket) = cx.memory::<Ticket>().0
                 && let Some(answer) = cx.take_pick_answer(ticket)
@@ -136,10 +160,21 @@ impl<'a> PathRow<'a> {
                 cx.memory::<Ticket>().0 = None;
                 picked = answer.first_path().map(|path| path.to_string_lossy().into_owned());
             }
+<<<<<<< HEAD
             // A picked-only path may be longer than the field: its tooltip shows it whole.
             let whole = value.value().filter(|path| picked_only && !path.is_empty()).cloned();
             let mut field =
                 TextField::new(name.clone(), value.reborrowed()).limit(None).sizing(Sizing::FillWidth).id_salt("path").read_only(picked_only);
+=======
+            let mut field = TextField::new(name.clone(), value.reborrowed()).limit(None).id_salt("path");
+            // A filling row's field takes the row's room; a content-sized row's field asks for the field length.
+            if sizing != Sizing::Content {
+                field = field.sizing(sizing);
+            }
+            if let Some(key) = &automation_key {
+                field = field.automation_key(key.clone());
+            }
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             if let Some(placeholder) = placeholder.clone() {
                 field = field.placeholder(placeholder);
             }
@@ -164,12 +199,18 @@ impl<'a> PathRow<'a> {
                     if let Some(tooltip) = tooltip {
                         shown = shown.tooltip(tooltip);
                     }
+                    if let Some(key) = &browse_key {
+                        shown = shown.automation_key(key.clone());
+                    }
                     clicked(&shown.show(ui))
                 }
                 BrowseLook::Icon => {
                     let mut shown = IconButton::new(IconId::new("folder_open")).label(button.clone()).id_salt("browse").enabled(enabled);
                     if let Some(tooltip) = tooltip {
                         shown = shown.tooltip(tooltip);
+                    }
+                    if let Some(key) = &browse_key {
+                        shown = shown.automation_key(key.clone());
                     }
                     clicked(&shown.show(ui))
                 }

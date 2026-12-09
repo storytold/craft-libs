@@ -92,9 +92,15 @@ pub enum ControlPlace {
     PageAction,
     /// Over document pictures, with flat controls that reveal their surface on interaction.
     OverPicture,
+    /// In a rack of dense rows, as a mixer strip's effect and send slots: a button is a caption line and
+    /// `space.gap.tight` high, its label in the caption role, so a strip shows its slots at a glance.
+    Rack,
+    /// A page's commit buttons at its foot (FilmCraft's Export page: Send to Queue and Export): a `Button` there stands
+    /// a control and the control pad high, with the roomy pad at each side of its strong label.
+    PageCommit,
 }
 
-/// How an icon button or a segment that is on shows it. A tool rail sets it for its buttons (`ToolRail::active_look`),
+/// How an icon button, a toggle button or a segment that is on shows it. A tool rail sets it for its buttons (`ToolRail::active_look`),
 /// so the current tool can show the look an app's tools had; an app sets it at its root (`RootEnv::values`) for its
 /// segmented pickers as well.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
@@ -113,6 +119,91 @@ pub enum ActiveLook {
     /// dark theme, and the reverse on a light one. It stands apart from the surface by lightness, not by a tint, so
     /// it reads where the selection fill is too faint to: a dock rail's open panel (`DockConfig::rail_active_look`).
     Inverted,
+    /// The accent's solid fill with no edge, and the glyph in the text colour that reads on it: a solid accent
+    /// button's look: FilmCraft's current tool, a filled accent square with a white glyph. A labelled
+    /// [`ToggleButton`] that asks for it is a tile, as tight as a small control with its label centred: a track's
+    /// name on its targeting switch.
+    Solid,
+    /// No plate or edge: the glyph alone, in the accent's text colour while on. A row's own small toggle whose glyph
+    /// is the control (a keyframe stopwatch). A segment that is on keeps the pressed fill, so it still reads as chosen.
+    /// A labelled toggle with a [`SwitchMeaning`] lit in its tone (`SwitchTones::Status`) keeps its face and its
+    /// label's colour and lights only its glyph in the tone (a labelled Record pill's dot).
+    Ink,
+    /// No plate or edge: the glyph alone, in its own colour on and off; the toggle's on icon tells the states apart (an
+    /// effect's on/off switch, `fx` and a struck-out `fx`). A segment that is on keeps the pressed fill.
+    Bare,
+}
+
+/// How a toggle button that shows a text label shows that it is on, where an app's labelled toggles had another on
+/// look than its icon toggles (FilmCraft's labelled toggles are a solid accent tile, its icon toggles the pressed
+/// fill). An app sets it once at its root (`RootEnv::values`); unset, a labelled toggle takes the scope's
+/// [`ActiveLook`] as an icon toggle does. A toggle's own `active_look` and a [`SwitchMeaning`]'s tone win over it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub struct TextToggleLook {
+    /// The labelled toggles' own on look; none takes the scope's [`ActiveLook`].
+    pub look: Option<ActiveLook>,
+    /// The labelled toggles are flat while off, their label alone with no plate or edge until the pointer is over them,
+    /// as a ribbon's are (FilmCraft's); they are secondary buttons otherwise.
+    pub flat: bool,
+}
+
+impl TextToggleLook {
+    /// Labelled toggles that show on as `look`.
+    pub const fn new(look: ActiveLook) -> Self {
+        TextToggleLook { look: Some(look), flat: false }
+    }
+
+    /// The same look, flat while off.
+    #[must_use]
+    pub const fn flat(mut self) -> Self {
+        self.flat = true;
+        self
+    }
+}
+
+/// What a toggle switches, where that has a colour of its own in some apps: a track's or a mixer strip's Mute and Solo,
+/// and Record (a strip's record arm, a transport's Record). The host says what the switch is
+/// (`ToggleButton::meaning`); whether it shows in a colour of its own is the app's choice ([`SwitchTones`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SwitchMeaning {
+    /// Silences a track or a strip.
+    Mute,
+    /// Plays a track or a strip alone.
+    Solo,
+    /// Records, or arms a track for recording.
+    Record,
+}
+
+impl SwitchMeaning {
+    /// The status tone the meaning lights in under [`SwitchTones::Status`]: Mute the good tone, Solo the warning
+    /// tone, Record the bad one.
+    pub fn tone(self) -> craft_theme::variant::Tone {
+        use craft_theme::variant::Tone;
+        match self {
+            SwitchMeaning::Mute => Tone::Good,
+            SwitchMeaning::Solo => Tone::Warn,
+            SwitchMeaning::Record => Tone::Bad,
+        }
+    }
+}
+
+/// How a toggle with a [`SwitchMeaning`] shows that it is on. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum SwitchTones {
+    /// As every other toggle: the on look of the place (`ActiveLook`).
+    #[default]
+    Accent,
+    /// The meaning's status tone ([`SwitchMeaning::tone`]) as a solid fill with its ink, no edge: Mute lights green,
+    /// Solo yellow and Record red, as audio and video editors draw them. A labelled switch is a small square tile,
+    /// filled neutral with no edge at rest (as `PushButtonLook::Filled`), so a strip's M, S and R sit in a tight row.
+    /// The face still shows the state in its access
+    /// state and, for a transport's Record, its own glyph, so the colour is not the only signal.
+    Status,
 }
 
 /// The look of a push or split button that asks for no variant. An app sets it once at its root (`RootEnv::values`);
@@ -129,9 +220,71 @@ pub enum PushButtonLook {
     Filled,
 }
 
+/// The frame a push button draws. A button that names what a slot holds and opens the menu that changes it (an
+/// effect slot of a mixer strip) reads as a closed dropdown, not as a push button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ButtonFrame {
+    /// The variant's face.
+    #[default]
+    Face,
+    /// The closed box of a dropdown picker (`StyleCx::dropdown`) in place of the neutral push face: the field's well
+    /// and edge, the hover fill under the pointer, and the field's text ink. A button that asks for another variant
+    /// (primary, ghost, danger) keeps that variant's face.
+    Dropdown,
+}
+
+/// The least size of a dialog's footer buttons, in points, over the size set's (`size.dialog.button` across and
+/// `size.dialog.button_height` high): a dialog that keeps its old interface's buttons (FilmCraft's Preferences, 82 by
+/// 30). Zero in either axis (the default) keeps the size set's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, EnvValue, MemoProps)]
+#[env(style)]
+pub struct DialogButtonSize(f32, f32);
+
+impl DialogButtonSize {
+    /// Buttons at least `width` across and exactly `height` high; zero keeps the size set's in that axis.
+    pub const fn new(width: f32, height: f32) -> Self {
+        DialogButtonSize(width, height)
+    }
+
+    /// The least width, `0` for the size set's.
+    pub const fn width(self) -> f32 {
+        self.0
+    }
+
+    /// The height, `0` for the size set's.
+    pub const fn height(self) -> f32 {
+        self.1
+    }
+}
+
+impl std::hash::Hash for DialogButtonSize {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // (lengths folded into the style key by their bits: `f32` has no `Hash` of its own)
+        std::hash::Hash::hash(&self.0.to_bits(), state);
+        std::hash::Hash::hash(&self.1.to_bits(), state);
+    }
+}
+
 /// The filled neutral variant a push button takes under [`PushButtonLook::Filled`]: `surface.control` with no edge at
 /// rest.
 pub const FILLED: craft_theme::Variant = craft_theme::Variant::look(craft_theme::Emphasis::Filled, craft_theme::variant::Tone::Neutral);
+
+/// A message box's accepting button (`DialogButtonLook::Pill`): the solid accent with fully round ends.
+pub const PILL_ACCEPT: craft_theme::Variant =
+    craft_theme::Variant::Custom(craft_theme::CustomVariant::new::<button::ButtonStyleKey>("craft_ui.pill-accept", pill_accept_look));
+
+/// A message box's other buttons (`DialogButtonLook::Pill`): the neutral outline with fully round ends.
+pub const PILL_OUTLINE: craft_theme::Variant =
+    craft_theme::Variant::Custom(craft_theme::CustomVariant::new::<button::ButtonStyleKey>("craft_ui.pill-outline", pill_outline_look));
+
+fn pill_accept_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
+    craft_theme::VariantLook::of(craft_theme::Emphasis::Solid, craft_theme::variant::Tone::Accent, tokens).radius(craft_theme::RadiusStep::Full)
+}
+
+fn pill_outline_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
+    craft_theme::VariantLook::of(craft_theme::Emphasis::Outline, craft_theme::variant::Tone::Neutral, tokens).radius(craft_theme::RadiusStep::Full)
+}
 
 /// The variant a push or split button that asks for none takes in `env` (`Component::default_variant`): the filled one
 /// under [`PushButtonLook::Filled`], outside a ribbon or picture overlay.

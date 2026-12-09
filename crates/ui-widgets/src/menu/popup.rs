@@ -10,17 +10,28 @@ use crate::contract::{
     Remember as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Styled as _, Trigger,
 };
 use crate::display::Divider;
+<<<<<<< HEAD
 use crate::list::RowStyleCx as _;
 use crate::primitives::TextRun;
+=======
+use crate::runtime::access::part_key;
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 use crate::runtime::env::{Env, Label, with_env};
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::frame;
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, Flags, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::overlay::{Align, Side};
+<<<<<<< HEAD
 use craft_behavior::{Arrows, Flow, Metrics, MotionMode, NavMove, NavShape, Proposal, Roving, Sense, Value};
 use craft_keymap::{Chord, Key, mnemonic};
 use egui::{Rect, Response, Ui, Vec2, pos2};
+=======
+use craft_behavior::{Arrows, Metrics, MotionMode, NavShape, Roving, Sense, Value};
+use craft_keymap::{Chord, Key};
+use egui::{Response, Ui};
+use std::sync::Arc;
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 
 /// The style of a menu: the surface comes from the container.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -116,7 +127,8 @@ impl<T> From<Entry<T>> for MenuRow<T> {
 /// Shows `rows` as `entry_rows` shows entries, a submenu as `Menu::submenu_row_enabled`, and returns the value picked at
 /// any depth.
 pub fn menu_rows<T: Clone>(ui: &mut Ui, rows: &[MenuRow<T>]) -> Option<T> {
-    let values = Env::of(ui).get::<MenuLevel>().values();
+    let level = Env::of(ui).get::<MenuLevel>();
+    let (values, owner) = (level.values(), level.owner_key());
     let mut picked = None;
     for row in rows {
         let (entry, shortcut) = match row {
@@ -135,7 +147,7 @@ pub fn menu_rows<T: Clone>(ui: &mut Ui, rows: &[MenuRow<T>]) -> Option<T> {
                 continue;
             }
         };
-        if entry_row(ui, entry, values, shortcut) {
+        if entry_row(ui, entry, (values, owner.as_deref()), shortcut) {
             picked = entry.value().cloned();
         }
     }
@@ -153,20 +165,24 @@ fn has_enabled<T>(rows: &[MenuRow<T>]) -> bool {
 /// Shows one row per entry, a caption for a heading, a rule for a separator, and returns the index of the entry that
 /// ran. In a value menu
 /// ([`Menu::values`]) every row is a radio item and the checked entry carries the mark; elsewhere a checked entry
-/// carries a check mark.
+/// carries a check mark. A keyed entry's row is keyed `<menu key>.<entry key>` under the key of the menu (or, in a
+/// submenu with none, of the menu it opens from); with no such key the row takes none. A whole key stands as given.
 #[doc(hidden)]
 pub fn entry_rows<T>(ui: &mut Ui, entries: &[Entry<T>]) -> Option<usize> {
-    let values = Env::of(ui).get::<MenuLevel>().values();
+    let level = Env::of(ui).get::<MenuLevel>();
+    let values = level.values();
+    let owner = level.owner_key();
     let mut ran = None;
     for (at, entry) in entries.iter().enumerate() {
-        if entry_row(ui, entry, values, None) {
+        if entry_row(ui, entry, (values, owner.as_deref()), None) {
             ran = Some(at);
         }
     }
     ran
 }
 
-fn entry_row<T>(ui: &mut Ui, entry: &Entry<T>, values: bool, shortcut: Option<&Label>) -> bool {
+/// One entry's row. `owner` is the menu level's automation key, which an entry's own key is a part of.
+fn entry_row<T>(ui: &mut Ui, entry: &Entry<T>, (values, owner): (bool, Option<&str>), shortcut: Option<&Label>) -> bool {
     if entry.is_separator() {
         Divider::horizontal().show(ui);
         return false;
@@ -181,6 +197,14 @@ fn entry_row<T>(ui: &mut Ui, entry: &Entry<T>, values: bool, shortcut: Option<&L
     }
     if let Some(icon) = entry.icon_spec() {
         row = row.icon(icon.clone());
+    }
+    let key = match (entry.full_key_text(), entry.key_text(), owner) {
+        (Some(whole), _, _) => Some(Arc::from(whole)),
+        (None, Some(key), Some(owner)) => Some(part_key(owner, key)),
+        (None, _, _) => None,
+    };
+    if let Some(key) = key {
+        row = row.automation_key(key);
     }
     if let Some(reason) = entry.why_disabled() {
         row = row.disabled_reason(reason.clone());
@@ -209,8 +233,8 @@ pub(crate) fn pick_values_from<T: Value + 'static>(ui: &mut Ui, label: impl Into
 ///   from its row ([`submenu`](Menu::submenu)), whose `MenuItemOutput::submenu_open` says when it shows.
 /// - Every row of the body registers with the menu's level: the level gives each its mnemonic and runs the row a
 ///   typed letter names, with or without a focused row.
-/// - The body is one column group: the rows directly in it share the widest mark and icon columns, so their labels
-///   start at one edge.
+/// - The body is one column group: the rows directly in it share the widest lead column (marks and icons), so their
+///   labels start at one edge.
 /// - A menu over value entries is a value menu ([`values`](Menu::values)) and shows with [`pick`](Menu::pick).
 /// - A menu taller than the room its layer has scrolls: strips above and below its rows scroll while the pointer
 ///   rests on them, the wheel scrolls it, and it keeps the width of its rows.
@@ -235,8 +259,15 @@ pub struct Menu<'a> {
     back: bool,
     /// The Left or Right key a top-level level left unhandled.
     step: Option<MenuStep>,
+    /// The mnemonic letters the level claimed in this run, read from the rows of the run before.
+    lettered: Vec<(char, egui::Id)>,
     /// The bar shown above the menu in its own modeless layer.
     companion: Option<&'a mut dyn FnMut(&mut Ui)>,
+    /// The key the menu's keyed rows are keyed under (`<key>.<row key>`), for a menu whose opener carries the key and
+    /// whose own node takes none: the dock's group menu keys its rows under the panel-menu button's key. A menu with
+    /// an `automation_key` keys its rows under that key instead.
+    #[prop(optional)]
+    rows_key: Option<Arc<str>>,
 }
 
 impl<'a> Menu<'a> {
@@ -270,7 +301,9 @@ impl<'a> Menu<'a> {
             opener: None,
             back: false,
             step: None,
+            lettered: Vec::new(),
             companion: None,
+            rows_key: None,
         }
         .label(label)
     }
@@ -313,7 +346,9 @@ impl<'a> Menu<'a> {
             opener: None,
             back: false,
             step: None,
+            lettered: Vec::new(),
             companion: None,
+            rows_key: None,
         }
         .label(label)
     }
@@ -325,6 +360,18 @@ impl<'a> Menu<'a> {
         let mut menu = Menu::new(label);
         menu.opener = Some(opener.id);
         menu.with_layer(|overlay| overlay.opened_by(opener, Trigger::Context))
+    }
+
+    /// Whether the menu is a context menu: one of its openers opens it with `Trigger::Context` (a right click or the
+    /// Menu key).
+    fn is_context(&self) -> bool {
+        match &self.props.mount {
+            Mount::Layer(overlay) => overlay
+                .opener
+                .as_ref()
+                .is_some_and(|first| first.trigger == Trigger::Context || first.others.iter().any(|other| other.trigger == Trigger::Context)),
+            _ => false,
+        }
     }
 
     /// The submenu of the row `row`, beside it. It closes with the menu the row sits in.
@@ -370,7 +417,19 @@ impl<'a> Menu<'a> {
     /// [`submenu_row`](Menu::submenu_row) with `enabled`: a row with it false draws disabled and does not open (a
     /// submenu none of whose rows can run).
     pub fn submenu_row_enabled(ui: &mut Ui, label: impl Into<Label>, enabled: bool, body: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> MenuItemOutput {
-        Menu::submenu_row_lettered(ui, label, enabled, None, body)
+        Menu::submenu_row_with(ui, label.into(), None, enabled, None, body)
+    }
+
+    /// [`submenu_row_enabled`](Menu::submenu_row_enabled) with the head's script name `key` and optional mnemonic.
+    pub fn submenu_row_keyed(
+        ui: &mut Ui,
+        label: impl Into<Label>,
+        key: impl Into<Arc<str>>,
+        enabled: bool,
+        mnemonic: Option<char>,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
+    ) -> MenuItemOutput {
+        Menu::submenu_row_with(ui, label.into(), Some(key.into()), enabled, mnemonic, body)
     }
 
     /// [`submenu_row_enabled`](Menu::submenu_row_enabled) whose row takes `mnemonic` in place of the level's pick
@@ -382,8 +441,22 @@ impl<'a> Menu<'a> {
         mnemonic: Option<char>,
         body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
     ) -> MenuItemOutput {
-        let label = label.into();
+        Menu::submenu_row_with(ui, label.into(), None, enabled, mnemonic, body)
+    }
+
+    /// The one submenu row: its head, keyed `key` and lettered `mnemonic` when given, and the submenu it opens.
+    fn submenu_row_with(
+        ui: &mut Ui,
+        label: Label,
+        key: Option<Arc<str>>,
+        enabled: bool,
+        mnemonic: Option<char>,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>),
+    ) -> MenuItemOutput {
         let mut head = MenuItem::submenu(label.clone()).enabled(enabled);
+        if let Some(key) = key {
+            head = head.automation_key(key);
+        }
         if let Some(letter) = mnemonic {
             head = head.mnemonic(letter);
         }
@@ -451,7 +524,9 @@ impl Component for Menu<'_> {
     /// row, and Enter, which runs the active row, or else the first enabled one; the focus stays in the field.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let level = MenuLevel::of(cx.memory::<LevelMemory>());
-        level.resume(cx.core.ctx.cumulative_pass_nr());
+        // A menu in a layer opens when its layer shows first; an inline menu never closes.
+        let opening = matches!(self.props.mount, Mount::Layer(_)) && crate::runtime::overlay::opening(&cx.core.ctx, cx.core.id);
+        level.resume(cx.core.ctx.cumulative_pass_nr(), opening);
         while let Some((mv, _)) = cx.intents().take_move() {
             if level.step_active(mv) {
                 frame::request_repaint(&cx.core.ctx);
@@ -488,7 +563,8 @@ impl Component for Menu<'_> {
         }
         // The letters the rows' mnemonics name are the level's claims while focus is in it; any other key reaches the
         // app.
-        for (letter, row) in level.lettered_rows() {
+        self.lettered = level.lettered_rows();
+        for &(letter, row) in &self.lettered {
             let Some(key) = Key::from_char(letter) else { continue };
             let chord = Chord::plain(key);
             cx.claim(chord);
@@ -500,12 +576,19 @@ impl Component for Menu<'_> {
     }
 
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
-        level_env(cx, values, self.submenu, self.values, cx.style.pad);
+        level_env(cx, values, self.submenu, self.values, self.is_context(), cx.style.pad, self.rows_key.clone());
         values.set(InMenu(true));
     }
 
+    /// A level whose rows changed their letters in this run (a submenu's first run registers its rows) asks for one
+    /// more pass: the letters it claimed came from the rows before, and a memoized view must not keep that run as
+    /// settled, or its replays would keep the old claims.
     fn finish(self, cx: Cx<'_, Self>) -> MenuOutput {
-        MenuLevel::of(&cx.recall::<LevelMemory>()).end(cx.core.ctx.cumulative_pass_nr());
+        let level = MenuLevel::of(&cx.recall::<LevelMemory>());
+        level.end(cx.core.ctx.cumulative_pass_nr());
+        if level.lettered_rows() != self.lettered {
+            frame::request_repaint(&cx.core.ctx);
+        }
         MenuOutput { response: cx.response.clone(), closed: self.closed.or(self.back.then_some(CloseReason::Requested)), step: self.step }
     }
 }

@@ -7,7 +7,7 @@ use super::track::{self, Along, Fill, MarkInk, MarkSpace, Marks, Press, Scale, S
 use super::words::ValueDragWords;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Numeric, PaintUi, PartsCx,
-    Pointer as _, Remember as _, Role, Styled as _, WordSetCx as _,
+    Pointer as _, Props, Remember as _, Role, Styled as _, WordSetCx as _,
 };
 use crate::primitives::PaintShape;
 use crate::runtime::env::Label;
@@ -123,8 +123,7 @@ pub struct RangeSlider<'a> {
     #[prop]
     fill: bool,
     marks: Marks,
-    /// Paints the groove with `face`, a component shown as the look of the track. The fill is not drawn over it.
-    #[prop]
+    /// The look of the groove ([`RangeSlider::track_face`]).
     track_face: Option<TrackFace<'a>>,
     /// The range's form; two thumbs by default.
     #[prop]
@@ -162,6 +161,14 @@ impl<'a> RangeSlider<'a> {
         }
     }
 
+    /// Paints the groove with `face`, a component shown as the look of the track. The fill is not drawn over it. A face
+    /// paints left to right in either direction, so the slider keeps its axis's left-to-right order under a
+    /// right-to-left interface ([`Props::ltr_axis`]) and its thumbs stay over the part of the face their values name.
+    pub fn track_face(mut self, face: TrackFace<'a>) -> Self {
+        self.track_face = Some(face);
+        self.ltr_axis()
+    }
+
     /// Values a thumb snaps to when a drag brings it near, drawn as marks under the track; see [`Slider::marks`].
     ///
     /// [`Slider::marks`]: super::Slider::marks
@@ -189,7 +196,17 @@ impl<'a> RangeSlider<'a> {
 
     /// The track in `rect` for thumbs of `style`, less the room of the mark labels.
     fn along(&self, rect: Rect, style: &RangeSliderStyle, flow: Flow) -> Along {
+<<<<<<< HEAD
         Along { area: self.marks.area(rect, &style.track, craft_behavior::Axis::X), flow, thumb: style.thumb_width, axis: craft_behavior::Axis::X }
+=======
+        Along {
+            area: self.marks.area(rect, &style.track, craft_behavior::Axis::X, flow.is_rtl()),
+            flow,
+            thumb: style.thumb_width,
+            across: style.thumb_height,
+            axis: craft_behavior::Axis::X,
+        }
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// The ends the next interaction starts from: the binding's, each mixed or not; both mixed without one.
@@ -266,7 +283,7 @@ impl Component for RangeSlider<'_> {
             handle: track::handle(cx),
             ring: ThumbRing::new(cx),
             thumb_width: cx.tokens.size.handle.sm,
-            thumb_height: track::knob_size(cx).y,
+            thumb_height: track::knob_size(cx, craft_behavior::Axis::X).y,
             length,
             bar_height: cx.tokens.size.handle.sm,
             series: std::array::from_fn(|i| cx.track_fill(cx.color(cx.tokens.color.data.series[i]))),
@@ -274,10 +291,15 @@ impl Component for RangeSlider<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
+        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         let height = if self.form == RangeSliderForm::Axis { cx.style.track.thickness } else { cx.icon() };
+<<<<<<< HEAD
         let labels = self.marks.least_length(&self.track_scale(), craft_behavior::Axis::X);
         Vec2::new(cx.style.length.max(labels), height + self.marks.room(&cx.style.track, craft_behavior::Axis::X))
+=======
+        let labels = self.marks.least_width(&self.track_scale());
+        Vec2::new(cx.style.length.max(labels), height + self.marks.below(&cx.style.track, craft_behavior::Axis::X))
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// The vertical wheel only while focused or armed (`Sense::WHEEL_Y_FOCUSED`), which no scope frees, since a wheel
@@ -291,7 +313,7 @@ impl Component for RangeSlider<'_> {
         if self.form == RangeSliderForm::Axis {
             return;
         }
-        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| cx.layout(run).size());
+        self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         let scale = self.track_scale();
         let along = self.along(rect, cx.style, cx.flow);
         let pair = cx.value().cloned().unwrap_or((Mixed::Mixed, Mixed::Mixed));
@@ -337,7 +359,7 @@ impl Component for RangeSlider<'_> {
         let marks = &self.marks;
         let snap = |position: f64| marks.snapped(&scale, length, position);
         // Thumbs follow the pointer's position along the track, in positions 0 to 1.
-        let travel = Travel { track: along.travel().min..along.travel().max, units: 0.0..=1.0, rtl };
+        let travel = Travel { track: along.travel().min..along.travel().max, units: 0.0..=1.0, rtl, axis: craft_behavior::Axis::X };
         let pick = along.pick(true);
         let thumbs_at = |pair: &Pair| {
             let (lower, upper) = self.shown(&scale, pair);
@@ -589,7 +611,11 @@ impl Component for RangeSlider<'_> {
         };
         let draw = ui.draw();
         let thumbs = [(LOWER, lower, &pair.0), (UPPER, upper, &pair.1)]
+<<<<<<< HEAD
             .map(|(key, value, end)| (key, along.centre(scale.position(value)), end.same().is_some()));
+=======
+            .map(|(key, value, end)| (key, Pos2::new(along.at(scale.position(value)), along.area.center().y), end.same().is_some()));
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         if !faced {
             let reach = |centre: Pos2| (centre.x - flow.start_x()).abs();
             let both = thumbs[0].2 && thumbs[1].2;

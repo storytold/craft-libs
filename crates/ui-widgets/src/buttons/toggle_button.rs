@@ -1,6 +1,7 @@
 //! `ToggleButton`: a button that stays pressed while on.
 
 use super::face::{self, Arrangement, FaceLook, FaceSpec};
+use super::{SwitchMeaning, SwitchTones};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, Pointer as _, Props, Role,
 };
@@ -8,7 +9,7 @@ use crate::primitives::IconSpec;
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::Label;
 use crate::runtime::focus::KeyUse;
-use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Metrics, Sense};
 use craft_keymap::{Chord, Key};
 use craft_theme::{Flags, Variant};
@@ -19,7 +20,7 @@ const ESCAPE: &[Chord] = &[Chord::plain(Key::Escape)];
 
 /// The style of a toggle button.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-#[style(variants = [Variant::SECONDARY])]
+#[style(variants = [Variant::SECONDARY, Variant::GHOST])]
 #[non_exhaustive]
 pub struct ToggleButtonStyle {
     #[style(surface)]
@@ -40,6 +41,7 @@ pub struct ToggleButtonStyle {
 /// A secondary-looking button that stays pressed while on: it takes the accent fill and edge, and its raised surface
 /// draws pressed in. A click flips the value; AccessKit reports the button toggled. An `icon_only` button looks like an
 /// `IconButton`: its icon on a ghost square, the accent plate while on, and the label as its accessible name.
+/// `Variant::GHOST` draws flat: a labelled toggle has no edge at rest, and an icon-only one's on plate has no edge.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct ToggleButton<'a> {
     #[common]
@@ -76,6 +78,17 @@ pub struct ToggleButton<'a> {
     #[style_key]
     #[prop]
     arrangement: Arrangement,
+    /// What the button switches (Mute, Solo, Record), for an app that lights those in their own tones
+    /// (`SwitchTones::Status`); elsewhere it changes nothing.
+    #[style_key]
+    #[prop]
+    meaning: Option<SwitchMeaning>,
+    /// How the button shows that it is on, in place of the place's: a toggle otherwise takes the scope's
+    /// [`ActiveLook`](super::ActiveLook), the accent's soft plate by default. A track's targeting switch that
+    /// shows the track's name is a solid accent tile while on (`HeaderLayout::LabelTarget` in the timeline).
+    #[style_key]
+    #[prop]
+    active_look: Option<super::ActiveLook>,
 }
 
 impl<'a> ToggleButton<'a> {
@@ -93,6 +106,8 @@ impl<'a> ToggleButton<'a> {
             escape_disarms: false,
             spoken: None,
             arrangement: Arrangement::default(),
+            meaning: None,
+            active_look: None,
         }
         .label(label)
     }
@@ -111,6 +126,8 @@ impl<'a> ToggleButton<'a> {
             escape_disarms: false,
             spoken: None,
             arrangement: Arrangement::default(),
+            meaning: None,
+            active_look: None,
         };
         <ToggleButton as Props>::command(button, command)
     }
@@ -148,21 +165,67 @@ impl Component for ToggleButton<'_> {
         // An icon-only toggle draws as an icon button: the ghost square, with the on plate while on. A labelled one in a
         // ribbon is flat at rest as the ribbon's push buttons are (`placed`): no edge until the pointer is over it, and
         // the on plate while on. Over a picture both are flat in the scrim's ink (`over_picture`).
-        let cx = &if key.icon_only { super::over_picture(&cx.with_variant(Variant::GHOST)) } else { super::placed(cx) };
-        let (off, on) = (face::arranged_look(cx, key.arrangement), face::on_parts(cx));
+        // A switch whose meaning has a tone of its own lights in it where the app asks for that (`SwitchTones`); a
+        // labelled one is then a small filled tile at rest.
+        let tone = key.meaning.filter(|_| cx.env::<SwitchTones>() == SwitchTones::Status).map(SwitchMeaning::tone);
+        // A labelled switch that lights only its glyph (`ActiveLook::Ink`) keeps its face and lights the glyph in the
+        // tone, its label unchanged: a labelled Record pill with its dot lit.
+        let lit_glyph = tone.filter(|_| !key.icon_only && key.active_look == Some(super::ActiveLook::Ink));
+        let tile = tone.is_some() && !key.icon_only && lit_glyph.is_none();
+        let ghost = cx.variant == Variant::GHOST;
+        // A labelled secondary toggle in an app whose labelled toggles are flat while off draws as the ghost.
+        let flat = !key.icon_only && cx.variant == Variant::SECONDARY && cx.env::<super::TextToggleLook>().flat;
+        let cx = &if key.icon_only {
+            super::over_picture(&cx.with_variant(Variant::GHOST))
+        } else if tile {
+            cx.with_variant(super::FILLED)
+        } else if flat {
+            super::over_picture(&cx.with_variant(Variant::GHOST))
+        } else {
+            super::placed(cx)
+        };
+        let off = face::arranged_look(cx, key.arrangement);
+        let on = match (tone, key.active_look) {
+            (Some(tone), _) if lit_glyph.is_some() => face::tone_glyph_parts(&off, cx, tone),
+            (Some(tone), _) => face::tone_parts(cx, tone),
+            (None, Some(look)) => face::active_parts(cx, look),
+            // A toggle shows on as the scope's toggles do: the accent's soft plate by default, the pressed fill in an app
+            // whose toggles had it (FilmCraft's `ActiveLook::Pressed`); a labelled one as the app's labelled toggles
+            // where it names their own look (`TextToggleLook`).
+            (None, None) => {
+                let own = (!key.icon_only).then(|| cx.env::<super::TextToggleLook>().look).flatten();
+                face::active_parts(cx, own.unwrap_or_else(|| cx.env::<super::ActiveLook>()))
+            }
+        };
         let (mut text, mut icon) = face::ink(cx);
         let (mut surface, metrics) = if key.icon_only {
-            let face = face::icon_face(cx);
+            // An icon-only switch lit in a tone lights its glyph, not a plate; a labelled one fills with the tone.
+            let face = match (tone, key.active_look) {
+                (Some(tone), _) => face::tone_icon_face(cx, tone),
+                (None, Some(_)) => face::icon_face_on(cx, &on),
+                (None, None) => face::icon_face(cx),
+            };
             icon = face.glyph;
-            (face.surface, face.metrics)
+            let mut surface = face.surface;
+            if ghost {
+                surface.border = None;
+            }
+            (surface, face.metrics)
+        } else if tile {
+            icon.color = icon.color.on(on.text.off);
+            (face::on_surface(cx, &off, &on).radius(UiTokens::corner(cx.tokens.shape.radius.control)), face::tile_metrics(cx))
         } else {
             icon.color = icon.color.on(on.text.off);
-            (face::on_surface(cx, &off, &on), face::metrics_of(cx, &off, key.arrangement))
+            // A labelled switch that is a solid tile while on is a tile at rest too: as tight as one, its label centred.
+            let metrics =
+                if key.active_look == Some(super::ActiveLook::Solid) { face::tile_metrics(cx) } else { face::metrics_of(cx, &off, key.arrangement) };
+            (face::on_surface(cx, &off, &on), metrics)
         };
         // A mixed value shows the off look, as Photoshop's style toggles do; the access state tells it from off.
         surface.fill = surface.fill.when(Flags::MIXED, off.fill.off.rest);
         surface.border = surface.border.zip(off.edge.as_ref()).map(|(border, edge)| border.when(Flags::MIXED, edge.off.rest));
-        text.color = text.color.on(on.text.off).when(Flags::MIXED, off.text.off.rest);
+        let label_on = if lit_glyph.is_some() { off.text.off } else { on.text.off };
+        text.color = text.color.on(label_on).when(Flags::MIXED, off.text.off.rest);
         icon.color = icon.color.when(Flags::MIXED, off.text.off.rest);
         ToggleButtonStyle { surface, metrics, focus: face::focus(cx), text, icon, face: FaceLook::of(cx) }
     }

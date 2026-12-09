@@ -94,6 +94,56 @@ fn as_many_moves_as_readings_take_one_each_and_a_lifted_tap_keeps_its_contact_pr
     assert_eq!(taps.take(), [(Some(0.6), true)], "the tap is the pen's, at its contact pressure");
 }
 
+/// The target reading owns availability, while pressure and numeric rotation keep their interpolation.
+#[trial]
+fn paired_moves_keep_target_rotation_availability_and_existing_numeric_axes() {
+    for available in [Some(false), None, Some(true)] {
+        let pen = PenSource::default();
+        let mut frames = Frames::uninstalled();
+        craft_ui::install(&frames.ctx, install_spec().pen(pen.clone())).expect("the runtime installs once");
+        frames.idle(2, |_| {});
+        let measured = PointerSample::new(0.2).with_rotation(Some(1.0));
+        pen.set(Some(measured));
+        frames.frame(vec![moved(Pos2::new(10.0, 10.0))], |_| {});
+        let mut next = PointerSample::new(0.6);
+        next.rotation_available = available;
+        pen.set(Some(next));
+        let moves = [20.0, 30.0, 40.0, 50.0].map(|x| moved(Pos2::new(x, 10.0))).to_vec();
+        frames.frame(moves, |ui| {
+            with_pass_pointer(ui.ctx(), |pass| {
+                let samples: Vec<_> = pass
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        PointerEvent::Moved { sample, .. } => *sample,
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(samples.len(), 4, "each public move carries a paired reading");
+                let quarter = samples.first().expect("first move");
+                assert_eq!(quarter.rotation_available, available);
+                assert!((quarter.rotation - 0.75).abs() < 1e-6, "numeric interpolation stays unchanged");
+                assert!((quarter.pressure - 0.3).abs() < 1e-6);
+                assert_eq!(samples.last().expect("last move").rotation_available, available);
+            });
+        });
+        pen.set(Some(PointerSample::new(0.6).with_rotation(Some(0.0))));
+        frames.frame(vec![moved(Pos2::new(60.0, 10.0))], |ui| {
+            with_pass_pointer(ui.ctx(), |pass| {
+                let sample = pass
+                    .events
+                    .iter()
+                    .find_map(|event| match event {
+                        PointerEvent::Moved { sample, .. } => *sample,
+                        _ => None,
+                    })
+                    .expect("zero reading reaches the public move");
+                assert_eq!((sample.rotation, sample.rotation_available), (0.0, Some(true)));
+            });
+        });
+    }
+}
+
 /// A touch event at `x` of contact `id`, with `force`.
 fn touch(id: u64, phase: egui::TouchPhase, x: f32, force: Option<f32>) -> Event {
     Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos: Pos2::new(x, 10.0), force }
@@ -140,6 +190,7 @@ fn a_pen_contact_without_a_force_keeps_its_last_one_and_a_finger_without_force_s
 }
 
 #[trial]
+<<<<<<< HEAD
 fn a_touchs_force_reaches_the_tool_and_an_unforced_end_keeps_it() {
     use egui::TouchPhase::{End, Move, Start};
     let mut frames = Frames::new();
@@ -181,4 +232,22 @@ fn a_touchs_force_reaches_the_tool_and_an_unforced_end_keeps_it() {
     let drag = read(&mut frames, vec![moved(at(70.0))]);
     assert_eq!(drag.1, vec![None], "the mouse's drag reads full pressure");
     frames.frame(vec![pointer::release(at(70.0))], |_| {});
+=======
+fn a_finger_on_another_device_with_a_pens_touch_id_stays_at_no_force() {
+    use egui::TouchPhase::{End, Start};
+    let mut frames = Frames::new();
+    frames.idle(2, |_| {});
+    let seen = RefCell::new(Vec::new());
+    let at = |x: f32| Pos2::new(x, 10.0);
+    let finger = |phase, x| Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(2), phase, pos: at(x), force: None };
+
+    // The pen on device 1 uses touch id 2.
+    frames.frame(vec![touch(2, Start, 10.0, Some(0.6)), moved(at(10.0)), pointer::press(at(10.0))], |_| {});
+    frames.frame(vec![touch(2, End, 10.0, None), pointer::release(at(10.0))], |_| {});
+
+    // A finger on device 0 that the platform also gives touch id 2 senses no force.
+    frames.frame(vec![finger(Start, 20.0), moved(at(20.0)), pointer::press(at(20.0))], |ui| seen.borrow_mut().push(move_pressures(ui.ctx())));
+    assert_eq!(seen.take().concat(), [None], "the finger is not the pen of another device");
+    frames.frame(vec![finger(End, 20.0), pointer::release(at(20.0))], |_| {});
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }

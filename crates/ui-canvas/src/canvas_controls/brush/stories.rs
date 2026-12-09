@@ -127,6 +127,7 @@ enum StoryTip {
     Pixel,
 }
 
+<<<<<<< HEAD
 /// The values the live brush paints with: its tip, whose level is the hardness, and its flow.
 #[derive(Clone, Copy, PartialEq)]
 struct StoryValues {
@@ -136,12 +137,17 @@ struct StoryValues {
 
 /// The brush the story keeps: its resize gesture and the axes it was begun with, whether a stroke is being painted,
 /// and where the pointer is.
+=======
+/// The brush the story keeps: its resize gesture, whether a stroke is being painted, where the pointer is, and whether
+/// the last cursor hid the pointer (the tip cell shows only then, as in an app; a small tip draws the cell itself).
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 #[derive(Default)]
 struct StoryBrush {
     resize: BrushResize,
     axes: ResizeAxes,
     painting: bool,
     pointer: Option<Point>,
+    hidden: std::cell::Cell<bool>,
 }
 
 /// The cursor preferences the story sets.
@@ -281,7 +287,9 @@ impl CanvasTool for BrushPass<'_> {
         if self.look.second_ring {
             cursor = cursor.inner_ring(falloff(self.values.tip).core());
         }
-        cursor.cursor(cx, &self.look.options, &space.view)
+        let cursor = cursor.cursor(cx, &self.look.options, &space.view);
+        self.brush.hidden.set(cursor == Cursor::Painted(PaintedCursor::Hidden));
+        cursor
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
@@ -374,7 +382,13 @@ fn live_brush(
         let edge = falloff(values.tip);
         if let Some(preview) = brush.resize.preview(&edge) {
             let _ = preview.show_at(ui, at);
+<<<<<<< HEAD
         } else if let Some(cell) = BrushCursor::new(&tip_of(look.tip, values.tip, brush.pointer).0).tip_cell().filter(|_| brush.pointer.is_some()) {
+=======
+        } else if let Some(cell) =
+            BrushCursor::new(&tip_of(look.tip, *dimensions, brush.pointer).0).tip_cell().filter(|_| brush.pointer.is_some() && brush.hidden.get())
+        {
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             let _ = cell.show_at(ui, at);
         }
     };

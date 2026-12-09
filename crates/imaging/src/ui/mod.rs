@@ -73,7 +73,8 @@ pub use color_range::{
     SampleSign, SampleTool,
 };
 pub use curve::{
-    Curve, CurveChannel, CurveEditor, CurveEditorOutput, CurvePreview, CurveRows, CurveRules, CurveSampler, CurveWords, PointHandles, ToneRamp,
+    Curve, CurveChannel, CurveDomain, CurveEditor, CurveEditorOutput, CurvePreview, CurveRows, CurveRules, CurveSampler, CurveWords, PointHandles,
+    ToneRamp,
 };
 pub use fill::{
     ContentAwareFillWorkspace, FillBar, FillBarOutput, FillEvent, FillLimit, FillLimits, FillOp, FillOpen, FillOverlay, FillPanel, FillPanelOutput,
@@ -84,8 +85,13 @@ pub use filter_gallery::{
     FilterGalleryWorkspace, FilterTree, FilterTreeLayout, GalleryFilter, LayerId, SessionField,
 };
 pub use histogram::{
+<<<<<<< HEAD
     BinCount, ChannelColor, Histogram, HistogramData, HistogramInks, HistogramLook, HistogramOutput, HistogramScale, LevelRange, PlotFrame,
     PlotHeight, QuarterGuides, StaleMark,
+=======
+    BinCount, ChannelColor, Histogram, HistogramAxis, HistogramData, HistogramInks, HistogramLook, HistogramOutput, HistogramScale, LevelRange,
+    PlotFrame, PlotHeight, StaleMark,
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 };
 pub use layer_style::{
     BlendIfBar, BlendIfWords, ContourField, ContourFieldOutput, ContourWords, HostedLayerStyle, LayerStyleAsk, LayerStyleDialog, LayerStyleOutput,
@@ -104,7 +110,11 @@ pub use raw_develop::{
 pub use scopes::{
     COLORS_CHANNEL, ChannelOverlay, ClipWarning, ClippingDiagnostic, ClippingFrame, ClippingMode, ClippingOverlay, ClippingWarnings, HistogramSet,
     ScopeChannel, ScopeCommand, ScopeFrame, ScopeMenuAction, ScopePanel, ScopePanelOutput, ScopePanelState, ScopeReadout, ScopeSettings, ScopeSource,
-    ScopeView, ScopeWords, ToneZone, ToneZones, VectorscopeFrame, VectorscopePlot, ZoneScale, ZoneValues, scope_point,
+    ScopeView, ScopeWords, ToneZone, ToneZones, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, ZoneScale, ZoneValues, scope_point,
+};
+pub use scopes::{
+    ChannelLayout, LevelCodes, LevelFrame, LevelPlot, LevelPlotStyle, LevelScale, ScopeCells, ScopeTarget, VideoScope, VideoScopeFrame, VideoScopes,
+    video_scope_cells,
 };
 pub use select::{
     LassoTool, MagneticLassoTool, MagneticOutlineView, MagneticSettings, MarqueeKind, MarqueeTool, PolygonLassoTool, SelectEvent, SelectWords,
@@ -131,8 +141,9 @@ pub use warp::pin::{
     Pin, PinWarp, PinWarpBar, PinWarpBarOutput, PinWarpBarWords, PinWarpCommands, PinWarpOutput, PinWarpSession, PinWarpSettings, PinWarpWords,
 };
 pub use warp::{
-    CylinderHandle, CylinderValues, CylinderWarp, CylinderWarpOutput, WarpEdit, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpFieldsOutput,
-    WarpFieldsWords, WarpGrid, WarpGridChoice, WarpGridOutput, WarpGridStyle, WarpMesh, WarpSide, WarpSplit, WarpStyleEntry, WarpWords,
+    CylinderHandle, CylinderValues, CylinderWarp, CylinderWarpOutput, WarpBend, WarpBendOutput, WarpBendWords, WarpEdit, WarpFieldValues, WarpFields,
+    WarpFieldsEdit, WarpFieldsOutput, WarpFieldsWords, WarpGrid, WarpGridChoice, WarpGridOutput, WarpGridStyle, WarpMesh, WarpSide, WarpSplit,
+    WarpStyleEntry, WarpWords,
 };
 pub use wide_angle::{
     PreviewDone, WideAngleConstraint, WideAngleEvent, WideAngleModel, WideAngleOpen, WideAnglePanel, WideAnglePanelOutput, WideAngleSession,

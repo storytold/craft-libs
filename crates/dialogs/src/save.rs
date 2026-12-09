@@ -32,10 +32,11 @@
 use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use craft_host::{FileFilter, Files, PickId, PickRequest, Picked};
 use craft_platform::PlatformText;
-use craft_platform::watch::{DiskCheck, FileWatch};
+use craft_platform::watch::{DiskCheck, FileStamp, FileWatch};
 
 /// Where a save writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -168,6 +169,8 @@ struct Write<D> {
     path: PathBuf,
     target: SaveTarget,
     compare: Compare,
+    /// [`SaveFlow::running_write`] gave the app this write's id, so the app can report or abandon it by id.
+    id_given: AtomicBool,
 }
 
 impl<D: Eq> Write<D> {
@@ -296,6 +299,9 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     /// answer never reaches another save. The app calls it when the changed-on-disk question
     /// or a format options dialog is canceled, and when the document closes mid-save. After
     /// canceling a write that never started, the app calls [`abandoned`](Self::abandoned) with its id.
+    /// Every canceled write stays outstanding until its result comes, except that for an app that
+    /// never took the ids ([`running_write`](Self::running_write)), a newer canceled write of the
+    /// document to the same file replaces an older canceled Save or Save As.
     pub fn cancel(&mut self, files: &dyn Files) -> Option<SaveStep<D>> {
         let key = match self.pending.take()? {
             Pending::Picking { document, ticket, .. } => {
@@ -303,8 +309,21 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
                 document.key
             }
             Pending::Asking { document, .. } | Pending::Checking { document, .. } => document.key,
-            Pending::Writing(write) => {
+            Pending::Writing(mut write) => {
                 let key = write.key.clone();
+                // An app that never took write ids reports results by document and file alone, and may cancel a
+                // Save or Save As that never started (a format options dialog) without reporting it: a newer
+                // canceled write of the document to the same file replaces such a write, so a Copy's result is
+                // not taken for it. Canceled Copies stay, one for each result still to come.
+                if !write.id_given.load(Ordering::Relaxed) {
+                    self.canceled_writes.retain(|old| {
+                        let replaced = old.is(&write.key, &write.path) && old.target != SaveTarget::Copy && !old.id_given.load(Ordering::Relaxed);
+                        if replaced && old.compare == Compare::StampOnly {
+                            write.compare = Compare::StampOnly;
+                        }
+                        !replaced
+                    });
+                }
                 self.canceled_writes.push(write);
                 key
             }
@@ -342,7 +361,7 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     /// else the oldest canceled write of `key`. Since two writes of `key` to `path` can't be told
     /// apart, [`Compare::StampOnly`] from the app or from any outstanding write of `key` to `path`
     /// records the stamp alone. A completion for the running write also removes canceled writes
-    /// of `key` to `path`; [`written_id`](Self::written_id) matches the write exactly.
+    /// of `key` to `path`, unless the running write is a [`SaveTarget::Copy`]; [`written_id`](Self::written_id) matches the write exactly.
     pub fn written_comparing(&mut self, watch: &mut FileWatch<D>, key: D, path: &Path, compare: Compare) {
         let running = match &self.pending {
             Some(Pending::Writing(write)) => Some(write),
@@ -352,7 +371,7 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
         let stamp_only = compare == Compare::StampOnly
             || running.into_iter().chain(&self.canceled_writes).any(|write| write.is(&key, path) && write.compare == Compare::StampOnly);
         let finished = self.take_write(&key, path);
-        if completes_running {
+        if completes_running && finished.as_ref().is_some_and(|write| write.target != SaveTarget::Copy) {
             self.canceled_writes.retain(|write| !write.is(&key, path));
         }
         let compare = if stamp_only { Compare::StampOnly } else { Compare::Bytes };
@@ -364,7 +383,10 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     /// [`written_id`](Self::written_id) or [`failed_id`](Self::failed_id).
     pub fn running_write(&self) -> Option<WriteId> {
         match &self.pending {
-            Some(Pending::Writing(write)) => Some(write.id),
+            Some(Pending::Writing(write)) => {
+                write.id_given.store(true, Ordering::Relaxed);
+                Some(write.id)
+            }
             _ => None,
         }
     }
@@ -375,12 +397,72 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     /// except a [`SaveTarget::Copy`], which removes only its own entry. Other documents' writes stay
     /// outstanding. An id the flow no longer holds leaves the watcher and the pending save untouched.
     pub fn written_id(&mut self, watch: &mut FileWatch<D>, id: WriteId, key: D, path: &Path, compare: Compare) {
-        let completes_running = self.running_write() == Some(id);
-        let Some(finished) = self.take_id(id) else { return };
+        if let Some(finished) = self.finish_id(id) {
+            Self::record(watch, key, path, Some(&finished), compare);
+        }
+    }
+
+    /// [`written_id`](Self::written_id) with `stamp`, the file's stamp the app took after writing it
+    /// (on the thread that wrote it). The watcher records that stamp without looking the file up on
+    /// the caller's thread: [`FileWatch::known_as`] for [`Compare::Bytes`], whose digest is taken on a
+    /// thread of the watcher's, and [`FileWatch::known_stamp_only_as`] for [`Compare::StampOnly`].
+    /// A watcher made with [`FileWatch::inline`] takes the digest on the caller's thread.
+    pub fn written_id_stamped(&mut self, watch: &mut FileWatch<D>, id: WriteId, key: D, path: &Path, compare: Compare, stamp: Option<FileStamp>) {
+        self.record_stamped(watch, id, key, path, compare, (stamp, None));
+    }
+
+    /// [`written_id_stamped`](Self::written_id_stamped) with `written`: the file's stamp the app took
+    /// after writing it, and the [`content_digest`](craft_platform::watch::content_digest) of the
+    /// bytes it wrote. For [`Compare::Bytes`] the watcher records that digest
+    /// ([`FileWatch::known_as_digest`]) instead of reading the file, so another app that puts the
+    /// same bytes back before the app reports the write does not make the next Save ask.
+    /// [`Compare::StampOnly`] records the stamp alone, as
+    /// [`written_id_stamped`](Self::written_id_stamped) does. Without `written` nothing is known of
+    /// the file, as [`written_id_stamped`](Self::written_id_stamped) without a stamp.
+    pub fn written_id_stamped_digest(
+        &mut self,
+        watch: &mut FileWatch<D>,
+        id: WriteId,
+        key: D,
+        path: &Path,
+        compare: Compare,
+        written: Option<(FileStamp, [u8; 32])>,
+    ) {
+        let (stamp, digest) = written.map_or((None, None), |(stamp, digest)| (Some(stamp), Some(digest)));
+        self.record_stamped(watch, id, key, path, compare, (stamp, digest));
+    }
+
+    /// Records the write `id` with `version`'s stamp, and with its digest when the app gives the
+    /// digest of the bytes it wrote.
+    fn record_stamped(
+        &mut self,
+        watch: &mut FileWatch<D>,
+        id: WriteId,
+        key: D,
+        path: &Path,
+        compare: Compare,
+        version: (Option<FileStamp>, Option<[u8; 32]>),
+    ) {
+        let (stamp, digest) = version;
+        let Some(finished) = self.finish_id(id) else { return };
+        let compare = if finished.compare == Compare::StampOnly { Compare::StampOnly } else { compare };
+        match (finished.target, compare, digest) {
+            (SaveTarget::Copy, _, _) => {}
+            (_, Compare::Bytes, Some(digest)) => watch.known_as_digest(key, path, stamp, digest),
+            (_, Compare::Bytes, None) => watch.known_as(key, path, stamp),
+            (_, Compare::StampOnly, _) => watch.known_stamp_only_as(key, path, stamp),
+        }
+    }
+
+    /// Removes and gives the write `id`; a successful running write that is not a
+    /// [`SaveTarget::Copy`] also removes canceled writes of its document.
+    fn finish_id(&mut self, id: WriteId) -> Option<Write<D>> {
+        let completes_running = matches!(&self.pending, Some(Pending::Writing(write)) if write.id == id);
+        let finished = self.take_id(id)?;
         if completes_running && finished.target != SaveTarget::Copy {
             self.canceled_writes.retain(|write| write.key != finished.key);
         }
-        Self::record(watch, key, path, Some(&finished), compare);
+        Some(finished)
     }
 
     /// Removes the canceled write `id` that the app never started. The running write and the
@@ -423,7 +505,7 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     fn writing(&mut self, key: D, path: PathBuf, target: SaveTarget, compare: Compare) {
         let id = WriteId(self.next_write);
         self.next_write = self.next_write.wrapping_add(1);
-        self.pending = Some(Pending::Writing(Write { id, key, path, target, compare }));
+        self.pending = Some(Pending::Writing(Write { id, key, path, target, compare, id_given: AtomicBool::new(false) }));
     }
 
     /// Removes and gives the write `id`, running or canceled.

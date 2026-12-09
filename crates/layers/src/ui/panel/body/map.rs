@@ -2,8 +2,13 @@
 
 use craft_behavior::{ColumnKey, DropOperation, EditEvent, Mixed, SelectionChange};
 use craft_keymap::Mods;
+<<<<<<< HEAD
 use craft_ui::contract::{CollectionEvent, OpenChange, commit_rename, request_rename};
 use craft_ui::list::{RowEvent, ThumbTarget};
+=======
+use craft_ui::contract::{CollectionEvent, ContextMenuRequest, OpenChange, request_rename};
+use craft_ui::list::{ListRow, RowEvent, ThumbTarget, TrailingPart};
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 use craft_ui::runtime::env::Label;
 use egui::{Rect, Ui};
 use std::sync::Arc;
@@ -12,8 +17,13 @@ use super::super::Session;
 use super::super::context::PanelContext;
 use super::super::drag::{LayersDrag, drop_event, host_drop_place, part_drop_event, reorderable};
 use super::super::events::{ActivateOn, LayerColumn, LayerSelect, LayerToggle, LayersEvent, MenuTarget};
+<<<<<<< HEAD
 use super::super::menu::{MenuAt, OpenMenu, shared_label};
 use super::super::row::{EYE, FX_PART, LOCK_PART, NAME, OPTIONS_PART, REMOVE_PART};
+=======
+use super::super::menu::{OpenMenu, shared_label};
+use super::super::row::{EYE, FX_BADGE, FX_PART, LOCK_PART, NAME, OPTIONS_PART};
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 use super::rows::{ToggleSweeps, thumb_click_replaces_select, thumb_part};
 use crate::ui::sweep::{SweepOut, sweep_events};
 use crate::ui::tree::{LayerPart, LayerRowKey, LayerTree, SubRowGroup, sub_row_of};
@@ -118,9 +128,9 @@ pub(super) fn map_events<T: LayerTree>(
                 let plain = request.column.as_ref().is_none_or(|column| *column == NAME) || request.key.sub_row().is_some();
                 let selected = cx.selection.layers.contains(&layer);
                 if eye {
-                    let rows = if selected { cx.selection.layers.clone() } else { vec![layer] };
+                    let rows = if selected { cx.selection.layers.clone() } else { vec![layer.clone()] };
                     let current = shared_label(tree, &rows);
-                    session.menu = Some(OpenMenu::Eye { rows, current });
+                    session.menu = Some(OpenMenu::Eye { layer, rows, current });
                 } else if plain {
                     if !selected {
                         events.push(LayersEvent::Select(LayerSelect::new(SelectionChange::Set(vec![layer.clone()]), None).on_row(&request.key)));
@@ -128,6 +138,7 @@ pub(super) fn map_events<T: LayerTree>(
                         session.anchor = Some(LayerRowKey::Layer(layer));
                     }
                     let on_selection = selected && cx.selection.layers.len() > 1;
+<<<<<<< HEAD
                     // A right-click on a thumbnail opens the menu for what it shows (a mask).
                     let part = request
                         .part
@@ -135,15 +146,23 @@ pub(super) fn map_events<T: LayerTree>(
                         .and_then(|which| thumb_part(&request.key, &tree.info(request.key.layer()), which));
                     let target = MenuTarget { row: Some(request.key.clone()), part, on_selection };
                     session.menu = Some(OpenMenu::Row { target, at: MenuAt::Point(request.at) });
+=======
+                    session.menu = Some(OpenMenu::Row(row_menu_target(tree, &request, on_selection)));
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
                 }
             }
             CollectionEvent::EdgePressed { above: LayerRowKey::Layer(upper), .. } => {
                 let release = tree.info(&upper).clipped;
                 events.push(LayersEvent::ClipLine { upper, release });
             }
+<<<<<<< HEAD
             CollectionEvent::EmptyContextMenu { at, .. } => {
                 let target = MenuTarget { row: None, part: None, on_selection: false };
                 session.menu = Some(OpenMenu::Row { target, at: MenuAt::Point(at) });
+=======
+            CollectionEvent::EmptyContextMenu { .. } => {
+                session.menu = Some(OpenMenu::Row(MenuTarget::new(None)));
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             }
             CollectionEvent::Reorder(edit) => events.extend(drop_event(edit, order, parent_of, &reorderable(tree), filtered)),
             CollectionEvent::Dropped { at, op, payload, .. } => match payload.get::<LayersDrag<T::Id>>() {
@@ -231,11 +250,22 @@ pub(super) fn map_events<T: LayerTree>(
     }
 }
 
+<<<<<<< HEAD
 /// The row menu a click on the empty mask slot of the layer row `row` opens in place of a selection: the menu of the
 /// layer mask the slot adds, hung under the slot's rect `slot`, as the menu of a thumbnail is.
 fn slot_menu<Id: Clone>(row: &LayerRowKey<Id>, slot: Rect) -> OpenMenu<Id> {
     let target = MenuTarget { row: Some(row.clone()), part: Some(LayerPart::LayerMask), on_selection: false };
     OpenMenu::Row { target, at: MenuAt::Slot(slot) }
+=======
+/// The row menu's target for a right-click `request` on a row: the thumbnail it landed on opens the menu for what it
+/// shows (a mask), and the `fx` badge and a group's disclosure triangle are told apart from the row.
+fn row_menu_target<T: LayerTree>(tree: &T, request: &ContextMenuRequest<LayerRowKey<T::Id>>, on_selection: bool) -> MenuTarget<T::Id> {
+    let part = request.part.and_then(ThumbTarget::of_part).map(|which| thumb_part(&request.key, &tree.info(request.key.layer()), which));
+    let layer_row = matches!(request.key, LayerRowKey::Layer(_));
+    let on_effects_badge = layer_row && request.part == Some(TrailingPart::new(FX_BADGE).part());
+    let on_disclosure = layer_row && request.part == Some(ListRow::disclosure_part());
+    MenuTarget { row: Some(request.key.clone()), part, on_effects_badge, on_disclosure, on_selection }
+>>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 fn layers_of<Id: Clone + PartialEq>(keys: &[LayerRowKey<Id>]) -> Vec<Id> {
