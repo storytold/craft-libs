@@ -269,16 +269,24 @@ impl Reader {
     }
 }
 
-/// Seconds before an unanswered in-flight `RequestPaste` is treated as failed/timed out so a later attempt can restart acquisition.
-const PASTE_RETRY_SECS: f64 = 1.0;
+/// Seconds before an unanswered in-flight `RequestPaste` is treated as expired so a later attempt can restart acquisition.
+/// Must exceed `egui-winit`'s 3 s Wayland `DELIVERY_BUDGET` (2 s transfer + decode headroom) so elapsed time alone never
+/// starts a concurrent read while the original may still succeed.
+const PASTE_RETRY_SECS: f64 = 4.0;
+
+/// An in-flight `RequestPaste` acquisition for a viewport.
+#[derive(Clone, Copy)]
+struct PasteAcquisition {
+    sent_at: f64,
+    sent_pass: u64,
+}
 
 /// Clipboard requests waiting for a platform paste event in a viewport.
 #[derive(Default)]
 struct PendingPastes {
     commands: VecDeque<Fired>,
     point: Option<Fired>,
-    sent_at: f64,
-    sent_pass: u64,
+    acquisition: Option<PasteAcquisition>,
 }
 
 impl PendingPastes {
@@ -2011,11 +2019,11 @@ fn enqueue_pending_paste(ctx: &Context, fired: Fired, is_point: bool) {
     let now = pass::now(ctx);
     let send_now = with(ctx, |board| {
         let pending = board.pending_pastes.entry(viewport).or_default();
-        let expired = !pending.is_empty() && pending.sent_pass != pass_nr && now - pending.sent_at >= PASTE_RETRY_SECS;
-        let send_now = pending.is_empty() || expired;
+        let expired =
+            pending.acquisition.is_some_and(|acquisition| acquisition.sent_pass != pass_nr && now - acquisition.sent_at >= PASTE_RETRY_SECS);
+        let send_now = pending.acquisition.is_none() || expired;
         if send_now {
-            pending.sent_at = now;
-            pending.sent_pass = pass_nr;
+            pending.acquisition = Some(PasteAcquisition { sent_at: now, sent_pass: pass_nr });
         }
         if is_point {
             pending.point = Some(fired);
@@ -2040,12 +2048,12 @@ pub(crate) fn deliver_requested_paste(ctx: &Context, viewport: ViewportId, conte
         let Some(pending) = board.pending_pastes.get_mut(&viewport) else {
             return (false, false);
         };
+        pending.acquisition = None;
         let next = pending.commands.pop_front().or_else(|| pending.point.take());
-        let send_next = !pending.is_empty();
+        let send_next = !pending.is_empty() && pending.acquisition.is_none();
         if send_next {
-            pending.sent_at = now;
-            pending.sent_pass = pass_nr;
-        } else {
+            pending.acquisition = Some(PasteAcquisition { sent_at: now, sent_pass: pass_nr });
+        } else if pending.is_empty() {
             board.pending_pastes.remove(&viewport);
         }
         if let Some(mut fired) = next {
