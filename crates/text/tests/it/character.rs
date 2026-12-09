@@ -5,7 +5,7 @@ use egui::{Rect, vec2};
 
 #[trial]
 fn character_leading_accepts_its_own_display_unit() {
-    use craft_text::ui::{character::CharacterChange, length::DocUnit};
+    use craft_text::ui::{DocUnit, character::CharacterChange};
     use craft_ui::runtime::env::UnitKind;
     use egui::{Key, Modifiers};
     use std::{cell::RefCell, rc::Rc};
@@ -16,7 +16,7 @@ fn character_leading_accepts_its_own_display_unit() {
         let values = CharacterValues { size: Some(18.0), leading: Some(Leading::Fixed(36.0)), ..CharacterValues::default() };
         let output = CharacterControls::new("Character", &values, &[], &[])
             .unit(DocUnit::new(UnitKind::Inches, 72.0))
-            .leading_unit(DocUnit::new(UnitKind::Millimeters, 72.0))
+            .leading_unit(DocUnit::new(UnitKind::Millimetres, 72.0))
             .show(ui);
         sink.borrow_mut().extend(output.edits.iter().filter_map(|edit| edit.value().cloned()));
     });
