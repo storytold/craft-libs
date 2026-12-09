@@ -202,6 +202,54 @@ fn controls_pressing_reads_a_canvas_control_drag_not_the_tool() {
     fixture.release_at(away - Vec2::new(30.0, 20.0));
 }
 
+/// A canvas control with no value, as a gizmo's handles are: its root takes the press and its drag, and it keeps no
+/// value gesture.
+#[derive(Component)]
+struct Grip {
+    #[common]
+    common: Common,
+}
+
+impl Component for Grip {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: GripStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn sense(&self) -> craft_behavior::Sense {
+        craft_behavior::Sense::DRAG
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A drag held on a canvas control with no value is a control's press, as one on a control with a value is, until its
+/// release: a host that ends a control's drag before an Undo finds it.
+#[trial]
+fn controls_pressing_reads_a_held_drag_of_a_control_with_no_value() {
+    let shown = Rc::new(Cell::new(Rect::NOTHING));
+    let at = Rc::clone(&shown);
+    let mut fixture = ToolFixture::with_body("Document", Recorder::default(), move |ui, body| {
+        let room = Rect::from_min_size(body.rect.min, Vec2::new(80.0, 60.0));
+        at.set(Grip { common: Common::new() }.show_at(ui, room).rect);
+    });
+    let canvas = fixture.canvas_id();
+    let pressing = |fixture: &mut ToolFixture<Recorder>| ToolHost::controls_pressing(fixture.fixture().ctx(), canvas);
+
+    let from = shown.get().center();
+    let to = from + Vec2::new(30.0, 20.0);
+    fixture.press_at(from).move_to(from + Vec2::new(15.0, 10.0)).move_to(to);
+    assert!(fixture.tool().calls.is_empty(), "the press on the control is not the tool's: {:?}", fixture.tool().calls);
+    assert!(pressing(&mut fixture), "a drag held on a control with no value is a control's press");
+    fixture.release_at(to);
+    assert!(!pressing(&mut fixture), "the release ends the control's press");
+}
+
 /// A tool that claims `regions` over the canvas controls and counts the presses it gets.
 #[derive(Default)]
 struct Claimer {

@@ -470,12 +470,18 @@ pub(crate) fn members(ctx: &Context, viewport: ViewportId, arena: ArenaId) -> Sm
 }
 
 /// Whether a member of the arena root `arena` (a canvas control in a canvas, say) has a running gesture, in
-/// `viewport`: begun and not yet committed, cancelled or removed. It reads each member's own gesture record, so a
+/// `viewport`: a press it holds in the arena, or a value gesture begun and not yet committed, cancelled or removed. A
+/// control with no value (a gizmo's handles) keeps no gesture record, so its held press is what counts; the root's own
+/// press (a canvas's tool) is no member's. It reads the arena's open press and each member's own gesture record, so a
 /// reader before or after the arena's pass reads the same fact.
 pub fn member_gesture_running(ctx: &Context, viewport: ViewportId, arena: Id) -> bool {
-    members(ctx, viewport, ArenaId::new(arena))
-        .into_iter()
-        .any(|member| MemoryStage::peek_with::<RemovalWatch, _>(ctx, gesture_key(member), RemovalWatch::armed))
+    let held = PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
+        arenas.by_root.get(&arena).is_some_and(|state| state.machine.target().is_some_and(|hit| hit.owner != arena))
+    });
+    held
+        || members(ctx, viewport, ArenaId::new(arena))
+            .into_iter()
+            .any(|member| MemoryStage::peek_with::<RemovalWatch, _>(ctx, gesture_key(member), RemovalWatch::armed))
 }
 
 /// Ends the press `owner` holds open the way Escape ends a captured press: the next lifecycle run of the arena it is
