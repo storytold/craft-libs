@@ -811,6 +811,7 @@ platform-diagnostics = ["platform", "craft-platform/diagnostics"]
 platform-pointer = ["platform", "craft-platform/pointer"]
 platform-screen = ["platform", "craft-platform/screen"]
 platform-testing = ["platform", "craft-platform/testing"]
+platform-trash = ["platform", "craft-platform/trash"]
 platform-usage = ["platform", "craft-platform/usage"]
 platform-watch-events = ["platform", "craft-platform/watch-events"]
 
