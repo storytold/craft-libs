@@ -463,6 +463,8 @@ pub enum ApplyBy {
     Key,
     /// A double click inside the box.
     DoubleClick,
+    /// Place in the session's placement menu (`TransformSession::placement_menu`).
+    Menu,
     /// A secondary click beyond the overlay's opt-in context-menu reach. The host applies
     /// the session without opening a menu; this is separate from its primary-click policy.
     #[non_exhaustive]
