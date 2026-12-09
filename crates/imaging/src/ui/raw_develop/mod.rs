@@ -258,6 +258,7 @@ pub struct RawDevelopWorkspace {
     history: EditHistory<RawDevelopSettings>,
     filmstrip: Vec<RawFilmItem>,
     current: usize,
+    reveal_item: Option<usize>,
     navigation: NavigationOptions,
     checkerboard: Option<Checker>,
     view: FullWindowView,
@@ -299,6 +300,7 @@ impl RawDevelopWorkspace {
             demosaic: open.demosaic,
             filmstrip: open.filmstrip,
             current: open.current,
+            reveal_item: Some(open.current),
             navigation: open.navigation,
             checkerboard: open.checkerboard,
             view: FullWindowView::new(),
@@ -341,6 +343,9 @@ impl RawDevelopWorkspace {
         self.settings = settings;
         self.original = original;
         self.demosaic = demosaic;
+        if self.current != current {
+            self.reveal_item = Some(current);
+        }
         self.current = current;
         self.diagnostic = None;
     }
@@ -701,7 +706,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     }
                     Row::new().fill().show(ui, |ui, _| {
                         if show_strip {
-                            let _ = RawFilmstrip::new(&w.filmstrip, Bind::bound(&mut current)).show(ui);
+                            let _ = RawFilmstrip::new(&w.filmstrip, Bind::bound(&mut current)).show_in_workspace(ui, w.reveal_item.take());
                             if current != w.current {
                                 picked = Some(current);
                             }

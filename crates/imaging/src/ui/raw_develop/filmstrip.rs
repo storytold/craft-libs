@@ -73,6 +73,15 @@ impl<'a> RawFilmstrip<'a> {
 
     /// Draws the tiles.
     pub fn show(self, ui: &mut Ui) -> Response {
+        self.draw(ui, true, None)
+    }
+
+    /// In the workspace the grid owns the scroll within the available body height.
+    pub(super) fn show_in_workspace(self, ui: &mut Ui, reveal: Option<usize>) -> Response {
+        self.draw(ui, false, reveal)
+    }
+
+    fn draw(self, ui: &mut Ui, natural_height: bool, reveal: Option<usize>) -> Response {
         let Self { items, mut current } = self;
         let words = Env::of(ui).words::<RawDevelopWords>();
         let shown = Stack::new().label(words.filmstrip.clone()).show(ui, |ui, cx| {
@@ -80,13 +89,15 @@ impl<'a> RawFilmstrip<'a> {
             let at = bind.read(cx).and_then(|held| held.same().copied()).unwrap_or(0);
             let mut selection = Selection::single(at);
             let mut picked = None;
-            let grid = TileGrid::<usize>::new(words.filmstrip.clone())
+            let grid = TileGrid::<usize>::new(words.filmstrip.clone());
+            let grid = if let Some(key) = reveal { grid.reveal(key) } else { grid };
+            let grid = grid
                 .thumb_size(ThumbSize::Large)
                 .card_columns(1)
                 .sizing(Sizing::Content)
                 .select(SelectMode::Single)
                 .activate(ActivateOn::Click)
-                .natural_height(true)
+                .natural_height(natural_height)
                 .selection(Bind::bound(&mut selection))
                 .show_items(ui, &Order(items), &mut |key, _| {
                     let item = &items[*key];
