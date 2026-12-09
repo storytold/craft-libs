@@ -5,8 +5,9 @@
 //!
 //! - **macOS** (`macos::Monitor`): an AppKit local event monitor reads the tablet fields of each `NSEvent` before
 //!   winit sees the event, so every pointer event the UI handles already has its pen sample ([`appkit`] maps them).
-//! - **Windows Ink** (`windows_ink::Monitor`): thread-local message hooks read the barrel button and the eraser end
-//!   from `GetPointerPenInfo` ([`windows_ink`] keeps them).
+//! - **Windows Ink** (`windows_ink::Monitor`): thread-local message hooks read each pen message's samples (pressure,
+//!   tilt, rotation, eraser end, every coalesced frame), the barrel button and the eraser end from
+//!   `GetPointerPenInfo` and `GetPointerPenInfoHistory` ([`windows_ink`] maps and keeps them).
 //! - **WinTab** (`wintab`, feature `wintab`): with Windows Ink disabled for the tablet, a WinTab 1.4 system context on
 //!   the app's window supplies pressure, tilt, rotation, an airbrush's finger wheel, the eraser end and the pen's
 //!   buttons, polled once per frame.

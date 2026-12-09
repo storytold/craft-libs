@@ -3509,6 +3509,85 @@ fn plain_log_lists_lay_their_rows_on_the_panel_with_no_well() {
     assert!(plain.iter().all(|count| *count == 0), "the plain look lays no well under either list: {plain:?}");
 }
 
+/// A page shape fits whole and centred inside its cell, touching one axis, at the aspect's ratio; a cell with no width
+/// leaves an empty rect at its centre.
+#[trial]
+fn thumb_aspect_fits_its_page_inside_a_cell() {
+    use craft_ui::list::ThumbAspect;
+    let cell = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(200.0, 100.0));
+    for ratio in [4.0_f32, 0.5, 2.0, 1.0, 0.1, 30.0] {
+        let fitted = ThumbAspect::from_ratio(ratio).fit_in(cell);
+        let tol = 1e-3;
+        assert!(cell.expand(tol).contains_rect(fitted), "ratio {ratio}: {fitted:?} is inside {cell:?}");
+        assert!((fitted.center() - cell.center()).length() < tol, "ratio {ratio}: centred");
+        assert!((fitted.width() / fitted.height() - ratio).abs() < ratio * tol, "ratio {ratio}: has the aspect's ratio");
+        let touches = (fitted.width() - cell.width()).abs() < tol || (fitted.height() - cell.height()).abs() < tol;
+        assert!(touches, "ratio {ratio}: touches one axis of the cell");
+    }
+    for size in [Vec2::new(0.0, 100.0), Vec2::new(200.0, 0.0), Vec2::ZERO] {
+        let squeezed = egui::Rect::from_center_size(egui::pos2(5.0, 7.0), size);
+        let none = ThumbAspect::from_ratio(2.0).fit_in(squeezed);
+        assert!(none.width() <= 0.0 && none.height() <= 0.0, "{size:?}: nothing shown: {none:?}");
+        assert!((none.center() - squeezed.center()).length() < 1e-3, "{size:?}: it sits at the cell's centre");
+    }
+    let inf = f32::INFINITY;
+    let finite = |rect: egui::Rect| {
+        [rect.min.x, rect.min.y, rect.max.x, rect.max.y, rect.width(), rect.height(), rect.center().x, rect.center().y].iter().all(|v| v.is_finite())
+    };
+    // A cell unbounded on one axis only is fitted by the other, at the aspect's ratio, inside the finite bounds, from the finite edge.
+    let tall = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(200.0, inf));
+    let low = egui::Rect::from_min_max(egui::pos2(10.0, -inf), egui::pos2(210.0, 20.0));
+    let wide = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(inf, 100.0));
+    for ratio in [2.0_f32, 0.5, f32::MAX] {
+        for (name, cell) in [("tall", tall), ("low", low), ("wide", wide)] {
+            let fitted = ThumbAspect::from_ratio(ratio).fit_in(cell);
+            assert!(finite(fitted), "{name}, ratio {ratio}: {fitted:?}");
+        }
+    }
+    let fitted = ThumbAspect::from_ratio(2.0).fit_in(tall);
+    assert!((fitted.width() - 200.0).abs() < 1e-3 && (fitted.width() / fitted.height() - 2.0).abs() < 1e-3, "fitted by the width: {fitted:?}");
+    assert!(fitted.min.x >= 10.0 - 1e-3 && fitted.max.x <= 210.0 + 1e-3 && fitted.min.y >= 20.0 - 1e-3, "inside the finite bounds: {fitted:?}");
+    assert!((fitted.min.y - 20.0).abs() < 1e-3, "it starts at the finite edge: {fitted:?}");
+    let fitted = ThumbAspect::from_ratio(2.0).fit_in(low);
+    assert!(
+        fitted.max.y <= 20.0 + 1e-3 && (fitted.max.y - 20.0).abs() < 1e-3 && fitted.width() > 0.0,
+        "unbounded below: ends at the finite edge: {fitted:?}"
+    );
+    let fitted = ThumbAspect::from_ratio(2.0).fit_in(wide);
+    assert!((fitted.height() - 100.0).abs() < 1e-3 && fitted.min.x >= 10.0 - 1e-3, "wide: fitted by the height: {fitted:?}");
+    // A cell with no area on any axis, an inverted one, one unbounded on both axes, or NaN shows nothing, at a finite point
+    // of the cell (its centre when that is finite); a huge ratio does not overflow either.
+    let cells = [
+        ("everything", egui::Rect::EVERYTHING, None),
+        ("fully infinite size", egui::Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(inf, inf)), None),
+        ("nan", egui::Rect::from_min_max(egui::pos2(f32::NAN, 1.0), egui::pos2(5.0, f32::NAN)), None),
+        ("nan on one axis", egui::Rect::from_min_max(egui::pos2(0.0, f32::NAN), egui::pos2(10.0, 20.0)), Some(egui::pos2(5.0, 20.0))),
+        ("nothing", egui::Rect::NOTHING, None),
+        ("open the wrong way", egui::Rect::from_min_max(egui::pos2(10.0, inf), egui::pos2(210.0, -inf)), Some(egui::pos2(110.0, 0.0))),
+        (
+            "a finite edge, open the wrong way",
+            egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(210.0, -inf)),
+            Some(egui::pos2(110.0, 20.0)),
+        ),
+        ("inverted", egui::Rect::from_min_max(egui::pos2(50.0, 60.0), egui::pos2(10.0, 20.0)), Some(egui::pos2(30.0, 40.0))),
+        (
+            "too large to measure",
+            egui::Rect::from_min_max(egui::pos2(-f32::MAX, -f32::MAX), egui::pos2(f32::MAX, f32::MAX)),
+            Some(egui::pos2(0.0, 0.0)),
+        ),
+    ];
+    for (name, cell, centre) in cells {
+        for ratio in [2.0_f32, 0.5, f32::MAX] {
+            let fitted = ThumbAspect::from_ratio(ratio).fit_in(cell);
+            assert!(finite(fitted), "{name}, ratio {ratio}: every edge, size and the centre are finite: {fitted:?}");
+            assert!(fitted.width() <= 0.0 && fitted.height() <= 0.0, "{name}, ratio {ratio}: nothing shown: {fitted:?}");
+            if let Some(centre) = centre {
+                assert!((fitted.min - centre).length() < 1e-3, "{name}, ratio {ratio}: at the cell's centre: {fitted:?}");
+            }
+        }
+    }
+}
+
 /// A picture's shape from its size: a wide size is wide whatever its scale, and a size whose sides are not both
 /// positive is a square, two negative sides too.
 #[trial]

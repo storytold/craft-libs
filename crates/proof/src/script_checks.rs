@@ -28,8 +28,7 @@ pub(crate) fn is_correct(script: &Script, d: &AffixDict, word: &str, opts: &crat
     if d.is_empty() {
         return true;
     }
-    let w = word.trim_matches(|c: char| !c.is_alphanumeric() && !(script.in_words)(c) && !matches!(c, '\'' | '’' | '-'));
-    let w = w.trim_matches(['\'', '’', '-']);
+    let w = trimmed(script, word);
     let letter_count = w.chars().filter(|&c| (script.is_letter)(c) || c.is_alphabetic()).count();
     if letter_count <= 1 || (opts.ignore_numbers && w.chars().any(char::is_numeric)) {
         return true;
@@ -48,8 +47,15 @@ pub(crate) fn is_correct(script: &Script, d: &AffixDict, word: &str, opts: &crat
     known(script, d, w, true)
 }
 
+/// `word` without the punctuation around it that [`is_correct`] does not spell (quotes, and
+/// apostrophes and hyphens at its ends).
+pub(crate) fn trimmed<'a>(script: &Script, word: &'a str) -> &'a str {
+    let w = word.trim_matches(|c: char| !c.is_alphanumeric() && !(script.in_words)(c) && !matches!(c, '\'' | '’' | '-'));
+    w.trim_matches(['\'', '’', '-'])
+}
+
 /// Does the dictionary forbid `w`, as typed or without its joiners?
-fn forbidden(d: &AffixDict, w: &str) -> bool {
+pub(crate) fn forbidden(d: &AffixDict, w: &str) -> bool {
     d.forbids(w) || (w.contains(crate::indic::is_joiner) && d.forbids(&w.replace(crate::indic::is_joiner, "")))
 }
 
@@ -71,6 +77,9 @@ pub(crate) struct Rules {
     pub(crate) lang: ProofLang,
     /// Its script.
     pub(crate) script: &'static Script,
+    /// The vowel letters its script should not see typed in parts, and the message of a word
+    /// that has one ([`crate::vowel_letters`]).
+    pub(crate) in_parts: Option<&'static crate::vowel_letters::InParts>,
     /// A repeated word's message, before `: “word”`.
     pub(crate) repeated_word: &'static str,
     /// A space before punctuation.
@@ -85,11 +94,16 @@ pub(crate) struct Rules {
 /// Repeated words and spacing problems in `text`, with `rules`' messages. A space before `,`,
 /// `;`, `:`, `!`, `?` or `.` is flagged, except in a ratio or score (`3 : 1`, in ASCII or the
 /// script's digits) and before a decimal point; a space before any other mark (the danda `।`
-/// among them) is not.
+/// among them) is not. A word with a vowel letter typed in parts ([`Rules::in_parts`]) is
+/// reported with the word as it should be typed.
 pub(crate) fn check(text: &str, rules: &Rules) -> Vec<Issue> {
     let mut issues = Vec::new();
-    repeated_words(text, &words(text), rules, &mut issues);
+    let ws = words(text);
+    repeated_words(text, &ws, rules, &mut issues);
     spaces(text, rules, &mut issues);
+    if let Some(in_parts) = rules.in_parts {
+        letters_in_parts(text, &ws, in_parts, rules, &mut issues);
+    }
     issues.sort_by_key(|i| (i.start, i.end));
     issues
 }
@@ -111,6 +125,14 @@ fn repeated_words(text: &str, ws: &[(usize, usize)], rules: &Rules, v: &mut Vec<
             && (rules.flag_repeat)(&w0.replace(crate::indic::is_joiner, ""))
         {
             v.push(issue(rules, *a0, *b1, format!("{}: “{w1}”", rules.repeated_word), vec![w0.to_string()]));
+        }
+    }
+}
+
+fn letters_in_parts(text: &str, ws: &[(usize, usize)], in_parts: &crate::vowel_letters::InParts, rules: &Rules, v: &mut Vec<Issue>) {
+    for &(a, b) in ws {
+        if let Some(fixed) = text.get(a..b).and_then(|w| crate::vowel_letters::compose(w, in_parts.sequences)) {
+            v.push(issue(rules, a, b, in_parts.message.into(), vec![fixed]));
         }
     }
 }
