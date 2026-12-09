@@ -705,6 +705,10 @@ fn a_plain_whole_only_field_still_takes_a_typed_decimal() {
     let (value, alert) = whole_entered(Some(region_host("en")), "5.5", false, true, false);
     assert_eq!(value, Some(6.0));
     assert!(alert.is_some_and(|alert| alert.whole && alert.typed == 5.5 && alert.kept == 6.0));
+    // A pasted fraction rounds in a whole-only field that does not refuse the separator either.
+    let (value, alert) = whole_entered(Some(region_host("de")), "12,5", true, true, false);
+    assert_eq!(value, Some(13.0), "a pasted fraction rounds");
+    assert!(alert.is_some_and(|alert| alert.whole && alert.typed == 12.5 && alert.kept == 13.0), "and is reported");
 }
 
 /// A field over 0 to 100 with a popup slider.
