@@ -2,6 +2,7 @@
 
 pub(crate) mod crop;
 
+pub(crate) mod display_part;
 pub(crate) mod editor;
 
 pub(crate) mod focus_on_show;
@@ -21,6 +22,8 @@ pub(crate) mod node_graph;
 
 pub(crate) mod opacity_keys;
 
+pub(crate) mod overscroll_off_one_axis;
+
 pub(crate) mod overscroll_off_limit;
 
 pub(crate) mod page_step_overlap;
@@ -39,6 +42,8 @@ pub(crate) mod rulers;
 
 pub(crate) mod rotate_all_windows;
 pub(crate) mod rotate_compass_overlay;
+
+pub(crate) mod rotate_view_cursor;
 
 pub(crate) mod scrollbars;
 

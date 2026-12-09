@@ -16,6 +16,7 @@ craft_ui::words! {
         crop_width: "cropOverlay.width" = "W:";
         crop_height: "cropOverlay.height" = "H:";
         crop_angle: "cropOverlay.angle" = "Angle:";
+        display_part: "canvas.displayPart" = "Picture part";
         // canvas-navigate-a
         rotate_compass: "rotateView.compass" = "Rotation compass";
 
@@ -44,6 +45,7 @@ craft_ui::words! {
         navigate_scroll_all: "navigateBar.scrollAllWindows" = "Scroll All Windows";
         navigate_rotate_all: "navigateBar.rotateAllWindows" = "Rotate All Windows";
         navigate_rotate_all_tip: "navigateBar.rotateAllWindowsTip" = "Rotate all open document windows when using the Rotate View tool";
+        navigate_scroll_all_tooltip: "navigateBar.scrollAllWindowsTooltip" = "Scroll all open document windows when using the hand tool";
         navigate_angle: "navigateBar.angle" = "Rotation Angle";
         navigate_reset_view: "navigateBar.resetView" = "Reset View";
         navigate_fit_screen: "navigateBar.fitScreen" = "Fit Screen";

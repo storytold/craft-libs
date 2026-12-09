@@ -84,6 +84,8 @@ impl View {
 pub(crate) struct Anchor {
     pub(crate) child: Id,
     pub(crate) at: Vec2,
+    /// Named as the first child at or after the view's start ([`follow`]), not as a row a zoom or a reveal holds.
+    pub(crate) edge: bool,
 }
 
 /// Where the children of a scroll area started in the real run that laid its content out, from the view's start.
@@ -702,7 +704,8 @@ pub(crate) struct Replay {
 ///   the pointer, the modifiers are the ones its run saw; the pointer did not move in a rect its run follows the
 ///   pointer in (`pointer::follows_pointer`, which a hover position read marks), now or then; no wheel share or owed
 ///   ease of this pass goes to a taker it registered; no tap of this pass lies in it, outside a rect it left to content
-///   shown after it (`replay::hole`); while a drag session runs, the pointer is not over it or an overlay layer it shows;
+///   shown after it (`replay::hole`); while a drag session runs, the pointer is not over it or an overlay layer it shows
+///   (for a drag that started in another window, the desktop pointer, `drag::cross_window_pointer`);
 /// - no press that is held started on it, outside such a rect, or on an overlay layer it shows, none of its widgets is
 ///   dragged, and none of that held in its last run;
 /// - the focus is where its run left it (`replay::Held`: the same stop and egui widget of it, or none), and while the
@@ -887,7 +890,10 @@ fn pointer_reaches(ctx: &Context, settled: &Settled, rect: Rect, offset: Vec2, h
             .iter()
             .any(|ran| hover.is_some_and(|at| ran.translate(offset).contains(at)) || settled.pointer.is_some_and(|at| ran.contains(at)));
     let layer = settled.place.layer;
-    let over = |layer: Layer, rect: Rect| ctx.rect_contains_pointer(layer, rect);
+    // A drag that started in another window reaches this one only through the desktop pointer: the source window
+    // holds the pointer, so egui sees none here.
+    let elsewhere = crate::runtime::drag::cross_window_pointer(ctx, pass::current_viewport(ctx));
+    let over = |layer: Layer, rect: Rect| ctx.rect_contains_pointer(layer, rect) || elsewhere.is_some_and(|at| on_layer(ctx, layer, rect, at));
     let dragged = crate::runtime::drag::running(ctx) && (over(layer, rect) || facts.overlays.iter().any(|shown| over(shown.layer, shown.rect)));
     let tapped = crate::runtime::pointer::with_frame(ctx, |frame, _| frame.and_then(|frame| frame.multi_tap)).is_some_and(|tap| {
         ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect).contains(tap.at) && !in_hole(ctx, layer, holes, tap.at)
@@ -1134,7 +1140,12 @@ pub(crate) fn follow(
     if let Some(named) = anchor.as_mut() {
         named.at -= moved;
         let shows = |at: f32, extent: f32, view: f32| at < view && at + extent.max(0.0) >= 0.0;
+        // A view at its start whose anchor only names its first child stays at its start: content that arrives before
+        // that child shows, as in a view never scrolled (a list at its top shows a row inserted above its first one, as
+        // `ScrollAnchor::Start` says). A row a zoom or a reveal holds keeps its place at any offset.
+        let holds_start = named.edge && (!axes.0 || back.x <= ANCHOR_SLACK) && (!axes.1 || back.y <= ANCHOR_SLACK);
         if let Some((at, extent)) = placed.anchor
+            && !holds_start
             && (!axes.0 || shows(named.at.x, extent.x, view.x))
             && (!axes.1 || shows(named.at.y, extent.y, view.y))
         {
@@ -1145,6 +1156,6 @@ pub(crate) fn follow(
             }
         }
     }
-    *anchor = placed.first.map(|(child, at)| Anchor { child, at });
+    *anchor = placed.first.map(|(child, at)| Anchor { child, at, edge: true });
     None
 }

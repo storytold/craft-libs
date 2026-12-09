@@ -14,11 +14,33 @@ opens Windows printer preferences, takes a Windows driver's own settings for one
 submits jobs with copies, collation, duplex and color.
 `command_preview` returns diagnostics without creating files or starting a process.
 
+For **manual two-sided printing**, `manual_duplex::plan` splits already-imposed sides into
+one-sided passes. It preserves a blank final back when needed, reverses back order for the
+reloaded stack, and flags backs that need a half-turn. The caller assembles each pass PDF,
+submits it one-sided, and asks the operator to reload. Track spooler replies with
+`manual_duplex::Phase`: a known early back-pass failure offers the backs again. If any
+output may have been accepted, ask the operator to check the stack before another job.
+
+The [print acceptance matrix](docs/acceptance.md) has repeatable queue cases and checks for
+captured output.
+
 - **macOS/Linux:** CUPS `lpstat`, `lpoptions` and `lp`. Jobs stream through stdin. Exact-size
   sheets use IPP `print-scaling=none` and the older `fit-to-page=false`; `fit-to-page` alone
   does not override a queue's `print-scaling-default`, and IPP Everywhere's `auto` shrinks a
   paper-sized sheet into the printable area (A4 with 3 mm margins at 97 %,
   storytold/pdfcraft#7207). Shrink-to-fit uses IPP `print-scaling=auto-fit`.
+- **CUPS media:** `cups::media_catalog` looks up the selected queue on a worker. It uses
+  dimensions and labels from a local PPD, media choices from `lpoptions`, and IPP
+  media attributes for local queues without a PPD. For a remote queue it can supplement
+  `lpoptions` with the installed `ipptool` client over TLS at the scheduler selected by
+  `lpstat -H`. The catalog uses the credentials libcups can access without interaction.
+  If stock `ipptool` cannot answer an authentication challenge without a terminal, the bounded
+  query leaves the client-visible paper choices available. `cups::media_catalog_at` queries an
+  explicitly selected IPP endpoint.
+  The catalog lists fixed choices in points. When structured IPP media describes several
+  roll widths, each retains its own allowed lengths. A fixed key or `MediaCatalog::custom_media`
+  can be sent as `Job::options`'s `media` value through `lp`. Submitting a media choice
+  from this catalog requires the `lp` transport.
 - **macOS paper tray:** a job whose options name no `InputSlot` also sends `AP_D_InputSlot=`,
   the system Print dialog's Paper Feed: Auto Select. Without it CUPS uses the PPD's default
   tray, and a printer whose default tray is empty holds the job while CUPS reports it completed
@@ -53,7 +75,8 @@ submits jobs with copies, collation, duplex and color.
   `GetDefaultPrinter`. `printers` also reads each driver's PrintCapabilities to report two-sided
   support, which can wait on the device (a networked printer in power save); `printer_queues`
   lists the same queues without asking any driver, so a Print dialog's list never waits on a
-  device, and `two_sided(name)` asks the driver of just the printer picked. A job asks the
+  device, and `two_sided(name)` asks the driver of just the printer picked. `printer_papers(name)` lists the papers that driver offers (its PrintCapabilities'
+  page sizes; empty elsewhere, where a CUPS queue's papers are in `printer_options`). A job asks the
   driver too before it is sent; `submit_cancellable` with a
   `Cancel` token lets the app stop a job still waiting on it, and a cancelled job is never
   sent. A job is drawn as vectors by the in-box `Windows.Data.Pdf` with Direct2D
@@ -81,11 +104,14 @@ submits jobs with copies, collation, duplex and color.
   at 16 MiB each and 32 MiB per job, and parsed nodes/tokens at 250,000/16 MiB per job and
   32,000/1 MiB per object. Files exceeding these limits return a clear error.
   Long-edge duplex is `TwoSidedLongEdge` and short-edge `TwoSidedShortEdge`.
+  For Printer default, the selected Windows queue supplies its current DEVMODE. A two-sided
+  default is sent explicitly only when that device supports automatic duplex. An accepted
+  Properties ticket for the same queue or an explicit job binding takes precedence.
   Explicit bindings use `JobDuplexAllDocumentsContiguously` when it offers the requested standard option,
   otherwise `DocumentDuplex` when that feature offers that exact binding. Discovery and selection
   resolve option names against their in-scope namespaces, including the default namespace. Validation accepts either
   scope and rejects missing, changed or conflicting bindings before submission.
-  `duplex: None` leaves duplex out of the ticket. Driver-specific defaults remain in Windows printer
+  When the driver exposes no usable duplex default, the ticket leaves it unspecified. Driver-specific defaults remain in Windows printer
   preferences (`rundll32 printui.dll`, the one process this crate starts, and only when asked).
 - **Browser/other targets:** discovery is empty and submission reports an unsupported
   platform; callers can offer PDF export instead.
@@ -94,6 +120,28 @@ Windows jobs briefly use a file in a private temporary folder (random name, this
 named after the job's title because the spooler shows it as the document name; the folder is
 removed once the spooler has the job, on success and failure. Failed and canceled terminal
 package statuses are errors, including failures received after every sheet was processed.
+Before writing that file, the Windows PDF path gives embedded TrueType and OpenType fonts
+distinct names so an installed font cannot substitute its glyphs for the subset's glyphs
+(storytold/pdfcraft#3132). The spool copy preserves the fonts' glyph numbers and encodings.
+Encrypted PDFs and font programs that cannot be rewritten keep their original names.
+
+The Windows spool copy also tiles large image XObjects below the renderer's 2²²-pixel
+downsampling threshold before renaming embedded fonts. It keeps the original sample depth
+and dimensions. Unsupported codecs, incompatible masks, resource-dependent colour spaces,
+and jobs beyond the preparation limits keep their original images.
+
+For grayscale jobs, Windows can use a grayscale PDF spool copy prepared by craft-print.
+The conversion covers device RGB and CMYK drawing operators, nested forms, and plain
+8-bit device RGB images in uncompressed or Flate streams. The job still requests grayscale
+from the driver. If a sheet uses paint the conversion cannot verify, such as a custom colour
+space, pattern, shading, inline image, or annotation, the driver handles grayscale for the
+whole job. A caller that has already made its pages grayscale can set `Job::grey_pages`.
+The shared conversion skips caller-marked jobs and keeps the existing ticket checks for them.
+PdfCraft's older best-effort copy can set `grey_pages` while unconverted paint remains in
+colour. Completing the PdfCraft migration requires setting the flag only after checking all
+paint sources, or delegating grayscale to the shared path once it covers the necessary
+content. A v3 transparency-flattening step must preserve the grayscale result.
+
 A missing completion notification times out after two minutes after the native print control
 is closed and requests cancellation. Calls into a driver and interactive output-file dialogs
 are not covered by this notification timeout. Windows answers when the job is in
@@ -132,15 +180,13 @@ Native Windows PDF submission checks the driver's validated copy count and expli
 simplex/duplex and grayscale requests before sending. Collation must be retained when both
 the page count and copy count exceed one. A driver that offers one of these options and drops
 or changes it is refused; select supported options or flatten grayscale into the print-ready
-page content. A driver without the feature, per its PrintCapabilities, is accepted when it can
-only do what was asked: one-sided on a queue with no two-sided feature, grayscale on one with no
-colour option, uncollated copies on one that can't collate. Two-sided on such a queue is
-refused. Windows doesn't document collating for a driver that can't collate, so collated copies
-on one are a single job of one copy that holds the document's pages once per copy; on two-sided
-paper an odd page count gets a blank page after each copy but the last, so every copy starts on
-a sheet of its own. Where one job would print the copies wrongly or can't hold them (pages with
-annotations, an encrypted PDF, a very large job, a queue set to several pages per sheet, binding,
-stapling or a two-sided option outside the Print Schema's), each copy is a job of its own.
+page content. A queue with no duplex feature accepts simplex. A queue with no colour feature
+accepts grayscale. When the driver exposes no collation control, craft-print sets the ticket to
+one copy and orders the pages itself. Collated copies repeat the document. Uncollated copies
+repeat each sheet, keeping its front and back together. On duplex jobs an odd page count gets a
+blank back wherever another sheet follows. If one job can't safely hold the ordered sheets
+(for example, due to annotations, encryption, or finishing settings), craft-print sends collated
+copies as separate jobs. It reports an error for uncollated copies before sending anything.
 Without an explicit duplex request, the queue default applies. Without a grayscale request the
 ticket names no colour, so the colour in the user's printing preferences (Properties…, or
 Windows Settings) applies, black and white included. Single-page or single-copy jobs have no
@@ -165,9 +211,16 @@ that). When the job is printed, Windows converts the settings to a PrintTicket
 craft-print removes from it what the job's own ticket decides, and merges the job's ticket
 after it. The dialog's copies, collation, paper, orientation and scaling are removed, and so
 are its pages per sheet, binding (booklets included) and poster features. Its two-sided choice
-is removed when `duplex` is `Some`, and its color when grayscale is on. The dialog does not
-open on the job's two-sided or grayscale choice, so when the job later leaves that choice open,
-the dialog's settings decide it. The driver's other options, vendor options and private
+is removed when `duplex` is `Some`, and its color when grayscale is on. A grayscale job's dialog
+opens on grey (the grey option the driver lists, and a monochrome DEVMODE), and its settings
+are converted with their public color (`dmColor`) set to monochrome, so a vendor's own color
+mode kept in them cannot print the job in color; a driver that offers grey and still returns the
+job's ticket in color is refused, even when the pages were already made grey (`grey_pages`).
+The dialog does not open on the job's two-sided choice, so when the job later leaves that choice
+open, the dialog's settings decide it; grey kept in the dialog does the same once grayscale is
+off. `driver_settings_dialog_choices` returns the color and two-sided choice of the new settings
+(`DriverChoices`, also `DriverSettings::choices`), so an app can show them in its own Grayscale
+and two-sided controls. The driver's other options, vendor options and private
 settings included, are kept, so a driver that also keeps pages per sheet in its private
 settings can still apply it from there. The dialog's borderless choice is kept too, and on a
 driver that enlarges the page for borderless printing it changes the printed size. The checks
@@ -184,6 +237,14 @@ without one), the driver refusing the settings, or the driver replacing one of t
 `HAS_DRIVER_SETTINGS_DIALOG` is false and the call returns an error on other platforms, and CUPS
 jobs ignore `driver_settings`. `examples/driver_settings_dialog.rs` opens the dialog for a
 printer named on the command line and prints a one-page test sheet with the settings chosen.
+
+`submit_cancellable_with_receipt`, `spool::Spool::submit_with_receipt` and the direct CUPS
+`submit_with_receipt_at` expose queue evidence. An accepted receipt carries the native job ID
+and status when available. An ambiguous failure can retain a receipt already received from the
+queue, such as a request ID followed by a helper crash. Inspect the queue before resubmitting
+an ambiguous job. Windows' currently pinned XPS wrapper supplies terminal HRESULTs and page
+progress. The isolated backend also reports native process exit codes. The direct CUPS route
+refuses driver settings and secure-print or held-job options it cannot represent.
 
 `cargo test -p craft-print` tests CUPS transport (including pipe-sized jobs and refusal),
 printer parsing, PPD options and argument mapping, and on every platform the Windows pieces that
@@ -210,6 +271,12 @@ requires hardware verification.
 Windows discovery reports driver duplex support in `Printer::two_sided` (a two-sided option in
 the driver's PrintCapabilities); CUPS leaves it unknown. Explicit simplex/duplex choices that the driver
 drops are refused before submission.
+
+`windows_paper_catalog(queue)` reads one driver's default paper key, sheet sizes and printable
+areas using the same serialized PrintTicket provider as submission. It reports up to 256 finite
+sheets and measures the first 64. Use `WindowsPaper::conservative_margins` for a size-based
+preview when several driver options share the same size, including a borderless option.
+Request the catalog on a worker because a driver may take time to respond.
 
 Windows dependencies: the maintained [`winprint` fork](https://github.com/storytold/winprint.rs)
 (BSD-3-Clause, pinned to an immutable Git revision, its PDFium-downloading `pdfium` feature off) and `winsafe` (MIT) hold every Win32 and WinRT call, so the crate keeps `unsafe` forbidden;

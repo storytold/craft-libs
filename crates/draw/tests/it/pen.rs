@@ -3,7 +3,7 @@
 
 use craft_behavior::kurbo::Point;
 use craft_behavior::{CanvasView, EditEvent};
-use craft_draw::ui::pen::{EditSubpath, Knot, PenDraft, PenEnd, PenEvent, PenMode, PenTool};
+use craft_draw::ui::pen::{EditSubpath, Knot, PenDraft, PenEnd, PenEvent, PenMode, PenShape, PenTool};
 use craft_ui::testing::{ToolFixture, trial};
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, vec2};
 
@@ -158,6 +158,117 @@ fn a_press_on_the_first_anchor_closes_the_path_on_release_with_or_without_a_drag
     assert!(done.closed);
     assert_eq!(done.knots[0], Knot::smooth(doc(60.0, 60.0), doc(30.0, 80.0)));
     assert_eq!(done.knots.len(), 3, "no anchor added");
+}
+
+#[trial]
+fn a_closed_shape_pen_closes_and_submits_only_with_its_minimum_anchors() {
+    let make = || {
+        let mut tool = PenTool::new();
+        tool.shape(PenShape::closed(3));
+        pen_with(tool, view_of)
+    };
+    let mut p = make();
+    p.click_doc(60.0, 60.0);
+    p.click_doc(160.0, 60.0);
+    p.fixture.fixture().key(egui::Key::Enter, Modifiers::NONE);
+    p.sync();
+    assert_eq!(p.draft().knots.len(), 2);
+    p.click_doc(60.0, 60.0);
+    assert_eq!(p.draft().knots.len(), 3);
+    for close_by_key in [false, true] {
+        let mut p = make();
+        for (x, y) in [(60.0, 60.0), (160.0, 60.0), (160.0, 160.0)] {
+            p.click_doc(x, y);
+        }
+        if close_by_key {
+            p.fixture.fixture().key(egui::Key::Enter, Modifiers::NONE);
+            p.sync();
+        } else {
+            p.click_doc(60.0, 60.0);
+        }
+        assert!(p.filed().expect("closed commit").closed);
+        assert!(matches!(p.log.last(), Some(PenEvent::Finished(PenEnd::Closed))));
+    }
+    for count in [2, 3] {
+        let mut p = make();
+        for (x, y) in [(60.0, 60.0), (160.0, 60.0), (160.0, 160.0)].into_iter().take(count) {
+            p.click_doc(x, y);
+        }
+        p.fixture.fixture().key(egui::Key::Escape, Modifiers::NONE);
+        p.sync();
+        if count == 3 {
+            assert!(p.filed().expect("closed commit").closed);
+        } else {
+            assert!(p.log.iter().any(|e| matches!(e, PenEvent::Edit(EditEvent::Cancel { .. }))));
+        }
+    }
+}
+
+/// A tool switch through the host ends the pen's open draft as the pen documents for a host change: a closed-shape
+/// draft with its minimum anchors is filed closed, and one short of them is dropped.
+#[trial]
+fn a_tool_switch_commits_a_closed_shape_draft_with_its_minimum_anchors() {
+    for count in [3, 2] {
+        let mut tool = PenTool::new();
+        tool.shape(PenShape::closed(3));
+        let mut p = pen_with(tool, view_of);
+        for (x, y) in [(60.0, 60.0), (160.0, 60.0), (160.0, 160.0)].into_iter().take(count) {
+            p.click_doc(x, y);
+        }
+        assert!(p.filed().is_none(), "the draft is still open before the switch");
+        let (ctx, id) = (p.fixture.fixture().ctx().clone(), p.fixture.canvas_id());
+        assert!(craft_ui::canvas::ToolHost::new().switch_from(&ctx, id, &mut *p.fixture.tool_mut()), "the canvas has run");
+        p.sync();
+        if count == 3 {
+            let filed = p.filed().expect("the switch files the draft");
+            assert!(filed.closed && filed.knots.len() == 3, "{filed:?}");
+        } else {
+            assert!(p.filed().is_none(), "a draft short of its anchors is not filed");
+        }
+        assert!(p.log.iter().any(|event| matches!(event, PenEvent::Finished(_))), "the draft is over: {:?}", p.kinds());
+    }
+}
+
+#[trial]
+fn a_corners_pen_drag_leaves_no_handles() {
+    let mut tool = PenTool::new();
+    tool.mode(PenMode::Corners);
+    let mut p = pen_with(tool, view_of);
+    let from = p.at(60.0, 60.0);
+    p.drag(from, from + vec2(30.0, 20.0), Modifiers::NONE);
+    let knot = p.draft().knots[0];
+    assert_eq!((knot.in_ctrl, knot.out_ctrl), (knot.anchor, knot.anchor));
+    p.click_doc(160.0, 60.0);
+    p.click_doc(60.0, 60.0);
+    assert!(p.filed().expect("closed commit").closed);
+}
+
+/// A Corners pen pulls no handle on any drag: not on the last anchor (which retracts its out handle) and not on the
+/// first, which closes the path.
+#[trial]
+fn a_corners_pen_drag_on_an_end_anchor_pulls_no_handle() {
+    let corners = || {
+        let mut tool = PenTool::new();
+        tool.mode(PenMode::Corners);
+        let mut p = pen_with(tool, view_of);
+        for (x, y) in [(60.0, 60.0), (160.0, 60.0), (160.0, 160.0)] {
+            p.click_doc(x, y);
+        }
+        p
+    };
+    let mut p = corners();
+    let last = p.at(160.0, 160.0);
+    p.drag(last, last + vec2(30.0, 20.0), Modifiers::NONE);
+    let knot = p.draft().knots[2];
+    assert_eq!((knot.in_ctrl, knot.out_ctrl), (knot.anchor, knot.anchor), "a drag on the last anchor pulls no handle");
+
+    let mut p = corners();
+    let first = p.at(60.0, 60.0);
+    p.drag(first, first + vec2(-30.0, 20.0), Modifiers::NONE);
+    let done = p.filed().expect("closed commit");
+    assert!(done.closed);
+    let knot = done.knots[0];
+    assert_eq!((knot.in_ctrl, knot.out_ctrl), (knot.anchor, knot.anchor), "a closing drag pulls no handle");
 }
 
 // Over the first anchor of an open draft the Pen's cursor carries the close badge (#4596); over the last anchor and
@@ -420,6 +531,33 @@ fn three_curvature_clicks_give_three_anchors() {
     }
 }
 
+/// A closed-shape Curvature draft closed by Enter or Escape reflows over its closing segment as one closed by a press
+/// on its first anchor does.
+#[trial]
+fn a_curvature_draft_closed_by_a_key_reflows_as_one_closed_by_a_press() {
+    let closed = |close: Option<egui::Key>| {
+        let mut tool = PenTool::new();
+        tool.mode(PenMode::Curvature).shape(PenShape::closed(3));
+        let mut p = pen_with(tool, view_of);
+        for (x, y) in [(60.0, 160.0), (160.0, 60.0), (260.0, 160.0)] {
+            p.click_doc(x, y);
+        }
+        match close {
+            Some(key) => {
+                p.fixture.fixture().key(key, Modifiers::NONE);
+                p.sync();
+            }
+            None => p.click_doc(60.0, 160.0),
+        }
+        p.filed().expect("closed commit")
+    };
+    let pressed = closed(None);
+    assert!(pressed.closed);
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        assert_eq!(closed(Some(key)), pressed, "{key:?} closes as a press on the first anchor does");
+    }
+}
+
 // ---- Path modes and Path Options ----
 
 /// A host that ended the draft itself hands in no draft: the pen drops its run without an event, and the next press
@@ -435,4 +573,142 @@ fn a_draft_the_host_ended_is_not_carried_on() {
     pen.log.clear();
     pen.click_doc(100.0, 200.0);
     assert_eq!(pen.draft().knots.len(), 1, "a new draft");
+}
+
+// ---- a Shift-click: where the new anchor goes ----
+
+/// The document point the canvas shows at its centre for the numbers measured in #12893: the room of a trial is 400
+/// by 300 points, so at zoom 1 this shows the document from (50, 250) to (450, 550) and every measured point of the
+/// issue lands on the canvas.
+const MEASURED_MIDDLE: Point = Point::new(250.0, 400.0);
+
+fn measured_view(room: Rect) -> CanvasView {
+    CanvasView::new(room, MEASURED_MIDDLE, 1.0)
+}
+
+fn measured_pen() -> Pen {
+    pen_with(PenTool::new(), measured_view)
+}
+
+/// A click at the document point `(x, y)` with ⇧ held.
+fn shift_click(pen: &mut Pen, x: f64, y: f64) {
+    let at = pen.at(x, y);
+    pen.click(at, Modifiers::SHIFT);
+}
+
+/// A point within `within` document units of `want`.
+fn assert_near(at: Point, want: Point, within: f64, what: &str) {
+    assert!(at.distance(want) < within, "{what}: got ({}, {}), expected about ({}, {})", at.x, at.y, want.x, want.y);
+}
+
+// The three 45 degree rows measured in #12893. The rule before this change turned the click about the previous
+// anchor onto the nearest 45° ray and kept its distance, which gave (421.7, 421.7), (182.5, 382.5) and (275.0, 475.0):
+// the anchor left the click's shorter axis.
+#[trial]
+fn a_shift_click_on_a_diagonal_takes_the_shorter_offset_on_both_axes() {
+    let mut pen = measured_pen();
+    pen.click_doc(300.0, 300.0);
+    shift_click(&mut pen, 400.0, 440.0);
+    assert_eq!(pen.draft().knots[1].anchor, doc(400.0, 400.0), "from (300, 300), a click at (400, 440)");
+
+    let mut pen = measured_pen();
+    pen.click_doc(100.0, 300.0);
+    shift_click(&mut pen, 200.0, 360.0);
+    assert_eq!(pen.draft().knots[1].anchor, doc(160.0, 360.0), "from (100, 300), a click at (200, 360)");
+    shift_click(&mut pen, 240.0, 500.0);
+    assert_eq!(pen.draft().knots[2].anchor, doc(240.0, 440.0), "from (160, 360), a click at (240, 500)");
+    assert_eq!(pen.draft().knots[0].anchor, doc(100.0, 300.0), "the anchors already placed stay put");
+}
+
+// The 0 degree row measured in #12893: the anchor goes onto the axis through the previous one and keeps the click's
+// offset along it. Turning onto the ray kept the whole distance and gave (304.0, 300.0).
+#[trial]
+fn a_shift_click_nearest_an_axis_moves_the_anchor_onto_that_axis() {
+    let mut pen = measured_pen();
+    pen.click_doc(100.0, 300.0);
+    shift_click(&mut pen, 300.0, 340.0);
+    assert_eq!(pen.draft().knots[1].anchor, doc(300.0, 300.0), "from (100, 300), a click at (300, 340)");
+    assert_eq!(pen.draft().knots[0].anchor, doc(100.0, 300.0), "the first anchor stays put");
+}
+
+// Which ray is nearest decides the rule, at half a step (22.5 degrees): a 30 degree click takes the diagonal, and so
+// does one just past the half way line, where an axis band of 30 degrees would still have flattened it.
+#[trial]
+fn a_shift_click_past_the_half_way_line_between_axis_and_diagonal_takes_the_diagonal() {
+    let mut pen = measured_pen();
+    pen.click_doc(100.0, 300.0);
+    shift_click(&mut pen, 220.0, 369.0);
+    assert_eq!(pen.draft().knots[1].anchor, doc(169.0, 369.0), "a 30 degree click: the shorter offset (69) on both axes");
+
+    let mut pen = measured_pen();
+    pen.click_doc(100.0, 300.0);
+    shift_click(&mut pen, 220.0, 351.0);
+    assert_eq!(pen.draft().knots[1].anchor, doc(151.0, 351.0), "a 23 degree click is nearer the diagonal than the axis");
+}
+
+// The signs of the pointer's offset are kept in all four quadrants.
+#[trial]
+fn a_shift_click_keeps_the_signs_of_the_pointer_in_every_quadrant() {
+    for (sx, sy) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+        let mut pen = measured_pen();
+        pen.click_doc(250.0, 400.0);
+        shift_click(&mut pen, 250.0 + 60.0 * sx, 400.0 + 90.0 * sy);
+        assert_eq!(pen.draft().knots[1].anchor, doc(250.0 + 60.0 * sx, 400.0 + 60.0 * sy), "pointer offset ({} 60, {} 90)", sx, sy);
+    }
+}
+
+// Guard tests, passing before and after this change: a click already on a ray keeps its whole offset, and the first
+// anchor of a run has no previous anchor to snap from.
+#[trial]
+fn a_shift_click_exactly_on_a_ray_or_with_no_previous_anchor_places_the_pointer() {
+    let mut pen = measured_pen();
+    pen.click_doc(100.0, 300.0);
+    shift_click(&mut pen, 160.0, 360.0);
+    assert_eq!(pen.draft().knots[1].anchor, doc(160.0, 360.0), "exactly 45 degrees");
+
+    let mut pen = measured_pen();
+    pen.click_doc(100.0, 300.0);
+    shift_click(&mut pen, 200.0, 300.0);
+    assert_eq!(pen.draft().knots[1].anchor, doc(200.0, 300.0), "exactly on the horizontal");
+
+    let mut pen = measured_pen();
+    shift_click(&mut pen, 200.0, 360.0);
+    assert_eq!(pen.draft().knots[0].anchor, doc(200.0, 360.0), "no previous anchor: the click places itself");
+}
+
+// Guard test: ⇧ in a drag still turns the pulled handle onto the nearest 45 degree ray, keeping the pointer's
+// distance. #12893 lists the handle drag as not measured, so it keeps the rotation.
+#[trial]
+fn shift_in_a_drag_still_turns_the_handle_onto_the_nearest_45_degree_ray() {
+    let mut pen = measured_pen();
+    pen.click_doc(200.0, 300.0);
+    let start = pen.at(300.0, 300.0);
+    pen.press(start, Modifiers::NONE);
+    let to = pen.at(360.0, 380.0);
+    pen.move_to(to, Modifiers::SHIFT);
+    let knot = pen.draft().knots[1];
+    assert_eq!(knot.anchor, doc(300.0, 300.0), "the anchor was placed without ⇧");
+    // The pointer's offset (60, 80) has length 100: turned to the 45 degree ray it reaches (370.7, 370.7), further
+    // out than the shorter offset (60, 60) a Shift-click now takes.
+    let turned = doc(300.0 + 100.0 * 45.0f64.to_radians().cos(), 300.0 + 100.0 * 45.0f64.to_radians().sin());
+    assert_near(knot.out_ctrl, turned, 0.01, "the out handle keeps the pointer's distance");
+    assert_near(knot.in_ctrl, doc(600.0 - turned.x, 600.0 - turned.y), 0.01, "the in handle stays opposite it");
+    pen.release(to, Modifiers::SHIFT);
+    assert_eq!(pen.draft().knots.len(), 2, "releasing after a shift move adds no anchor");
+}
+
+// Guard test: the ⇧ snap applies only to the anchor a press adds. A Shift press on the first anchor of a draft of
+// two or more still closes the path and adds nothing.
+#[trial]
+fn a_shift_press_on_the_first_anchor_still_closes_the_path() {
+    let mut pen = measured_pen();
+    for (x, y) in [(100.0, 300.0), (220.0, 300.0), (220.0, 420.0)] {
+        pen.click_doc(x, y);
+    }
+    let first = pen.at(100.0, 300.0);
+    pen.click(first, Modifiers::SHIFT);
+    let done = pen.filed().expect("the close commits");
+    assert!(done.closed, "⇧ on the first anchor closes");
+    assert_eq!(done.knots.len(), 3, "no snapped anchor is added: {:?}", done.knots);
+    assert_eq!(done.knots[0].anchor, doc(100.0, 300.0), "the first anchor keeps its place");
 }
