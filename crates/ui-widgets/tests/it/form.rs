@@ -478,6 +478,11 @@ fn flipping_the_handoff_option_keeps_a_slider_fields_draft_and_history() {
     }
 }
 
+/// Whether some text on screen parses to `number`, however the field formats it.
+fn shows_number(fixture: &Fixture, number: f64) -> bool {
+    fixture.texts().iter().any(|text| text.text.parse::<f64>().is_ok_and(|shown| shown == number))
+}
+
 /// A spin button by its name.
 fn spin(fixture: &Fixture, name: &str) -> Target {
     let tree = fixture.tree();
@@ -551,14 +556,14 @@ fn a_slider_handoff_keeps_an_unrelated_fields_history() {
     fixture.settle();
     assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "the release handed focus to the slider's number field");
     assert_eq!(other.get(), Some(14.0), "the handoff pass left the other field's value alone");
-    assert!(fixture.texts().iter().any(|text| text.text == "14"), "the other field still shows its committed 14 after the handoff pass");
+    assert!(shows_number(&fixture, 14.0), "the other field still shows its committed 14 after the handoff pass");
 
     // Back in the other field, Undo steps back through the typing from before the handoff.
     fixture.click(&spin(&fixture, "Other")).settle();
-    assert!(fixture.texts().iter().any(|text| text.text == "14"), "the field shows its committed value");
+    assert!(shows_number(&fixture, 14.0), "the field shows its committed value");
     fixture.key(Key::Z, Modifiers::COMMAND).settle();
     let texts = fixture.texts();
-    assert!(!texts.iter().any(|text| text.text == "14"), "Undo leaves the committed text for the typing before the handoff");
+    assert!(!shows_number(&fixture, 14.0), "Undo leaves the committed text for the typing before the handoff");
     assert!(texts.iter().any(|text| ["7+7", "7+"].contains(&text.text.as_str())), "and shows a state from that typing");
 
     // A new draft in the same field still shows and has its own Undo step.
@@ -620,7 +625,7 @@ fn a_pending_handoff_does_not_survive_the_option_going_off() {
         fixture.click(&caption).settle();
         fixture.key(Key::Z, Modifiers::COMMAND).settle();
         let texts = fixture.texts();
-        assert!(!texts.iter().any(|text| text.text == "50"), "Undo leaves the committed text ({layout:?})");
+        assert!(!shows_number(&fixture, 50.0), "Undo leaves the committed text ({layout:?})");
         assert!(
             texts.iter().any(|text| text.text == "25+25+0" || text.text == "25+25"),
             "and steps back through the typing from before the release ({layout:?})"
