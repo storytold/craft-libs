@@ -761,7 +761,7 @@ impl Cells<'_> {
                 Grid::new(columns).id_salt("fields").fill_width().show(ui, |ui, _| {
                     let mut first = true;
                     let rows = if groups.position || groups.size { 2 } else { 1 };
-                    let focus_slot = ui.make_persistent_id("position-first-y-focus");
+                    let focus_slot = cx.key("position-first-y-focus");
                     let ctx = ui.ctx().clone();
                     for (index, row) in
                         [[TransformField::X, TransformField::W], [TransformField::Y, TransformField::H]].into_iter().take(rows).enumerate()
