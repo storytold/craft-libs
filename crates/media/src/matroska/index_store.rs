@@ -23,7 +23,8 @@
 //! [`crate::source::ReadSeekSource`]) does not use the store: it is scanned at every open. An edit
 //! that keeps the length, the first and last 64 KiB and the content version (on Windows, a write
 //! that sets the modification time back) is not seen: an open then gives the tables saved before
-//! it.
+//! it. The content version is read again after a scan, and the tables are saved only when it is
+//! the one the key was made from: the tables of a file written during the scan are not saved.
 //!
 //! A saved index ends with a checksum of all of it, so one damaged in the store is not used. Saved
 //! tables are also checked before they are used: every count against the bytes that hold it, every
@@ -77,11 +78,10 @@ const SAMPLE_BYTES: usize = 8 + 4 + 8 + 8 + 1 + 4 + 8 + 2;
 /// How many saved clusters are checked against the file (spread over the table).
 const CLUSTER_CHECKS: usize = 64;
 
-/// The key of the file `src` holds: its length, hashes of its first and last [`KEY_WINDOW`] bytes
-/// and its [`ByteSource::content_version`]. `None` when the source has no content version or those
-/// bytes cannot be read: the store is not used then.
-pub(crate) fn key_of<S: ByteSource + ?Sized>(src: &S) -> Option<String> {
-    let version = src.content_version()?;
+/// The key of the file `src` holds, whose [`ByteSource::content_version`] is `version`: its length,
+/// hashes of its first and last [`KEY_WINDOW`] bytes and that version. `None` when those bytes
+/// cannot be read: the store is not used then.
+pub(crate) fn key_of<S: ByteSource + ?Sized>(src: &S, version: &[u8]) -> Option<String> {
     let len = src.len();
     let head_len = usize::try_from(len.min(KEY_WINDOW)).ok()?;
     let mut head = vec![0u8; head_len];
@@ -89,8 +89,8 @@ pub(crate) fn key_of<S: ByteSource + ?Sized>(src: &S) -> Option<String> {
     let tail_start = len.saturating_sub(KEY_WINDOW);
     let mut tail = vec![0u8; usize::try_from(len - tail_start).ok()?];
     src.read_at(tail_start, &mut tail).ok()?;
-    let first = fnv1a(0xcbf2_9ce4_8422_2325, &[&head, &tail, &len.to_le_bytes(), &version]);
-    let second = fnv1a(0x8422_2325_cbf2_9ce4 ^ len, &[&tail, &len.to_le_bytes(), &head, &version]);
+    let first = fnv1a(0xcbf2_9ce4_8422_2325, &[&head, &tail, &len.to_le_bytes(), version]);
+    let second = fnv1a(0x8422_2325_cbf2_9ce4 ^ len, &[&tail, &len.to_le_bytes(), &head, version]);
     Some(format!("mkv2-{len:x}-{first:016x}{second:016x}"))
 }
 
@@ -400,40 +400,23 @@ mod tests {
         }
     }
 
-    /// Bytes in memory with the content version `.1`.
-    struct Versioned(Vec<u8>, u8);
-
-    impl ByteSource for Versioned {
-        fn len(&self) -> u64 {
-            self.0.len() as u64
-        }
-        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
-            self.0.read_at(offset, buf)
-        }
-        fn content_version(&self) -> Option<Vec<u8>> {
-            Some(vec![self.1])
-        }
-    }
-
     #[test]
     fn the_key_follows_the_start_the_end_the_length_and_the_content_version() {
         let file: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
-        let key = key_of(&Versioned(file.clone(), 1)).expect("a key");
+        let key = key_of(&file, &[1]).expect("a key");
         let mut changed = file.clone();
         changed[10] ^= 1;
-        assert_ne!(key_of(&Versioned(changed, 1)).expect("a key"), key);
+        assert_ne!(key_of(&changed, &[1]).expect("a key"), key);
         let mut changed = file.clone();
         changed[299_990] ^= 1;
-        assert_ne!(key_of(&Versioned(changed, 1)).expect("a key"), key);
+        assert_ne!(key_of(&changed, &[1]).expect("a key"), key);
         // An edit between the first and last 64 KiB is seen only through the content version.
         let mut changed = file.clone();
         changed[150_000] ^= 1;
-        assert_eq!(key_of(&Versioned(changed.clone(), 1)).expect("a key"), key);
-        assert_ne!(key_of(&Versioned(changed, 2)).expect("a key"), key);
+        assert_eq!(key_of(&changed, &[1]).expect("a key"), key);
+        assert_ne!(key_of(&changed, &[2]).expect("a key"), key);
         let mut longer = file.clone();
         longer.push(0);
-        assert_ne!(key_of(&Versioned(longer, 1)).expect("a key"), key);
-        // A source without a content version has no key.
-        assert!(key_of(&file).is_none());
+        assert_ne!(key_of(&longer, &[1]).expect("a key"), key);
     }
 }

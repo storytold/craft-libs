@@ -293,6 +293,12 @@ impl ByteSource for Versioned<'_> {
     }
 }
 
+/// The key an open of `src` saves its tables under (`None` for a source without a content
+/// version, which does not use the store).
+fn store_key<S: ByteSource + ?Sized>(src: &S) -> Option<String> {
+    crate::matroska::index_store::key_of(src, &src.content_version()?)
+}
+
 /// A store registered for as long as this lives: dropping it (at the end of a scope, or when an
 /// assertion fails) registers again the store that was registered before.
 struct Registered(Option<std::sync::Arc<dyn crate::matroska::IndexStore>>);
@@ -329,8 +335,8 @@ fn an_index_store_keeps_the_scan() {
     let bytes = synthetic();
     let plain = OpenOptions { index: true, verify_crc: false, index_limit: None };
     let reference = open_with(&bytes[..], &plain).unwrap();
-    assert!(crate::matroska::index_store::key_of(&bytes[..]).is_none());
-    let key = crate::matroska::index_store::key_of(&Versioned(&bytes)).unwrap();
+    assert!(store_key(&bytes[..]).is_none());
+    let key = store_key(&Versioned(&bytes)).unwrap();
     let store = std::sync::Arc::new(CountingStore::new(key.clone()));
     let registered = Registered::new(store.clone());
     let counts = || store.counts();
@@ -450,7 +456,7 @@ fn the_store_keeps_the_order_of_elements_after_the_clusters() {
     let values: Vec<String> = reference.tags.iter().map(|t| format!("{t:?}")).collect();
     assert_eq!(values.len(), 2, "{values:?}");
     assert!(values[0].contains("\"A\"") && values[1].contains("\"B\""), "{values:?}");
-    let store = std::sync::Arc::new(CountingStore::new(crate::matroska::index_store::key_of(&Versioned(&f)).unwrap()));
+    let store = std::sync::Arc::new(CountingStore::new(store_key(&Versioned(&f)).unwrap()));
     let registered = Registered::new(store.clone());
     let scan = open_with(Versioned(&f), &plain).unwrap();
     let from_store = open_with(Versioned(&f), &plain).unwrap();
@@ -493,7 +499,7 @@ fn the_store_keeps_the_scan_warnings() {
     let reference = open_with(&f[..], &plain).unwrap();
     assert!(reference.warnings.iter().any(|w| w.starts_with("damaged cluster")), "{:?}", reference.warnings);
     assert_eq!(reference.clusters.len(), 2);
-    let store = std::sync::Arc::new(CountingStore::new(crate::matroska::index_store::key_of(&Versioned(&f)).unwrap()));
+    let store = std::sync::Arc::new(CountingStore::new(store_key(&Versioned(&f)).unwrap()));
     let registered = Registered::new(store.clone());
     let _ = open_with(Versioned(&f), &plain).unwrap();
     let from_store = open_with(Versioned(&f), &plain).unwrap();
@@ -559,7 +565,7 @@ fn a_file_edited_in_the_middle_is_not_taken_from_the_store() {
         file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(modified)).unwrap();
     };
     write(&before, 1_600_000_000);
-    let key = crate::matroska::index_store::key_of(&std::fs::File::open(&path).unwrap()).unwrap();
+    let key = store_key(&std::fs::File::open(&path).unwrap()).unwrap();
     let store = std::sync::Arc::new(CountingStore::new(key));
     let registered = Registered::new(store.clone());
     let open_file = || open_with(std::fs::File::open(&path).unwrap(), &plain).unwrap();
@@ -576,6 +582,57 @@ fn a_file_edited_in_the_middle_is_not_taken_from_the_store() {
     drop(reader);
     drop(registered);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A file written while it is read: `before` with content version 1 until a read reaches between
+/// its first and last 64 KiB, then `after` with content version 2.
+struct EditedWhileRead<'a> {
+    before: &'a [u8],
+    after: &'a [u8],
+    edited: std::sync::atomic::AtomicBool,
+}
+
+impl ByteSource for EditedWhileRead<'_> {
+    fn len(&self) -> u64 {
+        self.before.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        let window = 64 * 1024;
+        if offset + buf.len() as u64 > window && offset < self.len() - window {
+            self.edited.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let bytes = if self.edited.load(std::sync::atomic::Ordering::SeqCst) { self.after } else { self.before };
+        bytes.read_at(offset, buf)
+    }
+    fn content_version(&self) -> Option<Vec<u8>> {
+        Some(vec![if self.edited.load(std::sync::atomic::Ordering::SeqCst) { 2 } else { 1 }])
+    }
+}
+
+/// A file edited in the middle during the scan of an open (its content version changing with it)
+/// gives what the scan read, and that is not saved under the key of the file before the edit: when
+/// the file is back as it was, with the content version it had (a copy that keeps its times), an
+/// open gives what a scan of it gives, not the tables of the edited bytes.
+#[test]
+fn a_file_edited_during_the_scan_is_not_saved() {
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = spread_clusters(6, 40_000, 3, 0);
+    let after = spread_clusters(6, 40_000, 3, 7);
+    assert_eq!(before.len(), after.len());
+    let plain = OpenOptions::default();
+    let scan_before = scanned(&open_with(&before[..], &plain).unwrap());
+    let scan_after = scanned(&open_with(&after[..], &plain).unwrap());
+    assert_ne!(scan_before, scan_after);
+    let store = std::sync::Arc::new(CountingStore::new(store_key(&Versioned(&before)).unwrap()));
+    let registered = Registered::new(store.clone());
+    let edited = EditedWhileRead { before: &before, after: &after, edited: Default::default() };
+    assert_eq!(scanned(&open_with(&edited, &plain).unwrap()), scan_after);
+    assert!(edited.edited.load(std::sync::atomic::Ordering::SeqCst));
+    // Back as it was: scanned and saved, then taken from the store.
+    assert_eq!(scanned(&open_with(Versioned(&before), &plain).unwrap()), scan_before);
+    assert_eq!(scanned(&open_with(Versioned(&before), &plain).unwrap()), scan_before);
+    assert_eq!(store.counts(), (3, 1));
+    drop(registered);
 }
 
 /// A Cluster at timestamp `ts` with one keyframe of track 1.

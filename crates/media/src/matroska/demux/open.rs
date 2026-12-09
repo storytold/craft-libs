@@ -26,9 +26,9 @@ pub fn open<S: ByteSource>(src: S) -> Result<MkvFile> {
 ///
 /// A full index (`opts.index`, without `verify_crc` or an `index_limit`) is taken from the
 /// [`crate::matroska::IndexStore`] registered with [`crate::matroska::set_index_store`] when it
-/// holds this file's, and saved there after a scan. Only a source with a
-/// [`ByteSource::content_version`] (a file on disk) uses the store; see the `index_store` module
-/// for how a file is known and its saved tables are checked.
+/// holds this file's, and saved there after a scan (unless the file changed during it). Only a
+/// source with a [`ByteSource::content_version`] (a file on disk) uses the store; see the
+/// `index_store` module for how a file is known and its saved tables are checked.
 pub fn open_with<S: ByteSource>(src: S, opts: &OpenOptions) -> Result<MkvFile> {
     let mut cache = Cache::default();
     open_stored(&src, opts, &mut cache)
@@ -41,7 +41,8 @@ pub(super) fn open_stored<S: ByteSource + ?Sized>(src: &S, opts: &OpenOptions, c
     let Some(store) = stored.then(index_store::index_store).flatten() else {
         return open_impl(src, opts, cache, None).map(|(file, _)| file);
     };
-    let key = index_store::key_of(src);
+    let version = src.content_version();
+    let key = version.as_deref().and_then(|version| index_store::key_of(src, version));
     if let Some(saved) = key.as_deref().and_then(|key| store.load(key)).and_then(|bytes| index_store::decode(&bytes, src.len())) {
         let mut from_store = Cache::default();
         // Tables that do not fit the file: scanned as if there were none.
@@ -51,9 +52,12 @@ pub(super) fn open_stored<S: ByteSource + ?Sized>(src: &S, opts: &OpenOptions, c
         }
     }
     let (file, elements) = open_impl(src, opts, cache, None)?;
+    // A file whose content version changed during the scan (written meanwhile) is not saved: its
+    // tables may not be the ones of the bytes the key was made from.
     if let Some(key) = key.as_deref()
         && file.indexed
         && file.index_end.is_none()
+        && src.content_version() == version
     {
         let tracks: Vec<(u64, &[Sample], &[u32])> = file.tracks.iter().map(|t| (t.number, t.samples.as_slice(), t.sync.as_slice())).collect();
         store.save(key, &index_store::encode(&file.clusters, &tracks, &elements, &file.warnings, src.len()));
