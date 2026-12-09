@@ -47,8 +47,8 @@ pub struct PathMode {
     /// The pen draft's mode, or `None` when the draft is not shown.
     pub draft: Option<PenMode>,
     /// Whether the draft takes presses ([`PenTool::sensing`](super::PenTool::sensing)): false while ⌘ makes the
-    /// pointer Direct Selection and under the anchor tools, so the draft is drawn and keeps its keys while the
-    /// overlay edits it.
+    /// pointer Direct Selection and under the anchor tools, so the draft keeps its keys while the overlay draws and
+    /// edits it.
     pub draft_senses: bool,
 }
 
