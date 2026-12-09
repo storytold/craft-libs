@@ -66,6 +66,10 @@ const TEXT_SIZES: (f32, f32) = (10.0, 24.0);
 const TEXT_SIZE: f32 = 12.5;
 const THUMBNAIL_WIDTHS: (f32, f32) = (64.0, 192.0);
 const THUMBNAIL_WIDTH: f32 = 96.0;
+/// The row spacing, the candle width and the candle distance a user may set, in points.
+const ROW_SPACINGS: (f32, f32) = (0.0, 12.0);
+const CANDLE_WIDTHS: (f32, f32) = (2.0, 12.0);
+const CANDLE_DISTANCES: (f32, f32) = (2.0, 10.0);
 /// Candle part indexes fold a take id and a row: rows below this bound, so no two candles share an index.
 const ROW_BOUND: u64 = 1 << 20;
 
@@ -361,11 +365,33 @@ pub struct ScriptView {
     pub numbers: bool,
     /// The text margins.
     pub margins: ScriptMargins,
+    /// The room a row takes beyond its text in points, 0 to 12, split above and below it; an empty row is one line
+    /// tall. `None` takes the theme's padding and least row height.
+    pub row_spacing: Option<f32>,
+    /// The width of a candle's colour in points, 2 to 12; its halo and its take column grow and shrink with it.
+    /// `None` takes the theme's.
+    pub candle_width: Option<f32>,
+    /// The room between the outer edges of the marks of adjacent takes in points, 2 to 10, which sets the width of a
+    /// take column. `None` takes the theme's column width.
+    pub candle_distance: Option<f32>,
+    /// A setup's thumbnail and take numbers stay at the top of the view while its candles are in view, until the
+    /// last of them scrolls away.
+    pub pin_setups: bool,
 }
 
 impl Default for ScriptView {
     fn default() -> Self {
-        ScriptView { text_size: TEXT_SIZE, thumbnail_width: THUMBNAIL_WIDTH, stripes: true, numbers: true, margins: ScriptMargins::default() }
+        ScriptView {
+            text_size: TEXT_SIZE,
+            thumbnail_width: THUMBNAIL_WIDTH,
+            stripes: true,
+            numbers: true,
+            margins: ScriptMargins::default(),
+            row_spacing: None,
+            candle_width: None,
+            candle_distance: None,
+            pin_setups: false,
+        }
     }
 }
 
@@ -403,6 +429,49 @@ impl ScriptView {
     pub fn margins(mut self, margins: ScriptMargins) -> Self {
         self.margins = margins;
         self
+    }
+
+    /// The room a row takes beyond its text; `None` takes the theme's.
+    #[must_use]
+    pub fn row_spacing(mut self, spacing: Option<f32>) -> Self {
+        self.row_spacing = spacing;
+        self
+    }
+
+    /// The width of a candle's colour; `None` takes the theme's.
+    #[must_use]
+    pub fn candle_width(mut self, width: Option<f32>) -> Self {
+        self.candle_width = width;
+        self
+    }
+
+    /// The room between the marks of adjacent takes; `None` takes the theme's take column width.
+    #[must_use]
+    pub fn candle_distance(mut self, distance: Option<f32>) -> Self {
+        self.candle_distance = distance;
+        self
+    }
+
+    /// Whether setups' thumbnails stay in view while their candles are.
+    #[must_use]
+    pub fn pin_setups(mut self, on: bool) -> Self {
+        self.pin_setups = on;
+        self
+    }
+
+    /// The row spacing inside its range; a spacing that is no number is the theme's.
+    fn shown_row_spacing(&self) -> Option<f32> {
+        self.row_spacing.filter(|spacing| spacing.is_finite()).map(|spacing| spacing.max(ROW_SPACINGS.0).min(ROW_SPACINGS.1))
+    }
+
+    /// The candle width inside its range; a width that is no number is the theme's.
+    fn shown_candle_width(&self) -> Option<f32> {
+        self.candle_width.filter(|width| width.is_finite()).map(|width| width.max(CANDLE_WIDTHS.0).min(CANDLE_WIDTHS.1))
+    }
+
+    /// The candle distance inside its range; a distance that is no number is the theme's.
+    fn shown_candle_distance(&self) -> Option<f32> {
+        self.candle_distance.filter(|distance| distance.is_finite()).map(|distance| distance.max(CANDLE_DISTANCES.0).min(CANDLE_DISTANCES.1))
     }
 
     /// The text size inside its range; a size that is no number is the default.
@@ -833,21 +902,35 @@ fn row_span(geometry: &ScriptGeometry) -> ScrollSpan {
 
 /// The rows of `rows` measured at `size` points wrapped `width` wide: each as tall as its text and padding, at least a
 /// row and at most [`MAX_LINES`] lines, from the first top a thumbnail `thumbnail` wide leaves.
-fn measure_rows<C: Component>(cx: &MeasureCx<'_, C>, rows: &[ScriptRowInfo<'_>], size: f32, width: f32, thumbnail: f32, sizes: &Sizes) -> Measured {
+///
+/// A row `spacing` (the view's) pads each row by it, and makes an empty row one line and the spacing tall.
+fn measure_rows<C: Component>(
+    cx: &MeasureCx<'_, C>,
+    rows: &[ScriptRowInfo<'_>],
+    (size, width, thumbnail): (f32, f32, f32),
+    spacing: Option<f32>,
+    sizes: &Sizes,
+) -> Measured {
     let ink = DataColor::new(craft_ui::style::rgba_color(cx.tokens.color.text.normal));
     let height = |text: &str, wrap: Option<f32>| {
         let runs = [DocRun::new(text, FontRef::proportional(), size, ink)];
         cx.layout_doc(&DocText { wrap, ..DocText::new(&runs) }).size().y
     };
-    let pad = 2.0 * sizes.row_pad;
-    let most = (height("Mg", None) * MAX_LINES + pad).max(sizes.row_least);
-    let top = sizes.first_top(leading_blanks(rows.iter().map(|row| row.text)), thumbnail);
+    let line = height("Mg", None);
+    let pad = spacing.unwrap_or(2.0 * sizes.row_pad);
+    let least = match spacing {
+        Some(spacing) if line.is_finite() => line + spacing,
+        _ => sizes.row_least,
+    };
+    let most = (line * MAX_LINES + pad).max(least);
+    // A leading blank row is as tall as the least row, which the spacing sets.
+    let top = sizes.first_top(leading_blanks(rows.iter().map(|row| row.text)), least, thumbnail);
     Measured::new(
         top,
         rows.iter().map(|row| {
             let tall = height(row.text, Some(width)) + pad;
-            let tall = if tall.is_finite() { tall } else { sizes.row_least };
-            (tall.max(sizes.row_least).min(most), tall > most)
+            let tall = if tall.is_finite() { tall } else { least };
+            (tall.max(least).min(most), tall > most)
         }),
     )
 }
@@ -948,12 +1031,31 @@ impl<'a> LinedScript<'a> {
         }
         let margins = Margins::of(rect.width(), &sizes, margins);
         let (size, thumbnail, width) = (self.view.shown_text_size(), self.view.shown_thumbnail_width(), margins.text_width());
-        let key = (self.revision, [width, size, thumbnail, sizes.row_least, sizes.row_pad, sizes.number, sizes.chin], self.rows.len() as u64);
+        let spacing = self.view.shown_row_spacing();
+        let key = (
+            self.revision,
+            [width, size, thumbnail, sizes.row_least, sizes.row_pad, sizes.number, sizes.chin, spacing.unwrap_or(-1.0)],
+            self.rows.len() as u64,
+        );
         let measure: &MeasureCx<'_, Self> = cx;
         let rows = self.rows;
         let measured = craft_ui::runtime::derived::derived(measure.ui.ctx(), measure.id.with("script rows"), &key, || {
-            measure_rows(measure, rows, size, width, thumbnail, &sizes)
+            measure_rows(measure, rows, (size, width, thumbnail), spacing, &sizes)
         });
+        if let Some(spacing) = spacing {
+            // A row's text sits in the middle of the spacing it was measured with.
+            sizes.row_pad = spacing / 2.0;
+        }
+        if let Some(candle) = self.view.shown_candle_width() {
+            // The halo keeps its border round the colour, and the column keeps the room between the marks.
+            let grow = candle - sizes.candle;
+            sizes.candle = candle;
+            sizes.halo = (sizes.halo + grow).max(candle);
+            sizes.take = (sizes.take + grow).max(sizes.halo);
+        }
+        if let Some(distance) = self.view.shown_candle_distance() {
+            sizes.take = sizes.halo + 2.0 * sizes.mark + distance;
+        }
         let mut geometry = ScriptGeometry::build(Input {
             rect,
             sizes,
@@ -964,6 +1066,7 @@ impl<'a> LinedScript<'a> {
             take_scroll: self.take_scroll.value().copied().unwrap_or(0.0),
             row_scroll: cx.value().copied().unwrap_or(0.0),
             preview,
+            pin: self.view.pin_setups,
         });
         if self.view.numbers && !self.rows.is_empty() {
             geometry.number_width = Some(cx.layout(&TextRun::new(self.rows.len().to_string()).role(TypeRole::Caption)).size().x);
@@ -1384,6 +1487,15 @@ impl<'a> LinedScript<'a> {
         (shift, *group)
     }
 
+    /// The vertical shift a held thumbnail drag gives the thumbnail and take numbers of `place`: the shift from its
+    /// anchor row, less a pin the geometry still holds in the pass the drag begins (later passes do not pin it).
+    fn header_shift(&self, place: &SetupPlace, geometry: &ScriptGeometry) -> f32 {
+        match &self.pass.grab {
+            Some(Grab::Setup { setup, .. }) if *setup == place.id => self.shift_of(place, geometry).0 - place.pinned,
+            _ => 0.0,
+        }
+    }
+
     /// The margin ruler: its ticks and the two carets.
     fn paint_ruler(&self, ui: &mut PaintUi<'_>, geometry: &ScriptGeometry) {
         let (ruler, sizes) = (geometry.ruler, geometry.sizes);
@@ -1437,10 +1549,11 @@ impl<'a> LinedScript<'a> {
         let muted = draw.role(|c| c.text.muted);
         for place in &geometry.setups {
             let (shift, group) = self.shift_of(place, geometry);
+            let header = self.header_shift(place, geometry);
             for column in &geometry.columns[place.columns.clone()] {
                 let (Some(span), Some(number)) = (column.span, geometry.number_rect(column)) else { continue };
                 let Some((top, _)) = geometry.row_span(span.first) else { continue };
-                let (from, to) = (number.bottom() + shift, top + if group { shift } else { 0.0 });
+                let (from, to) = (number.bottom() + header, top + if group { shift } else { 0.0 });
                 if (from - to).abs() > 1.0 && geometry.body.x_range().contains(column.x) {
                     draw.stroke(&PaintShape::Path(vec![pos2(column.x, from), pos2(column.x, to)]), StrokeWidth::Hairline, muted);
                 }
@@ -1591,38 +1704,45 @@ impl<'a> LinedScript<'a> {
         let radius = cx.style.radius;
         for place in &geometry.setups {
             let Some(rect) = geometry.thumbnail_rect(place) else { continue };
-            let (shift, _) = self.shift_of(place, geometry);
+            let shift = self.header_shift(place, geometry);
             let rect = rect.translate(vec2(0.0, shift));
-            if !rect.intersects(geometry.body) {
-                continue;
-            }
-            let Some(info) = self.setups.get(place.index) else { continue };
-            let selected = self.selection.setups.contains(&place.id);
-            let picture = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width() * 9.0 / 16.0));
-            let chin = Rect::from_min_max(pos2(rect.left(), picture.bottom()), rect.max);
-            ui.draw().surface(rect, SurfaceKind::Sunken, Corners::All);
-            if let Some(paint) = self.pictures {
-                let id = place.id;
-                let _ =
-                    ui.child(("picture", id), picture, Picture::painter(Label::Empty, ThumbAspect::new(16, 9), move |pcx, at| paint(id, pcx, at)));
+            // The take numbers hang under the thumbnail, so they can stay in the body after it has left.
+            if rect.intersects(geometry.body) {
+                self.paint_thumbnail(ui, place, rect, (radius, geometry.sizes.label_gap));
             }
             let draw = ui.draw();
             let muted = draw.role(|c| c.text.muted);
-            if selected {
-                draw.fill(&PaintShape::Rect(chin, CornerRadius::ZERO), draw.role(|c| c.state.hover));
-            }
-            let caption = chin.shrink2(vec2(geometry.sizes.label_gap, 0.0));
-            draw.text(caption, &TextRun::new(info.caption.as_str()).role(TypeRole::Caption).elide());
-            draw.stroke(&PaintShape::Rect(rect, radius), if selected { StrokeWidth::Medium } else { StrokeWidth::Thin }, muted);
             for column in &geometry.columns[place.columns.clone()] {
                 let Some(take) = take_of(self.setups, &geometry.setups, column) else { continue };
-                let Some(number) = geometry.number_rect(column) else { continue };
-                let number = number.translate(vec2(0.0, shift));
+                let Some(number) = geometry.number_rect(column).map(|number| number.translate(vec2(0.0, shift))) else { continue };
+                if !number.intersects(geometry.body) {
+                    continue;
+                }
                 draw.fill(&PaintShape::Rect(number, radius), draw.role(|c| c.surface.panel));
                 draw.stroke(&PaintShape::Rect(number, radius), StrokeWidth::Thin, muted);
                 draw.text(number, &TextRun::new(take.number.as_str()).role(TypeRole::Caption).align(HAlign::Center).elide());
             }
         }
+    }
+
+    /// The thumbnail of `place` at `rect`: its picture, caption chin (its caption inset by `gap`) and outline.
+    fn paint_thumbnail(&self, ui: &mut PaintUi<'_>, place: &SetupPlace, rect: Rect, (radius, gap): (CornerRadius, f32)) {
+        let Some(info) = self.setups.get(place.index) else { return };
+        let selected = self.selection.setups.contains(&place.id);
+        let picture = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width() * 9.0 / 16.0));
+        let chin = Rect::from_min_max(pos2(rect.left(), picture.bottom()), rect.max);
+        ui.draw().surface(rect, SurfaceKind::Sunken, Corners::All);
+        if let Some(paint) = self.pictures {
+            let id = place.id;
+            let _ = ui.child(("picture", id), picture, Picture::painter(Label::Empty, ThumbAspect::new(16, 9), move |pcx, at| paint(id, pcx, at)));
+        }
+        let draw = ui.draw();
+        let muted = draw.role(|c| c.text.muted);
+        if selected {
+            draw.fill(&PaintShape::Rect(chin, CornerRadius::ZERO), draw.role(|c| c.state.hover));
+        }
+        draw.text(chin.shrink2(vec2(gap, 0.0)), &TextRun::new(info.caption.as_str()).role(TypeRole::Caption).elide());
+        draw.stroke(&PaintShape::Rect(rect, radius), if selected { StrokeWidth::Medium } else { StrokeWidth::Thin }, muted);
     }
 }
 

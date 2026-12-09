@@ -20,7 +20,7 @@ use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
-use craft_ui::text::{NumberField, RangeAlert};
+use craft_ui::text::{NumberField, PopupSliderEscape, RangeAlert};
 use egui::{Response, Ui};
 
 #[cfg(feature = "suite")]
@@ -527,6 +527,8 @@ impl<M: Value> Pass<'_, M> {
                 .leading_plus_absolute(leading_plus_absolute)
                 .unit_kind(UnitKind::Percent)
                 .range(range.clone())
+                .popup_slider(range.clone())
+                .popup_slider_escape(PopupSliderEscape::Restore)
                 .commit_decimals(0)
                 .pointer_caret_on_focus(pointer_caret)
                 .whole_percent_typing(whole)

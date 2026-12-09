@@ -249,6 +249,7 @@ craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
+craft-naming = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -735,6 +736,8 @@ midi-serde = ["midi", "craft-midi/serde"]
 mime = ["dep:craft-mime"]
 mime-detect = ["mime", "craft-mime/detect"]
 
+naming = ["dep:craft-naming"]
+
 nest = ["dep:craft-nest"]
 nest-voxel = ["nest", "craft-nest/voxel"]
 
@@ -888,6 +891,7 @@ rtf-outlook = ["rtf", "craft-rtf/outlook"]
 sbs = ["dep:craft-sbs"]
 
 scopes = ["dep:craft-scopes"]
+scopes-gpu = ["scopes", "craft-scopes/gpu"]
 
 score = ["dep:craft-score"]
 
@@ -943,6 +947,7 @@ svg-tree-text = ["svg", "craft-svg/tree-text"]
 table = ["dep:craft-table", "keymap"]
 
 tablet = ["dep:craft-tablet"]
+tablet-egui = ["tablet", "craft-tablet/egui"]
 tablet-wayland = ["tablet", "craft-tablet/wayland"]
 tablet-wintab = ["tablet", "craft-tablet/wintab"]
 
