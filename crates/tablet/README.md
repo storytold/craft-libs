@@ -32,8 +32,8 @@ them with `WaylandPointer::drain` after `wake` runs, and chooses the pen's curso
 On macOS and Windows the windowing library drops some of the pen's fields, and the crate has readers of its own:
 
 - macOS: `macos::Monitor` installs an AppKit local event monitor, on the main thread, that reads the tablet fields of
-  each `NSEvent` before the windowing library handles it, and reports a `Sample` for pen events and `None` when a
-  mouse moves. A panic in the callback is caught.
+  each `NSEvent` before the windowing library handles it, and reports a `Sample` for pen events and `None` for a
+  mouse, a puck, or the pen leaving. A panic in the callback is caught.
 - Windows Ink: `windows_ink::Monitor` installs message hooks on the UI thread that read `GetPointerPenInfo`'s pen
   flags. `windows_ink::is_barrel_button_down`, `pen_end` and `take_pen_end` then report the barrel button and whether
   the tip or the eraser end is in use (`PEN_FLAG_INVERTED`; `PEN_FLAG_ERASER` alone is an eraser button). This reader
