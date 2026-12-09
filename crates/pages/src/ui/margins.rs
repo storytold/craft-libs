@@ -8,7 +8,7 @@ pub(crate) mod stories;
 use std::ops::RangeInclusive;
 
 use craft_behavior::kurbo::Point;
-use craft_behavior::{Axis, Metrics, PartKey, PressPhase};
+use craft_behavior::{Axis, Flow, Metrics, PartKey, PressPhase};
 use craft_ui::canvas::{RulerMargins, Rulers, readout};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Outcome, PaintUi, PartsCx, Pointer as _, Props,
@@ -345,6 +345,9 @@ pub struct MarginHandles<'a> {
     /// The unit the drag readout and the AccessKit value show (the app's ruler unit).
     #[prop]
     unit: UnitKind,
+    /// Screen rects the edges leave to the control drawn under them (the ruler's indent markers and stops).
+    #[prop]
+    clear_of: &'a [Rect],
 }
 
 impl<'a> MarginHandles<'a> {
@@ -360,6 +363,7 @@ impl<'a> MarginHandles<'a> {
             snap: SNAP,
             min_text: MIN_TEXT,
             unit: UnitKind::Inches,
+            clear_of: &[],
         }
         .label(label)
         .ltr_axis()
@@ -457,9 +461,18 @@ impl Component for MarginHandles<'_> {
         let rules = self.rules(edges, 0.0);
         let (grab, strip) = (cx.style.grab, cx.style.strip);
         let words = cx.words::<MarginHandlesWords>();
+        // A hole round each marker's press area leaves the marker to the ruler: a disc as wide as the area's larger side,
+        // so its corners stay the edge's. An edge the holes cut into is widened to a grab past the widest hole on each
+        // side (at least three grabs), so it stays grabbable beside a marker at the margin (indent 0).
+        let holes: Vec<(Pos2, f32)> = self.clear_of.iter().map(|clear| (clear.center(), clear.width().max(clear.height()) / 2.0)).collect();
+        let beside = holes.iter().fold(3.0 * grab, |width, &(_, radius)| width.max(2.0 * (radius + grab)));
         for &visible in self.edges_shown() {
-            divider::declare_focusing(cx, rect, EDGE, visible.index(), &self.divider(&rules, visible, rect, (grab, strip)))
-                .tooltip(visible.name(&words).clone());
+            let mut divider = self.divider(&rules, visible, rect, (grab, strip));
+            let bar = Flow::new(rect, cx.flow.is_rtl()).to_physical(divider.bar);
+            if holes.iter().any(|&(centre, radius)| bar.distance_to_pos(centre) < radius) {
+                divider = self.divider(&rules, visible, rect, (beside, strip));
+            }
+            divider::declare_focusing_excluding(cx, rect, EDGE, visible.index(), &divider, holes.clone()).tooltip(visible.name(&words).clone());
         }
     }
 
