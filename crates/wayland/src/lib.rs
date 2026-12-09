@@ -8,6 +8,7 @@
 #![cfg(target_os = "linux")]
 #![allow(unsafe_code)]
 
+pub mod clipboard;
 mod tablet;
 
 pub use tablet::{Capability, Cursor, Tablet, TabletEvent, ToolType, spawn_tablet, surface_id};

@@ -604,3 +604,58 @@ fn macos_reads_eps_under_its_pasteboard_type() {
     assert_eq!(pasteboard_type(PDF), Some("com.adobe.pdf"));
     assert_eq!(pasteboard_type(SVG), Some("public.svg-image"));
 }
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn portal_key_validation_and_wayland_file_offer_and_limits() {
+    use super::Plan;
+    use super::unix::{build_wayland_offer, limit_types, offered_has, offered_name, parse_portal_key, wayland_offer};
+    use crate::clipboard::types::{Flavor, GNOME_COPIED_FILES, PORTAL_FILE_TRANSFER, URI_LIST};
+
+    assert_eq!(parse_portal_key(b"  42  ").as_deref(), Some("42"));
+    assert_eq!(parse_portal_key(b""), None);
+    assert_eq!(parse_portal_key(b"   \n "), None);
+    assert_eq!(parse_portal_key(b"bad\0key"), None);
+    assert_eq!(parse_portal_key(b"bad\x07key"), None);
+    assert_eq!(parse_portal_key(&vec![b'a'; 513]), None);
+
+    let paths = vec![std::path::PathBuf::from("/tmp/example file.txt")];
+    let flavors = [Flavor::files(&paths)];
+    let plan = Plan::new(&flavors, None);
+    assert!(wayland_offer(&plan, b"owner").unwrap().is_none(), "data-control leaves file lists to arboard");
+    let (first, offer) = build_wayland_offer(&plan, b"owner", true).unwrap().expect("wl_data_device includes file lists");
+    assert_eq!(first, 0);
+    assert!(offer.iter().any(|(mime, data)| *mime == URI_LIST && data == b"file:///tmp/example%20file.txt\r\n"));
+    assert!(offer.iter().any(|(mime, data)| *mime == GNOME_COPIED_FILES && data == b"copy\nfile:///tmp/example%20file.txt\r\n"));
+    assert!(offer.iter().any(|(mime, data)| *mime == "application/x-craft-clipboard-owner" && data == b"owner"));
+
+    let mut long: Vec<String> = (0..200).map(|i| format!("application/x-type-{i}")).collect();
+    long[150] = PORTAL_FILE_TRANSFER.to_string();
+    long[180] = "application/x-craft-clipboard-owner".to_string();
+    let kept = limit_types(long);
+    assert!(offered_has(&kept, URI_LIST));
+    assert_eq!(offered_name(&kept, PORTAL_FILE_TRANSFER), Some(PORTAL_FILE_TRANSFER));
+    assert_eq!(offered_name(&kept, "application/x-craft-clipboard-owner"), Some("application/x-craft-clipboard-owner"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn wayland_html_bom_and_image_decoding_respect_limits() {
+    use super::unix::{decode_html_bytes, decode_image_bytes};
+    use crate::clipboard::types::ClipboardError;
+
+    assert_eq!(decode_html_bytes(b"<b>hi</b>\0".to_vec()), "<b>hi</b>");
+    let mut le = vec![0xFF, 0xFE];
+    le.extend("<b>hi</b>\0".encode_utf16().flat_map(u16::to_le_bytes));
+    assert_eq!(decode_html_bytes(le), "<b>hi</b>");
+    let mut be = vec![0xFE, 0xFF];
+    be.extend("<b>hi</b>".encode_utf16().flat_map(u16::to_be_bytes));
+    assert_eq!(decode_html_bytes(be), "<b>hi</b>");
+
+    let mut png = Vec::new();
+    craft_png::write_8bit(&mut png, 2, 2, craft_png::Layout::Rgba, &[255; 16]).unwrap();
+    let img = decode_image_bytes(&png, image::ImageFormat::Png, 64).unwrap();
+    assert_eq!((img.width, img.height, img.rgba.len()), (2, 2, 16));
+    assert_eq!(decode_image_bytes(&png, image::ImageFormat::Png, 8), Err(ClipboardError::TooLarge { limit: 8 }));
+    assert_eq!(decode_image_bytes(b"not a png", image::ImageFormat::Png, 64), Err(ClipboardError::Undecodable));
+}

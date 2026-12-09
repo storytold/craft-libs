@@ -43,6 +43,16 @@ impl Offer {
     pub(super) fn new() -> Self {
         Self { state: platform::State::new() }
     }
+
+    pub(super) fn attach_wayland_display<D>(&mut self, display: std::sync::Arc<D>)
+    where
+        D: raw_window_handle::HasDisplayHandle + Send + Sync + 'static,
+    {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.state.attach_wayland_display(display);
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        let _ = display;
+    }
 }
 
 /// One text-like flavour a write offers, with its index in the caller's flavours.
@@ -186,6 +196,76 @@ pub(super) fn write(
         return Ok(0);
     }
     platform::write(handle, &mut offer.state, &Plan::new(flavors, decode), owner)
+}
+
+/// Whether the regular Wayland `wl_data_device` backend is active on this offer.
+pub(super) fn uses_wayland_data_device(offer: &mut Offer) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::uses_data_device(&mut offer.state);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = offer;
+        false
+    }
+}
+
+/// Writes `flavors` directly over Wayland (`data-control` or `wl_data_device`) when active,
+/// avoiding `arboard::Clipboard::new()` on Wayland sessions without `DISPLAY`.
+pub(super) fn try_wayland_write(
+    offer: &mut Offer,
+    flavors: &[Flavor],
+    decode: Option<&Decode>,
+    owner: &[u8],
+) -> Option<Result<usize, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if flavors.is_empty() {
+            if let Some(result) = platform::clear_wayland_data_device(&mut offer.state) {
+                offer.state.forget();
+                return Some(result.map(|()| 0));
+            }
+            return None;
+        }
+        platform::try_wayland_write(&mut offer.state, &Plan::new(flavors, decode), owner)
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, flavors, decode, owner);
+        None
+    }
+}
+
+/// Reads plain text from the Wayland `wl_data_device` backend when active (`None` otherwise).
+pub(super) fn read_wayland_text(offer: &mut Offer, limit: u64) -> Option<Result<Option<String>, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::read_wayland_text(&mut offer.state, limit);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, limit);
+        None
+    }
+}
+
+/// Reads HTML from the Wayland `wl_data_device` backend when active (`None` otherwise).
+pub(super) fn read_wayland_html(offer: &mut Offer, limit: u64) -> Option<Result<Option<String>, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::read_wayland_html(&mut offer.state, limit);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, limit);
+        None
+    }
+}
+
+/// Reads a bitmap from the Wayland `wl_data_device` backend when active (`None` otherwise).
+pub(super) fn read_wayland_image(offer: &mut Offer, limit: u64) -> Option<Result<Option<ClipboardImage>, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::read_wayland_image(&mut offer.state, limit);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, limit);
+        None
+    }
 }
 
 /// The clipboard's RTF text, at most `limit` bytes of it.
@@ -358,6 +438,12 @@ pub(super) fn read_uri_list(offer: &mut Offer, limit: u64) -> Result<Option<Vec<
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(super) fn read_gnome_copied_files(offer: &mut Offer, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     platform::file_list(&mut offer.state, super::types::GNOME_COPIED_FILES, limit)
+}
+
+/// Files granted via XDG `org.freedesktop.portal.FileTransfer` (`application/vnd.portal.filetransfer`).
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn read_portal_files(offer: &mut Offer, limit: usize) -> Result<Option<Vec<std::path::PathBuf>>, ClipboardError> {
+    platform::read_portal_files(&mut offer.state, limit)
 }
 
 /// The MIME names of the formats on offer.
