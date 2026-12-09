@@ -85,6 +85,10 @@ pub struct SwatchPalette<'a> {
     /// Whether the bound color selects a swatch when `selected_swatch` selects none.
     select_by_color: bool,
     spacing: SwatchSpacing,
+    /// Whether the cells are wells at the control height, or small swatch cells.
+    wells: bool,
+    /// Whether the tables wrap to the width the host's other content sets instead of asking for every cell in a row.
+    follow_width: bool,
     drag: Option<TableMap>,
     /// The Other… cell: the key of its colour request and its name.
     other: Option<(String, Label)>,
@@ -157,6 +161,8 @@ impl<'a> SwatchPalette<'a> {
             selected_swatch: None,
             select_by_color: true,
             spacing: SwatchSpacing::Touching,
+            wells: true,
+            follow_width: false,
             drag: None,
             other: None,
             recent: None,
@@ -174,6 +180,8 @@ impl<'a> SwatchPalette<'a> {
             selected_swatch: None,
             select_by_color: true,
             spacing: SwatchSpacing::Touching,
+            wells: true,
+            follow_width: false,
             drag: None,
             other: None,
             recent: None,
@@ -202,6 +210,21 @@ impl<'a> SwatchPalette<'a> {
         self
     }
 
+    /// Whether the cells, the recent row's included, are wells at the control height (on by default) or small swatch
+    /// cells, passed on to its `SwatchTable`s.
+    pub fn wells(mut self, on: bool) -> Self {
+        self.wells = on;
+        self
+    }
+
+    /// Whether the grid and the recent row ask for the width of one cell where they take their width from their
+    /// content (off by default), passed on to its `SwatchTable`s as `follow_width`: in a host sized by its content the
+    /// host's other content sets the width and the cells wrap to it.
+    pub fn follow_width(mut self, on: bool) -> Self {
+        self.follow_width = on;
+        self
+    }
+
     /// The payload a cell drags, passed on to its `SwatchTable`.
     pub fn drag_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(&ListDrag<usize>) -> Option<P> + Send + Sync + 'static) -> Self {
         let map = Arc::new(map);
@@ -227,7 +250,7 @@ impl<'a> SwatchPalette<'a> {
 
     /// Shows the palette.
     pub fn show(self, ui: &mut Ui) -> SwatchPaletteOutput {
-        let SwatchPalette { label, mut color, swatches, selected_swatch, select_by_color, spacing, drag, other, recent } = self;
+        let SwatchPalette { label, mut color, swatches, selected_swatch, select_by_color, spacing, wells, follow_width, drag, other, recent } = self;
         let recent = recent.filter(|(_, colors)| !colors.is_empty());
         let recent_cells: Vec<(Label, Srgba)> =
             recent.iter().flat_map(|(_, colors)| colors.iter()).map(|color| (Label::from(color.to_hex()), *color)).collect();
@@ -244,7 +267,8 @@ impl<'a> SwatchPalette<'a> {
                 // Every click activates, so a click on the swatch already selected, which changes no selection, still picks.
                 let mut table = SwatchTable::new(label.clone(), swatches)
                     .tips(true)
-                    .wells(true)
+                    .wells(wells)
+                    .follow_width(follow_width)
                     .spacing(spacing)
                     .activate(ActivateOn::Click)
                     .space(SpaceAction::ActivateLead)
@@ -271,7 +295,8 @@ impl<'a> SwatchPalette<'a> {
                 let mut current = cell_of(&recent_cells, bound);
                 let row = SwatchTable::new(caption.clone(), &recent_cells)
                     .tips(true)
-                    .wells(true)
+                    .wells(wells)
+                    .follow_width(follow_width)
                     .activate(ActivateOn::Click)
                     .space(SpaceAction::ActivateLead)
                     .selection(Bind::bound(&mut current))
