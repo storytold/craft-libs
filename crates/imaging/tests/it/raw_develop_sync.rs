@@ -285,12 +285,13 @@ fn copy_then_paste_carries_the_shown_raws_settings_onto_the_selection() {
     let mut harness = Harness::new(open());
     assert!(!harness.enabled("pasteSettings"), "Paste is disabled until something is copied");
     harness.key(Key::C, Modifiers::COMMAND);
-    assert!(harness.enabled("pasteSettings"), "Cmd+C copies the shown raw's settings");
+    assert!(harness.fields()["copiedGroups"].is_array(), "Cmd+C copies the shown raw's settings");
 
     // The raw shown changes; its settings and another selected raw's take the copy.
     harness.with(|hosted| hosted.workspace_mut().show_item(1, settings(0.0, -10.0), settings(0.0, -10.0), Some(Demosaic::Ahd)));
     harness.fixture.idle(4);
     harness.select(&[2]);
+    assert!(harness.enabled("pasteSettings"), "the copy would change the selected raws");
     let _ = harness.events();
     harness.key(Key::V, Modifiers::COMMAND);
     let shown = harness.with(|hosted| hosted.workspace().session().clone());
@@ -339,7 +340,7 @@ fn the_more_settings_button_opens_the_settings_menu() {
     let paste = harness.named(Role::MENU_ITEM, "Paste Edit Settings").expect("Paste");
     assert!(harness.fixture.tree().is_disabled_key(paste.node), "Paste is disabled until something is copied");
     harness.click(Role::MENU_ITEM, "Copy Edit Settings");
-    assert!(harness.enabled("pasteSettings"), "the menu row runs its command");
+    assert!(harness.fields()["copiedGroups"].is_array(), "the menu row runs its command");
 }
 
 #[trial]
@@ -365,4 +366,157 @@ fn automation_syncs_copies_and_pastes_by_group() {
     harness.set("pasteSettings", json!(true)).expect("paste");
     let shown = harness.with(|hosted| hosted.workspace().session().clone());
     assert_eq!((shown.exposure, shown.temperature), (0.0, 20.0), "Paste carries the copied group only");
+}
+
+/// The filmstrip tile of raw `index`.
+fn tile(harness: &Harness, index: usize) -> Target {
+    let tree = harness.fixture.tree();
+    let tiles = [Role::LIST_BOX_OPTION, Role::LIST_ITEM].into_iter().flat_map(|role| harness.fixture.by_role(role));
+    let found = tiles.into_iter().find(|target| tree.name_of(target.node).is_some_and(|name| name.contains(NAMES[index])));
+    found.unwrap_or_else(|| panic!("no filmstrip tile {index}"))
+}
+
+fn selected(harness: &Harness) -> Vec<usize> {
+    harness.with(|hosted| hosted.workspace().selected())
+}
+
+#[trial]
+fn a_cmd_press_let_go_before_the_button_adds_the_tile_and_shows_no_other_raw() {
+    let mut harness = Harness::new(open());
+    let third = tile(&harness, 2);
+    harness.fixture.hold(Modifiers::COMMAND).press(&third).hold(Modifiers::NONE).release(&third).idle(4);
+    assert_eq!(selected(&harness), vec![0, 2], "the press with Cmd held added the tile");
+    assert!(!harness.events().iter().any(|event| matches!(event, RawDevelopEvent::Show(_))), "the release without Cmd shows no other raw");
+}
+
+#[trial]
+fn a_right_click_on_an_unselected_tile_keeps_the_selection_for_the_settings_menu() {
+    let mut harness = Harness::new(open());
+    harness.select(&[1]);
+    let at = tile(&harness, 3).center();
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    harness.fixture.frame(vec![egui::Event::PointerMoved(at)]).frame(vec![button(true)]).frame(vec![button(false)]).idle(4);
+    assert_eq!(selected(&harness), vec![0, 1], "the menu acts on the selection, so the right-click leaves it as it was");
+    assert!(harness.named(Role::MENU_ITEM, "Reset to Open").is_some(), "the right-click opens the settings menu");
+}
+
+#[trial]
+fn a_slider_released_after_a_settings_command_is_its_own_undo_step() {
+    let mut harness = Harness::new(open());
+    harness.select(&[1]);
+    let slider = harness.named(Role::SLIDER, "Exposure").expect("an Exposure slider");
+    harness.fixture.drag_hold_at(slider.center(), Vec2::new(40.0, 0.0));
+    // A sync leaves the shown raw alone, so the held slider sees no change of its value.
+    harness.set("syncSettings", json!(["whiteBalance"])).expect("Sync while the slider is held");
+    assert_eq!(harness.item(1).temperature, 20.0, "the sync reached the other raw");
+    harness.fixture.release_at(slider.center() + Vec2::new(40.0, 0.0)).idle(4);
+    let dragged = harness.with(|hosted| hosted.workspace().session().exposure);
+    assert!(dragged != 1.0 && harness.item(1).exposure == dragged, "the release reached the other raw");
+
+    harness.set("undo", json!(true)).expect("undo");
+    assert_eq!(harness.item(1).exposure, 0.0, "the first undo takes back the release, which history recorded");
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().exposure), dragged, "and leaves the shown raw where the release found it");
+    assert_eq!(harness.item(1).temperature, 20.0, "and only the release");
+    harness.set("undo", json!(true)).expect("undo");
+    assert_eq!(harness.item(1).temperature, -10.0, "the second takes back the sync");
+}
+
+#[trial]
+fn a_refused_batch_of_fields_leaves_every_raw_and_the_copy_as_they_were() {
+    use craft_ui::dialog::StackDialog as _;
+    let mut harness = Harness::new(open());
+    let ctx = harness.fixture.ctx().clone();
+    let fields = [
+        ("selectAll".to_owned(), json!(true)),
+        ("exposure".to_owned(), json!(2.0)),
+        ("copySettings".to_owned(), json!(true)),
+        ("scope".to_owned(), json!({"labReadouts": true})),
+        ("select".to_owned(), json!([99])),
+    ];
+    let scope_key = craft_ui::runtime::memory::SaveKey::new("craft_imaging.raw_develop.scope");
+    let saved_scope = |ctx: &egui::Context| craft_ui::runtime::memory::saved_value::<craft_imaging::ui::scopes::ScopeSettings>(ctx, &scope_key);
+    let scope_before = saved_scope(&ctx);
+    let _ = craft_ui::runtime::frame::take_output(&ctx);
+    let refused = harness.with(|hosted| hosted.set_json_fields(&ctx, &fields));
+    assert!(refused.is_err(), "a place past the filmstrip refuses the batch");
+    harness.fixture.idle(2);
+    assert_eq!(selected(&harness), vec![0], "the selection is as it was");
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().exposure), 1.0, "the shown raw keeps its Exposure");
+    for index in 1..4 {
+        assert_eq!(harness.item(index).exposure, 0.0, "raw {index} keeps its own Exposure");
+    }
+    assert!(harness.events().iter().all(|event| !matches!(event, RawDevelopEvent::Item { .. })), "and nothing is reported as changed");
+    assert_eq!(harness.fields()["copiedGroups"], Value::Null, "the copy made in the batch is taken back");
+    assert_eq!(saved_scope(&ctx), scope_before, "the refused scope is not saved");
+    let announced = craft_ui::runtime::frame::take_output(&ctx).announcements;
+    assert!(!announced.iter().any(|text| text.contains("copied")), "nor is the copy announced: {announced:?}");
+    assert!(harness.set("undo", json!(true)).is_ok());
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().exposure), 1.0, "and history holds no step of it");
+}
+
+#[trial]
+fn a_copied_curve_that_fails_its_checks_is_refused_on_the_other_raw() {
+    let legacy = RawDevelopSettings { point_curve: vec![[128.0, 140.0]], ..settings(1.0, 20.0) };
+    let items = [
+        RawFilmItem::new(NAMES[0]).settings(legacy.clone()),
+        RawFilmItem::new(NAMES[1]).settings(settings(0.0, -10.0)),
+        RawFilmItem::new(NAMES[2]),
+        RawFilmItem::new(NAMES[3]),
+    ];
+    let mut harness = Harness::new(open_with(legacy.clone(), items));
+    harness.set("copySettings", json!(["toneCurve"])).expect("a legacy curve can be copied");
+    harness.select(&[1]);
+    let refused = harness.set("pasteSettings", json!(true));
+    let check = legacy.validate_changes(&RawDevelopSettings::default()).expect_err("a one-point curve fails its check");
+    assert!(
+        refused.as_ref().is_err_and(|e| e.contains(&check)),
+        "pasting it onto a raw with a linear curve is refused with the check's reason: {refused:?}"
+    );
+    assert!(harness.item(1).point_curve.is_empty(), "and the raw keeps its curve");
+    assert!(harness.set("syncSettings", json!(["toneCurve"])).is_err(), "so is synchronizing it");
+    assert!(harness.item(1).point_curve.is_empty());
+
+    // A two-point curve whose inputs fall is refused for that, not for its number of points.
+    let falling = RawDevelopSettings { point_curve: vec![[200.0, 40.0], [100.0, 220.0]], ..settings(1.0, 20.0) };
+    let items =
+        [RawFilmItem::new(NAMES[0]).settings(falling.clone()), RawFilmItem::new(NAMES[1]), RawFilmItem::new(NAMES[2]), RawFilmItem::new(NAMES[3])];
+    let mut harness = Harness::new(open_with(falling.clone(), items));
+    harness.select(&[1]);
+    let refused = harness.set("syncSettings", json!(["toneCurve"]));
+    let check = falling.validate_changes(&RawDevelopSettings::default()).expect_err("falling inputs fail their check");
+    assert!(refused.as_ref().is_err_and(|e| e.contains(&check)), "{refused:?}");
+}
+
+#[trial]
+fn paste_is_disabled_while_the_copy_would_change_no_selected_raw() {
+    let mut harness = Harness::new(open());
+    harness.set("copySettings", json!(true)).expect("copy");
+    assert!(!harness.enabled("pasteSettings"), "the copy of the only selected raw changes nothing");
+    harness.select(&[1]);
+    assert!(harness.enabled("pasteSettings"), "a selected raw with other settings can take it");
+}
+
+#[trial]
+fn modified_compares_with_the_shown_raws_own_defaults() {
+    // The shown raw sits at its own Temperature default (20), with Exposure changed.
+    let items = [
+        RawFilmItem::new(NAMES[0]).settings(settings(1.0, 20.0)).defaults(settings(0.0, 20.0)),
+        RawFilmItem::new(NAMES[1]).settings(settings(0.0, -10.0)),
+        RawFilmItem::new(NAMES[2]),
+        RawFilmItem::new(NAMES[3]),
+    ];
+    let mut harness = Harness::new(open_with(settings(1.0, 20.0), items));
+    harness.select(&[1]);
+    harness.key(Key::S, Modifiers::ALT);
+    let subset = harness.named(Role::COMBO_BOX, "Subset").expect("the Subset list");
+    harness.fixture.click(&subset).idle(4);
+    let tree = harness.fixture.tree();
+    let modified = harness
+        .fixture
+        .by_label("Modified")
+        .or_else(|| tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Modified")).and_then(|key| harness.fixture.target(key)));
+    harness.fixture.click(&modified.expect("the Modified entry")).idle(4);
+    harness.click(Role::BUTTON, "OK");
+    assert_eq!(harness.item(1).exposure, 1.0, "Light differs from the defaults and is synced");
+    assert_eq!(harness.item(1).temperature, -10.0, "Color is at the shown raw's own default, so it is not");
 }

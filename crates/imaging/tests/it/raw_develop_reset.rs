@@ -90,3 +90,24 @@ fn a_filter_resets_its_one_picture() {
     assert_eq!(harness.with(|hosted| hosted.workspace().session().clone()), settings(0.0, 10.0), "the defaults it was given");
     assert!(harness.set("syncSettings", json!(true)).is_err(), "a filter has no other raws to synchronize");
 }
+
+#[trial]
+fn reset_to_open_reads_the_shown_raws_opening_settings_when_its_tile_has_none() {
+    let items = [RawFilmItem::new(NAMES[0]), RawFilmItem::new(NAMES[1]), RawFilmItem::new(NAMES[2]), RawFilmItem::new(NAMES[3])];
+    let mut harness = Harness::new(open_with(settings(1.0, 0.0), items));
+    assert!(!harness.enabled("resetToOpen"), "before an edit the shown raw is at the settings it opened with");
+    harness.set("exposure", json!(-2.0)).expect("an edit");
+    harness.set("resetToOpen", json!(true)).expect("reset to open");
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().exposure), 1.0, "back to the opening Exposure, not the defaults");
+}
+
+#[trial]
+fn reset_to_open_gives_back_a_legacy_curve_the_raw_opened_with() {
+    let legacy = RawDevelopSettings { point_curve: vec![[128.0, 140.0]], ..Default::default() };
+    let open = RawDevelopOpen::new("Layer 1", PixelSize::new(400, 200), RawTarget::SmartFilter, legacy.clone());
+    let mut harness = Harness::new(open);
+    harness.set("pointCurve", json!([])).expect("the curve made linear");
+    assert!(harness.enabled("resetToOpen"), "the raw's own opening curve can come back");
+    harness.set("resetToOpen", json!(true)).expect("reset to open");
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().point_curve.clone()), legacy.point_curve);
+}

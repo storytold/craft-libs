@@ -129,6 +129,35 @@ impl<'a> RawFilmstrip<'a> {
                 None => &mut single,
             };
             let mut picked = None;
+            // A Shift- or Cmd/Ctrl-click changes the selection only: the raw shown stays. The keys count as held at the
+            // press, so one let go before the button still adds the tile rather than showing it.
+            let held = craft_ui::runtime::pointer::mods(ui.ctx());
+            let (pressed, released, secondary, secondary_held) = ui.input(|input| {
+                let pointer = &input.pointer;
+                let held = pointer.button_down(egui::PointerButton::Secondary) || pointer.secondary_released();
+                (pointer.primary_pressed(), pointer.primary_released(), pointer.secondary_pressed(), held)
+            });
+            let press = egui::Id::unique("craft_imaging.raw_develop.filmstrip.press");
+            if pressed {
+                ui.ctx().data_mut(|data| data.insert_temp(press, held.shift || held.cmd));
+            }
+            let primary_held = ui.input(|input| input.pointer.primary_down()) || released;
+            if !primary_held {
+                ui.ctx().data_mut(|data| data.remove::<bool>(press));
+            }
+            let pressed_modified = released && ui.ctx().data(|data| data.get_temp::<bool>(press)).unwrap_or(false);
+            // A right-click opens the settings menu, which acts on the selection: from its press to its release (where the
+            // grid picks the tile) the selection stays as it was.
+            let right = egui::Id::unique("craft_imaging.raw_develop.filmstrip.right");
+            if multi && secondary {
+                let at_press = selection.clone();
+                ui.ctx().data_mut(|data| data.insert_temp(right, at_press));
+            }
+            // Gone once the button is up past its release pass (the body may run twice in one pass).
+            if !secondary_held {
+                ui.ctx().data_mut(|data| data.remove::<Selection<usize>>(right));
+            }
+            let kept = ui.ctx().data(|data| data.get_temp::<Selection<usize>>(right));
             let grid = TileGrid::<usize>::new(words.filmstrip.clone())
                 .thumb_size(ThumbSize::Large)
                 .card_columns(1)
@@ -154,15 +183,16 @@ impl<'a> RawFilmstrip<'a> {
                     }
                     tile
                 });
-            // A Shift- or Cmd/Ctrl-click changes the selection only: the raw shown stays.
-            let held = craft_ui::runtime::pointer::mods(ui.ctx());
-            let modified = multi && (held.shift || held.cmd);
+            let modified = multi && (held.shift || held.cmd || pressed_modified);
             for event in grid.response.events {
                 if let CollectionEvent::Activate(key) = event
                     && !modified
                 {
                     picked = Some(key);
                 }
+            }
+            if let Some(kept) = kept {
+                *selection = kept;
             }
             if multi {
                 selection.items.retain(|index| *index < items.len());
