@@ -825,3 +825,48 @@ fn keys_the_list_takes_do_not_reach_the_app() {
     press(&mut frames, Key::E, Modifiers::COMMAND, &mut show);
     assert!(app_saw.borrow().contains(&Key::E), "a chord the list leaves reaches the app");
 }
+
+#[trial]
+fn a_hovered_list_takes_delete_before_an_unfocused_canvas_claim() {
+    use craft_ui::contract::HoverKeys;
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::testing::focus::{Stop, claim, register_stop, take_claimed};
+    const DELETE: Chord = Chord::new(Mods::NONE, craft_keymap::Key::Delete);
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let selection = RefCell::new(Selection::<usize>::single(1));
+    let canvas = Id::unique("document canvas");
+    let canvas_rect = Rect::from_min_size(ORIGIN + Vec2::new(VIEW.x + 20.0, 0.0), VIEW);
+    let canvas_took_delete = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        ui.interact(canvas_rect, canvas, Sense::click());
+        register_stop(ui.ctx(), Stop::new(canvas, KeyUse::CANVAS));
+        claim(ui.ctx(), canvas, DELETE);
+        if take_claimed(ui.ctx(), canvas, DELETE) {
+            canvas_took_delete.set(true);
+        }
+        let mut held = selection.borrow().clone();
+        let list = List::new(SelectMode::Single).hover_keys(HoverKeys::DELETE).selection(Bind::bound(&mut held));
+        show_words(ui, list, &words, &seen);
+        *selection.borrow_mut() = held;
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let row = seen.rect.get().left_top() + Vec2::new(20.0, ROW_H * 1.5);
+    frames.frame(vec![pointer::moved(row)], &mut show);
+    frames.idle(2, &mut show);
+    assert!(craft_ui::runtime::focus::focused_rec(&frames.ctx).is_none());
+    seen.events.borrow_mut().clear();
+    press(&mut frames, Key::Delete, Modifiers::NONE, &mut show);
+    assert!(seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Delete(keys) if *keys == [1])));
+
+    assert!(!canvas_took_delete.get(), "the fallback canvas does not also delete");
+
+    request(&frames.ctx, FocusTarget::Id(canvas));
+    frames.idle(2, &mut show);
+    assert_eq!(craft_ui::runtime::focus::focused_rec(&frames.ctx).map(|rec| rec.stop.id), Some(canvas));
+    seen.events.borrow_mut().clear();
+    press(&mut frames, Key::Delete, Modifiers::NONE, &mut show);
+    assert!(!seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Delete(_))), "explicit canvas focus keeps Delete");
+    assert!(canvas_took_delete.get(), "the focused canvas receives its claim");
+}
