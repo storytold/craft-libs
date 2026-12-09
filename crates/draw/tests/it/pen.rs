@@ -3,7 +3,7 @@
 
 use craft_behavior::kurbo::Point;
 use craft_behavior::{CanvasView, EditEvent};
-use craft_draw::ui::pen::{EditSubpath, Knot, PenDraft, PenEnd, PenEvent, PenMode, PenShape, PenTool};
+use craft_draw::ui::pen::{EditSubpath, Knot, PathOptionsSettings, PenDraft, PenEnd, PenEvent, PenMode, PenShape, PenTool};
 use craft_ui::testing::{ToolFixture, trial};
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, vec2};
 
@@ -353,6 +353,39 @@ fn a_quick_drag_in_one_frame_pulls_the_handles() {
     ]);
     pen.sync();
     assert_eq!(pen.draft().knots[1], Knot::smooth(doc(160.0, 60.0), doc(200.0, 90.0)));
+}
+
+/// The two direction lines of the anchor being placed are drawn in the path's colour, the colour of its outline, with
+/// the theme's line and with a Path Options colour (#22368 in storytold/photocraft: they were white).
+#[trial]
+fn the_direction_lines_are_drawn_in_the_path_colour() {
+    for color in [None, Some([230, 110, 20])] {
+        let options: PathOptionsSettings = serde_json::from_value(serde_json::json!({ "color": color })).expect("the Path Options read");
+        let mut tool = PenTool::new();
+        tool.path_options(options);
+        let mut pen = pen_with(tool, view_of);
+        pen.click_doc(60.0, 60.0);
+        let (anchor, out, back) = (pen.at(160.0, 100.0), pen.at(200.0, 140.0), pen.at(120.0, 60.0));
+        pen.drag(anchor, out, Modifiers::NONE);
+        pen.move_to(pen.at(380.0, 20.0), Modifiers::NONE);
+        let shapes = pen.fixture.fixture().frame_shapes();
+        let lines: Vec<&egui::epaint::PathShape> =
+            shapes.iter().filter_map(|shape| if let egui::Shape::Path(p) = shape { Some(p) } else { None }).collect();
+        let colour = |p: &egui::epaint::PathShape| match p.stroke.color {
+            egui::epaint::ColorMode::Solid(c) => Some(c),
+            _ => None,
+        };
+        let near = |a: Pos2, b: Pos2| a.distance(b) < 0.5;
+        let start = pen.at(60.0, 60.0);
+        let outline = lines.iter().find(|p| p.points.len() > 2 && p.points.first().is_some_and(|&p0| near(p0, start))).expect("the path's outline");
+        for end in [out, back] {
+            let line = lines
+                .iter()
+                .find(|p| p.points.len() == 2 && near(p.points[0], anchor) && near(p.points[1], end))
+                .unwrap_or_else(|| panic!("{color:?}: a direction line to {end:?}"));
+            assert_eq!(colour(line), colour(outline), "{color:?}: the direction line to {end:?} takes the outline's colour");
+        }
+    }
 }
 
 #[trial]
