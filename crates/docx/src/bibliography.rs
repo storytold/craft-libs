@@ -152,12 +152,12 @@ pub(crate) fn parse(root: &El, seen: &mut Seen, room: usize) -> Sources {
             _ => child_text(src_el, "StandardNumber"),
         };
 
-        // Keep sources with some content, once each (by tag, or title and author untagged).
-        if tag.is_empty() && title.is_empty() && author.is_empty() && corporate.is_empty() && editor.is_empty() {
+        // Keep sources with some content, once each (by tag, or title and first contributor untagged).
+        if tag.is_empty() && title.is_empty() && author.is_empty() && corporate.is_empty() && editor.is_empty() && translator.is_empty() {
             continue;
         }
         let fresh = if tag.is_empty() {
-            let who = [&author, &corporate, &editor].into_iter().find(|w| !w.is_empty()).cloned().unwrap_or_default();
+            let who = [&author, &corporate, &editor, &translator].into_iter().find(|w| !w.is_empty()).cloned().unwrap_or_default();
             seen.untagged.insert((title.clone(), who))
         } else {
             seen.tags.insert(tag.clone())

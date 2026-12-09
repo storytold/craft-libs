@@ -2718,6 +2718,20 @@ fn a_source_translator_round_trips() {
     assert!(!got.translator.contains("Ortega") && got.author.contains("Ortega, Lucia"), "{got:?}");
 }
 
+/// A source whose only content is its translator survives save and open, and untagged ones that
+/// differ only by translator stay apart; a source with no content at all is still dropped.
+#[test]
+fn a_translator_only_source_round_trips() {
+    let mut d = Document::new();
+    for translator in ["Park, Jamie", "Sato, Ren"] {
+        d.sources.push(Source { translator: translator.into(), ..Default::default() });
+    }
+    d.sources.push(Source::default());
+    let back = craft_docx::read(&craft_docx::write(&d).expect("write")).expect("read");
+    let got: Vec<&str> = back.sources.iter().map(|s| s.translator.as_str()).collect();
+    assert_eq!(got, ["Park, Jamie", "Sato, Ren"]);
+}
+
 fn assert_bibliography_parts(bytes: &[u8]) {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     assert!(zip.by_name("customXml/item1.xml").is_ok());
