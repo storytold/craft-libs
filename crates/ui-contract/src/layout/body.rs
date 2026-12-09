@@ -233,6 +233,20 @@ pub enum ParagraphSpan {
     Column,
 }
 
+/// How a row given its width counts a unit that is a body (a column, a captioned field, a nested row) in its counting
+/// sweep, before its shrink step gives the unit its width. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum RowUnitCount {
+    /// In the room the row has left of its line: the unit measures as it then runs, a picture in it at the width it
+    /// shows and a label beside or above its control as it stands there.
+    #[default]
+    Room,
+    /// At the width it asks for, in a room unbounded along x, and narrowed to the width the row gives it after: a
+    /// narrow footer moves its trailing actions below its leading controls rather than past the room's end. FilmCraft's.
+    Asked,
+}
+
 /// The content-sized `Stack` columns under a line length for paragraphs (`Scoped::measure`) whose first sweep runs
 /// now, innermost last, each with whether a paragraph or a wrapping row in it, at any depth, broke its lines at that
 /// length (`report_line_break`). Such a column that settles wider than the line length sweeps again with its width

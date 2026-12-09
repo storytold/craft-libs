@@ -118,30 +118,37 @@ impl Component for ConditionalDemand {
 
 #[trial]
 fn a_nested_body_can_have_different_children_in_its_least_probe() {
-    let saw = Rc::new(RefCell::new(Vec::new()));
-    let found = Rc::clone(&saw);
-    let mut fixture = Fixture::new(move |ui| {
-        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
-            Panel::new().layout(BodyLayout::row()).id_salt("nested").show(ui, |ui, _| {
-                ConditionalDemand { common: Common::new() }.id_salt("a").show(ui);
-                let width = ui.available_rect_before_wrap().width();
-                let unbounded = !width.is_finite();
-                if is_measuring(ui.ctx()) {
-                    found.borrow_mut().push(width);
-                }
-                if unbounded {
-                    Block::new(Vec2::new(200.0, LINE)).show(ui);
-                }
+    // By default (`RowUnitCount::Room`) a window too narrow for both lets the outer row probe the nested body's least.
+    // Under `RowUnitCount::Asked` the window is too narrow for the nested body at the width it asks for (300 beside the
+    // block's 180) and wide enough at its least (210): the outer row narrows it, so it runs in a bounded room too, and in
+    // no room in the row's sweeps that count.
+    for (count, width) in [(None, 200.0), (Some(craft_ui::layout::RowUnitCount::Asked), 420.0)] {
+        let saw = Rc::new(RefCell::new(Vec::new()));
+        let found = Rc::clone(&saw);
+        let mut fixture = Fixture::new(move |ui| {
+            Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
+                Panel::new().layout(BodyLayout::row()).id_salt("nested").show(ui, |ui, _| {
+                    ConditionalDemand { common: Common::new() }.id_salt("a").show(ui);
+                    let width = ui.available_rect_before_wrap().width();
+                    let unbounded = !width.is_finite();
+                    if is_measuring(ui.ctx()) {
+                        found.borrow_mut().push(width);
+                    }
+                    if unbounded {
+                        Block::new(Vec2::new(200.0, LINE)).show(ui);
+                    }
+                });
+                Block::new(Vec2::new(180.0, LINE)).show(ui);
             });
-            Block::new(Vec2::new(180.0, LINE)).show(ui);
         });
-    });
-    // Too narrow for the nested body at the width it asks for (300 beside the block's 180) and wide enough at its least
-    // (210): the outer row narrows it, so it runs in a bounded room too, and in no room in the row's sweeps that count.
-    fixture.room(Vec2::new(420.0, 300.0)).settle();
-    assert!(!craft_ui::testing::shrink_least_runs(fixture.ctx()).is_empty(), "the outer row ran its least probe");
-    let saw = saw.borrow();
-    assert!(saw.iter().any(|width| width.is_finite()) && saw.iter().any(|width| !width.is_finite()), "observed {saw:?}");
+        if let Some(count) = count {
+            fixture.root_value(count);
+        }
+        fixture.room(Vec2::new(width, 300.0)).settle();
+        assert!(!craft_ui::testing::shrink_least_runs(fixture.ctx()).is_empty(), "{count:?}: the outer row ran its least probe");
+        let saw = saw.borrow();
+        assert!(saw.iter().any(|width| width.is_finite()) && saw.iter().any(|width| !width.is_finite()), "{count:?}: observed {saw:?}");
+    }
 }
 
 /// How many ideal measures a `Wrap` answered in measuring runs, without a room and in one.
@@ -923,4 +930,38 @@ fn a_leaf_that_measures_zero_on_one_side_keeps_its_other_side_in_the_body() {
             "{layout:?}: the body takes the {edge:?} leaf's extent and the gap before it, as for a shown leaf {shown:?}: {zero:?}"
         );
     }
+}
+
+/// The widths a body unit of a filling row, beside a block, sees in the measuring runs of a window wide enough for both,
+/// under the app's `RowUnitCount` when `count` names one.
+fn unit_rooms(count: Option<craft_ui::layout::RowUnitCount>) -> Vec<f32> {
+    let saw = Rc::new(RefCell::new(Vec::new()));
+    let found = Rc::clone(&saw);
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
+            Panel::new().layout(BodyLayout::Stack).id_salt("unit").show(ui, |ui, _| {
+                if is_measuring(ui.ctx()) {
+                    found.borrow_mut().push(ui.available_rect_before_wrap().width());
+                }
+                Block::new(Vec2::new(120.0, LINE)).show(ui);
+            });
+            Block::new(Vec2::new(180.0, LINE)).show(ui);
+        });
+    });
+    if let Some(count) = count {
+        fixture.root_value(count);
+    }
+    fixture.room(Vec2::new(800.0, 300.0)).settle();
+    saw.take()
+}
+
+/// By default a row given its width counts a body unit in the room it has left of its line, so what the unit holds
+/// measures as it then runs (a picture at the width it shows, a label beside or above its control as it stands there);
+/// under `RowUnitCount::Asked` it counts the unit in a room unbounded along x, at the width the unit asks for.
+#[trial]
+fn a_row_counts_a_body_unit_in_its_room_unless_the_app_counts_it_at_the_width_it_asks_for() {
+    let room = unit_rooms(None);
+    assert!(!room.is_empty() && room.iter().all(|width| width.is_finite()), "by default the unit is counted in a room: {room:?}");
+    let asked = unit_rooms(Some(craft_ui::layout::RowUnitCount::Asked));
+    assert!(asked.iter().any(|width| !width.is_finite()), "under Asked the unit is counted unbounded: {asked:?}");
 }
