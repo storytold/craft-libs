@@ -2406,7 +2406,7 @@ fn run_grid<R>(
                         sweep(&mut first, env, seed, columns, &|flow| cursor(columns, &none, flow).each_alone());
                     (inner, measured, first.min_rect(), short, unsettled)
                 },
-                |out| seeded || out.4.is_none(),
+                |out| !out.3 && (seeded || out.4.is_none()),
             );
             let restore = !kept || out.3;
             (out, restore)
