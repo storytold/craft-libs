@@ -22,7 +22,12 @@ returned `WaylandPen` stops the reader. Each update carries the tool's protocol 
 once. The Wayland reader is behind the `wayland` feature, which links libwayland-client; without it
 `spawn_wayland_pen` returns `Error::Unavailable` and the X reader builds without Wayland development files.
 
-`spawn`, `spawn_pen` and `spawn_wayland_pen` are Linux only: elsewhere they return `Error::Unsupported`.
+`spawn_wayland_pointer` reads the same events as ordered pointer actions instead of per-frame state: moves with their
+`Sample`, presses, releases and leaves, so a tap within one frame still arrives as a press and a release. The app takes
+them with `WaylandPointer::drain` after `wake` runs, and chooses the pen's cursor with `WaylandPointer::set_cursor`.
+
+`spawn`, `spawn_pen`, `spawn_wayland_pen` and `spawn_wayland_pointer` are Linux only: elsewhere they return
+`Error::Unsupported`.
 
 On macOS and Windows the windowing library drops some of the pen's fields, and the crate has readers of its own:
 
@@ -41,8 +46,8 @@ On macOS and Windows the windowing library drops some of the pen's fields, and t
 
 The macOS and WinTab readers report the same `Sample` type as the X11 reader, with tilt and rotation in radians
 (rotation −π..=π) and `wheel: None`.
-The `unsafe` platform calls they need are in `craft-appkit` and `craft-win32`; `appkit` and `windows_ink` are pure
-mappings that build and are tested on every platform.
+The `unsafe` platform calls they need are in `craft-appkit`, `craft-win32` and, for WinTab, the `wintab` crate; `appkit`
+and `windows_ink` are pure mappings that build and are tested on every platform.
 
 ```no_run
 craft_tablet::spawn("my-app-tablet", |pressure| println!("pen: {pressure:?}"), || println!("X closed"))
