@@ -3,7 +3,7 @@
 use super::placement::{Placed, Sizes, StatusMeasure, action_link};
 use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
-use super::thumb::{RowThumb, target_at};
+use super::thumb::{RowThumb, ThumbTargetLook, target_at};
 use super::trailing::{TrailingFace, TrailingItem, cell_key, disabled_run, field_key, trailing_run};
 use super::{LabelUnderline, ListRow, ProgressLayout, RowRun, StripeLook};
 use crate::buttons::IconButton;
@@ -15,7 +15,7 @@ use crate::notices::tone_icon;
 use crate::primitives::{DocText, Draw, IconSpec, PaintShape, RectSide, RuleKind, Span, StrokeWidth, TextRun, Wrap};
 use crate::style::{Flags, GlyphRole, Ink, State, StateMix, StateSet, StyleColor};
 use craft_behavior::{Flow, IconId, Mixed, PartRef};
-use craft_theme::ControlSize;
+use craft_theme::{ControlSize, Stateful, States};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 impl ListRow<'_> {
@@ -100,6 +100,12 @@ impl ListRow<'_> {
                     ui.face(part, Checkbox::new(Bind::given(value)).size(ControlSize::Sm));
                 }
                 ToggleFace::Icons { on, off } => {
+                    if toggle.off_box && toggle.state == ToggleState::Off {
+                        let r = PaintShape::Rect(Rect::from_center_size(cell.center(), Vec2::splat(icon)), CornerRadius::ZERO);
+                        let draw = ui.draw();
+                        draw.fill(&r, cx.style.toggle_box_fill);
+                        draw.stroke(&r, StrokeWidth::Thin, cx.style.toggle_box);
+                    }
                     let shown = match toggle.state {
                         ToggleState::On | ToggleState::Mixed => Some(on),
                         ToggleState::Off if toggle.shows_off(cx.part(part).hovered && !self.toggle_closed(toggle)) => Some(off),
@@ -148,8 +154,15 @@ impl ListRow<'_> {
                 framed = framed.union(rects[at]);
             }
             at += 1;
-            let r = framed.expand(outset);
             let draw = ui.draw();
+            if self.target_look == ThumbTargetLook::Ring {
+                // The line lies inside its rect: a gap of the outset less the line between it and the thumbnails'
+                // frame, at least a line wide also where the theme's tight gap is 0.
+                let ring = framed.expand(outset.max(2.0 * frame));
+                draw.stroke(&PaintShape::Rect(ring, CornerRadius::ZERO), StrokeWidth::Thin, ink);
+                continue;
+            }
+            let r = framed.expand(outset);
             for (corner, dx, dy) in
                 [(r.left_top(), 1.0, 1.0), (r.right_top(), -1.0, 1.0), (r.right_bottom(), -1.0, -1.0), (r.left_bottom(), 1.0, -1.0)]
             {
@@ -159,6 +172,11 @@ impl ListRow<'_> {
         }
         for (at, (_, link)) in placed.extras.iter().enumerate() {
             let (Some(slot), Some((linked, _))) = (link, &self.extras[at].link) else { continue };
+            // An unlinked chain shows only while its slot is hovered, pressed or has the keyboard focus: at rest the
+            // slot is empty, and a click on it still links.
+            if !*linked && !shows_unlinked(&cx.part_state(LINK.at(at as u64))) {
+                continue;
+            }
             let id = IconId::new(if *linked { "link" } else { "unlink" });
             let side = Rect::from_center_size(slot.center(), Vec2::splat(style.sizes.icon));
             let color = glyph_ink(cx, LINK.at(at as u64), *linked);
@@ -260,7 +278,7 @@ impl ListRow<'_> {
                         let shown = draw.layout(&run, room.width());
                         let x = draw.text_x(room, &run, &shown);
                         draw.galley(Pos2::new(x, room.top()), &shown);
-                        name = Rect::from_x_y_ranges(x..=x + shown.size().x, band.y_range());
+                        name = Rect::from_x_y_ranges(x..=x + shown.size().x, room.y_range());
                         if self.underline == LabelUnderline::Dashed {
                             // The line runs under the shown (elided) text only.
                             let y = room.top() + shown.size().y;
@@ -281,7 +299,7 @@ impl ListRow<'_> {
                     } else {
                         let shown = draw.text(room, &run);
                         let x = draw.text_x(room, &run, &shown);
-                        name = Rect::from_x_y_ranges(x..=x + shown.size().x, band.y_range());
+                        name = Rect::from_x_y_ranges(x..=x + shown.size().x, room.y_range());
                     }
                 }
             }
@@ -484,6 +502,13 @@ fn split_field_text(room: Rect, rtl: bool, text_width: f32, gap: f32) -> (Rect, 
     let field = (room.width() - text - gap).max(0.0);
     let flow = Flow::new(room, rtl);
     (flow.span(0.0, field), flow.span(field + gap, text))
+}
+
+/// Whether an unlinked chain glyph in a link slot of state `cell` shows: under the pointer, pressed or with the
+/// keyboard focus on the slot.
+fn shows_unlinked(cell: &StateSet) -> bool {
+    let shown = Stateful::new(0.0_f32).off(States::new(0.0, 1.0, 1.0, 0.0)).when(Flags::FOCUS_VISIBLE, 1.0);
+    cell.resolve(&shown) > 0.0
 }
 
 /// The ink of a toggle or link glyph that is `on` or not: its own part's hover and press, over the row's selection and

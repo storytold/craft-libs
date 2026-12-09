@@ -261,10 +261,11 @@ pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)], held
         Event::ModifiersChanged(modifiers) => KeyEvent::Modifiers(Mods::from_egui(modifiers, os)),
         Event::Copy => KeyEvent::Clip { command: craft_behavior::EditCommand::Copy, pasted: None, mods: held },
         Event::Cut => KeyEvent::Clip { command: craft_behavior::EditCommand::Cut, pasted: None, mods: held },
-        // A pasted image is the same Paste as pasted text: the command runs, and its reader takes the image.
+        // A pasted image is the same Paste as pasted text: the command runs, and its reader takes the image. An empty
+        // paste is the chord with neither text nor an image on the clipboard (only copied files, say): no text.
         Event::Paste(text) => KeyEvent::Clip {
             command: craft_behavior::EditCommand::Paste,
-            pasted: Some(ClipContent { text: Some(Arc::from(text.as_str())), ..ClipContent::default() }),
+            pasted: Some(ClipContent { text: (!text.is_empty()).then(|| Arc::from(text.as_str())), ..ClipContent::default() }),
             mods: held,
         },
         Event::PasteImage(image) => KeyEvent::Clip {
