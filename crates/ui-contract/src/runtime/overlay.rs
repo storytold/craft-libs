@@ -946,7 +946,6 @@ pub(crate) fn absorbed_press(ctx: &Context) -> Option<Pos2> {
     absorbed_press_raw(ctx)
 }
 
-<<<<<<< HEAD
 /// Whether the running pass's primary press landed beside the top layer family while its top layer asks its owner
 /// about such presses (`Outside::Ask`): the press is that layer's, which its owner closes on, and no canvas tool takes
 /// it; navigation still does. Recorded by the input hook from the layers the last pass showed, so a canvas that runs
@@ -994,7 +993,8 @@ pub fn note_navigation(ctx: &Context, rect: Rect, hold: NavigationHold) {
 pub fn press_navigates(ctx: &Context) -> bool {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Press);
     with_persist(ctx, pass::current_viewport(ctx), |persist| persist.navigation_press)
-=======
+}
+
 /// Whether the recorded press is outside `id`'s own absorbing chain. The top chain's outside press can still be
 /// inside an ancestor chain, when a non-absorbing popover separates them. Use the previous pass's entries, whose
 /// geometry the input hook judged, even if a descendant has already closed in this pass.
@@ -1004,7 +1004,6 @@ pub(crate) fn absorbed_press_outside(ctx: &Context, id: Id) -> bool {
     with_pass(ctx, |pass| {
         pass.last.iter().find(|entry| entry.id == id).is_some_and(|entry| !absorb_zone(entry, &pass.last).iter().any(|rect| rect.contains(pos)))
     })
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// `absorbed_press` without noting the read: for the pointer's begin hook, which moves `Input::Press` by it.
@@ -1356,18 +1355,12 @@ pub(crate) fn end_pass(ctx: &Context) {
         let top_family = families
             .iter()
             .rev()
-<<<<<<< HEAD
             .find_map(|members| members.iter().rev().find(|entry| !entry.exiting && entry.takes_keys()).map(|top| (top, members)));
-        let zone = |members: &[OpenEntry]| -> Vec<Rect> {
+        persist.absorb_zone = top_family.filter(|(top, _)| top.absorbs).map(|(top, members)| absorb_zone(top, members));
+        // An asking layer's owner hears of a press beside its whole family and the family's anchors.
+        persist.ask_zone = top_family.filter(|(top, _)| top.asks).map(|(_, members)| {
             members.iter().flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied())).collect()
-        };
-        persist.absorb_zone = top_family.filter(|(top, _)| top.absorbs).map(|(_, members)| zone(members));
-        persist.ask_zone = top_family.filter(|(top, _)| top.asks).map(|(_, members)| zone(members));
-=======
-            .find_map(|members| members.iter().rev().find(|entry| !entry.exiting && entry.takes_keys()).map(|top| (top, members)))
-            .filter(|(top, _)| top.absorbs)
-            .map(|(top, members)| absorb_zone(top, members));
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        });
         (order, lifted, floats, asked)
     });
     // egui keeps the old order among the layers it moves to the top in one pass. When that order differs from the

@@ -83,7 +83,6 @@ pub struct FocusPolicy {
     /// draft as on leaving it, and the dialog then closes. Off (the default), one Escape cancels the typing with the
     /// dialog. A window that applies its rows as they change (a live Preferences window) keeps what was typed.
     pub escape_keeps_typing: bool,
-<<<<<<< HEAD
     /// In a dialog whose Escape closes it, Escape in a focused text field first leaves the field: it takes the
     /// Escape, reverts any typing and gives up the focus, and the dialog stays open; the next Escape, with no stop
     /// focused, closes the dialog. Off (the default), the field keeps the focus and an Escape it does not take for its
@@ -91,12 +90,10 @@ pub struct FocusPolicy {
     /// stop that is not a field (`Initial::First`) when one Escape should close it. For a tool window whose fields the
     /// user leaves by Escape before closing it.
     pub escape_leaves_fields: bool,
-=======
     /// The dialog holds its rows' values until OK (a form's draft, as a hosted form does): one Escape cancels the
     /// typing with the dialog, modeless or modal. Off, only a modal dialog does, since a modeless window's edits are
     /// the app's: its field takes the first Escape back and the next one closes the window.
     pub holds_edits: bool,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl FocusPolicy {
@@ -112,11 +109,8 @@ impl FocusPolicy {
         list_enter: true,
         list: None,
         escape_keeps_typing: false,
-<<<<<<< HEAD
         escape_leaves_fields: false,
-=======
         holds_edits: false,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     };
     /// A pane: an F6 stop.
     pub const PANE: FocusPolicy = FocusPolicy { kind: ScopeKind::Pane, ..FocusPolicy::NONE };
@@ -132,11 +126,8 @@ impl FocusPolicy {
         list_enter: true,
         list: None,
         escape_keeps_typing: false,
-<<<<<<< HEAD
         escape_leaves_fields: false,
-=======
         holds_edits: false,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     };
     /// A popup: focus moves in, Escape closes and focus returns to the opener.
     pub const POPUP: FocusPolicy = FocusPolicy {
@@ -150,11 +141,8 @@ impl FocusPolicy {
         list_enter: true,
         list: None,
         escape_keeps_typing: false,
-<<<<<<< HEAD
         escape_leaves_fields: false,
-=======
         holds_edits: false,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     };
     /// A menu: like a popup.
     pub const MENU: FocusPolicy = FocusPolicy { kind: ScopeKind::Menu, ..FocusPolicy::POPUP };
@@ -204,16 +192,16 @@ impl FocusPolicy {
         self
     }
 
-<<<<<<< HEAD
     /// Whether Escape in this dialog's text fields leaves the field first ([`FocusPolicy::escape_leaves_fields`]).
     pub const fn escape_leaves_fields(mut self, on: bool) -> Self {
         self.escape_leaves_fields = on;
-=======
+        self
+    }
+
     /// Whether this dialog holds its rows' values until OK, so one Escape cancels the typing with it even when it is
     /// modeless ([`FocusPolicy::holds_edits`]).
     pub const fn holds_edits(mut self, on: bool) -> Self {
         self.holds_edits = on;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         self
     }
 

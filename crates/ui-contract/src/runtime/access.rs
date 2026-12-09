@@ -335,17 +335,7 @@ pub struct Access {
     pub(crate) pans: (bool, bool),
     pub(crate) nodes: Vec<SubNode>,
     pub(crate) text_selection: Option<(TextEnd, TextEnd)>,
-<<<<<<< HEAD
-    /// The node's rectangle when it is not the component's (`bounds`).
-    pub(crate) bounds: Option<egui::Rect>,
-}
-
-impl Access {
-    /// The node's rectangle on screen, for a component that draws what its node stands for at one spot of the area it
-    /// is shown over (a canvas marker at a document point), as [`SubNode::bounds`] places a sub-node. Without it the
-    /// node is the component's rect.
-=======
-    /// The own node's rectangle, when the drawn content is smaller than the component's rect.
+    /// The own node's rectangle when it is not the component's (`bounds`).
     pub(crate) bounds: Option<egui::Rect>,
     /// The own node reports no automation key: a part or a child the component shows carries it.
     pub(crate) key_moved: bool,
@@ -359,9 +349,10 @@ impl Access {
         self
     }
 
-    /// The component's own node rectangle on screen, for a component whose drawn content is smaller than its rect
-    /// (a canvas control showing a picture inside its canvas); without it the node takes the component's rect.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    /// The component's own node rectangle on screen, for a component whose drawn content is smaller than its rect (a
+    /// canvas control showing a picture inside its canvas) or that draws what its node stands for at one spot of the
+    /// area it is shown over (a canvas marker at a document point), as [`SubNode::bounds`] places a sub-node. Without
+    /// it the node takes the component's rect.
     pub fn bounds(&mut self, rect: egui::Rect) -> &mut Self {
         self.bounds = Some(rect);
         self

@@ -26,13 +26,8 @@ pub use cx::{GlyphRole, StyleCx, VariantParts};
 pub use key::{EnvKey, Ink, StyleKey, TextInk};
 pub(crate) use look::StyleView;
 pub use look::{
-<<<<<<< HEAD
-    ComponentStyle, Corners, DataChannel, DataColor, FieldLook, FocusLook, Hue, IconLook, StyleColor, SurfaceKind, SurfaceLook, TextLook, TrackFill,
-    TrackLook,
-=======
-    ComponentStyle, Corners, DataColor, DisabledSolidLook, FieldLook, FocusLook, HandleHover, IconLook, InlineHover, ModalBackdrop, ScrollBarRest,
-    StyleColor, SurfaceKind, SurfaceLook, TextLook, TrackFill, TrackLook, ZoomEnds,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    ComponentStyle, Corners, DataChannel, DataColor, DisabledSolidLook, FieldLook, FocusLook, HandleHover, Hue, IconLook, InlineHover, ModalBackdrop,
+    ScrollBarRest, StyleColor, SurfaceKind, SurfaceLook, TextLook, TrackFill, TrackLook, ZoomEnds,
 };
 pub use paint::{
     AutoScrollMarkLook, HandleLook, MarkerLook, ResetMarkLook, ResizeLineLook, RuleKind, RuleLook, RuleWidth, ScrollBarKind, ScrollBarLook,

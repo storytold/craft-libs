@@ -330,8 +330,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let (offset, unpaged) = scroll_rows(cx.core, rect, self.scrolls, self.offset, (self.min_offset(view), self.max_offset(view)));
         self.offset = offset;
         let swallowed = self.scrolls && middle_scroll(cx.core, comp.items(), &mut self.offset);
-<<<<<<< HEAD
-        self.offset = self.offset.clamp(0.0, self.max_offset(view));
+        // A move of the bar, a page key, a reveal or the middle button leaves the end.
+        self.follows_end &= self.offset == before;
+        self.offset = self.in_range(self.offset, view);
         // The span of the body below the rows a control in it asked to show in the last pass, taken once, in the real run.
         if self.scrolls && !self.in_view && !cx.core.memory.is_peek() && !crate::runtime::measure::active(&cx.core.ctx) {
             let asked = cx.core.memory.session::<TailReveal>(sub(cx.core.id, "tail_reveal")).0.take();
@@ -339,11 +340,6 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 self.revealing = Some(super::Revealing::Tail(top, bottom));
             }
         }
-=======
-        // A move of the bar, a page key, a reveal or the middle button leaves the end.
-        self.follows_end &= self.offset == before;
-        self.offset = self.in_range(self.offset, view);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let header_held = self.header_step(cx);
         self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(rect.width()));
         self.open_lead(comp);
@@ -891,14 +887,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.shown = shown_rows;
         cx.core.grid = crate::contract::GridPlace::grid(len, columns.len());
         cx.core.body_document = comp.body_is_document();
-<<<<<<< HEAD
-        self.content = Self::content_extent(comp, &ctx, id, &layout);
+        self.take_extent(comp, &ctx, id, &layout);
         if self.source.is_empty() {
             self.content.y = self.content.y.max(empty_height + Self::tail_height(comp, &ctx, id));
         }
-=======
-        self.take_extent(&layout, comp.items().lead_room);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         if self.scrolls && !ui.is_sizing_pass() && !crate::runtime::measure::active(&ctx) {
             self.follow_anchor(comp, (&ctx, id), &layout, (rect, rtl));
         }
@@ -1768,33 +1760,23 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
         });
         self.measure_ahead(comp, measuring, id, &mut layout, (width, room));
-<<<<<<< HEAD
         let content = layout.content_size().y as f32;
         let empty = if self.source.is_empty() { comp.empty_height(width, ui, scx) } else { 0.0 };
         let tail = Self::tail_height(comp, ctx, id);
-        self.content = Self::content_extent(comp, ctx, id, &layout);
+        self.take_extent(comp, ctx, id, &layout);
         // The body below an empty collection starts under the empty state.
         if comp.has_tail_body() {
             self.content.y = content.max(empty) + tail;
         }
-=======
-        self.take_extent(&layout, comp.items().lead_room);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let props = comp.items();
         let row = props.row_height.of(scx);
         let floor = rows_height(&layout, self.source.len(), props.min_rows, row);
         let cap = props.max_rows.map(|rows| rows_height(&layout, self.source.len(), rows, row).max(floor));
         self.columns = layout.column_count() as u32;
         self.layout = Some(Arc::new(layout));
-<<<<<<< HEAD
         // The cap is of rows: the body below them scrolls inside it.
-        let taken = content.max(empty).max(floor) + tail;
+        let taken = (content + self.lead_room).max(empty).max(floor) + tail;
         let height = cap.map_or(taken, |cap| taken.min(cap)) + self.header.height;
-=======
-        let empty = if self.source.is_empty() { comp.empty_height(width, ui, scx) } else { 0.0 };
-        let rows = (self.content.y + self.lead_room).max(empty).max(floor);
-        let height = cap.map_or(rows, |cap| rows.min(cap)) + self.header.height;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         if !(self.scrolls && room.y.is_finite()) {
             let wide =
                 if from_content { asked.unwrap_or_else(|| self.width_from_content(comp, (ui, env), id, room, item, scx)) } else { self.content.x };

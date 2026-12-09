@@ -287,7 +287,6 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
                 v.scrub_to(next);
             }
         }
-<<<<<<< HEAD
         PressPhase::Drag { .. } => {
             if drag.holds_pointer() {
                 hold_pointer(&core.ctx);
@@ -305,15 +304,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             }
             v.commit();
         }
-        PressPhase::Cancel { reason, .. } if running => v.cancel(match reason {
-            PressCancel::Escape => CancelReason::Escape,
-            PressCancel::Removed => CancelReason::Removed,
-            _ => CancelReason::Blur,
-        }),
-=======
-        PressPhase::Release { .. } if running => v.commit(),
         PressPhase::Cancel { reason, .. } if running => v.cancel(reason.into()),
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         _ => {}
     }
 }

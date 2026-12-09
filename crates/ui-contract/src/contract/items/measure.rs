@@ -75,10 +75,6 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             ShowAt::Flow => crate::layout::flow_room(at.ui, at.place),
         };
         let room = Self::inner_room(comp, &at.env.tokens, room);
-<<<<<<< HEAD
-        let widths = (!room.x.is_finite() || self.content_sized(comp)) && comp.width_from_items();
-        if self.source.is_empty() || (!widths && !comp.measures_items() && !comp.items().unwrapped_rows && !self.header.has_content_columns()) {
-=======
         if self.source.is_empty() && self.header.has_content_columns() {
             // No rows to measure: a `Content` column is as wide as its header label, so the label shows whole.
             self.header.measure(at.scx, comp.column_lead(at.scx));
@@ -88,12 +84,13 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                 let wide = self.header.label_width(at.ui, &at.place.view(), column_at);
                 layout_memory::emit_record(&ctx, header::content_id(id, &column), layout_memory::Measured::new(room, Vec2::new(wide, 0.0)));
             }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             return;
         }
         // A collection its body gives no width takes its width from its rows (`width_from_content`).
         let from_rows = (!at.place.gives_width() || self.content_sized(comp)) && comp.width_from_items();
-        if self.source.is_empty() || (room.x.is_finite() && !from_rows && !comp.measures_items() && !self.header.has_content_columns()) {
+        if self.source.is_empty()
+            || (room.x.is_finite() && !from_rows && !comp.measures_items() && !comp.items().unwrapped_rows && !self.header.has_content_columns())
+        {
             return;
         }
         self.header.measure(at.scx, comp.column_lead(at.scx));

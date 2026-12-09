@@ -105,7 +105,6 @@ fn text_key(text: &str) -> Option<Key> {
 }
 
 /// The chord a clipboard event of `command` stands for with `mods` held: Cmd and the command's key, with the modifiers
-<<<<<<< HEAD
 /// held beside Cmd (Cmd+Shift+V pastes in place). With Shift alone held the event came from Shift+Insert (a Paste) or
 /// Shift+Delete (a Cut): it is that chord when `bound` says the keymap binds it to a command at all (a disabled one
 /// too, which then runs nothing and the event does nothing else), and only when it is unbound the plain clipboard
@@ -119,20 +118,6 @@ fn clip_chord(command: EditCommand, mods: Mods, bound: &dyn Fn(&Chord) -> bool) 
     };
     if let Some(key) = shift_key.filter(|key| shift_only && bound(&Chord::new(mods, *key))) {
         return (key, KeyInput::new(mods).with_typed(key));
-=======
-/// held beside Cmd (Cmd+Shift+V pastes in place). With Shift and neither Cmd nor Ctrl held, the platform sent the event
-/// for the Windows clipboard keys: a Cut is Shift+Delete and a Paste is Shift+Insert, so their own bindings run.
-fn clip_chord(command: EditCommand, mods: Mods) -> (Key, KeyInput) {
-    if mods.shift && !mods.cmd && !mods.ctrl {
-        let key = match command {
-            EditCommand::Cut => Some(Key::Delete),
-            EditCommand::Paste => Some(Key::Insert),
-            _ => None,
-        };
-        if let Some(key) = key {
-            return (key, KeyInput::new(mods).with_typed(key));
-        }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
     let key = match command {
         EditCommand::Cut => Key::X,

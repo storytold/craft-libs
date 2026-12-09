@@ -190,7 +190,6 @@ fn a_pen_contact_without_a_force_keeps_its_last_one_and_a_finger_without_force_s
 }
 
 #[trial]
-<<<<<<< HEAD
 fn a_touchs_force_reaches_the_tool_and_an_unforced_end_keeps_it() {
     use egui::TouchPhase::{End, Move, Start};
     let mut frames = Frames::new();
@@ -232,7 +231,9 @@ fn a_touchs_force_reaches_the_tool_and_an_unforced_end_keeps_it() {
     let drag = read(&mut frames, vec![moved(at(70.0))]);
     assert_eq!(drag.1, vec![None], "the mouse's drag reads full pressure");
     frames.frame(vec![pointer::release(at(70.0))], |_| {});
-=======
+}
+
+#[trial]
 fn a_finger_on_another_device_with_a_pens_touch_id_stays_at_no_force() {
     use egui::TouchPhase::{End, Start};
     let mut frames = Frames::new();
@@ -249,5 +250,4 @@ fn a_finger_on_another_device_with_a_pens_touch_id_stays_at_no_force() {
     frames.frame(vec![finger(Start, 20.0), moved(at(20.0)), pointer::press(at(20.0))], |ui| seen.borrow_mut().push(move_pressures(ui.ctx())));
     assert_eq!(seen.take().concat(), [None], "the finger is not the pen of another device");
     frames.frame(vec![finger(End, 20.0), pointer::release(at(20.0))], |_| {});
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }

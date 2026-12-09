@@ -207,14 +207,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let rect = self.screen(layout, at.rect, row, at.offset, at.rtl);
             crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
             let place = self.on_screen(rect.left_bottom());
-<<<<<<< HEAD
             // A focused part of an item (a row's thumbnail that is a button) is where the key asks, as the part under the
             // pointer is for a secondary click.
             let part = crate::runtime::focus::focused_rec(&cx.core.ctx).filter(|rec| rec.stop.id != cx.core.id).and_then(|rec| rec.stop.part);
-            self.ask_menu(ContextMenuRequest { key: self.source.key(row), at: place, column: None, part });
-=======
-            self.ask_menu(ContextMenuRequest { key: self.source.key(row), at: place, column: None, part: None, pointer: None });
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+            self.ask_menu(ContextMenuRequest { key: self.source.key(row), at: place, column: None, part, pointer: None });
         }
     }
 

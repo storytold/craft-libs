@@ -451,7 +451,6 @@ fn shutting_down_thumbnails_releases_result_leases_and_preserves_cached_leases()
     }
 }
 
-<<<<<<< HEAD
 /// A job that counts its run in `made` and makes a white picture.
 fn picture(made: &Arc<AtomicUsize>) -> impl FnOnce(&Cancel) -> LoadResult + Send + 'static {
     let made = Arc::clone(made);
@@ -495,7 +494,8 @@ fn a_panicking_job_is_a_panicked_failure_and_later_jobs_still_run() {
     let later = later.into_inner();
     assert!(matches!(later, TextureState::Ready(_)), "a later revision of the panicked key is made: {later:?}");
     assert_eq!(made.load(Ordering::Relaxed), 2, "each working job ran once");
-=======
+}
+
 /// A mark in `ctx`'s memory that goes when the context is freed.
 fn freed_watch(ctx: &Context) -> Weak<()> {
     let mark = Arc::new(());
@@ -551,5 +551,4 @@ fn each_loader_job_that_ends_asks_for_a_pass() {
     assert!(!frames.repaint_requested(), "after the pass that takes its answer and egui's own follow-up, nothing asks for more");
     assert!(jobs.run_next(), "the second job runs");
     assert!(frames.repaint_requested(), "the job that ends after that pass asks for one too");
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }

@@ -35,13 +35,10 @@ struct Item<T> {
     description: Option<Label>,
     checked: bool,
     stepped: bool,
-<<<<<<< HEAD
     menu_only: bool,
     hue: Option<Hue>,
-=======
     key: Option<std::sync::Arc<str>>,
     full_key: Option<std::sync::Arc<str>>,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl<T> Entry<T> {
@@ -75,13 +72,10 @@ impl<T> Entry<T> {
                 description: None,
                 checked: false,
                 stepped: true,
-<<<<<<< HEAD
                 menu_only: false,
                 hue: None,
-=======
                 key: None,
                 full_key: None,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             })),
         }
     }
@@ -205,8 +199,22 @@ impl<T> Entry<T> {
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Entry<U> {
         let row = match self.row {
             Row::Item(item) => {
-                let Item { value, label, closed, icon, enabled, reason, description, checked, stepped, menu_only, hue } = *item;
-                Row::Item(Box::new(Item { value: f(value), label, closed, icon, enabled, reason, description, checked, stepped, menu_only, hue }))
+                let Item { value, label, closed, icon, enabled, reason, description, checked, stepped, menu_only, hue, key, full_key } = *item;
+                Row::Item(Box::new(Item {
+                    value: f(value),
+                    label,
+                    closed,
+                    icon,
+                    enabled,
+                    reason,
+                    description,
+                    checked,
+                    stepped,
+                    menu_only,
+                    hue,
+                    key,
+                    full_key,
+                }))
             }
             Row::Heading(label) => Row::Heading(label),
             Row::Separator => Row::Separator,

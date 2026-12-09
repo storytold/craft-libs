@@ -329,18 +329,16 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         }
         shown
     };
-<<<<<<< HEAD
     // A press on a cut line placed the caret by the line the user saw.
     if elided.get() && (output.response.is_pointer_button_down_on() || output.response.clicked()) {
         let full = if password { "\u{2022}".repeat(text.chars().count()) } else { text.clone() };
         uncut_selection(ui.ctx(), id, &output.galley.job.text, &full);
-=======
+    }
     if inline_underline && !output.galley.rows.is_empty() {
         let bounds = output.galley.rect.translate(output.galley_pos.to_vec2());
         let baseline = output.galley.rows.first().and_then(|row| row.row.glyphs.first().map(|glyph| output.galley_pos.y + row.pos.y + glyph.pos.y));
         let y = baseline.zip(crate::fonts::descent(ui.ctx(), &font_id)).map_or(bounds.bottom(), |(baseline, descent)| baseline + descent);
         ui.painter().line_segment([egui::pos2(bounds.left(), y), egui::pos2(bounds.right(), y)], egui::Stroke::new(tokens.stroke.thin, ink));
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
     // egui's own text cursor lives in this pass's output only, which a settled view's replay does not repeat: ask for it
     // through the cursor service too, whose requests a replay makes again, so a replayed field keeps its I-beam.

@@ -157,7 +157,6 @@ fn a_cut_with_shift_held_is_the_apps_chord() {
     assert_eq!(field.borrow().edits, [EditCommand::Cut], "a plain Cut is the field's");
 }
 
-<<<<<<< HEAD
 /// A Paste or a Cut with only Shift held came from Shift+Insert or Shift+Delete and runs what those chords are bound
 /// to; it is never a Cmd+Shift chord, and neither is a Copy with only Shift held (they fall back to the plain clipboard
 /// chord when the Shift key is free). Guards against a key stage that added Cmd to every clipboard event, so a
@@ -214,7 +213,8 @@ fn a_shift_clipboard_event_whose_shift_chord_is_bound_but_disabled_runs_nothing_
         settle(&mut frames, &mut show, false);
         assert!(ran(&mut frames, &mut show, &field, shift(event)), "{named}: with the Shift chord unbound it is the plain chord");
     }
-=======
+}
+
 /// With Shift alone held, a Cut is Shift+Delete and a Paste is Shift+Insert, the Windows clipboard keys the platform
 /// sends as those events, so their own bindings run; with Cmd beside Shift a Cut is Cmd+Shift+X again. Guards against a
 /// key stage that read every clipboard event as a Cmd chord, so Shift+Delete (Ripple Delete) never ran (#199).
@@ -276,7 +276,6 @@ fn a_label_selection_keeps_copy_and_cut() {
         "the selection's Copy copied its text: {:?}",
         frames.copied()
     );
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// An app's alternate key for Cut (F2) is no edit of a focused field: under a typing rule that fires nothing while

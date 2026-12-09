@@ -709,7 +709,6 @@ fn shift_cmd_adds_the_range_and_keeps_the_anchor() {
     assert_eq!(sorted(), vec![0, 1], "the anchor stayed on the first click");
 }
 
-<<<<<<< HEAD
 /// Cmd/Ctrl on a click toggles that one row: it joins a multi-selection and leaves it again, and the other rows stay.
 #[trial]
 fn cmd_click_toggles_one_row_in_and_out_of_a_multi_selection() {
@@ -717,61 +716,18 @@ fn cmd_click_toggles_one_row_in_and_out_of_a_multi_selection() {
     let seen = Seen::default();
     let selection = RefCell::new(Selection::<usize>::default());
     let rects = RefCell::new(vec![Rect::NOTHING; labels().len()]);
-=======
-/// Command-click toggles one row while a plain click replaces the selection.
-#[trial]
-fn a_command_click_toggles_and_a_plain_click_replaces() {
-    let words = Words::flat(&labels());
-    let selection = RefCell::new(Selection::<usize>::default());
-    let rects = RefCell::new(vec![Rect::NOTHING; 6]);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     let mut frames = Frames::new();
     let mut show = |ui: &mut Ui| {
         let mut held = selection.borrow().clone();
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
-<<<<<<< HEAD
             let list = List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held));
             seen.take(list.show_items(ui, &words, &mut |key, cx| {
-=======
-            List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held)).show_items(ui, &words, &mut |key, cx| {
-                rects.borrow_mut()[*key] = cx.rect;
-                Row::new()
-            });
-        });
-        *selection.borrow_mut() = held;
-    };
-    frames.idle(3, &mut show);
-    let at = |row: usize| rects.borrow()[row].center();
-    click_with(&mut frames, at(0), Modifiers::NONE, &mut show);
-    click_with(&mut frames, at(2), Modifiers::COMMAND, &mut show);
-    assert!(selection.borrow().items.contains(&0) && selection.borrow().items.contains(&2));
-    frames.idle(60, &mut show);
-    click_with(&mut frames, at(2), Modifiers::COMMAND, &mut show);
-    assert_eq!(selection.borrow().items, vec![0]);
-    click_with(&mut frames, at(1), Modifiers::NONE, &mut show);
-    assert_eq!(selection.borrow().items, vec![1]);
-}
-
-/// A context request retains a selected group, but selects an unselected row before asking for its menu.
-#[trial]
-fn a_menu_on_a_selected_row_keeps_the_selection() {
-    let words = Words::flat(&labels());
-    let selection = RefCell::new(Selection::<usize>::default());
-    let rects = RefCell::new(vec![Rect::NOTHING; 6]);
-    let seen = Seen::default();
-    let mut frames = Frames::new();
-    let mut show = |ui: &mut Ui| {
-        let mut held = selection.borrow().clone();
-        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
-            seen.take(List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held)).show_items(ui, &words, &mut |key, cx| {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
                 rects.borrow_mut()[*key] = cx.rect;
                 Row::new()
             }));
         });
         *selection.borrow_mut() = held;
     };
-<<<<<<< HEAD
     let sorted = || {
         let mut items = selection.borrow().items.clone();
         items.sort_unstable();
@@ -861,7 +817,53 @@ fn a_copy_puts_the_selected_rows_text_on_the_clipboard_in_display_order_and_is_i
     assert_eq!(frames.copied(), [format!("{}\n{}", lines[1], lines[3])], "the picked rows, one per line, in display order");
 }
 
-=======
+/// Command-click toggles one row while a plain click replaces the selection.
+#[trial]
+fn a_command_click_toggles_and_a_plain_click_replaces() {
+    let words = Words::flat(&labels());
+    let selection = RefCell::new(Selection::<usize>::default());
+    let rects = RefCell::new(vec![Rect::NOTHING; 6]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held)).show_items(ui, &words, &mut |key, cx| {
+                rects.borrow_mut()[*key] = cx.rect;
+                Row::new()
+            });
+        });
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(3, &mut show);
+    let at = |row: usize| rects.borrow()[row].center();
+    click_with(&mut frames, at(0), Modifiers::NONE, &mut show);
+    click_with(&mut frames, at(2), Modifiers::COMMAND, &mut show);
+    assert!(selection.borrow().items.contains(&0) && selection.borrow().items.contains(&2));
+    frames.idle(60, &mut show);
+    click_with(&mut frames, at(2), Modifiers::COMMAND, &mut show);
+    assert_eq!(selection.borrow().items, vec![0]);
+    click_with(&mut frames, at(1), Modifiers::NONE, &mut show);
+    assert_eq!(selection.borrow().items, vec![1]);
+}
+
+/// A context request retains a selected group, but selects an unselected row before asking for its menu.
+#[trial]
+fn a_menu_on_a_selected_row_keeps_the_selection() {
+    let words = Words::flat(&labels());
+    let selection = RefCell::new(Selection::<usize>::default());
+    let rects = RefCell::new(vec![Rect::NOTHING; 6]);
+    let seen = Seen::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            seen.take(List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held)).show_items(ui, &words, &mut |key, cx| {
+                rects.borrow_mut()[*key] = cx.rect;
+                Row::new()
+            }));
+        });
+        *selection.borrow_mut() = held;
+    };
     frames.idle(3, &mut show);
     let at = |row: usize| rects.borrow()[row].center();
     click_with(&mut frames, at(0), Modifiers::NONE, &mut show);
@@ -879,7 +881,6 @@ fn a_copy_puts_the_selected_rows_text_on_the_clipboard_in_display_order_and_is_i
     }
 }
 
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 /// A list that names Delete, the rename key and Enter as its hover keys takes them over its rows while another list
 /// has the focus; one that names Delete only leaves the rename key and Enter to the focused list.
 #[trial]

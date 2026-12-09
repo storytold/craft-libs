@@ -507,12 +507,6 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         if let (Some(frame), Some(at)) = (&frame, hover)
             && !blocked
         {
-<<<<<<< HEAD
-            let (scroll, unit, phase, mods, source) =
-                wheel_in.unwrap_or((Vec2::ZERO, WheelUnit::Point, WheelPhase::Move, frame.mods, WheelSource::Unknown));
-            let (touch_zoom, touch_rotation, touch_pan, touch_fingers) =
-                frame.multi_touch.map_or((1.0, 0.0, Vec2::ZERO, 0), |touch| (touch.zoom, touch.rotation, touch.translation, touch.fingers));
-=======
             let read = wheel_in.unwrap_or(input::WheelRead {
                 scroll: Vec2::ZERO,
                 line_speed: 1.0,
@@ -524,9 +518,8 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                 held_zoom: 1.0,
             });
             let (unit, phase, mods, source) = (read.unit, read.phase, read.mods, read.source);
-            let (touch_zoom, touch_rotation, touch_pan) =
-                frame.multi_touch.map_or((1.0, 0.0, Vec2::ZERO), |touch| (touch.zoom, touch.rotation, touch.translation));
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+            let (touch_zoom, touch_rotation, touch_pan, touch_fingers) =
+                frame.multi_touch.map_or((1.0, 0.0, Vec2::ZERO, 0), |touch| (touch.zoom, touch.rotation, touch.translation, touch.fingers));
             // The pass's own pinch steps and zoom-modifier wheel deltas; the fingers' factor is `touch_zoom` alone.
             let (mut scroll, mut zoom) = (read.scroll, frame.zoom);
             // A device's end reaches the gesture's owner even when it moves nothing.
@@ -543,24 +536,6 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                 let outside_field = pointer_scoped_field_wheel
                     && state.last.iter().find(|taker| taker.field && Some(taker.owner) == focused).is_some_and(|taker| !taker.rect.contains(at));
                 let by_position = by_position || outside_field;
-<<<<<<< HEAD
-                let share = Wheel::new(scroll, mods, unit, phase)
-                    .source(source)
-                    .zoom(zoom)
-                    .zoom_lines(zoom_lines)
-                    .zoom_points(zoom_points)
-                    .zoom_fine(zoom_fine)
-                    .touch_zoom(touch_zoom)
-                    .rotation(frame.rotation)
-                    .touch_rotation(touch_rotation)
-                    .touch_pan(touch_pan)
-                    .touch_fingers(touch_fingers)
-                    .at(at);
-                let focus = WheelFocus::new(focused).app_field(app_field).by_position(by_position).captured(captured);
-                let held_mods = if state.gesture.runs(now) { pass_mods } else { wheel_mods };
-                let swipe = state.open_gesture(source, now);
-=======
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
                 // A point over a modal admits its own wheel takers, not a canvas below the modal.
                 // A point over a layer admits the takers of that layer, not those of a floating panel or the canvas
                 // below it. The captured press's owner, the focused field and the owner of the running gesture keep the
@@ -591,23 +566,26 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                         && (!taker.gated || focused == Some(taker.owner) || armed == Some(taker.owner))
                 });
                 // The zoom's wheel lines go with it: in the zone that wheel scrolls.
-                let mut zoom_lines = zoom_lines;
+                let (mut zoom_lines, mut zoom_points) = (zoom_lines, zoom_points);
                 if read.held != Vec2::ZERO && in_zone {
                     scroll += read.held;
                     zoom /= read.held_zoom;
                     zoom_lines = Vec2::ZERO;
+                    zoom_points = Vec2::ZERO;
                 }
                 let share = Wheel::new(scroll, mods, unit, phase)
                     .source(source)
                     .zoom(zoom)
                     .zoom_lines(zoom_lines)
+                    .zoom_points(zoom_points)
                     .zoom_fine(zoom_fine)
                     .touch_zoom(touch_zoom)
                     .rotation(frame.rotation)
                     .touch_rotation(touch_rotation)
                     .touch_pan(touch_pan)
+                    .touch_fingers(touch_fingers)
                     .at(at);
-                let focus = WheelFocus::new(focused).app_field(app_field).by_position(by_position);
+                let focus = WheelFocus::new(focused).app_field(app_field).by_position(by_position).captured(captured);
                 let held_mods = if state.gesture.runs(now) { pass_mods } else { wheel_mods };
                 let swipe = state.open_gesture(source, now);
                 let (previous_owner, held, modal, claimed) = (state.gesture.owner, state.held, state.modal, state.claim);
