@@ -3,14 +3,16 @@
 //! Moved from PhotoCraft (storytold/photocraft `crates/tablet/src/appkit.rs`).
 //!
 //! - Mouse down/up/dragged/moved events whose `subtype` is `NSEventSubtypeTabletPoint` come from
-//!   a pen: `pressure` (0..1), `tilt` (-1..1 per axis), `rotation` (degrees) and `tangentialPressure` (-1..1, an
+//!   a tablet tool. A pen's or an eraser's: `pressure` (0..1), `tilt` (-1..1 per axis), `rotation` (degrees) and `tangentialPressure` (-1..1, an
 //!   airbrush pen's finger wheel) are valid.
 //!   A mouse event with any other subtype is a mouse or trackpad: back to `None`. The pen's
 //!   button-up reports pressure 0 and keeps the sample instead: it reaches the UI in the same
 //!   frame as the stroke's last moves, which must keep the pressure they were drawn with.
 //! - `NSEventTypeTabletPoint` events carry the same fields without a mouse event.
 //! - `NSEventTypeTabletProximity` events (and mouse events with the proximity subtype) say a
-//!   tool entered or left proximity and which one (`pointingDeviceType`: pen, eraser, cursor).
+//!   tool entered or left proximity and which one (`pointingDeviceType`: pen, eraser, cursor). A cursor (puck) is a
+//!   mouse for its whole visit. Each tool's point events carry the `deviceID` of its proximity event, so two tools near
+//!   at once each keep their own end.
 //!
 //! Tilt: Apple's `NSEvent.tilt` page gives a negative y as a tilt "to the top" and a positive y as a tilt "to the
 //! bottom" (<https://developer.apple.com/documentation/appkit/nsevent/tilt>), and W3C Pointer Events gives a positive
@@ -77,6 +79,8 @@ pub struct RawEvent {
     pub device: usize,
     /// `isEnteringProximity` (proximity events only).
     pub entering: bool,
+    /// `deviceID`: the same for a tool's proximity and point events during one visit (0 when unread).
+    pub device_id: usize,
 }
 
 /// The mask of event types [`State::handle`] maps (`NSEventMask` bits are `1 << type`).
@@ -103,15 +107,28 @@ pub fn event_mask() -> u64 {
     .fold(0u64, |m, t| m | 1u64.checked_shl(*t as u32).unwrap_or(0))
 }
 
-/// Pen state across events: which end is in proximity, and whether it has a finger wheel.
+/// Pen state across events: which tools are in proximity, and whether the current one has a finger wheel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct State {
-    /// The tool in proximity is the eraser end.
+    /// The tool in use is the eraser end.
     pub eraser: bool,
     /// The tool has reported a `tangentialPressure` other than 0 since it came near. AppKit gives 0 both for a pen
     /// without a wheel and for a wheel half way, so until then the sample has no wheel.
     pub wheels: bool,
+    /// The tools in proximity, by `deviceID`.
+    tools: [Option<(usize, Tool)>; TOOLS],
+}
+
+/// How many tools near at once keep their own kind; past that, one is forgotten and its points read as the last tool
+/// that came near.
+const TOOLS: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tool {
+    Pen,
+    Eraser,
+    Puck,
 }
 
 impl State {
@@ -138,6 +155,12 @@ impl State {
             return self.proximity(e);
         }
         if e.kind == TABLET_POINT || (mouse && e.subtype == subtype::TABLET_POINT) {
+            match self.tool(e.device_id) {
+                Some(Tool::Puck) => return Update::Set(None),
+                Some(tool) => self.eraser = tool == Tool::Eraser,
+                // A tool that came near before the monitor: the last proximity's end.
+                None => {}
+            }
             // Lifting the tip reports pressure 0 (the next hover move says so too).
             if matches!(e.kind, LEFT_MOUSE_UP | RIGHT_MOUSE_UP | OTHER_MOUSE_UP) {
                 return Update::Keep;
@@ -153,18 +176,35 @@ impl State {
 
     fn proximity(&mut self, e: &RawEvent) -> Update {
         self.wheels = false;
+        self.tools.iter_mut().filter(|t| t.is_some_and(|(id, _)| id == e.device_id)).for_each(|t| *t = None);
         if !e.entering {
             self.eraser = false;
             return Update::Set(None);
         }
+        let tool = match e.device {
+            device::CURSOR => Tool::Puck,
+            device::ERASER => Tool::Eraser,
+            _ => Tool::Pen,
+        };
+        if self.tools.iter().all(Option::is_some) {
+            self.tools.rotate_left(1);
+            self.tools[TOOLS - 1] = None;
+        }
+        if let Some(slot) = self.tools.iter_mut().find(|t| t.is_none()) {
+            *slot = Some((e.device_id, tool));
+        }
         // A puck (cursor) is a mouse as far as painting goes.
-        if e.device == device::CURSOR {
+        if tool == Tool::Puck {
             self.eraser = false;
             return Update::Set(None);
         }
-        self.eraser = e.device == device::ERASER;
+        self.eraser = tool == Tool::Eraser;
         // Hovering: no pressure yet, but the end in use is known (the eraser switch happens now).
         Update::Set(Some(Degrees { pressure: 0.0, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, eraser: self.eraser }.sample()))
+    }
+
+    fn tool(&self, device_id: usize) -> Option<Tool> {
+        self.tools.iter().flatten().find(|(id, _)| *id == device_id).map(|(_, tool)| *tool)
     }
 
     fn sample(&self, e: &RawEvent) -> Degrees {
@@ -305,6 +345,40 @@ mod tests {
         let prox = RawEvent { kind: event_type::TABLET_PROXIMITY, device: device::PEN, entering: true, ..Default::default() };
         assert_eq!(wheel(&mut st, prox), None);
         assert_eq!(wheel(&mut st, drag(0.0)), None, "not reported since the pen came near");
+    }
+
+    fn prox(device_id: usize, device: usize, entering: bool) -> RawEvent {
+        RawEvent { kind: event_type::TABLET_PROXIMITY, device_id, device, entering, ..Default::default() }
+    }
+
+    fn point(device_id: usize) -> RawEvent {
+        RawEvent { device_id, ..pen(event_type::LEFT_MOUSE_DRAGGED, 0.5, (0.0, 0.0), 0.0) }
+    }
+
+    /// A puck stays a mouse for its whole proximity visit, not only on entering: its later tablet points are mouse
+    /// input too, while a pen that came near alongside it still reads as a pen.
+    #[test]
+    fn a_pucks_points_are_mouse_input() {
+        let mut st = State::default();
+        assert_eq!(st.handle(&prox(5, device::CURSOR, true)), Update::Set(None));
+        assert_eq!(st.handle(&point(5)), Update::Set(None), "the puck moving");
+        assert!(set(st.handle(&prox(6, device::PEN, true))).is_some());
+        assert!(set(st.handle(&point(6))).is_some(), "the pen moving");
+        assert_eq!(st.handle(&point(5)), Update::Set(None), "the puck again");
+        st.handle(&prox(5, device::CURSOR, false));
+        assert!(set(st.handle(&point(5))).is_some(), "the id is free again: an unknown tool reads as a pen");
+    }
+
+    /// Two tools near at once (an eraser end and another pen) each keep their own end: the second one's entry doesn't
+    /// turn the first one's points into the other end.
+    #[test]
+    fn each_tool_keeps_its_own_end() {
+        let mut st = State::default();
+        st.handle(&prox(1, device::ERASER, true));
+        st.handle(&prox(2, device::PEN, true));
+        assert!(set(st.handle(&point(1))).unwrap().eraser, "the eraser");
+        assert!(!set(st.handle(&point(2))).unwrap().eraser, "the pen");
+        assert!(set(st.handle(&point(1))).unwrap().eraser, "the eraser again");
     }
 
     #[test]

@@ -40,6 +40,9 @@ pub struct TabletFields {
     pub device: usize,
     /// `isEnteringProximity`, read from proximity events only.
     pub entering: bool,
+    /// `deviceID`, read from tablet points and proximity events only: the same for a tool's proximity and point events
+    /// during one visit.
+    pub device_id: usize,
 }
 
 /// Why [`TabletMonitor::install`] did not install the monitor.
@@ -130,7 +133,8 @@ impl Drop for TabletMonitor {
 }
 
 /// Reads the tablet fields of an event. Every getter used is safe for every event type it is asked of: `subtype`
-/// raises an exception for event types without one, so only mouse events are asked.
+/// raises an exception for event types without one, so only mouse events are asked, and the tablet getters
+/// (`deviceID` among them) are asked only of tablet points and proximity events.
 pub fn read(e: &NSEvent) -> TabletFields {
     let kind = e.r#type();
     let tabletish = kind == NSEventType::TabletPoint || kind == NSEventType::TabletProximity;
@@ -145,7 +149,8 @@ pub fn read(e: &NSEvent) -> TabletFields {
         (0.0, (0.0, 0.0), 0.0, 0.0)
     };
     let (device, entering) = if proximity { (e.pointingDeviceType().0, e.isEnteringProximity()) } else { (0, false) };
-    TabletFields { kind: kind.0, subtype, pressure, tilt, rotation, tangential, device, entering }
+    let device_id = if point || proximity { e.deviceID() } else { 0 };
+    TabletFields { kind: kind.0, subtype, pressure, tilt, rotation, tangential, device, entering, device_id }
 }
 
 fn is_mouse(kind: NSEventType) -> bool {
@@ -210,6 +215,7 @@ mod tests {
             dbl(e, CGEventField::TabletEventTiltY, -0.5);
             dbl(e, CGEventField::TabletEventRotation, 45.0);
             dbl(e, CGEventField::TabletEventTangentialPressure, 0.5);
+            int(e, CGEventField::TabletEventDeviceID, 7);
         });
         let raw = read(&drag);
         assert_eq!((raw.kind, raw.subtype), (6, 1));
@@ -217,14 +223,16 @@ mod tests {
         assert!((raw.tilt.0 - 0.5).abs() < 0.01 && (raw.tilt.1 + 0.5).abs() < 0.01, "{raw:?}");
         assert!((raw.rotation - 45.0).abs() < 0.1, "{raw:?}");
         assert!((raw.tangential - 0.5).abs() < 0.01, "{raw:?}");
+        assert_eq!(raw.device_id, 7, "{raw:?}");
 
         // The eraser end entering proximity.
         let prox = event(CGEventType::TabletProximity, |e| {
             int(e, CGEventField::TabletProximityEventPointerType, 3);
             int(e, CGEventField::TabletProximityEventEnterProximity, 1);
+            int(e, CGEventField::TabletProximityEventDeviceID, 7);
         });
         let raw = read(&prox);
-        assert_eq!((raw.kind, raw.device, raw.entering), (24, 3, true));
+        assert_eq!((raw.kind, raw.device, raw.entering, raw.device_id), (24, 3, true, 7));
 
         // A plain mouse event (subtype 0) carries no tablet fields, whatever its pressure.
         let mouse = event(CGEventType::LeftMouseDown, |e| dbl(e, CGEventField::MouseEventPressure, 0.7));

@@ -27,11 +27,10 @@ impl Monitor {
     pub fn install(callback: impl Fn(Option<Sample>) + 'static) -> Result<Self, Error> {
         let state = RefCell::new(State::default());
         let monitor = TabletMonitor::install(event_mask(), move |fields| {
-            // AppKit runs the handler synchronously on the main thread, so it can't re-enter itself, but
-            // `try_borrow_mut` keeps a re-entrant call from panicking anyway.
-            if let Ok(mut st) = state.try_borrow_mut()
-                && let Update::Set(sample) = st.handle(&raw(fields))
-            {
+            // The borrow ends before the callback runs, so an event it dispatches (a nested run loop, `sendEvent`)
+            // reaches the monitor again and is mapped; `try_borrow_mut` only guards the mapping itself.
+            let update = state.try_borrow_mut().map(|mut st| st.handle(&raw(fields)));
+            if let Ok(Update::Set(sample)) = update {
                 deliver(&callback, sample);
             }
         })
@@ -50,6 +49,7 @@ fn raw(f: &TabletFields) -> RawEvent {
         tangential: f.tangential,
         device: f.device,
         entering: f.entering,
+        device_id: f.device_id,
     }
 }
 

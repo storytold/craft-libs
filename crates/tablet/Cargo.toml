@@ -56,7 +56,9 @@ egui = ["dep:egui", "dep:log"]
 # The WinTab reader (`wintab`), for tablets whose driver has Windows Ink turned off.
 wintab = ["dep:log", "dep:wintab", "dep:wintab-sys", "dep:windows"]
 
-# The macOS monitor must run on the main thread, which a libtest harness never gives a test.
+# The integration tests (the macOS monitor end to end) must run on the main thread, which a libtest harness never gives a
+# test.
 [[test]]
-name = "monitor_macos"
+name = "it"
+path = "tests/it/main.rs"
 harness = false
