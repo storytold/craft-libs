@@ -80,3 +80,16 @@ fn numbered_glyph_names_read_through_the_base_encoding_the_font_names() {
     assert_eq!(read("/BaseEncoding /StandardEncoding", b"BT /F1 20 Tf 20 150 Td (\xae) Tj ET"), "\u{fb01}");
     assert_eq!(read("", content), "A\u{e9}", "Latin-1 has C1 controls at 0x80-0x9F");
 }
+
+/// The base encodings' second codes for the space and the hyphen read as those characters, not
+/// as U+00A0 and U+00AD, for a numbered name as for any other glyph.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn numbered_glyph_names_read_the_base_encodings_alias_codes_as_space_and_hyphen() {
+    let read = |base: &str, content: &[u8]| {
+        let encoding = format!("<< /Type /Encoding /BaseEncoding /{base} /Differences [160 /GA0 173 /GAD 202 /GCA] >>");
+        helvetica_texts(&encoding, content).concat()
+    };
+    assert_eq!(read("WinAnsiEncoding", b"BT /F1 20 Tf 20 150 Td (\xa0\xad) Tj ET"), " -");
+    assert_eq!(read("MacRomanEncoding", b"BT /F1 20 Tf 20 150 Td (\xca) Tj ET"), " ");
+}

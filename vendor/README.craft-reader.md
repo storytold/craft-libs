@@ -383,8 +383,10 @@ the character that code has in the base encoding the font names (`/BaseEncoding`
 MacExpert. The Windows PostScript driver names the glyphs of the fonts it converts `/G41` …
 `/GFF` over WinAnsiEncoding without a `/ToUnicode`; read as Latin-1, its codes 0x80-0x9F (quotes,
 dashes, bullets, the euro) were C1 controls and read as nothing. Symbol and ZapfDingbats stand-ins
-keep their built-in encoding and are unchanged. Test:
-`numbered_glyph_names_read_through_the_base_encoding_the_font_names` in
+keep their built-in encoding and are unchanged. The encoding's own second codes for the space and
+the hyphen read as those characters, as for any other glyph. Tests:
+`numbered_glyph_names_read_through_the_base_encoding_the_font_names` and
+`numbered_glyph_names_read_the_base_encodings_alias_codes_as_space_and_hyphen` in
 `crates/pdf/tests/upstream_text.rs`.
 
 This remains the patched 0.7 backend. It retains the existing Bradford Lab conversion,

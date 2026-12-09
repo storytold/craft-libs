@@ -515,14 +515,15 @@ impl Encoding {
     }
 
     /// Craft patch (numbered names in a base encoding): the character `code` has in a base
-    /// encoding a font names, by its glyph name there. `None` for a font that names none
-    /// (`BuiltIn`), for MacExpert, whose codes are small capitals and figures rather than the
-    /// letters their glyph names' values give, and for a code the table leaves empty.
+    /// encoding a font names, by its `text_alias` or else its glyph name there. `None` for a font that names
+    /// none (`BuiltIn`), for MacExpert, whose codes are small capitals and figures rather than
+    /// the letters their glyph names' values give, and for a code the table leaves empty.
     fn named_text(&self, code: u8) -> Option<char> {
         match self {
-            Self::Standard | Self::MacRoman | Self::WinAnsi => {
-                self.map_code(code).and_then(glyph_name_to_unicode)
-            }
+            Self::Standard | Self::MacRoman | Self::WinAnsi => self
+                .text_alias(code)
+                .or_else(|| self.map_code(code))
+                .and_then(glyph_name_to_unicode),
             Self::MacExpert | Self::BuiltIn => None,
         }
     }
