@@ -207,7 +207,7 @@ impl Strip<'_> {
                     consumed.swap_remove(at);
                     return false;
                 }
-                batch.shortcuts.push(Shortcut { input, phase: FirePhase::Release, press: None, canvas: false, at, place: batch.place });
+                batch.shortcuts.push(Shortcut { input, phase: FirePhase::Release, press: None, canvas: false, at, place: batch.place, paste: None });
                 true
             }
             KeyEvent::Text(text) => {
@@ -248,25 +248,46 @@ impl Strip<'_> {
             KeyEvent::Clip { command, pasted, mods } => {
                 // The platform sends the clipboard event in place of the chord: an unlisted one is the chord. The
                 // web sends the chord's press as well, so one event is one shortcut, at the press the web sent or at
-                // the event. A paste's content goes with the command the chord fires.
+                // the event. A paste's content goes only with the shortcut that carried it.
                 let left = pasted.clone();
-                if let Some(pasted) = pasted.filter(|_| command == EditCommand::Paste) {
-                    let content = batch.app_paste.get_or_insert_default();
-                    content.text = pasted.text.or(content.text.take());
-                    content.image = pasted.image.or(content.image.take());
-                }
                 let (key, input) = clip_chord(command, mods);
-                let sent = batch
-                    .shortcuts
-                    .iter()
-                    .any(|shortcut| shortcut.phase == FirePhase::Press && shortcut.input.mods == input.mods && shortcut.input.typed == Some(key));
+                let sent_at = batch.shortcuts.iter().rposition(|shortcut| {
+                    shortcut.phase == FirePhase::Press && shortcut.input.mods == input.mods && shortcut.input.typed == Some(key)
+                });
+                let sent = sent_at.is_some();
+                let mut paste_slot = None;
+                if let Some(pasted) = pasted.filter(|_| command == EditCommand::Paste) {
+                    if let Some(at) = sent_at
+                        && let Some(slot) = batch.shortcuts[at].paste
+                    {
+                        let content = &mut batch.app_pastes[slot];
+                        content.text = pasted.text.or(content.text.take());
+                        content.image = pasted.image.or(content.image.take());
+                    } else {
+                        let slot = batch.app_pastes.len();
+                        batch.app_pastes.push(pasted);
+                        if let Some(at) = sent_at {
+                            batch.shortcuts[at].paste = Some(slot);
+                        } else {
+                            paste_slot = Some(slot);
+                        }
+                    }
+                }
                 // A component that reads every chord gets the event as the chord's press, the way the key made it.
                 if self.records && !sent {
                     self.press(batch, key, &input, false, at);
                 }
                 if !self.records {
                     if !sent {
-                        batch.shortcuts.push(Shortcut { input, phase: FirePhase::Press, press: None, canvas: false, at, place: batch.place });
+                        batch.shortcuts.push(Shortcut {
+                            input,
+                            phase: FirePhase::Press,
+                            press: None,
+                            canvas: false,
+                            at,
+                            place: batch.place,
+                            paste: paste_slot,
+                        });
                     }
                     // No component took it, so a host that reads what is left over (`leftover_events`) gets the event back,
                     // in its place among the events egui keeps. Every such event stays, whatever shortcut it shares with
@@ -343,7 +364,15 @@ impl Strip<'_> {
             press.text = Some(batch.texts.len());
             // The tap has no release event: it ends where it began.
             if !press.canvas {
-                batch.shortcuts.push(Shortcut { input, phase: FirePhase::Release, press: None, canvas: false, at: arrival.at, place: batch.place });
+                batch.shortcuts.push(Shortcut {
+                    input,
+                    phase: FirePhase::Release,
+                    press: None,
+                    canvas: false,
+                    at: arrival.at,
+                    place: batch.place,
+                    paste: None,
+                });
             }
         }
         batch.claimed.len() > claims || batch.menu.len() > menu_keys
@@ -475,6 +504,7 @@ impl Strip<'_> {
                         canvas: true,
                         at,
                         place: batch.place,
+                        paste: None,
                     });
                 }
                 false
@@ -539,6 +569,7 @@ impl Strip<'_> {
                         canvas: false,
                         at,
                         place: batch.place,
+                        paste: None,
                     });
                 }
                 true
@@ -1199,7 +1230,7 @@ pub(crate) fn take_nav(ctx: &Context) -> NavKeys {
             None if gate && fires(&press.input) => {
                 if !press.repeat {
                     let TabPress { input, at, place, .. } = press;
-                    let shortcut = Shortcut { input, phase: FirePhase::Press, press: None, canvas: false, at, place };
+                    let shortcut = Shortcut { input, phase: FirePhase::Press, press: None, canvas: false, at, place, paste: None };
                     current(ctx, |stage| stage.batch.shortcuts.push(shortcut));
                 }
             }

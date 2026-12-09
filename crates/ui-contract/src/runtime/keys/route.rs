@@ -580,7 +580,7 @@ fn owned_shortcuts(
             layout: Layout::default(),
             mods,
             focus_lost: batch.focus_lost,
-            pasted: batch.app_paste.clone(),
+            pastes: batch.app_pastes.clone(),
         },
         held,
     )

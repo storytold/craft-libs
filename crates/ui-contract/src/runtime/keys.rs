@@ -204,6 +204,8 @@ pub(crate) struct Shortcut {
     pub(crate) at: Option<f64>,
     /// The event's place among the frame's events ([`Batch::place`]), which the editor inputs it comes between share.
     pub(crate) place: usize,
+    /// Index into `Shortcuts::pastes` (`Batch::app_pastes`) when this shortcut carries a paste event's content.
+    pub(crate) paste: Option<usize>,
 }
 
 /// What the intent routing did with one press.
@@ -236,8 +238,8 @@ pub(crate) struct Shortcuts {
     pub(crate) mods: Vec<(usize, Mods)>,
     /// The pass's input had `WindowFocused(false)`.
     pub(crate) focus_lost: bool,
-    /// The content of a paste no focused component lists: the Paste command the keys fire carries it.
-    pub(crate) pasted: Option<ClipContent>,
+    /// Contents of paste events that no focused component lists, indexed by `Shortcut::paste`.
+    pub(crate) pastes: Vec<ClipContent>,
 }
 
 /// A clipboard event the strip took from egui's input for a shortcut press that no component lists the command of
@@ -263,8 +265,8 @@ struct Batch {
     shortcuts: Vec<Shortcut>,
     /// The content of the paste the focused component takes.
     paste: Option<ClipContent>,
-    /// The content of a paste no focused component lists, for the command its chord fires (`Fired::pasted`).
-    app_paste: Option<ClipContent>,
+    /// Contents of pastes no focused component lists, indexed by `Shortcut::paste` (`Fired::pasted`).
+    app_pastes: Vec<ClipContent>,
     /// Every text event of the pass, in order.
     texts: Vec<Typed>,
     /// Each release of a key that was down, in order, for the focused component's `Intent::Release`.

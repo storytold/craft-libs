@@ -1,13 +1,20 @@
 //! A paste the platform delivers as a clipboard event while no focused component lists Paste fires the app's Paste
 //! command with the event's content, so the app pastes what the event held in the pass that runs the command.
 
-use craft_ui::contract::Tracked;
+use craft_behavior::Sense;
+use craft_ui::contract::{Common, Component, Container, ContainerProps, Cx, Props as _, Role, Show as _, ShowContainer as _, Tracked};
 use craft_ui::runtime::commands::{
-    AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandSet as _, CommandState, CommandStates, EditCommands, FireSource, Scope,
+    AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandScope, CommandSet as _, CommandState, CommandStates, EditCommands, FireSource,
+    Scope,
 };
+use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::style::StyleCx;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Frames, trial};
-use egui::{Event, Ui};
+use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
+use egui::{Event, Key, Modifiers, Response, Ui, Vec2};
+use std::cell::RefCell;
 
 #[trial]
 fn requested_paste_keeps_its_point_until_clipboard_delivery() {
@@ -223,4 +230,134 @@ fn request_paste_delivers_any_enabled_command_with_content_and_source() {
         !fired.iter().any(|f| f.command.id == EditCommands::Paste.id()),
         "pending request_paste consumes Event::Paste instead of firing EditCommands::Paste: {fired:?}"
     );
+}
+
+#[derive(craft_ui::contract::Component)]
+#[component(container)]
+struct ScopedPanel {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+}
+
+impl Component for ScopedPanel {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: ScopedPanelStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for ScopedPanel {}
+
+/// Panel-scope app-catalog commands marked with `paste_reads_clipboard` still acquire the platform clipboard
+/// despite carrying `Fired::target` for their panel instance.
+#[trial]
+fn panel_scope_catalog_paste_command_requests_and_delivers_clipboard() {
+    const PANEL: CommandScope = CommandScope::new("pasteTrial.panel");
+    const CMD: &str = "pasteTrial.panelPaste";
+    let scope = PANEL.scope().expect("valid panel scope");
+    let catalog =
+        AppCatalog::new(vec![CommandDef::new(CommandRef::new(CMD), "Panel Paste", scope)], 1).expect("valid catalog").paste_reads_clipboard(CMD);
+
+    let inside = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        ScopedPanel { common: Common::new(), props: ContainerProps::new().command_scope(PANEL) }.id_salt("panel").show(ui, |ui, _| {
+            Probe::new(&inside).id_salt("probe").size(Vec2::new(40.0, 24.0)).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+        });
+    };
+
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog).paste_reads_clipboard(true));
+    frames.idle(3, &mut show);
+    let target = inside.borrow().id.expect("probe showed");
+    request(&frames.ctx, FocusTarget::Id(target));
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx);
+
+    assert!(craft_ui::runtime::commands::fire(&frames.ctx, CommandRef::new(CMD), FireSource::Menu));
+    frames.idle(1, &mut show);
+    assert!(take_output(&frames.ctx).fired.is_empty(), "panel-scope paste waits for platform clipboard");
+
+    frames.frame(vec![Event::Paste("panel clip".into())], &mut show);
+    let mut fired = take_output(&frames.ctx).fired;
+    frames.idle(1, &mut show);
+    fired.extend(take_output(&frames.ctx).fired);
+    assert!(
+        fired
+            .iter()
+            .any(|f| { f.command.id == CMD && f.target.is_some() && f.pasted.as_ref().and_then(|c| c.text.as_deref()) == Some("panel clip") }),
+        "panel-scope catalog command receives pasted content: {fired:?}"
+    );
+}
+
+/// Multiple `commands::request_paste` calls before delivery serialize in order instead of overwriting earlier requests.
+#[trial]
+fn queued_request_paste_commands_serialize_without_overwriting() {
+    let defs = vec![
+        CommandDef::new(CommandRef::new("edit.pasteText"), "Keep Text Only", Scope::app()),
+        CommandDef::new(CommandRef::new("edit.pasteMerge"), "Merge Formatting", Scope::app()),
+    ];
+    let catalog = AppCatalog::new(defs, 1).expect("valid catalog");
+
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog));
+    let mut show = |_: &mut Ui| {};
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx);
+
+    assert!(craft_ui::runtime::commands::request_paste(&frames.ctx, CommandRef::new("edit.pasteText"), FireSource::Menu));
+    assert!(craft_ui::runtime::commands::request_paste(&frames.ctx, CommandRef::new("edit.pasteMerge"), FireSource::Menu));
+    frames.idle(1, &mut show);
+    assert!(take_output(&frames.ctx).fired.is_empty());
+
+    frames.frame(vec![Event::Paste("first".into())], &mut show);
+    let mut first = take_output(&frames.ctx).fired;
+    frames.idle(1, &mut show);
+    first.extend(take_output(&frames.ctx).fired);
+    assert!(
+        first.iter().any(|f| f.command.id == "edit.pasteText" && f.pasted.as_ref().and_then(|c| c.text.as_deref()) == Some("first")),
+        "first request delivers first: {first:?}"
+    );
+    assert!(!first.iter().any(|f| f.command.id == "edit.pasteMerge"), "second request waits for next delivery: {first:?}");
+
+    frames.frame(vec![Event::Paste("second".into())], &mut show);
+    let mut second = take_output(&frames.ctx).fired;
+    frames.idle(1, &mut show);
+    second.extend(take_output(&frames.ctx).fired);
+    assert!(
+        second.iter().any(|f| f.command.id == "edit.pasteMerge" && f.pasted.as_ref().and_then(|c| c.text.as_deref()) == Some("second")),
+        "second request delivers second without being dropped: {second:?}"
+    );
+}
+
+/// An unrelated shortcut fired in the same pass as an `Event::Paste` must not inherit the paste event's content.
+#[trial]
+fn unrelated_shortcut_in_same_pass_does_not_receive_paste_event_content() {
+    let f8 = Binding::parse("F8").expect("valid binding");
+    let defs = vec![CommandDef::new(CommandRef::new("edit.pasteMerge"), "Merge Formatting", Scope::app()).with_default(f8)];
+    let catalog = AppCatalog::new(defs, 1).expect("valid catalog").paste_reads_clipboard("edit.pasteMerge");
+
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog));
+    let mut show = |_: &mut Ui| {};
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx);
+
+    frames.frame(vec![key_press(Key::F8, Modifiers::NONE), Event::Paste("paste only".into())], &mut show);
+    let mut fired = take_output(&frames.ctx).fired;
+    frames.idle(1, &mut show);
+    fired.extend(take_output(&frames.ctx).fired);
+
+    let f8_fired = fired.iter().find(|f| f.command.id == "edit.pasteMerge").expect("F8 fired edit.pasteMerge");
+    assert!(f8_fired.pasted.is_none(), "unrelated F8 shortcut must not receive Event::Paste content: {f8_fired:?}");
+    let paste_fired = fired.iter().find(|f| f.command.id == EditCommands::Paste.id()).expect("Event::Paste fired Paste");
+    assert_eq!(paste_fired.pasted.as_ref().and_then(|c| c.text.as_deref()), Some("paste only"));
 }

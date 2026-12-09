@@ -20,7 +20,7 @@ use craft_keymap::{
     PressKind, Problem, Scopes, Trigger, TypingRule,
 };
 use egui::{Context, Id, ViewportId};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 type StateKey = (u32, Option<Id>);
@@ -172,8 +172,8 @@ pub(crate) struct Board {
     queue: Vec<Fired>,
     /// App-scope commands for the next `FrameOutput`, with the viewport and pass that fired them.
     out: Vec<(ViewportId, u64, Fired)>,
-    /// The latest point-bearing clipboard request in each viewport.
-    pending_pastes: HashMap<ViewportId, Fired>,
+    /// Queued command requests and the latest point-bearing request in each viewport.
+    pending_pastes: HashMap<ViewportId, PendingPastes>,
     /// The app's `CommandInput::paste_reads_clipboard`.
     paste_reads_clipboard: bool,
     /// App-scope commands a key pressed while only their own state disabled them, for the next `FrameOutput`.
@@ -266,6 +266,19 @@ impl Reader {
             Reader::Beneath(layer) | Reader::InMenu(layer, _) => Some(*layer),
             _ => None,
         }
+    }
+}
+
+/// Clipboard requests waiting for a platform paste event in a viewport.
+#[derive(Default)]
+struct PendingPastes {
+    commands: VecDeque<Fired>,
+    point: Option<Fired>,
+}
+
+impl PendingPastes {
+    fn is_empty(&self) -> bool {
+        self.commands.is_empty() && self.point.is_none()
     }
 }
 
@@ -1894,15 +1907,13 @@ fn queue(ctx: &Context, fired: Fired) {
     // app-catalog clipboard command) fired at it from a menu, a button or the palette with the clipboard's content:
     // the platform is asked in this pass, and the paste it delivers fires the command (`deliver_requested_paste`).
     let reads_clipboard = fired.phase != FirePhase::Release
-        && fired.target.is_none()
         && fired.pasted.is_none()
         && fired.source != FireSource::Key
-        && with(ctx, |board| board.paste_reads_clipboard && board.reads_clipboard(&fired.command));
-    if reads_clipboard {
-        let viewport = crate::runtime::egui::clipboard::request_paste(ctx);
-        with(ctx, |board| {
-            board.pending_pastes.insert(viewport, fired);
+        && with(ctx, |board| {
+            board.paste_reads_clipboard && (fired.target.is_none() || board.in_app_catalog(&fired.command)) && board.reads_clipboard(&fired.command)
         });
+    if reads_clipboard {
+        enqueue_pending_paste(ctx, fired, false);
         return;
     }
     // An app catalog's command goes to the app (`FrameOutput.fired`), with the instance it was routed to as its target.
@@ -1985,26 +1996,56 @@ fn request_paste_with(ctx: &Context, command: &CommandRef, source: FireSource, p
     }
     let target = if app { resolved.instance } else { instance };
     let fired = Fired { target, paste_at, ..Fired::new(command.clone(), source, FirePhase::Press, pass::now(ctx)) };
-    let viewport = crate::runtime::egui::clipboard::request_paste(ctx);
-    with(ctx, |board| {
-        board.pending_pastes.insert(viewport, fired);
-    });
+    enqueue_pending_paste(ctx, fired, paste_at.is_some());
     true
 }
 
+fn enqueue_pending_paste(ctx: &Context, fired: Fired, is_point: bool) {
+    let viewport = crate::runtime::egui::clipboard::paste_target(ctx);
+    let send_now = with(ctx, |board| {
+        let pending = board.pending_pastes.entry(viewport).or_default();
+        let was_empty = pending.is_empty();
+        if is_point {
+            pending.point = Some(fired);
+        } else {
+            pending.commands.push_back(fired);
+        }
+        was_empty
+    });
+    if send_now {
+        crate::runtime::egui::clipboard::request_paste_in(ctx, viewport);
+    }
+}
+
 pub(crate) fn has_pending_paste(ctx: &Context, viewport: ViewportId) -> bool {
-    with(ctx, |board| board.pending_pastes.contains_key(&viewport))
+    with(ctx, |board| board.pending_pastes.get(&viewport).is_some_and(|pending| !pending.is_empty()))
 }
 
 pub(crate) fn deliver_requested_paste(ctx: &Context, viewport: ViewportId, content: super::ClipContent) {
     let pass_nr = pass::pass_nr(ctx, viewport);
-    with(ctx, |board| {
-        if let Some(mut fired) = board.pending_pastes.remove(&viewport) {
+    let (delivered, send_next) = with(ctx, |board| {
+        let Some(pending) = board.pending_pastes.get_mut(&viewport) else {
+            return (false, false);
+        };
+        let next = pending.commands.pop_front().or_else(|| pending.point.take());
+        let send_next = !pending.is_empty();
+        if !send_next {
+            board.pending_pastes.remove(&viewport);
+        }
+        if let Some(mut fired) = next {
             fired.pasted = Some(content);
             push_routed(board, viewport, pass_nr, fired);
+            (true, send_next)
+        } else {
+            (false, false)
         }
     });
-    repaint::request_of(ctx, ViewportId::ROOT);
+    if send_next {
+        crate::runtime::egui::clipboard::request_paste_in(ctx, viewport);
+    }
+    if delivered {
+        repaint::request_of(ctx, ViewportId::ROOT);
+    }
 }
 
 fn push_routed(board: &mut Board, viewport: ViewportId, pass_nr: u64, fired: Fired) {
@@ -2402,9 +2443,10 @@ pub(crate) fn begin(ctx: &Context) {
     if modal_at_start || shortcuts.typing {
         wait = None;
     }
+    let paste_of = |shortcut: &keys::Shortcut| shortcut.paste.and_then(|at| shortcuts.pastes.get(at));
     // The fired press of `hit`, or `None` when its command is disabled now or blocked by a modal layer an earlier hit of
     // the pass opened (kb.C9). A momentary or tool command is kept with its key, whose release fires it again.
-    let press = |hit: Hit, key: Option<craft_keymap::Key>, time: f64, place: Option<usize>| -> Option<Fired> {
+    let press = |hit: Hit, key: Option<craft_keymap::Key>, time: f64, place: Option<usize>, pasted: Option<&super::ClipContent>| -> Option<Fired> {
         let (blocked, holds_key) = with(ctx, |board| {
             board.def(&hit.command).map_or((false, false), |def| {
                 (def.modal == ModalRule::Blocked, matches!(def.kind, CommandKind::Momentary | CommandKind::Tool { .. }))
@@ -2416,12 +2458,12 @@ pub(crate) fn begin(ctx: &Context) {
         let (app, instance) = with(ctx, |board| board.target_of(ctx, &hit.command, &board.here));
         let resolved = resolve_once(ctx, &hit.command, instance, Reach::Focus, None);
         if !resolved.enabled {
-            decline(ctx, hit, app, &resolved, time, shortcuts.pasted.as_ref());
+            decline(ctx, hit, app, &resolved, time, pasted);
             return None;
         }
         // An app-scope command a modal layer's instance declares is delivered to that instance.
         let target = if app { resolved.instance } else { instance };
-        let pasted = with(ctx, |board| {
+        let reads_clipboard = with(ctx, |board| {
             if let Some(key) = key.filter(|_| holds_key) {
                 board.held.retain(|held| held.key != key);
                 board.held.push(Held { key, command: hit.command.clone(), target });
@@ -2429,14 +2471,14 @@ pub(crate) fn begin(ctx: &Context) {
             board.reads_clipboard(&hit.command)
         });
         let mut fired = key_fired(hit, target, time, place);
-        fired.pasted = shortcuts.pasted.clone().filter(|_| pasted);
+        fired.pasted = pasted.filter(|_| reads_clipboard).cloned();
         Some(fired)
     };
     // Settles a wait by the time of the event that ends it: the hold when the key was down for the delay, else the tap.
     let settle = |wait: Option<HoldWait>, time: f64, place: Option<usize>| -> Option<Fired> {
         let wait = wait?;
         let hit = if time - wait.since >= wait.delay { Some(wait.hold) } else { wait.tap }?;
-        press(hit, Some(wait.key), time, place)
+        press(hit, Some(wait.key), time, place, None)
     };
     // A binding whose command is disabled where the press lands (a window command with no floating window, a canvas's
     // view command it does not offer) is passed over: the press runs the next binding of its chord, in an outer scope,
@@ -2498,7 +2540,7 @@ pub(crate) fn begin(ctx: &Context) {
                     continue;
                 }
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, true, &enabled)));
-                if let Some(repeated) = tap.and_then(|tap| press(tap, None, time, Some(shortcut.place))) {
+                if let Some(repeated) = tap.and_then(|tap| press(tap, None, time, Some(shortcut.place), None)) {
                     // A host that reads the keys nothing took (`keys::leftover_events`) leaves this repeat to the command. A
                     // repeat that fires nothing goes the way of its press: the command's while a fired press holds the
                     // key, else left over, as a declined press is.
@@ -2529,7 +2571,7 @@ pub(crate) fn begin(ctx: &Context) {
                         wait = Some(HoldWait { key, hold, since: time, delay, tap, viewport });
                     }
                     (None, Some(tap)) => {
-                        if let Some(pressed) = press(tap, key, time, Some(shortcut.place)) {
+                        if let Some(pressed) = press(tap, key, time, Some(shortcut.place), paste_of(shortcut)) {
                             // A host that reads the keys nothing took (`keys::leftover_events`) leaves this press to the command.
                             keys::note_fired(ctx, &shortcut.input, false);
                             fired.push(pressed);
@@ -2544,7 +2586,7 @@ pub(crate) fn begin(ctx: &Context) {
                         if let Some(hit) = tapped.or(disabled) {
                             let (app, instance) = with(ctx, |board| board.target_of(ctx, &hit.command, &board.here));
                             let resolved = resolve_once(ctx, &hit.command, instance, Reach::Focus, None);
-                            decline(ctx, hit.clone(), app, &resolved, time, shortcuts.pasted.as_ref());
+                            decline(ctx, hit.clone(), app, &resolved, time, paste_of(shortcut));
                             dimmed.push(key_fired(hit, instance, time, Some(shortcut.place)));
                         }
                     }
@@ -2566,7 +2608,7 @@ pub(crate) fn begin(ctx: &Context) {
         if now < due {
             frame::request_repaint_after(ctx, due - now);
         } else if frame::running(ctx).is_some_and(|pass| pass.elapsed > 0.0) {
-            fired.extend(wait.take().and_then(|wait| press(wait.hold, Some(wait.key), now, None)));
+            fired.extend(wait.take().and_then(|wait| press(wait.hold, Some(wait.key), now, None, None)));
         }
     }
     with(ctx, |board| {
@@ -2642,7 +2684,7 @@ pub(crate) fn end(ctx: &Context) {
         board.chains.retain(|viewport, _| live.contains(viewport));
         board.before.retain(|viewport, _| live.contains(viewport));
         board.views.retain(|viewport, _| live.contains(viewport));
-        board.pending_pastes.retain(|viewport, _| live.contains(viewport));
+        board.pending_pastes.retain(|viewport, pending| live.contains(viewport) && !pending.is_empty());
         board.here.focused.retain(|(viewport, _)| live.contains(viewport));
         board.shown.retain(|viewport, table| {
             table.drop_where(|entry| match &entry.reader {
