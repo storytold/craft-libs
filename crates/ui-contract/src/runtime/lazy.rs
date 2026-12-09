@@ -635,10 +635,14 @@ pub(crate) fn fills(ctx: &Context, id: Id, sizing: bool) -> Option<(craft_behavi
     with(ctx, |store, _, _| store.entries.get(&id).and_then(|entry| entry.sizes[own].or(entry.sizes[other])).and_then(|measured| measured.fills))
 }
 
-/// Whether the latest measured shape belongs to the current props.
-pub(crate) fn has_measured_key(ctx: &Context, id: Id, key: Key) -> bool {
+/// Whether the latest measure used these props and this room width.
+pub(crate) fn measured_at_width(ctx: &Context, id: Id, key: Key, width: f32) -> bool {
     with(ctx, |store, pass, _| {
-        store.entries.get(&id).and_then(|entry| last_measurement(entry, pass).or(entry.sizes[0])).is_some_and(|measured| measured.key == key)
+        store
+            .entries
+            .get(&id)
+            .and_then(|entry| last_measurement(entry, pass).or(entry.sizes[0]))
+            .is_some_and(|measured| measured.key == key && measured.room.width() == width)
     })
 }
 

@@ -119,6 +119,7 @@ impl Lazy {
         // holds, so a line of another height runs it.
         let cell = memo.then(|| crate::layout::view_cell(ui, &env, id)).flatten();
         let row = cell.and_then(|cell| cell.row).or_else(|| memo.then(|| centered_grid_row(ui, &env)).flatten());
+        let grid_fill = cell.is_some_and(|cell| cell.fill);
         let wrap_line = memo.then(|| crate::layout::view_line(ui, &env, id)).flatten();
         let owner = view.map(|view| view.owner);
         // A run around this one that is replayed later keeps the child's entry.
@@ -138,7 +139,8 @@ impl Lazy {
                 if real {
                     layout_memory::backstop(&ctx, id, reported);
                     lazy::replay(&ctx, id);
-                    lazy::place(&ctx, &view, id, took, row_bounds(took, row));
+                    let (actual, bounds) = scroll_rects(took, row, grid_fill);
+                    lazy::place(&ctx, &view, id, actual, bounds);
                 }
                 #[cfg(feature = "testing")]
                 count_memo_run(&ctx, name, id, MemoRun::OutOfView, real);
@@ -183,7 +185,8 @@ impl Lazy {
             crate::layout::count_content_fill(&ctx, &env, content_fills);
             let fills = fills.filter(|_| !real);
             let took = place_unit(ui, &env, (shrink, fills, false), id, rect, content_facts.line_extent(size).y);
-            let placed = view.as_ref().map(|view| (view, took, row_bounds(took, row)));
+            let (actual, bounds) = scroll_rects(took, row, grid_fill);
+            let placed = view.as_ref().map(|view| (view, actual, bounds));
             let kept = replay_kept_run(&ctx, (id, real), content_facts.line_extent(size), &shift, &handed, placed);
             #[cfg(feature = "testing")]
             count_memo_run(&ctx, name, id, MemoRun::Replayed, real);
@@ -229,7 +232,8 @@ impl Lazy {
         let content_fills = crate::layout::take_view_content_fill(&ctx, &env, id, memo);
         let record = run.recording.then(|| replay::close(&ctx, place.layer));
         if let Some(shift) = audited {
-            return place_audit_run(ui, &env, Audited { name, id, view, rect, line_extent, row, record: record.as_ref(), shift }, out, &run);
+            let scroll = scroll_rects(rect, row, grid_fill);
+            return place_audit_run(ui, &env, Audited { name, id, view, rect, line_extent, scroll, record: record.as_ref(), shift }, out, &run);
         }
         #[cfg(feature = "testing")]
         if let Some(record) = &record
@@ -259,7 +263,8 @@ impl Lazy {
         if let Some(view) = view
             && real
         {
-            lazy::place(&ctx, &view, id, rect, row_bounds(rect, row));
+            let (actual, bounds) = scroll_rects(rect, row, grid_fill);
+            lazy::place(&ctx, &view, id, actual, bounds);
         }
         if let Some(record) = record {
             // The key from before the run: a run that wrote through its props moved the key, so the view runs once more,
@@ -336,12 +341,12 @@ fn place_skipped(ui: &mut Ui, env: &Env, (id, memo): (egui::Id, bool), rect: Rec
 /// run replayed at the place `shift` names (`runtime::audit`). It keeps the kept run: every later pass compares with
 /// what a replay adds.
 fn place_audit_run<R>(ui: &mut Ui, env: &Env, audited: Audited<'_>, out: R, run: &Run) -> Shown<R> {
-    let Audited { name, id, view, rect, line_extent, row, record, shift } = audited;
+    let Audited { name, id, view, rect, line_extent, scroll, record, shift } = audited;
     let ctx = ui.ctx().clone();
     layout_memory::backstop(&ctx, id, line_extent);
     place_view(ui, env, rect, line_extent.y);
     if let Some(view) = view {
-        lazy::place(&ctx, &view, id, rect, row_bounds(rect, row));
+        lazy::place(&ctx, &view, id, scroll.0, scroll.1);
     }
     #[cfg(feature = "testing")]
     {
@@ -362,8 +367,8 @@ struct Audited<'a> {
     rect: Rect,
     /// The extent it reports to the layout memory (`lazy::ContentFacts::line_extent`).
     line_extent: Vec2,
-    /// The centered grid row used for scroll anchoring.
-    row: Option<egui::Rangef>,
+    /// The painted rect and the bounds used for scroll anchoring.
+    scroll: (Rect, Rect),
     record: Option<&'a replay::Record>,
     /// Where the replay would have added the kept run.
     shift: egui::RecordShift,
@@ -496,7 +501,7 @@ fn decided_extent(ui: &Ui, env: &Env, id: egui::Id, key: Key, available: Rect) -
             // Changed props may introduce a Fill child. The settled row bounds decide when they are known.
             // Before the row is measured, using the whole remaining grid room would run distant cells.
             let row = crate::layout::next_grid_row(ctx, env)?;
-            let may_fill = cell.is_some_and(|cell| cell.fill) || !lazy::has_measured_key(ctx, id, key);
+            let may_fill = cell.is_some_and(|cell| cell.fill) || !lazy::measured_at_width(ctx, id, key, available.width());
             may_fill.then_some(row)
         } else {
             crate::layout::next_grid_cell(ctx, env, Vec2::ZERO).map(|_| crate::layout::next_grid_row(ctx, env).unwrap_or(available.y_range()))
@@ -516,6 +521,12 @@ fn centered_grid_row(ui: &Ui, env: &Env) -> Option<egui::Rangef> {
 /// the row's top when the view's extent changes and it moves within the row, so the scroll view does not move.
 fn row_bounds(rect: Rect, row: Option<egui::Rangef>) -> Rect {
     row.map_or(rect, |row| Rect::from_x_y_ranges(rect.x_range(), egui::Rangef::new(row.min, row.max.max(row.min + rect.height()))))
+}
+
+fn scroll_rects(rect: Rect, row: Option<egui::Rangef>, grid_fill: bool) -> (Rect, Rect) {
+    let bounds = row_bounds(rect, row);
+    let actual = if grid_fill { bounds } else { rect };
+    (actual, bounds)
 }
 
 /// Where a memoized view of extent `size` stands in `ui`, from its room `available`: on the next line of a wrapping
