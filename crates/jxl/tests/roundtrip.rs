@@ -346,7 +346,7 @@ fn rec2020_pq_float_samples_are_written_as_hdr() {
         assert!(decoded.is_ok(), "reference decoder should read HDR output: {decoded:?}");
         let Ok(decoded) = decoded else { return };
         let metadata = &decoded.image_header().metadata;
-        assert_eq!(metadata.tone_mapping.intensity_target, 10_000.0);
+        assert_eq!(metadata.tone_mapping.intensity_target, craft_color::PQ_PEAK_NITS as f32);
         assert!(format!("{:?}", metadata.colour_encoding).contains("Pq"), "{:?}", metadata.colour_encoding);
         let frame = decoded.render_frame(0);
         assert!(frame.is_ok(), "reference decoder should render HDR output: {frame:?}");
@@ -356,22 +356,13 @@ fn rec2020_pq_float_samples_are_written_as_hdr() {
         assert!(channels >= 3);
         let sample_at = |x: usize| buffer.buf()[((height as usize / 2) * width as usize + x) * channels + 1];
         for (x, nits) in [(width as usize / 4, HDR_REFERENCE_WHITE_NITS), (width as usize * 3 / 4, 4.0 * HDR_REFERENCE_WHITE_NITS)] {
-            let encoded_pq = pq_encode(nits);
+            // Both levels are inside PQ's range, so the encoder's clamps leave them as they are.
+            let encoded_pq = craft_color::pq_inverse_eotf(nits / craft_color::PQ_PEAK_NITS as f32);
             let actual = sample_at(x);
             assert!((actual - encoded_pq).abs() < 0.005, "lossless={lossless}: {nits} nits encoded as {actual}, expected {encoded_pq}");
         }
     }
     assert!(matches!(encode(&image, EncodeOptions::default(), &Metadata::default()), Err(craft_jxl::Error::InvalidImage(_))));
-}
-
-fn pq_encode(nits: f32) -> f32 {
-    const M1: f32 = 2610.0 / 16384.0;
-    const M2: f32 = 2523.0 / 4096.0 * 128.0;
-    const C1: f32 = 3424.0 / 4096.0;
-    const C2: f32 = 2413.0 / 4096.0 * 32.0;
-    const C3: f32 = 2392.0 / 4096.0 * 32.0;
-    let y = (nits / 10_000.0).clamp(0.0, 1.0).powf(M1);
-    ((C1 + C2 * y) / (1.0 + C3 * y)).powf(M2)
 }
 
 #[test]
