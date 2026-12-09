@@ -188,6 +188,7 @@ pub enum TabletEvent {
 
 /// The cursor a tablet tool shows over the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Cursor {
     /// The compositor's default arrow.
     #[default]
