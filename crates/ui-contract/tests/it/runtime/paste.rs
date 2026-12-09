@@ -361,3 +361,49 @@ fn unrelated_shortcut_in_same_pass_does_not_receive_paste_event_content() {
     let paste_fired = fired.iter().find(|f| f.command.id == EditCommands::Paste.id()).expect("Event::Paste fired Paste");
     assert_eq!(paste_fired.pasted.as_ref().and_then(|c| c.text.as_deref()), Some("paste only"));
 }
+
+/// If an unanswered `RequestPaste` expires (e.g. a failed Wayland transfer emits no `Event::Paste`),
+/// a later paste request restarts clipboard acquisition without discarding previously accepted commands.
+#[trial]
+fn expired_request_paste_restarts_acquisition_without_dropping_queued_commands() {
+    use egui::ViewportCommand;
+
+    let defs = vec![
+        CommandDef::new(CommandRef::new("edit.pasteText"), "Keep Text Only", Scope::app()),
+        CommandDef::new(CommandRef::new("edit.pasteMerge"), "Merge Formatting", Scope::app()),
+    ];
+    let catalog = AppCatalog::new(defs, 1).expect("valid catalog");
+
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog));
+    let mut show = |_: &mut Ui| {};
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx);
+
+    assert!(craft_ui::runtime::commands::request_paste(&frames.ctx, CommandRef::new("edit.pasteText"), FireSource::Menu));
+    frames.advance(1.5);
+    frames.idle(1, &mut show);
+    assert!(
+        !frames.ctx.viewport(|v| v.commands.contains(&ViewportCommand::RequestPaste)),
+        "prior RequestPaste was drained in the earlier frame"
+    );
+
+    assert!(craft_ui::runtime::commands::request_paste(&frames.ctx, CommandRef::new("edit.pasteMerge"), FireSource::Menu));
+    assert!(
+        frames.ctx.viewport(|v| v.commands.contains(&ViewportCommand::RequestPaste)),
+        "later request restarts RequestPaste after prior read timed out"
+    );
+
+    frames.frame(vec![Event::Paste("first".into())], &mut show);
+    frames.frame(vec![Event::Paste("second".into())], &mut show);
+    frames.idle(1, &mut show);
+    let fired = take_output(&frames.ctx).fired;
+    assert!(
+        fired.iter().any(|f| f.command.id == "edit.pasteText" && f.pasted.as_ref().and_then(|c| c.text.as_deref()) == Some("first")),
+        "accepted earlier command stays queued: {fired:?}"
+    );
+    assert!(
+        fired.iter().any(|f| f.command.id == "edit.pasteMerge" && f.pasted.as_ref().and_then(|c| c.text.as_deref()) == Some("second")),
+        "restarted command also delivers: {fired:?}"
+    );
+}

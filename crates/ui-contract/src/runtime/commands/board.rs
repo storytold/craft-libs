@@ -269,11 +269,16 @@ impl Reader {
     }
 }
 
+/// Seconds before an unanswered in-flight `RequestPaste` is treated as failed/timed out so a later attempt can restart acquisition.
+const PASTE_RETRY_SECS: f64 = 1.0;
+
 /// Clipboard requests waiting for a platform paste event in a viewport.
 #[derive(Default)]
 struct PendingPastes {
     commands: VecDeque<Fired>,
     point: Option<Fired>,
+    sent_at: f64,
+    sent_pass: u64,
 }
 
 impl PendingPastes {
@@ -2002,15 +2007,22 @@ fn request_paste_with(ctx: &Context, command: &CommandRef, source: FireSource, p
 
 fn enqueue_pending_paste(ctx: &Context, fired: Fired, is_point: bool) {
     let viewport = crate::runtime::egui::clipboard::paste_target(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    let now = pass::now(ctx);
     let send_now = with(ctx, |board| {
         let pending = board.pending_pastes.entry(viewport).or_default();
-        let was_empty = pending.is_empty();
+        let expired = !pending.is_empty() && pending.sent_pass != pass_nr && now - pending.sent_at >= PASTE_RETRY_SECS;
+        let send_now = pending.is_empty() || expired;
+        if send_now {
+            pending.sent_at = now;
+            pending.sent_pass = pass_nr;
+        }
         if is_point {
             pending.point = Some(fired);
         } else {
             pending.commands.push_back(fired);
         }
-        was_empty
+        send_now
     });
     if send_now {
         crate::runtime::egui::clipboard::request_paste_in(ctx, viewport);
@@ -2023,13 +2035,17 @@ pub(crate) fn has_pending_paste(ctx: &Context, viewport: ViewportId) -> bool {
 
 pub(crate) fn deliver_requested_paste(ctx: &Context, viewport: ViewportId, content: super::ClipContent) {
     let pass_nr = pass::pass_nr(ctx, viewport);
+    let now = pass::now(ctx);
     let (delivered, send_next) = with(ctx, |board| {
         let Some(pending) = board.pending_pastes.get_mut(&viewport) else {
             return (false, false);
         };
         let next = pending.commands.pop_front().or_else(|| pending.point.take());
         let send_next = !pending.is_empty();
-        if !send_next {
+        if send_next {
+            pending.sent_at = now;
+            pending.sent_pass = pass_nr;
+        } else {
             board.pending_pastes.remove(&viewport);
         }
         if let Some(mut fired) = next {
