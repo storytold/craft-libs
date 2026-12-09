@@ -33,13 +33,14 @@ that are documents of their own. Times are the core's `Tick` and `FrameRate`.
 | `fcp7` (feature `xml`) | Final Cut Pro 7 XML (`xmeml` 4 and 5, the dialect Premiere Pro reads and writes) to and from `interchange`. Read with craft-xml, strictly and bounded. |
 | `fcpxml` (feature `xml`) | FCPXML 1.9–1.11 to and from `interchange`: the primary storyline as V1, connected clips by lane, `ref-clip` compounds as nested sequences, rational times exact, transforms, opacity, volume and their keyframes, retiming through `timeMap`. |
 | `otio` (feature `otio`) | OpenTimelineIO JSON to and from `interchange`: timelines, collections, stacks as nested sequences, gaps, transitions, markers, linear time warps and freeze frames. What OTIO has no schema for goes in `metadata.<namespace>`, and the model's `ext` is merged into it, so an application's own data round-trips. |
+| `drp` (feature `drp`) | DaVinci Resolve projects (`.drp`, read only) into `interchange`: Media Pool bins and clips, timelines, compound clips as nested sequences, multicam clips flattened to the active angle, transforms, volume, fades, transitions and titles. The archive is read with craft-zip and every decompression is bounded. |
 
 No file I/O. EDL and ALE give the document as the format writes it. The formats that describe a
 whole edit read into and write from `interchange`; mapping it onto an application's own project
 stays in the application.
 AAF and OMF are in `craft-aaf`.
 
-Feature `xml`: the XML formats, on craft-xml. Feature `otio`: OpenTimelineIO, on serde_json.
+Feature `xml`: the XML formats, on craft-xml. Feature `otio`: OpenTimelineIO, on serde_json. Feature `drp`: DaVinci Resolve projects, on craft-xml, craft-zip, miniz_oxide and ruzstd.
 
 ## Specifications
 

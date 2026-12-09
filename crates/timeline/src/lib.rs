@@ -20,6 +20,7 @@
 //! - `fcp7` (feature `xml`): Final Cut Pro 7 XML (`xmeml`).
 //! - `fcpxml` (feature `xml`): FCPXML 1.9–1.11.
 //! - `otio` (feature `otio`): OpenTimelineIO JSON.
+//! - `drp` (feature `drp`): DaVinci Resolve projects (read only).
 //!
 //! The interchange modules do no file I/O: documents are text or bytes, and media references are
 //! strings. Each format module gives the document as the format writes it; mapping it onto an
@@ -30,6 +31,8 @@ pub mod build;
 pub mod cache;
 pub mod clips;
 pub mod clock;
+#[cfg(feature = "drp")]
+pub mod drp;
 pub mod edl;
 #[cfg(feature = "xml")]
 pub mod fcp7;

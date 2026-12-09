@@ -27,6 +27,8 @@ screen-testing = ["ui", "craft-ui/testing"]
 xml = ["dep:craft-xml"]
 # OpenTimelineIO JSON, with serde_json.
 otio = ["dep:serde_json"]
+# DaVinci Resolve projects (`.drp`): a ZIP of XML documents with Zstandard / zlib compressed binary fields.
+drp = ["xml", "dep:craft-zip", "dep:miniz_oxide", "dep:ruzstd"]
 
 [dependencies]
 craft-behavior = { workspace = true, optional = true }
@@ -35,9 +37,12 @@ craft-time = { workspace = true }
 craft-theme = { workspace = true, optional = true }
 craft-ui = { workspace = true, optional = true }
 craft-xml = { workspace = true, optional = true }
+craft-zip = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true, optional = true }
+miniz_oxide = { workspace = true, optional = true }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"], optional = true } # MIT
 web-time = "1.1"
 
 [dev-dependencies]
