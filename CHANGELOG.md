@@ -4,6 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-media-source: a video stream's Dolby Vision configuration
+
+- `VideoStreamInfo::dolby_vision`, an `Option<craft_media::dolby_vision::DolbyVisionSummary>`, is the Dolby Vision
+  configuration a source read from the video track it decodes. `None` says only that none was read, not that the
+  track has none (the field's documentation lists why), so a caller that must know reads the track again.
+  `DolbyVisionSummary::base_layer` says what its base layer shows as without the Dolby Vision metadata, and
+  `base_layer_compatible` is true only for a base layer known to display without it: false for a reserved or
+  unlisted compatibility ID means unknown. Saved stream information leaves the key out when it is `None` and reads
+  a missing key as `None`, so information saved earlier loads unchanged, its configuration unknown.
+  craft-media-source turns on craft-media's `serde` feature (storytold/craft-libs#7109).
+- **Breaking:** a `VideoStreamInfo` written as a struct literal adds `dolby_vision`: the configuration the source
+  reads from the track it decodes, or `None` when it reads none, as craft-libs' Y4M and offline test sources do
+  (their formats can't carry one). Of the apps, only EffectCraft builds one, in `crates/media/src/craft_source.rs`
+  and `crates/media/src/craft_source/raw_avi.rs`. FilmCraft and craft-libs' `timeline` crate have
+  `VideoStreamInfo` types of their own.
+
 ### craft-layers
 
 - No Thumbnails: a pixel layer's row shows a brush glyph where its picture was, a video layer's a play mark,

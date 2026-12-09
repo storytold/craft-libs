@@ -17,7 +17,8 @@ y4m = ["dep:craft-y4m"]
 craft-audio = { workspace = true }
 craft-color = { workspace = true }
 craft-frame = { workspace = true }
-craft-media = { workspace = true }
+# `serde` for the Dolby Vision configuration `VideoStreamInfo` carries.
+craft-media = { workspace = true, features = ["serde"] }
 craft-time = { workspace = true }
 craft-video = { workspace = true }
 craft-y4m = { workspace = true, optional = true }
