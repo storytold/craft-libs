@@ -41,6 +41,87 @@ enum Around {
     SpreadRow,
 }
 
+#[trial]
+fn memoized_grid_fill_does_not_overlap_another_child_in_its_view() {
+    fn two_children(_: &mut (), ui: &mut Ui) -> (Rect, Rect) {
+        let fill = fill_stack(&mut (), ui);
+        let sibling = Block::new(Vec2::new(48.0, 22.0)).show(ui).rect;
+        (fill, sibling)
+    }
+
+    let mut frames = Frames::new();
+    let mut seen = None;
+    frames.idle(4, |ui| {
+        Grid::new(&HALVES).cells(CellAlign::Top).show(ui, |ui, _| {
+            seen = MemoView::new("fill and sibling", (), two_children).show(ui);
+            Block::new(Vec2::new(100.0, 160.0)).show(ui);
+        });
+    });
+    let (fill, sibling) = seen.expect("the cell is visible");
+    assert!(fill.is_positive() && sibling.is_positive());
+    assert!(fill.bottom() <= sibling.top() + SLACK, "the fill stack {fill:?} must stop before its sibling {sibling:?}");
+}
+
+#[trial]
+fn memoized_grid_fill_keeps_running_during_a_press_below_its_natural_height() {
+    use craft_ui::testing::{MemoRun, last_pass_memo_runs};
+
+    fn show(ui: &mut Ui) -> Option<Rect> {
+        let mut fill = None;
+        Grid::new(&HALVES).cells(CellAlign::Top).show(ui, |ui, _| {
+            fill = MemoView::new("press lower fill", (), fill_stack).show(ui);
+            Block::new(Vec2::new(100.0, 160.0)).show(ui);
+        });
+        fill
+    }
+
+    let mut frames = Frames::new();
+    let mut seen = None;
+    frames.idle(4, |ui| seen = show(ui));
+    let fill = seen.expect("the cell is visible");
+    assert!(fill.height() > 140.0, "{fill:?}");
+    let at = fill.center_bottom() - Vec2::new(0.0, 10.0);
+    frames.frame(vec![pointer::moved(at), pointer::press(at)], |ui| {
+        show(ui);
+    });
+    frames.idle(4, |ui| {
+        show(ui);
+    });
+    let runs = last_pass_memo_runs(&frames.ctx);
+    assert!(runs.iter().any(|run| run.2 == MemoRun::Ran), "the held press keeps the stretched portion live: {runs:?}");
+}
+
+#[trial]
+fn memoized_grid_fill_stays_visible_when_scrolled_past_its_natural_height() {
+    fn show(frames: &mut Frames, events: Vec<egui::Event>) -> (Option<Rect>, Rect, Rect) {
+        let (mut fill, mut row, mut view) = (None, Rect::NOTHING, Rect::NOTHING);
+        frames.frame(events, |ui| {
+            in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
+                Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
+                    view = cx.rect;
+                    Grid::new(&HALVES).cells(CellAlign::Top).show(ui, |ui, _| {
+                        fill = MemoView::new("scroll lower fill", (), fill_stack).show(ui);
+                        row = Block::new(Vec2::new(100.0, 400.0)).show(ui).rect;
+                    });
+                    Block::new(Vec2::new(100.0, 500.0)).show(ui);
+                });
+            });
+        });
+        (fill, row, view)
+    }
+
+    let mut frames = Frames::new();
+    for _ in 0..3 {
+        show(&mut frames, vec![]);
+    }
+    let (_, _, view) = show(&mut frames, vec![]);
+    show(&mut frames, vec![pointer::moved(view.center())]);
+    show(&mut frames, vec![pointer::wheel(-170.0)]);
+    let (fill, row, view) = show(&mut frames, vec![]);
+    assert!(row.top() + 20.0 < view.top() && row.bottom() > view.top(), "{row:?} in {view:?}");
+    assert!(fill.is_some_and(|fill| fill.intersect(view).is_positive()), "the lower half of the Fill is visible: {fill:?}");
+}
+
 /// Where a line of text lands in `around`, beside a stack of four lines, in `direction`, in the last of four frames:
 /// shown directly or, with `memo`, in a `MemoView`.
 fn line_beside_a_stack(around: Around, direction: Direction, memo: bool) -> Rect {
@@ -91,20 +172,21 @@ fn a_memoized_line_lands_where_a_direct_one_does() {
     assert!(off.is_empty(), "a memoized line lands where a direct one does:\n{}", off.join("\n"));
 }
 
+fn fill_stack(_: &mut (), ui: &mut Ui) -> Rect {
+    use craft_ui::contract::{Props as _, Sizing};
+
+    Stack::new()
+        .sizing(Sizing::Fill)
+        .show(ui, |ui, _| {
+            Block::new(Vec2::new(32.0, 20.0)).show(ui);
+        })
+        .output
+        .rect
+}
+
 #[trial]
 fn a_memoized_fill_stack_takes_the_same_grid_row_height_as_direct() {
-    use craft_ui::contract::{Props as _, Sizing};
     use craft_ui::testing::{MemoRun, last_frame_memo_runs};
-
-    fn fill_stack(_: &mut (), ui: &mut Ui) -> Rect {
-        Stack::new()
-            .sizing(Sizing::Fill)
-            .show(ui, |ui, _| {
-                Block::new(Vec2::new(32.0, 20.0)).show(ui);
-            })
-            .output
-            .rect
-    }
 
     let sample = |align, memoized| {
         let mut frames = Frames::new();
