@@ -2,7 +2,8 @@
 //! Delimited text (CSV, TSV and their relatives) and SYLK.
 //!
 //! - [`decode_text`] turns a file's bytes into a string: byte order marks, UTF-8, else
-//!   Windows-1256 when the bytes read as Arabic and Windows-1252 otherwise.
+//!   Windows-874 when the bytes read as Thai, Windows-1256 when they read as Arabic and
+//!   Windows-1252 otherwise.
 //! - [`decode_utf8`] requires valid UTF-8 and strips a leading UTF-8 byte order mark.
 //! - [`sniff_delimiter`] picks comma, semicolon or tab; [`sniff_csv_delimiter`] applies the same
 //!   scan while preferring comma when it coherently separates `.csv` records.
