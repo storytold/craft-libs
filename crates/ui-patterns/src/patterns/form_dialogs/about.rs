@@ -368,9 +368,10 @@ impl<'a> AboutDialog<'a> {
                 kept.tab = held;
             }
             let before = kept.tab;
-            // The column layout is as narrow as its About tab, as DeckCraft's; its credit tables open as wide as the
-            // listed layout's, so their toolbars and columns show whole.
-            let credits = layout == AboutLayout::Column && matches!(kept.tab, AboutTab::Contributors | AboutTab::Models | AboutTab::Licenses);
+            // The column and centred layouts are as narrow as their About tab; their credit and license tabs open as
+            // wide as the listed layout's, so their toolbars and columns show whole.
+            let credits = matches!(layout, AboutLayout::Column | AboutLayout::Centred)
+                && matches!(kept.tab, AboutTab::Contributors | AboutTab::Models | AboutTab::Licenses);
             let shown = Shown { wide: layout == AboutLayout::Listed || credits, ..shown_at };
             *view.borrow_mut() = kept;
             // The section gap sets the tab strip apart from the shown tab's content.

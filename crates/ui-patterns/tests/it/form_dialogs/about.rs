@@ -302,6 +302,23 @@ fn the_column_abouts_credit_tabs_are_wider_than_its_about_tab() {
     }
 }
 
+/// The centred layout keeps its About tab narrow and opens its credit tables as wide as the listed layout's.
+#[trial]
+fn the_centred_abouts_credit_tabs_are_wider_than_its_about_tab() {
+    let width = |tab: AboutTab| {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = AboutDialog::new(&INFO, &CREDITS).layout(AboutLayout::Centred).tab(Bind::given(tab)).show(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect.width()
+    };
+    let about = width(AboutTab::About);
+    for tab in [AboutTab::Contributors, AboutTab::Models] {
+        let credits = width(tab);
+        assert!(credits > about + 200.0, "{tab:?} is a wide dialog: {credits} against About's {about}");
+    }
+}
+
 /// The column layout's Contributors tab lays its toolbar and its grab bag across the wide tab from the first frame:
 /// the toolbar stands on one line and the names run over most of the tab, not at a paragraph's line length, and the
 /// first frame's lines are the settled ones. A width learnt a pass late wraps them at the narrow About tab's width.
