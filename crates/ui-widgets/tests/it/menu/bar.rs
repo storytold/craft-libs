@@ -89,6 +89,32 @@ fn help_search_ignores_accents_and_matches_the_english_label_and_the_path() {
     }
 }
 
+/// A keyed title's key names that title's node: a click on it opens its own menu.
+#[trial]
+fn a_keyed_title_names_the_title_that_opens_its_menu() {
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![
+            MenuTitle::new("&File", |ui| {
+                MenuItem::new("&New").show(ui);
+            })
+            .automation_key("menu.File"),
+            MenuTitle::new("&Edit", |ui| {
+                MenuItem::new("Cu&t").show(ui);
+            })
+            .automation_key("menu.Edit"),
+        ];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let nodes = fixture.tree().find_key("menu.Edit");
+    assert_eq!(nodes.len(), 1, "the key names one title");
+    let edit = fixture.target(nodes[0]).expect("the title has bounds");
+    fixture.click_at(edit.center());
+    fixture.settle();
+    assert!(fixture.by_label("Cut").is_some() && fixture.by_label("New").is_none(), "the keyed title opened its own menu");
+}
+
 /// A menu a title click opened takes the letter a row marks: the row runs and the run closes the menu.
 #[trial]
 fn a_letter_runs_the_row_it_marks_in_a_menu_a_title_click_opened() {
@@ -688,4 +714,43 @@ fn the_focused_title_shows_the_focus_ring() {
     let first = fixture.focused_stop().and_then(|(_, part)| part).expect("F10 focuses the first title");
     let first_rect = fixture.part_rect(bar, first).expect("the first title's rect");
     assert!(ringed(fixture, first_rect), "F10 rings the title it focuses");
+}
+
+/// Whether a frame painted any underlined text: a mnemonic underline is a text format's underline.
+fn underlines_text(shapes: &[egui::Shape]) -> bool {
+    shapes.iter().any(|shape| match shape {
+        egui::Shape::Text(text) => !text.underline.is_empty() || text.galley.job.sections.iter().any(|section| !section.format.underline.is_empty()),
+        _ => false,
+    })
+}
+
+/// Regression: a view's own bar with its keyboard off takes no Alt+letter (those stay with the app menu), yet it
+/// underlined its titles' mnemonics while Alt was held, promising a key that opens nothing. A bar that takes the keyboard
+/// still underlines them. The title carries its access key in the accessibility tree on the same terms.
+#[trial]
+fn a_bar_without_the_keyboard_underlines_no_mnemonic_while_alt_is_held() {
+    for keyboard in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let titles = vec![MenuTitle::new("&Scene", |ui| {
+                MenuItem::new("Sphere").show(ui);
+            })];
+            MenuBar::new("View menu", titles).in_view(true).keyboard(keyboard).show(ui);
+        });
+        fixture.os(Os::Linux);
+        fixture.settle();
+        let title = fixture.by_label("Scene").expect("the title is in the access tree");
+        assert_eq!(
+            fixture.tree().access_key_of(title.node).is_some(),
+            keyboard,
+            "keyboard {keyboard}: the title carries its access key only where Alt+letter opens it"
+        );
+        assert!(!underlines_text(&fixture.frame_shapes()), "keyboard {keyboard}: no underline without Alt");
+        fixture.hold(Modifiers::ALT);
+        let shapes = fixture.frame_shapes();
+        assert_eq!(
+            underlines_text(&shapes),
+            keyboard,
+            "keyboard {keyboard}: the mnemonic is underlined while Alt is held only where Alt+letter opens it"
+        );
+    }
 }

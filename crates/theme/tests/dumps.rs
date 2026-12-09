@@ -191,6 +191,10 @@ const NO_ROOM_FOR_MUTED: &[&str] = &[
     "craft.artcraft Dark on surface.control",
     "craft.artcraft Dark on state.hover",
     "craft.artcraft Dark on state.pressed",
+    "craft.artcraft photocraft Dark on surface.raised",
+    "craft.artcraft photocraft Dark on surface.control",
+    "craft.artcraft photocraft Dark on state.hover",
+    "craft.artcraft photocraft Dark on state.pressed",
     "craft.artcraft soundcraft Dark on surface.raised",
     "craft.artcraft soundcraft Dark on surface.control",
     "craft.artcraft soundcraft Dark on state.hover",
@@ -203,6 +207,14 @@ const NO_ROOM_FOR_MUTED: &[&str] = &[
     "craft.solarized-dark Dark on surface.control",
     "craft.solarized-dark Dark on state.hover",
     "craft.solarized-dark Dark on state.pressed",
+    "craft.solarized-dark photocraft Dark on surface.background",
+    "craft.solarized-dark photocraft Dark on surface.panel",
+    "craft.solarized-dark photocraft Dark on surface.chrome",
+    "craft.solarized-dark photocraft Dark on surface.raised",
+    "craft.solarized-dark photocraft Dark on surface.sunken",
+    "craft.solarized-dark photocraft Dark on surface.control",
+    "craft.solarized-dark photocraft Dark on state.hover",
+    "craft.solarized-dark photocraft Dark on state.pressed",
 ];
 
 /// In every built-in at standard contrast, alone and with each app palette it carries, faint text reads at the

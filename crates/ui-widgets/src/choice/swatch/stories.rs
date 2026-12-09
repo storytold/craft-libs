@@ -34,6 +34,19 @@ fn swatch(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Swatch::new("Fill", BLUE).show(ui).into()
 }
 
+/// The swatch of an app that sets `SwatchWidth::Wide` at its root: a well wider than it is high, as a desktop colour
+/// button.
+#[story(Swatch<u8>, covers = [], title = "Wide swatch")]
+fn swatch_wide(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::SwatchWidth::Wide);
+        },
+        |ui| Swatch::new("Fill", BLUE).show(ui).into(),
+    )
+}
+
 /// Opaque, translucent, clear, mixed, selected and disabled, each named by its label.
 #[story(Swatch<u8>, covers = [], drive = Drive::Never)]
 fn swatch_states(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -70,6 +83,20 @@ fn swatch_palette(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             Row::new().show(ui, |ui, _| {
                 for (n, color) in (0u8..).zip(PALETTE) {
                     Swatch::new(format!("Colour {}", n + 1), color).member(n).show(ui);
+                }
+            });
+        })
+        .into()
+}
+
+/// Four channel dots in a `RadioGroup`: small round wells, the picked one ringed clear of its dot.
+#[story(Swatch<u8>, covers = [], drive = Drive::Never)]
+fn swatch_dots(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    RadioGroup::new("Channel", data.bind("channel", 0u8))
+        .show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                for (n, color) in (0u8..).zip([Srgba::rgb(1.0, 1.0, 1.0), PALETTE[0], PALETTE[4], BLUE]) {
+                    Swatch::new(format!("Channel {}", n + 1), color).dot().member(n).show(ui);
                 }
             });
         })
@@ -187,6 +214,34 @@ fn swatch_image(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(Swatch<u8>, covers = [], drive = Drive::Never)]
 fn swatch_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Swatch::with_fill("Empty", SwatchFill::Empty).show(ui).into()
+}
+
+/// A row of toggle chips, one off: a click, Space or Enter turns a chip on or off, and the off chip shows its colour
+/// as a ring.
+#[story(Swatch<u8>, covers = [], drive = Drive::Never, title = "Swatch toggle chips, one off")]
+fn swatch_toggle_chips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let chips = [("Red", PALETTE[0]), ("Green", PALETTE[5]), ("Blue", PALETTE[8]), ("Purple", PALETTE[9])];
+    let shown = data.note("shown", [true, true, false, true]);
+    Row::new().show(ui, |ui, _| {
+        for ((name, color), on) in chips.into_iter().zip(shown.iter_mut()) {
+            if let Some(next) = Swatch::new(name, color).toggled(Some(*on)).show(ui).toggled {
+                *on = next;
+            }
+        }
+    });
+    let off = shown.iter().filter(|on| !**on).count();
+    StoryOutput::default().readout(format!("{off} off"))
+}
+
+/// One toggle chip whose state the story keeps from what the chip reports: a click, Space or Enter turns it off and on.
+#[story(Swatch<u8>, covers = [], title = "Swatch toggle chip")]
+fn swatch_toggle_chip(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let on = data.value("on", true);
+    let output = Swatch::new("Red", PALETTE[0]).toggled(Some(*on)).show(ui);
+    if let Some(next) = output.toggled {
+        *on = next;
+    }
+    output.into()
 }
 
 /// A well and a line that counts its clicks.
