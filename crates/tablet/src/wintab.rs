@@ -221,10 +221,27 @@ thread_local! {
     static NOTICES: Cell<(bool, bool)> = const { Cell::new((false, false)) };
 }
 
-/// Opens a WinTab system context named `context_name` (the driver shows it, e.g. "MyApp WinTab") on `hwnd`.
+/// What [`install`] needs besides the window: the context's name and the wake-up callback. Built with [`Options::new`];
+/// it can grow (more WinTab options) without breaking callers.
+#[non_exhaustive]
+pub struct Options {
+    /// The WinTab context's name, which the driver shows (e.g. "MyApp WinTab").
+    pub context_name: String,
+    /// Called from the thread's message hook for every WinTab message; see [`install`].
+    pub wake: Box<dyn Fn()>,
+}
+
+impl Options {
+    /// Options for a context named `context_name`, with `wake` called as [`install`] describes.
+    pub fn new(context_name: impl Into<String>, wake: Box<dyn Fn()>) -> Self {
+        Self { context_name: context_name.into(), wake }
+    }
+}
+
+/// Opens a WinTab system context named `options.context_name` (the driver shows it, e.g. "MyApp WinTab") on `hwnd`.
 ///
 /// Call on the UI thread. A previous context on this thread is replaced, so the caller keeps the
-/// app's normal single-window lifetime. The context is polled with [`poll`]. `wake` is called from
+/// app's normal single-window lifetime. The context is polled with [`poll`]. `options.wake` is called from
 /// the thread's message hooks for every WinTab message: a frame is then requested even when the
 /// pen only changes pressure (no cursor movement, no other input event). A panic in `wake` is
 /// caught, since it runs inside a Win32 hook.
@@ -232,7 +249,8 @@ thread_local! {
 /// Fails when there is no window or no WinTab driver (`wintab32.dll` is missing or incomplete).
 /// When the driver is there but the context cannot be opened yet (no tablet, the driver's service
 /// not ready), this logs why and returns `Ok`: [`poll`] tries again every two seconds.
-pub fn install(hwnd: isize, context_name: &str, wake: Box<dyn Fn()>) -> Result<(), Error> {
+pub fn install(hwnd: isize, options: Options) -> Result<(), Error> {
+    let Options { context_name, wake } = options;
     if hwnd == 0 {
         return Err(Error::Unavailable("no window handle".into()));
     }
@@ -243,7 +261,7 @@ pub fn install(hwnd: isize, context_name: &str, wake: Box<dyn Fn()>) -> Result<(
     WAKE.with_borrow_mut(|w| *w = Some(Rc::from(wake)));
     let mut state = State {
         hwnd: HWND(hwnd as *mut c_void),
-        name: context_name.to_owned(),
+        name: context_name,
         open: None,
         open_failed: None,
         on_top: None,

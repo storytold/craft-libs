@@ -193,9 +193,10 @@ const LABEL_ROLE: TypeRole = TypeRole::Caption;
 /// strip's edge.
 const UPRIGHT_SAMPLE: &str = "888";
 
-/// A strip is as thick as its tick labels and the gap above them need, and no thinner than a small icon. Upright
-/// numbers read across the left strip, so there it is also as thick as an upright number and the gap before it; the
-/// two strips stay one thickness, so the corner stays square.
+/// A strip is a body line tall plus the gap above its tick labels, and no thinner than a small icon: taller than the
+/// labels need, so that the markers on a text ruler along it are easy to hit. Upright numbers read across the left
+/// strip, so there it is also as thick as an upright number and the gap before it; the two strips stay one thickness,
+/// so the corner stays square.
 fn thickness(cx: &StyleCx<'_>) -> f32 {
     let tokens = cx.tokens;
     let gap = tokens.space.gap.tight;
@@ -204,7 +205,7 @@ fn thickness(cx: &StyleCx<'_>) -> f32 {
         // A laid-out label is a whole number of points wide.
         RulerNumbers::Upright => cx.text_width(LABEL_ROLE, UPRIGHT_SAMPLE).ceil() + gap,
     };
-    tokens.size.icon.sm.max(tokens.typography.get(LABEL_ROLE).line_height + gap).max(across)
+    tokens.size.icon.sm.max(tokens.typography.get(TypeRole::Body).line_height + gap).max(across)
 }
 
 /// The top strip, the left strip and the corner inside `rect`.

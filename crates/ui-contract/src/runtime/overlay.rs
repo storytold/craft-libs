@@ -175,6 +175,8 @@ pub struct OpenEntry {
     pub(crate) cover: Option<Layer>,
     /// The layer has a focus scope.
     pub(crate) scoped: bool,
+    /// The layer hangs from an opener (`Overlay::opener`, a control that opened it), not only from a rect.
+    pub(crate) opened: bool,
     /// A press outside its family closes it, and a primary one goes no further.
     pub(crate) absorbs: bool,
     /// A command run from outside it closes it (`Dismiss::commands`).
@@ -241,6 +243,7 @@ impl OpenEntry {
             layer,
             cover: None,
             scoped: false,
+            opened: false,
             absorbs: false,
             closes_on_commands: true,
             closes_under_modal: true,
@@ -329,8 +332,8 @@ pub(crate) struct Persist {
     stack: Vec<Id>,
     /// A press the modal drop removed, for the window host to raise the modal's window.
     dropped_press: bool,
-    /// The screen rects a press may land in without closing the top menu family: the family and its anchors. `None`
-    /// when the top layer does not absorb outside presses.
+    /// The screen rects a press may land in without closing the top absorbing menu chain. `None` when the top layer
+    /// does not absorb outside presses.
     absorb_zone: Option<Vec<Rect>>,
     /// An outside press the input hook recorded for the running pass (and removed, for a primary one).
     outside_press: Option<Pos2>,
@@ -513,6 +516,13 @@ pub(crate) fn popup_or_modal_open(ctx: &Context) -> bool {
     with_pass(ctx, |pass| pass.last.iter().any(|entry| !entry.exiting && entry.rank.takes_keys()))
 }
 
+/// The popups and modals shown last frame by rank, leaving out the layers that take keys only for their focus scope (a
+/// floating panel).
+pub(crate) fn popup_layers(ctx: &Context) -> Vec<Id> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
+    with_pass(ctx, |pass| pass.last.iter().filter(|entry| !entry.exiting && entry.rank.takes_keys()).map(|entry| entry.id).collect())
+}
+
 /// The popups of the running viewport shown last frame, not exiting: menus, lists and dropdowns; not modals, floating
 /// windows or bars. Each one's id, the rect it was opened from (its own rect for a float) and its rect, in screen space.
 pub fn open_popups(ctx: &Context) -> Vec<(Id, Rect, Rect)> {
@@ -546,6 +556,25 @@ pub fn top(ctx: &Context) -> Option<Id> {
         let families = families(&live, &raised);
         families.iter().rev().find_map(|members| members.iter().rev().find(|entry| entry.takes_keys()).map(|entry| entry.id))
     })
+}
+
+/// Whether an Escape reaches the layer `layer`: it is the top layer that takes keys, or every layer that takes keys
+/// above it was shown from inside it with no opener control, leaves the focus where it was and holds none of it
+/// (`Initial::Keep`; a callout a palette shows beside a control): such a layer is not where the keys go, so the
+/// Escape of the layer that showed it stays that layer's. A layer a control opened keeps the Escape at that control
+/// to its own rule (`Dismiss::opener_escape`), and a keep-anchor layer (a dropdown) counts its opener's focus as its own.
+/// A layer's dismissal and the dialog Escape rules of the fields in it (`focus::escaping_dialog`) both read it.
+pub(crate) fn escape_reaches(ctx: &Context, layer: Id) -> bool {
+    let Some(top) = top(ctx) else { return false };
+    if top == layer {
+        return true;
+    }
+    let members = family(ctx, layer);
+    members.contains(&top)
+        && members
+            .iter()
+            .filter_map(|id| entry(ctx, *id).filter(|entry| entry.id != layer && !entry.exiting && entry.takes_keys()))
+            .all(|entry| !entry.opened && crate::runtime::focus::keeps_focus_elsewhere(ctx, entry.id))
 }
 
 /// Whether `layer` is the layer of a popup open above `below` in last pass's overlay stack: `layer` belongs to a
@@ -849,8 +878,8 @@ pub(crate) fn closed_by_activation(ctx: &Context, id: Id) -> bool {
     with_pass(ctx, |pass| pass.activated.iter().any(|(component, closes)| closes.contains(&id) && !pass.claimed.contains(component)))
 }
 
-/// The input hook: keeps the first press of any button that lands outside the top menu family, its anchors and its
-/// parents for the layers' dismissal, and removes the primary ones, so nothing below the menu sees them
+/// The input hook: keeps the first press of any button that lands outside the top absorbing menu chain for the
+/// layers' dismissal, and removes the primary ones, so nothing below the menu sees them
 /// (`Outside::Absorb`). A secondary or middle press goes on to what it lands on: a right-click on another part closes
 /// the menu and opens that part's menu. The record is for the layers open when the press was made: a layer that appears
 /// in this pass was not, and its dismissal reads none of it (`opening`). Returns whether it removed one.
@@ -878,6 +907,17 @@ pub(crate) fn absorb_presses(ctx: &Context, input: &mut crate::runtime::egui::in
 pub(crate) fn absorbed_press(ctx: &Context) -> Option<Pos2> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Press);
     absorbed_press_raw(ctx)
+}
+
+/// Whether the recorded press is outside `id`'s own absorbing chain. The top chain's outside press can still be
+/// inside an ancestor chain, when a non-absorbing popover separates them. Use the previous pass's entries, whose
+/// geometry the input hook judged, even if a descendant has already closed in this pass.
+pub(crate) fn absorbed_press_outside(ctx: &Context, id: Id) -> bool {
+    let Some(pos) = absorbed_press(ctx) else { return false };
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
+    with_pass(ctx, |pass| {
+        pass.last.iter().find(|entry| entry.id == id).is_some_and(|entry| !absorb_zone(entry, &pass.last).iter().any(|rect| rect.contains(pos)))
+    })
 }
 
 /// `absorbed_press` without noting the read: for the pointer's begin hook, which moves `Input::Press` by it.
@@ -1047,6 +1087,40 @@ fn families(entries: &[OpenEntry], raised: &IdMap<u64>) -> Vec<Vec<OpenEntry>> {
     groups.into_iter().map(|(_, members)| members).collect()
 }
 
+/// The screen rects a press may land in without closing the absorbing menu chain rooted at or above `top`: walk up
+/// `top`'s parent chain through absorbing menus and pass-through children (`!takes_keys() && !absorbs`, such as a
+/// menu's companion bar), stopping before any non-absorbing key-taking ancestor (a `DocumentWindow`, dialog, popover,
+/// or floating pane), then collect the rects, anchors, and peers of that root and its live interactable descendants.
+fn absorb_zone(top: &OpenEntry, members: &[OpenEntry]) -> Vec<Rect> {
+    let mut root = top;
+    let mut cursor = top;
+    while let Some(parent) = cursor.parent.and_then(|id| members.iter().find(|entry| entry.id == id)) {
+        if parent.exiting || (parent.takes_keys() && !parent.absorbs) {
+            break;
+        }
+        if parent.absorbs {
+            root = parent;
+        }
+        cursor = parent;
+    }
+    let mut included: SmallVec<[Id; 4]> = SmallVec::new();
+    included.push(root.id);
+    for member in members {
+        if !member.exiting
+            && member.rank != Rank::Tooltip
+            && member.parent.is_some_and(|parent| included.contains(&parent))
+            && !included.contains(&member.id)
+        {
+            included.push(member.id);
+        }
+    }
+    members
+        .iter()
+        .filter(|member| included.contains(&member.id))
+        .flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied()))
+        .collect()
+}
+
 /// The end hook: raises the families that appeared, also one that reopened during its own exit fade, those that were
 /// pressed and those that were asked to (`raise`), hands egui the order of every layer above the floating windows
 /// (which keep egui's own area order, where an asked raise moves them to the top), and records the open-modal fact.
@@ -1184,9 +1258,7 @@ pub(crate) fn end_pass(ctx: &Context) {
             .rev()
             .find_map(|members| members.iter().rev().find(|entry| !entry.exiting && entry.takes_keys()).map(|top| (top, members)))
             .filter(|(top, _)| top.absorbs)
-            .map(|(_, members)| {
-                members.iter().flat_map(|member| std::iter::once(member.rect).chain(member.anchor).chain(member.peers.iter().copied())).collect()
-            });
+            .map(|(top, members)| absorb_zone(top, members));
         (order, lifted, floats, asked)
     });
     // egui keeps the old order among the layers it moves to the top in one pass. When that order differs from the
