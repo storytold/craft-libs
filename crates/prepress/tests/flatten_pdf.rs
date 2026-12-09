@@ -229,43 +229,90 @@ fn cmyk_coons_mesh_is_written_as_a_type_6_shading() {
 }
 
 #[test]
-fn tensor_and_lattice_meshes_are_vectors_too() {
-    // A type 7 patch on the square whose p11 is pulled to (0x90, 0x20): stream order is the
-    // boundary, then p11, p12, p22, p21.
-    let boundary = "00 00 00 55 00 AA 00 FF 55 FF AA FF FF FF FF AA FF 55 FF 00 AA 00 55 00";
-    let tensor = hex_image_free(
-        "/ShadingType 7 /ColorSpace /DeviceCMYK /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 100 0 100 0 1 0 1 0 1 0 1]",
-        &format!("00 {boundary} 90 20 55 AA AA AA AA 55 FF000000 00FF0000 0000FF00 000000FF"),
-    );
-    let pdf = raw_pdf("q 1 0 0 1 10 10 cm /Sh1 sh Q", "/Shading << /Sh1 5 0 R >>", &[tensor]);
+fn a_tensor_mesh_is_a_vector_only_where_it_is_a_coons_mesh() {
+    // The square, its inner points p11, p12, p22 and p21 after the boundary.
+    let tensor = |inner: &str| {
+        let boundary = "00 00 00 55 00 AA 00 FF 55 FF AA FF FF FF FF AA FF 55 FF 00 AA 00 55 00";
+        let shading = hex_image_free(
+            "/ShadingType 7 /ColorSpace /DeviceCMYK /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 100 0 100 0 1 0 1 0 1 0 1]",
+            &format!("00 {boundary} {inner} FF000000 00FF0000 0000FF00 000000FF"),
+        );
+        raw_pdf("q 1 0 0 1 10 10 cm /Sh1 sh Q", "/Shading << /Sh1 5 0 R >>", &[shading])
+    };
+    let pdf = tensor("55 55 55 AA AA AA AA 55");
     let (list, report) = read(&pdf);
     assert_eq!((report.vector_meshes, report.rasterized_shadings), (1, 0));
-    // Split for its shape, not its colors.
-    assert!(meshes(&list)[0].patches.len() > 1);
+    assert_eq!(meshes(&list)[0].patches.len(), 1);
     assert!(!separates_like_the_source(&pdf), "no image");
+    // p11 pulled off the implied point.
+    let pdf = tensor("90 20 55 AA AA AA AA 55");
+    let (list, report) = read(&pdf);
+    assert_eq!((report.vector_meshes, report.rasterized_shadings, images(&list).len()), (0, 1, 1));
+    assert!(separates_like_the_source(&pdf), "an image");
+}
 
-    // A type 5 lattice, two vertices a row: two triangles. Moved off the pixel grid: the plate
-    // renderer, sampling without anti-aliasing, misses pixel centers that sit exactly on the
-    // triangles' shared edge where it meets their collapsed sides.
-    let lattice = hex_image_free(
-        "/ShadingType 5 /VerticesPerRow 2 /ColorSpace /DeviceCMYK /BitsPerCoordinate 8 /BitsPerComponent 8 /Decode [0 100 0 100 0 1 0 1 0 1 0 1]",
-        "00 00 FF000000  FF 00 00FF0000  00 FF 0000FF00  FF FF 000000FF",
+/// The plates of `pdf` and of `pdf` flattened, within three levels at each pixel `edge` gives
+/// for 3 to 97 (in points), all of them painted in the source.
+fn edge_is_painted_like_the_source(pdf: &[u8], edge: impl Fn(f64) -> (f64, f64)) {
+    let flat = flattened(pdf);
+    for dpi in [72.0, 144.0] {
+        let (source, written) = (plates(pdf, 0, dpi, &Options::default()).unwrap(), plates(&flat, 0, dpi, &Options::default()).unwrap());
+        let scale = f64::from(dpi) / 72.0;
+        for k in 0..=(94.0 * scale) as u32 {
+            let (x, y) = edge(3.0 + f64::from(k) / scale);
+            let (x, y) = ((x * scale).floor() as u32, (y * scale).floor() as u32);
+            // The pixels on the edge and to its left and right.
+            for x in x - 1..=x + 1 {
+                let at = Process::ALL.map(|p| (source.tint(ink(p), x, y).unwrap(), written.tint(ink(p), x, y).unwrap()));
+                assert!(at.iter().any(|(a, _)| *a > 0), "unpainted at ({x}, {y}), {dpi} dpi");
+                assert!(at.iter().all(|(a, b)| a.abs_diff(*b) <= 3), "at ({x}, {y}), {dpi} dpi: {at:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn triangle_meshes_stay_images_and_keep_their_shared_edge() {
+    let corners = "/ColorSpace /DeviceCMYK /BitsPerCoordinate 8 /BitsPerComponent 8 /Decode [0 100 0 100 0 1 0 1 0 1 0 1]";
+    // A lattice of two vertices a row, and the same two triangles free-form.
+    let lattice =
+        hex_image_free(&format!("/ShadingType 5 /VerticesPerRow 2 {corners}"), "00 00 FF000000  FF 00 00FF0000  00 FF 0000FF00  FF FF 000000FF");
+    let free_form = hex_image_free(
+        &format!("/ShadingType 4 /BitsPerFlag 8 {corners}"),
+        "00 00 00 FF000000  00 00 FF 0000FF00  00 FF 00 00FF0000  00 FF FF 000000FF  00 00 FF 0000FF00  00 FF 00 00FF0000",
     );
-    let pdf = raw_pdf("q 1 0 0 1 10.25 10 cm /Sh1 sh Q", "/Shading << /Sh1 5 0 R >>", &[lattice]);
+    for mesh in [lattice, free_form] {
+        // The shared edge runs through pixel corners, down the page's diagonal from (10, 10).
+        let pdf = raw_pdf("q 1 0 0 1 10 10 cm /Sh1 sh Q", "/Shading << /Sh1 5 0 R >>", &[mesh]);
+        let (list, report) = read(&pdf);
+        assert_eq!((report.vector_meshes, report.rasterized_shadings, images(&list).len()), (0, 1, 1));
+        edge_is_painted_like_the_source(&pdf, |t| (10.0 + t, 10.0 + t));
+        assert!(separates_like_the_source(&pdf), "an image");
+    }
+}
+
+#[test]
+fn patches_split_differently_keep_their_shared_edge() {
+    // Two patches either side of a bulging edge from (50, 0) to (50, 100): a uniform one, left
+    // whole, and one whose conversion splits it.
+    let left = "00 00 00 21 00 43 00 64 11 64 21 64 32 64 50 43 50 21 32 00 21 00 11 00 808080 808080 808080 808080";
+    let right = "32 00 50 21 50 43 32 64 43 64 53 64 64 64 64 43 64 21 64 00 53 00 43 00 808080 808080 CC6666 66CC66";
+    let mesh = hex_image_free(
+        "/ShadingType 6 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 255 0 255 0 1 0 1 0 1]",
+        &format!("00 {left} 00 {right}"),
+    );
+    let pdf = raw_pdf("q 1 0 0 1 10 10 cm /Sh1 sh Q", "/Shading << /Sh1 5 0 R >>", &[mesh]);
     let (list, report) = read(&pdf);
     assert_eq!((report.vector_meshes, report.rasterized_shadings), (1, 0));
-    assert_eq!(meshes(&list)[0].patches.len(), 2);
+    assert!(meshes(&list)[0].patches.len() > 2);
+    edge_is_painted_like_the_source(&pdf, |t| (60.0 + 0.9 * t * (1.0 - t / 100.0), 10.0 + t));
     assert!(!separates_like_the_source(&pdf), "no image");
 }
 
 #[test]
-fn device_n_triangle_mesh_keeps_its_inks() {
+fn device_n_mesh_keeps_its_inks() {
     let objects = [
-        hex_image_free(
-            "/ShadingType 4 /ColorSpace [/DeviceN [/Gold /Magenta] /DeviceCMYK 6 0 R] /BitsPerCoordinate 8 /BitsPerComponent 8 \
-             /BitsPerFlag 8 /Decode [0 100 0 100 0 1 0 1]",
-            "00 00 00 FF 00  00 FF 00 00 FF  00 80 FF 80 80",
-        ),
+        coons_square("[/DeviceN [/Gold /Magenta] /DeviceCMYK 6 0 R]", "0 1 0 1", "FF00 00FF 8080 8080"),
         stream("/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]", "{ pop pop 0 0 0 1 }"),
     ];
     let pdf = raw_pdf("q 1 0 0 1 10 10 cm /Sh1 sh Q", "/Shading << /Sh1 5 0 R >>", &objects);
@@ -273,11 +320,6 @@ fn device_n_triangle_mesh_keeps_its_inks() {
     assert_eq!((report.vector_meshes, report.rasterized_shadings), (1, 0));
     let gold = list.inks.lookup("Gold").unwrap();
     let [patch] = meshes(&list)[0].patches.as_slice() else { panic!() };
-    // The triangle's third vertex is the patch's whole fourth side.
-    let c = Point::new(10.0 + 128.0 / 255.0 * 100.0, 10.0);
-    for p in &patch.points[6..10] {
-        assert!(p.distance(c) < 1e-6, "{:?}", patch.points);
-    }
     let tints = |k: usize| {
         let InkColor::Tints(t) = &patch.colors[k] else { panic!() };
         (tint(t, gold), tint(t, ink(Process::Magenta)))
@@ -353,10 +395,7 @@ fn meshes_that_cant_be_vectors_stay_images() {
     let step = "/Function << /FunctionType 3 /Domain [0 1] /Bounds [0.5] /Encode [0 1 0 1] /Functions [\
                 << /FunctionType 2 /Domain [0 1] /C0 [1 0 0 0] /C1 [1 0 0 0] /N 1 >> \
                 << /FunctionType 2 /Domain [0 1] /C0 [0 1 0 0] /C1 [0 1 0 0] /N 1 >> ] >>";
-    let objects = [hex_image_free(
-        &format!("/ShadingType 4 /ColorSpace /DeviceCMYK {step} /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 100 0 100 0 1]"),
-        "00 00 00 00  00 FF 00 FF  00 80 FF FF",
-    )];
+    let objects = [coons_square(&format!("/DeviceCMYK {step}"), "0 1", "00 FF FF 00")];
     let (list, report) = read(&raw_pdf("/Sh1 sh", "/Shading << /Sh1 5 0 R >>", &objects));
     assert_eq!((report.vector_meshes, report.rasterized_shadings, images(&list).len()), (0, 1, 1));
 

@@ -1,12 +1,14 @@
-//! Mesh shadings (types 4 to 7) as Coons patches in ink space, for [`Paint::Mesh`].
+//! Patch mesh shadings (types 6 and 7) as Coons patches in ink space, for [`Paint::Mesh`].
 //!
-//! Each source patch becomes a 4 × 4 control net in page space. A triangle is a Coons patch
-//! whose fourth side is collapsed onto its third vertex, which shades exactly as the triangle
-//! does; a Coons patch is the net its boundary implies (ISO 32000-2 §8.7.4.5.8); a tensor patch
-//! is its own net. A net is halved in u and v (de Casteljau, exact for both kinds) until its
-//! colors at the edge midpoints and the center are within [`TOLERANCE`] of the bilinear blend
-//! of its converted corners, and its inner points are within [`NET_TOLERANCE`] of the ones its
-//! boundary implies. Each piece is written as the Coons patch of its boundary.
+//! Each source patch becomes a 4 × 4 control net in page space: the one a Coons patch's
+//! boundary implies (ISO 32000-2 §8.7.4.5.8). A tensor patch is one only when its inner points
+//! are within [`NET_TOLERANCE`] of the implied ones; a mesh with any other stays an image. So do
+//! triangle meshes (types 4 and 5): a triangle is a Coons patch with a collapsed side, but the
+//! plate renderer misses pixels where the side two such triangles share meets the collapsed one.
+//!
+//! A net is halved in u and v (de Casteljau, which keeps a Coons patch one) until its colors at
+//! the edge midpoints and the center are within [`TOLERANCE`] of the bilinear blend of its
+//! converted corners. Each piece is written as the Coons patch of its boundary.
 //!
 //! A parametric mesh (one with a function) needs the function's breaks: inputs between which
 //! every output is affine in the parameter t (`ShadingFunction::linear_breaks`), and the inputs
@@ -38,7 +40,7 @@
 //! [`Paint::Mesh`]: super::Paint::Mesh
 
 use craft_pdf::interpret::color::ColorComponents;
-use craft_pdf::interpret::shading::{CoonsPatch, ShadingType, TensorProductPatch, Triangle};
+use craft_pdf::interpret::shading::{CoonsPatch, ShadingType, TensorProductPatch};
 use kurbo::{Affine, Point};
 
 use super::shade::{self, STOP_TOLERANCE, StopInks};
@@ -116,7 +118,7 @@ struct Piece {
     depth: u8,
 }
 
-/// The mesh of a type 4 to 7 shading under `matrix` (shading space to page space). `convert`
+/// The mesh of a type 6 or 7 shading under `matrix` (shading space to page space). `convert`
 /// maps source components (after the shading's function, if any) to ink values; `kind` says
 /// what the values mean; `breaks` are the function's, sorted, for a parametric mesh. `None`
 /// for other types, a parametric mesh without breaks, and when the mesh must stay an image.
@@ -210,10 +212,8 @@ fn pieces(first: Piece, convert: &mut dyn FnMut(&[f32]) -> Option<Vec<f32>>, bre
 /// Whether `shading`'s corner colors are a parameter of its function.
 fn parametric(shading: &ShadingType) -> bool {
     match shading {
-        ShadingType::TriangleMesh { function, .. }
-        | ShadingType::CoonsPatchMesh { function, .. }
-        | ShadingType::TensorProductPatchMesh { function, .. } => function.is_some(),
-        ShadingType::FunctionBased { .. } | ShadingType::RadialAxial { .. } | ShadingType::Dummy => false,
+        ShadingType::CoonsPatchMesh { function, .. } | ShadingType::TensorProductPatchMesh { function, .. } => function.is_some(),
+        ShadingType::FunctionBased { .. } | ShadingType::RadialAxial { .. } | ShadingType::TriangleMesh { .. } | ShadingType::Dummy => false,
     }
 }
 
@@ -256,7 +256,8 @@ fn line_off(piece: &Piece, breaks: &[f32], convert: &mut dyn FnMut(&[f32]) -> Op
 }
 
 /// Every source patch as a page-space net with its corner components; `None` past
-/// [`MAX_MESH_PATCHES`], for a point that isn't finite, or for other shading types.
+/// [`MAX_MESH_PATCHES`], for a point that isn't finite, for a tensor patch past
+/// [`NET_TOLERANCE`], or for other shading types.
 fn source_nets(shading: &ShadingType, matrix: Affine) -> Option<Vec<(Net, Corners)>> {
     let nets = page_nets(shading, matrix)?;
     nets.iter().all(|(net, _)| net.iter().flatten().all(|p| p.is_finite())).then_some(nets)
@@ -266,38 +267,21 @@ fn page_nets(shading: &ShadingType, matrix: Affine) -> Option<Vec<(Net, Corners)
     let to_page = |net: Net| net.map(|row| row.map(|p| matrix * p));
     let fits = |n: usize| (n <= MAX_MESH_PATCHES).then_some(());
     match shading {
-        ShadingType::TriangleMesh { triangles, .. } => {
-            fits(triangles.len())?;
-            Some(triangles.iter().map(|t| (to_page(triangle_net(t)), triangle_corners(t))).collect())
-        }
         ShadingType::CoonsPatchMesh { patches, .. } => {
             fits(patches.len())?;
             Some(patches.iter().map(|p| (to_page(coons_net(p)), corners(&p.colors))).collect())
         }
         ShadingType::TensorProductPatchMesh { patches, .. } => {
             fits(patches.len())?;
-            Some(patches.iter().map(|p| (to_page(tensor_net(p)), corners(&p.colors))).collect())
+            let net = |p| Some(to_page(tensor_net(p))).filter(|net| net_deviation(net) <= NET_TOLERANCE);
+            patches.iter().map(|p| Some((net(p)?, corners(&p.colors)))).collect()
         }
-        ShadingType::FunctionBased { .. } | ShadingType::RadialAxial { .. } | ShadingType::Dummy => None,
+        ShadingType::FunctionBased { .. } | ShadingType::RadialAxial { .. } | ShadingType::TriangleMesh { .. } | ShadingType::Dummy => None,
     }
 }
 
 fn corners(colors: &[ColorComponents; 4]) -> Corners {
     colors.clone().map(|c| c.to_vec())
-}
-
-/// Triangle ABC as the Coons patch A → B → C → C → A: `S(u, v) = (1−u)(1−v)A + (1−u)vB + uC`,
-/// with its colors blended by the same weights.
-fn triangle_net(t: &Triangle) -> Net {
-    let (a, b, c) = (t.p0.point, t.p1.point, t.p2.point);
-    let third = |p: Point, q: Point, k: f64| p.lerp(q, k / 3.0);
-    let boundary = [a, third(a, b, 1.0), third(a, b, 2.0), b, third(b, c, 1.0), third(b, c, 2.0), c, c, c, c, third(c, a, 1.0), third(c, a, 2.0)];
-    implied_net(&boundary)
-}
-
-fn triangle_corners(t: &Triangle) -> Corners {
-    let c = t.p2.colors.to_vec();
-    [t.p0.colors.to_vec(), t.p1.colors.to_vec(), c.clone(), c]
 }
 
 fn coons_net(p: &CoonsPatch) -> Net {
@@ -369,7 +353,7 @@ fn refine(piece: Piece, convert: &mut dyn FnMut(&[f32]) -> Option<Vec<f32>>, bre
         Some(breaks) => line_off(&piece, breaks, convert)?,
         None => 0.0,
     };
-    let within = off <= TOLERANCE && line <= LINE_TOLERANCE && net_deviation(&piece.net) <= NET_TOLERANCE;
+    let within = off <= TOLERANCE && line <= LINE_TOLERANCE;
     if within {
         return Some(Refined::Done(Box::new(piece)));
     }
@@ -662,33 +646,22 @@ mod tests {
     }
 
     #[test]
-    fn a_curved_tensor_patch_splits_until_each_piece_is_a_coons_patch() {
+    fn only_a_tensor_mesh_of_coons_patches_is_a_mesh() {
         let kind = StopInks::Inks(BLACK.to_vec());
         let linear = &mut |s: &[f32]| Some(vec![s[0]]);
-        let patch = tensor(25.0);
-        let net = tensor_net(&patch);
-        let found =
-            mesh(&ShadingType::TensorProductPatchMesh { patches: vec![patch.clone()], function: None }, Affine::IDENTITY, &kind, None, linear)
-                .unwrap();
-        // The same refinement, keeping each piece's net.
-        let (mut stack, mut done) = (vec![Piece { net, source: corners(&patch.colors), ink: corners(&patch.colors), depth: 0 }], Vec::new());
-        while let Some(piece) = stack.pop() {
-            match refine(piece, linear, None).unwrap() {
-                Refined::Done(piece) => done.push(piece),
-                Refined::Split(children) => stack.extend(children),
-            }
+        let mut found = |pulls: &[f64], scale: f64| {
+            let shading = ShadingType::TensorProductPatchMesh { patches: pulls.iter().map(|p| tensor(*p)).collect(), function: None };
+            mesh(&shading, Affine::scale(scale), &kind, None, linear)
+        };
+        let flat = found(&[0.0], 1.0).unwrap();
+        let [patch] = flat.patches.as_slice() else { panic!("{flat:?}") };
+        for (got, want) in patch.points.iter().zip(square(90.0)) {
+            assert!(got.distance(want) < 1e-9, "{got:?} {want:?}");
         }
-        assert!(done.len() > 4 && done.len() == found.patches.len(), "{} {}", done.len(), found.patches.len());
-        for piece in &done {
-            assert!(net_deviation(&piece.net) <= NET_TOLERANCE, "{}", net_deviation(&piece.net));
-            // Each piece's corner is on the source surface.
-            let corner = piece.net[0][0];
-            let on = (0..=256).flat_map(|a| (0..=256).map(move |b| (a as f64 / 256.0, b as f64 / 256.0)));
-            assert!(on.map(|(u, v)| patch.map_coordinate(Point::new(u, v)).distance(corner)).fold(f64::MAX, f64::min) < 1e-6);
-        }
-        // A flat tensor patch is one Coons patch.
-        let flat = ShadingType::TensorProductPatchMesh { patches: vec![tensor(0.0)], function: None };
-        assert_eq!(mesh(&flat, Affine::IDENTITY, &kind, None, linear).unwrap().patches.len(), 1);
+        assert!(found(&[25.0], 1.0).is_none());
+        assert!(found(&[0.0, 25.0], 1.0).is_none(), "one such patch leaves the whole mesh");
+        // The tolerance is in page space.
+        assert!(found(&[0.008], 1.0).is_some() && found(&[0.008], 2.0).is_none());
     }
 
     #[test]

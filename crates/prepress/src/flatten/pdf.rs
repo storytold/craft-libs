@@ -18,10 +18,11 @@
 //!   as colors do. `/Decode` and `/Matte` are applied; transfer functions are not, as on a plate.
 //! - Stencil masks become fills traced from the mask, or images when the mask is too detailed.
 //! - Axial and radial shadings become [`Paint::Gradient`]s with stops sampled in ink space.
-//!   Mesh shadings (types 4 to 7) become [`Paint::Mesh`]es of Coons patches in the same ink
-//!   space, split where a conversion isn't linear (see the `mesh` module). Function-based
-//!   shadings, meshes that can't be written within the tolerance or the patch limit or that sit
-//!   in a tiling cell, and tiling patterns past [`MAX_TILING_CELLS`] cells or
+//!   Patch meshes (type 6, and type 7 where its patches are Coons patches) become
+//!   [`Paint::Mesh`]es in the same ink space, split where a conversion isn't linear (see the
+//!   `mesh` module). Function-based shadings, triangle meshes (types 4 and 5), other type 7
+//!   meshes, meshes that can't be written within the tolerance or the patch limit or that sit in
+//!   a tiling cell, and tiling patterns past [`MAX_TILING_CELLS`] cells or
 //!   [`MAX_TILING_ITEMS`] items, become images at [`ReadOptions::raster_dpi`]; other tiling
 //!   patterns expand into their cells.
 
@@ -699,16 +700,14 @@ impl<'s, 'a> Reader<'s, 'a> {
         }
     }
 
-    /// A type 4 to 7 shading as a mesh in ink space; `None` for other types, in a tiling cell,
+    /// A type 6 or 7 shading as a mesh in ink space; `None` for other types, in a tiling cell,
     /// and when the mesh must stay an image.
     fn mesh(&mut self, sp: &ShadingPattern) -> Option<Paint> {
         if self.shared.cells > 0 {
             return None;
         }
         let function = match sp.shading.shading_type.as_ref() {
-            ShadingType::TriangleMesh { function, .. }
-            | ShadingType::CoonsPatchMesh { function, .. }
-            | ShadingType::TensorProductPatchMesh { function, .. } => function.as_ref(),
+            ShadingType::CoonsPatchMesh { function, .. } | ShadingType::TensorProductPatchMesh { function, .. } => function.as_ref(),
             _ => return None,
         };
         let cs = &sp.shading.color_space;
