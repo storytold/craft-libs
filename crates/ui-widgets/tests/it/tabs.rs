@@ -58,6 +58,23 @@ fn overflowing_document_tabs_remain_readable_and_list_every_document() {
     }
 }
 
+/// The strip's layout of the last pass stays in the context's memory, so it holds no handle to the context: a context
+/// that showed document tabs is freed when the app drops it.
+#[trial]
+fn a_context_that_showed_document_tabs_is_freed_when_dropped() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    let mut frames = Frames::new();
+    let mark = std::sync::Arc::new(());
+    let watch = std::sync::Arc::downgrade(&mark);
+    frames.ctx.data_mut(|data| data.insert_temp(egui::Id::unique("freed watch"), mark));
+    let tabs = [DocumentTab::new(0_usize, "One"), DocumentTab::new(1, "Two")];
+    frames.idle(3, |ui| {
+        let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+    });
+    drop(frames);
+    assert!(watch.upgrade().is_none(), "the context is freed");
+}
+
 /// The tabs' rects and the overflow button's in a 600-point room, aligned to `align`, with `count` tabs named `name`.
 fn aligned_tabs(align: craft_ui::tabs::TabAlign, count: usize, name: &'static str, shown: usize) -> (Vec<(usize, Rect)>, Option<Rect>, Rect) {
     use craft_ui::tabs::{DocumentTab, DocumentTabs};

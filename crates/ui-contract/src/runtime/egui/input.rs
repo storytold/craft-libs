@@ -587,7 +587,8 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                     let force = touch_force.feed((*device_id, *id), *phase, *force);
                     // A contact that ends with a force keeps it for the release; one without keeps the pass's.
                     if *phase != TouchPhase::End || force.is_some() {
-                        touch_sample = force.map(PointerSample::new);
+                        // Touch force carries pressure, not a tablet rotation reading.
+                        touch_sample = force.map(|pressure| PointerSample::new(pressure).with_rotation(None));
                     }
                 }
                 Event::ModifiersChanged(_) => stirred = true,

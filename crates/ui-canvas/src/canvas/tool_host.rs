@@ -758,7 +758,7 @@ impl<'m> ToolHost<'m> {
         // A tool's view goes through the canvas's clamp, and its ease through the canvas's one zoom ease; a view that
         // jumps stops that ease.
         if let Some(view) = response.view.as_mut() {
-            *view = pass.clamped(*view);
+            *view = pass.clamped(*view, requests.pan.is_some() && before.is_some_and(|before| before.center != view.center));
             if let (Some(scroll_all), Some(before)) = (requests.pan, before) {
                 response.pan = Some(ViewPan::new(view.center - before.center, scroll_all));
             }
