@@ -31,6 +31,7 @@ use craft_behavior::edit_history::Step;
 use craft_behavior::kurbo::Rect as DocRect;
 use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize};
 use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerCache, SamplerEvent};
+use craft_host::target::WindowChrome;
 use craft_theme::TypeRole;
 use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ToolHost, ViewCommands, ZoomTool};
 use craft_ui::contract::{Bind, Pattern, Remember as _, Show as _, ShowContainer as _};
@@ -277,6 +278,8 @@ pub struct RawDevelopWorkspace {
     diagnostic: Option<ClippingDiagnostic>,
     status: Option<Label>,
     last_done: Option<(Duration, Option<Label>)>,
+    /// The develop a slider drag's newer settings wait behind.
+    coalesce: preview::Coalesce,
     queued: Vec<RawDevelopEvent>,
     /// A finish the automation surface asked for; the next pass reports it.
     requested: Option<RawFinish>,
@@ -313,6 +316,7 @@ impl RawDevelopWorkspace {
             diagnostic: None,
             status: None,
             last_done: None,
+            coalesce: preview::Coalesce::default(),
             queued: Vec::new(),
             requested: None,
         }
@@ -548,7 +552,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let ws = RefCell::new(&mut *self);
 
         let shown = FullWindowDialog::new(title)
-            .own_window(WindowSpec::dialog())
+            // The OS title bar and its window buttons: the dialog's header draws no minimize, maximize or close, so an
+            // inherited integrated frame (Windows) leaves a window that opens as large as the screen no way to shrink it.
+            .own_window(WindowSpec::dialog().chrome(WindowChrome::Native))
             .remember(SaveKey::new("craft_imaging.raw_develop.window"))
             .opened(open)
             .command_scope(RawDevelopCommands::SCOPE)
@@ -561,7 +567,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let original = w.original.clone();
                 let (before, floating_now) = (w.before, w.floating);
                 let (at, has_selection) = (w.hover, source.has_selection());
-                FullWindowSide::new(words.settings.clone()).show(ui, |ui, _| {
+                FullWindowSide::new(words.settings.clone()).fill_rest().show(ui, |ui, _| {
                     let mut floating = floating_now;
                     if let Some(state) = w.scope.as_mut()
                         && !floating_now
@@ -633,10 +639,23 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
 
                 // One develop for each settings, demosaic, visible part and zoom: Before and a samplers change start none.
+                // A develop still running for older settings runs on and shows; the newest settings' job is submitted
+                // beside it, and the source decides whether it waits (`Coalesce`).
                 let (visible, zoom) = w.visible();
-                let key = (revision, settings_hash_key, format!("{visible:?}"), zoom.to_bits());
+                let key: preview::PreviewKey = (revision, settings_hash_key, format!("{visible:?}"), zoom.to_bits());
                 let request = RawPreviewRequest::new(revision, w.settings.clone(), w.demosaic, visible, zoom);
-                let status = cx.pending(key, || source.develop(&request)).clone();
+                let status = cx.pending(key.clone(), || source.develop(&request)).clone();
+                let kept_loading = match w.coalesce.kept(&key) {
+                    Some((kept, kept_request)) => {
+                        let kept_status = cx.pending(kept, || source.develop(&kept_request)).clone();
+                        if let Pending::Ready(done) = &kept_status {
+                            w.last_done = Some((done.timing, done.backend.clone()));
+                        }
+                        matches!(kept_status, Pending::Loading { .. })
+                    }
+                    None => false,
+                };
+                w.coalesce.settle(&key, &request, matches!(status, Pending::Loading { .. }), kept_loading);
                 if let Pending::Ready(done) = &status {
                     w.last_done = Some((done.timing, done.backend.clone()));
                 }
