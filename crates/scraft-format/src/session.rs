@@ -410,9 +410,9 @@ impl Default for Session {
 }
 
 impl Session {
-    /// Highest session version this build reads. Newer files get `SessionError::Version`,
-    /// not a parse error.
-    pub const FORMAT_VERSION: u32 = 3;
+    /// Highest session version this build reads: the newest feature's version below. Newer
+    /// files get `SessionError::Version`, not a parse error.
+    pub const FORMAT_VERSION: u32 = Self::GROUP_DEFAULTS_FORMAT_VERSION;
 
     /// The version a session declares when nothing in it needs a newer reader.
     const BASE_FORMAT_VERSION: u32 = 1;
@@ -421,7 +421,8 @@ impl Session {
     const INSTRUMENT_ROUTE_FORMAT_VERSION: u32 = 2;
 
     /// The first version that reads session default group attributes
-    /// ([`Self::group_attribute_defaults`], [`Group::use_defaults`]).
+    /// ([`Self::group_attribute_defaults`], [`Group::use_defaults`]). The one number to change
+    /// if another feature takes 3 first (craft-libs#7273); `FORMAT_VERSION` follows it.
     const GROUP_DEFAULTS_FORMAT_VERSION: u32 = 3;
 
     pub fn new(name: impl Into<String>, sample_rate: SampleRate) -> Self {
@@ -768,15 +769,23 @@ impl Session {
 
     // ---- persistence ---------------------------------------------------------------------
 
+    /// Serialize the session. A group that follows the session's default attributes is written
+    /// with those defaults as its `attributes`, so a reader that ignores `use_defaults` links what
+    /// this one does.
     pub fn to_json(&self) -> Result<String, SessionError> {
         let version = self.saved_format_version();
-        if version == self.format_version {
-            serde_json::to_string_pretty(self).map_err(|e| SessionError::Format(e.to_string()))
-        } else {
-            let mut session = self.clone();
-            session.format_version = version;
-            serde_json::to_string_pretty(&session).map_err(|e| SessionError::Format(e.to_string()))
+        let stale = |g: &Group| g.use_defaults && self.group_attribute_defaults.as_ref().is_some_and(|d| *d != g.attributes);
+        if version == self.format_version && !self.groups.iter().any(stale) {
+            return serde_json::to_string_pretty(self).map_err(|e| SessionError::Format(e.to_string()));
         }
+        let mut session = self.clone();
+        session.format_version = version;
+        if let Some(defaults) = &self.group_attribute_defaults {
+            for g in session.groups.iter_mut().filter(|g| g.use_defaults) {
+                g.attributes.clone_from(defaults);
+            }
+        }
+        serde_json::to_string_pretty(&session).map_err(|e| SessionError::Format(e.to_string()))
     }
 
     /// The lowest format version that can read this document back, so an older reader refuses
@@ -1378,6 +1387,37 @@ mod tests {
 
         instrument.group_attribute_defaults = Some(Vec::new());
         assert_eq!(saved(&instrument), serde_json::json!(3), "defaults and instrument route");
+
+        // Every group counts, not only the first.
+        let mut later = Session::default();
+        mix_group(&mut later, &["mute"], false);
+        mix_group(&mut later, &["volume"], true);
+        assert_eq!(saved(&later), serde_json::json!(3), "a following group after a group of its own");
+    }
+
+    /// A following group is written with the session defaults as its attributes, whatever its
+    /// own list held, so an older reader links what this one does. The session is not changed.
+    #[test]
+    fn a_following_group_is_saved_with_the_defaults_as_its_attributes() {
+        let mut s = Session { group_attribute_defaults: Some(vec!["solo".into()]), ..Session::default() };
+        let following = mix_group(&mut s, &["volume"], true);
+        let own = mix_group(&mut s, &["mute"], false);
+        let back = Session::from_json(&s.to_json().unwrap()).unwrap();
+        let attributes = |id| back.groups.iter().find(|g| g.id == id).map(|g| g.attributes.clone());
+        assert_eq!(attributes(following), Some(vec!["solo".to_string()]));
+        assert_eq!(attributes(own), Some(vec!["mute".to_string()]), "a group with its own set keeps it");
+        assert_eq!(s.groups[0].attributes, ["volume"], "saving changes no group in the session");
+    }
+
+    /// The highest version this build reads is checked against literals, so raising the ceiling
+    /// without a feature that needs it fails here.
+    #[test]
+    fn this_build_reads_up_to_version_3_and_refuses_4() {
+        let mut v = serde_json::to_value(Session::default()).unwrap();
+        v["format_version"] = serde_json::json!(3);
+        assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(3));
+        v["format_version"] = serde_json::json!(4);
+        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(4)));
     }
 
     #[test]
