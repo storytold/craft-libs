@@ -6,15 +6,17 @@
 //! app's [`RawDevelopSource`] develops the preview; the workspace keeps the settings, their history, the scope's state
 //! and the color samplers.
 //!
-//! Files: `mod.rs` the workspace, `source.rs` the app's side, `filmstrip.rs` the raw tiles, `commands.rs` the keys,
-//! `words.rs` the words of the workspace and of the components below, `controls.rs` the panel, `mixer.rs` the Color
-//! Mixer, `scopes.rs` the scope strips, `preview.rs` the samplers' readouts and the clipping overlay.
+//! Files: `mod.rs` the workspace, `source.rs` the app's side, `filmstrip.rs` the raw tiles, `grid.rs` the ratings,
+//! labels, marks, sort, filter and grid view, `commands.rs` the keys, `words.rs` the words of the workspace and of the
+//! components below, `controls.rs` the panel, `mixer.rs` the Color Mixer, `scopes.rs` the scope strips, `preview.rs`
+//! the samplers' readouts and the clipping overlay.
 //!
 //! [`FullWindowWorkspace`]: craft_ui::dialog::FullWindowWorkspace
 
 mod commands;
 pub(crate) mod controls;
 pub(crate) mod filmstrip;
+mod grid;
 mod mixer;
 mod preview;
 pub(crate) mod scopes;
@@ -23,7 +25,7 @@ mod source;
 pub(crate) mod stories;
 mod words;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,7 +44,7 @@ use craft_ui::dialog::{
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::Checker;
-use craft_ui::runtime::commands::{CommandSet as _, Commands as _, FirePhase};
+use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FirePhase};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft_ui::runtime::pending::Pending;
@@ -53,7 +55,8 @@ use egui::{Context, Id, Ui};
 
 pub use commands::RawDevelopCommands;
 pub use controls::{RawDevelopPanel, RawDevelopPanelOutput};
-pub use filmstrip::{RawFilmItem, RawFilmstrip};
+pub use filmstrip::{RawFilmItem, RawFilmstrip, RawFilmstripOutput};
+pub use grid::{RatingCompare, RawBrowse, RawFilmMeta, RawFilter, RawLabel, RawSortBy, StripOrientation};
 pub use scopes::{RawFloatingScope, RawScopeStrip, RawScopeStripOutput};
 pub use source::{RawDevelopSource, RawPreviewRequest};
 pub use words::RawDevelopWords;
@@ -62,9 +65,12 @@ pub use crate::raw::Demosaic;
 use crate::raw::RawDevelopSettings;
 use crate::ui::live_preview::settings_hash;
 use crate::ui::scopes::{ClippingDiagnostic, ClippingMode, ScopeCommand, ScopePanel, ScopePanelState, ScopeSettings};
+use grid::Mark;
 
 /// The saved slot of the scope's settings, shared by every open of the workspace.
 const SCOPE_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.scope");
+/// The saved slot of how the raws are browsed (grid view, sort, filmstrip orientation and what its tiles show).
+const BROWSE_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.browse");
 
 /// Where the workspace's result goes: the footer's buttons follow it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,6 +241,10 @@ enum Action {
     Show(usize),
     /// An undo or redo.
     Step(Step),
+    /// A rating, label, reject or delete mark on the photos.
+    Mark(Mark),
+    /// Stars clicked on tiles.
+    Rate(Vec<usize>, u8),
 }
 
 /// The RAW Develop workspace, titled "RAW Develop (name)" or "RAW Develop Filter (layer)".
@@ -283,6 +293,10 @@ pub struct RawDevelopWorkspace {
     queued: Vec<RawDevelopEvent>,
     /// A finish the automation surface asked for; the next pass reports it.
     requested: Option<RawFinish>,
+    /// How the raws are browsed: `None` until the first pass fills it from the saved slot.
+    browse: Option<RawBrowse>,
+    /// The browse state as last written to the saved slot.
+    browse_written: Option<RawBrowse>,
 }
 
 impl RawDevelopWorkspace {
@@ -319,7 +333,113 @@ impl RawDevelopWorkspace {
             coalesce: preview::Coalesce::default(),
             queued: Vec::new(),
             requested: None,
+            browse: None,
+            browse_written: None,
         }
+    }
+
+    /// The filmstrip's tiles with their ratings, labels and marks: what Done keeps.
+    pub fn items(&self) -> &[RawFilmItem] {
+        &self.filmstrip
+    }
+
+    /// The photos the ratings, labels and marks act on: the one shown.
+    fn targets(&self) -> Vec<usize> {
+        if self.current < self.filmstrip.len() { vec![self.current] } else { Vec::new() }
+    }
+
+    /// Sets `mark` on `targets`; only raws being opened have marks.
+    fn mark(&mut self, mark: Mark, targets: &[usize]) {
+        if self.target == RawTarget::OpenRaw {
+            mark.apply(&mut self.filmstrip, targets);
+        }
+    }
+
+    /// Runs `set` on each photo the marks act on, for the automation surface. Refused for a filter, which has no
+    /// photos to mark.
+    fn set_marks(&mut self, field: &str, set: impl Fn(&mut RawFilmItem)) -> Result<(), String> {
+        if self.target != RawTarget::OpenRaw || self.filmstrip.is_empty() {
+            return Err(FieldRefusal::Inactive.message(field));
+        }
+        for i in self.targets() {
+            if let Some(item) = self.filmstrip.get_mut(i) {
+                set(item);
+            }
+        }
+        Ok(())
+    }
+
+    /// Fills the browse state from the saved slot on the first pass; the filter starts empty.
+    fn open_browse(&mut self, ctx: &Context) {
+        if self.browse.is_none() {
+            let saved: RawBrowse = saved_value(ctx, &BROWSE_KEY);
+            self.browse = Some(saved.clone());
+            self.browse_written = Some(saved);
+        }
+    }
+
+    /// Writes the browse state to the saved slot when a part of it that is kept changed.
+    fn save_browse(&mut self, ctx: &Context) {
+        let Some(browse) = &self.browse else { return };
+        let kept = |b: &RawBrowse| RawBrowse { filter_bar: false, filter: RawFilter::default(), ..b.clone() };
+        if self.browse_written.as_ref().map(kept) != Some(kept(browse)) {
+            set_saved_value(ctx, &BROWSE_KEY, kept(browse));
+            self.browse_written = Some(browse.clone());
+        }
+    }
+
+    /// Runs a browse command: the grid view, the filmstrip's orientation and what its tiles show.
+    fn run_browse(&mut self, command: RawDevelopCommands) {
+        let browse = self.browse.get_or_insert_with(RawBrowse::default);
+        match command {
+            RawDevelopCommands::GridView => browse.grid = !browse.grid,
+            RawDevelopCommands::FilmstripHorizontal => browse.orientation = StripOrientation::Horizontal,
+            RawDevelopCommands::FilmstripVertical => browse.orientation = StripOrientation::Vertical,
+            RawDevelopCommands::FilmstripOrientation => {
+                browse.orientation = match browse.orientation {
+                    StripOrientation::Vertical => StripOrientation::Horizontal,
+                    StripOrientation::Horizontal => StripOrientation::Vertical,
+                };
+            }
+            RawDevelopCommands::ShowFilenames => browse.show_names = !browse.show_names,
+            RawDevelopCommands::ShowRatings => browse.show_marks = !browse.show_marks,
+            _ => {}
+        }
+    }
+
+    /// The mark a rating, label, reject or delete command sets.
+    fn mark_of(command: RawDevelopCommands) -> Option<Mark> {
+        match command {
+            RawDevelopCommands::Reject => Some(Mark::Reject),
+            RawDevelopCommands::MarkForDeletion => Some(Mark::Delete),
+            _ => command.stars().map(Mark::Rating).or_else(|| command.label().map(Mark::Label)),
+        }
+    }
+
+    /// The state of the commands the menus show checked or greyed.
+    fn command_states(&self) -> Vec<(RawDevelopCommands, CommandState)> {
+        let browse = self.browse.clone().unwrap_or_default();
+        let marks = self.target == RawTarget::OpenRaw && !self.filmstrip.is_empty();
+        let shown = self.filmstrip.get(self.current);
+        let strip = self.filmstrip.len() > 1;
+        let checked = |on: bool| CommandState::new().checked(on);
+        let mut states = vec![
+            (RawDevelopCommands::Reject, checked(shown.is_some_and(|item| item.rejected)).enabled(marks)),
+            (RawDevelopCommands::MarkForDeletion, checked(shown.is_some_and(|item| item.delete)).enabled(marks)),
+            (RawDevelopCommands::GridView, checked(browse.grid).enabled(strip)),
+            (RawDevelopCommands::FilmstripHorizontal, checked(browse.orientation == StripOrientation::Horizontal).enabled(strip)),
+            (RawDevelopCommands::FilmstripVertical, checked(browse.orientation == StripOrientation::Vertical).enabled(strip)),
+            (RawDevelopCommands::FilmstripOrientation, CommandState::new().enabled(strip)),
+            (RawDevelopCommands::ShowFilenames, checked(browse.show_names).enabled(strip)),
+            (RawDevelopCommands::ShowRatings, checked(browse.show_marks).enabled(strip)),
+        ];
+        for command in RawDevelopCommands::RATINGS {
+            states.push((command, checked(shown.is_some_and(|item| Some(item.rating) == command.stars())).enabled(marks)));
+        }
+        for command in RawDevelopCommands::LABELS {
+            states.push((command, checked(shown.is_some_and(|item| item.label.is_some() && item.label == command.label())).enabled(marks)));
+        }
+        states
     }
 
     /// The settings as they are now.
@@ -531,6 +651,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let ctx = ui.ctx().clone();
         let alt = craft_ui::runtime::pointer::mods(&ctx).alt;
         self.open_scope(&ctx, source);
+        self.open_browse(&ctx);
 
         let name = if self.target == RawTarget::OpenRaw { words.name.clone() } else { words.name_filter.clone() };
         let title: Label = FullWindowTitle::new(name).subject(self.subject.clone()).zoom(self.view.zoom_percent()).label(&env);
@@ -618,7 +739,16 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     view.apply(command);
                 }
                 w.view = view;
+                for (command, state) in w.command_states() {
+                    cx.publish(command, state);
+                }
                 while let Some((command, fired)) = cx.take_command::<RawDevelopCommands>() {
+                    if fired.phase == FirePhase::Press {
+                        if let Some(mark) = RawDevelopWorkspace::mark_of(command) {
+                            actions.borrow_mut().push(Action::Mark(mark));
+                        }
+                        w.run_browse(command);
+                    }
                     match (command, fired.phase) {
                         (RawDevelopCommands::Before, FirePhase::Press) => w.before = true,
                         (RawDevelopCommands::Before, FirePhase::Release) => w.before = false,
@@ -688,10 +818,34 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let checkerboard = w.checkerboard;
                 let tool = w.tool;
                 let show_strip = w.filmstrip.len() > 1;
-                let mut current = w.current;
-                let mut picked = None;
+                let items = w.filmstrip.clone();
+                let browse = RefCell::new(w.browse.clone().unwrap_or_default());
+                let order = browse.borrow().order(&items);
+                let (vertical, grid_on) = {
+                    let browse = browse.borrow();
+                    (browse.orientation == StripOrientation::Vertical, show_strip && browse.grid)
+                };
+                let marks_on = w.target == RawTarget::OpenRaw && !items.is_empty();
+                let current = Cell::new(w.current);
+                let rated = RefCell::new(None::<(Vec<usize>, u8)>);
+                let star_mark = Cell::new(None::<Mark>);
                 let mut hover = None;
                 let mut canvas_id = None;
+                // The filmstrip and the bar under it: its tiles in the sort's order, the filter's ones only.
+                let strip = |ui: &mut Ui| {
+                    let browse_now = browse.borrow().clone();
+                    let mut at = current.get();
+                    let out = RawFilmstrip::new(&items, Bind::bound(&mut at))
+                        .order(&order)
+                        .orientation(browse_now.orientation)
+                        .shows(browse_now.show_names, browse_now.show_marks)
+                        .show(ui);
+                    current.set(at);
+                    if let Some(found) = out.rated {
+                        *rated.borrow_mut() = Some(found);
+                    }
+                    grid::browse_bar(ui, &words, &items, &mut browse.borrow_mut());
+                };
 
                 Stack::new().fill().command_scope(ScopeCommand::SCOPE).show(ui, |ui, scope_cx| {
                     while let Some((command, _)) = scope_cx.take_command::<ScopeCommand>() {
@@ -700,13 +854,25 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         }
                     }
                     Row::new().fill().show(ui, |ui, _| {
-                        if show_strip {
-                            let _ = RawFilmstrip::new(&w.filmstrip, Bind::bound(&mut current)).show(ui);
-                            if current != w.current {
-                                picked = Some(current);
-                            }
+                        if show_strip && vertical {
+                            Stack::new().show(ui, |ui, _| strip(ui));
                         }
-                        Stack::new().fill().show(ui, |ui, _| {
+                        let mut body = Stack::new().fill();
+                        if marks_on || (show_strip && !vertical) {
+                            body = body.footer(|ui, _| {
+                                if marks_on && let Some(item) = items.get(current.get()) {
+                                    Row::new().fill_width().show(ui, |ui, _| {
+                                        if let Some(mark) = grid::star_bar(ui, &words, item) {
+                                            star_mark.set(Some(mark));
+                                        }
+                                    });
+                                }
+                                if show_strip && !vertical {
+                                    strip(ui);
+                                }
+                            });
+                        }
+                        body.show(ui, |ui, _| {
                             let mut bar = FullWindowZoomBar::new(Bind::bound(&mut view)).progress(progress);
                             if let Some(note) = note.clone() {
                                 bar = bar.note(note);
@@ -754,6 +920,16 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 Some(checker) => canvas.checkerboard(checker),
                                 None => canvas,
                             };
+                            if grid_on {
+                                let out = grid::grid_view(ui, &items, &order, current.get(), &mut browse.borrow_mut());
+                                if let Some(index) = out.picked {
+                                    current.set(index);
+                                }
+                                if out.rated.is_some() {
+                                    *rated.borrow_mut() = out.rated;
+                                }
+                                return;
+                            }
                             let out = match tool {
                                 RawTool::Hand => canvas.show(ui),
                                 RawTool::Zoom => {
@@ -775,8 +951,16 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 w.canvas = canvas_id;
                 w.hover = hover;
                 w.take_sampler_events();
-                if let Some(index) = picked {
-                    actions.borrow_mut().push(Action::Show(index));
+                w.browse = Some(browse.into_inner());
+                let picked = current.get();
+                if picked != w.current && picked < w.filmstrip.len() {
+                    actions.borrow_mut().push(Action::Show(picked));
+                }
+                if let Some(mark) = star_mark.get() {
+                    actions.borrow_mut().push(Action::Mark(mark));
+                }
+                if let Some((keys, stars)) = rated.into_inner() {
+                    actions.borrow_mut().push(Action::Rate(keys, stars));
                 }
 
                 // The floating scope is a child dialog of the workspace; it shows the same state the strip does.
@@ -812,11 +996,17 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Action::Edit(event) => events.push(self.take_edit(*event, alt)),
                 Action::Auto => self.run_auto(source, Arc::from(words.auto.as_str())),
                 Action::Show(index) => events.push(RawDevelopEvent::Show(index)),
+                Action::Mark(mark) => {
+                    let targets = self.targets();
+                    self.mark(mark, &targets);
+                }
+                Action::Rate(keys, stars) => self.mark(Mark::Rating(stars), &keys),
                 Action::Step(_) => {}
             }
         }
         events.append(&mut self.queued);
         self.save_scope(&ctx);
+        self.save_browse(&ctx);
 
         let footer = output.picked.and_then(|index| kinds.get(index)).copied();
         match footer {
@@ -851,6 +1041,28 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             let read = |at: [f64; 2]| preview::readout_json(source, at, self.before, lab);
             map.insert("pointerReadout".to_owned(), self.hover.map_or(serde_json::Value::Null, read));
             map.insert("samplerReadouts".to_owned(), self.samplers.points().iter().copied().map(read).collect());
+            if self.target == RawTarget::OpenRaw {
+                let photos = self.filmstrip.iter().enumerate().map(|(i, item)| {
+                    serde_json::json!({
+                        "name": item.name,
+                        "shown": i == self.current,
+                        "rating": item.rating,
+                        "label": item.label,
+                        "rejected": item.rejected,
+                        "markedForDeletion": item.delete,
+                    })
+                });
+                map.insert("photos".to_owned(), photos.collect());
+                let browse = self.browse.clone().unwrap_or_default();
+                map.insert("shownOrder".to_owned(), serde_json::to_value(browse.order(&self.filmstrip)).unwrap_or(serde_json::Value::Null));
+                let mut value = serde_json::to_value(&browse).unwrap_or(serde_json::Value::Null);
+                if let serde_json::Value::Object(fields) = &mut value {
+                    fields.insert("filter".to_owned(), serde_json::to_value(&browse.filter).unwrap_or(serde_json::Value::Null));
+                    let sorts = RawSortBy::ALL.into_iter().filter(|sort| sort.has_data(&self.filmstrip));
+                    fields.insert("sorts".to_owned(), sorts.map(|sort| serde_json::to_value(sort).unwrap_or(serde_json::Value::Null)).collect());
+                }
+                map.insert("browse".to_owned(), value);
+            }
         }
         Some(fields)
     }
@@ -901,6 +1113,49 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Ok(())
             }
             "view" => self.set_view(&value),
+            "rating" => {
+                let stars = value.as_u64().filter(|n| *n <= 5).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+                self.set_marks(field, |item| item.rating = stars as u8)
+            }
+            "label" => {
+                let label = match &value {
+                    serde_json::Value::Null => None,
+                    _ => Some(serde_json::from_value::<RawLabel>(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?),
+                };
+                self.set_marks(field, |item| item.label = label)
+            }
+            "rejected" | "markedForDeletion" => {
+                let on = flag(field, &value)?;
+                let reject = field == "rejected";
+                self.set_marks(field, |item| if reject { item.rejected = on } else { item.delete = on })
+            }
+            "browse" => {
+                if self.target != RawTarget::OpenRaw {
+                    return Err(FieldRefusal::Inactive.message(field));
+                }
+                // The fields given replace those of the browse state; the rest stay.
+                let held = self.browse.clone().unwrap_or_default();
+                let mut merged = serde_json::to_value(&held).unwrap_or(serde_json::Value::Null);
+                let (serde_json::Value::Object(into), serde_json::Value::Object(given)) = (&mut merged, &value) else {
+                    return Err(FieldRefusal::Rejects(&value).message(field));
+                };
+                into.extend(given.iter().filter(|(key, _)| key.as_str() != "filter").map(|(key, v)| (key.clone(), v.clone())));
+                let mut next: RawBrowse = serde_json::from_value(merged).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
+                next.filter = held.filter;
+                next.filter_bar = held.filter_bar;
+                if !next.grid_size.is_finite() {
+                    return Err(FieldRefusal::Rejects(&value).message(field));
+                }
+                next.grid_size = next.grid_size.clamp(*grid::GRID_ZOOM.range().start(), *grid::GRID_ZOOM.range().end());
+                if let Some(filter) = value.get("filter") {
+                    next.filter = serde_json::from_value(filter.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
+                    next.filter.stars = next.filter.stars.min(5);
+                }
+                next.filter_bar = next.filter_bar || next.filter.is_set();
+                self.browse = Some(next);
+                self.save_browse(ctx);
+                Ok(())
+            }
             "scope" => {
                 let settings: ScopeSettings = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
                 self.scope.get_or_insert_with(ScopePanelState::default).settings = settings;

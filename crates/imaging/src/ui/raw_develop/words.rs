@@ -200,5 +200,89 @@ craft_ui::words! {
         primary_green: "rawDevelop.primaryGreen" = "Green";
         /// The blue primary.
         primary_blue: "rawDevelop.primaryBlue" = "Blue";
+        /// The accessible name of the filmstrip's right-click menu.
+        filmstrip_menu: "rawDevelop.filmstripMenu" = "Filmstrip";
+        /// The submenu of the rating commands.
+        set_rating: "rawDevelop.setRating" = "Set Rating";
+        /// The submenu of the label commands.
+        set_label: "rawDevelop.setLabel" = "Set Label";
+        /// The submenu of the filmstrip's orientations.
+        filmstrip_orientation: "rawDevelop.filmstripOrientation" = "Filmstrip Orientation";
+        /// The red label.
+        label_select: "rawDevelop.labelSelect" = "Select";
+        /// The yellow label.
+        label_second: "rawDevelop.labelSecond" = "Second";
+        /// The green label.
+        label_approved: "rawDevelop.labelApproved" = "Approved";
+        /// The blue label.
+        label_review: "rawDevelop.labelReview" = "Review";
+        /// The purple label.
+        label_to_do: "rawDevelop.labelToDo" = "To Do";
+        /// The filter's toggle of the photos without a label.
+        no_label: "rawDevelop.noLabel" = "No Label";
+        /// A rejected photo's mark and the filter's toggle of rejected photos.
+        rejected: "rawDevelop.rejected" = "Rejected";
+        /// The star bar's trash button.
+        mark_delete: "rawDevelop.markDelete" = "Mark for Deletion";
+        /// A photo's deletion mark and the filter's toggle of marked photos.
+        marked_delete: "rawDevelop.markedDelete" = "Marked for Deletion";
+        /// The star bar's stars under the preview.
+        star_rating: "rawDevelop.starRating" = "Star Rating";
+        /// The grid view's button, and the grid's accessible name.
+        grid_view: "rawDevelop.gridView" = "Grid View";
+        /// The grid view's size slider.
+        thumbnail_size: "rawDevelop.thumbnailSize" = "Thumbnail Size";
+        /// What the grid or the filmstrip shows when the filter hides every photo.
+        none_shown: "rawDevelop.noneShown" = "No photos match the filter";
+        /// The sort select.
+        sort_by: "rawDevelop.sortBy" = "Sort By";
+        /// The sort's Reverse Order check box.
+        sort_reverse: "rawDevelop.sortReverse" = "Reverse Order";
+        /// Sorted in the order opened.
+        sort_added: "rawDevelop.sortAdded" = "Added Order";
+        /// Sorted by capture date.
+        sort_capture_date: "rawDevelop.sortCaptureDate" = "Capture Date";
+        /// Sorted by file name.
+        sort_file_name: "rawDevelop.sortFileName" = "File Name";
+        /// Sorted by file type.
+        sort_file_type: "rawDevelop.sortFileType" = "File Type";
+        /// Sorted by pixel dimensions.
+        sort_pixel_dimensions: "rawDevelop.sortPixelDimensions" = "Pixel Dimensions";
+        /// Sorted by aspect ratio.
+        sort_aspect_ratio: "rawDevelop.sortAspectRatio" = "Aspect Ratio";
+        /// Sorted by star rating.
+        sort_rating: "rawDevelop.sortRating" = "Star Rating";
+        /// Sorted by colour label.
+        sort_label: "rawDevelop.sortLabel" = "Color Label";
+        /// Sorted by aperture.
+        sort_aperture: "rawDevelop.sortAperture" = "Aperture";
+        /// Sorted by focal length.
+        sort_focal_length: "rawDevelop.sortFocalLength" = "Focal Length";
+        /// Sorted by shutter speed.
+        sort_shutter_speed: "rawDevelop.sortShutterSpeed" = "Shutter Speed";
+        /// Sorted by ISO speed.
+        sort_iso: "rawDevelop.sortIso" = "ISO Speed";
+        /// The filter button, which shows the filter row.
+        filter: "rawDevelop.filter" = "Filter";
+        /// The filter's rating comparison select.
+        filter_rating: "rawDevelop.filterRating" = "Rating";
+        /// The filter's stars.
+        filter_stars: "rawDevelop.filterStars" = "Filter Stars";
+        /// The rating comparison: at least the stars.
+        rating_at_least: "rawDevelop.ratingAtLeast" = "At Least";
+        /// The rating comparison: exactly the stars.
+        rating_exactly: "rawDevelop.ratingExactly" = "Exactly";
+        /// The rating comparison: at most the stars.
+        rating_at_most: "rawDevelop.ratingAtMost" = "At Most";
+        /// The filter's date select.
+        filter_date: "rawDevelop.filterDate" = "Date";
+        /// The filter's file type select.
+        filter_type: "rawDevelop.filterType" = "Type";
+        /// The filter's camera select.
+        filter_camera: "rawDevelop.filterCamera" = "Camera";
+        /// The filter's lens select.
+        filter_lens: "rawDevelop.filterLens" = "Lens";
+        /// A filter select's entry that filters nothing.
+        filter_any: "rawDevelop.filterAny" = "All";
     }
 }
