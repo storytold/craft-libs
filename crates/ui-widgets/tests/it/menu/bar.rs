@@ -378,6 +378,46 @@ fn a_bound_alt_letter_runs_its_command_instead_of_the_mnemonic() {
     assert!(rig.open("New"), "unbound, Alt+F opens File");
 }
 
+/// An Alt+letter that an enabled command the app runs itself (`Dispatch::App`) binds opens no menu: the press stays in
+/// egui's input for the app's own key handling, as a shortcut comes before a mnemonic. While that command is disabled,
+/// or with no such binding, the same chord opens the menu.
+#[trial]
+fn an_alt_letter_the_app_runs_itself_comes_before_the_mnemonic() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandState, Dispatch, Scope};
+    use craft_ui::runtime::frame::take_output;
+    const LOOP: &str = "barTrial.loopRecord";
+    let pressed = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&pressed);
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&File", |ui| {
+            MenuItem::new("&New").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        if ui.input(|input| input.key_pressed(Key::F) && input.modifiers.alt) {
+            seen.set(true);
+        }
+    });
+    fixture.os(Os::Linux).settle();
+    let binding = Binding::parse("Alt+F").expect("the trial's chord parses");
+    let def = CommandDef::new(LOOP, "Loop Record", Scope::app()).with_default(binding).with_dispatch(Dispatch::App);
+    let catalog = AppCatalog::new(vec![def], 1).expect("the trial's catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    take_output(fixture.ctx());
+    fixture.key(Key::F, Modifiers::ALT).settle();
+    let fired: Vec<String> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
+    assert!(fired.is_empty(), "the board runs nothing for the app's command: {fired:?}");
+    assert!(pressed.get(), "Alt+F stays in egui's input, which the app reads");
+    assert!(fixture.by_label("New").is_none(), "and opens no menu");
+    assert!(fixture.focused_stop().is_none(), "nor takes the focus to the bar");
+
+    fixture.command_state(LOOP, CommandState::new().enabled(false)).settle();
+    fixture.key(Key::F, Modifiers::ALT).settle();
+    assert!(fixture.by_label("New").is_some(), "with the app's command disabled, Alt+F opens File");
+}
+
 /// `MenuBarOutput::opened` is true in the one pass where a menu opened while none was open: a held menu, a switch from
 /// one title to another and the passes a frame reruns report false.
 #[trial]

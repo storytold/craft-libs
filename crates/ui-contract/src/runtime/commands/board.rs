@@ -1353,6 +1353,30 @@ pub(crate) fn runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bo
     keys.matching(false, |active, outer| !matches!(keys.keymap.lookup_where(chord, false, active, outer, &enabled), craft_keymap::Lookup::None))
 }
 
+/// Whether a press of `chord` in `viewport` belongs to an enabled command the app runs itself ([`Dispatch::App`]): one that
+/// binds the chord with a single press in a scope around the focus of the viewport's last pass, ranked as
+/// [`runs_now`] ranks a scope. The keymap matches none of those chords (the input hook leaves them in the raw input for
+/// the app), so `runs_now` never counts them. Notes no reader.
+pub(crate) fn app_runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bool {
+    let keys = with(ctx, |board| {
+        let chain = board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default();
+        board.key_scopes(&chain)
+    });
+    let Some(keys) = keys else { return false };
+    let keymap = &keys.keymap;
+    let platform = keymap.platform();
+    let want = chord.effective(platform);
+    keys.matching(false, |active, outer| {
+        keymap.catalog().iter().filter(|def| def.dispatch == Dispatch::App).any(|def| {
+            keymap.bindings(&def.command).iter().any(|binding| {
+                binding.trigger.press == PressKind::Single
+                    && binding.trigger.chord.effective(platform) == want
+                    && keymap.scopes().rank_nested(binding.scope.as_ref().unwrap_or(&def.scope), active, outer).is_some()
+            }) && resolve_from(ctx, &def.command, None).0.enabled
+        })
+    })
+}
+
 /// The chords bound to the window's keys, which the input hook takes before any component.
 pub(crate) fn window_shortcuts(ctx: &Context) -> Arc<[(WindowShortcut, Chord)]> {
     with(ctx, |board| board.keymap.as_ref().map(|cache| Arc::clone(&cache.window_shortcuts)).unwrap_or_default())
