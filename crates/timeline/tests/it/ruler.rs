@@ -700,8 +700,22 @@ fn dragging_a_point_marker_flag_moves_it() {
     assert_eq!(span.duration, Tick::ZERO, "it stays a point");
 }
 
+/// Alt on a range marker's flag drags its end, as it did when it pulled that length out: the start stays.
+#[trial]
+fn alt_dragging_a_range_marker_flag_changes_its_length_and_keeps_its_start() {
+    let markers = vec![Marker { id: MarkerId(2), start: secs(2.0), duration: secs(1.0), name: "Swell".into(), ..Marker::default() }];
+    let span = drag_marker_part_holding(markers, "markers.marker.2", 2.0, Modifiers::ALT);
+    assert_eq!(span.start, secs(2.0), "the start stays");
+    assert!(span.duration > secs(1.0), "the length grew: {:?}", span.duration);
+}
+
 /// Drags the strip's part keyed `key` by `seconds` to the right and returns the span the drag committed.
 fn drag_marker_part(markers: Vec<Marker>, key: &str, seconds: f64) -> MarkerSpan {
+    drag_marker_part_holding(markers, key, seconds, Modifiers::NONE)
+}
+
+/// As [`drag_marker_part`], with `mods` held through the drag.
+fn drag_marker_part_holding(markers: Vec<Marker>, key: &str, seconds: f64, mods: Modifiers) -> MarkerSpan {
     let spans = Rc::new(RefCell::new(Vec::new()));
     let seen = spans.clone();
     let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
@@ -715,7 +729,9 @@ fn drag_marker_part(markers: Vec<Marker>, key: &str, seconds: f64) -> MarkerSpan
     let part = fixture.tree().find_key(key);
     assert_eq!(part.len(), 1, "{key} is keyed under the strip");
     let at = fixture.tree().bounds_of(part[0]).expect("the part's bounds").center();
+    fixture.hold(mods);
     fixture.drag_at(at, vec2((seconds * POINTS_PER_SECOND) as f32, 0.0));
+    fixture.hold(Modifiers::NONE);
     let committed = spans.borrow().iter().rev().find_map(|event| match event {
         craft_behavior::EditEvent::Commit { after, .. } => Some(*after),
         _ => None,

@@ -562,9 +562,10 @@ impl Component for MarkerStrip<'_> {
                         let mode = match which {
                             MarkerPart::End => GrabMode::End,
                             MarkerPart::Band => GrabMode::Move,
-                            // Alt on a point marker's flag pulls a length out of it, as its end would.
-                            MarkerPart::Flag if !ranged && press.mods.alt => GrabMode::End,
-                            MarkerPart::Flag if ranged && !press.mods.alt => GrabMode::Start,
+                            // Alt on the flag drags the end, as its end would: it pulls a length out of a point
+                            // marker and, dragged again, changes that length.
+                            MarkerPart::Flag if press.mods.alt => GrabMode::End,
+                            MarkerPart::Flag if ranged => GrabMode::Start,
                             MarkerPart::Flag => GrabMode::Move,
                         };
                         // Where in the marker the press went down: a band moves by the pointer's travel, not to it.
