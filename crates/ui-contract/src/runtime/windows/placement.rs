@@ -40,7 +40,7 @@ pub(super) fn record_placement(ctx: &Context, viewport: ViewportId, key: &str, f
         return;
     }
     let Some(zoom) = settled_zoom(ctx) else { return };
-    let mut facts = *facts;
+    let mut facts = platform_facts(ctx, viewport, facts);
     if facts.inner.is_none() {
         facts.inner = content_room(ctx);
         facts.outer = None;
@@ -58,6 +58,28 @@ pub(super) fn record_placement(ctx: &Context, viewport: ViewportId, key: &str, f
         next.zoom = zoom;
         save_placement(ctx, key, &next);
     }
+}
+
+/// `facts` with the window's maximized state as the platform tells it, where egui's is stale: on macOS `ViewportInfo`
+/// reports `maximized` only in a window's first frame (egui#3494), so a window maximized after start-up reports itself
+/// as a normal window, and the maximized rectangle would be recorded as the normal one — unmaximizing after a relaunch
+/// would give back a screen-sized window, and a window moved before the maximize would come back where it was before
+/// the move (filmcraft#2156). Elsewhere, and where the platform cannot say (no window of that title), the reported
+/// state stands. Only the root window is asked about: its placement is the app's `main` entry, and the platform reads
+/// a window by its title, which the root's frames report.
+fn platform_facts(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) -> viewports::Facts {
+    let mut facts = *facts;
+    if viewport != ViewportId::ROOT {
+        return facts;
+    }
+    let system = shared(ctx, |shared| shared.system.clone());
+    let title = ctx.input(|input| input.viewport().title.clone());
+    if let (Some(system), Some(title)) = (system, title)
+        && let Some(maximized) = system.window_maximized(&title)
+    {
+        facts.maximized = maximized;
+    }
+    facts
 }
 
 /// The running pass's content rect, when the window gave it room: what a window that reports no rect (Wayland) is

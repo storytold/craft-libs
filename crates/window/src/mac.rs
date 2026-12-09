@@ -259,3 +259,55 @@ pub fn set_opacity(title: &str, opacity: f32) -> bool {
         false
     }
 }
+
+/// Whether the app's window titled `title` is zoomed — AppKit's maximize — read from the running application. `None`
+/// off macOS, off the main thread, and when no window, or more than one, has that title.
+///
+/// egui-winit reports a window's `maximized` state only in its first frame on macOS
+/// ([egui#3494](https://github.com/emilk/egui/issues/3494)), so AppKit is the only current reading of it there.
+#[cfg(all(feature = "appkit", target_os = "macos"))]
+pub fn zoomed(title: &str) -> Option<bool> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+
+    // eframe runs the app on the main thread; anywhere else AppKit is out of reach.
+    let mtm = MainThreadMarker::new()?;
+    let windows = NSApplication::sharedApplication(mtm).windows();
+    zoomed_of(windows.iter().map(|window| (window.title().to_string(), window.isZoomed())), title)
+}
+
+/// Whether the app's window titled `title` is zoomed, read from AppKit. `None` off macOS.
+#[cfg(not(all(feature = "appkit", target_os = "macos")))]
+pub fn zoomed(_: &str) -> Option<bool> {
+    None
+}
+
+/// [`zoomed`] for the windows at hand, each as its title and whether AppKit calls it zoomed: the state of the one
+/// window with that title, and `None` when no window, or more than one, has it.
+#[cfg(any(target_os = "macos", test))]
+pub fn zoomed_of(windows: impl IntoIterator<Item = (String, bool)>, title: &str) -> Option<bool> {
+    let mut matching = windows.into_iter().filter(|(window, _)| window == title);
+    let (_, zoomed) = matching.next()?;
+    matching.next().is_none().then_some(zoomed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn windows(states: &[(&str, bool)]) -> Vec<(String, bool)> {
+        states.iter().map(|(title, zoomed)| ((*title).to_owned(), *zoomed)).collect()
+    }
+
+    /// The zoomed state is the one window's: a title no window has, or two windows sharing one title, tell none, and a
+    /// window's own zoomed state is passed on as it is.
+    #[test]
+    fn the_zoomed_state_is_read_from_the_one_window_with_that_title() {
+        let desk = windows(&[("FilmCraft", true), ("Inspector", false)]);
+        assert_eq!(zoomed_of(desk.clone(), "FilmCraft"), Some(true));
+        assert_eq!(zoomed_of(desk.clone(), "Inspector"), Some(false));
+        assert_eq!(zoomed_of(desk, "Untitled"), None, "no window has that title");
+        assert_eq!(zoomed_of(windows(&[("Document", false), ("Document", true)]), "Document"), None, "two windows share the title");
+        assert_eq!(zoomed_of(Vec::new(), "FilmCraft"), None, "the app has no window");
+    }
+}

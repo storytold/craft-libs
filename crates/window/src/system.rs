@@ -57,7 +57,8 @@ fn physical_buttons(physical: [bool; 5], swapped: bool) -> HeldButtons {
     held
 }
 
-/// OS services the multi-window driver reads. Every method runs in the UI's `set_input`, outside every egui lock.
+/// OS services the multi-window driver reads. Every method runs on the UI thread: in its `set_input` or, for
+/// [`window_maximized`](Self::window_maximized), at the end of the root window's pass; all outside every egui lock.
 pub trait WindowSystem: Send + Sync {
     /// The system pointer in desktop points, or `None` where the platform does not tell (Wayland, the web).
     fn desktop_pointer(&self) -> Option<[f32; 2]>;
@@ -78,6 +79,14 @@ pub trait WindowSystem: Send + Sync {
 
     /// The connected monitors.
     fn monitors(&self) -> Vec<Monitor>;
+
+    /// Whether the app's window titled `title` is maximized (zoomed), where the platform knows it better than the window
+    /// facts egui-winit reports: on macOS `maximized` is only current in a window's first frame. `None` where the
+    /// platform tells nothing of the sort, and where no window, or more than one, has that title.
+    fn window_maximized(&self, title: &str) -> Option<bool> {
+        let _ = title;
+        None
+    }
 }
 
 /// A platform with none of the services: the pointer is unknown, cannot be moved, and no monitors are listed.
@@ -205,6 +214,11 @@ impl WindowSystem for SystemWindows {
     fn monitors(&self) -> Vec<Monitor> {
         Vec::new()
     }
+
+    /// AppKit's `isZoomed` for the window titled `title`, on the main thread ([`crate::mac::zoomed`]).
+    fn window_maximized(&self, title: &str) -> Option<bool> {
+        crate::mac::zoomed(title)
+    }
 }
 
 /// How long [`ListingWindows`] uses one listing of the monitors. Placement asks for the monitors several times a frame;
@@ -317,6 +331,10 @@ impl WindowSystem for ListingWindows {
         let at = listed.last.as_ref().map_or(now, |(at, _)| now.max(*at));
         listed.last = Some((at, monitors.clone()));
         monitors
+    }
+
+    fn window_maximized(&self, title: &str) -> Option<bool> {
+        SystemWindows.window_maximized(title)
     }
 }
 
@@ -457,6 +475,8 @@ struct FakeState {
     command: Option<bool>,
     monitors: Vec<Monitor>,
     warps: Vec<[f32; 2]>,
+    /// The window the test system calls maximized: its title, and whether it is.
+    maximized: Option<(String, bool)>,
 }
 
 impl FakeSystem {
@@ -488,6 +508,12 @@ impl FakeSystem {
     /// Sets the monitors.
     pub fn set_monitors(&self, monitors: Vec<Monitor>) {
         self.with(|state| state.monitors = monitors);
+    }
+
+    /// Sets the window the test system calls maximized (zoomed): the one titled `title`, and whether it is. A title no
+    /// window has reports nothing, as the platform does where it cannot tell.
+    pub fn set_window_maximized(&self, title: &str, maximized: bool) {
+        self.with(|state| state.maximized = Some((title.to_owned(), maximized)));
     }
 
     /// The targets of every warp so far.
@@ -530,6 +556,10 @@ impl WindowSystem for FakeSystem {
 
     fn monitors(&self) -> Vec<Monitor> {
         self.with(|state| state.monitors.clone())
+    }
+
+    fn window_maximized(&self, title: &str) -> Option<bool> {
+        self.with(|state| state.maximized.as_ref().filter(|(maximized, _)| maximized == title).map(|(_, maximized)| *maximized))
     }
 }
 

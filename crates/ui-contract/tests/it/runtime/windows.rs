@@ -8,7 +8,7 @@
 //! zoom and starts and without a position, the root frame decided again, a held close, `act`, a hosted window's
 //! Control-click and window-input policy, and the shown windows under a desktop point.
 
-use craft_behavior::placement::Placement;
+use craft_behavior::placement::{Defaults, Placement};
 use craft_behavior::{Cursor, CursorIcon, PointerButton, Sense};
 use craft_host::target::{Backend, Caps, Os, ShellInfo, WindowChrome, WindowInfo, WindowKind};
 use craft_keymap::{Key, Mods};
@@ -197,6 +197,84 @@ fn a_minimized_window_keeps_its_last_shown_placement() {
     windows.root_info(shown(Pos2::new(200.0, 100.0), Vec2::new(1000.0, 720.0)));
     frames(2);
     assert_eq!(saved(), Some(([1000.0, 720.0], [200.0, 100.0])), "shown again, the window records its placement");
+}
+
+/// The title the root window reports, which finds its OS window when AppKit is asked about it.
+const TITLE: &str = "craft-ui-contract placement trial";
+
+/// A root window's facts as macOS reports them: `inner_rect` and `outer_rect` follow the window, while `maximized` is
+/// whatever its first frame said (egui-winit asks `is_maximized` only then, egui#3494).
+fn mac_root_info(at: Rect, maximized: Option<bool>) -> ViewportInfo {
+    ViewportInfo {
+        title: Some(TITLE.to_owned()),
+        inner_rect: Some(at),
+        outer_rect: Some(at),
+        native_pixels_per_point: Some(1.0),
+        maximized,
+        ..ViewportInfo::default()
+    }
+}
+
+/// On macOS egui-winit reports a window's `maximized` state only in its first frame (egui#3494), so a window zoomed
+/// after start-up reported itself as a normal window: the maximized rectangle was recorded as the normal one, and
+/// unmaximizing after a relaunch would give back a screen-sized window. AppKit is asked each frame instead.
+#[trial]
+fn a_root_window_maximized_after_start_up_is_recorded_as_maximized() {
+    let system = Arc::new(FakeSystem::new());
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()).placement(store.clone()));
+    let frames = |count: usize| (0..count).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
+    let placed = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    windows.root_info(mac_root_info(placed, Some(false)));
+    frames(2);
+    assert_eq!(main_entry(&store).and_then(|recorded| recorded.position_px), Some([120, 80]), "the window opens where it was saved");
+    // The user zooms the window; AppKit says so, while every frame still reports the state of the first one.
+    system.set_window_maximized(TITLE, true);
+    windows.root_info(mac_root_info(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1040.0)), Some(false)));
+    frames(2);
+    let recorded = main_entry(&store).expect("the recorded placement");
+    assert_eq!(
+        (recorded.normal.size, recorded.normal.pos, recorded.maximized),
+        ([900.0, 700.0], [120.0, 80.0], true),
+        "a maximized window keeps its normal rectangle and is recorded as maximized"
+    );
+}
+
+/// filmcraft#2156: a window moved to another place and then zoomed keeps the place it was moved to, so unmaximizing
+/// after a relaunch gives back that window and not the one before the move. The maximized frames report the maximized
+/// rectangle while macOS keeps saying the window is not maximized, so only AppKit's reading keeps the moved one.
+#[trial]
+fn a_window_moved_and_then_maximized_keeps_the_place_it_was_moved_to() {
+    let system = Arc::new(FakeSystem::new());
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()).placement(store.clone()));
+    let frames = |count: usize| (0..count).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
+    let at = |pos: [f32; 2], size: [f32; 2]| Rect::from_min_size(Pos2::from(pos), Vec2::from(size));
+    windows.root_info(mac_root_info(at([100.0, 80.0], [900.0, 700.0]), Some(false)));
+    frames(2);
+    // The user moves and resizes the window, and the frames while the drag runs record where it went.
+    system.set_window_maximized(TITLE, false);
+    windows.root_info(mac_root_info(at([300.0, 200.0], [1000.0, 720.0]), Some(false)));
+    frames(2);
+    assert_eq!(main_entry(&store).and_then(|recorded| recorded.position_px), Some([300, 200]), "the move is recorded");
+    // Then the user zooms it: the maximized rectangle is reported, AppKit alone knows why.
+    system.set_window_maximized(TITLE, true);
+    windows.root_info(mac_root_info(at([0.0, 0.0], [1920.0, 1040.0]), Some(false)));
+    frames(2);
+    let recorded = main_entry(&store).expect("the recorded placement");
+    assert_eq!(
+        (recorded.normal.size, recorded.position_px, recorded.maximized),
+        ([1000.0, 720.0], Some([300, 200]), true),
+        "the moved rectangle is kept"
+    );
+    // The next start opens it maximized on the monitor it was moved to, and unmaximizing gives the moved window back.
+    let monitor = craft_behavior::Monitor::new(craft_behavior::MonitorKey::new("A", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let reopened = craft_behavior::placement::place(Some(&recorded), &[monitor], None, &Defaults::new([800.0, 600.0], [300.0, 200.0]));
+    assert_eq!(
+        (reopened.normal.size, reopened.normal.pos, reopened.maximized),
+        ([1000.0, 720.0], [300.0, 200.0], true),
+        "it reopens maximized, with the moved window behind it"
+    );
 }
 
 /// The `main` entry of `store`.
