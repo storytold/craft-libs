@@ -347,7 +347,7 @@ fn a_visible_lazy_cell_can_make_a_grid_stack_during_the_width_probe() {
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
             Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("minimum_width_grid").show(ui, |ui, _| {
                 Grid::new(COLUMNS).show(ui, |ui, _| {
-                    Text::new(paragraph.as_str()).show(ui);
+                    Text::new(paragraph.clone()).show(ui);
                     let block = Block::new(Vec2::new(VIEW.x * 0.62, LINE.y)).show(ui);
                     if !ui.is_sizing_pass() {
                         second.set(block.rect);
