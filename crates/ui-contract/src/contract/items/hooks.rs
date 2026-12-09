@@ -868,12 +868,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             Env::restore(&ctx, installed);
         }
         self.header.paint_grips(ui, cx, env, rtl);
-        let (extent, _) = self.scroll_extent(rect.height());
         let frame = RowsFrame {
             rect,
             content: self.content,
             offset: ScrollPos { x: self.offset_x, y: self.offset },
-            range: (self.min_offset(rect.height()), extent),
+            range: (self.min_offset(rect.height()), self.max_offset(rect.height())),
             bar: self.shows_bar(rect),
             rtl,
             surface: own,
@@ -1102,7 +1101,7 @@ struct RowsFrame {
     content: Vec2,
     /// The scroll offset the rows end the pass at.
     offset: ScrollPos,
-    /// The start of the rows' scroll range along y and its extent, the view's height included (`scroll_extent`).
+    /// The least and the most the rows' offset along y can be (`min_offset`, `max_offset`).
     range: (f64, f64),
     /// The scroll bar shows (`ItemsHooks::shows_bar`).
     bar: bool,
@@ -1123,11 +1122,14 @@ impl RowsFrame {
 /// The scroll fades of a collection whose rows scroll, its scroll bar while the rows run past their rect, and the
 /// middle-button latch's mark.
 fn paint_scroll_bar(ui: &Ui, env: &Env, core: &mut CxCore<'_>, frame: &RowsFrame) {
-    let RowsFrame { rect, content, offset, range: (least, extent), rtl, .. } = *frame;
+    let RowsFrame { rect, content, offset, range: (least, most), rtl, .. } = *frame;
     let look = scroll_bar_look(&env.tokens, env.get::<crate::style::ScrollBarRest>());
     // The rows blend into the surface they sit on.
     let background = surface_style(&env.tokens, SurfaceKind::under(frame.surface, env.surface)).fill;
-    let hidden = HiddenContent::new(Vec2::new(content.x, extent as f32), rect.size(), Vec2::new(offset.x as f32, (offset.y - least) as f32), rtl);
+    let mut hidden = HiddenContent::new(Vec2::new(content.x, 0.0), Vec2::new(rect.width(), 0.0), Vec2::new(offset.x as f32, 0.0), rtl);
+    // Each side from the end of the range it leaves, before it narrows: at that end it is exactly nothing, where the
+    // rounded extent and offset could leave a sliver that marks the edge.
+    (hidden.top, hidden.bottom) = ((offset.y - least).max(0.0) as f32, (most - offset.y).max(0.0) as f32);
     let marks = match env.get::<crate::style::ScrollFades>() {
         crate::style::ScrollFades::Slight => {
             let line = StyleCx::of_env(ui.ctx(), env).color(env.tokens.color.line.divider).egui();
@@ -1138,7 +1140,7 @@ fn paint_scroll_bar(ui: &Ui, env: &Env, core: &mut CxCore<'_>, frame: &RowsFrame
     ui.painter().extend(marks);
     if frame.bar {
         let track = bar_track(rect, look.thickness, rtl);
-        let span = ScrollSpan::new(least..least + extent, offset.y..offset.y + f64::from(rect.height()));
+        let span = ScrollSpan::new(least..most + f64::from(rect.height()), offset.y..offset.y + f64::from(rect.height()));
         let state = core.scroll_bar_state(SCROLL);
         ui.painter().extend(ScrollBar::shapes(&look, track, Axis::Y, rtl, &span, &state));
     }
