@@ -57,7 +57,8 @@ impl<P, S: PanelSpecs<P>> SpecSource<P> for Tracked<S> {
 ///    itself: the dock shows no tab strip and no panel body for that group, and calls neither `group_header` nor `body`
 ///    for it. A flyout measures its group before it shows it, so a host view runs at `GroupAt::Measure` too.
 /// 2. Otherwise `group_header` once, inside the group's header before its tab strip, then `body` for the panels whose
-///    bodies are shown, and `footer` under the body of a shown panel whose spec has `PanelSpec::footer`.
+///    bodies are shown, `strip` above the body of a shown panel whose spec has `PanelSpec::strip`, and `footer` under the
+///    body of a shown panel whose spec has `PanelSpec::footer`.
 ///
 /// Each of these runs every pass the group runs. Where every shown panel of a column has a version
 /// ([`content`](Self::content)), the column runs only when one of them, the arrangement, the specs or its place
@@ -70,7 +71,8 @@ impl<P, S: PanelSpecs<P>> SpecSource<P> for Tracked<S> {
 pub trait DockPanels<P> {
     /// Shows `panel`'s body in `ui`: the group's body, inset from its edges by the panel padding. The group is the
     /// body's panel and its tab the body's title, so the body shows no framework `Panel` or padding of its own; content
-    /// taller than the group scrolls in the body's own scrolling container. A document panel's body
+    /// taller than the group scrolls in the body's own scrolling container, or, for a panel whose spec has
+    /// `PanelSpec::strip`, in the group's body, which scrolls itself. A document panel's body
     /// (`PanelSpec::window_kind` `Document`) gets the group's body edge to edge. The body lays out with the group's
     /// spacing, or with the style of the `Ui` the dock was shown in where the panel's body is the app's own egui code
     /// (`PanelSpec::host_body`).
@@ -85,8 +87,14 @@ pub trait DockPanels<P> {
     /// spec has `PanelSpec::footer` (the default shows nothing).
     fn footer(&mut self, _panel: &P, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
 
+    /// Shows `panel`'s strip in `ui`: a band pinned above the body, across the group under its tabs, on the panel's
+    /// surface, that stays in view while the body scrolls (a strip of jump tabs over the body's sections). `cx` is the
+    /// group's context, whose scroll is the body's: a `JumpTabs` strip reads it. The dock calls it only for a panel whose
+    /// spec has `PanelSpec::strip` (the default shows nothing).
+    fn strip(&mut self, _panel: &P, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
+
     /// The version of the app data the host shows for `panel` that the framework does not track (a document's
-    /// revision, a job's progress): everything its `body` and `footer` show, and the `group_header`, `group_view` and
+    /// revision, a job's progress): everything its `body`, `strip` and `footer` show, and the `group_header`, `group_view` and
     /// `rail_footer` of a group or rail whose shown panel it is.
     ///
     /// The dock shows each column, and its docked tree, as a memoized view keyed by the versions of the panels shown

@@ -1,15 +1,17 @@
 //! A group the host takes with `group_view` lays out in the group's rect, not in the room the dock area has left; a
 //! tool rail the host takes has the dock's grip strip on top.
 
-use craft_behavior::Axis;
+use craft_behavior::{Axis, IconId};
 use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
 use craft_host::target::{Caps, Os, ShellInfo};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, BodyCx, DropMark, PlainData, Scroll, Show as _, ShowContainer as _, Tracked};
+use craft_ui::contract::{Bind, BodyCx, DropMark, PlainData, Props as _, Scroll, Show as _, ShowContainer as _, Tracked};
 use craft_ui::display::Text;
 use craft_ui::docking::{DockConfig, DockGrid, DockPanels, DockSizes, DragUnit, GroupAt, GroupDrag, PanelSpec, PanelSpecs, SourceKind};
 use craft_ui::layout_components::Stack;
 use craft_ui::patterns::dock::DockArea;
+use craft_ui::primitives::IconSpec;
+use craft_ui::sections::{JumpSection, JumpTabs};
 use craft_ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::EditCommands;
@@ -415,4 +417,66 @@ fn a_panels_footer_stays_in_view_under_a_scrolling_body() {
     fixture.frame(vec![pointer::wheel(-120.0)]).settle();
     assert!(row(&fixture).top() < before.top(), "the body scrolls: {before:?}, then {:?}", row(&fixture));
     assert_eq!(fixture.by_label("Apply all").map(|action| action.rect), Some(footer), "the footer stays where it was");
+}
+
+/// A panel with a strip of jump tabs pinned above a body of three sections, each taller than its group.
+#[derive(PlainData)]
+struct Paged;
+
+impl PanelSpecs<usize> for Paged {
+    fn spec(&self, _: &usize) -> PanelSpec {
+        PanelSpec::new("Settings").strip()
+    }
+}
+
+/// The sections the strip names, and the section its tab click asked for in this pass, which the body reveals.
+struct PagedPanels {
+    sections: Vec<JumpSection<u8>>,
+    jumped: Option<u8>,
+}
+
+impl DockPanels<usize> for PagedPanels {
+    fn strip(&mut self, _: &usize, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        self.jumped = JumpTabs::new(&self.sections).label("Sections").show(ui, cx).jumped;
+    }
+
+    fn body(&mut self, _: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        for section in &self.sections {
+            let _ = JumpTabs::section(ui, &section.key, self.jumped.as_ref(), None, |ui| {
+                for row in 0..20 {
+                    Text::new(format!("{} {row}", section.title.as_str())).show(ui);
+                }
+            });
+        }
+    }
+}
+
+/// A panel's strip is pinned above its body, which its group scrolls: a jump tab in the strip brings its section into
+/// the body under the strip, and the strip stays where it was.
+#[trial]
+fn a_panels_strip_stays_put_while_its_jump_tab_scrolls_the_body() {
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![1], 0)), Vec::new())));
+    let specs = Tracked::new(Paged);
+    let sections = [(0, "First"), (1, "Second"), (2, "Third")]
+        .into_iter()
+        .map(|(key, title)| JumpSection { key, title: title.into(), icon: IconSpec::svg(IconId::new("settings")) })
+        .collect();
+    let mut panels = PagedPanels { sections, jumped: None };
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default()).show(ui);
+    });
+    let room = Vec2::new(400.0, 300.0);
+    fixture.room(room).settle();
+    let tab = fixture.by_label("Third").expect("the strip shows a tab for each section").rect;
+    let first = fixture.by_label("First 0").expect("the body shows its first row").rect;
+    assert!(tab.bottom() <= first.top(), "the strip lies above the body: strip {tab:?}, first row {first:?}");
+    let third = |fixture: &Fixture| fixture.by_label("Third 0").map(|row| row.rect);
+    let before = third(&fixture);
+    assert!(before.is_none_or(|row| row.top() >= room.y), "the third section starts below the group: {before:?}");
+
+    let target = fixture.by_label("Third").expect("the third section's tab");
+    fixture.click(&target).settle();
+    let row = third(&fixture).expect("the jump shows the third section");
+    assert!(row.top() >= tab.bottom() && row.bottom() <= room.y, "the third section shows under the strip: {row:?}, strip {tab:?}");
+    assert_eq!(fixture.by_label("Third").map(|tab| tab.rect), Some(tab), "the strip stays where it was");
 }

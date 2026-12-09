@@ -10,10 +10,11 @@ use crate::buttons::IconButton;
 use crate::contract::overlay::Anchor;
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, ContextMenuRequest, Cx, FooterRegion, HeaderEdge, HeaderParts,
-    HeaderRegion, ListDrag, MeasureCx, MemoProps, MemoView, Name, Outbox, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _,
-    PopupKind, Props as _, Role, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _,
+    HeaderRegion, ListDrag, MeasureCx, MemoProps, MemoView, Name, Outbox, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _,
+    PopupKind, Props as _, Role, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::display::{Shade, Text};
+use crate::layout_components::Stack;
 use crate::menu::{GroupItem, Menu, PanelMenu, PanelRow};
 use crate::primitives::{IconSpec, PaintShape};
 use crate::runtime::commands::{self, CommandSet as _, CommandState, Commands as _};
@@ -433,6 +434,8 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     extra: Option<HeaderHook<'a>>,
     /// The shown panel's footer, pinned under the body: [`footer`](DockGroup::footer).
     footer: Option<HeaderHookFn<'a>>,
+    /// The shown panel's strip, pinned above the scrolling body: [`strip`](DockGroup::strip).
+    strip: Option<HeaderHookFn<'a>>,
     /// The size of the group this pass, where its drag starts.
     size: Vec2,
     reported: Reported,
@@ -471,6 +474,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             command_states: Vec::new(),
             extra: None,
             footer: None,
+            strip: None,
             size: Vec2::ZERO,
             reported: Reported::default(),
         }
@@ -493,6 +497,16 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
     pub fn footer(mut self, content: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
         self.props = self.props.footer(FooterRegion::new());
         self.footer = Some(Box::new(content));
+        self
+    }
+
+    /// The shown panel's strip: the closure fills a band across the group under its tabs, on the panel's surface and
+    /// outside the scroll view, so it stays put while the body scrolls. The group's body then scrolls vertically, and
+    /// the closure's context is the group's, whose scroll a `JumpTabs` strip reads. A minimized group shows none.
+    #[must_use]
+    pub fn strip(mut self, content: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        self.props = self.props.scroll(Scroll::vertical());
+        self.strip = Some(Box::new(content));
         self
     }
 
@@ -887,6 +901,13 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         }
         if let Some(caption) = self.panels.as_slice().iter().find(|panel| panel.key == self.active).and_then(|panel| panel.caption.clone()) {
             Text::new(caption).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+        }
+        // The strip is the panel's: on its surface, inset as the body is, under the tabs' band.
+        if !self.minimized
+            && let Some(strip) = self.strip.as_mut()
+        {
+            let pad = if self.host_body { Pad::None } else { Pad::Regular };
+            let _ = Stack::new().fill_width().surface(SurfaceKind::Panel).pad(pad).show(ui, |ui, _| strip(ui, &mut *cx));
         }
     }
 }

@@ -568,6 +568,7 @@ enum HostPart {
     Footer,
     Header,
     RailFooter,
+    Strip,
     View,
 }
 
@@ -1591,6 +1592,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if spec.footer {
                 group = group.footer(move |ui, body| {
                     scene.hosted(&members[at], HostPart::Footer, ui, |ui| panels.borrow_mut().footer(&members[at], ui, body))
+                });
+            }
+            if spec.strip && !minimized {
+                group = group.strip(move |ui, body| {
+                    scene.hosted(&members[at], HostPart::Strip, ui, |ui| panels.borrow_mut().strip(&members[at], ui, body))
                 });
             }
             if scene.config.tab_close_buttons {

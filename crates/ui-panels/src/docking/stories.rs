@@ -11,9 +11,12 @@ use super::{
 use crate::buttons::Button;
 use crate::contract::SizeLimits;
 use crate::contract::{Bind, MemoKey, Props as _, Show as _, ShowContainer as _, Tracked, Validity};
+use crate::display::Text;
 use crate::menu::{Menu, PanelRow};
+use crate::primitives::IconSpec;
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{Env, Message};
+use crate::sections::{JumpSection, JumpTabs, Section};
 use crate::tabs::PanelTabLook;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, stage, story};
 use craft_behavior::dock::{Layout, Node, SplitSize};
@@ -190,6 +193,33 @@ fn a_group_with_a_footer(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             Button::new("Apply All").show(ui);
         })
         .show(ui, |_, _| ())
+        .output
+        .into()
+}
+
+/// A group whose panel has jump tabs pinned in a strip above its sections, which the group scrolls under the strip.
+#[story(DockGroup<'static, usize>, covers = [Default])]
+fn a_group_with_a_strip(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let panels = titles(&[PROPERTIES]);
+    let sections: Vec<JumpSection<u8>> = [(0, "Layout", "settings"), (1, "Fill", "open"), (2, "Stroke", "undo")]
+        .into_iter()
+        .map(|(key, title, icon)| JumpSection { key, title: title.into(), icon: IconSpec::svg(IconId::new(icon)) })
+        .collect();
+    let jumped = std::cell::Cell::new(None);
+    DockGroup::new(PROPERTIES, Titles::from_content(panels.clone()), panels[0].key)
+        .strip(|ui, cx| jumped.set(JumpTabs::new(&sections).label("Sections").show(ui, cx).jumped))
+        .show(ui, |ui, _| {
+            let jump = jumped.get();
+            for section in &sections {
+                let _ = JumpTabs::section(ui, &section.key, jump.as_ref(), None, |ui| {
+                    Section::new(section.title.clone()).id_salt(section.key).show(ui, |ui, _| {
+                        for row in 0..8 {
+                            Text::new(format!("{} {row}", section.title.as_str())).show(ui);
+                        }
+                    });
+                });
+            }
+        })
         .output
         .into()
 }
