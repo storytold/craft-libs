@@ -85,13 +85,8 @@ pub use filter_gallery::{
     FilterGalleryWorkspace, FilterTree, FilterTreeLayout, GalleryFilter, LayerId, SessionField,
 };
 pub use histogram::{
-<<<<<<< HEAD
-    BinCount, ChannelColor, Histogram, HistogramData, HistogramInks, HistogramLook, HistogramOutput, HistogramScale, LevelRange, PlotFrame,
-    PlotHeight, QuarterGuides, StaleMark,
-=======
     BinCount, ChannelColor, Histogram, HistogramAxis, HistogramData, HistogramInks, HistogramLook, HistogramOutput, HistogramScale, LevelRange,
-    PlotFrame, PlotHeight, StaleMark,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    PlotFrame, PlotHeight, QuarterGuides, StaleMark,
 };
 pub use layer_style::{
     BlendIfBar, BlendIfWords, ContourField, ContourFieldOutput, ContourWords, HostedLayerStyle, LayerStyleAsk, LayerStyleDialog, LayerStyleOutput,

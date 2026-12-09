@@ -23,13 +23,8 @@ use super::body::thumb_click_replaces_select;
 use super::context::{PanelContext, ThumbHost};
 use super::drag::LayersDrag;
 use super::{LayerRowLook, LayersPanelWords};
-<<<<<<< HEAD
-use crate::ui::thumbs::LayerThumb;
-use crate::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree, LayerView, MaskInfo, SubRowGroup, ThumbBadge, sub_row_of};
-=======
 use crate::ui::thumbs::{LayerThumb, ThumbContents};
-use crate::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree, LayerView, MaskInfo, SubRowGroup, ThumbBadge};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use crate::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree, LayerView, MaskInfo, SubRowGroup, ThumbBadge, sub_row_of};
 
 /// The eye column.
 pub(super) const EYE: ColumnKey = ColumnKey::new("eye");
@@ -265,7 +260,6 @@ fn paint_thumb_badge(painter: &ContentPainterCx<'_>, rect: Rect, mark: ThumbBadg
     }
 }
 
-<<<<<<< HEAD
 const DISCLOSURE_OPEN: DisclosureGlyph = DisclosureGlyph::new(1.0);
 const DISCLOSURE_CLOSED: DisclosureGlyph = DisclosureGlyph::new(0.0);
 
@@ -294,7 +288,9 @@ fn sub_row_thumb(size: ThumbSize) -> Option<ThumbSize> {
         ThumbSize::None => None,
         ThumbSize::Large => Some(ThumbSize::Medium),
         _ => Some(ThumbSize::Small),
-=======
+    }
+}
+
 /// A video layer's badge in the badge box `area`: an upright strip of film in `ink`, a frame window in its middle and
 /// a column of sprocket holes down each side, punched in the badge's well colour.
 /// Provenance: our own drawing, made here from filled rects; it traces no icon set or other product's artwork.
@@ -323,7 +319,6 @@ fn paint_frame_badge(painter: &ContentPainterCx<'_>, rect: Rect) {
     let glyph = Rect::from_center_size(area.center(), vec2(side, side));
     if let Some(icon) = kind_icon(LayerKind::Frame) {
         painter.icon(glyph, &IconSpec::svg(icon).ink(SurfaceKind::Well.ink()));
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 }
 
@@ -471,21 +466,19 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     row = fitted(row, fit, contents);
     if tiled && !glyph_only {
         let host = cx.thumbs;
-<<<<<<< HEAD
         let frame = info.kind == LayerKind::Frame;
         let first = if frame { LayerPart::FrameShape } else { LayerPart::Pixels };
         // The disclosure badge of a thumbnail that opens a sub-row group: `Some(open)` on a thumbnail the host names.
         let stack_badge =
             |part: LayerPart| info.stack_thumbs.iter().find(|(shown, _)| *shown == part).map(|(_, group)| cx.tree.sub_rows_open(id, *group));
         let (layer, kind, badge, stack) = (id.clone(), info.kind, info.thumb_badge, stack_badge(first));
-=======
-        let (layer, kind, badge) = (id.clone(), info.kind, info.thumb_badge);
-        let frame = kind == LayerKind::Frame;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         row = row.thumb(size, move |painter, rect| {
             let painted = paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &layer_picture());
             if frame {
                 paint_frame_cell(painter, rect, painted);
+                if let Some(open) = stack {
+                    paint_stack_badge(painter, rect, open);
+                }
                 return;
             }
             if !painted {
@@ -498,20 +491,11 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
                 paint_stack_badge(painter, rect, open);
             }
         });
-<<<<<<< HEAD
         let first_name = if frame { &words.frame_thumb } else { &words.content_thumb };
         row = row.thumb_name(ThumbTarget::First, first_name.clone(), None).thumb_button(ThumbTarget::First, stack);
         row = with_load_cursor(row, cx.held, ThumbTarget::First, first, &info);
         if frame {
             let (layer, stack) = (id.clone(), stack_badge(LayerPart::FrameContent));
-            row = row.extra_thumb(move |painter, rect| {
-                if !paint_picture(host, &LayerThumb::frame_content(layer, contents), painter, rect, &PicturePaint::default()) {
-                    paint_kind_tile(painter, rect, LayerKind::Frame, kind_icon(LayerKind::Frame));
-=======
-        let first = if frame { LayerPart::FrameShape } else { LayerPart::Pixels };
-        row = with_load_cursor(row, cx.held, ThumbTarget::First, first, &info);
-        if frame {
-            let layer = id.clone();
             let aspect = fit.and_then(|_| cx.tree.thumb_aspect(&LayerThumb::frame_content(id.clone(), contents)));
             row = with_extra(row, aspect, move |painter, rect| {
                 if !paint_picture(host, &LayerThumb::frame_content(layer, contents), painter, rect, &layer_picture()) {
@@ -519,7 +503,6 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
                 }
                 if let Some(mark) = badge {
                     paint_thumb_badge(painter, rect, mark);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
                 }
                 if let Some(open) = stack {
                     paint_stack_badge(painter, rect, open);
@@ -531,13 +514,9 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         let masks_from = info.masks_from();
         for (at, mask) in info.masks.iter().enumerate() {
             let (layer, mask, badges, part) = (id.clone(), *mask, cx.options.show_layer_mask_badges, mask.part);
-<<<<<<< HEAD
             let stack = stack_badge(part);
-            row = row.extra_thumb(move |painter, rect| {
-=======
             let aspect = fit.and_then(|_| cx.tree.thumb_aspect(&LayerThumb::of_part(id.clone(), part, contents)));
             row = with_extra(row, aspect, move |painter, rect| {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
                 paint_picture(host, &LayerThumb::of_part(layer, part, contents), painter, rect, &PicturePaint::default().checker(false));
                 paint_mask_marks(painter, rect, &mask, badges);
                 if let Some(open) = stack {

@@ -243,48 +243,43 @@ struct PercentField {
 fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, tooltip: TooltipSpec) -> PercentField {
     let mut out = PercentField { edits: EditEvents::new(), id: Id::NULL, left_by_tab: false };
     Field::new(caption.clone()).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
-<<<<<<< HEAD
-        edit = percent_input(ui, caption, value, enabled, reason);
-=======
-        let field = NumberField::new(caption.clone(), Bind::given(Some(value)))
-            .range(0.0..=100.0)
-            .unit_kind(UnitKind::Percent)
+        let field = percent_base(caption, value, enabled, tooltip.clone())
             .commit_decimals(0)
             .commit_typed(true)
             .pointer_caret_on_focus(true)
-            .popup_slider(0.0..=100.0)
-            .scrub_by_label()
-            .enabled(enabled)
-            .tooltip(tooltip.clone())
+            .popup_slider(PERCENT)
             .show(ui);
         out = PercentField {
             id: field.response.id,
             left_by_tab: field.edit.left_by_tab.is_some(),
-            edits: field.edit.events.map(|typed| typed.unwrap_or(value)),
+            edits: percent_events(field.edit.events, value),
         };
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     });
     out
-}
-
-/// The 0 to 100 % number field with its tooltip and pop-up slider; returns its edits.
-pub(crate) fn percent_input(ui: &mut Ui, name: &Label, value: f64, enabled: bool, reason: &Label) -> EditEvents<f64> {
-    percent_events(percent_number(name, value, enabled, Some(reason)).popup_slider(PERCENT).show(ui).edit.events, value)
 }
 
 /// The range of a percent field and of its pop-up slider.
 pub(crate) const PERCENT: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 
-/// The 0 to 100 % field `percent_input` shows, without its pop-up slider: a field a drag on it scrubs, named `name`,
-/// with `reason`, if any, as its disabled tooltip, for a host that places it itself (`BlendPair`).
+/// The 0 to 100 % field `percent_field` shows, without its pop-up slider or its whole-percent commit: a field a drag
+/// on it scrubs, named `name`, with `reason`, if any, as its disabled tooltip, for a host that places it itself
+/// (`BlendPair`).
 pub(crate) fn percent_number(name: &Label, value: f64, enabled: bool, reason: Option<&Label>) -> NumberField<'static> {
     let tip = TooltipSpec::new(name.clone());
-    NumberField::new(name.clone(), Bind::given(Some(value))).range(PERCENT).unit_kind(UnitKind::Percent).scrub_by_label().enabled(enabled).tooltip(
+    percent_base(
+        name,
+        value,
+        enabled,
         match reason {
             Some(reason) => tip.disabled_text(reason.clone()),
             None => tip,
         },
     )
+}
+
+/// The 0 to 100 % field a drag on it scrubs, named `name`, with `tooltip`: what every percent field of the rows shares.
+fn percent_base(name: &Label, value: f64, enabled: bool, tooltip: TooltipSpec) -> NumberField<'static> {
+    NumberField::new(name.clone(), Bind::given(Some(value))).range(PERCENT).unit_kind(UnitKind::Percent).scrub_by_label().enabled(enabled).tooltip(tooltip)
 }
 
 /// The percent field's edits as values: a cleared field keeps `value`.

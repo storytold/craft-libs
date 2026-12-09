@@ -1,23 +1,13 @@
 //! `Histogram`: a plot of bins, one tone channel or overlapping ribbons.
 
-<<<<<<< HEAD
-use super::data::{ChannelColor, HistogramData, HistogramLook, LevelRange, Plot};
+use super::data::{ChannelColor, HistogramAxis, HistogramData, HistogramLook, LevelRange, Plot};
 use super::paint::{
-    HistogramInks, OutsideFill, PlotFrame, level_at, level_x, marker_shapes, outline_shapes, paint_bins, paint_edge, paint_frame, paint_outside,
-    quarter_rules, selection_band, selection_edges, selection_shapes, sum, transfer_shapes,
-};
-use super::words::HistogramWords;
-use craft_behavior::{AccessAction, CancelReason, CursorIcon, Flow, IconId, Intent, Metrics, NavMove, PartKey, PressPhase, PressState, Sense};
-=======
-use super::data::{HistogramAxis, HistogramData, HistogramLook, LevelRange, Plot};
-use super::paint::{
-    HistogramInks, OutsideFill, PlotFrame, level_at, level_x, marker_shapes, outline_shapes, paint_edge, paint_frame, paint_outside, selection_band,
-    selection_edges, selection_shapes, sum, transfer_shapes,
+    HistogramInks, OutsideFill, PlotFrame, level_at, level_x, marker_shapes, outline_shapes, paint_edge, paint_frame, paint_outside, quarter_rules,
+    selection_band, selection_edges, selection_shapes, sum, transfer_shapes,
 };
 use super::words::HistogramWords;
 use craft_behavior::{AccessAction, CancelReason, CursorIcon, Flow, IconId, Intent, Metrics, NavMove, PartKey, PressPhase, Sense};
 pub use craft_theme::PlotHeight;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 use craft_theme::{Stateful, TypeRole};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Numeric, Outcome,
@@ -46,20 +36,6 @@ const GUIDE: PartKey = PartKey::new("guide");
 /// every language.
 const GUIDE_LABELS: [&str; 5] = ["0", "0.25", "0.5", "0.75", "1"];
 
-<<<<<<< HEAD
-/// How tall the plot is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum PlotHeight {
-    /// Four control heights.
-    #[default]
-    Standard,
-    /// Two control heights: the plots of an arrangement of several, such as All Channels.
-    Short,
-    /// The room the parent gives, at least a short plot: Levels and Threshold.
-    Fill,
-}
-
 /// The quarter rules a histogram draws under its bars, as divider rules: the curve graph's quarter grid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum QuarterGuides {
@@ -73,8 +49,6 @@ pub enum QuarterGuides {
     Labelled,
 }
 
-=======
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 /// The mark that says the data is older than the image: a warning icon at the top trailing corner, with its text as
 /// the tooltip and the accessible name.
 #[derive(Clone, Debug, PartialEq)]
@@ -409,17 +383,8 @@ impl Component for Histogram<'_> {
 
     fn style(cx: &StyleCx<'_>, key: HistogramStyleKey) -> HistogramStyle {
         let colors = &cx.tokens.color;
-<<<<<<< HEAD
         let label_row = if key.guides == QuarterGuides::Labelled { cx.control().height } else { 0.0 };
-        let tall = cx.control().height
-            * match key.height {
-                PlotHeight::Standard => STANDARD_CONTROLS,
-                PlotHeight::Short | PlotHeight::Fill => SHORT_CONTROLS,
-            }
-            + label_row;
-=======
-        let tall = cx.control().height * key.height.controls();
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        let tall = cx.control().height * key.height.controls() + label_row;
         let inks = HistogramInks::new(cx);
         let marker = if key.ribbons { sum(&inks.ribbons(), 0b111) } else { super::data::color32(colors.text.normal) };
         let accent = super::data::color32(colors.data.selection);
@@ -461,7 +426,6 @@ impl Component for Histogram<'_> {
         let bins = self.bins();
         let selectable = self.selectable();
         let (geometry, role) = (Geometry::of(cx.style), cx.style.caption.role);
-<<<<<<< HEAD
         self.guide_sizes = if self.guides == QuarterGuides::Labelled {
             GUIDE_LABELS.iter().map(|text| cx.layout(&TextRun::new(*text).role(role)).size()).collect()
         } else {
@@ -474,26 +438,6 @@ impl Component for Histogram<'_> {
         }
         // Everything else stands on the well, above the label row.
         let rect = geometry.well(area);
-        if bins > 0 {
-            if selectable {
-                cx.part(PLOT, rect)
-                    .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
-                    .cursor(CursorIcon::Crosshair)
-                    .value_part()
-                    .pointer_only("the arrow keys move the selection edges");
-            } else {
-                cx.part(PLOT, rect);
-            }
-            // The edges are parts whenever the plot is selectable: with no selection shown they stand over the plot,
-            // and their nodes offer the step that makes one.
-            if selectable {
-                let current = cx.value().copied().flatten();
-                let band = current.and_then(|range| selection_band(rect, bins, range));
-                let [start, end] = band.map_or([rect, rect], |band| selection_edges(band, geometry.marker_width));
-                cx.part(START, start);
-                cx.part(END, end);
-            }
-=======
         if selectable && bins > 0 && self.axis == HistogramAxis::LevelsAcross {
             cx.part(PLOT, rect)
                 .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
@@ -511,7 +455,6 @@ impl Component for Histogram<'_> {
             let [start, end] = band.map_or([rect, rect], |band| selection_edges(band, geometry.marker_width));
             cx.part(START, start);
             cx.part(END, end);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
         let markers = self.markers;
         self.shaped = markers
@@ -548,8 +491,7 @@ impl Component for Histogram<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let bins = self.bins();
         let rect = Geometry::of(cx.style).well(cx.rect);
-        // `parts` declares the plot only over bins; an empty well takes no press.
-        let press = if bins > 0 { cx.part(PLOT).press } else { PressState::IDLE };
+        let press = cx.part(PLOT).press;
         let pointer = match press.phase {
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => Some(pos),
             _ => cx.hover_pos(PLOT),
@@ -700,23 +642,11 @@ impl Component for Histogram<'_> {
             for level in self.marker.into_iter().chain(self.shaped.iter().map(|(level, ..)| *level)) {
                 painter.painter.extend(marker_shapes(rect, bins, level, tick, style.marker, self.axis));
             }
-<<<<<<< HEAD
         }
-        // With no bins the cuts stand on the one slot of an empty plot.
+        // With no bins the cuts stand on the one slot of an empty plot; each spans the plot across its levels.
+        let span = if self.axis == HistogramAxis::LevelsUp { rect.width() } else { rect.height() };
         for &(level, channel) in self.cuts {
-            painter.painter.extend(marker_shapes(rect, bins.max(1), level, (style.marker_width, rect.height()), style.inks.ink(channel)));
-=======
-            if let Some(level) = self.cut {
-                painter.painter.extend(marker_shapes(
-                    rect,
-                    bins,
-                    level,
-                    (style.marker_width, if self.axis == HistogramAxis::LevelsUp { rect.width() } else { rect.height() }),
-                    style.cut,
-                    self.axis,
-                ));
-            }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+            painter.painter.extend(marker_shapes(rect, bins.max(1), level, (style.marker_width, span), style.inks.ink(channel), self.axis));
         }
         if let Some(heights) = self.transfer {
             painter.painter.extend(transfer_shapes(rect, heights, style.marker_width, style.transfer));

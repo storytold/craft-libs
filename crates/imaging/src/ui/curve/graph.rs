@@ -155,7 +155,7 @@ pub struct PlotLook {
     curves: [StyleColor; ChannelColor::ALL.len()],
     /// The curves of the other channels: each colour faded towards the plot.
     others: [StyleColor; ChannelColor::ALL.len()],
-    /// A grading panel's master curve ([`CurvePlot::Bare`], [`ChannelColor::Neutral`]): the luminance ink
+    /// A grading panel's master curve ([`CurvePlot::Bare`], the `data.luma` channel): the luminance ink
     /// (`data.luma`) its scopes draw luma in, and faded as another channel's.
     luma: [StyleColor; 2],
     /// How far in from the border the value area starts.
@@ -199,7 +199,7 @@ impl PlotLook {
     /// The curve of `color` on a plot of `kind`: a grading panel's master curve is in the luminance ink.
     fn curve_on(&self, color: ChannelColor, kind: CurvePlot) -> StyleColor {
         match (kind, color) {
-            (CurvePlot::Bare, ChannelColor::Neutral) => self.luma[0],
+            (CurvePlot::Bare, ChannelColor::Channel(DataChannel::Luma)) => self.luma[0],
             _ => self.curve(color),
         }
     }
@@ -207,8 +207,8 @@ impl PlotLook {
     /// Another channel's curve of `color` on a plot of `kind`, faded towards the plot.
     fn other_on(&self, color: ChannelColor, kind: CurvePlot) -> StyleColor {
         match (kind, color) {
-            (CurvePlot::Bare, ChannelColor::Neutral) => self.luma[1],
-            _ => self.others[slot(color)],
+            (CurvePlot::Bare, ChannelColor::Channel(DataChannel::Luma)) => self.luma[1],
+            _ => self.others[color.index()],
         }
     }
 
@@ -229,17 +229,7 @@ impl PlotLook {
             paint_bins(painter, area, data, HistogramLook::Backdrop, &self.inks, Default::default());
         }
         painter.with_draw(|draw| {
-<<<<<<< HEAD
             quarter_rules(draw, area, true);
-            line(draw, [area.left_bottom(), area.right_top()], self.baseline);
-=======
-            for i in 1..4 {
-                let f = i as f32 / 4.0;
-                let x = area.left() + f * area.width();
-                let y = area.top() + f * area.height();
-                draw.rule(RuleKind::Divider, pos2(x, area.top()), pos2(x, area.bottom()));
-                draw.rule(RuleKind::Divider, pos2(area.left(), y), pos2(area.right(), y));
-            }
             let ends = match domain {
                 CurveDomain::Tone => [area.left_bottom(), area.right_top()],
                 CurveDomain::Free | CurveDomain::Hue => [pos2(area.left(), area.center().y), pos2(area.right(), area.center().y)],
@@ -247,7 +237,6 @@ impl PlotLook {
             if framed {
                 line(draw, ends, self.baseline);
             }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         });
     }
 }
@@ -844,11 +833,7 @@ impl Component for CurveGraph<'_> {
                     &draw,
                     &outputs(&self.overlays[i], self.sampler.as_ref(), self.levels, self.domain),
                     frame.map,
-<<<<<<< HEAD
-                    style.look.others[self.channels[i].color.index()],
-=======
                     style.look.other_on(self.channels[i].color, self.plot),
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
                 );
             }
             if let Some(curve) = curve {
@@ -866,22 +851,15 @@ impl Component for CurveGraph<'_> {
                 }
             }
         }
-<<<<<<< HEAD
-        if self.bars {
-            let stops = [DataColor::new(Color32::from_gray(0)), style.bar_ends[color.index()]];
-            ui.child("under", frame.under, ToneRamp::new(&stops));
-            ui.child("left", frame.left, ToneRamp::new(&stops).vertical());
-=======
         if self.shows_bars() {
             if self.domain == CurveDomain::Hue {
                 let stops = crate::ui::adjust::hue_saturation::hue_stops(37);
                 ui.child("under", frame.under, ToneRamp::new(&stops));
             } else {
-                let stops = [DataColor::new(Color32::from_gray(0)), style.bar_ends[slot(color)]];
+                let stops = [DataColor::new(Color32::from_gray(0)), style.bar_ends[color.index()]];
                 ui.child("under", frame.under, ToneRamp::new(&stops));
                 ui.child("left", frame.left, ToneRamp::new(&stops).vertical());
             }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
     }
 

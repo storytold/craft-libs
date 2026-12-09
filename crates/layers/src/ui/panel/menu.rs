@@ -1,15 +1,10 @@
 //! The panel's commands and keys, its panel-menu rows, the row menu with its Label Color submenu and the eye's
 //! menu.
 
-<<<<<<< HEAD
-use craft_theme::LabelColor;
-use craft_ui::contract::overlay::Anchor;
-use craft_ui::contract::{Bind, CommandSet, Show as _, ShowContainer as _, Trigger};
-=======
 use craft_behavior::{EditEvent, Mixed};
 use craft_theme::{LabelColor, Srgba};
-use craft_ui::contract::{CommandSet, Show as _, ShowContainer as _};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use craft_ui::contract::overlay::Anchor;
+use craft_ui::contract::{Bind, CommandSet, Show as _, ShowContainer as _, Trigger};
 use craft_ui::display::Divider;
 use craft_ui::list::{ListWords, label_color_label};
 use craft_ui::menu::{Menu, MenuItem, MenuRow, PanelRow, menu_rows};
@@ -172,11 +167,7 @@ pub(super) enum MenuAt {
 /// The menu a context request or a click on the empty mask slot opened, kept until the next request.
 #[derive(Clone, Debug)]
 pub(super) enum OpenMenu<Id> {
-<<<<<<< HEAD
     Row { target: MenuTarget<Id>, at: MenuAt },
-    Eye { rows: Vec<Id>, current: Option<LabelColor> },
-=======
-    Row(MenuTarget<Id>),
     /// The eye's menu of `layer`; its colours go to `rows`, which share `current`. The layer's visibility is read
     /// from the tree while the menu shows, so a change while it is open names and records the visibility it has then.
     Eye {
@@ -184,7 +175,6 @@ pub(super) enum OpenMenu<Id> {
         rows: Vec<Id>,
         current: Option<LabelColor>,
     },
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// What the row menus did this pass: the events of a pick, and the rect the shown row menu opened on.
@@ -204,29 +194,24 @@ pub(super) fn shared_label<T: LayerTree>(tree: &T, rows: &[T::Id]) -> Option<Lab
     if labels.all(|label| label == first) { first } else { None }
 }
 
-<<<<<<< HEAD
-/// The label colour rows of the eye column's menu and the row menu's Label Color submenu: None, a rule, then each
-/// of the panel's `colors` on its own tint, the current one checked. Returns the colour a row picked.
-fn eye_rows(ui: &mut Ui, words: &ListWords, colors: &[LabelColor], current: Option<LabelColor>) -> Option<Option<LabelColor>> {
-=======
 /// The label colour rows of the eye column's menu and the row menu's Label Color submenu: No Color with an empty
-/// crossed box, a rule, then each colour with a square of it before its name, the current one checked. The rows keep
-/// the menu's own fill and text. Returns the colour a row picked.
-fn color_rows(ui: &mut Ui, words: &LayersPanelWords, list_words: &ListWords, current: Option<LabelColor>) -> Option<Option<LabelColor>> {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+/// crossed box, a rule, then each of the panel's `colors` with a square of it before its name, the current one
+/// checked. The rows keep the menu's own fill and text. Returns the colour a row picked.
+fn color_rows(
+    ui: &mut Ui,
+    words: &LayersPanelWords,
+    list_words: &ListWords,
+    colors: &[LabelColor],
+    current: Option<LabelColor>,
+) -> Option<Option<LabelColor>> {
     let mut picked = None;
     if MenuItem::new(words.no_color.clone()).icon(IconSpec::no_color_swatch()).check(current.is_none()).show(ui).ran {
         picked = Some(None);
     }
     Divider::horizontal().show(ui);
-<<<<<<< HEAD
     for &color in colors {
-        if MenuItem::new(label_color_label(Some(color), words)).check(current == Some(color)).tint(color.swatch()).show(ui).ran {
-=======
-    for color in LabelColor::ALL {
         let square = IconSpec::swatch(Srgba::from(color.swatch()));
         if MenuItem::new(label_color_label(Some(color), list_words)).icon(square).check(current == Some(color)).show(ui).ran {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             picked = Some(Some(color));
         }
     }
@@ -244,8 +229,15 @@ enum EyePick {
 }
 
 /// The eye's menu: Hide this layer (Show this layer on a hidden row) and Show/Hide all other layers, a rule, then
-/// the label colours.
-fn eye_rows(ui: &mut Ui, words: &LayersPanelWords, list_words: &ListWords, visible: bool, current: Option<LabelColor>) -> Option<EyePick> {
+/// the panel's label `colors`.
+fn eye_rows(
+    ui: &mut Ui,
+    words: &LayersPanelWords,
+    list_words: &ListWords,
+    colors: &[LabelColor],
+    visible: bool,
+    current: Option<LabelColor>,
+) -> Option<EyePick> {
     let mut picked = None;
     let toggle = if visible { &words.hide_this_layer } else { &words.show_this_layer };
     if MenuItem::new(toggle.clone()).show(ui).ran {
@@ -255,7 +247,7 @@ fn eye_rows(ui: &mut Ui, words: &LayersPanelWords, list_words: &ListWords, visib
         picked = Some(EyePick::Others);
     }
     Divider::horizontal().show(ui);
-    color_rows(ui, words, list_words, current).map(EyePick::Color).or(picked)
+    color_rows(ui, words, list_words, colors, current).map(EyePick::Color).or(picked)
 }
 
 /// What a row menu pick ran: the host's command, or a colour of the Label Color submenu.
@@ -275,16 +267,11 @@ fn label_rows<T: LayerTree>(tree: &T, target: &MenuTarget<T::Id>, selected: &[T:
     Some(if target.on_selection { selected.to_vec() } else { vec![layer.clone()] })
 }
 
-<<<<<<< HEAD
 /// Shows the menu the last context request or empty-slot click chose, hanging from `opener` (the list). A right-click
 /// on a row opens it at the pointer; a click on the empty mask slot hangs it under the slot, as a thumbnail's menu
-/// hangs. A layer row's menu ends with the Label Color submenu where the tree asks for it. A slot menu that closes is
-/// forgotten, so it does not open again on the next pass.
-=======
-/// Shows the menu the last context request chose, hanging from `opener` (the list). A right-click
-/// on a row opens it at the pointer; a layer row's menu ends with the Label Color submenu where the tree asks for it,
-/// under the tree's title for it ([`LayerTree::label_color_menu_title`]).
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+/// hangs. A layer row's menu ends with the Label Color submenu where the tree asks for it, under the tree's title for
+/// it ([`LayerTree::label_color_menu_title`]). A slot menu that closes is forgotten, so it does not open again on the
+/// next pass.
 pub(super) fn show_row_menus<T: LayerTree>(
     ui: &mut Ui,
     cx: &PanelContext<'_, T>,
@@ -300,22 +287,13 @@ pub(super) fn show_row_menus<T: LayerTree>(
             let rows = menu(&target);
             let colored = label_rows(cx.tree, &target, &cx.selection.layers);
             let current = colored.as_deref().and_then(|rows| shared_label(cx.tree, rows));
-<<<<<<< HEAD
+            let color_title = cx.tree.label_color_menu_title(&target).unwrap_or_else(|| words.label_color_menu.clone());
             let body = |ui: &mut Ui| {
                 let ran = menu_rows(ui, &rows);
                 let mut color = None;
                 if colored.is_some() {
-                    let _ = Menu::submenu_row(ui, words.label_color_menu.clone(), |ui, _| {
-                        if let Some(picked) = eye_rows(ui, cx.list_words, cx.label_colors, current) {
-=======
-            let color_title = cx.tree.label_color_menu_title(&target).unwrap_or_else(|| words.label_color_menu.clone());
-            let shown = Menu::context(words.row_menu.clone(), opener).show(ui, |ui, _| {
-                let ran = menu_rows(ui, &rows);
-                let mut color = None;
-                if colored.is_some() {
                     let _ = Menu::submenu_row(ui, color_title.clone(), |ui, _| {
-                        if let Some(picked) = color_rows(ui, words, cx.list_words, current) {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+                        if let Some(picked) = color_rows(ui, words, cx.list_words, cx.label_colors, current) {
                             color = Some(picked);
                         }
                     });
@@ -350,21 +328,13 @@ pub(super) fn show_row_menus<T: LayerTree>(
                 None => Vec::new(),
             };
         }
-<<<<<<< HEAD
-        Some(OpenMenu::Eye { rows, current }) => {
-            let picked = Menu::context(words.label_color_menu.clone(), opener)
-                .show(ui, |ui, _| eye_rows(ui, cx.list_words, cx.label_colors, current))
-                .inner
-                .flatten();
-            out.events = picked.map(|color| LayersEvent::LabelColor { rows, color }).into_iter().collect();
-=======
         Some(OpenMenu::Eye { layer, rows, current }) => {
             let visible = cx.tree.info(&layer).visible;
             let picked = Menu::context(words.label_color_menu.clone(), opener)
-                .show(ui, |ui, _| eye_rows(ui, words, cx.list_words, visible, current))
+                .show(ui, |ui, _| eye_rows(ui, words, cx.list_words, cx.label_colors, visible, current))
                 .inner
                 .flatten();
-            match picked {
+            out.events = match picked {
                 Some(EyePick::Visibility) => {
                     let label = if visible { &words.hide_this_layer } else { &words.show_this_layer };
                     let edit = EditEvent::set(Mixed::Same(visible), !visible, Arc::from(label.as_str()), None);
@@ -373,8 +343,7 @@ pub(super) fn show_row_menus<T: LayerTree>(
                 Some(EyePick::Others) => vec![LayersEvent::ShowOnly(LayerRowKey::Layer(layer))],
                 Some(EyePick::Color(color)) => vec![LayersEvent::LabelColor { rows, color }],
                 None => Vec::new(),
-            }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+            };
         }
         None => {}
     }

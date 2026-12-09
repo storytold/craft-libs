@@ -6,17 +6,11 @@
 use craft_behavior::EditEvent;
 use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, SelectionChange};
 use craft_layers::testing;
-<<<<<<< HEAD
 use craft_layers::ui::mock::{FakeLayers, sub_row};
-use craft_layers::ui::panel::{LayerDrop, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove};
-use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree as _, SubRow, SubRows};
-=======
-use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{
     LayerDrop, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove, MenuTarget,
 };
-use craft_layers::ui::tree::{LayerPart, LayerRowKey, LayerTree as _};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree as _, SubRow, SubRows};
 use craft_theme::LabelColor;
 use craft_ui::contract::{Entry, ListDrag, Tracked};
 use craft_ui::testing::layout::in_region;
@@ -252,7 +246,6 @@ fn the_row_menus_label_color_submenu_colours_the_layer() {
     assert_eq!(picked, [(vec![4], Some(LabelColor::Red))]);
 }
 
-<<<<<<< HEAD
 /// The row menu the keyboard opens from a focused mask thumbnail (Shift+F10) gives the focus back to the thumbnail when
 /// Escape closes it, as a menu button takes the focus back, not to the rows' list the menu hangs from. The keyboard
 /// reaches the thumbnail: a click on the row gives the rows' list the focus (a press focuses the list's stop, not a
@@ -279,7 +272,8 @@ fn a_row_menu_opened_from_a_focused_thumbnail_returns_the_focus_to_it() {
     fixture.key(egui::Key::Escape, Modifiers::NONE).idle(3);
     assert!(fixture.by_label("Rename Layer…").is_none(), "Escape closes the menu");
     assert_eq!(fixture.focused_stop(), thumbnail, "the focus returns to the thumbnail");
-=======
+}
+
 /// The sample tree's panel whose tree titles a group's colour submenu Color, with the events it reports.
 fn retitled() -> (Fixture, Seen) {
     let seen: Seen = Rc::default();
@@ -322,7 +316,6 @@ fn the_tree_retitles_the_colour_submenu_of_a_groups_row() {
         })
         .collect();
     assert_eq!(picked, [(vec![1], Some(LabelColor::Red))]);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// A right-click on the empty space below the rows opens the host's menu for no row.

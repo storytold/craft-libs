@@ -5,13 +5,9 @@ use craft_behavior::EditEvent;
 use craft_imaging::ui::ChannelColor;
 use craft_imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveEditor, CurveGraph, CurveRules};
 use craft_theme::{Contrast, Mode};
-<<<<<<< HEAD
-use craft_ui::contract::Bind;
-use craft_ui::style::DataChannel;
-=======
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::env::Direction;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use craft_ui::style::DataChannel;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Room, style, trial};
 use egui::{Pos2, Vec2, pos2, vec2};

@@ -12,11 +12,7 @@ use egui::Ui;
 
 use super::channel::{ChannelRow, ChannelRule, ChannelUnit, TrackRamp};
 use super::screen_pick::ScreenPickButton;
-<<<<<<< HEAD
-use super::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PickedColor, ShownSpace};
-=======
-use super::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PanelSession, PickedColor, SystemPanel};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use super::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PanelSession, PickedColor, ShownSpace, SystemPanel};
 use crate::ui::{AreaMode, ColorPickerDialog, ColorPickerDialogLayout, ColorPickerTab, ColorWarning, PickerLibrary, PickerSwatches};
 use craft_window::color_panel::SystemPanelState;
 

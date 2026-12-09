@@ -110,19 +110,16 @@ craft_ui::words! {
         filter_options: "layersPanel.filterOptions" = "Filter Options";
         row_menu: "layersPanel.rowMenu" = "Layer";
         label_color_menu: "layersPanel.labelColorMenu" = "Label Color";
-<<<<<<< HEAD
         remove_row: "layersPanel.removeRow" = "Remove {row}";
         content_thumb: "layersPanel.contentThumb" = "Select the layer content ({row})";
         frame_thumb: "layersPanel.frameThumb" = "Select the frame shape ({row})";
         mask_thumb: "layersPanel.maskThumb" = "Select the mask (Alt+click: show it in the viewport, Shift+click: switch it on or off) ({row})";
         mask_on: "layersPanel.maskOn" = "Mask on";
         mask_off: "layersPanel.maskOff" = "Mask off";
-=======
         hide_this_layer: "layersPanel.hideThisLayer" = "Hide this layer";
         show_this_layer: "layersPanel.showThisLayer" = "Show this layer";
         show_hide_others: "layersPanel.showHideOthers" = "Show/Hide all other layers";
         no_color: "layersPanel.noColor" = "No Color";
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 }
 
@@ -642,7 +639,6 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                         }
                     }
                 }
-<<<<<<< HEAD
             }
             let mut listed = held(&mut filter, stack);
             if !filter_types.is_empty() {
@@ -656,8 +652,16 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             if blend_rows {
                 let properties = tree.properties();
                 let modes = tree.blend_modes(properties.as_ref().is_some_and(|p| p.group), properties.as_ref().map_or("normal", |p| &p.blend_key));
+                // A lone Background layer's percents explain themselves on hover and stay out of the keyboard path.
+                let background_percent_hover_only = properties.as_ref().is_some_and(|p| !p.editable)
+                    && cx
+                        .selection
+                        .active
+                        .as_ref()
+                        .is_some_and(|active| cx.selection.layers.as_slice() == std::slice::from_ref(active) && tree.info(active).background);
                 let mut edits = Vec::new();
-                let props = BlendProps { properties: properties.as_ref(), modes: &modes, edits: Outbox::new(&mut edits) };
+                let props =
+                    BlendProps { properties: properties.as_ref(), modes: &modes, background_percent_hover_only, edits: Outbox::new(&mut edits) };
                 let _ = MemoView::new("layers-blend-rows", props, show_blend_rows).show(ui);
                 events.borrow_mut().extend(edits.into_iter().map(LayersEvent::Properties));
             }
@@ -667,37 +671,6 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             stack = stack.footer(|ui, _| match &mut footer {
                 LayersFooter::Host(host) => host(ui),
                 LayersFooter::Own | LayersFooter::Off => {
-=======
-                let mut listed = held(&mut filter, stack);
-                if !filter_types.is_empty() {
-                    listed.by = listed.by.among(&filter_types);
-                }
-                // A filter the bar just applied deselects the layers it hides; the list picks no row in their place.
-                if edited && let Some(select) = listed.deselect_hidden(tree) {
-                    events.borrow_mut().push(LayersEvent::Select(select));
-                }
-                *current.borrow_mut() = listed;
-                if blend_rows {
-                    let properties = tree.properties();
-                    let modes =
-                        tree.blend_modes(properties.as_ref().is_some_and(|p| p.group), properties.as_ref().map_or("normal", |p| &p.blend_key));
-                    let background_percent_hover_only = properties.as_ref().is_some_and(|p| !p.editable)
-                        && cx
-                            .selection
-                            .active
-                            .as_ref()
-                            .is_some_and(|active| cx.selection.layers.as_slice() == std::slice::from_ref(active) && tree.info(active).background);
-                    let mut edits = Vec::new();
-                    let props =
-                        BlendProps { properties: properties.as_ref(), modes: &modes, background_percent_hover_only, edits: Outbox::new(&mut edits) };
-                    let _ = MemoView::new("layers-blend-rows", props, show_blend_rows).show(ui);
-                    events.borrow_mut().extend(edits.into_iter().map(LayersEvent::Properties));
-                }
-            })
-            .footer(|ui, _| match host_footer.as_mut() {
-                Some(footer) => footer(ui),
-                None => {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
                     let out = show_footer(ui, &cx, &words);
                     events.borrow_mut().extend(out);
                 }
