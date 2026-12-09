@@ -780,6 +780,10 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
         // Usually `None`: only the values written this frame.
         let edited = changes.edited_in(frame);
         let entry = store.touch(owner, id, frame);
+        if sizing.is_some() && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1) {
+            // Only a fresh measure can repair a wrapping footprint found wrong during the real run.
+            return None;
+        }
         let replays = match entry.replays.filter(|_| real) {
             Some((decided_in, replays)) if decided_in == pass_nr => replays,
             _ => {
@@ -819,11 +823,6 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
                 Some(room) => {
                     let (measured, handed) = entry.measure_in(settled.key, flow, room.size(), pass_nr)?;
                     entry.sizing_content_facts = Some((pass_nr, measured.content_facts));
-                    if entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1) {
-                        entry.sizes[0] = Some(measured);
-                        entry.measuring_pass = pass_nr;
-                        entry.measure_wrap_in = None;
-                    }
                     (measured.size, measured.fills, measured.content_fills, handed, measured.content_facts)
                 }
                 None => {
