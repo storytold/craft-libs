@@ -259,6 +259,8 @@ pub(super) struct SaveView<'a> {
     pub(super) formats: &'a [SaveFormat],
     /// The first photo saved, for the Example line.
     pub(super) first: Option<&'a NameInput>,
+    /// A save is running: Save waits until it has ended.
+    pub(super) running: bool,
 }
 
 /// What a name part's list picks.
@@ -374,7 +376,7 @@ pub(super) fn show_window(
     common: &CommonWords,
 ) -> Option<SaveOutcome> {
     let format_ok = view.formats.contains(&window.draft.format);
-    let ready = format_ok && window.draft.problem().is_none();
+    let ready = format_ok && window.draft.problem().is_none() && !view.running;
     let buttons =
         [FooterButton::new(words.save.clone(), DialogRole::Accept).enabled(ready), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)];
     let mut open = true;
@@ -464,21 +466,21 @@ fn naming_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, 
     });
     draft.parts.resize(NAME_PARTS, None);
     let entries = part_entries(words);
-    for at in 0..NAME_PARTS {
+    for (at, part) in draft.parts.iter_mut().enumerate().take(NAME_PARTS) {
         let n = (at + 1).to_string();
         let name = Label::from(words.name_part.fill(&[("n", n.as_str())]));
         Row::new().id_salt(("name-part", at)).show(ui, |ui, _| {
-            let kind = kind_of(draft.parts[at].as_ref());
+            let kind = kind_of(part.as_ref());
             if let Some(picked) = Select::new(name.clone(), Bind::given(kind.clone()), &entries).id_salt("kind").show(ui).value()
                 && *picked != kind
             {
-                draft.parts[at] = match picked {
+                *part = match picked {
                     PartKind::None => None,
                     PartKind::Text => Some(NamePart::Text(String::new())),
                     PartKind::Token(token) => Some(token.clone()),
                 };
             }
-            if let Some(NamePart::Text(text)) = draft.parts[at].as_mut() {
+            if let Some(NamePart::Text(text)) = part.as_mut() {
                 let label = Label::from(words.name_text.fill(&[("n", n.as_str())]));
                 TextField::new(label, Bind::bound(text)).id_salt("text").show(ui);
             }

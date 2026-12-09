@@ -1340,7 +1340,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let first = w.targets().first().and_then(|index| w.save_inputs.get(*index)).cloned();
                 let formats = w.save_formats.clone();
                 if let Some(window) = w.saving.as_mut() {
-                    let view = save_images::SaveView { formats: &formats, first: first.as_ref() };
+                    let view = save_images::SaveView { formats: &formats, first: first.as_ref(), running: w.save_progress.is_some() };
                     match save_images::show_window(ui, window, &view, &save_words, &common) {
                         Some(save_images::SaveOutcome::Save(options)) => {
                             actions.borrow_mut().push(Action::Saved(options));
@@ -1822,6 +1822,10 @@ impl RawDevelopWorkspace {
     /// Reports a save of the selected raws with `options` and remembers what the next save starts from: the options
     /// themselves when they come from the window (`keep`), else the remembered ones; Begin Numbering moves on either way.
     fn start_save(&mut self, ctx: &Context, options: SaveImagesOptions, keep: bool) {
+        // One save at a time: a second one would move Begin Numbering on again and replace the first one's progress.
+        if self.save_progress.is_some() {
+            return;
+        }
         let raws = self.targets();
         let base = if keep { options.clone() } else { Self::remembered_options(ctx) };
         let next = base.after_save(raws.len());
@@ -1888,11 +1892,16 @@ impl RawDevelopWorkspace {
                     target.insert(key.clone(), change.clone());
                 }
                 let next: SaveImagesOptions = serde_json::from_value(merged).map_err(|e| format!("{field}: {e}"))?;
+                // A preset picks its format, so the writer is checked on the options the preset gives.
+                let next = if changes.contains_key("preset") {
+                    next.clone().with_preset(next.preset)
+                } else {
+                    SaveImagesOptions { preset: SavePreset::Custom, ..next }
+                };
                 if !self.save_formats.contains(&next.format) {
                     return Err(format!("{field}: there is no writer for {} files yet", next.format.id()));
                 }
-                let picked = changes.contains_key("preset");
-                window.draft = if picked { next.clone().with_preset(next.preset) } else { SaveImagesOptions { preset: SavePreset::Custom, ..next } };
+                window.draft = next;
                 Ok(())
             }
             "stopSaving" => {
@@ -1920,6 +1929,9 @@ impl RawDevelopWorkspace {
                 }
                 if let Some(problem) = window.draft.problem() {
                     return Err(format!("{field}: {problem}"));
+                }
+                if !self.save_formats.contains(&window.draft.format) {
+                    return Err(format!("{field}: there is no writer for {} files yet", window.draft.format.id()));
                 }
                 let options = window.draft.clone();
                 self.saving = None;

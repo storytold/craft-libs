@@ -182,3 +182,31 @@ fn the_begin_number_moves_on_only_with_a_serial_part_and_the_extension_follows_t
     let upper = SaveImagesOptions { format: SaveFormat::Png, extension: ExtensionCase::Upper, ..SaveImagesOptions::default() };
     assert!(upper.example(&NameInput::new("a.CR3")).ends_with(".PNG"));
 }
+
+#[trial]
+fn a_second_save_while_one_runs_is_refused_and_numbering_moves_on_once() {
+    let mut harness = Harness::new(open());
+    harness.set("saveImages", json!(true)).expect("the window opens");
+    harness.set("saveOptions", json!({"parts": numbered(), "begin": 7})).expect("the window takes the naming");
+    harness.events();
+    harness.set("saveAsJpeg", json!(true)).expect("Save as JPEG saves");
+    assert_eq!(saves(&harness.events()).len(), 1);
+    assert!(harness.set("saveImagesSave", json!(true)).is_err(), "the window's Save waits for the running save");
+    harness.click(Role::BUTTON, "Save");
+    assert!(saves(&harness.events()).is_empty(), "a click on Save starts no second save either");
+    assert_eq!(harness.fields()["saveImages"]["windowOpen"], true, "the window keeps its options");
+
+    harness.with(|hosted| hosted.workspace_mut().set_save_progress(None));
+    harness.set("saveImagesCancel", json!(true)).expect("Cancel closes");
+    harness.set("saveImages", json!(true)).expect("the window opens again");
+    let begin = harness.fields()["saveImages"]["options"]["begin"].as_u64();
+    assert!(begin < Some(9), "the refused save did not move Begin Numbering on: {begin:?}");
+}
+
+#[trial]
+fn a_preset_is_checked_for_the_format_it_picks() {
+    let mut harness = Harness::new(open());
+    harness.set("saveImages", json!(true)).expect("the window opens");
+    assert!(harness.set("saveOptions", json!({"preset": "saveAsDng"})).is_err(), "Save as DNG picks a format the app does not write");
+    assert_eq!(harness.fields()["saveImages"]["options"]["format"], "jpeg", "the draft is left as it was");
+}
