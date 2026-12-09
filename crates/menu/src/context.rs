@@ -20,6 +20,9 @@ use crate::bar::keymap_platform;
 use crate::layout::Target;
 use crate::model::{Builtin, Item, ItemKind, Node};
 
+/// What draws the body of a submenu the app draws: it gets the submenu's content key ([`Node::custom_content`]) and the body's `Ui`.
+pub(crate) type Drawer<'a> = &'a dyn Fn(&str, &mut Ui);
+
 /// Shows `nodes` as rows of the menu body `ui` is in: a context menu's
 /// (`Menu::context(label, &response).show(ui, |ui, _| craft_menu::context::rows(ui, &nodes))`) or any other menu's.
 ///
@@ -91,11 +94,13 @@ pub(crate) struct Rows<'a> {
     item_icon: Option<fn(&Item) -> Option<IconId>>,
     /// Whether rows are a text line tall.
     compact: bool,
+    /// Draws the content of a submenu the app draws ([`Node::custom_content`]), by its key.
+    custom: Option<Drawer<'a>>,
 }
 
 impl<'a> Rows<'a> {
     pub(crate) fn new(target: Target) -> Self {
-        Rows { target, cjk: false, preferred: &[], icons: true, item_icon: None, compact: false }
+        Rows { target, cjk: false, preferred: &[], icons: true, item_icon: None, compact: false, custom: None }
     }
 
     pub(crate) fn cjk(mut self, on: bool) -> Self {
@@ -110,6 +115,11 @@ impl<'a> Rows<'a> {
 
     pub(crate) fn compact(mut self, on: bool) -> Self {
         self.compact = on;
+        self
+    }
+
+    pub(crate) fn custom(mut self, custom: Option<Drawer<'a>>) -> Self {
+        self.custom = custom;
         self
     }
 
@@ -215,6 +225,12 @@ impl<'a> Rows<'a> {
                 Node::Item(item) => self.item(ui, item, label, text.shortcut.clone()),
                 Node::Separator => {
                     Divider::horizontal().show(ui);
+                }
+                Node::Submenu { custom: Some(content), enabled, key, .. } if self.custom.is_some() => {
+                    // The app's content in place of the children: it is drawn while open, so the row opens while enabled.
+                    let draw = self.custom.unwrap_or(&|_, _| {});
+                    let key = key.as_deref().unwrap_or(content.as_str());
+                    Menu::submenu_row_keyed(ui, label.label, key, *enabled, label.hidden, |ui, _| draw(content, ui));
                 }
                 Node::Submenu { children, enabled, key, open_with_disabled_children, .. } => {
                     let live = *enabled && !children.is_empty() && (*open_with_disabled_children || !is_dead(children));
