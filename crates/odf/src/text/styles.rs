@@ -280,6 +280,9 @@ struct StyleInfo {
     table_rel_width: Option<f32>,
     /// A table style's own space above and below (`fo:margin-top`, `fo:margin-bottom`), points.
     table_space: [Option<f32>; 2],
+    /// A table style's direction (§20.404.7 `style:writing-mode` of `style:table-properties`):
+    /// its columns run right to left (`rl-tb`) or left to right (`lr-tb`).
+    table_rtl: Option<bool>,
     /// A table-row style's `style:table-row-properties`: its height (`style:row-height`, exact)
     /// or least height (`style:min-row-height`), points.
     row_height: Option<(f32, bool)>,
@@ -680,6 +683,11 @@ fn style_child(name: &str, q: &str, a: &Attrs, s: &mut StyleInfo) -> bool {
                 if let (Some(v), Some(slot)) = (get(a, k).and_then(length).filter(|v| v.is_finite()), s.table_space.get_mut(i)) {
                     *slot = Some(v.clamp(0.0, MAX_LEN));
                 }
+            }
+            match get(a, "style:writing-mode").map(str::trim) {
+                Some("rl-tb" | "rl") => s.table_rtl = Some(true),
+                Some("lr-tb" | "lr") => s.table_rtl = Some(false),
+                _ => {}
             }
         }
         "table-row-properties" => {
@@ -1502,6 +1510,12 @@ impl Styles {
     pub(super) fn table_space(&self, name: &str) -> [Option<f32>; 2] {
         let chain = self.chain(name);
         [0, 1].map(|i| chain.iter().find_map(|(_, s)| s.table_space.get(i).copied().flatten()))
+    }
+
+    /// Whether a table style's columns run right to left, from the nearest style in the chain
+    /// stating a direction.
+    pub(super) fn table_rtl(&self, name: &str) -> bool {
+        self.chain(name).iter().find_map(|(_, s)| s.table_rtl).unwrap_or(false)
     }
 
     /// A table-row style's height (points) and whether it is exact, whole chain.

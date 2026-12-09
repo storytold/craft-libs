@@ -255,6 +255,9 @@ pub(super) struct Writer {
     table_breaks: Vec<bool>,
     /// Each table's own space above and below, points.
     table_spaces: Vec<[Option<f32>; 2]>,
+    /// Each table's direction attribute: `style:writing-mode="rl-tb"` (§20.404.7) when its
+    /// columns run right to left, else nothing.
+    table_dirs: Vec<&'static str>,
     /// Row styles: their `style:table-row-properties` attributes.
     row_styles: Vec<String>,
     /// The master page (and page-number restart) each table in `tables` starts.
@@ -1216,8 +1219,9 @@ impl Writer {
                 .zip(self.table_spaces.get(i).copied().unwrap_or_default())
                 .filter_map(|(k, v)| v.filter(|v| v.is_finite() && *v > 0.0).map(|v| format!(" {k}=\"{}\"", pt(v.min(1584.0)))))
                 .collect();
+            let dir = self.table_dirs.get(i).copied().unwrap_or_default();
             s.push_str(&format!(
-                "<style:style style:name=\"Table{tn}\" style:family=\"table\"{master}><style:table-properties style:width=\"{}\"{rel} table:align=\"{align}\"{space}{number}{brk}/></style:style>",
+                "<style:style style:name=\"Table{tn}\" style:family=\"table\"{master}><style:table-properties style:width=\"{}\"{rel} table:align=\"{align}\"{space}{number}{brk}{dir}/></style:style>",
                 pt(total)
             ));
             for (c, w) in widths.iter().enumerate() {
