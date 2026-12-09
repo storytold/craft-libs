@@ -86,12 +86,11 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         (self.max_offset(view) - least + f64::from(view), self.offset - least)
     }
 
-    /// The content extent and the lead room of `layout`: the room is the first row's height when the props ask for it
-    /// and the rows scroll.
-    pub(super) fn take_extent(&mut self, layout: &C::ItemLayout, lead_room: bool) {
-        let size = layout.content_size();
-        self.content = egui::Vec2::new(size.x as f32, size.y as f32);
-        let first = (lead_room && self.scrolls && !self.in_view && !self.source.is_empty() && layout.shown(0))
+    /// The content extent (the rows of `layout` and the body below them, `content_extent`) and the lead room: the room
+    /// is the first row's height when the props ask for it and the rows scroll.
+    pub(super) fn take_extent(&mut self, comp: &C, ctx: &Context, id: Id, layout: &C::ItemLayout) {
+        self.content = Self::content_extent(comp, ctx, id, layout);
+        let first = (comp.items().lead_room && self.scrolls && !self.in_view && !self.source.is_empty() && layout.shown(0))
             .then(|| layout.rect(0, ScrollPos::default()).height());
         self.lead_room = first.unwrap_or(0.0).max(0.0);
     }

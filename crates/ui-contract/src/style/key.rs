@@ -61,13 +61,16 @@ pub enum TextInk {
     /// `accent.text` for a row's label, with its icon and text cells in `text.normal`: a row that reads as a link,
     /// such as a start page's recent file. Elsewhere it reads as `Normal`.
     Accent,
+    /// The row's tone colour (`ListRow::tone`) for its label, as an event log line of a warning or an error; a
+    /// neutral tone, and anywhere else, reads as `Normal`.
+    Tone,
 }
 
 impl TextInk {
     /// The colour of this ink among the theme's `text` colours.
     pub fn color(self, text: &craft_theme::TextColors) -> craft_theme::Rgba {
         match self {
-            TextInk::Normal | TextInk::Accent => text.normal,
+            TextInk::Normal | TextInk::Accent | TextInk::Tone => text.normal,
             TextInk::Muted => text.muted,
             TextInk::Dimmed => text.faint,
             TextInk::Disabled => text.disabled,
