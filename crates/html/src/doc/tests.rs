@@ -2220,6 +2220,10 @@ fn whitespace_character_references_are_the_characters_they_name() {
     assert_eq!(texts(&parse("<div>a&#9; </div>")), ["NormalNone:a\t"]);
     assert_eq!(texts(&parse("<div>&#9;\n</div>")), ["NormalNone:\t"]);
     assert_eq!(texts(&parse("<div>&#9; </div>")), ["NormalNone:\t"]);
+    assert_eq!(texts(&parse("<div>\n&#9;a</div>")), ["NormalNone:\ta"]);
+    assert_eq!(texts(&parse("<div>\n<span>&#9;</span>a</div>")), ["NormalNone:\ta"]);
+    assert_eq!(texts(&parse("<div><br>&#9;a</div>")), ["NormalNone:\ta"]);
+    assert_eq!(texts(&parse("<div><br><span>&#9;</span>a</div>")), ["NormalNone:\ta"]);
     assert_eq!(texts(&parse("<div>a\tb</div>")), ["NormalNone:a b"]);
     assert_eq!(texts(&parse("<div>a&#10;b</div>")), ["NormalNone:a b"]);
     assert_eq!(texts(&parse("<pre>a&#9;b\nc&#32;&#32;d</pre>")), ["CodeNone:a\tb", "CodeNone:c  d"]);
