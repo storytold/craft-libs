@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::{MAX_DEPTH, MAX_REFERENCE, MAX_XMP_SCAN, decode_references, pdfx_claim, pdfx_output_intents};
+use super::{MAX_DECLARATIONS, MAX_DEPTH, MAX_REFERENCE, MAX_XMP_SCAN, decode_references, pdfx_claim, pdfx_output_intents};
 use craft_pdf::syntax::Pdf;
 
 /// 1 catalog with `catalog_extra`, 2 pages, 3 page, 4 the information dictionary with `info`,
@@ -275,4 +275,21 @@ fn a_property_nested_past_the_depth_cap_states_nothing() {
     };
     assert!(pdfx_claim(&pdf("", "", Some(&nested(8)))).is_some());
     assert_eq!(pdfx_claim(&pdf("", "", Some(&nested(MAX_DEPTH)))), None);
+}
+
+#[test]
+fn a_packet_with_too_many_namespace_declarations_in_scope_states_nothing() {
+    let claim = |declarations: usize| {
+        let many: String = (0..declarations).map(|i| format!("xmlns:n{i}=\"urn:n\" ")).collect();
+        let xmp = packet(&format!(
+            "<rdf:Description xmlns:p=\"http://www.npes.org/pdfx/ns/id/\" {many}><p:GTS_PDFXVersion>PDF/X-4</p:GTS_PDFXVersion></rdf:Description>"
+        ));
+        pdfx_claim(&pdf("", "", Some(&xmp)))
+    };
+    assert!(claim(MAX_DECLARATIONS / 2).is_some());
+    assert_eq!(claim(MAX_DECLARATIONS), None);
+    // Declarations of closed elements no longer count.
+    let siblings = "<a xmlns:n=\"urn:n\"></a><a xmlns:n=\"urn:n\"/>".repeat(MAX_DECLARATIONS);
+    let xmp = packet(&format!("{siblings}<rdf:Description xmlns:p=\"http://www.npes.org/pdfx/ns/id/\" p:GTS_PDFXVersion=\"PDF/X-4\"/>"));
+    assert!(pdfx_claim(&pdf("", "", Some(&xmp))).is_some());
 }

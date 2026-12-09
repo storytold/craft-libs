@@ -28,6 +28,8 @@ const MAX_INTENTS: usize = 64;
 const MAX_IDENTIFIER: usize = 256;
 /// Most elements open at once; a packet nested deeper states nothing.
 const MAX_DEPTH: usize = 256;
+/// Most namespace declarations in scope at once; a packet with more states nothing.
+const MAX_DECLARATIONS: usize = 1024;
 /// Longest character or entity reference read, `&` through `;`.
 const MAX_REFERENCE: usize = 12;
 
@@ -163,9 +165,9 @@ fn xmp_version(catalog: &Dict<'_>) -> Option<String> {
     version_in_packet(bytes.get(..bytes.len().min(MAX_XMP_SCAN)).unwrap_or_default())
 }
 
-/// The prefixes one open element declares (empty for the default namespace), each with whether
+/// A namespace declaration in scope: the prefix (empty for the default namespace), and whether
 /// it is bound to [`PDFXID_NS`].
-type Scope<'p> = Vec<(&'p [u8], bool)>;
+type Declaration<'p> = (&'p [u8], bool);
 
 /// A start tag: its name, its attributes with their raw values, and whether it is an empty
 /// element.
@@ -188,7 +190,9 @@ enum Markup<'p> {
 /// sections, processing instructions and declarations are skipped. A default namespace doesn't
 /// apply to attributes. An element value that can't be read is passed over.
 fn version_in_packet(packet: &[u8]) -> Option<String> {
-    let mut scopes: Vec<Scope<'_>> = Vec::new();
+    let mut declared: Vec<Declaration<'_>> = Vec::new();
+    // How many declarations were in scope outside each open element.
+    let mut open_elements: Vec<usize> = Vec::new();
     let mut at = 0usize;
     loop {
         let rest = packet.get(at..)?;
@@ -198,34 +202,45 @@ fn version_in_packet(packet: &[u8]) -> Option<String> {
         let tag = match markup {
             Markup::Start(tag) => tag,
             Markup::End => {
-                scopes.pop();
+                close(&mut open_elements, &mut declared);
                 continue;
             }
             Markup::Other => continue,
         };
-        scopes.push(tag.attributes.iter().filter_map(|(n, v)| declared_prefix(n).map(|p| (p, is_pdfxid(v)))).collect());
-        let attribute = tag.attributes.iter().filter(|(n, _)| is_version(&scopes, n, false)).find_map(|(_, v)| xml_value(v));
+        open_elements.push(declared.len());
+        declared.extend(tag.attributes.iter().filter_map(|(n, v)| declared_prefix(n).map(|p| (p, is_pdfxid(v)))));
+        if declared.len() > MAX_DECLARATIONS {
+            return None;
+        }
+        let attribute = tag.attributes.iter().filter(|(n, _)| is_version(&declared, n, false)).find_map(|(_, v)| xml_value(v));
         if attribute.is_some() {
             return attribute;
         }
         if !tag.empty
-            && is_version(&scopes, tag.name, true)
+            && is_version(&declared, tag.name, true)
             && let Some(v) = packet.get(at..).and_then(element_text).and_then(|t| claim_value(&t))
         {
             return Some(v);
         }
         if tag.empty {
-            scopes.pop();
+            close(&mut open_elements, &mut declared);
         }
-        if scopes.len() > MAX_DEPTH {
+        if open_elements.len() > MAX_DEPTH {
             return None;
         }
     }
 }
 
-/// Whether `name` is `GTS_PDFXVersion` under a prefix that `scopes`, the innermost last, bind to
-/// [`PDFXID_NS`]. Only an element name may use the default namespace.
-fn is_version(scopes: &[Scope<'_>], name: &[u8], element: bool) -> bool {
+/// End the innermost open element: its declarations go out of scope.
+fn close(open_elements: &mut Vec<usize>, declared: &mut Vec<Declaration<'_>>) {
+    if let Some(outside) = open_elements.pop() {
+        declared.truncate(outside);
+    }
+}
+
+/// Whether `name` is `GTS_PDFXVersion` under a prefix that `declared`, the innermost last, binds
+/// to [`PDFXID_NS`]. Only an element name may use the default namespace.
+fn is_version(declared: &[Declaration<'_>], name: &[u8], element: bool) -> bool {
     let (prefix, local) = match name.iter().rposition(|b| *b == b':') {
         Some(colon) => (name.get(..colon).unwrap_or_default(), name.get(colon.saturating_add(1)..).unwrap_or_default()),
         None => (&[][..], name),
@@ -233,7 +248,7 @@ fn is_version(scopes: &[Scope<'_>], name: &[u8], element: bool) -> bool {
     if local != b"GTS_PDFXVersion" || (prefix.is_empty() && !element) {
         return false;
     }
-    scopes.iter().rev().flat_map(|s| s.iter().rev()).find(|(p, _)| *p == prefix).is_some_and(|(_, bound)| *bound)
+    declared.iter().rev().find(|(p, _)| *p == prefix).is_some_and(|(_, bound)| *bound)
 }
 
 /// Whether a namespace declaration's raw value, its references decoded, is [`PDFXID_NS`].
