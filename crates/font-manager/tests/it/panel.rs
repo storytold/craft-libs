@@ -11,7 +11,7 @@ use std::time::Duration;
 use craft_font_manager::craft_font_catalog::Os;
 use craft_font_manager::index::Index;
 use craft_font_manager::store::{Call, Conflict, FakeStore, Installer as _};
-use craft_font_manager::{CATALOGS, Catalog, FontEnv, FontsPanel, FontsPanelSettings, FontsPanelView, Options};
+use craft_font_manager::{CATALOGS, Catalog, FontEnv, FontsPanel, FontsPanelSettings, FontsPanelView, Options, ShowFilter};
 use craft_font_store::preview::{Fetch, Previews};
 use craft_font_store::{Cancel, FetchError};
 use craft_host::{AppInfo, Host, InlineJobs, Jobs, MemorySections};
@@ -813,4 +813,24 @@ fn default_filters_are_sans_serif_and_the_system_language() {
     rig.panel.borrow_mut().use_default_filters("fr");
     rig.fx.settle();
     assert_eq!(rig.panel.borrow().results(), ["Noto Sans JP", "Ubuntu"], "no French in the index: English");
+}
+
+/// A host reads each source's families and sets the Source and Show filters, which the panel's controls show.
+#[trial]
+fn a_host_sets_the_source_and_show_filters() {
+    let mut rig = setup("host-filters");
+    let counts = rig.panel.borrow().source_counts();
+    let counted: Vec<_> = counts.iter().map(|c| (c.id.as_str(), c.name.as_str(), c.families, c.installed)).collect();
+    assert_eq!(counted, [("google/fonts", "Google Fonts", 4, 1)]);
+
+    rig.panel.borrow_mut().set_show_filter(ShowFilter::NotInstalled);
+    rig.fx.settle();
+    assert_eq!(rig.panel.borrow().results(), ["Amiri", "Hack", "Noto Sans JP"]);
+    rig.panel.borrow_mut().set_source(Some("notofonts"));
+    rig.fx.settle();
+    assert!(rig.panel.borrow().results().is_empty());
+    rig.click("Clear filters");
+    assert_eq!((rig.panel.borrow().source(), rig.panel.borrow().show_filter()), (None, ShowFilter::All));
+    assert_eq!(rig.panel.borrow().results().len(), 4);
+    assert_eq!(rig.panel.borrow().source_counts(), counts, "the counts don't follow the filters");
 }

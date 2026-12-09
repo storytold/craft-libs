@@ -5,7 +5,7 @@ use super::limits::MAX_TEXTURE;
 use super::loader::{LoadFailure, LoadedPicture, LoaderOptions, Priority, TextureLoader};
 use super::store::{CachedTexture, Revision, TextureKey, TextureState, TextureStoreOptions};
 use super::words::TextureWords;
-use crate::primitives::{ContentPainterCx, HAlign, IconSpec, Surface, TextRun, Wrap};
+use crate::primitives::{Checker, ContentPainterCx, HAlign, IconSpec, Surface, TextRun, Wrap};
 use crate::runtime::egui::{memory, pass, repaint, textures};
 use crate::style::{Corners, DataColor, SurfaceKind, TypeRole, surface_style};
 use craft_behavior::{IconId, PixelSize};
@@ -198,6 +198,8 @@ pub struct ThumbPaint {
     /// The transparency grid behind the picture (default on). Off for opaque pictures such as photos and pages.
     /// Ignored while `paper` is set.
     pub checker: bool,
+    /// The transparency grid's cells and colours (default the theme's checkerboard).
+    pub grid: Checker,
     /// The paper the picture sits on, when the document gives one: a fill under the picture's rect in place of the
     /// transparency grid (default none). It wins over `checker`; the two never paint together.
     pub paper: Option<DataColor>,
@@ -220,7 +222,14 @@ pub enum StateLook {
 
 impl Default for ThumbPaint {
     fn default() -> Self {
-        Self { fit: ThumbFit::Contain, checker: true, paper: None, tint: DataColor::new(super::UNTINTED), states: StateLook::Glyph }
+        Self {
+            fit: ThumbFit::Contain,
+            checker: true,
+            grid: Checker::new(),
+            paper: None,
+            tint: DataColor::new(super::UNTINTED),
+            states: StateLook::Glyph,
+        }
     }
 }
 
@@ -236,6 +245,13 @@ impl ThumbPaint {
     #[must_use]
     pub fn checker(mut self, checker: bool) -> Self {
         self.checker = checker;
+        self
+    }
+
+    /// Sets the transparency grid's cells and colours, where the grid shows (a Layers panel's own checkerboard).
+    #[must_use]
+    pub fn grid(mut self, grid: Checker) -> Self {
+        self.grid = grid;
         self
     }
 
@@ -543,7 +559,7 @@ fn paint_picture(cx: &ContentPainterCx<'_>, cell: Rect, texture: &CachedTexture,
     if let Some(paper) = paint.paper {
         cx.painter.rect_filled(target, 0.0, paper.0);
     } else if paint.checker {
-        cx.checker(target);
+        cx.checker_with(&paint.grid, target, egui::CornerRadius::ZERO);
     }
     textures::paint(&cx.painter, texture.id, target, within(texture.uv(), fit), paint.tint.0, egui::CornerRadius::ZERO);
 }

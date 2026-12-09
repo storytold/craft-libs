@@ -29,6 +29,17 @@ pub type LaterRead = Box<dyn FnOnce() -> Option<Flavor> + Send>;
 /// nothing, and the read's error (an image over the limit, a busy clipboard) when it fails.
 pub type TryLaterRead = Box<dyn FnOnce() -> Result<Option<Flavor>, ClipboardError> + Send>;
 
+/// A flavor and the clipboard text the backend observed when it acquired that flavor's bytes.
+pub struct FlavorWithText {
+    /// The requested flavor.
+    pub flavor: Flavor,
+    /// The observed text as UTF-8 bytes. `None` means the backend did not obtain text at acquisition.
+    pub text: Option<Vec<u8>>,
+}
+
+/// A deferred read that can include the text observed at acquisition.
+pub type TryLaterReadWithText = Box<dyn FnOnce() -> Result<Option<FlavorWithText>, ClipboardError> + Send>;
+
 /// [`ClipboardBackend::try_read_later`] for a backend whose bitmap read is slow (a full decode and an RGBA copy), and
 /// whose RTF, SVG, PDF, PNG, EMF and EPS reads wait for the source to send every byte.
 /// URI-list reads on Linux and the BSDs are deferred the same way.
@@ -119,6 +130,13 @@ pub trait ClipboardBackend: Send {
     fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
         Ok(self.read(mimes, limit)?.map(|flavor| Box::new(move || Ok(Some(flavor))) as TryLaterRead))
     }
+    /// As [`try_read_later`](Self::try_read_later), optionally with the text the backend acquired alongside the
+    /// requested flavor, up to `text_limit` bytes. The default returns the flavor without a text observation.
+    fn try_read_later_with_text(&mut self, mimes: &[&str], limit: u64, _text_limit: u64) -> Result<Option<TryLaterReadWithText>, ClipboardError> {
+        Ok(self
+            .try_read_later(mimes, limit)?
+            .map(|read| Box::new(move || Ok(read()?.map(|flavor| FlavorWithText { flavor, text: None }))) as TryLaterReadWithText))
+    }
     /// Whether the clipboard can be read at any time; `false` where it can be read only inside a paste event (the
     /// web).
     fn readable_any_time(&self) -> bool {
@@ -167,6 +185,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
     }
     fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
         (**self).try_read_later(mimes, limit)
+    }
+    fn try_read_later_with_text(&mut self, mimes: &[&str], limit: u64, text_limit: u64) -> Result<Option<TryLaterReadWithText>, ClipboardError> {
+        (**self).try_read_later_with_text(mimes, limit, text_limit)
     }
     fn readable_any_time(&self) -> bool {
         (**self).readable_any_time()

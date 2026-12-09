@@ -94,6 +94,9 @@ pub struct TextOutcome<V> {
     pub invalid: bool,
     /// What the parse learned in the pass the draft committed through Enter, a separator or blur; `None` otherwise.
     pub committed: Option<craft_behavior::ParseNote>,
+    /// Enter tried to commit a draft that is not a value, in this pass; the draft stays. A separator or a step key
+    /// that meets such a draft is not reported.
+    pub rejected: bool,
     /// An IME composition is under way.
     pub composing: bool,
     /// The completion candidates the list shows; empty while it is closed.
@@ -114,6 +117,7 @@ impl<V> TextOutcome<V> {
             caret_visible: true,
             invalid: false,
             committed: None,
+            rejected: false,
             composing: false,
             completions: Vec::new(),
             clicked: false,

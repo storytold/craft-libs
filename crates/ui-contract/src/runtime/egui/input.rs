@@ -261,10 +261,11 @@ pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)], held
         Event::ModifiersChanged(modifiers) => KeyEvent::Modifiers(Mods::from_egui(modifiers, os)),
         Event::Copy => KeyEvent::Clip { command: craft_behavior::EditCommand::Copy, pasted: None, mods: held },
         Event::Cut => KeyEvent::Clip { command: craft_behavior::EditCommand::Cut, pasted: None, mods: held },
-        // A pasted image is the same Paste as pasted text: the command runs, and its reader takes the image.
+        // A pasted image is the same Paste as pasted text: the command runs, and its reader takes the image. An empty
+        // paste is the chord with neither text nor an image on the clipboard (only copied files, say): no text.
         Event::Paste(text) => KeyEvent::Clip {
             command: craft_behavior::EditCommand::Paste,
-            pasted: Some(ClipContent { text: Some(Arc::from(text.as_str())), ..ClipContent::default() }),
+            pasted: Some(ClipContent { text: (!text.is_empty()).then(|| Arc::from(text.as_str())), ..ClipContent::default() }),
             mods: held,
         },
         Event::PasteImage(image) => KeyEvent::Clip {
@@ -558,7 +559,8 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                     let force = touch_force.feed((*device_id, *id), *phase, *force);
                     // A contact that ends with a force keeps it for the release; one without keeps the pass's.
                     if *phase != TouchPhase::End || force.is_some() {
-                        touch_sample = force.map(PointerSample::new);
+                        // Touch force carries pressure, not a tablet rotation reading.
+                        touch_sample = force.map(|pressure| PointerSample::new(pressure).with_rotation(None));
                     }
                 }
                 Event::ModifiersChanged(_) => stirred = true,
