@@ -241,6 +241,7 @@ craft-shared-vec = { workspace = true, optional = true }
 craft-ease = { workspace = true, optional = true }
 craft-i18n-build = { workspace = true, optional = true }
 craft-pbr = { workspace = true, optional = true }
+craft-embroidery = { workspace = true, optional = true }
 craft-raster3d = { workspace = true, optional = true }
 craft-media-catalog = { workspace = true, optional = true }
 craft-tablet = { workspace = true, optional = true }
@@ -484,6 +485,8 @@ ecproj-format = ["dep:craft-ecproj-format"]
 
 elf = ["dep:craft-elf"]
 elf-serde = ["elf", "craft-elf/serde"]
+
+embroidery = ["dep:craft-embroidery"]
 
 eps = ["dep:craft-eps"]
 eps-paths = ["eps", "craft-eps/paths"]
