@@ -143,16 +143,18 @@ impl Hub {
                     continue;
                 }
                 let id = shared.next.fetch_add(1, Ordering::Relaxed);
-                if let Ok(copy) = stream.try_clone() {
-                    shared.lock().push((id, copy));
-                }
+                // One handle, shared with the list for `Stop`: a `try_clone` is inheritable on
+                // Windows (rust-lang/rust#70719), so every child process the app started while the
+                // connection was open would hold it open after the server ended it.
+                let stream = Arc::new(stream);
+                shared.lock().push((id, Arc::clone(&stream)));
                 // Stopped while this one was being accepted: it is closed with the rest.
                 if shared.stopped.load(Ordering::SeqCst) {
                     shared.close_all();
                 }
                 let (hub, tx, token, shared) = (Arc::clone(&hub), requests.clone(), Arc::clone(&token), Arc::clone(&shared));
                 std::thread::spawn(move || {
-                    hub.serve(stream, &token, tx, patient);
+                    hub.serve_shared(stream, &token, tx, patient);
                     hub.open.fetch_sub(1, Ordering::Relaxed);
                     shared.lock().retain(|(i, _)| *i != id);
                 });
@@ -170,11 +172,11 @@ impl Hub {
 struct Accepted {
     stopped: AtomicBool,
     next: AtomicU64,
-    streams: Mutex<Vec<(u64, TcpStream)>>,
+    streams: Mutex<Vec<(u64, Arc<TcpStream>)>>,
 }
 
 impl Accepted {
-    fn lock(&self) -> MutexGuard<'_, Vec<(u64, TcpStream)>> {
+    fn lock(&self) -> MutexGuard<'_, Vec<(u64, Arc<TcpStream>)>> {
         self.streams.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -293,9 +295,9 @@ fn unauthorized(docs: &str) -> Value {
 /// Refuse the connection: the reply, then the end of what we send, then what the client had
 /// already sent read and dropped (a little, briefly). Closing a socket with unread input resets
 /// the connection, and a reset can reach the client before it has read the refusal.
-fn refuse(out: &mut TcpStream, reader: &mut BufReader<ClientInput>, docs: &str) {
+fn refuse(mut out: &TcpStream, reader: &mut BufReader<ClientInput<'_>>, docs: &str) {
     use std::io::Read;
-    let _ = send(out, &unauthorized(docs));
+    let _ = send(&mut out, &unauthorized(docs));
     let _ = out.shutdown(std::net::Shutdown::Write);
     let input = reader.get_mut();
     input.deadline = Some((input.clock)() + Duration::from_millis(500));
@@ -305,14 +307,15 @@ fn refuse(out: &mut TcpStream, reader: &mut BufReader<ClientInput>, docs: &str) 
 /// What a client sends. Until it shows the token, all of its reads share one deadline, so neither
 /// blank lines nor a line sent a byte at a time buy it more time. After that it may stay idle as
 /// long as it likes.
-struct ClientInput {
-    socket: TcpStream,
+struct ClientInput<'a> {
+    /// The connection's socket, which its replies are written to as well.
+    socket: &'a TcpStream,
     deadline: Option<Instant>,
     /// What the deadline is measured on.
     clock: Clock,
 }
 
-impl ClientInput {
+impl ClientInput<'_> {
     /// No deadline any more: the client showed the token.
     fn admit(&mut self) -> std::io::Result<()> {
         self.deadline = None;
@@ -320,7 +323,7 @@ impl ClientInput {
     }
 }
 
-impl std::io::Read for ClientInput {
+impl std::io::Read for ClientInput<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if let Some(deadline) = self.deadline {
             let left = deadline.saturating_duration_since((self.clock)());
@@ -556,14 +559,15 @@ fn busy_message(p: &Pending, method: &str) -> String {
 /// A subscribed connection's socket, for its replies and its events: each line is written whole
 /// and alone, so an event never lands inside a reply (#6985).
 struct Lines {
-    socket: TcpStream,
+    /// The connection's one handle, shared with its own thread.
+    socket: Arc<TcpStream>,
     turn: Mutex<()>,
 }
 
 impl Lines {
     fn send(&self, line: &Value) -> std::io::Result<()> {
         let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
-        send(&mut &self.socket, line)
+        send(&mut &*self.socket, line)
     }
 }
 
@@ -603,16 +607,16 @@ struct Subscription {
 impl Subscription {
     /// Write `reply`, the window's answer to `control.subscribe` naming the design `seen`, on
     /// `out`, then send `design`'s changes after it: the reply goes out before any event. `None`,
-    /// with nothing written, when no thread or socket was left for the events.
+    /// with nothing written, when no thread was left for the events.
     fn start(
         watch: &'static DocumentWatch,
         event: &'static str,
         counted: Subscriber,
-        out: &TcpStream,
+        out: &Arc<TcpStream>,
         seen: (String, u64),
         reply: &Value,
     ) -> Option<(Self, std::io::Result<()>)> {
-        let lines = Arc::new(Lines { socket: out.try_clone().ok()?, turn: Mutex::new(()) });
+        let lines = Arc::new(Lines { socket: Arc::clone(out), turn: Mutex::new(()) });
         let stop = Arc::new(AtomicBool::new(false));
         let seat = Arc::new(Seat::new(counted));
         let first = lines.turn.lock().unwrap_or_else(PoisonError::into_inner);
@@ -622,7 +626,7 @@ impl Subscription {
         // own thread is slow to see the end of the stream (#7226). The connection's own thread
         // leaves it too, so a closed connection stops counting at once (#8315).
         std::thread::Builder::new().stack_size(64 * 1024).spawn(move || send_events(watch, event, &l, &s, seen, watch_seat)).ok()?;
-        let sent = send(&mut &lines.socket, reply);
+        let sent = send(&mut &*lines.socket, reply);
         drop(first);
         Some((Subscription { lines, stop, seat }, sent))
     }
@@ -665,10 +669,10 @@ fn send_events(watch: &DocumentWatch, event: &str, lines: &Lines, stop: &AtomicB
 }
 
 /// Write `reply` on the connection: through its subscription once it has one.
-fn answer(out: &mut TcpStream, events: Option<&Subscription>, reply: &Value) -> std::io::Result<()> {
+fn answer(mut out: &TcpStream, events: Option<&Subscription>, reply: &Value) -> std::io::Result<()> {
     match events {
         Some(e) => e.lines.send(reply),
-        None => send(out, reply),
+        None => send(&mut out, reply),
     }
 }
 
@@ -676,12 +680,18 @@ impl Hub {
     /// Serve one connection until it closes: the token first, then one request per line, each
     /// sent to the window on `requests` and its reply written back.
     pub fn serve(&self, stream: TcpStream, token: &str, requests: Sender<ControlRequest>, patient: bool) {
+        self.serve_shared(Arc::new(stream), token, requests, patient);
+    }
+
+    /// [`Hub::serve`], through `stream` alone: it is read, written and handed to a subscription's
+    /// events thread, never duplicated. A `try_clone` is inheritable on Windows
+    /// (rust-lang/rust#70719), so every child process the app started while the connection was
+    /// open would hold it open after the server ended it.
+    fn serve_shared(&self, stream: Arc<TcpStream>, token: &str, requests: Sender<ControlRequest>, patient: bool) {
         let (waits, running, documents, tx) = (self.waits, &self.running, self.watch, requests);
         let connection = running.connections.fetch_add(1, Ordering::Relaxed) + 1;
-        let Ok(read) = stream.try_clone() else { return };
-        let mut out = stream;
         let clock = Arc::clone(&self.clock);
-        let mut reader = BufReader::new(ClientInput { socket: read, deadline: Some(clock() + waits.token), clock });
+        let mut reader = BufReader::new(ClientInput { socket: &stream, deadline: Some(clock() + waits.token), clock });
         let mut bad = 0usize;
         let mut authenticated = false;
         let mut pending: Option<Pending> = None;
@@ -697,7 +707,7 @@ impl Hub {
                 // and opens another.
                 Err(e) if !authenticated && matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => break,
                 Err(e) => {
-                    let _ = answer(&mut out, events.as_ref(), &json!({"ok": false, "error": e.to_string()}));
+                    let _ = answer(&stream, events.as_ref(), &json!({"ok": false, "error": e.to_string()}));
                     break;
                 }
             };
@@ -714,7 +724,7 @@ impl Hub {
                         authenticated = true;
                     }
                     _ => {
-                        refuse(&mut out, &mut reader, self.protocol.docs());
+                        refuse(&stream, &mut reader, self.protocol.docs());
                         break;
                     }
                 }
@@ -807,17 +817,16 @@ impl Hub {
             };
             // Subscribed once the window named the design (not when it refused or timed out).
             let sent = match joining.zip(document_of(&reply)) {
-                Some((counted, seen)) => match Subscription::start(documents, self.protocol.change_event(), counted, &out, seen, &reply) {
+                Some((counted, seen)) => match Subscription::start(documents, self.protocol.change_event(), counted, &stream, seen, &reply) {
                     Some((subscription, sent)) => {
                         events = Some(subscription);
                         sent
                     }
-                    None => send(
-                        &mut out,
-                        &json!({"id": reply.get("id"), "ok": false, "error": "not subscribed: no thread or socket left for the events"}),
-                    ),
+                    None => {
+                        send(&mut &*stream, &json!({"id": reply.get("id"), "ok": false, "error": "not subscribed: no thread left for the events"}))
+                    }
                 },
-                None => answer(&mut out, events.as_ref(), &reply),
+                None => answer(&stream, events.as_ref(), &reply),
             };
             if sent.is_err() {
                 break;
@@ -1345,7 +1354,7 @@ mod tests {
         let (socket, _) = listener.accept().unwrap();
         // The socket takes no more writes, as one to a client that closed: the next line fails.
         socket.shutdown(std::net::Shutdown::Write).unwrap();
-        let lines = Arc::new(Lines { socket, turn: Mutex::new(()) });
+        let lines = Arc::new(Lines { socket: Arc::new(socket), turn: Mutex::new(()) });
         let stop = Arc::new(AtomicBool::new(false));
         WATCH.publish("d-1", 3);
         let seat = Arc::new(Seat::new(WATCH.join()));
@@ -1604,5 +1613,71 @@ mod tests {
         // `stop` returns once the port is closed.
         let bound = TcpListener::bind(("127.0.0.1", port));
         assert!(bound.is_ok(), "the port is free again: {:?}", bound.err());
+    }
+
+    /// A child process the app starts while it serves a connection gets no handle to it, so a
+    /// connection the server ends is closed for the client too: what the client sends next is
+    /// refused, not taken (#5346).
+    #[test]
+    fn a_child_process_does_not_keep_a_closed_connection_open() {
+        let token = "0123456789abcdef0123456789abcdef";
+        // Nothing reaches the window: the connection's own thread answers every line sent here.
+        let (tx, _window) = channel::<ControlRequest>();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let stop = hub(Waits::default(), &DOCUMENT_WATCH).listen_stoppable(listener, token.into(), tx, false).unwrap();
+        let client = TcpStream::connect(("127.0.0.1", stop.port())).unwrap();
+        // Only stops a hung test.
+        client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let (mut out, mut lines, mut l) = (&client, BufReader::new(&client), String::new());
+        // Once its first request is answered, the server holds the connection.
+        writeln!(out, "{}", json!({"id": 1, "method": "control.capabilities", "token": token})).unwrap();
+        lines.read_line(&mut l).unwrap();
+        assert!(serde_json::from_str::<Value>(&l).is_ok_and(|r| r["ok"] == true), "{l}");
+        // Started now, as Reveal starts the file manager; it runs until its input closes.
+        let mut child = std::process::Command::new(if cfg!(windows) { "sort" } else { "cat" })
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // Too many lines that are not JSON: the server ends the connection by dropping it, with no
+        // shutdown, which a handle left in the child would keep open.
+        out.write_all("not json\n".repeat(MAX_BAD_LINES).as_bytes()).unwrap();
+        for _ in 0..MAX_BAD_LINES {
+            l.clear();
+            lines.read_line(&mut l).unwrap();
+            assert!(serde_json::from_str::<Value>(&l).is_ok_and(|r| r["error"].as_str().is_some_and(|e| e.starts_with("bad JSON"))), "{l}");
+        }
+        // The connection leaves the listener's list once its thread is done: the server holds
+        // nothing of it any more.
+        let give_up = Instant::now() + Duration::from_secs(10);
+        while !stop.shared.lock().is_empty() {
+            assert!(Instant::now() < give_up, "the server did not end the connection");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let refused = input_is_refused(&client);
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!(refused, "the connection the server ended still took input while a child process ran");
+        stop.stop();
+    }
+
+    /// Whether the server's socket for `stream` is gone: input sent to a closed socket is answered
+    /// with a reset, which a later write or read reports. A socket that is still open keeps taking
+    /// input.
+    fn input_is_refused(mut stream: &TcpStream) -> bool {
+        use std::io::Read;
+        stream.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+        let give_up = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < give_up {
+            if stream.write_all(b"\n").is_err() {
+                return true;
+            }
+            match stream.read(&mut [0; 64]) {
+                Err(e) if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return true,
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        false
     }
 }

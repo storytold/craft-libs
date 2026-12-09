@@ -596,6 +596,12 @@ impl AuthDeadlineStream {
         Self { inner, deadline: Some(now.checked_add(auth_deadline).unwrap_or(now)), clock }
     }
 
+    /// The socket this reads, for writing replies through the same handle. A `try_clone` of it would be inheritable on
+    /// Windows (rust-lang/rust#70719), so child processes could hold the connection open.
+    pub fn get_ref(&self) -> &std::net::TcpStream {
+        &self.inner
+    }
+
     /// The handshake succeeded: lift the deadline and restore the idle timeout.
     pub fn authenticated(&mut self) -> std::io::Result<()> {
         self.deadline = None;

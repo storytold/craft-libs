@@ -240,9 +240,10 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
     if configure_stream(&stream).is_err() {
         return;
     }
-    let Ok(read) = stream.try_clone() else { return };
-    let mut reader = BufReader::new(AuthDeadlineStream::with_clock(read, limits.auth_deadline, clock));
-    let mut out = stream;
+    // Replies go out through the socket the reader reads (`send`), not through a `try_clone` of it: on Windows a
+    // duplicate is inheritable (rust-lang/rust#70719), so every child process the app started while it was open would
+    // hold the connection open after the server closed it, until the child exited.
+    let mut reader = BufReader::new(AuthDeadlineStream::with_clock(stream, limits.auth_deadline, clock));
     let mut line = String::new();
     let mut handshake = ServerHandshake::new();
     let mut authenticated = false;
@@ -256,8 +257,7 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
                     "ok": false,
                     "error": format!("request exceeds {cap} bytes"),
                 });
-                let _ = write_reply(&mut out, &reply, limits.max_response);
-                let _ = out.flush();
+                send(&reader, &reply, limits.max_response);
                 break;
             }
             Ok(LineRead::Line) if line.trim().is_empty() => continue,
@@ -269,13 +269,13 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
             if authenticated && reader.get_mut().authenticated().is_err() {
                 break;
             }
-            if write_reply(&mut out, &reply, limits.max_response).is_err() || out.flush().is_err() || step == AuthStep::Rejected {
+            if !send(&reader, &reply, limits.max_response) || step == AuthStep::Rejected {
                 break;
             }
             continue;
         }
         if let Some(reply) = repeat_auth_reply(&line) {
-            if write_reply(&mut out, &reply, limits.max_response).is_err() || out.flush().is_err() {
+            if !send(&reader, &reply, limits.max_response) {
                 break;
             }
             continue;
@@ -303,11 +303,18 @@ fn serve_connection(stream: TcpStream, token: &str, tx: &Sender<ControlRequest>,
             }
             Err(e) => json!({"id": null, "ok": false, "error": format!("bad JSON: {e}")}),
         };
-        if write_reply(&mut out, &reply, limits.max_response).is_err() || out.flush().is_err() {
+        if !send(&reader, &reply, limits.max_response) {
             break;
         }
     }
-    close_after_reply(&out);
+    close_after_reply(reader.get_ref().get_ref());
+}
+
+/// Writes `reply` and flushes it through the socket `reader` reads, the connection's only handle; answers whether both
+/// succeeded.
+fn send(reader: &BufReader<AuthDeadlineStream>, reply: &Value, max: usize) -> bool {
+    let mut out = reader.get_ref().get_ref();
+    write_reply(&mut out, reply, max).is_ok() && out.flush().is_ok()
 }
 
 /// How long a closing connection's leftover input is read and dropped ([`close_after_reply`]).

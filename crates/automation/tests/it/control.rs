@@ -1,7 +1,8 @@
 //! `ControlChannel` deadlines and the loopback server's limits: connections, request size, authentication.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -351,6 +352,57 @@ fn a_refused_first_frame_closes_the_connection() {
         assert!(is_closed(&mut reader), "{first}: the connection is closed, the second guess unanswered");
     }
     assert!(rx.try_recv().is_err(), "nothing was dispatched");
+}
+
+/// A child process the app starts while a connection is open gets no handle to it, so once the server has closed the
+/// connection its socket is gone and what the client sends next is answered with a reset. A child holding a handle (on
+/// Windows, any child started while the server held an inheritable `try_clone`) would keep the socket open, taking that
+/// input, until the child exited.
+#[trial]
+fn a_child_process_does_not_keep_a_closed_connection_open() {
+    let (_rx, server, ended) = serve_counting_ends();
+    let stream = TcpStream::connect(server.addr).expect("connected");
+    stream.set_read_timeout(Some(HANG)).expect("timeout");
+    let mut out = &stream;
+    let mut reader = BufReader::new(&stream);
+    // A challenge leaves the connection open; its answer shows the server is serving it.
+    let challenge = json!({"id": 1, "method": CHALLENGE_METHOD, "params": {"clientNonce": generate_nonce().expect("a nonce")}});
+    writeln!(out, "{challenge}").expect("written");
+    assert_eq!(read_json(&mut reader).expect("a challenge")["ok"], true);
+    // Started now, as Reveal starts the file manager; it runs until its input closes.
+    let mut child = Command::new(if cfg!(windows) { "sort" } else { "cat" })
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("a child process");
+    // A wrong proof is refused, and the server closes the connection.
+    writeln!(out, "{}", json!({"id": 2, "method": "auth", "params": {"proof": "0".repeat(64)}})).expect("written");
+    assert_eq!(read_json(&mut reader).expect("a refusal")["error"], "authentication required");
+    ended.recv_timeout(HANG).expect("the connection ended");
+    let refused = input_is_refused(&stream);
+    drop(child.stdin.take());
+    child.wait().expect("the child exited");
+    assert!(refused, "the closed connection still took input while a child process ran");
+    drop(server);
+}
+
+/// Whether the server's socket for `stream` is gone: input sent to a closed socket is answered with a reset, which a
+/// later write or read reports. A socket that is still open keeps taking input, even after the server has shut down
+/// its side for writing.
+fn input_is_refused(mut stream: &TcpStream) -> bool {
+    stream.set_read_timeout(Some(Duration::from_millis(10))).expect("timeout");
+    let give_up = motion::now() + HANG;
+    while motion::now() < give_up {
+        if stream.write_all(b"\n").is_err() {
+            return true;
+        }
+        match stream.read(&mut [0; 64]) {
+            Err(e) if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return true,
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    false
 }
 
 /// A web page can reach loopback: a browser `POST` whose body is a valid `auth` line is refused at its request line
