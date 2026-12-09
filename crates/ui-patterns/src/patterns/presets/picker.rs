@@ -993,12 +993,14 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
             slots.push((part, slot, takes_press));
         }
         let face = if slots.is_empty() { rect } else { flow.rect() };
+        // The face outranks the root's own shape, so a press anywhere on it opens the presets: at the root's rank the
+        // nearest centre would win, and a card's face, short of its end parts, centres away from the root's.
         cx.part(FACE, face)
             .sense(Sense::CLICK | Sense::HOVER | Sense::TAKE_FOCUS)
-            .priority(HitPriority::new(HitLevel::Body, 0))
+            .priority(HitPriority::new(HitLevel::Body, 1))
             .pointer_only("Enter, Space and Alt+Down open the presets");
         for (part, slot, takes_press) in slots {
-            let declared = cx.part(part, slot).priority(HitPriority::new(HitLevel::Body, 2));
+            let declared = cx.part(part, slot).priority(HitPriority::new(HitLevel::Body, 3));
             if takes_press {
                 declared.sense(Sense::CLICK | Sense::FOCUS).focusable();
             } else {
@@ -1009,7 +1011,7 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
             let (thumb, _) = cx.flow.take_start(cx.content_rect.height());
             cx.part(THUMB, thumb)
                 .sense(Sense::CLICK | Sense::HOVER)
-                .priority(HitPriority::new(HitLevel::Body, 1))
+                .priority(HitPriority::new(HitLevel::Body, 2))
                 .pointer_only("the host's edit command opens the editor");
         }
     }

@@ -236,11 +236,16 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     // from the widgets below a modal layer by the first pass that shows the layer. A dropdown that keeps its anchor's key
     // focus belongs to the component that opened it: a press moves the key focus onto that component only at the end of
     // the frame that opens the layer, so the stop focused then is the previous one. A layer the app opens from a recorded
-    // opener (a button whose click the app answers) returns focus to that opener's stop.
+    // opener (a button whose click the app answers) returns focus to that opener's stop, or to the stop inside it that
+    // held focus (a row's part of a list whose menu the keyboard opened), as a menu button gives focus back.
     let opener = *memory.opener_stop.get_or_insert_with(|| {
         let owned = (overlay.focus.initial == focus::Initial::KeepAnchor).then(|| focus::stop_rec(ctx, (layer.owner, None))).flatten();
         let pressed = overlay.opener.as_ref().filter(|first| first.fired && first.pressed).and_then(|_| focus::pressed_stop(ctx));
-        let recorded = overlay.opener.as_ref().and_then(|first| focus::stop_rec(ctx, (first.id, None))).map(|rec| rec.stop.key());
+        let recorded = overlay.opener.as_ref().and_then(|first| {
+            let inside = focus::focused_rec(ctx).filter(|rec| rec.stop.id == first.id || rec.stop.arena == Some(first.id));
+            inside.or_else(|| focus::stop_rec(ctx, (first.id, None)))
+        });
+        let recorded = recorded.map(|rec| rec.stop.key());
         owned.map(|rec| rec.stop.key()).or(pressed).or(recorded).or_else(|| focus::focused_stop(ctx))
     });
     // A modal closes the popups beneath it in the pass it first shows; `appears` is false in a discard pass that repeats

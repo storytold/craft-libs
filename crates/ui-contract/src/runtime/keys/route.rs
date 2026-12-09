@@ -199,9 +199,12 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let mut cancel_mods = None;
     // With a captured press the first kept Escape is the press's; the others are the components' cancels.
     for escape in kept.iter().skip(usize::from(escapes.cancels_press)) {
-        // A row's child that claims Escape keeps it; any other returns focus to its row.
+        // A row's child that claims Escape keeps it; any other returns focus to its row. A text field in a dialog whose
+        // fields Escape leaves first (`FocusPolicy::escape_leaves_fields`) takes it to leave the field, as outside a row.
         let claims_escape = target.as_ref().is_some_and(|rec| {
-            rec.stop.keys.claims.iter().any(|chord| chord.key == Key::Escape) || current(ctx, |stage| stage.last_open_edits.contains(&rec.stop.id))
+            rec.stop.keys.claims.iter().any(|chord| chord.key == Key::Escape)
+                || current(ctx, |stage| stage.last_open_edits.contains(&rec.stop.id))
+                || (rec.stop.text && focus::escape_leaves_dialog_fields(ctx))
         });
         if !claims_escape && target.as_ref().is_some_and(|rec| focus::leave_row(ctx, rec.stop.key()).is_some()) {
             continue;

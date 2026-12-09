@@ -1317,7 +1317,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     self.ended_rename = true;
                     self.refocus = true;
                 }
-                Some(EditEvent::Commit { after, .. }) => {
+                // A value that arrives as one step (an accessibility value set) commits the rename as Enter does.
+                Some(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => {
                     let after = Rename { key: key.clone(), name: after };
                     let applied = after.name.clone();
                     self.events.push(CollectionEvent::Rename(EditEvent::commit(gesture, before, after)));
@@ -1511,7 +1512,12 @@ fn rename_input(
         focus::request_now(ctx, focus::FocusTarget::Id(id));
         *focused = true;
     }
-    let end = editor.events.iter().rev().find(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })).cloned();
+    let end = editor
+        .events
+        .iter()
+        .rev()
+        .find(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. } | EditEvent::Cancel { .. }))
+        .cloned();
     if end.is_some() {
         *refocus = focus::is_focused(ctx, id);
     }

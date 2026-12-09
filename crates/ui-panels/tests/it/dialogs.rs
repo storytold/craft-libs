@@ -1894,6 +1894,53 @@ fn escape_in_a_field_of_a_dialog_whose_fields_escape_leaves_leaves_the_field_and
     assert!(!open, "without the opt-in an Escape the field does not take closes the dialog");
 }
 
+/// In a dialog whose fields Escape leaves first, a field in a list row's cell is left as any other field: Escape, with
+/// nothing typed too, takes the focus from the field without handing it to the row, so the dialog stays open, and the
+/// next Escape closes the dialog. Returning focus to the row would leave the list holding the keyboard.
+#[trial]
+fn escape_in_a_row_field_of_a_dialog_whose_fields_escape_leaves_leaves_the_field_not_to_the_row() {
+    use craft_behavior::{ColumnKey, ColumnWidth, keyed};
+    use craft_ui::contract::{ColumnSpec, ShowCollection as _};
+    use craft_ui::list::ListRow;
+    use craft_ui::table::Table;
+    const FILE: ColumnKey = ColumnKey::new("file");
+    const FIELD: &str = "File name";
+    for typing in ["", "typed"] {
+        let open = Rc::new(Cell::new(true));
+        let shown = Rc::clone(&open);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = shown.get();
+            Dialog::new("Export")
+                .opened(Bind::bound(&mut now))
+                .buttons([FooterButton::new(FOLDER_CANCEL, DialogRole::Cancel)])
+                .modeless()
+                .escape_leaves_fields(true)
+                .show(ui, |ui, _| {
+                    let keys = [0_usize];
+                    let source = keyed(&keys, |key: &usize| *key);
+                    let columns = vec![ColumnSpec::new(FILE, "File", ColumnWidth::fill(1.0))];
+                    Table::<usize>::new("Outputs", columns).show_items(ui, &source, &mut |_, icx| {
+                        let field = TextField::new(FIELD, Bind::given("base".to_owned()));
+                        ListRow::new("Output").cells(icx.cells()).cell_field(FILE, field, |_| {})
+                    });
+                });
+            shown.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_label(FIELD).expect("the row's field shows");
+        fixture.click(&field).settle();
+        assert_eq!(fixture.tree().focused_key(), field.node, "the field has the focus ({typing:?} typed)");
+        if !typing.is_empty() {
+            fixture.type_text(typing).settle();
+        }
+        fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+        assert!(open.get(), "the first Escape keeps the dialog open ({typing:?} typed)");
+        assert_eq!(fixture.focused(), None, "the first Escape leaves the field and gives the focus to nothing, not the row ({typing:?} typed)");
+        fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+        assert!(!open.get(), "the second Escape closes the dialog ({typing:?} typed)");
+    }
+}
+
 /// The accepting button of [`FolderChoice`].
 const FOLDER_START: &str = "Start";
 /// The cancelling button of [`FolderChoice`] and of the modeless dialog's footer.
