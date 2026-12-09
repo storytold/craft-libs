@@ -1,6 +1,6 @@
 //! The image reduced to an ink-level grid, with any dark frame touching the edge removed.
 
-use crate::image::Image;
+use crate::image::{Image, most_common};
 
 /// The longest side of the grid. Larger images are subsampled; text lines survive it.
 const GRID_SIDE: u32 = 1600;
@@ -17,17 +17,16 @@ pub(crate) struct Grid {
 
 impl Grid {
     /// Sample `image` every `step` pixels, `step` chosen so the longer side is at most
-    /// [`GRID_SIDE`], then clear the frame (see [`Grid::clear_frame`]).
-    pub(crate) fn sample(image: &Image<'_>, background: &[u32]) -> Self {
+    /// [`GRID_SIDE`], then clear the frame (see [`Grid::clear_frame`]). An indexed image's paper
+    /// is the index most common over the page: along the border it may be a scanner's frame.
+    pub(crate) fn sample(image: &Image<'_>) -> Self {
         let step = image.width().max(image.height()).div_ceil(GRID_SIDE).max(1);
         let width = image.width().div_ceil(step) as usize;
         let height = image.height().div_ceil(step) as usize;
         let mut levels = Vec::with_capacity(width.saturating_mul(height));
-        for y in (0..image.height()).step_by(step as usize) {
-            for x in (0..image.width()).step_by(step as usize) {
-                levels.push(image.ink_level(x, y, background));
-            }
-        }
+        let points = || (0..image.height()).step_by(step as usize).flat_map(|y| (0..image.width()).step_by(step as usize).map(move |x| (x, y)));
+        let paper_index = if image.layout().indexed { most_common(points().map(|(x, y)| image.get(x, y, 0))) } else { None };
+        levels.extend(points().map(|(x, y)| image.ink_level(x, y, paper_index)));
         let mut grid = Self { width, height, levels };
         grid.clear_frame();
         grid

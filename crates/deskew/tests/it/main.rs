@@ -130,6 +130,25 @@ fn a_dark_scanner_border_does_not_pull_the_angle_to_zero() {
     assert!((got - 2.0).abs() < 0.1, "measured {got}°");
 }
 
+/// An indexed scan's paper is its commonest index, not the border's: with the frame taken for
+/// paper, the whole page would be ink and the frame's own straight edges would be measured.
+#[test]
+fn an_indexed_scan_with_a_dark_border_is_straightened() {
+    let layout = Layout::grey8(W, H).as_indexed();
+    let frame = |x: u32, y: u32| x < 70 || y < 70 || x >= W - 70 || y >= H - 70;
+    let mut samples = pack(layout, |x, y| text_ink(x, y, 3.0), &[2], &[1]);
+    for (i, index) in samples.iter_mut().enumerate() {
+        if frame(i as u32 % W, i as u32 / W) {
+            *index = 0;
+        }
+    }
+    let outcome = straighten(&Image::new(layout, &samples).unwrap(), &Options::default());
+    let Outcome::Straightened { skew, .. } = outcome else {
+        panic!("not straightened");
+    };
+    assert!((skew.angle_degrees - 3.0).abs() < 0.1, "measured {}°", skew.angle_degrees);
+}
+
 /// A 300 dpi A4 page is measured on a subsampled grid; its thin strokes must survive it.
 #[test]
 fn a_full_size_bilevel_scan_is_straightened() {

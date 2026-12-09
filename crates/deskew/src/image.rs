@@ -29,8 +29,8 @@ pub struct Layout {
     /// 1, 2, 4, 8 or 16.
     pub bits_per_component: u8,
     pub paper: Paper,
-    /// Samples are palette indices: never blended, and ink is whatever differs from the
-    /// background. Requires one component.
+    /// Samples are palette indices: never blended, and ink is whatever differs from the page's
+    /// most common index. Requires one component.
     pub indexed: bool,
 }
 
@@ -162,11 +162,10 @@ impl<'a> Image<'a> {
     /// How far pixel `(x, y)` is from paper towards full ink, 0 to 255. Additive components are
     /// averaged, so a saturated colour on white counts as ink by how dark it is. Subtractive
     /// components take the strongest, so black printed as K alone is full ink. For an indexed
-    /// image, 255 when it differs from `background` and 0 when not.
-    pub(crate) fn ink_level(&self, x: u32, y: u32, background: &[u32]) -> u8 {
+    /// image, 255 when its index is not `paper_index` and 0 when it is.
+    pub(crate) fn ink_level(&self, x: u32, y: u32, paper_index: Option<u32>) -> u8 {
         if self.layout.indexed {
-            let differs = background.first().is_some_and(|&b| self.get(x, y, 0) != b);
-            return if differs { 255 } else { 0 };
+            return if paper_index.is_some_and(|p| self.get(x, y, 0) != p) { 255 } else { 0 };
         }
         let samples = (0..self.components()).map(|c| u64::from(self.get(x, y, c)));
         let (level, full) = match self.layout.paper {
@@ -239,11 +238,16 @@ pub(crate) fn background(image: &Image<'_>) -> Vec<u32> {
     let (w, h) = (image.width(), image.height());
     let (right, bottom) = (w.saturating_sub(1), h.saturating_sub(1));
     let along = |n: u32| (0..n).step_by(n.div_ceil(BORDER_SAMPLES).max(1) as usize);
-    let mut counts: std::collections::BTreeMap<Vec<u32>, usize> = std::collections::BTreeMap::new();
     let border = along(w).flat_map(|x| [(x, 0), (x, bottom)]).chain(along(h).flat_map(|y| [(0, y), (right, y)]));
-    for (x, y) in border {
-        let pixel: Vec<u32> = (0..image.components()).map(|c| image.get(x, y, c)).collect();
-        *counts.entry(pixel).or_default() += 1;
+    most_common(border.map(|(x, y)| (0..image.components()).map(|c| image.get(x, y, c)).collect())).unwrap_or_default()
+}
+
+/// The most common of `values`; ties go to the smallest.
+pub(crate) fn most_common<T: Ord>(values: impl Iterator<Item = T>) -> Option<T> {
+    let mut counts: std::collections::BTreeMap<T, usize> = std::collections::BTreeMap::new();
+    for value in values {
+        *counts.entry(value).or_default() += 1;
     }
-    counts.into_iter().fold((Vec::new(), 0), |best, (pixel, n)| if n > best.1 { (pixel, n) } else { best }).0
+    let most = counts.values().copied().max()?;
+    counts.into_iter().find(|&(_, n)| n == most).map(|(value, _)| value)
 }

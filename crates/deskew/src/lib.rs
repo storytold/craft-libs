@@ -140,8 +140,7 @@ pub enum Outcome {
 /// result below `options.min_confidence` is still returned, for the caller to judge.
 #[must_use]
 pub fn estimate_skew(image: &Image<'_>, options: &Options) -> Option<Skew> {
-    let background = image::background(image);
-    let grid = grid::Grid::sample(image, &background);
+    let grid = grid::Grid::sample(image);
     let skew = |(angle_degrees, confidence), method| Skew { angle_degrees, confidence, method };
     let projected = estimate::projection(&grid).map(|m| skew(m, Method::Projection));
     if !options.edge_fallback || projected.is_some_and(|p| p.confidence >= options.min_confidence) {
