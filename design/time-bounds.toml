@@ -73,9 +73,6 @@ time-bound = 1
 ["crates/ipp/src/tests.rs"]
 time-bound = 1
 
-["crates/markdown/src/tests.rs"]
-time-bound = 3
-
 ["crates/material-graph/tests/it/nodes.rs"]
 time-bound = 1
 
