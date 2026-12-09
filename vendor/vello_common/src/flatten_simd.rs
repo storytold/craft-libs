@@ -669,8 +669,8 @@ fn estimate(err_div: f64) -> usize {
 #[cfg(test)]
 mod tests {
     use crate::fearless_simd::{Level, dispatch};
-    use crate::kurbo::{CubicBez, Point};
     use crate::flatten_simd::{FlattenCtx, MAX_QUADS, estimate, flatten_cubic_simd};
+    use crate::kurbo::{CubicBez, Point};
 
     #[test]
     fn enormous_finite_cubic_does_not_overrun_output_buffer() {
