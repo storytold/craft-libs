@@ -276,7 +276,9 @@ impl CheckSpellingDialog {
         self.note = note;
     }
 
-    /// The item currently shown, for the app to reveal in its document.
+    /// The item currently shown, for the app to reveal in its document: the one at its position in the list, or
+    /// `None` when the list is empty or the walk has passed its end. Ignore moves to the next one; after an action,
+    /// [`set_items`](Self::set_items) keeps the position, so it shows the next misspelling.
     pub fn current(&self) -> Option<&SpellingItem> {
         self.items.get(self.index)
     }
@@ -291,13 +293,6 @@ impl CheckSpellingDialog {
     /// The misspellings the dialog lists.
     pub fn items(&self) -> &[SpellingItem] {
         &self.items
-    }
-
-    /// The misspelling the dialog is showing: the one at its position in the list, or `None` when
-    /// the list is empty or the walk has passed its end. Ignore moves to the next one; after an
-    /// action, [`set_items`](Self::set_items) keeps the position, so it shows the next misspelling.
-    pub fn current(&self) -> Option<&SpellingItem> {
-        self.items.get(self.index)
     }
 
     /// Over `items` from a first search (the current layer: Check All Layers off).
