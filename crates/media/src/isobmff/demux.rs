@@ -184,7 +184,10 @@ impl Track {
     /// track takes: the first sample's ([`Sample::description_index`]), or the first entry for a
     /// track without samples or when that index names no entry. A stream's size, colour or Dolby
     /// Vision configuration is described from this entry: the first entry can belong to samples
-    /// that are never decoded.
+    /// that are never decoded. A track whose samples use more than one description
+    /// ([`Track::has_mixed_descriptions`]) needs the entry per sample: this one describes only the
+    /// samples that name it, and another sample's is the entry its `description_index` names in
+    /// [`Track::entries`].
     pub fn decoded_entry(&self) -> Option<&SampleEntry> {
         self.entries.get(self.decoded_index() as usize - 1)
     }
