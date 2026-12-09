@@ -133,6 +133,10 @@ pub struct RawDevelopSettings {
     pub noise_color: f32,
     /// The noise color detail.
     pub noise_color_detail: f32,
+    /// Luminance noise reduction's contrast (0 … 100, 0 none).
+    pub noise_luminance_contrast: f32,
+    /// Colour noise reduction's smoothness (0 … 100, 50 at rest).
+    pub noise_color_smoothness: f32,
     // Effects
     /// The grain amount.
     pub grain_amount: f32,
@@ -203,6 +207,8 @@ impl Default for RawDevelopSettings {
             noise_luminance_detail: 50.0,
             noise_color: 0.0,
             noise_color_detail: 50.0,
+            noise_luminance_contrast: 0.0,
+            noise_color_smoothness: 50.0,
             grain_amount: 0.0,
             grain_size: 25.0,
             grain_roughness: 50.0,

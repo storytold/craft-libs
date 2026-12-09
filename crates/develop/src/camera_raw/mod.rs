@@ -928,12 +928,19 @@ fn detail(px: &mut [[f32; 4]], w: usize, h: usize, d: &Detail) {
     // Work in Y + chroma (BT.709 luma, B−Y, R−Y).
     let mut y: Vec<f32> = px.iter().map(|q| luma([q[0], q[1], q[2]])).collect();
     // Run the guided filter before allocating chroma. Both chroma planes still use the original luminance.
-    let luminance = d.luminance.as_ref().map(|n| (guided(&y, &y, w, h, n.radius, n.eps), n.keep));
+    let luminance = d.luminance.as_ref().map(|n| (guided(&y, &y, w, h, n.radius, n.eps), n.keep, &n.contrast));
     let mut cb: Vec<f32> = px.iter().zip(&y).map(|(q, l)| q[2] - l).collect();
     let mut cr: Vec<f32> = px.iter().zip(&y).map(|(q, l)| q[0] - l).collect();
-    if let Some((smooth, keep)) = luminance {
+    if let Some((smooth, keep, contrast)) = luminance {
         for i in 0..w * h {
             y[i] = smooth[i] + (y[i] - smooth[i]) * keep;
+        }
+        // Luminance Contrast: the filtered Y's own mid-sized contrast, which the smoothing flattened, comes back.
+        if let Some((radii, amount)) = contrast {
+            let wide = box_means(&smooth, w, h, radii);
+            for i in 0..w * h {
+                y[i] += (smooth[i] - wide[i]) * amount;
+            }
         }
     }
     if let Some(c) = &d.color {
@@ -941,6 +948,14 @@ fn detail(px: &mut [[f32; 4]], w: usize, h: usize, d: &Detail) {
         for i in 0..w * h {
             cb[i] = bcb[i] + (cb[i] - bcb[i]) * c.keep;
             cr[i] = bcr[i] + (cr[i] - bcr[i]) * c.keep;
+        }
+        // Color Smoothness above the middle: the reduced chroma moves towards a wider blur, evening out larger blotches.
+        if let Some((radii, amount)) = &c.smooth {
+            let (wcb, wcr) = (box_means(&cb, w, h, radii), box_means(&cr, w, h, radii));
+            for i in 0..w * h {
+                cb[i] += (wcb[i] - cb[i]) * amount;
+                cr[i] += (wcr[i] - cr[i]) * amount;
+            }
         }
     }
     if let Some(s) = &d.sharpen {
@@ -1235,9 +1250,14 @@ mod tests {
         let mut nr = noisy.clone();
         develop(&mut nr, w, h, &cr! { noise_luminance: 80.0}, false);
         assert!(var(&nr) < var(&noisy) * 0.5);
+        // Luminance Contrast brings back some of what the smoothing took.
+        let mut contrast = noisy.clone();
+        develop(&mut contrast, w, h, &cr! { noise_luminance: 80.0, noise_luminance_contrast: 100.0}, false);
+        assert!(var(&contrast) > var(&nr), "{} {}", var(&contrast), var(&nr));
         // Out-of-range noise settings are held to their 0..=100 range, not turned into huge radii.
         let mut wild = noisy.clone();
-        let hostile = cr! { noise_luminance: 1.0e30, noise_color: 1.0e30, noise_luminance_detail: 1.0e30, noise_color_detail: 1.0e30};
+        let hostile = cr! { noise_luminance: 1.0e30, noise_color: 1.0e30, noise_luminance_detail: 1.0e30, noise_color_detail: 1.0e30,
+        noise_luminance_contrast: f32::NAN, noise_color_smoothness: 1.0e30};
         develop(&mut wild, w, h, &hostile, false);
         assert!(wild.iter().all(|q| q[0].is_finite()));
         let mut sh = noisy.clone();

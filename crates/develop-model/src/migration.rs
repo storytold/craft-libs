@@ -38,6 +38,8 @@ const SCALAR_FIELDS: &[(&str, &str)] = &[
     ("noiseLuminanceDetail", "detail.nrDetail"),
     ("noiseColor", "detail.nrColor"),
     ("noiseColorDetail", "detail.nrColorDetail"),
+    ("noiseLuminanceContrast", "detail.nrContrast"),
+    ("noiseColorSmoothness", "detail.nrColorSmoothness"),
     ("grainAmount", "grain.amount"),
     ("grainSize", "grain.size"),
     ("grainRoughness", "grain.roughness"),
@@ -389,6 +391,8 @@ mod tests {
                     "noiseLuminanceDetail": 50,
                     "noiseColor": 25,
                     "noiseColorDetail": 50,
+                    "noiseLuminanceContrast": 30,
+                    "noiseColorSmoothness": 70,
                     "grainAmount": 12,
                     "grainSize": 25,
                     "grainRoughness": 50,
@@ -453,6 +457,8 @@ mod tests {
             expected.detail.nr_detail = 50.0;
             expected.detail.nr_color = 25.0;
             expected.detail.nr_color_detail = 50.0;
+            expected.detail.nr_contrast = 30.0;
+            expected.detail.nr_color_smoothness = 70.0;
             expected.grain.amount = 12.0;
             expected.grain.size = 25.0;
             expected.grain.roughness = 50.0;
