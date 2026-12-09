@@ -1595,9 +1595,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 });
             }
             if spec.strip && !minimized {
-                group = group.strip(move |ui, body| {
-                    scene.hosted(&members[at], HostPart::Strip, ui, |ui| panels.borrow_mut().strip(&members[at], ui, body))
-                });
+                group = group
+                    .strip(move |ui, body| scene.hosted(&members[at], HostPart::Strip, ui, |ui| panels.borrow_mut().strip(&members[at], ui, body)));
             }
             if scene.config.tab_close_buttons {
                 group = group.closable();

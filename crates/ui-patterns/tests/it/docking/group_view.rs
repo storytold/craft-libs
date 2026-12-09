@@ -1,8 +1,8 @@
 //! A group the host takes with `group_view` lays out in the group's rect, not in the room the dock area has left; a
 //! tool rail the host takes has the dock's grip strip on top.
 
-use craft_behavior::{Axis, IconId};
 use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
+use craft_behavior::{Axis, IconId};
 use craft_host::target::{Caps, Os, ShellInfo};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, BodyCx, DropMark, PlainData, Props as _, Scroll, Show as _, ShowContainer as _, Tracked};
@@ -11,11 +11,11 @@ use craft_ui::docking::{DockConfig, DockGrid, DockPanels, DockSizes, DragUnit, G
 use craft_ui::layout_components::Stack;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::primitives::IconSpec;
-use craft_ui::sections::{JumpSection, JumpTabs};
 use craft_ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::runtime::drag;
+use craft_ui::sections::{JumpSection, JumpTabs};
 use craft_ui::testing::windows::{FakeSystem, HeldButtons};
 use craft_ui::testing::{Fixture, last_pass_runs, pointer, trial};
 use craft_ui_test_kit::windows::Windows;
