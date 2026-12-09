@@ -1040,9 +1040,9 @@ fn a_draft_that_is_no_number_owes_no_range_alert() {
 
 /// A commit of text that is no number is reported once, in the pass its commit was refused: Enter keeps the draft and
 /// the value, and Tab and a press on another control end the edit with the value the field held. The passes after the
-/// refused one report nothing; a step over a refused draft reports the one pass that ends the draft and the steps
-/// after it report nothing; Escape, which cancels the edit, and a scrub report nothing. A number typed after the
-/// refused text commits and owes no report.
+/// refused one report nothing. A step over a refused draft neither steps the value nor ends the draft, and each such
+/// step is a refused commit that reports it. Escape, which cancels the edit, and a scrub report nothing. A number
+/// typed after the refused text commits and owes no report.
 #[trial]
 fn text_that_is_no_number_is_reported_in_the_pass_its_commit_was_refused() {
     use craft_ui::testing::Fixture;
@@ -1093,22 +1093,22 @@ fn text_that_is_no_number_is_reported_in_the_pass_its_commit_was_refused() {
         fixture.key(Key::ArrowDown, Modifiers::NONE);
     }
     fixture.settle();
-    assert_eq!(value.get(), Some(48.0), "a step over refused text steps the value: {value:?}");
-    assert_eq!(refused.get(), 4, "and the step that ends the refused draft reports it once");
+    assert_eq!(value.get(), Some(50.0), "a step over refused text does not step the value: {value:?}");
+    assert_eq!(refused.get(), 5, "each step over the refused draft is a refused commit and reports it");
     for _ in 0..2 {
         fixture.key(Key::ArrowDown, Modifiers::NONE);
     }
     fixture.settle();
-    assert_eq!(value.get(), Some(46.0), "the next steps go on from it: {value:?}");
-    assert_eq!(refused.get(), 4, "a step with no draft open reports nothing");
+    assert_eq!(value.get(), Some(50.0), "the draft stays, so the next steps do not step either: {value:?}");
+    assert_eq!(refused.get(), 7, "and each of them reports it too");
 
     type_over(&mut fixture, "70");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(70.0), "the number typed after the refused text commits");
-    assert_eq!(refused.get(), 4, "and a value the text reads owes no report");
+    assert_eq!(refused.get(), 7, "and a value the text reads owes no report");
     fixture.drag_at(amount.rect.center(), Vec2::new(40.0, 0.0));
     fixture.settle();
-    assert_eq!(refused.get(), 4, "a scrub reports nothing: {value:?}");
+    assert_eq!(refused.get(), 7, "a scrub reports nothing: {value:?}");
 }
 
 /// The name of an edit event's step.
