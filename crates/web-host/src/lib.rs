@@ -399,6 +399,16 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_goes_to_the_page_only_when_the_host_exports() {
+        for exports in [false, true] {
+            assert!(SaveKind::Save.deliverable(exports));
+            assert!(SaveKind::SaveAs.deliverable(exports));
+        }
+        assert!(!SaveKind::Export.deliverable(false), "no advertised export: the copy downloads");
+        assert!(SaveKind::Export.deliverable(true));
+    }
+
+    #[test]
     fn a_fonts_message_is_an_incoming_kind() {
         assert_eq!(Incoming::parse("pdfcraft", "pdfcraft:fonts"), Some(Incoming::Fonts));
         assert!(Incoming::ALL.contains(&Incoming::Fonts), "page mode listens for every kind in ALL");

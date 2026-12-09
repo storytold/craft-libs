@@ -223,6 +223,7 @@ pub enum Message {
     HandoffDone { name: String, app: String },
 }
 
+#[derive(Clone)]
 enum Transport {
     /// The same-origin parent window; only it is heard and answered.
     Parent { window: web_sys::Window, parent: web_sys::Window, origin: String },
@@ -247,6 +248,32 @@ thread_local! {
     /// The connection [`Host::connect`] made, for the services that deliver through the page
     /// ([`crate::files::BrowserFiles`]).
     static CONNECTED: RefCell<Option<Host>> = const { RefCell::new(None) };
+    /// The export flag of every host this page connected to, by app id and target, so a reconnect to an earlier host
+    /// finds the flag its messages still update. Bounded by [`MAX_HOSTS`].
+    static EXPORT_FLAGS: RefCell<Vec<KnownHost>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A host this page connected to: app id, target, and its export flag.
+type KnownHost = (&'static str, Transport, Rc<Cell<bool>>);
+
+/// The most hosts whose export flag is remembered; the oldest is forgotten past it.
+const MAX_HOSTS: usize = 16;
+
+/// The export flag for a connection to `app` at `transport`: the one a connection to the same host already has, or a
+/// new one (no export support until the host advertises it).
+fn export_flag(app: &'static str, transport: &Transport) -> Rc<Cell<bool>> {
+    EXPORT_FLAGS.with(|flags| {
+        let mut flags = flags.borrow_mut();
+        if let Some((.., flag)) = flags.iter().find(|(known, target, _)| *known == app && target.same_target(transport)) {
+            return flag.clone();
+        }
+        if flags.len() >= MAX_HOSTS {
+            flags.remove(0);
+        }
+        let flag = Rc::new(Cell::new(false));
+        flags.push((app, transport.clone(), flag.clone()));
+        flag
+    })
 }
 
 /// The connection to the hosting page, once [`Host::connect`] found one.
@@ -255,10 +282,11 @@ pub(crate) fn connected() -> Option<Host> {
 }
 
 impl Transport {
-    /// Whether both reach the same host: the same canvas, or the same parent window and origin.
+    /// Whether both reach the same host: any two page transports (the page is the host, and may mount a new canvas
+    /// without sending `host` again), or the same parent window and origin.
     fn same_target(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Page { canvas: a }, Self::Page { canvas: b }) => js_sys::Object::is(a, b),
+            (Self::Page { .. }, Self::Page { .. }) => true,
             (Self::Parent { window: wa, parent: pa, origin: oa }, Self::Parent { window: wb, parent: pb, origin: ob }) => {
                 js_sys::Object::is(wa, wb) && js_sys::Object::is(pa, pb) && oa == ob
             }
@@ -293,11 +321,9 @@ impl Host {
             }
             Mode::Page => Transport::Page { canvas: canvas.clone().into() },
         };
-        // A second connection to the same host (same app id and target) shares the first one's export flag; another host
-        // starts without export support until it advertises it.
-        let export = connected()
-            .filter(|previous| previous.0.app == app && previous.0.transport.same_target(&transport))
-            .map_or_else(|| Rc::new(Cell::new(false)), |previous| previous.0.export.clone());
+        // Connections to the same host (same app id and target) share one export flag; another host starts without
+        // export support until it advertises it.
+        let export = export_flag(app, &transport);
         let host = Self(Rc::new(Inner { app, transport, dirty: Cell::new(None), export }));
         CONNECTED.with(|connected| *connected.borrow_mut() = Some(host.clone()));
         Some(host)
@@ -689,6 +715,7 @@ mod tests {
 
     fn forget_connection() {
         CONNECTED.with(|connected| connected.borrow_mut().take());
+        EXPORT_FLAGS.with(|flags| flags.borrow_mut().clear());
     }
 
     fn page_canvas() -> web_sys::Element {
@@ -728,20 +755,54 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    fn another_host_starts_without_export_support() {
+    fn another_app_id_starts_without_export_support() {
         forget_connection();
         let canvas = page_canvas();
         let first = Host::connect("host-a-test", &canvas).unwrap();
         first.listen(|_| {});
         announce_export(&canvas, "host-a-test", true);
         assert!(first.supports_export());
-        let other_app = Host::connect("host-b-test", &canvas).unwrap();
-        assert!(!other_app.supports_export(), "another app id is another host");
+        // Only the app id differs from the first connection: same canvas, same page.
+        let other = Host::connect("host-b-test", &canvas).unwrap();
+        assert!(!other.supports_export(), "another app id is another host");
         assert!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy).is_none());
-        let other_canvas = Host::connect("host-a-test", &page_canvas()).unwrap();
-        assert!(!other_canvas.supports_export(), "another canvas is another host");
         assert!(first.supports_export(), "the first host keeps what it advertised");
         forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn a_reconnect_to_an_earlier_host_finds_its_export_support() {
+        forget_connection();
+        let canvas = page_canvas();
+        let a1 = Host::connect("host-a-test", &canvas).unwrap();
+        a1.listen(|_| {});
+        let _b = Host::connect("host-b-test", &canvas).unwrap();
+        let a2 = Host::connect("host-a-test", &canvas).unwrap();
+        announce_export(&canvas, "host-a-test", true);
+        assert!(a2.supports_export(), "A, B, A: the third connection shares A's flag");
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn a_remounted_canvas_keeps_export_support() {
+        forget_connection();
+        let canvas = page_canvas();
+        let first = Host::connect("remount-test", &canvas).unwrap();
+        first.listen(|_| {});
+        announce_export(&canvas, "remount-test", true);
+        let remounted = Host::connect("remount-test", &page_canvas()).unwrap();
+        assert!(remounted.supports_export(), "the page is the same host and does not send `host` again");
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn parent_transports_match_by_window_and_origin() {
+        let window = web_sys::window().unwrap();
+        let origin = window.location().origin().unwrap();
+        let parent = |origin: &str| Transport::Parent { window: window.clone(), parent: window.clone(), origin: origin.to_owned() };
+        assert!(parent(&origin).same_target(&parent(&origin)));
+        assert!(!parent(&origin).same_target(&parent("https://other.example")), "another origin is another host");
+        assert!(!parent(&origin).same_target(&Transport::Page { canvas: page_canvas().into() }));
     }
 
     #[wasm_bindgen_test]
