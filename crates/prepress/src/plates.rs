@@ -383,11 +383,11 @@ fn spot_sink(log: &Arc<Mutex<SpotLog>>) -> InkSinkFn {
     })
 }
 
-/// A text string entry of `dict`, without control characters and at most [`MAX_CONDITION`]
+/// A text string entry of `dict`, without control or undefined (U+FFFD) characters and at most [`MAX_CONDITION`]
 /// characters long; `None` when missing or blank.
 fn text_entry(dict: &Dict<'_>, key: &[u8]) -> Option<String> {
     let s = dict.get::<PdfText<'_>>(key)?;
-    let text: String = pdf_text(s.as_bytes()).chars().filter(|c| !c.is_control()).take(MAX_CONDITION).collect();
+    let text: String = pdf_text(s.as_bytes()).chars().filter(|c| !c.is_control() && *c != '\u{FFFD}').take(MAX_CONDITION).collect();
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_string())
 }
@@ -415,13 +415,15 @@ const PDF_DOC_HIGH: [char; 34] = [
     '\u{0160}', '\u{0178}', '\u{017D}', '\u{0131}', '\u{0142}', '\u{0153}', '\u{0161}', '\u{017E}', '\u{FFFD}', '\u{20AC}',
 ];
 
-/// One PDFDocEncoding byte: Latin-1 outside the accent, punctuation and undefined positions.
+/// One PDFDocEncoding byte: Latin-1 outside the accent, punctuation and undefined positions. Of
+/// the codes below the accents only tab, line feed and carriage return are defined.
 fn pdf_doc_char(b: u8) -> char {
     let table = |t: &[char], base: u8| b.checked_sub(base).and_then(|i| t.get(usize::from(i))).copied();
     match b {
+        b'\t' | b'\n' | b'\r' => None,
+        0x00..=0x17 | 0xAD => Some('\u{FFFD}'),
         0x18..=0x1F => table(&PDF_DOC_ACCENTS, 0x18),
         0x7F..=0xA0 => table(&PDF_DOC_HIGH, 0x7F),
-        0xAD => Some('\u{FFFD}'),
         _ => None,
     }
     .unwrap_or(char::from(b))
@@ -696,6 +698,7 @@ endstream endobj
         // Print-intent conditions and identifiers read through here.
         let text = pdf_text(b"Fogra \x80\x84\xA0\xAD\x18\xDC");
         assert_eq!(text, "Fogra \u{2022}\u{2014}\u{20AC}\u{FFFD}\u{02D8}\u{dc}");
+        assert_eq!(pdf_text(b"A\x00\x17\t\r\n"), "A\u{FFFD}\u{FFFD}\t\r\n", "undefined below the accents but for whitespace");
         assert_eq!(pdf_text(b"\xFE\xFF\x00\x80"), "\u{80}", "UTF-16BE is not remapped");
     }
 }
