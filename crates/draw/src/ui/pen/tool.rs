@@ -169,7 +169,8 @@ struct Run {
 ///   setting.
 /// - [`PenMode::Corners`] adds corner anchors without pulling handles. A [`PenShape::Closed`] draft closes on Enter,
 ///   Escape or interruption once it has enough anchors; shorter drafts are discarded on Escape or interruption.
-/// - [`sensing`](Self::sensing) false: drawn, keys kept, no press taken (the host's Direct Selection acts).
+/// - [`sensing`](Self::sensing) false: keys kept, no press taken and not drawn: the host's path overlay, which it passes
+///   the draft to, draws and edits it ([`PathMode`](super::PathMode)), so a drag there shows the edited path alone.
 ///   [`auto_add_delete`](Self::auto_add_delete) (Pen mode): a press on a segment of the draft inserts an anchor, on
 ///   an anchor that is not the first or the last deletes it, each an `Update`; off while ⇧, ⌥ or ⌘ is held. The hover
 ///   shows what a press would do.
@@ -337,8 +338,10 @@ impl PenTool {
         self
     }
 
-    /// Whether the tool takes presses; true by default. False draws the draft and keeps its keys (Enter, Escape,
-    /// Backspace, Delete, the host's Undo) while another tool takes the pointer ([`PathMode::draft_senses`](super::PathMode::draft_senses)).
+    /// Whether the tool takes presses; true by default. False keeps the draft's keys (Enter, Escape, Backspace,
+    /// Delete, the host's Undo) while another tool takes the pointer ([`PathMode::draft_senses`](super::PathMode::draft_senses)),
+    /// and leaves drawing the draft to the path overlay the host passes it to, which edits it: a copy drawn here too
+    /// stayed where it was while a drag in the overlay moved the other.
     pub fn sensing(&mut self, sensing: bool) -> &mut Self {
         self.sensing = sensing;
         self
@@ -766,7 +769,7 @@ impl CanvasTool for PenTool {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
-        if self.shown.knots.is_empty() {
+        if self.shown.knots.is_empty() || !self.sensing {
             return;
         }
         let look = PenStyle::of(style, &self.options);
