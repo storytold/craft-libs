@@ -499,6 +499,7 @@ fn replies_end_at_content_length_or_the_last_chunk_without_waiting_for_close() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let one = ipp(0, &[ok_header(), (TAG_PRINTER_GROUP, &[(TAG_NAME, "printer-name", &[b"Office"])])]);
+        let class = ipp(0, &[ok_header(), (TAG_PRINTER_GROUP, &[(TAG_NAME, "printer-name", &[b"Team"])])]);
         let none = ipp(0x0406, &[ok_header()]);
         let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let server_held = std::sync::Arc::clone(&held);
@@ -524,7 +525,12 @@ fn replies_end_at_content_length_or_the_last_chunk_without_waiting_for_close() {
                     continue;
                 }
                 let op = parse_request(&body).map(|r| r.0).unwrap_or(0);
-                let reply = if op == OP_CUPS_GET_PRINTERS { one.clone() } else { none.clone() };
+                // Get-Default answers with the same printer group as Get-Printers.
+                let reply = match op {
+                    OP_CUPS_GET_PRINTERS | OP_CUPS_GET_DEFAULT => one.clone(),
+                    OP_CUPS_GET_CLASSES => class.clone(),
+                    _ => none.clone(),
+                };
                 let mut out = reader.into_inner();
                 let mut resp = Vec::new();
                 if chunked {
@@ -552,7 +558,10 @@ fn replies_end_at_content_length_or_the_last_chunk_without_waiting_for_close() {
         });
         let ep = Endpoint::Tcp("127.0.0.1".into(), port);
         let list = printers(&ep).unwrap();
-        assert_eq!(list.len(), 1, "chunked {chunked}");
+        // Each reply was read: `printers` drops a failed Get-Classes or Get-Default, so the class
+        // and the default flag show that those two ended as well.
+        let got: Vec<_> = list.iter().map(|p| (p.name.as_str(), p.is_class, p.is_default)).collect();
+        assert_eq!(got, [("Office", false, true), ("Team", true, false)], "chunked {chunked}");
         // Get-Printers, Get-Classes and Get-Default each returned on a connection still open.
         let open = std::mem::take(&mut *held.lock().unwrap());
         assert_eq!(open.len(), 3, "chunked {chunked}");
