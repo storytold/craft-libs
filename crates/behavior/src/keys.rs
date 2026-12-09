@@ -56,7 +56,8 @@ pub struct KeyRole {
     /// `Intent::Delete`. Any other role leaves them to the command scope chain.
     pub deletes: bool,
     /// A collection of rows stacked one per line (a list or tree, no cells): Shift with Left or Right is no move, so it
-    /// stays a shortcut candidate (Photoshop's Show and Hide Effects in the Layers panel).
+    /// stays a shortcut candidate (Photoshop's Show and Hide Effects in the Layers panel), and Alt with Up or Down is no
+    /// Open or Close.
     pub stacked: bool,
     /// A collection that leaves its arrow keys to the component around it (`ItemKeys::Owner`): they are no moves
     /// of this role.
@@ -334,8 +335,10 @@ pub fn intent(os: Os, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
         Key::F10 if only(Mods::SHIFT) => return Some(Intent::ContextMenu),
         Key::F2 if plain && role.rename => return Some(Intent::Rename),
         Key::Enter if only(Mods::CMD) => return Some(Intent::SubmitForce),
-        Key::Down if only(Mods::ALT) => return Some(Intent::Open),
-        Key::Up if only(Mods::ALT) => return Some(Intent::Close),
+        // Rows stacked one per line open and close nothing on Alt+Down and Alt+Up: those stay the app's (a layer
+        // stack's Move Up and Move Down), and a tree row closes on Left and its layer on Escape.
+        Key::Down if only(Mods::ALT) && !role.stacked => return Some(Intent::Open),
+        Key::Up if only(Mods::ALT) && !role.stacked => return Some(Intent::Close),
         Key::PageUp if !mac && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(false)),
         Key::PageDown if !mac && !role.document && only(Mods::CMD) => return Some(Intent::switch_page(true)),
         Key::OpenBracket | Key::OpenCurlyBracket if mac && shifted(Mods::CMD) => return Some(Intent::switch_page(false)),
