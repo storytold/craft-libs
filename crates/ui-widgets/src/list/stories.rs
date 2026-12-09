@@ -1,7 +1,7 @@
 //! Stories of the row types of the list family: `ListRow`.
 
 use super::{
-    CellStatus, HueTarget, LabelUnderline, ListRow, RowInk, RowRun, ThumbRows, ThumbSize, ThumbTarget, ToggleCell, TrailingFace, TrailingPart,
+    CellStatus, HueTarget, LabelLeast, LabelUnderline, ListRow, RowInk, RowRun, ThumbRows, ThumbSize, ThumbTarget, ToggleCell, TrailingFace, TrailingPart,
 };
 use crate::buttons::Button;
 use crate::contract::{Props as _, SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
@@ -78,6 +78,13 @@ fn list_row_trailing_items(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn list_row_trailing_items_narrow(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     ui.set_max_width(ui.available_width() * 0.3);
     show_as_only_item(ui, trailing_row()).into()
+}
+
+/// The narrow row with the short label least: the trailing items stay whole and the name elides first.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn list_row_trailing_items_narrow_short_label(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    ui.set_max_width(ui.available_width() * 0.3);
+    show_as_only_item(ui, trailing_row().label_least(LabelLeast::Short)).into()
 }
 
 #[story(ListRow<'static>, covers = [], drive = Drive::Never)]

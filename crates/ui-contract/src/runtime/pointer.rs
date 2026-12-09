@@ -279,6 +279,9 @@ pub(crate) struct Shapes {
     /// Every id components registered or made in the running pass: the roots, their egui widgets and the widgets made
     /// for their text and editor parts (`made_by_component`).
     this_made: IdSet,
+    /// The components a context request opens a menu on in the running pass ([`takes_context_clicks`]): their own
+    /// shapes sense `Sense::CONTEXT_CLICK` once the pass's record turns into `last`.
+    this_context: IdSet,
     /// The layers' own egui widgets (an overlay `Area`'s, which senses a click where nothing on the layer does) in the
     /// running pass and the last: such a widget lies under every widget and shape on its layer and stands for none.
     this_grounds: IdSet,
@@ -341,8 +344,16 @@ impl Shapes {
     /// the record `last` held becomes the running pass's, each root emptied in place.
     fn turn(&mut self) {
         let mut finished = std::mem::take(&mut self.this);
+        let context = &self.this_context;
         finished.retain(|_, roots| {
             roots.retain(|_, entry| entry.live);
+            if !context.is_empty() {
+                for shape in roots.values_mut().flat_map(|entry| &mut entry.shapes) {
+                    if shape.part.is_none() && context.contains(&shape.owner) {
+                        shape.sense.insert(craft_behavior::Sense::CONTEXT_CLICK);
+                    }
+                }
+            }
             // A layer that now shows few roots does not keep a large table forever.
             let keep = roots.len().max(8).saturating_mul(4);
             if roots.capacity() > keep {
@@ -350,6 +361,7 @@ impl Shapes {
             }
             !roots.is_empty()
         });
+        self.this_context.clear();
         let mut next = std::mem::replace(&mut self.last, finished);
         for roots in next.values_mut() {
             roots.values_mut().for_each(RootRecord::reset);
@@ -843,6 +855,16 @@ pub(crate) fn record_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer
 pub(crate) fn add_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer, root: Id, clip: Rect, shapes: Vec<Shape<Id>>) {
     crate::runtime::replay::note_sensors(ctx, shapes.iter().map(|shape| shape.owner));
     extend_shapes_in(ctx, viewport, layer, root, clip, shapes);
+}
+
+/// Records that a context request on the component `id` opens a menu in the running pass: its own shapes then take a
+/// secondary press as a part that senses `Sense::CONTEXT_CLICK` does, so a right press on it is its own and not that of
+/// a container under it (a list row asking for the row's menu). Applied when the pass's record turns, so the opener may
+/// run before or after the component registers its shapes.
+pub(crate) fn takes_context_clicks(ctx: &Context, id: Id) {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
+        record.this_context.insert(id);
+    });
 }
 
 /// Replay already holds an immutable journal: copy directly into this pass's root

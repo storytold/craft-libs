@@ -1,6 +1,6 @@
 //! Where a row's parts lie: its sizes, bands and the placement of label, cells and trailing items.
 
-use super::ListRow;
+use super::{LabelLeast, ListRow};
 use super::show::{TOGGLE_CELL, named};
 use super::style::{ListRowStyle, ThumbRows, TreeIndent};
 use super::thumb::{Thumb, ThumbAspect, ThumbSize};
@@ -55,7 +55,7 @@ pub(super) struct Sizes {
 }
 
 impl Sizes {
-    pub(super) fn of(cx: &StyleCx<'_>, role: TypeRole, rows: RowHeight, sub_row: bool) -> Sizes {
+    pub(super) fn of(cx: &StyleCx<'_>, role: TypeRole, rows: RowHeight, sub_row: bool, label_least: LabelLeast) -> Sizes {
         let (control, tokens) = (cx.control(), cx.tokens);
         let thumbs = &tokens.size.thumb;
         let small = cx.control_of(ControlSize::Sm);
@@ -82,7 +82,10 @@ impl Sizes {
             pad: if place { tokens.space.pad.roomy } else { control.pad_x },
             gap: if place { control.gap.max(tokens.space.gap.section) } else { control.gap },
             trailing_pad: tokens.space.pad.regular,
-            min_label: MIN_LABEL_HEIGHTS * control.height,
+            min_label: match label_least {
+                LabelLeast::Standard => MIN_LABEL_HEIGHTS * control.height,
+                LabelLeast::Short => small.height,
+            },
             thumbs: [thumbs.sm, thumbs.md, thumbs.lg],
             thumb_pad: if tight { tokens.space.gap.tight } else { tokens.space.gap.stack },
             thumb_frame: tokens.stroke.thin,
@@ -142,7 +145,7 @@ impl ListRow<'_> {
     /// The height of a control-high row with a thumbnail of `thumb` and, if `detail`, a detail line, for the item
     /// layout of a list of such rows.
     pub fn row_height(cx: &StyleCx<'_>, thumb: ThumbSize, detail: bool) -> f32 {
-        Sizes::of(cx, TypeRole::Body, RowHeight::Control, false).height(thumb, detail)
+        Sizes::of(cx, TypeRole::Body, RowHeight::Control, false, LabelLeast::Standard).height(thumb, detail)
     }
 
     /// Where this row's disclosure lies when it fills `rect` under `style`, with texts `text_width` wide: the rect at

@@ -426,9 +426,11 @@ pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
 }
 
 /// Records that the component `id` has a `Trigger::Context` opener in this pass, so its node declares the context
-/// menu action. An opener that runs after the component reported (a context menu hung on its response after `show`)
-/// adds the action to the node written already: only the node's own write clears its actions, and that ran.
+/// menu action and its own hit shapes take secondary presses (`pointer::takes_context_clicks`). An opener that runs
+/// after the component reported (a context menu hung on its response after `show`) adds the action to the node written
+/// already: only the node's own write clears its actions, and that ran.
 pub(crate) fn offer_context_menu(ctx: &Context, id: Id) {
+    crate::runtime::pointer::takes_context_clicks(ctx, id);
     let (written, parts) = with_emitted(ctx, |emitted| {
         emitted.context.insert(id);
         (emitted.written.contains(&id), emitted.context_parts.get(&id).cloned().unwrap_or_default())

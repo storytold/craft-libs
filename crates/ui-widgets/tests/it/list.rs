@@ -812,6 +812,32 @@ fn hosted_items_take_their_own_width_and_an_optional_one_drops_first() {
     assert!(field.right() <= row_rect.right() + 0.5, "the row's items stay inside it: {field:?} in {row_rect:?}");
 }
 
+/// A row with the short label least keeps its optional item at list widths where the same row with the standard least
+/// drops it for its name, and never the other way round; the name still shows beside the kept item.
+#[trial]
+fn a_short_label_least_keeps_an_optional_item_where_the_standard_least_drops_it() {
+    use craft_ui::buttons::Button;
+    use craft_ui::list::LabelLeast;
+    const BUTTONS: [&str; 3] = ["Apply 1", "Apply 2", "Apply 3"];
+    // The first row has the standard least, the second the short one.
+    let row = |key: usize| {
+        let row = ListRow::new(NAMES[key]).optional_field(Button::new(BUTTONS[key]), |_| {});
+        if key == 1 { row.label_least(LabelLeast::Short) } else { row }
+    };
+    let mut kept_by_short_only = false;
+    for width in (6..=40).rev().map(|step| step as f32 * 10.0) {
+        let (fixture, _) = rows_rig(Vec2::new(width, 200.0), row);
+        let (standard, short) = (fixture.by_label(BUTTONS[0]).map(|node| node.rect), fixture.by_label(BUTTONS[1]).map(|node| node.rect));
+        assert!(short.is_some() || standard.is_none(), "at {width}: the standard row keeps its item while the short one drops it");
+        if let (Some(button), None) = (short, standard) {
+            let name = fixture.by_label(NAMES[1]).expect("the short row shows").rect;
+            assert!(button.left() > name.left() + 0.5, "at {width}: the name keeps room before the kept item: {button:?} in {name:?}");
+            kept_by_short_only = true;
+        }
+    }
+    assert!(kept_by_short_only, "some list width keeps the item only in the row with the short least");
+}
+
 /// A leaf that measures far taller than any row, to show the height a row gives its hosted fields.
 #[derive(craft_ui::contract::Component)]
 struct Tall {
@@ -2302,6 +2328,57 @@ fn a_secondary_click_on_a_trailing_part_opens_the_row_menu() {
         !events.iter().any(|event| matches!(event, CollectionEvent::Item(_, RowEvent::Trailing { .. }))),
         "the button is not pressed: {events:?}"
     );
+}
+
+/// A right click on a component in a row that opens its own context menu (a swatch's) opens that menu and the row asks
+/// for none, while a right click elsewhere on a row still asks for the row's: the component's context opener makes it
+/// take the secondary press, as a part that senses `CONTEXT_CLICK` does.
+#[trial]
+fn a_right_click_on_a_component_with_its_own_menu_in_a_row_opens_that_menu_and_not_the_rows() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{Show as _, ShowContainer as _};
+    use craft_ui::menu::{Menu, MenuItem};
+    use craft_ui::testing::pointer;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+        let swatch = Rc::new(RefCell::new(None::<egui::Response>));
+        let shown = swatch.clone();
+        let out = List::new("Artboards").show_items(ui, &source, &mut |key, _| {
+            let row = ListRow::new(NAMES[*key]);
+            if *key != 1 {
+                return row;
+            }
+            let shown = shown.clone();
+            row.trailing_field(Button::new("Swatch"), move |out| *shown.borrow_mut() = Some(out.response))
+        });
+        held.borrow_mut().extend(out.events);
+        let swatch = swatch.borrow_mut().take();
+        if let Some(response) = swatch {
+            let _ = Menu::context("Swatch options", &response).show(ui, |ui, _| {
+                let _ = MenuItem::new("Invert").show(ui);
+            });
+        }
+    });
+    fixture.room(Vec2::new(320.0, 200.0));
+    fixture.settle();
+    let right_click = |fixture: &mut Fixture, at: egui::Pos2| {
+        fixture.frame(vec![pointer::moved(at), pointer::secondary(at, true)]);
+        fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    };
+    let menus = |seen: &Events| {
+        seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::ContextMenu(_))).count()
+    };
+    let label = fixture.by_label(NAMES[0]).expect("the first row shows").rect.center();
+    right_click(&mut fixture, label);
+    assert!(menus(&seen) > 0, "a right click on a row asks for the row's menu: {:?}", seen.borrow());
+    seen.borrow_mut().clear();
+    let swatch = fixture.by_label("Swatch").expect("the second row hosts the swatch").center();
+    right_click(&mut fixture, swatch);
+    assert!(fixture.by_label("Invert").is_some(), "the swatch's own menu opens");
+    assert_eq!(menus(&seen), 0, "the row asks for no menu: {:?}", seen.borrow());
 }
 
 /// A status cell's tip is the cell's description, and its action is reached from the keyboard: into the list, onto

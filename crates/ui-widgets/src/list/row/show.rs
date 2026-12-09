@@ -98,7 +98,7 @@ impl Component for ListRow<'_> {
             _ if cx.env::<ControlPlace>() == ControlPlace::SideMenu && !key.sub_row => TypeRole::BodyLarge,
             _ => TypeRole::Body,
         });
-        let sizes = Sizes::of(cx, role, key.rows, key.sub_row);
+        let sizes = Sizes::of(cx, role, key.rows, key.sub_row, key.label_least);
         let muted = if key.ink == RowInk::Dimmed { text.faint } else { text.muted };
         ListRowStyle {
             surface,
