@@ -230,7 +230,13 @@ impl NodeTextBounds {
     /// The factor on a text's size of `size` points that keeps it within `(least, most)` on screen at `zoom`.
     pub(super) fn scale((least, most): (f32, f32), size: f32, zoom: f32) -> f32 {
         let shown = size * zoom;
-        if shown <= 0.0 { 1.0 } else { shown.clamp(least, most.max(least)) / shown }
+        // Shaping happens in document coordinates. At overview zoom, enlarging a local glyph
+        // without bound can exhaust the font atlas even when its card occupies less than a pixel.
+        const MAX_LOCAL_FONT_POINTS: f32 = 96.0;
+        if !shown.is_finite() || shown <= 0.0 || size <= 0.0 {
+            return 1.0;
+        }
+        (shown.clamp(least, most.max(least)) / shown).min((MAX_LOCAL_FONT_POINTS / size).max(1.0))
     }
 }
 
