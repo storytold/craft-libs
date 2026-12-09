@@ -118,10 +118,10 @@ impl WorktreeGuard {
         Ok(())
     }
 
-    pub fn remove(repo_dir: &Path, worktree_path: &Path) -> Result<(), String> {
+    fn remove(repo_dir: &Path, worktree_path: &Path) -> Result<(), String> {
         let out = Command::new("git")
             .current_dir(repo_dir)
-            .args(["worktree", "remove"])
+            .args(["worktree", "remove", "--force"])
             .arg(worktree_path)
             .output()
             .map_err(|e| format!("git worktree remove: {e}"))?;
@@ -192,53 +192,43 @@ pub fn resolve_commit(repo_dir: &Path, commit_ish: &str) -> Result<String, Strin
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-pub fn discover_candidate_crates(candidate_root: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
-    let mut map = BTreeMap::new();
+struct CandidateCrate {
+    path: PathBuf,
+    vendored: bool,
+}
 
-    for sub in ["crates", "vendor"] {
-        let dir = candidate_root.join(sub);
-        if dir.is_dir()
-            && let Ok(entries) = fs::read_dir(&dir)
-        {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let cargo_toml = path.join("Cargo.toml");
-                if cargo_toml.is_file()
-                    && let Some(name) = fs::read_to_string(&cargo_toml).ok().and_then(|c| extract_package_name(&c))
-                {
-                    map.insert(name, path);
-                }
+fn discover_candidate_crates(candidate_root: &Path) -> Result<BTreeMap<String, CandidateCrate>, String> {
+    let mut crates = BTreeMap::new();
+    for (directory, vendored) in [("crates", false), ("vendor", true)] {
+        let directory = candidate_root.join(directory);
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("read {}: {error}", directory.display())),
+        };
+        for entry in entries {
+            let path = entry.map_err(|error| format!("read {}: {error}", directory.display()))?.path();
+            let manifest = path.join("Cargo.toml");
+            if !manifest.is_file() {
+                continue;
+            }
+            let contents = fs::read_to_string(&manifest).map_err(|error| format!("read {}: {error}", manifest.display()))?;
+            let name = extract_package_name(&contents).map_err(|error| format!("parse {}: {error}", manifest.display()))?;
+            if let Some(name) = name {
+                let path = fs::canonicalize(&path).map_err(|error| format!("canonicalize {}: {error}", path.display()))?;
+                crates.insert(name, CandidateCrate { path, vendored });
             }
         }
     }
-
-    if map.is_empty() {
+    if crates.is_empty() {
         return Err(format!("no candidate crates found in {}/crates or vendor", candidate_root.display()));
     }
-
-    Ok(map)
+    Ok(crates)
 }
 
-fn extract_package_name(cargo_toml_content: &str) -> Option<String> {
-    let mut in_package = false;
-    for line in cargo_toml_content.lines() {
-        let trimmed = line.trim();
-        if trimmed == "[package]" {
-            in_package = true;
-            continue;
-        }
-        if in_package && trimmed.starts_with('[') {
-            break;
-        }
-        if in_package
-            && trimmed.starts_with("name")
-            && let Some((_, val)) = trimmed.split_once('=')
-        {
-            let name = val.trim().trim_matches('"').trim_matches('\'').trim();
-            return Some(name.to_string());
-        }
-    }
-    None
+fn extract_package_name(contents: &str) -> Result<Option<String>, toml_edit::TomlError> {
+    let manifest = toml_edit::Document::parse(contents)?;
+    Ok(manifest.get("package").and_then(|pkg| pkg.get("name")).and_then(toml_edit::Item::as_str).map(str::to_owned))
 }
 
 pub fn parse_pinned_craft_crates(lock_content: &str) -> Vec<String> {
@@ -277,7 +267,7 @@ pub fn parse_pinned_craft_crates(lock_content: &str) -> Vec<String> {
     pinned
 }
 
-pub fn generate_patch_config(pinned_crates: &[String], candidate_crates: &BTreeMap<String, PathBuf>) -> Result<String, Vec<String>> {
+fn generate_patch_config(pinned_crates: &[String], candidate_crates: &BTreeMap<String, CandidateCrate>) -> Result<String, Vec<String>> {
     if pinned_crates.is_empty() {
         return Err(vec!["no pinned craft-libs crates found".into()]);
     }
@@ -286,13 +276,13 @@ pub fn generate_patch_config(pinned_crates: &[String], candidate_crates: &BTreeM
     let mut vendor_patch_entries = Vec::new();
 
     for pinned in pinned_crates {
-        if let Some(crate_path) = candidate_crates.get(pinned) {
+        if let Some(candidate_crate) = candidate_crates.get(pinned) {
             // Forward slashes prevent Windows path escaping issues
-            let path_str = crate_path.to_string_lossy().replace('\\', "/");
+            let path_str = cargo_path(&candidate_crate.path.to_string_lossy());
             let quoted_path = serde_json::to_string(&path_str).map_err(|_| vec![pinned.clone()])?;
             let entry = format!("{pinned} = {{ path = {quoted_path} }}");
             git_patch_entries.push(entry.clone());
-            if path_str.contains("/vendor/") || path_str.starts_with("vendor/") {
+            if candidate_crate.vendored {
                 vendor_patch_entries.push(entry);
             }
         } else {
@@ -321,17 +311,18 @@ pub fn generate_patch_config(pinned_crates: &[String], candidate_crates: &BTreeM
     Ok(toml)
 }
 
-pub fn check_provenance_in_tree_output(tree_stdout: &str, checked_crate: &str, candidate_path_snippet: &str) -> Result<(), String> {
-    let normalize = |path: &str| {
-        let slashes = path.replace('\\', "/");
-        let normalized = if let Some(unc) = slashes.strip_prefix("//?/UNC/") {
-            format!("//{unc}")
-        } else {
-            slashes.strip_prefix("//?/").unwrap_or(&slashes).to_string()
-        };
-        normalized.trim_end_matches('/').to_string()
+fn cargo_path(path: &str) -> String {
+    let slashes = path.replace('\\', "/");
+    let normalized = if let Some(unc) = slashes.strip_prefix("//?/UNC/") {
+        format!("//{unc}")
+    } else {
+        slashes.strip_prefix("//?/").unwrap_or(&slashes).to_string()
     };
-    let expected = normalize(candidate_path_snippet);
+    normalized.trim_end_matches('/').to_string()
+}
+
+pub fn check_provenance_in_tree_output(tree_stdout: &str, checked_crate: &str, candidate_path_snippet: &str) -> Result<(), String> {
+    let expected = cargo_path(candidate_path_snippet);
     let first = tree_stdout.lines().next().unwrap_or_default().trim();
     let prefix = format!("{checked_crate} v");
     let source =
@@ -340,30 +331,34 @@ pub fn check_provenance_in_tree_output(tree_stdout: &str, checked_crate: &str, c
         if source.contains("://") || source.starts_with("git+") || source.starts_with("registry+") {
             return Err(format!("candidate provenance mismatch for {checked_crate}: resolved to remote source `{source}`"));
         }
-        if Path::new(candidate_path_snippet).is_absolute() && normalize(source) == expected {
+        if Path::new(candidate_path_snippet).is_absolute() && cargo_path(source) == expected {
             return Ok(());
         }
         // Accept Windows absolute paths when parsing recorded output on a non-Windows host.
-        if expected.as_bytes().get(1) == Some(&b':') && expected.as_bytes().get(2) == Some(&b'/') && normalize(source) == expected {
+        if expected.as_bytes().get(1) == Some(&b':') && expected.as_bytes().get(2) == Some(&b'/') && cargo_path(source) == expected {
             return Ok(());
         }
     }
     Err(format!("candidate provenance mismatch: {checked_crate} does not resolve to `{expected}` in cargo tree output:\n{tree_stdout}"))
 }
 
-fn verify_candidate_provenance(worktree_dir: &Path, config: &Path, checked_crate: &str, candidate_path_snippet: &str) -> Result<(), String> {
+fn verify_candidate_provenance(worktree_dir: &Path, config: &Path, checked_crate: &str, candidate_path_snippet: &str) -> Result<(), PhaseError> {
     let mut cmd = runner::cargo(worktree_dir);
     cmd.arg("--config").arg(config);
     cmd.args(["tree", "--offline", "--workspace", "-i", checked_crate]);
     cmd.env("CARGO_TERM_COLOR", "never");
 
-    let out = cmd.output().map_err(|e| format!("cargo tree failed to spawn: {e}"))?;
+    let out = cmd.output().map_err(|e| infrastructure(format!("cargo tree failed to spawn: {e}")))?;
     if !out.status.success() {
-        return Err(format!("cargo tree check failed for {checked_crate}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(infrastructure(format!("cargo tree check failed for {checked_crate}: {}", String::from_utf8_lossy(&out.stderr).trim())));
     }
 
     let stdout = String::from_utf8_lossy(&out.stdout);
-    check_provenance_in_tree_output(&stdout, checked_crate, candidate_path_snippet)
+    check_candidate_provenance(&stdout, checked_crate, candidate_path_snippet)
+}
+
+fn check_candidate_provenance(tree_stdout: &str, crate_name: &str, candidate_path: &str) -> Result<(), PhaseError> {
+    check_provenance_in_tree_output(tree_stdout, crate_name, candidate_path).map_err(incomplete_patch)
 }
 
 pub fn parse_test_summary(output: &[u8]) -> TestSummary {
@@ -493,6 +488,10 @@ pub fn classify_outcome(baseline: Option<&TestSummary>, candidate: &TestSummary)
 }
 
 /// Keep failure reports actionable without copying unbounded compiler logs into JSON.
+fn failure_diagnostic(stdout: &[u8], stderr: &[u8]) -> String {
+    [diagnostic_tail(stdout), diagnostic_tail(stderr)].into_iter().filter(|tail| !tail.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
 fn diagnostic_tail(output: &[u8]) -> String {
     let text = String::from_utf8_lossy(output);
     text.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
@@ -529,13 +528,10 @@ struct Phase {
 impl Phase {
     fn run(dir: &Path, package: &str, target: &Path, patch: Option<&Path>) -> Result<Self, String> {
         let output = run_consumer_tests(dir, package, target, patch.is_none(), patch).map_err(|e| format!("spawn cargo test: {e}"))?;
+        let diagnostic = (!output.status.success()).then(|| failure_diagnostic(&output.stdout, &output.stderr));
         let mut bytes = output.stdout;
         bytes.extend_from_slice(&output.stderr);
-        Ok(Self {
-            summary: parse_test_summary(&bytes),
-            success: output.status.success(),
-            diagnostic: (!output.status.success()).then(|| diagnostic_tail(&bytes)),
-        })
+        Ok(Self { summary: parse_test_summary(&bytes), success: output.status.success(), diagnostic })
     }
 
     fn label(&self) -> &'static str {
@@ -598,6 +594,10 @@ fn infrastructure(detail: String) -> PhaseError {
     (CompatStatus::InfrastructureFailure, detail)
 }
 
+fn incomplete_patch(detail: String) -> PhaseError {
+    (CompatStatus::IncompletePatchCoverage, detail)
+}
+
 impl Run<'_> {
     fn candidate_root(&mut self, root: &Path, revision: &str) -> Result<(PathBuf, bool), String> {
         if self.config.candidate_revision == "HEAD" {
@@ -609,12 +609,11 @@ impl Run<'_> {
         Ok((checkout, false))
     }
 
-    fn prepare(&mut self, row: &mut ConsumerReport, crates: &BTreeMap<String, PathBuf>) -> Result<PathBuf, PhaseError> {
+    fn prepare(&mut self, row: &mut ConsumerReport, crates: &BTreeMap<String, CandidateCrate>) -> Result<PathBuf, PhaseError> {
         row.consumer_commit = resolve_commit(&self.config.consumer, "HEAD").map_err(infrastructure)?;
         let lock = git_output(&self.config.consumer, &["show", &format!("{}:Cargo.lock", row.consumer_commit)]).map_err(infrastructure)?;
         row.pinned_craft_crates = parse_pinned_craft_crates(&lock);
-        let contents =
-            generate_patch_config(&row.pinned_craft_crates, crates).map_err(|missing| (CompatStatus::IncompletePatchCoverage, missing.join(", ")))?;
+        let contents = generate_patch_config(&row.pinned_craft_crates, crates).map_err(|missing| incomplete_patch(missing.join(", ")))?;
         fs::write(self.dir.join("patch.toml"), contents).map_err(|e| infrastructure(format!("write patch configuration: {e}")))?;
         let checkout = self.dir.join("consumer");
         self.worktrees.create(&self.config.consumer, &checkout, &row.consumer_commit).map_err(infrastructure)?;
@@ -633,31 +632,21 @@ impl Run<'_> {
         Ok(Some(baseline))
     }
 
-    fn candidate(&self, checkout: &Path, row: &ConsumerReport, crates: &BTreeMap<String, PathBuf>) -> Result<Phase, PhaseError> {
+    fn candidate(&self, checkout: &Path, row: &ConsumerReport, crates: &BTreeMap<String, CandidateCrate>) -> Result<Phase, PhaseError> {
         let patch = self.dir.join("patch.toml");
-        let result = self
-            .verify(checkout, &patch, row, crates)
-            .and_then(|()| Phase::run(checkout, &self.config.target_package, &self.dir.join("target"), Some(&patch)));
-        // Cargo can update the lockfile in the disposable checkout during either candidate command.
-        let restored = git_output(checkout, &["restore", "--worktree", "--", "Cargo.lock"]);
-        match (result, restored) {
-            (Ok(phase), Ok(_)) => Ok(phase),
-            (Err(error), Ok(_)) => Err(infrastructure(error)),
-            (Ok(_), Err(error)) => Err(infrastructure(error)),
-            (Err(error), Err(restore)) => Err(infrastructure(format!("{error}\nRestore Cargo.lock: {restore}"))),
-        }
+        self.verify(checkout, &patch, row, crates)?;
+        Phase::run(checkout, &self.config.target_package, &self.dir.join("target"), Some(&patch)).map_err(infrastructure)
     }
 
-    fn verify(&self, checkout: &Path, patch: &Path, row: &ConsumerReport, crates: &BTreeMap<String, PathBuf>) -> Result<(), String> {
+    fn verify(&self, checkout: &Path, patch: &Path, row: &ConsumerReport, crates: &BTreeMap<String, CandidateCrate>) -> Result<(), PhaseError> {
         for name in &row.pinned_craft_crates {
-            let path = crates.get(name).ok_or_else(|| format!("missing candidate path for {name}"))?;
-            let path = fs::canonicalize(path).map_err(|e| format!("canonicalize candidate path {}: {e}", path.display()))?;
-            verify_candidate_provenance(checkout, patch, name, &path.to_string_lossy())?;
+            let krate = crates.get(name).ok_or_else(|| incomplete_patch(format!("missing candidate path for {name}")))?;
+            verify_candidate_provenance(checkout, patch, name, &krate.path.to_string_lossy())?;
         }
         Ok(())
     }
 
-    fn compare(&mut self, row: &mut ConsumerReport, crates: &BTreeMap<String, PathBuf>) -> Result<CompatStatus, PhaseError> {
+    fn compare(&mut self, row: &mut ConsumerReport, crates: &BTreeMap<String, CandidateCrate>) -> Result<CompatStatus, PhaseError> {
         let checkout = self.prepare(row, crates)?;
         let baseline = self.baseline(&checkout, row)?;
         let candidate = self.candidate(&checkout, row, crates)?;
@@ -681,18 +670,16 @@ impl Run<'_> {
     }
 }
 
-fn compare(root: &Path, revision: &str, run: &mut Run<'_>, row: &mut ConsumerReport) -> Result<(bool, CompatStatus), String> {
-    let (candidate, dirty) = run.candidate_root(root, revision)?;
-    let crates = discover_candidate_crates(&candidate)?;
-    let status = match run.compare(row, &crates) {
-        Ok(status) => status,
-        Err((status, detail)) => {
-            row.note("verification", &detail);
-            row.candidate_result = status.to_string();
-            status
-        }
-    };
-    Ok((dirty, status))
+fn overall_status(passed: bool, status: CompatStatus, cleanup_errors: &[String]) -> String {
+    if status == CompatStatus::CandidateRegression {
+        "FAIL_REGRESSION".into()
+    } else if !cleanup_errors.is_empty() {
+        "INFRASTRUCTURE_FAILURE".into()
+    } else if passed {
+        "PASS".into()
+    } else {
+        status.to_string()
+    }
 }
 
 pub fn run_compat(root: &Path, config: CompatConfig) -> Result<bool, String> {
@@ -703,22 +690,28 @@ pub fn run_compat(root: &Path, config: CompatConfig) -> Result<bool, String> {
     let dir = reserve_run_dir(&parent)?;
     let mut run = Run { dir: &dir, config: &config, worktrees: WorktreeGuard::new() };
     let mut row = ConsumerReport::new(&config);
-    let result = compare(root, &revision, &mut run, &mut row);
+    let mut dirty = false;
+    let result = run.candidate_root(root, &revision).map_err(infrastructure).and_then(|(candidate, is_dirty)| {
+        dirty = is_dirty;
+        let crates = discover_candidate_crates(&candidate).map_err(infrastructure)?;
+        run.compare(&mut row, &crates)
+    });
     let cleanup_errors = run.cleanup();
-    let (dirty, status) = result.map_err(|e| if cleanup_errors.is_empty() { e } else { format!("{e}\n{}", cleanup_errors.join("\n")) })?;
+    let status = match result {
+        Ok(status) => status,
+        Err((status, detail)) => {
+            row.note("verification", &detail);
+            row.candidate_result = status.to_string();
+            status
+        }
+    };
 
     row.status = status.to_string();
     row.duration_seconds = started.elapsed().as_secs_f64();
     let verified = matches!(status, CompatStatus::Compatible | CompatStatus::BaselineFailure | CompatStatus::FixedInCandidate);
     let comparisons_completed = usize::from(!config.skip_baseline && (verified || status == CompatStatus::CandidateRegression));
     let passed = verified && cleanup_errors.is_empty();
-    let overall_status = if passed {
-        "PASS"
-    } else if status == CompatStatus::Skipped && cleanup_errors.is_empty() {
-        "VACUOUS_SUCCESS_REJECTED"
-    } else {
-        "FAIL_REGRESSION"
-    };
+    let overall_status = overall_status(passed, status, &cleanup_errors);
     eprintln!("Compatibility Summary: {}: {status}", config.consumer.display());
     if let Some(notes) = &row.notes {
         eprintln!("{notes}");
@@ -734,7 +727,7 @@ pub fn run_compat(root: &Path, config: CompatConfig) -> Result<bool, String> {
         candidate_is_dirty: dirty,
         comparisons_completed,
         timestamp: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs()).to_string(),
-        overall_status: overall_status.into(),
+        overall_status,
         consumers: BTreeMap::from([(name, row)]),
         cleanup_errors,
     };
@@ -752,11 +745,98 @@ pub fn run_compat(root: &Path, config: CompatConfig) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CompatStatus, TestSummary, WorktreeGuard, check_provenance_in_tree_output, classify_outcome, classify_outcome_with_status,
-        generate_patch_config, parse_pinned_craft_crates, parse_test_summary, reserve_run_dir, run_consumer_tests,
+        CandidateCrate, CompatConfig, CompatStatus, TestSummary, WorktreeGuard, check_provenance_in_tree_output, classify_outcome,
+        classify_outcome_with_status, discover_candidate_crates, extract_package_name, failure_diagnostic, generate_patch_config, overall_status,
+        parse_pinned_craft_crates, parse_test_summary, reserve_run_dir, run_compat, run_consumer_tests,
     };
     use std::collections::{BTreeMap, BTreeSet};
     use std::{fs, path::PathBuf, process::Command};
+
+    #[test]
+    fn package_manifest_accepts_comments() {
+        assert_eq!(extract_package_name("[package] # Cargo package\nname = 'craft-ui' # published name").unwrap().as_deref(), Some("craft-ui"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn patch_uses_the_same_canonical_path_as_provenance_for_a_symlinked_root() {
+        let root = reserve_run_dir(&std::env::temp_dir()).unwrap();
+        let real = root.join("real");
+        let krate = real.join("crates/ui");
+        fs::create_dir_all(&krate).unwrap();
+        fs::write(krate.join("Cargo.toml"), "[package]\nname = 'craft-ui'").unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let crates = discover_candidate_crates(&link).unwrap();
+        let pinned = ["craft-ui".into()];
+        let patch = generate_patch_config(&pinned, &crates).unwrap();
+        let expected = fs::canonicalize(krate).unwrap();
+        let expected = expected.to_str().unwrap();
+        assert!(patch.contains(expected));
+        assert!(check_provenance_in_tree_output(&format!("craft-ui v0.1.0 ({expected})"), "craft-ui", expected).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn diagnostic_keeps_the_assertion_when_cargo_prints_a_long_stderr_tail() {
+        let stderr = "rerun hint\n".repeat(25);
+        let diagnostic = failure_diagnostic(b"assertion failed at src/lib.rs:10\ntest result: FAILED", stderr.as_bytes());
+        assert!(diagnostic.contains("assertion failed at src/lib.rs:10"));
+        assert!(diagnostic.contains("test result: FAILED"));
+        assert!(diagnostic.contains("rerun hint"));
+    }
+
+    #[test]
+    fn provenance_mismatch_reports_incomplete_patch_coverage() {
+        for source in ["https://github.com/storytold/craft-libs", "/wrong/path"] {
+            let error = super::check_candidate_provenance(&format!("craft-ui v0.1.0 ({source})"), "craft-ui", "/expected").unwrap_err();
+            assert_eq!(error.0, CompatStatus::IncompletePatchCoverage);
+        }
+    }
+
+    #[test]
+    fn overall_status_preserves_the_reason_verification_failed() {
+        use CompatStatus::*;
+        assert_eq!(overall_status(false, CandidateRegression, &[]), "FAIL_REGRESSION");
+        assert_eq!(overall_status(false, InfrastructureFailure, &[]), "INFRASTRUCTURE_FAILURE");
+        assert_eq!(overall_status(false, IncompletePatchCoverage, &[]), "INCOMPLETE_PATCH_COVERAGE");
+        assert_eq!(overall_status(false, VacuousExecutionRejected, &[]), "VACUOUS_EXECUTION_REJECTED");
+        assert_eq!(overall_status(false, Compatible, &["cleanup failed".into()]), "INFRASTRUCTURE_FAILURE");
+        assert_eq!(overall_status(true, Compatible, &[]), "PASS");
+    }
+
+    #[test]
+    fn candidate_setup_failure_writes_a_report_and_cleans_up() {
+        let root = reserve_run_dir(&std::env::temp_dir()).unwrap();
+        for args in
+            [vec!["init"], vec!["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "fixture"]]
+        {
+            assert!(Command::new("git").current_dir(&root).args(args).output().unwrap().status.success());
+        }
+        let output_file = root.join("report.json");
+        assert!(
+            !run_compat(
+                &root,
+                CompatConfig {
+                    candidate_revision: "HEAD~0".into(),
+                    consumer: root.join("consumer"),
+                    target_package: "fixture".into(),
+                    skip_baseline: false,
+                    json_output: false,
+                    output_file: Some(output_file.clone()),
+                }
+            )
+            .unwrap()
+        );
+        let report: serde_json::Value = serde_json::from_slice(&fs::read(output_file).unwrap()).unwrap();
+        assert_eq!(report["overall_status"], "INFRASTRUCTURE_FAILURE");
+        assert_eq!(report["comparisons_completed"], 0);
+        assert_eq!(report["cleanup_errors"], serde_json::json!([]));
+        assert!(report["consumers"]["consumer"]["notes"].as_str().unwrap().contains("no candidate crates"));
+        let list = super::git_output(&root, &["worktree", "list", "--porcelain"]).unwrap();
+        assert_eq!(list.matches("worktree ").count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn test_parse_pinned_craft_crates_multi() {
@@ -786,8 +866,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     fn test_incomplete_patch_coverage_detection() {
         let pinned = vec!["craft-ui".to_string(), "craft-settings".to_string(), "craft-atomic".to_string()];
         let mut candidate_crates = BTreeMap::new();
-        candidate_crates.insert("craft-ui".to_string(), PathBuf::from("/path/to/craft-ui"));
-        candidate_crates.insert("craft-atomic".to_string(), PathBuf::from("/path/to/craft-atomic"));
+        candidate_crates.insert("craft-ui".to_string(), CandidateCrate { path: PathBuf::from("/path/to/craft-ui"), vendored: false });
+        candidate_crates.insert("craft-atomic".to_string(), CandidateCrate { path: PathBuf::from("/path/to/craft-atomic"), vendored: false });
         // missing craft-settings
 
         let err = generate_patch_config(&pinned, &candidate_crates).unwrap_err();
@@ -798,7 +878,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     fn test_generate_patch_config_windows_path_normalization() {
         let pinned = vec!["craft-ui".to_string()];
         let mut candidate_crates = BTreeMap::new();
-        candidate_crates.insert("craft-ui".to_string(), PathBuf::from(r"C:\Users\builder\crates\ui"));
+        candidate_crates.insert("craft-ui".to_string(), CandidateCrate { path: PathBuf::from(r"\\?\C:\Users\builder\crates\ui"), vendored: false });
 
         let toml = generate_patch_config(&pinned, &candidate_crates).expect("patch config");
         assert!(toml.contains("craft-ui = { path = \"C:/Users/builder/crates/ui\" }"));
@@ -809,13 +889,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     fn test_generate_patch_config_includes_crates_io_for_vendor() {
         let pinned = vec!["craft-ui".to_string(), "krilla".to_string()];
         let mut candidate_crates = BTreeMap::new();
-        candidate_crates.insert("craft-ui".to_string(), PathBuf::from("/path/to/crates/ui"));
-        candidate_crates.insert("krilla".to_string(), PathBuf::from("/path/to/vendor/krilla"));
+        candidate_crates.insert("craft-ui".to_string(), CandidateCrate { path: PathBuf::from("/vendor/projects/crates/ui"), vendored: false });
+        candidate_crates.insert("krilla".to_string(), CandidateCrate { path: PathBuf::from("/path/to/vendor/krilla"), vendored: true });
 
         let toml = generate_patch_config(&pinned, &candidate_crates).expect("patch config");
         assert!(toml.contains("[patch.\"https://github.com/storytold/craft-libs\"]"));
         assert!(toml.contains("[patch.crates-io]"));
         assert!(toml.contains("krilla = { path = \"/path/to/vendor/krilla\" }"));
+        let (_, registry) = toml.split_once("[patch.crates-io]").unwrap();
+        assert!(!registry.contains("craft-ui"));
     }
 
     #[test]
@@ -1060,6 +1142,7 @@ craft-ui v0.1.0 (/path/to/candidate/crates/ui)
         drop(second);
         assert!(path_one.join(".git").exists());
         assert!(!path_two.exists());
+        fs::write(path_one.join("test-created-file"), "test output").unwrap();
         assert!(first.cleanup().is_empty());
         assert!(!path_one.exists());
         assert!(WorktreeGuard::remove(&repo, &repo).is_err());

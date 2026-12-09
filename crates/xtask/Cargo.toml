@@ -17,7 +17,7 @@ required-features = ["compat"]
 
 [features]
 default = []
-compat = ["report", "dep:serde"]
+compat = ["report", "dep:serde", "dep:toml_edit"]
 # One-at-a-time (or N-at-a-time) gate runs per machine, through file locks in a caller-chosen folder.
 lock = ["dep:libc"]
 # The per-step JSON report, replaced atomically.
