@@ -467,17 +467,24 @@ fn a_form_in_a_pattern_cell_or_a_type3_glyph_is_drawn() {
     assert!(dark(&format!("60 60 30 30 re W n {fill}"), pattern("0 0 20 20")) > 0, "a pattern fill under a clip");
     assert!(dark(fill, pattern("-100 -100 -80 -80")) > 0, "a pattern cell off the origin");
 
-    let glyph = "10 0 d0 /F Do";
-    let font = format!(
-        "6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length {} >> stream\n{form}\nendstream endobj\n\
+    let type3 = |glyph: &str| {
+        format!(
+            "6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length {} >> stream\n{form}\nendstream endobj\n\
          7 0 obj << /Type /Font /Subtype /Type3 /FontBBox [50 50 60 60] /FontMatrix [0.1 0 0 0.1 0 0] \
          /CharProcs << /a 8 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 \
-         /Widths [10] /Resources << /XObject << /F 6 0 R >> >> >> endobj\n\
-         8 0 obj << /Length {} >> stream\n{glyph}\nendstream endobj\n",
-        form.len(),
-        glyph.len()
-    );
-    assert!(dark("BT /T3 20 Tf 40 40 Td (a) Tj ET", font) > 0, "a glyph its /FontBBox misses");
+         /Widths [10] /Resources << /XObject << /F 6 0 R >> /Font << /Inner 12 0 R >> >> >> endobj\n\
+         8 0 obj << /Length {} >> stream\n{glyph}\nendstream endobj\n\
+         12 0 obj << /Type /Font /Subtype /Type3 /FontBBox [50 50 60 60] /FontMatrix [0.1 0 0 0.1 0 0] \
+         /CharProcs << /b 13 0 R >> /Encoding << /Type /Encoding /Differences [98 /b] >> /FirstChar 98 /LastChar 98 \
+         /Widths [10] >> endobj\n\
+         13 0 obj << /Length 7 >> stream\n10 0 d0\nendstream endobj\n",
+            form.len(),
+            glyph.len()
+        )
+    };
+    let show = "BT /T3 20 Tf 40 40 Td (a) Tj ET";
+    assert!(dark(show, type3("10 0 d0 /F Do")) > 0, "a glyph its /FontBBox misses");
+    assert!(dark(show, type3("10 0 d0 BT /Inner 10 Tf (b) Tj ET /F Do")) > 0, "a form after a glyph the glyph shows");
 
     // The same, with the form in a soft mask that the cell or glyph sets: white where it shows.
     let mask = |bbox: &str| {

@@ -2220,9 +2220,10 @@ impl Renderer {
                 // PdfCraft patch: a type 3 glyph's content stream keeps painting as line art
                 // (its internal ops reach `fill_path`/`stroke_path` with `is_text: false`), so
                 // reading colours remap it only when line-art replacement is on.
-                self.in_type3_glyph = true;
+                // A glyph can show another one, so the flag is restored rather than cleared.
+                let in_type3_glyph = std::mem::replace(&mut self.in_type3_glyph, true);
                 s.interpret(self, transform, glyph_transform, paint);
-                self.in_type3_glyph = false;
+                self.in_type3_glyph = in_type3_glyph;
             }
         }
     }
