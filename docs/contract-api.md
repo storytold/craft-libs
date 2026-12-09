@@ -2380,6 +2380,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn register_menu_bar(&mut self)`. Registers that this component is a menu bar that takes the menu-bar keys of the next input hook (9.7).
   - `fn take_menu_keys(&mut self) -> Vec<MenuKey>`. The menu-bar keys of the pass: F10 or a lone Alt press focus the bar, Alt and a letter open a menu.
   - `fn register_menu_bar_by_claim(&mut self)`. Registers this component as a menu bar like [`register_menu_bar`](Focus::register_menu_bar) that has no mnemonic letters of its own (keytips): an Alt+letter reaches it only as a chord it claims, and any other stays the app's shortcut.
+  - `fn register_menu_bar_without_alt(&mut self)`. Registers this component as a menu bar like [`register_menu_bar`](Focus::register_menu_bar) that Alt does not reach: a lone Alt does not focus it and Alt with a letter is no mnemonic.
   - `fn take_first_claimed(&mut self, chords: &[Chord]) -> Option<Chord>`. The earliest of `chords` that arrived this pass for this component, consuming it, so a caller applies the claimed keys of a frame in the order they were pressed.
 - `craft_ui::contract::FooterPlace`: `pub enum FooterPlace { Across, EndBottom, EndTop, Body }`. Where a footer region sits.
   - `pub const fn in_end(self) -> bool`. Whether the footer sits in the end region.
