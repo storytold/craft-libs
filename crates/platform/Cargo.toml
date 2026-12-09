@@ -30,6 +30,7 @@ screen = ["dep:zbus", "zbus?/blocking-api", "dep:futures-lite", "dep:async-io", 
 # `clipboard`: the clipboard handle with size limits, the synthetic-input fence, the paste probe, `EventClipboard` and `MemoryClipboard`; no system crates.
 clipboard = []
 # `clipboard-system`: `SystemClipboard` over the OS: arboard, and the formats on offer asked of Windows, macOS, Wayland and X11.
+# On Linux, `craft-wayland` links `libwayland-client` via pkg-config, so building with this feature requires libwayland development files.
 clipboard-system = ["clipboard", "dep:arboard", "dep:image", "dep:clipboard-win", "dep:craft-win32", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:wl-clipboard-rs", "dep:craft-png", "dep:x11rb", "dep:craft-wayland", "dep:raw-window-handle", "dep:zbus", "dep:futures-lite", "dep:async-io"]
 # `open::apple_events`: Apple Events requests (macOS).
 apple-events = ["dep:fmv-macos-events"]
