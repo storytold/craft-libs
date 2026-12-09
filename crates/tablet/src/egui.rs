@@ -279,7 +279,9 @@ impl Tablet {
         match crate::windows_ink::Monitor::install() {
             Ok(monitor) => {
                 if !monitor.tracks_leave() {
-                    log::warn!("tablet: the WH_CALLWNDPROC hook did not install, so the pen leaving the window may be missed");
+                    log::warn!(
+                        "tablet: the WH_CALLWNDPROC hook did not install, so the pen leaving the window, and WinTab's driver closing its context, may be missed"
+                    );
                 }
                 self._ink = Some(monitor);
             }
@@ -297,8 +299,12 @@ impl Tablet {
             let ctx = ctx.clone();
             let wintab_options = crate::wintab::Options::new(options.name.clone(), Box::new(move || ctx.request_repaint()));
             match crate::wintab::install(handle.hwnd.get(), wintab_options) {
-                Ok(()) => {
+                Ok(()) if crate::wintab::is_open() => {
                     log::info!("tablet: WinTab reader active (system context)");
+                    self.wintab = true;
+                }
+                Ok(()) => {
+                    log::info!("tablet: WinTab reader started; its context opens once the driver allows it");
                     self.wintab = true;
                 }
                 Err(e) => log::warn!("tablet: WinTab: {e}"),
@@ -332,6 +338,9 @@ impl Tablet {
         if self.wintab {
             let feed = self.feed.clone();
             crate::wintab::poll(raw.focused, &|sample| feed.set(sample));
+            if let Some(retry) = crate::wintab::retry_in() {
+                ctx.request_repaint_after(retry);
+            }
         }
         if self.frame_force {
             set_pen_force(ctx, self.feed.take_force());

@@ -8,7 +8,8 @@
 //! - **Windows Ink** (`windows_ink::Monitor`): thread-local message hooks read the barrel button and the eraser end
 //!   from `GetPointerPenInfo` ([`windows_ink`] keeps them).
 //! - **WinTab** (`wintab`, feature `wintab`): with Windows Ink disabled for the tablet, a WinTab 1.4 system context on
-//!   the app's window supplies pressure, tilt, rotation and the eraser end, polled once per frame.
+//!   the app's window supplies pressure, tilt, rotation, an airbrush's finger wheel, the eraser end and the pen's
+//!   buttons, polled once per frame.
 //!
 //! - **egui apps** (`egui::Tablet`, feature `egui`): one call starts the reader that fits the window, and each frame
 //!   gets the pen's pressure (`egui::pen_force`), the pen's moves and presses on native Wayland, and a sample callback.
@@ -55,6 +56,8 @@ mod wayland_reader;
 pub mod windows_ink;
 #[cfg(all(windows, feature = "wintab"))]
 pub mod wintab;
+#[cfg(any(all(windows, feature = "wintab"), test))]
+mod wintab_feed;
 #[cfg(target_os = "linux")]
 mod x11;
 pub mod xi;
