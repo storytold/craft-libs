@@ -67,11 +67,13 @@ impl AngleOrientation {
     /// The angle in degrees, in `(-180, 180]`, of the screen offset `offset` (y down) from the centre.
     pub fn angle_of(self, offset: Vec2) -> f64 {
         let (across, up) = (f64::from(offset.x), f64::from(-offset.y));
-        match self {
+        let angle = match self {
             AngleOrientation::CounterClockwise => up.atan2(across).to_degrees(),
             AngleOrientation::Clockwise => across.atan2(up).to_degrees(),
             AngleOrientation::ClockwiseFromDown => (-across).atan2(-up).to_degrees(),
-        }
+        };
+        // atan2 can choose the negative half-turn on a signed-zero axis; the documented endpoint is positive.
+        if angle == -180.0 { 180.0 } else { angle }
     }
 }
 

@@ -81,6 +81,21 @@ fn each_dial_orientation_round_trips_its_angle() {
 }
 
 #[trial]
+fn dial_orientations_use_the_positive_half_turn_endpoint() {
+    for (orientation, half_turn) in
+        [(AngleOrientation::ClockwiseFromDown, Vec2::UP), (AngleOrientation::CounterClockwise, Vec2::LEFT), (AngleOrientation::Clockwise, Vec2::DOWN)]
+    {
+        assert_eq!(orientation.angle_of(half_turn), 180.0, "the documented half-turn for {orientation:?}");
+        assert_eq!(orientation.angle_of(-half_turn), 0.0, "the opposite direction remains zero");
+    }
+    let orientation = AngleOrientation::ClockwiseFromDown;
+    assert_eq!(orientation.angle_of(Vec2::new(-0.0, -1.0)), 180.0, "the other zero sign selects the same endpoint");
+    let left = orientation.angle_of(Vec2::new(-0.001, -1.0));
+    let right = orientation.angle_of(Vec2::new(0.001, -1.0));
+    assert!(left > 0.0 && left < 180.0 && right > -180.0 && right < 0.0, "nearby directions retain their sides: {left}, {right}");
+}
+
+#[trial]
 fn the_rotation_dial_sits_beside_the_field_and_exposes_the_current_angle() {
     let (mut fixture, view) = rig(false, false);
     for (angle, direction) in [
