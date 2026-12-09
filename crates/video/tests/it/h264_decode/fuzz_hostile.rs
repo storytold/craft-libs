@@ -27,6 +27,7 @@ const SEEDS: &[(&str, &str, &str)] = &[
     ("h264_fz_cavlc", "-profile:v baseline -g 6 -x264-params cabac=0", "yuv420p"),
     ("h264_fz_interlaced", "-profile:v high -flags +ildct+ilme -bf 1 -g 6 -x264-params tff=1:interlaced=1", "yuv420p"),
     ("h264_fz_10bit_422", "-profile:v high422 -bf 1 -g 6", "yuv422p10le"),
+    ("h264_fz_422_cavlc", "-profile:v high422 -bf 1 -g 6 -x264-params cabac=0", "yuv422p"),
     ("h264_fz_multislice", "-profile:v main -g 6 -x264-params slices=3:cabac=1", "yuv420p"),
 ];
 
@@ -66,7 +67,18 @@ fn run_all(d: &[u8], label: &str) {
     count_panics();
     let before = PANICS.load(std::sync::atomic::Ordering::SeqCst);
     let res = catch_unwind(AssertUnwindSafe(|| {
+        // `decode_pictures` decodes every format the decoder handles (the 4:2:2 10-bit seed too);
+        // `decode` shares its decoding but refuses more formats and copies 8-bit 4:2:0 output
+        // its own way, so both entry points run
         for threads in [1, 3] {
+            let mut dec = Decoder::with_threads(threads);
+            for au in common::split_access_units(d) {
+                let _ = dec.decode_pictures(au, 0);
+            }
+            let _ = dec.decode_pictures(d, 1);
+            let _ = dec.flush_pictures();
+            let _ = dec.take_error();
+
             let mut dec = Decoder::with_threads(threads);
             for au in common::split_access_units(d) {
                 let _ = dec.decode(au, 0);

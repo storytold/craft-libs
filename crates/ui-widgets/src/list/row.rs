@@ -46,7 +46,7 @@ pub use style::{ChosenOption, CommandHighlight, ListRowStyle, RowStyleCx, ThumbR
 pub(crate) use thumb::RowThumb;
 pub(super) use thumb::Thumb;
 use thumb::ThumbPayload;
-pub use thumb::{ThumbAspect, ThumbPaint, ThumbPoints, ThumbSize, ThumbTarget, ThumbTargets};
+pub use thumb::{ThumbAspect, ThumbPaint, ThumbPoints, ThumbSize, ThumbTarget, ThumbTargetLook, ThumbTargets};
 use trailing::Hosted;
 pub(super) use trailing::{Trailing, TrailingItem};
 pub use trailing::{TrailingFace, TrailingPart};
@@ -613,12 +613,24 @@ pub struct ListRow<'a> {
     #[prop(name = "thumb_height")]
     pub(super) thumb: ThumbSize,
     pub(super) thumb_aspect: ThumbAspect,
+    /// The thumbnails' pictures keep their own shape: each fits into the square box of the row's thumbnail size
+    /// (`size.thumb.fit`), its longer side the box's side, the given aspect the first one's shape, and the frame hugs it. The
+    /// row stands as tall as its tallest picture and the room around it (a Layers panel's layer pictures), and a
+    /// clipped row's thumbnail moves right by half its box. Works with [`thumb`](Self::thumb) and
+    /// [`thumb_height`](Self::thumb_height), in either order.
+    #[prop(name = "thumb_fit")]
+    pub(super) fit: Option<ThumbAspect>,
+    /// Fitted thumbnails stand the row as tall as their box, not their tallest picture (`thumb_box_high`).
+    pub(super) fit_box_high: bool,
     pub(super) first: Option<ThumbPaint<'a>>,
     pub(super) extras: Vec<Thumb<'a>>,
-    /// The thumbnails the row's editing is aimed at: one target, or several together (`[ThumbTarget; N]`), framed with
-    /// corner brackets whether or not the row is selected.
+    /// The thumbnails the row's editing is aimed at: one target, or several together (`[ThumbTarget; N]`), framed
+    /// whether or not the row is selected, as `thumb_target_look` says.
     #[prop(into, name = "thumb_target")]
     pub(super) targets: ThumbTargets,
+    /// How the targets are framed: corner brackets unless set.
+    #[prop(name = "thumb_target_look")]
+    pub(super) target_look: ThumbTargetLook,
     pub(super) trailing: Vec<Trailing<'a>>,
     /// The components under the label band's text, in one line (`below`).
     pub(super) below: Vec<Hosted<'a>>,
@@ -664,6 +676,14 @@ pub struct ListRow<'a> {
     pub(super) lead_focus_bounds: Option<egui::Rect>,
     /// The placed rect of each cell node, by the node's part: the access step reads them as the cells' bounds.
     pub(super) cell_bounds: Vec<(PartRef, Rect)>,
+}
+
+impl ListRow<'_> {
+    /// The row part a group row's disclosure triangle is: a host tells a menu asked for on the triangle
+    /// (`ContextMenuRequest::part`) from one asked for on the row by it.
+    pub fn disclosure_part() -> PartRef {
+        show::DISCLOSURE.into()
+    }
 }
 
 impl<'a> ListRow<'a> {
@@ -772,9 +792,12 @@ impl<'a> ListRow<'a> {
             lead_role: TypeRole::Caption,
             thumb: ThumbSize::None,
             thumb_aspect: ThumbAspect::SQUARE,
+            fit: None,
+            fit_box_high: false,
             first: None,
             extras: Vec::new(),
             targets: ThumbTargets::default(),
+            target_look: ThumbTargetLook::Brackets,
             trailing: Vec::new(),
             below: Vec::new(),
             cell_fields: Vec::new(),
@@ -992,11 +1015,27 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// With [`thumb_fit`](Self::thumb_fit), the row stands as tall as the square box, whatever its pictures' shapes (a
+    /// Layers panel clipping its pictures to each layer's bounds).
+    #[must_use]
+    pub fn thumb_box_high(mut self) -> Self {
+        self.fit_box_high = true;
+        self
+    }
+
     /// A thumbnail after the first and any earlier extra ones, of the same size and frame (a layer's mask). Extra
     /// thumbnails never drop out for width: the label is cut first. Nothing is drawn without a first thumbnail.
     #[must_use]
     pub fn extra_thumb(mut self, paint: impl FnOnce(&ContentPainterCx, Rect) + 'a) -> Self {
-        self.extras.push(Thumb { paint: Some(Box::new(paint)), link: None });
+        self.extras.push(Thumb { paint: Some(Box::new(paint)), link: None, aspect: None });
+        self
+    }
+
+    /// An [`extra_thumb`](Self::extra_thumb) whose picture has `aspect` in a row of fitted thumbnails
+    /// ([`thumb_fit`](Self::thumb_fit)); in other rows it takes the first thumbnail's size as any extra one does.
+    #[must_use]
+    pub fn extra_thumb_fit(mut self, aspect: ThumbAspect, paint: impl FnOnce(&ContentPainterCx, Rect) + 'a) -> Self {
+        self.extras.push(Thumb { paint: Some(Box::new(paint)), link: None, aspect: Some(aspect) });
         self
     }
 
