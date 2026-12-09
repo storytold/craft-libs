@@ -1315,7 +1315,9 @@ fn scrolled_gridless_centering(
             Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
                 seen.2 = cx.rect;
                 Row::new().wrap(wrap).fill_width().show(ui, |ui, _| {
-                    Block::new(Vec2::new(300.0, 20.0)).show(ui);
+                    // Give the unmeasured nested view a first position inside the viewport.
+                    let lead_width = if content == CenteringContent::Nested && warm { 100.0 } else { 300.0 };
+                    Block::new(Vec2::new(lead_width, 20.0)).show(ui);
                     let view = MemoView::new("child that can move to a wrapping line", content as u32, contents);
                     seen.0 = if warm { view.shown_out_of_view().show(ui) } else { view.show(ui) };
                     seen.1 = Block::new(Vec2::new(100.0, height)).show(ui).rect;
@@ -1354,7 +1356,8 @@ fn a_mixed_or_nested_memoized_view_shows_its_centered_control() {
         for _ in 0..4 {
             scrolled_gridless_centering(&mut frames, short, vec![]);
         }
-        let view = scrolled_gridless_centering(&mut frames, short, vec![]).2;
+        let (control, _, view) = scrolled_gridless_centering(&mut frames, short, vec![]);
+        assert!(control.is_some_and(|control| control.intersect(view).is_positive()), "{content:?} is visible before scrolling");
         scrolled_gridless_centering(&mut frames, short, vec![pointer::moved(view.center())]);
         let culled = (true, content, false, 72.0);
         scrolled_gridless_centering(&mut frames, culled, vec![pointer::wheel(-200.0)]);
