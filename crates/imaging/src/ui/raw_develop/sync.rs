@@ -381,7 +381,14 @@ pub(super) fn settings_button(ui: &mut Ui, words: &RawDevelopWords) {
     Menu::new(words.more_settings.clone()).opened_by(&button, Trigger::Press).show(ui, |ui, _| menu_rows(ui));
 }
 
-/// The settings menu as the right-click menu of `opener` (the filmstrip).
-pub(super) fn settings_context_menu(ui: &mut Ui, opener: &Response, words: &RawDevelopWords) {
-    Menu::context(words.more_settings.clone(), opener).show(ui, |ui, _| menu_rows(ui));
+/// The settings menu as the right-click menu of `opener` (the filmstrip), with the Save Image rows after it when `save`
+/// has the words of Save Images.
+pub(super) fn settings_context_menu(ui: &mut Ui, opener: &Response, words: &RawDevelopWords, save: Option<&super::save_images::SaveImagesWords>) {
+    Menu::context(words.more_settings.clone(), opener).show(ui, |ui, _| {
+        menu_rows(ui);
+        if let Some(save) = save {
+            Divider::horizontal().show(ui);
+            super::save_images::menu_rows(ui, save);
+        }
+    });
 }

@@ -26,6 +26,7 @@ pub(crate) mod pin_warp;
 pub(crate) mod raw_develop;
 pub(crate) mod raw_develop_coalesce;
 pub(crate) mod raw_develop_reset;
+pub(crate) mod raw_develop_save_images;
 pub(crate) mod raw_develop_selection;
 pub(crate) mod raw_develop_sync;
 pub(crate) mod scopes;
