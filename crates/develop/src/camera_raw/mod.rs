@@ -208,19 +208,24 @@ fn box_mean_on_grid(v: &[f32], w: usize, h: usize, r: usize, origin: Option<[usi
     }
     let n = (2 * r + 1) as f64;
     let mut tmp = vec![0.0f32; w * h];
-    par_rows(&mut tmp, w, 1, |y, row| {
-        let src = &v[y * w..(y + 1) * w];
-        let at = |k: i64| src[k.clamp(0, w as i64 - 1) as usize] as f64;
-        let sum_at = |x: i64| (x - r as i64..=x + r as i64).map(at).sum::<f64>();
-        let mut acc = sum_at(0);
-        for (x, o) in row.iter_mut().enumerate() {
-            if x != 0 && origin.is_some_and(|[left, _]| (left + x) % BOX_RESTART_STRIDE == 0) {
-                acc = sum_at(x as i64);
+    if w == 1 {
+        // Every horizontal tap reads the one column: its mean is the column itself.
+        tmp.copy_from_slice(v);
+    } else {
+        par_rows(&mut tmp, w, 1, |y, row| {
+            let src = &v[y * w..(y + 1) * w];
+            let at = |k: i64| src[k.clamp(0, w as i64 - 1) as usize] as f64;
+            let sum_at = |x: i64| (x - r as i64..=x + r as i64).map(at).sum::<f64>();
+            let mut acc = sum_at(0);
+            for (x, o) in row.iter_mut().enumerate() {
+                if x != 0 && origin.is_some_and(|[left, _]| (left + x) % BOX_RESTART_STRIDE == 0) {
+                    acc = sum_at(x as i64);
+                }
+                *o = (acc / n) as f32;
+                acc += at(x as i64 + r as i64 + 1) - at(x as i64 - r as i64);
             }
-            *o = (acc / n) as f32;
-            acc += at(x as i64 + r as i64 + 1) - at(x as i64 - r as i64);
-        }
-    });
+        });
+    }
     if h == 1 {
         // Every vertical tap reads the one row: its mean is the row itself.
         return tmp;
@@ -1868,6 +1873,28 @@ mod tests {
         column[0] = 16_777_216.0;
         let averages = box_mean_on_grid(&column, 1, column.len(), 1, Some([0, 0]));
         assert!(averages[2..].iter().all(|&v| v == 0.5));
+    }
+
+    #[test]
+    fn a_lone_column_blurs_like_a_column_of_equal_rows_inside_crops() {
+        const HEIGHT: usize = 309;
+        let column: Vec<_> = (0..HEIGHT as u32)
+            .map(|i| {
+                let hash = i.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (hash as f32 / u32::MAX as f32 - 0.5) * 2_f32.powi((hash % 29) as i32 - 14)
+            })
+            .collect();
+        let radii = [7, 8, 8];
+        let rows: Vec<_> = column.iter().flat_map(|&v| [v; 3]).collect();
+        let reference: Vec<_> = box_means_on_grid(&rows, 3, HEIGHT, &radii, Some([5, 0])).chunks(3).map(|row| row[1]).collect();
+        assert_eq!(box_means_on_grid(&column, 1, HEIGHT, &radii, Some([0, 0])), reference);
+
+        let (keep_top, keep_bottom) = (203, 271);
+        let previous_window = |at: usize, radius: usize| (at / BOX_RESTART_STRIDE * BOX_RESTART_STRIDE).saturating_sub(radius);
+        let top = radii.iter().rev().fold(keep_top, |at, &radius| previous_window(at, radius));
+        let bottom = (keep_bottom + radii.iter().sum::<usize>()).min(HEIGHT);
+        let part = box_means_on_grid(&column[top..bottom], 1, bottom - top, &radii, Some([9, top]));
+        assert_eq!(part[keep_top - top..keep_bottom - top], reference[keep_top..keep_bottom]);
     }
 
     #[test]

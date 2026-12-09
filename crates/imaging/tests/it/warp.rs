@@ -132,6 +132,125 @@ impl Harness {
 }
 
 #[trial]
+fn selected_warp_anchors_move_together_by_drag_and_arrow() {
+    let before = WarpMesh::identity(RECT, 3, 3);
+    let mut h = harness(before.clone());
+    let selected = [33, 36, 63, 66];
+    for (i, index) in selected.into_iter().enumerate() {
+        h.click(h.screen(before.points[index]), if i == 0 { Modifiers::NONE } else { Modifiers::SHIFT });
+    }
+    let start = h.screen(before.points[selected[0]]);
+    h.drag(start, start + shift(20.0, 10.0));
+    let dragged = h.mesh();
+    for index in selected {
+        assert_eq!(dragged.points[index] - before.points[index], doc_shift(20.0, 10.0));
+    }
+    assert_eq!(dragged.points[0], before.points[0]);
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    let nudged = h.mesh();
+    let delta = nudged.points[selected[0]] - dragged.points[selected[0]];
+    assert!(delta.x > 0.0 && delta.y == 0.0);
+    for index in selected {
+        assert_eq!(nudged.points[index] - dragged.points[index], delta);
+    }
+    assert_eq!(nudged.points[0], before.points[0]);
+}
+
+#[trial]
+fn shift_drag_keeps_the_group_when_enter_is_pressed() {
+    let before = WarpMesh::identity(RECT, 3, 3);
+    let mut h = harness(before.clone());
+    let start = h.screen(before.points[33]);
+    h.click(start, Modifiers::SHIFT);
+    h.click(h.screen(before.points[36]), Modifiers::SHIFT);
+    h.fixture.hold(Modifiers::SHIFT);
+    h.fixture.frame(vec![pointer::moved(start)]);
+    h.fixture.frame(vec![pointer::press(start)]);
+    h.fixture.frame(vec![pointer::moved(start + shift(10.0, 5.0))]);
+    h.fixture.hold(Modifiers::NONE);
+    h.fixture.key(egui::Key::Enter, Modifiers::NONE);
+    let end = start + shift(20.0, 10.0);
+    h.fixture.frame(vec![pointer::moved(end)]);
+    h.fixture.frame(vec![pointer::release(end)]);
+    for index in [33, 36] {
+        assert_eq!(h.mesh().points[index] - before.points[index], doc_shift(20.0, 10.0));
+    }
+}
+
+#[trial]
+fn enter_can_select_anchors_for_a_keyboard_group_move() {
+    let before = WarpMesh::identity(RECT, 3, 3);
+    let mut h = harness(before.clone());
+    // Give the grid focus and use Enter to remove and then re-add its initial anchor.
+    h.click(h.screen(before.points[0]), Modifiers::NONE);
+    h.fixture.key(egui::Key::Enter, Modifiers::NONE);
+    h.fixture.key(egui::Key::Enter, Modifiers::NONE);
+    for _ in 0..3 {
+        h.fixture.key(egui::Key::PageDown, Modifiers::NONE);
+    }
+    assert_eq!(h.picked.get(), Some(3));
+    h.fixture.key(egui::Key::Enter, Modifiers::NONE);
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    let moved = h.mesh();
+    let delta = moved.points[0] - before.points[0];
+    assert!(delta.x > 0.0 && delta.y == 0.0);
+    assert_eq!(moved.points[3] - before.points[3], delta);
+    assert_eq!(moved.points[6], before.points[6]);
+}
+
+#[trial]
+fn arrows_move_the_focused_point_outside_the_selection() {
+    let before = WarpMesh::identity(RECT, 3, 3);
+    let mut h = harness(before.clone());
+    h.click(h.screen(before.points[0]), Modifiers::NONE);
+    h.fixture.key(egui::Key::PageDown, Modifiers::NONE);
+    let handle = h.picked.get().expect("focused handle");
+    assert_ne!(handle, 0);
+    assert_eq!(before.anchor_of(handle), Some(0));
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    assert!(h.mesh().points[handle].x > before.points[handle].x);
+    assert_eq!(h.mesh().points[0], before.points[0]);
+
+    for _ in 0..2 {
+        h.fixture.key(egui::Key::PageDown, Modifiers::NONE);
+    }
+    assert_eq!(h.picked.get(), Some(3));
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    assert!(h.mesh().points[3].x > before.points[3].x);
+    assert_eq!(h.mesh().points[0], before.points[0]);
+}
+
+#[trial]
+fn warp_marquee_selects_only_enclosed_anchors_without_editing_the_mesh() {
+    let before = WarpMesh::identity(RECT, 3, 3);
+    let mut h = harness(before.clone());
+    let from = h.at_fraction(1.0 / 6.0, 1.0 / 6.0);
+    let to = h.at_fraction(5.0 / 6.0, 5.0 / 6.0);
+    h.fixture.hold(Modifiers::SHIFT);
+    h.drag(to, from);
+    h.fixture.hold(Modifiers::NONE);
+    assert_eq!(h.mesh().points, before.points);
+    assert_eq!(h.count(Seen::Begin), 0);
+
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    let nudged = h.mesh();
+    let delta = nudged.points[33] - before.points[33];
+    assert!(delta.x > 0.0 && delta.y == 0.0);
+    let anchors = (0..before.points.len()).filter(|&index| before.anchor_of(index) == Some(index));
+    for index in anchors {
+        let expected = if [33, 36, 63, 66].contains(&index) { delta } else { doc_shift(0.0, 0.0) };
+        assert_eq!(nudged.points[index] - before.points[index], expected, "anchor {index}");
+    }
+
+    let start = h.screen(nudged.points[33]);
+    h.drag(start, start + shift(20.0, 10.0));
+    let dragged = h.mesh();
+    for index in [33, 36, 63, 66] {
+        assert_eq!(dragged.points[index] - nudged.points[index], doc_shift(20.0, 10.0));
+    }
+}
+
+#[trial]
 fn the_nearest_point_within_reach_takes_the_press_in_a_turned_flipped_view() {
     let reach = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard).size.hit.target;
     for (offset, taken) in [(reach - 0.5, true), (reach + 0.5, false)] {
@@ -236,6 +355,29 @@ fn an_uneven_split_keeps_the_surface_where_it_was() {
     for (s, t) in [(0.05, 0.2), (0.15, 0.8), (0.4, 0.75), (0.9, 0.95), (0.5, 0.9)] {
         assert!(mesh.eval(s, t).distance(cut.eval(s, t)) < 1e-9, "({s}, {t})");
     }
+}
+
+#[trial]
+fn a_knot_change_discards_a_pending_shift_click() {
+    let mut h = harness(WarpMesh::identity(RECT, 3, 3));
+    let at = h.screen(h.mesh().points[0]);
+    h.fixture.hold(Modifiers::SHIFT);
+    h.fixture.frame(vec![pointer::moved(at)]);
+    h.fixture.frame(vec![pointer::press(at)]);
+    h.mesh.borrow_mut().us[1] = 0.25;
+    h.fixture.frame(Vec::new());
+    h.fixture.frame(vec![pointer::release(at)]);
+    h.fixture.hold(Modifiers::NONE);
+
+    for _ in 0..3 {
+        h.fixture.key(egui::Key::PageDown, Modifiers::NONE);
+    }
+    assert_eq!(h.picked.get(), Some(3));
+    let before = h.mesh();
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    let after = h.mesh();
+    assert_eq!(after.points[0], before.points[0]);
+    assert!(after.points[3].x > before.points[3].x);
 }
 
 #[trial]
