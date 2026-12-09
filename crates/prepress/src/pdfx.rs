@@ -209,7 +209,7 @@ fn version_in_packet(packet: &[u8]) -> Option<String> {
         };
         open_elements.push(declared.len());
         declared.extend(tag.attributes.iter().filter_map(|(n, v)| declared_prefix(n).map(|p| (p, is_pdfxid(v)))));
-        if declared.len() > MAX_DECLARATIONS {
+        if declared.len() > MAX_DECLARATIONS || open_elements.len() > MAX_DEPTH {
             return None;
         }
         let attribute = tag.attributes.iter().filter(|(n, _)| is_version(&declared, n, false)).find_map(|(_, v)| xml_value(v));
@@ -224,9 +224,6 @@ fn version_in_packet(packet: &[u8]) -> Option<String> {
         }
         if tag.empty {
             close(&mut open_elements, &mut declared);
-        }
-        if open_elements.len() > MAX_DEPTH {
-            return None;
         }
     }
 }

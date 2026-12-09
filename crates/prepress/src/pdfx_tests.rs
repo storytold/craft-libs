@@ -274,7 +274,9 @@ fn a_property_nested_past_the_depth_cap_states_nothing() {
         ))
     };
     assert!(pdfx_claim(&pdf("", "", Some(&nested(8)))).is_some());
-    assert_eq!(pdfx_claim(&pdf("", "", Some(&nested(MAX_DEPTH)))), None);
+    // The property's own element counts, below the packet's own three.
+    assert!(pdfx_claim(&pdf("", "", Some(&nested(MAX_DEPTH - 4)))).is_some());
+    assert_eq!(pdfx_claim(&pdf("", "", Some(&nested(MAX_DEPTH - 3)))), None);
 }
 
 #[test]
