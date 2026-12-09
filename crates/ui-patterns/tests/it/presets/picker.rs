@@ -389,6 +389,38 @@ fn a_card_faces_clear_part_clears_without_opening_the_presets_and_an_inert_reset
     assert_eq!(host.borrow().value, Some(CORAL), "the reset part leaves the value to the host");
 }
 
+/// A click on the face of a card with end parts opens the presets, at the card's middle and at the face's end too:
+/// the face, short of its end parts, takes every press on it rather than leaving those nearer the card's centre to
+/// the card itself.
+#[trial]
+fn a_click_on_the_face_of_a_card_with_end_parts_opens_the_presets() {
+    let card = |at: fn(egui::Rect) -> egui::Pos2| {
+        let rows = PresetSource::new(
+            (),
+            PresetFns::new(|_, _| [PresetRow::item(CORAL, "Coral", 0), PresetRow::item(TEAL, "Teal", 0)].into_iter().map(pictured).collect()),
+        );
+        let (mut value, mut state) = (Some(CORAL), PresetState::new());
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = PresetPicker::new("Swatch", Bind::bound(&mut value), &rows, Bind::bound(&mut state))
+                .field(PickerField::Card)
+                .detail("Warm")
+                .clear_part("Clear Swatch")
+                .reset_part(true)
+                .show(ui);
+        });
+        fixture.room(Vec2::new(800.0, 600.0)).settle();
+        let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the card shows");
+        let clear = fixture.by_label("Clear Swatch").expect("the card's clear part shows");
+        let point = at(field.rect);
+        assert!(point.x < clear.rect.min.x, "the click lies before the end parts: {point:?}, {:?}", clear.rect);
+        fixture.click_at(point);
+        fixture.idle(3);
+        !fixture.by_role(Role::DIALOG).is_empty()
+    };
+    assert!(card(|rect| rect.center()), "a click at the card's middle opens the presets");
+    assert!(card(|rect| rect.left_center() + egui::vec2(rect.height() / 2.0, 0.0)), "a click at the face's start opens the presets");
+}
+
 /// The views of `props` that ran in the last frame, and the list rows that ran in its last pass.
 fn list_runs(fixture: &Fixture, props: &str) -> (usize, u32) {
     let views = last_frame_memo_runs(fixture.ctx()).into_iter().filter(|(name, _, run)| name.contains(props) && *run == MemoRun::Ran).count();
