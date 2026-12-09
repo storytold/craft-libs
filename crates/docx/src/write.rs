@@ -10,6 +10,8 @@ mod settings_merge;
 pub(crate) use settings_merge::has_unowned as settings_has_unowned;
 mod math;
 mod props;
+#[cfg(test)]
+mod save_cost;
 mod sdt;
 mod story;
 pub(crate) use story::written_toc_span;
@@ -176,6 +178,9 @@ pub struct WriteOptions {
     /// Allows a save to drop unusable mail-merge settings and their source links.
     /// Leave this off unless the caller has obtained consent for that loss.
     pub discard_unusable_mail_merge: bool,
+    /// Render ODT radio choices as locked text, losing group interactivity.
+    /// The caller must warn the user about this loss and offer ODT to retain editable groups.
+    pub flatten_radio_controls: bool,
 }
 
 /// Write a `.docx` package.
