@@ -210,6 +210,22 @@ fn the_row_menus_label_color_submenu_colours_the_layer() {
     assert_eq!(picked, [(vec![4], Some(LabelColor::Red))]);
 }
 
+/// The row menu the keyboard opens from a focused mask thumbnail (Shift+F10) gives the focus back to the thumbnail when
+/// Escape closes it, as a menu button takes the focus back, not to the rows' list the menu hangs from.
+#[trial]
+fn a_row_menu_opened_from_a_focused_thumbnail_returns_the_focus_to_it() {
+    let (mut fixture, _, asked) = rig();
+    fixture.click_at(mask_thumb(&fixture, MASKED)).idle(3);
+    let thumbnail = fixture.focused_stop();
+    assert!(thumbnail.is_some_and(|(_, part)| part.is_some()), "the click focuses the thumbnail: {thumbnail:?}");
+    fixture.key(egui::Key::F10, Modifiers::SHIFT).idle(3);
+    assert!(!asked.borrow().is_empty(), "Shift+F10 opens the row menu");
+    assert!(fixture.by_label("Rename Layer…").is_some(), "the menu shows");
+    fixture.key(egui::Key::Escape, Modifiers::NONE).idle(3);
+    assert!(fixture.by_label("Rename Layer…").is_none(), "Escape closes the menu");
+    assert_eq!(fixture.focused_stop(), thumbnail, "the focus returns to the thumbnail");
+}
+
 /// A right-click on the empty space below the rows opens the host's menu for no row.
 #[trial]
 fn a_right_click_below_the_rows_opens_the_menu_of_the_empty_space() {
