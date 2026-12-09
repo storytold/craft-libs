@@ -893,8 +893,8 @@ impl<'a> Builder<'a> {
         let mut tb = Table::new(1, cols, width);
         // A table from a format that keeps cell formatting (ODT) has its cells' own borders and no
         // table style of Word's kind: Table Grid's single spacing would change its text. An
-        // extra giving only the direction (as RTF's) says nothing of that.
-        let direction_only = |x: &TableExtra| *x == TableExtra { rtl: x.rtl, ..Default::default() };
+        // extra saying only that it runs right to left (as RTF's) says nothing of that.
+        let direction_only = |x: &TableExtra| *x == TableExtra { rtl: true, ..Default::default() };
         if t.borderless || t.extra.as_deref().is_some_and(|x| !direction_only(x)) {
             tb.props.style = None;
         }

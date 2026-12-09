@@ -47,7 +47,14 @@ pub(in crate::text) fn cell_props(t: &FTable, ri: usize, g0: usize, c: &model::C
     let bottom = shared(line(c, |b| b.bottom), below.and_then(|b| line(b, |x| x.top)));
     let top = if ri == 0 { line(c, |b| b.top) } else { None };
     let right = if g0 + c.colspan.clamp(1, 63) as usize >= cols { line(c, |b| b.right) } else { None };
-    let m = c.margins.filter(|m| m.iter().all(|v| v.is_finite())).unwrap_or(WORD_CELL_MARGINS);
+    let mut m = c.margins.filter(|m| m.iter().all(|v| v.is_finite())).unwrap_or(WORD_CELL_MARGINS);
+    // A right-to-left table's cells have their sides by its direction; ODF's are the page's.
+    let (left, right) = if t.extra.as_ref().is_some_and(|x| x.rtl) {
+        m.swap(1, 3);
+        (right, left)
+    } else {
+        (left, right)
+    };
     let mut p = format!(
         " fo:padding-top=\"{}\" fo:padding-left=\"{}\" fo:padding-bottom=\"{}\" fo:padding-right=\"{}\"",
         pt(m[0].max(0.0)),

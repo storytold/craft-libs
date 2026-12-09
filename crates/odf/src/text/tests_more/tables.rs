@@ -248,3 +248,55 @@ fn a_shared_edge_keeps_the_line_with_a_width_over_a_width_0_one() {
     assert!(out.contains(r#"fo:border-left="2pt solid #ff0000""#), "the left cell's right line: {out}");
     assert!(out.contains(r#"fo:border-bottom="1.5pt solid #00ff00""#), "the lower cell's top line: {out}");
 }
+
+/// A one-cell table with style `T` (and `auto` automatic styles), its cell `C`.
+fn one_cell_table(auto: &str, styles: Option<&str>) -> Document {
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text><table:table table:style-name="T"><table:table-column/><table:table-row><table:table-cell table:style-name="C"><text:p>a</text:p></table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    import(&package(&content, styles)).unwrap()
+}
+
+fn first_table(d: &Document) -> craft_wordmodel::Table {
+    d.body.iter().find_map(|b| if let Block::Table(t) = &**b { Some(t.clone()) } else { None }).expect("a table")
+}
+
+/// ODF gives a cell's padding and borders by the page's sides (§20.217, §20.183); a right-to-left
+/// table's cells have theirs by its direction, so its start side, at the right, keeps the
+/// padding and line drawn at the right, read and written back.
+#[test]
+fn a_right_to_left_tables_cells_keep_their_padding_and_lines_on_their_sides() {
+    let auto = r#"<style:style style:name="T" style:family="table"><style:table-properties style:width="200pt" style:writing-mode="rl-tb"/></style:style><style:style style:name="C" style:family="table-cell"><style:table-cell-properties fo:padding-top="0pt" fo:padding-bottom="0pt" fo:padding-left="2pt" fo:padding-right="8pt" fo:border-left="none" fo:border-right="2pt solid #000000" fo:border-top="none" fo:border-bottom="none"/></style:style>"#;
+    let d = one_cell_table(auto, None);
+    let t = first_table(&d);
+    assert!(t.props.bidi_visual);
+    let c = &cells(&d)[0];
+    let m = c.margins.expect("padding");
+    assert!(m[1] > m[3], "the start side (left, drawn at the right) has the right padding: {m:?}");
+    assert!(side(c.borders, |b| b.left).is_some() && side(c.borders, |b| b.right).is_none(), "{:?}", c.borders);
+    // Written from the model (not the markup kept as read), and read again.
+    let mut fresh = Document::from_text("");
+    let mut t = craft_wordmodel::Table::new(1, 1, 200.0);
+    t.props.bidi_visual = true;
+    t.rows[0].cells[0].props = c.clone();
+    fresh.body.push(std::sync::Arc::new(Block::Table(t)));
+    let back = import(&export(&fresh).unwrap()).unwrap();
+    let b = &cells(&back)[0];
+    assert_eq!(b.margins, c.margins, "padding back on its sides");
+    for f in [|b: &Borders| b.left, |b: &Borders| b.right] {
+        assert_eq!(side(b.borders, f), side(c.borders, f), "lines back on their sides");
+    }
+}
+
+/// A table style stating no direction takes the tables' `style:default-style` one (§16.4).
+#[test]
+fn a_table_style_without_a_direction_takes_the_default_styles() {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:default-style style:family="table"><style:table-properties style:writing-mode="rl-tb"/></style:default-style></office:styles></office:document-styles>"#
+    );
+    let plain = r#"<style:style style:name="T" style:family="table"><style:table-properties style:width="200pt"/></style:style>"#;
+    assert!(first_table(&one_cell_table(plain, Some(&styles))).props.bidi_visual);
+    let ltr =
+        r#"<style:style style:name="T" style:family="table"><style:table-properties style:width="200pt" style:writing-mode="lr-tb"/></style:style>"#;
+    assert!(!first_table(&one_cell_table(ltr, Some(&styles))).props.bidi_visual, "its own direction wins");
+}
