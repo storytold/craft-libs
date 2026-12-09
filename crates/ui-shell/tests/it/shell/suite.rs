@@ -2,10 +2,10 @@
 //! its accent; a frame with nothing new resolves no tokens.
 
 use craft_host::{AppIconSource, AppInfo, Host, InlineJobs};
-use craft_theme::{AccentSeeds, AppDefaults, AppId, ColorToken, ComponentSet, Mode, ModeChoice, Rgba, Size, ThemeId, ThemePair};
+use craft_theme::{AccentSeeds, AppDefaults, AppId, ColorToken, ComponentSet, Mode, ModeChoice, Rgba, Size, SuiteChoice, ThemeId, ThemePair};
 use craft_theme_store::testing::{SAMPLE_THEME_JSON, sample_colors};
 use craft_theme_store::{AppearanceAction, AppearanceDraft, Target};
-use craft_theme_store::{Op, Scope, SelectionChange, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft_theme_store::{Op, Scope, SelectionChange, ShownBefore, Store, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft_ui::contract::Show as _;
 use craft_ui::display::{AppIcon, AppIconSize};
 use craft_ui::popover::DropVeil;
@@ -449,4 +449,78 @@ fn removing_a_theme_in_use_is_refused_with_its_users() {
     assert!(fixture.texts().iter().any(|text| text.text == refusal), "the refusal names the users");
     assert!(fixture.by_label("Remove").is_none(), "no confirmation");
     assert!(store(dir.path(), "a reader").theme(&sample.id).is_some(), "nothing deleted");
+}
+
+/// One start of `app` on the suite in `dir`, as an app opens it: the follow, then its adoption with `before`.
+fn start(dir: &Path, app: AppId, before: ShownBefore) -> SuiteFollow {
+    let watch = SuiteWatch::inline(Store::open(&SuiteDir::at(dir), StoreOptions::new("this app")), || {});
+    let mut follow = SuiteFollow::new(SuiteClient::new(watch), app, defaults());
+    follow.adopt(before);
+    follow.sync();
+    follow
+}
+
+/// What this app showed before it followed the suite: dark mode, Graphite in the dark slot.
+fn shown_before() -> ShownBefore {
+    ShownBefore::Own(SuiteChoice { mode: Some(ModeChoice::Dark), theme_dark: Some(id("craft.graphite")), ..SuiteChoice::default() })
+}
+
+/// Another app's picks in the suite's choice don't change what an app showed before it followed the suite: the app
+/// keeps that look, its defaults for the rest, as its own choice with every field set.
+#[trial]
+fn adopting_keeps_the_look_the_app_showed() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let mut other = store(dir.path(), "another app");
+    let base = other.accepted().clone();
+    let change = SelectionChange { mode: Some(ModeChoice::Light), size: Some(Size::Comfortable), ..SelectionChange::default() };
+    other.update(&base, Scope::Suite, change).expect("the selection written");
+
+    let follow = start(dir.path(), this_app(), shown_before());
+    let shown = follow.selection();
+    assert_eq!((shown.mode, shown.size), (ModeChoice::Dark, Size::Compact), "what it showed, and its default size");
+    assert_eq!((shown.theme.light.as_str(), shown.theme.dark.as_str()), ("craft.artcraft", "craft.graphite"));
+    assert!(follow.adopted());
+    assert_eq!(follow.view().own, SuiteChoice::from(shown.clone()), "every field is the app's own");
+}
+
+/// The adoption happens once: a later pick in the app, and the app's choice cleared with Use the Same as All Apps,
+/// both outlast the next starts.
+#[trial]
+fn adopting_runs_once() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let mut first = start(dir.path(), this_app(), shown_before());
+    first.choose(SelectionChange::mode(ModeChoice::Light));
+    first.sync();
+
+    let mut second = start(dir.path(), this_app(), shown_before());
+    assert_eq!(second.selection().mode, ModeChoice::Light, "the user's later pick stays");
+    second.commit(AppearanceDraft { same_as_all_apps: true, ..AppearanceDraft::default() });
+    second.sync();
+
+    let third = start(dir.path(), this_app(), shown_before());
+    assert!(third.view().own.is_empty(), "a cleared choice is not pinned again");
+}
+
+/// An All Apps pick in another app reaches an app that kept its earlier look, in the fields the pick sets.
+#[trial]
+fn an_all_apps_pick_reaches_a_pinned_app() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    drop(start(dir.path(), this_app(), shown_before()));
+    let mut other = start(dir.path(), AppId::parse("zz-other-app").expect("a valid id"), ShownBefore::Own(SuiteChoice::default()));
+    other.commit(AppearanceDraft { target: Target::AllApps, change: SelectionChange::mode(ModeChoice::Light), ..AppearanceDraft::default() });
+    other.sync();
+
+    let pinned = start(dir.path(), this_app(), shown_before());
+    assert_eq!(pinned.selection().mode, ModeChoice::Light, "the All Apps pick");
+    assert_eq!(pinned.selection().theme.dark.as_str(), "craft.graphite", "the fields the pick leaves alone stay the app's");
+}
+
+/// A fresh install shows the app's shipped defaults and holds no choice of its own; the suite only marks it adopted.
+#[trial]
+fn a_fresh_install_shows_the_shipped_defaults() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let follow = start(dir.path(), this_app(), ShownBefore::Nothing);
+    assert_eq!(*follow.selection(), SuiteChoice::default().with_defaults(&defaults()));
+    assert!(follow.client().accepted().apps.is_empty());
+    assert!(follow.adopted(), "the next start pins nothing");
 }

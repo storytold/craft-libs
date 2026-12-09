@@ -73,7 +73,7 @@ pub use craft_theme::format::{FormatError, FormatErrors, MAX_THEME_BYTES};
 /// Icon pack files: [`icon_pack::parse`] and [`icon_pack::write`].
 pub use craft_theme::icon_pack;
 pub use dir::{BROWSER_BUDGET, DirSource, SUITE_DIR_ENV, SuiteDir};
-pub use selection::{Accepted, MAX_SELECTION_BYTES, SELECTION_SCHEMA_VERSION, Scope, SelectionChange, SelectionError};
+pub use selection::{Accepted, MAX_SELECTION_BYTES, SELECTION_SCHEMA_VERSION, Scope, SelectionChange, SelectionError, ShownBefore};
 pub use session_key::SessionKey;
 pub use store::{
     AppIconsEntry, AppIconsLibrary, AppIconsRecord, FileId, Imported, ImportedAppIcons, ImportedPack, LOCK_TIMEOUT, Library, PackEntry, PackLibrary,

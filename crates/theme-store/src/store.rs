@@ -8,7 +8,7 @@ use std::{
 };
 
 use craft_theme::{
-    AppIconSetId, AppId, Appearance, Contrast, ContrastIntent, IconPackId, IdError, Mode, Size, TextSize, ThemeDef, ThemeId, Variants,
+    AppIconSetId, AppId, Appearance, Contrast, ContrastIntent, IconPackId, IdError, Mode, Size, SuiteChoice, TextSize, ThemeDef, ThemeId, Variants,
     app_icons::{self, AppIconSetDef, MAX_APP_ICONS_BYTES},
     builtins,
     format::{self, ErrorKind, FormatError, FormatErrors, MAX_THEME_BYTES, ThemeFile},
@@ -22,8 +22,8 @@ use crate::{
     backend::{Backend, FileKind, FileStamp, LibraryFile, Lock, LockError, Memory, WriteError},
     copy::{copy_id, edit_top_level, replace_top_level_id},
     selection::{
-        Accepted, MAX_SELECTION_BYTES, Scope, SelectionChange, SelectionDoc, SelectionError, follow_suite, merge_scoped, parse_selection,
-        render_selection, salvage,
+        Accepted, MAX_SELECTION_BYTES, Scope, SelectionChange, SelectionDoc, SelectionError, ShownBefore, adopt, follow_suite, merge_scoped,
+        parse_selection, render_selection, salvage,
     },
 };
 
@@ -797,6 +797,24 @@ impl Store {
         let base = self.accepted.clone();
         let disk = self.read_for_write(&base)?;
         let mut next = follow_suite(&disk.accepted, app);
+        if next == disk.accepted {
+            self.accepted = disk.accepted.clone();
+            return Ok(disk.accepted);
+        }
+        next.revision = next.revision.saturating_add(1);
+        self.commit(&disk, next)
+    }
+
+    /// Adopts the suite for `app` on its first start with it: `app` joins [`Accepted::adopted`] and, unless `before` is
+    /// [`ShownBefore::Nothing`], its own choice gets every field it showed before, over `defaults` (the app's defaults
+    /// as a choice with every field set), with the fields its own choice holds already kept. The mark and the choice are
+    /// one write. An app adopted already writes nothing, so a later change or a cleared choice is never pinned again.
+    /// Never conflicts.
+    pub fn adopt(&mut self, app: &AppId, defaults: &SuiteChoice, before: &ShownBefore) -> Result<Accepted, StoreError> {
+        let _lock = self.lock()?;
+        let base = self.accepted.clone();
+        let disk = self.read_for_write(&base)?;
+        let mut next = adopt(&disk.accepted, app, defaults, before);
         if next == disk.accepted {
             self.accepted = disk.accepted.clone();
             return Ok(disk.accepted);

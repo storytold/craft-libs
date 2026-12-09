@@ -172,6 +172,7 @@ choice's field, else the suite's, else its own default, so one app's default nev
   "apps": { "photocraft": { "theme": { "dark": "hot-dog-stand" }, "mode": "dark" },
             "wordcraft": { "mode": "light" } },
   "shown": ["hot-dog-stand"],
+  "adopted": ["photocraft", "wordcraft"],
   "written_by": "pdfcraft 0.15.0" }
 ```
 
@@ -186,6 +187,7 @@ choice's field, else the suite's, else its own default, so one app's default nev
 | `apps.<app id>` | the app's own choice: the same fields as `suite`, each optional; the key is the app's `AppInfo::id` |
 | `shown` | the library themes shown in the apps' theme menus and pages ("Show in apps"); built-ins are always shown |
 | `favorites` | the themes marked as favourites, for every app; optional |
+| `adopted` | the apps that have adopted the suite, by app id: each kept the look it showed before as its own choice, once (see [In an app](#in-an-app)); optional |
 
 - Picking a two-variant theme sets both slots; a single-variant theme sets only its own mode's
   slot.
@@ -201,8 +203,8 @@ choice's field, else the suite's, else its own default, so one app's default nev
   slots; the next write is version 2. A `schema_version` of 3 or above is refused and never
   changed. Keys the app doesn't know are kept on every write, in `suite` and each app entry too, so builds
   that predate `apps` and `shown` keep them.
-- No `selection.json` means nobody has chosen anything. An app writes it only when the user
-  picks, never on first start.
+- No `selection.json` means nobody has chosen anything. Besides the user's picks, an app writes it once, on its
+  first start with the suite: its adoption (see [In an app](#in-an-app)).
 
 ### In an app
 
@@ -231,6 +233,8 @@ What a user sees and does:
   star; the Appearance menu lists the favourites.
 - **The Appearance menu** is for quick switching: every pick writes this app's own choice only. All Apps and Use the
   Same as All Apps live in the group.
+- **Adoption.** An app keeps the look it showed before it followed the suite, as its own choice in every field, until
+  the user changes it in that app or picks All Apps. A new install has nothing to keep and follows the suite.
 
 In the code:
 
@@ -265,6 +269,21 @@ In the code:
   steps on, applies the followed values to `input.root` and claims `.crafttheme` drops in the runtime
   (`FrameInput::claimed_extensions`), so the app's own drop targets never see them. `take_dropped(&mut output)` takes
   the claimed files from `FrameOutput::claimed_files`; call it before the app reads `output`.
+- `SuiteFollow::adopt(ShownBefore)` runs on every start, right after `SuiteFollow::new` or `open`,
+  in apps that showed an appearance of their own before they followed the suite. The first time, one write puts the app
+  in `adopted` and gives its own choice every field it showed: the fields its entry already holds, over what it
+  showed, over its `AppDefaults`. Once the app is in `adopted` the call sends nothing, so a later pick or a choice
+  cleared with Use the Same as All Apps is never pinned again. `ShownBefore` says what the app showed:
+
+  | `ShownBefore` | The app showed | Pass it when |
+  |---|---|---|
+  | `Nothing` | nothing; it follows the suite | the app has no preferences file: a new install |
+  | `Own(SuiteChoice)` | these fields over its defaults, ignoring the suite | its earlier builds kept the appearance in its own preferences; unset fields are its defaults |
+  | `Suite` | the suite's choice over its defaults, read from the file when the adoption is written | its earlier builds read the suite's fields |
+
+  `SuiteFollow::adopted()` is true once the suite holds the adoption; only then does the app drop the preference keys
+  it kept its earlier look in, so a crash between the two writes loses nothing. A failed adoption shows as the client's
+  failure, with Retry, and the next start tries again.
 - `SuiteFollow::view()` returns the app's `SuiteView` (`app`, `suite`, `own`, `shown`, the library `snapshot` and
   `importing`) for the group. `choose(change)` writes a `SelectionChange` to the app's own choice (the menu's path).
 
@@ -408,6 +427,9 @@ Library operations take the same lock and bump `library_revision`:
   a change that alters nothing writes nothing.
 - **Follow suite** (`Store::follow_suite(app)`) removes an app's own choice, never conflicts and writes nothing when
   the app has no entry.
+- **Adopt** (`Store::adopt(app, defaults, before)`) marks the app in `adopted` and, unless `before` is `Nothing`,
+  fills its own choice in every field, in one write; it never conflicts and writes nothing for an app already marked.
+  Nothing clears the mark.
 - **Export** returns a library theme's stored bytes, or a built-in written as a theme file.
 
 Ids a user couldn't create (`craft.` prefix, device names) are `NotFound` and never reach the

@@ -11,11 +11,11 @@ use std::{
     time::Duration,
 };
 
-use craft_theme::{AppIconSetId, AppId, IconPackId, ThemeDef, ThemeId};
+use craft_theme::{AppIconSetId, AppId, IconPackId, SuiteChoice, ThemeDef, ThemeId};
 
 use crate::{
-    Accepted, AppIconsEntry, AppIconsRecord, FileKind, FileStamp, LibraryFile, PackEntry, PackRecord, Problem, Scope, SelectionChange, Store,
-    StoreError, StoreOptions, SuiteDir, ThemeEntry, ThemeRecord,
+    Accepted, AppIconsEntry, AppIconsRecord, FileKind, FileStamp, LibraryFile, PackEntry, PackRecord, Problem, Scope, SelectionChange, ShownBefore,
+    Store, StoreError, StoreOptions, SuiteDir, ThemeEntry, ThemeRecord,
     store::{LibraryItem, builtin, is_other_schema},
 };
 
@@ -55,6 +55,15 @@ pub enum Op {
     },
     /// Removes an app's own choice, so it follows the suite in every field ([`Store::follow_suite`]). Never conflicts.
     FollowSuite(AppId),
+    /// Adopts the suite for an app on its first start with it ([`Store::adopt`]). Never conflicts.
+    Adopt {
+        /// The app.
+        app: AppId,
+        /// The app's defaults as a choice with every field set.
+        defaults: SuiteChoice,
+        /// What the app showed before it followed the suite.
+        before: ShownBefore,
+    },
     /// Marks a theme as a favourite of every app, or unmarks it ([`Store::favorite`]).
     Favorite(ThemeId, bool),
     /// Adds a theme file to the library ([`Store::import`]); the result is
@@ -1009,6 +1018,7 @@ impl Engine {
             Op::Update { base, scope, change } => self.store.update(&base, scope, change).map(|_| OpOutput::Done),
             Op::ShowInApps { theme, shown } => self.store.show_in_apps(&theme, shown).map(|_| OpOutput::Done),
             Op::FollowSuite(app) => self.store.follow_suite(&app).map(|_| OpOutput::Done),
+            Op::Adopt { app, defaults, before } => self.store.adopt(&app, &defaults, &before).map(|_| OpOutput::Done),
             Op::Favorite(theme, on) => self.store.favorite(&theme, on).map(|_| OpOutput::Done),
             Op::Import { bytes, as_copy, show_in_apps } => self.store.import_with(&bytes, as_copy, show_in_apps).map(|i| OpOutput::Imported {
                 id: i.record.theme.id,

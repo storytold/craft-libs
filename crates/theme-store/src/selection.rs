@@ -29,6 +29,10 @@ pub struct Accepted {
     pub shown: BTreeSet<ThemeId>,
     /// The themes the user marked as favourites, for every app. A deleted library theme leaves the set.
     pub favorites: BTreeSet<ThemeId>,
+    /// The apps that have adopted the suite: each kept the look it showed before as its own choice, once
+    /// ([`Store::adopt`](crate::Store::adopt)). Nothing clears the mark, so an app's own choice cleared later is never
+    /// pinned again.
+    pub adopted: BTreeSet<AppId>,
     /// Goes up by one with every write of `selection.json`.
     pub revision: u64,
     /// Goes up by one with every library change (import, delete).
@@ -90,6 +94,39 @@ impl Accepted {
 pub(crate) fn follow_suite(state: &Accepted, app: &AppId) -> Accepted {
     let mut next = state.clone();
     next.apps.remove(app);
+    next
+}
+
+/// What an app showed before it followed the suite, for its first start with the suite ([`Store::adopt`](crate::Store::adopt)).
+/// The app keeps that look as its own choice, every field set, until the user changes it there or picks All Apps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShownBefore {
+    /// The app never ran in this profile (it has no preferences file): nothing to keep, it follows the suite.
+    Nothing,
+    /// The app showed these fields over its defaults and ignored the suite: an app that kept its appearance in its own
+    /// preferences. A field left unset is the app's default.
+    Own(SuiteChoice),
+    /// The app showed the suite's choice over its defaults: a build that read the suite's fields. The suite's choice
+    /// is read from the file when the adoption is written.
+    Suite,
+}
+
+/// `state` with `app` adopted: unchanged when `state.adopted` holds it; else `app` is marked and, unless it showed
+/// [`ShownBefore::Nothing`], its own choice gets every field it showed: the fields it holds already, over what it
+/// showed, over `defaults` (a choice with every field set). Never conflicts.
+pub(crate) fn adopt(state: &Accepted, app: &AppId, defaults: &SuiteChoice, before: &ShownBefore) -> Accepted {
+    if state.adopted.contains(app) {
+        return state.clone();
+    }
+    let mut next = state.clone();
+    next.adopted.insert(app.clone());
+    let shown = match before {
+        ShownBefore::Nothing => return next,
+        ShownBefore::Own(fields) => fields,
+        ShownBefore::Suite => &state.suite,
+    };
+    let own = state.entry(&Scope::App(app.clone()));
+    next.apps.insert(app.clone(), defaults.with_app(shown).with_app(&own));
     next
 }
 
@@ -407,7 +444,18 @@ pub(crate) fn parse_selection(bytes: &[u8]) -> Result<SelectionDoc, SelectionErr
             .collect::<Result<_, _>>()?,
         Some(_) => return Err(corrupt("\"favorites\" is not a list")),
     };
-    Ok(SelectionDoc { accepted: Accepted { suite, apps, shown, favorites, revision, library_revision }, raw })
+    let adopted = match raw.get("adopted") {
+        None | Some(Value::Null) => BTreeSet::new(),
+        Some(Value::Array(ids)) => ids
+            .iter()
+            .map(|id| {
+                let id = id.as_str().ok_or_else(|| corrupt("\"adopted\" holds a value that is not a string"))?;
+                AppId::parse(id).map_err(|e| corrupt(&format!("\"adopted\": {e}")))
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(corrupt("\"adopted\" is not a list")),
+    };
+    Ok(SelectionDoc { accepted: Accepted { suite, apps, shown, favorites, adopted, revision, library_revision }, raw })
 }
 
 fn counter(raw: &Map<String, Value>, key: &str) -> Result<u64, SelectionError> {
@@ -525,6 +573,7 @@ pub(crate) fn render_selection(raw: &mut Map<String, Value>, next: &Accepted, wr
     set_or_remove(raw, "apps", (!entries.is_empty()).then_some(Value::Object(entries)));
     raw.insert("shown".into(), next.shown.iter().map(|id| Value::from(id.as_str())).collect());
     set_or_remove(raw, "favorites", (!next.favorites.is_empty()).then(|| next.favorites.iter().map(|id| Value::from(id.as_str())).collect()));
+    set_or_remove(raw, "adopted", (!next.adopted.is_empty()).then(|| next.adopted.iter().map(|app| Value::from(app.as_str())).collect()));
     raw.insert("written_by".into(), written_by.into());
     let mut out = serde_json::to_vec_pretty(&*raw).unwrap_or_default();
     out.push(b'\n');
@@ -696,5 +745,41 @@ pub(crate) mod tests {
         assert_eq!(next.apps.get(&a), Some(&choice(None, Some(ModeChoice::Dark))), "fields the suite change leaves alone stay the app's");
         assert!(!next.apps.contains_key(&b), "an entry left empty is removed: the app follows the suite again");
         assert_eq!(next.choice(&Scope::App(b)).theme_dark, Some(id("craft.graphite")));
+    }
+
+    /// The first start with the suite keeps what the app showed, every field set, once; the mark survives a write.
+    #[trial]
+    fn adopt_pins_what_the_app_showed_once() {
+        let app = AppId::parse("wordcraft").unwrap();
+        let defaults = SuiteChoice::from(SuiteChoice::default().with_defaults(&craft_theme::AppDefaults {
+            theme: ThemePair::same(id("craft.artcraft")),
+            mode: ModeChoice::System,
+            size: Size::Comfortable,
+            sizes: Default::default(),
+            set: Default::default(),
+        }));
+        let state = Accepted { suite: choice(Some("craft.graphite"), Some(ModeChoice::Light)), ..Accepted::default() };
+
+        let own = adopt(&state, &app, &defaults, &ShownBefore::Own(SuiteChoice { mode: Some(ModeChoice::Dark), ..SuiteChoice::default() }));
+        let pinned = SuiteChoice { mode: Some(ModeChoice::Dark), ..defaults.clone() };
+        assert_eq!(own.apps.get(&app), Some(&pinned), "what it showed over its defaults, every field set");
+        assert!(own.adopted.contains(&app));
+        let later = SelectionChange::mode(ModeChoice::Light);
+        let changed = merge_scoped(&own, &own, &Scope::App(app.clone()), &later).unwrap();
+        assert_eq!(adopt(&changed, &app, &defaults, &ShownBefore::Own(SuiteChoice::default())), changed, "adopted once");
+
+        let suite = adopt(&state, &app, &defaults, &ShownBefore::Suite);
+        assert_eq!(suite.apps.get(&app), Some(&defaults.with_app(&state.suite)), "the suite's choice as it was");
+
+        let mut held = state.clone();
+        held.apps.insert(app.clone(), SuiteChoice { size: Some(Size::Compact), ..SuiteChoice::default() });
+        let kept = adopt(&held, &app, &defaults, &ShownBefore::Suite);
+        assert_eq!(kept.apps.get(&app).and_then(|own| own.size), Some(Size::Compact), "the app's own fields stay");
+
+        let fresh = adopt(&Accepted::default(), &app, &defaults, &ShownBefore::Nothing);
+        assert!(fresh.apps.is_empty() && fresh.adopted.contains(&app), "a fresh install only marks the app");
+        let mut raw = Map::new();
+        let bytes = render_selection(&mut raw, &fresh, "test");
+        assert_eq!(parse_selection(&bytes).unwrap().accepted.adopted, fresh.adopted);
     }
 }

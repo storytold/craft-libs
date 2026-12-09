@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
-use craft_theme::{AppIconSetId, AppId, IconPackId, SuiteChoice, ThemeDef, ThemeId};
+use craft_theme::{AppDefaults, AppIconSetId, AppId, IconPackId, SuiteChoice, ThemeDef, ThemeId};
 
 use crate::{
-    Accepted, AppearanceDraft, FileKind, FileStamp, Op, OpOutput, Problem, Scope, SelectionChange, ShownSets, Snapshot, StoreError, SuiteWatch,
-    Target,
-    selection::{follow_suite, merge_scoped},
+    Accepted, AppearanceDraft, FileKind, FileStamp, Op, OpOutput, Problem, Scope, SelectionChange, ShownBefore, ShownSets, Snapshot, StoreError,
+    SuiteWatch, Target,
+    selection::{adopt, follow_suite, merge_scoped},
 };
 
 /// Saves of one kind of library file, one at a time: the save in flight and the answer not yet taken.
@@ -70,6 +70,9 @@ pub enum PendingOp {
     Update(Scope, SelectionChange),
     /// The app's own choice removed, so it follows the suite ([`Op::FollowSuite`]).
     FollowSuite(AppId),
+    /// The app adopts the suite ([`Op::Adopt`]): the app, its defaults as a choice with every field set, and what it
+    /// showed before.
+    Adopt(AppId, SuiteChoice, ShownBefore),
 }
 
 /// The changes committing `draft` for `app` makes, in order: the app's own choice cleared when the draft asks for
@@ -89,6 +92,7 @@ impl PendingOp {
         match self {
             PendingOp::Update(scope, change) => merge_scoped(&state, &state, scope, change).unwrap_or(state),
             PendingOp::FollowSuite(app) => follow_suite(&state, app),
+            PendingOp::Adopt(app, defaults, before) => adopt(&state, app, defaults, before),
         }
     }
 }
@@ -280,6 +284,24 @@ impl SuiteClient {
         self.submit(PendingOp::FollowSuite(app));
     }
 
+    /// `app` adopts the suite on its first start with it ([`Op::Adopt`]): its own choice gets every field it showed
+    /// `before`, its `defaults` for the rest, and the suite marks it adopted ([`Accepted::adopted`]), in one write
+    /// after the suite has been read. Nothing is sent once the read state marks `app` adopted, so an app calls this on
+    /// every start. Never conflicts; a failure shows as [`failure`](Self::failure).
+    pub fn adopt(&mut self, app: AppId, defaults: &AppDefaults, before: ShownBefore) {
+        if self.adopted(&app) {
+            return;
+        }
+        let defaults = SuiteChoice::from(SuiteChoice::default().with_defaults(defaults));
+        self.submit(PendingOp::Adopt(app, defaults, before));
+    }
+
+    /// Whether the suite's accepted state marks `app` adopted ([`adopt`](Self::adopt)): its earlier look is in
+    /// `selection.json`, so the app may drop the preferences it kept that look in. False until the suite has been read.
+    pub fn adopted(&self, app: &AppId) -> bool {
+        self.accepted().adopted.contains(app)
+    }
+
     /// Applies an Appearance group's draft for `app`: its own choice is cleared first when the draft asks for
     /// "Same as All Apps", then the change is written to the draft's target. All Apps also clears the fields it sets from
     /// every app's own choice.
@@ -325,6 +347,7 @@ impl SuiteClient {
         let request = match &op {
             PendingOp::Update(scope, change) => Op::Update { base: self.snapshot.accepted.clone(), scope: scope.clone(), change: change.clone() },
             PendingOp::FollowSuite(app) => Op::FollowSuite(app.clone()),
+            PendingOp::Adopt(app, defaults, before) => Op::Adopt { app: app.clone(), defaults: defaults.clone(), before: before.clone() },
         };
         let id = self.watch.request(request);
         self.pending = Some(Pending { id, op });

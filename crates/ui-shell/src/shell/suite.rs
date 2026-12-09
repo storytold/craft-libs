@@ -5,7 +5,9 @@ use crate::runtime::frame::{FrameInput, FrameOutput};
 use crate::style::{AppIconSets, IconPacks};
 use craft_theme::format::THEME_EXTENSION;
 use craft_theme::{AppDefaults, AppId, Mode, Selection, ThemeDef, ThemeId, theme_for};
-use craft_theme_store::{AppearanceAction, AppearanceDraft, Scope, SelectionChange, ShownSets, SuiteClient, SuiteDir, SuiteView, SuiteWatch};
+use craft_theme_store::{
+    AppearanceAction, AppearanceDraft, Scope, SelectionChange, ShownBefore, ShownSets, SuiteClient, SuiteDir, SuiteView, SuiteWatch,
+};
 use egui::Context;
 use std::sync::Arc;
 
@@ -112,6 +114,22 @@ impl SuiteFollow {
     pub fn open(ctx: &Context, app: AppId, defaults: AppDefaults) -> Self {
         let ctx = ctx.clone();
         Self::new(SuiteClient::new(SuiteWatch::start(SuiteDir::resolve(false), move || ctx.request_repaint())), app, defaults)
+    }
+
+    /// Adopts the suite on the app's first start with it: the app keeps the look it showed `before` as its own choice,
+    /// every field set (its defaults where `before` leaves one unset), until the user changes it in this app or picks
+    /// All Apps. Call it on every start, right after [`new`](Self::new) or [`open`](Self::open): the suite marks the
+    /// app adopted in the same write, and once it has, the call sends nothing. A fresh install passes
+    /// [`ShownBefore::Nothing`] and follows the suite. Shows from the next frame.
+    pub fn adopt(&mut self, before: ShownBefore) {
+        self.client.adopt(self.app.clone(), &self.defaults, before);
+        self.refollow();
+    }
+
+    /// Whether the suite holds the app's adoption ([`adopt`](Self::adopt)): from then on the app may drop the
+    /// preferences it kept its earlier look in.
+    pub fn adopted(&self) -> bool {
+        self.client.adopted(&self.app)
     }
 
     /// Takes the suite's latest state. Returns whether what the app shows may have changed: the suite folder changed,
