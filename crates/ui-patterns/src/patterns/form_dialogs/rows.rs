@@ -1155,6 +1155,7 @@ impl<'p> Pass<'p> {
                             .zip(self.units.length_scale(lengths))
                             .map(|(step, scale)| step * scale)
                             .and_then(|step| if whole { whole_shown_step(step) } else { Some(step) });
+                        // The slider snaps only to a set step that survived conversion to the shown unit.
                         snaps = shown_step.is_some();
                         match shown_step {
                             Some(step) => field.step(step).snap_typed(true),
@@ -2248,10 +2249,11 @@ fn random_in(state: &mut u64, lo: i64, hi: i64) -> i64 {
 }
 
 /// A converted step that is whole in the shown unit up to rounding error (25.4 cm is 9.999999999999998 in), rounded to
-/// that whole number; a step that really is a fraction, or is below one, is `None`.
+/// that whole number; a step that really is a fraction, or is below one, is `None`. Converting costs a few ulps, so a
+/// relative margin of 1e-12 accepts that error while still rejecting real fractions.
 fn whole_shown_step(step: f64) -> Option<f64> {
     let rounded = step.round();
-    let near = step.is_finite() && (step - rounded).abs() <= 1e-9 * step.abs().max(1.0);
+    let near = step.is_finite() && (step - rounded).abs() <= 1e-12 * step.abs().max(1.0);
     (near && is_whole_step(rounded)).then_some(rounded)
 }
 
