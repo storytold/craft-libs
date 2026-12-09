@@ -1,5 +1,7 @@
 //! Whether a page uses overprint, read from its display list ([`DisplayList::overprint`]).
 
+use std::collections::HashSet;
+
 use super::{DisplayList, ImageItem, ImageSpace, Item, Paint};
 use crate::ink::{InkColor, InkId, InkSet, Overprint};
 
@@ -116,12 +118,12 @@ const PROCESS: [InkId; 4] = [
 /// The plates of a page: the process plates and each spot plate some paint outside a soft mask
 /// names. A spot only a soft mask uses leaves its plate blank, so overprint can't change it.
 struct Plates {
-    own: Vec<InkId>,
+    own: HashSet<InkId>,
 }
 
 impl Plates {
     fn new<'n>(inks: &InkSet, painted: impl Iterator<Item = &'n Named>) -> Self {
-        let mut own = PROCESS.to_vec();
+        let mut own = HashSet::from(PROCESS);
         let mut every_spot = false;
         for named in painted {
             match named {
@@ -129,19 +131,15 @@ impl Plates {
                 Named::Nothing => {}
                 Named::Inks(ids) => {
                     for &id in ids {
-                        if let Some(plate) = inks.plate_of(id)
-                            && !own.contains(&plate)
-                        {
-                            own.push(plate);
-                        }
+                        own.extend(inks.plate_of(id));
                     }
                 }
             }
         }
         if every_spot {
             for (id, _) in inks.spots() {
-                if inks.plate_of(id) == Some(id) && !own.contains(&id) {
-                    own.push(id);
+                if inks.plate_of(id) == Some(id) {
+                    own.insert(id);
                 }
             }
         }
@@ -155,10 +153,12 @@ impl Plates {
             Named::All | Named::Nothing => return false,
             Named::Inks(ids) => ids,
         };
-        let mut hit = Vec::with_capacity(ids.len().saturating_add(PROCESS.len()));
+        let mut hit = HashSet::new();
         for &id in ids {
             match inks.plate_of(id) {
-                Some(plate) => hit.push(plate),
+                Some(plate) => {
+                    hit.insert(plate);
+                }
                 None if inks.get(id).is_some() => hit.extend(PROCESS),
                 None => {}
             }
