@@ -10,6 +10,8 @@
 //!   actions: over the app's other viewports and the window's client-side decorations (the title bar the windowing
 //!   library draws) the pen gives no pointer input at all.
 //! - **macOS:** the AppKit event monitor (`crate::macos::Monitor`).
+//! - **Browsers** (wasm32): the page's pointer events ([`crate::web`]), started with `Tablet::start_web`. eframe's
+//!   egui events carry no pressure there.
 //! - **Windows:** the pointer hooks (`crate::windows_ink::Monitor`) read each Windows Ink pen message's samples
 //!   (pressure, tilt, rotation, eraser end, every coalesced frame) and add the barrel button and the eraser end, read
 //!   through [`crate::windows_ink::take_barrel`] and [`crate::windows_ink::take_pen_end`]. While
@@ -96,6 +98,8 @@ struct Feed {
 }
 
 impl Feed {
+    // No reader calls it in a browser or on another platform.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
     fn set(&self, sample: Option<Sample>) {
         {
             let mut pen = self.pen.lock().unwrap_or_else(PoisonError::into_inner);
@@ -199,6 +203,8 @@ pub struct Tablet {
     wintab: bool,
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     wayland: Option<wayland::Input>,
+    #[cfg(target_arch = "wasm32")]
+    page: bool,
 }
 
 impl Tablet {
@@ -209,9 +215,29 @@ impl Tablet {
     where
         W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
     {
-        let feed = Arc::new(Feed { pen: Mutex::default(), sink: options.sink.clone() });
-        let mut tablet = Self {
-            feed,
+        let mut tablet = Self::idle(ctx, &options);
+        let Some(window) = window else { return tablet };
+        tablet.start_platform(ctx, window, &options);
+        tablet
+    }
+
+    /// Starts the browser pen reader on `canvas`, the page's egui canvas (the one handed to eframe's
+    /// `WebRunner::start`). Each frame then gets the pressure of the pen's pointer events since the last one; the sink
+    /// hears nothing. If the page refuses the listeners it logs why; the pen then works as a mouse. The listeners last
+    /// as long as the page.
+    #[cfg(target_arch = "wasm32")]
+    pub fn start_web(ctx: &egui::Context, canvas: &web_sys::HtmlCanvasElement, options: Options) -> Self {
+        let mut tablet = Self::idle(ctx, &options);
+        match crate::web::install(canvas) {
+            Ok(()) => tablet.page = true,
+            Err(e) => log::error!("couldn't listen for pen pressure: {e:?}"),
+        }
+        tablet
+    }
+
+    fn idle(ctx: &egui::Context, options: &Options) -> Self {
+        Self {
+            feed: Arc::new(Feed { pen: Mutex::default(), sink: options.sink.clone() }),
             ctx: ctx.clone(),
             frame_force: options.frame_force,
             #[cfg(target_os = "macos")]
@@ -224,10 +250,9 @@ impl Tablet {
             wintab: false,
             #[cfg(all(target_os = "linux", feature = "wayland"))]
             wayland: None,
-        };
-        let Some(window) = window else { return tablet };
-        tablet.start_platform(ctx, window, &options);
-        tablet
+            #[cfg(target_arch = "wasm32")]
+            page: false,
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -370,6 +395,15 @@ impl Tablet {
             if let Some(retry) = crate::wintab::retry_in() {
                 ctx.request_repaint_after(retry);
             }
+        }
+        // A browser pen's pressure goes to the frame as the page reported it: the pen's pointer events since the last
+        // frame, a real 0 included (a pressure-sensitive pen tapering off while pressed).
+        #[cfg(target_arch = "wasm32")]
+        if self.page {
+            if self.frame_force {
+                set_pen_force(ctx, crate::web::take());
+            }
+            return;
         }
         if self.frame_force {
             #[cfg(windows)]
@@ -750,6 +784,25 @@ mod tests {
         let ctx = egui::Context::default();
         set_pen_force(&ctx, feed.take_force());
         pen_force(&ctx)
+    }
+
+    /// A browser pen's frames, as `raw_input_hook` gives them on wasm32: each takes the page's pressure since the last.
+    #[test]
+    fn a_browser_pens_frames_get_its_pressure_a_taper_to_zero_included() {
+        use crate::web::{PenPressure, Phase};
+        let ctx = egui::Context::default();
+        let mut page = PenPressure::default();
+        let mut frame = |events: &[(Phase, f32)]| {
+            for (phase, p) in events {
+                page.event("pen", *phase, *p);
+            }
+            set_pen_force(&ctx, page.take());
+            pen_force(&ctx)
+        };
+        assert_eq!(frame(&[(Phase::Down, 0.6)]), Some(0.6));
+        assert_eq!(frame(&[(Phase::Move, 0.0)]), Some(0.0), "pressed as lightly as it senses: a hairline, not a mouse");
+        assert_eq!(frame(&[(Phase::Move, 0.4), (Phase::End, 0.0)]), Some(0.4), "the release's frame ends the stroke");
+        assert_eq!(frame(&[]), None, "then the pen is up");
     }
 
     #[test]
