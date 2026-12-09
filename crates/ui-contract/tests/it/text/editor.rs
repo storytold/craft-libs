@@ -1394,3 +1394,61 @@ fn immediate_menu_paste_defers_when_pasted_slot_is_occupied() {
     frames.frame(Vec::new(), &mut show);
     assert_eq!(doc.text.borrow().as_str(), "BA", "deferred menu paste A delivers on the following pass");
 }
+
+/// Firing `EditCommands::Paste` during a pass after a settled memoized focused editor has already replayed (so
+/// `intents_of` did not run in that pass) defers the paste to the next pass instead of dropping it in `stage.routed`.
+#[trial]
+fn memoized_focused_editor_receives_menu_paste_fired_after_replay() {
+    use craft_platform::clipboard::{Clipboard, Flavor, MemoryClipboard};
+    use craft_ui::contract::MemoView;
+    use craft_ui::runtime::commands::{self, EditCommands, FireSource};
+
+    thread_local! {
+        static MEMO_LOG: RefCell<Vec<EditorInput>> = const { RefCell::new(Vec::new()) };
+        static MEMO_DOC: Doc = Doc::default();
+    }
+
+    fn show_memo_editor(_: &mut (), ui: &mut egui::Ui) {
+        MEMO_LOG.with(|log| {
+            MEMO_DOC.with(|doc| {
+                let mut probe = Probe::new(log, true);
+                probe.purpose = EditorPurpose::Text;
+                probe.doc = Some(doc);
+                probe.canvas = true;
+                probe.show_at(ui, AT);
+            });
+        });
+    }
+
+    MEMO_LOG.with(|log| log.borrow_mut().clear());
+    MEMO_DOC.with(|doc| doc.text.borrow_mut().clear());
+
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    let _ = clipboard.write(&[Flavor::text("memoized paste")]).expect("the clipboard writes");
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, craft_ui::testing::install_spec().clipboard(clipboard)).expect("the runtime installs once");
+
+    let fire_after_replay = Cell::new(false);
+    let mut show = |ui: &mut egui::Ui| {
+        MemoView::new("memo-editor-paste", (), show_memo_editor).show(ui);
+        if fire_after_replay.take() {
+            assert!(commands::fire(ui.ctx(), EditCommands::Paste, FireSource::Menu), "the Paste command fires after replay");
+        }
+    };
+
+    for _ in 0..4 {
+        frames.frame(Vec::new(), &mut show);
+    }
+    click(&mut frames, AT.center(), &mut show);
+    for _ in 0..4 {
+        frames.frame(Vec::new(), &mut show);
+    }
+
+    fire_after_replay.set(true);
+    frames.frame(Vec::new(), &mut show);
+    frames.frame(Vec::new(), &mut show);
+
+    MEMO_DOC.with(|doc| {
+        assert_eq!(doc.text.borrow().as_str(), "memoized paste", "memoized focused editor receives menu paste");
+    });
+}

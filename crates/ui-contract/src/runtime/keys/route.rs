@@ -1407,6 +1407,14 @@ fn route_access_at(
     }
 }
 
+/// Notes that the focused stop replayed its memoized view this pass without calling `intents_of`, so any
+/// subsequent `queue_edit` in the same pass must defer to the next pass instead of routing into a finished pass.
+pub(crate) fn note_replayed_focus(ctx: &Context) {
+    current(ctx, |stage| {
+        stage.intents_read = true;
+    });
+}
+
 /// The components the running pass's intents are routed to (keys, AccessKit requests, edits): a memoized view that
 /// holds one runs, so the component takes them.
 pub(crate) fn routed_to(ctx: &Context) -> Vec<Id> {
