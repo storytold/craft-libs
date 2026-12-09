@@ -2072,6 +2072,7 @@ dependencies = [
 name = "craft-atomic"
 version = "0.1.0"
 dependencies = [
+ "cap-std",
  "rustix 1.1.6",
  "winapi-util",
 ]
@@ -4718,6 +4719,7 @@ dependencies = [
  "craft-host",
  "craft-i18n",
  "craft-keymap",
+ "craft-texture",
  "craft-theme",
  "craft-ui-canvas",
  "craft-ui-macros",
@@ -4767,13 +4769,16 @@ dependencies = [
  "scoped-tls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "siphasher",
  "skrifa 0.44.0",
  "smallvec",
  "syn 2.0.119",
  "toml",
  "typeid",
+ "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-sys",
  "web-time",
  "write-fonts 0.54.1",
 ]

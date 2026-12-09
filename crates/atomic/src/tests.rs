@@ -2958,3 +2958,45 @@ fn a_checked_write_keeps_its_folder_in_place_on_windows() {
         assert_no_temp(&dir);
     }
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn delayed_exports_publish_explicitly_and_drop_unfinished_batches() {
+    let dir = TempDir::new("staged-batch");
+    let path = dir.0.join("map.png");
+    std::fs::write(&path, b"old").unwrap();
+    let first = StagedFile::prepare(&path, PublishMode::Replace, |f| f.write_all(b"first")).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"old");
+    let fail = StagedFile::prepare(&dir.0.join("next"), PublishMode::CreateNew, |f| {
+        f.write_all(b"part")?;
+        Err(io::Error::other("later encoder failed"))
+    });
+    assert!(fail.is_err());
+    drop(first);
+    assert_no_temp(&dir.0);
+    StagedFile::prepare(&path, PublishMode::Replace, |f| f.write_all(b"replacement")).unwrap().commit().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+    let path = dir.0.join("fresh");
+    let a = StagedFile::prepare(&path, PublishMode::CreateNew, |f| f.write_all(b"winner")).unwrap();
+    let b = StagedFile::prepare(&path, PublishMode::CreateNew, |f| f.write_all(b"late")).unwrap();
+    a.commit().unwrap();
+    assert_eq!(b.commit().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&path).unwrap(), b"winner");
+    assert_no_temp(&dir.0);
+}
+
+#[cfg(unix)]
+#[test]
+fn staged_output_follows_the_open_directory_through_a_rename() {
+    let dir = TempDir::new("staged-dir");
+    let before = dir.0.join("before");
+    let after = dir.0.join("after");
+    std::fs::create_dir(&before).unwrap();
+    let opened = File::open(&before).unwrap();
+    let staged = StagedFile::prepare_at(&opened, "map".as_ref(), PublishMode::CreateNew, |f| f.write_all(b"map")).unwrap();
+    std::fs::rename(&before, &after).unwrap();
+    std::fs::create_dir(&before).unwrap();
+    staged.commit().unwrap();
+    assert_eq!(std::fs::read(after.join("map")).unwrap(), b"map");
+    assert!(!before.join("map").exists());
+}

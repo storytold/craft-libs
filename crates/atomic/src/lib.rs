@@ -68,6 +68,11 @@
 //!   callers and test suites can inject disk-full, lock-contention, or permission errors at each stage.
 #![warn(missing_docs)]
 
+#[cfg(any(unix, windows))]
+mod staged;
+#[cfg(any(unix, windows))]
+pub use staged::{PublishMode, StagedFile};
+
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

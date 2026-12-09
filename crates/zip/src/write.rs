@@ -21,11 +21,12 @@ pub enum Compression {
 pub struct Writer<W: Write + Seek = Cursor<Vec<u8>>> {
     zip: zip::ZipWriter<W>,
     legacy_utf8: bool,
+    rollback_failed: bool,
 }
 
 impl Default for Writer<Cursor<Vec<u8>>> {
     fn default() -> Writer<Cursor<Vec<u8>>> {
-        Writer { zip: zip::ZipWriter::new(Cursor::new(Vec::new())), legacy_utf8: false }
+        Writer { zip: zip::ZipWriter::new(Cursor::new(Vec::new())), legacy_utf8: false, rollback_failed: false }
     }
 }
 
@@ -44,6 +45,7 @@ impl Writer<Cursor<Vec<u8>>> {
 
     /// The finished archive.
     pub fn finish(self) -> Result<Vec<u8>, Error> {
+        self.check_rollback()?;
         let mut bytes = self.zip.finish().map(Cursor::into_inner).map_err(|e| Error::Write(e.to_string()))?;
         if self.legacy_utf8 {
             patch_legacy_utf8_headers(&mut bytes)?;
@@ -56,11 +58,12 @@ impl<W: Write + Seek> Writer<W> {
     /// Starts writing an archive directly to a seekable destination without buffering the whole
     /// archive in memory.
     pub fn to_writer(destination: W) -> Self {
-        Self { zip: zip::ZipWriter::new(destination), legacy_utf8: false }
+        Self { zip: zip::ZipWriter::new(destination), legacy_utf8: false, rollback_failed: false }
     }
 
     /// Adds a directory entry with the deterministic 1980 timestamp.
     pub fn add_directory(&mut self, name: &str) -> Result<(), Error> {
+        self.check_rollback()?;
         if crate::entry::has_traversal_component(name) {
             return Err(Error::Write(format!("{name}: path traversal components are not permitted")));
         }
@@ -90,6 +93,7 @@ impl<W: Write + Seek> Writer<W> {
     }
 
     fn add_entry(&mut self, name: &str, data: &[u8], compression: Compression, alignment: u16, large_file: bool) -> Result<(), Error> {
+        self.check_rollback()?;
         if crate::entry::has_traversal_component(name) {
             return Err(Error::Write(format!("{name}: path traversal components are not permitted")));
         }
@@ -112,6 +116,7 @@ impl<W: Write + Seek> Writer<W> {
     /// Adds an entry by streaming it into the compressor, so large generated entries need not
     /// first be buffered in memory. A name the archive already has is an error.
     pub fn add_with(&mut self, name: &str, compression: Compression, write: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) -> Result<(), Error> {
+        self.check_rollback()?;
         if crate::entry::has_traversal_component(name) {
             return Err(Error::Write(format!("{name}: path traversal components are not permitted")));
         }
@@ -127,7 +132,21 @@ impl<W: Write + Seek> Writer<W> {
             .large_file(true);
         let fail = |e: &dyn std::fmt::Display| Error::Write(format!("{name}: {e}"));
         self.zip.start_file(name, options).map_err(|e| fail(&e))?;
-        write(&mut self.zip).map_err(|e| fail(&e))
+        if let Err(error) = write(&mut self.zip) {
+            if let Err(rollback) = self.zip.abort_file() {
+                self.rollback_failed = true;
+                return Err(Error::Write(format!("{name}: {error} (rolling back the entry: {rollback})")));
+            }
+            return Err(fail(&error));
+        }
+        Ok(())
+    }
+
+    fn check_rollback(&self) -> Result<(), Error> {
+        if self.rollback_failed {
+            return Err(Error::Write("an earlier ZIP entry could not be rolled back".into()));
+        }
+        Ok(())
     }
 
     /// Finishes writing and returns the underlying destination.
@@ -136,6 +155,7 @@ impl<W: Write + Seek> Writer<W> {
     /// Calling this method in legacy mode consumes the writer and returns [`Error::Write`];
     /// use `finish` instead when constructing a writer with [`Writer::legacy_utf8`].
     pub fn finish_into(self) -> Result<W, Error> {
+        self.check_rollback()?;
         // A generic destination need not support reads or header patching. Never silently
         // return an archive that omits the byte-compatibility contract of legacy mode.
         if self.legacy_utf8 {
@@ -243,5 +263,26 @@ mod finish_tests {
         let bytes = ordinary.finish_into().unwrap().into_inner();
         let mut archive = crate::Archive::open(&bytes, crate::Limits { max_entries: 1, max_total_bytes: 32 }).unwrap();
         assert_eq!(archive.read("a.txt", 32).unwrap().unwrap(), b"ordinary text");
+    }
+}
+
+#[cfg(test)]
+mod streaming_rollback {
+    use super::*;
+    use crate::{SeekableArchive, SeekableLimits};
+    #[test]
+    fn failed_entry_can_be_retried_and_earlier_entries_remain_readable() {
+        let mut archive = Writer::new();
+        archive.add("one", b"finished", Compression::Stored).unwrap();
+        let failure = archive.add_with("two", Compression::Deflated, |out| {
+            out.write_all(b"partial")?;
+            Err(std::io::Error::other("encoder failed"))
+        });
+        assert!(failure.is_err());
+        archive.add_with("two", Compression::Deflated, |out| out.write_all(b"retried")).unwrap();
+        let limits = SeekableLimits { max_entries: 2, max_metadata_bytes: 1 << 20, max_total_bytes: 1024 };
+        let mut read = SeekableArchive::open(Cursor::new(archive.finish().unwrap()), limits).unwrap();
+        assert_eq!(read.read("one", 128).unwrap().as_deref(), Some(b"finished".as_slice()));
+        assert_eq!(read.read("two", 128).unwrap().as_deref(), Some(b"retried".as_slice()));
     }
 }
