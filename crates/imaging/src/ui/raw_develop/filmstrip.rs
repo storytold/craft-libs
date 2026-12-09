@@ -13,6 +13,7 @@ use craft_ui::tile_grid::{Tile, TileGrid, TileMark};
 use egui::{Rect, Response, Ui, load::SizedTexture, pos2};
 
 use super::words::RawDevelopWords;
+use crate::raw::{Demosaic, RawDevelopSettings};
 
 /// One filmstrip tile.
 #[derive(Clone, Debug)]
@@ -24,12 +25,31 @@ pub struct RawFilmItem {
     pub edited: bool,
     /// The tile's picture.
     pub picture: Option<SizedTexture>,
+    /// The settings the raw opens with: an edit made while it is selected beside the shown raw changes them. `None`:
+    /// the defaults.
+    pub settings: Option<RawDevelopSettings>,
+    /// The demosaic the raw opens with, while raws are being opened.
+    pub demosaic: Option<Demosaic>,
 }
 
 impl RawFilmItem {
     /// A tile for the raw `name`, unedited and without a picture yet.
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), edited: false, picture: None }
+        Self { name: name.into(), edited: false, picture: None, settings: None, demosaic: None }
+    }
+
+    /// Sets the settings the raw opens with.
+    #[must_use]
+    pub fn settings(mut self, settings: RawDevelopSettings) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    /// Sets the demosaic the raw opens with.
+    #[must_use]
+    pub fn demosaic(mut self, demosaic: Demosaic) -> Self {
+        self.demosaic = Some(demosaic);
+        self
     }
 }
 
@@ -58,36 +78,57 @@ impl ItemSource<usize> for Order<'_> {}
 
 /// A one-column grid of tiles at the start edge, shown for more than one raw: the edited dot and the current frame.
 /// A click on a tile writes its index to `current`.
+///
+/// With [`selected`](Self::selected) the tiles select several raws beside the current one: a click shows the raw and
+/// selects it alone, Shift-click selects the range from the current raw, Cmd/Ctrl-click adds a raw or takes it out.
+/// The current raw keeps the keyboard focus and always stays selected; every selected tile reports itself selected.
 #[must_use = "show the filmstrip with `show`"]
 #[derive(Pattern)]
 pub struct RawFilmstrip<'a> {
     items: &'a [RawFilmItem],
     current: Bind<'a, usize>,
+    selected: Option<&'a mut Selection<usize>>,
 }
 
 impl<'a> RawFilmstrip<'a> {
     /// The filmstrip over `items` with `current` picked.
     pub fn new(items: &'a [RawFilmItem], current: Bind<'a, usize>) -> Self {
-        Self { items, current }
+        Self { items, current, selected: None }
+    }
+
+    /// The raws selected beside the current one, which the tiles' modified clicks change.
+    pub fn selected(mut self, selected: &'a mut Selection<usize>) -> Self {
+        self.selected = Some(selected);
+        self
     }
 
     /// Draws the tiles.
     pub fn show(self, ui: &mut Ui) -> Response {
-        let Self { items, mut current } = self;
+        let Self { items, mut current, mut selected } = self;
         let words = Env::of(ui).words::<RawDevelopWords>();
         let shown = Stack::new().label(words.filmstrip.clone()).show(ui, |ui, cx| {
             let mut bind = current.reborrow();
             let at = bind.read(cx).and_then(|held| held.same().copied()).unwrap_or(0);
-            let mut selection = Selection::single(at);
+            let mut single = Selection::single(at);
+            let multi = selected.is_some();
+            let selection = match selected.as_deref_mut() {
+                Some(selected) => {
+                    keep_current(selected, at);
+                    selected
+                }
+                None => &mut single,
+            };
             let mut picked = None;
             let grid = TileGrid::<usize>::new(words.filmstrip.clone())
                 .thumb_size(ThumbSize::Large)
                 .card_columns(1)
                 .sizing(Sizing::Content)
-                .select(SelectMode::Single)
+                .select(if multi { SelectMode::Multi } else { SelectMode::Single })
+                .picks_beside_current(multi)
+                .current(Some(at))
                 .activate(ActivateOn::Click)
                 .natural_height(true)
-                .selection(Bind::bound(&mut selection))
+                .selection(Bind::bound(&mut *selection))
                 .show_items(ui, &Order(items), &mut |key, _| {
                     let item = &items[*key];
                     let mut tile = Tile::new(item.name.clone());
@@ -103,10 +144,19 @@ impl<'a> RawFilmstrip<'a> {
                     }
                     tile
                 });
+            // A Shift- or Cmd/Ctrl-click changes the selection only: the raw shown stays.
+            let held = craft_ui::runtime::pointer::mods(ui.ctx());
+            let modified = multi && (held.shift || held.cmd);
             for event in grid.response.events {
-                if let CollectionEvent::Activate(key) = event {
+                if let CollectionEvent::Activate(key) = event
+                    && !modified
+                {
                     picked = Some(key);
                 }
+            }
+            if multi {
+                selection.items.retain(|index| *index < items.len());
+                keep_current(selection, at);
             }
             if let Some(index) = picked.filter(|index| *index != at && *index < items.len()) {
                 let name: Arc<str> = Arc::from(words.filmstrip.as_str());
@@ -115,4 +165,12 @@ impl<'a> RawFilmstrip<'a> {
         });
         shown.output
     }
+}
+
+/// Keeps the current raw `at` in `selected`, as its anchor: Shift-click ranges from it.
+pub(crate) fn keep_current(selected: &mut Selection<usize>, at: usize) {
+    if !selected.contains(&at) {
+        selected.items.insert(0, at);
+    }
+    selected.anchor = Some(at);
 }
