@@ -202,7 +202,7 @@ pub(crate) fn pixel_aspect_of(raw: &Ifd) -> f32 {
     }
 }
 
-fn raw_ifd(tiff: &Tiff) -> Option<&Ifd> {
+pub(crate) fn raw_ifd(tiff: &Tiff) -> Option<&Ifd> {
     tiff.all_ifds()
         .into_iter()
         .filter(|i| i.u16(t::PHOTOMETRIC) == Some(photometric::CFA))

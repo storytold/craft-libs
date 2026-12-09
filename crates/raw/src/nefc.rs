@@ -731,6 +731,36 @@ mod tests {
         assert!(decode_rows(&src[..w * h / 4 - 1], w, h, 1, 14, &t).is_err(), "a strip too short for the image is corrupt in any mode");
     }
 
+    /// The sparse header plan of a compressed NEF keeps the start of the strip that holds the
+    /// [`crate::nef::MASK_ROWS`] rows the header probe decodes and skips the rest: probing what it
+    /// loaded (the skipped bytes zero, then 0xFF) gives the whole file's description.
+    #[test]
+    fn the_sparse_plan_keeps_the_rows_the_header_probe_decodes() {
+        use crate::nef::MASK_ROWS;
+        use crate::sparse::{HeaderPlan, tests::run};
+        let (w, h) = (160usize, MASK_ROWS * 24);
+        let mut img = image(w, h, 16383, 3);
+        for row in img.chunks_mut(w) {
+            row[w - 8..].fill(0);
+        }
+        let t = lossless(14);
+        let mut table = vec![0x46, 0x30];
+        for s in t.seeds.iter().flatten() {
+            table.extend_from_slice(&(*s as u16).to_be_bytes());
+        }
+        table.resize(46, 0);
+        let src = encode(&img, w, &LOSSLESS_14, t.seeds);
+        let file = nef_file(src, w as u32, h as u32, 14, table, ByteOrder::Big);
+        let whole = crate::probe_info(&file).unwrap();
+        assert_eq!(whole.active_area, crate::Rect::new(0, 0, w - 8, h));
+        for fill in [0, 0xff] {
+            let (plan, buf, loaded) = run(&file, 4096, fill);
+            assert_eq!(plan, HeaderPlan::Ready);
+            assert!(loaded.total() * 2 < file.len() as u64, "read {} of {}", loaded.total(), file.len());
+            assert_eq!(crate::probe_info(&buf).unwrap(), whole, "fill {fill:#x}");
+        }
+    }
+
     /// A long run of the largest difference drove a predictor past i32: a panic in builds with overflow checks,
     /// wrapped values otherwise (storytold/lightcraft#1515). Both the row and the column predictors now stop with an error.
     #[test]

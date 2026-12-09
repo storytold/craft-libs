@@ -12,10 +12,12 @@
 //! start of the first one, where the coding headers a header probe validates sit), a CR3's image
 //! tracks (keeping the raw track's coding headers and quantization maps, and the timed-metadata
 //! track where Canon puts the as-shot white balance), a RAF's CFA strip (keeping its compression
-//! header) and a Panasonic RW2's raw data. Formats whose header probe reads samples (NEF: masked
-//! columns; ORF: bit depth and CFA phase; PEF: dark borders; ARW6, for its header plan only: the
-//! start of every tile) and anything else get [`HeaderPlan::Whole`], as does a structure that is
-//! incomplete, inconsistent or keeps metadata inside its sample data: the plan never guesses.
+//! header) and a Panasonic RW2's raw data. A NEF's header probe decodes the top
+//! [`MASK_ROWS`](crate::nef::MASK_ROWS) rows of its raw image (the masked-column test), so the plan keeps the
+//! start of that image's data that can hold them, bounded from above (see [`nef_keep`]). Other formats whose
+//! header probe reads samples (NRW; ORF: bit depth and CFA phase; PEF: dark borders; ARW6, for its header
+//! plan only: the start of every tile) and anything else get [`HeaderPlan::Whole`], as does a structure that
+//! is incomplete, inconsistent or keeps metadata inside its sample data: the plan never guesses.
 
 use std::collections::HashSet;
 
@@ -269,13 +271,40 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
         return plan;
     }
     // (the Make is usually in the first kilobytes: a NEF, PEF or ORF is known before the rest is read)
-    if matches!(crate::probe(bytes), Some(RawFormat::Nef | RawFormat::Nrw | RawFormat::Orf | RawFormat::Pef | RawFormat::Erf | RawFormat::Mef)) {
+    if matches!(crate::probe(bytes), Some(RawFormat::Nrw | RawFormat::Orf | RawFormat::Pef | RawFormat::Erf | RawFormat::Mef)) {
         return HeaderPlan::Whole("its header probe reads samples");
     }
     let Ok(tiff) = Tiff::parse(bytes) else { return HeaderPlan::Whole("TIFF structure") };
+    // the image a NEF's header probe decodes the top rows of
+    let nef_raw = if crate::probe(bytes) == Some(RawFormat::Nef) {
+        match crate::nef::raw_ifd(&tiff) {
+            Some(raw) => Some(raw),
+            None => return HeaderPlan::Whole("NEF without a CFA image"),
+        }
+    } else {
+        None
+    };
     let mut holes = Ranges::new();
     let mut spans = Vec::new();
     for ifd in tiff.all_ifds() {
+        if let Some(raw) = nef_raw
+            && std::ptr::eq(raw, ifd)
+        {
+            let Ok(info) = ifd.image() else { return HeaderPlan::Whole("NEF raw image") };
+            let chunks = info.chunks(len);
+            let total = chunks.iter().fold(0u64, |n, c| n.saturating_add(c.len));
+            // the chunks hold the rows in order: keep their first `keep` bytes, skip the rest
+            let mut left = nef_keep(&info, total);
+            for c in &chunks {
+                let end = c.offset.saturating_add(c.len).min(len);
+                let start = c.offset.saturating_add(left);
+                left = left.saturating_sub(c.len);
+                if start < end {
+                    spans.push((start, end));
+                }
+            }
+            continue;
+        }
         let chunks: Vec<(u64, u64)> = match ifd.image() {
             // a preview's strips are read when the preview is wanted: only the raw image is skipped
             Ok(info) if preview && !matches!(info.photometric, t::photometric::CFA | t::photometric::LINEAR_RAW) => continue,
@@ -306,12 +335,26 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
         holes.insert(off.saturating_add(HEAD), len);
     }
     finish(len, loaded, &holes, &meta, || match crate::probe(bytes) {
-        Some(RawFormat::Nef | RawFormat::Nrw | RawFormat::Orf | RawFormat::Pef | RawFormat::Erf | RawFormat::Mef) => {
+        Some(RawFormat::Nrw | RawFormat::Orf | RawFormat::Pef | RawFormat::Erf | RawFormat::Mef) => {
             HeaderPlan::Whole("its header probe reads samples")
         }
         Some(f) if f.is_supported() => HeaderPlan::Ready,
         _ => HeaderPlan::Whole("not a supported raw"),
     })
+}
+
+/// Bytes at the start of a NEF's raw image data that hold the rows its header probe decodes
+/// ([`MASK_ROWS`](crate::nef::MASK_ROWS)), with one row to spare and [`HEAD`] for the coding
+/// headers and the bit reader's look-ahead. A row is the data's own bytes a row, which covers every
+/// packed and uncompressed layout (their rows are a fixed stride of the data, a strip's padding
+/// included); data labelled Nikon-compressed (Huffman-coded, or packed without a table) also gets at
+/// least four bytes a sample, past what a Huffman-coded sample can take (a code of at most 12 bits
+/// and at most 16 bits of difference: `crate::huffman::diff`).
+fn nef_keep(info: &craft_tiff::image::ImageInfo, total: u64) -> u64 {
+    let samples = u64::from(info.width).saturating_mul(u64::from(info.samples_per_pixel).max(1));
+    let stride = total.div_ceil(u64::from(info.height).max(1));
+    let row = if info.compression == t::compression::NIKON { samples.saturating_mul(4).max(stride) } else { stride };
+    row.saturating_mul(crate::nef::MASK_ROWS as u64 + 1).saturating_add(HEAD)
 }
 
 /// Walk the IFDs of the TIFF in `data` (which starts at `origin` in the file) as `craft_tiff`'s
@@ -535,7 +578,7 @@ fn raf_plan(bytes: &[u8], loaded: &Ranges) -> HeaderPlan {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Run a plan to its end, loading from `file` what it asks for; the buffer's unloaded bytes are `fill`.
