@@ -99,6 +99,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) look: LayerRowLook,
     /// Delete and Backspace in the rows are reported.
     pub(super) deletable: bool,
+    /// A pointer press on a row leaves key focus where it is.
+    pub(super) keeps_focus: bool,
     /// The host's payload type the rows take from outside.
     pub(super) drops: Option<&'a (dyn HostDrops<T::Id> + 'a)>,
 }
