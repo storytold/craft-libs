@@ -125,9 +125,13 @@ impl ExportFormat {
     }
 
     /// The Quality scale this format's row holds: its own whole steps when it declares them, else the
-    /// 1 to 100 percent scale.
+    /// 1 to 100 percent scale. A scale named back to front (`7..=1`) holds the same steps as its
+    /// ascending form, so no clamp of the row, the format switch or [`ExportOptions::fitted`] is given
+    /// a minimum above its maximum.
     pub fn quality_steps(&self) -> std::ops::RangeInclusive<u8> {
-        self.quality_scale.clone().unwrap_or(QUALITY)
+        let steps = self.quality_scale.clone().unwrap_or(QUALITY);
+        let (first, last) = steps.into_inner();
+        first.min(last)..=first.max(last)
     }
 
     /// PNG, JPG, WebP, TIFF, TGA and ICO.
@@ -344,7 +348,7 @@ pub struct ExportOutput {
 pub struct ExportOptions {
     /// An [`ExportFormat::id`].
     pub format: String,
-    /// 1 to 100.
+    /// On the format's [`ExportFormat::quality_steps`]: 1 to 100 unless the format names its own steps.
     pub quality: u8,
     /// Lossless encoding; applies to WebP.
     pub lossless: bool,
@@ -473,7 +477,7 @@ pub enum SizeEstimate {
 }
 
 /// The quality and WebP mode a format takes when the user switches to it, from the app's Export preferences. Qualities
-/// are 1 to 100.
+/// are on the format's [`ExportFormat::quality_steps`] (1 to 100 unless it names its own); one outside them is clamped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, crate::contract::Props)]
 #[non_exhaustive]
 pub struct ExportFormatDefaults {

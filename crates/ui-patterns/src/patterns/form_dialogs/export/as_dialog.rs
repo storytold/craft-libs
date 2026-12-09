@@ -60,11 +60,11 @@ fn quality_range(format: &ExportFormat) -> std::ops::RangeInclusive<f64> {
 
 /// The captions under the two ends of a format's own Quality scale; none on the percent scale.
 fn quality_marks(format: &ExportFormat, words: &ExportWords) -> Vec<(f64, Label)> {
-    let scale = match &format.quality_scale {
-        Some(scale) => scale,
-        None => return Vec::new(),
-    };
-    vec![(f64::from(*scale.start()), words.quality_low.clone()), (f64::from(*scale.end()), words.quality_high.clone())]
+    if format.quality_scale.is_none() {
+        return Vec::new();
+    }
+    let steps = format.quality_steps();
+    vec![(f64::from(*steps.start()), words.quality_low.clone()), (f64::from(*steps.end()), words.quality_high.clone())]
 }
 
 /// What the dialog keeps while it is open besides the settings: the preview request it has numbered, the answer the app
@@ -838,14 +838,15 @@ impl Pass<'_> {
     fn switch(&self, options: &mut ExportOptions, index: usize) {
         let Some(format) = self.formats.get(index) else { return };
         options.format = format.id.to_owned();
-        let range = quality_range(format);
-        let clamp = |quality: u8| quality.clamp(*range.start() as u8, *range.end() as u8);
+        let steps = format.quality_steps();
+        let clamp = |quality: u8| quality.clamp(*steps.start(), *steps.end());
         match format.id {
             "jpg" => options.quality = clamp(self.defaults.jpeg_quality),
             "webp" => {
                 options.quality = clamp(self.defaults.webp_quality);
                 options.lossless = self.defaults.webp_lossless;
             }
+            _ if format.quality_scale.is_some() => options.quality = clamp(options.quality),
             _ => {}
         }
     }

@@ -1008,11 +1008,14 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     let mut out = Vec::new();
     let mut enc = jpeg_encoder::Encoder::new(&mut out, opts.jpeg_quality.clamp(1, 100));
     // A caller that names its own tables gets exactly those in the DQT: the writer takes them
-    // verbatim in natural order, with no quality scaling applied to them.
+    // verbatim in natural order, with no quality scaling applied to them. The fields are public, so
+    // a table built without `JpegQuantisationTables::new` is raised to 1 here too: the writer divides
+    // by every entry.
     if let Some(tables) = opts.jpeg_quantisation_tables {
+        let entries = |table: [u8; 64]| Box::new(table.map(|v| u16::from(v.max(1))));
         enc.set_quantization_tables(
-            jpeg_encoder::QuantizationTableType::Custom(Box::new(tables.luma.map(u16::from))),
-            jpeg_encoder::QuantizationTableType::Custom(Box::new(tables.chroma.map(u16::from))),
+            jpeg_encoder::QuantizationTableType::Custom(entries(tables.luma)),
+            jpeg_encoder::QuantizationTableType::Custom(entries(tables.chroma)),
         );
     }
     // CMYK is always written 4:4:4: subsampled 4-component JPEGs are not
@@ -1813,6 +1816,22 @@ mod tests {
         let tables = JpegQuantisationTables::new([0u8; 64], [255u8; 64]);
         assert!(tables.luma.iter().all(|&v| v == 1), "every luma entry at 1");
         assert!(tables.chroma.iter().all(|&v| v == 255), "255, the most an 8-bit entry holds, stays");
+    }
+
+    /// A table written as a struct literal, past `new`, still cannot put a 0 into the DQT: the
+    /// write raises it to 1 and the file decodes.
+    #[test]
+    fn a_zero_entry_in_a_literal_table_is_written_as_one() {
+        let img = Image::from_raw(8, 8, ChannelLayout::Rgb, SampleType::U8, vec![96u8; 8 * 8 * 3]).unwrap();
+        let opts = EncodeOptions {
+            jpeg_quantisation_tables: Some(JpegQuantisationTables { luma: [0u8; 64], chroma: [0u8; 64] }),
+            jpeg_chroma_subsampling: false,
+            ..Default::default()
+        };
+        let bytes = crate::encode(&img, Format::Jpeg, &opts).unwrap();
+        let tables = crate::source_settings::jpeg_tables(&bytes);
+        assert!(tables[0].expect("a luma table").values.iter().all(|&v| v == 1), "no 0 entry reaches the file");
+        assert!(crate::decode_as(Format::Jpeg, &bytes).is_ok(), "and it decodes");
     }
 
     fn segment(out: &mut Vec<u8>, marker: u8, body: &[u8]) {

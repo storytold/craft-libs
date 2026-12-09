@@ -112,8 +112,14 @@ fn a_format_that_names_quality_steps_holds_its_row_to_them() {
     let shown = painted(&fixture);
     assert!(shown.iter().any(|text| text == "Low") && shown.iter().any(|text| text == "High"), "the row captions the two ends: {shown:?}");
 
+    // The number field: the row's slider, before it on the line, carries the same name, and a click on it would set the
+    // value under the pointer.
     let type_quality = |fixture: &mut Fixture, text: &str| {
-        let quality = fixture.by_label("Quality").expect("the quality field");
+        let quality = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Quality"))
+            .expect("the quality field");
         fixture.click(&quality).settle();
         fixture.key(Key::A, Modifiers::COMMAND);
         fixture.type_text(text);
@@ -144,6 +150,7 @@ fn switching_into_a_stepped_format_clamps_the_quality_it_is_given() {
         ExportFormat::new("png", "PNG").transparency(true),
         ExportFormat::new("jpg", "JPG").quality(true).quality_scale(1..=7),
         ExportFormat::new("webp", "WebP").quality(true),
+        ExportFormat::new("avif", "AVIF").quality(true).quality_scale(1..=7),
     ];
     let options = Rc::new(RefCell::new(ExportOptions::default()));
     let shared = Rc::clone(&options);
@@ -163,6 +170,18 @@ fn switching_into_a_stepped_format_clamps_the_quality_it_is_given() {
     fixture.click(&jpg).settle();
     assert_eq!(options.borrow().format, "jpg");
     assert_eq!(options.borrow().quality, 7, "the switch clamps the 85 into the scale, at its last step");
+
+    let pick = |fixture: &mut Fixture, name: &str| {
+        let format = fixture.by_label("Format").expect("the format select");
+        fixture.click(&format).settle();
+        let item = fixture.by_label(name).unwrap_or_else(|| panic!("the select offers {name}"));
+        fixture.click(&item).settle();
+    };
+    pick(&mut fixture, "WebP");
+    assert_eq!(options.borrow().quality, 85, "WebP takes its own percent default");
+    pick(&mut fixture, "AVIF");
+    assert_eq!(options.borrow().format, "avif");
+    assert_eq!(options.borrow().quality, 7, "a stepped format with no default of its own clamps the quality it is given too");
 }
 
 /// The scale holds the settings a host comes back with, from a preset or its last-used memory, and
@@ -178,6 +197,12 @@ fn the_quality_scale_fits_the_settings_a_host_comes_back_with() {
     };
     assert_eq!((fitted("jpg", 85), fitted("jpg", 0), fitted("jpg", 4)), (7, 1, 4), "a stepped format keeps its quality inside its steps");
     assert_eq!((fitted("webp", 85), fitted("webp", 140), fitted("webp", 0)), (85, 100, 1), "a format without a scale keeps 1 to 100");
+    let reversed = [ExportFormat::new("jpg", "JPG").quality(true).quality_scale(7..=1)];
+    assert_eq!(reversed[0].quality_steps(), 1..=7, "a scale named back to front holds the same steps");
+    let mut options = ExportOptions::default();
+    options.format = "jpg".to_owned();
+    options.quality = 85;
+    assert_eq!(options.fitted(&reversed, &[], document()).quality, 7, "and fits a quality into them without a panic");
 }
 
 /// The JPEG options dialog over `quality`, recording what OK answers.
