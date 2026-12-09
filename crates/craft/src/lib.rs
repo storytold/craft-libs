@@ -61,6 +61,10 @@ pub use craft_color as color;
 pub use craft_color_transform as color_transform;
 #[cfg(feature = "color-ui")]
 pub use craft_color_ui as color_ui;
+#[cfg(feature = "command")]
+pub use craft_command as command;
+#[cfg(feature = "command-derive")]
+pub use craft_command_derive as command_derive;
 #[cfg(feature = "control")]
 pub use craft_control as control;
 #[cfg(feature = "control-protocol")]
