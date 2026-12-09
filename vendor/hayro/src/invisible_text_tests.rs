@@ -8,8 +8,8 @@ use vello_cpu::color::palette::css::WHITE;
 /// square green itself, an uncoloured one (`d1`), and an uncoloured one whose procedure shows
 /// the coloured glyph from a second Type 3 font.
 fn fixture() -> Vec<u8> {
-    let content = "0 0 1 rg BT /F1 40 Tf 3 Tr 2 10 Td (XX) Tj ET \
-                   q BT /F1 40 Tf 7 Tr 52 10 Td (XX) Tj ET Q \
+    let content = "0 0 1 rg BT /F1 40 Tf 3 Tr 2 10 Td (X) Tj ET \
+                   q BT /F1 40 Tf 7 Tr 52 10 Td (X) Tj ET Q \
                    BT /F2 30 Tf 3 Tr 110 10 Td (a) Tj ET \
                    BT /F2 30 Tf 3 Tr 160 10 Td (b) Tj ET \
                    BT /F2 30 Tf 3 Tr 210 10 Td (c) Tj ET";
