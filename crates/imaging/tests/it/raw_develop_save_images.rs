@@ -186,9 +186,17 @@ fn the_begin_number_moves_on_only_with_a_serial_part_and_the_extension_follows_t
 #[trial]
 fn a_second_save_while_one_runs_is_refused_and_numbering_moves_on_once() {
     let mut harness = Harness::new(open());
+    let begin = |harness: &Harness| harness.fields()["saveImages"]["options"]["begin"].as_u64().expect("the window shows Begin Numbering");
+    // A first save remembers numbered options, so the next saves count on from them.
     harness.set("saveImages", json!(true)).expect("the window opens");
     harness.set("saveOptions", json!({"parts": numbered(), "begin": 7})).expect("the window takes the naming");
+    harness.set("saveImagesSave", json!(true)).expect("Save saves");
+    harness.with(|hosted| hosted.workspace_mut().set_save_progress(None));
+    harness.set("saveImages", json!(true)).expect("the window opens again");
+    let baseline = begin(&harness);
+    let raws = harness.with(|hosted| hosted.workspace().selected().len()) as u64;
     harness.events();
+
     harness.set("saveAsJpeg", json!(true)).expect("Save as JPEG saves");
     assert_eq!(saves(&harness.events()).len(), 1);
     assert!(harness.set("saveImagesSave", json!(true)).is_err(), "the window's Save waits for the running save");
@@ -199,8 +207,7 @@ fn a_second_save_while_one_runs_is_refused_and_numbering_moves_on_once() {
     harness.with(|hosted| hosted.workspace_mut().set_save_progress(None));
     harness.set("saveImagesCancel", json!(true)).expect("Cancel closes");
     harness.set("saveImages", json!(true)).expect("the window opens again");
-    let begin = harness.fields()["saveImages"]["options"]["begin"].as_u64();
-    assert!(begin < Some(9), "the refused save did not move Begin Numbering on: {begin:?}");
+    assert_eq!(begin(&harness), baseline + raws, "Begin Numbering moved on for the accepted save only");
 }
 
 #[trial]
