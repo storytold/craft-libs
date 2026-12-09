@@ -12,8 +12,16 @@ use craft_ui::runtime::env::Env;
 use craft_ui::tile_grid::{Tile, TileGrid, TileMark};
 use egui::{Rect, Response, Ui, load::SizedTexture, pos2};
 
+use craft_ui::runtime::memory::{SaveKey, run_value, set_run_value};
+
 use super::words::RawDevelopWords;
 use crate::raw::{Demosaic, RawDevelopSettings};
+
+/// The run slot of whether Shift or Cmd/Ctrl was held at the last tile press, until its release.
+const PRESS_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.filmstrip_press");
+
+/// The run slot of the selection at a right-button press, kept until its release.
+const RIGHT_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.filmstrip_right");
 
 /// One filmstrip tile.
 #[derive(Clone, Debug)]
@@ -137,27 +145,25 @@ impl<'a> RawFilmstrip<'a> {
                 let held = pointer.button_down(egui::PointerButton::Secondary) || pointer.secondary_released();
                 (pointer.primary_pressed(), pointer.primary_released(), pointer.secondary_pressed(), held)
             });
-            let press = egui::Id::unique("craft_imaging.raw_develop.filmstrip.press");
+            let ctx = ui.ctx().clone();
             if pressed {
-                ui.ctx().data_mut(|data| data.insert_temp(press, held.shift || held.cmd));
+                set_run_value(&ctx, &PRESS_KEY, Some(held.shift || held.cmd));
             }
             let primary_held = ui.input(|input| input.pointer.primary_down()) || released;
             if !primary_held {
-                ui.ctx().data_mut(|data| data.remove::<bool>(press));
+                set_run_value::<Option<bool>>(&ctx, &PRESS_KEY, None);
             }
-            let pressed_modified = released && ui.ctx().data(|data| data.get_temp::<bool>(press)).unwrap_or(false);
+            let pressed_modified = released && run_value::<Option<bool>>(&ctx, &PRESS_KEY).unwrap_or(false);
             // A right-click opens the settings menu, which acts on the selection: from its press to its release (where the
             // grid picks the tile) the selection stays as it was.
-            let right = egui::Id::unique("craft_imaging.raw_develop.filmstrip.right");
             if multi && secondary {
-                let at_press = selection.clone();
-                ui.ctx().data_mut(|data| data.insert_temp(right, at_press));
+                set_run_value(&ctx, &RIGHT_KEY, Some(selection.clone()));
             }
             // Gone once the button is up past its release pass (the body may run twice in one pass).
             if !secondary_held {
-                ui.ctx().data_mut(|data| data.remove::<Selection<usize>>(right));
+                set_run_value::<Option<Selection<usize>>>(&ctx, &RIGHT_KEY, None);
             }
-            let kept = ui.ctx().data(|data| data.get_temp::<Selection<usize>>(right));
+            let kept = run_value::<Option<Selection<usize>>>(&ctx, &RIGHT_KEY);
             let grid = TileGrid::<usize>::new(words.filmstrip.clone())
                 .thumb_size(ThumbSize::Large)
                 .card_columns(1)
