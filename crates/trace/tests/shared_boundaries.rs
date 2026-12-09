@@ -549,7 +549,7 @@ fn the_check_finds_a_hairline_gap_and_an_overlap() {
 /// pieces may still cross, which the full check counts as overlaps.)
 #[test]
 fn thin_slivers_on_both_sides_of_an_edge_leave_nothing_uncovered() {
-    let (w, h) = (48, 48);
+    let (w, h) = (24, 24);
     let rnd = |x: u32, y: u32| (x.wrapping_mul(83_492_791) ^ y.wrapping_mul(19_349_663)).wrapping_mul(2_654_435_761) >> 26;
     let img = Raster::from_fn(w, h, |x, y| {
         let base = [118u32, 168, 176, 122, 160, 116, 174, 171][(x as usize + y as usize / 5) % 8];

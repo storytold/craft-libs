@@ -982,6 +982,24 @@ mod tests {
         assert!(running, "the descendant must still be running when run returns");
     }
 
+    /// On Windows, a successful run waits for the child alone. A descendant that holds neither
+    /// output pipe stays in the job until `run` returns and closes it.
+    #[cfg(windows)]
+    #[test]
+    fn a_descendant_without_the_pipes_does_not_hold_up_a_successful_run() {
+        let powershell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        // `Start-Process -WindowStyle Hidden` starts the descendant through the shell, which does
+        // not pass it the child's handles, so it holds neither output pipe.
+        let script = "$null = Start-Process -FilePath $env:CRAFT_TEST_PROCESS_POWERSHELL -ArgumentList '-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 1000' -WindowStyle Hidden -PassThru; 'started'";
+        let mut command = Command::new(&powershell);
+        command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]);
+        command.env("CRAFT_TEST_PROCESS_POWERSHELL", &powershell);
+        let got = run(command, LIMITS, &mut Observed::default());
+        let out = got.unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "started");
+    }
+
     /// On Windows, a descendant still running when a successful run returns ends when `run` closes
     /// the job.
     #[cfg(windows)]
@@ -1036,15 +1054,15 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
             // A run that waits on the descendant ends at this timeout with an error instead of hanging.
             run(command, RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(120)) }, &mut seen)
         });
-        let connect_deadline = Instant::now() + Duration::from_secs(120);
+        // The run's own timeout ends the run thread when the descendant never connects, so this loop stops either
+        // way: on the connection, or on the run's result.
         let (mut held, _) = loop {
             match listener.accept() {
                 Ok(connection) => break connection,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     if running.is_finished() {
-                        panic!("the child exited before connecting: {:?}", running.join().unwrap());
+                        panic!("the run ended before the descendant connected: {:?}", running.join().unwrap());
                     }
-                    assert!(Instant::now() < connect_deadline, "the descendant never connected");
                     std::thread::yield_now();
                 }
                 Err(error) => panic!("could not accept the descendant: {error}"),

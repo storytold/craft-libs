@@ -254,6 +254,8 @@ pub const MAX_READ_ANCHORS: usize = if cfg!(target_arch = "wasm32") { 4 << 20 } 
 std::thread_local! {
     /// Anchors the paths being read on this thread may still have ([`with_anchor_budget`]).
     static ANCHORS_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The budget of the innermost [`with_anchor_budget`] scope, which a refused read names.
+    static ANCHOR_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_READ_ANCHORS) };
 }
 
 /// Run `f` (which reads paths with serde) letting the paths it reads have at most `max` anchors
@@ -264,18 +266,20 @@ pub fn with_anchor_budget<T>(max: usize, f: impl FnOnce() -> T) -> T {
     // against that scope too, so nesting cannot raise the limit.
     struct Restore {
         outer: Option<usize>,
+        outer_limit: usize,
         budget: usize,
     }
     impl Drop for Restore {
         fn drop(&mut self) {
             let used = self.budget.saturating_sub(ANCHORS_LEFT.get().unwrap_or(self.budget));
             ANCHORS_LEFT.set(self.outer.map(|left| left.saturating_sub(used)));
+            ANCHOR_LIMIT.set(self.outer_limit);
         }
     }
     let outer = ANCHORS_LEFT.get();
     let budget = outer.map_or(max, |left| left.min(max));
     ANCHORS_LEFT.set(Some(budget));
-    let _restore = Restore { outer, budget };
+    let _restore = Restore { outer, outer_limit: ANCHOR_LIMIT.replace(budget), budget };
     f()
 }
 
@@ -293,7 +297,7 @@ fn anchors_within<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Anchors, D::
                 if let Some(left) = ANCHORS_LEFT.get() {
                     let left = left
                         .checked_sub(1)
-                        .ok_or_else(|| serde::de::Error::custom(format!("the paths have more than {MAX_READ_ANCHORS} anchors")))?;
+                        .ok_or_else(|| serde::de::Error::custom(format!("the paths have more than {} anchors", ANCHOR_LIMIT.get())))?;
                     ANCHORS_LEFT.set(Some(left));
                 }
                 out.push(anchor);
@@ -674,8 +678,14 @@ impl PathData {
                 PathEl::ClosePath => {
                     if let Some(mut sp) = cur.take() {
                         // Merge a closing anchor that duplicates the start. A loop of one curve has
-                        // only two anchors: merging it would leave no segment, erasing the loop.
-                        if sp.anchors.len() > 2
+                        // only two anchors: merging it would leave no segment, erasing the loop. A
+                        // contour whose anchors and handles all sit on one point has zero length, and
+                        // becomes that one point.
+                        if let Some(p) = sp.anchors.first().map(|a| a.p)
+                            && sp.anchors.iter().all(|a| [a.p, a.h_in, a.h_out].iter().all(|q| *q == p))
+                        {
+                            sp.anchors.truncate(1);
+                        } else if sp.anchors.len() > 2
                             && let (Some(first), Some(lastp)) = (sp.anchors.first().map(|a| a.p), sp.anchors.last().map(|a| a.p))
                             && first.distance(lastp) < 1e-7
                             && let Some(l) = sp.anchors.pop()
@@ -1386,6 +1396,32 @@ mod tests {
         assert!(read(4));
     }
 
+    /// A read past the budget names the limit in force, the scope's own or the outer scope's
+    /// balance, not the default [`MAX_READ_ANCHORS`].
+    #[test]
+    fn a_refused_read_names_the_limit_in_force() {
+        let path = |n: usize| {
+            let anchors: Vec<String> = (0..n).map(|i| format!("{{\"p\":[{i},0]}}")).collect();
+            format!("{{\"subpaths\":[{{\"anchors\":[{}]}}]}}", anchors.join(","))
+        };
+        let refusal = |n: usize| serde_json::from_str::<PathData>(&path(n)).err().map(|e| e.to_string()).unwrap_or_default();
+        let names = |msg: &str, limit: usize| msg.contains(&format!(" {limit} anchors")) && !msg.contains(&MAX_READ_ANCHORS.to_string());
+        with_anchor_budget(4, || {
+            let msg = refusal(5);
+            assert!(names(&msg, 4), "{msg}");
+        });
+        with_anchor_budget(5, || {
+            assert!(refusal(3).is_empty());
+            with_anchor_budget(10, || {
+                // The nested scope reads within the 2 the outer scope has left.
+                let msg = refusal(3);
+                assert!(names(&msg, 2), "{msg}");
+            });
+            let msg = refusal(1);
+            assert!(names(&msg, 5), "{msg}");
+        });
+    }
+
     /// At an end the inner control points cannot move the point at `t`: the bend reports false
     /// and writes nothing, rather than dividing by zero into non-finite handles.
     #[test]
@@ -1414,6 +1450,26 @@ mod tests {
         // An explicit closing duplicate of a polygon still merges.
         let poly = kurbo::BezPath::from_svg("M 0 0 L 10 0 L 10 10 L 0 0 Z").unwrap();
         assert_eq!(PathData::from_bezpath(&poly).subpaths.first().unwrap().anchors.len(), 3);
+    }
+
+    /// A closed contour of zero length, such as a line drawn back to its start, is one anchor
+    /// with no segment, as a lone point is: a fill or a stroke without dots draws nothing for it.
+    #[test]
+    fn a_closed_contour_of_zero_length_is_one_anchor() {
+        for svg in ["M 5 5 L 5 5 Z", "M 5 5 C 5 5 5 5 5 5 Z", "M 5 5 L 5 5 L 5 5 Z"] {
+            let pd = PathData::from_bezpath(&kurbo::BezPath::from_svg(svg).unwrap());
+            let sp = pd.subpaths.first().unwrap();
+            assert_eq!((sp.anchors.len(), sp.segment_count()), (1, 0), "{svg}");
+        }
+        // Beside a shape, the contour is one anchor and the shape keeps its own.
+        let pd = PathData::from_bezpath(&kurbo::BezPath::from_svg("M 0 0 L 10 0 L 10 10 Z M 50 50 L 50 50 Z").unwrap());
+        let counts: Vec<_> = pd.subpaths.iter().map(|s| (s.anchors.len(), s.segment_count())).collect();
+        assert_eq!(counts, [(3, 3), (1, 0)]);
+        assert_eq!(pd.drawn_bounds(false), Some(kurbo::Rect::new(0.0, 0.0, 10.0, 10.0)));
+        assert_eq!(pd.drawn_bounds(true), Some(kurbo::Rect::new(0.0, 0.0, 50.0, 50.0)));
+        // A contour with any length keeps both anchors, however short.
+        let short = PathData::from_bezpath(&kurbo::BezPath::from_svg("M 0 0 L 0.00000005 0 Z").unwrap());
+        assert_eq!(short.subpaths.first().unwrap().anchors.len(), 2);
     }
 
     /// `link_handle` makes a corner smooth: the other handle turns onto the far side of the anchor

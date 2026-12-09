@@ -83,7 +83,9 @@ fn fit_keeping_selected(natural: &[f32], selected: usize, available: f32, minimu
     let others: Vec<usize> = (0..natural.len()).filter(|&i| i != selected).collect();
     let pinned = natural.get(selected).copied().unwrap_or(0.0);
     let floors: f64 = others.iter().map(|&i| f64::from(floor(i))).sum();
-    let (kept, room, overflow_width) = if floors + f64::from(pinned) <= f64::from(available) {
+    // A lone tab never reserves a button: with no other tab there is nothing for its menu to hold, however narrow the
+    // room.
+    let (kept, room, overflow_width) = if others.is_empty() || floors + f64::from(pinned) <= f64::from(available) {
         (others, available - pinned, 0.0)
     } else {
         let overflow_width = tab_extent(overflow_width).min(available);

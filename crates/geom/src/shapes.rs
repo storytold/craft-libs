@@ -907,15 +907,11 @@ pub fn box3d(r: Rect, angle_x: f64, angle_y: f64, angle_z: f64, parallel_x: bool
     let mut faces_with_depth: Vec<(f64, SubPath)> = Vec::new();
     for idx in FACES {
         let z_avg = (raw_verts[idx[0]].2 + raw_verts[idx[1]].2 + raw_verts[idx[2]].2 + raw_verts[idx[3]].2) * 0.25;
-        let mut pts = [proj(idx[0]), proj(idx[1]), proj(idx[2]), proj(idx[3])];
-        let mut sp = SubPath::polyline(&pts, true);
-        let area = sp.signed_area();
-        // Outward face in camera space has positive signed area (clockwise on screen, y down).
-        if area > 1e-4 {
-            faces_with_depth.push((z_avg, sp));
-        } else if faces_with_depth.is_empty() && area.abs() > 1e-4 {
-            pts.reverse();
-            sp = SubPath::polyline(&pts, true);
+        let pts = [proj(idx[0]), proj(idx[1]), proj(idx[2]), proj(idx[3])];
+        let sp = SubPath::polyline(&pts, true);
+        // Outward face in camera space has positive signed area (clockwise on screen, y down). A
+        // face with negative area faces away from the viewer and is hidden behind the others.
+        if sp.signed_area() > 1e-4 {
             faces_with_depth.push((z_avg, sp));
         }
     }
@@ -1786,6 +1782,50 @@ mod tests {
                         assert!(p[i].distance(p[j]) > 1e-6, "angles ({ax}, {ay}): face {p:?} repeats a corner");
                     }
                 }
+            }
+        }
+    }
+
+    /// A box draws only the faces that look toward the viewer: they cover its outline without
+    /// overlapping, so their areas add up to the area of the outline, from every side, with and
+    /// without perspective. A face turned away (the front face past 90 degrees on Y) is not drawn.
+    #[test]
+    fn a_box_draws_only_the_faces_toward_the_viewer() {
+        fn hull_area(mut pts: Vec<Point>) -> f64 {
+            pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+            let cross = |o: Point, a: Point, b: Point| (a - o).cross(b - o);
+            let mut hull: Vec<Point> = Vec::new();
+            for pass in 0..2 {
+                let start = hull.len();
+                let iter: Box<dyn Iterator<Item = &Point>> = if pass == 0 { Box::new(pts.iter()) } else { Box::new(pts.iter().rev()) };
+                for &p in iter {
+                    while hull.len() >= start + 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+                        hull.pop();
+                    }
+                    hull.push(p);
+                }
+                hull.pop();
+            }
+            SubPath::polyline(&hull, true).signed_area().abs()
+        }
+        let r = Rect::new(0.0, 0.0, 100.0, 80.0);
+        for (ax, ay, az) in [(30.0, 35.0, 0.0), (30.0, 105.0, 0.0), (30.0, 180.0, 0.0), (-30.0, 250.0, 40.0), (200.0, -100.0, 15.0)] {
+            for parallel in [true, false] {
+                let b = box3d(r, ax, ay, az, parallel, parallel, parallel);
+                assert!(
+                    !b.subpaths.is_empty() && b.subpaths.len() <= 3,
+                    "angles ({ax}, {ay}, {az}), parallel {parallel}: {} faces",
+                    b.subpaths.len()
+                );
+                if parallel && (ay == 35.0 || ay == 105.0) && (ax, az) == (30.0, 0.0) {
+                    assert_eq!(b.subpaths.len(), 3, "a parallel box turned ({ax}, {ay}, {az}) shows three faces");
+                }
+                let faces: f64 = b.subpaths.iter().map(|s| s.signed_area()).sum();
+                let outline = hull_area(b.subpaths.iter().flat_map(|s| s.anchors.iter().map(|a| a.p)).collect());
+                assert!(
+                    (faces - outline).abs() < 1e-6 * outline,
+                    "angles ({ax}, {ay}, {az}), parallel {parallel}: faces cover {faces}, outline {outline}"
+                );
             }
         }
     }

@@ -7,21 +7,10 @@
 use objc2_app_kit::NSPasteboard;
 use objc2_foundation::{NSData, NSString};
 
+use super::pasteboard::{MATHML_TYPES, PNG_TYPE, RTF_TYPE, mime, pasteboard_type};
 use super::{Plan, Primary, arboard_write};
-use crate::clipboard::types::{ClipboardError, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST};
+use crate::clipboard::types::{ClipboardError, RTF};
 
-/// RTF's pasteboard type (`NSPasteboardTypeRTF`, whose extern static needs `unsafe` to read,
-/// which this crate forbids). The other standard types are named the same way.
-const RTF_TYPE: &str = "public.rtf";
-/// SVG's pasteboard type (the `public.svg-image` uniform type).
-const SVG_TYPE: &str = "public.svg-image";
-/// PDF's pasteboard type (`NSPasteboardTypePDF`).
-const PDF_TYPE: &str = "com.adobe.pdf";
-/// PNG's pasteboard type (`NSPasteboardTypePNG`).
-const PNG_TYPE: &str = "public.png";
-/// The MathML types (W3C MathML 3 §6.2.4): presentation markup, and the generic type for
-/// readers that only know that one.
-const MATHML_TYPES: [&str; 2] = ["public.mathml.presentation", "public.mathml"];
 /// Most types looked at.
 const MAX_TYPES: usize = 128;
 
@@ -86,16 +75,6 @@ pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &P
     Ok(index)
 }
 
-/// The pasteboard type the bytes of `mime` ([`SVG`], [`PDF`], [`PNG`]) go under.
-fn pasteboard_type(mime: &str) -> Option<&'static str> {
-    match mime {
-        SVG => Some(SVG_TYPE),
-        PDF => Some(PDF_TYPE),
-        PNG => Some(PNG_TYPE),
-        _ => None,
-    }
-}
-
 /// The pasteboard's data of type `name`, at most `limit` bytes of it.
 fn read_type(name: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     let Some(data) = NSPasteboard::generalPasteboard().dataForType(&NSString::from_str(name)) else { return Ok(None) };
@@ -113,21 +92,6 @@ pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64) -> Result<Opti
     match pasteboard_type(mime) {
         Some(name) => read_type(name, limit),
         None => Ok(None),
-    }
-}
-
-/// The MIME type a pasteboard type is read as, for [`formats`]; `None` for types nothing reads.
-fn mime(name: &str) -> Option<&'static str> {
-    match name {
-        "public.utf8-plain-text" => Some(TEXT),
-        "public.html" => Some(HTML),
-        PNG_TYPE | "public.tiff" => Some(PNG),
-        SVG_TYPE => Some(SVG),
-        PDF_TYPE => Some(PDF),
-        "public.file-url" => Some(URI_LIST),
-        RTF_TYPE => Some(RTF),
-        name if MATHML_TYPES.contains(&name) => Some(MATHML),
-        _ => None,
     }
 }
 
