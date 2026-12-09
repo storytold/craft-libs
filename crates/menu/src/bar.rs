@@ -101,8 +101,9 @@ struct BarProps<'a> {
     label: Label,
     icons: bool,
     compact: bool,
-    /// Runs only inside an open submenu, and a bar with an open menu always runs.
-    #[memo_props(covered_by = "bar", reason = "the drawer runs only inside an open menu, which always runs the view")]
+    /// Runs only inside an open submenu, which asks for a repaint in every pass it draws it (`Rows::show`), so the view
+    /// runs again in the next pass and the content keeps up with what the drawer reads.
+    #[memo_props(covered_by = "bar", reason = "the drawer runs only inside an open submenu, which runs the view in every pass it is open")]
     custom: Option<Drawer<'a>>,
 }
 
@@ -157,8 +158,9 @@ impl<'a> MenuBarUi<'a> {
         self
     }
 
-    /// Draw the body of each submenu marked with [`Node::custom_content`]: `draw` gets the submenu's content key and the
-    /// body's `Ui` every frame the submenu is open, in place of its children. Rows drawn there should run commands
+    /// Draw the body of each submenu marked with [`Node::custom_content`](crate::Node::custom_content): `draw` gets the submenu's
+    /// content key and the body's `Ui` every frame the submenu is open (the bar asks for a repaint while it is), in place of
+    /// its children. Rows drawn there should run commands
     /// (`MenuItem::command`), so automation sees them, and keep keyboard focus and accessible names as menu rows do.
     /// Without a drawer the submenu shows its children.
     pub fn custom_content(mut self, draw: &'a dyn Fn(&str, &mut Ui)) -> MenuBarUi<'a> {

@@ -10,10 +10,10 @@ use craft_keymap::{CommandRef, Platform, mnemonic};
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::display::Divider;
 use craft_ui::menu::{Menu, MenuItem};
-use craft_ui::runtime::commands;
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::pointer;
 use craft_ui::runtime::windows::{WindowAction, WindowHost};
+use craft_ui::runtime::{commands, frame};
 use egui::{Ui, ViewportId};
 
 use crate::bar::keymap_platform;
@@ -230,10 +230,15 @@ impl<'a> Rows<'a> {
                     // The app's content in place of the children: it is drawn while open, so the row opens while enabled.
                     let draw = self.custom.unwrap_or(&|_, _| {});
                     let key = key.as_deref().unwrap_or(content.as_str());
-                    Menu::submenu_row_keyed(ui, label.label, key, *enabled, label.hidden, |ui, _| draw(content, ui));
+                    Menu::submenu_row_keyed(ui, label.label, key, *enabled, label.hidden, |ui, _| {
+                        // An idle open menu replays the bar, which would keep the content of the last run. Asking for the next
+                        // pass runs the bar again, so the drawer runs every frame the submenu is open, as documented.
+                        frame::request_repaint(ui.ctx());
+                        draw(content, ui);
+                    });
                 }
                 Node::Submenu { children, enabled, key, open_with_disabled_children, .. } => {
-                    let live = *enabled && !children.is_empty() && (*open_with_disabled_children || !is_dead(children));
+                    let live = *enabled && !children.is_empty() && (*open_with_disabled_children || !is_dead(children, self.custom.is_some()));
                     if let Some(key) = key {
                         Menu::submenu_row_keyed(ui, label.label, key.as_str(), live, label.hidden, |ui, _| self.show(ui, children, &text.children));
                     } else if !live {
@@ -346,12 +351,13 @@ fn checked(ui: &Ui, command: &CommandRef) -> Option<bool> {
     commands::resolve(ui.ctx(), command.clone()).checked
 }
 
-/// Whether no row of `nodes` can be chosen.
-fn is_dead(nodes: &[Node]) -> bool {
+/// Whether no row of `nodes` can be chosen. `drawn` says the bar has a drawer, so an enabled submenu the app draws is a row
+/// that can be chosen, with or without children.
+fn is_dead(nodes: &[Node], drawn: bool) -> bool {
     !nodes.iter().any(|node| match node {
         Node::Item(item) => item.enabled,
-        Node::Submenu { children, enabled, open_with_disabled_children, .. } => {
-            *enabled && !children.is_empty() && (*open_with_disabled_children || !is_dead(children))
+        Node::Submenu { children, enabled, open_with_disabled_children, custom, .. } => {
+            *enabled && ((drawn && custom.is_some()) || (!children.is_empty() && (*open_with_disabled_children || !is_dead(children, drawn))))
         }
         Node::Separator | Node::Heading(_) | Node::Standard { .. } => false,
     })

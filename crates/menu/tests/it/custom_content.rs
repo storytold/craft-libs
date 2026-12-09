@@ -2,6 +2,9 @@
 //! the accessibility tree reach that content as they reach rows, and the children stay the fallback where no drawer
 //! draws it.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use craft_host::target::Os;
 use craft_menu::{Item, Menu, MenuBar, MenuBarUi, Node, tidy};
 use craft_ui::contract::{Show as _, Tracked};
@@ -44,6 +47,51 @@ fn the_bar_draws_the_apps_content_as_the_submenus_body_and_the_keyboard_reaches_
     let tree = fixture.tree();
     assert_eq!(tree.focused_key(), live.node, "opening the submenu by key moves the focus into the app's content");
     assert_eq!(tree.name_of(live.node), Some("Live Row"), "the content's row is named for the accessibility tree");
+}
+
+/// An open menu with nothing reaching it replays the bar, which would keep the content of its last run.
+#[trial]
+fn the_apps_content_follows_what_it_reads_in_an_idle_frame_while_the_submenu_is_open() {
+    let bar = bar();
+    let state = Rc::new(Cell::new(1));
+    let read = Rc::clone(&state);
+    let draw = move |key: &str, ui: &mut Ui| {
+        if key == "instrument" {
+            MenuItem::new(format!("Live Row {}", read.get())).show(ui);
+        }
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).custom_content(&draw).show(ui);
+    });
+    open_instrument(&mut fixture);
+    assert!(fixture.by_label("Live Row 1").is_some(), "the drawer shows what it reads");
+    state.set(2);
+    fixture.frame(Vec::new());
+    assert!(fixture.by_label("Live Row 2").is_some(), "an idle frame runs the drawer again, so the content follows its state");
+    assert!(fixture.by_label("Live Row 1").is_none());
+}
+
+/// A submenu the app draws inside another submenu is a row that can be chosen, so the menu around it is not greyed.
+#[trial]
+fn a_nested_submenu_the_app_draws_keeps_the_submenu_around_it_reachable() {
+    let nodes = || vec![Node::submenu("Outer", vec![Node::submenu("Inner", Vec::new()).custom_content("instrument")])];
+    let outer_is_disabled = |drawn: bool| {
+        let bar = Tracked::new(MenuBar::new(vec![Menu::new("Track", nodes())]));
+        let mut fixture = Fixture::new(move |ui| {
+            let bar = MenuBarUi::new(&bar);
+            if drawn {
+                bar.custom_content(&draw).show(ui)
+            } else {
+                bar.show(ui)
+            };
+        });
+        fixture.os(Os::Linux).settle();
+        fixture.key(Key::T, Modifiers::ALT).settle();
+        let outer = fixture.by_label("Outer").expect("the outer submenu shows");
+        fixture.tree().is_disabled_key(outer.node)
+    };
+    assert!(!outer_is_disabled(true), "with a drawer the nested app-drawn submenu keeps Outer reachable");
+    assert!(outer_is_disabled(false), "with no drawer it has no rows, as before");
 }
 
 #[trial]
