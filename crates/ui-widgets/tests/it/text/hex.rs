@@ -8,7 +8,7 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::HexField;
+use craft_ui::text::{HexField, HexPrefix};
 use egui::{Event, Key, Modifiers};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -113,6 +113,47 @@ fn a_pasted_colour_replaces_the_digits_with_or_without_its_hash() {
     assert_eq!(*value.borrow(), start, "and the colour stays");
 }
 
+/// `hash_label()`, taking no ui, is the `#` glyph before the field, as `hash_label_in` gives it under the default
+/// prefix: a row built with either shows one `#` before the digits.
+#[trial]
+fn the_hash_label_without_a_ui_is_the_glyph_before_the_field() {
+    for scoped in [false, true] {
+        let value = Rc::new(RefCell::new(Rgba::rgb(0xff, 0x88, 0x00)));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let side = if scoped { HexField::hash_label_in(ui) } else { HexField::hash_label() };
+            Field::new("Hex color").side(side).show(ui, |ui, _| HexField::hex("Hex color", Bind::bound(&mut *shown.borrow_mut())).show(ui));
+        });
+        fixture.settle();
+        assert_eq!(text(&fixture), "FF8800", "the digits alone in the field (scoped: {scoped})");
+        assert_eq!(fixture.texts().iter().filter(|run| run.text == HexField::HASH).count(), 1, "one # before the field (scoped: {scoped})");
+    }
+}
+
+/// In a scope whose hex fields write the `#` (`HexPrefix::Hash`) the field's text starts with it, a typed colour still
+/// applies with or without it, and the field's row shows no `#` of its own before the field: the text holds the only
+/// one.
+#[trial]
+fn under_the_hash_prefix_the_field_writes_the_only_hash() {
+    let value = Rc::new(RefCell::new(Rgba::rgb(0xff, 0x88, 0x00)));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let side = HexField::hash_label_in(ui);
+        Field::new("Hex color").side(side).show(ui, |ui, _| HexField::hex("Hex color", Bind::bound(&mut *shown.borrow_mut())).show(ui));
+    });
+    fixture.root_value(HexPrefix::Hash);
+    fixture.settle();
+    assert_eq!(text(&fixture), "#FF8800", "the # leads the field's text");
+    assert!(!fixture.texts().iter().any(|run| run.text == HexField::HASH), "the row shows no # before the field");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("336699");
+    assert_eq!(*value.borrow(), Rgba::rgb(0x33, 0x66, 0x99), "digits typed without the # are a colour");
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("#00ff00");
+    assert_eq!(*value.borrow(), Rgba::rgb(0x00, 0xff, 0x00), "and with it");
+}
+
 /// A content-sized hex field is as wide as its digits in the monospace face it draws them in, not in the body face:
 /// all six digits of #336699 and the caret past the last of them lie inside the field's text rect, and none is cut off.
 #[trial]
@@ -144,4 +185,27 @@ fn a_content_sized_hex_field_shows_all_six_digits() {
         "the digits {:?} and the caret past them lie inside the field's text part, which ends at {text_end} in the field {field:?}",
         digits.rect
     );
+}
+
+/// Under `HexShorthand::Refused` three digits are no colour: Enter leaves the value and the draft reads invalid; by
+/// default they read doubled.
+#[trial]
+fn a_refused_shorthand_is_no_colour() {
+    for refused in [false, true] {
+        let value = Rc::new(RefCell::new(Rgba::rgb(0, 0, 0)));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            HexField::hex("Hex color", Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        });
+        if refused {
+            fixture.root_value(craft_ui::text::HexShorthand::Refused);
+        }
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.type_text("F80");
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.settle();
+        let expected = if refused { Rgba::rgb(0, 0, 0) } else { Rgba::rgb(0xff, 0x88, 0x00) };
+        assert_eq!(*value.borrow(), expected, "refused: {refused}");
+    }
 }

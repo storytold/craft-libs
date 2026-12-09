@@ -406,6 +406,24 @@ fn kept_extensions_carry_the_namespaces_their_own_ignorable_lists() {
     assert!(written.contains(r#"xmlns:zz="urn:zz""#), "{written}");
 }
 
+/// An ignorable wrapper in kept markup whose content the file asks readers to process, outside
+/// the markup, keeps that rule: a reader that skips the wrapper still reads its children. A rule
+/// for an element the markup does not hold stays out of it.
+#[test]
+fn kept_extensions_keep_an_outer_process_content_rule() {
+    let cex = format!(
+        r#"<x:commentsExtensible xmlns:x="http://schemas.microsoft.com/office/word/2018/wordml/cex" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w16="http://schemas.microsoft.com/office/word/2018/wordml" xmlns:v="urn:v" mc:Ignorable="v" mc:ProcessContent="v:wrap v:other" xmlns:r="{CR}"><x:commentExtensible x:durableId="5A1B2C3D"><x:extLst><v:wrap><w16:ext w16:uri="{{CE6994B0-6A32-4C9F-8C6B-6E91EDA988CE}}"><r:reactions><r:reaction reactionType="2"/></r:reactions></w16:ext></v:wrap></x:extLst></x:commentExtensible></x:commentsExtensible>"#
+    );
+    let files = save(&comments_with_cex(&cex));
+    let cex = written_cex(&files);
+    let reaction = cex.find("cr:reaction").unwrap_or_else(|| panic!("{}", text(&files, "word/commentsExtensible.xml")));
+    assert_eq!(reaction.attr("reactionType"), Some("2"));
+    let written = text(&files, "word/commentsExtensible.xml");
+    assert!(written.contains(r#"mc:Ignorable="v""#), "{written}");
+    assert!(written.contains(r#"mc:ProcessContent="v:wrap""#), "{written}");
+    assert!(written.contains(r#"xmlns:v="urn:v""#), "{written}");
+}
+
 /// A prefix the file marks ignorable outside kept markup stays ignorable in it when the markup
 /// declares it again with the same namespace, and not when it binds it to another one.
 #[test]
