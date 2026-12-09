@@ -1374,15 +1374,20 @@ pub(crate) fn app_runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -
     let focused = focus::record(ctx, viewport).focused;
     // The focus the last pass recorded (`note_focus`), as `begin` reads it, not the chain `begin` last copied into `here`: a
     // pass that moved the focus has ended before the next input hook runs, and `begin` copies only after the hook. A focus
-    // inside a menu or on the bar returns to another stop for a shortcut (`Returning`), which `here` holds.
+    // inside a menu or on the bar returns to another stop for a shortcut (`Returning`), whose chain is the one the shortcut
+    // matches in, found in `before` or `chains` as `begin` finds it.
     let returning = focused.and_then(|focused| Returning::of(ctx, focused));
     let keys = with(ctx, |board| {
-        let recorded = returning
-            .is_none()
-            .then(|| board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.ids().collect::<Vec<Id>>()));
-        let chain = recorded
-            .flatten()
-            .unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default());
+        let recorded: Option<Vec<Id>> = match returning {
+            Some(back) => [board.before.get(&viewport), board.chains.get(&viewport)]
+                .into_iter()
+                .flatten()
+                .find(|(id, _)| *id == back.id())
+                .map(|(_, chain)| chain.ids().collect()),
+            None => board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.ids().collect()),
+        };
+        let chain =
+            recorded.unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default());
         board.key_scopes(&chain)
     });
     let Some(keys) = keys else { return false };

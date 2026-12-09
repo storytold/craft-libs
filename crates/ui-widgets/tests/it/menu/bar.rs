@@ -507,6 +507,27 @@ fn an_app_run_alt_letter_follows_a_focus_move_the_last_pass_made() {
     assert!(!opened(2, 0), "the focus just left B for panel A: the app's Alt+F comes before the access key");
 }
 
+/// F10 takes the focus to the bar from the stop it held. A shortcut then belongs to the panel that stop is in, as it does with
+/// the menus closed, so the app's Alt+F of that panel still comes before the access key, and that of an unrelated panel
+/// does not.
+#[trial]
+fn an_app_run_alt_letter_of_the_panel_the_bar_took_the_focus_from_stays_the_apps() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+
+    // Focus starts in the control `index`, F10 takes it to the bar, and Alt+F comes after an idle pass.
+    let opened = |index: usize| {
+        let (mut fixture, ids) = panel_rig();
+        request(fixture.ctx(), FocusTarget::Id(ids[index].get().expect("the control showed")));
+        fixture.settle();
+        fixture.key(Key::F10, Modifiers::NONE).settle();
+        fixture.key(Key::F, Modifiers::ALT).settle();
+        fixture.by_label("New").is_some()
+    };
+
+    assert!(!opened(0), "the bar took the focus from panel A: the app's Alt+F comes before the access key");
+    assert!(opened(2), "the bar took the focus from the unrelated panel B: Alt+F opens File");
+}
+
 /// `MenuBarOutput::opened` is true in the one pass where a menu opened while none was open: a held menu, a switch from
 /// one title to another and the passes a frame reruns report false.
 #[trial]
