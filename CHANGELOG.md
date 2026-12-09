@@ -4,6 +4,74 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: shared defaults restored after the FilmCraft UI port
+
+craft-libs#5715 changed some shared defaults for FilmCraft's look; they are back for every app, and FilmCraft's look is
+an app root value (`RootEnv::values`) it sets:
+
+- A layer (menu, pick list, popover, dialog) keeps its opener's control size again, so a pick list opened from a status
+  bar's small select has small rows. New `runtime::env::LayerSize`: `Opener` (default) or `Root`, which starts every
+  layer at the medium size (FilmCraft).
+- A point picker's well is a plot at its least again. New `value_drag::PointPickerLeast`: `Plot` (default) or `Grab`,
+  which lets the well narrow to the square that grabs the point (FilmCraft). A picker with its own `least` side (the
+  surround panner) narrows to it either way.
+- A row given its width counts a body unit (a column, a captioned field) in the room it has left of its line again, so
+  what the unit holds measures as it then runs: a picture at the width it shows (VectorCraft's 3D light sphere) and the
+  controls of a floating panel window as they stand. New `layout::RowUnitCount`: `Room` (default) or `Asked`, which
+  counts the unit at the width it asks for, unbounded along x, so a narrow footer moves its trailing actions below its
+  leading controls (FilmCraft).
+- The Data Recovery question is listed with no key again (control channel `key: null`). New
+  `StackDialog::look_key`, the key `DialogHost::key_env` reads, which is the dialog's `key` unless it names another;
+  `RecoveryDialog` names `recovery` there, so `key_env("recovery")` still reaches it.
+
+### API changes from the FilmCraft UI port (storytold/craft-libs#5715)
+
+#5715 changed some public signatures without saying so. Where the old form can stand beside the new one, it is back,
+deprecated; the rest are breaking and listed with their migration. No app other than FilmCraft used any of the broken
+items at the time of writing (checked against the `main` branches of PhotoCraft, VectorCraft, PDFCraft, AniCraft,
+SoundCraft, DeckCraft, LightCraft, EffectCraft, DesignCraft, GridCraft, WordCraft, CADCraft, StencilCraft,
+TextureCraft and MaterialCraft); FilmCraft already uses the new forms.
+
+Back, deprecated beside the new form:
+
+- craft-timeline: `TimeView::zoom_about(factor, anchor, width)` zooms as before, clamped only to `MIN_ZOOM`. The form
+  that also stops zooming out where content ending at `end` fills the view is `TimeView::zoom_about_within(factor,
+  anchor, width, end)`.
+- craft-timeline: `snap_time(targets, t, view, tolerance)` keeps its four arguments and snaps to every target, as
+  before (not deprecated). `snap_time_except(targets, t, view, tolerance, except)` skips the targets the clips in
+  `except` own (`SnapTargets::owned`).
+- craft-automation: `synthetic::At::resolve(map, controls)` resolves as before; a node point (new in #5715) is the
+  error `synthetic::NO_NODES`. `At::resolve_with_nodes(map, controls, nodes)` also places a node point.
+- craft-imaging: the associated `CurveRules::can_delete(points, i)` and `CurveRules::delete(points, i)` keep the tone
+  curve rules. The `&self` methods that follow the rules' `CurveDomain` are `CurveRules::can_delete_point` and
+  `CurveRules::delete_point`.
+
+Breaking (migrate as shown):
+
+- craft-timeline: `SnapTargets::times` returns `impl Iterator<Item = Tick>` instead of `&[Tick]`, since a target can
+  now have an owner. Iterate it (items are `Tick`, not `&Tick`), or `.collect::<Vec<_>>()` for a slice.
+- craft-timeline: the paint closure of `ui::ClipContent::new` takes the clip's `&ClipFace` instead of the body `Rect`:
+  `|cx, body, visible, clip|` becomes `|cx, face, visible, clip|`, drawing the waveform or thumbnails in
+  `face.picture` (the body below the name band on a tall clip, the whole body on a compact one).
+- craft-timeline: `ui::ClipLane` is a `Component`: show it with `.show(ui)` and read its `ClipLaneOutput`. Its public
+  `parts`, `access`, `update` and `paint(lane, axis, look, cx)` are gone; a host that drove a lane inside its own
+  component shows the lane as a child instead. `ClipLane::tool` takes `impl Into<Option<TimelineTool>>`, so
+  `.tool(TimelineTool::Selection)` still compiles; `.tool(None)` shows the clips without editing.
+- craft-behavior: `ScrollSpan::resize_ends` takes the visible lengths an end drag may give
+  (`resize_ends(lengths: RangeInclusive<f64>)`) instead of `on: bool`, and the field is
+  `Option<RangeInclusive<f64>>`. `resize_ends(true)` becomes `resize_ends(min..=max)`; drop `resize_ends(false)`;
+  read the field with `resize_ends.is_some()`. `scroll::resize_end` applies the range.
+- craft-imaging: the histogram paint functions take the plot's direction. `level_x`, `level_at`, `outline`,
+  `tone_mesh`, `rgb_mesh`, `marker_shapes` and `outline_shapes` take a last `HistogramAxis`, and `plot_shapes` and
+  `paint_bins` a last `PlotOrientation`. Pass `HistogramAxis::LevelsAcross` and `PlotOrientation::default()` for the
+  plot as it was.
+- craft-ui-widgets: `text::WordRun::new` binds `Option<WordRange<K>>` instead of `Option<K>`, and
+  `WordRunOutput::edit` carries `Option<WordRange<K>>`: a run selects a range of words. Bind
+  `Some(WordRange::one(key))` for one word and read `range.first()` (or `anchor`/`end`) back.
+- craft-ui-contract: `testing::Fixture::opened` and `testing::Frames::opened` return `&[runtime::open::OpenRequest]`
+  instead of `&[(String, bool)]`, since a frame can also ask to open a file or reveal one. A URL is
+  `OpenRequest::Url { url, new_tab, .. }`.
+
 ### craft-layers
 
 - No Thumbnails: a pixel layer's row shows a brush glyph where its picture was, a video layer's a play mark,
@@ -60,6 +128,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   sequences, tracks, clips with exact ticks, links, transitions, markers, captions, and Motion, intrinsic audio and
   Lumetri scalar controls as stored. Bounded against hostile input. Moved from FilmCraft (storytold/filmcraft#4504,
   building on storytold/filmcraft#2312) with its history; FilmCraft's own mapping stays in FilmCraft.
+- `import` and `import_with_report_limit` read project bytes; `import_document` accepts a parsed `Document`.
+  Both entry points map onto craft-timeline's shared
+  `interchange::Project`, as its FCP7 XML, FCPXML and OTIO readers do: bins, media, generated media, subclips,
+  adjustment layers, every sequence with nested clips, links, markers, Motion, levels in dB, Lumetri through the
+  app's catalog and joined transitions. What the model has no place for is reported or kept in `ext` under `"prproj"`.
 
 ### craft-ui-panels: one unsaved-changes dialog
 

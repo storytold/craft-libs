@@ -888,6 +888,7 @@ rtf-outlook = ["rtf", "craft-rtf/outlook"]
 sbs = ["dep:craft-sbs"]
 
 scopes = ["dep:craft-scopes"]
+scopes-gpu = ["scopes", "craft-scopes/gpu"]
 
 score = ["dep:craft-score"]
 
@@ -943,6 +944,7 @@ svg-tree-text = ["svg", "craft-svg/tree-text"]
 table = ["dep:craft-table", "keymap"]
 
 tablet = ["dep:craft-tablet"]
+tablet-egui = ["tablet", "craft-tablet/egui"]
 tablet-wayland = ["tablet", "craft-tablet/wayland"]
 tablet-wintab = ["tablet", "craft-tablet/wintab"]
 
