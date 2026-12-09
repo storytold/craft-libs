@@ -12,6 +12,7 @@
 
 /// Where a pointer event stands in its press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Phase {
     /// `pointerdown`: a press begins.
     Down,
@@ -97,11 +98,12 @@ mod page {
             };
             PRESS.with_borrow_mut(|press| press.event(&e.pointer_type(), phase, e.pressure()));
         });
-        for kind in ["pointerdown", "pointermove", "pointerup", "pointercancel"] {
-            canvas.add_event_listener_with_callback(kind, listener.as_ref().unchecked_ref())?;
-        }
+        // Listeners already added keep the closure, so it is forgotten on every path.
+        let added = ["pointerdown", "pointermove", "pointerup", "pointercancel"]
+            .into_iter()
+            .try_for_each(|kind| canvas.add_event_listener_with_callback(kind, listener.as_ref().unchecked_ref()));
         listener.forget();
-        Ok(())
+        added
     }
 
     /// The pen pressure for the frame about to draw: the latest since the last frame, if any.
