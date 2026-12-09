@@ -8,9 +8,9 @@ use craft_platform::browser_files::{BrowserFiles as PlatformFiles, PickLimits};
 use crate::SaveKind;
 
 /// The hosting page's save, for [`PlatformFiles::page_saves`]: posts `bytes` to the page `Host::connect` connected
-/// (`None` when no page hosts the app). The boolean hook cannot tell a copy from a Save, so it never posts one as an
-/// export; a copy through this hook is sent as a plain Save or Save As, which is why new code uses [`page_save_for`]. `craft_platform::browser_files::BrowserFiles::new(wake).page_saves(page_save)`
-/// is a web build's file service whose writes go back to the embedding page.
+/// (`None` when no page hosts the app). `craft_platform::browser_files::BrowserFiles::new(wake).page_saves(page_save)`
+/// is a web build's file service whose Save and Save As go back to the embedding page. The boolean hook never sees a
+/// copy: the browser downloads every copy, even for an export-capable host, so new code uses [`page_save_for`].
 pub fn page_save(name: &str, bytes: &[u8], save_as: bool) -> Option<Result<(), String>> {
     crate::web::connected().map(|host| host.post_save(name, bytes, None, save_as))
 }
