@@ -10,7 +10,6 @@ use egui::{Key, Modifiers, Shape};
 
 #[trial]
 fn collection_focus_is_above_its_background() {
-    use craft_ui::contract::Props as _;
     use craft_ui::style::SurfaceKind;
 
     for populated in [false, true] {
