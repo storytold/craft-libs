@@ -444,15 +444,15 @@ impl Header {
     }
 
     /// Step 7: one focusable part per column, a resize grip at the end edge of each resizable one, and the group. The
-    /// cells scroll sideways with the rows, by `offset` from the reading start, and take the pointer only in view.
-    pub(super) fn parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32) {
+    /// cells scroll sideways with the rows, by `offset` from the reading start, and take the pointer only in view. They
+    /// lie in `area`, the collection's content rect less the scroll bar's lane, so the bar's lane is beside them.
+    pub(super) fn parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32, area: Rect) {
         self.cells.clear();
         self.headless = false;
         if self.height <= 0.0 {
-            self.headless_parts(pcx, offset);
+            self.headless_parts(pcx, offset, area);
             return;
         }
-        let area = pcx.content_rect;
         let view = Rect::from_min_size(area.min, Vec2::new(area.width(), self.height));
         self.view = Some(view);
         let grip = scroll_bar_thickness(pcx.tokens);
@@ -534,14 +534,13 @@ impl Header {
     /// Step 7 with the header row off: a resizable column keeps its resize grip, a full-height one at its end edge
     /// over the rows, with the same part, drag and events as the header's. The columns have no header parts, so they
     /// take no focus; the `Resize` command works on the first resizable column while the collection holds focus.
-    fn headless_parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32) {
+    fn headless_parts<C: Component>(&mut self, pcx: &mut PartsCx<'_, C>, offset: f32, area: Rect) {
         self.view = None;
         self.room = None;
         if !self.specs.iter().any(|spec| spec.resizable) {
             return;
         }
         self.headless = true;
-        let area = pcx.content_rect;
         let grip = scroll_bar_thickness(pcx.tokens);
         let rtl = pcx.flow.is_rtl();
         let widths = self.widths(area.width());

@@ -264,6 +264,13 @@ fn solid_track(tokens: &UiTokens) -> Stateful<StyleColor> {
     Stateful::new(style_color(tokens.color.state.hover))
 }
 
+/// The scroll bar of a collection: a docked bar in a lane of its own beside the rows. Its thumb takes the lane's whole
+/// width in every state, so the bar does not change its width under the pointer, and its track is shown, so the lane
+/// it takes of the view is visible.
+pub(crate) fn collection_bar_look(tokens: &UiTokens) -> ScrollBarLook {
+    scroll_bar_look_of(tokens, ScrollBarKind::Docked)
+}
+
 pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> ScrollBarLook {
     let c = &tokens.color;
     let clear = style_color(Rgba::TRANSPARENT);
