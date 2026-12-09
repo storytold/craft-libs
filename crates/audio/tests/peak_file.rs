@@ -81,6 +81,8 @@ fn an_empty_source_has_no_levels_and_still_round_trips() {
     let source = identity(&levels);
     let mut f = PeakFile::open(Cursor::new(file(&levels, &source)), &source).unwrap();
     assert!(f.levels().is_empty() && f.read(0, 0, 0).is_err());
+    assert_eq!(levels.level(0), None);
+    assert_eq!(f.read_all().unwrap(), levels);
 }
 
 #[test]
@@ -441,6 +443,11 @@ fn every_level_agrees_with_the_samples_it_covers() {
     loud.extend([0.0; 48]);
     loud.extend([1e19; 64]);
     check_against_samples(&[loud], 16, 2);
+    // A saturated bucket whose parent does not saturate: 2e19² = 4e38 is past the largest f32, but
+    // averaged with a silent bucket it is 2e38.
+    let mut half = vec![2e19; 16];
+    half.extend([0.0; 16]);
+    check_against_samples(&[half], 16, 2);
 }
 
 #[test]

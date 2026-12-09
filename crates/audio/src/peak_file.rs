@@ -336,7 +336,6 @@ impl Layout {
         if chunk == 0 || chunk > MAX_CHUNK_BUCKETS {
             return Err(PeakFileError::Invalid("buckets per chunk must be from 1 to 4096"));
         }
-        let too_large = || PeakFileError::TooLarge("the overview is over the peak file size limit");
         let bucket_bytes = BUCKET_BYTES * u64::from(channels);
         let mut levels = Vec::new();
         let mut per = u64::from(options.frames_per_bucket);
@@ -402,6 +401,15 @@ impl Acc {
 
 fn mean_square(squares: f64, frames: u64) -> f32 {
     (squares / frames.max(1) as f64).min(f64::from(f32::MAX)) as f32
+}
+
+fn too_large() -> PeakFileError {
+    PeakFileError::TooLarge("the overview is over the peak file size limit")
+}
+
+/// Make room for `n` more items, or say the overview is too large instead of panicking.
+fn reserve<T>(v: &mut Vec<T>, n: usize) -> Result<()> {
+    v.try_reserve(n).map_err(|_| too_large())
 }
 
 /// What a builder keeps of each bucket to sum the next level from.
@@ -498,8 +506,12 @@ impl PeakBuilder {
     fn flush(&mut self) -> Result<()> {
         let bytes = (self.level0.len() as u64 / u64::from(self.channels) + 1) * BUCKET_BYTES * u64::from(self.channels);
         if bytes > self.max_bytes {
-            return Err(PeakFileError::TooLarge("the overview is over the peak file size limit"));
+            return Err(too_large());
         }
+        // Grow by `try_reserve`: on a 32-bit target memory runs out well before the size limit.
+        let ch = usize::from(self.channels);
+        reserve(&mut self.level0, ch)?;
+        reserve(&mut self.sums, ch)?;
         let filled = self.filled;
         self.level0.extend(self.acc.iter().map(|a| a.bucket(filled)));
         self.sums.extend(self.acc.iter().map(|a| Sums { squares: a.squares, finite: a.min <= a.max }));
@@ -520,11 +532,14 @@ impl PeakBuilder {
         // possibly saturated) mean squares, and take extremes only from buckets that saw a finite
         // sample.
         let mut sums = std::mem::take(&mut self.sums);
-        let mut levels = vec![self.level0];
+        // An empty source has no levels, not one empty level, as when it is read back.
+        let mut levels = if layout.levels.is_empty() { Vec::new() } else { vec![self.level0] };
         for parent in layout.levels.iter().skip(1) {
             let Some(below) = levels.last() else { break };
-            let mut up = Vec::with_capacity(parent.buckets as usize * ch);
-            let mut up_sums = Vec::with_capacity(parent.buckets as usize * ch);
+            let n = usize::try_from(parent.buckets).ok().and_then(|b| b.checked_mul(ch)).ok_or_else(too_large)?;
+            let (mut up, mut up_sums) = (Vec::new(), Vec::new());
+            reserve(&mut up, n)?;
+            reserve(&mut up_sums, n)?;
             for (j, (group, group_sums)) in below.chunks(fanout * ch).zip(sums.chunks(fanout * ch)).enumerate() {
                 for c in 0..ch {
                     let mut acc = Acc::EMPTY;
@@ -696,20 +711,22 @@ impl<R: Read + Seek> PeakFile<R> {
         if source != *expected {
             return Err(PeakFileError::Stale);
         }
+        // The real length first, so a cut or padded file is refused before anything is derived.
+        let claimed = u64::from_le_bytes(field(&h, 72));
+        let actual = reader.seek(SeekFrom::End(0))?;
+        if actual < claimed {
+            return Err(PeakFileError::Truncated);
+        }
+        if actual > claimed {
+            return Err(PeakFileError::Corrupt("bytes after the end of the data"));
+        }
         let options = PeakOptions { frames_per_bucket: u32::from_le_bytes(field(&h, 60)), fanout: u16::from_le_bytes(field(&h, 58)) };
         let layout = Layout::derive(source.channels, source.frames, options, u32::from_le_bytes(field(&h, 64))).map_err(|e| match e {
             PeakFileError::Invalid(why) => PeakFileError::Corrupt(why),
             e => e,
         })?;
-        if u64::from(u32::from_le_bytes(field(&h, 68))) != layout.levels.len() as u64 || u64::from_le_bytes(field(&h, 72)) != layout.len {
+        if u64::from(u32::from_le_bytes(field(&h, 68))) != layout.levels.len() as u64 || claimed != layout.len {
             return Err(PeakFileError::Corrupt("level count or file length disagrees with the header"));
-        }
-        let actual = reader.seek(SeekFrom::End(0))?;
-        if actual < layout.len {
-            return Err(PeakFileError::Truncated);
-        }
-        if actual > layout.len {
-            return Err(PeakFileError::Corrupt("bytes after the end of the data"));
         }
         let mut table = vec![0u8; layout.chunks as usize * 8];
         reader.seek(SeekFrom::Start(HEADER_LEN as u64))?;
