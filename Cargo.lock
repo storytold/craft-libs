@@ -1840,6 +1840,7 @@ dependencies = [
  "craft-metafile",
  "craft-midi",
  "craft-mime",
+ "craft-naming",
  "craft-nest",
  "craft-nightly",
  "craft-odf",
@@ -3573,6 +3574,13 @@ dependencies = [
  "craft-testkit",
  "encoding_rs",
  "proptest",
+]
+
+[[package]]
+name = "craft-naming"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
