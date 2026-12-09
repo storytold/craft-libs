@@ -277,6 +277,8 @@ impl ValueDrag {
         }
         // The bonus goes on the unclamped value and `fit` runs once, on the total: adding it to the clamped base
         // would lose any travel past a bound, so the scrub could never reach that bound while a bonus stood.
+        // The bonus is stored without a modifier factor and takes the one held on this pass, like the base:
+        // a modifier pressed or released mid-drag rescales the whole bonus, not only the travel after it.
         let raw = self.raw_shifted(start, press, rtl, shift)?;
         let pos = match press.phase {
             PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } | PressPhase::Release { pos, .. } => pos - shift,
@@ -290,12 +292,12 @@ impl ValueDrag {
                 let sign = if self.axis == Axis::Y || rtl { -1.0 } else { 1.0 };
                 let travel = (along - last_along) * sign;
                 let factor = acceleration_factor((along - last_along).abs() / (time - last_time));
-                accel.bonus += travel * rate * self.modifier_factor(press) * (factor - 1.0);
+                accel.bonus += travel * rate * (factor - 1.0);
                 accel.last = Some((along, time));
             }
             Some(_) => {}
         }
-        Some(self.fit(raw + accel.bonus))
+        Some(self.fit(raw + accel.bonus * self.modifier_factor(press)))
     }
 
     /// The factor the held modifiers apply to travel.
@@ -511,6 +513,22 @@ mod tests {
         let fine = accelerated(&on, Mods::ALT, &fast);
         assert_eq!(coarse, 10.0 * plain, "Shift scales the accelerated travel");
         assert!((fine - 0.1 * plain).abs() < 1e-9, "Alt scales the accelerated travel");
+    }
+
+    #[test]
+    fn acceleration_bonus_takes_the_modifier_held_now_not_when_it_was_earned() {
+        let on = ValueDrag::relative(1.0, -10000.0..=10000.0).coarse(10.0).accelerate(true);
+        let mut accel = DragAccel::default();
+        let pass = |accel: &mut DragAccel, x: f32, time: f64, mods: Mods| {
+            on.value_accelerated(0.0, &drag(pos2(0.0, 0.0), pos2(x, 0.0), mods), false, Vec2::ZERO, accel, time)
+        };
+        assert_eq!(pass(&mut accel, 10.0, 0.0, Mods::NONE), Some(10.0), "the first pass only seeds the speed sample");
+        // 100 points in 0.05 s is 2000 points a second, past the cap: factor 4. With Shift held the
+        // value is the coarse base (110 x 10) plus the bonus at the same factor (100 x (4 - 1) x 10).
+        assert_eq!(pass(&mut accel, 110.0, 0.05, Mods::SHIFT), Some(4100.0));
+        // Shift released with the pointer unmoved: the base falls to 110 and the bonus rescales with
+        // it, 100 x (4 - 1) at factor 1, instead of keeping the coarse factor it was earned under.
+        assert_eq!(pass(&mut accel, 110.0, 0.10, Mods::NONE), Some(410.0));
     }
 
     #[test]
