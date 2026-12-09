@@ -1133,7 +1133,7 @@ impl<'p> Pass<'p> {
         // A whole-only row never steps by a fraction: without a whole step of its own it steps by one.
         let whole = option.whole_only();
         let default_step = if range.end() - range.start() <= 10.0 && !whole { 0.01 } else { 1.0 };
-        let set_step = set_step.filter(|step| !whole || (step.is_finite() && *step >= 1.0 && step.fract() == 0.0));
+        let set_step = set_step.filter(|step| !whole || is_whole_step(*step));
         let step = set_step.unwrap_or(default_step);
         let lengths = option.length();
         let kind = lengths.map(|lengths| lengths.shown).or(line.param.unit);
@@ -1147,10 +1147,15 @@ impl<'p> Pass<'p> {
                     // in the stored unit, so the field steps by it in the shown unit and snaps typed values to it.
                     Some(lengths) => {
                         let field = NumberField::length(line.name.clone(), bind, lengths);
-                        match (set_step, self.units.length_scale(lengths)) {
-                            (Some(step), Some(scale)) => field.step(step * scale).snap_typed(true),
-                            // A whole-only length row without a whole step of its own steps by one shown unit.
-                            _ if whole => field.step(1.0),
+                        // A whole-only row keeps a set step only when it is whole in the shown unit.
+                        let shown_step = set_step
+                            .zip(self.units.length_scale(lengths))
+                            .map(|(step, scale)| step * scale)
+                            .filter(|step| !whole || is_whole_step(*step));
+                        match shown_step {
+                            Some(step) => field.step(step).snap_typed(true),
+                            // A whole-only length row without a whole shown step of its own steps by one shown unit.
+                            None if whole => field.step(1.0),
                             _ => field,
                         }
                     }
@@ -2236,4 +2241,9 @@ fn random_in(state: &mut u64, lo: i64, hi: i64) -> i64 {
     let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
     let span = (i128::from(hi) - i128::from(lo) + 1) as u128;
     (i128::from(lo) + (u128::from(z) % span) as i128) as i64
+}
+
+/// A step a whole-only row may keep: a finite whole number of at least one.
+fn is_whole_step(step: f64) -> bool {
+    step.is_finite() && step >= 1.0 && step.fract() == 0.0
 }
