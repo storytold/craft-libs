@@ -238,7 +238,7 @@ struct Inner {
     /// Whether the host advertised export support. Shared by the connections made to the same host (same app id and
     /// the same canvas or parent window and origin), so it does not matter which one listened, and never by another
     /// host or another canvas: only a `host` message on this connection's own target sets it, and only through the
-    /// first connection that listened (see [`ExportState`]).
+    /// first connection whose `host` listener registered (see [`ExportState`]).
     export: Rc<ExportState>,
 }
 
@@ -247,10 +247,10 @@ struct Inner {
 struct ExportState {
     /// Whether the host advertised export support.
     advertised: Cell<bool>,
-    /// Whether a connection already listens and so applies the `host` messages to `advertised`. Every listener hears
-    /// every message, so if each applied it, a message dispatched while an earlier one is still being delivered would
-    /// be overwritten by the earlier one reaching the second listener; one applier keeps the flag at the message
-    /// dispatched last.
+    /// Whether a connection's `host` listener has registered and so applies the `host` messages to `advertised`; a
+    /// failed registration does not take the role. Every listener hears every message, so if each applied it, a
+    /// message dispatched while an earlier one is still being delivered would be overwritten by the earlier one
+    /// reaching the second listener; one applier keeps the flag at the message dispatched last.
     listening: Cell<bool>,
 }
 
