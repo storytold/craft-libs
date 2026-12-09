@@ -12,13 +12,14 @@ use craft_host::target::ShellInfo;
 use craft_imaging::raw::{Demosaic, RawDevelopSettings};
 use craft_imaging::scopes::ClippingMask;
 use craft_imaging::ui::raw_develop::{
-    RawDevelopEvent, RawDevelopOpen, RawDevelopSource, RawDevelopWorkspace, RawFilmItem, RawFinish, RawPreviewRequest, RawTarget,
+    RawDevelopEvent, RawDevelopOpen, RawDevelopSource, RawDevelopWorkspace, RawFilmItem, RawFilmstrip, RawFinish, RawPreviewRequest, RawTarget,
 };
 use craft_imaging::ui::scopes::{ScopeFrame, ScopeReadout};
 use craft_imaging::ui::wide_angle::PreviewDone;
 use craft_imaging::ui::{ChannelColor, HistogramSet, ScopeChannel};
 use craft_ui::InstallSpec;
 use craft_ui::canvas::{PixelRect, RasterSource};
+use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace as _, HostedWorkspace, OWN_WINDOW_MIN_SIZE};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
@@ -472,4 +473,175 @@ fn a_tone_zone_drag_moves_exposure_from_where_it_started() {
     fixture.idle(4);
     let moved = exposure(&host);
     assert!((moved - 3.0).abs() < 0.01, "the drag counts from the press, a rerun pass inside a frame included: {moved}");
+}
+
+// The filmstrip's captions: `show_filenames` turns the name under each tile's picture off and nothing else.
+
+/// A filmstrip of tiles named `names` alone in a fixture, with its current tile and whether it shows names kept in the
+/// cells the test holds.
+fn strip(names: &[&str], current: &Rc<Cell<usize>>, names_shown: &Rc<Cell<bool>>) -> Fixture {
+    let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    let (current, names_shown) = (Rc::clone(current), Rc::clone(names_shown));
+    let mut fixture = Fixture::new(move |ui| {
+        let items: Vec<RawFilmItem> = names.iter().map(RawFilmItem::new).collect();
+        let mut at = current.get();
+        let _ = RawFilmstrip::new(&items, Bind::bound(&mut at)).show_filenames(names_shown.get()).show(ui);
+        current.set(at);
+    });
+    fixture.room(Vec2::new(400.0, 900.0));
+    fixture
+}
+
+/// Whether a text run of the frame is exactly `name`: the caption, which the tile's accessible name does not paint.
+fn caption_painted(fixture: &Fixture, name: &str) -> bool {
+    fixture.texts().iter().any(|run| run.text == name)
+}
+
+const STRIP: [&str; 3] = ["IMG_0001.NEF", "IMG_0002.NEF", "IMG_0003.NEF"];
+
+#[trial]
+fn the_filmstrip_names_each_tile_under_its_picture_unless_told_not_to() {
+    let (current, names_shown) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(true)));
+    let mut fixture = strip(&STRIP, &current, &names_shown);
+    fixture.idle(6);
+    for name in STRIP {
+        assert!(caption_painted(&fixture, name), "{name} is painted under its picture by default");
+        assert!(fixture.by_label(name).is_some(), "{name} names its tile");
+    }
+    let shown_height = fixture.by_label("IMG_0001.NEF").map(|tile| tile.rect.height()).unwrap_or_default();
+
+    names_shown.set(false);
+    fixture.idle(6);
+    for name in STRIP {
+        assert!(!caption_painted(&fixture, name), "{name} is not painted once the names are off");
+        assert!(fixture.by_label(name).is_some(), "{name} still names its tile, so a screen reader and the automation find it");
+    }
+    let hidden_height = fixture.by_label("IMG_0001.NEF").map(|tile| tile.rect.height()).unwrap_or_default();
+    println!("tile height: {shown_height} pt with the name, {hidden_height} pt without ({} pt for the name row)", shown_height - hidden_height);
+    assert!(
+        hidden_height > 0.0 && hidden_height < shown_height,
+        "the room of the caption is given up, not left empty: {hidden_height} < {shown_height}"
+    );
+
+    names_shown.set(true);
+    fixture.idle(6);
+    for name in STRIP {
+        assert!(caption_painted(&fixture, name), "{name} comes back when the names are turned on again");
+    }
+    let again = fixture.by_label("IMG_0001.NEF").map(|tile| tile.rect.height()).unwrap_or_default();
+    assert_eq!(again, shown_height, "the tile is the height it was");
+}
+
+#[trial]
+fn a_tile_without_its_caption_still_shows_its_name_as_the_toolkits_tooltip() {
+    let (current, names_shown) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
+    let mut fixture = strip(&STRIP, &current, &names_shown);
+    fixture.idle(6);
+    // The tooltip is the toolkit's own (a component's label shows when no text paints it); this trial keeps that
+    // mapping from the tile's accessible name to the hover text true for the captionless tile.
+    let tile = fixture.by_label("IMG_0002.NEF").expect("the second tile is named, so the toolkit has a label to show");
+    assert!(!caption_painted(&fixture, "IMG_0002.NEF"), "nothing paints the name before the pointer is over the tile");
+    fixture.frame(vec![Event::PointerMoved(tile.center())]).advance(2.0).idle(8);
+    assert!(caption_painted(&fixture, "IMG_0002.NEF"), "the pointer over the tile shows its name as a tooltip");
+    assert!(!caption_painted(&fixture, "IMG_0003.NEF"), "only the tile under the pointer shows one");
+}
+
+#[trial]
+fn a_filmstrip_built_without_the_option_paints_its_captions() {
+    // The library default, with no `show_filenames` call at all: captions are painted and name their tiles.
+    let mut fixture = Fixture::new(|ui| {
+        let items: Vec<RawFilmItem> = STRIP.into_iter().map(RawFilmItem::new).collect();
+        let mut at = 0;
+        let _ = RawFilmstrip::new(&items, Bind::bound(&mut at)).show(ui);
+    });
+    fixture.room(Vec2::new(400.0, 900.0));
+    fixture.idle(6);
+    for name in STRIP {
+        assert!(caption_painted(&fixture, name), "{name} is painted under its picture when the option is never set");
+        assert!(fixture.by_label(name).is_some(), "{name} names its tile");
+    }
+}
+
+#[trial]
+fn the_filmstrip_keeps_long_and_unicode_names_without_captions() {
+    let long = format!("IMG_{}.NEF", "\u{00e4}".repeat(120));
+    let names = [long.as_str(), "\u{5199}\u{771f}_0001.NEF", "\u{1f4f7} Fotos \u{0627}\u{0644}\u{0635}\u{0648}\u{0631}.NEF", "IMG_0004.NEF"];
+    let (current, names_shown) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(true)));
+    let mut fixture = strip(&names, &current, &names_shown);
+    fixture.idle(6);
+    let heights =
+        |fixture: &Fixture| -> Vec<f32> { names.iter().map(|name| fixture.by_label(name).map_or(f32::NAN, |tile| tile.rect.height())).collect() };
+    let shown = heights(&fixture);
+    assert!(shown.iter().all(|height| height.is_finite()), "every name finds its tile with the captions on: {shown:?}");
+
+    names_shown.set(false);
+    fixture.idle(6);
+    let hidden = heights(&fixture);
+    assert!(hidden.iter().all(|height| height.is_finite()), "every name still finds its tile with the captions off: {hidden:?}");
+    assert!(hidden.windows(2).all(|pair| pair[0] == pair[1]), "a long name cannot make a tile taller: {hidden:?}");
+    assert!(
+        hidden.iter().zip(&shown).all(|(hidden, shown)| hidden < shown),
+        "every tile is shorter without its caption: {hidden:?} against {shown:?}"
+    );
+    let tile = fixture.by_label(names[0]).expect("the long name's tile");
+    assert!(tile.rect.width() <= 400.0, "the long name does not widen the strip: {}", tile.rect.width());
+}
+
+#[trial]
+fn the_keyboard_still_picks_a_tile_when_the_names_are_off() {
+    let (current, names_shown) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
+    let mut fixture = strip(&STRIP, &current, &names_shown);
+    fixture.idle(6);
+    let first = fixture.by_label("IMG_0001.NEF").expect("the first tile");
+    fixture.click(&first).idle(4);
+    assert_eq!(current.get(), 0, "a click on the current tile picks nothing else");
+    // The fixture's room may hold the tiles in more than one column: step the way the second tile lies.
+    let second = fixture.by_label("IMG_0002.NEF").expect("the second tile");
+    let step = if second.rect.min.y > first.rect.min.y { Key::ArrowDown } else { Key::ArrowRight };
+    fixture.key(step, Modifiers::NONE).idle(4);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(current.get(), 1, "{step:?} then Enter picks the next tile with no caption shown");
+    let second = fixture.by_label("IMG_0002.NEF").expect("the second tile");
+    fixture.click(&second).idle(4);
+    assert_eq!(current.get(), 1, "a click on a captionless tile keeps it current");
+    let third = fixture.by_label("IMG_0003.NEF").expect("the third tile");
+    fixture.click(&third).idle(4);
+    assert_eq!(current.get(), 2, "a click on a captionless tile picks it");
+}
+
+#[trial]
+fn turning_the_names_off_changes_neither_the_pick_nor_the_settings() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let rerun = Rc::new(Cell::new(false));
+    let mut fixture = fixture(&host, &rerun);
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::OpenRaw)), Source::new()));
+    fixture.idle(10);
+    assert!(caption_painted(&fixture, "IMG_0002.CR3"), "the workspace shows the names by default");
+
+    let second = fixture.by_label("IMG_0002.CR3").expect("the filmstrip's second tile");
+    fixture.click(&second).idle(4);
+    let events = host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events).unwrap_or_default();
+    assert!(events.contains(&RawDevelopEvent::Show(1)), "a pick reports Show(1): {events:?}");
+    let next = RawDevelopSettings { exposure: 0.5, ..Default::default() };
+    host.borrow_mut().get_mut::<Hosted>().expect("open").workspace_mut().show_item(1, next.clone(), next.clone(), None);
+    fixture.idle(4);
+
+    host.borrow_mut().get_mut::<Hosted>().expect("open").workspace_mut().show_filenames(false);
+    fixture.idle(6);
+    assert!(!caption_painted(&fixture, "IMG_0002.CR3") && !caption_painted(&fixture, "IMG_0001.CR3"), "the names are gone from the strip");
+    let events = host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events).unwrap_or_default();
+    assert!(events.is_empty(), "turning the names off reports nothing: {events:?}");
+    let session = host.borrow_mut().get_mut::<Hosted>().map(|hosted| hosted.workspace().session().clone());
+    assert_eq!(session, Some(next), "the settings are the ones that were shown");
+    let second = fixture.by_label("IMG_0002.CR3").expect("the second tile keeps its name");
+    assert_eq!(fixture.tree().selected_of(second.node), Some(true), "the second tile is still the selected one");
+    let first = fixture.by_label("IMG_0001.CR3").expect("the first tile keeps its name");
+    assert_ne!(fixture.tree().selected_of(first.node), Some(true), "the first tile is not selected");
+
+    fixture.click(&first).idle(4);
+    let events = host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events).unwrap_or_default();
+    assert!(events.contains(&RawDevelopEvent::Show(0)), "a captionless tile can still be picked: {events:?}");
+    host.borrow_mut().get_mut::<Hosted>().expect("open").workspace_mut().show_filenames(true);
+    fixture.idle(6);
+    assert!(caption_painted(&fixture, "IMG_0001.CR3"), "the names come back");
 }

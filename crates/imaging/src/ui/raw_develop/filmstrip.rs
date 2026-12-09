@@ -9,7 +9,7 @@ use craft_ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMo
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::runtime::env::Env;
-use craft_ui::tile_grid::{Tile, TileGrid, TileMark};
+use craft_ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileMark};
 use egui::{Rect, Response, Ui, load::SizedTexture, pos2};
 
 use super::words::RawDevelopWords;
@@ -58,22 +58,35 @@ impl ItemSource<usize> for Order<'_> {}
 
 /// A one-column grid of tiles at the start edge, shown for more than one raw: the edited dot and the current frame.
 /// A click on a tile writes its index to `current`.
+///
+/// The raw's name is the caption under each picture. [`show_filenames`](Self::show_filenames) turns the caption off and
+/// leaves the picture the whole tile; the name stays the tile's accessible name, which the toolkit already shows as the
+/// tile's tooltip when no caption paints it.
 #[must_use = "show the filmstrip with `show`"]
 #[derive(Pattern)]
 pub struct RawFilmstrip<'a> {
     items: &'a [RawFilmItem],
     current: Bind<'a, usize>,
+    show_filenames: bool,
 }
 
 impl<'a> RawFilmstrip<'a> {
     /// The filmstrip over `items` with `current` picked.
     pub fn new(items: &'a [RawFilmItem], current: Bind<'a, usize>) -> Self {
-        Self { items, current }
+        Self { items, current, show_filenames: true }
+    }
+
+    /// Whether each tile shows the raw's name under its picture (default `true`). Off, the caption and the room for
+    /// it are gone; the tile keeps the name as its accessible name (the toolkit's own tooltip shows it when no caption does). Nothing else changes:
+    /// the current tile, the order and the edited marks are the same.
+    pub fn show_filenames(mut self, show: bool) -> Self {
+        self.show_filenames = show;
+        self
     }
 
     /// Draws the tiles.
     pub fn show(self, ui: &mut Ui) -> Response {
-        let Self { items, mut current } = self;
+        let Self { items, mut current, show_filenames } = self;
         let words = Env::of(ui).words::<RawDevelopWords>();
         let shown = Stack::new().label(words.filmstrip.clone()).show(ui, |ui, cx| {
             let mut bind = current.reborrow();
@@ -83,6 +96,7 @@ impl<'a> RawFilmstrip<'a> {
             let grid = TileGrid::<usize>::new(words.filmstrip.clone())
                 .thumb_size(ThumbSize::Large)
                 .card_columns(1)
+                .caption(if show_filenames { CaptionPlace::Below } else { CaptionPlace::None })
                 .sizing(Sizing::Content)
                 .select(SelectMode::Single)
                 .activate(ActivateOn::Click)
