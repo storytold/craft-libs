@@ -314,6 +314,10 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
             if info.compression != t::compression::NONE && info.compression != t::compression::NIKON {
                 return HeaderPlan::Whole("a NEF neither uncompressed nor Nikon-compressed");
             }
+            // (the probe reads a shorter image, whose planes start at other strips than the full image's)
+            if info.planar == 2 && info.samples_per_pixel > 1 {
+                return HeaderPlan::Whole("a NEF in separate sample planes");
+            }
             let chunks = info.chunks(len);
             if chunks.len() > 1 {
                 // (the Nikon decoder reads its strips as one bit stream from the first strip's start, whatever

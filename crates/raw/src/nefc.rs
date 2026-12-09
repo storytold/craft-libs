@@ -838,6 +838,11 @@ mod tests {
 
     /// A big-endian NEF whose raw image is `strips` of `rps` rows each, `w` × `h` 16-bit CFA samples, labelled `compression`.
     fn nef_in_strips(w: usize, h: usize, rps: usize, compression: u16, strips: Vec<Vec<u8>>) -> Vec<u8> {
+        nef_in_strips_with(w, h, rps, compression, strips, &[])
+    }
+
+    /// [`nef_in_strips`] with `extra` tags on the raw image.
+    fn nef_in_strips_with(w: usize, h: usize, rps: usize, compression: u16, strips: Vec<Vec<u8>>, extra: &[(u16, craft_tiff::Value)]) -> Vec<u8> {
         use craft_tiff::tags::{self as t, photometric};
         use craft_tiff::{IfdBuilder, ImageData, TiffWriter, Value};
         let mut raw = IfdBuilder::new();
@@ -849,6 +854,9 @@ mod tests {
         raw.set(t::PHOTOMETRIC, Value::Short(vec![photometric::CFA]));
         raw.set(t::CFA_REPEAT_PATTERN_DIM, Value::Short(vec![2, 2]));
         raw.set(t::CFA_PATTERN_EP, Value::Byte(vec![0, 1, 1, 2]));
+        for (tag, value) in extra {
+            raw.set(*tag, value.clone());
+        }
         raw.set_image(ImageData::Strips { rows_per_strip: rps as u32, strips });
         let mut ifd0 = IfdBuilder::new();
         ifd0.set(t::MAKE, Value::Ascii("NIKON CORPORATION".into()));
@@ -875,6 +883,26 @@ mod tests {
     fn a_nef_coded_otherwise_is_read_whole() {
         use crate::sparse::{HeaderPlan, tests::run};
         let file = nef_in_strips(1600, 192, 192, 7, vec![vec![0; 600_000]]);
+        let (plan, _, _) = run(&file, 4096, 0);
+        assert!(matches!(plan, HeaderPlan::Whole(_)), "{plan:?}");
+    }
+
+    /// In separate sample planes the probe's shorter image takes its planes from other strips than the full
+    /// image does, so such a NEF is read whole.
+    #[test]
+    fn a_nef_in_separate_sample_planes_is_read_whole() {
+        use crate::sparse::{HeaderPlan, tests::run};
+        use craft_tiff::{Value, tags as t};
+        let (w, h, rps) = (1602usize, 1024usize, 128usize);
+        let strips = vec![vec![0u8; rps * w * 2]; 3 * h / rps];
+        let extra = [
+            (t::SAMPLES_PER_PIXEL, Value::Short(vec![3])),
+            (t::PLANAR_CONFIGURATION, Value::Short(vec![2])),
+            (t::BITS_PER_SAMPLE, Value::Short(vec![16, 16, 16])),
+        ];
+        let file = nef_in_strips_with(w, h, rps, t::compression::NONE, strips, &extra);
+        let info = crate::nef::raw_ifd(&craft_tiff::Tiff::parse(&file).unwrap()).unwrap().image().unwrap();
+        assert_eq!((info.planar, info.samples_per_pixel), (2, 3));
         let (plan, _, _) = run(&file, 4096, 0);
         assert!(matches!(plan, HeaderPlan::Whole(_)), "{plan:?}");
     }
