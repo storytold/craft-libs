@@ -68,6 +68,9 @@ pub(crate) fn settle(client: &mut SuiteClient, woken: Option<&Receiver<()>>) {
         if !client.is_pending() {
             return;
         }
+        if synced {
+            continue;
+        }
         match woken {
             // The worker wakes once per snapshot, so each round waits for the next one. The limit
             // only keeps a worker that never publishes from hanging the test run.

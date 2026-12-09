@@ -31,6 +31,21 @@ fn choice(theme: &str, mode: ModeChoice) -> SuiteChoice {
 }
 
 #[trial]
+fn inline_picks_settle_without_a_worker_wake() {
+    let mut client = SuiteClient::memory();
+    client.sync();
+    client.change(theme("craft.graphite"));
+    client.change(SelectionChange::mode(ModeChoice::Dark));
+    let (woken, wake) = waker();
+    drop(wake);
+
+    settle(&mut client, Some(&woken));
+
+    assert_eq!(client.accepted().suite, choice("craft.graphite", ModeChoice::Dark));
+    assert!(!client.is_pending());
+}
+
+#[trial]
 fn quick_picks_never_conflict_with_each_other() {
     // Theme, then mode: both land.
     let mut client = SuiteClient::memory();
