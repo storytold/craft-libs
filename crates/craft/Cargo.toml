@@ -251,6 +251,7 @@ craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
+craft-deskew = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -448,6 +449,8 @@ dds-parallel = ["dds", "craft-dds/parallel"]
 deckcraft-format = ["dep:craft-deckcraft-format"]
 
 designcraft-format = ["dep:craft-designcraft-format"]
+
+deskew = ["dep:craft-deskew"]
 
 develop = ["dep:craft-develop"]
 
