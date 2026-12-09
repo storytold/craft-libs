@@ -160,7 +160,9 @@ pub(crate) fn copy_text(ctx: &Context, text: String) {
     });
 }
 
-/// Asks the platform for the clipboard text, which arrives as a paste event.
-pub(crate) fn request_paste(ctx: &Context) {
-    ctx.send_viewport_cmd_to(super::root::target(ctx, ctx.viewport_id()), egui::ViewportCommand::RequestPaste);
+/// Asks the platform for the clipboard text, which arrives as a paste event, and returns the viewport asked.
+pub(crate) fn request_paste(ctx: &Context) -> egui::ViewportId {
+    let target = super::root::target(ctx, super::pass::current_viewport(ctx));
+    ctx.send_viewport_cmd_to(target, egui::ViewportCommand::RequestPaste);
+    target
 }

@@ -688,6 +688,11 @@ impl Board {
         self.registry.get(&command.id).is_none() && self.app.as_ref().is_some_and(|app| app.get(command).is_some())
     }
 
+    /// Whether `command` reads the clipboard when pasted (`EditCommand::Paste` or marked in [`AppCatalog`]).
+    fn reads_clipboard(&self, command: &CommandRef) -> bool {
+        self.registry.edit_of(&command.id) == Some(EditCommand::Paste) || self.app.as_ref().is_some_and(|app| app.reads_clipboard(&command.id))
+    }
+
     /// The scope name of `command`; commands no definition names belong to the application.
     fn scope_of(&self, command: &CommandRef) -> &str {
         self.def(command).map_or(CommandScope::APP.name(), |def| def.scope.as_str())
@@ -1275,7 +1280,7 @@ fn decline(ctx: &Context, hit: Hit, app: bool, resolved: &ResolvedCommand, time:
     if resolved.enabled || !app || resolved.instance.is_some() || resolved.refused {
         return;
     }
-    let pasted = pasted.filter(|_| with(ctx, |board| board.registry.edit_of(&hit.command.id) == Some(EditCommand::Paste))).cloned();
+    let pasted = pasted.filter(|_| with(ctx, |board| board.reads_clipboard(&hit.command))).cloned();
     let declined = Fired {
         command: hit.command,
         target: None,
@@ -1885,19 +1890,19 @@ fn queue(ctx: &Context, fired: Fired) {
     {
         return;
     }
-    // An app that reads the clipboard through the board (`CommandInput::paste_reads_clipboard`) gets a Paste fired at
-    // it from a menu, a button or the palette with the clipboard's content: the platform is asked in this pass, and
-    // the paste it delivers fires the command (`deliver_requested_paste`).
+    // An app that reads the clipboard through the board (`CommandInput::paste_reads_clipboard`) gets a Paste (or
+    // app-catalog clipboard command) fired at it from a menu, a button or the palette with the clipboard's content:
+    // the platform is asked in this pass, and the paste it delivers fires the command (`deliver_requested_paste`).
     let reads_clipboard = fired.phase != FirePhase::Release
         && fired.target.is_none()
         && fired.pasted.is_none()
         && fired.source != FireSource::Key
-        && with(ctx, |board| board.paste_reads_clipboard && board.registry.edit_of(&fired.command.id) == Some(EditCommand::Paste));
+        && with(ctx, |board| board.paste_reads_clipboard && board.reads_clipboard(&fired.command));
     if reads_clipboard {
+        let viewport = crate::runtime::egui::clipboard::request_paste(ctx);
         with(ctx, |board| {
-            board.pending_pastes.insert(pass::current_viewport(ctx), fired);
+            board.pending_pastes.insert(viewport, fired);
         });
-        crate::runtime::egui::clipboard::request_paste(ctx);
         return;
     }
     // An app catalog's command goes to the app (`FrameOutput.fired`), with the instance it was routed to as its target.
@@ -1961,22 +1966,30 @@ pub(crate) fn fire_from(ctx: &Context, command: &CommandRef, source: FireSource)
     fire_in(ctx, command, source, None)
 }
 
+pub(crate) fn request_paste(ctx: &Context, command: &CommandRef, source: FireSource) -> bool {
+    request_paste_with(ctx, command, source, None)
+}
+
 pub(crate) fn request_paste_at(ctx: &Context, at: egui::Pos2) {
-    let command = CommandRef::from(EditCommands::Paste);
-    let (app, instance) = with(ctx, |board| board.target_of(ctx, &command, &board.here));
+    let _ = request_paste_with(ctx, &CommandRef::from(EditCommands::Paste), FireSource::Pointer, Some(at));
+}
+
+fn request_paste_with(ctx: &Context, command: &CommandRef, source: FireSource, paste_at: Option<egui::Pos2>) -> bool {
+    let (app, instance) = with(ctx, |board| board.target_of(ctx, command, &board.here));
     if !app && instance.is_none() {
-        return;
+        return false;
     }
-    let resolved = resolve_once(ctx, &command, instance, Reach::Focus, None);
+    let resolved = resolve_once(ctx, command, instance, Reach::Focus, None);
     if !resolved.enabled {
-        return;
+        return false;
     }
     let target = if app { resolved.instance } else { instance };
-    let fired = Fired { target, paste_at: Some(at), ..Fired::new(command, FireSource::Pointer, FirePhase::Press, pass::now(ctx)) };
+    let fired = Fired { target, paste_at, ..Fired::new(command.clone(), source, FirePhase::Press, pass::now(ctx)) };
+    let viewport = crate::runtime::egui::clipboard::request_paste(ctx);
     with(ctx, |board| {
-        board.pending_pastes.insert(pass::current_viewport(ctx), fired);
+        board.pending_pastes.insert(viewport, fired);
     });
-    crate::runtime::egui::clipboard::request_paste(ctx);
+    true
 }
 
 pub(crate) fn has_pending_paste(ctx: &Context, viewport: ViewportId) -> bool {
@@ -2413,7 +2426,7 @@ pub(crate) fn begin(ctx: &Context) {
                 board.held.retain(|held| held.key != key);
                 board.held.push(Held { key, command: hit.command.clone(), target });
             }
-            board.registry.edit_of(&hit.command.id) == Some(EditCommand::Paste)
+            board.reads_clipboard(&hit.command)
         });
         let mut fired = key_fired(hit, target, time, place);
         fired.pasted = shortcuts.pasted.clone().filter(|_| pasted);
@@ -2629,6 +2642,7 @@ pub(crate) fn end(ctx: &Context) {
         board.chains.retain(|viewport, _| live.contains(viewport));
         board.before.retain(|viewport, _| live.contains(viewport));
         board.views.retain(|viewport, _| live.contains(viewport));
+        board.pending_pastes.retain(|viewport, _| live.contains(viewport));
         board.here.focused.retain(|(viewport, _)| live.contains(viewport));
         board.shown.retain(|viewport, table| {
             table.drop_where(|entry| match &entry.reader {
