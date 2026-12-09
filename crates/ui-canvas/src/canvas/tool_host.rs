@@ -726,8 +726,9 @@ impl<'m> ToolHost<'m> {
             run.cancel(CancelReason::Dismissed);
             run.state.spent |= pass.press.phase.is_press();
         } else {
-            // A canvas without a view hands its wheel share to the tool, before the pointer events of the pass. The
-            // canvas took the share, so nothing else reads it: a tool that answers false leaves it unused.
+            // A canvas without a view hands its wheel share to the tool, and one with a view the modified share the tool
+            // claims (`ToolClaims::modified_wheel`), before the pointer events of the pass. The canvas took the share,
+            // so nothing else reads it: a tool that answers false leaves it unused.
             if let Some(wheel) = pass.wheel {
                 let pointer = wheel.at.unwrap_or_else(|| rect.center());
                 run.call(None, |tool, cx| {
@@ -960,6 +961,12 @@ impl<'m> ToolHost<'m> {
     /// Whether the active tool gesture owns the view's wheel navigation.
     pub(crate) fn freezes_wheel(ctx: &Context, canvas: Id) -> bool {
         with_session(ctx, state_id(canvas), |state: &mut HostState| state.gesture.is_some() && state.claims.freeze_wheel)
+    }
+
+    /// Whether the tool claims the wheel turned with Shift, Ctrl or Cmd held on a canvas with a view
+    /// ([`ToolClaims::modified_wheel`]).
+    pub(crate) fn takes_modified_wheel(ctx: &Context, canvas: Id) -> bool {
+        with_session(ctx, state_id(canvas), |state: &mut HostState| state.claims.modified_wheel)
     }
 
     /// Whether a control the body of the canvas `canvas` shows (a canvas control, a box, a handle set) has a gesture

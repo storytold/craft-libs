@@ -799,6 +799,10 @@ pub struct ToolClaims {
     pub nudges: bool,
     /// An active gesture owns the view and suppresses canvas wheel navigation.
     pub(crate) freeze_wheel: bool,
+    /// On a canvas with a view, the wheel turned with Shift, Ctrl or Cmd held reaches [`CanvasTool::wheel`] instead
+    /// of moving the view (a brush's size and hardness); an unmodified wheel still moves the view. Unclaimed, the
+    /// view takes every share.
+    pub modified_wheel: bool,
     /// The tool takes a lone Alt tap, delivered as [`ToolKey::AltTap`].
     pub alt_tap: bool,
     /// Single chords the tool takes while the rest of the keyboard stays the app's, delivered as [`ToolKey::Kept`].
@@ -807,7 +811,15 @@ pub struct ToolClaims {
 
 impl ToolClaims {
     /// No keys: every key stays the app's.
-    pub const NONE: ToolClaims = ToolClaims { keyboard: false, deletes: false, nudges: false, alt_tap: false, freeze_wheel: false, keys: &[] };
+    pub const NONE: ToolClaims =
+        ToolClaims { keyboard: false, deletes: false, nudges: false, alt_tap: false, freeze_wheel: false, modified_wheel: false, keys: &[] };
+
+    /// The same claims with the modified wheel on a canvas with a view.
+    #[must_use]
+    pub const fn modified_wheel(mut self) -> Self {
+        self.modified_wheel = true;
+        self
+    }
 
     /// The same claims with the single chords `keys`.
     #[must_use]
@@ -921,7 +933,8 @@ pub trait CanvasTool {
 
     /// A raw wheel share over a canvas without a view, at `pointer` in the canvas's space; true when the tool used it.
     /// Use `cx.invert_wheel_zoom` to invert a zoom gesture, keeping panning direction intact. A canvas with a view
-    /// moves its view with the wheel and never calls this. Default: `false`.
+    /// moves its view with the wheel and calls this only for a share turned with Shift, Ctrl or Cmd held while the
+    /// tool claims it ([`ToolClaims::modified_wheel`]). Default: `false`.
     fn wheel(&mut self, wheel: &craft_behavior::Wheel, pointer: Pos2, cx: &mut ToolContext<'_>) -> bool {
         let _ = (wheel, pointer, cx);
         false

@@ -544,8 +544,8 @@ impl<'a> Canvas<'a> {
 
     /// The view of this pass from the app's `given` view: this pass's rect, the first fit, the wheel with its ease and
     /// the touchpad glide, a middle-button pan or autoscroll, the view commands, the Overscroll clamp, and the zoom
-    /// ease.
-    fn settle(&self, cx: &mut Cx<'_, Self>, given: CanvasView) -> Settled {
+    /// ease. `wheel` is the pass's wheel share the view reads, unless the tool took it (`update`).
+    fn settle(&self, cx: &mut Cx<'_, Self>, given: CanvasView, wheel: Option<Wheel>) -> Settled {
         let ctx = cx.core.ctx.clone();
         let id = cx.core.id;
         let mut motion = ViewMotion::take(&ctx, id);
@@ -575,7 +575,6 @@ impl<'a> Canvas<'a> {
         let mut line_pan = Vec2::ZERO;
         // The screen point a wheel or pinch zoom of this pass kept still, before the clamp below can move the centre.
         let mut zoom_anchor = None;
-        let wheel = cx.take_wheel();
         let wheeled = wheel.is_some();
         // A captured overview owns the transform until its gesture ends. Consume the share and
         // cancel any motion still owed so it cannot change the fitted view after the gesture.
@@ -1376,7 +1375,15 @@ impl Component for Canvas<'_> {
         self.settled = if self.view.is_some() {
             // A view never shown has no rect: the canvas fits it in the first pass it has area and a document.
             let given = self.given.unwrap_or_else(|| CanvasView::new(Rect::NOTHING, Point::ZERO, 1.0));
-            let settled = self.settle(cx, given);
+            // A wheel turned with Shift, Ctrl or Cmd held is the tool's while it claims it (a brush's size and
+            // hardness); every other share moves the view.
+            let wheel = cx.take_wheel();
+            let tool_takes = wheel.as_ref().is_some_and(|wheel| {
+                !wheel.claimed && (wheel.mods.shift || wheel.mods.ctrl || wheel.mods.cmd) && ToolHost::takes_modified_wheel(&cx.core.ctx, cx.core.id)
+            });
+            let (tool_wheel, view_wheel) = if tool_takes { (wheel, None) } else { (None, wheel) };
+            self.tool_wheel = tool_wheel;
+            let settled = self.settle(cx, given, view_wheel);
             if Some(settled.target) != self.given
                 && let Some(view) = self.view.as_mut()
             {

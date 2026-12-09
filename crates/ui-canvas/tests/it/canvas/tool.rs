@@ -3244,6 +3244,86 @@ fn a_canvas_without_a_view_gives_its_tool_the_wheel_and_the_middle_button() {
     assert!(tool.wheels.is_empty() && tool.presses.is_empty(), "the tool got neither: {:?} {:?}", tool.wheels, tool.presses);
 }
 
+/// A tool that claims the modified wheel, as a brush resizes with Shift or Ctrl + wheel, and counts the shares it gets.
+#[derive(Default)]
+struct Sizer {
+    wheels: usize,
+}
+
+impl CanvasTool for Sizer {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn claims(&self) -> ToolClaims {
+        ToolClaims::NONE.modified_wheel()
+    }
+
+    fn wheel(&mut self, _: &craft_behavior::Wheel, _: Pos2, _: &mut ToolContext<'_>) -> bool {
+        self.wheels += 1;
+        true
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Freehand("the sizer only reads the wheel")
+    }
+}
+
+/// On a canvas with a view whose wheel zooms, a wheel turned with Shift or Ctrl/Cmd held goes to a tool that claims
+/// the modified wheel and leaves the view where it was; an unmodified wheel still zooms the view and never reaches
+/// the tool.
+#[trial]
+fn a_canvas_with_a_view_gives_a_claimed_modified_wheel_to_its_tool() {
+    let mut options = NavigationOptions::default();
+    options.wheel = craft_ui::canvas::WheelScheme::Zoom;
+    let tool = Rc::new(RefCell::new(Sizer::default()));
+    let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::new(600.0, 450.0), 1.0)));
+    let (shown_tool, shown) = (Rc::clone(&tool), Rc::clone(&view));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let canvas = Canvas::new("Surface").navigation(options).document(DOCUMENT).view(given).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut());
+            }
+        });
+        shown.set(canvas.output.view.unwrap_or(given));
+    });
+    fixture.settle();
+    let at = view.get().rect.center();
+    let turn = |fixture: &mut Fixture, modifiers: Modifiers| {
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        fixture.settle();
+    };
+    let before = view.get();
+    for modifiers in [Modifiers::SHIFT, Modifiers::COMMAND] {
+        let given = tool.borrow().wheels;
+        turn(&mut fixture, modifiers);
+        assert!(tool.borrow().wheels > given, "a wheel with {modifiers:?} held reaches the tool that claims it");
+        let after = view.get();
+        assert!(after.zoom == before.zoom && after.center == before.center, "and leaves the view: {before:?} -> {after:?}");
+    }
+    let given = tool.borrow().wheels;
+    turn(&mut fixture, Modifiers::NONE);
+    assert_eq!(tool.borrow().wheels, given, "an unmodified wheel is not the tool's");
+    assert!(view.get().zoom != before.zoom, "an unmodified wheel still zooms the view");
+}
+
 /// The real Zoom tool behind a host: keep its returned view and every discrete step receipt across frames.
 struct ZoomReceiptRig {
     fixture: Fixture,
