@@ -14,7 +14,10 @@
 //! # Format, version 1
 //!
 //! All numbers are little-endian. A *bucket* is three `f32` per channel, channel after channel:
-//! min, max and mean square of the frames it covers. A bucket with no finite sample is all zeros.
+//! min, max and mean square of the frames it covers. Non-finite samples (NaN, ±∞) are left out of
+//! min and max and count as 0 in the mean square. A bucket with no finite sample stores min and max
+//! 0; a coarser bucket takes its min and max only from the finer buckets that had a finite sample,
+//! so such a bucket never adds a 0 to them.
 //!
 //! | Offset | Size | Field |
 //! |---|---|---|
@@ -227,7 +230,8 @@ impl Fnv {
 /// What one bucket sums up for one channel.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PeakBucket {
-    /// Lowest finite sample, or 0 when the bucket has none.
+    /// Lowest finite sample, or 0 when the bucket has none (a coarser level does not take that 0
+    /// for a sample).
     pub min: f32,
     /// Highest finite sample, or 0 when the bucket has none.
     pub max: f32,
@@ -265,8 +269,9 @@ pub struct PeakOptions {
 }
 
 impl Default for PeakOptions {
-    /// 256 frames per level-0 bucket and 8 buckets per bucket of the next level: about 1/85 of the
-    /// size of the decoded `f32` samples in all.
+    /// 256 frames per level-0 bucket and 8 buckets per bucket of the next level. With the coarser
+    /// levels that is 12 × 8/7 ÷ 256 ≈ 0.054 bytes per channel per frame (0.107 for stereo), about
+    /// 1/75 of the decoded `f32` samples.
     fn default() -> Self {
         PeakOptions { frames_per_bucket: 256, fanout: 8 }
     }
@@ -402,6 +407,8 @@ pub struct PeakBuilder {
     channels: u16,
     options: PeakOptions,
     level0: Vec<PeakBucket>,
+    /// Per level-0 bucket: whether it saw a finite sample. Kept only while building.
+    finite: Vec<bool>,
     acc: Vec<Acc>,
     filled: u64,
     frames: u64,
@@ -411,7 +418,15 @@ impl PeakBuilder {
     /// A builder for a source of `channels` channels.
     pub fn new(channels: u16, options: PeakOptions) -> Result<PeakBuilder> {
         Layout::derive(channels, 0, options, CHUNK_BUCKETS)?;
-        Ok(PeakBuilder { channels, options, level0: Vec::new(), acc: vec![Acc::EMPTY; usize::from(channels)], filled: 0, frames: 0 })
+        Ok(PeakBuilder {
+            channels,
+            options,
+            level0: Vec::new(),
+            finite: Vec::new(),
+            acc: vec![Acc::EMPTY; usize::from(channels)],
+            filled: 0,
+            frames: 0,
+        })
     }
 
     /// Frames pushed so far.
@@ -465,6 +480,7 @@ impl PeakBuilder {
         }
         let filled = self.filled;
         self.level0.extend(self.acc.iter().map(|a| a.bucket(filled)));
+        self.finite.extend(self.acc.iter().map(|a| a.min <= a.max));
         self.acc.fill(Acc::EMPTY);
         self.filled = 0;
         Ok(())
@@ -477,25 +493,31 @@ impl PeakBuilder {
         }
         let layout = Layout::derive(self.channels, self.frames, self.options, CHUNK_BUCKETS)?;
         let ch = usize::from(self.channels);
+        let fanout = usize::from(self.options.fanout);
+        // Whether each bucket of the level below saw a finite sample: only those give extremes.
+        let mut finite = std::mem::take(&mut self.finite);
         let mut levels = vec![self.level0];
         for pair in layout.levels.windows(2) {
             let (Some(child), Some(parent), Some(below)) = (pair.first(), pair.get(1), levels.last()) else { break };
-            let fanout = usize::from(self.options.fanout);
             let mut up = Vec::with_capacity(parent.buckets as usize * ch);
-            for (j, group) in below.chunks(fanout * ch).enumerate() {
+            let mut up_finite = Vec::with_capacity(parent.buckets as usize * ch);
+            for (j, (group, seen)) in below.chunks(fanout * ch).zip(finite.chunks(fanout * ch)).enumerate() {
                 for c in 0..ch {
-                    let (mut min, mut max, mut squares) = (f32::INFINITY, f32::NEG_INFINITY, 0.0f64);
-                    for (k, b) in group.iter().skip(c).step_by(ch).enumerate() {
-                        min = min.min(b.min);
-                        max = max.max(b.max);
+                    let mut acc = Acc::EMPTY;
+                    for (k, (b, &any)) in group.iter().zip(seen).skip(c).step_by(ch).enumerate() {
+                        if any {
+                            acc.min = acc.min.min(b.min);
+                            acc.max = acc.max.max(b.max);
+                        }
                         let frames = layout.frames_in(child.frames_per_bucket, (j * fanout + k) as u64);
-                        squares += f64::from(b.mean_square) * frames as f64;
+                        acc.squares += f64::from(b.mean_square) * frames as f64;
                     }
-                    let frames = layout.frames_in(parent.frames_per_bucket, j as u64);
-                    up.push(PeakBucket { min, max, mean_square: mean_square(squares, frames) });
+                    up_finite.push(acc.min <= acc.max);
+                    up.push(acc.bucket(layout.frames_in(parent.frames_per_bucket, j as u64)));
                 }
             }
             levels.push(up);
+            finite = up_finite;
         }
         Ok(PeakLevels { layout, levels })
     }

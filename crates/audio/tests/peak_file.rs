@@ -1,7 +1,9 @@
 //! Peak files: what is written reads back, and a stale, damaged or hostile file is refused
 //! without a panic or an allocation its claims ask for.
 
+use std::cell::RefCell;
 use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use craft_audio::peak_file::{PeakBuilder, PeakFile, PeakFileError, PeakLevels, PeakOptions, SourceIdentity, fingerprint};
@@ -260,15 +262,24 @@ fn foreign_files_and_other_versions_are_told_apart() {
     assert!(matches!(PeakFile::open(Cursor::new(&flagged), &source), Err(PeakFileError::Corrupt(_))));
 }
 
-/// A reader that counts the bytes asked of it, to show a claim is never read on trust.
+/// A reader that counts the bytes asked of it, to show a claim is never read on trust, and logs
+/// where each read starts and how much it asks for.
 struct Counted<'a> {
     inner: Cursor<&'a [u8]>,
     asked: u64,
+    log: Rc<RefCell<Vec<(u64, usize)>>>,
+}
+
+impl<'a> Counted<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Counted { inner: Cursor::new(bytes), asked: 0, log: Rc::default() }
+    }
 }
 
 impl Read for Counted<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.asked += buf.len() as u64;
+        self.log.borrow_mut().push((self.inner.position(), buf.len()));
         self.inner.read(buf)
     }
 }
@@ -300,7 +311,7 @@ fn huge_length_claims_are_refused_before_anything_is_read() {
             channels,
             frames,
         );
-        let mut r = Counted { inner: Cursor::new(&hostile), asked: 0 };
+        let mut r = Counted::new(&hostile);
         assert!(PeakFile::open(&mut r, &expected).and_then(|mut f| f.read_all()).is_err(), "claim at {at}: {value:?}");
         assert!(r.asked <= hostile.len() as u64 + 96, "claim at {at} asked for {} bytes", r.asked);
     }
@@ -323,6 +334,130 @@ fn builder_limits_are_errors() {
     assert!(b.push_interleaved(&[0.0; 3]).is_err());
     assert!(b.push_planar(&[&[0.0; 3], &[0.0; 2]]).is_err());
     assert!(b.push_planar(&[&[0.0; 3]]).is_err());
+}
+
+/// What bucket `j` of `level` should hold for `channel`, from the samples themselves: min and max
+/// of the finite samples it covers (0 when there are none), mean square over all its frames with
+/// non-finite samples as 0.
+fn oracle(chans: &[Vec<f32>], fpb: usize, fanout: usize, level: u32, j: usize, channel: usize) -> (f32, f32, f64) {
+    let per = fpb * fanout.pow(level);
+    let run = &chans[channel][j * per..((j + 1) * per).min(chans[channel].len())];
+    let finite: Vec<f32> = run.iter().copied().filter(|s| s.is_finite()).collect();
+    let min = finite.iter().copied().fold(f32::INFINITY, f32::min);
+    let max = finite.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let ms = finite.iter().map(|&s| f64::from(s) * f64::from(s)).sum::<f64>() / run.len() as f64;
+    if finite.is_empty() { (0.0, 0.0, ms) } else { (min, max, ms) }
+}
+
+/// Every bucket of every level against [`oracle`].
+fn check_against_samples(chans: &[Vec<f32>], fpb: usize, fanout: usize) {
+    let levels = build(chans, PeakOptions::default().with_frames_per_bucket(fpb as u32).with_fanout(fanout as u16));
+    let ch = chans.len();
+    for (k, info) in levels.levels().iter().enumerate() {
+        let buckets = levels.level(k).unwrap();
+        assert_eq!(buckets.len() as u64, info.buckets * ch as u64);
+        for j in 0..info.buckets as usize {
+            for c in 0..ch {
+                let b = buckets[j * ch + c];
+                let (min, max, ms) = oracle(chans, fpb, fanout, k as u32, j, c);
+                assert_eq!((b.min, b.max), (min, max), "level {k} bucket {j} channel {c}");
+                assert!((f64::from(b.mean_square) - ms).abs() <= ms * 1e-5 + 1e-12, "level {k} bucket {j} channel {c}: {} vs {ms}", b.mean_square);
+            }
+        }
+    }
+}
+
+#[test]
+fn buckets_with_no_finite_sample_give_no_extremes_to_coarser_levels() {
+    let mut up = vec![f32::NAN; 16];
+    up.extend([0.5; 16]);
+    let levels = build(&[up], PeakOptions::default().with_frames_per_bucket(16).with_fanout(2));
+    let b = levels.level(1).unwrap()[0];
+    assert_eq!((b.min, b.max), (0.5, 0.5));
+    let mut down = vec![f32::INFINITY; 16];
+    down.extend([-0.5; 16]);
+    let levels = build(&[down], PeakOptions::default().with_frames_per_bucket(16).with_fanout(2));
+    let b = levels.level(1).unwrap()[0];
+    assert_eq!((b.min, b.max), (-0.5, -0.5));
+    // Real silence still counts.
+    let mut silence = vec![0.0; 16];
+    silence.extend([0.5; 16]);
+    let levels = build(&[silence], PeakOptions::default().with_frames_per_bucket(16).with_fanout(2));
+    let b = levels.level(1).unwrap()[0];
+    assert_eq!((b.min, b.max), (0.0, 0.5));
+}
+
+#[test]
+fn one_finite_sample_among_non_finite_ones_sets_the_bucket() {
+    let mut x = vec![f32::NAN; 15];
+    x.push(0.8);
+    let levels = build(&[x], PeakOptions::default().with_frames_per_bucket(16));
+    let b = levels.level(0).unwrap()[0];
+    assert_eq!((b.min, b.max), (0.8, 0.8));
+    assert!((b.mean_square - 0.04).abs() < 1e-7 && (b.rms() - 0.2).abs() < 1e-6, "{b:?}");
+}
+
+#[test]
+fn coarser_mean_squares_weigh_each_bucket_by_its_frames() {
+    let mut x = vec![0.0; 16];
+    x.push(1.0);
+    let levels = build(&[x], PeakOptions::default().with_frames_per_bucket(16).with_fanout(2));
+    let b = levels.level(1).unwrap()[0];
+    assert!((f64::from(b.mean_square) - 1.0 / 17.0).abs() < 1e-7, "{b:?}");
+}
+
+#[test]
+fn every_level_agrees_with_the_samples_it_covers() {
+    check_against_samples(&signal(30_001, 2), 16, 4);
+    check_against_samples(&signal(17, 1), 16, 2);
+    // Finite and non-finite runs, a whole bucket of each, across several levels.
+    let mixed: Vec<f32> = (0..4_000)
+        .map(|i| match (i / 16) % 7 {
+            0 | 3 => f32::NAN,
+            5 => {
+                if i % 2 == 0 {
+                    f32::INFINITY
+                } else {
+                    f32::NEG_INFINITY
+                }
+            }
+            1 => -0.25 - (i % 5) as f32 * 0.1,
+            _ => ((i as f32) * 0.07).sin() * 0.6 + 0.3,
+        })
+        .collect();
+    let negative: Vec<f32> = (0..4_000).map(|i| if (i / 16) % 3 == 0 { f32::NAN } else { -0.2 - (i % 9) as f32 * 0.05 }).collect();
+    check_against_samples(&[mixed, negative], 16, 2);
+    check_against_samples(&[vec![f32::NAN; 1_000]], 16, 3);
+}
+
+#[test]
+fn reads_touch_only_what_they_need() {
+    let (levels, source, bytes) = small();
+    let chunk = u32::from_le_bytes(bytes[64..68].try_into().unwrap()) as u64;
+    let chunks: u64 = levels.levels().iter().map(|l| l.buckets.div_ceil(chunk)).sum();
+    let data = 96 + chunks * 8;
+    let chunk_bytes = chunk * 24;
+    assert!(levels.levels()[0].buckets > 2 * chunk);
+
+    let r = Counted::new(&bytes);
+    let log = Rc::clone(&r.log);
+    let mut f = PeakFile::open(r, &source).unwrap();
+    let opened: Vec<_> = log.borrow_mut().drain(..).collect();
+    assert!(opened.iter().all(|&(at, n)| at + n as u64 <= data), "open read past the chunk table: {opened:?}");
+    assert_eq!(opened.iter().map(|&(_, n)| n as u64).sum::<u64>(), data);
+
+    let touched = |f: &mut PeakFile<Counted<'_>>, first: u64, count: u64| {
+        f.read(0, first, count).unwrap();
+        log.borrow_mut().drain(..).collect::<Vec<_>>()
+    };
+    assert_eq!(touched(&mut f, chunk + 5, 1), [(data + chunk_bytes, chunk_bytes as usize)]);
+    assert_eq!(touched(&mut f, chunk - 1, 2), [(data, chunk_bytes as usize), (data + chunk_bytes, chunk_bytes as usize)]);
+
+    let mut damaged = bytes.clone();
+    damaged[data as usize + 3] ^= 0x40;
+    let mut f = PeakFile::open(Cursor::new(&damaged), &source).unwrap();
+    assert_eq!(f.read(0, chunk + 5, 1).unwrap().get(0, 0), levels.level(0).unwrap().get(((chunk + 5) * 2) as usize).copied());
+    assert!(matches!(f.read(0, 0, 1), Err(PeakFileError::Corrupt(_))));
 }
 
 proptest! {
