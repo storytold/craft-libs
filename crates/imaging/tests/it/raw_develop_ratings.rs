@@ -1,5 +1,5 @@
-//! RAW Develop's ratings, colour labels, reject and delete marks: the keys, the star bar, the filmstrip's right-click
-//! menu, what the tiles tell a screen reader and the automation fields.
+//! RAW Develop's ratings, colour labels, reject and delete marks: the keys (on every selected photo), the star bar, the
+//! filmstrip's right-click menu, what the tiles tell a screen reader and the automation fields.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -62,6 +62,21 @@ fn keys_rate_label_reject_and_mark_the_shown_photo_only() {
 
     let other = &photos(&host)[1];
     assert_eq!((other.rating, other.label, other.rejected, other.delete), (0, None, false, false), "the photo not shown keeps its marks");
+}
+
+#[trial]
+fn with_several_photos_selected_a_key_marks_each_of_them() {
+    let (host, mut fixture) = opened(RawTarget::OpenRaw);
+    host.borrow_mut().get_mut::<Hosted>().expect("open").workspace_mut().select(&[1]).expect("two raws");
+    fixture.idle(2);
+    focus_canvas(&mut fixture);
+    fixture.key(Key::Num5, Modifiers::NONE).idle(2);
+    fixture.key(Key::Num7, Modifiers::NONE).idle(2);
+    for photo in photos(&host) {
+        assert_eq!((photo.rating, photo.label), (5, Some(RawLabel::Second)), "{} took the marks", photo.name);
+    }
+    fixture.key(Key::Num7, Modifiers::NONE).idle(2);
+    assert!(photos(&host).iter().all(|photo| photo.label.is_none()), "the shown photo's label taken off takes it off every selected one");
 }
 
 #[trial]

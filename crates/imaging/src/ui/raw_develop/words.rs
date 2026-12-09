@@ -32,6 +32,15 @@ craft_ui::words! {
         filmstrip: "rawDevelop.filmstrip" = "Raw files";
         /// The tip of the edited dot on a filmstrip tile.
         edited: "rawDevelop.edited" = "Edited";
+        /// The title's subject with one raw selected; `{name}` the raw shown, `{n}` its place in the filmstrip, `{count}`
+        /// how many raws the filmstrip holds.
+        title_place: template "rawDevelop.titlePlace" = "{name} ({n} of {count})";
+        /// The title's subject with several raws selected; `{name}` the raw shown, `{k}` how many are selected,
+        /// `{count}` how many raws the filmstrip holds.
+        title_selected: template "rawDevelop.titleSelected" = "{name} ({k}/{count} Selected)";
+        /// The announcement when the selection in the filmstrip changes; `{k}` how many raws are selected, `{count}`
+        /// how many the filmstrip holds.
+        selected_count: template "rawDevelop.selectedCount" = "{k} of {count} selected";
         /// The accessible name of the clipping overlay.
         clipping: "rawDevelop.clipping" = "Clipping";
         /// The accessible name of the color sampler marks and of the Color Sampler tool's readouts.

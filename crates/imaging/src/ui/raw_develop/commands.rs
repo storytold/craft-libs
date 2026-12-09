@@ -6,7 +6,7 @@ use super::grid::RawLabel;
 
 /// The keys of the RAW Develop workspace. The clipping warnings are the scope's own commands.
 ///
-/// The ratings, labels, Set as Reject and Mark for Deletion act on the photo shown; the filmstrip's right-click menu
+/// The ratings, labels, Set as Reject and Mark for Deletion act on the selected photos; the filmstrip's right-click menu
 /// runs the same commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandSet)]
 #[command(prefix = "rawDevelop", scope = "rawDevelop")]
@@ -24,6 +24,9 @@ pub enum RawDevelopCommands {
     /// The zoom tool.
     #[command(modal = "in_dialogs", label = "Zoom Tool", default = "Z")]
     Zoom,
+    /// Selects every raw of the filmstrip.
+    #[command(modal = "in_dialogs", label = "Select All", default = "Cmd+A")]
+    SelectAll,
     /// Clears the stars.
     #[command(modal = "in_dialogs", label = "No Rating", default = "0")]
     RateNone,

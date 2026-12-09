@@ -20,6 +20,7 @@ use egui::{Rect, Response, Ui, load::SizedTexture, pos2};
 use super::commands::RawDevelopCommands;
 use super::grid::{RawFilmMeta, RawLabel, StripOrientation};
 use super::words::RawDevelopWords;
+use crate::raw::{Demosaic, RawDevelopSettings};
 
 /// One filmstrip tile.
 #[derive(Clone, Debug)]
@@ -41,12 +42,42 @@ pub struct RawFilmItem {
     pub delete: bool,
     /// What the app knows of the raw for sorting and filtering.
     pub meta: RawFilmMeta,
+    /// The settings the raw opens with: an edit made while it is selected beside the shown raw changes them. `None`:
+    /// the defaults.
+    pub settings: Option<RawDevelopSettings>,
+    /// The demosaic the raw opens with, while raws are being opened.
+    pub demosaic: Option<Demosaic>,
 }
 
 impl RawFilmItem {
     /// A tile for the raw `name`, unedited and without a picture yet.
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), edited: false, picture: None, rating: 0, label: None, rejected: false, delete: false, meta: RawFilmMeta::default() }
+        Self {
+            name: name.into(),
+            edited: false,
+            picture: None,
+            rating: 0,
+            label: None,
+            rejected: false,
+            delete: false,
+            meta: RawFilmMeta::default(),
+            settings: None,
+            demosaic: None,
+        }
+    }
+
+    /// Sets the settings the raw opens with.
+    #[must_use]
+    pub fn settings(mut self, settings: RawDevelopSettings) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    /// Sets the demosaic the raw opens with.
+    #[must_use]
+    pub fn demosaic(mut self, demosaic: Demosaic) -> Self {
+        self.demosaic = Some(demosaic);
+        self
     }
 }
 
@@ -129,11 +160,16 @@ pub struct RawFilmstripOutput {
 /// edited dot, the stars, the colour label, the reject and delete marks and the current frame. A click on a tile
 /// writes its index to `current`; a right-click picks it and opens the menu of the workspace's commands (Set Rating,
 /// Set Label, Set as Reject, Mark for Deletion, Filmstrip Orientation, Show Filenames, Show Ratings & Color Labels).
+///
+/// With [`selected`](Self::selected) the tiles select several raws beside the current one: a click shows the raw and
+/// selects it alone, Shift-click selects the range from the current raw, Cmd/Ctrl-click adds a raw or takes it out.
+/// The current raw keeps the keyboard focus and always stays selected; every selected tile reports itself selected.
 #[must_use = "show the filmstrip with `show`"]
 #[derive(Pattern)]
 pub struct RawFilmstrip<'a> {
     items: &'a [RawFilmItem],
     current: Bind<'a, usize>,
+    selected: Option<&'a mut Selection<usize>>,
     order: Option<&'a [usize]>,
     orientation: StripOrientation,
     show_names: bool,
@@ -147,7 +183,13 @@ struct MenuOpen(bool);
 impl<'a> RawFilmstrip<'a> {
     /// The filmstrip over `items` with `current` picked.
     pub fn new(items: &'a [RawFilmItem], current: Bind<'a, usize>) -> Self {
-        Self { items, current, order: None, orientation: StripOrientation::Vertical, show_names: true, show_marks: true }
+        Self { items, current, selected: None, order: None, orientation: StripOrientation::Vertical, show_names: true, show_marks: true }
+    }
+
+    /// The raws selected beside the current one, which the tiles' modified clicks change.
+    pub fn selected(mut self, selected: &'a mut Selection<usize>) -> Self {
+        self.selected = Some(selected);
+        self
     }
 
     /// Shows only the tiles `order` names, in its order; every tile in order by default.
@@ -171,7 +213,7 @@ impl<'a> RawFilmstrip<'a> {
 
     /// Draws the tiles.
     pub fn show(self, ui: &mut Ui) -> RawFilmstripOutput {
-        let Self { items, mut current, order, orientation, show_names, show_marks } = self;
+        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks } = self;
         let all: Vec<usize> = (0..items.len()).collect();
         let order = order.unwrap_or(&all);
         let words = Env::of(ui).words::<RawDevelopWords>();
@@ -182,7 +224,15 @@ impl<'a> RawFilmstrip<'a> {
         let shown = stack.show(ui, |ui, cx| {
             let mut bind = current.reborrow();
             let at = bind.read(cx).and_then(|held| held.same().copied()).unwrap_or(0);
-            let mut selection = Selection::single(at);
+            let mut single = Selection::single(at);
+            let multi = selected.is_some();
+            let selection = match selected.as_deref_mut() {
+                Some(selected) => {
+                    keep_current(selected, at);
+                    selected
+                }
+                None => &mut single,
+            };
             let mut picked = None;
             let mut menu = cx.memory::<MenuOpen>().0;
             let columns = if horizontal { order.len().max(1) } else { 1 };
@@ -192,14 +242,19 @@ impl<'a> RawFilmstrip<'a> {
                 .column_rule(ColumnRule::Exactly(columns))
                 .sizing(Sizing::Content)
                 .caption(if show_names { CaptionPlace::Below } else { CaptionPlace::None })
-                .select(SelectMode::Single)
+                .select(if multi { SelectMode::Multi } else { SelectMode::Single })
+                .picks_beside_current(multi)
+                .current(Some(at))
                 .activate(ActivateOn::Click)
                 .natural_height(true)
-                .selection(Bind::bound(&mut selection))
+                .selection(Bind::bound(&mut *selection))
                 .show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, show_marks));
+            // A Shift- or Cmd/Ctrl-click changes the selection only: the raw shown stays.
+            let held = craft_ui::runtime::pointer::mods(ui.ctx());
+            let modified = multi && (held.shift || held.cmd);
             for event in grid.response.events {
                 match event {
-                    CollectionEvent::Activate(key) => picked = Some(key),
+                    CollectionEvent::Activate(key) if !modified => picked = Some(key),
                     CollectionEvent::ContextMenu(request) => {
                         picked = Some(request.key);
                         menu = true;
@@ -211,6 +266,10 @@ impl<'a> RawFilmstrip<'a> {
                 if let GridEvent::Rate { keys, rating, .. } = event {
                     rated = Some((keys, rating));
                 }
+            }
+            if multi {
+                selection.items.retain(|index| *index < items.len());
+                keep_current(selection, at);
             }
             if let Some(index) = picked.filter(|index| *index != at && *index < items.len()) {
                 let name: Arc<str> = Arc::from(words.filmstrip.as_str());
@@ -248,4 +307,12 @@ fn strip_menu(ui: &mut Ui, words: &RawDevelopWords) {
     });
     MenuItem::command(RawDevelopCommands::ShowFilenames).show(ui);
     MenuItem::command(RawDevelopCommands::ShowRatings).show(ui);
+}
+
+/// Keeps the current raw `at` in `selected`, as its anchor: Shift-click ranges from it.
+pub(crate) fn keep_current(selected: &mut Selection<usize>, at: usize) {
+    if !selected.contains(&at) {
+        selected.items.insert(0, at);
+    }
+    selected.anchor = Some(at);
 }
