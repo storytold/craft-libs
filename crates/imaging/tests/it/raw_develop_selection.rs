@@ -6,15 +6,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use craft_behavior::PixelSize;
+use craft_behavior::{PixelSize, Selection};
 use craft_imaging::raw::{Demosaic, RawDevelopSettings};
 use craft_imaging::scopes::ClippingMask;
 use craft_imaging::ui::raw_develop::{
-    RawDevelopEvent, RawDevelopOpen, RawDevelopSource, RawDevelopWorkspace, RawFilmItem, RawPreviewRequest, RawTarget,
+    RawDevelopEvent, RawDevelopOpen, RawDevelopSource, RawDevelopWorkspace, RawFilmItem, RawFilmstrip, RawPreviewRequest, RawTarget,
 };
 use craft_imaging::ui::scopes::{ScopeFrame, ScopeReadout};
 use craft_imaging::ui::wide_angle::PreviewDone;
 use craft_ui::canvas::{PixelRect, RasterSource};
+use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace as _, HostedWorkspace};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
@@ -287,4 +288,36 @@ fn automation_selects_shows_and_edits_the_selection() {
     let filter = RawDevelopOpen::new("Layer 1", PixelSize::new(IMAGE[0], IMAGE[1]), RawTarget::Filter, RawDevelopSettings::default());
     let mut harness = Harness::new(filter);
     assert!(harness.set("select", json!([0])).is_err(), "a filter has no filmstrip to select in");
+}
+
+#[trial]
+fn a_plain_click_selects_the_incoming_raw_alone_in_a_standalone_filmstrip() {
+    let items: Vec<RawFilmItem> = NAMES.into_iter().map(RawFilmItem::new).collect();
+    let state = Rc::new(RefCell::new((0_usize, Selection::new(vec![0, 2], Some(0), Some(0)))));
+    let shown = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let (current, selected) = &mut *held;
+        let _ = RawFilmstrip::new(&items, Bind::bound(current)).selected(selected).show(ui);
+    });
+    fixture.room(Vec2::new(400.0, 1000.0));
+    fixture.idle(4);
+    let tree = fixture.tree();
+    let tiles = [Role::LIST_BOX_OPTION, Role::LIST_ITEM].into_iter().flat_map(|role| fixture.by_role(role));
+    let second = tiles.into_iter().find(|target| tree.name_of(target.node).is_some_and(|name| name.contains(NAMES[1]))).expect("tile 1");
+    fixture.click(&second).idle(4);
+    let (current, selected) = state.borrow().clone();
+    assert_eq!(current, 1, "the plain click shows the raw");
+    assert_eq!(selected.items, vec![1], "and selects it alone");
+}
+
+#[trial]
+fn the_shown_tile_follows_a_demosaic_change() {
+    let mut harness = Harness::new(open());
+    harness.set("select", json!([1])).expect("select");
+    harness.set("demosaic", json!("mhc")).expect("demosaic");
+    let tiles: Vec<Option<Demosaic>> = harness.with(|hosted| hosted.workspace().filmstrip().iter().map(|tile| tile.demosaic).collect());
+    assert_eq!(tiles[0], Some(Demosaic::Mhc), "the shown raw's tile");
+    assert_eq!(tiles[1], Some(Demosaic::Mhc), "the other selected raw's tile");
+    assert_eq!(tiles[2], Some(Demosaic::Ahd), "a raw not selected keeps its own");
 }

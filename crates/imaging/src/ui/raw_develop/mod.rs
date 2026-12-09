@@ -322,7 +322,11 @@ pub struct RawDevelopWorkspace {
 
 impl RawDevelopWorkspace {
     /// A workspace over `open`.
-    pub fn new(open: RawDevelopOpen) -> Self {
+    pub fn new(mut open: RawDevelopOpen) -> Self {
+        // The shown raw's tile carries the demosaic it opens with.
+        if let (Some(item), Some(demosaic)) = (open.filmstrip.get_mut(open.current), open.demosaic) {
+            item.demosaic = Some(demosaic);
+        }
         let items: Arc<Vec<Option<RawDevelopSettings>>> = Arc::new(open.filmstrip.iter().map(|item| item.settings.clone()).collect());
         Self {
             subject: open.subject,
@@ -472,6 +476,9 @@ impl RawDevelopWorkspace {
     /// Sets the demosaic of the shown raw and of the other selected raws, reporting each of those it changed.
     fn set_demosaic(&mut self, demosaic: Demosaic) -> Vec<RawDevelopEvent> {
         self.demosaic = Some(demosaic);
+        if let Some(item) = self.filmstrip.get_mut(self.current) {
+            item.demosaic = Some(demosaic);
+        }
         let others: Vec<usize> = self.selected().into_iter().filter(|index| *index != self.current).collect();
         let mut events = Vec::new();
         for index in others {

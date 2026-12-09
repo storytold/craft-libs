@@ -154,11 +154,16 @@ impl<'a> RawFilmstrip<'a> {
                     picked = Some(key);
                 }
             }
+            let picked = picked.filter(|index| *index != at && *index < items.len());
             if multi {
                 selection.items.retain(|index| *index < items.len());
-                keep_current(selection, at);
+                match picked {
+                    // A plain click on another raw selects it alone.
+                    Some(index) => *selection = Selection::single(index),
+                    None => keep_current(selection, at),
+                }
             }
-            if let Some(index) = picked.filter(|index| *index != at && *index < items.len()) {
+            if let Some(index) = picked {
                 let name: Arc<str> = Arc::from(words.filmstrip.as_str());
                 let _ = bind.write(cx, &EditEvent::set(Mixed::Same(at), index, name, None));
             }
