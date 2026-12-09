@@ -293,14 +293,15 @@ fn split_at_pauses(voiced: &[bool], sound: &[bool], pitch: &mut Pitch, words: &m
 }
 
 /// Pass 2 of the module docs: move word bounds inward past silent frames. A start stops at an
-/// unvoiced first consonant (`sound`). Returns the frame where each word's voice starts, its start
-/// before a first consonant was kept, which pass 3 measures pauses from.
+/// unvoiced first consonant (`sound`). Returns the frame each word would start at with no first
+/// consonant kept, which pass 3 measures pauses from: where its voice starts, or its own start when
+/// this pass leaves it alone.
 fn trim_edges(voiced: &[bool], sound: &[bool], words: &mut [Word], frame_ticks: i64) -> Vec<usize> {
     let mut voice_starts = Vec::with_capacity(words.len());
     for w in words {
         let (a, b) = frames_of(w, frame_ticks, voiced.len());
-        // a word this pass leaves alone: its voice starts at its first voiced frame
-        voice_starts.push((a..b).find(|&f| voiced.get(f).copied().unwrap_or(false)).unwrap_or(a));
+        // a word this pass leaves alone keeps its start for pass 3 too
+        voice_starts.push(a);
         if b <= a + MIN_WORD_FRAMES {
             continue;
         }
@@ -1107,6 +1108,18 @@ mod tests {
         assert!(without[0].1 < 0.6, "the breath is trimmed without the \"s\": {without:?}");
         assert_eq!(with[0].1, without[0].1, "the \"s\" moved the end of \"yeah\"");
         assert!((0.74..=0.76).contains(&with[1].0), "\"so\" starts at {}: its \"s\" starts at 0.75", with[1].0);
+    }
+
+    #[test]
+    fn a_word_too_short_to_trim_is_measured_from_its_own_start() {
+        // "yeah" 0.0–0.4 and a breath to 0.7, then "I" at 0.75–0.81, whose voice starts at 0.8. At
+        // 60 ms "I" is left alone, so it starts 50 ms after the breath: too little for a pause,
+        // and "yeah" is left to passes 1 and 2.
+        let mut a = room(1.6, &[(0.0, 0.4), (0.8, 1.3)]);
+        add_breath(&mut a, 0.4, 0.7, -40.0);
+        let mut w = vec![word("yeah", 0.0, 0.7), word("I", 0.75, 0.81), word("know", 0.81, 1.3)];
+        tighten_words(&a, &mut w);
+        assert_eq!(bounds(&w), [(0.0, 0.7), (0.75, 0.81), (0.81, 1.3)]);
     }
 
     #[test]
