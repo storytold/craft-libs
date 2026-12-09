@@ -2,13 +2,15 @@
 
 use std::sync::Arc;
 
-use craft_behavior::geometry::axis_or_diagonal;
+use crate::ui::pen::PathOptionsSettings;
+use craft_behavior::geometry::{SnapKind, SnapKinds, axis_or_diagonal};
 use craft_behavior::{CancelReason, Cursor, CursorIcon, EditEvent, GestureId, Mixed};
 use craft_keymap::{Key, Mods};
 use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
-use craft_ui::canvas_controls::path_runs;
-use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
+use craft_ui::canvas_controls::{line_run, path_runs};
+use craft_ui::primitives::{DataWidth, Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
+use craft_ui::style::DataColor;
 use kurbo::{Point, Vec2};
 
 use super::words::ShapeDragWords;
@@ -55,7 +57,10 @@ const OUTLINE_TOLERANCE: f32 = 0.25;
 pub struct ShapeDragTool {
     options: ShapeDragOptions,
     rules: ShapeDragRules,
+    /// What the press and the pointer snap to.
+    snap: SnapKinds,
     preview: bool,
+    path_options: Option<PathOptionsSettings>,
     events: Vec<ShapeDragEvent>,
     drag: Option<Drag>,
     /// The id the next gesture takes.
@@ -67,7 +72,9 @@ impl Default for ShapeDragTool {
         ShapeDragTool {
             options: ShapeDragOptions::default(),
             rules: ShapeDragRules::default(),
+            snap: SnapKinds::ALL,
             preview: true,
+            path_options: None,
             events: Vec::new(),
             drag: None,
             next: GestureId::default(),
@@ -120,9 +127,27 @@ impl ShapeDragTool {
         self
     }
 
+    /// The View > Snap To kinds Photoshop's shape tools snap a drawn shape to: every kind but other layers' edges and
+    /// centres.
+    pub const PHOTOSHOP_SNAP: SnapKinds = SnapKinds::ALL.without(SnapKind::LayerEdge).without(SnapKind::LayerCenter);
+
+    /// The View > Snap To kinds the press and the pointer snap to; every kind by default,
+    /// [`PHOTOSHOP_SNAP`](Self::PHOTOSHOP_SNAP) for Photoshop's.
+    pub fn snapping(&mut self, kinds: SnapKinds) -> &mut Self {
+        self.snap = kinds;
+        self
+    }
+
     /// Whether the tool paints the outline being drawn; on by default.
     pub fn preview(&mut self, on: bool) -> &mut Self {
         self.preview = on;
+        self
+    }
+
+    /// Optional line styling for the live outline only. None preserves the themed default;
+    /// this never changes geometry, drag rules or emitted events. Hosts may update it during a drag.
+    pub fn path_options(&mut self, options: Option<PathOptionsSettings>) -> &mut Self {
+        self.path_options = options;
         self
     }
 
@@ -209,7 +234,7 @@ impl ShapeDragTool {
             self.drag = Some(drag);
             return;
         };
-        let at = cx.snap(space.view.to_doc(pos));
+        let at = cx.snap_to(space.view.to_doc(pos), self.snap);
         if !at.is_finite() {
             self.drag = Some(drag);
             return;
@@ -274,7 +299,7 @@ impl CanvasTool for ShapeDragTool {
         // `shape_dialog::is_click` opens the dialog).
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let options = self.options;
-        let origin = cx.snap(space.view.to_doc(pointer.pos));
+        let origin = cx.snap_to(space.view.to_doc(pointer.pos), self.snap);
         // pc: crates/ui-egui/src/dialogs/shape_dialog.rs `is_tool_click` (#13340).
         let click_slop = if options.kind == ShapeKind::Rectangle && options.mode == VectorMode::Shape { 1.0 } else { cx.slop };
         self.next = self.next.next();
@@ -351,20 +376,41 @@ impl CanvasTool for ShapeDragTool {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         // pc: crates/ui-egui/src/tools/vector_ui/shapes.rs:148-166 `draw_shape_preview` (the path over
-        // a halo, :164 `contrast_path`).
+        // a halo, :164 `contrast_path`), in the ghost ink of a draft not yet committed.
         if !self.preview {
             return;
         }
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
         let Some(shape) = self.drag.as_ref().filter(|d| d.began).and_then(|d| d.shape.as_ref()) else { return };
         let overlay = &style.tokens.color.overlay;
-        let (halo, line) = (style.color(overlay.halo), style.color(overlay.line));
+        let (halo, line) = (style.color(overlay.halo), style.color(overlay.ghost));
         let tolerance = space.view.doc_len(OUTLINE_TOLERANCE);
-        let runs = path_runs(&space.view, &shape.to_path(tolerance));
-        for (width, color) in [(StrokeWidth::Thick, halo), (StrokeWidth::Medium, line)] {
-            for (points, closed) in &runs {
-                let shape = if *closed { PaintShape::Polygon(points.clone()) } else { PaintShape::Path(points.clone()) };
-                draw.stroke(&shape, width, color);
+        let runs: Vec<_> = path_runs(&space.view, &shape.to_path(tolerance)).into_iter().map(|(points, closed)| line_run(points, closed)).collect();
+        let options = self.path_options;
+        // Preferences can be hand-edited: keep nonfinite or unbounded widths out of tessellation.
+        let width = options
+            .and_then(|o| o.thickness)
+            .filter(|w| w.is_finite())
+            .map(|w| w.clamp(*PathOptionsSettings::THICKNESS_RANGE.start(), *PathOptionsSettings::THICKNESS_RANGE.end()));
+        let color = options.and_then(|o| o.color).map(|[r, g, b]| DataColor::new(egui::Color32::from_rgb(r, g, b)));
+        for (points, closed) in &runs {
+            let shape = if *closed { PaintShape::Polygon(points.clone()) } else { PaintShape::Path(points.clone()) };
+            // Keep the theme's halo clearance around a wider user-selected preview line.
+            if let Some(width) = width {
+                let halo_width = width + (draw.width(StrokeWidth::Thick) - draw.width(StrokeWidth::Medium)).max(0.0);
+                draw.stroke(&shape, DataWidth::points(halo_width), halo);
+            } else {
+                draw.stroke(&shape, StrokeWidth::Thick, halo);
+            }
+        }
+        for (points, closed) in &runs {
+            let shape = if *closed { PaintShape::Polygon(points.clone()) } else { PaintShape::Path(points.clone()) };
+            if let Some(width) = width {
+                draw.stroke(&shape, DataWidth::points(width), color.unwrap_or_else(|| DataColor::new(line.egui())));
+            } else if let Some(color) = color {
+                draw.stroke(&shape, StrokeWidth::Medium, color);
+            } else {
+                draw.stroke(&shape, StrokeWidth::Medium, line);
             }
         }
     }

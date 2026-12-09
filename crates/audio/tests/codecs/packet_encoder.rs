@@ -151,15 +151,16 @@ fn eac3_round_trips_in_place() {
     assert_in_place(CodecId::Eac3, &input, &out, 0.9);
 }
 
-/// 7.1 E-AC-3 is encoded as 7.1; `TrackDecoder` plays its 5.1 independent substream (see the
-/// README), at the same length.
+/// 7.1 E-AC-3 is encoded as 7.1, and `TrackDecoder` decodes the whole programme (the 5.1 core
+/// and its dependent rear pair) back to the same eight channels, at the same length.
 #[test]
-fn eac3_7_1_decodes_as_its_5_1_substream() {
+fn eac3_7_1_round_trips_in_place() {
     let input = tones(48_000, 8, 20_000);
     let opts = EncodeOptions::new(EncodeFormat::Eac3).with_layout(ChannelLayout::SURROUND_7_1);
     let (enc, out, layout) = decode_back(CodecId::Eac3, &opts, 48_000, &input);
-    assert_eq!((enc.layout(), enc.channels(), layout), (ChannelLayout::SURROUND_7_1, 8, ChannelLayout::SURROUND_5_1_SIDE));
+    assert_eq!((enc.layout(), enc.channels(), layout), (ChannelLayout::SURROUND_7_1, 8, ChannelLayout::SURROUND_7_1));
     assert!(out.iter().all(|c| c.len() == 20_000));
+    assert_in_place(CodecId::Eac3, &input, &out, 0.9);
 }
 
 #[test]

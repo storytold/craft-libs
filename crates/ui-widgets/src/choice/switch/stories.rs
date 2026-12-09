@@ -20,6 +20,27 @@ const SETTINGS: [(&str, &str, bool); 4] = [
     ("gpu", "Use the graphics card", true),
 ];
 
+/// The switches of an app that sets `ChoiceLook::Well` at its root: off, the edged well with a ringed knob; on, the track
+/// lit in the normal ink under a knob of the panel's colour.
+#[story(Switch<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Well")]
+fn switch_well(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut output = StoryOutput::default();
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::super::ChoiceLook::Well);
+        },
+        |ui| {
+            Stack::new().show(ui, |ui, _| {
+                output = Switch::new(data.bind("on", true)).label("Reduce Rumble").show(ui).into();
+                Switch::new(data.bind("off", false)).label("Reduce Noise").show(ui);
+                Switch::new(data.bind("disabled", true)).label("Disabled (on)").enabled(false).show(ui);
+            })
+        },
+    );
+    output
+}
+
 #[story(Switch<'static>, covers = [Default], group = "States", title = "Off")]
 fn switch(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Switch::new(data.bind("on", false)).label("Show rulers").show(ui).into()
