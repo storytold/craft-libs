@@ -1,6 +1,7 @@
 //! The component traits, context types, `PaintUi`, `Looks`, the pipeline and its step functions, the label, body and item steps, the mount and overlay hosts and `contract::tooltip`.
 
 pub(crate) mod body;
+mod canvas_layer;
 mod collection;
 mod container;
 mod cx;
@@ -55,11 +56,13 @@ pub use body::REORDER_BAND;
 #[doc(hidden)]
 pub use body::grip_band;
 pub use body::keep_inside;
-pub use body::pad_of;
+pub(crate) use canvas_layer::CanvasUnderlay;
+pub use canvas_layer::{CanvasControl, CanvasLayer, publish_canvas_underlay};
 // PLAN: assumed body::scroll::scroll_position(ctx: &Context, owner: Id) -> ScrollPos (widgets-w2)
 pub use body::scroll::{scroll_extent, scroll_position};
 #[doc(hidden)]
 pub use body::{STRIP_BACK, STRIP_FORWARD};
+pub use body::{WindowKeys, pad_of};
 pub use collection::{
     ActivateOn, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
     ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DragPayload, DragScope, DragSelection, DropAt, DropKind, DropPayload, DropPlace,
@@ -71,35 +74,36 @@ pub use container::InBar;
 #[doc(hidden)]
 pub use container::InMenu;
 pub use container::{
-    BandFill, Bracket, Collapse, ContainerProps, DragBand, EndRegion, FooterPlace, FooterRegion, Gap, HeaderEdge, HeaderParts, HeaderRegion,
-    LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges, PaneEdge, QuietHeader, Scroll,
-    ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope, WrapWidth,
+    BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, FooterPlace, FooterRegion, Gap, HeaderEdge, HeaderParts,
+    HeaderRegion, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges, PaneEdge, QuietHeader,
+    Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope, WrapWidth,
 };
 pub use craft_tracked::{PlainData, Revision, Tracked};
 pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, register_contract};
-#[doc(hidden)]
-pub use cx::THUMB;
 pub use cx::{
     Accessible, Activation, BodyCx, Cx, CxCore, DragEnd, Edit, Focus, ItemCx, ItemOpener, MeasureCx, PartBuilder, PartsCx, Pointer, Styled, WordSetCx,
 };
+#[doc(hidden)]
+pub use cx::{END_ARROW, START_ARROW, THUMB};
 pub use entry::{Entry, step_stop, step_stops};
 #[doc(hidden)]
 pub use footer_slot::FooterSlot;
 pub use group::{GroupHandle, GroupKind, GroupState};
 pub use held::Held;
 pub use hosted::{Hosted, HostedKey, Hosting};
-pub use items::lead_position;
 pub use items::{item_node, item_node_in};
+pub use items::{lead_position, lead_slack};
 // PLAN: assumed items::cancel_rename<K>(ctx: &Context, collection: Id) (panels-w12)
-pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, item_part_open, request_rename, section_part};
+pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, item_part_open, rename_pending, request_rename, section_part};
 #[doc(hidden)]
 pub use items::{RowToggle, put_toggle_names};
 pub use items::{measure_item, show_item, show_item_in_flow};
 #[doc(hidden)]
 pub use label::colon_of;
 pub use label::{
-    AfterInk, CaptionColumn, CaptionInk, CellWidth, FieldLabelRole, FieldLayout, GlyphColon, GlyphLabel, InsideLabel, LabelGap, LabelKind,
-    LabelPress, LabelScheme, LinkLabelInk, LinkLabelUnderline, Scrub, SideLabel,
+    AfterInk, CaptionAlign, CaptionColon, CaptionColumn, CaptionInk, CellWidth, FieldLabelRole, FieldLayout, FormControls, FormLabelColumn,
+    GlyphColon, GlyphLabel, HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LinkLabelInk,
+    LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows,
 };
 pub use lazy::Lazy;
 #[doc(hidden)]
@@ -111,11 +115,21 @@ pub use memo_view::{MemoView, Outbox};
 pub use overlay::{Overlay, OverlayUi, Overlays, Popup, PopupHandle, SizeLimits, Trigger};
 pub use pages::Pages;
 pub use paint_ui::PaintUi;
-pub use props::{Common, Props, Resolved, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
+pub use props::{Common, Live, Props, Resolved, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
+
+impl Common {
+    /// The fill axis requested by the caller's sizing.
+    pub fn sizing_fill_axis(&self) -> Option<craft_behavior::Axis> {
+        matches!(self.sizing, Some(Sizing::FillWidth | Sizing::Fill)).then_some(craft_behavior::Axis::X)
+    }
+}
+
 #[doc(hidden)]
 pub use registry::{CollectionEntry, ContainerEntry, Exemption, LeafEntry, PatternKind, PatternProbe, Probe, Registration, ShowEntry};
 pub use sampler::{CanvasGesture, Sampler};
 pub use settle::SettleCx;
+#[doc(hidden)]
+pub use steps::scrub_press_blocked as edit_target_press_blocked;
 pub use text::{EDIT_MENU, drafts_parse, retire_drafts, with_draft_owner};
 pub use values::{Bind, BindCheck, BindMut, EditResponse, Hover, ItemOutput, NoValue, Outcome, Validity, ValueOf, clicked, pressed, response_of};
 
@@ -406,7 +420,7 @@ pub trait Component: Meta + Sized {
     const DISABLED: DisabledLook = DisabledLook::States;
     /// Whether the component is a rule between groups of members (a divider). In a bar's line the bar draws it, as a
     /// divider line along the axis the rule fills, only when the member after it shows: a rule before a member the bar
-    /// hides, or with no member after it, is not drawn.
+    /// hides, or with no member after it, is not drawn, and a rule with no member before it takes no place either.
     const RULE: bool = false;
 
     /// The style type.
@@ -471,7 +485,13 @@ pub trait Component: Meta + Sized {
     /// before a count) or `Sizing::Fill` (which takes the height as well). A component that fills by what it is
     /// overrides it: a vertical rule fills its row's height.
     fn fills(&self) -> Option<craft_behavior::Axis> {
-        matches!(self.common(Internal::new()).sizing, Some(Sizing::FillWidth | Sizing::Fill)).then_some(craft_behavior::Axis::X)
+        self.common(Internal::new()).sizing_fill_axis()
+    }
+
+    /// Whether the component's height follows the width it is given (a well held at an aspect): one that fills the
+    /// width is measured again at the width its body gave it, so its height is its content's at that width.
+    fn height_follows_width(&self) -> bool {
+        false
     }
 
     /// Whether the content is made to be cut where it does not fit: an elided line or a path. In a row too short for
@@ -515,6 +535,8 @@ pub trait Component: Meta + Sized {
     /// The scroll offset's owner when the app drives scrolling; `None` keeps it in session memory. The app restores a
     /// scroll position, or keeps the content under the pointer fixed across a zoom, by writing it.
     /// A bound offset stays the app's plain offset: it does not follow content whose extents change before the view.
+    /// A collection aligned to its end (`ContentAlign::End`) holds its vertical offset as the distance from its end
+    /// instead, so the rows at the end stay put as rows come and go before them.
     fn scroll(&mut self) -> Option<BindMut<'_, ScrollPos>> {
         None
     }
@@ -577,6 +599,10 @@ pub trait Container: Component + HasProps + Meta<Shape = shape::Body> {
         None
     }
 
+    /// Settles the props an app's root values decide, before the run reads them: a dialog's header under the app's
+    /// dialog header look. Called at the start of every show and every measure, with the env the container shows in.
+    fn adapt(&mut self, _env: &crate::runtime::env::Env) {}
+
     /// Fills the header region the body step laid out.
     fn header(&mut self, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
 
@@ -590,8 +616,19 @@ pub trait Container: Component + HasProps + Meta<Shape = shape::Body> {
     /// Fills the header's trailing region.
     fn controls(&mut self, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
 
+    /// The height of the band the container's own parts take right under its body (a docked scroll bar), above a
+    /// footer region. The body is shorter by the band and the container taller; `parts` declares the parts in
+    /// `PartsCx::footer_band`. Zero: no band.
+    fn footer_parts(&self, _cx: &MeasureCx<'_, Self>) -> f32 {
+        0.0
+    }
+
     /// Fills the footer region.
     fn footer(&mut self, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
+
+    /// Fills the lead slot before the beside label (`ContainerProps::lead`): one icon-only control, outside the label's
+    /// scope, so the label names the body's control, not the lead.
+    fn lead(&mut self, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
 
     /// The labels of the column buttons that may stand in a row in an end-region footer, or `None` when the footer
     /// keeps its layout. The fit cache compares these labels with the measured sizes.
@@ -668,6 +705,13 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 
     /// A one-shot request to scroll an item into view.
     fn reveal(&self) -> Option<&Self::Key> {
+        None
+    }
+
+    /// A one-shot request to move the lead to an item, taken before the pass's keys act on the lead. It does not scroll
+    /// and reports no lead move. A disabled item or a section header is not taken. The bound keyboard lead, when the
+    /// collection has one, takes precedence.
+    fn lead_to(&self) -> Option<&Self::Key> {
         None
     }
 
@@ -750,6 +794,19 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// for it and paints no label.
     fn hosts_header(&self, _column: &ColumnKey) -> bool {
         false
+    }
+
+    /// The room before the header label of `column`, past its usual inset, at the reading start edge: a column whose
+    /// rows lead with a column of their own (a table's label chips) indents its header past it.
+    fn header_lead(&self, _column: &ColumnKey, _style: &Self::Style) -> f32 {
+        0.0
+    }
+
+    /// A strip this wide before the first column, outside every column (a table's label chips): the header leaves it
+    /// blank, the rows' cells start past it, and the columns share what is left, so a saved column width keeps meaning
+    /// the column's own width. Zero (no strip) by default.
+    fn column_lead(&self, _cx: &StyleCx<'_>) -> f32 {
+        0.0
     }
 
     /// Hosts a component in the header cell of `column`, in `rect`, measured and shown under `key` (the column's index

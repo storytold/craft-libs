@@ -569,6 +569,21 @@ fn replaced_reads_release_the_repaint_an_unrun_lane_holds() {
     assert_eq!(after, 1, "the replaced reads released the context");
 }
 
+/// The script filter and the shape reads use a bundled face's static bytes in place, so reading a face's tables makes
+/// no short-lived copy of the font file.
+#[trial]
+fn table_reads_use_a_static_face_in_place() {
+    static INTER: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
+    let catalog = Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false);
+    assert!(catalog.add_static(INTER, Source::Bundled).is_ok(), "bundled Inter must load");
+    let face = catalog.faces().iter().find(|f| f.family == "Inter").cloned();
+    let Some(face) = face else { panic!("Inter is listed") };
+    let (scripts_from, shape_from, scripts) = craft_font_manager::picker::table_reads(&catalog, &face);
+    assert_eq!(scripts_from, Some(INTER.as_ptr()), "the script read uses the static bytes");
+    assert_eq!(shape_from, Some(INTER.as_ptr()), "the shape read uses the static bytes");
+    assert!(scripts.contains(&craft_font_manager::picker::FontScript::Latin), "the scripts read from those bytes");
+}
+
 #[trial]
 fn outline_properties_follow_replacement_host_jobs() {
     let first = Arc::new(craft_host::ManualJobs::new());
@@ -857,6 +872,26 @@ fn closed_field_preserves_multiple_steps_while_properties_load() {
     jobs.run_all();
     fx.settle();
     assert_eq!(family.borrow().as_str(), "Poster", "both queued arrows advance the filtered order");
+}
+
+/// The queue of closed-field steps that wait on outline reads holds a bounded number of them: far more arrows than the
+/// cap reach less far than the arrows entered, and the field neither runs to the last family nor stays put.
+#[trial]
+fn closed_field_queue_of_steps_waiting_on_reads_is_capped() {
+    let names: Vec<&'static str> = std::iter::once("Book").chain((0..99).map(|at| &*Box::leak(format!("Fam{at:03}").into_boxed_str()))).collect();
+    let (mut fx, family, jobs) = closed_property_field_from(&names);
+    for _ in 0..200 {
+        fx.key(Key::ArrowDown, Modifiers::NONE);
+    }
+    assert_eq!(family.borrow().as_str(), "Book", "the arrows wait for the outline reads");
+    // Each pass submits at most 64 reads, so the families' reads finish over two passes.
+    while jobs.run_all() > 0 {
+        fx.settle();
+    }
+    fx.settle();
+    let at = names.iter().position(|name| *name == family.borrow().as_str()).expect("a listed family");
+    assert!(at > 0, "the queued arrows replay");
+    assert!(at < names.len() - 1, "the queue held fewer arrows than were entered, so the field stops short of the last family");
 }
 
 #[trial]

@@ -947,9 +947,10 @@ impl<'a> CharacterControls<'a> {
 
     /// Identifies the text the controls edit, for controls reused across selections or documents: the number fields
     /// of the rows (size, leading, kerning, tracking, the scales, baseline shift, rotation, the East Asian and Middle
-    /// Eastern fields) take `key` as their [`NumberField::edit_target`](craft_ui::text::NumberField::edit_target).
+    /// Eastern fields) take `key` as their [`NumberField::edit_target`](craft_ui::text::NumberField::edit_target),
+    /// and so do the number fields of the variable-font axes, as sliders or behind their button.
     /// When the key changes, a value typed into one of them and not yet committed is discarded, even where the new
-    /// text has the same value, and the field keeps its focus. The variable-font axis sliders do not take the key.
+    /// text has the same value, and the field keeps its focus.
     pub fn edit_target(mut self, key: impl AsIdSalt) -> Self {
         self.edit_target = Some(IdSalt::new(key));
         self
@@ -967,6 +968,8 @@ impl<'a> CharacterControls<'a> {
         let mut picker = self.picker;
         #[cfg(feature = "font-picker")]
         let axes = self.axes;
+        #[cfg(feature = "font-picker")]
+        let axes_target = self.edit_target;
         let env = Env::of(ui);
         let words = env.words::<CharacterWords>();
         let units = env.units();
@@ -1039,6 +1042,9 @@ impl<'a> CharacterControls<'a> {
                         if let Some(weight) = axes.weight {
                             sliders = sliders.weight(weight);
                         }
+                        if let Some(target) = axes_target {
+                            sliders = sliders.edit_target(target);
+                        }
                         sliders.show(ui).edit
                     }
                     AxesLayout::Button => {
@@ -1048,6 +1054,9 @@ impl<'a> CharacterControls<'a> {
                             .mixed(&values.mixed_axes);
                         if let Some(weight) = axes.weight {
                             button = button.weight(weight);
+                        }
+                        if let Some(target) = axes_target {
+                            button = button.edit_target(target);
                         }
                         button.show(ui).edit
                     }

@@ -637,6 +637,12 @@ pub(crate) fn slot_records(ctx: &Context) -> usize {
     pass_state::with::<Registry, _>(ctx, |reg| reg.slots.len())
 }
 
+/// How many slot records the registry holds under `id`.
+#[cfg(feature = "testing")]
+pub(crate) fn slot_records_at(ctx: &Context, id: Id) -> usize {
+    pass_state::with::<Registry, _>(ctx, |reg| reg.slots.keys().filter(|(slot_id, _, _)| *slot_id == id).count())
+}
+
 /// How many slot records write-back has written in `ctx` so far.
 #[cfg(feature = "testing")]
 pub(crate) fn records_written(ctx: &Context) -> usize {
@@ -1189,6 +1195,20 @@ fn one_slot<const TIER: u8, T: Slot, R>(ctx: &Context, owner: Id, id: Id, f: imp
     }
     drop(replaced);
     out
+}
+
+/// Writes `value` as the shown slot of type `T` of the component `component`, from outside that component's pipeline:
+/// the one way a service hands a component a request its own pass reads. The service knows `component` from a
+/// registry the component filled as it showed (a dock's groups); the component reads the slot once with
+/// [`Remember::take`], in this pass when it has not run yet, else in the next, which this asks for. The slot goes with
+/// the component's other shown slots, so a request for a component that never shows again is evicted with it.
+pub fn hand_to<T: Slot>(ctx: &Context, component: Id, value: T) {
+    let mut stage = MemoryStage::new(ctx, component, component, false);
+    // The component did not show here, so the stage stamps no `Seen` for it.
+    stage.touched.get_mut().clear();
+    *stage.shown::<T>(component) = value;
+    stage.write_back();
+    crate::runtime::egui::repaint::request(ctx);
 }
 
 /// Records the slot `key` under `owner`, unless the registry records it there already: a retagging stage writes back

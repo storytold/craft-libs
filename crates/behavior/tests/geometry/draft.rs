@@ -28,6 +28,26 @@ fn a_polygon_closes_by_clicking_near_its_start_at_any_zoom() {
 }
 
 #[test]
+fn a_square_reach_closes_on_both_axes_up_to_the_reach() {
+    for zoom in [0.5, 1.0, 2.0] {
+        let unit = 1.0 / zoom;
+        let mut draft = OutlineDraft::new(DraftKind::Polygonal, DraftReach::new(3.0, 1.0).square());
+        for (x, y) in [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)] {
+            draft.press(at(x * unit, y * unit, zoom), true);
+            draft.release(at(x * unit, y * unit, zoom));
+        }
+        for (x, y) in [(3.0, 0.0), (0.0, 3.0), (3.0, 3.0), (-3.0, -3.0)] {
+            assert!(draft.near_start(at(x * unit, y * unit, zoom)), "({x}, {y}) points off at zoom {zoom}");
+            assert!(matches!(draft.clone().press(at(x * unit, y * unit, zoom), true), Some(DraftEvent::Closed { .. })));
+        }
+        for (x, y) in [(4.0, 0.0), (0.0, -4.0), (3.0, 4.0), (4.0, 3.0)] {
+            assert!(!draft.near_start(at(x * unit, y * unit, zoom)), "({x}, {y}) points off at zoom {zoom}");
+            assert_eq!(draft.clone().press(at(x * unit, y * unit, zoom), true), Some(DraftEvent::Changed));
+        }
+    }
+}
+
+#[test]
 fn a_small_polygon_does_not_close_at_its_last_corner() {
     // A square 4 points wide on screen at either zoom: its corners are nearer the start than the 8-point reach.
     for zoom in [1.0, 2.0] {
@@ -59,12 +79,10 @@ fn shift_steps_keep_the_shorter_diagonal_offset() {
     };
     // Near the diagonal: both offsets become the shorter one (7), not the 45° turn of the whole length.
     assert_eq!(click(shift(10.0, 7.0)), Point::new(7.0, 7.0));
-    // Near an axis: the segment keeps its length.
-    let along = click(shift(27.0, 9.0));
-    assert!((along.x - (7.0 + 404f64.sqrt())).abs() < 1e-9 && along.y == 7.0, "{along:?}");
+    // Near an axis: the vertex keeps the pointer's coordinate along it, not the segment's length.
+    assert_eq!(click(shift(27.0, 9.0)), Point::new(27.0, 7.0));
     // The signs of the offset are kept.
-    let back = click(shift(along.x - 9.0, 1.0));
-    assert!((back.x - (along.x - 6.0)).abs() < 1e-9 && back.y == 1.0, "{back:?}");
+    assert_eq!(click(shift(18.0, 1.0)), Point::new(21.0, 1.0));
 }
 
 // A ⇧ freehand drag locks the nearest of eight directions once it has travelled a few screen points and stays on that
@@ -106,4 +124,101 @@ fn moving_a_freehand_outline_shifts_every_point_by_the_pointers_step() {
     // With the button up nothing moves.
     draft.release(at(180.0, 130.0, 1.0));
     assert_eq!(draft.move_to(at(0.0, 0.0, 1.0)), None);
+}
+
+// A Polygonal Lasso vertex is set where the button goes up: a drag without ⌥ carries the pressed vertex to the
+// release (the first one too) and leaves nothing at the press; a click without movement keeps its vertex.
+#[test]
+fn a_polygon_vertex_lands_where_the_button_goes_up() {
+    let mut draft = OutlineDraft::new(DraftKind::Polygonal, REACH);
+    draft.press(at(100.0, 100.0, 1.0), true);
+    draft.drag(at(130.0, 140.0, 1.0));
+    draft.release(at(150.0, 150.0, 1.0));
+    draft.press(at(300.0, 150.0, 1.0), true);
+    draft.release(at(300.0, 150.0, 1.0));
+    draft.press(at(300.0, 100.0, 1.0), true);
+    draft.drag(at(450.0, 200.0, 1.0));
+    assert_eq!(draft.points().last(), Some(&Point::new(450.0, 200.0)), "the vertex follows the pointer");
+    draft.release(at(400.0, 300.0, 1.0));
+    let points = [Point::new(150.0, 150.0), Point::new(300.0, 150.0), Point::new(400.0, 300.0)];
+    assert_eq!(draft.points(), points);
+    assert_eq!(draft.straight(), [1, 2]);
+}
+
+// After an ⌥ freehand part whose ⌥ was let go during the drag, the rest of the drag is a rubber band and the release
+// sets the next vertex; the freehand points stay.
+#[test]
+fn a_polygon_release_after_a_freehand_part_sets_the_next_vertex() {
+    let alt = |x: f64, y: f64| DraftPoint::new(Point::new(x, y), Mods::ALT, 1.0);
+    let mut draft = OutlineDraft::new(DraftKind::Polygonal, REACH);
+    for (x, y) in [(100.0, 100.0), (300.0, 100.0)] {
+        draft.press(at(x, y, 1.0), true);
+        draft.release(at(x, y, 1.0));
+    }
+    draft.press(alt(300.0, 100.0), true);
+    draft.drag(alt(350.0, 150.0));
+    draft.drag(alt(400.0, 200.0));
+    draft.drag(at(350.0, 250.0, 1.0));
+    draft.release(at(300.0, 300.0, 1.0));
+    let drawn = [(100.0, 100.0), (300.0, 100.0), (350.0, 150.0), (400.0, 200.0), (300.0, 300.0)];
+    assert_eq!(draft.points(), drawn.map(|(x, y)| Point::new(x, y)));
+    // An ⌥ drag released with ⌥ still held ends at its last freehand point.
+    draft.press(alt(280.0, 310.0), true);
+    draft.drag(alt(250.0, 320.0));
+    draft.release(alt(200.0, 330.0));
+    assert_eq!(draft.points().last(), Some(&Point::new(250.0, 320.0)));
+}
+
+// Closing a polygon of two vertices reports the line (photocraft#18113: the Polygonal Lasso makes an empty selection
+// of it); a freehand outline of two points still cancels.
+#[test]
+fn only_a_polygon_of_two_vertices_closes_into_a_line() {
+    let mut polygon = OutlineDraft::new(DraftKind::Polygonal, REACH);
+    for x in [0.0, 100.0] {
+        polygon.press(at(x, 0.0, 1.0), true);
+        polygon.release(at(x, 0.0, 1.0));
+    }
+    let line = vec![Point::new(0.0, 0.0), Point::new(100.0, 0.0)];
+    assert!(matches!(polygon.close(), Some(DraftEvent::ClosedLine { points, .. }) if points == line));
+    assert!(!polygon.is_open(), "the draft is empty again");
+
+    let mut freehand = OutlineDraft::new(DraftKind::Freehand, REACH);
+    freehand.press(at(0.0, 0.0, 1.0), true);
+    freehand.drag(at(100.0, 0.0, 1.0));
+    assert_eq!(freehand.points().len(), 2);
+    assert_eq!(freehand.close(), Some(DraftEvent::Cancelled));
+}
+
+// ⇧ or ⌥ held since a polygon's first press only set the operation: until the key is released and pressed again it
+// neither snaps a vertex nor draws freehand (photocraft#18115).
+#[test]
+fn a_key_held_since_the_first_press_waits_for_a_new_press() {
+    let with = |x: f64, y: f64, mods: Mods| DraftPoint::new(Point::new(x, y), mods, 1.0);
+    let mut shift = OutlineDraft::new(DraftKind::Polygonal, REACH);
+    assert!(matches!(shift.press(with(300.0, 350.0, Mods::SHIFT), true), Some(DraftEvent::Started { intent }) if intent.shift));
+    shift.release(with(300.0, 350.0, Mods::SHIFT));
+    shift.press(with(450.0, 380.0, Mods::SHIFT), true);
+    shift.release(with(450.0, 380.0, Mods::SHIFT));
+    assert_eq!(shift.points().last(), Some(&Point::new(450.0, 380.0)), "held since the first press: no snap");
+    shift.hover(with(600.0, 395.0, Mods::SHIFT));
+    assert_eq!(shift.rubber_band().map(|[_, end]| end), Some(Point::new(600.0, 395.0)), "nor does the rubber band");
+    shift.mods_changed(Mods::NONE);
+    shift.mods_changed(Mods::SHIFT);
+    shift.press(with(600.0, 395.0, Mods::SHIFT), true);
+    shift.release(with(600.0, 395.0, Mods::SHIFT));
+    assert_eq!(shift.points().last(), Some(&Point::new(600.0, 380.0)), "pressed again: it snaps");
+
+    let mut alt = OutlineDraft::new(DraftKind::Polygonal, REACH);
+    alt.press(with(100.0, 100.0, Mods::ALT), true);
+    alt.release(with(100.0, 100.0, Mods::ALT));
+    alt.press(with(300.0, 100.0, Mods::ALT), true);
+    alt.drag(with(400.0, 200.0, Mods::ALT));
+    alt.release(with(300.0, 300.0, Mods::ALT));
+    assert_eq!(alt.points(), [Point::new(100.0, 100.0), Point::new(300.0, 300.0)], "held since the first press: a straight segment");
+    // A sample without ⌥ shows the release as well as a modifier call does.
+    alt.hover(with(300.0, 300.0, Mods::NONE));
+    alt.press(with(300.0, 300.0, Mods::ALT), true);
+    alt.drag(with(350.0, 320.0, Mods::ALT));
+    alt.drag(with(400.0, 330.0, Mods::ALT));
+    assert!(alt.points().len() >= 4, "pressed again: the drag draws freehand {:?}", alt.points());
 }
