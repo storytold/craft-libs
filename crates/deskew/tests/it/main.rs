@@ -327,9 +327,9 @@ fn noise_is_never_straightened() {
         state ^= state << 5;
         state
     };
-    for per_mille in [1, 500] {
-        let samples: Vec<u8> = (0..W * H).map(|_| if next() % 1000 < per_mille { 0 } else { 255 }).collect();
-        let outcome = straighten(&Image::new(Layout::grey8(W, H), &samples).unwrap(), &Options::default());
-        assert!(!matches!(outcome, Outcome::Straightened { .. }), "{per_mille}‰ noise: {outcome:?}");
+    for (w, h, per_mille) in [(W, H, 1), (W, H, 500), (2480, 3508, 5)] {
+        let samples: Vec<u8> = (0..w * h).map(|_| if next() % 1000 < per_mille { 0 } else { 255 }).collect();
+        let outcome = straighten(&Image::new(Layout::grey8(w, h), &samples).unwrap(), &Options::default());
+        assert!(!matches!(outcome, Outcome::Straightened { .. }), "{w}x{h}, {per_mille}‰ noise: {outcome:?}");
     }
 }
