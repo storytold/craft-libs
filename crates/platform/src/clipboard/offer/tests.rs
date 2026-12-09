@@ -658,4 +658,10 @@ fn wayland_html_bom_and_image_decoding_respect_limits() {
     assert_eq!((img.width, img.height, img.rgba.len()), (2, 2, 16));
     assert_eq!(decode_image_bytes(&png, image::ImageFormat::Png, 8), Err(ClipboardError::TooLarge { limit: 8 }));
     assert_eq!(decode_image_bytes(b"not a png", image::ImageFormat::Png, 64), Err(ClipboardError::Undecodable));
+
+    let existing = std::env::temp_dir();
+    let missing = existing.join("craft-clipboard-nonexistent-path-for-test");
+    assert!(!crate::clipboard::backend::all_paths_exist(&[]));
+    assert!(crate::clipboard::backend::all_paths_exist(std::slice::from_ref(&existing)));
+    assert!(!crate::clipboard::backend::all_paths_exist(&[existing, missing]));
 }

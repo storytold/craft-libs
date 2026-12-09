@@ -48,6 +48,12 @@ const MAX_SEAT_VERSION: u32 = 5;
 const MAX_DDM_VERSION: u32 = 3;
 /// Seat version where `wl_seat.release` exists.
 const SEAT_RELEASE_SINCE: u32 = 5;
+/// Seat version where `wl_keyboard.release`, `wl_pointer.release`, and `wl_touch.release` exist.
+const INPUT_RELEASE_SINCE: u32 = 3;
+/// `wl_data_device_manager` version where `wl_data_device.release` exists.
+const DATA_DEVICE_RELEASE_SINCE: u32 = 2;
+/// Startup roundtrip deadline while attaching a Wayland display or binding globals.
+const STARTUP_WAIT: Duration = Duration::from_secs(2);
 /// Chunk size for non-blocking pipe reads.
 const READ_CHUNK: usize = 64 * 1024;
 /// Maximum poll interval while idle.
@@ -107,8 +113,10 @@ impl std::error::Error for WriteError {}
 
 /// A Wayland `wl_data_device` clipboard client running on the app's own `wl_display`.
 ///
-/// Dropping this handle stops the background event-queue thread, destroys all clipboard protocol
-/// proxies on the compositor side, and releases the retained display owner.
+/// Dropping this handle stops the background event-queue thread, destroys or releases the
+/// clipboard protocol proxies it created when supported by the bound version (`wl_data_source`,
+/// `wl_data_offer`, `wl_data_device`, and `wl_seat`/input proxies), and releases the retained
+/// display owner without closing the app's `wl_display`.
 pub struct WaylandClipboard {
     display_ptr: usize,
     tx: Sender<Command>,
@@ -147,7 +155,9 @@ impl WaylandClipboard {
         let wl_display = connection.display();
         let registry = wl_display.get_registry(&qh, ());
         let mut state = State::new(qh.clone());
-        queue.roundtrip(&mut state).map_err(|e| format!("Wayland clipboard roundtrip failed: {e}"))?;
+        let initial_stop = AtomicBool::new(false);
+        sync_bounded(&mut queue, &mut state, &wl_display, STARTUP_WAIT, &initial_stop, None)
+            .map_err(|e| format!("Wayland clipboard roundtrip failed: {e}"))?;
         if !state.has_global(WlDataDeviceManager::interface().name) {
             drop(registry);
             drop(queue);
@@ -168,8 +178,12 @@ impl WaylandClipboard {
                 let connection = connection;
                 let (mut queue, mut state, registry) = (queue, state, registry);
                 state.bind_initial_globals(&registry);
-                let _ = queue.roundtrip(&mut state);
-                run_worker(&mut queue, &mut state, &connection.display(), &rx, wake_read.as_fd(), &worker_stop);
+                if sync_bounded(&mut queue, &mut state, &connection.display(), STARTUP_WAIT, &worker_stop, Some(wake_read.as_fd())).is_ok()
+                    && (state.seats.is_empty()
+                        || sync_bounded(&mut queue, &mut state, &connection.display(), STARTUP_WAIT, &worker_stop, Some(wake_read.as_fd())).is_ok())
+                {
+                    run_worker(&mut queue, &mut state, &connection.display(), &rx, wake_read.as_fd(), &worker_stop);
+                }
                 state.destroy_all();
                 flush_until_sent(&queue, &connection.display());
                 drop(state);
@@ -207,9 +221,10 @@ impl WaylandClipboard {
 
     /// Publishes `offer` as a single multi-MIME clipboard selection; an empty slice clears it.
     pub fn write(&self, offer: Vec<(String, Vec<u8>)>) -> Result<(), WriteError> {
+        let deadline = Instant::now() + COMMAND_WAIT;
         let (reply_tx, reply_rx) = mpsc::channel();
-        self.send_and_wake(Command::Write { offer, reply: reply_tx }).map_err(|()| WriteError::Unavailable)?;
-        match recv_bounded(&reply_rx, COMMAND_WAIT) {
+        self.send_and_wake(Command::Write { offer, deadline, reply: reply_tx }).map_err(|()| WriteError::Unavailable)?;
+        match recv_bounded(&reply_rx, deadline.saturating_duration_since(Instant::now())) {
             Ok(result) => result,
             Err(reason) => Err(WriteError::Failed(reason)),
         }
@@ -265,7 +280,7 @@ fn recv_bounded<T>(rx: &Receiver<T>, timeout: Duration) -> Result<T, String> {
 enum Command {
     Formats(Sender<Vec<String>>),
     Read { mime: String, limit: u64, reply: Sender<Result<Option<Vec<u8>>, ReadError>> },
-    Write { offer: Vec<(String, Vec<u8>)>, reply: Sender<Result<(), WriteError>> },
+    Write { offer: Vec<(String, Vec<u8>)>, deadline: Instant, reply: Sender<Result<(), WriteError>> },
     Owns { owner_mime: String, owner_token: Vec<u8>, reply: Sender<Option<bool>> },
     Stop,
 }
@@ -310,16 +325,24 @@ impl SeatEntry {
         if let Some(offer) = self.dnd_offer.take() {
             offer.destroy();
         }
-        if let Some(kb) = self.keyboard.take() {
+        if let Some(kb) = self.keyboard.take()
+            && kb.version() >= INPUT_RELEASE_SINCE
+        {
             kb.release();
         }
-        if let Some(ptr) = self.pointer.take() {
+        if let Some(ptr) = self.pointer.take()
+            && ptr.version() >= INPUT_RELEASE_SINCE
+        {
             ptr.release();
         }
-        if let Some(touch) = self.touch.take() {
+        if let Some(touch) = self.touch.take()
+            && touch.version() >= INPUT_RELEASE_SINCE
+        {
             touch.release();
         }
-        self.device.release();
+        if self.device.version() >= DATA_DEVICE_RELEASE_SINCE {
+            self.device.release();
+        }
         if self.version >= SEAT_RELEASE_SINCE {
             self.seat.release();
         }
@@ -422,12 +445,9 @@ impl State {
 
     fn write_seat_key(&self) -> Option<u32> {
         let is_focused = |s: &SeatEntry| s.has_keyboard_focus && s.latest_serial.is_some();
-        let has_serial = |s: &SeatEntry| s.latest_serial.is_some();
         self.latest_seat
             .filter(|id| self.seats.get(id).is_some_and(is_focused))
             .or_else(|| self.seats.iter().find_map(|(&id, s)| is_focused(s).then_some(id)))
-            .or_else(|| self.latest_seat.filter(|id| self.seats.get(id).is_some_and(has_serial)))
-            .or_else(|| self.seats.iter().find_map(|(&id, s)| has_serial(s).then_some(id)))
     }
 
     fn current_formats(&self) -> Vec<String> {
@@ -567,10 +587,14 @@ fn handle_commands(
                 let res = read_offer(queue, state, display, &mime, limit, stop);
                 let _ = reply.send(res);
             }
-            Command::Write { offer, reply } => {
-                drain_events(queue, state);
-                let res = write_offer(queue, state, display, offer, stop);
-                let _ = reply.send(res);
+            Command::Write { offer, deadline, reply } => {
+                if Instant::now() >= deadline {
+                    let _ = reply.send(Err(WriteError::Failed("timed out waiting for the Wayland clipboard worker".to_owned())));
+                } else {
+                    drain_events(queue, state);
+                    let res = write_offer(queue, state, display, offer, deadline, stop);
+                    let _ = reply.send(res);
+                }
             }
         }
     }
@@ -605,8 +629,12 @@ fn write_offer(
     state: &mut State,
     display: &WlDisplay,
     offer: Vec<(String, Vec<u8>)>,
+    deadline: Instant,
     stop: &AtomicBool,
 ) -> Result<(), WriteError> {
+    if Instant::now() >= deadline {
+        return Err(WriteError::Failed("timed out waiting for the Wayland clipboard worker".to_owned()));
+    }
     let Some(manager) = state.manager.clone() else {
         return Err(WriteError::Unavailable);
     };
@@ -620,7 +648,7 @@ fn write_offer(
         state.active_source = None;
         device.set_selection(None, serial);
         let _ = queue.flush();
-        sync_bounded(queue, state, display, WRITE_SYNC_WAIT, stop);
+        sync_bounded(queue, state, display, WRITE_SYNC_WAIT, stop, None).map_err(WriteError::Failed)?;
         return Ok(());
     }
     state.prune_sources();
@@ -638,7 +666,7 @@ fn write_offer(
     state.active_source = Some(source_id);
     device.set_selection(Some(&source), serial);
     let _ = queue.flush();
-    sync_bounded(queue, state, display, WRITE_SYNC_WAIT, stop);
+    sync_bounded(queue, state, display, WRITE_SYNC_WAIT, stop, None).map_err(WriteError::Failed)?;
     Ok(())
 }
 
@@ -656,7 +684,9 @@ fn read_offer(
     let Some(offer) = state.current_offer_for(mime) else {
         return Ok(None);
     };
-    let (read_fd, write_fd) = pipe_with(PipeFlags::NONBLOCK | PipeFlags::CLOEXEC).map_err(|e| ReadError::Failed(e.to_string()))?;
+    let (read_fd, write_fd) = pipe_with(PipeFlags::CLOEXEC).map_err(|e| ReadError::Failed(e.to_string()))?;
+    let read_flags = fcntl_getfl(&read_fd).map_err(|e| ReadError::Failed(e.to_string()))?;
+    fcntl_setfl(&read_fd, read_flags | OFlags::NONBLOCK).map_err(|e| ReadError::Failed(e.to_string()))?;
     offer.receive(mime.to_owned(), write_fd.as_fd());
     drop(write_fd);
     let _ = queue.flush();
@@ -694,7 +724,7 @@ fn read_pipe_available(fd: std::os::fd::BorrowedFd<'_>, out: &mut Vec<u8>, buf: 
     let mut progressed = false;
     loop {
         let remaining = limit.saturating_sub(out.len() as u64);
-        let max_read = (remaining.saturating_add(1) as usize).min(buf.len());
+        let max_read = remaining.saturating_add(1).min(buf.len() as u64) as usize;
         match rustix::io::read(fd, &mut buf[..max_read]) {
             Ok(0) => return Ok(PipeRead::Done),
             Ok(n) => {
@@ -711,16 +741,33 @@ fn read_pipe_available(fd: std::os::fd::BorrowedFd<'_>, out: &mut Vec<u8>, buf: 
     }
 }
 
-fn sync_bounded(queue: &mut EventQueue<State>, state: &mut State, display: &WlDisplay, wait: Duration, stop: &AtomicBool) {
+fn sync_bounded(
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+    display: &WlDisplay,
+    wait: Duration,
+    stop: &AtomicBool,
+    wake_fd: Option<std::os::fd::BorrowedFd<'_>>,
+) -> Result<(), String> {
     let token = state.next_sync_id;
     state.next_sync_id += 1;
     display.sync(&state.qh, SyncToken(token));
     let deadline = Instant::now() + wait;
-    while state.last_sync_done < token && !stop.load(Ordering::SeqCst) && !state.dead && Instant::now() < deadline {
-        if !pump_wayland_and_outgoing(queue, state, display, None) {
-            break;
+    while state.last_sync_done < token {
+        if stop.load(Ordering::SeqCst) {
+            return Err("Wayland clipboard worker stopped".to_owned());
+        }
+        if state.dead {
+            return Err("Wayland display connection closed".to_owned());
+        }
+        if Instant::now() >= deadline {
+            return Err("timed out waiting for Wayland clipboard sync".to_owned());
+        }
+        if !pump_wayland_and_outgoing(queue, state, display, wake_fd) {
+            return Err("Wayland display connection closed".to_owned());
         }
     }
+    Ok(())
 }
 
 fn pump_wayland_and_outgoing(
@@ -900,12 +947,15 @@ impl Dispatch<WlSeat, u32> for State {
                 && let Some(kb) = entry.keyboard.take()
             {
                 entry.has_keyboard_focus = false;
-                kb.release();
+                if kb.version() >= INPUT_RELEASE_SINCE {
+                    kb.release();
+                }
             }
             if caps.contains(Capability::Pointer) && entry.pointer.is_none() {
                 entry.pointer = Some(seat.get_pointer(qh, seat_name));
             } else if !caps.contains(Capability::Pointer)
                 && let Some(ptr) = entry.pointer.take()
+                && ptr.version() >= INPUT_RELEASE_SINCE
             {
                 ptr.release();
             }
@@ -913,6 +963,7 @@ impl Dispatch<WlSeat, u32> for State {
                 entry.touch = Some(seat.get_touch(qh, seat_name));
             } else if !caps.contains(Capability::Touch)
                 && let Some(touch) = entry.touch.take()
+                && touch.version() >= INPUT_RELEASE_SINCE
             {
                 touch.release();
             }
@@ -1091,6 +1142,7 @@ mod tests {
             pub(super) external_offer: Arc<Mutex<OfferItems>>,
             pub(super) destroyed: Arc<Mutex<Vec<&'static str>>>,
             pub(super) push_external: Arc<Mutex<Option<OfferItems>>>,
+            pub(super) send_leave: Arc<AtomicBool>,
         }
 
         pub(super) struct ServerState {
@@ -1366,17 +1418,33 @@ mod tests {
         }
 
         pub(super) fn start(stream: UnixStream, with_ddm: bool, shared: Shared, stop: Arc<AtomicBool>) -> JoinHandle<()> {
+            start_with_versions(stream, 5, with_ddm.then_some(3), shared, stop)
+        }
+
+        pub(super) fn start_with_versions(
+            stream: UnixStream,
+            seat_version: u32,
+            ddm_version: Option<u32>,
+            shared: Shared,
+            stop: Arc<AtomicBool>,
+        ) -> JoinHandle<()> {
             std::thread::spawn(move || {
                 let mut display = ServerDisplay::<ServerState>::new().unwrap();
                 let mut dh = display.handle();
                 dh.create_global::<ServerState, ServerCompositor, ()>(1, ());
-                dh.create_global::<ServerState, ServerSeat, ()>(5, ());
-                if with_ddm {
-                    dh.create_global::<ServerState, ServerDdm, ()>(3, ());
+                dh.create_global::<ServerState, ServerSeat, ()>(seat_version, ());
+                if let Some(ddm_version) = ddm_version {
+                    dh.create_global::<ServerState, ServerDdm, ()>(ddm_version, ());
                 }
                 let mut state = ServerState { shared, surface: None, keyboard: None, data_device: None, client_source: None, serial: 0 };
                 let client = dh.insert_client(stream, Arc::new(())).unwrap();
                 while !stop.load(Ordering::SeqCst) {
+                    if state.shared.send_leave.swap(false, Ordering::SeqCst)
+                        && let (Some(kb), Some(surface)) = (&state.keyboard, &state.surface)
+                    {
+                        state.serial += 1;
+                        kb.leave(state.serial, surface);
+                    }
                     if let Some(items) = state.shared.push_external.lock().unwrap_or_else(PoisonError::into_inner).take()
                         && let Some(device) = state.data_device.clone()
                     {
@@ -1564,6 +1632,78 @@ mod tests {
         }
         let clip = WaylandClipboard::start("test-no-serial", Arc::new(RawOnly(connection))).unwrap().unwrap();
         assert_eq!(clip.write(vec![("text/plain".to_owned(), b"x".to_vec())]), Err(WriteError::Unavailable));
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn reads_incoming_offer_larger_than_pipe_capacity() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        let big_payload = vec![b'z'; 256 * 1024];
+        *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) = vec![("text/plain;charset=utf-8".to_owned(), big_payload.clone())];
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared, Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let clip = WaylandClipboard::start("test-big-read", window).unwrap().unwrap();
+        assert_eq!(clip.read("text/plain;charset=utf-8", 512 * 1024).unwrap(), Some(big_payload));
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn version_1_ddm_and_version_2_seat_do_not_send_release() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start_with_versions(server_end, 2, Some(1), shared.clone(), Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let clip = WaylandClipboard::start("test-v1-v2", Arc::clone(&window)).unwrap().unwrap();
+        clip.write(vec![("text/plain;charset=utf-8".to_owned(), b"v1".to_vec())]).unwrap();
+        drop(clip);
+        window.roundtrip();
+
+        let destroyed = shared.destroyed.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(!destroyed.contains(&"wl_data_device"), "{destroyed:?}");
+        assert!(!destroyed.contains(&"wl_keyboard"), "{destroyed:?}");
+        assert!(!destroyed.contains(&"wl_seat"), "{destroyed:?}");
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn write_after_keyboard_leave_returns_unavailable() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let clip = WaylandClipboard::start("test-kb-leave", window).unwrap().unwrap();
+        clip.write(vec![("text/plain;charset=utf-8".to_owned(), b"focused".to_vec())]).unwrap();
+
+        shared.send_leave.store(true, Ordering::SeqCst);
+        let mut saw_unavailable = false;
+        for _ in 0..100 {
+            match clip.write(vec![("text/plain;charset=utf-8".to_owned(), b"unfocused".to_vec())]) {
+                Err(WriteError::Unavailable) => {
+                    saw_unavailable = true;
+                    break;
+                }
+                Ok(()) => std::thread::sleep(Duration::from_millis(10)),
+                Err(other) => panic!("unexpected error: {other}"),
+            }
+        }
+        assert!(saw_unavailable, "expected Unavailable once wl_keyboard.leave is processed");
+        let after_leave = *shared.client_set_selection_count.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(clip.write(vec![("text/plain;charset=utf-8".to_owned(), b"still unfocused".to_vec())]), Err(WriteError::Unavailable));
+        assert_eq!(clip.write(Vec::new()), Err(WriteError::Unavailable));
+        assert_eq!(*shared.client_set_selection_count.lock().unwrap_or_else(PoisonError::into_inner), after_leave);
+
         stop.store(true, Ordering::SeqCst);
         let _ = server_thread.join();
     }

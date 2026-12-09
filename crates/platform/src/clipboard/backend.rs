@@ -307,7 +307,7 @@ impl SystemClipboard {
             // open. With nothing on offer, no clipboard at all answers Unavailable, as the other
             // reads do.
             let listed = offer::read_uri_list(&mut self.offer, FILE_LIST_BYTES)?.map(|list| parse_uri_list(&list, limit));
-            if listed.as_ref().is_some_and(|files| files.iter().any(|path| path.exists())) {
+            if listed.as_deref().is_some_and(all_paths_exist) {
                 return Ok(listed);
             }
             let gnome = if listed.as_ref().is_none_or(Vec::is_empty) {
@@ -315,7 +315,7 @@ impl SystemClipboard {
             } else {
                 None
             };
-            if gnome.as_ref().is_some_and(|files| files.iter().any(|path| path.exists())) {
+            if gnome.as_deref().is_some_and(all_paths_exist) {
                 return Ok(gnome);
             }
             if let Some(portal_files) = offer::read_portal_files(&mut self.offer, limit)?
@@ -342,6 +342,12 @@ impl SystemClipboard {
             }
         }
     }
+}
+
+/// Whether a non-empty file list has every path locally accessible without portal retrieval.
+#[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+pub(super) fn all_paths_exist(files: &[PathBuf]) -> bool {
+    !files.is_empty() && files.iter().all(|path| path.exists())
 }
 
 /// Whether an outage of the system clipboard has been logged and not yet followed by "available
@@ -382,7 +388,10 @@ impl ClipboardBackend for SystemClipboard {
     // pc: apps/photocraft/src/services.rs:702 clipboard_set_image (open on first use, "clipboard is busy")
     fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
         if let Some(result) = offer::try_wayland_write(&mut self.offer, flavors, self.decode.as_ref(), &self.owner) {
-            return result;
+            match result {
+                Err(ClipboardError::Unavailable) => {}
+                other => return other,
+            }
         }
         self.open()?;
         let Self { handle, offer, decode, owner } = self;
@@ -489,6 +498,7 @@ impl ClipboardBackend for SystemClipboard {
     fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
         // The list of formats on offer, asked for once per call: an X11 owner that doesn't answer costs one wait.
         let mut offered = None;
+        let wayland_client = self.offer.wayland_client();
         read_later_deferring_bitmaps(
             self,
             mimes,
@@ -504,7 +514,13 @@ impl ClipboardBackend for SystemClipboard {
                 }
                 Ok(offer::holds(&mut clipboard.offer, mime, &mut offered))
             },
-            SystemClipboard::new,
+            move || {
+                let mut clipboard = SystemClipboard::new();
+                if let Some(client) = wayland_client {
+                    clipboard.offer.attach_wayland_client(client);
+                }
+                clipboard
+            },
         )
     }
 

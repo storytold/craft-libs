@@ -123,6 +123,16 @@ impl State {
         Some(wl)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn wayland_client(&mut self) -> Option<Arc<WaylandClipboard>> {
+        self.wayland_clipboard()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn attach_wayland_client(&mut self, wl: Arc<WaylandClipboard>) {
+        self.wayland = Some(wl);
+    }
+
     /// Nothing this process wrote is on offer any more.
     pub(super) fn forget(&mut self) {
         self.mark = Mark::Nothing;
@@ -416,15 +426,12 @@ pub(super) fn try_wayland_write(state: &mut State, plan: &Plan<'_>, owner: &[u8]
     }
 }
 
-pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<usize, ClipboardError> {
-    let wayland = resolve_wayland(state).is_some();
-    if let Some(result) = try_wayland_write(state, plan, owner) {
-        return result;
-    }
+pub(super) fn write_arboard(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>) -> Result<usize, ClipboardError> {
+    let wayland_data_control = data_control_types(state).is_some();
     let (index, _) = arboard_write(handle, plan)?;
-    // On Wayland arboard's offer carries no marker, and on X11 the owner may be unreadable:
-    // `owns` can't tell then, and the caller compares content.
-    let recorded = if wayland { None } else { state.targets().and_then(x11::Targets::owner) };
+    // On Wayland data-control arboard's offer carries no marker, and on X11 the owner may be
+    // unreadable: `owns` can't tell then, and the caller compares content.
+    let recorded = if wayland_data_control { None } else { state.targets().and_then(x11::Targets::owner) };
     state.mark = recorded.map_or(Mark::Unmarked, Mark::X11);
     Ok(index)
 }
@@ -560,8 +567,8 @@ fn portal_retrieve_files(key: &str, limit: usize) -> Result<Vec<PathBuf>, Clipbo
         let options: std::collections::HashMap<&str, Value<'_>> = std::collections::HashMap::new();
         let reply = conn
             .call_method(
-                Some("org.freedesktop.portal.Desktop"),
-                "/org/freedesktop/portal/desktop",
+                Some("org.freedesktop.portal.Documents"),
+                "/org/freedesktop/portal/documents",
                 Some("org.freedesktop.portal.FileTransfer"),
                 "RetrieveFiles",
                 &(key.as_str(), options),
@@ -679,6 +686,10 @@ fn holds_encoded_for(state: &mut State, mime: &str, asker: Asker) -> Option<bool
 }
 
 pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
+    if let Mark::X11(recorded) = state.mark {
+        let current = state.targets()?.owner();
+        return Some(current == Some(recorded));
+    }
     if let Some(types) = wayland_types(state) {
         if matches!(state.mark, Mark::Unmarked) {
             return None;

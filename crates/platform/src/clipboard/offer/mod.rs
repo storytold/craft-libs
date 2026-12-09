@@ -33,6 +33,11 @@ use super::backend::{Decode, system_error};
 use super::convert::{parse_uri_list, rgba8_image};
 use super::types::{ClipboardError, ClipboardImage, EMF, EPS, Flavor, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST};
 
+#[cfg(target_os = "linux")]
+pub(super) type WaylandClient = std::sync::Arc<craft_wayland::clipboard::WaylandClipboard>;
+#[cfg(not(target_os = "linux"))]
+pub(super) type WaylandClient = ();
+
 /// The platform's offer state: the cached X11 `TARGETS` connection and the macOS change count recorded at a write.
 pub(super) struct Offer {
     state: platform::State,
@@ -52,6 +57,20 @@ impl Offer {
         self.state.attach_wayland_display(display);
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         let _ = display;
+    }
+
+    pub(super) fn wayland_client(&mut self) -> Option<WaylandClient> {
+        #[cfg(target_os = "linux")]
+        return self.state.wayland_client();
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
+    pub(super) fn attach_wayland_client(&mut self, client: WaylandClient) {
+        #[cfg(target_os = "linux")]
+        self.state.attach_wayland_client(client);
+        #[cfg(not(target_os = "linux"))]
+        let _ = client;
     }
 }
 
@@ -182,7 +201,9 @@ fn arboard_write(handle: &mut arboard::Clipboard, plan: &Plan<'_>) -> Result<(us
     }
 }
 
-/// Every flavour the platform can hold in one offer, tagged with `owner`; the index of the first one written.
+/// Every flavour the platform can hold through `arboard`, tagged with `owner`; the index of the
+/// first one written. On Unix/Linux, `try_wayland_write` already attempted native Wayland before
+/// falling back here.
 pub(super) fn write(
     handle: &mut arboard::Clipboard,
     offer: &mut Offer,
@@ -195,6 +216,12 @@ pub(super) fn write(
         handle.clear().map_err(system_error)?;
         return Ok(0);
     }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = owner;
+        platform::write_arboard(handle, &mut offer.state, &Plan::new(flavors, decode))
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
     platform::write(handle, &mut offer.state, &Plan::new(flavors, decode), owner)
 }
 
