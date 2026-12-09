@@ -355,7 +355,10 @@ pub fn outline_shapes(
             normalized(bins, tone_top(current, data.scale), data.scale),
             if channel == ChannelColor::Neutral { inks.outline_neutral } else { inks.tone(channel) },
         ),
-        Plot::Channels { .. } => (tone_heights(bins, data.scale), inks.ink(channel)),
+        Plot::Channels { .. } => {
+            let scale = if data.scale == HistogramScale::ClipSpikes { HistogramScale::Peak } else { data.scale };
+            (tone_heights(bins, scale), inks.ink(channel))
+        }
     };
     vec![Shape::line(outline(rect, &heights, axis), Stroke::new(inks.line, color))]
 }
@@ -390,7 +393,22 @@ pub fn tone_heights(bins: &[f32], scale: HistogramScale) -> Vec<f32> {
 
 /// The count at the top of the plot for one channel's bins.
 fn tone_top(bins: &[f32], scale: HistogramScale) -> f32 {
-    let tallest = bins.iter().copied().fold(0.0f32, f32::max);
+    let tallest = if scale == HistogramScale::ClipSpikes {
+        // Keep the six tallest bins, but use the peak when the distribution only occupies six
+        // bins or fewer: tiny bars in sparse histograms stay proportional to their counts.
+        let mut peaks = [0.0_f32; 6];
+        let mut occupied = 0usize;
+        for &bin in bins {
+            occupied += usize::from(bin > 0.0);
+            if bin > peaks[0] {
+                peaks[0] = bin;
+                peaks.sort_unstable_by(f32::total_cmp);
+            }
+        }
+        if occupied > peaks.len() { peaks[0] } else { peaks[5] }
+    } else {
+        bins.iter().copied().fold(0.0f32, f32::max)
+    };
     let mut top = tallest.max(1.0) * 1.1;
     if scale == HistogramScale::Typical {
         let typical = typical(interior(bins).iter().copied());

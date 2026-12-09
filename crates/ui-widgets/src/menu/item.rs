@@ -10,7 +10,7 @@ use crate::list::RowStyleCx as _;
 use crate::primitives::{IconSpec, StrokeWidth, TextRun, glyph};
 use crate::runtime::access::PopupKind;
 use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
-use crate::runtime::env::Label;
+use crate::runtime::env::{EnvView, Label};
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Flags, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::{ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Proposal, Sense};
@@ -467,14 +467,14 @@ impl<'a> MenuItem<'a> {
     /// The shortcut as the `Kbd` that shows it: the caller's text, even on a row whose command has a chord; nothing
     /// when hidden, or when the row's level is a context menu whose shortcuts the app hides
     /// ([`ContextMenuShortcuts::Hidden`]); else the bound command's chord, and nothing for a row with no command or
-    /// no chord.
-    fn keys(&self, command: Option<&ResolvedCommand>, level: &MenuLevel, style: &MenuItemStyle) -> Option<Kbd> {
+    /// no chord. The caller's text is resolved through `env`, so it draws in the language the access name reads.
+    fn keys(&self, command: Option<&ResolvedCommand>, level: &MenuLevel, style: &MenuItemStyle, env: &EnvView<'_>) -> Option<Kbd> {
         if level.shortcuts_hidden() {
             return None;
         }
         // Under `MenuShortcutType::Label` the shortcut reads at the label's size, as a native menu's does.
         let keys = match &self.shortcut {
-            MenuShortcut::Text(text) => Some(Kbd::new(text.clone())),
+            MenuShortcut::Text(text) => Some(Kbd::new(env.resolve(text))),
             MenuShortcut::Hidden => None,
             MenuShortcut::Command => match (&self.command_ref, command) {
                 (Some(reference), Some(resolved)) if resolved.chord.is_some() => Some(Kbd::command(reference.clone())),
@@ -551,7 +551,7 @@ impl<'a> MenuItem<'a> {
         let trail = if self.submenu {
             side
         } else {
-            self.keys(command, level, cx.style).map_or(0.0, |keys| {
+            self.keys(command, level, cx.style, &cx.env).map_or(0.0, |keys| {
                 let least = cx.proposal == Proposal::Min;
                 level.shortcut_width(cx.ui.ctx().cumulative_pass_nr(), cx.id, least, || cx.face(keys).x)
             })
@@ -856,7 +856,7 @@ impl Component for MenuItem<'_> {
             let slot = Flow::new(placed.trail, rtl).take_end(side).0;
             draw.icon(centred(slot), &crate::controls::disclosure::DisclosureGlyph::submenu().color(ink));
         } else if cx.part_if_declared(SHORTCUT).is_some()
-            && let Some(keys) = self.keys(command, &level, cx.style)
+            && let Some(keys) = self.keys(command, &level, cx.style, &cx.env)
         {
             ui.face(SHORTCUT, keys);
         }

@@ -346,20 +346,32 @@ impl CurveRules {
     }
 
     /// Whether point `i` may go under this domain's rules.
-    pub fn can_delete(&self, points: &[[f32; 2]], i: usize) -> bool {
+    pub fn can_delete_point(&self, points: &[[f32; 2]], i: usize) -> bool {
         match self.domain {
             CurveDomain::Tone => points.len() > 2 && i > 0 && i < points.len() - 1,
             CurveDomain::Free | CurveDomain::Hue => i < points.len(),
         }
     }
 
-    /// Removes point `i`; false when it may not go.
-    pub fn delete(&self, points: &mut Vec<[f32; 2]>, i: usize) -> bool {
-        if !self.can_delete(points, i) {
+    /// Removes point `i`; false when it may not go under this domain's rules.
+    pub fn delete_point(&self, points: &mut Vec<[f32; 2]>, i: usize) -> bool {
+        if !self.can_delete_point(points, i) {
             return false;
         }
         points.remove(i);
         true
+    }
+
+    /// Whether point `i` of a tone curve may go: the end points stay, and a curve keeps two points.
+    #[deprecated(note = "use the method `CurveRules::can_delete_point`, which follows the rules' `CurveDomain`")]
+    pub fn can_delete(points: &[[f32; 2]], i: usize) -> bool {
+        CurveRules::new(0.0, 0).can_delete_point(points, i)
+    }
+
+    /// Removes point `i` of a tone curve; false when it may not go ([`CurveRules::can_delete`]).
+    #[deprecated(note = "use the method `CurveRules::delete_point`, which follows the rules' `CurveDomain`")]
+    pub fn delete(points: &mut Vec<[f32; 2]>, i: usize) -> bool {
+        CurveRules::new(0.0, 0).delete_point(points, i)
     }
 
     /// Moves point `i` to `v` in whole levels, strictly between its neighbours' inputs; false
@@ -438,7 +450,7 @@ impl CurveRules {
         let mut points = curve.points()?.to_vec();
         let before = points.clone();
         let mut corners = curve.corner_flags();
-        if !self.delete(&mut points, i) {
+        if !self.delete_point(&mut points, i) {
             return None;
         }
         follow_corners(&before, &points, &mut corners);

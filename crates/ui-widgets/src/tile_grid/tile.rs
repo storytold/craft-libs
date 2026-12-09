@@ -183,6 +183,9 @@ struct Sizes {
     inline: bool,
     inset: f32,
     tight: f32,
+    /// How far under the picture a selection ring reaches: its stand-off and width, or 0 when there is none. A caption
+    /// below the picture starts under it.
+    ring_out: f32,
     bar: f32,
     glyph: f32,
     /// A mark under a start caption: a glyph that reads below the caption's cap height.
@@ -227,11 +230,12 @@ impl AroundPicture {
         text: CardText,
         caption_type: CaptionType,
         regular_card_padding: bool,
-        action_place: TileActionPlace,
+        look: PictureLook,
         name_lines: u8,
     ) -> AroundPicture {
+        let (action_place, ring) = (look.action_place, ring_stands_off(look.edge, look.action_place));
         let around = |place: CaptionPlace, detail: bool| {
-            let sizes = Sizes::of(cx, card, text, caption_type, place, regular_card_padding, name_lines);
+            let sizes = Sizes::of(cx, card, text, caption_type, place, regular_card_padding, name_lines).with_ring(cx, ring);
             let mut around = sizes.around(place, detail);
             if action_place == TileActionPlace::Band {
                 around.start = sizes.glyph + sizes.column(place);
@@ -264,6 +268,19 @@ impl AroundPicture {
             _ => self.bare,
         }
     }
+}
+
+/// How a grid draws its tiles' pictures: where the actions go and how the picture's edge looks.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PictureLook {
+    pub(super) action_place: TileActionPlace,
+    pub(super) edge: PictureEdge,
+}
+
+/// Whether a selection ring stands off the picture: a framed picture's does, but a band tile shows its selection round
+/// the whole tile.
+fn ring_stands_off(edge: PictureEdge, action_place: TileActionPlace) -> bool {
+    edge == PictureEdge::Framed && action_place != TileActionPlace::Band
 }
 
 impl Sizes {
@@ -300,6 +317,7 @@ impl Sizes {
             inline: place == CaptionPlace::BelowInline,
             inset,
             tight: tokens.space.gap.tight,
+            ring_out: 0.0,
             bar: control.height,
             glyph: control.icon,
             mark: tokens.size.icon.glyph_sm,
@@ -319,6 +337,12 @@ impl Sizes {
         }
     }
 
+    /// These sizes for a tile whose selection ring stands off the picture (`ring`): the caption starts below it.
+    fn with_ring(self, cx: &StyleCx<'_>, ring: bool) -> Sizes {
+        let ring_out = if ring { cx.tokens.space.gap.tight + cx.tokens.stroke.thick } else { 0.0 };
+        Sizes { ring_out, ..self }
+    }
+
     /// What the tile adds around its picture with its caption in `place`, with a detail line reserved or not.
     fn around(&self, place: CaptionPlace, detail: bool) -> Around {
         Around::new(self.inset + self.column(place), self.inset, self.inset, self.inset + self.caption(place, detail))
@@ -328,13 +352,18 @@ impl Sizes {
     fn caption(&self, place: CaptionPlace, detail: bool) -> f32 {
         match place {
             CaptionPlace::Below | CaptionPlace::BelowInline | CaptionPlace::BelowWrapped => {
-                let gaps = if self.card { self.inset } else { 2.0 * self.tight };
+                let gaps = if self.card { self.inset } else { self.above() + self.tight };
                 // An inline caption sets the detail beside the name; the others set it on a line under the name.
                 let detail_line = detail && place != CaptionPlace::BelowInline;
                 gaps + self.name_line + if detail_line { self.detail_line } else { 0.0 }
             }
             _ => 0.0,
         }
+    }
+
+    /// The gap between the picture and the name of a caption below it: a ring round the picture is cleared.
+    fn above(&self) -> f32 {
+        if self.card { self.inset } else { self.tight.max(self.ring_out) }
     }
 
     fn column(&self, place: CaptionPlace) -> f32 {
@@ -784,7 +813,8 @@ impl<'a> Tile<'a> {
     }
 
     /// What a tile adds around its picture: its padding, the caption band under the picture or the column at its
-    /// reading start. A tile grid sizes a tile as the picture plus this.
+    /// reading start. A tile grid sizes a tile as the picture plus this. It assumes an open tile: no selection ring
+    /// standing off the picture, as a framed non-band tile has.
     pub fn around_picture(cx: &StyleCx<'_>, place: CaptionPlace, detail: bool) -> Around {
         Sizes::of(cx, false, CardText::File, CaptionType::Small, place, false, 1).around(place, detail)
     }
@@ -796,10 +826,10 @@ impl<'a> Tile<'a> {
         text: CardText,
         caption_type: CaptionType,
         regular_card_padding: bool,
-        action_place: TileActionPlace,
+        look: PictureLook,
         name_lines: u8,
     ) -> AroundPicture {
-        AroundPicture::of(cx, card, text, caption_type, regular_card_padding, action_place, name_lines)
+        AroundPicture::of(cx, card, text, caption_type, regular_card_padding, look, name_lines)
     }
 
     /// Whether the caption band holds a detail line.
@@ -853,7 +883,7 @@ impl<'a> Tile<'a> {
         let mut swatch = None;
         let (caption, name, detail, marks) = match self.caption {
             CaptionPlace::Below | CaptionPlace::BelowWrapped => {
-                let above = if sizes.card { sizes.inset } else { sizes.tight };
+                let above = sizes.above();
                 let name = Rect::from_min_size(egui::pos2(band.left(), band.top() + above), Vec2::new(band.width(), sizes.name_line));
                 let detail = self.detail.as_ref().map(|_| Rect::from_min_size(name.left_bottom(), Vec2::new(band.width(), sizes.detail_line)));
                 (band, name, detail, Vec::new())
@@ -1053,7 +1083,9 @@ impl Component for Tile<'_> {
         let (state, text) = (&colors.state, &colors.text);
         let clear = Rgba::TRANSPARENT;
         let c = |rgba: Rgba| cx.color(rgba);
-        let sizes = Sizes::of(cx, key.card, key.card_text, key.caption_type, key.caption, key.regular_card_padding, key.name_lines);
+        let ring = ring_stands_off(key.picture_edge, key.action_place);
+        let sizes =
+            Sizes::of(cx, key.card, key.card_text, key.caption_type, key.caption, key.regular_card_padding, key.name_lines).with_ring(cx, ring);
         // Band and filled tiles use the collection's selection fill over the whole tile. Otherwise selection and hover
         // are rings around the picture; only a card has a fill of its own.
         let filled = key.picture_edge == PictureEdge::Fill;
@@ -1093,24 +1125,33 @@ impl Component for Tile<'_> {
         };
         let framed = key.picture_edge == PictureEdge::Framed;
         let (line, accent) = (c(if framed { colors.line.frame } else { clear }), c(colors.accent.solid));
-        let ring = Stateful::new(line)
-            .off(States::new(line, c(text.muted), c(text.muted), line))
-            .on(States::new(accent, accent, accent, accent))
-            .when(Flags::CURRENT, accent);
+        // A framed band tile keeps the frame line round its picture in every state: the whole tile shows the selection
+        // (fill and border), so the picture needs no accent ring, only its edge.
+        let band_framed = framed && key.action_place == TileActionPlace::Band;
+        let ring = if band_framed {
+            Stateful::new(line)
+        } else {
+            Stateful::new(line)
+                .off(States::new(line, c(text.muted), c(text.muted), line))
+                .on(States::new(accent, accent, accent, accent))
+                .when(Flags::CURRENT, accent)
+        };
         let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
         let rest = if framed { thin } else { 0.0 };
         let page_card = key.card && key.card_text.flat();
         // A card marked as a whole (`CardMark::Card`) has no ring round its picture; it is outlined as a band tile is.
         let card_marked = key.card && key.card_mark == CardMark::Card;
         let whole = key.action_place == TileActionPlace::Band || page_card || card_marked;
-        let ring_width = if key.action_place == TileActionPlace::Band || filled || card_marked {
+        let ring_width = if band_framed {
+            Stateful::new(thin)
+        } else if key.action_place == TileActionPlace::Band || filled || card_marked {
             Stateful::new(0.0)
         } else {
             Stateful::new(rest).off(States::new(rest, thin, thin, rest)).on(States::new(thick, thick, thick, thick)).when(Flags::CURRENT, thick)
         };
-        let round = if framed { tokens.shape.radius.sm } else { 0.0 };
+        let round = if framed && !band_framed { tokens.shape.radius.sm } else { 0.0 };
         let ring_radius = Stateful::new(0.0).on(States::new(round, round, round, round)).when(Flags::CURRENT, round);
-        let gap = if framed { tokens.space.gap.tight } else { 0.0 };
+        let gap = if framed && !band_framed { tokens.space.gap.tight } else { 0.0 };
         let ring_gap = Stateful::new(0.0).on(States::new(gap, gap, gap, gap)).when(Flags::CURRENT, gap);
         let halo_width = if key.action_place == TileActionPlace::Band || framed || filled || card_marked {
             Stateful::new(0.0)
@@ -1435,21 +1476,13 @@ impl Component for Tile<'_> {
             }
             let (ring, halo, gap) = (state.resolve(&style.ring_width), state.resolve(&style.halo_width), state.resolve(&style.ring_gap));
             let round = UiTokens::corner(state.resolve(&style.ring_radius));
-            let draw = ui.draw();
-            let outside = |inset: f32, width: f32, color: StyleColor| {
-                let edge = PaintShape::Rect(picture.expand(inset), round);
-                draw.stroke_placed(&edge, StrokePlace::Outside, DataWidth::points(width), color);
-            };
-            if halo > 0.0 {
-                outside(gap + ring, halo, style.halo);
-            }
-            if ring > 0.0 {
-                outside(gap, ring, state.resolve(&style.ring));
-            }
+            // A band tile's frame hugs the page the picture shows (the picture fitted into its cell), not the cell.
+            let strokes = [(halo, gap + ring, style.halo), (ring, gap, state.resolve(&style.ring))];
+            stroke_frame(ui, self.framed_page(picture), round, strokes);
             // A band tile's selection fill covers the whole tile, picture included: no well over it.
             if self.action_place != TileActionPlace::Band {
                 if let Some(paper) = self.paper {
-                    draw.data_fill(&PaintShape::Rect(picture, flat), paper);
+                    ui.draw().data_fill(&PaintShape::Rect(picture, flat), paper);
                 } else if style.sizes.card {
                     ui.draw().surface(picture, SurfaceKind::Sunken, Corners::All);
                 } else {
@@ -1542,7 +1575,30 @@ impl Component for Tile<'_> {
     }
 }
 
+/// Strokes `(width, inset, color)` rings outside `page`, innermost last; a page with no area (`None`) frames nothing.
+fn stroke_frame(ui: &mut PaintUi<'_>, page: Option<Rect>, round: CornerRadius, strokes: [(f32, f32, StyleColor); 2]) {
+    let Some(page) = page else { return };
+    let draw = ui.draw();
+    for (width, inset, color) in strokes.into_iter().filter(|(width, ..)| *width > 0.0) {
+        let edge = PaintShape::Rect(page.expand(inset), round);
+        draw.stroke_placed(&edge, StrokePlace::Outside, DataWidth::points(width), color);
+    }
+}
+
 impl Tile<'_> {
+    /// The rect a band tile's frame hugs: the page the picture shows (the picture fitted into its cell); any other tile's
+    /// whole picture. `None` when that rect has no area (or is not finite), so nothing is framed.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn framed_page(&self, picture: Rect) -> Option<Rect> {
+        let page = match (self.action_place, self.first.is_some() || self.picture.is_some()) {
+            (TileActionPlace::Band, true) => self.aspect.fit_in(picture),
+            _ => picture,
+        };
+        let sized = page.width().is_finite() && page.height().is_finite() && page.width() > 0.0 && page.height() > 0.0;
+        sized.then_some(page)
+    }
+
     fn name_run<'a>(&self, style: &TileStyle, label: &'a str, rtl: bool, placed: &Placed) -> Option<(Rect, TextRun<'a>)> {
         if let Some(action) = &self.summary_action {
             let picture = placed.picture;

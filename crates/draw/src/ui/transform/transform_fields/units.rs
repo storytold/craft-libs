@@ -73,6 +73,8 @@ pub(super) struct Conversion {
     pub(super) document: Option<Size>,
     /// X and Y are the reference point's offset from where the box's origin point maps.
     pub(super) relative: bool,
+    /// The most decimals a length field shows for its unit; `None` takes the unit's own ([`UnitKind::decimals`]).
+    pub(super) length_decimals: Option<fn(UnitKind) -> usize>,
 }
 
 impl Conversion {
@@ -119,9 +121,10 @@ impl Conversion {
         }
     }
 
-    /// The unit a field counts in and the most decimals it shows.
+    /// The unit a field counts in and the most decimals it shows. A length shows the host's decimals for its unit when
+    /// the host gave a rule, else its unit's most.
     pub(super) fn format(&self, field: TransformField) -> (UnitKind, usize) {
-        let end = |kind: UnitKind| *kind.decimals().end();
+        let end = |kind: UnitKind| self.length_decimals.map_or_else(|| *kind.decimals().end(), |rule| rule(kind));
         match (field, &self.size) {
             (TransformField::X, _) => (self.rulers.x.kind, end(self.rulers.x.kind)),
             (TransformField::Y, _) => (self.rulers.y.kind, end(self.rulers.y.kind)),
