@@ -778,6 +778,13 @@ pub(crate) fn note_fired(ctx: &Context, input: &KeyInput, repeat: bool) {
     });
 }
 
+/// This pass's key events that no component claimed, whatever has focus; component claims are honoured. Read from the
+/// same routing record as [`leftover_events`].
+pub fn unclaimed_events(ctx: &Context) -> Vec<Event> {
+    let _ = ctx;
+    todo!("cw.C17")
+}
+
 /// The key, text and clipboard events of the running pass that nothing took, in the order they arrived.
 ///
 /// They are the `Key`, `Text`, `Copy`, `Cut`, `Paste` and `PasteImage` events, for a host that runs shortcuts of its own

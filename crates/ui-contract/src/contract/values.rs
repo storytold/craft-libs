@@ -673,6 +673,9 @@ pub struct EditResponse<T> {
     /// A `TabKey::Reports` text part kept focus on Tab (`Some(true)`) or Shift+Tab (`Some(false)`) in this pass;
     /// `left_by_tab` stays the fact that focus left by Tab, which such a part never does.
     pub tab: Option<bool>,
+    /// Up (`Some(true)`) or Down (`Some(false)`) was taken by an `up_down_reports` text part in this pass; `None`
+    /// otherwise.
+    pub up_down: Option<bool>,
     /// The bound caret (byte offset) after the pass.
     pub caret: Option<usize>,
     /// The line break a `LineBreaks::Host` text part reported in this pass and did not apply; `None` on every other
@@ -714,6 +717,7 @@ impl<T> EditResponse<T> {
             shown: None,
             value_text: None,
             tab: None,
+            up_down: None,
             caret: None,
             line_break: None,
             hover: Hover::default(),
@@ -741,6 +745,7 @@ impl<T> EditResponse<T> {
             shown,
             value_text: None,
             tab: None,
+            up_down: None,
             caret: None,
             line_break: None,
             hover: Hover::default(),
@@ -786,6 +791,7 @@ impl<T: Clone> EditResponse<T> {
             shown,
             value_text: self.value_text,
             tab: self.tab,
+            up_down: self.up_down,
             caret: self.caret,
             line_break: self.line_break,
             hover: self.hover,

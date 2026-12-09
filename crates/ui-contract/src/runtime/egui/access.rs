@@ -485,13 +485,15 @@ pub(crate) fn keep_trees(ctx: &Context) {
 /// The settled update of `viewport`'s last pass as a tree to walk; `None` before its first pass or while AccessKit is
 /// off.
 pub(crate) fn kept_tree(ctx: &Context, viewport: ViewportId) -> Option<AccessTree> {
-    settled_tree(ctx, viewport).map(AccessTree::new)
+    // P3(shell-w1): sh.F16
+    settled_tree(ctx, viewport).map(|update| AccessTree::new(update, std::collections::HashSet::new()))
 }
 
 /// The tree update of a finished frame.
 #[cfg(feature = "testing")]
 pub(crate) fn tree_of(output: &mut FullOutput) -> Option<AccessTree> {
-    output.platform_output.accesskit_update.take().map(AccessTree::new)
+    // P3(shell-w1): sh.F16
+    output.platform_output.accesskit_update.take().map(|update| AccessTree::new(update, std::collections::HashSet::new()))
 }
 
 /// Drops relations that name a node this update does not carry.

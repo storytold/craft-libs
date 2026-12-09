@@ -267,6 +267,10 @@ pub enum LeastWidth {
     DockColumn,
     /// `size.length.strip`: a mixer's channel strip.
     Strip,
+    /// `size.length.strip_wide`: a mixer's wide channel strip.
+    StripWide,
+    /// `size.length.strip_large`: a mixer's large channel strip.
+    StripLarge,
     /// `size.palette.width`: a command palette's box, so it keeps one width while its results change instead of
     /// following its widest row.
     Palette,
@@ -295,6 +299,8 @@ impl LeastWidth {
             LeastWidth::SideMenu => tokens.size.rail.width * 5.0,
             LeastWidth::DockColumn => tokens.size.dock.column,
             LeastWidth::Strip => tokens.size.length.strip,
+            LeastWidth::StripWide => tokens.size.length.strip_wide,
+            LeastWidth::StripLarge => tokens.size.length.strip_large,
             LeastWidth::Palette => tokens.size.palette.width,
             LeastWidth::Line => tokens.size.dialog.wrap,
             LeastWidth::Popover => tokens.size.popover_max,

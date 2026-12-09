@@ -50,6 +50,19 @@ impl DragPreview {
     }
 }
 
+/// The look of the drag badge, an app-wide choice at the root.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DragBadgeLook {
+    /// The badge as it is.
+    #[default]
+    Plain,
+    /// The badge's edge shows whether the drag would land: accent edge while a target wins, the popup surface's own
+    /// edge otherwise.
+    Status,
+}
+
 /// Where a drop would land, as geometry in the target's egui layer space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]

@@ -222,6 +222,10 @@ pub enum KeepKeys {
     InlineArrows,
     /// All four arrows.
     BlockArrows,
+    /// Plain Tab and all four arrows.
+    TabAndBlockArrows,
+    /// Up and Down; a surrounding roving group still takes Left and Right.
+    VerticalArrows,
 }
 
 impl KeepKeys {
@@ -230,7 +234,10 @@ impl KeepKeys {
     pub(crate) fn keeps_arrow(self, mv: craft_behavior::NavMove) -> bool {
         use craft_behavior::NavMove;
         match self {
-            KeepKeys::BlockArrows => matches!(mv, NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward),
+            KeepKeys::BlockArrows | KeepKeys::TabAndBlockArrows => {
+                matches!(mv, NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward)
+            }
+            KeepKeys::VerticalArrows => matches!(mv, NavMove::Up | NavMove::Down),
             KeepKeys::InlineArrows => matches!(mv, NavMove::Back | NavMove::Forward),
             KeepKeys::None | KeepKeys::Tab => false,
         }

@@ -72,7 +72,8 @@ fn laid_out(ui: &Ui, tokens: &UiTokens, text: &Label, within: impl FnOnce(&Inset
 
 /// Shows the empty text of `props.empty` at the top of the collection's body `rect`: it reads from the reading start
 /// as the first row would, however tall the body is.
-pub(in crate::contract) fn show(ui: &mut Ui, id: Id, text: Label, rect: Rect) {
+pub(in crate::contract) fn show(ui: &mut Ui, id: Id, text: Label, rect: Rect, key: Option<std::sync::Arc<str>>) {
+    let _ = key; // P3(rack-mixer-w3): rm.R26
     let tall = height(ui, &Env::of(ui).tokens, &text, rect.width()).min(rect.height());
     EmptyText::new(text).id(id).show_at(ui, Rect::from_min_size(rect.min, Vec2::new(rect.width(), tall)));
 }

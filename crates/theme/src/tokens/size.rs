@@ -452,6 +452,10 @@ pub struct LengthSizes {
     pub number: ControlSizes,
     /// The width of a mixer's channel strip.
     pub strip: f32,
+    /// The width of a mixer's wide channel strip.
+    pub strip_wide: f32,
+    /// The width of a mixer's large channel strip.
+    pub strip_large: f32,
 }
 
 impl LengthSizes {

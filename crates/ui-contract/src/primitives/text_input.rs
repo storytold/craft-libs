@@ -97,6 +97,9 @@ pub struct TextOptions {
     pub ink: Option<Ink>,
     /// What Tab does in this field.
     pub tab: TabKey,
+    /// A single-line part keeps plain Up and Down and hands each back in `EditResponse::up_down`; the caret does not
+    /// move. Multi-line parts ignore it.
+    pub up_down_reports: bool,
     /// The bound caret as a byte offset, read and written through its binding; the adapter keeps no caret of its own.
     pub caret: Option<usize>,
     /// Candidates for the text before the caret.
@@ -272,6 +275,7 @@ impl Default for TextOptions {
             top: false,
             ink: None,
             tab: TabKey::default(),
+            up_down_reports: false,
             caret: None,
             complete: None,
             complete_on_enter: false,

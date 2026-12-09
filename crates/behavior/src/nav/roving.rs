@@ -45,6 +45,12 @@ pub struct Roving {
     pub keeps_lead_moves: bool,
     /// Whether a move with `MoveMods.extend` reaches the focused member instead of moving the focus.
     pub keeps_extend_moves: bool,
+    /// In a shape with columns (`WrappedGrid`, `BoundedGrid`) each row is its own Tab entry at its first stop; Tab and
+    /// Shift+Tab leave the row, arrows still cross rows. Other shapes ignore it.
+    pub row_stops: bool,
+    /// A member stop that keeps `BlockArrows` keeps `VerticalArrows` instead, so the group takes Left and Right from
+    /// it; other members keep their keys.
+    pub vertical_members: bool,
 }
 
 /// Which arrow keys a roving group moves its lead with.
@@ -77,7 +83,21 @@ impl Roving {
             no_lead: false,
             keeps_lead_moves: false,
             keeps_extend_moves: false,
+            row_stops: false,
+            vertical_members: false,
         }
+    }
+
+    /// Whether each row of a grid shape is its own Tab entry.
+    pub const fn row_stops(mut self, on: bool) -> Self {
+        self.row_stops = on;
+        self
+    }
+
+    /// Whether member stops that keep `BlockArrows` keep `VerticalArrows` instead.
+    pub const fn vertical_members(mut self, on: bool) -> Self {
+        self.vertical_members = on;
+        self
     }
 
     /// Whether moves wrap.

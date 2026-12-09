@@ -184,7 +184,7 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
     match &session.preview {
         DragPreview::Badge(label) => {
             let label = env.view().resolve(label);
-            paint_drag_badge(draw, env, at, label.as_str());
+            paint_drag_badge(draw, env, at, label.as_str(), session.mark.is_some());
         }
         DragPreview::Frame { size, label } => {
             let frame = Rect::from_center_size(at, *size);
@@ -222,7 +222,8 @@ fn paint_region_name(painter: &egui::Painter, tokens: &UiTokens, env: &Env, area
     draw.galley(at.min, &layout);
 }
 
-fn paint_drag_badge(draw: &Draw<'_>, env: &Env, at: Pos2, text: &str) {
+fn paint_drag_badge(draw: &Draw<'_>, env: &Env, at: Pos2, text: &str, lands: bool) {
+    let _ = lands; // P3(browser-w2): br.F7
     let space = &env.tokens.space;
     let run = TextRun::new(text);
     let layout = draw.layout(&run, f32::INFINITY);

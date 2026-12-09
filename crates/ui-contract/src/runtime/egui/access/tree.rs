@@ -125,12 +125,20 @@ pub struct AccessTree {
     update: TreeUpdate,
     /// The nodes below a hidden node: assistive technology does not report them, so no lookup finds them.
     below_hidden: HashSet<NodeId>,
+    /// The nodes that have a tooltip or a command hint.
+    hinted: HashSet<NodeId>,
 }
 
 impl AccessTree {
-    pub(crate) fn new(update: TreeUpdate) -> Self {
+    pub(crate) fn new(update: TreeUpdate, hinted: HashSet<NodeId>) -> Self {
         let below_hidden = nodes_below_hidden(&update);
-        AccessTree { update, below_hidden }
+        AccessTree { update, below_hidden, hinted }
+    }
+
+    /// Whether the node has a tooltip or a command hint, read apart from the merged description.
+    pub fn hinted(&self, key: NodeKey) -> bool {
+        let _ = (&self.hinted, key);
+        todo!("sh.F16")
     }
 
     /// The AccessKit update the tree reads, hidden nodes included.
@@ -141,7 +149,7 @@ impl AccessTree {
     /// The tree of a frame that made none.
     #[cfg(feature = "testing")]
     pub(crate) fn none() -> Self {
-        AccessTree::new(TreeUpdate { nodes: Vec::new(), tree: None, tree_id: accesskit::TreeId::ROOT, focus: NodeId(0) })
+        AccessTree::new(TreeUpdate { nodes: Vec::new(), tree: None, tree_id: accesskit::TreeId::ROOT, focus: NodeId(0) }, HashSet::new())
     }
 
     fn node(&self, id: Id) -> Option<&Node> {

@@ -62,7 +62,7 @@ pub(crate) use nodes::{redirect_node, register_disabled, register_expanded, regi
 pub(crate) use route::{
     activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
 };
-pub use route::{escape_mods, focus_holds, leftover_events};
+pub use route::{escape_mods, focus_holds, leftover_events, unclaimed_events};
 
 /// A key release and the dismissal inputs that arrived before it in this pass.
 #[derive(Clone, Debug)]

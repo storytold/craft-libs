@@ -75,6 +75,14 @@ fn spec_text(ctx: &egui::Context, env: &crate::runtime::env::EnvView<'_>, spec: 
     resolve_spec(env, spec, enabled)
 }
 
+/// The text the tooltip mechanism resolves this pass for the hovered part (part tip, else member tip, else command
+/// hint), whether or not popups are on; `None` when nothing hinted is hovered. It shows no popup and asks for no
+/// repaint.
+pub fn hovered_hint(ctx: &egui::Context) -> Option<std::sync::Arc<str>> {
+    let _ = ctx;
+    todo!("sh.F1")
+}
+
 /// Counts a tooltip text built in this pass.
 fn count_text(ctx: &egui::Context) {
     #[cfg(feature = "testing")]
