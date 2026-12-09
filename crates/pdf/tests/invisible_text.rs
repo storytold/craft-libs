@@ -24,17 +24,18 @@ fn page_pdf() -> Vec<u8> {
     out
 }
 
-/// Pixels of the page rendered over white that are strongly red.
-fn red_pixels(invisible_text: Option<[u8; 3]>) -> usize {
+/// The RGBA pixels of the page rendered over white.
+fn pixels(invisible_text: Option<[u8; 3]>) -> Vec<[u8; 4]> {
     let pdf = page_pdf();
     let doc = open_slice(&pdf, None).unwrap();
     let options = Options { background: [255; 4], invisible_text, ..Default::default() };
     let raster = raster::render(&doc.pages()[0], &RenderCache::new(), &InterpreterSettings::default(), &options).unwrap();
-    raster.bytes().as_chunks::<4>().0.iter().filter(|p| p[0] > 200 && p[1] < 80 && p[2] < 80).count()
+    raster.bytes().as_chunks::<4>().0.to_vec()
 }
 
 #[test]
 fn invisible_text_is_shown_only_in_the_requested_colour() {
-    assert_eq!(red_pixels(None), 0, "hidden by default");
-    assert!(red_pixels(Some([255, 0, 0])) > 0, "shown when asked");
+    assert!(pixels(None).iter().all(|p| *p == [255; 4]), "nothing is painted by default, in any colour");
+    let red = |p: &[u8; 4]| p[0] > 200 && p[1] < 80 && p[2] < 80;
+    assert!(pixels(Some([255, 0, 0])).iter().any(red), "shown when asked");
 }
