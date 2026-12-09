@@ -281,3 +281,16 @@ fn windows_device_names_become_ordinary_names() {
         assert_eq!(expand("{title}", &p, 1), format!("{ordinary}.CR3"));
     }
 }
+
+/// The extension asked for is kept as it is, even one that spells a device name; the device check
+/// is for the part before the first dot.
+#[test]
+fn an_extension_is_kept_even_when_it_spells_a_device_name() {
+    let input = &shoot(1)[0];
+    let parts = [NamePart::Text("photo".into())];
+    for ext in ["aux", ".con", "NUL", "lpt1"] {
+        let name = name_from_parts(&parts, input, 1, 0, ext);
+        assert!(name.ends_with(ext.trim_start_matches('.')), "{ext:?} gave {name:?}");
+    }
+    assert!(name_from_parts(&[NamePart::Text("CON".into())], input, 1, 0, "aux").starts_with("CON-."), "the stem is still protected");
+}

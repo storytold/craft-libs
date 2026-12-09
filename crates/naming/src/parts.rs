@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{NameInput, format_date, push_capped, sanitize, split_ext};
+use crate::{NameInput, format_date, push_capped, replace_reserved, sanitize, split_ext};
 
 /// Most digits a serial number part pads to.
 pub const MAX_SERIAL_DIGITS: u8 = 6;
@@ -124,9 +124,11 @@ fn letters(mut n: u64, upper: bool) -> String {
     String::from_utf8(bytes).unwrap_or_default()
 }
 
-/// `ext` as a file extension: without its leading dot, made safe; empty for none.
+/// `ext` as a file extension: without its leading dot, reserved characters replaced, dots and
+/// whitespace trimmed; empty for none. Not checked for device names: those only matter before the
+/// first dot (`photo.aux` is an ordinary file).
 fn clean_ext(ext: &str) -> String {
-    sanitize(ext.trim().trim_start_matches('.'))
+    replace_reserved(ext).trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string()
 }
 
 /// The name of the file at `index` (from 0) in a list saved with `parts`, the serial number
