@@ -2295,15 +2295,12 @@ mod native {
     /// dictionary, with the variables it keeps there, when the drawing has none (#1813).
     /// Vectric Aspire 10.5 reads a 2004 (AC1018) DWG without it as empty ("No data was imported
     /// from the DXF / DWG file"), though it reads the same drawing as DXF — which has no such
-    /// dictionary either, as CADCraft's and ezdxf's writers don't make one. `AutoCAD`'s AC1032 DWGs
-    /// read there without it, so newer output is left as it was, and a dictionary the drawing
+    /// dictionary either, as CADCraft's and ezdxf's writers don't make one. ZWCAD 2025's AUDIT reports
+    /// an AC1032 DWG without it as an error, so every version gets it. A dictionary the drawing
     /// does have keeps its own entries and values. An empty one counts as none: acadrust (0.6.9)
     /// gives every document it starts, a DXF's included, an empty dictionary.
     fn add_variable_dictionary(doc: &mut acadrust::CadDocument) {
         use acadrust::objects::ObjectType;
-        if doc.version >= acadrust::DxfVersion::AC1032 {
-            return;
-        }
         let Some(ObjectType::Dictionary(root)) = doc.objects.get(&doc.header.named_objects_dict_handle) else { return };
         if let Some(handle) = root.get(VARIABLE_DICTIONARY)
             && !matches!(doc.objects.get(&handle), Some(ObjectType::Dictionary(d)) if d.entries.is_empty())
@@ -3312,6 +3309,29 @@ mod tests {
         let _panic = PanicIn::at("convert");
         let err = dxf_to_dwg(MINIMAL_DXF.as_bytes()).unwrap_err();
         assert!(err.contains("the DXF to DWG conversion failed on this file"), "{err}");
+    }
+
+    /// A 2018 (AC1032) DWG gets the drawing variables dictionary too: ZWCAD 2025's AUDIT reports
+    /// one without it as an error.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn an_ac1032_dwg_gets_the_variable_dictionary() {
+        let dwg = dxf_to_dwg_as(MINIMAL_DXF.as_bytes(), "AC1032").unwrap();
+        assert!(dwg.starts_with(b"AC1032"));
+        // acadrust's reader starts every document with an empty dictionary, so the dictionary being
+        // there proves nothing: its variables and their values do (review on #4971).
+        let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg)).read().unwrap();
+        for (name, value) in [
+            ("CMLEADERSTYLE", "Standard"),
+            ("CTABLESTYLE", "Standard"),
+            ("CANNOSCALE", "1:1"),
+            ("DIMASSOC", "2"),
+            ("HIDETEXT", "1"),
+            ("LAYEREVAL", "0"),
+            ("LAYERNOTIFY", "0"),
+        ] {
+            assert_eq!(back.drawing_variable(name), Some(value), "{name}");
+        }
     }
 
     /// A multileader style written to a 2004 (AC1018) DWG carries the `ACAD_MLEADERVER` xdata

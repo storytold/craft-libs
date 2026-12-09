@@ -52,6 +52,16 @@ Breaking (migrate as shown):
   instead of `&[(String, bool)]`, since a frame can also ask to open a file or reveal one. A URL is
   `OpenRequest::Url { url, new_tab, .. }`.
 
+### craft-layers
+
+- No Thumbnails: a pixel layer's row shows a brush glyph where its picture was, a video layer's a play mark,
+  so every layer row keeps a glyph of its kind (photocraft#20345).
+- `ThumbBadge::Video`: a film-strip badge in a video layer's thumbnail corner, so a blank video layer is told
+  from an empty pixel layer. The row's description names the layer a video layer (photocraft#20359).
+- A frame row's shape cell shows its picture (grey until it comes) with the frame badge in the corner; an empty
+  frame's content cell is a plain white placeholder, and a filled one carries `LayerInfo::thumb_badge`. A frame
+  targeted as a whole is marked on its shape cell (storytold/photocraft#20356).
+
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,

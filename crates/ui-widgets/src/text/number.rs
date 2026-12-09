@@ -161,6 +161,9 @@ const PRESETS: PartKey = PartKey::new("presets");
 /// The chevron that opens the popup slider.
 const SLIDER: PartKey = PartKey::new("slider");
 
+/// The step halves, whose press applies a typed draft first on a field that commits typed text (`commit_typed`).
+const STEP_HALVES: &[PartKey] = &[NumberField::STEP_UP, NumberField::STEP_DOWN];
+
 /// The style of a number field: the field look, which the chevrons are laid out by, and the unit's text.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -265,6 +268,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A typed value goes to the nearest multiple of the step when it commits.
     #[prop]
     snap_typed: bool,
+    /// Keep typed numbers in the draft until the field commits. Scrubbing, sliders and steps still edit as they move.
+    #[prop]
+    commit_typed: bool,
     /// Retain finite f32 values through typed edits, steps and scrubs, independent of display decimals.
     /// The field keeps the normal number-cell width even with content sizing; long exact text scrolls while editing.
     #[prop]
@@ -273,6 +279,13 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// and -2.5 is -2. The range alert still reports the number as typed.
     #[prop(flag)]
     truncate_typed: bool,
+    /// An arrow key, a Page key, a step button or an assistive step adds or takes away the step from the value as it
+    /// is, keeping its decimals (2.5 up by 1 is 3.5), instead of first going to the next multiple of the step. The
+    /// range still holds: a step past an end stops there. A custom stepper takes precedence over this flag. The sum is
+    /// not rounded to `commit_decimals` or `whole_only`: a whole-only field holding 2.5 steps to 3.5, although typing
+    /// 2.5 commits 3.
+    #[prop(flag)]
+    step_keeps_decimals: bool,
     /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
     /// decimals of its own shows none when this is 0 ("10%").
     #[prop]
@@ -410,8 +423,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             popup_slider: None,
             snap_popup_slider: true,
             snap_typed: false,
+            commit_typed: false,
             round_trip_f32: false,
             truncate_typed: false,
+            step_keeps_decimals: false,
             automatic: false,
             mixed_word: false,
             derived: false,
@@ -473,6 +488,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     #[must_use]
     pub fn select_on_focus(mut self) -> Self {
         self.options.select_on_focus = true;
+        self
+    }
+
+    /// A pointer click places the caret in the number, and a double-click anywhere in the field selects the whole
+    /// value. Keyboard focus keeps the codec's normal selection rule.
+    #[must_use]
+    pub fn pointer_caret_on_focus(mut self, enabled: bool) -> Self {
+        self.options.pointer_caret_on_focus = enabled;
+        self.options.double_click_selects_all = enabled;
         self
     }
 
@@ -776,6 +800,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             inner: self.number_codec(&env.units()),
             rule: self.rule(),
             snap: self.snap_typed && !self.round_trip_f32,
+            commit_typed: self.commit_typed,
             defer_plain: self.field_look == super::FieldLook::Inline,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.range.clone(),
@@ -893,6 +918,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let next = match &self.stepper {
             Some(stepper) => rule.settle(stepper.next(from, notches, scale)),
             None if self.round_trip_f32 => rule.settle(from + f64::from(notches) * rule.step * scale),
+            None if self.step_keeps_decimals => rule.offset(from, notches, scale),
             None => rule.stepped(from, notches, scale),
         };
         if let Some(next) = self.write_number(self.to_stored(next)) {
@@ -1088,6 +1114,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let text = placed.text;
         // The look's alignment, face and role were set by `settle`.
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
+        self.options.commit_before_step = self.commit_typed;
+        self.options.step_parts = STEP_HALVES;
         self.options.refuse_keys = self.whole_percent_typing;
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();
@@ -1207,6 +1235,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let rule = self.rule();
         let fine_shows =
             if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { self.decimals() >= decimals_for_step(rule.step / LARGE_STEPS) };
+        // A field that commits typed text applies its draft before any step (the text part does it in this pass); a
+        // draft that does not parse stays, and no step source changes the value under it, as the keys do not.
+        let refused = self.commit_typed && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
         // A press on a half steps in the pass it goes down; while it is held the steps due since the last pass
         // repeat, from the press's own start time and the pass's time, so a rerun pass (no time elapsed) steps none.
         for (key, notches) in [(NumberField::STEP_UP, 1), (NumberField::STEP_DOWN, -1)] {
@@ -1216,7 +1247,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 PressPhase::Held { start, .. } => (start, false),
                 _ => continue,
             };
-            if cx.resolved.read_only || !cx.resolved.enabled || crate::contract::edit_target_press_blocked(cx, press) {
+            if refused || cx.resolved.read_only || !cx.resolved.enabled || crate::contract::edit_target_press_blocked(cx, press) {
                 continue;
             }
             let ctx = cx.response.ctx.clone();
@@ -1253,7 +1284,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             // A notch that changes the value proposes it; the runtime's zero-scroll end share changes none and ends
             // the run.
             let next = match wheel_step(&steps, ValueAxes::Both, &wheel, cx.env.direction().is_rtl()) {
-                StepResult::Set(next) => {
+                StepResult::Set(next) if !refused => {
                     let next = next + origin;
                     let next = match &self.stepper {
                         Some(stepper) if next != from => stepper.next(from, if next > from { 1 } else { -1 }, 1.0),

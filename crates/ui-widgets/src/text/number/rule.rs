@@ -8,6 +8,13 @@ use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::ops::RangeInclusive;
 
+/// The least decimals a step that keeps the value's own is rounded to: few enough to drop the binary noise of a sum
+/// (0.1 + 0.2). A step or scaled step with more decimals rounds to those instead, up to `MAX_KEPT_DECIMALS`.
+const KEPT_DECIMALS: usize = 9;
+
+/// The most decimals a field shows, and so the most a step that keeps the value's own is rounded to.
+const MAX_KEPT_DECIMALS: usize = 12;
+
 /// A custom step for a number field or slider whose values lie on a ladder instead of a grid.
 pub struct NumberStepper<'a>(Box<dyn Fn(f64, i32, f64) -> f64 + 'a>);
 
@@ -76,6 +83,17 @@ impl Rule {
             at.floor() + n + 1.0
         };
         self.settle(round_to(multiple * size, decimals_for_step(size)))
+    }
+
+    /// The value `notches` steps of `scale` times the step from `from` as it is, its decimals kept (by 1, 2.5 goes up
+    /// to 3.5 and down to 1.5), held to the range.
+    pub(super) fn offset(&self, from: f64, notches: i32, scale: f64) -> f64 {
+        let size = self.step * scale;
+        let sum = from + f64::from(notches) * size;
+        let decimals = KEPT_DECIMALS.max(decimals_for_step(size)).min(MAX_KEPT_DECIMALS);
+        let rounded = round_to(sum, decimals);
+        // A sum too large to scale by the decimals overflows to infinity: it is kept as it is.
+        self.settle(if rounded.is_finite() { rounded } else { sum })
     }
 
     /// `value` on the nearest multiple of the step.
@@ -149,6 +167,7 @@ pub(super) struct Ruled<V> {
     pub(super) inner: NumberCodec,
     pub(super) rule: Rule,
     pub(super) snap: bool,
+    pub(super) commit_typed: bool,
     pub(super) defer_plain: bool,
     pub(super) round_trip_f32: bool,
     /// The original stored-unit range, before the display rule limits its samples to finite f32.
@@ -177,6 +196,7 @@ impl<V> Clone for Ruled<V> {
             inner: self.inner.clone(),
             rule: self.rule.clone(),
             snap: self.snap,
+            commit_typed: self.commit_typed,
             defer_plain: self.defer_plain,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.stored_range.clone(),
@@ -320,7 +340,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     fn applies_as_typed(&self, text: &str) -> bool {
-        if self.waits(text) {
+        if self.commit_typed || self.waits(text) {
             return false;
         }
         let text = self.unwritten(text);
