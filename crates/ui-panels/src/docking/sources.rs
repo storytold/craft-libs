@@ -46,7 +46,7 @@ pub enum SourceKind<P> {
     /// The tab of a panel: a click shows it, a drag moves it.
     Tab(P),
     /// The tab of a panel's document ([`PanelSpec::documents`](super::PanelSpec::documents)), named by the panel and
-    /// the document's id: a click shows the panel and picks the document. It is not dragged.
+    /// the document's id: a click shows the panel and picks the document. A drag moves it among its panel's documents ([`DockEvent::DocumentMoved`](super::DockEvent::DocumentMoved)).
     Document(P, u64),
     /// The bar a group is dragged by, named by the group's first panel.
     GroupBar(P),
