@@ -1291,6 +1291,9 @@ impl<'p> Pass<'p> {
             if let Some(range) = range.clone() {
                 field = field.range(range);
             }
+            if option.refuses_typed_decimal() {
+                field = field.refuse_typed_decimal(true);
+            }
             let shown = field.show(ui);
             self.alert(shown.out_of_range);
             self.unparsed |= shown.edit.unparsed;

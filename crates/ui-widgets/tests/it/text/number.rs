@@ -585,7 +585,7 @@ fn a_truncating_field_cuts_a_typed_value_toward_zero_and_keeps_one_at_the_precis
 /// A whole-only field over 1 to 100 under `host`'s locale, with `text` typed over 50 and committed with Tab: the value
 /// kept and the range alert the commit reported.
 fn whole_typed(host: Option<Arc<Host>>, text: &str) -> (Option<f64>, Option<craft_ui::text::RangeAlert>) {
-    whole_entered(host, text, true, true, false)
+    whole_entered(host, text, false, true, false)
 }
 
 /// [`whole_typed`] with the text arriving as keystrokes (`paste` false) or as a paste, into a whole-only field or a
