@@ -1143,6 +1143,8 @@ impl<'p> Pass<'p> {
         line.show(ui, |ui| {
             Row::new().show(ui, |ui, _| {
                 let bind = line.bind(Some(value), default);
+                // Whether the field snaps the popup slider to a set step: a length row's step counts only if it survived.
+                let mut snaps = set_step.is_some();
                 let mut field = match lengths {
                     // A length field keeps the shown unit's decimals and, without a set step, its step; a set step is
                     // in the stored unit, so the field steps by it in the shown unit and snaps typed values to it.
@@ -1152,7 +1154,8 @@ impl<'p> Pass<'p> {
                         let shown_step = set_step
                             .zip(self.units.length_scale(lengths))
                             .map(|(step, scale)| step * scale)
-                            .filter(|step| !whole || is_whole_step(*step));
+                            .and_then(|step| if whole { whole_shown_step(step) } else { Some(step) });
+                        snaps = shown_step.is_some();
                         match shown_step {
                             Some(step) => field.step(step).snap_typed(true),
                             // A whole-only length row without a whole shown step of its own steps by one shown unit.
@@ -1164,7 +1167,7 @@ impl<'p> Pass<'p> {
                 }
                 .range(range.clone())
                 .popup_slider(range.clone())
-                .snap_popup_slider(set_step.is_some())
+                .snap_popup_slider(snaps)
                 .scrub_by_label();
                 if whole {
                     field = field.whole_only(true);
@@ -2245,6 +2248,14 @@ fn random_in(state: &mut u64, lo: i64, hi: i64) -> i64 {
 }
 
 /// A step a whole-only row may keep: a finite whole number of at least one.
+/// A converted step that is whole in the shown unit up to rounding error (25.4 cm is 9.999999999999998 in), rounded to
+/// that whole number; a step that really is a fraction, or is below one, is `None`.
+fn whole_shown_step(step: f64) -> Option<f64> {
+    let rounded = step.round();
+    let near = step.is_finite() && (step - rounded).abs() <= 1e-9 * step.abs().max(1.0);
+    (near && is_whole_step(rounded)).then_some(rounded)
+}
+
 fn is_whole_step(step: f64) -> bool {
     step.is_finite() && step >= 1.0 && step.fract() == 0.0
 }

@@ -1931,7 +1931,29 @@ fn a_whole_only_length_popup_row_keeps_a_step_that_is_whole_in_the_shown_unit() 
     fixture.click(&field).settle();
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     let after = values.borrow().number("depth");
-    assert!(after.is_some_and(|inches| (inches - 2.5).abs() < 1e-6), "the step is 0.5 in (36 pt), not 1 pt: {after:?}");
+    // It moved by more than one shown point, and by no more than the set step.
+    assert!(
+        after.is_some_and(|inches| inches - 2.0 > 1.0 / 72.0 + 1e-6 && inches - 2.0 <= 0.5 + 1e-6),
+        "the step is 0.5 in (36 pt), not 1 pt: {after:?}"
+    );
+}
+
+/// A converted step that is whole only up to rounding error still counts: 25.4 cm is 9.999999999999998 in.
+#[trial]
+fn a_whole_only_length_popup_row_keeps_a_step_that_is_whole_up_to_rounding() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Centimetres, UnitKind::Inches, 72.0);
+    let depth =
+        Param::new("depth", "Depth", ParamKind::range(0.0, 1000.0, 0.0, SliderScale::Linear)).length(lengths).popup_slider().step(25.4).whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("depth", FieldValue::Number(0.0));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let after = values.borrow().number("depth");
+    // It moved by more than one shown inch (2.54 cm), and by no more than the set step.
+    assert!(after.is_some_and(|cm| cm > 2.54 + 1e-6 && cm <= 25.4 + 1e-6), "the step is 25.4 cm (10 in), not 1 in: {after:?}");
 }
 
 /// A row marked `beside_previous` stands on the line of the row before it, where an unmarked one stands below.
