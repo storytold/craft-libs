@@ -178,9 +178,10 @@ impl<'a> Body<'a> {
             // through the number fields' value column) start at one x, their units after them; the content-sized row
             // keeps the field from stretching to the cell, which the hex field spans.
             Row::new().show(ui, |ui, _| {
-                let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(Label::from(letter.to_owned()))));
+                let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(Label::from(letter.to_owned())))).scrub(true);
                 let edit = Field::new(name.clone()).side(side).sizing(Sizing::Content).show(ui, |ui, _| {
                     let field = NumberField::new(name.clone(), Bind::given(pass.shows(Some(value))))
+                        .scrub_by_label()
                         .range(rule.range.clone())
                         .round_trip_f32(rule.round_trip_f32)
                         .step(rule.step)
