@@ -49,3 +49,32 @@ fn feature_config_no_kinsoku_mode_breaks_inside_a_cluster() {
         assert_eq!(pieces("字\u{3099}\u{FE00}字", &o), ["字\u{3099}\u{FE00}", "字"], "{k:?}");
     }
 }
+
+/// Indic and related Brahmic text may break between orthographic syllables, never inside a
+/// grapheme cluster.
+#[trial]
+fn feature_config_indic_breaks_between_aksharas_across_scripts() {
+    let samples = [
+        ("Devanagari", "नमस्ते"),
+        ("Gujarati", "ગુજરાતી"),
+        ("Bengali", "বাংলা"),
+        ("Gurmukhi", "ਪੰਜਾਬੀ"),
+        ("Tamil", "தமிழ்"),
+        ("Telugu", "తెలుగు"),
+        ("Odia", "ଓଡ଼ିଆ"),
+        ("Kannada", "ಕನ್ನಡ"),
+        ("Malayalam", "മലയാളം"),
+        ("Sinhala", "සිංහල"),
+        ("Brahmi", "\u{11013}\u{11014}"),
+        ("Nag Mundari", "\u{1E4D0}\u{1E4D1}"),
+    ];
+    for (script, text) in samples {
+        let grapheme_breaks: Vec<_> = text.grapheme_indices(true).skip(1).map(|(offset, _)| offset).collect();
+        assert!(!grapheme_breaks.is_empty(), "{script} sample should contain multiple graphemes");
+        assert_eq!(offsets(text, &Options::default()), grapheme_breaks, "{script}");
+    }
+
+    let conjunct = "क्\u{200D}षम";
+    let grapheme_breaks: Vec<_> = conjunct.grapheme_indices(true).skip(1).map(|(offset, _)| offset).collect();
+    assert_eq!(offsets(conjunct, &Options::default()), grapheme_breaks);
+}

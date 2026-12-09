@@ -12,6 +12,9 @@
 //!   never breaks inside a run of them. With the language feature (`thai`, `lao`, `khmer`,
 //!   `burmese`) the run is split into words by ICU4X's segmenter: its dictionaries by default, its
 //!   much smaller LSTM models with the `lstm` feature.
+//! - **Indic and related Brahmic scripts**: opportunities are added between orthographic syllables
+//!   (extended grapheme clusters), and UAX #14 opportunities inside any grapheme cluster are
+//!   suppressed.
 //!
 //! [`Options::for_language`] picks the options for a paragraph's language. When no opportunity
 //! leaves a line short enough, [`emergency_breaks`] gives the places to break a word anyway:
@@ -97,6 +100,9 @@ fn breaks_with_words(text: &str, options: &Options, words: Vec<usize>) -> Vec<Br
     }
     let mut uax = unicode_linebreak::linebreaks(text).peekable();
     let mut words = words.into_iter().peekable();
+    let mut graphemes = text.grapheme_indices(true).peekable();
+    let Some((_, first_grapheme)) = graphemes.next() else { return Vec::new() };
+    let mut previous_indic = is_indic_akshara(first_grapheme);
     let mut out = Vec::new();
     // The last character before the boundary that isn't a combining mark: kinsoku looks at the
     // character a mark belongs to.
@@ -104,14 +110,26 @@ fn breaks_with_words(text: &str, options: &Options, words: Vec<usize>) -> Vec<Br
     let mut after_mark = false;
     for (i, c) in text.char_indices() {
         if i > 0 {
+            let grapheme_boundary = graphemes.peek().is_some_and(|&(offset, _)| offset == i);
+            let indic_boundary = if grapheme_boundary {
+                let Some((_, grapheme)) = graphemes.next() else { continue };
+                let current_indic = is_indic_akshara(grapheme);
+                let boundary = previous_indic && current_indic;
+                previous_indic = current_indic;
+                boundary
+            } else {
+                false
+            };
             // Both lists are sorted by offset: take the entry for `i` from each, if it has one.
             let uax_here = uax.next_if(|&(o, _)| o == i).map(|(_, op)| op);
             let word = words.next_if(|&o| o == i).is_some();
-            let allowed = uax_here.is_some() || word;
-            let brk = if uax_here == Some(BreakOpportunity::Mandatory) {
+            let allowed = uax_here.is_some() || word || indic_boundary;
+            let brk = if grapheme_boundary && uax_here == Some(BreakOpportunity::Mandatory) {
                 Some(true)
+            } else if grapheme_boundary && adjust(allowed, base, after_mark, c, options) {
+                Some(false)
             } else {
-                adjust(allowed, base, after_mark, c, options).then_some(false)
+                None
             };
             if let Some(mandatory) = brk {
                 out.push(Break { offset: i, mandatory });
@@ -124,6 +142,23 @@ fn breaks_with_words(text: &str, options: &Options, words: Vec<usize>) -> Vec<Br
     }
     out.push(Break { offset: text.len(), mandatory: true });
     out
+}
+
+/// Whether a grapheme cluster is an Indic or related Brahmic orthographic syllable.
+fn is_indic_akshara(grapheme: &str) -> bool {
+    grapheme.chars().any(|c| c.is_alphabetic() && is_indic_script(c))
+}
+
+/// Indic and related Brahmic script blocks, including the supplementary-plane scripts.
+fn is_indic_script(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0900..=0x0DFF
+            | 0xA800..=0xABFF
+            | 0x11000..=0x11FFF
+            | 0x1E2C0..=0x1E2FF
+            | 0x1E4D0..=0x1E4FF
+    )
 }
 
 /// Emergency breaks for `text[range]`, a piece between two [`line_breaks`] that is too long for a
