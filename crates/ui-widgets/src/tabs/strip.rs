@@ -1071,8 +1071,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         let ends = self.trailing.iter().map(|end| end.fit_item(cx)).collect();
         let look = cx.env::<super::DocumentTabLook>();
         let fitting = Fitting { selected, mode: self.kind.fit_mode_in(look), kept, ends, gap: cx.tokens.space.gap.inline, ghosts, departed };
-        // Shrinking document tabs stand apart by the inline gap; the other kinds and looks touch.
-        let tab_gap = if self.kind.shrinks_in(look) { cx.tokens.space.gap.inline } else { 0.0 };
+        // Shrinking document tabs stand apart by the inline gap. So do pill panel tabs: a pill
+        // spans its whole tab, so without a gap two pills touch and read as one bar.
+        let pill = self.kind == TabKind::Panel && matches!(self.panel_look, super::PanelTabLook::Pill | super::PanelTabLook::PillCaption);
+        let tab_gap = if self.kind.shrinks_in(look) || pill { cx.tokens.space.gap.inline } else { 0.0 };
         StripLayout::new(count, Vec2::new(width, cx.tokens.size.bar.tab), tab_gap, fitting, self.report.clone(), cx.frame_ctx().clone())
     }
 
