@@ -333,6 +333,65 @@ fn a_held_ok_files_its_answer_and_keeps_the_workspace_open_until_the_app_answers
     assert_eq!(finish(&host), Some(RawFinish::Done), "the app's answer closes the workspace with the filed result");
 }
 
+/// The workspace's own window and its title.
+fn own_window(windows: &Windows, host: &mut DialogHost) -> (ViewportId, String) {
+    let output = windows.frame(vec![], vec![], |ui| {
+        host.run(ui);
+    });
+    let (id, builder) = output.builders.iter().find(|(id, _)| *id != ViewportId::ROOT).expect("RAW Develop opens its own window");
+    (*id, builder.title.clone().unwrap_or_default())
+}
+
+#[trial]
+fn the_window_title_names_the_raw_shown() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)));
+    let mut host = DialogHost::new();
+    host.open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::OpenRaw)), Source::new()));
+    let (window, title) = own_window(&windows, &mut host);
+    assert!(title.contains("IMG_0001.CR3"), "the window opens on the first raw: {title}");
+
+    let settings = RawDevelopSettings::default();
+    host.get_mut::<Hosted>().expect("open").workspace_mut().show_item(1, settings.clone(), settings, None);
+    let (same, title) = own_window(&windows, &mut host);
+    assert!(title.contains("IMG_0002.CR3") && !title.contains("IMG_0001.CR3"), "the title follows the raw shown: {title}");
+    assert_eq!(same, window, "the raw shows in the same window");
+}
+
+// Guards what the tile lookup must keep: a filter has no filmstrip to look in, and an index past a populated strip
+// must not panic and falls back to the opened subject.
+#[trial]
+fn the_window_title_names_the_opened_subject_without_a_tile_shown() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)));
+    let mut host = DialogHost::new();
+    let layer = RawDevelopOpen::new("Layer 1", PixelSize::new(IMAGE[0], IMAGE[1]), RawTarget::Filter, RawDevelopSettings::default());
+    host.open(HostedWorkspace::new(RawDevelopWorkspace::new(layer), Source::new()));
+    let (_, title) = own_window(&windows, &mut host);
+    assert!(title.contains("Layer 1"), "a filter names its layer: {title}");
+
+    let settings = RawDevelopSettings::default();
+    host.get_mut::<Hosted>().expect("open").workspace_mut().show_item(7, settings.clone(), settings, None);
+    let (_, title) = own_window(&windows, &mut host);
+    assert!(title.contains("Layer 1"), "a raw without a tile leaves the opened name: {title}");
+}
+
+#[trial]
+fn the_window_title_falls_back_to_the_opened_subject_past_a_populated_filmstrip() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)));
+    let mut host = DialogHost::new();
+    host.open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::OpenRaw)), Source::new()));
+    let settings = RawDevelopSettings::default();
+    host.get_mut::<Hosted>().expect("open").workspace_mut().show_item(1, settings.clone(), settings.clone(), None);
+    let (_, title) = own_window(&windows, &mut host);
+    assert!(title.contains("IMG_0002.CR3"), "a tile in range is named: {title}");
+
+    host.get_mut::<Hosted>().expect("open").workspace_mut().show_item(7, settings.clone(), settings, None);
+    let (_, title) = own_window(&windows, &mut host);
+    assert!(
+        title.contains("IMG_0001.CR3") && !title.contains("IMG_0002.CR3"),
+        "an index past a two-tile strip falls back to the opened subject: {title}"
+    );
+}
+
 /// The key `key` going down or up, as a keyboard reports it.
 fn key_event(key: Key, pressed: bool) -> Event {
     Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Modifiers::NONE }
