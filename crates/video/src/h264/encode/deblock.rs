@@ -1,4 +1,4 @@
-//! In-loop deblocking filter (§8.7) for frame-coded 4:2:0 pictures without MBAFF, 8 to 10 bits.
+//! In-loop deblocking filter (§8.7) for 4:2:0 frame and field pictures without MBAFF, 8 to 10 bits.
 //!
 //! Operates on a band of macroblock rows that begins at a slice boundary; the top edge of the band is
 //! never filtered (slices are MB-row aligned and either there is one slice, or
@@ -6,15 +6,18 @@
 
 use crate::h264::encode::mbinfo::{MbInfo, Mv};
 use crate::h264::encode::pixel::{Depth, Pixel};
+use crate::h264::encode::slice::MAX_REFS;
 use crate::h264::encode::tables::{ALPHA, BETA, TC0, chroma_qp_prime};
 
 pub struct DeblockParams {
     pub alpha_offset: i32,
     pub beta_offset: i32,
     pub chroma_qp_offset: i32,
-    /// Picture identity for (list, ref_idx 0).
-    pub ref_ids: [i32; 2],
+    /// Picture identity of each (list, ref_idx); two entries naming the same picture are equal.
+    pub ref_ids: [[i32; MAX_REFS]; 2],
     pub depth: Depth,
+    /// A field picture: its macroblocks are field macroblocks (8.7.2.1).
+    pub field: bool,
 }
 
 /// A mutable band of rows of a padded plane: sample (x, y) with y relative to the band top.
@@ -42,19 +45,22 @@ fn nz8(m: &MbInfo, blk: usize) -> bool {
     }
 }
 
+/// Whether two vectors differ by a quarter-sample step of 4 or more; vertically, of a field macroblock, by 2
+/// (4 in quarter frame samples is 2 in quarter field samples, 8.7.2.1).
 #[inline]
-fn mvdiff(a: Mv, b: Mv) -> bool {
-    (a.x as i32 - b.x as i32).abs() >= 4 || (a.y as i32 - b.y as i32).abs() >= 4
+fn mvdiff(a: Mv, b: Mv, ylim: i32) -> bool {
+    (a.x as i32 - b.x as i32).abs() >= 4 || (a.y as i32 - b.y as i32).abs() >= ylim
 }
 
-fn bs_inter(p: &MbInfo, ip: usize, q: &MbInfo, iq: usize, ids: &[i32; 2]) -> u8 {
+fn bs_inter(p: &MbInfo, ip: usize, q: &MbInfo, iq: usize, ids: &[[i32; MAX_REFS]; 2], ylim: i32) -> u8 {
     if nz8(p, ip) || nz8(q, iq) {
         return 2;
     }
     let rp = [p.ref_at(0, ip), p.ref_at(1, ip)];
     let rq = [q.ref_at(0, iq), q.ref_at(1, iq)];
-    // Only ref_idx 0 is ever used per list, so the list index identifies the picture.
-    let pic = |r: i8, l: usize| if r >= 0 { ids[l] } else { -1 };
+    // The picture each prediction refers to, whatever list and index name it.
+    let pic = |r: i8, l: usize| if r >= 0 { ids[l].get(r as usize).copied().unwrap_or(-1) } else { -1 };
+    let mvdiff = |a: Mv, b: Mv| mvdiff(a, b, ylim);
     let pp = [pic(rp[0], 0), pic(rp[1], 1)];
     let pq = [pic(rq[0], 0), pic(rq[1], 1)];
     let np = (pp[0] >= 0) as u8 + (pp[1] >= 0) as u8;
@@ -87,12 +93,15 @@ fn bs_inter(p: &MbInfo, ip: usize, q: &MbInfo, iq: usize, ids: &[i32; 2]) -> u8 
     }
 }
 
+/// bS of one edge segment. Next to an intra macroblock a macroblock edge is 4, except a horizontal edge between
+/// field macroblocks, which is 3 (8.7.2.1).
 #[inline]
-fn bs_of(p: &MbInfo, ip: usize, q: &MbInfo, iq: usize, mb_edge: bool, ids: &[i32; 2]) -> u8 {
+#[allow(clippy::too_many_arguments)]
+fn bs_of(p: &MbInfo, ip: usize, q: &MbInfo, iq: usize, mb_edge: bool, horizontal: bool, dp: &DeblockParams) -> u8 {
     if p.kind.is_intra() || q.kind.is_intra() {
-        return if mb_edge { 4 } else { 3 };
+        return if mb_edge && !(horizontal && dp.field) { 4 } else { 3 };
     }
-    bs_inter(p, ip, q, iq, ids)
+    bs_inter(p, ip, q, iq, &dp.ref_ids, if dp.field { 2 } else { 4 })
 }
 
 #[inline]
@@ -197,7 +206,6 @@ pub fn deblock_band<'a, P: Pixel>(
     rows: usize,
     dp: &DeblockParams,
 ) {
-    let ids = &dp.ref_ids;
     let off = dp.depth.qp_offset;
     for my in 0..rows {
         for mx in 0..mbw {
@@ -225,7 +233,7 @@ pub fn deblock_band<'a, P: Pixel>(
                             let iq = e * 4 + s;
                             (iq, if e == 0 { 12 + s } else { iq - 4 })
                         };
-                        bs[s] = bs_of(p_mb, ip, q, iq, e == 0, ids);
+                        bs[s] = bs_of(p_mb, ip, q, iq, e == 0, dir == 1, dp);
                     }
                     bs_all[e] = bs;
                     if bs == [0; 4] {

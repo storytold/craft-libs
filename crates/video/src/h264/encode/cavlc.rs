@@ -247,6 +247,19 @@ pub fn write_mb(w: &mut BitWriter, nb: &NbCtx, c: &MbCode) {
         w.write_ue(c.chroma_mode as u32);
     }
     if matches!(c.kind, MbKind::PInter | MbKind::BInter) {
+        // ref_idx_lX, te(v): one inverted bit for two references, ue(v) for more
+        for list in 0..2 {
+            let n = nb.num_ref[list];
+            if n < 2 {
+                continue;
+            }
+            for p in 0..c.part.count() {
+                if c.uses_list(p, list) {
+                    let r = c.refs[list][p].max(0) as u32;
+                    if n == 2 { w.write_bit(r == 0) } else { w.write_ue(r) }
+                }
+            }
+        }
         for list in 0..2 {
             for p in 0..c.part.count() {
                 if c.uses_list(p, list) {
