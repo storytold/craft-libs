@@ -1088,8 +1088,8 @@ pub(crate) fn allocate_blocker(ui: &mut Ui, size: egui::Vec2) {
 }
 
 /// A clickable egui widget placed by hand in `rect`: what a component's own widgets never are.
-pub(crate) fn raw_widget(ui: &mut Ui, rect: egui::Rect) {
-    ui.interact(rect, crate::runtime::egui::memory::unique("raw_widget"), egui::Sense::click());
+pub(crate) fn raw_widget(ui: &mut Ui, rect: egui::Rect) -> egui::Id {
+    ui.interact(rect, crate::runtime::egui::memory::unique("raw_widget"), egui::Sense::click()).id
 }
 
 /// Whether a component's `Response` reports a click, by pointer or by keyboard activation.
