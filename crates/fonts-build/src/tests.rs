@@ -239,10 +239,17 @@ fn catalog_cuts_follow_the_source_and_keep_generated_tables_separate() {
         (std::fs::read(cut).unwrap(), std::fs::read_to_string(out.join(table)).unwrap())
     };
     std::fs::write(&catalog, "一").unwrap();
-    let (first, table) = run("first.rs", false);
+    let (first, _) = run("first.rs", false);
+    let cached = out.join("craft-fonts-ui/first.rs/0.ttf");
+    let stamp = cached.with_added_extension("subset.sha256");
+    let record = std::fs::read_to_string(&stamp).unwrap();
+    let (key, _) = record.split_once('\t').unwrap();
+    // Substitute another valid font with a matching digest so a cache hit is distinguishable from a fresh cut.
+    std::fs::write(&cached, font).unwrap();
+    std::fs::write(&stamp, format!("{key}\t{}\n", crate::sha256::hex(font))).unwrap();
     std::fs::write(&catalog, "一一").unwrap();
-    assert_eq!(run("first.rs", false), (first.clone(), table));
-    assert_eq!(run("fresh.rs", true).0, first);
+    assert_eq!(run("first.rs", false).0, font, "equivalent catalogs should reuse the verified bytes");
+    assert_eq!(run("first.rs", true).0, first, "a required build should cut fresh even with a verified cache entry");
 
     std::fs::write(&catalog, "一丁").unwrap();
     let second = run("second.rs", false).0;

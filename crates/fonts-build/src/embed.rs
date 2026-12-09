@@ -580,12 +580,12 @@ impl Embed {
     }
 }
 
-/// A key over the actual font bytes, the face, and the final character set.
+/// A key over the subsetter version, the actual font bytes, the face, and the final character set.
 #[cfg(feature = "subset")]
 fn subset_key(font: &[u8], index: u32, chars: &BTreeSet<u32>) -> String {
     let mut hash = blake3::Hasher::new();
-    // Bump this version when the subsetter or its options change the generated fonts.
-    hash.update(b"craft-fonts-ui-cut-v1\0");
+    hash.update(b"craft-fonts-ui-cut-v2\0");
+    hash.update(&craft_font_subset::CUT_FACE_VERSION.to_be_bytes());
     hash.update(blake3::hash(font).as_bytes());
     hash.update(&index.to_be_bytes());
     for cp in chars {
