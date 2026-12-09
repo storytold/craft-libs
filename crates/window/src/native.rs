@@ -237,8 +237,6 @@ impl NativeWindow {
         }
     }
 }
-<<<<<<< HEAD
-=======
 
 #[cfg(test)]
 mod opengl_tests {
@@ -291,4 +289,3 @@ mod tests {
         assert_eq!(null.raw_handle(), None);
     }
 }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb

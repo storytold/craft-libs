@@ -2,13 +2,8 @@
 
 use super::super::stories::{hosted, opener};
 use super::super::{
-<<<<<<< HEAD
     Alert, DialogHost, HoldsOk as _, HostedAlert, HostedUnsavedChangesDialog, Prompt, PromptChoice, RecoveredDocument, RecoveryDialog,
-    StackDialog as _, StandardPrompt, UnsavedChangesDialog,
-=======
-    Alert, DialogHost, HostedAlert, Prompt, PromptChoice, RecoveredDocument, RecoveryDialog, RevertAnswerLook, StackDialog as _, StandardPrompt,
-    UnsavedChangesDialog,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    RevertAnswerLook, StackDialog as _, StandardPrompt, UnsavedChangesDialog,
 };
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Props as _, Show as _};
@@ -163,7 +158,6 @@ fn unsaved_changes_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     dialog.opened(data.bind("open", true)).show(ui).into()
 }
 
-<<<<<<< HEAD
 /// The question on the host while its held Save waits for the app's save: the answers and the "Apply to All" box are
 /// disabled, and Escape still answers Cancel. The story files Save as the question opens and never answers it.
 #[story(UnsavedChangesDialog<'static>, covers = [], drive = Drive::Never)]
@@ -176,7 +170,8 @@ fn unsaved_changes_dialog_waiting_for_its_save(ui: &mut Ui, data: &mut StoryData
         let _ = dialog.confirm(&ctx);
         dialog
     })
-=======
+}
+
 #[story(UnsavedChangesDialog<'static>, covers = [], drive = Drive::Never)]
 fn unsaved_changes_dialog_save_unavailable(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let open = opener(ui, data, "Show save question…");
@@ -205,7 +200,6 @@ fn unsaved_changes_dialog_revert(ui: &mut Ui, data: &mut StoryData) -> StoryOutp
         *open = false;
     }
     StoryOutput::default()
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 #[story(RecoveryDialog, covers = [], drive = Drive::Never)]

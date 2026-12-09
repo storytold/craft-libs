@@ -546,9 +546,7 @@ impl<O> WheelTaker<O> {
     pub fn for_sense(owner: O, rect: Rect, sense: Sense) -> Option<Self> {
         let all = sense.contains(Sense::WHEEL);
         let focused = sense.contains(Sense::WHEEL_Y_FOCUSED);
-<<<<<<< HEAD
         let held = sense.contains(Sense::WHEEL_HELD);
-=======
         let sideways = if sense.contains(Sense::WHEEL_SIDEWAYS) {
             Some(SidewaysWheel::Plain)
         } else if sense.contains(Sense::WHEEL_SIDEWAYS_CMD) {
@@ -556,7 +554,6 @@ impl<O> WheelTaker<O> {
         } else {
             None
         };
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let taker = WheelTaker::new(owner, rect)
             .horizontal(all || held || sense.contains(Sense::WHEEL_X))
             .vertical(all || held || focused || sense.contains(Sense::WHEEL_Y))
@@ -758,16 +755,12 @@ const fn scroll_only(wheel: Wheel) -> Wheel {
     }
 }
 
-<<<<<<< HEAD
 /// The split rule. A taker whose primary press is captured (`WheelFocus::captured`) takes the whole wheel wherever the
 /// pointer is, by the axes it takes, and no one else gets a share; a `WheelTaker::held_only` taker gets a share in no
-/// other way, and its gesture ends with its press. Otherwise, a focused field (a `WheelTaker::field` taker that holds `focus`, or an app's own text field) takes
-/// the field's share of the scroll wherever the pointer is, except over another layer that goes by position (a popup
-=======
-/// The split rule. A focused field (a `WheelTaker::field` taker that holds `focus`, or an app's own text field) takes
-/// the field's share of the scroll wherever the pointer is (a field with a `field_area`: only with the pointer inside
-/// it; outside, the share goes to no taker), except over another layer that goes by position (a popup
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+/// other way, and its gesture ends with its press. Otherwise, a focused field (a `WheelTaker::field` taker that holds
+/// `focus`, or an app's own text field) takes the field's share of the scroll wherever the pointer is (a field with a
+/// `field_area`: only with the pointer inside it; outside, the share goes to no taker), except over another layer that
+/// goes by position (a popup
 /// opened above it, the canvas its modal dialog keeps open: `WheelFocus::by_position`): a vertical or Shift wheel without Alt or Cmd/Ctrl; an app's field reads it itself, so
 /// no taker gets it. A running `gesture` (an event at `now` less than [`GESTURE_GAP`] after
 /// its last one, inside its device phase) keeps the taker it started on: each scroll axis that taker takes goes to it
@@ -806,13 +799,8 @@ pub fn split<O: Copy + PartialEq>(
     if !running {
         *gesture = WheelGesture::default();
     }
-<<<<<<< HEAD
     let open_takers: Vec<WheelTaker<O>> = takers.iter().copied().filter(|taker| !taker.held_only || is_captured(taker.owner)).collect();
     let takers: &[WheelTaker<O>] = &open_takers;
-    let field =
-        focus.taker.filter(|focused| !focus.by_position && takers.iter().any(|taker| taker.field && !taker.directional && taker.owner == *focused));
-    let app_field = focus.app_field && !focus.by_position;
-=======
     let focused_field =
         focus.taker.and_then(|focused| takers.iter().find(|taker| !focus.by_position && taker.field && !taker.directional && taker.owner == focused));
     // A focused field with a `field_area` takes the field's share only with the pointer inside it; outside, the share
@@ -820,7 +808,6 @@ pub fn split<O: Copy + PartialEq>(
     let field = focused_field.filter(|taker| taker.field_area.is_none_or(|area| area.contains(at))).map(|taker| taker.owner);
     let held_outside = focused_field.is_some() && field.is_none();
     let app_field = (focus.app_field && !focus.by_position) || held_outside;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     // A value control keeps its gesture only while the pointer is over it: once the pointer leaves, the gesture goes
     // on by position as a running one (value controls excluded) and the control hears its end now, so its edit run
     // commits and coming back in the same gesture does not step it again.

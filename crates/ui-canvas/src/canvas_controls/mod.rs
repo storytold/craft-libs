@@ -33,12 +33,8 @@ pub mod grid_mesh {
 }
 pub use line_preview::{LineGuideStyle, StraightLinePreview};
 pub use marquee::{Marquee, MarqueeLook, MarqueeShape, MarqueeStyle, Run};
-<<<<<<< HEAD
 pub use nav_column::{NavColumn, NavColumnButton, NavColumnOutput, NavColumnStyle, NavDrag};
-pub use outline::{HoverMask, HoverOutline, HoverShape, OutlineStyle, SelectionOutline, SelectionOutlineLook, line_run, path_runs};
-=======
 pub use outline::{HoverMask, HoverOutline, HoverShape, OutlineColor, OutlineStyle, SelectionOutline, SelectionOutlineLook, line_run, path_runs};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 pub use pixel_grid::{GridSegment, PixelGrid, PixelGridStyle};
 pub use safe_margins::{SafeMargins, SafeMarginsStyle};
 pub use task_bar::{TaskBar, TaskBarCx, TaskBarDismiss, TaskBarGrip, TaskBarHang, TaskBarKind, TaskBarOutput, TaskBarPlace};

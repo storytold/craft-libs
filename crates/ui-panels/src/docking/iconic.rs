@@ -20,12 +20,8 @@ use crate::contract::{
 use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow};
 use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::env::{Env, EnvValue, Label, with_env};
-<<<<<<< HEAD
 use crate::runtime::focus::{ActivateKeys, KeyUse};
-=======
-use crate::runtime::focus::KeyUse;
 use crate::runtime::memory::sub;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, StyleColor, StyleCx, SurfaceKind, SurfaceStyle};
 use crate::tabs::PanelTabLook;
 use craft_behavior::dock::{Column, DockEdge, Group};

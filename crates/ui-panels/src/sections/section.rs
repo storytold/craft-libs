@@ -7,11 +7,8 @@ use super::title_row::{GateLook, HeaderAction, HeaderStrength, MenuRows, TitleRo
 use super::words::SectionWords;
 use crate::contract::overlay::Popup;
 use crate::contract::{
-<<<<<<< HEAD
-    Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Edit as _, Gap, HeaderRegion, Outcome, Pad,
-=======
-    Access, Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Gap, HeaderRegion, NoValue, Outcome, Pad,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    Access, Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Edit as _, Gap, HeaderRegion, Outcome,
+    Pad,
     Pointer as _, Props as _, REORDER_BAND, Role, SaveKey, Show as _, Sizing, WordSetCx as _, reorder,
 };
 use crate::runtime::env::Label;
@@ -104,14 +101,11 @@ pub struct Section<'a> {
     taken: Option<HeaderAction>,
     menu_opener: Option<Id>,
     nudged: Option<reorder::ItemMove>,
-<<<<<<< HEAD
     /// How many levels the section sits under the section it belongs to (`Section::level`).
     #[style_key]
     level: u8,
-=======
     /// The section's resolved key, which its header's disclosure carries under `SectionKeyOn::Disclosure`.
     key: Option<std::sync::Arc<str>>,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl<'a> Section<'a> {
@@ -141,11 +135,8 @@ impl<'a> Section<'a> {
             taken: None,
             menu_opener: None,
             nudged: None,
-<<<<<<< HEAD
             level: 0,
-=======
             key: None,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
         .label(title)
     }
@@ -277,17 +268,16 @@ impl Component for Section<'_> {
         Sense::empty()
     }
 
-<<<<<<< HEAD
     /// The gate is the container's value, so the body step reads it as the gate (`ContainerProps::gates`).
     fn bind(&mut self) -> Option<BindMut<'_, bool>> {
         self.gate.as_mut().map(Bind::reborrow)
-=======
+    }
+
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         // Under `SectionKeyOn::Disclosure` the header's disclosure carries the key (`Container::header`).
         if self.collapsible && cx.env.get::<SectionKeyOn>() == SectionKeyOn::Disclosure {
             access.key_moved();
         }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -324,8 +314,8 @@ impl Container for Section<'_> {
     }
 
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-<<<<<<< HEAD
         let row = TitleRow::new(cx.label())
+            .heads_section()
             .strength(self.strength)
             .level(SECTION_LEVEL)
             .actions(self.actions.iter().copied())
@@ -333,19 +323,16 @@ impl Container for Section<'_> {
             .gate_mixed(cx.gate_is_mixed());
         // The row edits the shown copies of the open state and the gate, which step 15 applies.
         let (open, gate) = cx.open_and_gate();
-        let row = if self.collapsible { row.disclosure(Bind::bound(open)) } else { row };
-        let row = match gate {
-            Some(gate) => row.gate(Bind::bound(gate)),
-            None => row,
-=======
-        let row = TitleRow::new(cx.label()).heads_section().strength(self.strength).level(SECTION_LEVEL).actions(self.actions.iter().copied());
         // Under `SectionKeyOn::Disclosure` a collapsible section's key names its disclosure, the part a click opens and
         // closes it by.
         let row = match (self.collapsible, self.key.clone()) {
-            (true, Some(key)) => row.disclosure(Bind::bound(cx.open())).lead_key(key),
-            (true, None) => row.disclosure(Bind::bound(cx.open())),
+            (true, Some(key)) => row.disclosure(Bind::bound(open)).lead_key(key),
+            (true, None) => row.disclosure(Bind::bound(open)),
             (false, _) => row,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        };
+        let row = match gate {
+            Some(gate) => row.gate(Bind::bound(gate)),
+            None => row,
         };
         let shown = row.show(ui);
         if let Some(action) = shown.action {

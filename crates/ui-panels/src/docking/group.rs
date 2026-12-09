@@ -10,21 +10,12 @@ use super::{PanelDrag, PanelKey, PanelTitle, Titles};
 use crate::buttons::IconButton;
 use crate::contract::overlay::Anchor;
 use crate::contract::{
-<<<<<<< HEAD
-    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, ContextMenuRequest, Cx, FooterRegion, HeaderEdge, HeaderParts,
-    HeaderRegion, ListDrag, MeasureCx, MemoProps, MemoView, Name, Outbox, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _,
-    PopupKind, Props as _, Role, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _,
-};
-use crate::display::{Shade, Text};
-use crate::layout_components::Stack;
-=======
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, ContextMenuRequest, Cx, FooterRegion, Gap, HeaderEdge, HeaderParts,
-    HeaderRegion, ListDrag, MeasureCx, MemoProps, MemoView, Name, Outbox, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _,
-    PopupKind, Props as _, Role, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _,
+    HeaderRegion, ListDrag, MeasureCx, MemoProps, MemoView, Name, Outbox, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _,
+    PopupKind, Props as _, Role, RowAlign, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::display::{Shade, Text};
-use crate::layout_components::Row;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use crate::layout_components::{Row, Stack};
 use crate::menu::{GroupItem, Menu, PanelMenu, PanelRow};
 use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{self, CommandSet as _, CommandState, Commands as _};
@@ -471,16 +462,13 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The panel menu button's icon: `more` unless the dock gives another (`DockConfig::panel_menu_icon`).
     #[prop]
     panel_menu_icon: IconId,
-<<<<<<< HEAD
     /// The header shows a Float button before the panel menu button, which reports [`DockGroupOutput::float`]: the
     /// group shows in an iconic column's flyout, and the button floats its shown panel where the flyout is.
     #[prop(flag)]
     float_button: bool,
-=======
     /// The size of the panel menu button's glyph (`DockConfig::panel_menu_glyphs`).
     #[prop]
     panel_menu_glyphs: GlyphRole,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     /// The state of each panel command for the shown panel, published in the group's scope every pass.
     #[prop]
     command_states: Vec<(DockCommands, CommandState)>,
@@ -493,10 +481,8 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     place: HeaderPlace,
     /// The shown panel's footer, pinned under the body: [`footer`](DockGroup::footer).
     footer: Option<HeaderHookFn<'a>>,
-<<<<<<< HEAD
     /// The shown panel's strip, pinned above the scrolling body: [`strip`](DockGroup::strip).
     strip: Option<HeaderHookFn<'a>>,
-=======
     /// The script name the host gives each source's access node; none from the host, no key.
     #[prop]
     source_key: Option<SourceKeyFn<'a, P>>,
@@ -510,7 +496,6 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The key the panel menu's rows are keyed under (`<key>.<row part>`); `None` keys them under `menu_key`.
     #[prop(optional)]
     menu_rows_key: Option<Arc<str>>,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     /// The size of the group this pass, where its drag starts.
     size: Vec2,
     /// The group's rect this pass, which the header registers with the group's layer for `DockTargets::panel_at`.
@@ -551,23 +536,17 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             menu: None,
             panel_menu_shown: true,
             panel_menu_icon: IconId::new("more"),
-<<<<<<< HEAD
             float_button: false,
-=======
             panel_menu_glyphs: GlyphRole::Control,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             command_states: Vec::new(),
             extra: None,
             place: HeaderPlace::Start,
             footer: None,
-<<<<<<< HEAD
             strip: None,
-=======
             source_key: None,
             members: &[],
             menu_key: None,
             menu_rows_key: None,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             size: Vec2::ZERO,
             rect: Rect::NOTHING,
             id: Id::NULL,
@@ -705,17 +684,10 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         Sense::SURFACE
     }
 
-<<<<<<< HEAD
     /// The band the group is dragged by, the Float button and the panel menu button, at the end of the header: the band
     /// first, the panel menu button last. The buttons sit at the strip's top, level with the tab labels' caps, as the
-    /// "…" of the old tab strips did; beside [`PanelTabLook::Pill`], [`PanelTabLook::PillCaption`] and
-    /// [`PanelTabLook::Block`] tabs, in the strip's middle.
-=======
-    /// The band the group is dragged by and the panel menu button, at the end of the header: the band first. The
-    /// button sits at the strip's top, level with the tab labels' caps, as the "…" of the old tab strips did; beside
-    /// [`PanelTabLook::Pill`], [`PanelTabLook::PillCaption`], [`PanelTabLook::Block`] and [`PanelTabLook::Underline`]
-    /// tabs, in the strip's middle.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    /// "…" of the old tab strips did; beside [`PanelTabLook::Pill`], [`PanelTabLook::PillCaption`],
+    /// [`PanelTabLook::Block`] and [`PanelTabLook::Underline`] tabs, in the strip's middle.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(slot) = cx.header_slot(HeaderEdge::End) else { return };
         let words = cx.words::<DockWords>();
@@ -817,13 +789,8 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         }
     }
 
-<<<<<<< HEAD
     /// The Float and panel menu buttons, over the header's band, and the group's frame, over the tabs and the body so
-    /// the strip's tabs meet it.
-=======
-    /// The panel menu button, over the header's band, and the group's frame, over the tabs and the body so the strip's
-    /// tabs meet it. The current group's outline goes over the body, so no surface the panel paints hides it.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    /// the strip's tabs meet it. The current group's outline goes over the body, so no surface the panel paints hides it.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if cx.part_if_declared(FLOAT).is_some() {
             ui.face(FLOAT, Self::float_face(cx.words::<DockWords>().float_panel.clone()));

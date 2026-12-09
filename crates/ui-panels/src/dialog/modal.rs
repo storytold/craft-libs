@@ -275,7 +275,6 @@ impl<'a> Dialog<'a> {
         })
     }
 
-<<<<<<< HEAD
     /// Whether Escape in a focused text field of the dialog leaves the field first: the field reverts its typing and
     /// gives up the focus, the dialog stays open, and the next Escape closes it. Off (the default), the field keeps the
     /// focus and an Escape it does not take for its typing closes the dialog. For a tool window whose fields the user
@@ -284,7 +283,10 @@ impl<'a> Dialog<'a> {
     pub fn escape_leaves_fields(self, on: bool) -> Self {
         self.overlay(|overlay| {
             let focus = overlay.focus.escape_leaves_fields(on);
-=======
+            overlay.focus(focus)
+        })
+    }
+
     /// The dialog holds its rows' values until OK (a form's draft): one Escape cancels the typing with the dialog, also
     /// when it is modeless, as in a modal one (`FocusPolicy::holds_edits`). Off (the default), a modeless dialog's field
     /// takes the first Escape back, since a tool window's edits are the app's.
@@ -292,7 +294,6 @@ impl<'a> Dialog<'a> {
     pub fn holds_edits(self, on: bool) -> Self {
         self.overlay(|overlay| {
             let focus = overlay.focus.holds_edits(on);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             overlay.focus(focus)
         })
     }

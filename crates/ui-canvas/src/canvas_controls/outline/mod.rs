@@ -564,10 +564,6 @@ impl<'a> SelectionOutline<'a> {
 }
 
 impl SelectionOutline<'_> {
-<<<<<<< HEAD
-    /// The shapes of the paths, then of the key path, under `view`; dashes are cut to `clip`.
-    fn build(&self, view: &CanvasView, style: &OutlineStyle, clip: egui::Rect) -> Vec<Shape> {
-=======
     /// Strokes the outline in `color`: a data colour (a layer's colour), or a tone, whose ink the style function
     /// resolves. Replaces the colour or tone given before.
     #[must_use]
@@ -589,9 +585,8 @@ impl SelectionOutline<'_> {
         self.color.or(style.tone.map(|color| DataColor::new(color.egui())))
     }
 
-    /// The shapes of the paths, then of the key path, under `view`.
-    fn build(&self, view: &CanvasView, style: &OutlineStyle) -> Vec<Shape> {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    /// The shapes of the paths, then of the key path, under `view`; dashes are cut to `clip`.
+    fn build(&self, view: &CanvasView, style: &OutlineStyle, clip: egui::Rect) -> Vec<Shape> {
         let mut shapes = Vec::new();
         for path in self.paths {
             for (mut points, closed) in path_runs(view, path) {
@@ -610,13 +605,8 @@ impl SelectionOutline<'_> {
                         if closed {
                             points.extend(points.first().copied());
                         }
-<<<<<<< HEAD
-                        let color = self.color.map_or(style.line.egui(), |color| color.0);
-                        shapes.extend(dashed(&points, Dashes::new(style.dash, style.gap), style.medium, color, clip));
-=======
                         let color = self.line_color(style).map_or(style.line.egui(), |color| color.0);
-                        shapes.extend(dashed(&points, Dashes::new(style.dash, style.gap), style.medium, color));
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+                        shapes.extend(dashed(&points, Dashes::new(style.dash, style.gap), style.medium, color, clip));
                     }
                 }
             }

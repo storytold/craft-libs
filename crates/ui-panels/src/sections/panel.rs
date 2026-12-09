@@ -98,16 +98,13 @@ pub struct Panel<'a> {
     actions: Vec<HeaderAction>,
     commands: Vec<HeaderCommand>,
     footer: Option<FooterFn<'a>>,
-<<<<<<< HEAD
     /// A band between the title row (or the top edge) and the scrolling body, outside the scroll view.
     strip: Option<FooterFn<'a>>,
     /// Whether the header draws its title row: set by `titled` and `band`.
     title_row: bool,
-=======
     /// What separates the footer from the body.
     #[prop]
     footer_edge: FooterEdge,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     taken: Option<HeaderAction>,
     menu_opener: Option<Id>,
     closed: Option<CloseReason>,
@@ -139,12 +136,9 @@ impl<'a> Panel<'a> {
             actions: Vec::new(),
             commands: Vec::new(),
             footer: None,
-<<<<<<< HEAD
             strip: None,
             title_row: false,
-=======
             footer_edge: FooterEdge::Open,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             taken: None,
             menu_opener: None,
             closed: None,
@@ -318,7 +312,7 @@ impl Container for Panel<'_> {
 
     fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
         if let Some(content) = self.footer.as_mut() {
-            FooterBar::body().show(ui, |ui, bar| content(ui, bar));
+            FooterBar::body().edge(self.footer_edge).show(ui, |ui, bar| content(ui, bar));
         }
     }
 
@@ -354,17 +348,4 @@ impl Panel<'_> {
             self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu_of(title.as_str()));
         }
     }
-<<<<<<< HEAD
-=======
-
-    fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
-        if let Some(content) = self.footer.as_mut() {
-            FooterBar::body().edge(self.footer_edge).show(ui, |ui, bar| content(ui, bar));
-        }
-    }
-
-    fn closed(&mut self, why: CloseReason) {
-        self.closed.get_or_insert(why);
-    }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
