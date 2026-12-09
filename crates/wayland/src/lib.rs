@@ -10,7 +10,9 @@
 
 mod tablet;
 
-pub use tablet::{Capability, Tablet, TabletEvent, ToolType, spawn_tablet, surface_id};
+pub use tablet::{Capability, Cursor, Tablet, TabletEvent, ToolType, spawn_tablet, surface_id};
+/// The cursor shapes of `wp_cursor_shape_v1`, for [`Cursor::Shape`].
+pub use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape as CursorShape;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_backend::client::WaylandError;

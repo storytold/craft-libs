@@ -10,7 +10,8 @@
 //! events only and stop moving its pointer with the tool, so the app takes the pen's position from
 //! [`TabletEvent::Motion`], its contact from [`TabletEvent::Down`] and [`TabletEvent::Up`], and its buttons from
 //! [`TabletEvent::Button`]. Compositors also leave the tool's cursor hidden until the client sets one; when the
-//! compositor offers `wp_cursor_shape_manager_v1`, the reader sets the default arrow at each proximity in.
+//! compositor offers `wp_cursor_shape_manager_v1`, the reader sets the default arrow at each proximity in, or over the
+//! window the [`Cursor`] that [`Tablet::set_cursor`] asked for.
 //!
 //! This applies to every surface of the connection, not only the window's: the app's other windows, and client-side
 //! decorations on subsurfaces of their own, get tablet events too. [`TabletEvent::ProximityIn`] names the surface, and
@@ -185,11 +186,97 @@ pub enum TabletEvent {
     },
 }
 
+/// The cursor a tablet tool shows over the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Cursor {
+    /// The compositor's default arrow.
+    #[default]
+    Default,
+    /// No cursor (the app draws its own, a brush outline for example).
+    Hidden,
+    /// A cursor shape from `wp_cursor_shape_v1`. A shape newer than the version the reader binds (version 1, so
+    /// `DndAsk` and `AllResize`) shows as the default arrow.
+    Shape(Shape),
+}
+
+/// The cursor the app wants over the window, and each tool with the serial of its proximity in over the window.
+/// Shared by the reader thread, which records the serials, and [`Tablet::set_cursor`].
+#[derive(Default)]
+struct Cursors {
+    wanted: Cursor,
+    tools: HashMap<u32, ToolCursor>,
+}
+
+struct ToolCursor {
+    tool: ZwpTabletToolV2,
+    shape: Option<WpCursorShapeDeviceV1>,
+    /// The `proximity_in` serial while the tool is over the window.
+    serial: Option<u32>,
+    /// The cursor set for that serial.
+    shown: Option<Cursor>,
+}
+
+impl Cursors {
+    /// Gives every tool over the window the wanted cursor, where it doesn't have it yet.
+    fn apply(&mut self) {
+        let wanted = self.wanted;
+        for t in self.tools.values_mut() {
+            let Some(serial) = t.serial else { continue };
+            if t.shown == Some(wanted) {
+                continue;
+            }
+            match (wanted, &t.shape) {
+                (Cursor::Default, Some(device)) => device.set_shape(serial, Shape::Default),
+                (Cursor::Shape(shape), Some(device)) => device.set_shape(serial, shape_at(shape, device.version())),
+                (Cursor::Hidden, Some(_)) => t.tool.set_cursor(serial, None, 0, 0),
+                // Without the cursor-shape protocol a hidden cursor could not be shown again, so none is hidden: the
+                // compositor keeps its default cursor.
+                (_, None) => {}
+            }
+            t.shown = Some(wanted);
+        }
+    }
+}
+
+/// The values of the shapes `wp_cursor_shape_device_v1` version 1 offers, `default` (1) to `zoom_out` (34).
+const SHAPES_V1: std::ops::RangeInclusive<u32> = 1..=34;
+
+/// `shape` if a cursor-shape device of `version` offers it, else the default arrow, which every version offers. Version
+/// 2 adds `dnd_ask` and `all_resize`; a shape the bindings know from a later version is not sent to a device that may
+/// not know it, since an unknown shape is a protocol error that ends the connection.
+fn shape_at(shape: Shape, version: u32) -> Shape {
+    let offered = match shape {
+        Shape::DndAsk | Shape::AllResize => version >= 2,
+        _ => SHAPES_V1.contains(&u32::from(shape)),
+    };
+    if offered { shape } else { Shape::Default }
+}
+
 /// A running tablet reader. Dropping it stops the reader thread and waits for it to end.
 pub struct Tablet {
     stop: Arc<AtomicBool>,
     wake: Arc<Mutex<Option<Waker>>>,
+    cursors: Arc<Mutex<Cursors>>,
     thread: Option<JoinHandle<()>>,
+}
+
+impl Tablet {
+    /// Shows `cursor` for the tools over the window, now and whenever a tool comes in over it; tools over the app's
+    /// other surfaces keep the default arrow. [`Cursor::Default`] until this is called. Needs the compositor's
+    /// `wp_cursor_shape_manager_v1`; without it the compositor keeps its own cursor.
+    pub fn set_cursor(&self, cursor: Cursor) {
+        let mut cursors = self.cursors.lock().unwrap_or_else(PoisonError::into_inner);
+        if cursors.wanted == cursor {
+            return;
+        }
+        cursors.wanted = cursor;
+        cursors.apply();
+        drop(cursors);
+        if let Some(waker) = self.wake.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            let _ = waker.display.backend().upgrade().map(|backend| backend.flush());
+        }
+    }
 }
 
 /// What [`Tablet`]'s drop uses to wake the reader thread: a `wl_display.sync` on its queue, whose answer ends the
@@ -266,6 +353,7 @@ where
         rings: Vec::new(),
         strips: Vec::new(),
         surface,
+        shared_cursors: Arc::default(),
         on_event: Box::new(on_event),
         stopping: false,
         panicked: false,
@@ -277,6 +365,7 @@ where
     }
     let stop = Arc::new(AtomicBool::new(false));
     let wake = Arc::new(Mutex::new(Some(Waker { display, queue: qh })));
+    let cursors = Arc::clone(&reader.shared_cursors);
     let (thread_stop, thread_wake) = (Arc::clone(&stop), Arc::clone(&wake));
     // Keeps the display open while a closure that failed to start drops the queue and the connection.
     let keep_open = Arc::clone(&window);
@@ -302,7 +391,7 @@ where
         *wake.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
     drop(keep_open);
-    Ok(Some(Tablet { stop, wake, thread: Some(thread?) }))
+    Ok(Some(Tablet { stop, wake, cursors, thread: Some(thread?) }))
 }
 
 /// The protocol id of a Wayland window's surface, as [`TabletEvent::ProximityIn`] names it; `None` for a window that
@@ -435,6 +524,8 @@ struct Reader {
     strips: Vec<(u32, ZwpTabletPadStripV2)>,
     /// The protocol id of the window's surface.
     surface: Option<u32>,
+    /// The cursor [`Tablet::set_cursor`] asked for, with each tool's proximity serial over the window.
+    shared_cursors: Arc<Mutex<Cursors>>,
     on_event: Box<dyn FnMut(TabletEvent) + Send>,
     /// The reader is shutting down: tool events are no longer reported.
     stopping: bool,
@@ -471,6 +562,7 @@ impl Reader {
 
     /// Destroys every object the reader made on the compositor's side, children first.
     fn destroy_all(&mut self) {
+        self.shared_cursors.lock().unwrap_or_else(PoisonError::into_inner).tools.clear();
         self.cursors.drain().for_each(|(_, cursor)| cursor.destroy());
         self.tools.drain().for_each(|(_, tool)| tool.destroy());
         self.tablets.drain(..).for_each(|tablet| tablet.destroy());
@@ -552,8 +644,11 @@ impl Dispatch<ZwpTabletSeatV2, ()> for Reader {
         match event {
             zwp_tablet_seat_v2::Event::TabletAdded { id } => state.tablets.push(id),
             zwp_tablet_seat_v2::Event::ToolAdded { id } => {
-                if let Some(manager) = &state.cursor_shape {
-                    state.cursors.insert(id.id().protocol_id(), manager.get_tablet_tool_v2(&id, qh, ()));
+                let shape = state.cursor_shape.as_ref().map(|manager| manager.get_tablet_tool_v2(&id, qh, ()));
+                let tool = ToolCursor { tool: id.clone(), shape: shape.clone(), serial: None, shown: None };
+                state.shared_cursors.lock().unwrap_or_else(PoisonError::into_inner).tools.insert(id.id().protocol_id(), tool);
+                if let Some(shape) = shape {
+                    state.cursors.insert(id.id().protocol_id(), shape);
                 }
                 state.tools.insert(id.id().protocol_id(), id);
             }
@@ -647,13 +742,18 @@ impl Dispatch<ZwpTabletToolV2, ()> for Reader {
                 capability_of(capability).map(|capability| TabletEvent::Capability { tool: id, capability })
             }
             Event::ProximityIn { serial, surface, .. } => {
-                if let Some(cursor) = state.cursors.get(&id) {
+                let surface = surface.id().protocol_id();
+                let on_window = Some(surface) == state.surface;
+                state.proximity(id, on_window.then_some(serial));
+                if !on_window && let Some(cursor) = state.cursors.get(&id) {
                     cursor.set_shape(serial, Shape::Default);
                 }
-                let surface = surface.id().protocol_id();
-                Some(TabletEvent::ProximityIn { tool: id, surface, on_window: Some(surface) == state.surface })
+                Some(TabletEvent::ProximityIn { tool: id, surface, on_window })
             }
-            Event::ProximityOut => Some(TabletEvent::ProximityOut { tool: id }),
+            Event::ProximityOut => {
+                state.proximity(id, None);
+                Some(TabletEvent::ProximityOut { tool: id })
+            }
             Event::Down { .. } => Some(TabletEvent::Down { tool: id }),
             Event::Up => Some(TabletEvent::Up { tool: id }),
             Event::Motion { x, y } => Some(TabletEvent::Motion { tool: id, x, y }),
@@ -666,6 +766,7 @@ impl Dispatch<ZwpTabletToolV2, ()> for Reader {
             }
             Event::Frame { .. } => Some(TabletEvent::Frame { tool: id }),
             Event::Removed => {
+                state.shared_cursors.lock().unwrap_or_else(PoisonError::into_inner).tools.remove(&id);
                 if let Some(cursor) = state.cursors.remove(&id) {
                     cursor.destroy();
                 }
@@ -685,6 +786,19 @@ impl Dispatch<ZwpTabletToolV2, ()> for Reader {
                 state.panicked = true;
             }
         }
+    }
+}
+
+impl Reader {
+    /// Records whether tool `id` is over the window, with the serial to set its cursor with, and gives it the wanted
+    /// cursor.
+    fn proximity(&self, id: u32, serial: Option<u32>) {
+        let mut cursors = self.shared_cursors.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(t) = cursors.tools.get_mut(&id) {
+            t.serial = serial;
+            t.shown = None;
+        }
+        cursors.apply();
     }
 }
 
@@ -811,11 +925,15 @@ mod tests {
     /// An in-process compositor on one end of a socket pair: `wl_compositor`, `wl_seat` and, with `tablet`,
     /// `zwp_tablet_manager_v2`. When a client asks for a tablet seat it announces one tablet and one eraser tool, and
     /// sends the eraser over the client's surface: proximity in, pressure, motion and a frame, then proximity out and
-    /// a frame.
+    /// a frame. With [`Options::cursor_shape`] it also offers `wp_cursor_shape_manager_v1` and records the cursors the
+    /// client sets; with [`Options::stay`] the eraser stays over the surface after its first frame.
     mod server {
         use std::os::unix::net::UnixStream;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex, PoisonError};
+
+        use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_device_v1::{self, WpCursorShapeDeviceV1};
+        use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_manager_v1::{self, WpCursorShapeManagerV1};
 
         use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_manager_v2::{self, ZwpTabletManagerV2};
         use wayland_protocols::wp::tablet::zv2::server::zwp_tablet_pad_group_v2::{self, ZwpTabletPadGroupV2};
@@ -834,9 +952,21 @@ mod tests {
         /// The tablet objects the client destroyed, by interface.
         pub type Destroyed = Arc<Mutex<Vec<&'static str>>>;
 
+        /// The cursors the client set for the tool: a shape's name, or "hidden".
+        pub type Cursors = Arc<Mutex<Vec<String>>>;
+
+        /// What the compositor offers beyond the tablet protocol.
+        #[derive(Clone, Copy, Default)]
+        pub struct Options {
+            pub cursor_shape: bool,
+            pub stay: bool,
+        }
+
         struct State {
             surface: Option<WlSurface>,
             destroyed: Destroyed,
+            cursors: Cursors,
+            stay: bool,
         }
 
         impl State {
@@ -851,6 +981,18 @@ mod tests {
         /// Runs the compositor on a thread of its own until `stop` is set, and lists in `destroyed` the tablet
         /// objects the client destroys.
         pub fn start(stream: UnixStream, tablet: bool, stop: Arc<AtomicBool>, destroyed: Destroyed) -> std::thread::JoinHandle<()> {
+            start_with(stream, tablet, Options::default(), stop, destroyed, Cursors::default())
+        }
+
+        /// [`start`] with `options`, recording in `cursors` the cursors the client sets.
+        pub fn start_with(
+            stream: UnixStream,
+            tablet: bool,
+            options: Options,
+            stop: Arc<AtomicBool>,
+            destroyed: Destroyed,
+            cursors: Cursors,
+        ) -> std::thread::JoinHandle<()> {
             std::thread::spawn(move || {
                 let Ok(mut display) = Display::<State>::new() else { panic!("no display") };
                 let handle = display.handle();
@@ -859,10 +1001,13 @@ mod tests {
                 if tablet {
                     handle.create_global::<State, ZwpTabletManagerV2, ()>(1, ());
                 }
+                if options.cursor_shape {
+                    handle.create_global::<State, WpCursorShapeManagerV1, ()>(1, ());
+                }
                 if display.handle().insert_client(stream, Arc::new(NoData)).is_err() {
                     panic!("client not inserted");
                 }
-                let mut state = State { surface: None, destroyed };
+                let mut state = State { surface: None, destroyed, cursors, stay: options.stay };
                 while !stop.load(Ordering::SeqCst) {
                     if display.dispatch_clients(&mut state).is_err() || display.flush_clients().is_err() {
                         break;
@@ -884,6 +1029,52 @@ mod tests {
         bind_global!(WlCompositor);
         bind_global!(WlSeat);
         bind_global!(ZwpTabletManagerV2);
+        bind_global!(WpCursorShapeManagerV1);
+
+        impl Dispatch<WpCursorShapeManagerV1, ()> for State {
+            fn request(
+                _: &mut Self,
+                _: &Client,
+                _: &WpCursorShapeManagerV1,
+                request: wp_cursor_shape_manager_v1::Request,
+                _: &(),
+                _: &DisplayHandle,
+                init: &mut DataInit<'_, Self>,
+            ) {
+                match request {
+                    wp_cursor_shape_manager_v1::Request::GetTabletToolV2 { cursor_shape_device, .. }
+                    | wp_cursor_shape_manager_v1::Request::GetPointer { cursor_shape_device, .. } => {
+                        init.init(cursor_shape_device, ());
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        impl Dispatch<WpCursorShapeDeviceV1, ()> for State {
+            fn request(
+                state: &mut Self,
+                _: &Client,
+                device: &WpCursorShapeDeviceV1,
+                request: wp_cursor_shape_device_v1::Request,
+                _: &(),
+                _: &DisplayHandle,
+                _: &mut DataInit<'_, Self>,
+            ) {
+                if let wp_cursor_shape_device_v1::Request::SetShape { shape: wayland_server::WEnum::Value(shape), .. } = request {
+                    // Version 2 added `dnd_ask` and `all_resize`: a real compositor ends the connection when an older
+                    // device gets one, so they are recorded as such.
+                    use wp_cursor_shape_device_v1::Shape;
+                    let since_v2 = matches!(shape, Shape::DndAsk | Shape::AllResize);
+                    let seen = if since_v2 && wayland_server::Resource::version(device) < 2 {
+                        format!("{shape:?}, not in version {}", wayland_server::Resource::version(device))
+                    } else {
+                        format!("{shape:?}")
+                    };
+                    state.cursors.lock().unwrap_or_else(PoisonError::into_inner).push(seen);
+                }
+            }
+        }
 
         impl Dispatch<WlCompositor, ()> for State {
             fn request(
@@ -951,8 +1142,10 @@ mod tests {
                 tool.pressure(65_535);
                 tool.motion(3.0, 4.0);
                 tool.frame(0);
-                tool.proximity_out();
-                tool.frame(1);
+                if !state.stay {
+                    tool.proximity_out();
+                    tool.frame(1);
+                }
                 pad.removed();
             }
         }
@@ -969,7 +1162,26 @@ mod tests {
         }
         record_destroy!(ZwpTabletSeatV2, zwp_tablet_seat_v2::Request, "zwp_tablet_seat_v2");
         record_destroy!(ZwpTabletV2, zwp_tablet_v2::Request, "zwp_tablet_v2");
-        record_destroy!(ZwpTabletToolV2, zwp_tablet_tool_v2::Request, "zwp_tablet_tool_v2");
+
+        impl Dispatch<ZwpTabletToolV2, ()> for State {
+            fn request(
+                state: &mut Self,
+                _: &Client,
+                _: &ZwpTabletToolV2,
+                request: zwp_tablet_tool_v2::Request,
+                _: &(),
+                _: &DisplayHandle,
+                _: &mut DataInit<'_, Self>,
+            ) {
+                match request {
+                    zwp_tablet_tool_v2::Request::SetCursor { surface: None, .. } => {
+                        state.cursors.lock().unwrap_or_else(PoisonError::into_inner).push("hidden".to_owned());
+                    }
+                    zwp_tablet_tool_v2::Request::Destroy => state.destroyed("zwp_tablet_tool_v2"),
+                    _ => {}
+                }
+            }
+        }
         record_destroy!(ZwpTabletPadV2, zwp_tablet_pad_v2::Request, "zwp_tablet_pad_v2");
         record_destroy!(ZwpTabletPadGroupV2, zwp_tablet_pad_group_v2::Request, "zwp_tablet_pad_group_v2");
         record_destroy!(ZwpTabletPadRingV2, zwp_tablet_pad_ring_v2::Request, "zwp_tablet_pad_ring_v2");
@@ -1117,6 +1329,62 @@ mod tests {
             "zwp_tablet_manager_v2",
         ];
         assert_eq!(destroyed, expected);
+        stop_server.store(true, Ordering::SeqCst);
+        let _ = compositor.join();
+    }
+
+    #[test]
+    fn a_shape_newer_than_the_device_falls_back_to_the_arrow() {
+        for shape in [Shape::DndAsk, Shape::AllResize] {
+            assert_eq!(shape_at(shape, 1), Shape::Default, "{shape:?}");
+            assert_eq!(shape_at(shape, 2), shape, "{shape:?}");
+        }
+        for shape in [Shape::Default, Shape::Crosshair, Shape::ZoomOut] {
+            assert_eq!(shape_at(shape, 1), shape, "{shape:?}");
+        }
+    }
+
+    /// The arrow at proximity in, then the cursors the app asks for, each sent once.
+    #[test]
+    fn set_cursor_reaches_a_tool_over_the_window() {
+        let Ok((server_end, client_end)) = std::os::unix::net::UnixStream::pair() else { panic!("no socket pair") };
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let cursors = server::Cursors::default();
+        let options = server::Options { cursor_shape: true, stay: true };
+        let compositor = server::start_with(server_end, true, options, Arc::clone(&stop_server), server::Destroyed::default(), Arc::clone(&cursors));
+        let window = Arc::new(TestWindow::connect(client_end));
+        let (frames, framed) = std::sync::mpsc::channel();
+        let started = spawn_tablet(
+            "test-tablet",
+            Arc::clone(&window),
+            move |event| {
+                if matches!(event, TabletEvent::Frame { .. }) {
+                    let _ = frames.send(());
+                }
+            },
+            || {},
+        );
+        let Ok(Some(tablet)) = started else { panic!("the reader did not start: {started:?}") };
+        assert_eq!(framed.recv_timeout(Duration::from_secs(30)), Ok(()), "no frame within 30 s");
+        let seen = || cursors.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let wait_for = |n: usize| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while seen().len() < n && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            seen()
+        };
+        assert_eq!(wait_for(1), ["Default"], "the arrow until the app asks for another cursor");
+        tablet.set_cursor(Cursor::Shape(Shape::Crosshair));
+        tablet.set_cursor(Cursor::Shape(Shape::Crosshair));
+        tablet.set_cursor(Cursor::Hidden);
+        assert_eq!(wait_for(3), ["Default", "Crosshair", "hidden"], "each change once");
+        // The compositor's device is version 1: the version 2 shapes show as the arrow.
+        tablet.set_cursor(Cursor::Shape(Shape::DndAsk));
+        tablet.set_cursor(Cursor::Shape(Shape::AllResize));
+        tablet.set_cursor(Cursor::Shape(Shape::Crosshair));
+        assert_eq!(wait_for(6), ["Default", "Crosshair", "hidden", "Default", "Default", "Crosshair"]);
+        drop(tablet);
         stop_server.store(true, Ordering::SeqCst);
         let _ = compositor.join();
     }
