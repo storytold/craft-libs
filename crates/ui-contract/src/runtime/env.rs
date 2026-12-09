@@ -151,8 +151,6 @@ pub(crate) struct Flow {
 /// The line of a wrapping row a memoized view goes on.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ViewLine {
-    /// The view whose content takes the line: its direct children are counted for it (`lazy::ContentFacts`).
-    pub view: Id,
     /// The line's height, while every direct child stayed on the content's first line (`lazy::content_facts`);
     /// `None` otherwise and before a pass planned the line.
     pub height: Option<f32>,
