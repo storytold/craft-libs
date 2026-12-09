@@ -6,6 +6,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::primitives::IconSpec;
 use craft_ui::sections::{JumpSection, JumpTabs, Panel, Section};
+use craft_ui::tabs::TabShows;
 use craft_ui::testing::pointer::{moved, wheel};
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::vec2;
@@ -128,6 +129,41 @@ fn a_clicked_tab_whose_section_cannot_reach_the_view_start_stays_lit() {
     let landed = named(&fixture, Role::HEADING, "Stroke").expect("the clicked section is in view").rect.min.y;
     assert!(landed > top + 1.0, "the clicked section stops short of the view's start: {landed} against {top}");
     assert_eq!(seen.lit.get(), Some(2), "the clicked tab stays lit once the view rests");
+}
+
+/// Icon-only jump tabs keep a tab for every section in a strip too narrow for their titles: each is named by its
+/// section's title, inside the panel's room, and none covers another.
+#[trial]
+fn icon_jump_tabs_keep_a_named_tab_for_every_section_in_a_narrow_strip() {
+    let mut fixture = Fixture::new(|ui| {
+        let sections: Vec<JumpSection<u8>> =
+            (0_u8..).zip(TITLES).map(|(key, title)| JumpSection { key, title: title.into(), icon: IconSpec::svg(IconId::new("settings")) }).collect();
+        Panel::new("Properties")
+            .strip(|ui, cx| {
+                let _ = JumpTabs::new(&sections).shows(TabShows::Icon).label("Sections").show(ui, cx);
+            })
+            .show(ui, |ui, _| {
+                for section in &sections {
+                    JumpTabs::section(ui, &section.key, None, None, |ui| {
+                        Section::new(section.title.clone()).id_salt(section.key).show(ui, |ui, _| {
+                            Button::new(section.title.as_str()).show(ui);
+                        });
+                    });
+                }
+            });
+    });
+    // Narrower than the four titles' first letters beside their icons, so titled tabs would leave the row.
+    let size = vec2(170.0, 240.0);
+    fixture.room(size).settle();
+    let room = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let tabs: Vec<egui::Rect> =
+        TITLES.iter().map(|title| named(&fixture, Role::TAB, title).unwrap_or_else(|| panic!("the section {title} keeps its tab")).rect).collect();
+    for (title, tab) in TITLES.iter().zip(&tabs) {
+        assert!(room.contains_rect(*tab), "the tab of {title} lies inside the panel: {tab:?} in {room:?}");
+    }
+    for pair in tabs.windows(2) {
+        assert!(pair[0].right() <= pair[1].left() + 0.5, "the tabs stand side by side, none covering the next: {pair:?}");
+    }
 }
 
 /// With no estimate from the app, a section never shown yet still lands at the view's start when its tab is clicked:
