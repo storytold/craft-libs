@@ -339,17 +339,26 @@ impl Decoder {
         .then_some(HeaderFields { variable: header.variable, number: header.number, block_size: header.block_size })
     }
 
-    /// Decode the frame at the start of `data`.
-    pub fn decode_frame(&self, data: &[u8]) -> Result<Frame> {
+    /// The bytes the frame at the start of `data` takes, header and CRC-16 footer included: its
+    /// subframes read as [`Decoder::decode_frame`] reads them, without predicting the samples,
+    /// and its CRC-16 checked.
+    #[cfg(feature = "decode-native")]
+    pub(crate) fn frame_len(&self, data: &[u8]) -> Result<usize> {
+        Ok(self.read_frame(data, false)?.2)
+    }
+
+    /// The header, subframes and length of the frame at the start of `data`, once its CRC-16
+    /// holds. The subframes hold their samples only when `predict`.
+    fn read_frame(&self, data: &[u8], predict: bool) -> Result<(FrameHeader, Vec<Vec<i64>>, usize)> {
         let mut r = Bits::new(data);
-        let FrameHeader { variable, number, block_size, sample_rate, bits, channels, mode } = self.read_frame_header(&mut r)?;
-        let mut out: Vec<Vec<i64>> = Vec::with_capacity(channels);
-        for c in 0..channels {
-            let extra = match (mode, c) {
+        let header = self.read_frame_header(&mut r)?;
+        let mut out: Vec<Vec<i64>> = Vec::with_capacity(header.channels);
+        for c in 0..header.channels {
+            let extra = match (header.mode, c) {
                 (Stereo::LeftSide, 1) | (Stereo::SideRight, 0) | (Stereo::MidSide, 1) => 1,
                 _ => 0,
             };
-            out.push(subframe(&mut r, block_size, bits + extra)?);
+            out.push(subframe(&mut r, header.block_size, header.bits + extra, predict)?);
         }
         r.align();
         let size = r.pos / 8;
@@ -357,7 +366,12 @@ impl Decoder {
         if crc16(&data[..size]) != crc {
             return Err(DecodeError::Crc("a frame"));
         }
-        let size = size + 2;
+        Ok((header, out, size + 2))
+    }
+
+    /// Decode the frame at the start of `data`.
+    pub fn decode_frame(&self, data: &[u8]) -> Result<Frame> {
+        let (FrameHeader { variable, number, block_size, sample_rate, bits, channels, mode }, mut out, size) = self.read_frame(data, true)?;
         if mode != Stereo::Independent {
             let (first, rest) = out.split_at_mut(1);
             let (a, b) = (&mut first[0], &mut rest[0]);
@@ -415,8 +429,9 @@ fn coded_number(r: &mut Bits) -> Result<u64> {
     Ok(v)
 }
 
-/// One subframe: `bits` is the frame bit depth (plus 1 for a side channel).
-fn subframe(r: &mut Bits, n: usize, bits: u32) -> Result<Vec<i64>> {
+/// One subframe: `bits` is the frame bit depth (plus 1 for a side channel). Without `predict`,
+/// a predicted subframe is only read: its samples are left unpredicted.
+fn subframe(r: &mut Bits, n: usize, bits: u32, predict: bool) -> Result<Vec<i64>> {
     if r.bit()? != 0 {
         return Err(DecodeError::Invalid("subframe header padding bit set"));
     }
@@ -441,6 +456,9 @@ fn subframe(r: &mut Bits, n: usize, bits: u32) -> Result<Vec<i64>> {
             let order = (kind - 8) as usize;
             warmup(r, &mut s, order, bps)?;
             residual(r, &mut s, order)?;
+            if !predict {
+                return Ok(s);
+            }
             for i in order..n {
                 let at = |k: usize| s[i - k];
                 // Wrapping: hostile residuals can overflow; such samples fail the range check later.
@@ -470,6 +488,9 @@ fn subframe(r: &mut Bits, n: usize, bits: u32) -> Result<Vec<i64>> {
                 *c = r.signed(precision)?;
             }
             residual(r, &mut s, order)?;
+            if !predict {
+                return Ok(s);
+            }
             for i in order..n {
                 let mut sum = 0i64;
                 for (k, &c) in coefs.iter().take(order).enumerate() {

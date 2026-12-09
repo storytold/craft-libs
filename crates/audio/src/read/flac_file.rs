@@ -2,13 +2,16 @@
 //! frames, built in one pass over the file when it is opened.
 //!
 //! FLAC frames carry no length. A frame starts at a sync code whose header passes its CRC-8 and
-//! matches the STREAMINFO; it ends where the bytes since its start pass the CRC-16 of the frame
-//! footer and the next frame starts (or the file ends). A frame that fails its CRC-16 is dropped
-//! from the index, and the frame numbers of the frames after it say how much audio was lost: the
-//! reader plays that as silence, so the audio after a damaged frame keeps its place.
+//! matches the STREAMINFO, and its subframes say where it ends: the indexer reads them as the
+//! decoder does and keeps the frame when the CRC-16 of its footer holds, and the next frame
+//! starts where it ends, so a copy of a frame header in an intact frame's samples is read past
+//! like any other samples. A frame that does not decode is dropped from the index, the
+//! search for the next frame goes on from the byte after its start, and the frame numbers of the
+//! frames after it say how much audio was lost: the reader plays that as silence, so the audio
+//! after a damaged frame keeps its place.
 
 use super::source::Src;
-use crate::flac_decode::{DecodeError, Decoder, HeaderFields, StreamInfo, crc16_update};
+use crate::flac_decode::{DecodeError, Decoder, HeaderFields, StreamInfo};
 use crate::{AudioError, Result};
 
 /// Metadata blocks read before the audio; real files have a handful.
@@ -17,8 +20,6 @@ const MAX_BLOCKS: usize = 4096;
 const WINDOW: usize = 1 << 16;
 /// The most bytes a frame header takes, sync code to CRC-8.
 const HEADER: usize = 16;
-/// The fewest bytes a frame takes: a header, one subframe header and the CRC-16.
-const MIN_FRAME: u64 = 8;
 /// The longest run of lost audio believed when STREAMINFO gives no length; a frame number that
 /// jumps further is not a loss.
 const MAX_GAP: u64 = 1 << 20;
@@ -112,26 +113,6 @@ fn extradata(streaminfo: Vec<u8>, comments: Option<&[u8]>) -> Vec<u8> {
     out
 }
 
-/// How the search for a frame's end came out.
-enum End {
-    /// The frame is whole and ends here, where the next frame (if any) starts.
-    Whole(u64, Option<HeaderFields>),
-    /// The frame failed its CRC-16; the next frame starts at the first offset, if one was found,
-    /// else the search goes on from the second.
-    Damaged(Option<(u64, HeaderFields)>, u64),
-}
-
-/// How decoding a frame from a run of bytes came out.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Decode {
-    /// The frame decodes, passes its CRC-16 and ends here.
-    Ends(u64),
-    /// The frame needs more bytes than were read, and the file has more.
-    Short,
-    /// The frame does not decode.
-    Fails,
-}
-
 /// Builds the frame index, reading the file in windows.
 struct Indexer<'s, 'a> {
     src: &'s Src<'a>,
@@ -211,113 +192,40 @@ impl<'s, 'a> Indexer<'s, 'a> {
         if h.variable { h.number } else { h.number.saturating_mul(self.nominal) }
     }
 
-    /// The most bytes the frame `h` heads can take: 40 bits a sample is more than verbatim
-    /// subframes of the widest samples need.
+    /// The bytes first read for the frame `h` heads: 40 bits a sample is more than verbatim
+    /// subframes of the widest samples need, though Rice-coded ones can take more.
     fn bound(&self, h: &HeaderFields) -> u64 {
         let coded = (h.block_size as u64).saturating_mul(u64::from(self.info.channels)).saturating_mul(5).saturating_add(1024);
         coded.max(u64::from(self.info.max_frame_size))
     }
 
-    /// Where the frame `h` at `s` ends.
-    fn frame_end(&mut self, s: u64, h: &HeaderFields) -> Result<End> {
-        let successor = self.coded(h).saturating_add(h.block_size as u64);
-        let limit = s.saturating_add(self.bound(h));
-        let mut first_after = None;
-        let mut crc = 0u16;
-        let mut p = s;
-        // How decoding the frame from the bound's bytes came out; once is enough.
-        let mut decoded = None;
+    /// Where the frame `h` at `s` ends, or `None` when it does not decode. Its subframes fix its
+    /// length and its CRC-16 confirms it. It is read from the bound's bytes, doubled while it
+    /// needs more and the file has them.
+    fn frame_end(&mut self, s: u64, h: &HeaderFields) -> Result<Option<u64>> {
+        let left = self.size - s;
+        let mut n = self.bound(h).min(left);
         loop {
-            if p == self.size {
-                if crc == 0 {
-                    return Ok(End::Whole(p, None));
+            let dec = self.dec;
+            let want = usize::try_from(n).unwrap_or(usize::MAX);
+            let b = self.get(s, want)?;
+            let b = &b[..b.len().min(want)];
+            let (len, read) = (dec.frame_len(b), b.len() as u64);
+            match len {
+                Ok(len) => {
+                    self.spend(len as u64)?;
+                    return Ok(Some(s + len as u64));
                 }
-                return self.tail(s, h, first_after, decoded);
-            }
-            if p >= s + MIN_FRAME
-                && let Some(next) = self.header_at(p)?
-            {
-                if crc == 0 {
-                    // A header after bytes that pass the CRC-16 ends the frame when it is the next
-                    // frame's. Any other header may sit in the samples where the CRC happens to be
-                    // zero, so the frame ends there only if its decode does not need more bytes.
-                    if self.coded(&next) == successor {
-                        return Ok(End::Whole(p, Some(next)));
-                    }
-                    match self.decoded_end(s, p - s, p - s)? {
-                        Decode::Ends(e) if e == p => return Ok(End::Whole(p, Some(next))),
-                        Decode::Ends(e) => return Ok(End::Whole(e, None)),
-                        Decode::Short => {}
-                        Decode::Fails => return Ok(End::Whole(p, Some(next))),
-                    }
+                Err(DecodeError::Truncated) if read < left => {
+                    self.spend(read)?;
+                    n = n.saturating_mul(2).min(left);
                 }
-                // The next frame's header, by its number. The frame's samples may hold a copy of
-                // it, so the frame is damaged only if it does not decode past it with its CRC-16.
-                if self.coded(&next) == successor {
-                    if decoded.is_none()
-                        && let Decode::Ends(e) = self.decoded_end(s, self.bound(h), self.bound(h))?
-                    {
-                        return Ok(End::Whole(e, None));
-                    }
-                    return Ok(End::Damaged(Some((p, next)), p));
+                Err(_) => {
+                    self.spend(read)?;
+                    return Ok(None);
                 }
-                first_after.get_or_insert((p, next));
-            }
-            if p >= limit {
-                // The frame may end before other data longer than the bound (a tag at the end of
-                // the file), which its decode finds.
-                if decoded.is_none() {
-                    let d = self.decoded_end(s, self.bound(h), self.bound(h))?;
-                    if let Decode::Ends(e) = d {
-                        return Ok(End::Whole(e, None));
-                    }
-                    decoded = Some(d);
-                }
-                if first_after.is_some() {
-                    return Ok(End::Damaged(first_after, p));
-                }
-                // No header yet: the bound is not a limit on a frame's length (Rice codes may
-                // take more bits than verbatim samples), so the search goes on to the next
-                // header, which a damaged frame's search would step to anyway.
-            }
-            // Step over the window's bytes up to the next possible sync code at once.
-            let stop = if p < limit { limit.min(self.size) } else { self.size };
-            let b = self.get(p, HEADER)?;
-            let room = usize::try_from(stop - p).unwrap_or(usize::MAX).min(b.len());
-            let run = b[..room].iter().skip(1).position(|&x| x == 0xFF).map_or(room, |i| i + 1).max(1);
-            let run = if p < s + MIN_FRAME { run.min(usize::try_from(s + MIN_FRAME - p).unwrap_or(1)) } else { run };
-            crc = crc16_update(crc, &b[..run]);
-            self.spend(run as u64)?;
-            p += run as u64;
-        }
-    }
-
-    /// Where the frame at `s` ends by decoding it from `n` bytes, doubled while the frame
-    /// needs more, up to `most`.
-    fn decoded_end(&mut self, s: u64, mut n: u64, most: u64) -> Result<Decode> {
-        loop {
-            let bytes = self.src.read_upto(s, usize::try_from(n).unwrap_or(usize::MAX))?;
-            self.spend(bytes.len() as u64)?;
-            let short = (bytes.len() as u64) < self.size - s;
-            match self.dec.decode_frame(&bytes) {
-                Ok(frame) => return Ok(Decode::Ends(s + frame.size as u64)),
-                Err(DecodeError::Truncated) if short && n < most => n = n.saturating_mul(2).min(most),
-                Err(DecodeError::Truncated) if short => return Ok(Decode::Short),
-                Err(_) => return Ok(Decode::Fails),
             }
         }
-    }
-
-    /// The last frame, when the bytes to the end of the file do not pass its CRC-16: other data
-    /// may follow it (an ID3v1 or APE tag), so the frame is decoded to find its length, from as
-    /// many of the bytes to the end of the file as it needs.
-    fn tail(&mut self, s: u64, h: &HeaderFields, first_after: Option<(u64, HeaderFields)>, decoded: Option<Decode>) -> Result<End> {
-        if decoded != Some(Decode::Fails)
-            && let Decode::Ends(e) = self.decoded_end(s, self.bound(h), self.size - s)?
-        {
-            return Ok(End::Whole(e, None));
-        }
-        Ok(End::Damaged(first_after, self.size))
     }
 
     /// The index of the frames from `first`, and the end of the decoded timeline.
@@ -334,7 +242,7 @@ impl<'s, 'a> Indexer<'s, 'a> {
                 }
             }
             cand = match self.frame_end(s, &h)? {
-                End::Whole(e, next) => {
+                Some(e) => {
                     let coded = self.coded(&h);
                     let block = h.block_size as u64;
                     // Never past the declared length; without one, a jump longer than any loss
@@ -345,14 +253,11 @@ impl<'s, 'a> Indexer<'s, 'a> {
                     frames.push(FlacFrame { offset: s, len, lost, start: timeline });
                     timeline = timeline.saturating_add(lost).saturating_add(block);
                     expected = coded.saturating_add(block);
-                    match next {
-                        Some(n) => Some((e, n)),
-                        None if e < self.size => self.next_header(e)?,
-                        None => None,
-                    }
+                    // The next frame starts here, unless other data (a tag) or damage does.
+                    self.next_header(e)?
                 }
-                End::Damaged(Some(next), _) => Some(next),
-                End::Damaged(None, p) => self.next_header(p)?,
+                // The next frame may start inside this one, where its damage is.
+                None => self.next_header(s + 1)?,
             };
         }
         Ok((frames, timeline))
@@ -377,15 +282,27 @@ mod tests {
 
     /// The header of frame `number` of a 48 kHz, 16-bit mono stream of 16-sample blocks.
     fn header(number: u8) -> Vec<u8> {
-        let mut h = vec![0xFF, 0xF8, 0x6A, 0x08, number, (BLOCK - 1) as u8];
+        header_of(number, 1)
+    }
+
+    /// The header of frame `number` of a 48 kHz, 16-bit stream of 16-sample blocks with
+    /// `channels` independent channels.
+    fn header_of(number: u8, channels: u8) -> Vec<u8> {
+        let mut h = vec![0xFF, 0xF8, 0x6A, (channels - 1) << 4 | 0x08, number, (BLOCK - 1) as u8];
         h.push(crc8(&h));
         h
     }
 
-    /// A `.flac` file of `count` frames, frame `n` holding `body(n)` after its header.
+    /// A mono `.flac` file of `count` frames, frame `n` holding `body(n)` after its header.
     fn stream(count: usize, body: impl Fn(usize) -> Vec<u8>) -> Vec<u8> {
+        stream_of(count, 1, body)
+    }
+
+    /// A `.flac` file of `count` frames of `channels` channels, frame `n` holding `body(n)`
+    /// after its header.
+    fn stream_of(count: usize, channels: u8, body: impl Fn(usize) -> Vec<u8>) -> Vec<u8> {
         let total = (count * BLOCK) as u64;
-        let packed: u64 = 48_000 << 44 | 15 << 36 | total;
+        let packed: u64 = 48_000 << 44 | u64::from(channels - 1) << 41 | 15 << 36 | total;
         let mut out = b"fLaC".to_vec();
         out.extend_from_slice(&[0x80, 0, 0, 34]);
         out.extend_from_slice(&(BLOCK as u16).to_be_bytes());
@@ -394,7 +311,7 @@ mod tests {
         out.extend_from_slice(&packed.to_be_bytes());
         out.extend_from_slice(&[0; 16]);
         for n in 0..count {
-            let mut f = header(n as u8);
+            let mut f = header_of(n as u8, channels);
             f.extend(body(n));
             f.extend_from_slice(&crc16_update(0, &f).to_be_bytes());
             out.extend_from_slice(&f);
@@ -518,5 +435,55 @@ mod tests {
         let (info, buf) = crate::decode(&file(&frames), None).unwrap();
         assert_eq!(info.damaged, 0);
         assert_eq!(buf.channels, vec![samples(&frames)]);
+    }
+
+    /// The same with the next frame's header after the bytes that pass the CRC-16.
+    #[test]
+    fn the_next_frames_header_where_the_crc_is_zero_does_not_end_the_frame() {
+        let mut frames = ramps(3);
+        let mut start = header(1);
+        start.push(0x02);
+        start.extend_from_slice(&frames[1][0].to_be_bytes());
+        frames[1][1] = crc16_update(0, &start) as i16;
+        embed(&mut frames[1], &header(2));
+        let (info, buf) = crate::decode(&file(&frames), None).unwrap();
+        assert_eq!(info.damaged, 0);
+        assert_eq!(buf.channels, vec![samples(&frames)]);
+    }
+
+    /// A stereo frame body: `left` verbatim, then the long Rice-coded subframe of [`rice`].
+    fn verbatim_then_long(left: &[i16; BLOCK]) -> Vec<u8> {
+        let mut body = vec![0x02];
+        body.extend(left.iter().flat_map(|s| s.to_be_bytes()));
+        body.extend(rice(0, 0));
+        body
+    }
+
+    /// Three stereo frames: silence, then `left` with a long Rice-coded right channel, then
+    /// silence. Decodes to `left` and full-scale negative samples in frame 1, with no damage.
+    fn assert_long_stereo_frame_is_kept(left: [i16; BLOCK]) {
+        let silence = [&[0x02][..], &[0; 2 * BLOCK], &[0x02], &[0; 2 * BLOCK]].concat();
+        let bytes = stream_of(3, 2, |n| if n == 1 { verbatim_then_long(&left) } else { silence.clone() });
+        let (info, buf) = crate::decode(&bytes, None).unwrap();
+        assert_eq!(info.damaged, 0);
+        assert_eq!(buf.channels[0][BLOCK..2 * BLOCK], samples(&[left]));
+        assert!(buf.channels[1][BLOCK..2 * BLOCK].iter().all(|&s| s == -1.0));
+    }
+
+    /// A header in one channel's samples does not make a frame whose other channel is longer
+    /// than verbatim look damaged.
+    #[test]
+    fn a_header_before_a_long_channel_does_not_drop_the_frame() {
+        let mut left = ramps(2)[1];
+        embed(&mut left, &header_of(0, 2));
+        assert_long_stereo_frame_is_kept(left);
+    }
+
+    /// The same with the next frame's header in the samples.
+    #[test]
+    fn the_next_frames_header_before_a_long_channel_does_not_drop_the_frame() {
+        let mut left = ramps(2)[1];
+        embed(&mut left, &header_of(2, 2));
+        assert_long_stereo_frame_is_kept(left);
     }
 }
