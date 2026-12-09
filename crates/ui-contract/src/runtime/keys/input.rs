@@ -190,9 +190,14 @@ impl Strip<'_> {
                 // The canvas's Space is a momentary chord: its release ends the command, so it stays readable.
                 let held_by_canvas = key == Key::Space && self.canvas_space;
                 if let Some(held) = input.physical.or(input.typed) {
-                    consumed.retain(|k| *k != held);
-                    if !kept && !held_by_canvas {
-                        consumed.push(held);
+                    // A withheld repeat of a key already down here (a canvas tool's claimed Space during its drag) leaves
+                    // the release with the press it repeats: a momentary command that press holds ends at the key-up.
+                    let repeats_seen_press = down.contains(&held);
+                    if kept || !repeats_seen_press {
+                        consumed.retain(|k| *k != held);
+                        if !kept && !held_by_canvas {
+                            consumed.push(held);
+                        }
                     }
                 }
                 kept
