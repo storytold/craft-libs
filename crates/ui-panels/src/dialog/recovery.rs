@@ -245,10 +245,6 @@ impl RecoveryDialog {
         }
         let mut picked = self.chosen;
         let mut ticked = hosted && self.apply_to_all;
-<<<<<<< HEAD
-        prompt =
-            apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked, true);
-=======
         if self.offer == Offer::SessionList {
             if !self.more.is_empty() {
                 let rows: Vec<String> = self
@@ -263,9 +259,9 @@ impl RecoveryDialog {
                 prompt = session_list(prompt, heading, rows, &mut picked);
             }
         } else {
-            prompt = apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked);
+            prompt =
+                apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked, true);
         }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         if hosted {
             prompt = prompt.opened(Bind::bound(&mut self.open));
         }

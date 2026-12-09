@@ -5,13 +5,8 @@ use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
 use craft_ui::contract::{Role, ShowContainer as _, SizeLimits};
-<<<<<<< HEAD
-use craft_ui::docking::tree::FrameRules;
-use craft_ui::docking::{DockCommands, DockGrid, DockScene, DockSizes, DockWords, FloatSpace, actions};
-=======
 use craft_ui::docking::tree::{FrameRules, frames};
-use craft_ui::docking::{DockCommands, DockGrid, DockScene, DockSizes, FloatSpace, actions};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use craft_ui::docking::{DockCommands, DockGrid, DockScene, DockSizes, DockWords, FloatSpace, actions};
 use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::focus::AccessActionKind;

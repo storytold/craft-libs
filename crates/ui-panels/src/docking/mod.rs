@@ -333,17 +333,14 @@ pub struct SplitArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     reset: Option<Vec<bool>>,
     /// The frames of this run: the ones its revision keys, or those of the layout its own edit set.
     frames: Option<Arc<SplitFrames<P>>>,
-<<<<<<< HEAD
     /// The fold option of a pair ([`SplitArea::fold_second`]): whether the second body is folded, and the name of the
     /// pane it folds.
     fold: Option<(bool, Label)>,
     /// The fold state the fold button asked for this pass.
     asked: Option<bool>,
-=======
     /// Whether the root split shows only its first body when both bodies' least sizes do not fit
     /// ([`Self::first_alone_when_tight`]).
     first_alone: bool,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> {
@@ -358,19 +355,13 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
             rules,
             revision,
             divider_label: None,
-<<<<<<< HEAD
+            source_key: None,
             declared: Vec::new(),
             reset: None,
             frames: None,
             fold: None,
             asked: None,
-=======
-            source_key: None,
-            declared: Vec::new(),
-            reset: None,
-            frames: None,
             first_alone: false,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
         .label(label)
     }
@@ -392,7 +383,6 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         Self::new(label, Bind::given(Layout::new(Some(root), Vec::new())), rules, key.finish())
     }
 
-<<<<<<< HEAD
     /// A named option on the two-body [`pair`](SplitArea::pair): the divider handle carries a fold button named for
     /// `pane` that folds or unfolds the second body. `folded` is the state the host holds; the area reports the state
     /// asked for in [`SplitAreaOutput::fold`]. Folded, the second body takes no room and the divider stays as the handle.
@@ -421,7 +411,8 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         let words = cx.words::<DockWords>();
         let template = if folded { &words.show_pane } else { &words.hide_pane };
         template.fill(&[("pane", cx.env.resolve(pane).as_str())])
-=======
+    }
+
     /// Shows only the first body, over the whole area and with no divider, in a pass where the bodies' least sizes
     /// do not fit: along the axis both with the divider between them, across it the second body's. The frames take
     /// their least sizes from the rules' limits, which the host builds from its content's measured sizes and size
@@ -433,9 +424,10 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
     }
 
     /// The layout as shown in `rect`: with [`Self::first_alone_when_tight`] and a root split whose bodies do not fit,
-    /// the layout with only the root's first child; else `None`, the layout itself.
+    /// the layout with only the root's first child; else `None`, the layout itself. A folded pair keeps its fold
+    /// handle, so its fold button stays to unfold it.
     fn alone(&self, layout: &Layout<P>, rect: Rect, sizes: &DockSizes) -> Option<Layout<P>> {
-        let root = layout.root.as_ref().filter(|_| self.first_alone)?;
+        let root = layout.root.as_ref().filter(|_| self.first_alone && !self.folded())?;
         let Node::Split { first, .. } = root else { return None };
         if tree::pair_fits(root, rect, sizes, &self.rules) {
             return None;
@@ -443,7 +435,6 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         let mut shown = layout.clone();
         shown.root = Some((**first).clone());
         Some(shown)
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// The frames of this run (`SplitArea::frames`), else the ones derived for the caller's revision of `layout` in
@@ -452,41 +443,28 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         if let Some(frames) = &self.frames {
             return Arc::clone(frames);
         }
-<<<<<<< HEAD
-        let folded = self.folded();
-        let key = FramesKey { revision: self.revision, rect, sizes: *sizes, rtl, folded };
-        derived(ctx, id.with("frames"), &key, || SplitFrames::of(layout, rect, sizes, &self.rules, rtl, folded))
+        let key = FramesKey { revision: self.revision, rect, sizes: *sizes, rtl, folded: self.folded(), first_alone: self.first_alone };
+        derived(ctx, id.with("frames"), &key, || self.laid_out(layout, rect, sizes, rtl))
+    }
+
+    /// The frames of `layout` in `rect` as shown: folded where the pair's second body is, else the first body alone
+    /// where [`Self::alone`] says so.
+    fn laid_out(&self, layout: &Layout<P>, rect: Rect, sizes: &DockSizes, rtl: bool) -> SplitFrames<P> {
+        let alone = self.alone(layout, rect, sizes);
+        SplitFrames::of(alone.as_ref().unwrap_or(layout), rect, sizes, &self.rules, rtl, self.folded())
     }
 }
 
 /// What a split area's frames are built from: the caller's revision of the layout and rules, the room, the sizes, the
-/// direction and whether a pair's second body is folded.
-=======
-        let key = FramesKey { revision: self.revision, rect, sizes: *sizes, rtl, first_alone: self.first_alone };
-        derived(ctx, id.with("frames"), &key, || self.laid_out(layout, rect, sizes, rtl))
-    }
-
-    /// The frames of `layout` in `rect` as shown: the first body alone where [`Self::alone`] says so.
-    fn laid_out(&self, layout: &Layout<P>, rect: Rect, sizes: &DockSizes, rtl: bool) -> SplitFrames<P> {
-        let alone = self.alone(layout, rect, sizes);
-        SplitFrames::of(alone.as_ref().unwrap_or(layout), rect, sizes, &self.rules, rtl)
-    }
-}
-
-/// What a split area's frames are built from: the caller's revision of the layout and rules, the room, the sizes,
-/// the direction and whether the first body may show alone.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+/// direction, whether a pair's second body is folded and whether the first body may show alone.
 #[derive(crate::contract::MemoProps)]
 struct FramesKey {
     revision: u128,
     rect: Rect,
     sizes: DockSizes,
     rtl: bool,
-<<<<<<< HEAD
     folded: bool,
-=======
     first_alone: bool,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// A split area's layout laid out in its rect: each group as its anchor panel and rect, each dock as its window edge
@@ -711,19 +689,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let (rect, rtl, sizes, rules) = (cx.rect, cx.flow.is_rtl(), self.sizes_of(&cx.style), self.rules);
         let folded = self.folded();
         let frames = self.frames_of(&cx.core.ctx, cx.core.id, &layout, rect, &sizes, rtl);
-<<<<<<< HEAD
         if let Some((shown_folded, _)) = &self.fold
             && cx.part_activated(FOLD).is_some()
         {
             self.asked = Some(!*shown_folded);
         }
-=======
         // The divider edits apply to the layout as shown; with the first body alone, the edited body goes back in as the
         // root's first child, so the second body stays in the layout.
         let alone = self.alone(&layout, rect, &sizes);
         let shown = alone.as_ref().unwrap_or(&layout);
         let whole = |next: Layout<P>| if alone.is_some() { with_first(&layout, next) } else { next };
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let mut edited = false;
         for (at, (handle, _)) in frames.handles.iter().enumerate() {
             if cx.part(HANDLE.at(at as u64)).press.double_pressed() {
@@ -762,11 +737,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         }
         // The layout this pass edited lays out from its own frames, in this pass.
         let frames = match cx.value() {
-<<<<<<< HEAD
-            Some(shown) if edited => Arc::new(SplitFrames::of(shown, rect, &sizes, &rules, rtl, folded)),
-=======
             Some(shown) if edited => Arc::new(self.laid_out(shown, rect, &sizes, rtl)),
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             _ => frames,
         };
         self.frames = Some(frames);
@@ -802,13 +773,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let Some(layout) = cx.value() else { return };
-<<<<<<< HEAD
         let (rect, rtl, sizes) = (cx.rect, cx.flow.is_rtl(), self.sizes_of(&cx.style));
-=======
-        let (rect, rtl, sizes) = (cx.rect, cx.flow.is_rtl(), cx.style.sizes);
         let alone = self.alone(layout, rect, &sizes);
         let layout = alone.as_ref().unwrap_or(layout);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let words = cx.words::<DockWords>();
         let given = self.divider_label.as_ref().map(|label| cx.env.resolve(label));
         let name = given.as_ref().map_or_else(|| words.resize.as_str(), Label::as_str);

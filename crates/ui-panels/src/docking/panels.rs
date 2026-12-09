@@ -59,15 +59,9 @@ impl<P, S: PanelSpecs<P>> SpecSource<P> for Tracked<S> {
 /// 1. `group_view`, with the group's panels and where the group goes. When it returns a height the host took the group
 ///    itself: the dock shows no tab strip and no panel body for that group, and calls neither `group_header` nor `body`
 ///    for it. A flyout measures its group before it shows it, so a host view runs at `GroupAt::Measure` too.
-<<<<<<< HEAD
-/// 2. Otherwise `group_header` once, inside the group's header before its tab strip, then `body` for the panels whose
-///    bodies are shown, `strip` above the body of a shown panel whose spec has `PanelSpec::strip`, and `footer` under the
-///    body of a shown panel whose spec has `PanelSpec::footer`.
-=======
 /// 2. Otherwise `group_header` once, inside the group's header before its tab strip, or after it where `header_place`
-///    says `End`, then `body` for the panels whose
-///    bodies are shown, and `footer` under the body of a shown panel whose spec has `PanelSpec::footer`.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+///    says `End`, then `body` for the panels whose bodies are shown, `strip` above the body of a shown panel whose spec
+///    has `PanelSpec::strip`, and `footer` under the body of a shown panel whose spec has `PanelSpec::footer`.
 ///
 /// Each of these runs every pass the group runs. Where every shown panel of a column has a version
 /// ([`content`](Self::content)), the column runs only when one of them, the arrangement, the specs or its place

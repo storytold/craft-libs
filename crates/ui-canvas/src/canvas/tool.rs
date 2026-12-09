@@ -299,13 +299,10 @@ pub struct ToolContext<'a> {
     requests: ToolRequests,
     over_drop_target: bool,
     pointer_moved: bool,
-<<<<<<< HEAD
     /// The context of the pass the host runs the call in, which [`waker`](ToolContext::waker) lends from.
     ctx: Option<&'a egui::Context>,
-=======
     /// How many eases the canvas's tools asked for before this call: the next ease's number.
     eases: u64,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// What a paint call needs to march ants: the motion mode and the ants' dash length.
@@ -367,11 +364,8 @@ impl<'a> ToolContext<'a> {
             requests: ToolRequests::default(),
             over_drop_target: false,
             pointer_moved: false,
-<<<<<<< HEAD
             ctx: None,
-=======
             eases: 0,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
     }
 

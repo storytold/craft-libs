@@ -393,12 +393,8 @@ impl Question {
         let revert_look = env.get::<RevertAnswerLook>();
         let replies = self.replies(&words, common.cancel.clone(), revert_look);
         let answers: Vec<CloseAnswer> = replies.iter().map(|(answer, _)| *answer).collect();
-<<<<<<< HEAD
-        let replies: Vec<Reply> = replies.into_iter().map(|(_, reply)| reply.enabled(!waiting, None)).collect();
-        let placed = buttons(&env, replies).into_iter().zip(&answers).map(|(button, &answer)| button.fixed_place(self.place(answer)));
-        let mut prompt = Prompt::new(words.unsaved_title.clone(), message).alert().answers(placed);
-=======
-        let replies: Vec<Reply> = replies.into_iter().map(|(_, reply)| reply).collect();
+        // While the replies wait every one is disabled; otherwise each keeps its own state (a blocked Save).
+        let replies: Vec<Reply> = replies.into_iter().map(|(_, reply)| if waiting { reply.enabled(false, None) } else { reply }).collect();
         let title = self.title.clone().unwrap_or_else(|| words.unsaved_title.clone());
         let message = self.message.clone().unwrap_or_else(|| Label::from(message));
         // Each button stands at its fixed place and is keyed under the prompt's key by its answer (`<key>.save`,
@@ -406,7 +402,6 @@ impl Question {
         let placed =
             buttons(&env, replies).into_iter().zip(&answers).map(|(button, &answer)| button.fixed_place(self.place(answer)).key(answer_name(answer)));
         let mut prompt = Prompt::new(title, message).alert().answers(placed);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         if self.scope == CloseScope::Revert {
             prompt = prompt.no_default();
             if revert_look == RevertAnswerLook::Accent {
@@ -501,8 +496,7 @@ impl StackDialog for HostedUnsavedChangesDialog {
         }
         let question = &self.question;
         let chosen = question.chosen();
-<<<<<<< HEAD
-        if !question.offered().contains(&chosen) {
+        if !question.offered().contains(&chosen) || question.blocks(chosen) {
             return None;
         }
         let answer = question.answer(chosen);
@@ -511,9 +505,6 @@ impl StackDialog for HostedUnsavedChangesDialog {
             return None;
         }
         Some(answer)
-=======
-        (question.offered().contains(&chosen) && !question.blocks(chosen)).then(|| question.answer(chosen))
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// `choice` (`save`, `dontSave` or `cancel`), the answer a programmatic OK gives, and `applyToAll` while the

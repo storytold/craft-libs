@@ -1825,7 +1825,6 @@ fn a_dialog_that_finishes_after_its_pass_ran_hands_the_next_keys_to_its_opener()
     assert_eq!(*below.borrow(), "x", "the typing of the frame after the close reached the opener's field");
 }
 
-<<<<<<< HEAD
 /// The unsaved question for three documents, opened with its Save held, on a host shown each pass.
 fn held_question() -> (Rc<RefCell<DialogHost>>, Fixture) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
@@ -2156,7 +2155,7 @@ fn a_dialog_the_host_opens_returns_the_focus_to_its_opener() {
         assert_eq!(fixture.tree().focused_key(), opener.node, "by_cancel {by_cancel}: the opener has the focus again");
     }
 }
-=======
+
 /// The room between a prompt's message and its paragraph under the root value `look`, and the row gap.
 fn prompt_paragraph_gap(look: craft_ui::dialog::PromptLook) -> (f32, f32) {
     let row = Rc::new(Cell::new(0.0));
@@ -2453,4 +2452,3 @@ fn a_dialog_button_size_sizes_the_footer_buttons() {
     assert!(ok.width() >= 82.0, "OK is at least 82 across: {ok:?}");
     assert!((ok.height() - 30.0).abs() < 0.5, "OK is 30 high: {ok:?}");
 }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb

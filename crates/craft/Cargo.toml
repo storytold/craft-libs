@@ -810,11 +810,8 @@ platform-apple-events = ["platform", "craft-platform/apple-events"]
 platform-browser = ["platform", "craft-platform/browser"]
 platform-clipboard = ["platform", "craft-platform/clipboard"]
 platform-clipboard-system = ["platform", "craft-platform/clipboard-system"]
-<<<<<<< HEAD
-=======
 platform-diagnostics = ["platform", "craft-platform/diagnostics"]
 platform-pointer = ["platform", "craft-platform/pointer"]
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 platform-screen = ["platform", "craft-platform/screen"]
 platform-testing = ["platform", "craft-platform/testing"]
 platform-trash = ["platform", "craft-platform/trash"]

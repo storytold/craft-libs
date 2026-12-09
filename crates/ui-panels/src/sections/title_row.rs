@@ -14,13 +14,8 @@ use crate::menu::Menu;
 use crate::primitives::{IconSpec, PaintShape, Span, TextRun};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{EnvValue, Label};
-<<<<<<< HEAD
-use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleCx, TextLook, TypeRole};
-use craft_behavior::{CursorIcon, EditEvent, Flow, IconId, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
-=======
 use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleColor, StyleCx, TextLook, TypeRole};
-use craft_behavior::{CursorIcon, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use craft_behavior::{CursorIcon, EditEvent, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
 use craft_theme::variant::Tone;
 use craft_theme::{ControlSize, Stateful, States, Variant};
 use egui::{Id, Rect, Response, Ui, Vec2};
@@ -311,10 +306,8 @@ pub struct TitleRow<'a> {
     /// Whether the gate's value is mixed: the check box lead or the switch shows the mixed face.
     #[prop]
     gate_mixed: bool,
-<<<<<<< HEAD
     /// How the gate looks.
     gate_look: GateLook,
-=======
     /// Where the title stands; a centred title runs no note after it.
     #[prop]
     align: TitleAlign,
@@ -327,7 +320,6 @@ pub struct TitleRow<'a> {
     #[style_key]
     #[prop]
     bar: bool,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     /// Whether the action parts are framed squares: an outlined standard-size icon button, centered on the row, that
     /// shows its edge at rest. A dialog's title row frames its close action.
     #[prop]
@@ -375,13 +367,10 @@ impl<'a> TitleRow<'a> {
             open: None,
             gate: None,
             gate_mixed: false,
-<<<<<<< HEAD
             gate_look: GateLook::default(),
-=======
             align: TitleAlign::Start,
             section: false,
             bar: false,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             framed_actions: false,
             actions: Vec::new(),
             commands: Vec::new(),
@@ -699,17 +688,13 @@ impl Component for TitleRow<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let words = cx.words::<SectionWords>();
         let value = cx.value().copied().unwrap_or(false);
-<<<<<<< HEAD
-        match self.lead() {
-=======
         // Under the hover tint the whole disclosure row, lead and title band, is one target: it tints as one.
-        if let (Lead::Disclosure(_), Some(hover)) = (&self.lead, cx.style.hover)
+        if let (Lead::Disclosure, Some(hover)) = (self.lead(), cx.style.hover)
             && (cx.part(TITLE).hovered || cx.part(LEAD).hovered)
         {
             ui.draw().fill(&PaintShape::Rect(cx.rect, egui::CornerRadius::ZERO), hover);
         }
-        match &self.lead {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        match self.lead() {
             Lead::None => {}
             Lead::Disclosure => {
                 let name = self.lead_name.as_ref().map_or_else(|| cx.resolved.label.to_owned(), |name| name.as_str().to_owned());

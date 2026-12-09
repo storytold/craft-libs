@@ -120,15 +120,10 @@ pub use value::{
     Applied, CancelReason, EditEvent, EditEvents, EditPolicy, Gesture, GestureId, GestureNote, GesturePhase, Mixed, Preview, Validity, Value,
     same_in_f32, same_in_f32_at,
 };
-<<<<<<< HEAD
 pub use value_drag::{DragModifier, DragModifiers, ValueDrag, wrap_value};
-pub use wheel::{GESTURE_GAP, Wheel, WheelEase, WheelFocus, WheelGesture, WheelNotch, WheelPhase, WheelRoom, WheelSource, WheelTaker, WheelUnit};
-=======
-pub use value_drag::{DragModifier, DragModifiers, DragWarp, ValueDrag, wrap_value};
 pub use wheel::{
     GESTURE_GAP, SidewaysWheel, Wheel, WheelEase, WheelFocus, WheelGesture, WheelNotch, WheelPhase, WheelRoom, WheelSource, WheelTaker, WheelUnit,
 };
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 
 #[cfg(test)]
 extern crate self as craft_behavior;

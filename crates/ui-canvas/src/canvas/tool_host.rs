@@ -1308,14 +1308,9 @@ impl<'a, 't: 'a> Run<'a, 't> {
             .down(self.down)
             .caps_lock(self.caps)
             .gesture(self.state.gesture.map(|active| active.id).or(self.ending))
-<<<<<<< HEAD
-            .over_target(self.over_target());
-        let cx = cx.env(self.env).in_pass(self.ctx);
-=======
             .over_target(self.over_target())
             .eases(self.state.eases);
-        let cx = cx.env(self.env);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        let cx = cx.env(self.env).in_pass(self.ctx);
         match self.snap {
             Some(snap) => cx.snapping(snap),
             None => cx,
