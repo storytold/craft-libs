@@ -1842,6 +1842,7 @@ dependencies = [
  "craft-metafile",
  "craft-midi",
  "craft-mime",
+ "craft-naming",
  "craft-nest",
  "craft-nightly",
  "craft-odf",
