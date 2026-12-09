@@ -1,0 +1,487 @@
+//! Integration tests of craft-design-lint: wall-clock bounds in test code (`time-bound`).
+
+#![allow(clippy::unwrap_used, reason = "tests")]
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use craft_design_lint::{
+    Baseline, TIME_BOUND, TIME_BOUND_MARKER, analyze_time_bounds, check_time_bounds, is_test_source, render_check, run_time_bounds,
+};
+
+/// The line and rule of every finding, in a file that is test code when `test_file`.
+fn hits(src: &str, test_file: bool) -> Vec<(usize, &'static str)> {
+    analyze_time_bounds(src, test_file).into_iter().map(|f| (f.line, f.rule)).collect()
+}
+
+/// `body` as the body of a `#[test]` function, starting on line 3.
+fn in_test(body: &str) -> String {
+    format!("#[test]\nfn t() {{\n{body}}}\n")
+}
+
+#[test]
+fn an_upper_bound_on_a_clock_reading_is_flagged() {
+    for body in [
+        "    let t = Instant::now();\n    assert!(t.elapsed() < Duration::from_secs(5), \"{:?}\", t.elapsed());\n",
+        "    let t = Instant::now();\n    assert!(t.elapsed().as_secs_f64() < 2.0);\n",
+        "    let t = Instant::now();\n    let took = t.elapsed();\n    assert!(took.as_millis() <= 50);\n",
+        "    let deadline = Instant::now() + D;\n    assert!(Instant::now() < deadline, \"never happened\");\n",
+        "    let t = std::time::Instant::now();\n    assert!(LIMIT > t.elapsed());\n",
+        "    let t = Instant::now();\n    debug_assert!(ready() && !(t.elapsed() >= LIMIT));\n",
+        "    let t = Instant::now();\n    let end = Instant::now();\n    assert!(end.duration_since(t) < LIMIT);\n",
+        "    let t = SystemTime::now();\n    assert_eq!(t.elapsed().unwrap().as_secs(), 0);\n",
+        "    assert!(self.started.elapsed() < LIMIT);\n",
+    ] {
+        let line = 3 + body.lines().count() - 1;
+        assert_eq!(hits(&in_test(body), false), [(line, TIME_BOUND)], "{body}");
+    }
+}
+
+#[test]
+fn a_sample_smaller_than_a_deadline_bounds_the_clock() {
+    let body = concat!(
+        "    let deadline = Instant::now() + D;\n",
+        "    let now = Instant::now();\n",
+        "    assert!(now < deadline);\n",
+        "    if now >= deadline { panic!() }\n",
+        "    assert!(now >= deadline);\n",
+        "    assert!(Instant::now() >= deadline);\n",
+        "    let start = Instant::now();\n",
+        "    assert!(start < Instant::now());\n",
+        "    assert!(start < now);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(5, TIME_BOUND), (6, TIME_BOUND)]);
+    let checked = "    let now = SystemTime::now();\n    let deadline = SystemTime::now().checked_add(D).unwrap();\n    assert!(deadline > now);\n";
+    assert_eq!(hits(&in_test(checked), false), [(5, TIME_BOUND)]);
+}
+
+#[test]
+fn subtracting_a_duration_preserves_the_instant() {
+    let body = concat!(
+        "    let deadline = Instant::now() + WAIT;\n",
+        "    let cutoff = deadline - slack;\n",
+        "    assert!(Instant::now() >= cutoff);\n",
+        "    let sample = Instant::now();\n",
+        "    let earlier_sample = sample - slack;\n",
+        "    assert!(earlier_sample < cutoff);\n",
+        "    let earlier_now = Instant::now() - slack;\n",
+        "    assert!(Instant::now() >= earlier_now);\n",
+        "    let earlier_offset = (Instant::now() + WAIT) - slack;\n",
+        "    assert!(Instant::now() >= earlier_offset);\n",
+        "    assert!(earlier_offset - earlier_sample > Duration::ZERO);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(8, TIME_BOUND), (13, TIME_BOUND)]);
+}
+
+#[test]
+fn readings_require_a_clock_receiver_when_the_receiver_is_a_local() {
+    let body = concat!(
+        "    let fake = FakeClock::new();\n",
+        "    fake.advance(D);\n",
+        "    assert_eq!(fake.elapsed(), D);\n",
+        "    assert_eq!((&fake).duration_since(t0), D);\n",
+        "    let start = Instant::now();\n",
+        "    assert!(start.elapsed() < D);\n",
+        "    assert_eq!(untracked.elapsed(), D);\n",
+        "    let started = motion::now();\n",
+        "    assert!(started.elapsed() < D);\n",
+        "    let fake_now = FakeClock::now();\n",
+        "    assert!(fake_now.elapsed() < D);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(8, TIME_BOUND), (9, TIME_BOUND), (11, TIME_BOUND)]);
+}
+
+#[test]
+fn locals_follow_assignments_and_block_scope() {
+    let assigned = "    let mut best = f64::INFINITY;\n    for _ in 0..3 {\n        let t = Instant::now();\n        best = best.min(t.elapsed().as_secs_f64() * 1000.0);\n    }\n    assert!(best <= 50.0);\n";
+    assert_eq!(hits(&in_test(assigned), false), [(8, TIME_BOUND)]);
+    let added = "    let mut total = Duration::ZERO;\n    total += t0.elapsed();\n    assert!(total < LIMIT);\n";
+    assert_eq!(hits(&in_test(added), false), [(5, TIME_BOUND)]);
+    let shadowed = "    let took = t0.elapsed();\n    {\n        let took = 0;\n        assert!(took < 1);\n    }\n    assert!(took < LIMIT);\n";
+    assert_eq!(hits(&in_test(shadowed), false), [(8, TIME_BOUND)]);
+    let reset = "    let mut took = t0.elapsed();\n    took = Duration::ZERO;\n    assert!(took < LIMIT);\n";
+    assert_eq!(hits(&in_test(reset), false), []);
+    let branches = "    let took;\n    if slow {\n        took = t0.elapsed();\n    } else {\n        took = Duration::ZERO;\n    }\n    assert!(took < LIMIT);\n";
+    assert_eq!(hits(&in_test(branches), false), [(9, TIME_BOUND)]);
+    let arms = "    let took = match mode {\n        A => Duration::ZERO,\n        _ => Duration::ZERO,\n    };\n    let mut last = Duration::ZERO;\n    match mode {\n        A => last = t0.elapsed(),\n        _ => {}\n    }\n    assert!(took < LIMIT);\n    assert!(last < LIMIT);\n";
+    assert_eq!(hits(&in_test(arms), false), [(13, TIME_BOUND)]);
+}
+
+#[test]
+fn a_for_pattern_shadows_locals_only_in_the_body() {
+    let body = concat!(
+        "    let elapsed = start.elapsed();\n",
+        "    for (elapsed, _) in {\n",
+        "        assert!(elapsed < LIMIT);\n",
+        "        work_counts\n",
+        "    } {\n",
+        "        assert!(elapsed < MAX_WORK);\n",
+        "    }\n",
+        "    assert!(elapsed < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(5, TIME_BOUND), (10, TIME_BOUND)]);
+}
+
+#[test]
+fn a_while_let_pattern_shadows_locals_only_in_the_body() {
+    let body = concat!(
+        "    let elapsed = start.elapsed();\n",
+        "    while let Some(elapsed) = {\n",
+        "        assert!(elapsed < LIMIT);\n",
+        "        next_count()\n",
+        "    } {\n",
+        "        assert!(elapsed < MAX_WORK);\n",
+        "    }\n",
+        "    assert!(elapsed < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(5, TIME_BOUND), (10, TIME_BOUND)]);
+}
+
+#[test]
+fn an_if_let_pattern_shadows_locals_in_the_rest_of_the_condition_and_the_then_branch() {
+    let body = concat!(
+        "    let elapsed = start.elapsed();\n",
+        "    if let Some((elapsed, _)) = {\n",
+        "        assert!(elapsed < LIMIT);\n",
+        "        work_count()\n",
+        "    } && elapsed < MAX_WORK {\n",
+        "        assert!(elapsed < MAX_WORK);\n",
+        "    } else {\n",
+        "        assert!(elapsed < LIMIT);\n",
+        "    }\n",
+        "    assert!(elapsed < LIMIT);\n",
+        "    if let Some(elapsed) = next_count() && elapsed >= MAX_WORK { panic!(); }\n",
+        "    if elapsed >= LIMIT && let Some(elapsed) = next_count() { record(elapsed); panic!(); }\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(5, TIME_BOUND), (10, TIME_BOUND), (12, TIME_BOUND), (14, TIME_BOUND)]);
+}
+
+#[test]
+fn local_values_include_branch_and_block_tails() {
+    let body = concat!(
+        "    let took = if cached { Duration::ZERO } else { start.elapsed() };\n",
+        "    assert!(took < LIMIT);\n",
+        "    let took = match mode {\n",
+        "        A => Duration::ZERO,\n",
+        "        _ => { let sample = start.elapsed(); sample },\n",
+        "    };\n",
+        "    assert!(took < LIMIT);\n",
+        "    let took = { let sample = start.elapsed(); sample };\n",
+        "    assert!(took < LIMIT);\n",
+        "    assert!({ let sample = start.elapsed(); sample } < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(4, TIME_BOUND), (9, TIME_BOUND), (11, TIME_BOUND), (12, TIME_BOUND)]);
+}
+
+#[test]
+fn match_merges_only_the_arms_that_can_run() {
+    let body = concat!(
+        "    let mut took = start.elapsed();\n",
+        "    match mode {\n",
+        "        A => took = Duration::ZERO,\n",
+        "        _ => took = D,\n",
+        "    }\n",
+        "    assert!(took < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), []);
+    let empty = "    let took = start.elapsed();\n    match mode {}\n    assert!(took < LIMIT);\n";
+    assert_eq!(hits(&in_test(empty), false), [(5, TIME_BOUND)]);
+}
+
+#[test]
+fn closure_assignments_stay_inside_the_closure() {
+    let body = concat!(
+        "    let mut took = start.elapsed();\n",
+        "    let reset = || { assert!(took < LIMIT); took = Duration::ZERO; assert!(took < LIMIT); };\n",
+        "    assert!(took < LIMIT);\n",
+        "    let reset = || took = Duration::ZERO;\n",
+        "    assert!(took < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(4, TIME_BOUND), (5, TIME_BOUND), (7, TIME_BOUND)]);
+}
+
+#[test]
+fn async_assignments_stay_inside_the_async_block() {
+    let body = concat!(
+        "    let mut took = start.elapsed();\n",
+        "    let reset = async {\n",
+        "        assert!(took < LIMIT);\n",
+        "        took = Duration::ZERO;\n",
+        "        assert!(took < LIMIT);\n",
+        "    };\n",
+        "    assert!(took < LIMIT);\n",
+        "    if took >= LIMIT { let deferred = async { panic!() }; }\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(5, TIME_BOUND), (9, TIME_BOUND)]);
+}
+
+#[test]
+fn time_left_before_a_deadline_is_bounded_from_below() {
+    let left =
+        "    let deadline = Instant::now() + WAIT;\n    work();\n    assert!(deadline.saturating_duration_since(Instant::now()) > Duration::ZERO);\n";
+    assert_eq!(hits(&in_test(left), false), [(5, TIME_BOUND)]);
+    let minus = "    let deadline = Instant::now() + WAIT;\n    let left = deadline - Instant::now();\n    assert!(left.as_millis() >= 1);\n";
+    assert_eq!(hits(&in_test(minus), false), [(5, TIME_BOUND)]);
+    let upper = "    let deadline = Instant::now() + WAIT;\n    assert!(deadline.saturating_duration_since(Instant::now()) <= WAIT);\n";
+    assert_eq!(hits(&in_test(upper), false), [], "time left only shrinks, so an upper bound on it holds");
+}
+
+#[test]
+fn merged_branches_preserve_both_directions_of_a_time_bound() {
+    let body = concat!(
+        "    let deadline = Instant::now() + D;\n",
+        "    let value;\n",
+        "    if cached { value = deadline - Instant::now(); } else { value = start.elapsed(); }\n",
+        "    assert!(value > Duration::ZERO);\n",
+        "    assert!(value < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(6, TIME_BOUND), (7, TIME_BOUND)]);
+}
+
+#[test]
+fn a_timeout_that_panics_is_flagged() {
+    let body =
+        "    let t = Instant::now();\n    while !done() {\n        if t.elapsed() > LIMIT {\n            panic!(\"timed out\");\n        }\n    }\n";
+    assert_eq!(hits(&in_test(body), false), [(5, TIME_BOUND)]);
+    let deadline = "    let deadline = Instant::now() + D;\n    loop {\n        if Instant::now() >= deadline { unreachable!() }\n    }\n";
+    assert_eq!(hits(&in_test(deadline), false), [(5, TIME_BOUND)]);
+}
+
+#[test]
+fn a_timeout_can_panic_in_an_else_block() {
+    let body = concat!(
+        "    let deadline = Instant::now() + D;\n",
+        "    if Instant::now() < deadline { retry(); } else { panic!(\"timed out\"); }\n",
+        "    if Instant::now() < deadline {\n",
+        "        retry();\n",
+        "    } else if Instant::now() >= deadline {\n",
+        "        panic!(\"timed out\");\n",
+        "    }\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(4, TIME_BOUND), (7, TIME_BOUND)]);
+}
+
+#[test]
+fn deterministic_checks_and_lower_bounds_are_not_flagged() {
+    for body in [
+        "    assert_eq!(calls, 3);\n    assert!(steps <= CAP, \"{steps}\");\n",
+        "    let t = Instant::now();\n    wait(D);\n    assert!(t.elapsed() >= D);\n",
+        "    let t = Instant::now();\n    assert!(!(t.elapsed() < D));\n",
+        "    assert!(matches!(store.tick(Instant::now()).status, Idle));\n",
+        "    let t = Instant::now();\n    let n = count();\n    assert!(n < 10, \"took {:?}\", t.elapsed());\n",
+        "    let t = Instant::now();\n    if t.elapsed() > D {\n        break_out();\n    }\n",
+        "    let t = Instant::now();\n    let t = 5;\n    assert!(t < 10);\n",
+        "    let deadline = Instant::now() + WAIT;\n    wait();\n    assert!(Instant::now() >= deadline);\n",
+        "    let start = Instant::now();\n    assert!(start < Instant::now());\n",
+    ] {
+        assert_eq!(hits(&in_test(body), false), [], "{body}");
+    }
+}
+
+#[test]
+fn code_outside_tests_is_not_flagged() {
+    let plain = "fn wait(t: Instant) {\n    assert!(t.elapsed() < LIMIT);\n}\n";
+    assert_eq!(hits(plain, false), []);
+    assert_eq!(hits(plain, true), [(2, TIME_BOUND)], "every function of a test file is test code");
+    let module = format!("#[cfg(test)]\nmod tests {{\n{plain}}}\n");
+    assert_eq!(hits(&module, false), [(4, TIME_BOUND)], "a helper in a #[cfg(test)] module is test code");
+    let tokio = "#[tokio::test]\nasync fn t() {\n    let t = Instant::now();\n    assert!(t.elapsed() < LIMIT);\n}\n";
+    assert_eq!(hits(tokio, false), [(4, TIME_BOUND)]);
+}
+
+#[test]
+fn a_marker_with_a_reason_covers_its_line_or_the_next() {
+    let end_of_line =
+        in_test("    let t = Instant::now();\n    assert!(t.elapsed() < LIMIT); // time-bound: allow(measures the cache's own budget)\n");
+    assert_eq!(hits(&end_of_line, false), []);
+    let alone = in_test(
+        "    let t = Instant::now();\n    // time-bound: allow(measures the cache's own budget)\n\n    assert!(\n        t.elapsed() < LIMIT,\n    );\n",
+    );
+    assert_eq!(hits(&alone, false), []);
+    let too_far = in_test(
+        "    let t = Instant::now();\n    // time-bound: allow(measures the cache's own budget)\n    work();\n    assert!(t.elapsed() < LIMIT);\n",
+    );
+    assert_eq!(hits(&too_far, false), [(4, TIME_BOUND_MARKER), (6, TIME_BOUND)]);
+}
+
+#[test]
+fn a_marker_above_a_test_covers_the_whole_test() {
+    let src = "// time-bound: allow(the test measures the decoder's speed)\n/// Docs.\n#[test]\nfn t() {\n    let t = Instant::now();\n    assert!(t.elapsed() < A);\n    assert!(t.elapsed() < B);\n}\n#[test]\nfn u() {\n    let t = Instant::now();\n    assert!(t.elapsed() < A);\n}\n";
+    assert_eq!(hits(src, false), [(12, TIME_BOUND)]);
+}
+
+#[test]
+fn a_marker_works_only_with_a_reason() {
+    for marker in ["// time-bound: allow()", "// time-bound: allow( x )", "// time-bound: allow"] {
+        let src = in_test(&format!("    let t = Instant::now();\n    assert!(t.elapsed() < LIMIT); {marker}\n"));
+        assert_eq!(hits(&src, false), [(4, TIME_BOUND), (4, TIME_BOUND_MARKER)], "{marker}");
+    }
+}
+
+#[test]
+fn a_marker_that_covers_nothing_is_reported() {
+    let src = in_test("    // time-bound: allow(nothing below reads the clock)\n    assert_eq!(f(), 1);\n");
+    assert_eq!(hits(&src, false), [(3, TIME_BOUND_MARKER)]);
+}
+
+#[test]
+fn marker_text_in_strings_and_doc_comments_is_not_a_marker() {
+    let src = "/// Use `// time-bound: allow(<reason>)`.\n#[test]\nfn t() {\n    let s = \"// time-bound: allow(in a string)\";\n    let r = r#\"// time-bound: allow(in a raw string)\"#;\n    let c = '\"'; /* \" // time-bound: allow(in a block comment) */\n    let t = Instant::now();\n    assert!(t.elapsed() < LIMIT); let q = \"// time-bound: allow(after code, in a string)\";\n}\n";
+    assert_eq!(hits(src, false), [(8, TIME_BOUND)]);
+    // A raw string may end in a backslash; the marker after it is a real one.
+    let backslash =
+        "#[test]\nfn t() {\n    let p = r\"C:\\\";\n    assert!(t0.elapsed() < LIMIT); // time-bound: allow(measures the parser's own budget)\n}\n";
+    assert_eq!(hits(backslash, false), []);
+}
+
+#[test]
+fn test_files_are_found_by_path() {
+    for path in [
+        "crates/a/tests/it/main.rs",
+        "crates/a/src/tests.rs",
+        "crates/a/src/x_tests.rs",
+        "crates/a/src/tests_more/b.rs",
+        "crates/a/src/tests_crystal.rs",
+        "crates/testkit/src/process.rs",
+        "crates/a/benches/b.rs",
+    ] {
+        assert!(is_test_source(Path::new(path)), "{path}");
+    }
+    for path in ["crates/a/src/lib.rs", "crates/a/src/contests.rs", "crates/a/src/testing_tools.rs"] {
+        assert!(!is_test_source(Path::new(path)), "{path}");
+    }
+}
+
+/// A folder of its own for this test process, so parallel runs do not share files.
+fn tree(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("craft-design-lint-time-bounds-{}", std::process::id())).join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    for (rel, src) in files {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, src).unwrap();
+    }
+    root
+}
+
+const HELPER: &str = "pub fn wait(t: Instant) {\n    assert!(t.elapsed() < LIMIT);\n}\n";
+
+#[test]
+fn files_declared_by_test_modules_are_test_code() {
+    let root = tree(
+        "declared",
+        &[
+            ("crates/a/src/lib.rs", "mod plain;\n#[cfg(test)]\nmod checks;\n#[cfg(test)]\n#[path = \"other/named.rs\"]\nmod renamed;\n"),
+            ("crates/a/src/plain.rs", HELPER),
+            ("crates/a/src/checks.rs", "mod deeper;\n"),
+            ("crates/a/src/checks/deeper.rs", HELPER),
+            ("crates/a/src/other/named.rs", HELPER),
+            ("crates/a/tests/fixtures/bad.rs", "this is not Rust"),
+            ("crates/b/src/lib.rs", "#[cfg(test)] mod /* helpers */ hidden;\n"),
+            ("crates/b/src/hidden.rs", HELPER),
+            ("crates/c/src/lib.rs", "#[cfg(test)]\nmod // the rest\n    split\n    ;\n"),
+            ("crates/c/src/split.rs", HELPER),
+        ],
+    );
+    let report = check_time_bounds(&root).unwrap();
+    let mut found: Vec<String> = report.findings.iter().map(|f| f.path.to_string_lossy().replace('\\', "/")).collect();
+    found.sort();
+    assert_eq!(found, ["crates/a/src/checks/deeper.rs", "crates/a/src/other/named.rs", "crates/b/src/hidden.rs", "crates/c/src/split.rs"]);
+    assert_eq!(report.files, 9, "the fixtures folder is skipped");
+}
+
+#[test]
+fn test_module_declarations_allow_nested_block_comments() {
+    let root = tree(
+        "nested-comments",
+        &[
+            ("crates/a/src/lib.rs", "#[cfg(test)] mod /* outer /* inner */ outer */ checks /* outer /* inner */ outer */;\n"),
+            ("crates/a/src/checks.rs", HELPER),
+        ],
+    );
+    let report = check_time_bounds(&root).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.as_path(), f.line, f.rule)).collect();
+    assert_eq!(found, [(Path::new("crates/a/src/checks.rs"), 2, TIME_BOUND)]);
+}
+
+#[test]
+fn files_with_only_module_clock_calls_are_scanned() {
+    let relative = "crates/a/tests/wrapper.rs";
+    let src = in_test(concat!(
+        "    let deadline = motion::now() + WAIT;\n",
+        "    assert!(motion::now() < deadline);\n",
+        "    assert!(motion:: /* clock source */ now() < deadline);\n",
+    ));
+    let split = "crates/a/tests/split_wrapper.rs";
+    let split_src = in_test("    let deadline = motion:: /* clock source */ now() + WAIT;\n    assert!(motion::\n        now() < deadline);\n");
+    let root = tree("module-clock", &[(relative, &src), (split, &split_src)]);
+    let report = check_time_bounds(&root).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.as_path(), f.line, f.rule)).collect();
+    assert_eq!(found, [(Path::new(split), 4, TIME_BOUND), (Path::new(relative), 4, TIME_BOUND), (Path::new(relative), 5, TIME_BOUND)]);
+}
+
+#[test]
+fn syntax_errors_are_reported_only_for_files_the_scan_parses() {
+    let parsed = "crates/a/tests/parsed.rs";
+    let skipped = "crates/a/tests/skipped.rs";
+    let root = tree("syntax-errors", &[(parsed, "fn () { motion::now(); }\n"), (skipped, "fn () {}\n")]);
+    let report = check_time_bounds(&root).unwrap();
+    assert_eq!(report.files, 2);
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.as_path(), f.line, f.rule)).collect();
+    assert_eq!(found, [(Path::new(parsed), 1, "parse")]);
+}
+
+#[test]
+fn oversized_rust_sources_are_reported_before_parsing() {
+    let relative = "crates/a/src/lib.rs";
+    let root = tree("oversized", &[(relative, "fn f() {}\n")]);
+    std::fs::OpenOptions::new().write(true).open(root.join(relative)).unwrap().set_len(16 * 1024 * 1024 + 1).unwrap();
+    let report = check_time_bounds(&root).unwrap();
+    assert_eq!(report.files, 1);
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.as_path(), f.line, f.rule)).collect();
+    assert_eq!(found, [(Path::new(relative), 1, "parse")]);
+    assert!(report.findings[0].message.contains("16777217 bytes"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_baseline_fails_when_a_file_rises_and_names_a_file_that_fell() {
+    let two = "#[test]\nfn t() {\n    let t = Instant::now();\n    assert!(t.elapsed() < A);\n    assert!(t.elapsed() < B);\n}\n";
+    let root = tree("baseline", &[("crates/a/tests/t.rs", two)]);
+    let baseline = Baseline::from_report(&check_time_bounds(&root).unwrap());
+    assert_eq!(baseline.count("crates/a/tests/t.rs", TIME_BOUND), 2);
+    let shown = Path::new("design/time-bounds.toml");
+
+    let (text, code) = render_check(&baseline, &check_time_bounds(&root).unwrap(), shown);
+    assert_eq!(code, 0, "{text}");
+
+    std::fs::write(root.join("crates/a/tests/t.rs"), two.replace("    assert!(t.elapsed() < B);\n", "")).unwrap();
+    let (text, code) = render_check(&baseline, &check_time_bounds(&root).unwrap(), shown);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("crates/a/tests/t.rs: 1 [time-bound] findings, 2 in design/time-bounds.toml; lower the entry to 1"), "{text}");
+
+    std::fs::write(root.join("crates/a/tests/u.rs"), two).unwrap();
+    let (text, code) = render_check(&baseline, &check_time_bounds(&root).unwrap(), shown);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("u.rs:4:5: error[time-bound]: `assert!(t.elapsed() < A)` bounds wall-clock time"), "{text}");
+}
+
+#[test]
+fn a_flag_in_the_place_of_a_path_is_a_usage_error() {
+    for args in [["--write-baseline", "--all"], ["--baseline", "--root"], ["--root", "--all"]] {
+        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+        assert_eq!(run_time_bounds(&args).unwrap(), ExitCode::from(2), "{args:?}");
+    }
+    assert!(!Path::new("--all").exists());
+}
+
+/// The repository's own test code stays within `design/time-bounds.toml`. CI runs the same check on every pull
+/// request with `cargo run -p craft-design-lint -- time-bounds`.
+#[test]
+fn repository_time_bounds_stay_within_the_baseline() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let report = check_time_bounds(&root).unwrap();
+    let path = root.join(craft_design_lint::TIME_BOUNDS_BASELINE);
+    let (text, code) = render_check(&Baseline::load(&path).unwrap(), &report, &path);
+    assert_eq!(code, 0, "{text}");
+}
