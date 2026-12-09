@@ -128,7 +128,9 @@ impl<'c> Placed<'c> {
     }
 }
 
-/// Places `children` by `layout` in the rest of `ui` and shows each once. The placement is logical; its output
+/// Places `children` by `layout` in the rest of `ui` and shows each once, at its rect: a child the layout gives less
+/// room than it measured (`Arrangement::place_fitting`) shows in that room, so one that scrolls scrolls there. The
+/// placement is logical; its output
 /// is mirrored through the env's direction when the layout mirrors, so no arrangement reads the direction.
 /// Returns the rect the placement took.
 pub fn arrange(ui: &mut Ui, layout: &dyn Arrangement, children: &mut [Placed<'_>]) -> Rect {
@@ -139,7 +141,12 @@ pub fn arrange(ui: &mut Ui, layout: &dyn Arrangement, children: &mut [Placed<'_>
     let ids: Vec<Id> = children.iter().map(|placed| (placed.id)(base)).collect();
     let sizes: Vec<Vec2> = children.iter_mut().zip(&ids).map(|(placed, id)| placed.child.measure_in(ui, *id, Proposal::Ideal)).collect();
     let mut rects = Vec::with_capacity(sizes.len());
-    let taken = layout.place(room, &sizes, &mut rects);
+    // A child the layout offers less room than it measured is measured again as shown in that room.
+    let mut fit = |at: usize, within: Vec2| match (children.get_mut(at), ids.get(at)) {
+        (Some(placed), Some(id)) => placed.child.measure_in(ui, *id, Proposal::Size(within)),
+        _ => Vec2::ZERO,
+    };
+    let taken = layout.place_fitting(room, &sizes, &mut fit, &mut rects);
     let flow = if layout.mirrors() { Flow::new(room, rtl) } else { Flow::new(room, false) };
     for ((placed, id), rect) in children.iter_mut().zip(&ids).zip(&rects) {
         placed.response = Some(placed.child.show_at(ui, *id, flow.to_physical(*rect)));

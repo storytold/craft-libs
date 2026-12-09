@@ -2,11 +2,12 @@
 //! after `arrange` returns.
 
 use craft_behavior::Arrangement;
-use craft_ui::contract::{BodyCx, Show as _};
+use craft_ui::contract::{BodyCx, ContainerProps, Scroll, Show as _, Sizing};
 use craft_ui::layout::{Placed, arrange};
-use craft_ui::testing::layout::in_region;
+use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::pointer::click;
 use craft_ui::testing::{Frames, trial};
+use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{Panel, Probe, Seen};
 use egui::{Rect, Response, Ui, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -28,6 +29,69 @@ impl Arrangement for Row {
         }
         vec2((x - room.min.x).max(0.0), height)
     }
+}
+
+/// Children one under another from the room's top, each as wide as the room; a child taller than the room left takes
+/// what it takes shown in that room when that fits, and is not shown otherwise.
+struct Column;
+
+impl Arrangement for Column {
+    fn place(&self, room: Rect, sizes: &[Vec2], out: &mut Vec<Rect>) -> Vec2 {
+        self.place_fitting(room, sizes, &mut |at: usize, _: Vec2| sizes[at], out)
+    }
+
+    fn place_fitting(&self, room: Rect, sizes: &[Vec2], fit: &mut dyn FnMut(usize, Vec2) -> Vec2, out: &mut Vec<Rect>) -> Vec2 {
+        let mut y = room.min.y;
+        for (at, size) in sizes.iter().enumerate() {
+            let left = room.max.y - y;
+            let size = if size.y <= left { *size } else { fit(at, vec2(room.width(), left)) };
+            if size.y > left {
+                out.push(Rect::from_min_size(pos2(room.min.x, y), Vec2::ZERO));
+                continue;
+            }
+            out.push(Rect::from_min_size(pos2(room.min.x, y), vec2(room.width(), size.y)));
+            y += size.y;
+        }
+        room.size()
+    }
+}
+
+/// A container that fills and scrolls, taller than the room an arrangement has left for it, takes that room and
+/// scrolls its content there, where a container of the same content that does not scroll is too tall to show.
+#[trial]
+fn a_scrolling_child_taller_than_the_room_left_takes_that_room_and_scrolls() {
+    let (first, last) = (Rc::new(RefCell::new(Seen::default())), Rc::new(RefCell::new(Seen::default())));
+    let rects = RefCell::new(Vec::<Rect>::new());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, ROOM, |ui| {
+            // Content three times the room's height between two probes.
+            let tall = |first: Rc<RefCell<Seen>>, last: Rc<RefCell<Seen>>| {
+                move |ui: &mut Ui, _: &mut BodyCx<'_>| {
+                    let _ = Probe::new(&first).show(ui);
+                    let _ = Block::new(vec2(100.0, ROOM.height() * 3.0)).show(ui);
+                    let _ = Probe::new(&last).show(ui);
+                }
+            };
+            let scrolling = Slab::new(ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical()));
+            let plain = Slab::new(ContainerProps::new());
+            let mut children = [
+                Placed::new("above", Block::new(vec2(100.0, 40.0))),
+                Placed::container("plain", plain, tall(Rc::new(RefCell::default()), Rc::new(RefCell::default()))),
+                Placed::container("scrolling", scrolling, tall(Rc::clone(&first), Rc::clone(&last))),
+            ];
+            arrange(ui, &Column, &mut children);
+            *rects.borrow_mut() = children.iter().map(|child| child.response().map_or(Rect::NOTHING, |response| response.rect)).collect();
+        });
+    };
+    frames.idle(3, &mut show);
+    let rects = rects.borrow();
+    let (above, plain, scrolling) = (rects[0], rects[1], rects[2]);
+    assert!(scrolling.height() > 0.0 && ROOM.contains_rect(scrolling), "the scrolling child shows inside the room: {scrolling:?}");
+    assert!(scrolling.top() >= above.bottom(), "it takes the room under the child above: {scrolling:?} under {above:?}");
+    assert!(first.borrow().rect.top() >= scrolling.top(), "its content starts in it: {:?} in {scrolling:?}", first.borrow().rect);
+    assert!(last.borrow().rect.top() > scrolling.bottom(), "the rest of its content lies past its view, to scroll to: {:?}", last.borrow().rect);
+    assert!(!plain.is_positive(), "a child too tall that does not scroll is not shown: {plain:?}");
 }
 
 #[trial]
