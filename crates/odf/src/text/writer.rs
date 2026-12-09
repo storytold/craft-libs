@@ -328,6 +328,8 @@ pub(super) struct Writer {
     /// Form controls written (`form:*` elements for `office:forms`), and whether this writer's
     /// text may hold them (the body's; not headers and footers).
     pub(super) forms: Vec<String>,
+    /// Rewritten radio control id → original containing form identity.
+    pub(super) radio_forms: HashMap<String, u32>,
     pub(super) forms_allowed: bool,
     /// The theme's accent colours, which charts' series are drawn in.
     pub(super) accents: Vec<craft_wordmodel::Rgb>,
@@ -546,7 +548,7 @@ impl Writer {
                     self.image(img, Place::Text(img.float.as_deref()), out);
                     prev_space = false;
                 }
-                Inline::Group { w, h, float, members } => {
+                Inline::Group { w, h, float, members, .. } => {
                     self.group((*w, *h), float.as_deref(), members, out);
                     prev_space = false;
                 }
@@ -571,7 +573,7 @@ impl Writer {
                     self.comment(*id, comment, out);
                     prev_space = false;
                 }
-                Inline::Shape { kind, w, h, float, blocks, look, path } => {
+                Inline::Shape { kind, w, h, float, blocks, look, path, .. } => {
                     self.drawing_shape(*kind, (*w, *h), Place::Text(float.as_deref()), (look, path.as_deref()), blocks, out);
                     prev_space = false;
                 }
@@ -655,6 +657,9 @@ impl Writer {
                             // its own text fields), not its sunken 3D one.
                             let flat = if xml.starts_with("<form:text ") || xml.starts_with("<form:textarea") { " fo:border=\"solid\"" } else { "" };
                             self.forms.push(xml);
+                            if let Some(radio) = control.radio_state() {
+                                self.radio_forms.insert(id.clone(), radio.form);
+                            }
                             // Placed by a style, standing on the baseline or raised as it was read
                             // (LibreOffice puts a control with no placement at the line's top).
                             let raise = control.form_raise.filter(|r| r.is_finite()).map(|r| r.clamp(-1584.0, 1584.0)).unwrap_or(0.0);

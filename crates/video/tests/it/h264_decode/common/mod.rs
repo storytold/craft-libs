@@ -1,7 +1,7 @@
 //! Test fixture generation (ffmpeg/libx264 as an external oracle) and comparison helpers.
 #![allow(dead_code)]
 
-use craft_video::h264::decode::{Decoder, Picture};
+use craft_video::h264::decode::{ChromaFormat, DecodedPicture, Decoder, Picture};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
@@ -316,8 +316,152 @@ pub const FIXTURES: &[Fixture] = &[
     },
 ];
 
+/// Fixtures in formats only [`Decoder::decode_pictures`] returns (4:2:2, more than 8 bits), each
+/// with the pixel format of the encoder input and of the reference decode.
+pub const WIDE_FIXTURES: &[(Fixture, &str)] = &[
+    (
+        Fixture {
+            name: "high422_intra_cavlc",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 3,
+            filter: NOISE,
+            args: &["-profile:v", "high422", "-x264-params", "keyint=1:cabac=0:8x8dct=0"],
+        },
+        "yuv422p",
+    ),
+    (
+        Fixture {
+            name: "high422_intra_cqm",
+            source: "mandelbrot",
+            width: 352,
+            height: 288,
+            frames: 3,
+            filter: NOISE,
+            args: &["-profile:v", "high422", "-x264-params", "keyint=1:cqm=jvt"],
+        },
+        "yuv422p",
+    ),
+    (
+        Fixture {
+            name: "high422_bpyramid",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 20,
+            filter: NOISE,
+            args: &["-profile:v", "high422", "-x264-params", "bframes=3:b-pyramid=normal:ref=3"],
+        },
+        "yuv422p",
+    ),
+    (
+        Fixture {
+            name: "high422_10_bpyramid",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 20,
+            filter: NOISE,
+            args: &["-profile:v", "high422", "-x264-params", "bframes=3:b-pyramid=normal:weightb=1:ref=3"],
+        },
+        "yuv422p10le",
+    ),
+    (
+        Fixture {
+            name: "high422_10_cavlc_temporal",
+            source: "mandelbrot",
+            width: 352,
+            height: 288,
+            frames: 16,
+            filter: NOISE,
+            args: &["-profile:v", "high422", "-x264-params", "cabac=0:bframes=2:direct=temporal:8x8dct=0"],
+        },
+        "yuv422p10le",
+    ),
+    (
+        Fixture {
+            name: "high422_10_weightp",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 20,
+            filter: "fade=in:0:16",
+            args: &["-profile:v", "high422", "-x264-params", "weightp=2:bframes=2"],
+        },
+        "yuv422p10le",
+    ),
+    (
+        Fixture {
+            name: "high422_10_slices_deblock",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 12,
+            filter: NOISE,
+            args: &["-profile:v", "high422", "-x264-params", "slices=4:deblock=3,3:chroma-qp-offset=-4"],
+        },
+        "yuv422p10le",
+    ),
+    // x264's QP 1 at 10 bits is QP −11: large levels (CAVLC level_prefix escapes) and negative QPs
+    (
+        Fixture {
+            name: "high422_10_qp_low_cavlc",
+            source: "mandelbrot",
+            width: 176,
+            height: 144,
+            frames: 6,
+            filter: NOISE,
+            args: &["-profile:v", "high422", "-qp", "1", "-x264-params", "cabac=0:bframes=1"],
+        },
+        "yuv422p10le",
+    ),
+    (
+        Fixture {
+            name: "high422_10_qp_high",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 8,
+            filter: NOISE,
+            args: &["-profile:v", "high422", "-qp", "63", "-x264-params", "bframes=1:chroma-qp-offset=6"],
+        },
+        "yuv422p10le",
+    ),
+    // odd cropped height: 4:2:2 chroma is cropped by single lines
+    (
+        Fixture {
+            name: "high422_10_crop_350x285",
+            source: "testsrc2",
+            width: 350,
+            height: 285,
+            frames: 4,
+            filter: NOISE,
+            args: &["-profile:v", "high422", "-x264-params", "bframes=1"],
+        },
+        "yuv422p10le",
+    ),
+    (
+        Fixture {
+            name: "high10_bpyramid",
+            source: "testsrc2",
+            width: 352,
+            height: 288,
+            frames: 20,
+            filter: NOISE,
+            args: &["-profile:v", "high10", "-x264-params", "bframes=3:b-pyramid=normal:weightp=2"],
+        },
+        "yuv420p10le",
+    ),
+];
+
 pub fn fixture(name: &str) -> &'static Fixture {
     FIXTURES.iter().find(|f| f.name == name).unwrap_or_else(|| panic!("unknown fixture {name}"))
+}
+
+/// The [`WIDE_FIXTURES`] entry `name` and its pixel format.
+pub fn wide_fixture(name: &str) -> (&'static Fixture, &'static str) {
+    WIDE_FIXTURES.iter().find(|(f, _)| f.name == name).map(|(f, p)| (f, *p)).unwrap_or_else(|| panic!("unknown fixture {name}"))
 }
 
 /// ffmpeg (see `craft_media_testkit::oracle`).
@@ -346,6 +490,11 @@ fn run(cmd: &mut Command) -> bool {
 /// Generate (if needed) the fixture stream and its ffmpeg reference decode.
 /// Returns None (with a message) when ffmpeg is unavailable.
 pub fn ensure(f: &Fixture) -> Option<(PathBuf, PathBuf)> {
+    ensure_as(f, "yuv420p")
+}
+
+/// [`ensure`] with encoder input and reference decode in `pix_fmt`.
+pub fn ensure_as(f: &Fixture, pix_fmt: &str) -> Option<(PathBuf, PathBuf)> {
     let ff = craft_media_testkit::ffmpeg_or_skip(f.name)?;
     let _generation = FIXTURE_GENERATION.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = fixtures_dir();
@@ -353,7 +502,7 @@ pub fn ensure(f: &Fixture) -> Option<(PathBuf, PathBuf)> {
     let yuv = dir.join(format!("{}.yuv", f.name));
     if !h264.exists() {
         let tmp = craft_media_testkit::temp_path(&h264);
-        let mut vf = format!("{}=size={}x{}:rate=25,format=yuv420p", f.source, f.width, f.height);
+        let mut vf = format!("{}=size={}x{}:rate=25,format={pix_fmt}", f.source, f.width, f.height);
         if !f.filter.is_empty() {
             vf.push(',');
             vf.push_str(f.filter);
@@ -378,7 +527,7 @@ pub fn ensure(f: &Fixture) -> Option<(PathBuf, PathBuf)> {
         let tmp = craft_media_testkit::temp_path(&yuv);
         let mut c = Command::new(&ff);
         c.args(["-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(&h264);
-        c.args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuv420p"]).arg(&tmp);
+        c.args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", pix_fmt]).arg(&tmp);
         assert!(run(&mut c), "reference decode failed for {}", f.name);
         craft_media_testkit::fixtures::publish(&tmp, &yuv).unwrap();
     }
@@ -541,18 +690,121 @@ pub fn check_fixture(name: &str) -> Result<bool, String> {
 /// Output pts values (= access unit index) must be a permutation of 0..n, and follow POC order
 /// between IDR pictures.
 pub fn check_pts(pics: &[Picture]) -> Result<(), String> {
+    check_order(pics.iter().map(|p| (p.pts, p.key, p.poc)))
+}
+
+/// [`check_pts`] of the (pts, key, poc) of each output picture.
+pub fn check_order(pics: impl Iterator<Item = (i64, bool, i32)>) -> Result<(), String> {
+    let pics: Vec<_> = pics.collect();
     let mut seen = vec![false; pics.len()];
-    for p in pics {
-        let i = p.pts as usize;
+    for &(pts, _, _) in &pics {
+        let i = pts as usize;
         if i >= seen.len() || seen[i] {
-            return Err(format!("unexpected pts {} in output", p.pts));
+            return Err(format!("unexpected pts {pts} in output"));
         }
         seen[i] = true;
     }
     for w in pics.windows(2) {
-        if !w[1].key && w[1].poc <= w[0].poc {
-            return Err(format!("output POC order violated: {} then {}", w[0].poc, w[1].poc));
+        if !w[1].1 && w[1].2 <= w[0].2 {
+            return Err(format!("output POC order violated: {} then {}", w[0].2, w[1].2));
         }
     }
     Ok(())
+}
+
+/// Failed [`decode_file_pictures`]: (access unit index, error, pictures output before the error).
+pub type DecodePicturesFailure = (usize, craft_video::h264::decode::Error, Vec<DecodedPicture>);
+
+/// [`decode_file_threads`] through [`Decoder::decode_pictures`].
+pub fn decode_file_pictures(path: &Path, threads: usize) -> Result<Vec<DecodedPicture>, DecodePicturesFailure> {
+    let data = std::fs::read(path).unwrap();
+    let mut dec = if threads == 0 { Decoder::new() } else { Decoder::with_threads(threads) };
+    let mut out = Vec::new();
+    for (i, au) in split_access_units(&data).into_iter().enumerate() {
+        match dec.decode_pictures(au, i as i64) {
+            Ok(p) => out.extend(p),
+            Err(e) => return Err((i, e, out)),
+        }
+    }
+    out.extend(dec.flush_pictures());
+    if let Some(e) = dec.take_error() {
+        return Err((usize::MAX, e, out));
+    }
+    Ok(out)
+}
+
+/// The layout of raw video in ffmpeg pixel format `pix_fmt` (yuv420p, yuv422p and their 10-bit
+/// little-endian forms): chroma format, bit depth, chroma plane size of a `w` x `h` picture.
+pub fn raw_layout(pix_fmt: &str, w: usize, h: usize) -> (ChromaFormat, u32, (usize, usize)) {
+    let bits = if pix_fmt.ends_with("10le") { 10 } else { 8 };
+    if pix_fmt.starts_with("yuv422p") {
+        (ChromaFormat::C422, bits, (w.div_ceil(2), h))
+    } else {
+        (ChromaFormat::C420, bits, (w.div_ceil(2), h.div_ceil(2)))
+    }
+}
+
+/// Compare [`DecodedPicture`]s with raw video in `pix_fmt` (see [`raw_layout`]); returns a
+/// diagnostic on the first mismatch.
+pub fn compare_pictures(pics: &[DecodedPicture], reference: &[u8], w: usize, h: usize, pix_fmt: &str) -> Result<(), String> {
+    let (chroma, bits, (cw, ch)) = raw_layout(pix_fmt, w, h);
+    let bytes = if bits > 8 { 2 } else { 1 };
+    let fsize = (w * h + 2 * cw * ch) * bytes;
+    let nref = reference.len() / fsize;
+    let mb_h = if chroma == ChromaFormat::C422 { 16 } else { 8 };
+    for (i, p) in pics.iter().enumerate() {
+        if i >= nref {
+            return Err(format!("decoder produced {} frames, reference has {}", pics.len(), nref));
+        }
+        let shape =
+            (p.width as usize, p.height as usize, p.chroma_width as usize, p.chroma_height as usize, p.chroma, p.bit_depth, p.bit_depth_chroma);
+        if shape != (w, h, cw, ch, chroma, bits, bits) {
+            return Err(format!("frame {i}: shape {shape:?}, want {:?}", (w, h, cw, ch, chroma, bits, bits)));
+        }
+        let f = &reference[i * fsize..(i + 1) * fsize];
+        let (yb, cb) = (w * h * bytes, cw * ch * bytes);
+        let planes = [("Y", &p.y, &f[..yb], w, (16, 16)), ("U", &p.u, &f[yb..yb + cb], cw, (8, mb_h)), ("V", &p.v, &f[yb + cb..], cw, (8, mb_h))];
+        for (name, got, want, pw, (mbw, mbh)) in planes {
+            let got = got.to_le_bytes();
+            if got != want {
+                let k = got.iter().zip(want).position(|(a, b)| a != b).unwrap_or(0) / bytes;
+                let sample = |b: &[u8]| if bytes == 2 { u16::from_le_bytes([b[2 * k], b[2 * k + 1]]) } else { u16::from(b[k]) };
+                let (x, y) = (k % pw, k / pw);
+                return Err(format!(
+                    "frame {i} (poc {}, pts {}) plane {name}: first mismatch at ({x},{y}) (mb_x {}, mb_y {}): got {} want {}",
+                    p.poc,
+                    p.pts,
+                    x / mbw,
+                    y / mbh,
+                    sample(&got),
+                    sample(want)
+                ));
+            }
+        }
+    }
+    if pics.len() != nref {
+        return Err(format!("decoder produced {} frames, reference has {}", pics.len(), nref));
+    }
+    Ok(())
+}
+
+/// Full check of one [`WIDE_FIXTURES`] entry: generate, decode at several thread counts,
+/// compare. Returns Ok(false) when skipped.
+pub fn check_wide_fixture(name: &str) -> Result<bool, String> {
+    let (f, pix_fmt) = wide_fixture(name);
+    let Some((h264, yuv)) = ensure_as(f, pix_fmt) else { return Ok(false) };
+    let reference = std::fs::read(&yuv).unwrap();
+    let (w, h) = (f.width as usize, f.height as usize);
+    for threads in [1, 3, 0] {
+        let pics = match decode_file_pictures(&h264, threads) {
+            Ok(p) => p,
+            Err((au, e, partial)) => {
+                let cmp = compare_pictures(&partial, &reference, w, h, pix_fmt).err().unwrap_or_default();
+                return Err(format!("{name} (threads {threads}): decode error at access unit {au}: {e} (after {} pictures) {cmp}", partial.len()));
+            }
+        };
+        compare_pictures(&pics, &reference, w, h, pix_fmt).map_err(|e| format!("{name} (threads {threads}): {e}"))?;
+        check_order(pics.iter().map(|p| (p.pts, p.key, p.poc))).map_err(|e| format!("{name} (threads {threads}): {e}"))?;
+    }
+    Ok(true)
 }
