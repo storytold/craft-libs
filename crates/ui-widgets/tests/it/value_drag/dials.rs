@@ -5,7 +5,7 @@
 use craft_behavior::Mixed;
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::testing::{EditKind, Fixture, Story, StoryData, StoryOutput, trial};
-use craft_ui::value_drag::{AngleDial, DialDrag, PointDrag, PointMark, PointPicker};
+use craft_ui::value_drag::{AngleDial, DialDrag, PointDrag, PointMark, PointPicker, PointPickerLeast};
 use egui::{Key, Modifiers, Ui, Vec2};
 
 fn at_turn_end(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -275,4 +275,44 @@ fn a_small_dial_is_a_header_actions_square() {
     let side = side.get();
     assert!((small.width() - side).abs() < 0.5 && (small.height() - side).abs() < 0.5, "a small dial is {side} square: {small:?}");
     assert!(small.width() < standard.width(), "smaller than the standard dial: {small:?} {standard:?}");
+}
+
+/// The well of a picker shown in a field's row beside two number fields, in a window `width` wide, under the app's
+/// `PointPickerLeast` when `least` names one, and the plot's size.
+fn well_beside_fields(width: f32, least: Option<PointPickerLeast>) -> (egui::Rect, Vec2) {
+    use craft_ui::contract::{Bind, ShowContainer as _};
+    use craft_ui::layout_components::{Row, Stack};
+    use craft_ui::text::NumberField;
+    let plot = std::rc::Rc::new(std::cell::Cell::new(Vec2::ZERO));
+    let seen = std::rc::Rc::clone(&plot);
+    let mut fixture = Fixture::new(move |ui| {
+        let tokens = &craft_ui::runtime::env::Env::of(ui).tokens;
+        seen.set(Vec2::new(tokens.size.plot.width, tokens.size.plot.height));
+        craft_ui::form::Field::new("Center").show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                let point = [Mixed::Same(50.0), Mixed::Same(50.0)];
+                PointPicker::new(Bind::given(point), 0.0..=100.0, 0.0..=100.0).label("Point").show(ui);
+                Stack::new().show(ui, |ui, _| {
+                    NumberField::new("Horizontal", Bind::given(Some(50.0))).show(ui);
+                    NumberField::new("Vertical", Bind::given(Some(50.0))).show(ui);
+                });
+            });
+        });
+    });
+    if let Some(least) = least {
+        fixture.root_value(least);
+    }
+    fixture.room(Vec2::new(width, 600.0)).settle();
+    (fixture.by_label("Point").expect("the picker").rect, plot.get())
+}
+
+/// By default a picker beside fields in a field's row too short for both stays a plot wide and high, so a press at the
+/// centre of its row lands on it, as before apps could let it narrow; under `PointPickerLeast::Grab` it takes the width the
+/// fields leave, down to the square that grabs the point.
+#[trial]
+fn a_point_picker_beside_fields_stays_a_plot_unless_the_app_lets_it_narrow() {
+    let (well, plot) = well_beside_fields(260.0, None);
+    assert!(well.width() >= plot.x - 0.5 && well.height() >= plot.y - 0.5, "the well stays a plot {plot:?}: {well:?}");
+    let (narrow, _) = well_beside_fields(260.0, Some(PointPickerLeast::Grab));
+    assert!(narrow.width() < plot.x - 0.5, "under Grab the well narrows below a plot {plot:?}: {narrow:?}");
 }
