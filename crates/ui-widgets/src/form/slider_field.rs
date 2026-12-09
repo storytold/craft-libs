@@ -712,10 +712,13 @@ impl Component for SliderField<'_> {
         // handoff moves it. The slot follows the option, not `can_focus`, so toggling enabled or read-only does not
         // change the edit target (which would cancel its state).
         let (requested, revision) = with_shown(&cx.core.ctx, cx.id, cx.id, |focus: &mut PointerFocus| {
+            // The request is consumed in every mode: one left pending while the option is off must not fire when the
+            // option comes back on with the slider still focused, since that is not a new release.
+            let pending = focus.requested_for.take();
             if !hands_off {
                 return (false, focus.revision);
             }
-            let requested = focus.requested_for.take().is_some_and(|(target, slider)| {
+            let requested = pending.is_some_and(|(target, slider)| {
                 target == edit_target && press_state(&cx.core.ctx).press.is_none() && is_focused(&cx.core.ctx, slider)
             });
             // An inert row discards the request, so it cannot fire when the row is writable again.

@@ -478,6 +478,91 @@ fn flipping_the_handoff_option_keeps_a_slider_fields_draft_and_history() {
     }
 }
 
+/// A spin button by its name.
+fn spin(fixture: &Fixture, name: &str) -> Target {
+    let tree = fixture.tree();
+    let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(name) && tree.role_of(*key) == Some(Role::SPIN_BUTTON));
+    key.and_then(|key| fixture.target(key)).unwrap_or_else(|| panic!("no number field named {name}"))
+}
+
+/// The slider handoff starts a fresh text session in the slider's number field: Undo there cannot step back through
+/// text typed before the release.
+#[trial]
+fn a_slider_handoff_starts_a_fresh_text_history_in_its_number_field() {
+    let mut value = 20.0;
+    let mut fixture = Fixture::new(move |ui| {
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0)
+            .layout(SliderFieldLayout::Stacked)
+            .edit_target(1)
+            .after_slider(AfterSlider::FocusNumber)
+            .show(ui);
+    });
+    fixture.settle();
+    let caption = label(&fixture);
+    fixture.click(&caption).key(Key::A, Modifiers::COMMAND).type_text("25+25").settle();
+    fixture.advance(2.0).settle();
+    fixture.type_text("+0").advance(2.0).settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "25+25+0"), "the typed text shows");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+    fixture.click(&slider).settle();
+    assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "the release handed focus to the number field");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    let texts = fixture.texts();
+    assert!(!texts.iter().any(|text| text.text == "25+25" || text.text == "25+25+0"), "Undo does not step back through the old typing");
+}
+
+/// A slider handoff leaves an unrelated number field alone: its typed text is committed when focus leaves it, as for
+/// any focus move, not cancelled by a change to its edit target (only the slider's own field is re-keyed).
+#[trial]
+fn a_slider_handoff_leaves_an_unrelated_fields_draft_alone() {
+    let mut value = 20.0;
+    let mut other = Some(5.0);
+    let mut fixture = Fixture::new(move |ui| {
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0)
+            .layout(SliderFieldLayout::Stacked)
+            .edit_target(1)
+            .after_slider(AfterSlider::FocusNumber)
+            .show(ui);
+        NumberField::new("Other", Bind::bound(&mut other)).show(ui);
+    });
+    fixture.settle();
+    fixture.click(&spin(&fixture, "Other")).key(Key::A, Modifiers::COMMAND).type_text("7+7").settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "7+7"), "the other field's draft shows");
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+    fixture.click(&slider).settle();
+    assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "the release handed focus to the slider's number field");
+    assert!(fixture.texts().iter().any(|text| text.text == "14"), "the unrelated field committed its typed text");
+    assert!(!fixture.texts().iter().any(|text| text.text == "5"), "the unrelated field was not reset to its old value");
+}
+
+/// A release whose handoff is still pending when the option goes off is spent: turning the option back on while the
+/// slider is still focused does not move focus without a new release.
+#[trial]
+fn a_pending_handoff_does_not_survive_the_option_going_off() {
+    let handoff = Rc::new(Cell::new(true));
+    let shown = handoff.clone();
+    let mut value = 20.0;
+    let mut fixture = Fixture::new(move |ui| {
+        let after = if shown.get() { AfterSlider::FocusNumber } else { AfterSlider::Stay };
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).layout(SliderFieldLayout::Stacked).edit_target(1).after_slider(after).show(ui);
+    });
+    fixture.settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+    // The release only queues the handoff: the slider still holds focus until the next painted frame takes it.
+    fixture.press(&slider).release(&slider);
+    assert_eq!(focused(&fixture), size(Role::SLIDER), "the slider holds focus on release");
+    handoff.set(false);
+    fixture.settle();
+    assert_eq!(focused(&fixture), size(Role::SLIDER), "Stay leaves focus on the slider");
+    handoff.set(true);
+    fixture.settle();
+    assert_eq!(focused(&fixture), size(Role::SLIDER), "the stale release does not move focus");
+    // A new release still hands off.
+    fixture.click(&slider).settle();
+    assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "a new release hands off");
+}
+
 /// A slider field over two targets, shown stacked, whose drags a trial holds open; the target is the index into the
 /// values, and the slider's edit events are kept.
 struct TargetDrag {
