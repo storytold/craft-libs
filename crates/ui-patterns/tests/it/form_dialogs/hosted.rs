@@ -11,6 +11,7 @@ use craft_ui::patterns::form_dialogs::{
     NewGuideDialog, NewGuideValues, Param, ParamDialog, ParamKind,
 };
 use craft_ui::runtime::env::UnitKind;
+use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::measure;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
@@ -19,8 +20,77 @@ use std::cell::RefCell;
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 const PICTURE: PixelSize = PixelSize::new(1600, 900);
+
+/// The final live values remain available exactly once, even when cancellation carries no result fields.
+#[trial]
+fn a_close_observer_keeps_the_last_fields_and_preview_when_the_dialog_closes() {
+    for close in ["cancel", "escape", "external cancel", "ok", "external ok"] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let written = observed.clone();
+        let id = host.borrow_mut().open(
+            HostedParamDialog::new(fixture.ctx(), "observed", DialogFields::new(), |fields| {
+                ParamDialog::new("observed", "Observed", vec![Param::new("wide", "Wide", ParamKind::bool(false))])
+                    .values(Bind::bound(fields))
+                    .previews(true)
+            })
+            .on_close_values(move |_, fields, preview| written.lock().unwrap().push((fields.bool("wide"), preview))),
+        );
+        fixture.settle();
+        let ctx = fixture.ctx().clone();
+        host.borrow_mut().set_json_field(&ctx, id, "wide", json!(true)).unwrap();
+        host.borrow_mut().set_json_field(&ctx, id, "preview", json!(false)).unwrap();
+        assert!(observed.lock().unwrap().is_empty(), "editing alone does not close");
+        match close {
+            "cancel" | "ok" => {
+                let button = fixture.by_label(if close == "cancel" { "Cancel" } else { "OK" }).unwrap();
+                fixture.click(&button).settle();
+            }
+            "escape" => {
+                fixture.key(Key::Escape, Modifiers::NONE).settle();
+            }
+            "external cancel" => assert!(host.borrow_mut().cancel_by_id(&ctx, id)),
+            _ => assert!(host.borrow_mut().confirm_by_id(&ctx, id)),
+        }
+        assert_eq!(*observed.lock().unwrap(), [(Some(true), false)], "{close}: final live values");
+        assert!(host.borrow().get_by_id::<HostedParamDialog>(id).is_none());
+        assert!(!host.borrow_mut().cancel_by_id(&ctx, id));
+        assert_eq!(observed.lock().unwrap().len(), 1, "a removed dialog cannot notify twice");
+    }
+}
+
+/// A held or refused acceptance is still an open dialog, not a close observation.
+#[trial]
+fn a_held_or_refused_ok_waits_until_the_dialog_really_closes() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let written = observed.clone();
+    let id = host.borrow_mut().open(
+        HostedParamDialog::new(fixture.ctx(), "held observer", DialogFields::new(), |fields| {
+            ParamDialog::new("held observer", "Held observer", vec![Param::new("wide", "Wide", ParamKind::bool(false))]).values(Bind::bound(fields))
+        })
+        .held_ok()
+        .on_close_values(move |_, fields, _| written.lock().unwrap().push(fields.bool("wide"))),
+    );
+    fixture.settle();
+    let ctx = fixture.ctx().clone();
+    host.borrow_mut().set_json_field(&ctx, id, "wide", json!(true)).unwrap();
+    assert!(!host.borrow_mut().confirm_by_id(&ctx, id));
+    assert!(host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).unwrap().take_ok().is_some());
+    assert!(observed.lock().unwrap().is_empty());
+    host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).unwrap().answer_ok(Err("Not yet".into()));
+    fixture.settle();
+    assert!(observed.lock().unwrap().is_empty());
+    assert!(host.borrow_mut().cancel_by_id(&ctx, id));
+    assert_eq!(*observed.lock().unwrap(), [Some(true)]);
+}
 
 /// Successful held acceptance withdraws the pending answer and leaves the form ready for another insertion.
 #[trial]
@@ -77,6 +147,50 @@ fn canvas_size() -> HostedCanvasSize {
 #[allow(clippy::redundant_closure, reason = "the builder must be generic over the bind's lifetime, which the bare path is not")]
 fn image_size_of(values: ImageSizeValues) -> HostedImageSize {
     HostedImageSize::new(values, |values| ImageSize::new(values))
+}
+
+#[trial]
+fn an_ordinary_image_size_focuses_width() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(image_size());
+    let mut fixture = fixture(&host);
+    fixture.settle();
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(tree.focused_key()), Some("Width"));
+}
+
+#[trial]
+fn a_hosted_image_size_can_leave_focus_unset_until_tab() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id =
+        host.borrow_mut().open(HostedImageSize::new(ImageSizeValues::new(PICTURE), |values| ImageSize::new(values).initial_focus(Initial::Keep)));
+    let mut fixture = fixture(&host);
+    fixture.settle();
+    assert!(fixture.focused_stop().is_none());
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(1);
+    assert!(fixture.focused_stop().is_some());
+    assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id));
+    assert!(!host.borrow().is_open::<HostedImageSize>());
+}
+
+#[trial]
+fn a_held_image_size_focuses_width_and_a_keep_request_does_not_change_the_hold() {
+    for initial in [Initial::FirstField, Initial::Keep] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut dialog = HostedImageSize::new(ImageSizeValues::new(PICTURE), move |values| ImageSize::new(values).initial_focus(initial));
+        dialog.hold_ok();
+        let id = host.borrow_mut().open(dialog);
+        let mut fixture = fixture(&host);
+        fixture.settle();
+        let tree = fixture.tree();
+        match initial {
+            Initial::Keep => assert!(fixture.focused_stop().is_none()),
+            _ => assert_eq!(tree.name_of(tree.focused_key()), Some("Width")),
+        }
+        host.borrow_mut().confirm_by_id(fixture.ctx(), id);
+        assert!(host.borrow().is_open::<HostedImageSize>(), "a held OK keeps the dialog open for the host's answer");
+    }
 }
 
 fn image_size() -> HostedImageSize {
@@ -192,6 +306,7 @@ fn hosted_forms_answer_ok_with_their_values() {
     fixture.click(&website).idle(4);
     let link = host.borrow_mut().get_mut::<HostedAbout>().and_then(HostedAbout::take_link);
     assert_eq!(link.as_deref(), Some("https://example.org"), "the link waits for the app");
+    assert!(fixture.opened().is_empty(), "the dialog opens nothing itself");
 
     // PatternFillDialog and CreateShapeDialog live in craft-draw, which depends on this crate; their automation is
     // driven in craft-draw's tests/it (shape_drag.rs, pattern_fill.rs).

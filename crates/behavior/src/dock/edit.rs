@@ -282,7 +282,11 @@ impl<P: Clone + Eq + Hash> Layout<P> {
 /// A column without its sizes: its groups and their state, and whether it is collapsed.
 fn column_shape<P: Clone>(column: &Column<P>) -> Column<P> {
     Column {
-        groups: column.groups.iter().map(|g| Group { height: None, flyout_width: None, flyout_offset: None, ..g.clone() }).collect(),
+        groups: column
+            .groups
+            .iter()
+            .map(|g| Group { height: None, flyout_height: None, flyout_width: None, flyout_offset: None, ..g.clone() })
+            .collect(),
         width: None,
         iconic: column.iconic,
         iconic_width: None,

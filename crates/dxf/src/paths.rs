@@ -261,7 +261,7 @@ fn entity_paths(kind: &crate::model::EntityKind, normal: crate::model::Point) ->
 const MAX_SPLINE_ELEMENTS: usize = 200_000;
 const SPLINE_TOLERANCE: f64 = 1e-6;
 const MAX_SPLINE_DEPTH: u32 = 12;
-const MAX_SPLINE_DEGREE: usize = 11;
+pub(crate) const MAX_SPLINE_DEGREE: usize = 11;
 const MIN_RELATIVE_WEIGHT: f64 = 1e-100;
 
 #[derive(Clone, Copy)]
@@ -313,7 +313,23 @@ fn spline_path(spline: &crate::model::Spline) -> Result<Option<BezPath>, Error> 
     Ok(path)
 }
 
+/// A NURBS curve in x and y as Bézier pieces (`None` for malformed data; `limit_hit` is set when
+/// it needs more pieces than allowed).
 fn nurbs(degree: usize, knots: &[f64], control: &[[f64; 3]], weights: Option<&[f64]>, limit_hit: &mut bool) -> Option<BezPath> {
+    nurbs_pieces(degree, knots, control, weights, limit_hit).map(|(path, _)| path)
+}
+
+/// [`nurbs`] with how far each of its segments can stray from the curve, in segment order: 0
+/// for a span written exactly, the fitted cubic's error bound otherwise. A span whose cubic
+/// can't be formed is drawn as a chord with the fitting tolerance as its entry: that is not a
+/// bound, nothing limits how far the chord strays. Also used by [`crate::acis`].
+pub(crate) fn nurbs_pieces(
+    degree: usize,
+    knots: &[f64],
+    control: &[[f64; 3]],
+    weights: Option<&[f64]>,
+    limit_hit: &mut bool,
+) -> Option<(BezPath, Vec<f64>)> {
     let n = control.len();
     if !(1..=MAX_SPLINE_DEGREE).contains(&degree)
         || n <= degree
@@ -336,6 +352,7 @@ fn nurbs(degree: usize, knots: &[f64], control: &[[f64; 3]], weights: Option<&[f
     });
     let tolerance = ((hi - lo).hypot() * SPLINE_TOLERANCE).max(1e-12);
     let mut path = BezPath::new();
+    let mut errors = vec![];
     for span in degree..n {
         let (Some(&t0), Some(&t1)) = (knots.get(span), knots.get(span + 1)) else { continue };
         if t1 <= t0 {
@@ -359,14 +376,17 @@ fn nurbs(degree: usize, knots: &[f64], control: &[[f64; 3]], weights: Option<&[f
             Some([_, p]) => path.line_to(*p),
             Some([_, q, p]) => path.quad_to(*q, *p),
             Some([_, a, b, p]) => path.curve_to(*a, *b, *p),
-            _ => fit_spline(&mut path, &bezier, tolerance, 0, limit_hit)?,
+            _ => fit_spline(&mut path, &bezier, tolerance, 0, limit_hit, &mut errors)?,
+        }
+        if polynomial.as_deref().is_some_and(|p| (2..=4).contains(&p.len())) {
+            errors.push(0.0);
         }
         if path.elements().len() > MAX_SPLINE_ELEMENTS {
             *limit_hit = true;
             return None;
         }
     }
-    (path.elements().len() > 1).then_some(path)
+    (path.elements().len() > 1).then_some((path, errors))
 }
 
 fn path_endpoint(path: &BezPath) -> Option<Point> {
@@ -427,21 +447,25 @@ fn eval_spline_bezier(bezier: &[Homogeneous], t: f64) -> Option<(Point, kurbo::V
     Some((points.first()?.point()?, kurbo::Vec2::ZERO))
 }
 
-fn fit_spline(path: &mut BezPath, bezier: &[Homogeneous], tolerance: f64, depth: u32, limit_hit: &mut bool) -> Option<()> {
+/// Fits `bezier` with cubics within `tolerance`, pushing each segment's error bound to `errors`.
+fn fit_spline(path: &mut BezPath, bezier: &[Homogeneous], tolerance: f64, depth: u32, limit_hit: &mut bool, errors: &mut Vec<f64>) -> Option<()> {
     let (p0, d0) = eval_spline_bezier(bezier, 0.0)?;
     let (p3, d3) = eval_spline_bezier(bezier, 1.0)?;
     let (c1, c2) = (p0 + d0 / 3.0, p3 - d3 / 3.0);
     if ![c1, c2].iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+        // A chord: `tolerance` is not a bound on its distance from the curve.
         path.line_to(p3);
+        errors.push(tolerance);
         return Some(());
     }
     let candidate = [p0, c1, c2, p3];
-    if cubic_error_bound(bezier, &candidate).is_some_and(|error| error <= tolerance) {
+    if let Some(error) = cubic_error_bound(bezier, &candidate).filter(|error| *error <= tolerance) {
         if path.elements().len() >= MAX_SPLINE_ELEMENTS {
             *limit_hit = true;
             return None;
         }
         path.curve_to(c1, c2, p3);
+        errors.push(error);
         return Some(());
     }
     if depth >= MAX_SPLINE_DEPTH || path.elements().len() >= MAX_SPLINE_ELEMENTS {
@@ -449,8 +473,8 @@ fn fit_spline(path: &mut BezPath, bezier: &[Homogeneous], tolerance: f64, depth:
         return None;
     }
     let (left, right) = split_homogeneous_bezier(bezier)?;
-    fit_spline(path, &left, tolerance, depth + 1, limit_hit)?;
-    fit_spline(path, &right, tolerance, depth + 1, limit_hit)
+    fit_spline(path, &left, tolerance, depth + 1, limit_hit, errors)?;
+    fit_spline(path, &right, tolerance, depth + 1, limit_hit, errors)
 }
 
 fn split_homogeneous_bezier(bezier: &[Homogeneous]) -> Option<(Vec<Homogeneous>, Vec<Homogeneous>)> {
@@ -909,7 +933,7 @@ mod spline_tests {
             let mut current = BezPath::new();
             current.move_to(points[0]);
             let mut limit_hit = false;
-            fit_spline(&mut current, &bezier, tolerance, 0, &mut limit_hit).expect("bounded fit succeeds");
+            fit_spline(&mut current, &bezier, tolerance, 0, &mut limit_hit, &mut vec![]).expect("bounded fit succeeds");
             assert!(!limit_hit);
             let prior = legacy_path(&bezier, tolerance);
             let difference = sampled_path_distance(&prior, &current, tolerance).max(sampled_path_distance(&current, &prior, tolerance));

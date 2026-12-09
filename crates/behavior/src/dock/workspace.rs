@@ -311,7 +311,7 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
 
     /// Show or hide one panel. Showing restores its recorded location, following the chain of
     /// hidden anchors when its own anchor is hidden too, and brings back the hidden panels of its
-    /// group that closed with it in one batch (Close Tab Group, a preset) as tabs of its group;
+    /// group that closed with it in one batch (Close Panel Group, a preset) as tabs of its group;
     /// otherwise it opens as [`Action::Open`] with `fallback` as the anchor, following
     /// `permissions`. The other hidden panels on that chain reopen beside it later, so a group or
     /// window closed one panel at a time comes back as one.

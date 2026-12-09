@@ -1,5 +1,6 @@
 //! Reading numbers people type or paste, in any digits and with their locale's separators.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use crate::Format;
@@ -243,6 +244,63 @@ fn digit(c: char) -> Option<(u32, u8)> {
     u8::try_from(value).ok().filter(|v| *v < 10).map(|v| (*zero, v))
 }
 
+/// A Unicode decimal digit (general category Nd): which set of ten it belongs to and its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DecimalDigit {
+    /// The set's zero: `'0'`, `'०'` (Devanagari), `'૦'` (Gujarati), `'٠'` (Arabic-Indic), …
+    pub set: char,
+    /// The digit's value, 0 to 9.
+    pub value: u8,
+}
+
+impl DecimalDigit {
+    /// The same digit written in ASCII (`'5'` for `'૫'`).
+    pub fn ascii(self) -> char {
+        char::from(b'0' + self.value)
+    }
+}
+
+/// `c` as a decimal digit of any script, the digits [`parse_number`] reads: `'૫'` is 5 of the Gujarati set.
+pub fn decimal_digit(c: char) -> Option<DecimalDigit> {
+    let (zero, value) = digit(c)?;
+    Some(DecimalDigit { set: char::from_u32(zero)?, value })
+}
+
+/// `text` with every decimal digit of any script written in ASCII (`१२.५ mm` is `12.5 mm`), everything else kept as it
+/// is, so a caller's own grammar of operators, units and separators can read it. ASCII text is not copied.
+///
+/// A number is a run of digits, carried on through the characters `joins` accepts (a decimal or grouping mark); its
+/// digits must come from one set, as in [`parse_number`]: `1٢` is `NumberError::MixedDigits`. Separate numbers may
+/// use different sets (`١٢+3`).
+///
+/// # Errors
+///
+/// `NumberError::MixedDigits` when one number mixes digit sets.
+pub fn ascii_digits(text: &str, joins: impl Fn(char) -> bool) -> Result<Cow<'_, str>, NumberError> {
+    if text.is_ascii() {
+        return Ok(Cow::Borrowed(text));
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut set = None;
+    for c in text.chars() {
+        match decimal_digit(c) {
+            Some(d) => {
+                if *set.get_or_insert(d.set) != d.set {
+                    return Err(NumberError::MixedDigits);
+                }
+                out.push(d.ascii());
+            }
+            None => {
+                if !joins(c) {
+                    set = None;
+                }
+                out.push(c);
+            }
+        }
+    }
+    Ok(Cow::Owned(out))
+}
+
 /// Marks bidi formatting adds around numbers: LRM, RLM, ALM, embeddings, overrides and isolates.
 pub(crate) fn is_bidi_mark(c: char) -> bool {
     matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -309,5 +367,25 @@ mod tests {
             let text = f.integer(1_234_567);
             assert_eq!(f.parse(&text), Ok(1_234_567.0), "{text:?}");
         }
+    }
+
+    /// Digits of every script come back in ASCII with the caller's other characters kept, so its own grammar reads
+    /// them; one number mixing sets is refused, as `parse_number` refuses it, while separate numbers may differ.
+    #[test]
+    fn ascii_digits_keeps_the_callers_grammar_and_one_set_per_number() {
+        let marks = |c: char| matches!(c, '.' | ',');
+        for (native, ascii) in [("१२.५ mm", "12.5 mm"), ("૪૫*૨", "45*2"), ("১,০০০", "1,000"), ("๑+2", "1+2"), ("١٢+3", "12+3")]
+        {
+            assert_eq!(ascii_digits(native, marks).as_deref(), Ok(ascii), "{native:?}");
+        }
+        for mixed in ["1٢", "૧२", "१.5", "1,२"] {
+            assert_eq!(ascii_digits(mixed, marks), Err(NumberError::MixedDigits), "{mixed:?}");
+            assert_eq!(parse_number(mixed, "en"), Err(NumberError::MixedDigits), "{mixed:?}");
+        }
+        assert_eq!(ascii_digits("1 २", |_| true), Err(NumberError::MixedDigits), "a joining space carries the number on");
+        assert!(matches!(ascii_digits("12.5 mm", marks), Ok(Cow::Borrowed(_))), "ASCII text is not copied");
+        assert_eq!(decimal_digit('૫').map(DecimalDigit::ascii), Some('5'));
+        assert_ne!(decimal_digit('૫').map(|d| d.set), decimal_digit('५').map(|d| d.set));
+        assert_eq!(decimal_digit('x'), None);
     }
 }
