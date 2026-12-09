@@ -30,12 +30,19 @@ for (i, au) in craft_video::mpeg2::access_units(&es).into_iter().enumerate() {
 let rest = dec.flush();
 let info = craft_video::mpeg2::probe(&es);                    // sequence header + extensions
 let au = craft_video::mpeg2::scan_access_unit(&es[..]);       // picture types without decoding
+let pts = craft_video::mpeg2::presentation_order(&heads);     // display order from picture headers
 ```
 
 `decode` takes any chunk holding whole pictures (an access unit from a TS/PS/MXF/MOV sample).
 Pictures come out in display order (anchors are held until the next anchor) and carry the `pts`
 of the chunk their first field came in. `reset` forgets pictures but keeps the sequence
 parameters, so a random-access point without its own sequence header still decodes.
+
+`presentation_order` gives each stored access unit its display position from the picture
+headers' `temporal_reference`, for a container whose index has no usable order (an MXF index
+without temporal offsets, or one cut past its offsets). Each head need only reach the picture
+header. `AccessUnitInfo::opens_clean_closed_gop` says whether a GOP's leading B pictures decode
+without the previous GOP.
 
 ## Decoder
 
