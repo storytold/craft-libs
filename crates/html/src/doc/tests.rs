@@ -2214,6 +2214,12 @@ fn whitespace_character_references_are_the_characters_they_name() {
     assert_eq!(texts(&parse("<div>&#9;</div>")), ["NormalNone:\t"]);
     assert_eq!(texts(&parse("<div> &#32;a</div>")), ["NormalNone: a"]);
     assert_eq!(texts(&parse("<div>a &#32;b</div>")), ["NormalNone:a  b"]);
+    assert_eq!(texts(&parse("<div>a&#9;\nb</div>")), ["NormalNone:a\t b"]);
+    assert_eq!(texts(&parse("<div>a&#9; b</div>")), ["NormalNone:a\t b"]);
+    assert_eq!(texts(&parse("<div>a&#9;\n</div>")), ["NormalNone:a\t"]);
+    assert_eq!(texts(&parse("<div>a&#9; </div>")), ["NormalNone:a\t"]);
+    assert_eq!(texts(&parse("<div>&#9;\n</div>")), ["NormalNone:\t"]);
+    assert_eq!(texts(&parse("<div>&#9; </div>")), ["NormalNone:\t"]);
     assert_eq!(texts(&parse("<div>a\tb</div>")), ["NormalNone:a b"]);
     assert_eq!(texts(&parse("<div>a&#10;b</div>")), ["NormalNone:a b"]);
     assert_eq!(texts(&parse("<pre>a&#9;b\nc&#32;&#32;d</pre>")), ["CodeNone:a\tb", "CodeNone:c  d"]);
@@ -2222,4 +2228,10 @@ fn whitespace_character_references_are_the_characters_they_name() {
         panic!("expected table");
     };
     assert_eq!(texts(&Flow { blocks: t.rows[0][0].blocks.clone(), meta: Default::default() }), ["NormalNone:a\tb"]);
+    assert_eq!(
+        texts(&parse("<table>&#9;<caption>&#32;a&#9;b&#32;</caption>&#9;<tbody>&#32;<tr><td>x</td></tr>&#32;</tbody>&#9;</table>")),
+        ["NormalNone: a\tb ", "table1x1"]
+    );
+    assert_eq!(texts(&parse("<table><caption>&#9;</caption><tr><td>x</td></tr></table>")), ["NormalNone:\t", "table1x1"]);
+    assert_eq!(texts(&parse("<table>a&#9;b<tr><td>x</td></tr></table>")), ["NormalNone:a\tb", "table1x1"]);
 }
