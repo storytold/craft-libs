@@ -1085,7 +1085,9 @@ mod tests {
         assert!(!p.is_identity());
         let mut px = vec![[red[0], red[1], red[2], 1.0]];
         develop(&mut px, 1, 1, &p, false);
-        assert!((px[0][0] - moved[0]).abs() < 1e-4 && (px[0][2] - moved[2]).abs() < 1e-4, "{:?} {moved:?}", px[0]);
+        // The develop gives the same colour, held to 0..=1 as a document that isn't float keeps it.
+        let want = moved.map(|v| v.clamp(0.0, 1.0));
+        assert!(px[0].iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-4), "{:?} {want:?}", px[0]);
     }
     use super::*;
 
