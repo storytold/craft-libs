@@ -90,6 +90,11 @@ fn the_2001_conformance_key_splits_x1_from_x1a() {
     assert_eq!(c.level, "PDF/X-1a:2001");
     let x1 = pdfx_claim(&pdf("", "/GTS_PDFXVersion (PDF/X-1:2001)", None)).unwrap();
     assert_eq!(x1.level, "PDF/X-1:2001");
+    // The key qualifies the information dictionary's version, not one only XMP states.
+    let xmp = packet("<rdf:Description xmlns:p=\"http://www.npes.org/pdfx/ns/id/\" p:GTS_PDFXVersion=\"PDF/X-1:2001\"/>");
+    let stray = "/GTS_PDFXConformance (PDF/X-1a:2001)";
+    assert_eq!(pdfx_claim(&pdf("", stray, Some(&xmp))).unwrap().level, "PDF/X-1:2001");
+    assert_eq!(pdfx_claim(&pdf("", both, Some(&xmp))).unwrap().level, "PDF/X-1a:2001");
     assert!(!x1.has_output_intent());
 }
 

@@ -56,8 +56,9 @@ const KNOWN_LEVELS: &[&str] = &[
 #[non_exhaustive]
 pub struct PdfxClaim {
     /// The level claimed, verbatim: the XMP value when there is one, else the information
-    /// dictionary's, with `PDF/X-1:2001` read as `PDF/X-1a:2001` when `GTS_PDFXConformance` says
-    /// so. An unregistered value is passed through, never mapped to the nearest known level.
+    /// dictionary's. The one exception is `PDF/X-1:2001`, read as `PDF/X-1a:2001` when the
+    /// information dictionary states that version and its `GTS_PDFXConformance` says so. An
+    /// unregistered value is passed through, never mapped to the nearest known level.
     pub level: String,
     /// XMP `pdfxid:GTS_PDFXVersion`.
     pub xmp_version: Option<String>,
@@ -107,7 +108,7 @@ pub fn pdfx_claim(file: &Pdf) -> Option<PdfxClaim> {
     let info_conformance = info_text(b"GTS_PDFXConformance");
     let version = xmp_version.clone().or_else(|| info_version.clone())?;
     let level = match info_conformance.as_deref() {
-        Some(c @ "PDF/X-1a:2001") if version == "PDF/X-1:2001" => c.to_owned(),
+        Some(c @ "PDF/X-1a:2001") if version == "PDF/X-1:2001" && info_version.as_ref() == Some(&version) => c.to_owned(),
         _ => version,
     };
     Some(PdfxClaim { level, xmp_version, info_version, info_conformance, output_intents: catalog.as_ref().map(output_intents).unwrap_or_default() })
