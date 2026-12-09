@@ -46,12 +46,14 @@ impl Default for Params {
 const N_MELS: usize = 40;
 const N_MFCC: usize = 20;
 const FRAME_TICKS: i64 = TICKS_PER_SAMPLE * crate::transcribe::mel::HOP as i64;
-/// Agglomerative linkage is quadratic in the number of chunks with Lance-Williams updates, so at
-/// most this many are clustered: one chunk from each of that many equal stretches of the file, at
-/// a quasi-random position in the stretch (see [`sample_chunks`]); every other chunk then joins
-/// the cluster whose clustered members it is closest to on average, which is linear in the number
-/// of chunks. Folding a small cluster afterwards compares each of its chunks with every other
-/// chunk, at worst quadratic, which `MAX_CHUNKS` bounds. A 48-minute interview has about 800 chunks.
+/// Agglomerative UPGMA clustering uses the nearest-neighbour chain algorithm with Lance-Williams
+/// updates, which takes quadratic worst-case time and space (`O(m^2)`) in the sample size `m`, so
+/// at most this many voiced chunks are clustered: all voiced chunks when at most this many exist,
+/// otherwise one from each of that many equal stretches of the voiced chunks, at a quasi-random
+/// position in the stretch (see [`sample_chunks`]); every other chunk then joins the cluster whose
+/// sampled members it is closest to on average (`O(n * m)`). Folding a small cluster afterwards
+/// compares its voiced members with the voiced members of the remaining clusters, at worst
+/// quadratic in `n`, which `MAX_CHUNKS` bounds. A 48-minute interview has about 800 chunks.
 const MAX_CLUSTER_CHUNKS: usize = 256;
 /// Beyond this many chunks (about eight hours of dense dialogue) the assignment pass, the
 /// small-cluster fold and the per-chunk vectors would still be a document-controlled amount of
@@ -243,29 +245,166 @@ fn rms_distance(a: &[f32], b: &[f32]) -> f32 {
     (a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f32>() / a.len().max(1) as f32).sqrt()
 }
 
-/// The chunks that take part in the agglomerative step: all of them when there are at most
-/// [`MAX_CLUSTER_CHUNKS`], otherwise one from each of that many equal stretches of the file. The
-/// pick inside a stretch follows the golden-ratio sequence, so it is spread over the stretch's
+/// The voiced chunks that take part in the agglomerative step: zero-weight (silent) chunks are
+/// dropped first; if at most [`MAX_CLUSTER_CHUNKS`] voiced chunks remain, all of them are used,
+/// otherwise one is picked from each of that many equal stretches of the voiced chunks. The pick
+/// inside a stretch follows the golden-ratio sequence, so it is spread over the stretch's
 /// positions rather than tied to one of them: taking the heaviest (or the first, or the last)
 /// chunk of every stretch would sample one voice only from a dialogue whose turns alternate two
-/// chunks per stretch, or whose answers always outweigh the questions. A chunk with no voiced
-/// frames carries no voice, so the heaviest chunk of the stretch stands in for it; a stretch of
-/// silence contributes nothing.
+/// chunks per stretch, or whose answers always outweigh the questions.
 fn sample_chunks(n: usize, weight: &[f32]) -> Vec<usize> {
-    let w = |i: usize| weight.get(i).copied().unwrap_or(0.0);
-    if n <= MAX_CLUSTER_CHUNKS {
-        return (0..n).filter(|&i| w(i) > 0.0).collect();
+    let voiced: Vec<usize> = (0..n).filter(|&i| weight.get(i).copied().unwrap_or(0.0) > 0.0).collect();
+    if voiced.len() <= MAX_CLUSTER_CHUNKS {
+        return voiced;
     }
     const GOLDEN: f64 = 0.618_033_988_749_895;
+    let nv = voiced.len();
     (0..MAX_CLUSTER_CHUNKS)
-        .filter_map(|k| {
-            let lo = k * n / MAX_CLUSTER_CHUNKS;
-            let hi = ((k + 1) * n / MAX_CLUSTER_CHUNKS).clamp(lo + 1, n);
+        .map(|k| {
+            let lo = k * nv / MAX_CLUSTER_CHUNKS;
+            let hi = ((k + 1) * nv / MAX_CLUSTER_CHUNKS).clamp(lo + 1, nv);
             let pos = ((k + 1) as f64 * GOLDEN).fract();
             let pick = lo + ((pos * (hi - lo) as f64) as usize).min(hi - lo - 1);
-            if w(pick) > 0.0 { Some(pick) } else { (lo..hi).max_by(|&a, &b| w(a).total_cmp(&w(b))).filter(|&i| w(i) > 0.0) }
+            voiced[pick]
         })
         .collect()
+}
+
+/// UPGMA average-linkage agglomerative clustering in `O(m^2)` worst-case time and space via the
+/// nearest-neighbour chain algorithm with Lance-Williams distance updates. Replays the `m - 1`
+/// merges in non-decreasing distance order and stops once the next merge exceeds `threshold` and
+/// at most `max_speakers` clusters remain.
+fn cluster_upgma(dist: &mut [f32], m: usize, threshold: f32, max_speakers: usize) -> Vec<Vec<usize>> {
+    if m == 0 {
+        return Vec::new();
+    }
+    if m == 1 {
+        return vec![vec![0]];
+    }
+    let mut active = vec![true; m];
+    let mut size = vec![1.0f32; m];
+    let mut chain: Vec<usize> = Vec::with_capacity(m);
+    let mut merges: Vec<(usize, usize, f32)> = Vec::with_capacity(m - 1);
+    let mut remaining = m;
+    let mut next_seed = 0usize;
+
+    while remaining > 1 {
+        if chain.is_empty() {
+            while next_seed < m && !active[next_seed] {
+                next_seed += 1;
+            }
+            if next_seed >= m {
+                break;
+            }
+            chain.push(next_seed);
+        }
+        let Some(&top) = chain.last() else { break };
+        let prev = (chain.len() >= 2).then(|| chain[chain.len() - 2]);
+        // Find the nearest active neighbour of `top`. On exact distance ties, prefer `prev` so
+        // reciprocal nearest neighbours merge immediately without cycling.
+        let mut best_d = f32::INFINITY;
+        let mut best_j = usize::MAX;
+        let row = top * m;
+        for (j, &is_active) in active.iter().enumerate() {
+            if !is_active || j == top {
+                continue;
+            }
+            let d = dist[row + j];
+            let cmp = d.total_cmp(&best_d);
+            if best_j == usize::MAX || cmp.is_lt() || (cmp.is_eq() && Some(j) == prev) {
+                best_d = d;
+                best_j = j;
+            }
+        }
+        if best_j == usize::MAX {
+            break;
+        }
+        if Some(best_j) == prev {
+            chain.pop();
+            chain.pop();
+            let (sa, sb) = if top < best_j { (top, best_j) } else { (best_j, top) };
+            merges.push((sa, sb, best_d));
+            let (na, nb) = (size[sa], size[sb]);
+            let denom = (na + nb).max(1.0);
+            active[sb] = false;
+            size[sa] = na + nb;
+            remaining -= 1;
+            if sa < next_seed {
+                next_seed = sa;
+            }
+            for (k, &is_active) in active.iter().enumerate() {
+                if !is_active || k == sa {
+                    continue;
+                }
+                let da = dist[sa * m + k];
+                let db = dist[sb * m + k];
+                // Clamp to min(da, db) so floating-point rounding never breaks UPGMA monotonicity.
+                let d = ((na * da + nb * db) / denom).max(da.min(db));
+                dist[sa * m + k] = d;
+                dist[k * m + sa] = d;
+            }
+        } else {
+            chain.push(best_j);
+        }
+    }
+
+    // UPGMA is reducible and monotone, so sorting the recorded merges stably by distance yields
+    // the global-minimum merge sequence with every child merge preceding its parent.
+    merges.sort_by(|a, b| a.2.total_cmp(&b.2));
+    let mut clusters: Vec<Vec<usize>> = (0..m).map(|i| vec![i]).collect();
+    let mut count = m;
+    for (sa, sb, d) in merges {
+        if count <= 1 || (d > threshold && count <= max_speakers) {
+            break;
+        }
+        let b = std::mem::take(&mut clusters[sb]);
+        clusters[sa].extend(b);
+        count -= 1;
+    }
+    clusters.into_iter().filter(|c| !c.is_empty()).collect()
+}
+
+/// Fold clusters holding less than 5 % of the voiced frames into their nearest neighbour.
+/// Distances are averaged over positive-weight (voiced) members only so silent chunks assigned to
+/// a cluster for word labelling never skew which speaker absorbs a rare voice.
+fn fold_rare_clusters(members: &mut Vec<Vec<usize>>, vecs: &[Vec<f32>], weight: &[f32]) {
+    let voiced = |i: usize| weight.get(i).copied().unwrap_or(0.0) > 0.0;
+    let link_voiced = |a: &[usize], b: &[usize]| -> f32 {
+        let mut s = 0f32;
+        let mut pairs = 0usize;
+        for &i in a {
+            if !voiced(i) {
+                continue;
+            }
+            let vi = vecs.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            for &j in b {
+                if !voiced(j) {
+                    continue;
+                }
+                s += rms_distance(vi, vecs.get(j).map(Vec::as_slice).unwrap_or(&[]));
+                pairs += 1;
+            }
+        }
+        if pairs > 0 { s / pairs as f32 } else { f32::INFINITY }
+    };
+    let total: f32 = weight.iter().sum::<f32>().max(1.0);
+    loop {
+        if members.len() <= 1 {
+            break;
+        }
+        // Fold the smallest under-threshold cluster first so noise fragments merge before larger ones.
+        let small = members
+            .iter()
+            .enumerate()
+            .map(|(idx, c)| (idx, c.iter().map(|&i| weight.get(i).copied().unwrap_or(0.0)).sum::<f32>()))
+            .filter(|&(_, w)| w < 0.05 * total)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(idx, _)| idx);
+        let Some(si) = small else { break };
+        let s = members.remove(si);
+        let near = (0..members.len()).map(|a| (link_voiced(&s, &members[a]), a)).min_by(|x, y| x.0.total_cmp(&y.0)).map_or(0, |x| x.1);
+        members[near].extend(s);
+    }
 }
 
 /// Label the speakers of `t` from `audio` (mono 16 kHz, the transcript's time base). Replaces
@@ -334,7 +473,7 @@ fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks:
     let sample = sample_chunks(n, &weight);
     let m = sample.len();
     let vec_of = |s: usize| vecs.get(sample.get(s).copied().unwrap_or(0)).map(Vec::as_slice).unwrap_or(&[]);
-    // UPGMA average-linkage agglomerative clustering via Lance-Williams distance updates
+    // UPGMA average-linkage agglomerative clustering in O(m^2) via nearest-neighbour chain
     let Ok(mut dist) = crate::transcribe::mel::zeroed(m * m, "speaker distances") else {
         return one(t, Some(Degraded::OutOfMemory));
     };
@@ -345,43 +484,8 @@ fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks:
             dist[j * m + i] = d;
         }
     }
-    let mut clusters: Vec<Vec<usize>> = (0..m).map(|i| vec![i]).collect();
-    // Active cluster slot index in `dist` (each merged cluster reuses `slot[best.1]`).
-    let mut slot: Vec<usize> = (0..m).collect();
     let max_speakers = p.max_speakers.max(1);
-    loop {
-        if clusters.len() <= 1 {
-            break;
-        }
-        let mut best = (f32::INFINITY, 0, 0);
-        for i in 0..clusters.len() {
-            let si = slot[i] * m;
-            for j in i + 1..clusters.len() {
-                let d = dist[si + slot[j]];
-                if d < best.0 {
-                    best = (d, i, j);
-                }
-            }
-        }
-        if best.0 > p.threshold && clusters.len() <= max_speakers {
-            break;
-        }
-        let (ci, cj) = (best.1, best.2);
-        let (sa, sb) = (slot[ci], slot[cj]);
-        let (na, nb) = (clusters[ci].len() as f32, clusters[cj].len() as f32);
-        let denom = (na + nb).max(1.0);
-        for (k, &sk) in slot.iter().enumerate() {
-            if k == ci || k == cj {
-                continue;
-            }
-            let d = (na * dist[sa * m + sk] + nb * dist[sb * m + sk]) / denom;
-            dist[sa * m + sk] = d;
-            dist[sk * m + sa] = d;
-        }
-        let b = clusters.remove(cj);
-        slot.remove(cj);
-        clusters[ci].extend(b);
-    }
+    let clusters = cluster_upgma(&mut dist, m, p.threshold, max_speakers);
     // every chunk's cluster: a sampled chunk keeps its own, any other joins the cluster whose
     // sampled members it is closest to on average
     let mut label = vec![usize::MAX; n];
@@ -406,35 +510,9 @@ fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks:
             .unwrap_or(0);
         *slot_label = nearest;
     }
-    // fold clusters with < 5 % of the voiced frames into their nearest neighbour (over all chunks)
+    // fold clusters with < 5 % of the voiced frames into their nearest neighbour (over voiced chunks)
     let mut members: Vec<Vec<usize>> = (0..clusters.len()).map(|ci| (0..n).filter(|&i| label[i] == ci).collect()).collect();
-    let link_all = |a: &[usize], b: &[usize]| -> f32 {
-        let mut s = 0f32;
-        for &i in a {
-            for &j in b {
-                s += rms_distance(vecs.get(i).map(Vec::as_slice).unwrap_or(&[]), vecs.get(j).map(Vec::as_slice).unwrap_or(&[]));
-            }
-        }
-        s / (a.len() * b.len()).max(1) as f32
-    };
-    let total: f32 = weight.iter().sum::<f32>().max(1.0);
-    loop {
-        if members.len() <= 1 {
-            break;
-        }
-        // Fold the smallest under-threshold cluster first so noise fragments merge before larger ones.
-        let small = members
-            .iter()
-            .enumerate()
-            .map(|(idx, c)| (idx, c.iter().map(|&i| weight.get(i).copied().unwrap_or(0.0)).sum::<f32>()))
-            .filter(|&(_, w)| w < 0.05 * total)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(idx, _)| idx);
-        let Some(si) = small else { break };
-        let s = members.remove(si);
-        let near = (0..members.len()).map(|a| (link_all(&s, &members[a]), a)).min_by(|x, y| x.0.total_cmp(&y.0)).map_or(0, |x| x.1);
-        members[near].extend(s);
-    }
+    fold_rare_clusters(&mut members, &vecs, &weight);
     if members.len() <= 1 {
         return one(t, None);
     }
@@ -851,38 +929,151 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_pick_gives_way_to_the_heaviest_chunk_of_its_stretch() {
-        // four chunks per stretch; where the sequence lands does not depend on the weights
-        let n = 4 * MAX_CLUSTER_CHUNKS;
-        let picks = sample_chunks(n, &vec![1f32; n]);
-        assert_eq!(picks.len(), MAX_CLUSTER_CHUNKS);
-        // silence every pick; of the three chunks left in its stretch, one outweighs the other two
-        let mut weight = vec![0f32; n];
-        let mut heaviest = Vec::new();
-        for (k, &pick) in picks.iter().enumerate() {
-            let others: Vec<usize> = (4 * k..4 * k + 4).filter(|&i| i != pick).collect();
-            let h = others[k % 3];
-            for &i in &others {
-                weight[i] = if i == h { 9.0 } else { 2.0 };
-            }
-            heaviest.push(h);
-        }
-        assert_eq!(sample_chunks(n, &weight), heaviest);
-    }
-
-    #[test]
-    fn a_stretch_of_silence_contributes_nothing_to_the_sample() {
-        // four chunks per stretch, every third stretch silent throughout
+    fn silent_chunks_are_dropped_before_sampling() {
+        // four chunks per stretch, every third stretch silent throughout: all MAX_CLUSTER_CHUNKS
+        // sample slots go to the remaining voiced chunks, and no silent chunk is ever sampled
         let n = 4 * MAX_CLUSTER_CHUNKS;
         let mut weight = vec![1f32; n];
         for k in (0..MAX_CLUSTER_CHUNKS).step_by(3) {
             weight[4 * k..4 * k + 4].fill(0.0);
         }
         let s = sample_chunks(n, &weight);
-        assert_eq!(s.len(), MAX_CLUSTER_CHUNKS - MAX_CLUSTER_CHUNKS.div_ceil(3));
-        assert!(s.iter().all(|&i| (i / 4) % 3 != 0), "a chunk of a silent stretch was sampled");
+        assert_eq!(s.len(), MAX_CLUSTER_CHUNKS);
+        assert!(s.iter().all(|&i| weight[i] > 0.0 && (i / 4) % 3 != 0), "a silent chunk was sampled");
+        assert!(s.windows(2).all(|w| w[0] < w[1]), "sample must be strictly increasing");
+        // when at most MAX_CLUSTER_CHUNKS voiced chunks remain after dropping silence, keep all of
+        // them even if total chunks exceed MAX_CLUSTER_CHUNKS
+        let mut sparse = vec![0f32; MAX_CLUSTER_CHUNKS + 1];
+        sparse[MAX_CLUSTER_CHUNKS - 1] = 10.0;
+        sparse[MAX_CLUSTER_CHUNKS] = 10.0;
+        assert_eq!(sample_chunks(sparse.len(), &sparse), vec![MAX_CLUSTER_CHUNKS - 1, MAX_CLUSTER_CHUNKS]);
         // nothing voiced anywhere: nothing to cluster
         assert!(sample_chunks(n, &vec![0f32; n]).is_empty());
+    }
+
+    #[test]
+    fn sparse_speech_after_many_silent_chunks_keeps_both_voices() {
+        // 255 silent turns followed by two distinct voices at the end (257 total chunks > 256):
+        // dropping zero-weight chunks before sampling keeps both voices in the clustering pass
+        let p = Params { chunk_gap: seconds_tick(0.05), min_chunk: seconds_tick(0.15), ..Default::default() };
+        let silent_turns = MAX_CLUSTER_CHUNKS - 1;
+        let mut audio = vec![0f32; silent_turns * 4_800];
+        let mut words = Vec::new();
+        for k in 0..silent_turns {
+            let t0 = (k * 4_800) as f64 / 16_000.0;
+            words.push(Word::new(format!("s{k}"), seconds_tick(t0), seconds_tick(t0 + 0.2)));
+        }
+        for (idx, &(f0, formants)) in [VOICE_A, VOICE_B].iter().enumerate() {
+            let t0 = audio.len() as f64 / 16_000.0;
+            audio.extend(voice(f0, formants, 0.4, idx as u32 + 1));
+            words.push(Word::new(format!("v{idx}"), seconds_tick(t0), seconds_tick(t0 + 0.35)));
+            audio.extend(vec![0f32; 1_600]);
+        }
+        let mut t = Transcript { words, ..Default::default() };
+        assert_eq!(chunks(&t, &p).len(), MAX_CLUSTER_CHUNKS + 1);
+        assert_eq!(diarize(&audio, &mut t, &p), Labelling { speakers: 2, degraded: None });
+        let last = t.words.len();
+        assert_ne!(t.words[last - 2].speaker, t.words[last - 1].speaker);
+        t.check().unwrap();
+    }
+
+    #[test]
+    fn zero_voice_chunks_do_not_skew_rare_speaker_folding() {
+        // Cluster 0 has a voiced chunk at 10.0 plus a silent (zero-weight) chunk at 0.0; cluster 1
+        // is at 14.0; rare cluster 2 (< 5% voiced weight) is at 11.0. Averaging over all members
+        // would give distance (1 + 11) / 2 = 6 to cluster 0 versus 3 to cluster 1 and fold the rare
+        // utterance into the wrong speaker. Ignoring zero-weight members keeps distance 1 < 3.
+        let vecs = vec![vec![10.0], vec![0.0], vec![14.0], vec![11.0]];
+        let weight = vec![50.0, 0.0, 50.0, 1.0];
+        let mut members = vec![vec![0, 1], vec![2], vec![3]];
+        fold_rare_clusters(&mut members, &vecs, &weight);
+        assert_eq!(members.len(), 2);
+        assert_eq!(members[0], vec![0, 1, 3], "rare chunk folds into speaker 0 while keeping silent chunk 1");
+        assert_eq!(members[1], vec![2]);
+    }
+
+    #[test]
+    fn nn_chain_upgma_matches_naive_global_minimum_clustering() {
+        /// Naive O(m^3) global-minimum UPGMA reference for checking `cluster_upgma`.
+        fn naive_upgma(mut dist: Vec<f32>, m: usize, threshold: f32, max_speakers: usize) -> Vec<Vec<usize>> {
+            let mut clusters: Vec<Vec<usize>> = (0..m).map(|i| vec![i]).collect();
+            let mut slot: Vec<usize> = (0..m).collect();
+            loop {
+                if clusters.len() <= 1 {
+                    break;
+                }
+                let mut best = (f32::INFINITY, 0, 0);
+                for i in 0..clusters.len() {
+                    let si = slot[i] * m;
+                    for j in i + 1..clusters.len() {
+                        let d = dist[si + slot[j]];
+                        if d < best.0 {
+                            best = (d, i, j);
+                        }
+                    }
+                }
+                if best.0 > threshold && clusters.len() <= max_speakers {
+                    break;
+                }
+                let (ci, cj) = (best.1, best.2);
+                let (sa, sb) = (slot[ci], slot[cj]);
+                let (na, nb) = (clusters[ci].len() as f32, clusters[cj].len() as f32);
+                let denom = (na + nb).max(1.0);
+                for (k, &sk) in slot.iter().enumerate() {
+                    if k == ci || k == cj {
+                        continue;
+                    }
+                    let da = dist[sa * m + sk];
+                    let db = dist[sb * m + sk];
+                    let d = ((na * da + nb * db) / denom).max(da.min(db));
+                    dist[sa * m + sk] = d;
+                    dist[sk * m + sa] = d;
+                }
+                let b = clusters.remove(cj);
+                slot.remove(cj);
+                clusters[ci].extend(b);
+            }
+            clusters
+        }
+
+        let canonical = |mut cs: Vec<Vec<usize>>| {
+            for c in &mut cs {
+                c.sort_unstable();
+            }
+            cs.sort();
+            cs
+        };
+
+        assert_eq!(cluster_upgma(&mut [], 0, 0.4, 6), Vec::<Vec<usize>>::new());
+        assert_eq!(cluster_upgma(&mut [0.0], 1, 0.4, 6), vec![vec![0]]);
+
+        // Deterministic pseudo-random point sets (including exact duplicates / ties) across several
+        // sizes, thresholds and speaker caps.
+        let mut rng = 0x1234_5678u32;
+        let mut next_f32 = || {
+            rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (rng >> 8) as f32 / (1u32 << 24) as f32
+        };
+        for &(m, threshold, max_speakers, duplicate_prefix) in
+            &[(6usize, 0.35f32, 4usize, true), (16, 0.4, 3, false), (32, 0.45, 6, true), (64, 0.5, 5, false)]
+        {
+            let mut pts: Vec<[f32; 4]> = (0..m).map(|_| [next_f32(), next_f32(), next_f32(), next_f32()]).collect();
+            if duplicate_prefix && m >= 4 {
+                pts[1] = pts[0];
+                pts[2] = pts[0];
+            }
+            let mut dist = vec![0.0f32; m * m];
+            for i in 0..m {
+                for j in i + 1..m {
+                    let d = rms_distance(&pts[i], &pts[j]);
+                    dist[i * m + j] = d;
+                    dist[j * m + i] = d;
+                }
+            }
+            let want = canonical(naive_upgma(dist.clone(), m, threshold, max_speakers));
+            let got = canonical(cluster_upgma(&mut dist, m, threshold, max_speakers));
+            assert_eq!(got, want, "m={m} threshold={threshold} max_speakers={max_speakers}");
+        }
     }
 
     #[test]
