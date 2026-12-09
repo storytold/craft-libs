@@ -5,9 +5,10 @@
 use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CanvasView, EditEvent, PixelSize};
 use craft_ui::buttons::Button;
-use craft_ui::canvas::{AppPaint, Canvas, NavigatorZoomRow, PageFrame, Pasteboard, PasteboardColor, RasterDisplay};
+use craft_ui::canvas::{AppPaint, Canvas, NavigatorZoomRow, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay};
 use craft_ui::contract::{Bind, Rename, Show as _, ShowContainer as _};
 use craft_ui::primitives::Checker;
+use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Key, Mesh, Modifiers, Pos2, Shape, TextureId, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -269,11 +270,16 @@ fn fill_of(shape: &Shape) -> Option<Color32> {
 /// The view and the shapes of a frame of a canvas on a dark pasteboard that shows `pages` and then a picture over the
 /// whole canvas.
 fn pasteboard_shapes(pages: Vec<PageFrame>, shows_outside: bool) -> (CanvasView, Vec<Shape>) {
+    bordered_shapes(pages, shows_outside, PageBorder::DropShadow, 0.0)
+}
+
+/// [`pasteboard_shapes`] with each page bordered by `border`, in a view turned by `rotation` degrees.
+fn bordered_shapes(pages: Vec<PageFrame>, shows_outside: bool, border: PageBorder, rotation: f64) -> (CanvasView, Vec<Shape>) {
     let room = vec2(400.0, 300.0);
-    let view = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, room), Point::new(200.0, 150.0), 1.0);
+    let view = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, room), Point::new(200.0, 150.0), 1.0).rotation(rotation);
     let mut fixture = Fixture::new(move |ui| {
         Canvas::new("Document").view(view).pasteboard(PasteboardColor::DarkGray).show(ui, |ui, body| {
-            let pasteboard = Pasteboard::new("Pasteboard", &pages);
+            let pasteboard = Pasteboard::new("Pasteboard", &pages).border(border);
             let _ = if shows_outside { pasteboard.shows_outside() } else { pasteboard }.show_at(ui, body.rect);
             let paint = AppPaint::new(|painter, view: CanvasView| {
                 painter.painter.add(Shape::rect_filled(view.rect, 0.0, PICTURE));
@@ -317,4 +323,36 @@ fn with_shows_outside_a_picture_shows_between_artboards_and_a_checker_page_paint
         .collect();
     assert!(!grids.is_empty(), "the checker page paints a grid");
     assert!(grids.iter().all(|mesh| mesh.vertices.iter().all(|vertex| quad.contains(vertex.pos))), "the grid lies inside the page's quad only");
+}
+
+/// Pages that touch, as artboards made with no spacing, paint every shadow before any page and every line edge after
+/// all of them, so neither a page's shadow nor its fill covers the page above it along the shared edge, in a level
+/// view and in a turned one.
+#[trial]
+fn touching_pages_paint_no_shadow_or_page_over_their_neighbor() {
+    const TOP: Color32 = Color32::from_rgb(250, 240, 230);
+    const BOTTOM: Color32 = Color32::from_rgb(230, 240, 250);
+    let pages = || {
+        vec![
+            PageFrame::new(Rect::new(40.0, 20.0, 360.0, 150.0)).fill(DataColor::new(TOP)),
+            PageFrame::new(Rect::new(40.0, 150.0, 360.0, 280.0)).fill(DataColor::new(BOTTOM)),
+        ]
+    };
+    for (border, rotation) in [(PageBorder::DropShadow, 0.0), (PageBorder::DropShadow, 30.0), (PageBorder::Line, 0.0), (PageBorder::Line, 30.0)] {
+        let (_, shapes) = bordered_shapes(pages(), false, border, rotation);
+        let fills: Vec<usize> =
+            shapes.iter().enumerate().filter(|(_, shape)| matches!(fill_of(shape), Some(TOP | BOTTOM))).map(|(at, _)| at).collect();
+        let (Some(&first), Some(&last)) = (fills.first(), fills.last()) else { panic!("{border:?} at {rotation}°: the pages paint") };
+        assert_eq!(fills.len(), last - first + 1, "{border:?} at {rotation}°: nothing paints between the two pages' fills");
+        if border == PageBorder::DropShadow && rotation == 0.0 {
+            let shadows: Vec<usize> = shapes
+                .iter()
+                .enumerate()
+                .filter(|(_, shape)| matches!(shape, Shape::Rect(rect) if rect.blur_width > 0.0))
+                .map(|(at, _)| at)
+                .collect();
+            assert!(!shadows.is_empty(), "the pages cast shadows");
+            assert!(shadows.iter().all(|&at| at < first), "every shadow lies under both pages");
+        }
+    }
 }

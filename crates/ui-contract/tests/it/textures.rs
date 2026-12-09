@@ -198,6 +198,28 @@ fn thumb_frame(frames: &mut Frames, thumbnails: &Thumbnails<u32>, source: &Lease
     state
 }
 
+/// A measuring run can ask at a size the real run never shows, so it neither renders nor queues: the real run does,
+/// once.
+#[trial]
+fn a_measuring_run_renders_and_queues_nothing() {
+    for mode in [RenderMode::Ready, RenderMode::Later] {
+        let mut frames = Frames::new();
+        let ctx = frames.ctx.clone();
+        let (thumbnails, jobs) = leased_thumbnails(&ctx, 1, 16, usize::MAX);
+        let (source, _lease) = LeasedThumb::new(1, mode);
+        frames.frame(Vec::new(), |ui| {
+            let asked = || thumbnails.state(ui.ctx(), &source, &1, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+            let state = craft_ui::testing::measuring_run(ui.ctx(), asked);
+            assert!(matches!(state, TextureState::Loading { .. }), "a measuring run gets the stand-in");
+        });
+        jobs.run_all();
+        assert_eq!(source.runs.load(Ordering::Relaxed), 0, "nothing rendered for the measuring run");
+        thumb_frame(&mut frames, &thumbnails, &source, 1);
+        jobs.run_all();
+        assert_eq!(source.runs.load(Ordering::Relaxed), 1, "the real run renders the picture once");
+    }
+}
+
 /// A lease follows the rendered revision, including cached empty and failed answers. A new pending revision
 /// must keep both its own identity and the old picture's identity until the replacement lands.
 #[trial]
@@ -375,4 +397,61 @@ fn shutting_down_thumbnails_releases_result_leases_and_preserves_cached_leases()
             assert_eq!(weak.upgrade().is_some(), matches!(state, TextureState::Ready(_)), "only installed pictures keep a lease after shutdown");
         }
     }
+}
+
+/// A mark in `ctx`'s memory that goes when the context is freed.
+fn freed_watch(ctx: &Context) -> Weak<()> {
+    let mark = Arc::new(());
+    let watch = Arc::downgrade(&mark);
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("freed watch"), mark));
+    watch
+}
+
+/// A job that makes no picture.
+fn blank(_: &Cancel) -> LoadResult {
+    Ok(LoadedPicture::Blank)
+}
+
+/// The loader's queue lives in the context's memory and holds the context only while its jobs are queued or running,
+/// so a context whose jobs have ended is freed when the app drops it.
+#[trial]
+fn a_context_whose_loader_jobs_ended_is_freed_when_dropped() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (loader, jobs) = loader_with(&ctx, 1, 16);
+    let watch = freed_watch(&ctx);
+    let ask = || loader.request(&ctx, &1, Revision::new(1), Priority::VISIBLE, || blank);
+    frame(&mut frames, || {
+        ask();
+    });
+    jobs.run_all();
+    let state = Cell::new(TextureState::Missing);
+    frame(&mut frames, || state.set(ask()));
+    assert_eq!(state.into_inner(), TextureState::Empty, "the job's answer is stored");
+    drop((loader, jobs, ctx, frames));
+    assert!(watch.upgrade().is_none(), "the context is freed");
+}
+
+/// The first job to end takes the queue's hold on the context as it asks for a pass, and that pass holds the context
+/// again while a job still runs, so the job that ends after it asks for a pass too.
+#[trial]
+fn each_loader_job_that_ends_asks_for_a_pass() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (loader, jobs) = loader_with(&ctx, 2, 16);
+    let ask = |key: u32| loader.request(&ctx, &key, Revision::new(1), Priority::VISIBLE, || blank);
+    frames.idle(3, |_| {
+        ask(1);
+        ask(2);
+    });
+    assert!(!frames.repaint_requested(), "nothing asks for a pass while the jobs wait");
+    assert!(jobs.run_next(), "the first job runs");
+    assert!(frames.repaint_requested(), "the first job to end asks for a pass");
+    frames.idle(2, |_| {
+        ask(1);
+        ask(2);
+    });
+    assert!(!frames.repaint_requested(), "after the pass that takes its answer and egui's own follow-up, nothing asks for more");
+    assert!(jobs.run_next(), "the second job runs");
+    assert!(frames.repaint_requested(), "the job that ends after that pass asks for one too");
 }

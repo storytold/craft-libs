@@ -63,6 +63,26 @@ pub enum ZoomFloor {
     ShorterSide(f64),
     /// A fixed zoom in scheme units.
     Fixed(f64),
+    /// The document's shorter side is `pixels` device pixels, but the zoom never above `most` nor below `least`, in
+    /// scheme units: a tiny document can still zoom out below 100 %, a huge one stops at a readable zoom. Built with
+    /// [`ZoomFloor::shorter_side_within`].
+    #[non_exhaustive]
+    ShorterSideWithin {
+        /// The device pixels the shorter side shows at.
+        pixels: f64,
+        /// The least zoom whatever the size, in scheme units.
+        least: f64,
+        /// The greatest least zoom, in scheme units.
+        most: f64,
+    },
+}
+
+impl ZoomFloor {
+    /// [`ZoomFloor::ShorterSideWithin`]: the shorter side `pixels` device pixels, kept between `least` and `most` in
+    /// scheme units.
+    pub const fn shorter_side_within(pixels: f64, least: f64, most: f64) -> Self {
+        ZoomFloor::ShorterSideWithin { pixels, least, most }
+    }
 }
 
 /// A zoom range and its Zoom In and Out rungs in scheme units (1 = its 100 %); `hundred` is the device zoom of
@@ -81,8 +101,13 @@ pub struct ZoomScheme {
 }
 
 impl ZoomScheme {
-    /// Photoshop's: 33 rungs, up to 12800 %, the shorter side 2 px at the least.
-    pub const PHOTOSHOP: ZoomScheme = ZoomScheme { rungs: &PHOTOSHOP_RUNGS, max: 128.0, floor: ZoomFloor::ShorterSide(2.0), hundred: 1.0 };
+    /// Photoshop's: 33 rungs, up to 12800 %, the shorter side 2 px at the least, that least zoom between 0.1 % and 50 %.
+    pub const PHOTOSHOP: ZoomScheme = ZoomScheme {
+        rungs: &PHOTOSHOP_RUNGS,
+        max: 128.0,
+        floor: ZoomFloor::ShorterSideWithin { pixels: 2.0, least: 0.001, most: 0.5 },
+        hundred: 1.0,
+    };
 
     /// Illustrator's: 26 stops from 3.13 % to 64000 %.
     pub const ILLUSTRATOR: ZoomScheme = ZoomScheme {
@@ -112,10 +137,22 @@ impl ZoomScheme {
         match self.floor {
             ZoomFloor::ShorterSide(pixels) => match size.width.min(size.height) {
                 short if short.is_finite() && short > 0.0 => (pixels / short).min(self.max_device()),
-                _ => self.rungs.first().map_or(self.hundred, |rung| rung * self.hundred),
+                _ => self.lowest_rung(),
             },
             ZoomFloor::Fixed(zoom) => zoom * self.hundred,
+            ZoomFloor::ShorterSideWithin { pixels, least, most } => match size.width.min(size.height) {
+                short if short.is_finite() && short > 0.0 => {
+                    let (least, most) = (least * self.hundred, (most * self.hundred).min(self.max_device()));
+                    (pixels / short).min(most).max(least.min(most))
+                }
+                _ => self.lowest_rung(),
+            },
         }
+    }
+
+    /// The lowest rung as device zoom; 100 % for a scheme with none.
+    fn lowest_rung(&self) -> f64 {
+        self.rungs.first().map_or(self.hundred, |rung| rung * self.hundred)
     }
 
     /// The greatest device zoom.
@@ -146,6 +183,17 @@ impl ZoomScheme {
             rungs.rev().find(|s| *s < z * RUNG_TOLERANCE_DOWN).unwrap_or(z)
         };
         if next.is_finite() { next.min(hi).max(lo) } else { z }
+    }
+
+    /// The greatest rung not above `device` (a zoom within 0.1 % of a rung counts as on it), within the document's
+    /// range: where a document opens from its fit. A zoom below every rung, or one the floor raises, gives the least
+    /// zoom; a zoom that is not a finite number gives 100 %.
+    pub fn rung_at_or_below(&self, device: f64, size: Size) -> f64 {
+        if !device.is_finite() {
+            return self.clamp(self.hundred, size);
+        }
+        let rung = self.rungs.iter().map(|rung| rung * self.hundred).rev().find(|s| *s <= device * RUNG_TOLERANCE_UP);
+        self.clamp(rung.unwrap_or_else(|| self.min(size)), size)
     }
 
     /// A zoom field's range in percent: the document's range widened to include `device` itself. A field narrower than
