@@ -47,7 +47,7 @@ const FACE: PartKey = PartKey::new("face");
 pub struct SelectStyle {
     #[style(surface)]
     surface: SurfaceLook,
-    /// No padding of its own: the face carries the field's. A quiet select that is not a number cell is at least
+    /// No padding of its own: the face carries the field's. A quiet or caption select that is not a number cell is at least
     /// `size.length.short` wide where it takes its own width, and narrows to its least face only where a row shrinks it.
     #[style(metrics)]
     metrics: Metrics,
@@ -408,38 +408,25 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     fn style(cx: &StyleCx<'_>, key: SelectStyleKey<T>) -> SelectStyle {
         let off = cx.color(cx.tokens.color.text.disabled);
         let (ink, muted) = (cx.ink(Ink::OnPanel), cx.color(cx.tokens.color.text.faint));
-<<<<<<< HEAD
         let surface = match key.look {
-            SelectLook::Field => cx.dropdown(),
-            SelectLook::Quiet => borderless(cx, cx.tokens.color.surface.panel),
+            SelectLook::Field | SelectLook::Fitted => cx.dropdown(),
+            SelectLook::Quiet | SelectLook::Caption => borderless(cx, cx.tokens.color.surface.panel),
             SelectLook::Filled => borderless(cx, cx.tokens.color.surface.control),
+            SelectLook::Mark => label_box(cx),
         };
-        // A number cell's width takes the place of the quiet look's least width.
-        let metrics = if key.look == SelectLook::Quiet && !key.number_cell {
+        // A number cell's width takes the place of the quiet box's least width.
+        let quiet_box = matches!(key.look, SelectLook::Quiet | SelectLook::Caption);
+        let metrics = if quiet_box && !key.number_cell {
             Metrics::new().min_size(Vec2::new(cx.tokens.size.length.short, 0.0)).least_width(0.0)
         } else {
             Metrics::new()
-=======
-        let (surface, least_width) = match key.look {
-            SelectLook::Field | SelectLook::Fitted => (cx.dropdown(), 0.0),
-            SelectLook::Quiet | SelectLook::Caption => (borderless(cx, cx.tokens.color.surface.panel), cx.tokens.size.length.short),
-            SelectLook::Filled => (borderless(cx, cx.tokens.color.surface.control), 0.0),
-            SelectLook::Mark => (label_box(cx), 0.0),
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         };
         let role = key.look.role();
         SelectStyle {
             surface,
-<<<<<<< HEAD
             metrics,
-            text: TextLook::new(TypeRole::Body, Stateful::new(ink).off(States::new(ink, ink, ink, off))),
-            muted: TextLook::new(TypeRole::Body, Stateful::new(muted).off(States::new(muted, muted, muted, off))),
-=======
-            metrics: Metrics::new(),
             text: TextLook::new(role, Stateful::new(ink).off(States::new(ink, ink, ink, off))),
             muted: TextLook::new(role, Stateful::new(muted).off(States::new(muted, muted, muted, off))),
-            least_width,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             cell: cx.control().number,
         }
     }

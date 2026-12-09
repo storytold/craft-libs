@@ -128,7 +128,6 @@ fn segmented_pressed_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     )
 }
 
-<<<<<<< HEAD
 /// The sizes of the optional stories, each picking `Some` size; `None` picks none.
 fn optional_sizes() -> [Entry<Option<u8>>; 3] {
     [Entry::new(Some(1), "Small"), Entry::new(Some(2), "Medium"), Entry::new(Some(3), "Large")]
@@ -191,7 +190,8 @@ fn segmented_with_descriptions(ui: &mut Ui, data: &mut StoryData) -> StoryOutput
         Entry::new(1u8, "Smooth").description("Eased steps between the stops").disabled_reason("Needs three stops or more"),
     ];
     Segmented::new("Interpolation", data.bind("interpolation", 0u8), &entries).show(ui).into()
-=======
+}
+
 /// The row of an app whose icon toggles take the pressed fill and whose labelled toggles a solid accent tile
 /// (`TextToggleLook`, FilmCraft's): a picked text segment is a labelled toggle and takes the tile.
 #[story(Segmented<'static, u8>, covers = [], drive = Drive::Custom(pick_add), group = "Text", title = "Labelled toggle look")]
@@ -215,5 +215,4 @@ fn segmented_fill_width(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ui.set_max_width(260.0);
     let shown: StoryOutput = Segmented::new("Source and sequence", picked_at.bind(&mut *picked), &entries).sizing(Sizing::FillWidth).show(ui).into();
     shown.readout(format!("Selected: {}", if *picked == 0 { "Source" } else { "Sequence" }))
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }

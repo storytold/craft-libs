@@ -95,16 +95,13 @@ pub struct SelectFace<'a> {
     #[style_key]
     #[prop]
     kind: FaceKind,
-<<<<<<< HEAD
     /// A muted line of text under the name, elided to the room; it shows on a [`FaceKind::Card`] face only.
     #[prop(into)]
     detail: Option<Label>,
-=======
     /// The type role of the text and the placeholder: `TypeRole::Body` unless the host's look names another.
     #[style_key]
     #[prop]
     role: TypeRole,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl<'a> SelectFace<'a> {
@@ -120,11 +117,8 @@ impl<'a> SelectFace<'a> {
             name: true,
             fit: false,
             kind: FaceKind::Field,
-<<<<<<< HEAD
             detail: None,
-=======
             role: TypeRole::Body,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
         .label(text)
     }
@@ -266,12 +260,8 @@ impl Component for SelectFace<'_> {
             (Some(_), false) => cx.style.thumb,
             (Some(_), true) => cx.style.thumb + cx.style.caption_gap + caption.y,
         };
-<<<<<<< HEAD
-        let chevron = [Self::chevron(cx.env.get())];
-        let beside = self.lead(cx.style, caption.x) + reserve(&cx.style.field, &self.leading_glyphs(), self.trailing(&chevron));
-=======
-        let beside = self.lead(cx.style, caption.x) + reserve(self.trailing_field(cx.style), &self.leading_glyphs(), &[self.chevron(cx.env.get())]);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        let chevron = [self.chevron(cx.env.get())];
+        let beside = self.lead(cx.style, caption.x) + reserve(self.trailing_field(cx.style), &self.leading_glyphs(), self.trailing(&chevron));
         if self.fit && self.name {
             // A fitted box is at most a field length, padding included; a longer text elides, down to its readable
             // least.
@@ -283,11 +273,7 @@ impl Component for SelectFace<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-<<<<<<< HEAD
-        let chevron = [Self::chevron(cx.env.get())];
-=======
-        let chevron = self.chevron(cx.env.get());
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        let chevron = [self.chevron(cx.env.get())];
         let rtl = cx.flow.is_rtl();
         let mut flow = Flow::new(cx.content_rect, rtl);
         let caption = self.caption_run(&cx.style.caption).map(|run| ui.draw().layout(&run.color(cx.resolve(&cx.style.caption.color)), f32::INFINITY));
@@ -307,12 +293,8 @@ impl Component for SelectFace<'_> {
             flow = if self.name { rest.take_start(cx.style.field.metrics().gap).1 } else { rest };
         }
         let leading = self.leading_glyphs();
-<<<<<<< HEAD
         let trailing = self.trailing(&chevron);
-        let placed = place(flow.rect(), &cx.style.field, &leading, trailing, rtl);
-=======
-        let placed = place(flow.rect(), self.trailing_field(cx.style), &leading, std::slice::from_ref(&chevron), rtl);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        let placed = place(flow.rect(), self.trailing_field(cx.style), &leading, trailing, rtl);
         let look = if self.placeholder { &cx.style.placeholder } else { &cx.style.text };
         if let (Some(rect), Some(icon)) = (placed.leading.first(), leading.first()) {
             icon.paint(ui, *rect, cx.resolve(&cx.style.chevron.color), look.role);

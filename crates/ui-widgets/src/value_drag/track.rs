@@ -135,11 +135,6 @@ pub(crate) fn mark_text(cx: &StyleCx<'_>) -> TextLook {
     TextLook::new(TypeRole::Caption, Stateful::new(cx.color(cx.tokens.color.text.muted)))
 }
 
-<<<<<<< HEAD
-/// The groove of `along` when a gradient ramp is its face: between the two end thumbs' centres, as the plain groove.
-pub(crate) fn ramp_rect(look: &TrackLook, along: Along) -> Rect {
-    along.band(along.span(), look.ramp)
-=======
 /// The groove across the middle of `rect`.
 pub(crate) fn groove_rect(look: &TrackLook, rect: Rect, axis: Axis) -> Rect {
     let size = if axis == Axis::X { Vec2::new(rect.width(), look.thickness) } else { Vec2::new(look.thickness, rect.height()) };
@@ -154,20 +149,14 @@ pub(crate) fn ramp_rect(look: &TrackLook, along: Along) -> Rect {
         _ => Vec2::new(look.ramp, span.height()),
     };
     Rect::from_center_size(span.center(), size)
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
-/// Where a thumb's centre runs along a horizontal track across `rect`: [`inset_run`] over its width.
+/// Where a thumb's centre runs along a track across `rect`: from half a drawn `thumb` inside the start edge to half a
+/// thumb inside the end edge, so a thumb at either end is flush with that edge. Grooves and faces run between these
+/// two centres.
 pub(crate) fn travel(rect: Rect, thumb: f32) -> Rangef {
-    inset_run(rect.x_range(), thumb)
-}
-
-/// Where a thumb's centre runs along `main`, a track's extent: from half a drawn `thumb` inside one end to half a
-/// thumb inside the other, so a thumb at either end is flush with that end. Grooves and faces run between these two
-/// centres.
-fn inset_run(main: Rangef, thumb: f32) -> Rangef {
-    let inset = (thumb / 2.0).clamp(0.0, main.span().max(0.0) / 2.0);
-    Rangef::new(main.min + inset, main.max - inset)
+    let inset = (thumb / 2.0).clamp(0.0, rect.width().max(0.0) / 2.0);
+    Rangef::new(rect.left() + inset, rect.right() - inset)
 }
 
 /// A caller's look for the groove: a component shown as the face of the `GROOVE` part, such as a colour gradient. It
@@ -255,16 +244,6 @@ impl Marks {
             .collect();
     }
 
-<<<<<<< HEAD
-    /// The room the labels take below a track along `axis`: their height and the gaps around it; none without labels
-    /// or beside a vertical track, which lays out no marks.
-    pub fn room(&self, look: &TrackLook, axis: Axis) -> f32 {
-        if axis == Axis::Y || self.shaped.is_empty() {
-            return 0.0;
-        }
-        let tallest = self.shaped.iter().map(|(_, _, size)| size.y).fold(0.0, f32::max);
-        tallest + look.mark_length + self.space.label_gap
-=======
     /// The span a measured label takes along the track, kept inside `whole`. Down a vertical track that is its glyphs'
     /// extent, not its line's: the line's leading is room no glyph paints, so two labels whose lines overlap there both
     /// stand, as a printed scale's do.
@@ -325,26 +304,17 @@ impl Marks {
     pub fn below(&self, look: &TrackLook, axis: Axis) -> f32 {
         let extent = self.shaped.iter().map(|(_, _, size, _)| if axis == Axis::X { size.y } else { size.x }).fold(0.0, f32::max);
         if self.shaped.is_empty() { 0.0 } else { extent + look.mark_length + self.space.label_gap }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
-    /// The least length along `axis` that holds the labels in the range in one run with the label gap between each
-    /// two: the length at which [`paint_marks`] keeps them all apart; none without labels or along a vertical track.
-    pub fn least_length(&self, scale: &Scale, axis: Axis) -> f32 {
-        if axis == Axis::Y {
-            return 0.0;
-        }
+    /// The least width that holds the labels in the range on one line with the label gap between each two: the width
+    /// at which [`paint_marks`] keeps them all apart; none without labels.
+    pub fn least_width(&self, scale: &Scale) -> f32 {
         let widths: Vec<f32> =
             self.shaped.iter().filter(|(value, _, _, _)| (scale.min..=scale.max).contains(value)).map(|(_, _, size, _)| size.x).collect();
         let gaps = widths.len().saturating_sub(1) as f32 * self.space.label_gap;
         widths.iter().sum::<f32>() + gaps
     }
 
-<<<<<<< HEAD
-    /// The part of `rect` a track along `axis` and its thumbs use: all of it, less the room of the labels.
-    pub fn area(&self, rect: Rect, look: &TrackLook, axis: Axis) -> Rect {
-        Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.max.y - self.room(look, axis)))
-=======
     /// The part of `rect` the track and thumbs use: all of it, less the room of the labels.
     pub fn area(&self, rect: Rect, look: &TrackLook, axis: Axis, rtl: bool) -> Rect {
         let room = self.below(look, axis);
@@ -353,7 +323,6 @@ impl Marks {
             Axis::Y if rtl => Rect::from_min_max(rect.min, Pos2::new((rect.max.x - room).max(rect.min.x), rect.max.y)),
             _ => Rect::from_min_max(Pos2::new((rect.min.x + room).min(rect.max.x), rect.min.y), rect.max),
         }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// The marked value whose position along a track of `length` is within the snap distance of `position`.
@@ -370,57 +339,25 @@ impl Marks {
 }
 
 /// Where positions lie along a track: the area it runs in, the length of a drawn thumb along the track, which sets
-/// the room kept at each end ([`inset_run`]), and the axis it runs along. A horizontal track starts at the reading
+/// the room kept at each end ([`travel`]), and the axis it runs along. A horizontal track starts at the reading
 /// direction's start edge; a vertical one starts at the bottom whatever the direction.
 #[derive(Clone, Copy)]
 pub(crate) struct Along {
     pub area: Rect,
     pub flow: Flow,
     pub thumb: f32,
-<<<<<<< HEAD
-    /// The axis the track runs along.
-=======
     /// The drawn thumb's extent across the track: a vertical track's marks stand clear of it, beside the track.
     pub across: f32,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    /// The axis the track runs along.
     pub axis: Axis,
 }
 
 impl Along {
-<<<<<<< HEAD
-    fn vertical(&self) -> bool {
-        self.axis == Axis::Y
-    }
-
-    /// `rect`'s extent along the track.
-    fn main(&self, rect: Rect) -> Rangef {
-        if self.vertical() { rect.y_range() } else { rect.x_range() }
-    }
-
-    /// `rect`'s extent across the track.
-    fn cross(&self, rect: Rect) -> Rangef {
-        if self.vertical() { rect.x_range() } else { rect.y_range() }
-    }
-
     /// The coordinate of `point` along the track.
     pub fn coord(&self, point: Pos2) -> f32 {
-        if self.vertical() { point.y } else { point.x }
+        if self.axis == Axis::X { point.x } else { point.y }
     }
 
-    /// The point `main` along the track and `cross` across it.
-    pub fn pos(&self, main: f32, cross: f32) -> Pos2 {
-        if self.vertical() { Pos2::new(cross, main) } else { Pos2::new(main, cross) }
-    }
-
-    /// A size `main` long along the track and `cross` across it.
-    pub fn size(&self, main: f32, cross: f32) -> Vec2 {
-        if self.vertical() { Vec2::new(cross, main) } else { Vec2::new(main, cross) }
-    }
-
-    /// The span the thumbs' centres travel, in ascending coordinates.
-    pub fn travel(&self) -> Rangef {
-        inset_run(self.main(self.area), self.thumb)
-=======
     /// The coordinate of `position` (0 to 1) along the track on its axis: one geometry along either axis.
     pub fn at(&self, position: f64) -> f32 {
         let travel = self.travel();
@@ -437,7 +374,6 @@ impl Along {
                 Rangef::new(self.area.top() + inset, self.area.bottom() - inset)
             }
         }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// The length of the travel.
@@ -445,75 +381,40 @@ impl Along {
         self.travel().span()
     }
 
-    /// The room between the area's start edge and the travel's start; the same at the end.
-    fn inset(&self) -> f32 {
-        self.travel().min - self.main(self.area).min
-    }
-
     /// The part of the area between the two end thumbs' centres, which the groove spans.
     pub fn span(&self) -> Rect {
-<<<<<<< HEAD
-        let (travel, cross) = (self.travel(), self.cross(self.area));
-        if self.vertical() { Rect::from_x_y_ranges(cross, travel) } else { Rect::from_x_y_ranges(travel, cross) }
-    }
-
-    /// The coordinate along the track of `position` (0 to 1): mirrored under right-to-left on a horizontal track,
-    /// rising from the bottom on a vertical one.
-    pub fn at(&self, position: f64) -> f32 {
-        let travel = self.travel();
-        let along = position as f32 * travel.span();
-        if self.vertical() || self.flow.is_rtl() { travel.max - along } else { travel.min + along }
-=======
         match self.axis {
             Axis::X => Rect::from_x_y_ranges(self.travel(), self.area.y_range()),
             _ => Rect::from_x_y_ranges(self.area.x_range(), self.travel()),
         }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// The point of `position` on the track's centre line.
     pub fn centre(&self, position: f64) -> Pos2 {
-        self.pos(self.at(position), self.cross(self.area).center())
+        let at = self.at(position);
+        if self.axis == Axis::X { Pos2::new(at, self.area.center().y) } else { Pos2::new(self.area.center().x, at) }
     }
 
-    /// The distance from the area's start edge to the point of `position`, measured along the track.
+    /// The distance from the area's start edge to the point of `position`, measured along the track: from the
+    /// reading direction's start edge on a horizontal track, from the bottom on a vertical one. A [`Fill`] runs over
+    /// these distances.
     pub fn reach(&self, position: f64) -> f32 {
-        self.inset() + position as f32 * self.length()
-    }
-
-    /// The track a drag maps positions 0 to 1 onto, start first: left to right ([`Travel`] mirrors it under
-    /// right-to-left), or bottom to top on a vertical track, which `ValueDrag` maps through its signed span.
-    pub fn drag_track(&self) -> Range<f32> {
-        let travel = self.travel();
-        if self.vertical() { travel.max..travel.min } else { travel.min..travel.max }
+        let at = self.at(position);
+        match self.axis {
+            Axis::X if self.flow.is_rtl() => self.area.right() - at,
+            Axis::X => at - self.area.left(),
+            _ => self.area.bottom() - at,
+        }
     }
 
     /// Where a press grabs the thumb at `position`: as long as the drawn thumb and as deep as the area, cut to the
     /// area so it never reaches past the control's edge.
     pub fn thumb_rect(&self, position: f64) -> Rect {
-<<<<<<< HEAD
-        Rect::from_center_size(self.centre(position), self.size(self.thumb, self.cross(self.area).span())).intersect(self.area)
-    }
-
-    /// The band `thickness` deep across the middle of `rect`, its full length along the track.
-    pub fn band(&self, rect: Rect, thickness: f32) -> Rect {
-        Rect::from_center_size(rect.center(), self.size(self.main(rect).span(), thickness))
-    }
-
-    /// The part of `rect` from `start` to `start + length` along the track, measured from its start edge.
-    pub fn stretch(&self, rect: Rect, start: f32, length: f32) -> Rect {
-        if self.vertical() {
-            Rect::from_x_y_ranges(rect.x_range(), Rangef::new(rect.bottom() - start - length, rect.bottom() - start))
-        } else {
-            Flow::new(rect, self.flow.is_rtl()).span(start, length)
-        }
-=======
         let (center, size) = match self.axis {
             Axis::X => (Pos2::new(self.at(position), self.area.center().y), Vec2::new(self.thumb, self.area.height())),
             _ => (Pos2::new(self.area.center().x, self.at(position)), Vec2::new(self.area.width(), self.thumb)),
         };
         Rect::from_center_size(center, size).intersect(self.area)
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// Which thumb a press moves: one within half a drawn thumb of the press, or the one a press off the thumbs
@@ -530,15 +431,10 @@ pub(crate) struct MarkInk {
     pub role: TypeRole,
 }
 
-/// Paints the ticks, the marks and the labels below the groove of a horizontal `along`, the labels kept inside
-/// `whole`. A vertical track has none.
+/// Paints the ticks, the marks and the labels under the groove of `along`, the labels kept inside `whole`; beside the
+/// groove of a vertical track.
 pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scale: &Scale, along: Along, whole: Rect, ink: &MarkInk) {
     if along.axis == Axis::Y {
-<<<<<<< HEAD
-        return;
-    }
-    let top = along.band(along.area, look.thickness).bottom() + look.mark_length;
-=======
         // The ticks and labels stand beside the track, clear of the thumb that rides across it (a fader's cap), so the
         // thumb never covers a label.
         let half = look.thickness.max(along.across) / 2.0;
@@ -568,7 +464,6 @@ pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scal
         return;
     }
     let top = groove_rect(look, along.area, Axis::X).bottom() + look.mark_length;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     let ticks = (marks.ticks > 0).then(|| (0..=marks.ticks).map(|at| at as f64 / marks.ticks as f64));
     let positions = ticks
         .into_iter()
@@ -590,13 +485,8 @@ fn label_starts<'m>(marks: &'m Marks, scale: &Scale, along: Along, whole: Rect) 
     let mut labels: Vec<(f32, &str, Vec2)> = marks
         .shaped
         .iter()
-<<<<<<< HEAD
-        .filter(|(value, _, _)| (scale.min..=scale.max).contains(value))
-        .map(|(value, text, size)| (along.at(scale.position(*value)), text.as_str(), *size))
-=======
         .filter(|(value, _, _, _)| (scale.min..=scale.max).contains(value))
         .map(|(value, text, size, _)| (along.at(scale.position(*value)), text.as_str(), *size))
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         .collect();
     let room = whole.x_range();
     // In the order of the marks along the track, so a label never passes the label of a neighbouring mark.
@@ -622,23 +512,18 @@ fn label_starts<'m>(marks: &'m Marks, scale: &Scale, along: Along, whole: Rect) 
 /// `color`. An end outside the scale's range is not drawn.
 pub(crate) fn paint_trim(draw: &Draw<'_>, (start, end): (f64, f64), scale: &Scale, along: Along, height: f32, color: StyleColor) {
     for value in [start, end].into_iter().filter(|value| (scale.min..=scale.max).contains(value)) {
-<<<<<<< HEAD
         cross_line(draw, along, along.at(scale.position(value)), height, color);
-=======
-        let at = along.at(scale.position(value));
-        let points = match along.axis {
-            Axis::X => vec![Pos2::new(at, middle - height / 2.0), Pos2::new(at, middle + height / 2.0)],
-            _ => vec![Pos2::new(along.area.center().x - height / 2.0, at), Pos2::new(along.area.center().x + height / 2.0, at)],
-        };
-        draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, color);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 }
 
 /// A thin line `length` long across the middle of the track, at the coordinate `at` along it.
 pub(crate) fn cross_line(draw: &Draw<'_>, along: Along, at: f32, length: f32, color: StyleColor) {
-    let middle = along.cross(along.area).center();
-    draw.stroke(&PaintShape::Path(vec![along.pos(at, middle - length / 2.0), along.pos(at, middle + length / 2.0)]), StrokeWidth::Thin, color);
+    let middle = along.area.center();
+    let points = match along.axis {
+        Axis::X => vec![Pos2::new(at, middle.y - length / 2.0), Pos2::new(at, middle.y + length / 2.0)],
+        _ => vec![Pos2::new(middle.x - length / 2.0, at), Pos2::new(middle.x + length / 2.0, at)],
+    };
+    draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, color);
 }
 
 /// The part of the groove painted in `color`, from `from` to `to` along the track, measured from the area's start edge.
@@ -652,24 +537,16 @@ pub(crate) struct Fill {
 /// Paints the groove of `along` in `groove`, and `fill` over it. The groove runs from the centre of a thumb at the
 /// start to that of a thumb at the end, so a thumb at either end sits over the groove's end.
 pub(crate) fn paint(draw: &Draw<'_>, look: &TrackLook, along: Along, groove: StyleColor, fill: Option<Fill>) {
-<<<<<<< HEAD
-    let track = along.band(along.span(), look.thickness);
-    let inset = along.inset();
-=======
     let span = along.span();
     let track = groove_rect(look, span, along.axis);
     let inset = match along.axis {
         Axis::X => track.left() - along.area.left(),
         _ => along.area.bottom() - track.bottom(),
     };
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     let round = CornerRadius::same((look.thickness / 2.0).round() as u8);
     draw.fill(&PaintShape::Rect(track, round), groove);
     if let Some(fill) = fill {
         let (from, to) = ((fill.from - inset).max(0.0), (fill.to - inset).max(0.0));
-<<<<<<< HEAD
-        let filled = along.stretch(track, from, (to - from).max(0.0));
-=======
         let filled = match along.axis {
             Axis::X => Flow::new(track, along.flow.is_rtl()).span(from, (to - from).max(0.0)),
             _ => Rect::from_min_max(
@@ -677,7 +554,6 @@ pub(crate) fn paint(draw: &Draw<'_>, look: &TrackLook, along: Along, groove: Sty
                 Pos2::new(track.right(), (track.bottom() - from).min(track.bottom())),
             ),
         };
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         draw.fill(&PaintShape::Rect(filled, round), fill.color);
     }
 }
@@ -1096,32 +972,26 @@ impl Travel {
     /// grab moves the thumb by the pointer's travel, Shift ten times as far; a jump puts it at the pointer. Alt
     /// scales a drag finer when `fine`; a click passes false, so it lands where it points.
     pub fn value(&self, press: Press, from: f64, state: &PressState, fine: bool) -> Option<f64> {
-        self.value_along(press, from, state, fine, craft_behavior::DragModifiers::default(), Axis::X)
+        self.value_with_modifiers(press, from, state, fine, craft_behavior::DragModifiers::default())
     }
 
-    /// The same travel with caller-selected pointer bindings along `axis`; clicks still land without fine scaling. A
-    /// vertical track is given bottom first ([`Along::drag_track`]), and a vertical relative drag counts upward
-    /// travel, so its rate is per point from the bottom up.
-    pub fn value_along(
+    /// The same travel with caller-selected pointer bindings; clicks still land without fine scaling. The track is
+    /// given in ascending coordinates; a vertical one runs from the bottom, so its value rises as the pointer moves up.
+    pub fn value_with_modifiers(
         &self,
         press: Press,
         from: f64,
         state: &PressState,
         fine: bool,
         modifiers: craft_behavior::DragModifiers,
-        axis: Axis,
     ) -> Option<f64> {
         let drag = if press.grabs() {
-            let length = f64::from(if axis == Axis::Y { self.track.start - self.track.end } else { self.track.end - self.track.start });
+            let length = f64::from(self.track.end - self.track.start);
             let rate = if length > 0.0 { (self.units.end() - self.units.start()) / length } else { 0.0 };
-            ValueDrag::relative(rate, f64::NEG_INFINITY..=f64::INFINITY).coarse(LARGE_STEPS).axis(axis)
+            ValueDrag::relative(rate, f64::NEG_INFINITY..=f64::INFINITY).coarse(LARGE_STEPS)
         } else {
-<<<<<<< HEAD
-            ValueDrag::absolute(self.track.clone(), self.units.clone()).axis(axis)
-=======
             let track = if self.axis == Axis::Y { self.track.end..self.track.start } else { self.track.clone() };
             ValueDrag::absolute(track, self.units.clone())
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         };
         let drag = drag.axis(self.axis);
         let drag = if fine { drag } else { drag.fine(1.0) };

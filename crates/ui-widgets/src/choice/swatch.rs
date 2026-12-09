@@ -5,13 +5,8 @@
 use super::radio::RadioKind;
 use super::words::ChoiceWords;
 use crate::contract::{
-<<<<<<< HEAD
-    Access, Activation, Common, Component, Cx, DisabledLook, DragPreview, GroupHandle, MeasureCx, Meta as _, Outcome, PaintUi, Pointer as _,
-    Props as _, Role, Styled as _, WordSetCx as _,
-=======
     Access, Activation, Bind, BindMut, Common, Component, Cx, DisabledLook, DragPreview, Edit as _, GroupHandle, MeasureCx, Meta as _, Outcome,
-    PaintUi, Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    PaintUi, Pointer as _, Props as _, Role, Styled as _, WordSetCx as _,
 };
 use crate::primitives::textures::UNTINTED;
 use crate::primitives::{
@@ -19,16 +14,11 @@ use crate::primitives::{
 };
 use crate::runtime::focus::FocusShape;
 use crate::runtime::requests::ColorRequest;
-<<<<<<< HEAD
 use crate::style::{
     ComponentStyle, Corners, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceKind, TypeRole, UiTokens,
     resolve_style,
 };
-use craft_behavior::{IconId, Metrics, Mixed, PointerButton, PressPhase, Sense, Value};
-=======
-use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, UiTokens, resolve_style};
 use craft_behavior::{EditEvents, IconId, Metrics, Mixed, PointerButton, PressPhase, Sense, Value};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 use craft_theme::{Hsb, Rgba, Srgba, Stateful, States, over};
 use egui::{Color32, ColorImage, CornerRadius, Mesh, Pos2, Rect, Response, Shape, Vec2, pos2};
 use std::any::Any;
@@ -138,7 +128,6 @@ pub struct SwatchStyle {
     mixed_rgba: Rgba,
     /// The size of a [`SwatchShape::Bar`] well: `size.stroke.heavy` wide, `size.icon.md` high.
     bar: Vec2,
-<<<<<<< HEAD
     /// The colour of the channel bar along the well's bottom ([`Swatch::bar`]): the channel's `tokens.color.data`
     /// colour; `None` without a bar.
     channel_bar_color: Option<DataColor>,
@@ -146,10 +135,8 @@ pub struct SwatchStyle {
     channel_bar_height: f32,
     /// How far the channel bar keeps from the well's sides and bottom, and the caption from its top: `space.pad.chip`.
     channel_bar_inset: f32,
-=======
     /// The side of a dot's round well (`size.icon.sm`), centred in its cell; zero for every other swatch.
     dot: f32,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl SwatchStyle {
@@ -352,21 +339,14 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// "Empty"; the hue wheel and a picture have no value, their label names them.
 /// `member` makes the swatch a member of the enclosing `RadioGroup`: a radio button, checked when the group holds its
 /// value, whose keys and focus are the group's. `cell` makes it a cell of a table of touching swatches, a list box
-<<<<<<< HEAD
-/// option. The selected ring is `selected` or a checked radio. `marks` draws the cell marks (`CellMarks`): a thin edge
-/// in the text colour just inside the outline for a cell that stands out from its row, such as the harmony colour among
-/// its variations, and the locked, web-safe, transparent, source and inverted marks; an inverted well's description
-/// says so. `stroke` shows the colour as a ring and `face` replaces the fill with a host painter; both are drawn on a
-/// square or round well. `shape` makes the well round, or a hexagon, a cell of a honeycomb. `caption` writes a short
-/// text at the top of the well and `bar` draws a channel's colour along its bottom: an export's channel wells.
-=======
 /// option. `toggled` makes it a toggle chip, a toggle button: the filled well with the accent ring when on, the
 /// colour as a ring when off. The accent ring is `selected`, a checked radio or an on chip. `marks` draws the cell
 /// marks (`CellMarks`): a thin edge in the text colour just inside the outline for a cell that stands out from its row,
-/// such as the harmony colour among its variations, and the locked, web-safe, transparent and source marks. `stroke` shows the colour as a ring and
-/// `face` replaces the fill with a host painter; both are drawn on a square or round well. `shape` makes the well
-/// round, or a hexagon, a cell of a honeycomb.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+/// such as the harmony colour among its variations, and the locked, web-safe, transparent, source and inverted marks;
+/// an inverted well's description says so. `stroke` shows the colour as a ring and `face` replaces the fill with a
+/// host painter; both are drawn on a square or round well. `shape` makes the well round, or a hexagon, a cell of a
+/// honeycomb. `caption` writes a short text at the top of the well and `bar` draws a channel's colour along its
+/// bottom: an export's channel wells.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(
     content_painter,
@@ -414,7 +394,6 @@ pub struct Swatch<T: Value + 'static = ()> {
     picker: Option<String>,
     /// The glyph an icon cell paints over its empty well, in place of a colour.
     icon: Option<IconId>,
-<<<<<<< HEAD
     /// A short caption near the top of the well in the contrasting ink (a channel's letter); it is not in the
     /// accessible name, which the label gives.
     #[prop(into)]
@@ -424,11 +403,9 @@ pub struct Swatch<T: Value + 'static = ()> {
     #[style_key]
     #[prop]
     bar: Option<crate::style::DataChannel>,
-=======
     /// A toggle chip's shown state, a given `bool` as a `ToggleButton`'s is: on is the filled well with the checked
     /// look, off the stroke ring.
     toggle: Option<Bind<'static, bool>>,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     /// The payload a drag from the well carries, set by [`drag`](Swatch::drag).
     drag: Option<Arc<dyn Any + Send + Sync>>,
     checked: bool,
@@ -457,12 +434,9 @@ impl Swatch<()> {
             mixed_mark: MixedMark::default(),
             picker: None,
             icon: None,
-<<<<<<< HEAD
             caption: None,
             bar: None,
-=======
             toggle: None,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             drag: None,
             checked: false,
             activation: None,
@@ -508,12 +482,9 @@ impl<T: Value + 'static> Swatch<T> {
             mixed_mark: self.mixed_mark,
             picker: self.picker,
             icon: self.icon,
-<<<<<<< HEAD
             caption: self.caption,
             bar: self.bar,
-=======
             toggle: self.toggle,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             drag: self.drag,
             checked: false,
             activation: None,
@@ -666,13 +637,10 @@ impl<T: Value + 'static> Component for Swatch<T> {
             checker: [colors.overlay.checker_light, colors.overlay.checker_dark],
             mixed_rgba: colors.surface.sunken,
             bar: Vec2::new(cx.tokens.stroke.heavy, cx.tokens.size.icon.md),
-<<<<<<< HEAD
             channel_bar_color: key.bar.map(|channel| DataColor::new(crate::style::rgba_color(channel.token(&colors.data)))),
             channel_bar_height: cx.tokens.stroke.heavy,
             channel_bar_inset: cx.tokens.space.pad.chip,
-=======
             dot: if key.dot { cx.tokens.size.icon.sm } else { 0.0 },
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
     }
 
@@ -680,21 +648,12 @@ impl<T: Value + 'static> Component for Swatch<T> {
         if self.shape == SwatchShape::Bar {
             return cx.style.bar;
         }
-<<<<<<< HEAD
-        // A well that fills its width (`Sizing::FillWidth`) measures its square too: the size step widens it where the
-        // body around gives it the width, and a body sizing from its content (a popover's) keeps it at the square.
-        Vec2::splat(cx.style.side)
-=======
         let side = cx.style.side;
-        // Only a lone square well widens; a round or hexagon well and a dot's cell keep their shape.
-        let least = if self.shape == SwatchShape::Square && !self.dot { cx.style.width } else { side };
-        let width = if cx.resolved.sizing() == Some(Sizing::FillWidth) {
-            cx.room.filter(|room| room.is_finite()).map_or(least, |room| room.max(least))
-        } else {
-            least
-        };
+        // Only a lone square well widens; a round or hexagon well and a dot's cell keep their shape. A well that fills
+        // its width (`Sizing::FillWidth`) measures this size too: the size step widens it where the body around gives
+        // it the width, and a body sizing from its content (a popover's) keeps it at this size.
+        let width = if self.shape == SwatchShape::Square && !self.dot { cx.style.width } else { side };
         Vec2::new(width, side)
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     fn sense(&self) -> Sense {

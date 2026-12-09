@@ -2,11 +2,7 @@
 
 use super::dress::{RowDress, SelectPicture};
 use crate::contract::{Entry, Props as _, TooltipSpec};
-<<<<<<< HEAD
-use crate::list::{HueTarget, ListRow, ThumbAspect, ThumbSize};
-=======
-use crate::list::{ChosenOption, ListRow, ThumbAspect, ThumbSize};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use crate::list::{ChosenOption, HueTarget, ListRow, ThumbAspect, ThumbSize};
 use crate::runtime::env::Label;
 use craft_behavior::{DisplayOrder, ItemSource};
 use std::borrow::Cow;
@@ -51,15 +47,9 @@ impl<'e, 'l, T> EntryRows<'e, 'l, T> {
         EntryRows { entries, labels, marked: chosen != ChosenOption::Accent, heading }
     }
 
-<<<<<<< HEAD
     /// The row of the entry at `at`: its label, in the entry's hue when it has one, and icon as an option, checked
-    /// when it is the `chosen` entry, a caption for a heading, a separator row for a separator, the host's picture as
-    /// the thumbnail at its aspect and its dress over the rest.
-=======
-    /// The row of the entry at `at`: its label and icon as an option, checked when it is the `chosen` entry, the
-    /// app's [`PickListHeading`] row for a heading, a separator row for a separator, the host's picture as the thumbnail at its aspect and its dress
-    /// over the rest.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    /// when it is the `chosen` entry, the app's [`PickListHeading`] row for a heading, a separator row for a separator,
+    /// the host's picture as the thumbnail at its aspect and its dress over the rest.
     pub(super) fn row<'r>(
         &self,
         at: usize,
@@ -82,14 +72,10 @@ impl<'e, 'l, T> EntryRows<'e, 'l, T> {
             Some(key) => row.automation_key(key),
             None => row,
         };
-<<<<<<< HEAD
-        let row = ListRow::new(self.labels[at].clone()).option().check(chosen == Some(at)).enabled(entry.is_enabled());
         let row = match entry.hue_of() {
             Some(hue) => row.hue(hue, HueTarget::Label),
             None => row,
         };
-=======
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let row = match entry.icon_spec() {
             Some(icon) => row.icon(icon.clone()),
             None => row,

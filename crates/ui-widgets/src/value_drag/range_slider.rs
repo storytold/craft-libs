@@ -196,9 +196,6 @@ impl<'a> RangeSlider<'a> {
 
     /// The track in `rect` for thumbs of `style`, less the room of the mark labels.
     fn along(&self, rect: Rect, style: &RangeSliderStyle, flow: Flow) -> Along {
-<<<<<<< HEAD
-        Along { area: self.marks.area(rect, &style.track, craft_behavior::Axis::X), flow, thumb: style.thumb_width, axis: craft_behavior::Axis::X }
-=======
         Along {
             area: self.marks.area(rect, &style.track, craft_behavior::Axis::X, flow.is_rtl()),
             flow,
@@ -206,7 +203,6 @@ impl<'a> RangeSlider<'a> {
             across: style.thumb_height,
             axis: craft_behavior::Axis::X,
         }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// The ends the next interaction starts from: the binding's, each mixed or not; both mixed without one.
@@ -293,13 +289,8 @@ impl Component for RangeSlider<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         let height = if self.form == RangeSliderForm::Axis { cx.style.track.thickness } else { cx.icon() };
-<<<<<<< HEAD
-        let labels = self.marks.least_length(&self.track_scale(), craft_behavior::Axis::X);
-        Vec2::new(cx.style.length.max(labels), height + self.marks.room(&cx.style.track, craft_behavior::Axis::X))
-=======
         let labels = self.marks.least_width(&self.track_scale());
         Vec2::new(cx.style.length.max(labels), height + self.marks.below(&cx.style.track, craft_behavior::Axis::X))
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// The vertical wheel only while focused or armed (`Sense::WHEEL_Y_FOCUSED`), which no scope frees, since a wheel
@@ -611,11 +602,7 @@ impl Component for RangeSlider<'_> {
         };
         let draw = ui.draw();
         let thumbs = [(LOWER, lower, &pair.0), (UPPER, upper, &pair.1)]
-<<<<<<< HEAD
             .map(|(key, value, end)| (key, along.centre(scale.position(value)), end.same().is_some()));
-=======
-            .map(|(key, value, end)| (key, Pos2::new(along.at(scale.position(value)), along.area.center().y), end.same().is_some()));
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         if !faced {
             let reach = |centre: Pos2| (centre.x - flow.start_x()).abs();
             let both = thumbs[0].2 && thumbs[1].2;

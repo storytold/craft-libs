@@ -3,26 +3,17 @@
 //! face that is flat and muted, with a hover fill, and takes the selection fill and edge while it is picked. The row is one Tab stop over its segments: arrows, Home and End move focus between them, Space,
 //! Enter or a click picks the focused one. In a column narrower than the strip, the segments that do not fit move to
 //! the next line (`SegmentedLayout::Wrap`, the default); in a row or bar, and with `SegmentedLayout::Row`, the strip
-<<<<<<< HEAD
-//! keeps one line. Wrapped segments stay one Tab stop, in reading order. With `SegmentedLayout::Fold` a strip that does
-//! not fit its room folds into one icon button that opens the entries as a menu.
-=======
 //! keeps one line. Wrapped segments stay one Tab stop, in reading order. A strip sized `Sizing::FillWidth` keeps one
-//! line across the width it is given, its segments sharing it in equal parts.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+//! line across the width it is given, its segments sharing it in equal parts. With `SegmentedLayout::Fold` a strip
+//! that does not fit its room folds into one icon button that opens the entries as a menu.
 
 use super::words::ChoiceWords;
 use crate::buttons::ActiveLook;
 use crate::buttons::face::{self, FaceLook, FaceSpec};
 use crate::buttons::icon_button::{MarkerStyle, paint_marker_on};
 use crate::contract::{
-<<<<<<< HEAD
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, MeasureCx, Name, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Props as _, Role, SetPosition, TooltipSpec, WordSetCx as _,
-=======
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, MeasureCx, Name, PaintUi, PartsCx, Props as _, Role, SetPosition,
-    Sizing,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    Props as _, Role, SetPosition, Sizing, TooltipSpec, WordSetCx as _,
 };
 use crate::menu::Menu;
 use crate::primitives::IconSpec;
@@ -272,18 +263,14 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
         }
     }
 
-<<<<<<< HEAD
     /// The lines the segments take in the column's room: one line when the strip fits it, and always in a row. A
-    /// `Fold` strip whose line is wider than the room, and its least, is one square button the control height.
-=======
-    /// The lines the segments take in the column's room: one line when the strip fits it, and always in a row.
-    /// A strip that fills its width takes the room it is offered on one line; at its least, or offered no room, each
-    /// segment keeps a square of the control height.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    /// `Fold` strip whose line is wider than the room, and its least, is one square button the control height. A strip
+    /// that fills its width takes the room it is offered on one line; at its least, or offered no room, each segment
+    /// keeps a square of the control height.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         if Self::fills(cx.resolved.sizing()) {
-            let count = self.entries.len().max(1) as f32;
-            let least = count * cx.style.height + (count - 1.0) * cx.style.gap;
+            let count = self.segments().count().max(1) as f32;
+            let least = count * cx.style.height + (count - 1.0) * self.segment_gap(&cx.style);
             let room = cx.room.filter(|room| room.is_finite() && cx.proposal != Proposal::Min);
             return Vec2::new(room.map_or(least, |room| room.max(least)), cx.style.height);
         }
@@ -319,17 +306,13 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             return;
         }
         let one_line = self.layout == SegmentedLayout::Row || rect.height() < 2.0 * cx.style.height + gap - 0.5;
-<<<<<<< HEAD
-        let placement = if one_line { place(&wants, f32::INFINITY, between) } else { self.arrange(cx, rect.width()) };
-=======
         let placement = if Self::fills(cx.resolved.sizing()) {
-            share(&self.widths(cx), rect.width(), gap)
+            share(&wants, rect.width(), between)
         } else if one_line {
-            place(&self.widths(cx), f32::INFINITY, gap)
+            place(&wants, f32::INFINITY, between)
         } else {
             self.arrange(cx, rect.width())
         };
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let current = self.position_of(cx.value());
         for (slot, (at, entry)) in self.segments().enumerate() {
             let cell = placement.rect(slot, rect, gap, rtl);
@@ -369,7 +352,6 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
         }
     }
 
-<<<<<<< HEAD
     /// The folded strip's menu: one radio row per entry, the held one checked, and an optional row's "Show all",
     /// which writes `none`. A row that runs closes the menu.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
@@ -387,19 +369,6 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
         let picked = ui.show(popup, crate::menu::layer(false), |ui, _| Menu::inline(name.clone()).values().pick(ui, &rows).picked).flatten();
         if let Some(value) = picked {
             self.pick(cx, &value);
-=======
-    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
-        for (at, entry) in self.entries.iter().enumerate() {
-            let node = access.node(Self::part(at), Role::RADIO_BUTTON);
-            node.name = Name::Text(cx.env.resolve(entry.label()).as_str().to_owned());
-            node.position = Some(SetPosition::new(at).of(self.entries.len()));
-            // A whole key stands as given; an entry key joins the component's key when the node is reported.
-            if let Some(key) = entry.full_key_text() {
-                node.full_key(key);
-            } else if let Some(key) = entry.key_text() {
-                node.automation_key(key);
-            }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
     }
 
@@ -413,6 +382,12 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             let node = access.node(Self::part(at), Role::RADIO_BUTTON);
             node.name = Name::Text(cx.env.resolve(entry.label()).as_str().to_owned());
             node.position = Some(SetPosition::new(slot).of(count));
+            // A whole key stands as given; an entry key joins the component's key when the node is reported.
+            if let Some(key) = entry.full_key_text() {
+                node.full_key(key);
+            } else if let Some(key) = entry.key_text() {
+                node.automation_key(key);
+            }
         }
     }
 
@@ -460,17 +435,12 @@ struct Segment {
     #[common]
     common: Common,
     icon: Option<IconSpec<'static>>,
-<<<<<<< HEAD
     /// Whether the segment shows its icon alone: it then measures a square the control height, as an icon button does.
+    /// A segment that shows its label instead is a labelled toggle: picked, it wears the app's labelled-toggle look.
     #[style_key]
     icon_only: bool,
     /// The hue the word reads in while the segment is not picked.
     hue: Option<Hue>,
-=======
-    /// The segment shows its label (it has no icon): picked, it wears the app's labelled-toggle look.
-    #[style_key]
-    labelled: bool,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl Segment {
@@ -479,17 +449,12 @@ impl Segment {
     }
 
     fn new(label: Label, icon: Option<IconSpec<'static>>) -> Self {
-<<<<<<< HEAD
         Segment { common: Common::new(), icon_only: icon.is_some(), icon, hue: None }.label(label)
     }
 
     fn hue(mut self, hue: Option<Hue>) -> Self {
         self.hue = hue;
         self
-=======
-        let labelled = icon.is_none();
-        Segment { common: Common::new(), icon, labelled }.label(label)
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     fn spec<'s>(&'s self, label: &'s str) -> FaceSpec<'s> {
@@ -525,7 +490,7 @@ impl Component for Segment {
         let c = |rgba| cx.color(rgba);
         // The picked segment wears the look of an icon button that is on (`face::filled_parts` under `Pressed` and
         // `Control`); a segment that shows its label wears a labelled toggle's where the app names one (`TextToggleLook`).
-        let own = key.labelled.then(|| cx.env::<crate::buttons::TextToggleLook>().look).flatten();
+        let own = (!key.icon_only).then(|| cx.env::<crate::buttons::TextToggleLook>().look).flatten();
         let (selected, selected_hover, on_ink) = match own.unwrap_or_else(|| cx.env::<ActiveLook>()) {
             ActiveLook::Accent => (c(colors.state.selected), c(colors.state.selected_hover), c(colors.text.on_selected)),
             ActiveLook::Pressed | ActiveLook::Ink | ActiveLook::Bare => (c(colors.state.pressed), c(colors.state.pressed), c(colors.text.normal)),

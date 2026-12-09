@@ -236,13 +236,13 @@ fn swatch_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Swatch::with_fill("Empty", SwatchFill::Empty).show(ui).into()
 }
 
-<<<<<<< HEAD
 /// A neutral well: the plain raised surface, a constant channel's swatch, which reads as no picture rather than as
 /// transparent.
 #[story(Swatch<u8>, covers = [], drive = Drive::Never)]
 fn swatch_neutral(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Swatch::with_fill("Constant", SwatchFill::Neutral).show(ui).into()
-=======
+}
+
 /// A row of toggle chips, one off: a click, Space or Enter turns a chip on or off, and the off chip shows its colour
 /// as a ring.
 #[story(Swatch<u8>, covers = [], drive = Drive::Never, title = "Swatch toggle chips, one off")]
@@ -269,7 +269,6 @@ fn swatch_toggle_chip(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         *on = next;
     }
     output.into()
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// A well and a line that counts its clicks.

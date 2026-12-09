@@ -992,13 +992,10 @@ pub struct ThumbRow<'a, const N: usize> {
     value_texts: Option<[Label; N]>,
     /// The groove above the thumbs ([`ThumbRow::track_face`]).
     track_face: Option<TrackFace<'a>>,
-<<<<<<< HEAD
     /// The `opens` thumb this pass's double click or Enter opened, for [`ThumbRowOutput::opened`].
     opened: Option<usize>,
-=======
     /// The press, key or value step behind this pass's edit: the thumbs `thumb_events` names.
     pressed: Option<Press>,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// The values of a row whose binding is mixed as a whole: every part is mixed.
@@ -1038,11 +1035,8 @@ impl<'a, const N: usize> ThumbRow<'a, N> {
             scale: SliderScale::Linear,
             value_texts: None,
             track_face: None,
-<<<<<<< HEAD
             opened: None,
-=======
             pressed: None,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
     }
 
@@ -1276,18 +1270,14 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         if let Some(part) = cx.reset_part().filter(|part| part.key == Thumb::PART)
             && let Some(thumb) = part.index.map(|i| i as usize).filter(|i| *i < N && !rules.thumbs[*i].locked)
         {
-<<<<<<< HEAD
             // The pipeline hands a double click and the Reset key alike to an `own_reset` part; on an `opens` thumb
             // the double click opens instead, told apart by the part's own press.
             if rules.thumbs[thumb].opens && cx.part(part).press.double_pressed() {
                 opened = Some(thumb);
             } else if let Some(value) = rules.thumbs[thumb].reset {
                 cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(value)), &current(&*cx)));
+                pressed = Some(Press::Grab(thumb));
             }
-=======
-            cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(value)), &current(&*cx)));
-            pressed = Some(Press::Grab(thumb));
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
         // A running drag is one edit: keys, the wheel and SetValue wait for it.
         let running = cx.gesture().is_some();
@@ -1304,11 +1294,8 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             .map(|i| i as usize)
             .filter(|i| *i < N && !rules.thumbs[*i].locked);
         let Some(thumb) = focused else {
-<<<<<<< HEAD
             self.opened = opened;
-=======
             self.pressed = pressed;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             return;
         };
         let falling = rules.thumbs[thumb].falling;
@@ -1325,16 +1312,13 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Wheel(wheel, rtl)), &current(&*cx)));
             pressed = Some(Press::Grab(thumb));
         }
-<<<<<<< HEAD
         // Enter reaches the row only when a thumb opens (`keys`); on any other thumb it stays for the host. The pass
         // has already turned its `Activate` intent into the keyed activation.
         if rules.thumbs[thumb].opens && !running && cx.activation().is_some_and(|activation| activation.by_key) {
             opened = Some(thumb);
         }
         self.opened = opened;
-=======
         self.pressed = pressed;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
@@ -1465,13 +1449,10 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         let running = cx.gesture().is_some();
         let travel = travel(cx.rect, cx.style.thumb.x);
         let held = running.then(|| cx.memory::<Held>().clone()).and_then(|held| held.thumb.map(|thumb| ThumbHold { thumb, mods: held.mods }));
-<<<<<<< HEAD
         let rules = self.rules();
         let row = cx.value().cloned().unwrap_or_else(all_mixed);
         let layout = Layout::new(rules, cx.rect, cx.style.thumb, cx.flow.is_rtl(), cx.style.hit, false, self.off_thumbs);
         let xs = layout.xs(&rules.placed(&row));
-        ThumbRowOutput { edit: cx.edit_response(), held, travel, xs, opened: self.opened }
-=======
         let edit = cx.edit_response();
         let moved: Vec<usize> = self.pressed.map_or_else(Vec::new, |press| (0..N).filter(|&i| press.moves(i)).collect());
         let thumb_events = edit
@@ -1479,8 +1460,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             .iter()
             .flat_map(|event| moved.iter().filter_map(move |&thumb| thumb_event(event, thumb).map(|event| (thumb, event))))
             .collect();
-        ThumbRowOutput { edit, thumb_events, held, travel }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        ThumbRowOutput { edit, thumb_events, held, travel, xs, opened: self.opened }
     }
 }
 
