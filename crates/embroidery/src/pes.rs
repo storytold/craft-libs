@@ -108,7 +108,9 @@ pub enum WriteError {
     TooLarge { width_mm: f64, height_mm: f64 },
     #[error("a stitch is {length_mm:.1} mm long; a PES file holds at most {MAX_STEP_MM} mm per stitch")]
     StitchTooLong { length_mm: f64 },
-    #[error("more than {MAX_STITCHES} stitches")]
+    /// The file would hold more stitch, jump and colour-change records than [`crate::read`]
+    /// accepts.
+    #[error("more than {MAX_STITCHES} stitch, jump and colour-change records")]
     TooManyStitches,
     #[error("{0} colour blocks; a PES file holds 1 to {MAX_COLOURS}")]
     ColourCount(usize),
@@ -122,6 +124,17 @@ pub enum WriteError {
 
 /// Writes `design` as a PES version 1 file. Its runs must be grouped by colour block in rising
 /// order, with no block left empty.
+///
+/// ```
+/// use craft_embroidery::pes::{self, WriteOptions};
+/// use craft_embroidery::{Design, Run};
+/// use kurbo::Point;
+///
+/// let line = |y: f64| (0..=10).map(|i| Point::new(f64::from(i) * 2.5, y)).collect::<Vec<_>>();
+/// let design = Design::new(vec![Run::new(0, line(0.0)), Run::new(1, line(10.0))], 2);
+/// let written = pes::write(&design, &WriteOptions::default()).unwrap();
+/// assert_eq!(written.stitches_per_colour, [11, 11]);
+/// ```
 pub fn write(design: &Design, options: &WriteOptions) -> Result<Written, WriteError> {
     let runs = grid_runs(design)?;
     let colours = check_colours(design, &runs)?;
@@ -138,12 +151,13 @@ pub fn write(design: &Design, options: &WriteOptions) -> Result<Written, WriteEr
     // design's top-left corner; another says the first move is measured from that corner
     // whatever the header states. Starting the list at the corner, stating a start of zero and
     // jumping to the first needle position is right under both.
-    let mut stream = Stream { bytes: Vec::new(), at: bounds.min, stitches: 0, per_colour: vec![0; colours], changes: 0 };
+    // The header's jump to the corner is the first record.
+    let mut stream = Stream { bytes: Vec::new(), at: bounds.min, records: 1, stitches: 0, per_colour: vec![0; colours], changes: 0 };
     let mut colour = 0usize;
     for (index, (run_colour, points)) in runs.iter().enumerate() {
         let changed = *run_colour != colour;
         if changed {
-            stream.colour_change();
+            stream.colour_change()?;
             colour = *run_colour;
         }
         let Some(start) = points.first().copied() else {
@@ -155,7 +169,7 @@ pub fn write(design: &Design, options: &WriteOptions) -> Result<Written, WriteEr
             Travel::Trim if index > 0 && !changed => FLAG_TRIM,
             _ => FLAG_JUMP,
         };
-        stream.travel(start, flag);
+        stream.travel(start, flag)?;
         for &point in points {
             stream.stitch(point, colour)?;
         }
@@ -189,11 +203,10 @@ pub fn write(design: &Design, options: &WriteOptions) -> Result<Written, WriteEr
     pec.extend_from_slice(&stream.bytes);
 
     pec.extend_from_slice(&preview::bitmap(runs.iter().map(|(_, points)| points.as_slice()), bounds));
-    for block in 0..colours {
-        pec.extend_from_slice(&preview::bitmap(
-            runs.iter().filter(|(run_colour, _)| *run_colour == block).map(|(_, points)| points.as_slice()),
-            bounds,
-        ));
+    // The runs are grouped by colour block in rising order with none left empty, so each group
+    // is one block's picture.
+    for block in runs.chunk_by(|a, b| a.0 == b.0) {
+        pec.extend_from_slice(&preview::bitmap(block.iter().map(|(_, points)| points.as_slice()), bounds));
     }
 
     let mut bytes = Vec::with_capacity(PES_PART + pec.len());
@@ -217,6 +230,10 @@ struct Stream {
     bytes: Vec<u8>,
     /// Where the needle is.
     at: Grid,
+    /// Stitch, jump and colour-change records so far, counted as [`crate::read`] counts them.
+    /// The count is checked before each record is added, so the list never grows past what a
+    /// file can hold (at most four bytes a record).
+    records: usize,
     stitches: usize,
     per_colour: Vec<usize>,
     /// Colour changes written so far.
@@ -230,9 +247,7 @@ impl Stream {
         if dx.abs() > LONG_MAX || dy.abs() > LONG_MAX {
             return Err(WriteError::StitchTooLong { length_mm: dx.abs().max(dy.abs()) as f64 / UNITS_PER_MM });
         }
-        if self.stitches >= MAX_STITCHES {
-            return Err(WriteError::TooManyStitches);
-        }
+        self.record()?;
         self.stitches += 1;
         if let Some(count) = self.per_colour.get_mut(colour) {
             *count += 1;
@@ -251,11 +266,11 @@ impl Stream {
 
     /// Moves to `to` without sewing, in as many steps as the distance needs. The first step
     /// carries `flag`, the rest are jumps.
-    fn travel(&mut self, to: Grid, flag: u8) {
+    fn travel(&mut self, to: Grid, flag: u8) -> Result<(), WriteError> {
         let from = self.at;
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         if (dx, dy) == (0, 0) {
-            return;
+            return Ok(());
         }
         let longest = dx.unsigned_abs().max(dy.unsigned_abs());
         let steps = i64::try_from(longest.div_ceil(LONG_MAX.unsigned_abs())).unwrap_or(i64::MAX).max(1);
@@ -263,18 +278,31 @@ impl Stream {
         for step in 1..=steps {
             let next = (from.0 + dx * step / steps, from.1 + dy * step / steps);
             let flags = if step == 1 { flag } else { FLAG_JUMP };
+            self.record()?;
             self.bytes.extend_from_slice(&long_form(next.0 - at.0, flags));
             self.bytes.extend_from_slice(&long_form(next.1 - at.1, flags));
             at = next;
         }
         self.at = to;
+        Ok(())
     }
 
     /// Stops the machine for the next thread.
-    fn colour_change(&mut self) {
+    fn colour_change(&mut self) -> Result<(), WriteError> {
+        self.record()?;
         let toggle = if self.changes.is_multiple_of(2) { 2 } else { 1 };
         self.bytes.extend_from_slice(&[0xFE, 0xB0, toggle]);
         self.changes += 1;
+        Ok(())
+    }
+
+    /// Counts one more record, or refuses it when the file would hold too many to read back.
+    fn record(&mut self) -> Result<(), WriteError> {
+        if self.records >= MAX_STITCHES {
+            return Err(WriteError::TooManyStitches);
+        }
+        self.records += 1;
+        Ok(())
     }
 }
 
@@ -547,6 +575,28 @@ mod tests {
             run.points.dedup();
         }
         design
+    }
+
+    /// `n` stitches back and forth between two neighbouring grid positions at height `y`.
+    fn zigzag(colour: usize, n: usize, y: f64) -> Run {
+        Run::new(colour, (0..n).map(|i| Point::new(if i % 2 == 0 { 0.0 } else { 0.1 }, y)).collect())
+    }
+
+    #[test]
+    fn a_file_at_the_record_limit_reads_back_and_one_record_more_is_refused() {
+        let options = WriteOptions::default();
+        let readable = |design: &Design| {
+            let written = write(design, &options).unwrap();
+            assert!(crate::read(crate::Format::Pes, &written.bytes).is_ok());
+        };
+        // One run from the corner: the header's jump, then one record per stitch.
+        readable(&Design::new(vec![zigzag(0, MAX_STITCHES - 1, 0.0)], 1));
+        assert_eq!(write(&Design::new(vec![zigzag(0, MAX_STITCHES, 0.0)], 1), &options), Err(WriteError::TooManyStitches));
+        // A colour change and a jump between the runs count too.
+        let first = 1_000;
+        let second = MAX_STITCHES - 3 - first;
+        readable(&Design::new(vec![zigzag(0, first, 0.0), zigzag(1, second, 5.0)], 2));
+        assert_eq!(write(&Design::new(vec![zigzag(0, first, 0.0), zigzag(1, second + 1, 5.0)], 2), &options), Err(WriteError::TooManyStitches));
     }
 
     #[test]

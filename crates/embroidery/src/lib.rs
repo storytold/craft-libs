@@ -59,6 +59,12 @@ pub struct Run {
 }
 
 impl Run {
+    /// A run in colour block `colour` through `points`, for a caller that builds a design to
+    /// write ([`pes::write`]).
+    pub fn new(colour: usize, points: Vec<Point>) -> Self {
+        Run { colour, points }
+    }
+
     /// The run as an open polyline path.
     pub fn path(&self) -> BezPath {
         let mut path = BezPath::new();
@@ -79,6 +85,14 @@ impl Run {
 pub struct Design {
     pub runs: Vec<Run>,
     pub colours: usize,
+}
+
+impl Design {
+    /// A design of `colours` colour blocks sewn as `runs`, for a caller that builds one to write
+    /// ([`pes::write`]).
+    pub fn new(runs: Vec<Run>, colours: usize) -> Self {
+        Design { runs, colours }
+    }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
