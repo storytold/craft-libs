@@ -105,7 +105,7 @@ pub fn import_with_checkpoint(bytes: &[u8], opts: &ImportOptions<'_>, report: &m
             Ok(Decoded::Mob(mut mob)) if member.user_placed => {
                 // Every import path refuses a mob with more than MAX_TRACKS tracks, so one more is
                 // all it needs to keep: the bin is read whole before any master is imported.
-                mob.tracks.truncate(MAX_TRACKS + 1);
+                mob.tracks = keep_first(mob.tracks, MAX_TRACKS + 1);
                 placed.push(mob);
             }
             // An item this reader cannot decode is reported, and the rest of the bin imported.
@@ -574,9 +574,27 @@ fn ext(value: Value) -> Ext {
     Some(Value::Object(outer).to_string())
 }
 
+/// The first `n` items of `items` in an allocation of their own when there are more, so the rest's
+/// memory is freed, not only their values (`Vec::truncate` keeps the capacity).
+fn keep_first<T>(mut items: Vec<T>, n: usize) -> Vec<T> {
+    if items.len() <= n {
+        return items;
+    }
+    items.drain(..n).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::edit_rate;
+    use super::{edit_rate, keep_first};
+
+    #[test]
+    fn an_oversized_list_keeps_its_prefix_without_the_old_allocation() {
+        let kept = keep_first((0..100_000u32).collect(), 65);
+        assert_eq!(kept, (0..65).collect::<Vec<_>>());
+        assert!(kept.capacity() < 1_000, "the 100,000-item allocation is released");
+        let short: Vec<u32> = Vec::with_capacity(8);
+        assert_eq!(keep_first(short, 65).capacity(), 8, "a list within the limit is left alone");
+    }
     use crate::bin::DecimalRate;
 
     #[test]
