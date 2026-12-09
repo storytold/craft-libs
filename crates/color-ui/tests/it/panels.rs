@@ -9,7 +9,7 @@ use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup, SwatchNote,
 use craft_color_ui::ui::{
     ColorPanel, ColorPanelLayout, ColorPanelMode, ColorPanelShown, ColorPanelState, HarmonyPanel, HarmonyPanelState, HarmonyPicked, HarmonyWheel,
     PaletteCell, PanelTarget, PickedColor, SwatchEdit, SwatchKey, SwatchLibrary, SwatchPalette, SwatchesCommand, SwatchesMenu, SwatchesPanel,
-    SwatchesState, SwatchesWords, swatch_rows,
+    SwatchesState, SwatchesWords, Well, swatch_rows,
 };
 use craft_host::target::Os;
 use craft_theme::{ColorModel as _, HsbModel, ModelValues, RgbModel, Srgba};
@@ -892,6 +892,73 @@ fn spectrum_rect(color: Srgba) -> egui::Rect {
         assert_eq!(fixture.by_label(tip).is_some(), color != Srgba::rgb(0.0, 0.0, 0.0), "{tip} for {color:?}");
     }
     fixture.by_label("Color Ramp").expect("the spectrum").rect
+}
+
+/// After a click on the background well's uncovered corner makes it the edited one, which well is drawn in front and
+/// which one takes a click where the two overlap.
+fn front_well_after_activating_the_background(layout: ColorPanelLayout) -> (bool, bool, Well) {
+    let state = Rc::new(RefCell::new(ColorPanelState::default()));
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let (held, seen) = (Rc::clone(&state), Rc::clone(&clicks));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = *held.borrow();
+        let output = ColorPanel::new(Bind::bound(&mut current), [RED, BLUE]).layout(layout).show(ui);
+        if let Some(well) = output.pair.as_ref().and_then(|pair| pair.clicked) {
+            seen.borrow_mut().push(well);
+        }
+        *held.borrow_mut() = current;
+    });
+    fixture.room(COLOR_ROOM).settle();
+    let fore = fixture.by_label("Foreground color").expect("the foreground well").rect;
+    let back = fixture.by_label("Background color").expect("the background well").rect;
+    let corner = back.min + back.size() * 0.9;
+    assert!(!fore.contains(corner), "the corner clicked {corner:?} is outside the foreground well {fore:?}");
+    fixture.click_at(corner);
+    fixture.settle();
+    assert_eq!(clicks.borrow().as_slice(), &[Well::Secondary], "the corner click reports the background well in {layout:?}");
+    let activated = state.borrow().background;
+
+    let fill = |color: Srgba| egui::Color32::from_rgb((color.r * 255.0) as u8, (color.g * 255.0) as u8, (color.b * 255.0) as u8);
+    let last_fill = |shapes: &[egui::Shape], well: egui::Rect, color: Srgba| {
+        shapes
+            .iter()
+            .rposition(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.fill == fill(color) && well.expand(0.5).contains_rect(rect.rect)))
+    };
+    let shapes = flat(fixture.frame_shapes());
+    let (fore_at, back_at) = (last_fill(&shapes, fore, RED), last_fill(&shapes, back, BLUE));
+    assert!(fore_at.is_some() && back_at.is_some(), "both wells are filled: {fore_at:?} {back_at:?}");
+    let back_in_front = back_at > fore_at;
+
+    let overlap = fore.intersect(back);
+    assert!(overlap.is_positive(), "the wells overlap: {fore:?} {back:?}");
+    clicks.borrow_mut().clear();
+    fixture.click_at(overlap.center());
+    fixture.settle();
+    let clicks = clicks.borrow();
+    assert_eq!(clicks.len(), 1, "the overlap click reports exactly one well in {layout:?}: {clicks:?}");
+    let hit = clicks[0];
+    assert_eq!(state.borrow().background, hit == Well::Secondary, "the overlap click edits the reported well in {layout:?}");
+    (activated, back_in_front, hit)
+}
+
+/// A click on the FillStroke layout's second well brings it to the front, drawn over the first well and taking the
+/// pointer where they overlap; the ForegroundBackground layout keeps its framed chips with the foreground in front.
+#[trial]
+fn a_fill_stroke_panel_draws_the_edited_well_in_front() {
+    let (activated, back_in_front, hit) = front_well_after_activating_the_background(ColorPanelLayout::FillStroke);
+    assert!(activated, "the click on the second well edits it");
+    assert!(back_in_front, "the edited second well is drawn over the first well");
+    assert_eq!(hit, Well::Secondary, "the edited second well takes a click where the wells overlap");
+
+    let (activated, back_in_front, hit) = front_well_after_activating_the_background(ColorPanelLayout::ForegroundBackground);
+    assert!(activated, "the click on the background chip edits it");
+    assert!(!back_in_front, "the foreground chip stays in front");
+    assert_eq!(hit, Well::Primary, "the foreground chip takes a click where the chips overlap");
+}
+
+/// Every shape of the frame, groups opened.
+fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
+    shapes.into_iter().flat_map(|shape| if let egui::Shape::Vec(inner) = shape { flat(inner) } else { vec![shape] }).collect()
 }
 
 /// The warnings of the FillStroke layout keep their room: the spectrum is where it was whether the colour has no
