@@ -428,11 +428,7 @@ pub struct IconFace {
 /// button of the old look (a capsule would round the on plate), showing the on look while on. The scope's glyph role
 /// sets the glyph's side and, in a rail, the quieter ink it rests in. An explicitly full-radius variant keeps its
 /// resolved maximal corners; the other variants use the control corners.
-<<<<<<< HEAD
 pub fn icon_face(cx: &StyleCx<'_>) -> IconFace {
-    let on = match cx.env::<ActiveLook>() {
-=======
-pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
     // A lead slot's button is only its glyph, with no room for a plate: it shows on by lighting the glyph.
     let look = if cx.glyph_role() == GlyphRole::Lead { ActiveLook::Ink } else { cx.env::<ActiveLook>() };
     icon_face_on(cx, &active_parts(cx, look))
@@ -441,7 +437,6 @@ pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
 /// The on plate, edge and ink of `look`.
 pub(super) fn active_parts(cx: &StyleCx<'_>, look: ActiveLook) -> VariantParts {
     match look {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         ActiveLook::Accent => on_parts(cx),
         ActiveLook::Pressed => filled_parts(cx, cx.tokens.color.state.pressed, cx.tokens.color.text.normal),
         ActiveLook::Control => filled_parts(cx, cx.tokens.color.surface.control, cx.tokens.color.text.normal),

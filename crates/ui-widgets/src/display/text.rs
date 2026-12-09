@@ -61,13 +61,8 @@ pub enum Elide {
 }
 
 impl Elide {
-<<<<<<< HEAD
-    /// The line cut a text laid out with this elision takes.
-    pub const fn wrap(self) -> Wrap {
-=======
     /// The run wrap that cuts where `self` says: the one mapping every text component that elides lays out with.
     pub(crate) const fn wrap(self) -> Wrap {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         match self {
             Elide::Off => Wrap::Wrap,
             Elide::End => Wrap::Elide,
@@ -350,14 +345,11 @@ impl Component for Text {
             ui.draw().doc(cx.content_rect, &self.doc());
             return;
         }
-<<<<<<< HEAD
         // A disabled text drops its hue, so the style's disabled ink shows.
         let color = match self.hue.filter(|_| cx.resolved.enabled) {
             Some(hue) => ui.with_style(cx.resolved.variant, |scx| scx.hue_ink(hue, Rgba::from(scx.surface(cx.env.surface()).fill))),
             None => cx.resolve(&cx.style.text.color),
         };
-        ui.draw().text(cx.content_rect, &self.run(cx.style.text.role, cx.resolved.label).color(color));
-=======
         let draw = ui.draw();
         let room = cx.content_rect.size();
         let own = cx.style.text.role;
@@ -375,8 +367,7 @@ impl Component for Text {
                 &ui.env.tokens.typography,
             )
         });
-        draw.text(cx.content_rect, &self.run(role, cx.resolved.label).color(cx.resolve(&cx.style.text.color)));
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        draw.text(cx.content_rect, &self.run(role, cx.resolved.label).color(color));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

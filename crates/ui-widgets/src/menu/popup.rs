@@ -10,28 +10,19 @@ use crate::contract::{
     Remember as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Styled as _, Trigger,
 };
 use crate::display::Divider;
-<<<<<<< HEAD
 use crate::list::RowStyleCx as _;
 use crate::primitives::TextRun;
-=======
 use crate::runtime::access::part_key;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 use crate::runtime::env::{Env, Label, with_env};
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::frame;
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, Flags, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::overlay::{Align, Side};
-<<<<<<< HEAD
 use craft_behavior::{Arrows, Flow, Metrics, MotionMode, NavMove, NavShape, Proposal, Roving, Sense, Value};
 use craft_keymap::{Chord, Key, mnemonic};
 use egui::{Rect, Response, Ui, Vec2, pos2};
-=======
-use craft_behavior::{Arrows, Metrics, MotionMode, NavShape, Roving, Sense, Value};
-use craft_keymap::{Chord, Key};
-use egui::{Response, Ui};
 use std::sync::Arc;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 
 /// The style of a menu: the surface comes from the container.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]

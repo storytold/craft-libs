@@ -63,11 +63,11 @@ pub(super) fn leave_level(ctx: &Context, level: &MenuLevel, rtl: bool, back: boo
     }
 }
 
-/// Where a label of the menu body around `ctx`'s running row starts: past the level's shared mark and icon columns
-/// (their gaps included), so a row with neither lines its label up with the rows that have them. A row reporting no
-/// mark or icon of its own adds nothing to the columns.
+/// Where a label of the menu body around `ctx`'s running row starts: past the level's shared lead column (its gaps
+/// included), so a row with no mark or icon lines its label up with the rows that have them. A row reporting no mark
+/// or icon of its own adds nothing to the column.
 pub(super) fn label_start(ctx: &Context) -> f32 {
-    shared_width(ctx, &MARKS, 0.0) + shared_width(ctx, &ICONS, 0.0)
+    shared_width(ctx, &LEADS, 0.0)
 }
 
 /// The width the column group of the menu body gives `column`, or the row's `own` outside a group.
@@ -593,18 +593,6 @@ impl<'a> MenuItem<'a> {
         Placed { lead, label: flow.rect(), sample, trail }
     }
 
-<<<<<<< HEAD
-    /// The row's mark and icon columns with the gap after each: as wide as the column group of the menu body gives
-    /// them (the widest of its rows, from this pass's measuring run), or the row's own outside a group.
-    fn lead_columns(&self, ctx: &Context, side: f32, gap: f32, command: Option<&ResolvedCommand>, level: &MenuLevel) -> (f32, f32) {
-        let own = |on: bool| if on { side + gap } else { 0.0 };
-        let marks = shared_width(ctx, &MARKS, own(self.mark(command, level).is_some()));
-        (marks, shared_width(ctx, &ICONS, own(self.lead_icon(command).is_some())))
-=======
-    fn register(&self, ctx: &Context, level: &MenuLevel, id: Id, label: &str, enabled: bool) {
-        level.register(ctx.cumulative_pass_nr(), id, label, self.mnemonic, enabled);
-    }
-
     /// The row's lead column with the gap after each of its slots: a slot for a mark (a check, a radio or a swatch) or
     /// an icon, two for both, as wide as the column group of the menu body gives it (the widest of its rows, from this
     /// pass's measuring run), or the row's own outside a group.
@@ -612,8 +600,7 @@ impl<'a> MenuItem<'a> {
         let marked = self.mark(command, level).is_some() || self.swatch.is_some();
         let slots = u8::from(marked) + u8::from(self.lead_icon(command, icons).is_some());
         let own = f32::from(slots) * (side + gap);
-        crate::layout::ambient_width(ctx, &LEADS, own).unwrap_or(own)
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        shared_width(ctx, &LEADS, own)
     }
 
     /// The row's sample column with the gap before it: as wide as the column group of the menu body gives it (the
