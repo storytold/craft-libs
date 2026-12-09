@@ -1560,7 +1560,12 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
 
     fn confirm(&mut self, ctx: &Context, source: &Self::Source) -> Option<Self::Result> {
         let _ = (ctx, source);
-        self.settings.validate_changes(&self.stored).ok()?;
+        // A curve passes as stored or as the shown raw opened with it (Reset to Open after an edit reached it beside
+        // another raw), so an older curve stays confirmable.
+        let opened = self.opened_of(self.current);
+        if self.settings.validate_changes(&self.stored).is_err() {
+            self.settings.validate_changes(&opened).ok()?;
+        }
         Some(self.result(self.target.accept()))
     }
 }

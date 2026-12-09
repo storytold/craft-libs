@@ -4,6 +4,7 @@
 use craft_behavior::PixelSize;
 use craft_imaging::raw::RawDevelopSettings;
 use craft_imaging::ui::raw_develop::{RawDevelopOpen, RawDevelopWorkspace, RawFilmItem, RawTarget};
+use craft_ui::dialog::FullWindowWorkspace as _;
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::trial;
 use egui::{Key, Modifiers};
@@ -110,4 +111,31 @@ fn reset_to_open_gives_back_a_legacy_curve_the_raw_opened_with() {
     assert!(harness.enabled("resetToOpen"), "the raw's own opening curve can come back");
     harness.set("resetToOpen", json!(true)).expect("reset to open");
     assert_eq!(harness.with(|hosted| hosted.workspace().session().point_curve.clone()), legacy.point_curve);
+}
+
+#[trial]
+fn a_legacy_curve_reset_to_open_after_a_sync_and_a_switch_stays_confirmable() {
+    let ctx_of = |harness: &Harness| harness.fixture.ctx().clone();
+    let legacy = RawDevelopSettings { point_curve: vec![[128.0, 140.0]], ..Default::default() };
+    let items = [
+        RawFilmItem::new(NAMES[0]).settings(settings(0.0, 0.0)),
+        RawFilmItem::new(NAMES[1]).settings(legacy.clone()),
+        RawFilmItem::new(NAMES[2]),
+        RawFilmItem::new(NAMES[3]),
+    ];
+    let mut harness = Harness::new(open_with(settings(0.0, 0.0), items));
+    harness.select(&[1]);
+    harness.set("syncSettings", json!(["toneCurve"])).expect("a linear curve synced onto the legacy one");
+    let synced = harness.item(1);
+    assert!(synced.point_curve.is_empty());
+    harness.with(|hosted| hosted.workspace_mut().show_item(1, synced.clone(), synced, None));
+    harness.fixture.idle(4);
+    harness.set("resetToOpen", json!(true)).expect("reset to open");
+    assert_eq!(harness.with(|hosted| hosted.workspace().session().point_curve.clone()), legacy.point_curve);
+    let ctx = ctx_of(&harness);
+    let confirmed = harness.with(|hosted| {
+        let source = hosted.source().clone();
+        hosted.workspace_mut().confirm(&ctx, &*source)
+    });
+    assert!(confirmed.is_some(), "the raw's own opening curve passes OK");
 }
