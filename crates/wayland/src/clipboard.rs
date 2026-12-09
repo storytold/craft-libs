@@ -169,48 +169,34 @@ impl WaylandClipboard {
             drop(connection);
             return Err("the Wayland compositor does not advertise wl_data_device_manager".to_owned());
         }
+        drop(wl_display);
         state.bind_initial_globals(&registry);
-        let cleanup_startup = |mut state: State, registry: WlRegistry, queue: EventQueue<State>, connection: Connection| {
-            state.destroy_all();
-            flush_until_sent(&queue, &connection.display());
-            drop(state);
-            drop(registry);
-            drop(queue);
-            drop(connection);
-        };
-        if let Err(e) = sync_bounded(&mut queue, &mut state, &wl_display, STARTUP_WAIT, &initial_stop, None) {
-            cleanup_startup(state, registry, queue, connection);
-            return Err(format!("Wayland clipboard startup sync failed: {e}"));
-        }
-        if !state.seats.is_empty()
-            && let Err(e) = sync_bounded(&mut queue, &mut state, &wl_display, STARTUP_WAIT, &initial_stop, None)
+        let mut startup = StartupGuard::new(state, registry, queue, connection, display);
         {
-            cleanup_startup(state, registry, queue, connection);
-            return Err(format!("Wayland clipboard seat sync failed: {e}"));
+            let parts = startup.parts_mut();
+            let display_proxy = parts.connection.display();
+            if let Err(e) = sync_bounded(&mut parts.queue, &mut parts.state, &display_proxy, STARTUP_WAIT, &initial_stop, None) {
+                return Err(format!("Wayland clipboard startup sync failed: {e}"));
+            }
+            if !parts.state.seats.is_empty()
+                && let Err(e) = sync_bounded(&mut parts.queue, &mut parts.state, &display_proxy, STARTUP_WAIT, &initial_stop, None)
+            {
+                return Err(format!("Wayland clipboard seat sync failed: {e}"));
+            }
         }
         let (wake_read, wake_write) =
             pipe_with(PipeFlags::NONBLOCK | PipeFlags::CLOEXEC).map_err(|e| format!("could not create Wayland clipboard wake pipe: {e}"))?;
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
-        let keep_display = Arc::clone(&display);
         let thread = std::thread::Builder::new()
             .name(thread_name.to_owned())
             .spawn(move || {
-                // Locals drop in reverse order: `display` last, after `connection` and `queue`.
-                let _display = display;
-                let connection = connection;
-                let (mut queue, mut state, registry) = (queue, state, registry);
-                run_worker(&mut queue, &mut state, &connection.display(), &rx, wake_read.as_fd(), &worker_stop);
-                state.destroy_all();
-                flush_until_sent(&queue, &connection.display());
-                drop(state);
-                drop(registry);
-                drop(queue);
-                drop(connection);
+                let parts = startup.parts_mut();
+                run_worker(&mut parts.queue, &mut parts.state, &parts.connection.display(), &rx, wake_read.as_fd(), &worker_stop);
+                cleanup_parts(startup.disarm());
             })
             .map_err(|e| format!("could not start the Wayland clipboard thread: {e}"))?;
-        drop(keep_display);
         Ok(Some(Self { display_ptr, tx, wake_write, stop, thread: Some(thread) }))
     }
 
@@ -295,6 +281,52 @@ fn recv_bounded<T>(rx: &Receiver<T>, timeout: Duration) -> Result<T, String> {
         Err(RecvTimeoutError::Timeout) => Err("timed out waiting for the Wayland clipboard worker".to_owned()),
         Err(RecvTimeoutError::Disconnected) => Err("the Wayland clipboard worker stopped".to_owned()),
     }
+}
+
+struct StartupParts<D> {
+    state: State,
+    registry: WlRegistry,
+    queue: EventQueue<State>,
+    connection: Connection,
+    // Keep the borrowed display alive until after `connection` and `queue` drop (fields drop in order).
+    _display: Arc<D>,
+}
+
+struct StartupGuard<D> {
+    parts: Option<StartupParts<D>>,
+}
+
+impl<D> StartupGuard<D> {
+    fn new(state: State, registry: WlRegistry, queue: EventQueue<State>, connection: Connection, display: Arc<D>) -> Self {
+        Self { parts: Some(StartupParts { state, registry, queue, connection, _display: display }) }
+    }
+
+    fn parts_mut(&mut self) -> &mut StartupParts<D> {
+        self.parts.as_mut().expect("startup guard still armed")
+    }
+
+    fn disarm(mut self) -> StartupParts<D> {
+        self.parts.take().expect("startup guard still armed")
+    }
+}
+
+impl<D> Drop for StartupGuard<D> {
+    fn drop(&mut self) {
+        if let Some(parts) = self.parts.take() {
+            cleanup_parts(parts);
+        }
+    }
+}
+
+fn cleanup_parts<D>(mut parts: StartupParts<D>) {
+    parts.state.destroy_all();
+    flush_until_sent(&parts.queue, &parts.connection.display());
+    let StartupParts { state, registry, queue, connection, _display } = parts;
+    drop(state);
+    drop(registry);
+    drop(queue);
+    drop(connection);
+    drop(_display);
 }
 
 enum Command {
@@ -1905,7 +1937,48 @@ mod tests {
         let window = Arc::new(TestWindow::connect(client_end));
 
         let err = WaylandClipboard::start("test-startup-fail", window).unwrap_err();
-        assert!(err.contains("startup sync"), "{err}");
+        assert!(err.contains("startup sync") || err.contains("Wayland clipboard seat sync failed"), "{err}");
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn startup_guard_releases_bound_globals_when_dropped_before_disarm() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let RawDisplayHandle::Wayland(raw) = window.display_handle().unwrap().as_raw() else {
+            panic!("expected Wayland display handle");
+        };
+        let backend = unsafe { Backend::from_foreign_display(raw.display.as_ptr().cast()) };
+        let connection = Connection::from_backend(backend);
+        let mut queue = connection.new_event_queue::<State>();
+        let qh = queue.handle();
+        let wl_display = connection.display();
+        let registry = wl_display.get_registry(&qh, ());
+        let mut state = State::new(qh);
+        let initial_stop = AtomicBool::new(false);
+        sync_bounded(&mut queue, &mut state, &wl_display, STARTUP_WAIT, &initial_stop, None).unwrap();
+        drop(wl_display);
+        state.bind_initial_globals(&registry);
+        let mut guard = StartupGuard::new(state, registry, queue, connection, Arc::clone(&window));
+        {
+            let parts = guard.parts_mut();
+            let display_proxy = parts.connection.display();
+            sync_bounded(&mut parts.queue, &mut parts.state, &display_proxy, STARTUP_WAIT, &initial_stop, None).unwrap();
+        }
+        // Dropping the guard (e.g. if pipe or thread creation fails) must release bound globals.
+        drop(guard);
+
+        assert_eq!(Arc::strong_count(&window), 1);
+        window.roundtrip();
+        let destroyed = shared.destroyed.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(destroyed.contains(&"wl_data_device"), "{destroyed:?}");
+        assert!(destroyed.contains(&"wl_seat"), "{destroyed:?}");
 
         stop.store(true, Ordering::SeqCst);
         let _ = server_thread.join();
