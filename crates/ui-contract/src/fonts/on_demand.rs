@@ -16,7 +16,7 @@ use egui::{Context, FontData, Shape};
 use skrifa::MetadataProvider as _;
 use skrifa::raw::{FileRef, TableProvider as _};
 
-use super::faces::{baseline_fallback, font_is_drawable, set_weight};
+use super::faces::{baseline_fallback, font_is_drawable_at_weight, set_weight};
 use super::script::{EMOJI, MATH, SYMBOLS, script_of};
 use super::stack::is_cjk;
 use crate::runtime::egui::fonts as egui_fonts;
@@ -104,6 +104,9 @@ pub const MAX_SCRIPT_READS: usize = 6;
 
 /// Skip absurdly large files: a corrupt or non-font path must not eat memory.
 const MAX_FONT_BYTES: u64 = 128 << 20;
+
+/// Weight applied to variable on-demand faces when registered (regular).
+const REGISTER_WEIGHT: u16 = 400;
 
 /// The loader that registers faces on demand, kept in the context's runtime store. A host installs one with
 /// [`OnDemandFonts::install`].
@@ -362,7 +365,7 @@ pub fn on_demand_registered(ctx: &Context) -> Vec<(String, PathBuf, u32)> {
 /// regular weight (variable system faces often default to Thin).
 fn register(ctx: &Context, name: String, data: FontData) {
     let mut data = baseline_fallback(data);
-    set_weight(&mut data, 400);
+    set_weight(&mut data, REGISTER_WEIGHT);
     egui_fonts::add_face(ctx, name, data);
 }
 
@@ -402,20 +405,22 @@ fn face_is_readable(bytes: &[u8], index: u32) -> bool {
 }
 
 /// The index of the first face in `bytes` (a font or a collection) that maps `c` to a drawable
-/// glyph supported by the active renderer (or any mapped glyph for whitespace or invisible format
-/// characters). `None` for fonts without it and for data that doesn't parse.
+/// glyph at [`REGISTER_WEIGHT`] supported by the active renderer (or any mapped glyph for
+/// whitespace or invisible format characters). `None` for fonts without it and for data that
+/// doesn't parse.
 fn covering_face(bytes: &[u8], c: char) -> Option<u32> {
     match FileRef::new(bytes).ok()? {
-        FileRef::Font(font) => font_is_drawable(&font, c).then_some(0),
-        FileRef::Collection(collection) => {
-            collection.iter().position(|font| font.is_ok_and(|font| font_is_drawable(&font, c))).and_then(|i| u32::try_from(i).ok())
-        }
+        FileRef::Font(font) => font_is_drawable_at_weight(&font, c, REGISTER_WEIGHT).then_some(0),
+        FileRef::Collection(collection) => collection
+            .iter()
+            .position(|font| font.is_ok_and(|font| font_is_drawable_at_weight(&font, c, REGISTER_WEIGHT)))
+            .and_then(|i| u32::try_from(i).ok()),
     }
 }
 
 /// In a collection of regional faces (Noto Sans CJK JP, SC, TC, HK, KR), the first face that draws
-/// `c` and is the `region`'s: its family name ends with the region's code. `None` for a single
-/// font or a collection without such a face, which leaves the first covering face.
+/// `c` at [`REGISTER_WEIGHT`] and is the `region`'s: its family name ends with the region's code.
+/// `None` for a single font or a collection without such a face, which leaves the first covering face.
 fn regional_face(bytes: &[u8], c: char, region: Han) -> Option<u32> {
     let FileRef::Collection(collection) = FileRef::new(bytes).ok()? else { return None };
     let suffix = match region {
@@ -428,7 +433,7 @@ fn regional_face(bytes: &[u8], c: char, region: Han) -> Option<u32> {
     };
     let index = collection.iter().position(|font| {
         font.is_ok_and(|font| {
-            font_is_drawable(&font, c)
+            font_is_drawable_at_weight(&font, c, REGISTER_WEIGHT)
                 && font
                     .localized_strings(skrifa::string::StringId::FAMILY_NAME)
                     .english_or_first()

@@ -268,6 +268,15 @@ fn variation_location(font: &skrifa::FontRef<'_>, data: &FontData) -> Option<skr
     (!coords.is_empty()).then(|| font.axes().location(coords))
 }
 
+/// Effective variation location for `font` when `set_weight(..., weight)` is applied.
+fn weight_location(font: &skrifa::FontRef<'_>, weight: u16) -> Option<skrifa::instance::Location> {
+    let wght = skrifa::Tag::new(b"wght");
+    let axis = font.axes().iter().find(|axis| axis.tag() == wght)?;
+    let (min, max) = (axis.min_value(), axis.max_value());
+    let value = if min <= max { f32::from(weight).clamp(min, max) } else { f32::from(weight) };
+    (value != axis.default_value()).then(|| font.axes().location([(wght, value)]))
+}
+
 /// Whether `font` draws at least one outline segment for `glyph_id` at `location`.
 fn has_outline_contour(font: &skrifa::FontRef<'_>, glyph_id: skrifa::GlyphId, location: skrifa::instance::LocationRef<'_>) -> bool {
     let Some(outline) = font.outline_glyphs().get(glyph_id) else { return false };
@@ -350,11 +359,17 @@ fn font_is_drawable_at(font: &skrifa::FontRef<'_>, c: char, location: skrifa::in
     false
 }
 
-/// Whether `font` maps `c` to a non-`.notdef` glyph that the active renderer draws
-/// (a drawable outline, or when `color_fonts` is enabled a `COLR` or bitmap glyph, or any
-/// mapped glyph for whitespace or invisible format characters).
-pub(crate) fn font_is_drawable(font: &skrifa::FontRef<'_>, c: char) -> bool {
-    font_is_drawable_at(font, c, skrifa::instance::LocationRef::default())
+/// Whether `font` maps `c` to a non-`.notdef` glyph that the active renderer draws when
+/// registered at `weight` (via [`set_weight`]): a drawable outline, or when `color_fonts` is
+/// enabled a `COLR` or bitmap glyph, or any mapped glyph for whitespace or invisible format
+/// characters.
+pub(crate) fn font_is_drawable_at_weight(font: &skrifa::FontRef<'_>, c: char, weight: u16) -> bool {
+    if !draws(c) {
+        return mapped_glyph_id(font, c).is_some();
+    }
+    let location = weight_location(font, weight);
+    let location = location.as_ref().map_or_else(skrifa::instance::LocationRef::default, Into::into);
+    font_is_drawable_at(font, c, location)
 }
 
 /// Whether the face maps `c` to a non-`.notdef` glyph that the active renderer draws at the

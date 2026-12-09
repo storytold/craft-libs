@@ -601,6 +601,55 @@ fn on_demand_coverage_matches_active_renderer_for_bitmap_color_and_outline_glyph
     assert_eq!(registered(&frames), [(ttc, expected_index)]);
 }
 
+#[trial]
+fn variable_on_demand_candidates_and_regional_faces_are_checked_at_registration_weight() {
+    let collapsing = super::synthetic_variable_wght_ttf("VarCollapse", 'ع', 100, -100);
+    let expanding = super::synthetic_variable_wght_ttf("VarExpand", 'ع', 0, 100);
+    assert_eq!(SystemCandidates.covers(&collapsing, 'ع'), None, "outline collapsed at registration weight must not cover");
+    assert_eq!(SystemCandidates.covers(&expanding, 'ع'), Some(0), "outline drawable at registration weight must cover");
+
+    let collapse_path = write("var-collapse.ttf", &collapsing);
+    let expand_path = write("var-expand.ttf", &expanding);
+    let files = Files::new(vec![("Arab", vec![collapse_path, expand_path.clone()])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+
+    show(&mut frames, "ع");
+    assert!(draws(&frames, 'ع'));
+    assert_eq!(registered(&frames), [(expand_path, 0)]);
+
+    // Regional lookup skips a regional face that collapses at weight 400.
+    let collapse_jp = super::synthetic_variable_wght_ttf("Noto Sans CJK JP", '日', 100, -100);
+    let usable_sc = super::synthetic_ttf("Noto Sans CJK SC", &[('日', true)], false);
+    let ttc_collapse = write("var-regional-collapse.ttc", &collection(&[&collapse_jp, &usable_sc]));
+    let files = Files::new(vec![("Hani", vec![ttc_collapse.clone()])]);
+    let mut frames = Frames::new();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+        .system_fonts(SystemFonts::Off)
+        .ui_language("ja")
+        .on_demand(Arc::clone(&files) as Arc<dyn FontCandidates>)
+        .install(&frames.ctx);
+
+    show(&mut frames, "日");
+    assert_eq!(registered(&frames), [(ttc_collapse, 1)], "collapsing regional face at weight 400 falls back to the covering face");
+
+    // Regional lookup selects a regional face that becomes drawable at weight 400.
+    let expand_jp = super::synthetic_variable_wght_ttf("Noto Sans CJK JP", '日', 0, 100);
+    let ttc_expand = write("var-regional-expand.ttc", &collection(&[&usable_sc, &expand_jp]));
+    let files = Files::new(vec![("Hani", vec![ttc_expand.clone()])]);
+    let mut frames = Frames::new();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+        .system_fonts(SystemFonts::Off)
+        .ui_language("ja")
+        .on_demand(Arc::clone(&files) as Arc<dyn FontCandidates>)
+        .install(&frames.ctx);
+
+    show(&mut frames, "日");
+    assert_eq!(registered(&frames), [(ttc_expand, 1)], "regional face drawable at weight 400 is selected");
+}
+
 /// A kept region still contributes missing glyphs to the on-demand font scan.
 #[trial]
 fn retained_paint_loads_a_missing_script_face() {
