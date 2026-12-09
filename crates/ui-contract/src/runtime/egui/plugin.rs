@@ -5,7 +5,11 @@ use egui::{Context, FullOutput, Plugin, RawInput, Ui};
 
 /// The runtime's plugin. egui holds a plugin's mutex while it calls a hook, so the struct holds no state:
 /// every record lives in context data behind its own lock.
-struct RuntimePlugin;
+#[derive(Default)]
+struct RuntimePlugin {
+    #[cfg(target_arch = "wasm32")]
+    access: super::web_access::Bridge,
+}
 
 impl Plugin for RuntimePlugin {
     fn debug_name(&self) -> &'static str {
@@ -13,6 +17,8 @@ impl Plugin for RuntimePlugin {
     }
 
     fn input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        #[cfg(target_arch = "wasm32")]
+        self.access.input(input);
         crate::runtime::egui::input_filter::input_hook(ctx, input);
         frame::input_hook(ctx, input);
     }
@@ -31,7 +37,15 @@ impl Plugin for RuntimePlugin {
         // Dangling `controls` go first, so the settled tree the testing module reads is the one the platform gets.
         crate::runtime::egui::access::drop_dangling_relations(output);
         crate::runtime::egui::access::settle_output(ctx, output);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(update) = &output.platform_output.accesskit_update {
+            self.access.output(ctx, update);
+        }
         crate::runtime::egui::output::open_requested(ctx, output);
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn on_exit(&mut self, _ctx: &Context) {
+        self.access.close();
     }
 }
 
@@ -42,5 +56,13 @@ pub(crate) fn is_registered(ctx: &Context) -> bool {
 
 /// Adds the runtime plugin to `ctx`.
 pub(crate) fn register(ctx: &Context) {
-    ctx.add_plugin(RuntimePlugin);
+    #[cfg(target_arch = "wasm32")]
+    ctx.enable_accesskit();
+    ctx.add_plugin(RuntimePlugin::default());
+}
+
+/// Select this runtime's canvas explicitly on a page hosting several applications.
+#[cfg(target_arch = "wasm32")]
+pub fn attach_accessibility_canvas(ctx: &Context, canvas: &web_sys::HtmlCanvasElement) -> bool {
+    ctx.plugin_opt::<RuntimePlugin>().is_some_and(|plugin| plugin.lock().access.attach(ctx, canvas))
 }

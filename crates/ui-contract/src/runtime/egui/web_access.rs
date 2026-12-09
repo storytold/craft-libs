@@ -1,0 +1,429 @@
+//! Expose the settled egui accessibility tree beside its web canvas. Stable DOM elements keep
+//! assistive-technology focus across incremental updates. The canvas remains the visual surface.
+use accesskit::{Action, ActionData, ActionRequest, Live, Node, NodeId, Role, Toggled, TreeId, TreeUpdate};
+use egui::{Context, RawInput};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::atomic::{AtomicU32, Ordering},
+};
+use wasm_bindgen::{JsCast, closure::Closure};
+use web_sys::{Document, Element, Event, HtmlElement, HtmlInputElement, HtmlTextAreaElement, KeyboardEvent, MutationObserver, MutationObserverInit};
+
+thread_local! {
+    static HOSTS:RefCell<HashMap<u32,Mirror>>=RefCell::new(HashMap::new());
+}
+pub(super) struct Bridge(u32);
+impl Default for Bridge {
+    fn default() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+impl Bridge {
+    pub(super) fn input(&self, raw: &mut RawInput) {
+        HOSTS.with_borrow(|hosts| {
+            if let Some(host) = hosts.get(&self.0) {
+                raw.events.extend(host.inbox.borrow_mut().drain(..).map(egui::Event::AccessKitActionRequest));
+            }
+        });
+    }
+    pub(super) fn output(&self, ctx: &Context, update: &TreeUpdate) {
+        if update.tree_id != TreeId::ROOT {
+            return;
+        }
+        HOSTS.with_borrow_mut(|hosts| {
+            if hosts.get(&self.0).is_some_and(|h| !h.canvas.is_connected()) {
+                hosts.remove(&self.0);
+            }
+            if !hosts.contains_key(&self.0)
+                && let Some(doc) = web_sys::window().and_then(|w| w.document())
+                && let Ok(canvases) = doc.query_selector_all("canvas")
+                && canvases.length() == 1
+                && let Some(canvas) = canvases.item(0).and_then(|c| c.dyn_into::<Element>().ok())
+                && let Some(mirror) = Mirror::new(self.0, &canvas, ctx)
+            {
+                hosts.insert(self.0, mirror);
+            }
+            if let Some(host) = hosts.get_mut(&self.0) {
+                host.update(update);
+            }
+        });
+    }
+    pub(super) fn attach(&self, ctx: &Context, canvas: &Element) -> bool {
+        let Some(host) = Mirror::new(self.0, canvas, ctx) else { return false };
+        HOSTS.with_borrow_mut(|h| h.insert(self.0, host));
+        true
+    }
+    pub(super) fn close(&self) {
+        HOSTS.with_borrow_mut(|h| h.remove(&self.0));
+    }
+}
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        let _ = HOSTS.try_with(|hosts| {
+            if let Ok(mut h) = hosts.try_borrow_mut() {
+                h.remove(&self.0);
+            }
+        });
+    }
+}
+
+type Listener = Closure<dyn FnMut(Event)>;
+struct DomLifetime {
+    observer: MutationObserver,
+    _callback: Closure<dyn FnMut()>,
+}
+impl Drop for DomLifetime {
+    fn drop(&mut self) {
+        self.observer.disconnect();
+    }
+}
+
+struct Mirror {
+    id: u32,
+    canvas: Element,
+    root: Element,
+    doc: Document,
+    nodes: HashMap<NodeId, (Node, Element)>,
+    tree_root: Option<NodeId>,
+    focus: Option<NodeId>,
+    inbox: Rc<RefCell<Vec<ActionRequest>>>,
+    listeners: Vec<(&'static str, Listener)>,
+    _lifetime: DomLifetime,
+}
+impl Mirror {
+    fn new(id: u32, canvas: &Element, ctx: &Context) -> Option<Self> {
+        let doc = canvas.owner_document()?;
+        let root = doc.create_element("div").ok()?;
+        root.set_attribute("data-craft-accessibility", &id.to_string()).ok()?;
+        root.set_attribute(
+            "style",
+            "position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0",
+        )
+        .ok()?;
+        canvas.parent_node()?.insert_before(&root, canvas.next_sibling().as_ref()).ok()?;
+        let watched = canvas.clone();
+        let callback = Closure::wrap(Box::new(move || {
+            if !watched.is_connected() {
+                // Do not drop the observer's closure while the browser is invoking it.
+                wasm_bindgen_futures::spawn_local(async move {
+                    HOSTS.with_borrow_mut(|hosts| {
+                        if hosts.get(&id).is_some_and(|h| !h.canvas.is_connected()) {
+                            hosts.remove(&id);
+                        }
+                    });
+                });
+            }
+        }) as Box<dyn FnMut()>);
+        let observer = MutationObserver::new(callback.as_ref().unchecked_ref()).ok()?;
+        let options = MutationObserverInit::new();
+        options.set_child_list(true);
+        options.set_subtree(true);
+        observer.observe_with_options(&doc, &options).ok()?;
+        let mut host = Self {
+            id,
+            canvas: canvas.clone(),
+            root,
+            doc,
+            nodes: HashMap::new(),
+            tree_root: None,
+            focus: None,
+            inbox: Default::default(),
+            listeners: Vec::new(),
+            _lifetime: DomLifetime { observer, _callback: callback },
+        };
+        for event_name in ["click", "focusin", "input", "keydown"] {
+            let queue = host.inbox.clone();
+            let ctx = ctx.clone();
+            let handler = Closure::wrap(Box::new(move |event: Event| {
+                let Some(target) = event.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
+                let Ok(Some(element)) = target.closest("[data-craft-node]") else { return };
+                let Some(node) = element.get_attribute("data-craft-node").and_then(|n| n.parse::<u64>().ok()) else { return };
+                if element.get_attribute("aria-disabled").as_deref() == Some("true") {
+                    return;
+                }
+                let action = match event_name {
+                    "click" => {
+                        [Action::Click, Action::Expand, Action::Collapse].into_iter().find(|a| element.has_attribute(&flag(*a))).map(|a| (a, None))
+                    }
+                    "focusin" => Some((Action::Focus, None)),
+                    "input" if element.dyn_ref::<HtmlTextAreaElement>().is_some() => {
+                        element.dyn_ref::<HtmlTextAreaElement>().map(|el| (Action::SetValue, Some(ActionData::Value(el.value().into_boxed_str()))))
+                    }
+                    "input" => element.dyn_ref::<HtmlInputElement>().map(|input| {
+                        let value = match input.type_().as_str() {
+                            "range" | "number" => ActionData::NumericValue(input.value_as_number()),
+                            _ => ActionData::Value(input.value().into_boxed_str()),
+                        };
+                        (Action::SetValue, Some(value))
+                    }),
+                    "keydown" => event.dyn_ref::<KeyboardEvent>().and_then(|key| match key.key().as_str() {
+                        "Enter" | " " if element.dyn_ref::<HtmlInputElement>().is_none() && element.dyn_ref::<HtmlTextAreaElement>().is_none() => {
+                            Some((Action::Click, None))
+                        }
+                        "ArrowUp" | "ArrowRight"
+                            if element.dyn_ref::<HtmlInputElement>().is_none() && element.dyn_ref::<HtmlTextAreaElement>().is_none() =>
+                        {
+                            Some((Action::Increment, None))
+                        }
+                        "ArrowDown" | "ArrowLeft"
+                            if element.dyn_ref::<HtmlInputElement>().is_none() && element.dyn_ref::<HtmlTextAreaElement>().is_none() =>
+                        {
+                            Some((Action::Decrement, None))
+                        }
+                        _ => None,
+                    }),
+                    _ => None,
+                };
+                let Some((action, data)) = action else { return };
+                if !element.has_attribute(&flag(action)) {
+                    return;
+                }
+                if event_name == "keydown" {
+                    event.prevent_default();
+                }
+                event.stop_propagation();
+                queue.borrow_mut().push(ActionRequest { action, target_tree: TreeId::ROOT, target_node: NodeId(node), data });
+                ctx.request_repaint();
+            }) as Box<dyn FnMut(Event)>);
+            host.root.add_event_listener_with_callback(event_name, handler.as_ref().unchecked_ref()).ok()?;
+            host.listeners.push((event_name, handler));
+        }
+        Some(host)
+    }
+    fn update(&mut self, update: &TreeUpdate) {
+        let mut topology = false;
+        if let Some(info) = &update.tree
+            && self.tree_root != Some(info.root)
+        {
+            self.tree_root = Some(info.root);
+            topology = true;
+        }
+        for (id, node) in &update.nodes {
+            if self.nodes.get(id).is_some_and(|(old, _)| old == node) {
+                continue;
+            }
+            let (tag, input) = tag(node.role());
+            let element = self.nodes.get(id).filter(|(_, e)| e.tag_name().eq_ignore_ascii_case(tag)).map(|(_, e)| e.clone());
+            let el = match element {
+                Some(el) => el,
+                None => {
+                    let Ok(el) = self.doc.create_element(tag) else { continue };
+                    topology = true;
+                    if let Some((_, old)) = self.nodes.get(id) {
+                        old.remove();
+                    }
+                    let _ = el.set_attribute("id", &self.dom_id(*id));
+                    let _ = el.set_attribute("data-craft-node", &id.0.to_string());
+                    el
+                }
+            };
+            topology |= self.nodes.get(id).is_none_or(|(old, _)| old.children() != node.children());
+            if !node.children().is_empty() && self.nodes.get(id).is_some_and(|(old, _)| old.children().is_empty()) {
+                el.set_text_content(None);
+            }
+            self.semantics(&el, node, input);
+            self.nodes.insert(*id, (node.clone(), el));
+        }
+        if topology {
+            self.reconcile();
+        }
+        if self.focus != Some(update.focus) {
+            self.focus = Some(update.focus);
+            if self.doc.active_element().is_some_and(|e| self.root.contains(Some(&e)))
+                && let Some((_, el)) = self.nodes.get(&update.focus)
+                && let Some(html) = el.dyn_ref::<HtmlElement>()
+            {
+                let _ = html.focus();
+            }
+        }
+    }
+    fn dom_id(&self, id: NodeId) -> String {
+        format!("craft-access-{}-{}", self.id, id.0)
+    }
+    fn semantics(&self, e: &Element, n: &Node, input: Option<&str>) {
+        attr(e, "role", role(n.role()));
+        attr(e, "aria-label", n.label());
+        attr(e, "aria-description", n.description());
+        attr(e, "aria-hidden", n.is_hidden().then_some("true"));
+        attr(e, "aria-disabled", n.is_disabled().then_some("true"));
+        attr(e, "aria-readonly", n.is_read_only().then_some("true"));
+        attr(e, "aria-selected", n.is_selected().map(boolean));
+        attr(e, "aria-expanded", n.is_expanded().map(boolean));
+        attr(
+            e,
+            "aria-checked",
+            n.toggled().map(|s| match s {
+                Toggled::False => "false",
+                Toggled::True => "true",
+                Toggled::Mixed => "mixed",
+            }),
+        );
+        attr(
+            e,
+            "aria-live",
+            n.live().map(|l| match l {
+                Live::Off => "off",
+                Live::Polite => "polite",
+                Live::Assertive => "assertive",
+            }),
+        );
+        for (name, refs) in [("aria-labelledby", n.labelled_by()), ("aria-describedby", n.described_by()), ("aria-controls", n.controls())] {
+            let ids = refs.iter().map(|id| self.dom_id(*id)).collect::<Vec<_>>().join(" ");
+            attr(e, name, (!ids.is_empty()).then_some(&ids));
+        }
+        attr(e, "aria-placeholder", n.placeholder());
+        for (name, num) in [("aria-valuenow", n.numeric_value()), ("aria-valuemin", n.min_numeric_value()), ("aria-valuemax", n.max_numeric_value())]
+        {
+            attr(e, name, num.map(|v| v.to_string()).as_deref());
+        }
+        attr(e, "aria-valuetext", n.value().filter(|_| n.numeric_value().is_some()));
+        attr(e, "tabindex", n.supports_action(Action::Focus).then_some("0"));
+        for action in [Action::Focus, Action::Click, Action::SetValue, Action::Increment, Action::Decrement, Action::Expand, Action::Collapse] {
+            attr(e, &flag(action), n.supports_action(action).then_some(""));
+        }
+        if let Some(input) = input
+            && let Some(el) = e.dyn_ref::<HtmlInputElement>()
+        {
+            el.set_type(input);
+            el.set_disabled(n.is_disabled());
+            el.set_read_only(n.is_read_only());
+            for (name, value) in [("min", n.min_numeric_value()), ("max", n.max_numeric_value()), ("step", n.numeric_value_step())] {
+                attr(e, name, value.map(|v| v.to_string()).as_deref());
+            }
+            let value = n.value().map(str::to_owned).or_else(|| n.numeric_value().map(|v| v.to_string())).unwrap_or_default();
+            if el.value() != value {
+                el.set_value(&value);
+            }
+        } else if let Some(text) = e.dyn_ref::<HtmlTextAreaElement>() {
+            text.set_disabled(n.is_disabled());
+            text.set_read_only(n.is_read_only());
+            let value = n.value().unwrap_or_default();
+            if text.value() != value {
+                text.set_value(value);
+            }
+        } else if n.children().is_empty() {
+            e.set_text_content(n.value().or(n.label()));
+        }
+    }
+    fn reconcile(&mut self) {
+        let mut stack: Vec<_> = self.tree_root.into_iter().collect();
+        let mut live = HashSet::new();
+        if let Some((_, root)) = self.tree_root.and_then(|id| self.nodes.get(&id)) {
+            children(&self.root, std::iter::once(root));
+        }
+        while let Some(id) = stack.pop() {
+            if !live.insert(id) {
+                continue;
+            }
+            let Some((node, el)) = self.nodes.get(&id) else { continue };
+            if !node.children().is_empty() {
+                children(el, node.children().iter().filter_map(|id| self.nodes.get(id).map(|(_, e)| e)));
+                stack.extend_from_slice(node.children());
+            }
+        }
+        self.nodes.retain(|id, (_, el)| {
+            if live.contains(id) {
+                true
+            } else {
+                el.remove();
+                false
+            }
+        });
+    }
+}
+fn children<'a>(parent: &Element, ordered: impl Iterator<Item = &'a Element>) {
+    for (i, el) in ordered.enumerate() {
+        let here = parent.children().item(i as u32);
+        if here.as_ref() != Some(el) {
+            let _ = parent.insert_before(el, here.as_ref().map(AsRef::as_ref));
+        }
+    }
+}
+fn attr(e: &Element, k: &str, v: Option<&str>) {
+    if let Some(v) = v {
+        if e.get_attribute(k).as_deref() != Some(v) {
+            let _ = e.set_attribute(k, v);
+        }
+    } else if e.has_attribute(k) {
+        let _ = e.remove_attribute(k);
+    }
+}
+fn boolean(v: bool) -> &'static str {
+    if v { "true" } else { "false" }
+}
+fn flag(a: Action) -> String {
+    format!("data-action-{}", a as u8)
+}
+fn tag(r: Role) -> (&'static str, Option<&'static str>) {
+    match r {
+        Role::MultilineTextInput => ("textarea", None),
+        Role::TextInput | Role::SearchInput | Role::EditableComboBox => ("input", Some("text")),
+        Role::PasswordInput => ("input", Some("password")),
+        Role::Slider => ("input", Some("range")),
+        Role::SpinButton | Role::NumberInput => ("input", Some("number")),
+        _ => ("div", None),
+    }
+}
+fn role(r: Role) -> Option<&'static str> {
+    Some(match r {
+        Role::Button | Role::DefaultButton | Role::DisclosureTriangle => "button",
+        Role::CheckBox => "checkbox",
+        Role::RadioButton => "radio",
+        Role::Switch => "switch",
+        Role::TextInput | Role::PasswordInput | Role::MultilineTextInput => "textbox",
+        Role::SearchInput => "searchbox",
+        Role::SpinButton | Role::NumberInput => "spinbutton",
+        Role::Slider => "slider",
+        Role::MenuBar => "menubar",
+        Role::Menu => "menu",
+        Role::MenuItem => "menuitem",
+        Role::MenuItemCheckBox => "menuitemcheckbox",
+        Role::MenuItemRadio => "menuitemradio",
+        Role::Grid => "grid",
+        Role::GridCell => "gridcell",
+        Role::Row => "row",
+        Role::Table => "table",
+        Role::Cell => "cell",
+        Role::ColumnHeader => "columnheader",
+        Role::RowHeader => "rowheader",
+        Role::RowGroup => "rowgroup",
+        Role::Toolbar => "toolbar",
+        Role::Tree => "tree",
+        Role::TreeItem => "treeitem",
+        Role::Tab => "tab",
+        Role::TabList => "tablist",
+        Role::TabPanel => "tabpanel",
+        Role::List => "list",
+        Role::ListItem => "listitem",
+        Role::ListBox | Role::MenuListPopup => "listbox",
+        Role::ListBoxOption | Role::MenuListOption => "option",
+        Role::ComboBox | Role::EditableComboBox => "combobox",
+        Role::Image => "img",
+        Role::Link => "link",
+        Role::Heading => "heading",
+        Role::Dialog => "dialog",
+        Role::AlertDialog => "alertdialog",
+        Role::Alert => "alert",
+        Role::Status => "status",
+        Role::ProgressIndicator => "progressbar",
+        Role::Splitter => "separator",
+        Role::Tooltip => "tooltip",
+        Role::RadioGroup => "radiogroup",
+        Role::Region => "region",
+        Role::Group | Role::Pane | Role::Canvas => "group",
+        Role::Application | Role::Window => "application",
+        Role::Document => "document",
+        _ => return None,
+    })
+}
+impl Drop for Mirror {
+    fn drop(&mut self) {
+        for (name, handler) in &self.listeners {
+            let _ = self.root.remove_event_listener_with_callback(name, handler.as_ref().unchecked_ref());
+        }
+        self.root.remove();
+    }
+}
