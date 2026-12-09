@@ -973,9 +973,8 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
             );
             return Err(io::Error::new(e.kind(), RecoveryError(why)));
         }
-        let copied = fill_new(fs, &new, to, target, new_permissions, true, None).and_then(|()| {
-            check_portal_publication(fs, path, target).or_else(|e| sync_written_dir(fs, dir, path, None, Err(e)))
-        });
+        let copied = fill_new(fs, &new, to, target, new_permissions, true, None)
+            .and_then(|()| check_portal_publication(fs, path, target).or_else(|e| sync_written_dir(fs, dir, path, None, Err(e))));
         return match copied {
             // The new content stays until the name of the file is flushed.
             Ok(()) => match sync_recovery_folder(fs, target) {
