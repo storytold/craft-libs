@@ -237,6 +237,11 @@ impl ModelManifest {
 /// The manifest of the model this crate documents: `openai/whisper-tiny`, Apache-2.0,
 /// multilingual, 151 MB of weights. The digests were measured from the pinned revision in
 /// [`WHISPER_TINY_REVISION`].
+///
+/// It lists the same four files as the transcription catalogue's `whisper-tiny`, so one directory
+/// serves streaming and whole-file transcription. A directory installed when the manifest listed
+/// three files reads as [`ModelState::Incomplete`] until `generation_config.json` is fetched;
+/// [`crate::download_with`] skips the files that already verify.
 pub fn whisper_tiny() -> ModelManifest {
     let base = format!("https://huggingface.co/openai/whisper-tiny/resolve/{WHISPER_TINY_REVISION}");
     let file =
@@ -252,6 +257,8 @@ pub fn whisper_tiny() -> ModelManifest {
             file("model.safetensors", 151_061_672, "7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395"),
             file("config.json", 1_983, "ffdccec4f3211f4c63310f2b7098f309fe70f3952cedc5e4d11e43f5b2379b98"),
             file("tokenizer.json", 2_480_466, "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566"),
+            // The decoder's alignment heads, which word timings read.
+            file("generation_config.json", 3_747, "a5d5325911f16e74001a72fa13d6e208eee51548f994646de1f4b4cc8b35b512"),
         ],
     }
 }
@@ -603,7 +610,7 @@ mod tests {
         assert_eq!(manifest.id, WHISPER_TINY_ID);
         assert_eq!(manifest.license, "Apache-2.0");
         assert_eq!(manifest.revision, WHISPER_TINY_REVISION);
-        assert_eq!(manifest.total_bytes(), 153_544_121);
+        assert_eq!(manifest.total_bytes(), 153_547_868);
         let weights = manifest.file("model.safetensors").expect("weights entry");
         assert_eq!(weights.bytes, 151_061_672);
         assert_eq!(weights.sha256, "7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395");
