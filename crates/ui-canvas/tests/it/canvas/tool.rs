@@ -2386,6 +2386,12 @@ fn a_secondary_click_the_tool_did_not_take_asks_for_the_menu() {
     assert!(asked[0].mods.shift, "the modifiers are those held at the press: {:?}", asked[0]);
     assert_eq!(asked[0].momentary, None);
 
+    // L-164d: a refused secondary press that drags past slop asks for nothing; only a right click opens the menu.
+    rig.contexts.borrow_mut().clear();
+    rig.fixture.frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::moved(at + BY * 2.0)]);
+    rig.fixture.frame(vec![pointer::secondary(at + BY * 2.0, false)]);
+    assert!(rig.contexts.borrow().is_empty(), "a refused secondary drag asks for no menu: {:?}", rig.contexts.borrow());
+
     // The Menu key asks at the view's centre.
     rig.contexts.borrow_mut().clear();
     rig.fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]);

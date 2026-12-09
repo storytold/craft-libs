@@ -951,7 +951,7 @@ pub trait CanvasTool {
 
     /// Whether a secondary press with `mods` held that this tool takes only moves the view (the momentary Hand's pan, a
     /// 3D view's right-drag orbit): its drag is the tool's, and a release within the click distance still asks for the
-    /// canvas menu ([`ToolHostResponse::context`](super::ToolHostResponse::context)), as a secondary press the tool does
+    /// canvas menu ([`ToolHostResponse::context`](super::ToolHostResponse::context)), as a secondary click the tool does
     /// not take does. A secondary press the tool takes for its own work (a Polygonal Lasso's retract, a dropper's pick)
     /// asks for no menu. Default: `false`.
     fn secondary_navigates(&self, _mods: Mods) -> bool {

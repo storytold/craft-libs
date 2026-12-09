@@ -68,7 +68,7 @@
 //! Readouts: a tool's [`ToolContext::readout`] rows paint only while the root env's `ShowReadouts` holds; its
 //! [`ToolContext::hud`] rows always paint. A tool's [`ToolContext::tip`] from `hover` shows at the pointer through the
 //! framework tooltip, with its look and delay, while no gesture runs; the pointer leaving or a press drops it, and
-//! [`ToolHostResponse::tip`] repeats it as data. A secondary press the tool did not take is reported in
+//! [`ToolHostResponse::tip`] repeats it as data. A secondary click the tool did not take is reported in
 //! [`ToolHostResponse::context`], and so are a secondary click the tool took to move the view
 //! ([`CanvasTool::secondary_navigates`]: the momentary Hand, whose drag pans) and the Menu key.
 //!
@@ -296,7 +296,7 @@ pub struct ToolHostResponse {
     pub snapped: Vec<SnapLine>,
     /// The distances of this pass from `add_measures`, painted with the snapped lines.
     pub measures: Vec<Measure>,
-    /// Where the app opens its canvas menu: a secondary press on the background the running tool did not take, a
+    /// Where the app opens its canvas menu: a secondary click on the background the running tool did not take, a
     /// secondary click the tool took to move the view (`CanvasTool::secondary_navigates`: the momentary Hand, whose
     /// secondary drag pans), or the Menu key or Shift+F10.
     pub context: Option<ContextRequest>,
@@ -404,15 +404,13 @@ struct Active {
 }
 
 /// A secondary press the selected tool refused, or one the tool took to move the view
-/// (`CanvasTool::secondary_navigates`): what its menu request carries when the button comes up.
+/// (`CanvasTool::secondary_navigates`): what its menu request carries when it comes up as a click.
 #[derive(Clone, Copy, Debug)]
 struct SecondaryPress {
     /// The modifiers held when the button went down.
     mods: Mods,
     /// The momentary tool in effect at the press.
     momentary: Option<MomentaryTool>,
-    /// The tool took the press to move the view: it asks for the menu only when its release is a click.
-    taken: bool,
 }
 
 /// What the host keeps between passes, in a session slot keyed by the canvas's id.
@@ -432,7 +430,8 @@ struct HostState {
     viewport: ViewportId,
     /// The pass clock of the last pass that was not a measuring pass: an autoscroll moves by the time since.
     time: Option<f64>,
-    /// The open secondary press the tool refused or took to move the view: its release asks for the canvas menu.
+    /// The open secondary press the tool refused or took to move the view: its release asks for the canvas menu when
+    /// it is a click.
     secondary: Option<SecondaryPress>,
     /// The tip the tool's last hover asked for: the tool answers again only when the pointer moves, so it stands
     /// while the pointer rests, until a press, a gesture or the pointer leaving drops it.
@@ -1459,7 +1458,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
             if who.is_none() {
                 self.state.spent = true;
                 if pointer.button == PointerButton::Secondary {
-                    self.state.secondary = Some(SecondaryPress { mods: pointer.mods, momentary: self.momentary, taken: false });
+                    self.state.secondary = Some(SecondaryPress { mods: pointer.mods, momentary: self.momentary });
                 }
                 return;
             }
@@ -1492,7 +1491,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 }
                 self.state.gesture = Some(Active { id, last: pointer, dragged: false, stand_in: who, temporary_tool: self.temporary_tool, started });
                 if pointer.button == PointerButton::Secondary && who.is_none() && self.pick_as(None).secondary_navigates(pointer.mods) {
-                    self.state.secondary = Some(SecondaryPress { mods: pointer.mods, momentary: self.momentary, taken: true });
+                    self.state.secondary = Some(SecondaryPress { mods: pointer.mods, momentary: self.momentary });
                 }
                 self.report(GesturePhase::Begin);
             }
@@ -1504,7 +1503,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 self.state.spent = true;
                 self.response.ignored_press = Some(pointer);
                 if pointer.button == PointerButton::Secondary {
-                    self.state.secondary = Some(SecondaryPress { mods: pointer.mods, momentary: self.momentary, taken: false });
+                    self.state.secondary = Some(SecondaryPress { mods: pointer.mods, momentary: self.momentary });
                 }
             }
         }
@@ -1750,11 +1749,11 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 }
                 self.end(pointer);
                 self.state.spent = false;
-                // A secondary press the tool refused asks for the menu when its button comes up; one the tool took to
-                // move the view (`CanvasTool::secondary_navigates`, the momentary Hand) asks only as a click, so its drag
-                // pans or orbits.
+                // A secondary press the tool refused, or took to move the view (`CanvasTool::secondary_navigates`, the
+                // momentary Hand), asks for the menu when it comes up as a click: a right drag pans, orbits or does
+                // nothing, and opens no menu where it ends.
                 if let (Some(asked), Some(at)) = (self.state.secondary.take(), context_click(press))
-                    && (!asked.taken || press.phase.is_click())
+                    && press.phase.is_click()
                 {
                     self.response.context = Some(ContextRequest { at, mods: asked.mods, momentary: asked.momentary, source: ContextSource::Pointer });
                 }
