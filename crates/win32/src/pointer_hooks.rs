@@ -23,24 +23,34 @@ pub type PostedHandler = fn(message: u32, wparam: usize, lparam: isize);
 pub type SentHandler = fn(message: u32, wparam: usize);
 
 thread_local! {
-    /// The handlers of this thread's hooks. The hooks are thread-specific, so they only run on the thread that set
-    /// these.
+    /// The handlers of this thread's live [`PointerHooks`], `None` when it has none. The hooks are thread-specific,
+    /// so they only run on the thread that set these. Only that one guard sets and clears them.
     static HANDLERS: Cell<Option<(PostedHandler, SentHandler)>> = const { Cell::new(None) };
 }
 
 /// Why [`PointerHooks::install`] did not install the hooks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HookError;
+#[non_exhaustive]
+pub enum HookError {
+    /// The thread already has a live [`PointerHooks`]; it keeps its hooks and handlers.
+    AlreadyInstalled,
+    /// `SetWindowsHookExW(WH_GETMESSAGE)` returned null.
+    SetHookFailed,
+}
 
 impl std::fmt::Display for HookError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SetWindowsHookExW(WH_GETMESSAGE) returned null")
+        f.write_str(match self {
+            Self::AlreadyInstalled => "the pointer hooks are already installed on this thread",
+            Self::SetHookFailed => "SetWindowsHookExW(WH_GETMESSAGE) returned null",
+        })
     }
 }
 
 impl std::error::Error for HookError {}
 
-/// Keeps the hooks installed on the thread that installed them; dropping it removes them. Not `Send`.
+/// Keeps the hooks installed on the thread that installed them; dropping it removes them. Not `Send`. A thread has at
+/// most one at a time.
 #[derive(Debug)]
 pub struct PointerHooks {
     /// `WH_GETMESSAGE`, then `WH_CALLWNDPROC` (null when it failed to install).
@@ -52,30 +62,34 @@ type HookProc = unsafe extern "system" fn(i32, usize, isize) -> isize;
 impl PointerHooks {
     /// Installs both hooks on the calling thread. `posted` gets every message the thread takes from its queue and
     /// `sent` every message sent to its windows, on this thread, before the window procedure; neither may panic (a
-    /// panic in a hook aborts the process). A second install on the same thread replaces the handlers.
+    /// panic in a hook aborts the process).
     ///
-    /// Only a failed `WH_GETMESSAGE` hook is an error; without `WH_CALLWNDPROC` ([`PointerHooks::sees_sent`]) the
-    /// sent messages are missed.
+    /// A thread has one live `PointerHooks` at a time: while one is live, a second install on the same thread
+    /// returns [`HookError::AlreadyInstalled`] and changes nothing, so the first keeps its hooks and handlers. Once it
+    /// is dropped the thread can install again.
+    ///
+    /// A failed `WH_GETMESSAGE` hook is [`HookError::SetHookFailed`]; without `WH_CALLWNDPROC`
+    /// ([`PointerHooks::sees_sent`]) the sent messages are missed.
     pub fn install(posted: PostedHandler, sent: SentHandler) -> Result<Self, HookError> {
-        HANDLERS.with(|h| h.set(Some((posted, sent))));
         // SAFETY: GetCurrentThreadId has no preconditions.
         let thread_id = unsafe { GetCurrentThreadId() };
-        let hooks = Self::install_with(|id_hook, proc_| {
+        Self::install_with(posted, sent, |id_hook, proc_| {
             // SAFETY: installs a thread-specific hook on the calling thread (no module handle needed) with one of this
             // module's `extern "system"` callbacks.
             unsafe { SetWindowsHookExW(id_hook, Some(proc_), std::ptr::null_mut(), thread_id) }
-        });
-        if hooks.is_err() {
-            HANDLERS.with(|h| h.set(None));
-        }
-        hooks
+        })
     }
 
     /// [`PointerHooks::install`] with the hook installer passed in, so tests can fail one hook.
-    fn install_with(mut set_hook: impl FnMut(i32, HookProc) -> HHOOK) -> Result<Self, HookError> {
+    fn install_with(posted: PostedHandler, sent: SentHandler, mut set_hook: impl FnMut(i32, HookProc) -> HHOOK) -> Result<Self, HookError> {
+        if HANDLERS.with(Cell::get).is_some() {
+            return Err(HookError::AlreadyInstalled);
+        }
+        HANDLERS.with(|h| h.set(Some((posted, sent))));
         let get_msg = set_hook(WH_GETMESSAGE, get_msg_proc);
         if get_msg.is_null() {
-            return Err(HookError);
+            HANDLERS.with(|h| h.set(None));
+            return Err(HookError::SetHookFailed);
         }
         Ok(Self { hooks: [get_msg, set_hook(WH_CALLWNDPROC, call_wnd_proc)] })
     }
@@ -141,10 +155,33 @@ unsafe extern "system" fn call_wnd_proc(code: i32, w_param: usize, l_param: isiz
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// Which test listener ran last: 1 for [`first_posted`], 2 for [`second_posted`].
+        static SEEN: Cell<u32> = const { Cell::new(0) };
+    }
+
+    fn first_posted(_: u32, _: usize, _: isize) {
+        SEEN.with(|s| s.set(1));
+    }
+
+    fn second_posted(_: u32, _: usize, _: isize) {
+        SEEN.with(|s| s.set(2));
+    }
+
+    fn ignore_sent(_: u32, _: usize) {}
+
+    /// The listener the hooks would call now on this thread, by running its posted handler once.
+    fn live_listener() -> Option<u32> {
+        SEEN.with(|s| s.set(0));
+        let (posted, _) = HANDLERS.with(Cell::get)?;
+        posted(0, 0, 0);
+        Some(SEEN.with(Cell::get))
+    }
+
     #[test]
     fn a_failed_sent_hook_keeps_the_posted_hook() {
         let mut installed = Vec::new();
-        let hooks = PointerHooks::install_with(|id_hook, proc_| {
+        let hooks = PointerHooks::install_with(first_posted, ignore_sent, |id_hook, proc_| {
             installed.push(id_hook);
             if id_hook == WH_CALLWNDPROC {
                 return std::ptr::null_mut();
@@ -161,12 +198,39 @@ mod tests {
     #[test]
     fn a_failed_posted_hook_is_an_error() {
         let mut installed = Vec::new();
-        let r = PointerHooks::install_with(|id_hook, _| {
+        let r = PointerHooks::install_with(first_posted, ignore_sent, |id_hook, _| {
             installed.push(id_hook);
             std::ptr::null_mut()
         });
-        assert_eq!(r.err(), Some(HookError));
+        assert_eq!(r.err(), Some(HookError::SetHookFailed));
         assert_eq!(installed, [WH_GETMESSAGE], "no sent hook without the posted hook");
+        assert_eq!(live_listener(), None, "a failed install leaves no listener behind");
+    }
+
+    /// The app's sequence: one install at startup that stays live. Another install on the thread, while it lives, is
+    /// declined without touching it; once it is dropped the thread can install again.
+    #[test]
+    fn a_second_install_is_declined_and_keeps_the_first() {
+        let first = PointerHooks::install(first_posted, ignore_sent).expect("the app's install");
+        assert_eq!(live_listener(), Some(1));
+
+        let mut set_hooks = 0;
+        let declined = PointerHooks::install_with(second_posted, ignore_sent, |_, _| {
+            set_hooks += 1;
+            std::ptr::null_mut()
+        });
+        assert_eq!(declined.err(), Some(HookError::AlreadyInstalled));
+        assert_eq!(set_hooks, 0, "a declined install sets no hook");
+        assert_eq!(live_listener(), Some(1), "a declined install keeps the first listener");
+
+        assert_eq!(PointerHooks::install(second_posted, ignore_sent).err(), Some(HookError::AlreadyInstalled));
+        assert_eq!(live_listener(), Some(1), "the first listener survives the declined install's drop");
+
+        drop(first);
+        assert_eq!(live_listener(), None, "dropping the live guard removes its listener");
+        let again = PointerHooks::install(second_posted, ignore_sent).expect("a new install once the first is gone");
+        assert_eq!(live_listener(), Some(2));
+        drop(again);
     }
 
     #[test]

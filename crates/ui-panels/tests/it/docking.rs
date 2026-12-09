@@ -2,10 +2,10 @@
 //! it had, also after the float closed and reopened.
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
+use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
 use craft_ui::contract::{Role, ShowContainer as _, SizeLimits};
-use craft_ui::docking::tree::FrameRules;
+use craft_ui::docking::tree::{FrameRules, frames};
 use craft_ui::docking::{DockCommands, DockGrid, DockScene, DockSizes, FloatSpace, actions};
 use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::runtime::env::Env;
@@ -198,6 +198,101 @@ fn dock_panel_returns_a_closed_and_reopened_float_to_its_own_split() {
     run(&mut workspace, DockCommands::DockPanel);
     assert_eq!(workspace.layout().root, docked.root, "Library is back below Explorer in its own frame, at the split size it had");
     assert!(workspace.layout().floating.is_empty(), "its window closes");
+}
+
+#[trial]
+fn transient_dock_width_keeps_the_canvas_and_its_split_in_place() {
+    let sizes = with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::SECONDARY, ControlSize::Md, DockSizes::style);
+    let room = Rect::from_min_size(Pos2::new(30.0, 15.0), vec2(660.0, 300.0));
+    let limits = |_: &usize| SizeLimits::at_least(vec2(80.0, 20.0));
+    let base = FrameRules::new(&limits).dock_gap(9.0);
+    let canvas = Node::split(Axis::Y, SplitSize::Ratio(0.4), Node::tabs(vec![EXPLORER], 0), Node::tabs(vec![LIBRARY], 0));
+
+    for side in [DockEdge::Start, DockEdge::End] {
+        let with_dock = |width| {
+            let dock = Node::dock(side, vec![Column::new(vec![Group::new(vec![3], 0)]).with_width(width)]);
+            let canvas = canvas.clone();
+            let (first, second) = if side == DockEdge::Start { (dock, canvas) } else { (canvas, dock) };
+            Node::split(Axis::X, SplitSize::Ratio(0.5), first, second)
+        };
+        let wide = with_dock(175.0);
+        let rail = with_dock(45.0);
+        let wide_width = |_: &[Column<usize>]| 175.0;
+        let rail_width = |_: &[Column<usize>]| 45.0;
+
+        for rtl in [false, true] {
+            let regular = frames(&wide, room, &sizes, &base.dock_width(&wide_width), rtl);
+            let rail = frames(&rail, room, &sizes, &base.dock_width(&rail_width), rtl);
+            let hidden = frames(&canvas, room, &sizes, &base, rtl);
+            let canvas_frames = |list: &craft_ui::docking::tree::Frames<'_, usize>| {
+                list.groups.iter().filter(|group| !group.is_dock()).map(|group| group.rect).collect::<Vec<_>>()
+            };
+            assert_ne!(canvas_frames(&regular), canvas_frames(&hidden), "the ordinary dock reserves space");
+
+            for (claimed, expected) in [(0.0, &hidden), (45.0, &rail)] {
+                let claim = |edge| (edge == side).then_some(claimed);
+                let rules = base.dock_width(&wide_width).dock_claim_width(&claim);
+                let shown = frames(&wide, room, &sizes, &rules, rtl);
+                assert_eq!(canvas_frames(&shown), canvas_frames(expected), "{side:?} RTL {rtl} claim {claimed}");
+                assert_eq!(shown.handles[0].divider, expected.handles[0].divider);
+                let dock = shown.groups.iter().find(|group| group.is_dock()).expect("the dock is drawn");
+                let ordinary = regular.groups.iter().find(|group| group.is_dock()).expect("the ordinary dock is drawn");
+                assert_eq!(dock.rect, ordinary.rect, "the revealed dock keeps its actual width and edge");
+                assert!(dock.rect.intersects(canvas_frames(&shown)[0]), "the revealed dock overlaps the canvas");
+            }
+        }
+    }
+}
+
+/// A dock that keeps a rail narrower than a pane: the sibling beside the revealed dock's subtree keeps the place it has
+/// at rest, as the resting rail reserves at least a pane.
+#[trial]
+fn a_claim_narrower_than_a_pane_keeps_the_resting_layout_of_its_neighbours() {
+    let sizes = with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::SECONDARY, ControlSize::Md, DockSizes::style);
+    let rail = (sizes.least_pane - 5.0).max(1.0);
+    assert!(rail < sizes.least_pane, "the rail is narrower than a pane");
+    let room = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 300.0));
+    let limits = |_: &usize| SizeLimits::at_least(vec2(80.0, 20.0));
+    let base = FrameRules::new(&limits).dock_gap(9.0);
+    // The start dock asks for nearly the whole room, so the canvas and the end dock get only their minimum.
+    let layout = |end: f32| {
+        let start = Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![LIBRARY], 0)]).with_width(500.0)]);
+        let end = Node::dock(DockEdge::End, vec![Column::new(vec![Group::new(vec![3], 0)]).with_width(end)]);
+        Node::split(Axis::X, SplitSize::Ratio(0.8), start, Node::split(Axis::X, SplitSize::Ratio(0.8), Node::tabs(vec![EXPLORER], 0), end))
+    };
+    let canvas_frames = |list: &craft_ui::docking::tree::Frames<'_, usize>| {
+        list.groups.iter().filter(|group| !group.is_dock()).map(|group| group.rect).collect::<Vec<_>>()
+    };
+    let (rail_layout, wide_layout) = (layout(rail), layout(175.0));
+    let resting = frames(&rail_layout, room, &sizes, &base, false);
+    let claim = |edge| (edge == DockEdge::End).then_some(rail);
+    let rules = base.dock_claim_width(&claim);
+    let revealed = frames(&wide_layout, room, &sizes, &rules, false);
+    assert_eq!(canvas_frames(&revealed), canvas_frames(&resting), "the canvas keeps its resting rect while the end dock is revealed");
+}
+
+/// A revealed dock that keeps no width lifts no maximum: a capped sibling in its split keeps the width it has while
+/// the dock is hidden.
+#[trial]
+fn a_zero_claim_keeps_the_maximum_of_the_panel_beside_it() {
+    let sizes = with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::SECONDARY, ControlSize::Md, DockSizes::style);
+    let room = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 300.0));
+    let limits = |panel: &usize| {
+        if *panel == LIBRARY { SizeLimits::new(vec2(80.0, 20.0), vec2(100.0, SizeLimits::BOUND)) } else { SizeLimits::at_least(vec2(80.0, 20.0)) }
+    };
+    let base = FrameRules::new(&limits).dock_gap(10.0);
+    let capped = || Node::tabs(vec![LIBRARY], 0);
+    let hidden = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![EXPLORER], 0), capped());
+    let end = Node::dock(DockEdge::End, vec![Column::new(vec![Group::new(vec![3], 0)]).with_width(175.0)]);
+    let revealed =
+        Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![EXPLORER], 0), Node::split(Axis::X, SplitSize::Ratio(0.5), capped(), end));
+    let canvas_frames = |list: &craft_ui::docking::tree::Frames<'_, usize>| {
+        list.groups.iter().filter(|group| !group.is_dock()).map(|group| group.rect).collect::<Vec<_>>()
+    };
+    let at_rest = frames(&hidden, room, &sizes, &base, false);
+    let claim = |edge| (edge == DockEdge::End).then_some(0.0);
+    let shown = frames(&revealed, room, &sizes, &base.dock_claim_width(&claim), false);
+    assert_eq!(canvas_frames(&shown), canvas_frames(&at_rest), "the capped panel keeps its rest width while the end dock is revealed");
 }
 
 /// A stepped column that wraps tries only more columns than it has, though the content's height need not fall as its

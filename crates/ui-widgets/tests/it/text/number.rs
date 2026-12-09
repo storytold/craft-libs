@@ -4,6 +4,7 @@ use craft_host::{AppInfo, Host};
 use craft_ui::contract::{Bind, Entry, FieldLayout, GlyphLabel, InsideLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::Field;
 use craft_ui::runtime::env::UnitKind;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{click, drag};
 use craft_ui::testing::{Frames, trial};
@@ -23,8 +24,16 @@ struct Rig {
     picked: Cell<Option<NumberPick>>,
     range: Option<RangeInclusive<f64>>,
     presets: Vec<Entry<NumberPick>>,
+    looks: Looks,
+}
+
+/// How the rig's field writes and steps its value.
+#[derive(Clone, Copy, Default)]
+struct Looks {
     /// The field writes whole numbers (`fixed_decimals(0)`).
     whole: bool,
+    /// An arrow step keeps the value's decimals (`step_keeps_decimals`).
+    keeps: bool,
 }
 
 impl Rig {
@@ -36,15 +45,15 @@ impl Rig {
             picked: Cell::new(None),
             range,
             presets: Vec::new(),
-            whole: false,
+            looks: Looks::default(),
         };
         rig.idle(3);
         rig
     }
 
     fn frame(&mut self, events: Vec<Event>) {
-        let Rig { frames, value, rect, picked, range, presets, whole } = self;
-        frames.frame(events, |ui| show(ui, value, rect, picked, range, presets, *whole));
+        let Rig { frames, value, rect, picked, range, presets, looks } = self;
+        frames.frame(events, |ui| show(ui, value, rect, picked, range, presets, *looks));
     }
 
     fn idle(&mut self, frames: usize) {
@@ -54,16 +63,16 @@ impl Rig {
     }
 
     fn focus(&mut self) {
-        let Rig { frames, value, rect, picked, range, presets, whole } = self;
+        let Rig { frames, value, rect, picked, range, presets, looks } = self;
         let at = rect.get().center();
-        click(frames, at, &mut |ui| show(ui, value, rect, picked, range, presets, *whole));
+        click(frames, at, &mut |ui| show(ui, value, rect, picked, range, presets, *looks));
         self.idle(2);
     }
 
     fn drag(&mut self, by: Vec2) {
-        let Rig { frames, value, rect, picked, range, presets, whole } = self;
+        let Rig { frames, value, rect, picked, range, presets, looks } = self;
         let from = rect.get().center();
-        drag(frames, from, by, &mut |ui| show(ui, value, rect, picked, range, presets, *whole));
+        drag(frames, from, by, &mut |ui| show(ui, value, rect, picked, range, presets, *looks));
         self.idle(2);
     }
 
@@ -84,7 +93,7 @@ fn show(
     picked: &Cell<Option<NumberPick>>,
     range: &Option<RangeInclusive<f64>>,
     presets: &[Entry<NumberPick>],
-    whole: bool,
+    looks: Looks,
 ) {
     let mut guard = value.borrow_mut();
     let mut field = NumberField::new("Size", Bind::bound(&mut *guard)).id_salt("size");
@@ -94,8 +103,11 @@ fn show(
     if !presets.is_empty() {
         field = field.presets(presets);
     }
-    if whole {
+    if looks.whole {
         field = field.fixed_decimals(0);
+    }
+    if looks.keeps {
+        field = field.step_keeps_decimals();
     }
     let out = field.show(ui);
     rect.set(out.response.rect);
@@ -141,6 +153,52 @@ fn arrows_step_to_the_next_multiple_and_stay_in_range() {
     assert_eq!(rig.value(), Some(0.0), "Shift moves ten steps and stops at the start of the range");
 }
 
+/// Left and Right move the caret in the text, with or without Shift, and leave the value alone; Up and Down step it.
+#[trial]
+fn horizontal_arrows_move_the_caret_and_leave_the_value() {
+    let mut rig = Rig::new(2360.0, None);
+    rig.focus();
+    for (key, modifiers) in [
+        (Key::ArrowLeft, Modifiers::NONE),
+        (Key::ArrowRight, Modifiers::NONE),
+        (Key::ArrowLeft, Modifiers::SHIFT),
+        (Key::ArrowRight, Modifiers::SHIFT),
+    ] {
+        rig.key(key, modifiers);
+        assert_eq!(rig.value(), Some(2360.0), "{key:?} with {modifiers:?} leaves the value");
+    }
+    rig.key(Key::End, Modifiers::NONE);
+    rig.key(Key::ArrowLeft, Modifiers::NONE);
+    rig.frame(vec![Event::Text("9".into())]);
+    rig.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(23690.0), "Left put the caret before the last digit");
+    rig.key(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(23691.0), "Up still steps");
+    rig.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(23690.0), "Down still steps");
+}
+
+/// An AccessKit Increment or Decrement on the field steps its value by one step.
+#[trial]
+fn access_increment_and_decrement_step_the_value() {
+    let value = std::rc::Rc::new(Cell::new(10.0));
+    let host = std::rc::Rc::clone(&value);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut current = Some(host.get());
+        NumberField::new("Size", Bind::bound(&mut current)).id_salt("size").show(ui);
+        if let Some(current) = current {
+            host.set(current);
+        }
+    });
+    fixture.settle();
+    let target = fixture.by_label("Size").expect("the number field");
+    fixture.access(AccessActionKind::Increment, &target).settle();
+    assert_eq!(value.get(), 11.0, "Increment steps up");
+    fixture.access(AccessActionKind::Decrement, &target).settle();
+    fixture.access(AccessActionKind::Decrement, &target).settle();
+    assert_eq!(value.get(), 9.0, "Decrement steps down");
+}
+
 /// A host that keeps an f32 fraction and binds it as a percent hands the field 50.99999904632568 for 51%. The arrows
 /// treat that as 51, so each one moves a whole step after the value goes back through f32.
 #[trial]
@@ -181,6 +239,24 @@ fn arrows_step_a_large_value_off_the_grid_to_the_next_multiple() {
     assert_eq!(rig.value(), Some(10_000_000.0), "up from a quarter below a multiple goes to that multiple");
 }
 
+/// A field whose steps keep the value's decimals adds or takes away exactly the step from the value as it is, Shift ten
+/// steps, and stops silently at an end of the range.
+#[trial]
+fn arrows_on_a_field_that_keeps_decimals_step_from_the_value_as_it_is() {
+    let mut rig = Rig::new(2.5, Some(0.0..=14.0));
+    rig.looks.keeps = true;
+    rig.focus();
+    rig.key(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(3.5), "up from 2.5 keeps the half");
+    rig.key(Key::ArrowDown, Modifiers::NONE);
+    rig.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(1.5), "down from 3.5 keeps the half");
+    rig.key(Key::ArrowUp, Modifiers::SHIFT);
+    assert_eq!(rig.value(), Some(11.5), "Shift adds ten steps to the value as it is");
+    rig.key(Key::ArrowUp, Modifiers::SHIFT);
+    assert_eq!(rig.value(), Some(14.0), "a step past the end stops there");
+}
+
 /// A drag on a field that is not in edit scrubs it; once a click has put it in edit, a drag is the text's.
 #[trial]
 fn a_drag_scrubs_a_field_not_in_edit_and_is_the_text_s_in_edit() {
@@ -201,7 +277,7 @@ fn a_fine_step_moves_only_as_far_as_the_decimals_show() {
     rig.key(Key::ArrowUp, Modifiers::ALT);
     let fine = rig.value().unwrap_or_default() - 5.0;
     let mut whole = Rig::new(5.0, None);
-    whole.whole = true;
+    whole.looks.whole = true;
     whole.focus();
     whole.key(Key::ArrowUp, Modifiers::ALT);
     let plain = whole.value().unwrap_or_default() - 5.0;
@@ -912,6 +988,110 @@ fn arrow_keys_step_from_a_typed_sum() {
     rig.key(Key::ArrowUp, Modifiers::NONE);
     assert_eq!(rig.value(), Some(3.0), "an invalid draft cannot be stepped");
     assert!(rig.frames.texts().iter().any(|text| text.text == "abc"), "the invalid draft stays visible");
+}
+
+/// A field that keeps typed numbers until it commits (`commit_typed`) applies the typed draft before a wheel notch,
+/// and before a plain Down on a field with presets, as it does before an arrow on a plain field: the step starts
+/// from the typed value, not from the value applied before the typing.
+#[trial]
+fn a_wheel_notch_and_a_presets_field_step_from_a_typed_draft() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::rc::Rc;
+    let rig = |presets: Vec<Entry<NumberPick>>| {
+        let value = Rc::new(Cell::new(Some(100.0)));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let mut field = NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").range(0.0..=1000.0).commit_typed(true);
+            if !presets.is_empty() {
+                field = field.presets(&presets);
+            }
+            let _ = field.show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+        assert_eq!(value.get(), Some(100.0), "the typed 50 waits in the draft");
+        (fixture, field, value)
+    };
+    // Closer to the typed 50 than to the 100 applied before it, and moved from it.
+    let from_typed = |value: Option<f64>| value.is_some_and(|value| value != 50.0 && (value - 50.0).abs() < (value - 100.0).abs());
+
+    let (mut fixture, field, value) = rig(Vec::new());
+    fixture.frame(vec![moved(field.rect.center())]);
+    fixture.frame(vec![wheel_lines(1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert!(from_typed(value.get()), "the notch steps from the typed 50: {:?}", value.get());
+
+    let presets = vec![Entry::new(NumberPick::Number(25.0), "25"), Entry::new(NumberPick::Number(200.0), "200")];
+    let (mut fixture, _, value) = rig(presets);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert!(from_typed(value.get()), "Down steps from the typed 50: {:?}", value.get());
+}
+
+/// On a field that keeps typed numbers until it commits (`commit_typed`), every step source applies the typed draft
+/// first, as the arrow keys do: a press on a step half and an AccessKit Increment step from the typed value. A draft
+/// that does not parse stays, and neither they nor a wheel notch change the value under it.
+#[trial]
+fn step_halves_and_access_steps_apply_a_typed_draft_and_refuse_an_invalid_one() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::focus::AccessActionKind;
+    use craft_ui::testing::pointer::{moved, press, release, wheel_lines};
+    use craft_ui::text::StepArrows;
+    use std::rc::Rc;
+    let rig = |typed: &str| {
+        let value = Rc::new(Cell::new(Some(100.0)));
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let (held, shown_id) = (value.clone(), id.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let out = NumberField::new("Size", Bind::bound(&mut now))
+                .id_salt("size")
+                .range(0.0..=1000.0)
+                .commit_typed(true)
+                .step_arrows(StepArrows::Leading)
+                .show(ui);
+            shown_id.set(out.response.id);
+            held.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        assert_eq!(value.get(), Some(100.0), "the typed text waits in the draft");
+        let up = fixture.part_rect(id.get(), NumberField::STEP_UP).expect("the up step half").center();
+        (fixture, field, up, value)
+    };
+    // Closer to the typed 50 than to the 100 applied before it, and moved from it.
+    let from_typed = |value: Option<f64>| value.is_some_and(|value| value != 50.0 && (value - 50.0).abs() < (value - 100.0).abs());
+
+    let (mut fixture, _, up, value) = rig("50");
+    fixture.frame(vec![moved(up)]);
+    fixture.frame(vec![press(up)]);
+    fixture.frame(vec![release(up)]).settle();
+    assert!(from_typed(value.get()), "the up half steps from the typed 50: {:?}", value.get());
+
+    let (mut fixture, field, _, value) = rig("50");
+    fixture.access(AccessActionKind::Increment, &field).settle();
+    assert!(from_typed(value.get()), "an AccessKit Increment steps from the typed 50: {:?}", value.get());
+
+    let (mut fixture, field, up, value) = rig("abc");
+    fixture.frame(vec![moved(up)]);
+    fixture.frame(vec![press(up)]);
+    fixture.frame(vec![release(up)]).settle();
+    assert_eq!(value.get(), Some(100.0), "the up half does not step under an invalid draft");
+    fixture.access(AccessActionKind::Increment, &field).settle();
+    assert_eq!(value.get(), Some(100.0), "an AccessKit Increment does not step under an invalid draft");
+    fixture.frame(vec![moved(field.rect.center())]);
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(value.get(), Some(100.0), "a wheel notch does not step under an invalid draft");
+    assert!(fixture.texts().iter().any(|text| text.text == "abc"), "the invalid draft stays");
 }
 
 /// The inline scrub underline follows the installed face's descent, not the bottom of its line box.

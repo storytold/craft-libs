@@ -202,27 +202,27 @@ pub(crate) type Shown = Arc<dyn Any + Send + Sync>;
 /// showed, and a different one at the next pass was set outside the run.
 #[derive(Clone, Copy)]
 pub(crate) struct ValueOps {
-    /// Ends the run when the value is not the one the run last showed.
-    resync: fn(&mut TextState, Option<&Shown>),
+    /// Ends the run when the value is not the one the run last showed, and returns whether it was not.
+    resync: fn(&mut TextState, Option<&Shown>) -> bool,
 }
 
 impl ValueOps {
     fn of<V: Clone + PartialEq + Send + Sync + 'static>() -> ValueOps {
         ValueOps {
             resync: |state, shown| {
-                let (Some(seen), Some(shown)) = (state.seen.as_ref(), shown) else { return };
+                let (Some(seen), Some(shown)) = (state.seen.as_ref(), shown) else { return false };
                 if Arc::ptr_eq(seen, shown) {
-                    return;
+                    return false;
                 }
-                if let (Some(seen), Some(shown)) = (seen.downcast_ref::<V>(), shown.downcast_ref::<V>())
-                    && seen != shown
-                {
+                let changed = matches!((seen.downcast_ref::<V>(), shown.downcast_ref::<V>()), (Some(seen), Some(shown)) if seen != shown);
+                if changed {
                     state.draft = None;
                     state.start = None;
                     state.normalised = None;
                     state.dirty = false;
                     state.invalid = false;
                 }
+                changed
             },
         }
     }
@@ -294,7 +294,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
             }
         }
         let draft_text = run.draft.clone().unwrap_or_default();
-        let (mut submitted, mut escaped, mut rejected) = (false, false, false);
+        let (mut submitted, mut escaped, mut rejected, mut submit_rejected) = (false, false, false, false);
         let mut committed_note = None;
         let submit_mods = std::mem::take(&mut state.submit_mods);
         let end = match state.end.take() {
@@ -352,7 +352,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     events.push(TextEvent::Cancel(CancelReason::Refused));
                     rejected = true;
                 }
-                (Ended::Rejected, _) => {}
+                (Ended::Rejected, _) => submit_rejected = end == End::Submit,
                 (Ended::Idle, _) => submitted = end == End::Submit,
                 _ => {}
             },
@@ -381,6 +381,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         outcome.draft = run.draft.clone();
         outcome.invalid = state.invalid;
         outcome.committed = committed_note;
+        outcome.rejected = submit_rejected;
         let submit_mods = if submitted { submit_mods } else { Mods::NONE };
         Resolved { events, outcome, end: RunEnd { submitted, submit_mods, escaped, rejected, rewritten, refused } }
     })
@@ -866,6 +867,15 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         .filter(|press| press.button == craft_behavior::PointerButton::Primary && pointer && !on_part)
         .map(|press| press.origin)
         .filter(|at| core.visible.contains(*at));
+    let by_pointer = by_pointer || (decl.options.pointer_caret_on_focus && press.is_some());
+    // A press that went down this pass on a part that steps the value (`TextOptions::step_parts`).
+    let step_press = core
+        .results
+        .iter()
+        .any(|(&(key, _), result)| decl.options.step_parts.contains(&key) && matches!(result.press.phase, craft_behavior::PressPhase::Down { .. }));
+    let caret_at =
+        (scrubs && arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
+    let by_pointer = by_pointer || caret_at.is_some();
     if arrived_before && !access_selected {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
     }
@@ -891,6 +901,8 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
             held,
             keeps_selection: held || returns_here,
             press,
+            caret_at,
+            step_press,
             ink,
             intents: &mut core.intents,
             list_open,
@@ -912,12 +924,15 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
         .read_response(widget)
         .is_some_and(|response| crate::runtime::egui::response::is_pressed(&response) || crate::runtime::egui::response::clicked(&response));
     text_press.released = text_press.released.filter(|(released, _)| *released == frame_nr);
+    // A double press this pass on the field, its text or the room around it, while the text takes the pointer.
+    let mut double_press = false;
     // Apply each edge in order: a complete fresh click after the old release belongs to the new target.
     // Keep the final released identity through reruns, which have no pointer events.
     crate::runtime::pointer::with_pass_raw(&ctx, |raw| {
         for event in &raw.events {
             match event {
                 craft_behavior::PointerEvent::Pressed { button: craft_behavior::PointerButton::Primary, pos, time, clicks, .. } => {
+                    double_press |= *clicks == 2 && pointer && !on_part && core.visible.contains(*pos);
                     text_press.down = (owns_press && pointer && !on_part && core.visible.contains(*pos))
                         .then(|| craft_behavior::PressStart::new(*pos, craft_behavior::PointerButton::Primary, *time, *clicks));
                 }
@@ -930,6 +945,13 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     });
     if !frame.buttons.contains(craft_behavior::Buttons::PRIMARY) {
         text_press.down = None;
+    }
+    // `TextOptions::double_click_selects_all`: a double press beside the text (the unit, the room around it) selects
+    // the whole text at once; one on the text when it is released, after the widget's own word selection ran.
+    let double_released = text_press.released.is_some_and(|(released, start)| released == frame_nr && start.clicks == 2);
+    if decl.options.double_click_selects_all && out.focused && ((double_press && !owns_press) || double_released) {
+        let len = state.draft.as_deref().unwrap_or(current).chars().count();
+        adapter::select(&ctx, widget, 0, len);
     }
     text_press.blocked = text_press
         .blocked
@@ -975,6 +997,21 @@ fn prepare(core: &mut CxCore<'_>, ui: &mut Ui, decl: &TextPart, state: &mut Text
     PreparedText { widget, out, read_only, list_open, caret_visible, commit_now, was_focused, window_blur, menu_open: held, left_for_part }
 }
 
+/// Where a click that brought the focus to a `pointer_caret_on_focus` part of a scrubbing field puts its caret: the
+/// pointer, inside the part's `visible` rect. Such a field takes the focus when the click is released, a pass after the
+/// press, so the press is gone; the caret goes where the pointer is, as a press on the text of a field that does not
+/// scrub puts it.
+fn clicked_caret(ctx: &egui::Context, decl: &TextPart, pointer: Option<egui::Pos2>, visible: egui::Rect) -> Option<egui::Pos2> {
+    pointer.filter(|at| decl.options.pointer_caret_on_focus && focus_by_press(ctx) && visible.contains(*at))
+}
+
+/// Whether a pointer press brought the focus the part holds.
+fn focus_by_press(ctx: &egui::Context) -> bool {
+    crate::runtime::focus::focused_rec(ctx)
+        .and_then(|rec| crate::runtime::focus::origin(ctx, &rec))
+        .is_some_and(|origin| origin == crate::runtime::focus::FocusOrigin::Press)
+}
+
 /// Places the caret of the text part's widget `widget` as focus arrives on the part: where the codec puts it, or over
 /// the whole text for `select_on_focus`, or when a select was asked for (`select_all`). `select_on_focus` is for focus
 /// by key or request: focus a pointer press brings (`by_pointer`) keeps the caret or range the pointer makes, and a
@@ -987,9 +1024,16 @@ fn arrive(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut Te
         && crate::runtime::focus::focused_rec(ctx)
             .and_then(|rec| crate::runtime::focus::origin(ctx, &rec))
             .is_some_and(|origin| origin == crate::runtime::focus::FocusOrigin::Open);
-    if by_pointer && decl.options.select_on_focus && !opened && !select_all {
-        state.select_on_click = true;
-        return;
+    if by_pointer && !opened && !select_all {
+        // Only a press brings a pointer caret: focus a request moves here (Tab from a field that hands its Tab on) while a
+        // button is held over the part arrives as by key, with the codec's selection.
+        if decl.options.pointer_caret_on_focus && focus_by_press(ctx) {
+            return;
+        }
+        if decl.options.select_on_focus {
+            state.select_on_click = true;
+            return;
+        }
     }
     // A multi-line field that asks for it (`open_at_start`) opens on its first line with nothing selected, so the text
     // reads from its start.
@@ -1030,7 +1074,12 @@ pub(crate) fn run<C: Component>(
     let resolve = *resolve;
     let part = &decl.part;
     let (memory, mut state) = take_state(cx.core, part);
-    (decl.values.resync)(&mut state, shown_copy(cx).as_ref());
+    // A value set outside the run (a step, the app's Undo, another control) ends the run, and the field's undo history
+    // goes with it: undoing there would put back text the app has replaced, as a new edit. The history starts again at
+    // the new text, so an edit in this pass is still the field's to undo.
+    if (decl.values.resync)(&mut state, shown_copy(cx).as_ref()) {
+        adapter::clear_history(&cx.core.ctx, adapter::text_id(cx.core.id, part.key), &mut state);
+    }
     if state.start.is_none() {
         state.access_start = state.access_edits.clone();
     }
@@ -1040,6 +1089,15 @@ pub(crate) fn run<C: Component>(
         drive_completions(cx, &mut pass.state);
     }
     let resolved = resolve(&mut pass.state, cx.value(), pass.text.commit_now, pass.keeps_escape);
+    // Enter hands the typed value to the app, and the app's Undo takes it back. The typing that led to it leaves the
+    // field's own history, so Undo and Redo pressed while the field keeps the focus go on to the app's commands
+    // instead of putting an earlier draft back into the field. A commit on a focus loss keeps the history: a menu
+    // that took the focus for a moment gives it back to the field, and its Undo still takes back the typing there.
+    // The history starts again at the committed text in the next pass, so an edit made after Enter is the field's to
+    // undo.
+    if resolved.end.submitted && resolved.outcome.committed.is_some() {
+        adapter::clear_history(&cx.core.ctx, pass.text.widget, &mut pass.state);
+    }
     let done = after_resolve(cx.core, part, pass, resolved.end);
     let mut outcome = resolved.outcome;
     outcome.origin = done.origin;

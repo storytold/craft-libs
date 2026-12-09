@@ -11,9 +11,10 @@
 //!   the app's window supplies pressure, tilt, rotation and the eraser end, polled once per frame.
 //!
 //! - **egui apps** (`egui::Tablet`, feature `egui`): one call starts the reader that fits the window, and each frame
-//!   gets the pen's pressure as a touch force, the pen's moves and presses on native Wayland, and a sample callback.
+//!   gets the pen's pressure (`egui::pen_force`), the pen's moves and presses on native Wayland, and a sample callback.
 //!
-//! The `unsafe` platform calls those need live in `craft-appkit` and `craft-win32`; this crate has none.
+//! The `unsafe` platform calls those need live in `craft-appkit` (macOS), in `craft-win32` (the Windows Ink hooks) and in
+//! the `wintab` crate (WinTab); this crate has none.
 //!
 //! [`spawn_pen`] opens a second, pure-Rust X connection (x11rb's `RustConnection`, no libxcb),
 //! selects XInput2 raw events on the root window and reports the pen's pressure, tilt, barrel
@@ -30,8 +31,12 @@
 //!
 //! [`pen`] is the pure mapping from XInput2 valuators to samples, [`xi`] the one to pressure
 //! alone, [`wayland`] the one from tablet v2 tool events to pen events, [`appkit`] the one from `NSEvent` fields and
-//! [`windows_ink`] the one from pointer messages; all of them build everywhere. [`spawn`], [`spawn_pen`] and
-//! [`spawn_wayland_pen`] are Linux only: elsewhere they return [`Error::Unsupported`].
+//! [`windows_ink`] the one from pointer messages; all of them build everywhere. [`spawn`], [`spawn_pen`],
+//! [`spawn_wayland_pen`] and [`spawn_wayland_pointer`] are Linux only: elsewhere they return [`Error::Unsupported`].
+//!
+//! [`spawn_wayland_pointer`] reads the same Wayland tablet v2 events as ordered pointer actions (moves, presses,
+//! releases and leaves, see [`wayland::pointer`]) instead of [`spawn_wayland_pen`]'s per-frame state, and lets the app
+//! choose the pen's cursor with `WaylandPointer::set_cursor` (with the `wayland` feature, on Linux).
 
 use std::sync::Arc;
 
@@ -66,7 +71,8 @@ pub use wayland::PenEvent;
 #[doc = include_str!("../README.md")]
 struct ReadmeExamples;
 
-/// The name of the input interface the reader uses, for an app's About box or diagnostics.
+/// The name of the input interface the X11 reader ([`spawn`], [`spawn_pen`]) uses, for an app's About box or
+/// diagnostics. The Wayland, macOS, Windows Ink and WinTab readers use other interfaces.
 pub const INTERFACE: &str = "XInput2";
 
 /// Why the reader did not start.
@@ -75,7 +81,9 @@ pub enum Error {
     /// Not Linux: there is no X server or Wayland compositor to read.
     Unsupported,
     /// No X server, no XInput 2.1, not a Wayland window, no tablet protocol from the compositor, or the reader thread
-    /// could not start; on macOS and Windows, not the main thread, a platform call failed, or no WinTab digitizer.
+    /// could not start. On macOS, not the main thread or AppKit did not install the monitor. On Windows, the
+    /// `WH_GETMESSAGE` hook did not install or the thread already has a live `windows_ink::Monitor`, or for WinTab: no window handle, wintab32.dll or one of its functions did not load, no digitizer,
+    /// no pressure axis, or the context did not open.
     Unavailable(String),
 }
 
@@ -219,6 +227,9 @@ impl WaylandPointer {
 /// reader keeps `window` alive until it stops, `on_closed` runs once when it ends, and it returns an error and starts
 /// nothing for a window that is not a native Wayland window or a compositor without the tablet protocol. Without the
 /// `wayland` feature it returns [`Error::Unavailable`] on Linux, and [`Error::Unsupported`] elsewhere.
+///
+/// `wake` and `on_closed` must not wait on the thread that drops the [`WaylandPointer`]: dropping it joins the reader
+/// thread, and `wake` runs on that thread.
 pub fn spawn_wayland_pointer<W>(
     thread_name: &str,
     window: Arc<W>,
