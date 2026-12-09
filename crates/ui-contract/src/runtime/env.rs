@@ -200,6 +200,19 @@ impl Flow {
     }
 }
 
+/// The control size a layer's content starts at (a menu, a pick list, a popover or a dialog). An app sets it once at
+/// its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum LayerSize {
+    /// The size of the control that opened it: a pick list opened from a status bar's small select has small rows.
+    #[default]
+    Opener,
+    /// The root (medium) size, as the layer's glyphs take the root role: a menu or a pick list opened from small
+    /// controls has the rows of every other menu. FilmCraft's.
+    Root,
+}
+
 /// The values of an env.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -230,6 +243,8 @@ pub struct Scoped {
     pub read_only: bool,
     /// How wheel takers inside take the wheel (`WheelScope`). A layer opened from inside starts plain.
     pub wheel: WheelScope,
+    /// The visible area of the innermost `WheelScope::Bar` scope, where its focused text fields take the wheel.
+    pub wheel_area: Option<egui::Rect>,
     /// The flow direction: layout order, arrow keys and roving. A container whose axis keeps its order
     /// (`Props::ltr_axis`) sets it to left to right for what is inside. A layer opened from inside starts at
     /// `text_direction`.
@@ -606,8 +621,9 @@ impl Scoped {
     /// Starts a layer from its opener's scope: the inherited group stays, the layer-local fields start fresh, and the
     /// layer is no line of a bar it was opened from. A layer's content measures and runs in this.
     ///
-    /// A layer's controls stand at the root size, as its glyphs take the root role: a menu or a pick list opened from
-    /// a status bar's small controls has the rows of every other menu, not the bar's.
+    /// A layer's controls stand at the opener's size, unless the app starts every layer at the root size
+    /// ([`LayerSize::Root`]): then a menu or a pick list opened from a status bar's small controls has the rows of
+    /// every other menu, not the bar's.
     ///
     /// The layer is outside its opener's flow: an inside label and a filling cell belong to the beside label's own
     /// control, and the opener's least measure is not the layer's. A tooltip of a control in an inspector cell keeps
@@ -630,10 +646,13 @@ impl Scoped {
         self.scroll_owner = None;
         self.fallback_collection = None;
         self.wheel = WheelScope::Plain;
+        self.wheel_area = None;
         self.unbounded = (false, false);
         self.room_from_scroll_y = false;
         self.lazy = None;
-        self.size = ControlSize::Md;
+        if self.values.get::<LayerSize>() == LayerSize::Root {
+            self.size = ControlSize::Md;
+        }
         self.glyphs = GlyphRole::Control;
         self.item = None;
         self.row = None;
@@ -793,7 +812,7 @@ impl Scoped {
 
     /// The key of everything a memoized view shown in this scope inherits beyond `key` and `flow` (the style inputs and
     /// the flow facts, which its place compares): the scope's state (enabled, read-only, size, glyphs, ink, surface,
-    /// wheel, directions), the containers around it (arena, roving group, view scale, collection item and row, inside
+    /// wheel and a bar's area, directions), the containers around it (arena, roving group, view scale, collection item and row, inside
     /// label, footer slot, line length, scroll owner), the command chain, motion, the host's formats and date, and every
     /// app value. Computed once per scope, on the first view that asks; the bytes it fed are counted then. The flag says
     /// whether the key follows every input it holds (`MemoKey::follows`).
@@ -802,6 +821,9 @@ impl Scoped {
             use crate::contract::{MemoKey, MemoProps as _};
             let mut key = MemoKey::of_view(ctx);
             key.feed_hash(&(self.enabled, self.read_only, self.size, self.glyphs, self.ink, self.surface, self.wheel));
+            // The area a bar scope gives its fields (`wheel_area`): a view under a bar that shrinks runs, so its fields take
+            // the wheel only over what shows now.
+            key.feed_hash(&self.wheel_area.map(|area| [area.min.x, area.min.y, area.max.x, area.max.y].map(f32::to_bits)));
             key.feed_hash(&(self.direction, self.text_direction, self.ids_stable));
             key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
@@ -991,6 +1013,7 @@ impl Env {
                 enabled: true,
                 read_only: false,
                 wheel: WheelScope::Plain,
+                wheel_area: None,
                 direction: root.direction,
                 text_direction: root.direction,
                 ids_stable: true,

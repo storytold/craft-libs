@@ -4,6 +4,7 @@
 mod appkit;
 pub(crate) mod backstage;
 pub(crate) mod bar;
+mod custom_content;
 mod driver;
 pub(crate) mod from_items;
 pub(crate) mod heading;

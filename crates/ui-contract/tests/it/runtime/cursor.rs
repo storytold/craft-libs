@@ -125,6 +125,7 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
     for cursor in [
         PaintedCursor::Crosshair,
         PaintedCursor::PreciseCrosshair,
+        PaintedCursor::FourDots,
         PaintedCursor::circle(12.0).marked(true, Some(CursorBadge::Add)),
         PaintedCursor::outline(vec![ring]).marked(true, None),
         PaintedCursor::strokes(vec![vec![Pos2::new(-8.0, 0.0), Pos2::new(8.0, 0.0)]]),
@@ -390,7 +391,7 @@ fn an_arrow_and_its_tool_icon_do_not_touch() {
 }
 
 /// Artwork remains visible through the crosshair and an accent cannot colour the neutral selection or hand; the precise
-/// painting crosshair is black on a white halo, its gap round the centre dot kept.
+/// painting crosshair and the four dots are black on a white halo, the crosshair's gap round the centre dot kept.
 #[trial]
 fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
     use craft_ui::primitives::DrawingCursorLook;
@@ -405,7 +406,16 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
         PaintedCursor::Grabbing,
         PaintedCursor::Crosshair,
         PaintedCursor::PreciseCrosshair,
+        PaintedCursor::FourDots,
         PaintedCursor::tool(IconId::new("brush"), Vec2::new(4.0, 20.0), None),
+        // The other pointers, a themed brush ring and the badges an accent coloured before (photocraft#21093).
+        PaintedCursor::strokes(vec![vec![Pos2::new(-8.0, 0.0), Pos2::new(8.0, 0.0)], vec![Pos2::new(4.0, 4.0), Pos2::new(6.0, 4.0)]]),
+        PaintedCursor::Move,
+        PaintedCursor::resize(Vec2::X),
+        PaintedCursor::zoom(false),
+        PaintedCursor::NotAllowed,
+        PaintedCursor::circle(12.0).marked(true, Some(CursorBadge::Add)),
+        PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, IconId::new("brush"), Some(CursorBadge::Copy)),
     ] {
         let image = painted(&mut frames, cursor.clone()).image.unwrap();
         let pixels = || image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 0);
@@ -423,6 +433,30 @@ fn monochrome_drawing_pointers_have_neutral_pixels_and_an_open_crosshair() {
             let arm = pixel(&image, x + 12, y);
             assert!(arm[3] > 200 && arm[0] < 30, "the precise crosshair's arm is black: {arm:?}");
         }
+    }
+}
+
+/// Under the monochrome look the I-beam, type and path-text pointers are black on a white halo, never the theme's
+/// cursor color, and each beam has its baseline tick across the stem below the pointer and none above it.
+#[trial]
+fn monochrome_text_pointers_are_black_with_a_baseline_tick() {
+    use craft_ui::primitives::DrawingCursorLook;
+    let mut frames = frames(linux(), 2.0);
+    let mut root = RootEnv::new().library_theme(tinted_theme(false)).mode(ModeChoice::Dark);
+    root.values.set(DrawingCursorLook::Monochrome);
+    frames.root(root);
+    for cursor in [PaintedCursor::IBeam, PaintedCursor::type_on(false), PaintedCursor::type_on(true), PaintedCursor::path_text(true, true)] {
+        let image = painted(&mut frames, cursor.clone()).image.unwrap();
+        let pixels = || image.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 0);
+        assert!(pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "{cursor:?} has a colored pixel");
+        let [x, y] = image.hotspot.map(i32::from);
+        let dark = |p: [u8; 4]| p[3] > 200 && p[0] < 30;
+        assert!(dark(pixel(&image, x, y)), "{cursor:?}: the stem is black: {:?}", pixel(&image, x, y));
+        assert!(dark(pixel(&image, x + 5, y - 16)), "{cursor:?}: the top serif is black");
+        // A point and a half beside the stem (scale 2), three points below the pointer, and the same distance above.
+        let tick = pixel(&image, x + 3, y + 6);
+        assert!(dark(tick), "{cursor:?}: the baseline tick is black: {tick:?}");
+        assert!(!dark(pixel(&image, x + 3, y - 6)), "{cursor:?}: no tick above the pointer");
     }
 }
 
@@ -589,8 +623,8 @@ fn the_painted_i_beam_shows_on_light_and_dark_and_keeps_whole_pixel_strokes() {
         alphas.sort_unstable();
         alphas.dedup();
         assert!(alphas.len() <= 2, "{scale}: no partly covered column across the stem: {alphas:?}");
-        // The serifs, down a column beside the stem: two runs, each of whole pixels.
-        let x = hx + (2.0 * scale).round() as i32;
+        // The serifs, down a column beside the stem and past the baseline tick: two runs, each of whole pixels.
+        let x = hx + (2.5 * scale).round() as i32;
         let column: Vec<[u8; 4]> = (0..side).map(|y| pixel(&beam, x, y)).collect();
         let runs = column.windows(2).filter(|w| w[0][3] == 0 && w[1][3] > 0).count() + usize::from(column[0][3] > 0);
         assert_eq!(runs, 2, "{scale}: a serif at each end");
@@ -785,6 +819,30 @@ fn a_tip_outline_shows_only_inside_its_region() {
     assert!(seen.image.is_some() && seen.shapes == 0, "an outline with no region is the window's image");
 }
 
+/// A small brush tip (photocraft#13602) whose arms run past its region's edge paints only its ring on the region, as an
+/// outline of the same ring does; the arms stay in the window's image of the marks, not painted a second time.
+#[trial]
+fn a_small_tip_cut_by_its_region_paints_only_its_ring_there() {
+    let canvas = egui::LayerId::background();
+    // The region's edge runs through the ring, so the outline and the small tip are both cut by it.
+    let edge = Rect::from_min_max(Pos2::new(AT.x - 0.5, AT.y - 200.0), Pos2::new(AT.x + 200.0, AT.y + 200.0));
+    let mut frames = frames(linux(), 1.0);
+    let mut shapes = |cursor: PaintedCursor| {
+        frames.frame_in_viewport(ViewportId::ROOT, vec![moved(AT)], |ui| {
+            cursor::request_within(ui.ctx(), Cursor::Painted(cursor.clone()), CursorPriority::Tool, cursor::CursorRegion::new(canvas, edge));
+        });
+        let mut paint = frames.take_paint().expect("the frames record their paint");
+        paint.textures_delta.clear();
+        assert!(frames.cursor_image().is_some(), "{cursor:?}: the window takes the marks");
+        paint.shapes.len()
+    };
+    let ring: Vec<Pos2> = (0..16).map(|i| Pos2::ZERO + Vec2::angled(i as f32 / 16.0 * std::f32::consts::TAU)).collect();
+    let outline = shapes(PaintedCursor::outline(vec![ring.clone()]));
+    let small = shapes(PaintedCursor::small_tip(vec![ring], 1.0));
+    assert!(outline > 0, "the ring paints on the region");
+    assert_eq!(small, outline, "the small tip paints its ring and nothing more on the region");
+}
+
 /// Frames on `shell` on a display of `native` device pixels per point, at an interface zoom of `zoom`, with painted
 /// pointers following the zoom or not (`RootEnv::cursor_follows_zoom`).
 fn zoomed(shell: ShellInfo, native: f32, zoom: f32, follows: bool) -> Frames {
@@ -825,8 +883,13 @@ fn a_pointer_keeps_its_size_at_every_zoom_unless_it_follows_the_zoom() {
             assert_eq!((kept.size, kept.hotspot), (base.size, base.hotspot), "{name} {glyph:?}: off, the pointer keeps its size at zoom 2");
             assert!(image(2.0, true, glyph.clone()).size[0] > base.size[0], "{name} {glyph:?}: on, the pointer grows with the zoom");
         }
-        let tip = PaintedCursor::circle(20.0);
-        assert_eq!(image(2.0, false, tip.clone()).size, image(2.0, true, tip).size, "{name}: a brush tip keeps the canvas's size");
+        for tip in [PaintedCursor::circle(20.0), small_tip()] {
+            assert_eq!(
+                image(2.0, false, tip.clone()).size,
+                image(2.0, true, tip.clone()).size,
+                "{name} {tip:?}: a brush tip keeps the canvas's size"
+            );
+        }
     }
 
     // The web paints the pointer into the window.
@@ -835,6 +898,64 @@ fn a_pointer_keeps_its_size_at_every_zoom_unless_it_follows_the_zoom() {
     let base = width(1.0, true, PaintedCursor::Hand);
     assert!((width(2.0, false, PaintedCursor::Hand) - base).abs() < 0.5, "off, the painted pointer keeps its size at zoom 2");
     assert!(width(2.0, true, PaintedCursor::Hand) > base * 1.5, "on, the painted pointer grows with the zoom");
-    let tip = PaintedCursor::circle(20.0);
-    assert!((width(2.0, false, tip.clone()) - width(2.0, true, tip)).abs() < 0.5, "a painted brush tip keeps the canvas's size");
+    for tip in [PaintedCursor::circle(20.0), small_tip()] {
+        assert!((width(2.0, false, tip.clone()) - width(2.0, true, tip.clone())).abs() < 0.5, "{tip:?}: a painted brush tip keeps the canvas's size");
+    }
+}
+
+/// A small brush tip (photocraft#13602): a one-point ring inside its arms.
+fn small_tip() -> PaintedCursor {
+    let ring = (0..16).map(|i| Pos2::ZERO + Vec2::angled(i as f32 / 16.0 * std::f32::consts::TAU)).collect();
+    PaintedCursor::small_tip(vec![ring], 1.0)
+}
+
+// The four-dot pointer (the Magnetic Lasso's precise cursor at its minimum width, photocraft#19898): a dot on each arm
+// with gaps between them, the hotspot itself left open and no ring joining the dots.
+#[trial]
+fn the_four_dot_pointer_leaves_the_hotspot_and_the_diagonals_open() {
+    let scale = 2.0;
+    let mut frames = frames(linux(), scale);
+    let image = painted(&mut frames, PaintedCursor::FourDots).image.expect("the four dots are painted");
+    let [x, y] = image.hotspot.map(i32::from);
+    let arm = (PaintedCursor::CENTRE_ARM * scale).round() as i32;
+    assert_eq!(pixel(&image, x, y)[3], 0, "the hotspot is open");
+    for (dx, dy) in [(arm, 0), (-arm, 0), (0, arm), (0, -arm)] {
+        assert!(pixel(&image, x + dx, y + dy)[3] > 200, "a dot at ({dx}, {dy})");
+    }
+    let gap = (arm * 2 + 2) / 3;
+    for (dx, dy) in [(gap, gap), (-gap, gap), (gap, -gap), (-gap, -gap)] {
+        assert_eq!(pixel(&image, x + dx, y + dy)[3], 0, "nothing between the dots at ({dx}, {dy})");
+    }
+}
+
+/// Where the window takes no image, a pointer drawn as two-point strokes (a crosshair's arms, a dotted frame's dashes)
+/// is painted with ink along every stroke: closed, egui folds a two-point line onto itself and nothing shows
+/// (photocraft#21267).
+#[trial]
+fn two_point_strokes_are_painted_where_the_window_takes_no_image() {
+    let mut frames = frames(linux().backend(Backend::Wayland), 2.0);
+    let arms = vec![vec![Pos2::new(-8.0, 0.0), Pos2::new(8.0, 0.0)], vec![Pos2::new(0.0, -8.0), Pos2::new(0.0, 8.0)]];
+    frames.frame_in_viewport(ViewportId::ROOT, vec![moved(AT)], |ui| {
+        cursor::request(ui.ctx(), Cursor::Painted(PaintedCursor::strokes(arms.clone())), CursorPriority::Tool);
+    });
+    let mut paint = frames.take_paint().expect("the frames record their paint");
+    assert!(frames.cursor_image().is_none(), "Wayland at 2 paints the pointer");
+    paint.textures_delta.clear();
+    let meshes = frames.ctx.tessellate(paint.shapes, paint.pixels_per_point);
+    // Whether a painted triangle covers `at` (points): a collapsed stroke leaves only triangles with no area.
+    let covered = |at: Pos2| {
+        let side = |a: Pos2, b: Pos2| (b - a).x * (at - a).y - (b - a).y * (at - a).x;
+        meshes.iter().any(|primitive| {
+            let egui::epaint::Primitive::Mesh(mesh) = &primitive.primitive else { return false };
+            mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
+                let [a, b, c] = [0, 1, 2].map(|i| mesh.vertices[tri[i] as usize].pos);
+                let [ab, bc, ca] = [side(a, b), side(b, c), side(c, a)];
+                let area = ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() > f32::EPSILON;
+                area && ((ab >= 0.0 && bc >= 0.0 && ca >= 0.0) || (ab <= 0.0 && bc <= 0.0 && ca <= 0.0))
+            })
+        })
+    };
+    for end in [Vec2::new(6.0, 0.0), Vec2::new(-6.0, 0.0), Vec2::new(0.0, 6.0), Vec2::new(0.0, -6.0)] {
+        assert!(covered(AT + end), "the arm toward {end:?} is painted");
+    }
 }

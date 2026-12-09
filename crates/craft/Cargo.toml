@@ -255,6 +255,7 @@ craft-ai-decomposer = { workspace = true, optional = true }
 craft-guide = { workspace = true, optional = true }
 craft-proof-hybrid = { workspace = true, optional = true }
 craft-studio-director = { workspace = true, optional = true }
+craft-naming = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -654,7 +655,7 @@ image-codecs-tiff = ["image-codecs", "craft-image-codecs/tiff"]
 image-codecs-webp = ["image-codecs", "craft-image-codecs/webp"]
 image-codecs-xpm = ["image-codecs", "craft-image-codecs/xpm"]
 
-imaging = ["dep:craft-imaging", "color-ui", "keymap"]
+imaging = ["dep:craft-imaging", "color-ui", "develop-model", "keymap"]
 
 indd = ["dep:craft-indd"]
 
@@ -751,6 +752,8 @@ midi-serde = ["midi", "craft-midi/serde"]
 mime = ["dep:craft-mime"]
 mime-detect = ["mime", "craft-mime/detect"]
 
+naming = ["dep:craft-naming"]
+
 nest = ["dep:craft-nest"]
 nest-voxel = ["nest", "craft-nest/voxel"]
 
@@ -824,6 +827,7 @@ platform-diagnostics = ["platform", "craft-platform/diagnostics"]
 platform-pointer = ["platform", "craft-platform/pointer"]
 platform-screen = ["platform", "craft-platform/screen"]
 platform-testing = ["platform", "craft-platform/testing"]
+platform-trash = ["platform", "craft-platform/trash"]
 platform-usage = ["platform", "craft-platform/usage"]
 platform-watch-events = ["platform", "craft-platform/watch-events"]
 
@@ -907,6 +911,7 @@ rtf-outlook = ["rtf", "craft-rtf/outlook"]
 sbs = ["dep:craft-sbs"]
 
 scopes = ["dep:craft-scopes"]
+scopes-gpu = ["scopes", "craft-scopes/gpu"]
 
 score = ["dep:craft-score"]
 
@@ -964,7 +969,10 @@ svg-tree-text = ["svg", "craft-svg/tree-text"]
 table = ["dep:craft-table", "keymap"]
 
 tablet = ["dep:craft-tablet"]
+tablet-egui = ["tablet", "craft-tablet/egui"]
 tablet-wayland = ["tablet", "craft-tablet/wayland"]
+tablet-web = ["tablet", "craft-tablet/web"]
+tablet-wintab = ["tablet", "craft-tablet/wintab"]
 
 tar = ["dep:craft-tar"]
 tar-serde = ["tar", "craft-tar/serde"]

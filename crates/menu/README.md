@@ -37,6 +37,10 @@ parameter carries it in the `CommandRef`:
 column of its own between the label and the shortcut, `aspect` times as wide as the row's text
 line is high: a font menu's samples) (for the in-window bar only; the native macOS menu
 ignores them); submenus use `Node::submenu(label, children)`, with `.role(..)` for a tagged one.
+`Node::custom_content(key)` marks a submenu whose body the app draws in the in-window bar: `MenuBarUi::custom_content(&draw)`
+gives the bar `draw(key, ui)`, which runs every frame the submenu is open, in place of its children (a search field over a list
+the app rebuilds; the bar asks for a repaint while it is open). The children stay the fallback for the native macOS menu, context menus and a bar with no
+drawer. Rows drawn there should be `MenuItem`s that run commands, so automation and the keyboard reach them.
 `Item::key` and `Node::keyed` give in-window rows automation keys. `Item::swatch` and `Row::swatch` put a colour in the mark column; a check takes precedence. Native menus ignore keys and swatches.
 `Node::heading(label)` (`Node::Heading`) is a caption over the rows after it and never a command:
 it takes no mnemonic letter and no help-search entry, the native menu shows it as a disabled

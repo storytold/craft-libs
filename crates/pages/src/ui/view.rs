@@ -11,6 +11,7 @@
 //!     |ui, body, _| { TextMarks::new(body.pages, &marks).show_at(ui, body.rect); });
 //! ```
 
+mod pager;
 pub(crate) mod pictures;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -478,6 +479,7 @@ pub struct PageView<'a> {
     fill_screen: bool,
     floating_scrollbars: bool,
     pixel_aligned_pages: bool,
+    turn_per_line_event: bool,
 }
 
 /// How far from the view, in view heights above and below it (and one view width either side), the page view keeps a
@@ -512,6 +514,7 @@ impl<'a> PageView<'a> {
             fill_screen: false,
             floating_scrollbars: false,
             pixel_aligned_pages: false,
+            turn_per_line_event: false,
         }
     }
 
@@ -536,6 +539,14 @@ impl<'a> PageView<'a> {
     #[must_use]
     pub fn floating_scrollbars(mut self) -> Self {
         self.floating_scrollbars = true;
+        self
+    }
+
+    /// Turn once for each whole, unmodified line-wheel message delivered together over fitted rows.
+    /// A single accelerated message still turns once. Point gestures use the normal gesture rule.
+    #[must_use]
+    pub fn turn_per_line_event(mut self, on: bool) -> Self {
+        self.turn_per_line_event = on;
         self
     }
 
@@ -725,6 +736,7 @@ impl<'a> PageView<'a> {
             fill_screen,
             floating_scrollbars,
             pixel_aligned_pages,
+            turn_per_line_event,
         } = self;
         let mut spacing = PageMetrics::new().show_at(ui, Rect::from_min_size(rect.min, Vec2::ZERO)).spacing;
         // Filling the screen, the pages keep no margin above or below and no gutter beside them, and draw no border.
@@ -795,6 +807,7 @@ impl<'a> PageView<'a> {
                 reach,
                 floating_scrollbars,
                 pixel_aligned_pages,
+                turn_per_line_event,
                 strips: strips_clip.map(|_| full),
             };
             let (mut next, pending) = run_pass(ui, cx, &mut held, &inputs, |ui, page| before(ui, page, session))?;
@@ -862,6 +875,7 @@ struct Inputs<'a> {
     reach: f32,
     floating_scrollbars: bool,
     pixel_aligned_pages: bool,
+    turn_per_line_event: bool,
     /// With `PageView::rulers`, the view's whole rect, strips included; the canvas shows inside the strips.
     strips: Option<Rect>,
 }
@@ -1046,7 +1060,7 @@ fn run_pass(
     inputs: &Inputs<'_>,
     mut before: impl FnMut(&mut Ui, &PageBody<'_>) -> Option<CanvasView>,
 ) -> Option<(Seen, Pending)> {
-    let Inputs { source, describer, build, rect, given, paper, navigation, border, keep, reach, floating_scrollbars, pixel_aligned_pages, strips: _ } =
+    let Inputs { source, describer, build, rect, given, paper, navigation, border, keep, reach, floating_scrollbars, pixel_aligned_pages, .. } =
         *inputs;
     let mut state = held.read(cx)?;
     let started = state.clone();
@@ -1158,7 +1172,22 @@ fn run_pass(
     // with, not at `want.1`: the share that pans a long page to its edge has not been marked moved yet, and must not
     // also turn.
     let wheel_turned = wheel.filter(|_| !state.continuous).and_then(|wheel| {
-        wheel_turn(&wheel, edge_ahead(&geo, state.offset.1, vh, wheel.scroll.y < 0.0), f64::from(navigation.wheel_line), TurnAxis::Vertical)
+        let forward = wheel.scroll.y < 0.0;
+        let edge = edge_ahead(&geo, state.offset.1, vh, forward);
+        // Fitted rows cannot pan vertically. A row change can still move the canvas as it clamps its new
+        // geometry, so its gesture-wide movement mark must not swallow a discrete wheel message here.
+        if inputs.turn_per_line_event
+            && !zooming
+            && state.go_to.is_none()
+            && wheel.unit == craft_behavior::WheelUnit::Line
+            && wheel.scroll.y != 0.0
+            && edge == Some(forward)
+            && fits_vertically(&geo, vh)
+            && let Some(count) = pager::whole_line_events(ui.ctx(), forward)
+        {
+            return Some((forward, count));
+        }
+        wheel_turn(&wheel, edge, f64::from(navigation.wheel_line), TurnAxis::Vertical).map(|forward| (forward, 1))
     });
 
     let preliminary_view = shown.visible();
@@ -1406,7 +1435,7 @@ struct Pending {
     want: (f64, f64),
     /// The offset a scroll bar's drag or press asks for, which overrides every other move.
     bar_want: Option<BarMove>,
-    wheel_turned: Option<bool>,
+    wheel_turned: Option<(bool, usize)>,
     pointer_zoom: bool,
     started_on: usize,
     space: CanvasSpace,
@@ -1431,7 +1460,7 @@ impl Pending {
         let step = state.turn.take();
         let mut go_to = keys.go_to;
         let before_turn = state.current;
-        if let Some(forward) = keys.turn.or(step).or(wheel_turned) {
+        if let Some((forward, turns)) = keys.turn.or(step).map(|forward| (forward, 1)).or(wheel_turned) {
             let row = if state.continuous { shown_row(count, state.current, &options) } else { geo.row.clone() };
             match turned_row(count, &row, &options, forward) {
                 // A continuous view scrolls to the row, as a go-to of its first page.
@@ -1439,6 +1468,14 @@ impl Pending {
                 Some(next) => {
                     state.current = next;
                     geo = build.of(&state);
+                    for _ in 1..turns {
+                        if !fits_vertically(&geo, vh) {
+                            break;
+                        }
+                        let Some(next) = turned_row(count, &geo.row, &options, forward) else { break };
+                        state.current = next;
+                        geo = build.of(&state);
+                    }
                     state.zoom = geo.scale / SCREEN_POINTS_PER_POINT;
                     let (lo, hi) = geo.y_range(vh);
                     want.1 = if forward { lo } else { hi };
@@ -1515,6 +1552,11 @@ fn travel_of(last: Option<(f64, f64)>, want: (f64, f64), wheel: Option<&craft_be
 fn edge_ahead(geo: &Placed, y: f64, view_height: f64, forward: bool) -> Option<bool> {
     let (lo, hi) = geo.y_range(view_height);
     if forward { (y >= hi - EDGE).then_some(true) } else { (y <= lo + EDGE).then_some(false) }
+}
+
+fn fits_vertically(geo: &Placed, viewport_height: f64) -> bool {
+    let (lo, hi) = geo.y_range(viewport_height);
+    hi - lo <= EDGE
 }
 
 /// How near the edge of a row, in screen points, the view counts as at it: the offset a pass ends with is clamped

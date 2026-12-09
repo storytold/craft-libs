@@ -516,6 +516,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         });
         let mut row_groups = Vec::with_capacity(order.len());
         let mut shown_rows: Vec<ShownRow<C::Key>> = Vec::with_capacity(order.len());
+        self.drags.names.clear();
         // A section row the component declares as its own `section_part` reports its own node; any other one is the
         // collection's: a heading named by the row's text (a row with no text makes an unnamed heading, which the access
         // lint reports).
@@ -765,6 +766,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     &cx.core.env,
                 );
                 self.press_label(&key, out.name_rect());
+                self.keep_name(comp, &key, out.name_rect());
                 let label = out.label_rect().unwrap_or(leaf);
                 self.slow_click_label(&key, label);
                 crate::runtime::keys::redirect_node(&ctx, item_id, id, ITEM_NODE.at(item_hash));
