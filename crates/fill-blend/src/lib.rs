@@ -5,11 +5,12 @@
 //! whether the document uses integer-depth or HDR arithmetic. This crate does not quantize
 //! pixels or decide how a host orders styles, mattes, coverage and layer opacity.
 //!
-//! Extracted without a formula change from Storytold EffectCraft's Fill transfer.
+//! Based on Storytold EffectCraft's Fill transfer. Hard Mix uses wider intermediate precision near full Fill.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 /// Blend families whose partial Fill changes the transfer instead of only source opacity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FillMode {
     ColorBurn,
     LinearBurn,
@@ -20,6 +21,20 @@ pub enum FillMode {
     LinearLight,
     HardMix,
     Difference,
+}
+
+/// Arithmetic options for the compositor that owns the pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FillOptions {
+    hdr: bool,
+}
+
+impl FillOptions {
+    /// Clip the Add transfer before source coverage, as in integer-depth documents.
+    pub const INTEGER: Self = Self { hdr: false };
+
+    /// Preserve over-range Add values for HDR compositing.
+    pub const HDR: Self = Self { hdr: true };
 }
 
 impl FillMode {
@@ -77,16 +92,17 @@ fn channel(mode: FillMode, cb: f32, cs: f32) -> f32 {
 /// Composite partial Fill on a premultiplied source and backdrop.
 ///
 /// `src` includes source coverage and layer opacity, but not Fill. `fill` is clamped to
-/// `[0, 1]`. At full Fill this returns `None`: use the host's existing full-Fill blend path,
+/// `[0, 1]`. NaN acts like zero Fill and leaves the backdrop unchanged. Negative infinity
+/// clamps to zero and positive infinity to full Fill. At full Fill this returns `None`: use the host's existing full-Fill blend path,
 /// preserving its rounding, legacy modes and endpoint behavior without unpremultiplication.
 /// Other Fill values return the premultiplied result, including zero Fill (`dst`).
 ///
-/// `hdr = false` clips the Linear Dodge/Add transfer to `[0, 1]` *before* source coverage
-/// applies, as integer-depth compositors do. `true` preserves its over-range values. It does
+/// `FillOptions::INTEGER` clips the Linear Dodge/Add transfer to `[0, 1]` *before* source coverage
+/// applies. `FillOptions::HDR` preserves its over-range values. This does
 /// not change which other families clamp their straight-color inputs or outputs.
 /// Inputs follow the host's floating-point pixel conventions; no quantization is performed.
-pub fn partial_pixel(mode: FillMode, dst: [f32; 4], src: [f32; 4], fill: f32, hdr: bool) -> Option<[f32; 4]> {
-    let f = fill.clamp(0.0, 1.0);
+pub fn partial_pixel(mode: FillMode, dst: [f32; 4], src: [f32; 4], fill: f32, options: FillOptions) -> Option<[f32; 4]> {
+    let f = if fill.is_nan() { 0.0 } else { fill.clamp(0.0, 1.0) };
     if f >= 1.0 {
         return None;
     }
@@ -120,7 +136,7 @@ pub fn partial_pixel(mode: FillMode, dst: [f32; 4], src: [f32; 4], fill: f32, hd
         };
         let top = cs.map(|v| neutral + (v - neutral) * f);
         let b = [channel(mode, cb[0], top[0]), channel(mode, cb[1], top[1]), channel(mode, cb[2], top[2])];
-        if !hdr && mode == FillMode::LinearDodge { b.map(|v| v.clamp(0.0, 1.0)) } else { b }
+        if !options.hdr && mode == FillMode::LinearDodge { b.map(|v| v.clamp(0.0, 1.0)) } else { b }
     };
     let mut out = [0.0; 4];
     for i in 0..3 {

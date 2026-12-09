@@ -5,8 +5,10 @@ allocations, application types or backend bindings. Hosts map eight special blen
 `FillMode` (Add maps to LinearDodge), then use `partial_pixel` for fractional Fill. A `None`
 result delegates full Fill to the host's existing compositor, preserving exact endpoint output.
 The result stays premultiplied; this crate does not quantize it or choose style/matte order.
+NaN Fill leaves the backdrop unchanged. Negative and positive infinity act as zero and full Fill, respectively.
 
-Integer-depth Linear Dodge clips the transfer before coverage; HDR retains over-range values.
+Choose `FillOptions::INTEGER` to clip Linear Dodge before coverage, or `FillOptions::HDR`
+to retain over-range Add values.
 Other mode-specific input and output clamps are unchanged. Callers whose buffers already contain
 Fill recover their source coverage before this primitive; that buffer policy belongs to the host.
 
