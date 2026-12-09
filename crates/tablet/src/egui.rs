@@ -303,6 +303,9 @@ impl Tablet {
         if self.wintab {
             let feed = self.feed.clone();
             crate::wintab::poll(raw.focused, &|sample| feed.set(sample));
+            if let Some(retry) = crate::wintab::retry_in() {
+                ctx.request_repaint_after(retry);
+            }
         }
         if self.frame_force {
             set_pen_force(ctx, self.feed.take_force());

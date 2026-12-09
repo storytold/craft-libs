@@ -287,8 +287,8 @@ pub fn install(hwnd: isize, options: Options) -> Result<(), Error> {
 /// it up while in the background. The window procedure belongs to winit, so focus from the app's
 /// input is the activation signal. A refused overlap call is tried again every two seconds.
 ///
-/// `callback` runs after the context's state is released, so it may call [`install`], [`uninstall`]
-/// or [`poll`].
+/// `callback` runs after the context's state is released, so it may call [`install`] or [`uninstall`].
+/// It should not call [`poll`]: the nested poll's packets would reach the app before the rest of this one's.
 pub fn poll(focused: bool, callback: &dyn Fn(Option<Sample>)) {
     let reports = STATE.with_borrow_mut(|slot| slot.as_mut().map(|state| state.poll(focused, Instant::now()))).unwrap_or_default();
     for report in reports {
@@ -300,6 +300,15 @@ pub fn poll(focused: bool, callback: &dyn Fn(Option<Sample>)) {
 #[cfg(feature = "egui")]
 pub(crate) fn is_open() -> bool {
     STATE.with(|cell| cell.try_borrow().is_ok_and(|slot| slot.as_ref().is_some_and(|s| s.open.is_some())))
+}
+
+/// How soon [`poll`] should run again to retry a failed open or overlap call, when one is waiting. An idle window
+/// draws no frames, so the caller asks for one then.
+#[cfg(feature = "egui")]
+pub(crate) fn retry_in() -> Option<std::time::Duration> {
+    let waiting =
+        STATE.with(|cell| cell.try_borrow().is_ok_and(|slot| slot.as_ref().is_some_and(|s| s.open.is_none() || s.overlap_failed.is_some())));
+    waiting.then_some(crate::wintab_feed::RETRY)
 }
 
 /// The logical buttons held on the pen's last packet in the context, as bits (`1 << button`), or 0 once
@@ -432,9 +441,14 @@ fn wake() {
 pub fn uninstall() {
     CONTEXT.set(None);
     // Taken out first: closing the context sends this thread's windows a message, and the hooks look at the state.
-    let state = STATE.with_borrow_mut(Option::take);
+    let mut state = STATE.with_borrow_mut(Option::take);
+    // A close the driver sent since the last poll left the handle invalid: it is not closed again.
+    if NOTICES.take().closed
+        && let Some(open) = state.as_mut().and_then(|s| s.open.take())
+    {
+        std::mem::forget(open.context);
+    }
     drop(state);
-    NOTICES.take();
     WAKE.with_borrow_mut(|w| *w = None);
 }
 
@@ -456,9 +470,11 @@ fn sample(
     // Wintab azimuth 0 points at the tablet's top and grows clockwise, while W3C +x is right and
     // +y towards the user, so the in-plane components are (sin(azimuth), -cos(azimuth)).
     let elevation = degrees(1, raw.altitude).abs().to_radians();
-    let in_plane_x = elevation.cos() * azimuth.sin();
-    let in_plane_y = -(elevation.cos() * azimuth.cos());
-    let height = elevation.sin();
+    // Rounding leaves cos(90°) slightly off zero; with a flat pen (height 0) atan2 would turn that into 90° of tilt.
+    let exact = |v: f32| if v.abs() < 1e-6 { 0.0 } else { v };
+    let in_plane_x = exact(elevation.cos() * azimuth.sin());
+    let in_plane_y = exact(-(elevation.cos() * azimuth.cos()));
+    let height = exact(elevation.sin());
     Degrees {
         pressure: pressure.normalize(normal_pressure as i32),
         tilt_x: in_plane_x.atan2(height).to_degrees(),
@@ -580,8 +596,16 @@ mod tests {
         let upright = PenPacket { orientation: wintab::Orientation { azimuth: 0, altitude: 900, twist: 0 }, ..packet(0) };
         let s = pen(&upright, &pressure_axis(), &axes);
         assert!(s.tilt_x.abs() < 0.1 && s.tilt_y.abs() < 0.1, "{s:?}");
-        let flat = PenPacket { orientation: wintab::Orientation { azimuth: 0, altitude: 0, twist: 0 }, ..packet(0) };
-        let s = pen(&flat, &pressure_axis(), &axes);
+        let flat = |azimuth: i32| {
+            let p = PenPacket { orientation: wintab::Orientation { azimuth, altitude: 0, twist: 0 }, ..packet(0) };
+            pen(&p, &pressure_axis(), &axes)
+        };
+        let s = flat(0);
         assert!(s.tilt_x.abs() < 0.1 && (s.tilt_y + 90.0).abs() < 0.1, "{s:?}");
+        // Flat along one axis leans nowhere along the other.
+        for (azimuth, x, y) in [(900, 90.0, 0.0), (1800, 0.0, 90.0), (2700, -90.0, 0.0)] {
+            let s = flat(azimuth);
+            assert!((s.tilt_x - x).abs() < 0.1 && (s.tilt_y - y).abs() < 0.1, "{azimuth}: {s:?}");
+        }
     }
 }
