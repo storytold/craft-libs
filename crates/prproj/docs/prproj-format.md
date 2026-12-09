@@ -1,4 +1,4 @@
-# Premiere project files (`.prproj`): what the reader reads
+# Premiere project files (`.prproj`): what the reader reads and how it imports
 
 A `.prproj` is gzip-compressed XML (plain XML is read too) with root `PremiereData`. Every object
 is a direct child of the root and carries an `ObjectID` or an `ObjectUID`; objects point to each
@@ -172,6 +172,47 @@ Undecodable text is reported.
 transition track item has absolute timeline times, and the clips on both sides of a cut name the
 same one (its ObjectID). Older projects store a clip-edge fade with no timeline range of its own.
 A transition that ends before it starts is skipped with a warning.
+
+## Import mapping
+
+`import` and `import_document` map a `Document` onto craft-timeline's `interchange::Project`
+through its `build::Builder`, as the FCP7 XML and FCPXML readers do. The shared model's units are
+used throughout: ticks, frame pixels from the top left, percent, degrees, dB.
+
+| Document | Project | Notes |
+| --- | --- | --- |
+| `bins` | `Bin`s under the root | A parent that is not an earlier bin is the root |
+| `items`: media | `ItemKind::Media`, `MediaRef::File` | One item per resolved path, named as the panel names it (a second panel item with the same path is reported); kind from the extension, audio when the panel says the master clip has no video |
+| `items`: generated media | `MediaRef::Generator` | `BLAK` black video, `COLR` colour matte (colour not read, reported; imported black), `TRNV` transparent video, `LEAD` counting leader, `BARS` bars and tone; other codes through the catalog's `generator_by_name`, else black video with a warning |
+| `items`: subclip | `ItemKind::Subclip` | Range in media ticks; `hard` in `ext` |
+| `items`, clip: adjustment layer | `ItemKind::Uncarried { what: "Adjustment Layer" }` | One per master clip, long enough for every use |
+| clip: graphic or text | `ItemKind::Uncarried { what: "Graphic" }` | One per clip; reported as a placeholder; text in the clip's `ext` |
+| `sequences` | `ItemKind::Sequence` | Every sequence is an item, in the bin its panel item lists; `Imported::sequences` lists those no other sequence nests (all of them when each is nested) |
+| `Sequence.frame_rate` absent | the default rate | Reported |
+| `Sequence.sample_rate` absent | the default sample rate | Reported |
+| `Sequence.work_out` | the sequence item's `ext` | When set |
+| `Track` video, audio | `Track` | Name when stored, `locked`, `enabled = !muted`; every sequence keeps a video and an audio track |
+| `Track` caption | not carried | Reported; `import_document` callers read it from the document |
+| `Item` | `TrackItem` | Exact ticks, `speed`, `enabled = !disabled`, one link id per link group; an overlapping clip moves, with a warning, to a spill track above every declared track of its kind; a spill track holds only clips from tracks with the same mute and lock state and takes that state, so a moved clip stays muted or audible as its own track was; when the track limit leaves no room for a spill track, the clip is skipped with a warning, so an imported timeline can hold fewer clips than the project |
+| `Item.media_markers`, `ProjectEntry.markers` | `MediaClip.markers` | When the media has none yet |
+| `Marker` | `Marker` | Kind as is; colour `Label::Green` with the exact colour in `ext` |
+| `motion` / `motion_keys` | `fx::MOTION` `position`, `scale`, `rotation` | Position × frame size; set when animated or away from centre, 100 %, 0°; reported once when the catalog has no Motion (likewise Volume and Channel Volume) |
+| `audio` | `fx::VOLUME` `level`, `fx::CHANNEL_VOLUME` `left`, `right` | `level_db`, silence at the model's floor (`build::gain_to_db(0.0)`) |
+| `color` | the catalog's `Lumetri Color` (else id `lumetri`) | One instance per component; controls matched by parameter id, values as stored; without one in the catalog, reported once |
+| `transitions` | `Track::transitions` | Joined by ObjectID across the cut (two fades, reported, when overlap placement put the clips on different tracks); one-sided ones fade from or to nothing; legacy fades at the clip edge, no longer than the clip; clamped to start at 0; effect from `build::transition_effect` |
+
+Keyframes keep their source ticks; a hold keyframe is `Interpolation::Hold`.
+
+### `ext` keys
+
+Each is a JSON object under the key `"prproj"`.
+
+| Field | Key | Value |
+| --- | --- | --- |
+| Sequence item | `work_out` | Ticks |
+| Subclip item | `hard_subclip` | `true` (Restrict Trims To Subclip Boundaries) |
+| Graphic clip | `text` | The clip's text |
+| Marker | `color` | `#rrggbb` |
 
 ## Limits
 

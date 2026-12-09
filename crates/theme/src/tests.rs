@@ -201,3 +201,42 @@ fn filmcraft_blocks_leave_its_plain_sliders_a_round_knob() {
         }
     }
 }
+
+/// PhotoCraft's themes draw a painted pointer's marks and a tool's icon in the handles' fill, as tool pointers were
+/// drawn before `overlay.cursor` followed the overlay stroke, in each mode, contrast and under a user's accent, and the
+/// colour passes its contrast pair on the halo.
+#[test]
+fn photocraft_paints_its_pointers_in_the_handle_fill() {
+    let app = AppId::parse("photocraft").unwrap();
+    let ids = [
+        "craft.pro",
+        "craft.artcraft",
+        "craft.pro-light-gray",
+        "craft.studio",
+        "craft.classic",
+        "craft.solarized-dark",
+        "craft.adwaita",
+        "craft.breeze",
+        "craft.soft",
+    ];
+    for id in ids {
+        let theme = builtins().iter().find(|theme| theme.id.as_str() == id).unwrap();
+        let modes = match theme.variants {
+            Variants::Both => vec![Mode::Light, Mode::Dark],
+            Variants::LightOnly => vec![Mode::Light],
+            Variants::DarkOnly => vec![Mode::Dark],
+        };
+        for mode in modes {
+            for contrast in [Contrast::Standard, Contrast::High] {
+                let appearance = Appearance { mode, contrast, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+                for def in [theme.clone(), theme.with_accent(Rgba::rgb(0x12, 0x80, 0x30))] {
+                    let r = resolve(&def, appearance, Some(&app));
+                    let overlay = r.tokens.color.overlay;
+                    assert_eq!(overlay.cursor, overlay.handle_fill, "{id} {mode:?} {contrast:?}: the pointer is drawn in the handle fill");
+                    let missed: Vec<_> = r.warnings.iter().filter(|w| w.fg == ColorToken::OverlayCursor).collect();
+                    assert!(missed.is_empty(), "{id} {mode:?} {contrast:?}: {missed:?}");
+                }
+            }
+        }
+    }
+}
