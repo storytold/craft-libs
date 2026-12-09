@@ -56,7 +56,8 @@ pub struct Document {
     pub relative_media: BTreeMap<String, String>,
     /// Resolved media path → the path the project saved for it, when they differ (a relative
     /// path, or one saved on the other system family and replaced by its `RelativePath`). A
-    /// resolved path several saved paths lead to has none.
+    /// resolved path that objects saved in more than one spelling (the unchanged one included) has
+    /// none.
     #[serde(default)]
     pub saved_media: BTreeMap<String, String>,
     /// The project panel's bins, parents before children; smart/search bins are not included.
@@ -713,7 +714,7 @@ pub fn read(bytes: &[u8], base_dir: Option<&str>, report: &mut Report) -> Result
     }
     let relative_media =
         objects.relative_media.into_iter().filter_map(|(path, relative)| relative.filter(|r| *r != path).map(|r| (path, r))).collect();
-    let saved_media = objects.saved_media.into_iter().filter_map(|(path, saved)| Some((path, saved?))).collect();
+    let saved_media = objects.saved_media.into_iter().filter_map(|(path, saved)| saved.filter(|s| *s != path).map(|s| (path, s))).collect();
     Ok(Document { sequences, relative_media, saved_media, bins, items })
 }
 
@@ -803,9 +804,9 @@ impl<'a, 'i> Objects<'a, 'i> {
                 Some(_) => {}
             }
         }
-        if let (Some(path), Some(saved)) = (media_path(n, base_dir), stored_media_path(n))
-            && path != saved
-        {
+        // Every spelling counts, the unchanged one too: `camera.mov` saved beside `/edit/camera.mov`
+        // leaves no single original. Unchanged paths are dropped afterwards.
+        if let (Some(path), Some(saved)) = (media_path(n, base_dir), stored_media_path(n)) {
             match self.saved_media.get(&path) {
                 None => {
                     self.saved_media.insert(path, Some(saved.to_string()));

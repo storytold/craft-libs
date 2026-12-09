@@ -136,3 +136,22 @@ fn a_subclip_with_one_boundary_is_skipped_not_read_as_whole_media() {
         assert!(report.mentions("Answer") && report.mentions("one boundary"), "{one}: {report:?}");
     }
 }
+
+#[test]
+fn a_saved_path_is_omitted_when_another_object_saved_the_same_media_its_own_way() {
+    // With the project in /edit, `camera.mov` and `/edit/camera.mov` both resolve to
+    // /edit/camera.mov: no single saved spelling, in either object order.
+    let media = |saved: &str| format!("<Media><ActualMediaFilePath>{saved}</ActualMediaFilePath></Media>");
+    let read_with = |saved: &[&str]| {
+        let objects: String = saved.iter().map(|s| media(s)).collect();
+        let xml = fixture().replace("</PremiereData>", &format!("{objects}</PremiereData>"));
+        read(xml.as_bytes(), Some("/edit"), &mut Report::default()).unwrap()
+    };
+    for order in [["camera.mov", "/edit/camera.mov"], ["/edit/camera.mov", "camera.mov"]] {
+        let doc = read_with(&order);
+        assert!(!doc.saved_media.contains_key("/edit/camera.mov"), "{order:?}: {:?}", doc.saved_media);
+    }
+    // Alone, the relative spelling is still published, and an unchanged one never is.
+    assert_eq!(read_with(&["camera.mov"]).saved_media.get("/edit/camera.mov").map(String::as_str), Some("camera.mov"));
+    assert!(!read_with(&["/edit/camera.mov"]).saved_media.contains_key("/edit/camera.mov"));
+}

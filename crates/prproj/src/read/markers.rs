@@ -112,7 +112,8 @@ fn color(value: u64) -> [u8; 3] {
 /// characters. A kept URL is text: an app must still check it before opening it.
 fn record(json: &str) -> Option<(Marker, bool)> {
     let root: Value = serde_json::from_str(json).ok()?;
-    let m = root.get("DVAMarker")?;
+    // a marker that is not an object is unreadable, not a marker with every field absent
+    let m = root.get("DVAMarker").filter(|m| m.is_object())?;
     // an absent time is zero; a stored one that cannot be read makes the record unreadable, so
     // the caller's skipped-marker warning says so instead of placing it at zero
     let ticks = |key: &str| -> Option<i64> {

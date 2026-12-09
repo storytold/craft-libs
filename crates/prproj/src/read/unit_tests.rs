@@ -753,6 +753,21 @@ fn a_marker_whose_stored_time_cannot_be_read_is_skipped_and_reported() {
     assert_eq!(tree.sequences[0].markers[0].duration, Tick::ZERO);
 }
 #[test]
+fn a_marker_record_whose_marker_is_not_an_object_is_skipped_not_placed_at_zero() {
+    let chapter = r#"{&quot;DVAMarker&quot;:{&quot;mName&quot;:&quot;chapter&quot;,&quot;mStartTime&quot;:{&quot;ticks&quot;:0},&quot;mType&quot;:&quot;Chapter&quot;}}"#;
+    let (plain, plain_report) = read_test(marker_fixture().as_bytes()).unwrap();
+    let skipped = |r: &Report| -> u32 { r.entries.iter().filter(|e| e.message.contains("a marker could not be read")).map(|e| e.count).sum() };
+    for bad in ["null", "&quot;x&quot;", "[]", "7"] {
+        let xml = marker_fixture().replace(chapter, &format!("{{&quot;DVAMarker&quot;:{bad}}}"));
+        assert_ne!(xml, marker_fixture(), "the chapter record is in the fixture");
+        let (tree, report) = read_test(xml.as_bytes()).unwrap();
+        let markers = &tree.sequences[0].markers;
+        assert_eq!(markers.len() + 1, plain.sequences[0].markers.len(), "{bad}: {markers:?}");
+        assert!(!markers.iter().any(|m| m.name.is_empty() && m.start == Tick::ZERO), "{bad}: {markers:?}");
+        assert_eq!(skipped(&report), skipped(&plain_report) + 1, "{bad}: {report:?}");
+    }
+}
+#[test]
 fn hostile_marker_records_never_panic_or_escape_bounds() {
     let base = marker_fixture();
     for bad in ["{\"ticks\":-5}", "{\"ticks\":9223372036854775807}", "{\"ticks\":1.5}", "{\"ticks\":\"x\"}", "[]", "null"] {
