@@ -1199,6 +1199,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
 
     fn set_json_field(&mut self, ctx: &Context, source: &Self::Source, field: &str, value: serde_json::Value) -> Result<(), String> {
         let words = Env::of_root(ctx).words::<RawDevelopWords>();
+        // The reply describes the settings menu: a request before the first pass reads the slots it depends on.
+        self.read_slots(ctx);
         match field {
             "auto" => {
                 if flag(field, &value)? {
