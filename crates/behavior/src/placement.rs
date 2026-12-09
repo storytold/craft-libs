@@ -245,6 +245,15 @@ pub fn place(saved: Option<&Placement>, monitors: &[Monitor], home: Option<usize
     }
 }
 
+/// Whether a monitor shows enough of the window `saved` for the user to grab it: at least min(width, 64) × min(height, 64)
+/// points of the window's top strip, as [`place`] asks before it moves a window. A window whose title bar no monitor
+/// shows is out of reach, whatever the rest of it says; one whose position is unknown (Wayland) is not called out of
+/// reach, since there is nothing to check.
+pub fn reachable(saved: &Placement, monitors: &[Monitor]) -> bool {
+    let Some(pos) = saved.position_px else { return true };
+    monitors.iter().any(|monitor| monitor.bar_overlap(pos, saved.normal.size).is_some())
+}
+
 fn first_launch(home: &Monitor, d: &Defaults) -> Placement {
     let usable = home.usable(d.screen_room);
     let too_small = (0..2).any(|i| d.size[i] > usable[i]);
@@ -394,6 +403,20 @@ mod tests {
         let s = saved([2000, 100], [800.0, 600.0], 2.0, &mac);
         let p = place(Some(&s), &[mac.clone(), ext], Some(0), &defaults());
         assert_eq!((p.monitor, p.scale, p.position_px), (Some(mac.key), 2.0, Some([2000, 100])));
+    }
+
+    #[test]
+    fn a_window_with_its_title_bar_on_a_monitor_is_reachable_and_one_without_is_not() {
+        let left = mon("L", [0, 0], [1920, 1080], 1.0);
+        let right = mon("R", [1920, 0], [1920, 1080], 1.0);
+        let desk = [left, right];
+        assert!(reachable(&saved([1000, 100], [2600.0, 900.0], 1.0, &desk[0]), &desk), "across both displays, its title bar is on the left one");
+        assert!(reachable(&saved([1800, 100], [800.0, 600.0], 1.0, &desk[1]), &desk), "mostly on the right one");
+        assert!(!reachable(&saved([2200, 1300], [900.0, 700.0], 1.0, &desk[0]), &desk), "a corner past both edges is on no display");
+        assert!(!reachable(&saved([5000, 100], [800.0, 600.0], 1.0, &desk[0]), &desk), "the display it was on is gone");
+        let mut unknown = saved([0, 0], [800.0, 600.0], 1.0, &desk[0]);
+        unknown.position_px = None;
+        assert!(reachable(&unknown, &desk), "a window whose position the platform does not tell is not called out of reach");
     }
 
     #[test]
