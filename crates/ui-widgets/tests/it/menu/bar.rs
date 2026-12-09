@@ -754,3 +754,55 @@ fn a_bar_without_the_keyboard_underlines_no_mnemonic_while_alt_is_held() {
         );
     }
 }
+
+/// A menu bar beside a strip of text tabs (an app's mode tabs) under `MenuTitleLine::TextTabs` puts its titles on the
+/// tabs' line: a title keeps the room under its label that a text tab keeps for its underline, so both labels share a
+/// baseline.
+#[trial]
+fn a_title_beside_text_tabs_sits_on_their_baseline() {
+    use craft_behavior::keyed;
+    use craft_ui::contract::ShowCollection as _;
+    use craft_ui::menu::MenuTitleLine;
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::tabs::{Tab, TabKind, TabStrip};
+    let mut fixture = Fixture::new(|ui| {
+        ui.horizontal(|ui| {
+            let titles = vec![MenuTitle::new("File", |ui| {
+                MenuItem::new("New").show(ui);
+            })];
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(MenuTitleLine::TextTabs);
+                },
+                |ui| MenuBar::new("Main menu", titles).show(ui),
+            );
+            let keys = [0_usize, 1];
+            let source = keyed(&keys, |key: &usize| *key);
+            let _ = TabStrip::new("Modes").kind(TabKind::Text).shown(0).show_items(ui, &source, &mut |key, _| Tab::new(["Read", "Edit"][*key]));
+        });
+    });
+    fixture.os(Os::Linux).settle();
+    let baseline = |text: &str| fixture.texts().iter().find(|run| run.text == text).unwrap_or_else(|| panic!("{text} is painted")).baseline;
+    let (title, tab) = (baseline("File"), baseline("Read"));
+    assert!((title - tab).abs() < 0.5, "the title's baseline {title} is the tab's {tab}");
+}
+
+/// By default a row title centres its label, as a button beside it does: the two labels share a baseline.
+#[trial]
+fn a_title_beside_a_button_sits_on_its_baseline() {
+    use craft_ui::buttons::Button;
+    let mut fixture = Fixture::new(|ui| {
+        ui.horizontal(|ui| {
+            let titles = vec![MenuTitle::new("File", |ui| {
+                MenuItem::new("New").show(ui);
+            })];
+            MenuBar::new("Main menu", titles).show(ui);
+            Button::new("Home").show(ui);
+        });
+    });
+    fixture.os(Os::Linux).settle();
+    let baseline = |text: &str| fixture.texts().iter().find(|run| run.text == text).unwrap_or_else(|| panic!("{text} is painted")).baseline;
+    let (title, button) = (baseline("File"), baseline("Home"));
+    assert!((title - button).abs() < 0.5, "the title's baseline {title} is the button's {button}");
+}
