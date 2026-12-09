@@ -43,6 +43,11 @@ pub fn decompress(src: &[u8], expected: usize) -> Result<Vec<u8>, Error> {
             return Err(bad());
         }
     }
+    // The format's length holds at most 4 GiB less one byte; more is damage, whatever the caller
+    // expects, and is refused before anything is reserved.
+    if u32::try_from(len).is_err() {
+        return Err(bad());
+    }
     if len != expected as u64 {
         return Err(Error::Length { found: len, expected });
     }
@@ -107,13 +112,14 @@ pub fn decompress(src: &[u8], expected: usize) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// The uncompressed length a Snappy stream declares.
+/// The uncompressed length a Snappy stream declares, or `None` if the length is cut short or more
+/// than the format's 4 GiB less one byte.
 pub fn uncompressed_len(src: &[u8]) -> Option<usize> {
     let (mut len, mut shift) = (0u64, 0u32);
     for &b in src.iter().take(5) {
         len |= u64::from(b & 0x7F) << shift;
         if b & 0x80 == 0 {
-            return usize::try_from(len).ok();
+            return u32::try_from(len).ok().and_then(|n| usize::try_from(n).ok());
         }
         shift += 7;
     }
@@ -276,5 +282,15 @@ mod tests {
         // Too short.
         assert!(decompress(&[4, 0x00, b'a'], 4).is_err());
         assert!(decompress(&[], 0).is_err());
+    }
+
+    #[test]
+    fn declared_lengths_past_the_format_limit_are_damaged() {
+        // 2^32 - 1, the most a stream's length holds, and 2^32, one more.
+        let (most, past) = ([0xFF, 0xFF, 0xFF, 0xFF, 0x0F], [0x80, 0x80, 0x80, 0x80, 0x10]);
+        assert_eq!(uncompressed_len(&most), usize::try_from(u32::MAX).ok());
+        assert_eq!(uncompressed_len(&past), None);
+        // Damaged whatever the caller expects, not a length mismatch.
+        assert_eq!(decompress(&past, 0), Err(Error::Damaged));
     }
 }
