@@ -376,11 +376,16 @@ impl Injected {
     }
 
     /// Drops the steps in flight whose pass has run and that do not rest, and the lanes left empty. `passes` holds
-    /// each lane's viewport pass count. A resting step ends in the input hook, which reads the input time.
-    fn settle(&mut self, passes: &[(ViewportId, u64)]) {
-        for (viewport, nr) in passes {
+    /// each lane's viewport pass count and pending tagged pointer ownership. H0's pending records
+    /// outlive their scheduled pass, including a discard rerun and a pass-end idle poll.
+    /// A resting step ends in the input hook, which reads the input time.
+    fn settle(&mut self, passes: &[(ViewportId, u64, bool)]) {
+        for (viewport, nr, pending_pointer) in passes {
             if let Some(lane) = self.lanes.get_mut(viewport)
-                && lane.flight.as_ref().is_some_and(|flight| flight.pass < *nr && flight.until.is_none())
+                && lane
+                    .flight
+                    .as_ref()
+                    .is_some_and(|flight| flight.pass < *nr && flight.until.is_none() && !(flight.step.has_pointer() && *pending_pointer))
             {
                 lane.flight = None;
             }
@@ -463,7 +468,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
     let frame = pass::frame_nr(ctx, viewport);
     let blurred = input.events.iter().any(|event| matches!(event, Event::WindowFocused(false)));
     let held = crate::runtime::frame::held_for(ctx, viewport, frame);
-    let held_pointer = crate::runtime::frame::held_injected_pointer(ctx, viewport, frame);
+    let held_pointer = crate::runtime::frame::held_injected_pointer(ctx, viewport);
     let retargets = |lane: &Lane| lane.withdrawn || lane.flight.as_ref().is_some_and(|flight| flight.pass >= pass_nr && flight.focus != focused);
     // A target change reads the kept tree for the nodes its node actions address.
     let changed = Service::<Injected>::run(ctx, |injected| injected.lanes.get(&viewport).is_some_and(retargets));
@@ -1033,8 +1038,16 @@ pub(crate) fn idle_at_pass_end(ctx: &Context) -> bool {
 /// following request read the app before the drop.
 fn settled(ctx: &Context, ending: Option<ViewportId>) -> bool {
     let viewports: Vec<ViewportId> = Service::<Injected>::run(ctx, |injected| injected.lanes.keys().copied().collect());
-    let passes: Vec<(ViewportId, u64)> =
-        viewports.into_iter().map(|viewport| (viewport, pass::pass_nr(ctx, viewport).saturating_add(u64::from(ending == Some(viewport))))).collect();
+    let passes: Vec<(ViewportId, u64, bool)> = viewports
+        .into_iter()
+        .map(|viewport| {
+            (
+                viewport,
+                pass::pass_nr(ctx, viewport).saturating_add(u64::from(ending == Some(viewport))),
+                crate::runtime::frame::held_injected_pointer(ctx, viewport),
+            )
+        })
+        .collect();
     let empty = Service::<Injected>::run(ctx, |injected| {
         injected.settle(&passes);
         injected.lanes.is_empty()

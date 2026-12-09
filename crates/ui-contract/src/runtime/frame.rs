@@ -820,9 +820,9 @@ pub(crate) fn held_for(ctx: &Context, viewport: ViewportId, frame: u64) -> Vec<e
     PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.delivered_in(frame))
 }
 
-/// Whether a tagged injected pointer record is still pending before H0 splits this frame.
-pub(crate) fn held_injected_pointer(ctx: &Context, viewport: ViewportId, frame: u64) -> bool {
-    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.has_injected_pointer(frame))
+/// Whether tagged pointer records still own a flight, including on discard reruns and at pass end.
+pub(crate) fn held_injected_pointer(ctx: &Context, viewport: ViewportId) -> bool {
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.has_injected_pointer())
 }
 
 /// Drops the reportless text-editing AccessKit requests `viewport` holds for its next frame whose target is the node of

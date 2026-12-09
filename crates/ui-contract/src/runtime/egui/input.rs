@@ -105,9 +105,10 @@ impl HeldInput {
         if self.frame == Some(frame) { Vec::new() } else { self.events.iter().map(|arrived| arrived.event.clone()).collect() }
     }
 
-    /// A pending injected pointer record, which H0 may hold again instead of delivering this pass.
-    pub(crate) fn has_injected_pointer(&self, frame: u64) -> bool {
-        self.frame != Some(frame) && self.events.iter().any(Arrived::injected_pointer)
+    /// Pending ownership survives later passes of the same frame, even though only its first
+    /// pass may take the records. Settlement must not discard their flight on a discard rerun.
+    pub(crate) fn has_injected_pointer(&self) -> bool {
+        self.events.iter().any(Arrived::injected_pointer)
     }
 
     /// Drops the held text-editing AccessKit requests without a report (a masked field's) whose target node `is_owner`

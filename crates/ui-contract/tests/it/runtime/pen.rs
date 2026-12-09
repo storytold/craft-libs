@@ -667,3 +667,54 @@ fn a_held_physical_move_equal_to_the_injected_move_keeps_its_origin() {
         with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, Some(PointerKind::Mouse)));
     });
 }
+
+#[trial]
+fn pending_pointer_flights_survive_discard_reruns_and_pass_end_idle_polls() {
+    use craft_keymap::Mods;
+    use craft_ui::runtime::windows::WindowHost;
+    use std::cell::Cell;
+    for (discard, poll) in [(true, false), (false, true), (true, true)] {
+        let source = PenSource::default();
+        let mut frames = Frames::uninstalled();
+        craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+        frames.idle(2, |_| {});
+        let physical = Pos2::new(10.0, 10.0);
+        WindowHost::of(&frames.ctx).inject_move(ViewportId::ROOT, Pos2::new(20.0, 10.0), Mods::NONE, 0.0);
+        let passes = Cell::new(0);
+        frames.frame(vec![pointer::press(physical)], |ui| {
+            passes.set(passes.get() + 1);
+            let host = WindowHost::of(ui.ctx());
+            assert!(!host.injected_pass(), "neither the physical press nor an empty rerun delivers the injected move");
+            if poll {
+                assert!(!host.injected_idle_at_pass_end(), "H0's pending move still owns its flight");
+            }
+            if discard && passes.get() == 1 {
+                ui.ctx().request_discard("the physical press frame reruns before the held move arrives");
+            }
+        });
+        if discard {
+            assert!(passes.get() >= 2, "the discard rerun actually happened");
+        }
+        source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+        let injected = RefCell::new(Vec::new());
+        frames.frame(vec![], |ui| {
+            with_pass_pointer(ui.ctx(), |pass| {
+                if pass.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. })) {
+                    injected.borrow_mut().push((WindowHost::of(ui.ctx()).injected_pass(), pass.frame.as_ref().unwrap().verified_kind));
+                }
+            });
+            assert!(WindowHost::of(ui.ctx()).injected_idle_at_pass_end(), "a delivered zero-rest step can settle normally");
+        });
+        assert_eq!(injected.take(), [(true, None)], "delivery keeps the surviving flight, discard={discard}, poll={poll}");
+        frames.frame(vec![moved(Pos2::new(30.0, 10.0)), pointer::release(physical)], |ui| {
+            assert!(!WindowHost::of(ui.ctx()).injected_pass());
+            with_pass_pointer(ui.ctx(), |pass| {
+                assert_eq!(
+                    pass.frame.as_ref().unwrap().verified_kind,
+                    Some(PointerKind::Mouse),
+                    "injection left the producer's origin for physical input"
+                )
+            });
+        });
+    }
+}
