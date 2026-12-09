@@ -241,7 +241,7 @@ impl<'a> Rows<'a> {
     fn item(&self, ui: &mut Ui, item: &Item, label: Shown, shortcut: Option<String>) {
         let builtin = Builtin::of(&item.command);
         let row = match builtin {
-            Some(Builtin::Quit | Builtin::Minimize) => local(item, label, shortcut),
+            Some(Builtin::Quit | Builtin::Minimize) => local(ui, item, label, shortcut),
             _ => command_row(ui, item, label, shortcut).no_icon(!self.icons).compact(self.compact),
         };
         let row = if let Some(icon) = self.item_icon.and_then(|icon| icon(item)) { row.icon(icon) } else { row };
@@ -262,8 +262,8 @@ impl<'a> Rows<'a> {
 }
 
 /// A local row for a built-in command: the bar runs it itself.
-fn local<'a>(item: &Item, label: Shown, shortcut: Option<String>) -> MenuItem<'a> {
-    let mut row = tooltip(MenuItem::new(label.label).enabled(item.enabled), item, || item.enabled);
+fn local<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>) -> MenuItem<'a> {
+    let mut row = tooltip(MenuItem::new(label.label).enabled(item.enabled), item, || item.enabled && Env::of(ui).enabled);
     if let Some(key) = &item.key {
         row = row.automation_key(key.as_str());
     }
@@ -279,8 +279,9 @@ fn local<'a>(item: &Item, label: Shown, shortcut: Option<String>) -> MenuItem<'a
     row
 }
 
-/// `row` with `item`'s tooltip. While the row is disabled (`enabled` is false) and the item says why, the reason is the
-/// tooltip's disabled text and the row's accessible description, as a popup row's is, and keeps the row a keyboard stop.
+/// `row` with `item`'s tooltip. While the row is disabled (`enabled` is false: the item, the command the row runs and the
+/// scope around it all count) and the item says why, the reason is the tooltip's disabled text and the row's accessible
+/// description, as a popup row's is, and keeps the row a keyboard stop.
 fn tooltip<'a>(row: MenuItem<'a>, item: &Item, enabled: impl FnOnce() -> bool) -> MenuItem<'a> {
     match (item.disabled_reason.as_ref().filter(|_| !enabled()), &item.tooltip) {
         (Some(reason), tooltip) => {
@@ -301,7 +302,7 @@ fn command_row<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>)
         Some(alternate) if alternate.selected_by(held) => alternate.command.clone(),
         _ => item.command.clone(),
     };
-    let mut row = MenuItem::command(command).label(label.label).enabled(item.enabled).id_salt(item.command.key());
+    let mut row = MenuItem::command(command.clone()).label(label.label).enabled(item.enabled).id_salt(item.command.key());
     if let Some(letter) = label.hidden {
         row = row.mnemonic(letter);
     }
@@ -323,7 +324,9 @@ fn command_row<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>)
     if let Some(swatch) = item.swatch {
         row = row.swatch(swatch);
     }
-    row = tooltip(row, item, || item.enabled && commands::resolve(ui.ctx(), item.command.clone()).enabled);
+    // The row is disabled by the item, by the command it runs now (the alternate's while its modifiers are held) and by
+    // the scope around it, as `MenuItem` decides.
+    row = tooltip(row, item, || item.enabled && Env::of(ui).enabled && commands::resolve(ui.ctx(), command).enabled);
     if let Some((aspect, face)) = &item.sample {
         row = row.sample(*aspect, face.clone());
     }
