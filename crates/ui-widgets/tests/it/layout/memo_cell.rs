@@ -168,6 +168,83 @@ fn memoized_grid_fill_stays_visible_when_scrolled_past_its_natural_height() {
     }
 }
 
+#[trial]
+fn memoized_grid_fill_rechecks_a_wider_column_with_the_same_props() {
+    fn content(_: &mut (), ui: &mut Ui) -> Rect {
+        if ui.available_width() >= 145.0 { fill_stack(&mut (), ui) } else { Block::new(Vec2::new(80.0, 20.0)).show(ui).rect }
+    }
+
+    fn show(frames: &mut Frames, width: f32, events: Vec<egui::Event>) -> (Option<Rect>, Rect) {
+        let (mut fill, mut view) = (None, Rect::NOTHING);
+        let columns = [ColumnWidth::Fixed(width), ColumnWidth::Fixed(100.0)];
+        frames.frame(events, |ui| {
+            in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(340.0, 200.0)), |ui| {
+                Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
+                    view = cx.rect;
+                    Grid::new(&columns).cells(CellAlign::Top).show(ui, |ui, _| {
+                        fill = MemoView::new("width-dependent fill", (), content).show(ui);
+                        Block::new(Vec2::new(100.0, 400.0)).show(ui);
+                    });
+                    Block::new(Vec2::new(100.0, 500.0)).show(ui);
+                });
+            });
+        });
+        (fill, view)
+    }
+
+    let mut frames = Frames::new();
+    for _ in 0..3 {
+        show(&mut frames, 100.0, vec![]);
+    }
+    let (short, view) = show(&mut frames, 100.0, vec![]);
+    assert!(short.is_some_and(|rect| rect.height() < 30.0));
+    show(&mut frames, 100.0, vec![pointer::moved(view.center())]);
+    show(&mut frames, 100.0, vec![pointer::wheel(-170.0)]);
+    assert!(show(&mut frames, 100.0, vec![]).0.is_none());
+    let (fill, view) = show(&mut frames, 175.0, vec![]);
+    assert!(fill.is_some_and(|rect| rect.intersect(view).is_positive()), "the wider cell fills the visible part of its row: {fill:?}");
+}
+
+#[trial]
+fn a_partly_clipped_centered_fill_does_not_become_the_scroll_anchor() {
+    fn marker(_: &mut (), ui: &mut Ui) -> Rect {
+        Block::new(Vec2::new(90.0, 24.0)).show(ui).rect
+    }
+
+    fn show(frames: &mut Frames, height: f32, events: Vec<egui::Event>) -> (Option<Rect>, Option<Rect>, Rect) {
+        let (mut fill, mut next, mut view) = (None, None, Rect::NOTHING);
+        frames.frame(events, |ui| {
+            in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(340.0, 270.0)), |ui| {
+                Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
+                    view = cx.rect;
+                    Grid::new(&HALVES).cells(CellAlign::Center).show(ui, |ui, _| {
+                        fill = MemoView::new("clipped fill", (), fill_stack).show(ui);
+                        Block::new(Vec2::new(100.0, height)).show(ui);
+                    });
+                    next = MemoView::new("first child that starts in view", (), marker).show(ui);
+                    Block::new(Vec2::new(100.0, 500.0)).show(ui);
+                });
+            });
+        });
+        (fill, next, view)
+    }
+
+    let mut frames = Frames::new();
+    for _ in 0..3 {
+        show(&mut frames, 250.0, vec![]);
+    }
+    let (_, _, view) = show(&mut frames, 250.0, vec![]);
+    show(&mut frames, 250.0, vec![pointer::moved(view.center())]);
+    show(&mut frames, 250.0, vec![pointer::wheel(-84.0)]);
+    let (fill, next, view) = show(&mut frames, 250.0, vec![]);
+    let fill = fill.expect("the clipped Fill is drawn");
+    let next = next.expect("the following child is in view");
+    assert!(fill.top() < view.top() && fill.bottom() > view.top());
+    assert!(next.top() > view.top() && next.bottom() < view.bottom());
+    let (_, after, _) = show(&mut frames, 300.0, vec![]);
+    assert!(after.is_some_and(|after| (after.top() - next.top()).abs() <= SLACK), "the first fully visible child stays in place: {next:?} then {after:?}");
+}
+
 /// Where a line of text lands in `around`, beside a stack of four lines, in `direction`, in the last of four frames:
 /// shown directly or, with `memo`, in a `MemoView`.
 fn line_beside_a_stack(around: Around, direction: Direction, memo: bool) -> Rect {
