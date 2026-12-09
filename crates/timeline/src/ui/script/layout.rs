@@ -125,10 +125,10 @@ impl Sizes {
     }
 
     /// The top of the first row: below a thumbnail anchored on it, its take numbers and a gap, less the room of the
-    /// leading blank rows when enough of them lead to hold the setups.
-    pub(super) fn first_top(&self, leading_blanks: usize, thumbnail: f32) -> f32 {
+    /// leading blank rows, each `blank` tall, when enough of them lead to hold the setups.
+    pub(super) fn first_top(&self, leading_blanks: usize, blank: f32, thumbnail: f32) -> f32 {
         let clearance = self.thumbnail_height(thumbnail) + self.header() + self.top_gap;
-        if leading_blanks >= LEADING_BLANKS { (clearance - leading_blanks as f32 * self.row_least).max(self.top_floor) } else { clearance }
+        if leading_blanks >= LEADING_BLANKS { (clearance - leading_blanks as f32 * blank).max(self.top_floor) } else { clearance }
     }
 }
 
@@ -585,8 +585,9 @@ impl ScriptGeometry {
     /// The take number box of `column`, hanging under its setup's thumbnail.
     pub(super) fn number_rect(&self, column: &Column) -> Option<Rect> {
         let thumbnail = self.thumbnail_rect(self.setups.get(column.setup)?)?;
-        let side = self.sizes.number;
-        Some(Rect::from_min_size(pos2(column.x - side / 2.0, thumbnail.bottom()), vec2(side, side)))
+        // A narrow column (a small candle distance) narrows the box, so the boxes of adjacent takes never overlap.
+        let (side, width) = (self.sizes.number, self.sizes.number.min(self.sizes.take));
+        Some(Rect::from_min_size(pos2(column.x - width / 2.0, thumbnail.bottom()), vec2(width, side)))
     }
 
     /// The column's whole width over the layer ys `top` to `bottom`.

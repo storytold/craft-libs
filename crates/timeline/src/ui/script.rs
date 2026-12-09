@@ -923,7 +923,8 @@ fn measure_rows<C: Component>(
         _ => sizes.row_least,
     };
     let most = (line * MAX_LINES + pad).max(least);
-    let top = sizes.first_top(leading_blanks(rows.iter().map(|row| row.text)), thumbnail);
+    // A leading blank row is as tall as the least row, which the spacing sets.
+    let top = sizes.first_top(leading_blanks(rows.iter().map(|row| row.text)), least, thumbnail);
     Measured::new(
         top,
         rows.iter().map(|row| {

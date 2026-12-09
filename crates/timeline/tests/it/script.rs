@@ -682,6 +682,27 @@ fn row_spacing_pads_every_row_and_the_candles_follow() {
     assert!(near(beyond.height(), loose_line.height()), "a spacing past the range is the most");
 }
 
+/// Leading blank rows give their room to the setups above the first text row by the height a row spacing gives them,
+/// so a setup anchored under them keeps the same gap above it at a tight and at a usual spacing, and stays whole
+/// inside the body at every spacing.
+#[trial]
+fn a_setup_under_leading_blank_rows_keeps_its_gap_at_any_row_spacing() {
+    let mut gaps = Vec::new();
+    for spacing in [None, Some(0.0), Some(4.0), Some(12.0)] {
+        let mut doc = Doc::of(&["", "", "", "", "INT. HOUSE - DAY", "She waits."]).setup(1, 4, vec![take(1, 4, 5, &[])]);
+        doc.view = ScriptView::default().row_spacing(spacing);
+        let (fixture, _, _) = script(doc, vec2(900.0, 500.0));
+        let body_top = must(&fixture, "script.margin.right").bottom();
+        let thumbnail = must(&fixture, "script.slate.1.thumbnail");
+        // The thumbnail's node is cut to the body, so a thumbnail pushed above it would start at the body's top.
+        assert!(thumbnail.top() > body_top + 0.5, "{spacing:?}: the thumbnail is whole inside the body: {thumbnail:?} under {body_top}");
+        let row = must(&fixture, &format!("script.line.{}", row_id(4)));
+        assert!(must(&fixture, "script.take.1.metadata").bottom() <= row.top() + 0.5, "{spacing:?}: the take number sits above its row");
+        gaps.push(thumbnail.top() - body_top);
+    }
+    assert!(near(gaps[1], gaps[2]), "the gap above the thumbnail is the same at 0 and 4 pt: {gaps:?}");
+}
+
 /// A candle width widens the candle and its column by as much, keeping the room between the marks; a candle distance
 /// sets the room between the marks of adjacent takes, so the columns move apart by its difference; marks stay centred
 /// on their candles and the rows keep their height.
@@ -695,6 +716,11 @@ fn candle_width_and_distance_set_the_take_columns() {
     assert!(near(narrow_mark.center().x, narrow.center().x) && near(wide_mark.center().x, wide.center().x), "marks stay centred on their candles");
     assert!(near(line.height(), wide_line.height()), "the rows keep their height");
     assert!(near(thumbnail.width(), wide_thumbnail.width()), "the thumbnail keeps its size");
+    let mut doc = Doc::of(&["One.", "Two."]).setup(1, 0, vec![take(1, 0, 1, &[]), take(2, 0, 1, &[])]);
+    doc.view = ScriptView::default().candle_width(Some(2.0)).candle_distance(Some(2.0));
+    let (fixture, _, _) = script(doc, vec2(900.0, 500.0));
+    let (first, second) = (must(&fixture, "script.take.1.metadata"), must(&fixture, "script.take.2.metadata"));
+    assert!(first.right() <= second.left() + 0.5, "the narrowest columns keep their take numbers apart: {first:?} {second:?}");
 
     let [_, _, close, close_next, ..] = view_rects(ScriptView::default().candle_distance(Some(2.0)));
     let [_, _, far, far_next, ..] = view_rects(ScriptView::default().candle_distance(Some(10.0)));
