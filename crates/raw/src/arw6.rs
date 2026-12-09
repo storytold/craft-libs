@@ -135,9 +135,35 @@ fn field(w: &[u8], pos: usize, n: usize) -> Option<u32> {
 /// Streams per group: g0..g3 one per colour component, g4 the green residual.
 const GROUP_STREAMS: [usize; 5] = [3, 3, 3, 3, 1];
 
+/// Told each byte range a header read is about to look at, before it looks; `false` says the range is not there to
+/// read (a partly loaded file, see [`header_reads`]) and the read is skipped.
+pub(crate) type See<'a> = &'a mut dyn FnMut(Range<usize>) -> bool;
+
+/// Bytes of a stream's index table read along with its header word, which they follow, so a ranged reader gets both
+/// in one round: the 7-byte entries of up to 585 TUs (an ILCE-7M5 frame is one tile of 147).
+pub(crate) const INDEX_AHEAD: usize = 4096;
+/// Bytes read along with the residual stream's header word and index entries: its first half, when it starts where
+/// the entries end and fits (in ILCE-7M5 files it does, and is about 9 KiB: 4 lines of 3520).
+pub(crate) const FIRST_HALF_AHEAD: usize = 32 * 1024;
+
+/// Bytes per index entry of a stream of `group`: `(16 + 4n + 16 + 4n) / 8` for `n` QI nibbles (g0, g4: 1; g1..g3: 3).
+fn index_entry_len(group: u8) -> usize {
+    if group == 0 || group == 4 { 5 } else { 7 }
+}
+
 /// Parse word 0 (RDD 34 `Picture_info`; every real file has HS = tile width, VS = tile height / 2, BBD 16, NC 3, NW 3,
 /// NP 1000000000b), the group size words 3..=7 and each stream's header word (*Container*, Phase 0).
 pub(crate) fn parse_tile_header(tile: &[u8], tw: usize, th: usize) -> Result<TileHeader> {
+    seen_tile_header(tile, tw, th, &mut |_| true)?.ok_or_else(|| corrupt("tile header"))
+}
+
+/// [`parse_tile_header`], telling `see` what it reads (ranges of the tile): words 0..8, then each stream's header word
+/// with the start of the index table behind it ([`INDEX_AHEAD`], [`FIRST_HALF_AHEAD`]). `None` when `see` refused
+/// a range; the walk still names every stream header it can place, so they are loaded together.
+fn seen_tile_header(tile: &[u8], tw: usize, th: usize, see: See<'_>) -> Result<Option<TileHeader>> {
+    if !see(0..tile.len().min(8 * 16)) {
+        return Ok(None);
+    }
     let w0 = tile.get(..16).ok_or_else(|| corrupt("tile shorter than its picture header"))?;
     let f = |pos, n| field(w0, pos, n).map(|v| v as usize);
     let (hs, vs, bbd, nc, nw, np) = (f(64, 16), f(80, 16), f(102, 6), f(112, 3), f(115, 3), f(118, 10));
@@ -147,8 +173,11 @@ pub(crate) fn parse_tile_header(tile: &[u8], tw: usize, th: usize) -> Result<Til
     if hs != tw || vs * 2 != th || bbd != 16 || nc != 3 || nw != 3 || np != 0b10_0000_0000 {
         return Err(unsupported(&format!("picture header variant (HS {hs}, VS {vs}, BBD {bbd}, NC {nc}, NW {nw}, NP {np:#b})")));
     }
+    // (the most TUs a tile of `vs` rows has: anchor offset 0)
+    let entries = tu_count(vs, 0);
     let mut streams = Vec::with_capacity(13);
     let mut word = 8usize;
+    let mut refused = false;
     for (group, &n) in GROUP_STREAMS.iter().enumerate() {
         let table = tile.get((3 + group) * 16..(4 + group) * 16).ok_or_else(|| corrupt("truncated group table"))?;
         if usize::from(table.first().copied().unwrap_or(0)) != n {
@@ -159,6 +188,12 @@ pub(crate) fn parse_tile_header(tile: &[u8], tw: usize, th: usize) -> Result<Til
             let end = word.checked_add(size_words).filter(|e| e.checked_mul(16).is_some_and(|b| b <= tile.len()));
             let end = end.ok_or_else(|| corrupt("stream outside the tile"))?;
             let hdr = tile.get(word * 16..word * 16 + 16).ok_or_else(|| corrupt("stream outside the tile"))?;
+            let ahead = entries.saturating_mul(index_entry_len(group as u8)).min(INDEX_AHEAD) + if group == 4 { FIRST_HALF_AHEAD } else { 0 };
+            if !see(word * 16..(word * 16 + 16).saturating_add(ahead).min(tile.len())) {
+                refused = true;
+                word = end;
+                continue;
+            }
             let (index_words, data_words) =
                 (u16_be(hdr, 0).ok_or_else(|| corrupt("stream header"))?, u24_be(hdr, 2).ok_or_else(|| corrupt("stream header"))?);
             if index_words.checked_add(data_words).and_then(|s| s.checked_add(1)).is_none_or(|s| s > size_words) {
@@ -168,7 +203,7 @@ pub(crate) fn parse_tile_header(tile: &[u8], tw: usize, th: usize) -> Result<Til
             word = end;
         }
     }
-    Ok(TileHeader { hs, vs, streams })
+    Ok((!refused).then_some(TileHeader { hs, vs, streams }))
 }
 
 /// One half-TU of a stream: `len` bytes at byte `start` of the tile, quantiser index per band
@@ -188,8 +223,14 @@ fn nibbles(b: &[u8], from: usize, n: usize) -> Option<u32> {
 /// lengths of half 0 / 1 and X the QI nibble (g0, g4: 1 nibble) or three nibbles HL, LH, HH (g1..g3); the data area
 /// holds each TU's A bytes then B bytes, consecutive TUs contiguous.
 pub(crate) fn stream_halves(tile: &[u8], s: &StreamRef, ntu: usize) -> Result<Vec<Half>> {
-    let nx = if s.group == 0 || s.group == 4 { 1 } else { 3 };
-    let esz = 4 + nx; // bytes: (16 + 4nx + 16 + 4nx) / 8
+    seen_stream_halves(tile, s, ntu, &mut |_| true)?.ok_or_else(|| corrupt("index table"))
+}
+
+/// [`stream_halves`], telling `see` what it reads (ranges of the tile): the `ntu` index entries. `None` when `see`
+/// refused them.
+fn seen_stream_halves(tile: &[u8], s: &StreamRef, ntu: usize, see: See<'_>) -> Result<Option<Vec<Half>>> {
+    let esz = index_entry_len(s.group);
+    let nx = esz - 4;
     let idx_start = s.word.checked_add(1).and_then(|w| w.checked_mul(16)).ok_or_else(|| corrupt("stream position"))?;
     let idx_len = s.index_words.checked_mul(16).ok_or_else(|| corrupt("stream position"))?;
     if ntu.checked_mul(esz).is_none_or(|n| n > idx_len) {
@@ -200,6 +241,9 @@ pub(crate) fn stream_halves(tile: &[u8], s: &StreamRef, ntu: usize) -> Result<Ve
     let data_end = s.data_words.checked_mul(16).and_then(|d| d.checked_add(data_start)).ok_or_else(|| corrupt("stream position"))?;
     if data_end > tile.len() {
         return Err(corrupt("stream data outside the tile"));
+    }
+    if !see(idx_start..idx_start.saturating_add(ntu.saturating_mul(esz))) {
+        return Ok(None);
     }
     let mut halves = Vec::with_capacity(2 * ntu);
     let mut pos = data_start;
@@ -215,7 +259,7 @@ pub(crate) fn stream_halves(tile: &[u8], s: &StreamRef, ntu: usize) -> Result<Ve
             pos = end;
         }
     }
-    Ok(halves)
+    Ok(Some(halves))
 }
 
 // ---- sensor-anchored frame geometry and tile reconstruction (*Frame geometry*) ----
@@ -248,10 +292,23 @@ pub(crate) fn half_rows(n: usize, s: u8, rows: usize) -> Range<usize> {
 /// (index table at word `g4.word + 1`, entry 0's `A` = big-endian u16; its bytes start after the index table).
 /// Residual lines are decoded while at least 8 bits remain and fewer than 8 lines were read (*Frame geometry*).
 pub(crate) fn first_half_shift(tile: &[u8], g4: &StreamRef, width2: usize) -> Result<u8> {
+    seen_first_half_shift(tile, g4, width2, &mut |_| true)?.ok_or_else(|| corrupt("half outside the tile"))
+}
+
+/// [`first_half_shift`], telling `see` what it reads (ranges of the tile): the first index entry's `A`, then the `A`
+/// bytes of the half. `None` when `see` refused either.
+fn seen_first_half_shift(tile: &[u8], g4: &StreamRef, width2: usize, see: See<'_>) -> Result<Option<u8>> {
     let idx = g4.word.checked_add(1).and_then(|w| w.checked_mul(16)).ok_or_else(|| corrupt("stream position"))?;
     let data = g4.index_words.checked_mul(16).and_then(|l| l.checked_add(idx)).ok_or_else(|| corrupt("stream position"))?;
+    if tile.len() >= idx.saturating_add(2) && !see(idx..idx.saturating_add(2)) {
+        return Ok(None);
+    }
     let a = u16_be(tile, idx).ok_or_else(|| corrupt("index table outside the tile"))?;
-    let bytes = tile.get(data..data.checked_add(a).ok_or_else(|| corrupt("stream position"))?).ok_or_else(|| corrupt("half outside the tile"))?;
+    let end = data.checked_add(a).ok_or_else(|| corrupt("stream position"))?;
+    let bytes = tile.get(data..end).ok_or_else(|| corrupt("half outside the tile"))?;
+    if !see(data..end) {
+        return Ok(None);
+    }
     let total = bytes.len() * 8;
     let mut bits = Bits::new(bytes);
     let mut lines = 0usize;
@@ -262,7 +319,7 @@ pub(crate) fn first_half_shift(tile: &[u8], g4: &StreamRef, width2: usize) -> Re
     // The stop rule is sound because a residual line costs at least 8 bits: an all-zero line of width w costs
     // 1 + ceil(log2(ceil(w/4) + 1)) bits, >= 8 for w >= 253, and real plane widths are >= 2496.
     match lines.checked_sub(2) {
-        Some(s @ 0..=5) => Ok(s as u8),
+        Some(s @ 0..=5) => Ok(Some(s as u8)),
         _ => Err(unsupported("first-half row count outside 2..=7")),
     }
 }
@@ -507,24 +564,53 @@ pub(crate) fn decode_tile(tile: &[u8], tw: usize, th: usize) -> Result<Vec<u16>>
     colour(&decode_tile_planes(tile, tw, th)?)
 }
 
+/// The header probe: the tile table, then per tile its header, the anchor offset from the residual stream's first
+/// half and every stream's index entries. `see` is told each range of the strip before it is read; when it refuses
+/// one, the walk goes on to whatever it can still place, and its result says nothing.
+fn header_walk(strip: &[u8], width: usize, height: usize, see: See<'_>) -> Result<()> {
+    if !see(0..strip.len().min(8 + 24 * MAX_TILES)) {
+        return Ok(());
+    }
+    let tiles = parse_tile_table(strip, width, height)?;
+    for (i, t) in tiles.iter().enumerate() {
+        let tile = tile_bytes(strip, &tiles, i).ok_or_else(|| corrupt("tile outside strip"))?;
+        let see: See<'_> = &mut |r: Range<usize>| see(t.offset.saturating_add(r.start)..t.offset.saturating_add(r.end));
+        let Some(h) = seen_tile_header(tile, t.width, t.height, see)? else { continue };
+        let g4 = h.streams.get(12).ok_or_else(|| corrupt("missing residual stream"))?;
+        let Some(s) = seen_first_half_shift(tile, g4, t.width / 2, see)? else { continue };
+        let ntu = tu_count(h.vs, s);
+        for st in &h.streams {
+            seen_stream_halves(tile, st, ntu, see)?;
+        }
+    }
+    Ok(())
+}
+
+/// The ranges of `strip` a header probe reads that `loaded` says are missing (it is asked about ranges of the strip):
+/// the probe's own walk over the bytes that are there, so what it finds missing is what the probe would read next.
+/// Empty once the probe reads loaded bytes only: it then gives what it gives on the whole strip.
+pub(crate) fn header_reads(strip: &[u8], width: usize, height: usize, loaded: impl Fn(Range<usize>) -> bool) -> Vec<Range<usize>> {
+    let mut missing = Vec::new();
+    // (the walk's result is the probe's, for the caller to get by probing once nothing is missing)
+    let _ = header_walk(strip, width, height, &mut |r: Range<usize>| {
+        let there = loaded(r.clone());
+        if !there {
+            missing.push(r);
+        }
+        there
+    });
+    missing
+}
+
 /// Decode a whole ARW6 strip: [`Mode::Header`](crate::Mode) validates the tile table, tile headers and stream
 /// tables and returns no samples; `Full` decodes the tiles in parallel into a `width x height` mosaic.
 pub(crate) fn decode(strip: &[u8], width: usize, height: usize, mode: crate::Mode) -> Result<Vec<u16>> {
-    let tiles = parse_tile_table(strip, width, height)?;
-    let bytes = |i: usize| tile_bytes(strip, &tiles, i).ok_or_else(|| corrupt("tile outside strip"));
     if mode == crate::Mode::Header {
-        for (i, t) in tiles.iter().enumerate() {
-            let tile = bytes(i)?;
-            let h = parse_tile_header(tile, t.width, t.height)?;
-            let g4 = h.streams.get(12).ok_or_else(|| corrupt("missing residual stream"))?;
-            let s = first_half_shift(tile, g4, t.width / 2)?;
-            let ntu = tu_count(h.vs, s);
-            for st in &h.streams {
-                stream_halves(tile, st, ntu)?;
-            }
-        }
+        header_walk(strip, width, height, &mut |_| true)?;
         return Ok(Vec::new());
     }
+    let tiles = parse_tile_table(strip, width, height)?;
+    let bytes = |i: usize| tile_bytes(strip, &tiles, i).ok_or_else(|| corrupt("tile outside strip"));
     // a tile that fails is reported before the mosaic is allocated (storytold/lightcraft#1512)
     let decoded: Vec<Vec<u16>> = tiles.par_iter().enumerate().map(|(i, t)| decode_tile(bytes(i)?, t.width, t.height)).collect::<Result<_>>()?;
     let mut out = vec![0u16; width.checked_mul(height).ok_or_else(|| corrupt("image size"))?];
