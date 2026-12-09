@@ -106,9 +106,6 @@ time-bound = 1
 ["crates/time/src/soundcraft/tempo.rs"]
 time-bound = 1
 
-["crates/update/src/install/tests.rs"]
-time-bound = 1
-
 ["crates/video/tests/it/vmd/main.rs"]
 time-bound = 1
 
