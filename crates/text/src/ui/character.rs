@@ -28,7 +28,7 @@ use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::patterns::form_dialogs::HostRequests;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::text::{NamedOr, NumberName, NumberPick, NumberValue as _};
-use egui::{Response, Ui};
+use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 pub(crate) mod format_text;
 pub(crate) mod paragraph;
@@ -94,6 +94,7 @@ craft_ui::words! {
         titling_alternates: "character.titlingAlternates" = "Titling Alternates";
         ordinals: "character.ordinals" = "Ordinals";
         fractions: "character.fractions" = "Fractions";
+        digits: "character.digits" = "Digits";
         language: "character.language" = "Language";
         rotation: "character.rotation" = "Rotation";
         anti_alias: "character.antiAlias" = "Anti-aliasing";
@@ -247,6 +248,8 @@ const SHIFT_RANGE: RangeInclusive<f64> = -1296.0..=1296.0;
 const TRACKING_RANGE: RangeInclusive<f64> = -1000.0..=10000.0;
 /// The range of the scale fields, percent.
 const SCALE_RANGE: RangeInclusive<f64> = 0.0..=1000.0;
+/// Percentage shortcuts shared by the vertical and horizontal scale menus.
+const SCALE_PRESETS: [f32; 6] = [50.0, 75.0, 100.0, 125.0, 150.0, 200.0];
 /// The rotation presets, degrees.
 pub const ROTATION_PRESETS: [f32; 9] = [-180.0, -135.0, -90.0, -45.0, 0.0, 45.0, 90.0, 135.0, 180.0];
 /// The Insert Aki Left and Right presets, thousandths of an em.
@@ -351,9 +354,11 @@ impl Cell {
              presets: &'static [f32],
              change: fn(f32) -> CharacterChange| PlainCell { label: label.clone(), mark, value, range, percent, presets, change };
         Some(match self {
-            Cell::VerticalScale => cell(&words.vertical_scale, "↕T", values.vertical_scale, SCALE_RANGE, true, &[], CharacterChange::VerticalScale),
+            Cell::VerticalScale => {
+                cell(&words.vertical_scale, "↕T", values.vertical_scale, SCALE_RANGE, true, &SCALE_PRESETS, CharacterChange::VerticalScale)
+            }
             Cell::HorizontalScale => {
-                cell(&words.horizontal_scale, "↔T", values.horizontal_scale, SCALE_RANGE, true, &[], CharacterChange::HorizontalScale)
+                cell(&words.horizontal_scale, "↔T", values.horizontal_scale, SCALE_RANGE, true, &SCALE_PRESETS, CharacterChange::HorizontalScale)
             }
             Cell::Rotation => cell(&words.rotation, "↻", values.rotation, ROTATION_RANGE, false, &ROTATION_PRESETS, CharacterChange::Rotation),
             Cell::AkiLeft => cell(&words.aki_left, "|A", values.aki_left, AKI_RANGE, false, &AKI_PRESETS, CharacterChange::AkiLeft),
@@ -646,6 +651,8 @@ pub struct CharacterValues {
     pub strikethrough: Option<bool>,
     /// The [`OPENTYPE_FEATURES`] that are on, by tag.
     pub opentype: Vec<&'static str>,
+    /// The app's tag for the digits the text is drawn with (see [`CharacterControls::digits`]).
+    pub digits: Option<String>,
     /// BCP 47 tag of the text's language (hyphenation, spelling, smart quotes).
     pub language: Option<String>,
     /// The variable-font axis values of the selection, by axis tag; `None` while the selection has no variable axes.
@@ -725,6 +732,7 @@ impl CharacterValues {
             underline: agree(&self.underline, &other.underline),
             strikethrough: agree(&self.strikethrough, &other.strikethrough),
             opentype: self.opentype.iter().copied().filter(|tag| other.opentype.contains(tag)).collect(),
+            digits: agree(&self.digits, &other.digits),
             language: agree(&self.language, &other.language),
             axes,
             mixed_axes,
@@ -784,6 +792,8 @@ pub enum CharacterChange {
         /// On.
         on: bool,
     },
+    /// The digits, by the app's tag.
+    Digits(String),
     /// Language.
     Language(String),
     /// The variable-font axis values, by axis tag.
@@ -821,6 +831,9 @@ pub struct CharacterControlsOutput {
     /// What this pass did to the live preview of the selected text: the family under the pointer or the keyboard row
     /// of the open font list (only with `font-picker`).
     pub preview_family: Preview<String>,
+    /// The style the preview shows while the lead is on a style row of an expanded family in the open font list; `None`
+    /// for a family row.
+    pub preview_style: Option<String>,
     /// The family the pointer rested on in the open font list long enough for the app to load its preview.
     pub rested_family: Option<String>,
     /// The colour swatch was clicked: the app opens its colour picker for this request (key [`COLOR_KEY`]) and sets
@@ -842,7 +855,8 @@ impl Outcome for CharacterControlsOutput {
 /// The Character panel's controls, in Photoshop's rows: family; style; size and leading; kerning and tracking;
 /// vertical and horizontal scale; baseline shift ([`CharacterRows::BASELINE`]) and colour; the style toggles
 /// ([`CharacterRows::STYLE_TOGGLES`]: Faux Bold, Faux Italic, All Caps, Small Caps, then Superscript and Subscript with
-/// [`CharacterRows::SUPERSCRIPT`], Underline, Strikethrough); the OpenType buttons; the language when
+/// [`CharacterRows::SUPERSCRIPT`], Underline, Strikethrough); the OpenType buttons; the digits when
+/// [`digits`](Self::digits) is given; the language when
 /// [`languages`](Self::languages) is given. [`rows`](Self::rows) turns these and the other groups (rotation,
 /// anti-aliasing, font height reference, East Asian and Middle Eastern fields) on or off;
 /// [`CharacterRows::PROPERTIES`] keeps family, style, the axes, size, leading, kerning and tracking.
@@ -877,6 +891,10 @@ pub struct CharacterControls<'a> {
     /// Shows the Superscript and Subscript toggles (Photoshop; off by default, PhotoCraft has no superscript).
     #[prop]
     superscript: bool,
+    /// Shows the Digits select over the app's `(tag, name)` pairs, above the language: which digits the text's 0–9
+    /// are drawn with (Western, Indic, Arabic, …). Which styles exist is the app's choice.
+    #[prop]
+    digits: Option<&'a [(String, String)]>,
     /// Shows the Language select over `(tag, name)` pairs (Photoshop's bottom row).
     #[prop]
     languages: Option<&'a [(String, String)]>,
@@ -899,6 +917,8 @@ pub struct CharacterControls<'a> {
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
+    /// The text the number fields edit; see [`edit_target`](Self::edit_target).
+    edit_target: Option<IdSalt>,
 }
 
 impl<'a> CharacterControls<'a> {
@@ -911,6 +931,7 @@ impl<'a> CharacterControls<'a> {
             styles,
             unit: DocUnit::points(),
             superscript: false,
+            digits: None,
             languages: None,
             #[cfg(feature = "font-picker")]
             picker: None,
@@ -920,7 +941,19 @@ impl<'a> CharacterControls<'a> {
             axes_layout: AxesLayout::default(),
             rows: CharacterRows::default(),
             anti_alias_methods: &TextAntiAlias::BAR,
+            edit_target: None,
         }
+    }
+
+    /// Identifies the text the controls edit, for controls reused across selections or documents: the number fields
+    /// of the rows (size, leading, kerning, tracking, the scales, baseline shift, rotation, the East Asian and Middle
+    /// Eastern fields) take `key` as their [`NumberField::edit_target`](craft_ui::text::NumberField::edit_target),
+    /// and so do the number fields of the variable-font axes, as sliders or behind their button.
+    /// When the key changes, a value typed into one of them and not yet committed is discarded, even where the new
+    /// text has the same value, and the field keeps its focus.
+    pub fn edit_target(mut self, key: impl AsIdSalt) -> Self {
+        self.edit_target = Some(IdSalt::new(key));
+        self
     }
 
     /// Shows the controls and returns the changes the user made.
@@ -935,10 +968,12 @@ impl<'a> CharacterControls<'a> {
         let mut picker = self.picker;
         #[cfg(feature = "font-picker")]
         let axes = self.axes;
+        #[cfg(feature = "font-picker")]
+        let axes_target = self.edit_target;
         let env = Env::of(ui);
         let words = env.words::<CharacterWords>();
         let units = env.units();
-        let lengths = Lengths { units: &units, unit };
+        let lengths = Lengths { units: &units, unit, target: self.edit_target };
 
         let size_presets = size_menu(&units, unit);
         let leading_presets = leading_menu(&words, values.leading, &size_presets);
@@ -953,6 +988,7 @@ impl<'a> CharacterControls<'a> {
         .collect();
 
         let style_entries = string_entries(styles.iter().map(|name| (name.clone(), name.clone())));
+        let digit_entries = self.digits.map(|digits| string_entries(digits.iter().cloned()));
         let language_entries = languages.map(|languages| string_entries(languages.iter().cloned()));
 
         let kerning_shown = values.kerning.map(|kerning| match kerning {
@@ -963,6 +999,7 @@ impl<'a> CharacterControls<'a> {
 
         let mut edits: Vec<EditEvent<CharacterChange>> = Vec::new();
         let mut preview_family = Preview::Unchanged;
+        let mut preview_style = None;
         let mut rested_family = None;
         let mut requests = HostRequests::new();
         let mut picker_id = None;
@@ -973,16 +1010,26 @@ impl<'a> CharacterControls<'a> {
         let field_width = tokens.size.length.short + 2.0 * tokens.size.icon.md;
         let pair_width = 2.0 * field_width + tokens.space.gap.row;
         let columns = if ui.available_width() < pair_width { &TWO_COLUMNS[..1] } else { &TWO_COLUMNS };
-        let shown = Stack::new().label(self.label).show(ui, |ui, _| {
+        // The controls are as wide as the room their fill-width fields lay out in.
+        let shown = Stack::new().fill_width().label(self.label).show(ui, |ui, _| {
             #[cfg(feature = "font-picker")]
-            let family = family_field_keyed(ui, &words, values, families, Some(keys::FAMILY), None, picker.as_mut());
+            let family = family_field_keyed(ui, &words, values, families, Some(keys::FAMILY), None, Some(Sizing::FillWidth), picker.as_mut());
             #[cfg(not(feature = "font-picker"))]
-            let family = family_field_keyed(ui, &words, values, families, Some(keys::FAMILY), None);
+            let family = family_field_keyed(ui, &words, values, families, Some(keys::FAMILY), None, Some(Sizing::FillWidth));
             preview_family = family.preview;
+            preview_style = family.preview_style;
             rested_family = family.rested;
             picker_id = family.picker;
             edits.extend(family.edits);
-            edits.extend(select_row(ui, &words.style, hidden_side(), mixed(values.style.clone()), &style_entries, CharacterChange::Style));
+            edits.extend(select_row(
+                ui,
+                &words.style,
+                hidden_side(),
+                mixed(values.style.clone()),
+                &style_entries,
+                Some(Sizing::FillWidth),
+                CharacterChange::Style,
+            ));
             #[cfg(feature = "font-picker")]
             if let Some(axes) = axes {
                 let held = values.axes.clone().unwrap_or_default();
@@ -995,6 +1042,9 @@ impl<'a> CharacterControls<'a> {
                         if let Some(weight) = axes.weight {
                             sliders = sliders.weight(weight);
                         }
+                        if let Some(target) = axes_target {
+                            sliders = sliders.edit_target(target);
+                        }
                         sliders.show(ui).edit
                     }
                     AxesLayout::Button => {
@@ -1004,6 +1054,9 @@ impl<'a> CharacterControls<'a> {
                             .mixed(&values.mixed_axes);
                         if let Some(weight) = axes.weight {
                             button = button.weight(weight);
+                        }
+                        if let Some(target) = axes_target {
+                            button = button.edit_target(target);
                         }
                         button.show(ui).edit
                     }
@@ -1061,6 +1114,7 @@ impl<'a> CharacterControls<'a> {
                             hidden_side(),
                             mixed(values.font_height),
                             &entries,
+                            Some(Sizing::FillWidth),
                             CharacterChange::FontHeight,
                         ));
                     }
@@ -1070,7 +1124,7 @@ impl<'a> CharacterControls<'a> {
                         let event = lengths.kerning(
                             ui,
                             words.kerning.clone(),
-                            mark(GlyphLabel::icon(IconId::new("text_cursor")), Some(words.kerning_hint.clone()), FieldLayout::Beside),
+                            mark(GlyphLabel::icon(IconId::new("text_cursor")), Some(words.kerning_hint.clone()), FieldLayout::Inside),
                             kerning_shown,
                             &kerning_presets,
                             Some(keys::KERNING),
@@ -1122,6 +1176,7 @@ impl<'a> CharacterControls<'a> {
                             hidden_side(),
                             mixed(values.anti_alias),
                             &entries,
+                            Some(Sizing::FillWidth),
                             CharacterChange::AntiAlias,
                         ));
                     }
@@ -1210,11 +1265,30 @@ impl<'a> CharacterControls<'a> {
                 edits.extend(toggle_row(ui, None, &features));
             }
 
+            if let Some(entries) = &digit_entries {
+                edits.extend(select_row(
+                    ui,
+                    &words.digits,
+                    hidden_side(),
+                    mixed(values.digits.clone()),
+                    entries,
+                    Some(Sizing::FillWidth),
+                    CharacterChange::Digits,
+                ));
+            }
             if let Some(entries) = &language_entries {
-                edits.extend(select_row(ui, &words.language, hidden_side(), mixed(values.language.clone()), entries, CharacterChange::Language));
+                edits.extend(select_row(
+                    ui,
+                    &words.language,
+                    hidden_side(),
+                    mixed(values.language.clone()),
+                    entries,
+                    Some(Sizing::FillWidth),
+                    CharacterChange::Language,
+                ));
             }
         });
-        CharacterControlsOutput { response: shown.output, edits, preview_family, rested_family, requests, picker: picker_id }
+        CharacterControlsOutput { response: shown.output, edits, preview_family, preview_style, rested_family, requests, picker: picker_id }
     }
 }
 

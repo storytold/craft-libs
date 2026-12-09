@@ -93,7 +93,7 @@ pub enum TransformEdit<W> {
     /// The bar's X, Y, W, H, angle and skew fields: the box and the V skew it reads with
     /// (`TransformFields`). Each report is built from the box at the run's start.
     Fields(EditEvent<TransformRow>),
-    /// The right-click menu's or Edit › Transform's mode. Scale picks [`TransformMode::Free`].
+    /// The right-click menu's or Edit › Transform's mode.
     Mode(TransformMode),
     /// Rotate 180°, Rotate 90° Clockwise or Counter Clockwise, Flip Horizontal or Vertical: turns
     /// the open box about the reference point without committing it (Photoshop; PhotoCraft
@@ -523,8 +523,7 @@ impl<W: TransformWarp> TransformSession<W> {
 
     /// The box's right-click menu: Free Transform, Scale, Rotate, Skew, Distort, Perspective, Warp,
     /// a separator, Rotate 180°, Rotate 90° Clockwise, Rotate 90° Counter Clockwise, a separator,
-    /// Flip Horizontal, Flip Vertical. The current mode is checked (Scale counts as Free
-    /// Transform, LC10); modes the content refuses (Distort, Perspective under
+    /// Flip Horizontal, Flip Vertical. The current mode is checked; modes the content refuses (Distort, Perspective under
     /// `allow.distort == false`), Warp when the content refuses it (`allow.warp == false`) and every
     /// preset in the Warp phase are disabled. Puppet Warp and Content-Aware Scale rows are the app's to
     /// add, after Warp, with [`TransformOverlay::menu_rows`](super::TransformOverlay::menu_rows).
@@ -539,7 +538,7 @@ impl<W: TransformWarp> TransformSession<W> {
         let preset = |label: &Label, preset: TransformPreset| Entry::new(TransformChoice::Preset(preset), label.clone()).enabled(!warping);
         vec![
             mode(&words.free_transform, TransformMode::Free, true, free),
-            mode(&words.scale, TransformMode::Free, true, false),
+            mode(&words.scale, TransformMode::Scale, true, self.mode == TransformMode::Scale),
             mode(&words.rotate, TransformMode::Rotate, allow.rotate, self.mode == TransformMode::Rotate),
             mode(&words.skew, TransformMode::Skew, allow.skew, self.mode == TransformMode::Skew),
             mode(&words.distort, TransformMode::Distort, allow.distort, self.mode == TransformMode::Distort),

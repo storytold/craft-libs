@@ -117,7 +117,7 @@ fn saved(path: impl AsRef<Path>) -> Option<DialogResult<Answer>> {
 // `a_selected_folder_never_replaces_the_typed_save_name` and `a_removed_selected_file_keeps_its_exact_save_path`, with
 // `~` and "not found". The extension is the service's policy now, so the chooser answers the name as typed.
 #[trial]
-fn the_chooser_lists_and_accepts_like_a_file_panel() {
+fn a_typed_folder_is_entered_and_a_new_name_is_saved_as_typed() {
     // A typed folder is entered and its name used up; a new name is answered as typed.
     let mut save = Chooser::open(PickRequest::save("document").directory("/d"));
     save.type_name("drafts");
@@ -126,7 +126,10 @@ fn the_chooser_lists_and_accepts_like_a_file_panel() {
     save.type_name("chapter");
     save.click("Save");
     assert_eq!(save.answer(), saved("/d/drafts/chapter"), "a new name is saved to as typed");
+}
 
+#[trial]
+fn a_listed_file_is_replaced_only_after_the_question() {
     // A listed file is replaced only after the question, asked once.
     let mut replace = Chooser::open(PickRequest::save("document").directory("/d/drafts"));
     replace.type_name("old.docx");
@@ -134,7 +137,10 @@ fn the_chooser_lists_and_accepts_like_a_file_panel() {
     assert_eq!(replace.answer(), None, "the chooser asks before replacing");
     replace.click("Replace");
     assert_eq!(replace.answer(), saved("/d/drafts/old.docx"));
+}
 
+#[trial]
+fn a_selected_file_keeps_its_exact_name_for_open_and_for_the_save_question() {
     // A selected file keeps its exact name, leading space and all, for Open and for Save's question.
     let mut open = Chooser::open(PickRequest::open("document").directory("/d"));
     open.click(" report.docx");
@@ -147,7 +153,10 @@ fn the_chooser_lists_and_accepts_like_a_file_panel() {
     assert_eq!(save.answer(), None, "Save asks before replacing the selected file");
     save.click("Replace");
     assert_eq!(save.answer(), saved("/d/ report.docx"));
+}
 
+#[trial]
+fn a_removed_selected_file_keeps_its_exact_save_path() {
     // A selected file removed meanwhile still names the exact path, and nothing is asked.
     let mut removed = Chooser::open(PickRequest::save("document").file_name("Draft.docx").directory("/d"));
     removed.click(" report.docx");
@@ -155,7 +164,10 @@ fn the_chooser_lists_and_accepts_like_a_file_panel() {
     removed.refocus();
     removed.click("Save");
     assert_eq!(removed.answer(), saved("/d/ report.docx"), "the removed selection keeps its path, not `report.docx`");
+}
 
+#[trial]
+fn a_selected_folder_is_entered_and_never_becomes_the_save_name() {
     // A selected folder is entered and never becomes the save name; once it is gone, the typed name is saved to.
     let mut folder = Chooser::open(PickRequest::save("document").file_name("chapter.docx").directory("/d"));
     folder.click("Chapters");
@@ -168,13 +180,19 @@ fn the_chooser_lists_and_accepts_like_a_file_panel() {
     gone.refocus();
     gone.click("Save");
     assert_eq!(gone.answer(), saved("/d/chapter.docx"), "the removed folder is not saved over as `Chapters.docx`");
+}
 
+#[trial]
+fn the_home_root_and_a_typed_path_elsewhere_open() {
     // `~` is the Home root; a typed path elsewhere is listed, then opened.
     let mut home = Chooser::open(PickRequest::open("document").directory("/d"));
     home.type_name("~/Letters/aunt.txt");
     home.click("Open");
     assert_eq!(home.answer(), picked("/home/u/Letters/aunt.txt"));
+}
 
+#[trial]
+fn a_missing_name_on_open_is_refused_and_said() {
     // A missing name on Open is refused and said.
     let mut missing = Chooser::open(PickRequest::open("document").directory("/d"));
     missing.type_name("missing.docx");
@@ -210,7 +228,12 @@ fn an_unavailable_or_forced_pick_opens_the_chooser_and_settles_its_answer() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("report.docx"), b"x").unwrap();
 
-    let (service, panels) = FileService::scripted(Wake::none(), [Answer::Unavailable("no portal".to_owned())]);
+    // The service lists the real folder on its own threads and wakes the app when each listing is in.
+    let (woke, wakes) = std::sync::mpsc::channel();
+    let wake = Wake::new(move || {
+        let _ = woke.send(());
+    });
+    let (service, panels) = FileService::scripted(wake, [Answer::Unavailable("no portal".to_owned())]);
     let panels = Rc::new(RefCell::new(panels));
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let (pumped, shown) = (panels.clone(), host.clone());
@@ -218,18 +241,15 @@ fn an_unavailable_or_forced_pick_opens_the_chooser_and_settles_its_answer() {
         pumped.borrow_mut().pump_with(&mut shown.borrow_mut(), NONE);
         shown.borrow_mut().run(ui);
     });
-    // The service lists the real folder on its own threads: wait until the chooser is listed.
-    let listed = |fixture: &mut Fixture| {
-        for _ in 0..400 {
-            fixture.idle(1);
-            if fields(&host).get("listed") == Some(&Value::Bool(true)) {
-                // The chooser lays out its listing in the next passes: a click reads where the controls rest.
-                fixture.settle();
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
+    // A pass takes in the listings that are in; until the chooser is listed, the next pass waits for the next wake.
+    let listed = |fixture: &mut Fixture| loop {
+        fixture.idle(1);
+        if fields(&host).get("listed") == Some(&Value::Bool(true)) {
+            // The chooser lays out its listing in the next passes: a click reads where the controls rest.
+            fixture.settle();
+            return;
         }
-        panic!("the chooser listed the folder");
+        wakes.recv_timeout(Duration::from_secs(10)).expect("a finished listing wakes the app");
     };
     let click = |fixture: &mut Fixture, label: &str| {
         let target = fixture.by_label(label).unwrap_or_else(|| panic!("`{label}` is shown"));
@@ -265,4 +285,27 @@ fn an_unavailable_or_forced_pick_opens_the_chooser_and_settles_its_answer() {
     assert_eq!(service.take_answer(id), Some(Picked::Cancelled));
     assert!(!host.borrow().is_open::<FileChooser>(), "the chooser closed");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[trial]
+fn an_empty_folder_says_there_are_no_items() {
+    let fake = Arc::new(FakeDirectories::new().folder("/d/empty").folder("/d/full").file("/d/full/chapter.docx"));
+    let jobs = Arc::new(ManualJobs::new());
+    let folders = || FolderCache::new(fake.clone(), jobs.clone(), Wake::none());
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(FileChooser::new(PickRequest::open("document").directory("/d/empty").fallback(true), None, folders()));
+    let shown = host.clone();
+    let run_jobs = jobs.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        run_jobs.run_all();
+        shown.borrow_mut().run(ui);
+    });
+    fixture.idle(10);
+    assert!(fixture.by_label("No items to show.").is_some(), "empty-state hint shown");
+
+    let _ = host.borrow_mut().take::<FileChooser>();
+    host.borrow_mut().open(FileChooser::new(PickRequest::open("document").directory("/d/full").fallback(true), None, folders()));
+    fixture.idle(10);
+    assert!(fixture.by_label("chapter.docx").is_some(), "the file is listed");
+    assert!(fixture.by_label("No items to show.").is_none(), "the hint is gone");
 }
