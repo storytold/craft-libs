@@ -82,12 +82,24 @@ pub(super) fn dismissal(
     if dismiss.enter && scope.is_some() && overlay::top(ctx) == Some(layer.id) && keys::take_submit(ctx) {
         return Some(CloseReason::Enter);
     }
+    // A layer a pointer opened beside the stop that kept the focus (`Initial::FirstUnlessPointed`) stood open with the
+    // focus there: the focus coming back to that stop, as a child popover closes onto it, is not the focus leaving.
+    let back_on_kept = memory.kept_on.is_some_and(|kept| focus::focused_stop(ctx) == Some(kept));
+    if memory.kept_on.is_some() && was_inside && inside == Some(false) {
+        eprintln!(
+            "DIAG a_popover_a_flyout_opens_on_the_dialog_host_leaves_the_flyout_open: layer {:?} focus left to {:?}, kept_on {:?}, back_on_kept {back_on_kept}",
+            layer.id,
+            focus::focused_stop(ctx),
+            memory.kept_on
+        );
+    }
     if dismiss.focus_left
         && !under_modal
         && let Some(policy) = scope
         && policy.kind != craft_behavior::ScopeKind::Group
         && was_inside
         && inside == Some(false)
+        && !back_on_kept
         && overlay::is_open(ctx, layer.id)
         && !(dismiss.outside == Outside::Close && overlay::press_navigates(ctx))
     {

@@ -66,6 +66,10 @@ pub(super) struct LayerMemory {
     scope_entered: bool,
     /// A pointer press or click on the part that toggles the layer opened it, as the pass it appeared in read.
     pointed: bool,
+    /// The stop an `Initial::FirstUnlessPointed` layer a pointer opened left the focus on as it appeared: the layer
+    /// opened beside it, so the focus coming back to it (a child popover closing onto the stop it opened from) is not
+    /// the focus leaving the layer (`Dismiss.focus_left`).
+    pub(super) kept_on: Option<focus::StopKey>,
 }
 
 pub(super) fn memory_slot(id: Id) -> Id {
@@ -82,7 +86,16 @@ fn recall(layer: &Layer<'_>, ctx: &Context) -> LayerMemory {
 /// the new pointer.
 fn recall_shown(layer: &Layer<'_>, ctx: &Context, appears: bool) -> LayerMemory {
     if appears {
-        return LayerMemory { pointed: popups::pointed(ctx, layer.id), ..LayerMemory::default() };
+        let pointed = popups::pointed(ctx, layer.id);
+        let keeps = pointed && layer.overlay.focus.initial == focus::Initial::FirstUnlessPointed;
+        let kept_on = if keeps { focus::focused_stop(ctx) } else { None };
+        if keeps {
+            eprintln!(
+                "DIAG a_popover_a_flyout_opens_on_the_dialog_host_leaves_the_flyout_open: layer {:?} appears pointed, kept_on {kept_on:?}",
+                layer.id
+            );
+        }
+        return LayerMemory { pointed, kept_on, ..LayerMemory::default() };
     }
     let mut memory = recall(layer, ctx);
     let pointed = layer
@@ -236,6 +249,12 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         let recorded = overlay.opener.as_ref().and_then(|first| focus::stop_rec(ctx, (first.id, None))).map(|rec| rec.stop.key());
         owned.map(|rec| rec.stop.key()).or(pressed).or(recorded).or_else(|| focus::focused_stop(ctx))
     });
+    if appears && adopted.is_some() {
+        eprintln!(
+            "DIAG a_popover_a_flyout_opens_on_the_dialog_host_leaves_the_flyout_open: adopted layer {:?} under {adopted:?} opens from {opener:?}",
+            layer.id
+        );
+    }
     // A modal closes the popups beneath it in the pass it first shows; `appears` is false in a discard pass that repeats
     // the frame, so the close is queued once. A popup opened above it later is not touched.
     if overlay.rank.is_modal() && appears {
