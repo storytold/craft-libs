@@ -8,6 +8,7 @@ use crate::runtime::egui::textures;
 use craft_behavior::PixelSize;
 use egui::load::SizedTexture;
 use egui::{ColorImage, Context, Rect, TextureHandle, TextureId, TextureOptions, Vec2};
+use std::any::Any;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::Debug;
@@ -52,7 +53,7 @@ impl Revision {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TextureBudget {
-    /// The texture bytes held, 4 per texel.
+    /// The texture bytes held, 4 per texel, plus retained CPU source bytes.
     pub max_bytes: usize,
     /// The entries held, pictures, empty and failed ones alike.
     pub max_entries: usize,
@@ -100,9 +101,9 @@ impl TextureStoreOptions {
         Self::with_budget(32 * MIB, 512)
     }
 
-    /// Document pages: 128 MiB and 64 entries.
+    /// Document pages: 64 MiB and 32 entries.
     pub const fn pages() -> Self {
-        Self::with_budget(128 * MIB, 64)
+        Self::with_budget(64 * MIB, 32)
     }
 
     /// Video frames and other named images: 64 MiB and 512 entries.
@@ -239,7 +240,7 @@ impl TextureState {
 pub struct TextureStatistics {
     /// Entries held: pictures, empty and failed ones.
     pub entries: usize,
-    /// Texture bytes held.
+    /// Texture and retained CPU source bytes held.
     pub bytes: usize,
     /// Uploads this frame.
     pub uploads: usize,
@@ -290,9 +291,23 @@ const PAGE_COUNT: usize = 4;
 /// Transparent texels between pictures, so linear filtering never bleeds one into the next.
 const PAGE_GAP: u32 = 2;
 
+/// Packed page side chosen from `max_side` so small UI/icon stores allocate compact 512–1024 px
+/// pages (1–4 MiB) instead of 2048 px (16 MiB) upfront.
+fn packed_page_side(max_side: u32, device_side: u32) -> u32 {
+    let target = match max_side {
+        0..=256 => 512,
+        257..=512 => 1024,
+        _ => PAGE_SIDE,
+    };
+    target.min(device_side).max(1)
+}
+
 /// A shared texture of a packed store, filled row by row.
 struct Page {
     handle: TextureHandle,
+    /// Active replay leases referencing pixels on this page; while strong_count > 1, the page cannot be restarted or
+    /// dropped in place.
+    lease: Arc<()>,
     side: u32,
     /// Where the next picture goes: the current row's left edge and top, and the row's height.
     x: u32,
@@ -305,6 +320,9 @@ struct Page {
 }
 
 impl Page {
+    fn leased(&self) -> bool {
+        Arc::strong_count(&self.lease) > 1
+    }
     /// A free spot for a picture of `size`, taken; `None` when the page has no room for it.
     fn place(&mut self, size: PixelSize) -> Option<[u32; 2]> {
         let (w, h) = (size.width, size.height);
@@ -353,11 +371,34 @@ fn shown(pages: &[Page], picture: &Picture) -> Option<CachedTexture> {
     }
 }
 
+/// A lease on allocations that identify a rendered revision.
+pub(super) type RevisionGuard = Option<Arc<dyn Any + Send + Sync>>;
+
+/// CPU data and identity leases share the entry's replacement and eviction lifetime.
+struct Attachment {
+    source: Option<Arc<dyn Any + Send + Sync>>,
+    _guard: RevisionGuard,
+    bytes: usize,
+}
+
+impl Attachment {
+    fn guarded(guard: RevisionGuard) -> Option<Self> {
+        guard.map(|guard| Self { source: None, _guard: Some(guard), bytes: 0 })
+    }
+}
+
 struct Entry {
     revision: Revision,
     picture: Picture,
-    /// The last frame `state`, `put` or a paint saw it.
+    attachment: Option<Attachment>,
+    /// The last frame `state`, `source`, `put` or a paint saw it.
     seen: u64,
+}
+
+impl Entry {
+    fn bytes(&self) -> usize {
+        picture_bytes(&self.picture) + self.attachment.as_ref().map_or(0, |attachment| attachment.bytes)
+    }
 }
 
 struct Inner<K> {
@@ -371,11 +412,13 @@ struct Inner<K> {
     uploads: usize,
     upload_bytes: usize,
     evicted: usize,
+    /// Last frame a cache-read (`state`) ran an eviction sweep, so repeated protected hits in one frame stay O(1).
+    read_evict_frame: Option<u64>,
     /// Debug names of the egui textures (`"<salt>/<n>"`).
     name: Arc<str>,
     next_name: u64,
-    /// Pictures removed while the store was locked; their textures are freed after the lock is released.
-    doomed: Vec<Picture>,
+    /// Entry resources removed under the lock and freed after it is released.
+    doomed: Vec<(Picture, Option<Attachment>)>,
 }
 
 /// The stores of one context and key type, by salt.
@@ -435,6 +478,31 @@ impl<K: TextureKey> Clone for TextureStore<K> {
 }
 
 impl<K: TextureKey> TextureStore<K> {
+    /// Stores a CPU render source with its texture, sharing revision, access tracking and eviction.
+    /// Source bytes count against the same budget.
+    pub fn put_with_source<S: Send + Sync + 'static>(
+        &self,
+        ctx: &Context,
+        key: K,
+        revision: Revision,
+        image: ColorImage,
+        source: Arc<S>,
+        source_bytes: usize,
+    ) -> CachedTexture {
+        self.put_attached(ctx, key, revision, image, Some(Attachment { source: Some(source), _guard: None, bytes: source_bytes }))
+    }
+
+    /// Returns the source retained with this texture revision, until replacement, removal or eviction.
+    pub fn source<S: Send + Sync + 'static>(&self, ctx: &Context, key: &K, revision: Revision) -> Option<Arc<S>> {
+        let frame = pass::root_frame_nr(ctx);
+        self.with(ctx, |inner| {
+            if !matches!(inner.state(key, revision, frame), TextureState::Ready(_)) {
+                return None;
+            }
+            Arc::clone(inner.entries.get(key)?.attachment.as_ref()?.source.as_ref()?).downcast::<S>().ok()
+        })
+    }
+
     /// The store of `ctx` under `salt`, made with `options` the first time. Later calls with the same salt get the
     /// same store and ignore `options`.
     pub fn in_context(ctx: &Context, salt: impl Hash + Debug, options: TextureStoreOptions) -> Self {
@@ -477,51 +545,65 @@ impl<K: TextureKey> TextureStore<K> {
     /// from unmultiplied values with `ColorImage::from_rgba_unmultiplied`). A packed store writes a small picture
     /// onto a shared page instead (see [`TextureStoreOptions::packed`]).
     pub fn put(&self, ctx: &Context, key: K, revision: Revision, image: ColorImage) -> CachedTexture {
+        self.put_attached(ctx, key, revision, image, None)
+    }
+
+    /// Stores pixels together with the lease that prevents their revision identity being reused.
+    pub(super) fn put_guarded(&self, ctx: &Context, key: K, revision: Revision, image: ColorImage, guard: RevisionGuard) -> CachedTexture {
+        self.put_attached(ctx, key, revision, image, Attachment::guarded(guard))
+    }
+
+    fn put_attached(&self, ctx: &Context, key: K, revision: Revision, image: ColorImage, attachment: Option<Attachment>) -> CachedTexture {
         let frame = pass::root_frame_nr(ctx);
         let side = texture_side(ctx);
         let source = texels(image.size);
         let factor = texture_factor(source, side);
         let image = fit_image(image, side);
-        let image = match self.put_packed(ctx, &key, revision, image, frame, side) {
-            Ok(texture) => return texture,
-            Err(image) => image,
-        };
-        let size = texels(image.size);
-        let (existing, filter, name) = self.with(ctx, |inner| {
-            let existing = inner.handle_of(&key);
-            let name = existing.is_none().then(|| inner.next_texture_name());
-            (existing, inner.options.filter, name)
-        });
-        // The upload runs outside the service lock: it does not call back into the store.
-        let handle = match (existing, name) {
-            (Some(mut handle), _) => {
-                textures::replace(&mut handle, image, filter);
-                handle
+        let (texture, picture) = match self.put_packed(ctx, image, frame, side) {
+            Ok(packed) => packed,
+            Err(image) => {
+                let size = texels(image.size);
+                let (existing, filter, name) = self.with(ctx, |inner| {
+                    let existing = inner.handle_of(&key);
+                    let name = existing.is_none().then(|| inner.next_texture_name());
+                    (existing, inner.options.filter, name)
+                });
+                // The upload runs outside the service lock: it does not call back into the store.
+                let handle = match (existing, name) {
+                    (Some(mut handle), _) => {
+                        textures::replace(&mut handle, image, filter);
+                        handle
+                    }
+                    (None, name) => textures::load(ctx, name.unwrap_or_default(), image, filter),
+                };
+                let texture = CachedTexture { id: handle.id(), size, origin: [0, 0], page: size };
+                (texture, Picture::Texture { handle, source, factor })
             }
-            (None, name) => textures::load(ctx, name.unwrap_or_default(), image, filter),
         };
-        let texture = CachedTexture { id: handle.id(), size, origin: [0, 0], page: size };
-        let bytes = byte_size(size);
+        let bytes = byte_size(texture.size);
         self.with(ctx, |inner| {
             inner.roll_uploads(frame);
             inner.uploads += 1;
             inner.upload_bytes += bytes;
-            inner.store(key, Entry { revision, picture: Picture::Texture { handle, source, factor }, seen: frame });
+            if let Picture::Packed { page, .. } = &picture
+                && let Some(shared) = inner.pages.get_mut(*page)
+            {
+                shared.seen = frame;
+            }
+            inner.store(key, Entry { revision, picture, attachment, seen: frame });
             inner.evict(frame);
         });
         texture
     }
 
-    /// Writes `image` onto a page of a packed store as `key`'s picture at `revision`; gives the image back when the
-    /// store is unpacked, the picture is larger than `max_side` or a page, or no page has room and every page was
-    /// drawn from in `frame` (the picture then takes a texture of its own, `put`'s ordinary path). Two passes of
-    /// one frame share its number, so a page drawn from in the first pass is kept in the second.
-    fn put_packed(&self, ctx: &Context, key: &K, revision: Revision, image: ColorImage, frame: u64, side: u32) -> Result<CachedTexture, ColorImage> {
+    /// Uploads `image` onto a packed page without installing its entry; gives it back when it needs a texture of its
+    /// own. Two passes of one frame share its number, so a page drawn from in the first pass is kept in the second.
+    fn put_packed(&self, ctx: &Context, image: ColorImage, frame: u64, side: u32) -> Result<(CachedTexture, Picture), ColorImage> {
         let size = texels(image.size);
-        let page_side = PAGE_SIDE.min(side);
         let Some(max_side) = self.options.packed else {
             return Err(image);
         };
+        let page_side = packed_page_side(max_side, side);
         if size.width == 0 || size.height == 0 || size.width.max(size.height) > max_side.min(page_side) {
             return Err(image);
         }
@@ -545,19 +627,8 @@ impl<K: TextureKey> TextureStore<K> {
             }
         };
         textures::replace_region(&mut handle, origin, image, self.options.filter);
-        let bytes = byte_size(size);
         let texture = CachedTexture { id: handle.id(), size, origin, page: PixelSize::new(page_side, page_side) };
-        self.with(ctx, |inner| {
-            inner.roll_uploads(frame);
-            inner.uploads += 1;
-            inner.upload_bytes += bytes;
-            if let Some(shared) = inner.pages.get_mut(page) {
-                shared.seen = frame;
-            }
-            inner.store(key.clone(), Entry { revision, picture: Picture::Packed { page, origin, size }, seen: frame });
-            inner.evict(frame);
-        });
-        Ok(texture)
+        Ok((texture, Picture::Packed { page, origin, size }))
     }
 
     /// Updates part of `key`'s picture in place and moves the entry to `revision`: `image` goes at `origin`, both
@@ -582,14 +653,17 @@ impl<K: TextureKey> TextureStore<K> {
             textures::replace_region(&mut handle, [origin[0] / factor, origin[1] / factor], sent, filter);
         }
         let texture = cached(&handle, source, factor);
-        self.with(ctx, |inner| {
+        let attachment = self.with(ctx, |inner| {
             let entry = inner.entries.get_mut(key)?;
             entry.revision = revision;
             entry.seen = frame;
+            let attachment = entry.attachment.take();
+            inner.bytes -= attachment.as_ref().map_or(0, |attachment| attachment.bytes);
             inner.uploads += 1;
             inner.upload_bytes += uploaded;
-            Some(())
+            Some(attachment)
         })?;
+        drop(attachment);
         Some(texture)
     }
 
@@ -619,19 +693,29 @@ impl<K: TextureKey> TextureStore<K> {
 
     /// Records that `key` has no picture at `revision` (state `Empty`); frees its texture.
     pub fn put_empty(&self, ctx: &Context, key: K, revision: Revision) {
-        self.put_marker(ctx, key, revision, Picture::Empty);
+        self.put_empty_guarded(ctx, key, revision, None);
     }
 
     /// Records that making `key`'s picture at `revision` failed (state `Failed`), so nothing asks for it again
     /// until the revision changes; frees its texture.
     pub fn put_failure(&self, ctx: &Context, key: K, revision: Revision, failure: LoadFailure) {
-        self.put_marker(ctx, key, revision, Picture::Failed(failure));
+        self.put_failure_guarded(ctx, key, revision, failure, None);
     }
 
-    fn put_marker(&self, ctx: &Context, key: K, revision: Revision, picture: Picture) {
+    /// Keeps an empty revision's identity reserved until its cache entry leaves.
+    pub(super) fn put_empty_guarded(&self, ctx: &Context, key: K, revision: Revision, guard: RevisionGuard) {
+        self.put_marker(ctx, key, revision, Picture::Empty, Attachment::guarded(guard));
+    }
+
+    /// Keeps a failed revision's identity reserved until its cache entry leaves.
+    pub(super) fn put_failure_guarded(&self, ctx: &Context, key: K, revision: Revision, failure: LoadFailure, guard: RevisionGuard) {
+        self.put_marker(ctx, key, revision, Picture::Failed(failure), Attachment::guarded(guard));
+    }
+
+    fn put_marker(&self, ctx: &Context, key: K, revision: Revision, picture: Picture, attachment: Option<Attachment>) {
         let frame = pass::root_frame_nr(ctx);
         self.with(ctx, |inner| {
-            inner.store(key, Entry { revision, picture, seen: frame });
+            inner.store(key, Entry { revision, picture, attachment, seen: frame });
             inner.evict(frame);
         });
     }
@@ -653,17 +737,44 @@ impl<K: TextureKey> TextureStore<K> {
         });
     }
 
-    /// Drops every entry (another library opened); a packed store's pages start over and keep their textures.
+    /// Drops every entry (another library opened); unleased packed pages start over and keep their textures, while
+    /// leased pages detach so active replay records keep theirs intact.
     pub fn clear(&self, ctx: &Context) {
         self.with(ctx, |inner| {
             let all: Vec<K> = inner.entries.keys().cloned().collect();
             for key in &all {
                 inner.remove(key);
             }
-            for page in 0..inner.pages.len() {
-                inner.restart(page);
+            let mut idx = 0;
+            while idx < inner.pages.len() {
+                if inner.pages[idx].leased() {
+                    inner.drop_page(idx);
+                } else {
+                    inner.restart(idx);
+                    idx += 1;
+                }
             }
         });
+    }
+
+    /// Removes all entries and releases packed atlas page handles instead of keeping them for reuse.
+    pub(super) fn purge(&self, ctx: &Context) {
+        self.clear(ctx);
+        self.with(ctx, |inner| {
+            while !inner.pages.is_empty() {
+                inner.drop_page(inner.pages.len() - 1);
+            }
+        });
+    }
+
+    /// Returns a cloned texture handle and lease token for the packed page holding `key`, if any.
+    pub(super) fn packed_lease(&self, ctx: &Context, key: &K) -> Option<(TextureHandle, Arc<()>)> {
+        self.with(ctx, |inner| {
+            let Picture::Packed { page, .. } = &inner.entries.get(key)?.picture else {
+                return None;
+            };
+            inner.pages.get(*page).map(|shared| (shared.handle.clone(), Arc::clone(&shared.lease)))
+        })
     }
 
     /// Whether this frame's upload allowance has room for one more upload of `bytes`: fewer than `uploads_per_pass`
@@ -735,6 +846,7 @@ impl<K: TextureKey> Inner<K> {
             uploads: 0,
             upload_bytes: 0,
             evicted: 0,
+            read_evict_frame: None,
             name,
             next_name: 0,
             doomed: Vec::new(),
@@ -752,13 +864,18 @@ impl<K: TextureKey> Inner<K> {
             shared.seen = frame;
         }
         let same = entry.revision == revision;
-        match (&entry.picture, shown(&self.pages, &entry.picture)) {
+        let state = match (&entry.picture, shown(&self.pages, &entry.picture)) {
             (_, Some(texture)) if same => TextureState::Ready(texture),
             (_, Some(texture)) => TextureState::Loading { stand_in: Some(texture), waited: None },
             (Picture::Empty, _) if same => TextureState::Empty,
             (Picture::Failed(failure), _) if same => TextureState::Failed { failure: failure.clone() },
             _ => TextureState::Missing,
+        };
+        if self.read_evict_frame != Some(frame) {
+            self.read_evict_frame = Some(frame);
+            self.evict(frame);
         }
+        state
     }
 
     /// How many pages a packed store keeps: `PAGE_COUNT`, fewer when the byte budget holds fewer pages of `side`,
@@ -787,14 +904,20 @@ impl<K: TextureKey> Inner<K> {
         if self.pages.len() < self.page_limit(side) {
             return Some(Spot::New { name: self.next_texture_name() });
         }
-        let index = self.pages.iter().enumerate().filter(|(_, page)| page.seen < frame).min_by_key(|(_, page)| page.seen).map(|(index, _)| index)?;
+        let index = self
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| page.seen < frame && !page.leased())
+            .min_by_key(|(_, page)| page.seen)
+            .map(|(index, _)| index)?;
         self.restart(index);
         on(index, self.pages.get_mut(index)?)
     }
 
     /// Adds a page with `handle`, `side` texels square, and takes a spot for a picture of `size` on it.
     fn add_page(&mut self, handle: TextureHandle, side: u32, size: PixelSize) -> Option<(usize, [u32; 2])> {
-        let mut page = Page { handle, side, x: 0, y: 0, row_height: 0, seen: 0, stale: false };
+        let mut page = Page { handle, lease: Arc::new(()), side, x: 0, y: 0, row_height: 0, seen: 0, stale: false };
         let origin = page.place(size)?;
         self.bytes += byte_size(PixelSize::new(side, side));
         self.pages.push(page);
@@ -808,9 +931,17 @@ impl<K: TextureKey> Inner<K> {
             return;
         };
         (page.x, page.y, page.row_height, page.stale) = (0, 0, 0, true);
-        let before = self.entries.len();
-        self.entries.retain(|_, entry| !matches!(entry.picture, Picture::Packed { page: on, .. } if on == index));
-        self.evicted += before - self.entries.len();
+        let keys: Vec<K> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| matches!(entry.picture, Picture::Packed { page: on, .. } if on == index))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            if self.remove(&key) {
+                self.evicted += 1;
+            }
+        }
     }
 
     /// The texture handle of `key`, if it has a texture of its own; a packed picture's page is shared, so it has none.
@@ -857,10 +988,10 @@ impl<K: TextureKey> Inner<K> {
 
     /// Replaces `key`'s entry, keeping the byte count.
     fn store(&mut self, key: K, entry: Entry) {
-        self.bytes += picture_bytes(&entry.picture);
+        self.bytes += entry.bytes();
         if let Some(old) = self.entries.insert(key, entry) {
-            self.bytes -= picture_bytes(&old.picture);
-            self.doomed.push(old.picture);
+            self.bytes -= old.bytes();
+            self.doomed.push((old.picture, old.attachment));
         }
     }
 
@@ -868,8 +999,8 @@ impl<K: TextureKey> Inner<K> {
         let Some(entry) = self.entries.remove(key) else {
             return false;
         };
-        self.bytes -= picture_bytes(&entry.picture);
-        self.doomed.push(entry.picture);
+        self.bytes -= entry.bytes();
+        self.doomed.push((entry.picture, entry.attachment));
         true
     }
 
@@ -879,8 +1010,8 @@ impl<K: TextureKey> Inner<K> {
 
     /// Drops the least recently seen units until the budget holds, never one seen in `frame` or the frame before. A
     /// unit is an entry with a texture of its own, an empty or failed entry, or a whole page of a packed store with
-    /// its pictures: a packed picture holds no bytes, so it goes alone only for the entry count, while the bytes are
-    /// within budget.
+    /// its pictures. A packed entry can release retained source bytes independently; without those bytes it goes
+    /// alone only for the entry count while the byte budget holds.
     fn evict(&mut self, frame: u64) {
         if self.within_budget() {
             return;
@@ -888,7 +1019,7 @@ impl<K: TextureKey> Inner<K> {
         let protected = frame.saturating_sub(1);
         let mut units: Vec<(u64, Unit<K>)> =
             self.entries.iter().filter(|(_, entry)| entry.seen < protected).map(|(key, entry)| (entry.seen, Unit::Entry(key.clone()))).collect();
-        units.extend(self.pages.iter().filter(|page| page.seen < protected).map(|page| (page.seen, Unit::Page(page.handle.id()))));
+        units.extend(self.pages.iter().filter(|page| page.seen < protected && !page.leased()).map(|page| (page.seen, Unit::Page(page.handle.id()))));
         units.sort_by_key(|(seen, _)| *seen);
         for (_, unit) in units {
             if self.within_budget() {
@@ -896,8 +1027,10 @@ impl<K: TextureKey> Inner<K> {
             }
             match unit {
                 Unit::Entry(key) => {
-                    let packed = matches!(self.entries.get(&key).map(|entry| &entry.picture), Some(Picture::Packed { .. }));
-                    if packed && self.bytes > self.options.budget.max_bytes {
+                    let page_only = self.entries.get(&key).is_some_and(|entry| {
+                        matches!(entry.picture, Picture::Packed { .. }) && entry.attachment.as_ref().is_none_or(|attachment| attachment.bytes == 0)
+                    });
+                    if page_only && self.bytes > self.options.budget.max_bytes {
                         continue;
                     }
                     if self.remove(&key) {
@@ -931,7 +1064,7 @@ impl<K: TextureKey> Inner<K> {
             }
         }
         // The page is a texture like any other; its handle is dropped after the lock is released.
-        self.doomed.push(Picture::Texture { handle: page.handle, source: side, factor: 1 });
+        self.doomed.push((Picture::Texture { handle: page.handle, source: side, factor: 1 }, None));
     }
 }
 

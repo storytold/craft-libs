@@ -49,8 +49,31 @@ craft_ui::words! {
         whites: "scopes.whites" = "Whites";
         /// A zone's tooltip: `{zone}` its name, `{value}` the host's value text.
         zone_tooltip: template "scopes.zoneTooltip" = "{zone}  {value}";
+        /// The video scopes' text when none is shown.
+        no_scopes: "scopes.noScopes" = "No scopes shown";
+        /// A scope whose data has not arrived.
+        no_data: "scopes.noData" = "No data";
+        /// The waveform plot's accessible name.
+        waveform: "scopes.waveform" = "Waveform";
+        /// The parade plot's accessible name.
+        parade: "scopes.parade" = "Parade";
+        /// The description of a plot whose axis is in cd/m².
+        nits_axis: "scopes.nitsAxis" = "HDR levels (cd/m²)";
+        /// The unit shown at the top of a plot whose axis is in cd/m² (production's axis caption).
+        nits_unit: "scopes.nitsUnit" = "cd/m²";
         /// The vectorscope's accessible name.
         vectorscope: "scopes.vectorscope" = "Vectorscope";
+        /// The YUV vectorscope cell.
+        vectorscope_yuv: "scopes.vectorscopeYuv" = "Vectorscope YUV";
+        /// The HLS vectorscope cell.
+        vectorscope_hls: "scopes.vectorscopeHls" = "Vectorscope HLS";
+        /// The vectorscope's hue letters, red first and then round the wheel (yellow, green, cyan, blue, magenta).
+        hue_red: "scopes.hueRed" = "R";
+        hue_yellow: "scopes.hueYellow" = "Y";
+        hue_green: "scopes.hueGreen" = "G";
+        hue_cyan: "scopes.hueCyan" = "C";
+        hue_blue: "scopes.hueBlue" = "B";
+        hue_magenta: "scopes.hueMagenta" = "M";
         /// The vectorscope's value text.
         vectorscope_value: template "scopes.vectorscopeValue" = "Peak saturation {saturation} %, mean hue {hue} degrees";
         /// The hover badge, RGB form: `{r}`, `{g}`, `{b}` in 0..=255, no decimals.
