@@ -246,6 +246,8 @@ pub struct AboutOutput {
     /// The URL of the link, the community button or the contributor activated in this pass. The dialog opens it
     /// itself only under [`open_links`](AboutDialog::open_links); otherwise the app does.
     pub link: Option<String>,
+    /// True in the pass the app's footer button ([`AboutDialog::action`]) was activated.
+    pub action: bool,
 }
 
 impl Outcome for AboutOutput {
@@ -306,6 +308,9 @@ pub struct AboutDialog<'a> {
     /// link it reads from [`AboutOutput::link`]. A link is reported either way.
     #[prop]
     open_links: bool,
+    /// One app button in the footer beside OK or Close, in the platform's order; it does not close the dialog.
+    #[prop(into)]
+    action: Option<FooterButton>,
 }
 
 impl<'a> AboutDialog<'a> {
@@ -321,12 +326,14 @@ impl<'a> AboutDialog<'a> {
             layout: AboutLayout::default(),
             column: AboutColumn::default(),
             open_links: false,
+            action: None,
         }
     }
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> AboutOutput {
-        let AboutDialog { info, credits, open, tab, licenses, mut app_tabs, layout, column, open_links } = self;
+        let AboutDialog { info, credits, open, tab, licenses, mut app_tabs, layout, column, open_links, action } = self;
+        let _ = action; // P3(shell-w2): sh.F10
         let licenses = licenses.unwrap_or_default();
         // The strip shows the titles while the body draws a tab, so it reads its own copy of them.
         let app_titles: Vec<Label> = app_tabs.as_deref().unwrap_or_default().iter().map(|app| app.title.clone()).collect();
@@ -399,7 +406,7 @@ impl<'a> AboutDialog<'a> {
             *cx.memory::<View>() = view.borrow().clone();
         });
         let DialogOutput { response, closed, .. } = shown_dialog.output;
-        AboutOutput { response, closed, link: link.into_inner() }
+        AboutOutput { response, closed, link: link.into_inner(), action: false } // P3(shell-w2): sh.F11
     }
 }
 
@@ -983,6 +990,7 @@ impl StackDialog for HostedAbout {
             layout: self.layout,
             column: self.column,
             open_links: self.open_links,
+            action: None, // P3(shell-w2): sh.F10
         }
         .show(ui);
         #[cfg(feature = "testing")]

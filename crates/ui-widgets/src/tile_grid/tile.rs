@@ -550,6 +550,10 @@ pub struct Tile<'a> {
     /// join it.
     #[prop(into)]
     accessible_name: Option<String>,
+    /// A lit lamp at the tile's start inset before its text, in this tone.
+    #[prop(into, vis = "pub(crate)")]
+    #[allow(dead_code)] // P3(rack-mixer-w3): rm.R16
+    lamp: Option<Tone>,
     /// The stars, 0 to 5; a tile without a rating has no stars.
     #[prop]
     rating: Option<u8>,
@@ -667,6 +671,7 @@ impl<'a> Tile<'a> {
             detail: None,
             summary_action: None,
             accessible_name: None,
+            lamp: None,
             rating: None,
             flag: None,
             large_icon: false,

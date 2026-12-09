@@ -96,6 +96,21 @@ pub enum DialSize {
     /// A header action's square: `size.icon.md` with `space.pad.control` round it (28 at the compact sizes), as
     /// FilmCraft's Clip Mixer drew its pan knobs.
     Small,
+    /// A side of `size.icon.md`: the 18 and 20 point mix and send knobs.
+    Icon,
+}
+
+/// Where the lit value arc of a swept [`AngleDial`] starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DialFill {
+    /// No lit arc.
+    #[default]
+    None,
+    /// From the start of the range to the value.
+    FromStart,
+    /// From the centre of the range to the value.
+    FromCentre,
 }
 
 /// The style of an angle dial.
@@ -159,6 +174,15 @@ pub struct AngleDial<'a> {
     /// The value in the caller's words for assistive technology; without it the dial speaks degrees.
     #[prop(into)]
     value_text: Option<crate::runtime::env::Label>,
+    /// A swept dial paints the lit value arc along its sweep track, from the range's start or centre to the value, in
+    /// the accent ink.
+    #[prop]
+    #[allow(dead_code)] // P3(controls-w2): cw.C6
+    fill: DialFill,
+    /// Paints this many evenly spaced scale dots just outside the sweep track in the mark ink; 0 paints none.
+    #[prop]
+    #[allow(dead_code)] // P3(controls-w2): cw.C7
+    scale: u8,
 }
 
 /// What a drag on an [`AngleDial`] does.
@@ -185,6 +209,8 @@ impl<'a> AngleDial<'a> {
             drag: DialDrag::default(),
             sweep: None,
             value_text: None,
+            fill: DialFill::None,
+            scale: 0,
         }
     }
 
@@ -312,6 +338,7 @@ impl Component for AngleDial<'_> {
         let standard = cx.tokens.size.control.md;
         let side = match cx.env::<DialSize>() {
             DialSize::Small => cx.tokens.size.icon.md + 2.0 * cx.tokens.space.pad.control,
+            DialSize::Icon => cx.tokens.size.icon.md,
             _ => standard * SIDE_IN_CONTROLS,
         };
         let disabled = colors.state.disabled_fill;

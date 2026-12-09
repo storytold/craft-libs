@@ -99,6 +99,7 @@ impl ListRow<'_> {
                     };
                     ui.face(part, Checkbox::new(Bind::given(value)).size(ControlSize::Sm));
                 }
+                ToggleFace::Lamp => todo!("cw.C18"),
                 ToggleFace::Icons { on, off } => {
                     if toggle.off_box && toggle.state == ToggleState::Off {
                         let r = PaintShape::Rect(Rect::from_center_size(cell.center(), Vec2::splat(icon)), CornerRadius::ZERO);

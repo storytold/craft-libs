@@ -352,6 +352,11 @@ pub struct Swatch<T: Value + 'static = ()> {
     /// The face the well shows over its checker instead of the colour; ring, mark and mixed look unchanged.
     #[prop]
     face: Option<FacePaint>,
+    /// Caption centred over the well in the caption text role, inked by the swatch's contrast pick; the accessible name
+    /// starts with it.
+    #[prop(into)]
+    #[allow(dead_code)] // P3(settings-performance-w1): sp.S5
+    caption: Option<crate::runtime::env::Label>,
     /// The shape of the well.
     #[prop]
     shape: SwatchShape,
@@ -390,6 +395,7 @@ impl Swatch<()> {
             marks: CellMarks::default(),
             stroke: false,
             face: None,
+            caption: None,
             shape: SwatchShape::default(),
             mixed_mark: MixedMark::default(),
             picker: None,
@@ -436,6 +442,7 @@ impl<T: Value + 'static> Swatch<T> {
             marks: self.marks,
             stroke: self.stroke,
             face: self.face,
+            caption: self.caption,
             shape: self.shape,
             mixed_mark: self.mixed_mark,
             picker: self.picker,

@@ -19,6 +19,7 @@ use crate::text::TextField;
 use crate::tile_grid::{CaptionPlace, GlyphLayout, GridEvent, PictureEdge, Tile, TileGrid, TileGroup};
 use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Mixed, Selection, SelectionChange, keyed};
 use craft_i18n::matcher::Matcher;
+use craft_theme::variant::Tone;
 use egui::{Response, Ui};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -45,12 +46,27 @@ pub struct IconPickerItem<K> {
     /// The glyph cell's layout; square unless a wider text face is requested.
     #[prop]
     pub glyph_layout: GlyphLayout,
+    /// A lit lamp in this tone at the tile's start inset before its text; search keeps `keywords` as secondary terms.
+    #[prop(into)]
+    pub lamp: Option<Tone>,
+    /// The automation key of the item's tile, so cells keep the host's keys; unset, the tile keeps its collection key.
+    #[prop(into)]
+    pub automation_key: Option<Arc<str>>,
 }
 
 impl<K> IconPickerItem<K> {
     /// A cell that picks `key`, named `label`, found by no other words.
     pub fn new(key: K, label: impl Into<String>) -> Self {
-        Self { key, label: label.into(), keywords: Vec::new(), icon: None, glyph: None, glyph_layout: GlyphLayout::default() }
+        Self {
+            key,
+            label: label.into(),
+            keywords: Vec::new(),
+            icon: None,
+            glyph: None,
+            glyph_layout: GlyphLayout::default(),
+            lamp: None,
+            automation_key: None,
+        }
     }
 
     /// Whether the name, glyph or a keyword matches `matcher`.
@@ -144,6 +160,8 @@ pub struct IconPicker<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// ([`PictureEdge::Fill`]).
     #[prop]
     picture_edge: PictureEdge,
+    /// The search field's text, bound to the host's string so it can set and read the filter.
+    query: Bind<'a, String>,
 }
 
 /// Whether the icon picker draws its search field.
@@ -218,13 +236,33 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             large_previews: false,
             columns: 0,
             picture_edge: PictureEdge::default(),
+            query: Bind::kept(),
         }
+    }
+
+    /// Binds the search field to the host's string, so the host can set and read the filter.
+    #[must_use]
+    pub fn query(mut self, query: Bind<'a, String>) -> Self {
+        self.query = query;
+        self
     }
 
     /// Shows the picker and returns what the user did this pass.
     pub fn show(self, ui: &mut Ui) -> IconPickerOutput<K> {
-        let IconPicker { label, mut value, groups, group_display, empty, search, natural_height, max_rows, large_previews, columns, picture_edge } =
-            self;
+        let IconPicker {
+            label,
+            mut value,
+            groups,
+            group_display,
+            empty,
+            search,
+            natural_height,
+            max_rows,
+            large_previews,
+            columns,
+            picture_edge,
+            ..
+        } = self; // P3(rack-mixer-w3): rm.R16 reads `query` here
         let shown = Stack::new().show(ui, |ui, cx| {
             Self::body(
                 ui,

@@ -17,6 +17,8 @@ craft_ui::words! {
     /// The words of the path row.
     pub struct PathRowWords {
         browse: "pathRow.browse" = "Browse…";
+        open: "pathRow.open" = "Open";
+        reset: "pathRow.reset" = "Default";
     }
 }
 
@@ -36,6 +38,30 @@ pub struct PathRowOutput {
     /// With [`PathRow::pick`]: the path the host's file service answered, on the pass the answer arrived. The caller
     /// writes it into the value as a set.
     pub picked: Option<String>,
+    /// The action button ([`PathRow::actions`]) pressed this pass.
+    pub action: Option<PathAction>,
+}
+
+/// How a path row shows its path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PathRowLook {
+    /// The path in a text field the user edits.
+    #[default]
+    Field,
+    /// The path as a read-only readout clipped at its end, with the full path as its value and tooltip, then the row's
+    /// actions, then Browse only when [`PathRow::pick`] is set.
+    Location,
+}
+
+/// An action button after a path row's readout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PathAction {
+    /// Opens the path.
+    Open,
+    /// Resets the path to its default.
+    Reset,
 }
 
 impl Outcome for PathRowOutput {
@@ -94,6 +120,13 @@ pub struct PathRow<'a> {
     /// Whether Browse shows its words or a folder icon.
     #[prop]
     browse_look: BrowseLook,
+    /// How the path shows: an editable field (the default) or a read-only location.
+    #[prop]
+    look: PathRowLook,
+    /// Text buttons after the readout, in order, keyed `<key>.open` and `<key>.default`; the one pressed is reported
+    /// in [`PathRowOutput::action`].
+    #[prop(into)]
+    actions: Vec<PathAction>,
 }
 
 /// The pick the row is waiting for, kept in the row's container while it is shown.
@@ -114,12 +147,16 @@ impl<'a> PathRow<'a> {
             browse_key: None,
             sizing: Sizing::FillWidth,
             browse_look: BrowseLook::Text,
+            look: PathRowLook::Field,
+            actions: Vec::new(),
         }
     }
 
     /// Shows the row.
     pub fn show(self, ui: &mut Ui) -> PathRowOutput {
-        let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key, sizing, browse_look } = self;
+        let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key, sizing, browse_look, look, actions } =
+            self;
+        let _ = (look, actions); // P3(browser-w2): br.F9, br.F10
         let browse_key = browse_key.or_else(|| automation_key.as_deref().map(|key| crate::runtime::access::part_key(key, "browse")));
         let button = button.unwrap_or_else(|| Env::of(ui).words::<PathRowWords>().browse.clone());
         let mut edit = EditEvents::new();
@@ -184,6 +221,6 @@ impl<'a> PathRow<'a> {
                 browsing = Some(id);
             }
         });
-        PathRowOutput { response: shown.output, edit, browse, browsing, picked }
+        PathRowOutput { response: shown.output, edit, browse, browsing, picked, action: None } // P3(browser-w2): br.F10
     }
 }

@@ -307,7 +307,7 @@ impl<'a> PreferencesWindow<'a> {
         }
 
         let (size, least) = match layout {
-            PreferencesLayout::Paged => (DEFAULT_SIZE, MIN_SIZE),
+            PreferencesLayout::Paged | PreferencesLayout::Tabs => (DEFAULT_SIZE, MIN_SIZE),
             PreferencesLayout::Cards => (CARDS_SIZE, CARDS_MIN_SIZE),
             PreferencesLayout::Classic => (CLASSIC_SIZE, MIN_SIZE),
             PreferencesLayout::ClassicFooter => (CLASSIC_FOOTER_SIZE, MIN_SIZE),

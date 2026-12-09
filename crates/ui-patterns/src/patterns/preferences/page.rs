@@ -48,6 +48,9 @@ pub enum PreferencesLayout {
     /// field: the window leads its footer with Help and Reset… (the shown page's Reset Section, keyed `<key>.reset`)
     /// and ends it with Cancel and OK, with no Apply: FilmCraft's preferences.
     ClassicFooter,
+    /// A tab strip of the pages with equal-width tabs, the shown page below in a sunken container; no search, page
+    /// list or Reset Section. A tab press sets the selected page and reports it in [`PreferencesPageOutput::page`].
+    Tabs,
 }
 
 impl PreferencesLayout {
@@ -167,6 +170,7 @@ impl<'a> PreferencesPage<'a> {
                     let shown = snap.shown.iter().find(|page| page.id == work.selected).or(snap.shown.first());
                     shown.map(|page| page.id.clone())
                 }
+                PreferencesLayout::Tabs => todo!("sp.S6"),
             };
             PageRun { before, work, out, page, listed }
         });

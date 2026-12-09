@@ -45,6 +45,22 @@ pub struct Segmented<'a, T: Value + 'static> {
     /// Whether the segments stay on one row or flow onto further rows when the room is narrower.
     #[prop]
     layout: SegmentedLayout,
+    /// How the segments are dressed: the plain row, or each as a button.
+    #[prop]
+    #[allow(dead_code)] // P3(browser-w1): br.F4
+    look: SegmentedLook,
+}
+
+/// How a [`Segmented`] row dresses its segments.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SegmentedLook {
+    /// The segments as the row draws them.
+    #[default]
+    Plain,
+    /// Every segment wears the button face at rest, and the picked one the on look of a toggle button. Layout, gaps,
+    /// keys and the single value are the row's.
+    Buttons,
 }
 
 /// How a [`Segmented`] row lays its segments out.
@@ -64,7 +80,7 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
     /// when it has an icon; separators are not segments.
     pub fn new(label: impl Into<Label>, value: Bind<'a, T>, entries: &'a [Entry<T>]) -> Self {
         debug_assert!(entries.iter().all(|entry| !entry.is_separator()), "a `Segmented` has no separators");
-        Segmented { common: Common::new(), value, entries, layout: SegmentedLayout::default() }.label(label)
+        Segmented { common: Common::new(), value, entries, layout: SegmentedLayout::default(), look: SegmentedLook::default() }.label(label)
     }
 
     fn part(at: usize) -> PartRef {

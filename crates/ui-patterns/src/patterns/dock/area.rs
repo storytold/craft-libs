@@ -105,6 +105,9 @@ pub struct DockAreaOutput<P> {
     /// The panel whose tab the user clicked or picked this pass; a pick of the host's `DockArea::focus` is not the
     /// user's and shows only in `actions`.
     pub picked: Option<P>,
+    /// The floating groups' panels (the shown panel of each) front to back, from the layer order the framework keeps for
+    /// their areas, so the app never reads egui's area order.
+    pub floating_front_to_back: Vec<P>,
     /// Why nothing was drawn, when the workspace is invalid.
     pub error: Option<InvalidGeometry>,
     /// The edits of the whole workspace this pass, in order: a split divider's size, a floating window's move, and the
@@ -1098,6 +1101,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             focused,
             pressed,
             picked,
+            floating_front_to_back: Vec::new(), // P3(shell-w3): sh.F19
             error,
             edit,
             float_space: space,

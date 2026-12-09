@@ -44,6 +44,8 @@ pub enum ToggleFace {
     },
     /// A check box: the box while off, the check while on, the dash while mixed.
     Check,
+    /// A lamp: lit while on, half lit while mixed and unlit while off, in the accent tone, at the cell's icon size.
+    Lamp,
 }
 
 impl ToggleFace {

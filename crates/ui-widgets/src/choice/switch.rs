@@ -33,18 +33,34 @@ pub struct SwitchStyle {
     inset: f32,
 }
 
+/// How a switch is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SwitchLook {
+    /// A track with a thumb that slides to the on end.
+    #[default]
+    Track,
+    /// A `size.control.sm` square holding a lamp, lit while on, as the lamp of a rack row. Role, keys and binding are
+    /// the track's.
+    Lamp,
+}
+
 /// A switch over a bool; a `Mixed` binding rests the thumb in the middle and a click turns it on.
-#[derive(crate::contract::Component)]
+#[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Switch<'a> {
     #[common]
     common: Common,
     value: Bind<'a, bool>,
+    /// How the switch is drawn: a track (the default) or a lamp.
+    #[prop]
+    #[allow(dead_code)] // P3(controls-w2): cw.C11
+    look: SwitchLook,
 }
 
 impl<'a> Switch<'a> {
     /// A switch of `value`.
     pub fn new(value: Bind<'a, bool>) -> Self {
-        Switch { common: Common::new(), value }
+        Switch { common: Common::new(), value, look: SwitchLook::Track }
     }
 }
 

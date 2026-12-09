@@ -30,6 +30,16 @@ impl<'a> NumberStepper<'a> {
     }
 }
 
+/// The text a number field shows for a value outside text edit, in place of its own formatting.
+pub struct NumberFormat<'a>(#[allow(dead_code)] Box<dyn Fn(f64) -> String + 'a>); // P3(shell-w2): sp.S4
+
+impl<'a> NumberFormat<'a> {
+    /// The format that shows `format(value)` as the whole shown text of the value.
+    pub fn new(format: impl Fn(f64) -> String + 'a) -> Self {
+        NumberFormat(Box::new(format))
+    }
+}
+
 /// The most an f32 rounding may put a value off a multiple of the step, in steps, for the value to count as on it. A
 /// value farther off is off the grid at any size, so an f64 value a quarter of a step off a large multiple still goes to
 /// the next multiple in the direction of the move.

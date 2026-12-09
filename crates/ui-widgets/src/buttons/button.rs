@@ -101,6 +101,9 @@ pub struct ButtonOutput {
     pub held: bool,
     /// The pointer's stay over the button: hovered, entered, left and clicked under the pointer.
     pub hover: Hover,
+    /// True in the pass the button is asked for its context menu: a secondary release over it, the Menu key or
+    /// Shift+F10 it did not take, or an assistive technology's request. It activates nothing: `clicks` stays 0.
+    pub context: bool,
 }
 
 impl ButtonOutput {
@@ -116,7 +119,7 @@ impl ButtonOutput {
             _ => Mods::NONE,
         };
         let held = cx.press().phase.button_down() && cx.press().phase.start().is_some_and(|start| start.button == PointerButton::Primary);
-        ButtonOutput { response: cx.response.clone(), clicks, mods, held, hover: cx.hover() }
+        ButtonOutput { response: cx.response.clone(), clicks, mods, held, hover: cx.hover(), context: cx.context_requested() }
     }
 
     /// Whether the button was clicked this pass, by pointer or by key, by the framework's click rule. It stands in

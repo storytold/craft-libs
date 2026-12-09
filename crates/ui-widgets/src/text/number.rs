@@ -33,7 +33,7 @@ mod popups;
 mod rule;
 mod value;
 
-pub use rule::NumberStepper;
+pub use rule::{NumberFormat, NumberStepper};
 use rule::{Rule, Ruled, in_f32_range, key_scale, round_to};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
@@ -99,6 +99,21 @@ pub enum NumberLook {
     /// The run of [`Inline`](NumberLook::Inline) at the field's end with no box at rest: the frame and fill show only
     /// while the field has focus, as a value read beside a slider.
     Plain,
+}
+
+/// How a number field draws its value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NumberFace {
+    /// Follows the app's [`NumberLook`].
+    #[default]
+    Plain,
+    /// The whole part in the field's text role and the fraction, with its point, one type step smaller on the same
+    /// baseline; editing shows plain text. Laid out the same under every [`NumberLook`].
+    SplitFraction,
+    /// A display you drag: one centred run of the display text in a sunken well with no step arrows. A press focuses
+    /// without text edit, a body drag scrubs and Up and Down step; typing, click and double click never enter edit.
+    Readout,
 }
 
 /// What a number field's width holds.
@@ -242,6 +257,18 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Up and down step halves at the chosen edge: a press steps once, a held press repeats; no Tab stop.
     #[prop]
     step_arrows: StepArrows,
+    /// How the value is drawn: the app's look (the default), a split fraction or a draggable readout.
+    #[prop]
+    #[allow(dead_code)] // P3(shell-w2): sh.F8
+    face: NumberFace,
+    /// The axis a scrub drag reads; `Axis::Y` raises the value on upward travel.
+    #[prop]
+    #[allow(dead_code)] // P3(shell-w2): sp.S3
+    scrub_axis: craft_behavior::Axis,
+    /// The text shown for a value outside text edit, and its access value; edit shows the plain number.
+    #[prop(func = "Fn(f64) -> String")]
+    #[allow(dead_code)] // P3(shell-w2): sp.S4
+    format: Option<NumberFormat<'a>>,
     #[style_key]
     status_zoom: bool,
     /// `Inline` sets the field's content width, role `Label`, not mono, tabular, accent ink, `inline`, arrows from the
@@ -416,6 +443,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             floor_text: None,
             unit_placement: UnitPlacement::Inside,
             step_arrows: StepArrows::Hidden,
+            face: NumberFace::Plain,
+            scrub_axis: craft_behavior::Axis::X,
+            format: None,
             status_zoom: false,
             field_look: super::FieldLook::default(),
             presets: None,
