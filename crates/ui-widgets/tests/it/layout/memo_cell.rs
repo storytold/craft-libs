@@ -1279,6 +1279,82 @@ fn a_narrowed_memoized_block_is_visible_when_only_its_new_line_is_in_view() {
     }
 }
 
+fn scrolled_wrapping_line(
+    frames: &mut Frames,
+    (width, height, memo): (u32, f32, bool),
+    warm: bool,
+    events: Vec<egui::Event>,
+) -> (Option<Rect>, Rect, Rect) {
+    let mut seen = (None, Rect::NOTHING, Rect::NOTHING);
+    frames.frame(events, |ui| {
+        in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
+            Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
+                seen.2 = cx.rect;
+                Row::new().wrap(true).fill_width().show(ui, |ui, _| {
+                    let _ = Block::new(Vec2::new(300.0, 20.0)).show(ui);
+                    seen.0 = if memo {
+                        let view = MemoView::new("short block on second line", width, block_of);
+                        if warm { view.shown_out_of_view().show(ui) } else { view.show(ui) }
+                    } else {
+                        Some(Block::new(Vec2::new(width as f32, 20.0)).show(ui).rect)
+                    };
+                    seen.1 = Block::new(Vec2::new(100.0, height)).show(ui).rect;
+                });
+                let _ = Block::new(Vec2::new(100.0, 1000.0)).show(ui);
+            });
+        });
+    });
+    seen
+}
+
+fn hide_the_short_wrapping_line(frames: &mut Frames, memo: bool) {
+    let short = (100, 20.0, memo);
+    for _ in 0..4 {
+        scrolled_wrapping_line(frames, short, true, vec![]);
+    }
+    let view = scrolled_wrapping_line(frames, short, false, vec![]).2;
+    scrolled_wrapping_line(frames, short, false, vec![pointer::moved(view.center())]);
+    scrolled_wrapping_line(frames, short, false, vec![pointer::wheel(-200.0)]);
+    let mut seen = (None, Rect::NOTHING, Rect::NOTHING);
+    for _ in 0..3 {
+        seen = scrolled_wrapping_line(frames, short, false, vec![]);
+    }
+    assert!(seen.1.bottom() < seen.2.top(), "the short line is above the viewport: {seen:?}");
+    if memo {
+        assert!(seen.0.is_none(), "the short child is out of view: {seen:?}");
+    }
+}
+
+/// A short memoized child runs when a taller sibling centers it in view while its line's top stays above the viewport.
+#[trial]
+fn a_memoized_child_runs_when_its_wrapped_lines_height_reaches_into_view() {
+    let mut frames = Frames::new();
+    hide_the_short_wrapping_line(&mut frames, true);
+    for frame in 0..3 {
+        let (child, tall, view) = scrolled_wrapping_line(&mut frames, (100, 400.0, true), false, vec![]);
+        assert!(tall.top() < view.top() && view.contains(tall.center()), "frame {frame}: the line's middle is visible: {tall:?} {view:?}");
+        let child = child.expect("the child centered in view runs or replays");
+        assert!(child.intersects(view), "frame {frame}: the child reaches into view: {child:?} {view:?}");
+        assert!((child.center().y - tall.center().y).abs() <= SLACK, "frame {frame}: the child is centered on its line: {child:?} {tall:?}");
+    }
+}
+
+#[trial]
+fn a_memoized_child_widening_as_it_returns_to_view_reflows_its_wrapping_row_on_repaint() {
+    let sibling = |width, memo| {
+        let mut frames = Frames::new();
+        hide_the_short_wrapping_line(&mut frames, memo);
+        // The widening is measured on the replacement pass or on the next repaint.
+        scrolled_wrapping_line(&mut frames, (width, 400.0, memo), false, vec![]);
+        scrolled_wrapping_line(&mut frames, (width, 400.0, memo), false, vec![]).1
+    };
+    let narrow = sibling(100, false);
+    let wide = sibling(240, false);
+    assert!(wide.top() > narrow.top() + SLACK, "the wide direct child wraps its sibling onto a new line");
+    let memoized = sibling(240, true);
+    assert!((memoized.top() - wide.top()).abs() <= SLACK, "the sibling follows the wider child: {memoized:?} {wide:?}");
+}
+
 /// The memoized block `height` tall, its taller sibling and the viewport in a wrapping row under `scroll`.
 /// `warm` places the block even outside the viewport, to establish its extent before it grows.
 fn growing_wrapping_block(frames: &mut Frames, scroll: Scroll, height: u32, warm: bool, events: Vec<egui::Event>) -> (Option<Rect>, Rect, Rect) {

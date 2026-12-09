@@ -1619,6 +1619,16 @@ pub(crate) fn backstop(ctx: &Context, id: Id, took: Vec2) {
     }
 }
 
+/// Compare the footprint of a view the fresh sizing sweep skipped with its newly visible content.
+pub(crate) fn wrapping_footprint_changed(ctx: &Context, id: Id, planned: Vec2, took: Vec2) -> bool {
+    let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
+    let changed = (planned - took).abs().max_elem() > tolerance;
+    if changed {
+        mismatch(ctx, &Moment::of(ctx), (id, None), "a newly visible view changed the wrapping line's footprint");
+    }
+    changed
+}
+
 /// What a measuring run of this pass found under `id`, or a kept transcript gave this pass; `None` when neither.
 pub(crate) fn measured(ctx: &Context, id: Id) -> Option<Measured> {
     let moment = Moment::of(ctx);

@@ -121,6 +121,7 @@ impl Lazy {
         let owner = view.map(|view| view.owner);
         // A run around this one that is replayed later keeps the child's entry.
         replay::journal(&ctx, || (owner, id), |ctx, &(owner, id)| lazy::keep(ctx, owner, id));
+        let mut planned_wrap = None;
         if let Some(view) = view.filter(|_| self.culls) {
             // A run around this child decides it by the scroll view: it replays only while the view is the same.
             replay::note_input(&ctx, crate::runtime::inputs::Input::Scroll);
@@ -129,19 +130,37 @@ impl Lazy {
             if self.reveal {
                 crate::contract::queue_child_reveal(&ctx, view.owner, id);
             }
-            if let Decision::Skip(size) = lazy::decide(&ctx, id, &view, at, sizing, estimate) {
-                let (slot, reported) = skipped_slot(&ctx, id, size, wrap_line.and_then(|line| line.height).filter(|_| real));
-                let took = place_skipped(ui, &env, (id, memo), view_rect(ui, &env, available, slot), (size, reported.y));
-                if real {
-                    layout_memory::backstop(&ctx, id, reported);
-                    lazy::replay(&ctx, id);
-                    lazy::place(&ctx, &view, id, took, row_bounds(took, row));
+            // A later sibling's measure can bring an earlier, skipped view into reach on the
+            // line it wraps to. The real run knows that line's height after the sizing sweep.
+            let wrapping_line_visible = |measured: Option<Vec2>| {
+                real && in_wrapping_row(ui, &env) && wrap_line.and_then(|line| line.height).zip(measured).is_some_and(|(height, size)| {
+                    let rect = view_rect(ui, &env, available, size);
+                    down_by(ui, rect, (height - size.y) / 2.0).intersects(view.rect)
+                })
+            };
+            match lazy::decide(&ctx, id, &view, at, sizing, estimate, wrapping_line_visible) {
+                Decision::Run(planned) => planned_wrap = planned,
+                Decision::Skip(size) => {
+                    let (slot, reported) = skipped_slot(&ctx, id, size, wrap_line.and_then(|line| line.height).filter(|_| real));
+                    let took = place_skipped(ui, &env, (id, memo), view_rect(ui, &env, available, slot), (size, reported.y));
+                    if real {
+                        layout_memory::backstop(&ctx, id, reported);
+                        lazy::replay(&ctx, id);
+                        lazy::place(&ctx, &view, id, took, row_bounds(took, row));
+                    }
+                    #[cfg(feature = "testing")]
+                    count_memo_run(&ctx, name, id, MemoRun::OutOfView, real);
+                    return Shown::OutOfView;
                 }
-                #[cfg(feature = "testing")]
-                count_memo_run(&ctx, name, id, MemoRun::OutOfView, real);
-                return Shown::OutOfView;
             }
         }
+        let verify_wrap = |extent| {
+            if let Some(planned) = planned_wrap
+                && layout_memory::wrapping_footprint_changed(&ctx, id, planned, extent)
+            {
+                lazy::remeasure_wrap(&ctx, id);
+            }
+        };
         let layout = *ui.layout();
         let access = crate::runtime::egui::access::builds_nodes(&ctx);
         let place = Place {
@@ -176,6 +195,7 @@ impl Lazy {
             // A real replay is where the run's content went, moved with the room.
             // A measuring replay selects its line with the extent it returns, which can differ from the last run's.
             let rect = if real { ran_at } else { view_rect(ui, &env, available, size) };
+            verify_wrap(content_facts.line_extent(size));
             forward_fills(&ctx, &env, id, fills);
             crate::layout::count_content_fill(&ctx, &env, content_fills);
             let fills = fills.filter(|_| !real);
@@ -221,6 +241,7 @@ impl Lazy {
         };
         // The extent the run reports to the layout memory (`lazy::ContentFacts::line_extent`).
         let line_extent = content_facts.line_extent(rect.size());
+        verify_wrap(line_extent);
         forward_fills(&ctx, &env, id, fills);
         let content_fills = crate::layout::take_view_content_fill(&ctx, &env, id, memo);
         let record = run.recording.then(|| replay::close(&ctx, place.layer));

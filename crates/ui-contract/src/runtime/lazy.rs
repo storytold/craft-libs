@@ -166,7 +166,8 @@ impl Placed {
 /// What a child of a scroll area does this pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Decision {
-    Run,
+    /// A newly visible wrapped view also receives the footprint the sizing run planned for it.
+    Run(Option<Vec2>),
     /// Out of view: it takes this extent and does not run.
     Skip(Vec2),
 }
@@ -204,6 +205,8 @@ struct Entry {
     focus: Arc<Transcript>,
     /// Whether this pass skips the child, under the pass number that decided it.
     decided: Option<(u64, bool)>,
+    /// Frame in which the view became visible and changed the footprint used for its wrapping line.
+    measure_wrap_in: Option<u64>,
     /// The last real run of a memoized view.
     settled: Option<Arc<Settled>>,
     /// The last measuring run of a measure-only child (`measured`).
@@ -554,7 +557,9 @@ fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) ->
                     let now = store.entries.remove(&id);
                     let restored = match (before, now) {
                         (Some(entry), None) => Some(entry),
-                        (Some(entry), Some(now)) => Some(Entry { measures: now.measures, ..entry }),
+                        (Some(entry), Some(now)) => {
+                            Some(Entry { measures: now.measures, measure_wrap_in: now.measure_wrap_in.or(entry.measure_wrap_in), ..entry })
+                        }
                         (None, Some(now)) if !now.measures.is_empty() => {
                             Some(Entry { owner: now.owner, touched: now.touched, measures: now.measures, ..Entry::default() })
                         }
@@ -573,28 +578,56 @@ fn write<R>(ctx: &Context, id: Id, f: impl FnOnce(&mut Store, u64, u64) -> R) ->
 /// Decides whether the child `id`, whose content may take any of the places `at` gives in this run, runs this pass. It
 /// runs when its shown extent at one of those places meets the view, or when one of its stops holds focus or is the
 /// target of a focus request. Its shown extent is the one its last real run showed it at, else the one a measuring run
-/// found, else `estimate`. The first run of a pass decides; every later run of the pass gets the same answer, so a
-/// measuring run and the real run lay out the same children. The answer does not depend on which kind of run decides: a child whose real extent is
-/// more than its content's (a card its grid row stretches) meets the view by its shown extent in both.
-pub(crate) fn decide(ctx: &Context, id: Id, view: &View, at: impl FnOnce(Vec2) -> [Option<Rect>; 3], sizing: bool, estimate: Vec2) -> Decision {
+/// found, else `estimate`. Later runs reuse the first decision, except that the measured wrapping line can bring
+/// a previously skipped child into view on the real run.
+pub(crate) fn decide(
+    ctx: &Context,
+    id: Id,
+    view: &View,
+    at: impl FnOnce(Vec2) -> [Option<Rect>; 3],
+    sizing: bool,
+    estimate: Vec2,
+    wrapping_line_visible: impl FnOnce(Option<Vec2>) -> bool,
+) -> Decision {
     let targets = crate::runtime::focus::targets(ctx);
     write(ctx, id, |store, pass_nr, frame| {
         let entry = store.touch(Some(view.owner), id, frame);
         let kind = usize::from(!sizing);
         // A skipped child takes this kind of run's extent in flow; one the other kind of run showed last takes that one.
         let size = entry.sizes[kind].or(entry.sizes[1 - kind]).map_or(estimate, |measured| measured.size);
-        let skip = match entry.decided {
-            Some((decided_in, skip)) if decided_in == pass_nr => skip,
-            _ => {
-                let shown = entry.sizes[1].or(entry.sizes[0]).map_or(estimate, |measured| measured.size);
-                let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
-                let skip = !focus && !at(shown).into_iter().flatten().any(|rect| rect.intersects(view.rect));
-                entry.decided = Some((pass_nr, skip));
-                skip
-            }
+        let cached = entry.decided.filter(|(decided_in, _)| *decided_in == pass_nr).map(|(_, skip)| skip);
+        let skip = cached.unwrap_or_else(|| {
+            let shown = entry.sizes[1].or(entry.sizes[0]).map_or(estimate, |measured| measured.size);
+            let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
+            let remeasure = sizing && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1);
+            !remeasure && !focus && !at(shown).into_iter().flatten().any(|rect| rect.intersects(view.rect))
+        });
+        let centered = || {
+            last_measurement(entry, pass_nr)
+                .filter(|result| result.content_facts.own_height.is_some())
+                .map(|result| result.content_facts.line_extent(result.size))
         };
-        if skip { Decision::Skip(size) } else { Decision::Run }
+        let promoted = skip && wrapping_line_visible(centered());
+        let skip = skip && !promoted;
+        if cached != Some(skip) {
+            entry.decided = Some((pass_nr, skip));
+        }
+        if skip {
+            Decision::Skip(size)
+        } else {
+            let footprint = || entry.sizes[0].or(entry.sizes[1]).map_or(size, |result| result.content_facts.line_extent(result.size));
+            Decision::Run(promoted.then(footprint))
+        }
     })
+}
+
+/// The promoted view took a different footprint. Measure it on the wrapping row's replacement pass.
+pub(crate) fn remeasure_wrap(ctx: &Context, id: Id) {
+    write(ctx, id, |store, _, frame| {
+        if let Some(entry) = store.entries.get_mut(&id) {
+            entry.measure_wrap_in = Some(frame);
+        }
+    });
 }
 
 /// Records what a run that showed the child `id` found: what it measured in a run of this kind and, from a real run,
@@ -605,6 +638,7 @@ pub(crate) fn shown(ctx: &Context, owner: Option<Id>, id: Id, sizing: bool, (mea
         let entry = store.touch(owner, id, frame);
         entry.sizes[usize::from(!sizing)] = Some(measured);
         if sizing {
+            entry.measure_wrap_in = None;
             entry.measuring_pass = pass_nr;
             entry.sizing_content_facts = Some((pass_nr, measured.content_facts));
             if matches!(measured.key, Key::Memo(_)) {
@@ -645,11 +679,12 @@ pub(crate) fn content_facts(ctx: &Context, id: Id, sizing: bool) -> ContentFacts
 /// The extent the child `id` took in this pass's measuring run once it ran, else in the last real run that showed it,
 /// at whatever room it had; `None` before any run showed it.
 pub(crate) fn last_extent(ctx: &Context, id: Id) -> Option<Vec2> {
-    with(ctx, |store, pass_nr, _| {
-        let entry = store.entries.get(&id)?;
-        let measured = entry.sizes[0].filter(|_| entry.measuring_pass == pass_nr);
-        measured.or(entry.sizes[1]).map(|measured| measured.size)
-    })
+    with(ctx, |store, pass_nr, _| last_measurement(store.entries.get(&id)?, pass_nr).map(|result| result.size))
+}
+
+fn last_measurement(entry: &Entry, pass_nr: u64) -> Option<Measured> {
+    let measured = entry.sizes[0].filter(|_| entry.measuring_pass == pass_nr);
+    measured.or(entry.sizes[1])
 }
 
 /// The extent the child `id` took in its last sizing run, else its last real run; `None` before any run showed it.
@@ -782,6 +817,11 @@ pub(crate) fn settled(ctx: &Context, owner: Option<Id>, id: Id, call: Call, view
                 Some(room) => {
                     let (measured, handed) = entry.measure_in(settled.key, flow, room.size(), pass_nr)?;
                     entry.sizing_content_facts = Some((pass_nr, measured.content_facts));
+                    if entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1) {
+                        entry.sizes[0] = Some(measured);
+                        entry.measuring_pass = pass_nr;
+                        entry.measure_wrap_in = None;
+                    }
                     (measured.size, measured.fills, measured.content_fills, handed, measured.content_facts)
                 }
                 None => {
