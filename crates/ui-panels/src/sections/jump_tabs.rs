@@ -8,7 +8,7 @@ use crate::contract::{
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, StyleCx};
-use crate::tabs::{Tab, TabKind, TabStrip};
+use crate::tabs::{Tab, TabKind, TabShows, TabStrip};
 use craft_behavior::{Metrics, ScrollPos, SelectionChange, Sense, keyed};
 use egui::{Response, Ui};
 use std::fmt::Debug;
@@ -47,6 +47,10 @@ pub struct JumpTabs<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
     #[container]
     props: ContainerProps,
     sections: &'a [JumpSection<K>],
+    /// What each tab shows: its section's title after the icon, or the icon alone with the title as its name and
+    /// tooltip ([`TabShows::Icon`]), so a narrow strip keeps a tab for every section.
+    #[prop]
+    shows: TabShows,
 }
 
 /// What a jump-tab strip reports.
@@ -88,7 +92,7 @@ struct StripRun<K> {
 impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> JumpTabs<'a, K> {
     /// A strip with a tab for each of `sections`, in order.
     pub fn new(sections: &'a [JumpSection<K>]) -> Self {
-        JumpTabs { common: Common::new(), props: ContainerProps::new().sizing(Sizing::FillWidth), sections }
+        JumpTabs { common: Common::new(), props: ContainerProps::new().sizing(Sizing::FillWidth), sections, shows: TabShows::Title }
     }
 
     /// Shows the strip in the panel's strip (`Panel::strip`), reading the scroll of the panel body from `cx`, the strip
@@ -97,6 +101,7 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> JumpTabs<'a, K> {
     /// does.
     pub fn show(self, ui: &mut Ui, cx: &BodyCx<'_>) -> JumpTabsOutput<K> {
         let sections = self.sections;
+        let shows = self.shows;
         let keys: Vec<K> = sections.iter().map(|section| section.key.clone()).collect();
         let offset = cx.scroll_position();
         let gliding = cx.gliding();
@@ -108,8 +113,9 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> JumpTabs<'a, K> {
                 _ => in_view.clone(),
             };
             let source = keyed(sections, |section: &JumpSection<K>| section.key.clone());
-            // Panel tabs: a section cannot be closed, and the tabs shrink before any leaves the row, so every section
-            // keeps a tab in the narrow room of a panel.
+            // Panel tabs: a section cannot be closed. Titled tabs shrink to their first letters, then leave the row for
+            // the overflow menu, the lit tab keeping its width; icon-only tabs keep a tab for every section in any room
+            // their squares fit.
             let strip = TabStrip::new(body.label()).kind(TabKind::Panel);
             let strip = match lit.clone() {
                 Some(key) => strip.shown(key),
@@ -117,7 +123,7 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> JumpTabs<'a, K> {
             };
             let out = strip.show_items(ui, &source, &mut |key, _| {
                 let section = sections.iter().find(|section| section.key == *key);
-                let tab = Tab::new(section.map_or_else(Label::default, |section| section.title.clone()));
+                let tab = Tab::new(section.map_or_else(Label::default, |section| section.title.clone())).shows(shows);
                 match section {
                     Some(section) => tab.icon(section.icon.clone()),
                     None => tab,

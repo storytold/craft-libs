@@ -7,7 +7,7 @@ mod rules;
 pub(crate) mod tab;
 
 pub use rules::{CloseSide, DocumentTabLook, FitMode, OverflowMenu, OverflowPlace, PanelTabLook, TabCloseLook, TabKind, TextTabLook, close_side};
-pub use tab::{Tab, TabOutput, TabPartEvent, TabRole, TabStyle};
+pub use tab::{Tab, TabOutput, TabPartEvent, TabRole, TabShows, TabStyle};
 pub use words::TabWords;
 
 // The strip and the document tabs.
