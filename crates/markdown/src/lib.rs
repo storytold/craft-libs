@@ -24,6 +24,7 @@ use craft_wordmodel::{Align, Document};
 
 use craft_flow::{self as model, Cell, FBlock, FTable, Fmt, Inline, Kind, ListInfo, Para, make_img};
 
+mod autolink;
 mod blocks;
 mod escaping;
 mod export;

@@ -4,6 +4,53 @@ fn inl(s: &str) -> Vec<Inline> {
     parse_inlines(s, &Fmt::default(), 0, &Refs::new())
 }
 
+/// The links in `md`: (text, target) of each linked run.
+fn linked(md: &str) -> Vec<(String, String)> {
+    inl(md).into_iter().filter_map(|i| if let Inline::Text(t, f) = i { f.link.map(|l| (t, l.to_string())) } else { None }).collect()
+}
+
+fn pair(text: &str, dest: &str) -> Vec<(String, String)> {
+    vec![(text.into(), dest.into())]
+}
+
+/// Extended autolinks: a `www.` or `http(s)://` address and an email address in running text
+/// become links, with the sentence's closing punctuation left outside.
+#[test]
+fn bare_addresses_become_links() {
+    assert_eq!(linked("see www.example.com now"), pair("www.example.com", "http://www.example.com"));
+    assert_eq!(linked("see https://example.com/a?b=1 now"), pair("https://example.com/a?b=1", "https://example.com/a?b=1"));
+    assert_eq!(linked("mail me@example.org now"), pair("me@example.org", "mailto:me@example.org"));
+    assert_eq!(linked("(www.example.com)"), pair("www.example.com", "http://www.example.com"));
+    // Sentence punctuation, an unmatched `)` and a trailing entity stay outside.
+    assert_eq!(linked("Go to www.example.com."), pair("www.example.com", "http://www.example.com"));
+    assert_eq!(linked("www.example.com/x)."), pair("www.example.com/x", "http://www.example.com/x"));
+    assert_eq!(linked("www.example.com/a(b)"), pair("www.example.com/a(b)", "http://www.example.com/a(b)"));
+    assert_eq!(linked("www.example.com/x&amp;"), pair("www.example.com/x", "http://www.example.com/x"));
+    // The text around a link is kept.
+    let t: String = inl("a www.example.com b").iter().map(|i| if let Inline::Text(t, _) = i { t.as_str() } else { "" }).collect();
+    assert_eq!(t, "a www.example.com b");
+}
+
+#[test]
+fn bare_addresses_are_left_alone_where_they_are_not_links() {
+    // Not at a word start, no domain, no period, an underscore in the last two segments.
+    for md in ["awww.example.com", "www.", "http://localhost", "www.exa_mple.com", "foo@bar", "@example.com", "foo@bar.", "foo@.com"] {
+        assert_eq!(linked(md), vec![], "{md}");
+    }
+    // Code, a link's own text and an angle autolink are not linked twice.
+    assert_eq!(linked("`www.example.com`"), vec![]);
+    assert_eq!(linked("[www.example.com](https://other.example)"), pair("www.example.com", "https://other.example"));
+    assert_eq!(linked("<https://example.com>"), pair("https://example.com", "https://example.com"));
+}
+
+#[test]
+fn bare_addresses_survive_hostile_text() {
+    let long = format!("www.{}", "a.".repeat(50_000));
+    let _ = parse(&long);
+    let _ = parse(&"a@".repeat(50_000));
+    let _ = parse(&"(http://a.b".repeat(20_000));
+}
+
 fn spans(s: &str) -> Vec<(String, bool, bool)> {
     inl(s).into_iter().filter_map(|i| if let Inline::Text(t, f) = i { Some((t, f.bold, f.italic)) } else { None }).collect()
 }
