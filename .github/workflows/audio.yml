@@ -103,31 +103,16 @@ jobs:
           path: ${{ runner.temp }}/media-fixtures/opus/vectors
           # The archive's SHA-256 (scripts/fetch-opus-vectors.sh checks it).
           key: opus-testvectors-rfc8251-6b26a22f
-      - name: Build tests while installing ffmpeg and fetching the Opus vectors
+      - name: Install FFmpeg
+        uses: storytold/craft-common-actions/actions/install-apt-packages@be5bc5fc0f00cc0e20023f0d64f077de13e9da32
+        with:
+          packages: ffmpeg
+      - name: Build tests while fetching the Opus vectors
         run: |
-          # The man-db index rebuild after dpkg is slow on hosted runners.
-          sudo rm -f /var/lib/man-db/auto-update
-          # A mirror can stall for most of the job's time limit, and the next try usually gets a good one.
-          install_ffmpeg() {
-            for attempt in 1 2 3; do
-              # timeout runs as root, so a stalled apt-get is killed too and frees the dpkg lock.
-              sudo timeout -k 10 180 sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends ffmpeg' && return 0
-              echo "apt: attempt $attempt failed with exit code $?"
-              sudo timeout -k 10 60 dpkg --configure -a || true
-            done
-            return 1
-          }
-          # The vectors are fetched after ffmpeg, so the two downloads do not slow each other.
-          {
-            install_ffmpeg > "$RUNNER_TEMP/apt.log" 2>&1 || exit 1
-            scripts/fetch-opus-vectors.sh "$RUNNER_TEMP/media-fixtures/opus/vectors" > "$RUNNER_TEMP/vectors.log" 2>&1 || exit 2
-          } &
+          scripts/fetch-opus-vectors.sh "$RUNNER_TEMP/media-fixtures/opus/vectors" > "$RUNNER_TEMP/vectors.log" 2>&1 &
           fetch=$!
           cargo test -p craft-audio --all-features --locked --no-run
-          wait "$fetch" || case $? in
-            1) cat "$RUNNER_TEMP/apt.log"; exit 1 ;;
-            *) cat "$RUNNER_TEMP/vectors.log"; exit 1 ;;
-          esac
+          wait "$fetch" || { cat "$RUNNER_TEMP/vectors.log"; exit 1; }
           ffmpeg -hide_banner -version | sed -n 1p
       - run: cargo test -p craft-audio --all-features --locked
         env:

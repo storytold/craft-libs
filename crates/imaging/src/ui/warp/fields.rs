@@ -22,7 +22,7 @@ craft_ui::words! {
         split_vertically: "warpFields.splitVertically" = "Split Warp Vertically";
         split_horizontally: "warpFields.splitHorizontally" = "Split Warp Horizontally";
         grid: "warpFields.grid" = "Grid";
-        custom: "warpFields.custom" = "Custom";
+        custom: "warpFields.custom" = "Custom…";
         default_grid: "warpFields.defaultGrid" = "Default";
         three: "warpFields.three" = "3 x 3";
         four: "warpFields.four" = "4 x 4";
@@ -56,8 +56,10 @@ pub struct WarpStyleEntry {
     pub label: String,
     /// A preset style: the orientation and Bend, H and V act on it.
     pub preset: bool,
-    /// The style is offered over a type layer (false for Custom and Cylinder).
+    /// The style is offered over a type layer (false for None and Cylinder).
     pub over_type: bool,
+    /// Over a type layer the style is listed greyed: shown, never picked (Custom).
+    pub greyed_over_type: bool,
     /// Split and Grid act on the style (false for Cylinder).
     pub splits: bool,
 }
@@ -65,13 +67,20 @@ pub struct WarpStyleEntry {
 impl WarpStyleEntry {
     /// A style `key` shown as `label`, not a preset, offered over a type layer and enabling Split and Grid.
     pub fn new(key: impl Into<String>, label: impl Into<String>) -> Self {
-        Self { key: key.into(), label: label.into(), preset: false, over_type: true, splits: true }
+        Self { key: key.into(), label: label.into(), preset: false, over_type: true, greyed_over_type: false, splits: true }
     }
 
     /// Whether the style is offered over a type layer.
     #[must_use]
     pub fn over_type(mut self, on: bool) -> Self {
         self.over_type = on;
+        self
+    }
+
+    /// Whether the style is listed greyed over a type layer (when [`over_type`](Self::over_type)).
+    #[must_use]
+    pub fn greyed_over_type(mut self, on: bool) -> Self {
+        self.greyed_over_type = on;
         self
     }
 
@@ -91,11 +100,12 @@ impl WarpStyleEntry {
 }
 
 /// The Grid menu's reading of a mesh (PhotoCraft `warp_grid_id`): Default is one patch, the
-/// numbered entries uniform n × n patches, anything split by hand Custom.
+/// numbered entries uniform n × n patches, anything else — split by hand or a grid with its own
+/// column and row counts — Custom.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum WarpGridChoice {
-    /// A mesh split by hand.
+    /// The menu's Custom… entry, and the reading of a mesh no listed size covers.
     Custom,
     /// One patch.
     #[default]
@@ -176,8 +186,15 @@ impl WarpFieldValues {
 pub enum WarpFieldsEdit {
     /// A Split tool armed or disarmed; `None` disarms. View state, not a warp change.
     Split(Option<WarpSplit>),
-    /// A Grid pick: an even n × n mesh over the box (Custom is never picked, only read).
+    /// A size pick from the Grid menu: an even n × n mesh over the box.
     Grid(usize),
+    /// Custom… picked: the app opens its Custom Grid Size dialog and builds the chosen columns and
+    /// rows; the framework only asks for the dialog, the counts never pass through it. Every pick of
+    /// Custom… asks, also while the Grid already reads Custom, as the Custom… rows of the form
+    /// dialogs ask for the app's picker. A move that only highlights the row — a step over the closed
+    /// field, a key move in the open list — is not a pick: Custom… is [not
+    /// stepped](Entry::stepped), and a key move in the list only proposes.
+    CustomGrid,
     /// A style pick, by [`WarpStyleEntry::key`]. PhotoCraft's rule for the app: Custom keeps the
     /// current surface as a one-patch mesh, None resets to the box, a preset keeps the bend when
     /// coming from a preset and takes 50 otherwise.
@@ -215,12 +232,15 @@ pub struct WarpFieldsOutput {
 /// reads the edits from the output.
 ///
 /// - In order: "Split" and three toggle buttons (Crosswise, Vertically, Horizontally; the armed
-///   one pressed, a press on it disarms), a divider, "Grid" and a select (Custom, Default,
-///   3 x 3, 4 x 4, 5 x 5), a divider, "Warp" and the style select, the orientation toggle
-///   (pressed when vertical), and Bend, H, V number fields (−100 to 100 %).
-/// - [`on_type`](Self::on_type): Split and Grid draw disabled and the styles with no
-///   [`over_type`](WarpStyleEntry::over_type) are not offered (PhotoCraft #3004). Split and Grid are also
-///   disabled while the current style has no [`splits`](WarpStyleEntry::splits).
+///   one pressed, a press on it disarms), a divider, "Grid" and a select (Custom…, a separator,
+///   then Default, 3 x 3, 4 x 4, 5 x 5), a divider, "Warp" and the style select, the orientation
+///   toggle (pressed when vertical), and Bend, H, V number fields (−100 to 100 %). Picking
+///   Custom… reports [`CustomGrid`](WarpFieldsEdit::CustomGrid) so the app opens its Custom Grid
+///   Size dialog.
+/// - [`on_type`](Self::on_type): Split is not drawn, Grid draws disabled, the styles with no
+///   [`over_type`](WarpStyleEntry::over_type) are not offered (PhotoCraft #3004) and the ones
+///   [`greyed_over_type`](WarpStyleEntry::greyed_over_type) are listed disabled (PhotoCraft #12499). Split and
+///   Grid are also disabled while the current style has no [`splits`](WarpStyleEntry::splits).
 /// - The orientation and the three fields are always there and enabled only on a preset style.
 /// - The group reports and never changes the warp.
 #[must_use = "show the group with `show`"]
@@ -231,7 +251,7 @@ pub struct WarpFields<'a> {
     /// The armed Split tool, shown pressed.
     #[prop]
     split: Option<WarpSplit>,
-    /// The warp is on a type layer: Split and Grid disabled, only the styles offered over a type layer.
+    /// The warp is on a type layer: no Split, Grid disabled, only the styles offered over a type layer.
     #[prop(flag)]
     on_type: bool,
 }
@@ -253,26 +273,16 @@ impl<'a> WarpFields<'a> {
         // The groups hold the bar's members, spaced as the bar spaces them.
         Row::new().gap(Gap::Item).show(ui, |ui, _| {
             Row::new().gap(Gap::Item).enabled(splits).show(ui, |ui, _| {
-                Field::new(words.split.clone()).layout(caption).sizing(Sizing::Content).show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
-                        let tools = [
-                            (WarpSplit::Cross, "split_cross", &words.split_crosswise),
-                            (WarpSplit::Vertical, "split_vertical", &words.split_vertically),
-                            (WarpSplit::Horizontal, "split_horizontal", &words.split_horizontally),
-                        ];
-                        for (tool, icon, name) in tools {
-                            let armed = split == Some(tool);
-                            let button = ToggleButton::new(name.clone(), Bind::given(armed)).icon(IconId::new(icon)).icon_only().show(ui);
-                            if button.value().is_some() {
-                                edits.push(WarpFieldsEdit::Split(if armed { None } else { Some(tool) }));
-                            }
-                        }
-                    });
-                });
-                Divider::vertical().show(ui);
+                // Over type the Split tools are not shown at all; Grid stays, greyed.
+                if !on_type {
+                    split_tools(ui, &words, split, &mut edits);
+                    Divider::vertical().show(ui);
+                }
                 Field::new(words.grid.clone()).layout(caption).sizing(Sizing::Content).show(ui, |ui, _| {
                     let entries = [
-                        Entry::new(WarpGridChoice::Custom, words.custom.clone()),
+                        // Custom… is an action, not a size to step onto: it opens the app's dialog.
+                        Entry::new(WarpGridChoice::Custom, words.custom.clone()).stepped(false),
+                        Entry::separator(),
                         Entry::new(WarpGridChoice::Default, words.default_grid.clone()),
                         Entry::new(WarpGridChoice::Three, words.three.clone()),
                         Entry::new(WarpGridChoice::Four, words.four.clone()),
@@ -285,6 +295,13 @@ impl<'a> WarpFields<'a> {
                     {
                         edits.push(WarpFieldsEdit::Grid(size));
                     }
+                    // Every pick of Custom… asks, also while the readout already shows Custom, like the
+                    // Custom… rows of the form dialogs ask for the app's picker. Only a committed pick
+                    // counts: a key move that only highlights the row, or a step over the closed field,
+                    // never commits Custom… — it is [not stepped](Entry::stepped).
+                    if pick.events.committed() == Some(&WarpGridChoice::Custom) {
+                        edits.push(WarpFieldsEdit::CustomGrid);
+                    }
                 });
             });
             Divider::vertical().show(ui);
@@ -292,7 +309,7 @@ impl<'a> WarpFields<'a> {
                 let entries: Vec<Entry<String>> = styles
                     .iter()
                     .filter(|entry| !(on_type && !entry.over_type))
-                    .map(|entry| Entry::new(entry.key.clone(), entry.label.clone()))
+                    .map(|entry| Entry::new(entry.key.clone(), entry.label.clone()).enabled(!(on_type && entry.greyed_over_type)))
                     .collect();
                 let pick = Select::new(words.warp.clone(), Bind::given(values.style.clone()), &entries).sizing(Sizing::Content).show(ui);
                 if let Some(picked) = pick.value()
@@ -337,4 +354,24 @@ impl<'a> WarpFields<'a> {
         });
         WarpFieldsOutput { edits }
     }
+}
+
+/// "Split" and its three toggle buttons: the armed one pressed, a press on it disarms.
+fn split_tools(ui: &mut Ui, words: &WarpFieldsWords, split: Option<WarpSplit>, edits: &mut Vec<WarpFieldsEdit>) {
+    Field::new(words.split.clone()).layout(FieldLayout::Beside).sizing(Sizing::Content).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            let tools = [
+                (WarpSplit::Cross, "split_cross", &words.split_crosswise),
+                (WarpSplit::Vertical, "split_vertical", &words.split_vertically),
+                (WarpSplit::Horizontal, "split_horizontal", &words.split_horizontally),
+            ];
+            for (tool, icon, name) in tools {
+                let armed = split == Some(tool);
+                let button = ToggleButton::new(name.clone(), Bind::given(armed)).icon(IconId::new(icon)).icon_only().show(ui);
+                if button.value().is_some() {
+                    edits.push(WarpFieldsEdit::Split(if armed { None } else { Some(tool) }));
+                }
+            }
+        });
+    });
 }

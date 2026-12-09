@@ -211,12 +211,12 @@ enum Inner<'a> {
 /// and track choice.
 ///
 /// Native formats (WAV, AIFF, `.flac` files, AAC, Opus, AC-3/E-AC-3, MP1/MP2 and PCM in MP4/MOV,
-/// Matroska/WebM and Ogg, and raw ADTS, AC-3 and MPEG audio streams) read their sample data from the
-/// source packet by packet. The container's packet index is held in memory (tens of bytes per
-/// packet), and opening an Ogg, Matroska or FLAC file or a raw
+/// Matroska/WebM and Ogg, Vorbis in Ogg, and raw ADTS, AC-3 and MPEG audio streams) read their
+/// sample data from the source packet by packet. The container's packet index is held in memory
+/// (tens of bytes per packet), and opening an Ogg, Matroska or FLAC file or a raw
 /// stream reads through the whole file to build it; WAV and AIFF need no index. Formats symphonia
-/// decodes (FLAC in other containers, Vorbis, CAF, ADPCM, A-law, µ-law) read the whole source into
-/// memory first; their decoded audio still streams.
+/// decodes (FLAC in other containers, Vorbis in Matroska, CAF, ADPCM, A-law, µ-law) read the whole
+/// source into memory first; their decoded audio still streams.
 ///
 /// ```no_run
 /// # fn demo() -> craft_audio::Result<()> {
