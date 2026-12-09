@@ -359,6 +359,8 @@ pub(crate) struct Entries {
     /// The bodies whose records a kept transcript gave in this pass, with that transcript.
     served: IdMap<Arc<Transcript>>,
     measuring: Vec<Open>,
+    /// How many runs open now measure afresh (`measuring_afresh`): a record this pass left serves none of them.
+    afresh: usize,
     scopes: Vec<Scope>,
     /// What the real runs of each body's content read in a frame (`note_measured_read`, `note_sensed` outside a
     /// measuring run), by body, with the frame: a later pass of that frame checks it as well as the transcript's.
@@ -1652,7 +1654,22 @@ pub(crate) fn shrink(ctx: &Context, id: Id) -> Option<(Measured, ShrinkGiven)> {
 pub(crate) fn run_found(ctx: &Context, id: Id) -> bool {
     let moment = Moment::of(ctx);
     let pass = ctx.cumulative_pass_nr();
-    with(ctx, &moment, |memory| !memory.probing() && memory.measured.get(&id).is_some_and(|found| found.pass == pass && found.kept.is_none()))
+    with(ctx, &moment, |memory| {
+        !memory.probing() && memory.afresh == 0 && memory.measured.get(&id).is_some_and(|found| found.pass == pass && found.kept.is_none())
+    })
+}
+
+/// Runs `f`, a measuring run whose bodies measure their content again: no record a run of this pass left and no kept
+/// transcript serves a body inside it (`run_found`, `kept_serves`), while what it records stands for the runs after it.
+/// A row sweeps its units this way at the widths it gave them when a content-sized column in one of them ran in no
+/// room in its counting sweep: the unit's record from that sweep kept the column's held children at the widths they
+/// measured at (`layout::run_column`).
+pub(crate) fn measuring_afresh<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
+    let moment = Moment::of(ctx);
+    with(ctx, &moment, |memory| memory.afresh += 1);
+    let out = f();
+    with(ctx, &moment, |memory| memory.afresh = memory.afresh.saturating_sub(1));
+    out
 }
 
 /// Whether the transcript kept for `id` was measured under a key of type `K` that `matches` accepts.
@@ -1870,7 +1887,7 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
         return false;
     }
     crate::runtime::replay::note_layout_keep(ctx, body);
-    if with(ctx, &moment, |memory| memory.probing()) {
+    if with(ctx, &moment, |memory| memory.probing() || memory.afresh > 0) {
         return false;
     }
     let pass = ctx.cumulative_pass_nr();
@@ -2216,6 +2233,7 @@ pub(crate) mod guard {
             "layout::body::LineBreaks",
             "lines broken at the line length: frames the column's first sweep opens and closes; reports go through contribute",
         ),
+        ("layout::body::CountedRows", "columns in no room: frames the row's counting sweep opens and closes; reports go through contribute"),
         (
             "layout::body::RowsExtents",
             "the rows' label extent: opened by the column's own first sweep, reported by its own body's label group, closed before its second",

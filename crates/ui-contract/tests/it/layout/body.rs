@@ -410,6 +410,34 @@ fn a_picture_offered_less_room_than_its_least_stays_inside_it() {
     }
 }
 
+// A `Stack` unit of a row given its width holds a square picture above a wider block: the picture shows across the
+// unit, as tall as wide, and what follows the row lies below the shown picture.
+#[trial]
+fn a_square_picture_in_a_stack_unit_of_a_row_pushes_what_follows_below_it() {
+    let (seen, under) = (Rc::new(RefCell::new(Seen::default())), Rc::new(RefCell::new(Seen::default())));
+    let (shown_picture, shown_under) = (Rc::clone(&seen), Rc::clone(&under));
+    let measures = Rc::new(Measures::default());
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new().sizing(Sizing::FillWidth).id_salt("outer").show(ui, |ui, _| {
+            Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+                Block::new(Vec2::new(80.0, LINE)).show(ui);
+                Panel::new().id_salt("unit").show(ui, |ui, _| {
+                    let picture = Picture { common: Common::new(), least: 60.0, square: true, seen: &shown_picture, measures: &measures };
+                    picture.id_salt("picture").show(ui);
+                    Block::new(Vec2::new(300.0, LINE)).show(ui);
+                });
+            });
+            Probe::new(&shown_under).size(Vec2::new(40.0, LINE)).id_salt("under").show(ui);
+        });
+    });
+    fixture.room(Vec2::new(600.0, 800.0)).settle();
+    let (picture, under) = (seen.borrow().rect, under.borrow().rect);
+    let dump = format!("picture {picture:?}, under {under:?}");
+    assert!(picture.width() > 60.0 + 2.0 * PICTURE_PAD + SLACK, "the picture shows wider than its least, across the unit: {dump}");
+    assert!((picture.width() - 2.0 * PICTURE_PAD - picture.height()).abs() < SLACK, "a square picture's content is as tall as it shows wide: {dump}");
+    assert!(under.top() >= picture.bottom() - SLACK, "what follows the row lies below the shown picture: {dump}");
+}
+
 #[trial]
 fn a_space_between_child_leaves_room_for_the_siblings_after_it() {
     let (first, last) = (Rc::new(RefCell::new(Seen::default())), Rc::new(RefCell::new(Seen::default())));
