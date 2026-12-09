@@ -1388,7 +1388,8 @@ impl Param {
         self
     }
 
-    /// The `Number` row ignores a typed ".", "," or the Arabic decimal separator (`NumberField::refuse_typed_decimal`).
+    /// A number row (and a range row with a popup slider) ignores a typed ".", "," or the Arabic decimal separator
+    /// (`NumberField::refuse_typed_decimal`).
     /// A pasted fraction keeps its separator, so with [`Param::whole_only`] it still rounds on commit with the range
     /// alert. Not implied by `whole_only`: a whole-only row without this takes the typed separator and rounds it. It
     /// applies to a plain number row, one shown in a shared unit ([`Param::number_in_units`]), a row with a unit

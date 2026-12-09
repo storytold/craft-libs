@@ -699,7 +699,8 @@ fn a_field_that_refuses_a_typed_decimal_ignores_it() {
     }
 }
 
-/// Whole-only alone does not refuse the typed separator: "5.5" typed reaches the commit, rounds to 6 and is reported.
+/// Whole-only alone does not refuse the typed separator: "5.5" typed reaches the commit, rounds to 6 and is reported,
+/// and a pasted "12,5" rounds to 13 with the alert too.
 #[trial]
 fn a_plain_whole_only_field_still_takes_a_typed_decimal() {
     let (value, alert) = whole_entered(Some(region_host("en")), "5.5", false, true, false);
