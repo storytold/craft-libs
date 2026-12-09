@@ -911,7 +911,7 @@ impl<'a, S> AppShell<'a, S> {
         let tokens = env.tokens.clone();
         let floating_options = floating_options.map(|[wide, strip, high]| {
             let unit = tokens.size.bar.options / f32::from(high);
-            let rtl = env.direction() == craft_i18n::Direction::Rtl;
+            let rtl = env.view().direction().is_rtl();
             FloatingOptionsBar { width: f32::from(wide) * unit, strip_width: f32::from(strip) * unit, rtl }
         });
         let body_label = body_label.unwrap_or_else(|| words.document.clone());
