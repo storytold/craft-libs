@@ -3003,9 +3003,12 @@ dependencies = [
 name = "craft-gpu-wgpu"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "craft-gpu",
  "craft-gpu-device",
  "craft-gpu-providers",
+ "craft-texture",
+ "egui-wgpu",
  "pollster 0.4.0",
  "wgpu",
 ]
@@ -4217,8 +4220,11 @@ dependencies = [
  "base64 0.23.1",
  "craft-mime",
  "craft-xml",
+ "craft-zip",
  "flate2",
+ "quick-xml 0.41.0",
  "roxmltree 0.21.2",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
 ]
 

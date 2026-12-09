@@ -27,6 +27,9 @@
 
 use craft_gpu::{DeviceCaps, GpuContext, GpuFault, HandleId, ReadOutcome, ReadRequest, WorkerKind};
 
+#[cfg(all(feature = "gray-filters", not(target_arch = "wasm32")))]
+pub mod filters;
+
 #[cfg(test)]
 mod tests;
 
