@@ -273,6 +273,18 @@ impl SweepApply {
     }
 }
 
+/// Placement used for the last painted native-file hover marker.
+#[derive(Clone, Copy)]
+struct FileHover {
+    session: u64,
+    point: Pos2,
+    rect: Rect,
+    rtl: bool,
+    rows: usize,
+    offset: ScrollPos,
+    scrolled_y: f64,
+}
+
 /// What a collection keeps of the drags it runs, in session memory.
 #[derive(Clone)]
 pub(super) struct Drags<K> {
@@ -283,6 +295,7 @@ pub(super) struct Drags<K> {
     pub(super) names: Vec<(K, Rect, Option<crate::runtime::egui::areas::LayerMap>)>,
     sweep: Option<Sweep<K>>,
     moving: Option<GestureId>,
+    file_hover: Option<FileHover>,
     /// The drop a release would make this pass.
     pub(super) pending: Option<PendingDrop<K>>,
     /// The selected row a plain press landed on: a click on it narrows the selection to it, a drag keeps it.
@@ -346,6 +359,7 @@ impl<K> Default for Drags<K> {
             names: Vec::new(),
             sweep: None,
             moving: None,
+            file_hover: None,
             pending: None,
             collapse: None,
             pick: None,
@@ -775,21 +789,39 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let (rect, _, rtl) = place;
         let spot_side = cx.core.env.shared_tokens().size.handle.sm;
         let drops = comp.drops();
+        let native = if own { None } else { drag::os_drop_phase(&cx.core.ctx) };
+        let previous = self.drags.file_hover.take();
+        let rows = self.source.len();
         for kind in drops {
             if own && !matches!(kind.place(), DropPlace::Onto) {
                 continue;
             }
             let Some((payload, at)) = cx.core.dragging_of(kind.payload()) else { continue };
             let point = xf.map_or(at, |map| map.to_layer(at));
+            let placement = match (native, previous) {
+                (Some((session, true)), Some(shown))
+                    if shown.session == session
+                        && shown.point == point
+                        && shown.rect == rect
+                        && shown.rtl == rtl
+                        && shown.rows == rows
+                        && shown.offset.x == place.1.x
+                        && shown.scrolled_y == place.1.y =>
+                {
+                    (rect, shown.offset, rtl)
+                }
+                _ => place,
+            };
             let onto_too = || drops.iter().any(|other| matches!(other.place(), DropPlace::Onto) && other.payload() == kind.payload());
-            if matches!(kind.place(), DropPlace::Between) && onto_too() && self.over_middle(layout, place, (at, point)) {
+            if matches!(kind.place(), DropPlace::Between) && onto_too() && self.over_middle(layout, placement, (at, point)) {
                 continue;
             }
-            let Some((at, mark)) = self.kind_spot(layout, place, kind.place(), (at, point), spot_side).filter(|(at, _)| kind.accepts(&*payload, at))
+            let Some((at, mark)) =
+                self.kind_spot(layout, placement, kind.place(), (at, point), spot_side).filter(|(at, _)| kind.accepts(&*payload, at))
             else {
                 continue;
             };
-            if !own {
+            if !own && !native.is_some_and(|(_, dropped)| dropped) {
                 self.edge_scroll(cx, layout, rect.height(), Self::logical(layout, rect, rtl, point).y);
             }
             let ordinal = drag::next_ordinal(&cx.core.ctx, cx.core.id);
@@ -797,6 +829,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 self.events.push(CollectionEvent::Dropped { at, op, payload: DropPayload::new(payload) });
             } else if drag::winning(&cx.core.ctx, cx.core.id, ordinal) {
                 self.drags.pending = Some(PendingDrop::Drop(at));
+                if let Some((session, dropped)) = native {
+                    self.drags.file_hover = if dropped {
+                        previous
+                    } else {
+                        Some(FileHover { session, point, rect, rtl, rows, offset: place.1, scrolled_y: self.offset })
+                    };
+                }
             }
             return;
         }
