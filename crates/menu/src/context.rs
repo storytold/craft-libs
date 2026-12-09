@@ -7,7 +7,7 @@
 
 use craft_behavior::IconId;
 use craft_keymap::{CommandRef, Platform, mnemonic};
-use craft_ui::contract::{Props as _, Show as _};
+use craft_ui::contract::{Props as _, Show as _, TooltipSpec};
 use craft_ui::display::Divider;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::commands;
@@ -263,7 +263,7 @@ impl<'a> Rows<'a> {
 
 /// A local row for a built-in command: the bar runs it itself.
 fn local<'a>(item: &Item, label: Shown, shortcut: Option<String>) -> MenuItem<'a> {
-    let mut row = MenuItem::new(label.label).enabled(item.enabled);
+    let mut row = tooltip(MenuItem::new(label.label).enabled(item.enabled), item, || item.enabled);
     if let Some(key) = &item.key {
         row = row.automation_key(key.as_str());
     }
@@ -277,6 +277,19 @@ fn local<'a>(item: &Item, label: Shown, shortcut: Option<String>) -> MenuItem<'a
         row = row.shortcut(shortcut);
     }
     row
+}
+
+/// `row` with `item`'s tooltip. While the row is disabled (`enabled` is false) and the item says why, the reason is the
+/// tooltip's disabled text and the row's accessible description, as a popup row's is, and keeps the row a keyboard stop.
+fn tooltip<'a>(row: MenuItem<'a>, item: &Item, enabled: impl FnOnce() -> bool) -> MenuItem<'a> {
+    match (item.disabled_reason.as_ref().filter(|_| !enabled()), &item.tooltip) {
+        (Some(reason), tooltip) => {
+            let spec = TooltipSpec::new(tooltip.clone().unwrap_or_else(|| reason.clone())).disabled_text(reason.clone());
+            row.description(reason.clone()).tooltip(spec)
+        }
+        (None, Some(tooltip)) => row.tooltip(tooltip.clone()),
+        (None, None) => row,
+    }
 }
 
 /// The command row of `item`: the label and mnemonic come from the model, the state from the command.
@@ -310,9 +323,7 @@ fn command_row<'a>(ui: &Ui, item: &Item, label: Shown, shortcut: Option<String>)
     if let Some(swatch) = item.swatch {
         row = row.swatch(swatch);
     }
-    if let Some(tooltip) = &item.tooltip {
-        row = row.tooltip(tooltip.clone());
-    }
+    row = tooltip(row, item, || item.enabled && commands::resolve(ui.ctx(), item.command.clone()).enabled);
     if let Some((aspect, face)) = &item.sample {
         row = row.sample(*aspect, face.clone());
     }

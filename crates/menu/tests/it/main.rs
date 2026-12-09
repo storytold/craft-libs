@@ -4,6 +4,7 @@
 mod appkit;
 pub(crate) mod backstage;
 pub(crate) mod bar;
+mod disabled_reason;
 mod driver;
 pub(crate) mod from_items;
 pub(crate) mod heading;
