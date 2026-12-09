@@ -1128,7 +1128,14 @@ fn paint_scroll_bar(ui: &Ui, env: &Env, core: &mut CxCore<'_>, frame: &RowsFrame
     // The rows blend into the surface they sit on.
     let background = surface_style(&env.tokens, SurfaceKind::under(frame.surface, env.surface)).fill;
     let hidden = HiddenContent::new(Vec2::new(content.x, extent as f32), rect.size(), Vec2::new(offset.x as f32, (offset.y - least) as f32), rtl);
-    ui.painter().extend(ScrollBar::fades(rect, hidden, background));
+    let marks = match env.get::<crate::style::ScrollFades>() {
+        crate::style::ScrollFades::Slight => {
+            let line = StyleCx::of_env(ui.ctx(), env).color(env.tokens.color.line.divider).egui();
+            ScrollBar::slight_edges(rect, hidden, background, (env.tokens.stroke.thin, line))
+        }
+        _ => ScrollBar::fades(rect, hidden, background),
+    };
+    ui.painter().extend(marks);
     if frame.bar {
         let track = bar_track(rect, look.thickness, rtl);
         let span = ScrollSpan::new(least..least + extent, offset.y..offset.y + f64::from(rect.height()));
