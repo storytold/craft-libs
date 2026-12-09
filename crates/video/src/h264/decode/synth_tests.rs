@@ -4,6 +4,7 @@
 //! lossless, P_Skip copies the selected reference with a zero motion vector, and deblocking cannot
 //! modify samples at these QPs).
 
+use crate::frame::{Samples, VideoFrame};
 use crate::h264::decode::cabac::{Cabac, NEXT_STATE, RANGE_TAB_LPS};
 use crate::h264::decode::{ChromaFormat, DecodedPicture, Decoder, Plane};
 use craft_media::bitstream::{BitWriter, escape_rbsp};
@@ -977,6 +978,13 @@ fn check_wide(fmt: Wide, stream: &[u8], expected: &[Wide3], mb_h: usize, name: O
             );
             assert!(p.y == fmt.plane(&e.0), "{fmt:?} picture {i}: luma differs (threads={threads})");
             assert!(p.u == fmt.plane(&e.1) && p.v == fmt.plane(&e.2), "{fmt:?} picture {i}: chroma differs (threads={threads})");
+            // As a frame, each plane keeps its own bit depth, and the storage is 16-bit for every
+            // plane when either depth is above 8 (8-bit luma next to deeper chroma too).
+            let frame = VideoFrame::try_from(p.clone()).unwrap_or_else(|err| panic!("{fmt:?} picture {i}: {err}"));
+            let depths: Vec<u32> = frame.planes().iter().map(|pl| u32::from(pl.bit_depth())).collect();
+            assert_eq!(depths, [fmt.bits_y, fmt.bits_c, fmt.bits_c], "{fmt:?} picture {i}: bit depths as a frame");
+            let wide = fmt.bits_y > 8 || fmt.bits_c > 8;
+            assert!(frame.planes().iter().all(|pl| matches!(pl.samples(), Samples::U16(_)) == wide), "{fmt:?} picture {i}: storage as a frame");
         }
         // `decode` returns 8-bit 4:2:0 only
         let mut dec = Decoder::with_threads(threads);

@@ -97,12 +97,17 @@ fn decode_refuses_what_only_decode_pictures_returns() {
             continue;
         };
         let data = std::fs::read(&h264).unwrap();
+        // every access unit is refused, so nothing is left for `flush`
         let mut dec = craft_video::h264::decode::Decoder::with_threads(1);
-        match dec.decode(&data, 0) {
-            Err(e @ craft_video::h264::decode::Error::Unsupported(_)) => assert!(e.to_string().contains("decode_pictures"), "{name}: {e}"),
-            other => panic!("{name}: {:?}", other.map(|p| p.len())),
+        for (i, au) in common::split_access_units(&data).into_iter().enumerate() {
+            match dec.decode(au, i as i64) {
+                Err(e @ craft_video::h264::decode::Error::Unsupported(_)) => {
+                    assert!(e.to_string().contains("decode_pictures"), "{name}: access unit {i}: {e}")
+                }
+                other => panic!("{name}: access unit {i}: {:?}", other.map(|p| p.len())),
+            }
         }
-        assert!(dec.flush().is_empty(), "{name}");
+        assert!(dec.flush().is_empty() && dec.take_error().is_none(), "{name}");
         let mut dec = craft_video::h264::decode::Decoder::with_threads(1);
         let n = dec.decode_pictures(&data, 0).unwrap().len() + dec.flush_pictures().len();
         assert_eq!(n, f.frames as usize, "{name}");
@@ -126,7 +131,19 @@ fn decode_pictures_of_8_bit_420_matches_decode() {
         let legacy = common::decode_file_threads(&h264, 3).unwrap_or_else(|(au, e, _)| panic!("{name}: error at {au}: {e}"));
         assert_eq!(legacy.len(), pics.len(), "{name}");
         for (a, b) in legacy.iter().zip(&pics) {
-            assert_eq!((a.pts, a.poc, a.key, a.y_stride, a.uv_stride), (b.pts, b.poc, b.key, b.y_stride, b.uv_stride), "{name}");
+            assert_eq!(
+                (a.width, a.height, a.chroma_width, a.chroma_height, a.y_stride, a.uv_stride),
+                (b.width, b.height, b.chroma_width, b.chroma_height, b.y_stride, b.uv_stride),
+                "{name}: layout of pts {}",
+                a.pts
+            );
+            assert_eq!((a.pts, a.poc, a.key, a.color, a.sar, a.draft), (b.pts, b.poc, b.key, b.color, b.sar, b.draft), "{name}");
+            assert_eq!(
+                (b.chroma, b.bit_depth, b.bit_depth_chroma),
+                (craft_video::h264::decode::ChromaFormat::C420, 8, 8),
+                "{name}: format of pts {}",
+                a.pts
+            );
             assert_eq!(Some(&a.y[..]), b.y.as_u8(), "{name}: luma of pts {}", a.pts);
             assert_eq!(Some(&a.u[..]), b.u.as_u8(), "{name}: cb of pts {}", a.pts);
             assert_eq!(Some(&a.v[..]), b.v.as_u8(), "{name}: cr of pts {}", a.pts);
