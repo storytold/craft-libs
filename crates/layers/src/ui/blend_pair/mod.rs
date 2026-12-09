@@ -186,9 +186,9 @@ impl Component for BlendPair {
         Sense::empty()
     }
 
-    /// Stacked, the select over the field; inline, the field's own width after the select. Either fills the width
-    /// offered. At its least, each control is at its own least: a row with little room keeps the pair narrowed rather
-    /// than dropping it.
+    /// Stacked, the select over the field, filling the width offered; inline, the select's width and the field's own
+    /// width after it, so the name beside it keeps the rest. At its least, each control is at its own least: a row with
+    /// little room keeps the pair narrowed rather than dropping it.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let (blend, opacity, reason) = self.names(&cx.words::<BlendPairWords>(), &cx.words::<BlendRowsWords>());
         let gap = cx.style.gap;
@@ -216,7 +216,12 @@ impl Component for BlendPair {
             BlendArrangement::Stacked => Vec2::new(select.x.max(field.x), select.y + gap + field.y),
             BlendArrangement::Inline => Vec2::new(select.x + gap + field.x, select.y.max(field.y)),
         };
-        Vec2::new(cx.room.filter(|room| room.is_finite()).unwrap_or(natural.x).max(field.x), natural.y)
+        match self.arrangement {
+            BlendArrangement::Stacked => Vec2::new(cx.room.filter(|room| room.is_finite()).unwrap_or(natural.x).max(field.x), natural.y),
+            // A cell beside a row's name asks for its own width: offered the row's room, it would leave the name only
+            // its least.
+            BlendArrangement::Inline => natural,
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

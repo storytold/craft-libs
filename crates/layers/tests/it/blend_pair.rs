@@ -119,16 +119,16 @@ fn an_inline_pair_in_a_drops_first_cell_narrows_before_it_drops() {
     assert!(gone.is_none(), "a panel too narrow for the pair at its least drops it");
 }
 
-/// An effect row no wider than a 294 pt panel keeps its inline pair whole beside its name, as the panel drops the
-/// pair first for the name: the inline field is a plain drag field and the effect row lets its name narrow first.
-#[trial]
-fn an_effect_row_of_a_narrow_panel_keeps_its_inline_pair() {
+/// The name of the effect whose row hosts an inline pair.
+const EFFECT: &str = "Effect A";
+
+/// The inline pair's select and field, the effect row they sit in and the node named after the effect, in a Layers
+/// panel `panel` wide whose one layer shows its effect stack with one effect.
+fn effect_row_pair(panel: f32) -> (Option<(Rect, Rect)>, Option<Rect>, Option<Rect>) {
     use craft_layers::ui::mock::sub_row;
     use craft_layers::ui::panel::{LayersPanel, TrailingFit};
     use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerRowKey, SubRow, SubRows};
     use craft_ui::contract::{Role, Tracked};
-    const EFFECT: &str = "Effect A";
-    const PANEL: f32 = 294.0;
 
     let mut tree = FakeLayers::default();
     let mut info = LayerInfo::new(OWNER, LayerKind::Pixel);
@@ -145,24 +145,48 @@ fn an_effect_row_of_a_narrow_panel_keeps_its_inline_pair() {
         };
         let _ = LayersPanel::new(&tree).trailing(cell, |_, _| {}).trailing_fit(TrailingFit::DropsFirst).show(ui);
     });
-    fixture.room(egui::vec2(PANEL, 300.0)).settle();
+    fixture.room(egui::vec2(panel, 300.0)).settle();
     let words = BlendPairWords::default();
     let mode = fixture.by_label(&words.blend_mode_of.fill(&[("owner", EFFECT)]).to_string()).map(|mode| mode.rect);
     let field = fixture.by_label(&words.opacity_of.fill(&[("owner", EFFECT)]).to_string()).map(|field| field.rect);
-    let (Some(mode), Some(field)) = (mode, field) else {
-        panic!("the effect row keeps its blend mode select and its opacity field: {mode:?}, {field:?}");
+    let pair = mode.zip(field);
+    let row = pair.and_then(|(mode, _)| fixture.by_role(Role::TREE_ITEM).into_iter().map(|row| row.rect).find(|row| row.contains(mode.center())));
+    let name = fixture.by_label(EFFECT).map(|name| name.rect);
+    (pair, row, name)
+}
+
+/// An effect row no wider than a 294 pt panel keeps its inline pair whole beside its name, as the panel drops the
+/// pair first for the name: the inline field is a plain drag field and the effect row lets its name narrow first.
+#[trial]
+fn an_effect_row_of_a_narrow_panel_keeps_its_inline_pair() {
+    const PANEL: f32 = 294.0;
+
+    let (pair, row, name) = effect_row_pair(PANEL);
+    let Some((mode, field)) = pair else {
+        panic!("the effect row keeps its blend mode select and its opacity field: {pair:?}");
     };
-    let row = fixture
-        .by_role(Role::TREE_ITEM)
-        .into_iter()
-        .map(|row| row.rect)
-        .find(|row| row.contains(mode.center()))
-        .expect("the pair sits in the effect's row");
+    let row = row.expect("the pair sits in the effect's row");
     assert!(row.width() <= PANEL + 0.5, "the effect row is no wider than the panel: {row:?}");
     let span = mode.union(field);
     assert!(span.min.x >= row.min.x - 0.5 && span.max.x <= row.max.x + 0.5, "the pair stays in its row: {span:?} in {row:?}");
     assert!(mode.max.x <= field.min.x + 0.5, "the select sits before the field, apart from it: {mode:?}, {field:?}");
     assert!(mode.min.x > row.min.x + 0.5, "the name keeps room before the pair: {mode:?} in {row:?}");
-    let name = fixture.by_label(EFFECT).expect("the effect row is named after the effect").rect;
+    let name = name.expect("the effect row is named after the effect");
     assert!(name.intersects(row), "the effect's name shows in its row: {name:?} in {row:?}");
+}
+
+/// The inline pair asks for its own width, not the row's room: a wider panel gives an effect row's extra width to its
+/// name, and the pair keeps its span.
+#[trial]
+fn a_wider_panel_gives_an_effect_rows_extra_width_to_its_name() {
+    let at = |panel: f32| {
+        let (pair, row, _) = effect_row_pair(panel);
+        let (mode, field) = pair.unwrap_or_else(|| panic!("at {panel}: the effect row shows its pair"));
+        let row = row.unwrap_or_else(|| panic!("at {panel}: the pair sits in the effect's row"));
+        (mode.union(field).width(), mode.min.x - row.min.x)
+    };
+    let (narrow_span, narrow_name) = at(360.0);
+    let (wide_span, wide_name) = at(700.0);
+    assert!(wide_span <= narrow_span + 0.5, "the pair keeps its span in a wider panel: {wide_span} against {narrow_span}");
+    assert!(wide_name > narrow_name + 0.5, "the name's room before the pair grows with the panel: {wide_name} against {narrow_name}");
 }
