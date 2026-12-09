@@ -707,8 +707,9 @@ fn a_page_setup_change_reads_each_master_page_once() {
         r#"<style:page-layout style:name="pm1"><style:page-layout-properties fo:margin-left="1in"/></style:page-layout>"#.into(),
     );
     order.push("sauto:pm1|page-layout".to_string());
-    for i in 0..64 {
-        let next = format!("M{}", (i + 1) % 64);
+    let masters = 64;
+    for i in 0..masters {
+        let next = format!("M{}", (i + 1) % masters);
         let key = format!("master:M{i}");
         defs.insert(
             key.clone(),
@@ -721,9 +722,11 @@ fn a_page_setup_change_reads_each_master_page_once() {
     }
     let layout = r#"<style:page-layout style:name="layout"><style:page-layout-properties fo:margin-left="72pt"/></style:page-layout>"#;
     let changes: Vec<_> = (0..2_000).map(|_| crate::text::kept::PageChange { master: Some("M0"), then: layout, now: layout }).collect();
-    let t = std::time::Instant::now();
+    let counter = &crate::text::kept::MASTERS_READ;
+    counter.with(|n| n.set(0));
     assert!(crate::text::kept::page_layout_patches(&defs, &order, &changes).is_some_and(|p| p.is_empty()));
-    assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+    let read = counter.with(std::cell::Cell::get);
+    assert!(read <= masters, "{read} master page reads for {masters} master pages");
 }
 
 /// A page layout with a header's style but no properties of its own: a margin change gives it

@@ -604,10 +604,19 @@ struct Master {
     footer: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Master pages [`read_master`] read on this thread (tests: a page setup change reads each
+    /// once, however many sections use it).
+    pub(super) static MASTERS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The master page `xml`, `None` when it names no page layout. A header or footer counts as the
 /// reader counts it: a `style:header` or `style:footer` not hidden (its left and first page
 /// variants don't give the pages their band).
 fn read_master(xml: &str) -> Option<Master> {
+    #[cfg(test)]
+    MASTERS_READ.with(|n| n.set(n.get().saturating_add(1)));
     let mut head: Option<super::xml::Attrs> = None;
     let (mut header, mut footer) = (false, false);
     super::xml::events(xml.as_bytes(), |ev| {
