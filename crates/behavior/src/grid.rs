@@ -371,6 +371,25 @@ mod tests {
         assert_eq!(cursor.room(), Vec2::new(200.0, 100.0), "the content cell may take what the fill column holds");
     }
 
+    #[test]
+    fn the_width_probe_uses_ordinary_row_heights_only_for_culling() {
+        let columns = [ColumnWidth::Content; 2];
+        let mut cursor = GridCursor::unbounded(flow(false), &columns, Vec2::new(0.0, 6.0)).with_cull_rows(&[24.0]);
+        cursor.cell(Vec2::new(35.0, 300.0));
+        cursor.cell(Vec2::new(120.0, 20.0));
+        assert_eq!(cursor.next_cull_offset(), 30.0, "the next row remains in view during the width probe");
+
+        cursor.widen(Vec2::new(130.0, 480.0));
+        assert_eq!(cursor.next_cull_offset(), 30.0, "further measuring cannot move it out of view");
+        assert_eq!(cursor.region().top(), 0.0, "the width probe retains its own provisional region");
+        assert_eq!(cursor.measured().rows, [480.0]);
+        assert_eq!(cursor.measured().columns, [35.0, 130.0]);
+
+        cursor.cell(Vec2::new(10.0, 50.0));
+        cursor.cell(Vec2::new(20.0, 40.0));
+        assert_eq!(cursor.next_cull_offset(), 86.0, "new rows use their own measured height");
+    }
+
     /// The widths of one row of `columns` placed by `last`, read from the cells.
     fn row_widths(columns: &[ColumnWidth], last: &GridMeasure) -> Vec<f32> {
         let mut cursor = GridCursor::new(flow(false), columns, Vec2::ZERO, last);
