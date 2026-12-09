@@ -332,6 +332,13 @@ fn touch_channel_contacts_preserve_explicit_origins_and_keep_unknown_contacts_un
     }
 }
 
+std::thread_local! {
+    static MEMO_ORIGINS: RefCell<Vec<Option<PointerKind>>> = const { RefCell::new(Vec::new()) };
+}
+
+#[derive(craft_ui::contract::MemoProps)]
+struct OriginReader;
+
 fn record_memo_origin(_: &mut OriginReader, ui: &mut egui::Ui) {
     use craft_ui::contract::{Props as _, Show as _};
     use craft_ui_test_kit::contract::{Probe, Seen};
@@ -532,5 +539,70 @@ fn mixed_legacy_injected_and_physical_moves_consume_the_delivered_pen_batch() {
             &[(PointerKind::Mouse, None, None)],
             "the following mouse must not reuse the delivered contact (deferred={deferred})"
         );
+    }
+}
+
+#[trial]
+fn a_held_legacy_move_keeps_its_origin_and_tablet_batch_while_resting() {
+    use craft_keymap::Mods;
+    use craft_ui::runtime::windows::WindowHost;
+    for pen_reading in [false, true] {
+        let source = PenSource::default();
+        let mut frames = Frames::uninstalled();
+        craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+        frames.idle(2, |_| {});
+        frames.still_clock();
+        let host = WindowHost::of(&frames.ctx);
+        host.inject_move(ViewportId::ROOT, Pos2::new(20.0, 10.0), Mods::NONE, 1.0);
+        host.inject_move(ViewportId::ROOT, Pos2::new(30.0, 10.0), Mods::NONE, 0.0);
+        let physical = Pos2::new(10.0, 10.0);
+        frames.frame(vec![pointer::press(physical)], |_| {});
+        if pen_reading {
+            source.set(Some(PointerSample::new(0.2)));
+            source.set(Some(PointerSample::new(0.8)));
+        } else {
+            source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+        }
+        let seen = RefCell::new(Vec::new());
+        let record = |ui: &mut egui::Ui| {
+            with_pass_pointer(ui.ctx(), |pass| {
+                let pressures: Vec<_> = pass
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        PointerEvent::Moved { sample, .. } => Some(sample.map(|sample| sample.pressure)),
+                        _ => None,
+                    })
+                    .collect();
+                if !pressures.is_empty() {
+                    seen.borrow_mut().push((WindowHost::of(ui.ctx()).injected_pass(), pass.frame.as_ref().unwrap().verified_kind, pressures));
+                }
+            });
+        };
+        // The held move arrives with time unchanged, strictly before the rest deadline.
+        frames.frame(vec![], record);
+        let delivered = seen.take();
+        assert_eq!(delivered.len(), 1, "the held move actually arrived");
+        assert!(delivered[0].0, "the delivery is still the injected step's pass");
+        assert_eq!(delivered[0].1, None, "legacy injection cannot borrow the physical origin");
+        assert_eq!(delivered[0].2, vec![pen_reading.then_some(0.8)], "legacy numeric pressure remains available");
+        frames.frame(vec![], record);
+        frames.advance(0.25);
+        frames.frame(vec![], record);
+        assert!(seen.take().is_empty(), "rest still holds the next queued step");
+        frames.frame(two_moves(), record);
+        let physical_read = seen.take();
+        assert_eq!(physical_read.len(), 1);
+        assert!(!physical_read[0].0);
+        assert_eq!(physical_read[0].1, Some(if pen_reading { PointerKind::Pen } else { PointerKind::Mouse }));
+        assert_eq!(
+            physical_read[0].2,
+            if pen_reading { vec![Some(0.2), Some(0.8)] } else { vec![None, None] },
+            "the physical pass gets the unconsumed readings"
+        );
+        frames.advance(1.0);
+        frames.frame(vec![pointer::release(physical)], record);
+        frames.idle(3, record);
+        assert!(seen.take().iter().any(|(injected, origin, _)| *injected && origin.is_none()), "the next step runs after the deadline");
     }
 }

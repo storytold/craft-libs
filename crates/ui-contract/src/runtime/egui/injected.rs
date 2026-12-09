@@ -478,17 +478,22 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
         let Some(lane) = injected.lanes.get_mut(&viewport) else { return false };
         if let Some(flight) = &mut lane.flight {
             if flight.pass < pass_nr {
+                // A held step belongs to its delivery pass even while its rest is running.
+                // Record this before the timer can return, so legacy injection neither borrows
+                // a physical origin nor consumes the pending tablet batch on delivery.
+                let arrived = flight.step.events.iter().any(|event| held.contains(event));
+                if arrived {
+                    flight.pass = pass_nr;
+                    flight.raw_in_pass = false;
+                }
                 if let (Some(until), Some(now)) = (flight.until, input.time)
                     && now < until
                 {
                     wake = Some(until - now);
                     return false;
                 }
-                // Events of the step that the frame it entered held back (behind a real press there, H0) arrive in this
-                // pass: the step's pass is this one too, so it acts for the client, and the next step waits for it.
-                if flight.step.events.iter().any(|event| held.contains(event)) {
-                    flight.pass = pass_nr;
-                    flight.raw_in_pass = false;
+                // The next step still waits until the delivered one has had its pass.
+                if arrived {
                     return !lane.queue.is_empty();
                 }
                 lane.flight = None;
