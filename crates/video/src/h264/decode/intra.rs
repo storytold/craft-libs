@@ -201,8 +201,7 @@ pub fn pred8x8<T: Pixel>(plane: &mut [T], stride: usize, x: usize, y: usize, mod
 }
 
 /// Intra_16x16 prediction (8.3.3) for the macroblock at luma (x, y).
-#[allow(clippy::too_many_arguments)]
-pub fn pred16x16<T: Pixel>(plane: &mut [T], stride: usize, x: usize, y: usize, mode: u8, a: Avail, half: i32, max: i32) {
+pub fn pred16x16<T: Pixel>(plane: &mut [T], stride: usize, (x, y): (usize, usize), mode: u8, a: Avail, half: i32, max: i32) {
     let mut top = [0i32; 16];
     let mut left = [0i32; 16];
     if a.top {
@@ -266,8 +265,7 @@ pub fn pred16x16<T: Pixel>(plane: &mut [T], stride: usize, x: usize, y: usize, m
 
 /// Chroma intra prediction for the 8 x `H` chroma block of a macroblock at chroma (x, y), 8.3.4:
 /// `H` = 8 for 4:2:0, 16 for 4:2:2. Modes: 0 DC, 1 horizontal, 2 vertical, 3 plane.
-#[allow(clippy::too_many_arguments)]
-pub fn pred_chroma<T: Pixel, const H: usize>(plane: &mut [T], stride: usize, x: usize, y: usize, mode: u8, a: Avail, half: i32, max: i32) {
+pub fn pred_chroma<T: Pixel, const H: usize>(plane: &mut [T], stride: usize, (x, y): (usize, usize), mode: u8, a: Avail, half: i32, max: i32) {
     const W: usize = 8;
     let mut top = [0i32; W];
     let mut left = [0i32; H];
@@ -653,7 +651,7 @@ mod tests {
     fn i16_plane_flat_is_flat() {
         let s = 32;
         let mut p = vec![77u8; s * 32];
-        pred16x16(&mut p, s, 8, 8, 3, ALL, 128, 255);
+        pred16x16(&mut p, s, (8, 8), 3, ALL, 128, 255);
         assert!(p[8 * s + 8..8 * s + 24].iter().all(|&v| v == 77));
     }
 
@@ -665,7 +663,7 @@ mod tests {
             p[3 * s + 4 + i] = if i < 4 { 40 } else { 80 };
             p[(4 + i) * s + 3] = if i < 4 { 8 } else { 16 };
         }
-        pred_chroma::<u8, 8>(&mut p, s, 4, 4, 0, ALL, 128, 255);
+        pred_chroma::<u8, 8>(&mut p, s, (4, 4), 0, ALL, 128, 255);
         assert_eq!(p[4 * s + 4], (160 + 32 + 4) >> 3); // top-left block: both
         assert_eq!(p[4 * s + 8], 80); // top-right block: top only
         assert_eq!(p[8 * s + 4], 16); // bottom-left: left only

@@ -74,8 +74,10 @@ impl TryFrom<crate::h264::decode::Picture> for VideoFrame {
 impl TryFrom<crate::h264::decode::DecodedPicture> for VideoFrame {
     type Error = FrameError;
 
-    /// A 4:2:0 or 4:2:2 frame, 8-bit storage at bit depth 8 and 16-bit above. The chroma planes
-    /// carry the stream's chroma bit depth, which may differ from the luma depth.
+    /// A 4:2:0 or 4:2:2 frame. The storage follows the planes of the picture: 8-bit when both
+    /// luma and chroma are 8-bit, 16-bit for all planes when either depth is above 8 (so luma of
+    /// bit depth 8 can have 16-bit storage next to deeper chroma). The chroma planes carry the
+    /// stream's chroma bit depth, which may differ from the luma depth.
     fn try_from(p: crate::h264::decode::DecodedPicture) -> Result<Self, FrameError> {
         use crate::h264::decode::{ChromaFormat, Plane as P};
         let bits = depth(p.bit_depth)?;

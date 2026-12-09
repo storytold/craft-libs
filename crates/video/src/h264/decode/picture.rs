@@ -335,6 +335,8 @@ static PLANE_ALLOCATOR: std::sync::OnceLock<fn(usize) -> Vec<u8>> = std::sync::O
 
 /// Where output planes come from: an empty buffer with room for the given number of samples.
 /// The host sets it once to recycle the planes of pictures it is done with; the first call wins.
+/// It serves 8-bit planes ([`Plane::U8`](super::Plane::U8)) only: 16-bit planes
+/// ([`Plane::U16`](super::Plane::U16)) are always freshly allocated.
 pub fn set_plane_allocator(alloc: fn(usize) -> Vec<u8>) {
     let _ = PLANE_ALLOCATOR.set(alloc);
 }

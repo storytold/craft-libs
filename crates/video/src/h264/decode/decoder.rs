@@ -82,8 +82,9 @@ pub struct DecodeStats {
 struct Shared {
     error: Mutex<Option<Error>>,
     stats: Mutex<DecodeStats>,
-    /// Recycled picture buffers (8-bit and wider samples).
+    /// Recycled picture buffers of 8-bit pictures.
     pool: Mutex<Vec<PicState<u8>>>,
+    /// Recycled picture buffers of pictures with samples above 8 bits (`u16`).
     pool_wide: Mutex<Vec<PicState<u16>>>,
     /// Set by [`Decoder::reset`]: jobs still running stop at the next macroblock row.
     cancel: Arc<AtomicBool>,
@@ -291,7 +292,10 @@ impl Decoder {
     /// this access unit through reordering.
     ///
     /// Only 8-bit 4:2:0 streams decode here; others fail as [`Error::Unsupported`]
-    /// ([`Decoder::decode_pictures`] decodes 4:2:2 and higher bit depths too).
+    /// ([`Decoder::decode_pictures`] decodes 4:2:2 and higher bit depths too). Do not mix the two
+    /// entry points on one stream: a picture of another format that an earlier
+    /// `decode_pictures` call left queued (in the reorder buffer or the output queue) is dropped
+    /// here without an error.
     pub fn decode(&mut self, data: &[u8], pts: i64) -> Result<Vec<Picture>> {
         self.any_format = false;
         self.decode_with(data, pts, make_picture)
@@ -345,7 +349,8 @@ impl Decoder {
     }
 
     /// Output all remaining pictures (end of stream). Pictures that are not 8-bit 4:2:0 (decoded
-    /// by [`Decoder::decode_pictures`]) are left out.
+    /// by [`Decoder::decode_pictures`]) are left out without an error; use
+    /// [`Decoder::flush_pictures`] for streams that may hold them.
     pub fn flush(&mut self) -> Vec<Picture> {
         self.flush_with(make_picture)
     }
@@ -697,9 +702,16 @@ fn gap_frame<T: Pixel>(id: u32, last: Option<&FrameRef>, (mb_w, mb_h): (usize, u
 
 /// Decode all slices of one picture and publish its rows.
 fn run_job(frame: FrameRef, slices: Vec<SliceJob>, shared: &Shared, draft: bool) {
+    // Buffers of the other sample type cannot be reused: free them when the stream switches type.
     if frame.fmt.wide() {
+        if let Ok(mut p) = shared.pool.lock() {
+            p.clear();
+        }
         run_job_t::<u16>(frame, slices, shared, draft, &shared.pool_wide);
     } else {
+        if let Ok(mut p) = shared.pool_wide.lock() {
+            p.clear();
+        }
         run_job_t::<u8>(frame, slices, shared, draft, &shared.pool);
     }
 }

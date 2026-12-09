@@ -278,15 +278,13 @@ pub struct SliceDecoder<'a, T> {
 /// and the corresponding chroma blocks into `c` (stride `cs`), 8.4.2.2. `fmt` is the current
 /// picture's layout.
 #[inline]
-#[allow(clippy::too_many_arguments)]
 fn predict_block<T: Pixel>(
     f: &Frame,
     mv: [i16; 2],
     (px, py): (usize, usize),
     (bw, bh): (usize, usize),
     y: (&mut [T], usize),
-    c: [&mut [T]; 2],
-    cs: usize,
+    (c, cs): ([&mut [T]; 2], usize),
     fmt: PicFormat,
 ) {
     const LW: usize = 24;
@@ -865,8 +863,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
                 (px, py),
                 (bw, bh),
                 (&mut planes.y[py * ys + px..], ys),
-                [&mut planes.cb[cy * cs + cx..], &mut planes.cr[cy * cs + cx..]],
-                cs,
+                ([&mut planes.cb[cy * cs + cx..], &mut planes.cr[cy * cs + cx..]], cs),
                 fmt,
             );
             return;
@@ -878,11 +875,10 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
             }
             let Some(rp) = self.refs[l].get(refs[l] as usize) else { continue };
             let [pc0, pc1] = &mut s.pred_c[l];
-            predict_block(&rp.frame, mvs[l], (px, py), (bw, bh), (&mut s.pred[l][..], 16), [&mut pc0[..], &mut pc1[..]], 8, fmt);
+            predict_block(&rp.frame, mvs[l], (px, py), (bw, bh), (&mut s.pred[l][..], 16), ([&mut pc0[..], &mut pc1[..]], 8), fmt);
         }
         T::weighted_store(
-            &mut self.pic.planes.y[py * ys + px..],
-            ys,
+            (&mut self.pic.planes.y[py * ys + px..], ys),
             if use0 { Some(&s.pred[0][..]) } else { None },
             if use1 { Some(&s.pred[1][..]) } else { None },
             16,
@@ -895,7 +891,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
             let a = if use0 { Some(&s.pred_c[0][c][..]) } else { None };
             let b = if use1 { Some(&s.pred_c[1][c][..]) } else { None };
             let plane = if c == 0 { &mut self.pic.planes.cb } else { &mut self.pic.planes.cr };
-            T::weighted_store(&mut plane[cy * cs + cx..], cs, a, b, 8, (bw / 2, cbh), wc, self.max[1]);
+            T::weighted_store((&mut plane[cy * cs + cx..], cs), a, b, 8, (bw / 2, cbh), wc, self.max[1]);
         }
     }
 
@@ -1139,7 +1135,7 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
             MbKind::I16x16 => {
                 let av = Avail { left: self.intra_nb(0), top: self.intra_nb(1), top_left: self.intra_nb(3), top_right: false };
                 let mode = self.cur.info.i16_mode;
-                intra::pred16x16(&mut self.pic.planes.y, stride, x0, y0, mode, av, self.half[0], self.max[0]);
+                intra::pred16x16(&mut self.pic.planes.y, stride, (x0, y0), mode, av, self.half[0], self.max[0]);
                 for r in 0..16 {
                     self.add_luma_block4(r);
                 }
@@ -1153,9 +1149,9 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
         let (half, max) = (self.half[1], self.max[1]);
         for plane in [&mut self.pic.planes.cb, &mut self.pic.planes.cr] {
             if self.fmt.c422 {
-                intra::pred_chroma::<T, 16>(plane, cs, cx, cy, mode, av, half, max);
+                intra::pred_chroma::<T, 16>(plane, cs, (cx, cy), mode, av, half, max);
             } else {
-                intra::pred_chroma::<T, 8>(plane, cs, cx, cy, mode, av, half, max);
+                intra::pred_chroma::<T, 8>(plane, cs, (cx, cy), mode, av, half, max);
             }
         }
         self.add_chroma();

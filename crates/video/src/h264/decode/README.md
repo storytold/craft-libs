@@ -279,12 +279,14 @@ file (any supported format, samples above 8 bits as 16-bit little-endian); `H264
 
 The picture state is generic over the sample type (`pixel::Pixel`: `u8` keeps the 8-bit kernels,
 `u16` has its own inter-prediction and deblocking kernels with the bit depth's Clip1 bound), and a
-`pixel::PicFormat` (chroma format, two bit depths) travels with each picture, so the DPB, the
-reference windows and the output copy are not generic. `MbHeightC` (8 or 16) comes from the format;
+`pixel::PicFormat` (chroma format, two bit depths) travels with each picture, so the DPB and the
+frame storage (`RowBuf`) are not generic; the reference windows and the output copy are generic
+over the sample type and read the stored rows of either type. `MbHeightC` (8 or 16) comes from the format;
 `MbWidthC` is 8 throughout.
 
 4:4:4 would reuse the sample types, the bit-depth handling (QpBdOffset, Clip1, the 16-bit
-kernels, which are bounded for up to 14 bits) and the output path. It also needs `MbWidthC` 16,
+kernels; the transforms are bounded for up to 14 bits, but the deblocking lanes are `i16` and hold
+samples of up to 12 bits) and the output path. It also needs `MbWidthC` 16,
 and above all Cb and Cr decoded like luma (residual_luma per component with the CABAC block
 categories 6 to 13 and CAVLC nC from each component's own blocks, luma intra prediction and
 transforms per component, the luma deblocking filter on chroma edges),

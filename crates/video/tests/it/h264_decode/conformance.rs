@@ -127,6 +127,9 @@ fn decode_pictures_of_8_bit_420_matches_decode() {
         assert_eq!(legacy.len(), pics.len(), "{name}");
         for (a, b) in legacy.iter().zip(&pics) {
             assert_eq!((a.pts, a.poc, a.key, a.y_stride, a.uv_stride), (b.pts, b.poc, b.key, b.y_stride, b.uv_stride), "{name}");
+            assert_eq!(Some(&a.y[..]), b.y.as_u8(), "{name}: luma of pts {}", a.pts);
+            assert_eq!(Some(&a.u[..]), b.u.as_u8(), "{name}: cb of pts {}", a.pts);
+            assert_eq!(Some(&a.v[..]), b.v.as_u8(), "{name}: cr of pts {}", a.pts);
         }
     }
 }

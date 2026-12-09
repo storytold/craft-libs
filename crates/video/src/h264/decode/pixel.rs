@@ -32,8 +32,7 @@ pub trait Pixel: Copy + Default + PartialEq + Eq + std::fmt::Debug + Send + Sync
     /// Chroma interpolation (8.4.2.2.2), see [`inter::mc_chroma_win`].
     fn mc_chroma_win(src: &[Self], ss: usize, blk: McBlock, out: &mut [Self], os: usize);
     /// Weighted sample prediction (8.4.2.3), see [`inter::weighted_store`].
-    #[allow(clippy::too_many_arguments)]
-    fn weighted_store(dst: &mut [Self], ds: usize, p0: Option<&[Self]>, p1: Option<&[Self]>, ps: usize, size: (usize, usize), w: Weight, max: i32);
+    fn weighted_store(dst: (&mut [Self], usize), p0: Option<&[Self]>, p1: Option<&[Self]>, ps: usize, size: (usize, usize), w: Weight, max: i32);
     /// Filter a vertical edge for `N` lines (8.7.2), see [`deblock`].
     fn filter_vertical<const N: usize>(pix: &mut [Self], stride: usize, x: usize, y: usize, ep: &EdgeParams, chroma: bool, max: i16);
     /// Filter a horizontal edge for `N` columns (8.7.2), see [`deblock`].
@@ -75,7 +74,15 @@ impl Pixel for u8 {
         inter::mc_chroma_win(src, ss, blk, out, os);
     }
     #[inline(always)]
-    fn weighted_store(dst: &mut [Self], ds: usize, p0: Option<&[Self]>, p1: Option<&[Self]>, ps: usize, size: (usize, usize), w: Weight, _max: i32) {
+    fn weighted_store(
+        (dst, ds): (&mut [Self], usize),
+        p0: Option<&[Self]>,
+        p1: Option<&[Self]>,
+        ps: usize,
+        size: (usize, usize),
+        w: Weight,
+        _max: i32,
+    ) {
         inter::weighted_store(dst, ds, p0, p1, ps, size, w);
     }
     #[inline(always)]
@@ -124,8 +131,8 @@ impl Pixel for u16 {
         inter::mc_chroma_win_wide(src, ss, blk, out, os);
     }
     #[inline(always)]
-    fn weighted_store(dst: &mut [Self], ds: usize, p0: Option<&[Self]>, p1: Option<&[Self]>, ps: usize, size: (usize, usize), w: Weight, max: i32) {
-        inter::weighted_store_wide(dst, ds, p0, p1, ps, size, w, max);
+    fn weighted_store(dst: (&mut [Self], usize), p0: Option<&[Self]>, p1: Option<&[Self]>, ps: usize, size: (usize, usize), w: Weight, max: i32) {
+        inter::weighted_store_wide(dst, p0, p1, ps, size, w, max);
     }
     #[inline(always)]
     fn filter_vertical<const N: usize>(pix: &mut [Self], stride: usize, x: usize, y: usize, ep: &EdgeParams, chroma: bool, max: i16) {
