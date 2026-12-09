@@ -718,3 +718,49 @@ fn pending_pointer_flights_survive_discard_reruns_and_pass_end_idle_polls() {
         });
     }
 }
+
+#[trial]
+fn pointer_input_held_when_injection_ends_cannot_take_a_physical_origin() {
+    use craft_keymap::Mods;
+    use craft_ui::runtime::windows::WindowHost;
+    for end_session in [false, true] {
+        for mixed in [false, true] {
+            let source = PenSource::default();
+            let mut frames = Frames::uninstalled();
+            craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+            frames.idle(2, |_| {});
+            let physical = Pos2::new(10.0, 10.0);
+            let injected = Pos2::new(20.0, 10.0);
+            let host = WindowHost::of(&frames.ctx);
+            host.inject_move(ViewportId::ROOT, injected, Mods::NONE, 0.0);
+            // H0 leaves the injected move buffered behind this physical press.
+            frames.frame(vec![pointer::press(physical)], |_| {});
+            if end_session {
+                host.end_injection();
+            } else {
+                assert!(host.cancel_injected(), "the move was still pending");
+            }
+
+            source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+            let events = if mixed { vec![moved(physical)] } else { vec![] };
+            frames.frame(events, |ui| {
+                with_pass_pointer(ui.ctx(), |pass| {
+                    assert!(
+                        pass.events.iter().any(|event| matches!(event, PointerEvent::Moved { at, .. } if *at == injected)),
+                        "the viewport still delivers the buffered move"
+                    );
+                    assert_eq!(pass.frame.as_ref().unwrap().verified_kind, None, "a cancelled flight cannot turn its move into a mouse event");
+                });
+            });
+            frames.frame(vec![moved(Pos2::new(30.0, 10.0)), pointer::release(physical)], |ui| {
+                with_pass_pointer(ui.ctx(), |pass| {
+                    assert_eq!(
+                        pass.frame.as_ref().unwrap().verified_kind,
+                        if mixed { None } else { Some(PointerKind::Mouse) },
+                        "only a pass that delivers physical input consumes the origin"
+                    );
+                });
+            });
+        }
+    }
+}

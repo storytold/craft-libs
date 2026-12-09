@@ -61,10 +61,12 @@ impl Arrived {
 
     /// Makes `events` egui's input events.
     pub(crate) fn into_input(ctx: &Context, events: Vec<Arrived>, input: &mut RawInput) {
+        let injected_pointed = events.iter().any(Arrived::injected_pointer);
         PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
             state.physical_pointed = events.iter().any(|arrived| arrived.physical_pointer);
+            state.injected_pointed = injected_pointed;
         });
-        super::injected::pointer_delivered(ctx, input.viewport_id, events.iter().any(Arrived::injected_pointer));
+        super::injected::pointer_delivered(ctx, input.viewport_id, injected_pointed);
         input.events = events.into_iter().map(|arrived| arrived.event).collect();
     }
 }
@@ -489,16 +491,18 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     let os = crate::runtime::windows::os_of(ctx);
     let synthesized = crate::runtime::windows::synthesized_releases(ctx);
     let injected_pen = super::injected::pen(ctx);
-    let injected_step = super::injected::in_pass(ctx);
     let pen = crate::runtime::pen::source(ctx).filter(|_| injected_pen.is_none());
     let pointed = ctx.input(|input| input.raw.events.iter().any(|event| matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. })));
     let (zoom_modifier, line, zoom_speed) = ctx
         .options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed, options.input_options.scroll_zoom_speed));
     let page = ctx.content_rect().height();
-    let physical_pointed = PerViewport::<RawState>::with(ctx, super::pass::current_viewport(ctx), |state| state.physical_pointed);
+    let viewport = super::pass::current_viewport(ctx);
+    let (physical_pointed, injected_pointed) = PerViewport::<RawState>::with(ctx, viewport, |state| (state.physical_pointed, state.injected_pointed));
+    // Cancellation can remove the flight before H0 delivers its already buffered events.
+    let injected_input = injected_pointed || super::injected::in_pass(ctx);
     let tablet = match injected_pen {
         Some(sample) => Some(PenPass::injected(sample)),
-        None => pen.as_ref().map(|source| match (pointed, injected_step && !physical_pointed) {
+        None => pen.as_ref().map(|source| match (pointed, injected_input && !physical_pointed) {
             (true, false) => PenPass::read(source),
             (true, true) => PenPass::peek(source),
             (false, _) => PenPass::live(source),
@@ -506,7 +510,6 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     };
     let keys_stirred = crate::runtime::keys::stirred(ctx);
     // Taken out for the pass: `ctx.input` holds the context while the events are read.
-    let viewport = super::pass::current_viewport(ctx);
     let mut touch_force = PerViewport::<TouchForce>::with(ctx, viewport, std::mem::take);
     let (read, barrel_press) = ctx.input(|input| {
         let mut events = Vec::new();
@@ -622,7 +625,7 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         };
         // Mouse is the legacy fallback kind, including when a tablet hook is unavailable.
         // Only an explicit platform fact establishes a mouse for device-specific behavior.
-        let verified_kind = verified_pointer_kind(tablet.as_ref(), injected_step, injected_pen);
+        let verified_kind = verified_pointer_kind(tablet.as_ref(), injected_input, injected_pen);
         for (nr, &at) in moves.iter().enumerate() {
             let paired = match &tablet {
                 _ if touched => touch_sample,
@@ -1203,6 +1206,8 @@ pub(crate) struct Folded {
 pub(crate) struct RawState {
     /// Whether the delivered pointer events include physical input, even in an injected pass.
     physical_pointed: bool,
+    /// Whether the delivered pointer events include injected input, even after its flight is cancelled.
+    injected_pointed: bool,
     /// The input time of the last Ctrl+wheel folded into a pinch step.
     last_pinch: Option<f64>,
     /// The wheel events the running pass's hook folded into pinch steps: [`wheel_read`] reports them as wheel turns
