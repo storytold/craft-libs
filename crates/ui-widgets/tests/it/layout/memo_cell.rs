@@ -1289,7 +1289,16 @@ enum CenteringContent {
 
 fn scrolled_gridless_centering(
     frames: &mut Frames,
+    choices: (bool, CenteringContent, bool, f32),
+    events: Vec<egui::Event>,
+) -> (Option<Rect>, Rect, Rect) {
+    scrolled_gridless_centering_clipped(frames, choices, None, events)
+}
+
+fn scrolled_gridless_centering_clipped(
+    frames: &mut Frames,
     (wrap, content, warm, height): (bool, CenteringContent, bool, f32),
+    clip_right: Option<f32>,
     events: Vec<egui::Event>,
 ) -> (Option<Rect>, Rect, Rect) {
     fn contents(content: &mut u32, ui: &mut Ui) -> Rect {
@@ -1312,6 +1321,11 @@ fn scrolled_gridless_centering(
     let mut seen = (None, Rect::NOTHING, Rect::NOTHING);
     frames.frame(events, |ui| {
         in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
+            if let Some(right) = clip_right {
+                let mut clip = ui.clip_rect();
+                clip.max.x = clip.max.x.min(right);
+                ui.set_clip_rect(clip);
+            }
             Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
                 seen.2 = cx.rect;
                 Row::new().wrap(wrap).fill_width().show(ui, |ui, _| {
@@ -1370,6 +1384,29 @@ fn a_mixed_or_nested_memoized_view_shows_its_centered_control() {
         let control = control.expect("the centered control is visible");
         assert!(control.intersects(view) && (control.center().y - row.center().y).abs() <= SLACK, "{control:?} and {row:?}");
     }
+}
+
+#[trial]
+fn a_memoized_view_stays_culled_when_its_centered_control_is_outside_the_horizontal_clip() {
+    let mut frames = Frames::new();
+    let warm = (true, CenteringContent::Mixed, true, 72.0);
+    for _ in 0..4 {
+        scrolled_gridless_centering(&mut frames, warm, vec![]);
+    }
+    let (control, _, view) = scrolled_gridless_centering(&mut frames, warm, vec![]);
+    let control = control.expect("the control is measured before scrolling");
+    let clip_right = 45.0;
+    assert!(control.left() > clip_right, "the horizontal clip excludes the centered control: {control:?}");
+    scrolled_gridless_centering(&mut frames, warm, vec![pointer::moved(view.center())]);
+    let short = (true, CenteringContent::Mixed, false, 72.0);
+    scrolled_gridless_centering(&mut frames, short, vec![pointer::wheel(-200.0)]);
+    for _ in 0..3 {
+        scrolled_gridless_centering(&mut frames, short, vec![]);
+    }
+    let tall = (true, CenteringContent::Mixed, false, 400.0);
+    let (control, row, view) = scrolled_gridless_centering_clipped(&mut frames, tall, Some(clip_right), vec![]);
+    assert!(row.top() + 56.0 < view.top() && view.y_range().contains(row.center().y));
+    assert!(control.is_none(), "the empty space left of the centered control does not wake the memoized view: {control:?}");
 }
 
 #[trial]
