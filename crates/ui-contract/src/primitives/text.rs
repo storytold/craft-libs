@@ -1,18 +1,18 @@
 //! `TextRun`, the one description of UI text for measure, layout and paint, and `TextLayout`, its laid-out form.
 
 use crate::fonts::StackFacts;
-use crate::runtime::egui::memory;
+use crate::runtime::egui::memory::{self, FastMap};
 use crate::runtime::egui::text_layout;
 pub use crate::style::Span;
 use crate::style::text_measure::{paragraph_job, span_format};
 use crate::style::{DataColor, LetterCase, StyleColor, TypeRole, UiTokens};
+use craft_behavior::layout_memory::measure_tolerance;
 use craft_i18n::Direction;
 use craft_theme::variant::Tone;
 use egui::epaint::text::FontCacheRevision;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, Context, Galley};
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
@@ -317,6 +317,8 @@ struct LayoutKey {
 
 /// A lookup borrows the spans; only a new cache entry copies their text.
 struct LayoutQuery<'a> {
+    /// [`LayoutQuery::content_hash`], computed once when the query is built.
+    hash: u64,
     run: &'a TextRun<'a>,
     tokens: u64,
     token_values: &'a UiTokens,
@@ -325,6 +327,9 @@ struct LayoutQuery<'a> {
     fonts: StackFacts,
     width: u32,
     scale: u32,
+    /// How many times [`LayoutQuery::content_hash`] has hashed this query.
+    #[cfg(all(feature = "testing", any(test, feature = "suite")))]
+    hashes: std::cell::Cell<u32>,
 }
 
 struct CachedText {
@@ -349,7 +354,8 @@ const EVICT_TO_BYTES: usize = BUDGET_BYTES / 4 * 3;
 
 #[derive(Default)]
 struct TextMemo {
-    entries: HashMap<u64, Vec<CachedText>>,
+    /// Keyed by [`LayoutQuery::content_hash`], which is a hash already.
+    entries: FastMap<u64, Vec<CachedText>>,
     /// The sum of the entries' `bytes`.
     bytes: usize,
     /// The current pass, as of the last access.
@@ -399,7 +405,9 @@ fn retained_bytes(key: &LayoutKey, layout: Option<&TextLayout>) -> usize {
 
 impl LayoutQuery<'_> {
     // Hash the text and the common discriminators. Equality checks the remaining fields and resolves collisions.
-    fn hash(&self) -> u64 {
+    fn content_hash(&self) -> u64 {
+        #[cfg(all(feature = "testing", any(test, feature = "suite")))]
+        self.hashes.set(self.hashes.get() + 1);
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         for span in &self.run.spans {
             span.text.hash(&mut hash);
@@ -433,6 +441,7 @@ impl LayoutQuery<'_> {
                 italic: span.italic,
                 tabular: span.tabular,
                 mono: span.mono,
+                role_size: span.role_size,
                 muted: span.muted,
                 shortcut: span.shortcut,
                 highlight: span.highlight,
@@ -470,7 +479,7 @@ impl TextMemo {
     /// The entry for `key`, marked as used in this pass.
     fn get(&mut self, key: &LayoutQuery<'_>) -> Option<&CachedText> {
         let pass = self.pass;
-        let entry = self.entries.get_mut(&key.hash())?.iter_mut().find(|entry| key.matches(&entry.key))?;
+        let entry = self.entries.get_mut(&key.hash)?.iter_mut().find(|entry| key.matches(&entry.key))?;
         entry.used = pass;
         Some(entry)
     }
@@ -480,7 +489,7 @@ impl TextMemo {
         if key.run.spans.len() > 1024 || key.run.spans.iter().fold(0usize, |len, span| len.saturating_add(span.text.len())) > 16 * 1024 {
             return;
         }
-        let hash = key.hash();
+        let hash = key.hash;
         let pass = self.pass;
         if let Some(entry) = self.entries.get_mut(&hash).and_then(|bucket| bucket.iter_mut().find(|entry| key.matches(&entry.key))) {
             if layout.is_some() {
@@ -541,7 +550,8 @@ impl TextMemo {
 impl TextRun<'_> {
     /// All inputs read by `job`, the cutting and row-alignment steps.
     fn layout_key<'a>(&'a self, ctx: &Context, env: &'a TextEnv<'_>, max_width: f32) -> LayoutQuery<'a> {
-        LayoutQuery {
+        let mut query = LayoutQuery {
+            hash: 0,
             run: self,
             tokens: env.tokens.key(),
             token_values: env.tokens,
@@ -551,7 +561,11 @@ impl TextRun<'_> {
             // A `Line` run lays out at infinite width whatever the room (`job`), so every room shares one entry.
             width: if self.wrap == Wrap::Line { f32::INFINITY } else { max_width }.to_bits(),
             scale: ctx.pixels_per_point().to_bits(),
-        }
+            #[cfg(all(feature = "testing", any(test, feature = "suite")))]
+            hashes: std::cell::Cell::new(0),
+        };
+        query.hash = query.content_hash();
+        query
     }
 
     /// The one text layout behind `MeasureCx::layout`, `PartsCx::layout`, `TextParts::layout` and `Draw::text`: the
@@ -711,11 +725,13 @@ impl TextRun<'_> {
     }
 
     /// The run on one row, cut where its wrap says (the end for `Elide`) with one ellipsis, keeping the most characters
-    /// that fit `max_width`; whole when it fits.
+    /// that fit `max_width`; whole when it fits. A run wider than `max_width` by no more than the measuring tolerance
+    /// fits: the layout counts such widths as equal, so a room handed on from a kept measure of a text a hair narrower
+    /// (a status message whose count changed from 3 to 8) does not cut it.
     fn layout_cut(&self, ctx: &Context, env: &TextEnv<'_>, full: &str, max_width: f32) -> Cut {
         let (job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), f32::INFINITY);
         let whole = text_layout::layout(ctx, job);
-        if whole.size().x <= max_width {
+        if whole.size().x <= max_width + measure_tolerance(ctx.pixels_per_point()) {
             return (whole, flags);
         }
         // Right-to-left text in a left-to-right paragraph keeps its ellipsis at its own end, the left.
@@ -1058,6 +1074,26 @@ pub(crate) mod memo_tests {
     }
 
     #[trial]
+    fn a_tabular_run_gives_every_digit_the_same_advance() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let ctx = Context::default();
+        ctx.set_fonts(crate::fonts::deflated_default_definitions());
+        pass(&ctx, |ctx| {
+            let width = |text, tabular| {
+                let span = Span::new(text);
+                let span = if tabular { span.tabular() } else { span };
+                TextRun::spans(vec![span]).layout(ctx, &env, f32::INFINITY).size().x
+            };
+            let plain = (width("11:11", false), width("88:08", false));
+            let tabular = (width("11:11", true), width("88:08", true));
+            assert!(plain.0 < plain.1, "the interface face has proportional digits: {plain:?}");
+            let tolerance = f32::EPSILON * tabular.0.max(tabular.1).max(1.0);
+            assert!((tabular.0 - tabular.1).abs() <= tolerance, "tabular digits have equal advances: {tabular:?}");
+        });
+    }
+
+    #[trial]
     fn cached_layout_does_not_call_egui_layout_for_a_sentinel() {
         let tokens = tokens();
         let env = env(&tokens);
@@ -1074,6 +1110,24 @@ pub(crate) mod memo_tests {
             let cached = run.layout(ctx, &env, 100.0);
             assert!(first.as_ref().is_some_and(|first| Arc::ptr_eq(first, &cached.galley)));
             assert_eq!(ctx.fonts(|fonts| fonts.num_galleys_in_cache()), 0, "a memo hit must not call egui layout_job");
+        });
+    }
+
+    #[trial]
+    fn a_query_hashes_its_text_once_for_a_miss_a_store_and_a_hit() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let ctx = Context::default();
+        let run = TextRun::new("a label hashed once per layout");
+        pass(&ctx, |ctx| {
+            let key = run.layout_key(ctx, &env, 100.0);
+            assert_eq!(key.hashes.get(), 1, "building the query hashes its text");
+            with_memo(ctx, |memo| {
+                assert!(memo.get(&key).is_none(), "the memo starts without the run");
+                memo.put(&key, None, Some(1.0));
+                assert!(memo.get(&key).is_some_and(|entry| entry.least.is_some()), "the stored entry is found again");
+            });
+            assert_eq!(key.hashes.get(), 1, "the lookups and the store reuse the query's hash");
         });
     }
 
@@ -1183,6 +1237,7 @@ pub(crate) mod memo_tests {
             let styled = TextEnv { tokens: &changed_tokens, ..env };
             let mut collision = run.layout_key(ctx, &styled, 80.0);
             collision.tokens = tokens.key();
+            collision.hash = collision.content_hash();
             with_memo(ctx, |memo| assert!(memo.get(&collision).is_none(), "a token-hash collision must not reuse a different token set"));
             let before = entries(ctx);
             let _ = run.layout(ctx, &styled, 80.0);

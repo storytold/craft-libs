@@ -39,13 +39,15 @@ mod tool;
 pub use auto_scroll_mark::AutoScrollMark;
 pub use color_ranges::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
 pub use content::{ContentPainterCx, DocRun, DocText, FaceRun};
-pub use draw::{Dashes, DataStrokeWidth, DataWidth, Draw, PaintShape, StrokeColor, StrokePlace, StrokeWidth, WellFill};
+pub use draw::{Dashes, DataStrokeWidth, DataWidth, Draw, MeshShapes, MixedMark, PaintShape, StrokeColor, StrokePlace, StrokeWidth, WellFill};
 pub use face::FacePaint;
 pub use faces::FacesCx;
 pub use flag_mark::{FlagMark, paint_flag_mark, paint_galley_flags};
 pub use focus_ring::{FocusKind, FocusRing};
 pub use handle::{Handle, HandleShape};
 pub use host::HostStyle;
+#[cfg(feature = "suite")]
+pub(crate) use icon::LayerInks;
 pub(crate) use icon::SvgIcon;
 pub use icon::{Glyph, IconMark, IconSet, IconSource, IconSpec, Mirror, has_icon, icon_names, paint_icon};
 pub use ime_surface::ImeSurface;
@@ -71,7 +73,8 @@ pub(crate) use svg_set::Layer;
 pub use svg_set::{AppIcons, register_app_icons};
 pub use text::{ChordText, HAlign, LayoutRun, LeastLayout, ReadingMeasure, Span, TextLayout, TextRun, Wrap};
 pub use text_input::{
-    Completer, Completion, EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp, SubmitKey, TabKey, TextKey, TextOptions,
+    Completer, Completion, EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp, LineBreak, LineBreaks, SubmitKey, TabKey,
+    TextKey, TextOptions,
 };
 pub use textures::TextureCache;
 pub use tool::ToolIcon;
@@ -89,6 +92,9 @@ pub(crate) use draw::DataMode;
 #[doc(hidden)]
 pub use draw::DrawEnv;
 pub(crate) use draw::surface_look_shapes;
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub use draw::take_kept_mesh_builds;
 #[doc(hidden)]
 pub use record::PaintRecord;
 pub(crate) use record::{Adopted, FaceRecord, face_id};
