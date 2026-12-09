@@ -273,7 +273,7 @@ fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, toolti
         }
         out = PercentField {
             alert,
-            id: field.response.id,
+            id: field.edit.response.id,
             left_by_tab: field.edit.left_by_tab.is_some(),
             edits: field.edit.events.map(|typed| typed.unwrap_or(value)),
         };
