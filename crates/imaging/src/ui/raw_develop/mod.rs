@@ -185,6 +185,7 @@ pub enum RawDevelopEvent {
     Show(usize),
     /// An edit of the shown raw, or its undo or redo, changed filmstrip raw `index`, selected beside it: the app keeps
     /// its settings and demosaic for that raw.
+    #[non_exhaustive]
     Item {
         /// The raw's place in the filmstrip.
         index: usize,
@@ -1176,7 +1177,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 None => canvas,
                             };
                             if grid_on {
-                                let out = grid::grid_view(ui, &items, &order, current.get(), &mut browse.borrow_mut());
+                                let out = grid::grid_view(ui, &items, &order, current.get(), &mut selected.borrow_mut(), &mut browse.borrow_mut());
                                 if let Some(index) = out.picked {
                                     current.set(index);
                                 }
@@ -1405,6 +1406,33 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Ok(())
             }
             "view" => self.set_view(&value),
+            "photos" => {
+                // The marks of every photo at once, by place, as `json_fields` reports them: a batch that fails puts
+                // them back through this field.
+                if self.target != RawTarget::OpenRaw {
+                    return Err(FieldRefusal::Inactive.message(field));
+                }
+                let given = value
+                    .as_array()
+                    .filter(|given| given.len() == self.filmstrip.len())
+                    .ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
+                let mut next = self.filmstrip.clone();
+                for (item, photo) in next.iter_mut().zip(given) {
+                    let rating = photo.get("rating").and_then(serde_json::Value::as_u64).filter(|n| *n <= 5);
+                    let label = match photo.get("label") {
+                        None | Some(serde_json::Value::Null) => Some(None),
+                        Some(label) => serde_json::from_value::<RawLabel>(label.clone()).ok().map(Some),
+                    };
+                    let rejected = photo.get("rejected").and_then(serde_json::Value::as_bool);
+                    let delete = photo.get("markedForDeletion").and_then(serde_json::Value::as_bool);
+                    let (Some(rating), Some(label), Some(rejected), Some(delete)) = (rating, label, rejected, delete) else {
+                        return Err(FieldRefusal::Rejects(&value).message(field));
+                    };
+                    (item.rating, item.label, item.rejected, item.delete) = (rating as u8, label, rejected, delete);
+                }
+                self.filmstrip = next;
+                Ok(())
+            }
             "rating" => {
                 let stars = value.as_u64().filter(|n| *n <= 5).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 self.set_marks(field, |item| item.rating = stars as u8)
@@ -1425,6 +1453,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 if self.target != RawTarget::OpenRaw {
                     return Err(FieldRefusal::Inactive.message(field));
                 }
+                // An update before the first pass merges into what was saved, not into the defaults.
+                self.open_browse(ctx);
                 // The fields given replace those of the browse state; the rest stay.
                 let held = self.browse.clone().unwrap_or_default();
                 let mut merged = serde_json::to_value(&held).unwrap_or(serde_json::Value::Null);

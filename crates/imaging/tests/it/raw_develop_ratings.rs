@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_imaging::ui::raw_develop::{RawDevelopWorkspace, RawFilmItem, RawLabel, RawTarget};
+use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopWorkspace, RawFilmItem, RawLabel, RawTarget};
 use craft_ui::dialog::{DialogHost, FullWindowWorkspace as _, HostedWorkspace, StackDialog as _, dialog_id};
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -72,11 +72,34 @@ fn with_several_photos_selected_a_key_marks_each_of_them() {
     focus_canvas(&mut fixture);
     fixture.key(Key::Num5, Modifiers::NONE).idle(2);
     fixture.key(Key::Num7, Modifiers::NONE).idle(2);
-    for photo in photos(&host) {
+    let marked = photos(&host);
+    assert_eq!(marked.len(), 2, "the workspace is still open with both photos");
+    for photo in marked {
         assert_eq!((photo.rating, photo.label), (5, Some(RawLabel::Second)), "{} took the marks", photo.name);
     }
     fixture.key(Key::Num7, Modifiers::NONE).idle(2);
-    assert!(photos(&host).iter().all(|photo| photo.label.is_none()), "the shown photo's label taken off takes it off every selected one");
+    let cleared = photos(&host);
+    assert_eq!(cleared.len(), 2, "the workspace is still open with both photos");
+    assert!(cleared.iter().all(|photo| photo.label.is_none()), "the shown photo's label taken off takes it off every selected one");
+
+    // A right-click on the other selected photo keeps both selected, so the menu's row marks both.
+    let tile = fixture
+        .by_role(Role::LIST_ITEM)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node).is_some_and(|name| name.starts_with("IMG_0002.CR3")))
+        .expect("the second photo's tile");
+    // Near its top start corner, clear of the badge bar's parts, where the test window's narrower measuring passes also
+    // place the strip.
+    let at = tile.rect.left_top() + Vec2::new(16.0, 6.0);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.idle(4);
+    let events = host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events).unwrap_or_default();
+    assert!(!events.iter().any(|event| matches!(event, RawDevelopEvent::Show(_))), "the right-click shows no other photo: {events:?}");
+    let reject = fixture.by_label("Set as Reject").expect("the menu's Set as Reject");
+    fixture.click(&reject).idle(4);
+    let rejected = photos(&host);
+    assert!(rejected.len() == 2 && rejected.iter().all(|photo| photo.rejected), "both selected photos are rejected: {rejected:?}");
 }
 
 #[trial]
@@ -151,6 +174,10 @@ fn the_automation_fields_set_and_read_the_marks_and_a_filter_has_none() {
     assert_eq!((shown["rating"].clone(), shown["label"].clone()), (json!(5), json!("toDo")));
     assert_eq!((shown["rejected"].clone(), shown["markedForDeletion"].clone()), (json!(true), json!(true)));
     assert_eq!(fields["photos"][1]["rating"], json!(0), "the other photo keeps its own");
+    // A batch that fails on a later field leaves the marks as they were.
+    let batch = [("markedForDeletion".to_owned(), json!(false)), ("rating".to_owned(), json!(6))];
+    assert!(host.borrow_mut().set_json_fields(&ctx, id, &batch).is_err(), "six stars are refused");
+    assert!(photos(&host)[0].delete && photos(&host)[0].rating == 5, "the refused batch put the marks back");
     assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "label", json!(null)), Ok(()));
     assert_eq!(photos(&host)[0].label, None, "null takes the label off");
 

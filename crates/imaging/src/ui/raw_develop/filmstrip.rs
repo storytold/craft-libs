@@ -87,11 +87,19 @@ impl RawFilmItem {
 pub(crate) struct Order<'a> {
     items: &'a [RawFilmItem],
     order: &'a [usize],
+    /// Each tile's display position, by its index; `None` for a tile the filter hides.
+    places: Vec<Option<usize>>,
 }
 
 impl<'a> Order<'a> {
     pub(crate) fn new(items: &'a [RawFilmItem], order: &'a [usize]) -> Self {
-        Self { items, order }
+        let mut places = vec![None; items.len()];
+        for (place, &index) in order.iter().enumerate() {
+            if let Some(slot) = places.get_mut(index) {
+                *slot = Some(place);
+            }
+        }
+        Self { items, order, places }
     }
 }
 
@@ -105,7 +113,7 @@ impl DisplayOrder<usize> for Order<'_> {
     }
 
     fn index_of(&self, key: &usize) -> Option<usize> {
-        self.order.iter().position(|held| held == key)
+        self.places.get(*key).copied().flatten()
     }
 
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
@@ -258,8 +266,12 @@ impl<'a> RawFilmstrip<'a> {
             for event in grid.response.events {
                 match event {
                     CollectionEvent::Activate(key) if !modified => picked = Some(key),
+                    // A right-click on a selected photo keeps the selection, so the menu acts on all of them; on another
+                    // photo it shows that one, selected alone.
                     CollectionEvent::ContextMenu(request) => {
-                        picked = Some(request.key);
+                        if !(multi && selection.contains(&request.key)) {
+                            picked = Some(request.key);
+                        }
                         menu = true;
                     }
                     _ => {}

@@ -69,9 +69,19 @@ fn g_turns_the_grid_view_on_in_place_of_the_preview_and_it_stays_on_for_the_next
     fixture.click(&cancel).idle(4);
     assert!(matches!(host.borrow_mut().take::<Hosted>(), Some(DialogResult::Cancel)));
     open_three(&host);
+    // An update before the first pass changes only what it names.
+    let ctx = fixture.ctx().clone();
+    assert_eq!(host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), "browse", json!({"reverse": true})), Ok(()));
     fixture.idle(10);
     assert!(fixture.by_role(Role::CANVAS).is_empty(), "the grid view is kept across openings");
     assert_eq!(fields(&host)["browse"]["gridSize"], json!(2.0), "and so is its size");
+    assert_eq!(fields(&host)["browse"]["reverse"], json!(true));
+
+    // The grid shows the selection the marks act on.
+    set(&host, &mut fixture, "selectAll", json!(true));
+    let tree = fixture.tree();
+    let selected = tree.keys().into_iter().filter(|key| tree.role_of(*key) == Some(Role::LIST_ITEM) && tree.selected_of(*key) == Some(true)).count();
+    assert!(selected >= 3, "every photo shows selected in the grid: {selected}");
 
     fixture.key(Key::G, Modifiers::NONE).idle(4);
     assert!(!fixture.by_role(Role::CANVAS).is_empty(), "G again brings the preview back");

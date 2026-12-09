@@ -17,7 +17,7 @@ use craft_ui::runtime::env::{Env, Label};
 use craft_ui::tile_grid::{GridEvent, GridZoom, ThumbnailSlider, TileGrid, TileZoom};
 use egui::Ui;
 
-use super::filmstrip::{Order, RawFilmItem, tile_of};
+use super::filmstrip::{Order, RawFilmItem, keep_current, tile_of};
 use super::words::RawDevelopWords;
 
 /// A photo's colour label, with the reference application's names and keys (6 to 9, Ctrl+Shift+0).
@@ -552,25 +552,43 @@ pub(crate) struct GridOutput {
 }
 
 /// The grid view: the raws `order` shows as large tiles with their names, stars and edited dot, and the size slider.
-pub(crate) fn grid_view(ui: &mut Ui, items: &[RawFilmItem], order: &[usize], current: usize, browse: &mut RawBrowse) -> GridOutput {
+/// The selection is the filmstrip's: a click shows a raw and selects it alone, Shift-click selects the range from the
+/// shown raw, Cmd/Ctrl-click adds a raw or takes it out, so the grid shows the photos the marks act on.
+pub(crate) fn grid_view(
+    ui: &mut Ui,
+    items: &[RawFilmItem],
+    order: &[usize],
+    current: usize,
+    selection: &mut craft_behavior::Selection<usize>,
+    browse: &mut RawBrowse,
+) -> GridOutput {
     let words = Env::of(ui).words::<RawDevelopWords>();
     let mut out = GridOutput::default();
     let show_marks = browse.show_marks;
     Stack::new().fill().label(words.grid_view.clone()).show(ui, |ui, _| {
         let mut size = browse.grid_size;
         let _ = ThumbnailSlider::new(words.thumbnail_size.clone(), Bind::bound(&mut size), GRID_ZOOM).show(ui);
-        let mut selection = craft_behavior::Selection::single(current);
+        keep_current(selection, current);
         let grid = TileGrid::<usize>::new(words.grid_view.clone())
             .zoom(GridZoom::Bound(Bind::bound(&mut size), GRID_ZOOM))
-            .select(SelectMode::Single)
+            .select(SelectMode::Multi)
+            .picks_beside_current(true)
+            .current(Some(current))
             .activate(craft_ui::contract::ActivateOn::Click)
-            .selection(Bind::bound(&mut selection))
+            .selection(Bind::bound(&mut *selection))
             .show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, show_marks));
+        // A Shift- or Cmd/Ctrl-click changes the selection only: the raw shown stays.
+        let held = craft_ui::runtime::pointer::mods(ui.ctx());
+        let modified = held.shift || held.cmd;
         for event in grid.response.events {
-            if let CollectionEvent::Activate(key) = event {
+            if let CollectionEvent::Activate(key) = event
+                && !modified
+            {
                 out.picked = Some(key);
             }
         }
+        selection.items.retain(|index| *index < items.len());
+        keep_current(selection, current);
         for event in grid.events {
             if let GridEvent::Rate { keys, rating, .. } = event {
                 out.rated = Some((keys, rating));
