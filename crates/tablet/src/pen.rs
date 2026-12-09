@@ -319,7 +319,7 @@ impl State {
 
     /// Whether device `id` is one of Xwayland's (its listed name starts with `xwayland-`).
     pub fn is_xwayland(&self, id: u16) -> bool {
-        self.devices.get(&id).is_some_and(|d| d.name.to_ascii_lowercase().starts_with("xwayland-"))
+        self.devices.get(&id).is_some_and(|d| d.name.get(..9).is_some_and(|p| p.eq_ignore_ascii_case("xwayland-")))
     }
 
     /// The names of the pens listed, by device id, for an app's log.

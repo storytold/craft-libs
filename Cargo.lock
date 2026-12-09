@@ -1076,8 +1076,6 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 [[package]]
 name = "bzip2-rs"
 version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "beeb59e7e4c811ab37cc73680c798c7a5da77fc9989c62b09138e31ee740f735"
 dependencies = [
  "crc32fast",
  "tinyvec",
@@ -1842,6 +1840,7 @@ dependencies = [
  "craft-metafile",
  "craft-midi",
  "craft-mime",
+ "craft-naming",
  "craft-nest",
  "craft-nightly",
  "craft-odf",
@@ -2363,6 +2362,7 @@ dependencies = [
 name = "craft-csv"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "thiserror 2.0.21",
 ]
 
@@ -2892,6 +2892,7 @@ dependencies = [
 name = "craft-fonts-build"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "craft-font-subset",
  "craft-fonts-build-consumer",
 ]
@@ -3159,6 +3160,7 @@ name = "craft-image-codecs"
 version = "0.1.0"
 dependencies = [
  "avif-serialize",
+ "bytemuck",
  "craft-cms",
  "craft-dds",
  "craft-heif",
@@ -3572,6 +3574,13 @@ dependencies = [
  "craft-testkit",
  "encoding_rs",
  "proptest",
+]
+
+[[package]]
+name = "craft-naming"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -4226,9 +4235,12 @@ dependencies = [
 name = "craft-scopes"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "craft-color",
+ "pollster 0.4.0",
  "serde",
  "serde_json",
+ "wgpu",
 ]
 
 [[package]]
@@ -4476,6 +4488,7 @@ dependencies = [
  "craft-appkit",
  "craft-wayland",
  "craft-win32",
+ "egui",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
