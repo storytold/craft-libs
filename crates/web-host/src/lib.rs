@@ -398,6 +398,7 @@ mod tests {
         assert_eq!(SaveKind::from_save_as(false), SaveKind::Save);
     }
 
+    /// Guards the boolean `page_saves` path of [`SaveKind::deliverable`], which the wasm tests do not reach.
     #[test]
     fn a_copy_goes_to_the_page_only_when_the_host_exports() {
         for exports in [false, true] {

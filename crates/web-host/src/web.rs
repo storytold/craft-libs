@@ -235,8 +235,9 @@ struct Inner {
     app: &'static str,
     transport: Transport,
     dirty: Cell<Option<bool>>,
-    /// Whether the host advertised export support. Shared by the connections made to the same host, so it does not
-    /// matter which one listened, and never by another host.
+    /// Whether the host advertised export support. Shared by the connections made to the same host (same app id and
+    /// the same canvas or parent window and origin), so it does not matter which one listened, and never by another
+    /// host or another canvas: only a `host` message on this connection's own target sets it.
     export: Rc<Cell<bool>>,
 }
 
@@ -249,14 +250,15 @@ thread_local! {
     /// ([`crate::files::BrowserFiles`]).
     static CONNECTED: RefCell<Option<Host>> = const { RefCell::new(None) };
     /// The export flag of every host this page connected to, by app id and target, so a reconnect to an earlier host
-    /// finds the flag its messages still update. Bounded by [`MAX_HOSTS`].
+    /// finds the flag its messages still update. Bounded by [`MAX_HOSTS`]. An entry holds its canvas or windows, and
+    /// is dropped by the cap (least recently used first) and by `forget_connection` in the tests.
     static EXPORT_FLAGS: RefCell<Vec<KnownHost>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A host this page connected to: app id, target, and its export flag.
 type KnownHost = (&'static str, Transport, Rc<Cell<bool>>);
 
-/// The most hosts whose export flag is remembered; the oldest is forgotten past it.
+/// The most hosts whose export flag is remembered; the least recently used is forgotten past it.
 const MAX_HOSTS: usize = 16;
 
 /// The export flag for a connection to `app` at `transport`: the one a connection to the same host already has, or a
@@ -264,8 +266,12 @@ const MAX_HOSTS: usize = 16;
 fn export_flag(app: &'static str, transport: &Transport) -> Rc<Cell<bool>> {
     EXPORT_FLAGS.with(|flags| {
         let mut flags = flags.borrow_mut();
-        if let Some((.., flag)) = flags.iter().find(|(known, target, _)| *known == app && target.same_target(transport)) {
-            return flag.clone();
+        if let Some(at) = flags.iter().position(|(known, target, _)| *known == app && target.same_target(transport)) {
+            // Most recently used goes last, so the cap evicts the entry unused the longest.
+            let entry = flags.remove(at);
+            let flag = entry.2.clone();
+            flags.push(entry);
+            return flag;
         }
         if flags.len() >= MAX_HOSTS {
             flags.remove(0);
@@ -282,11 +288,11 @@ pub(crate) fn connected() -> Option<Host> {
 }
 
 impl Transport {
-    /// Whether both reach the same host: any two page transports (the page is the host, and may mount a new canvas
-    /// without sending `host` again), or the same parent window and origin.
+    /// Whether both reach the same host: the same canvas (a canvas mounted later is another host until its own `host`
+    /// message arrives, so it never inherits another's export support), or the same parent window and origin.
     fn same_target(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Page { .. }, Self::Page { .. }) => true,
+            (Self::Page { canvas: a }, Self::Page { canvas: b }) => js_sys::Object::is(a, b),
             (Self::Parent { window: wa, parent: pa, origin: oa }, Self::Parent { window: wb, parent: pb, origin: ob }) => {
                 js_sys::Object::is(wa, wb) && js_sys::Object::is(pa, pb) && oa == ob
             }
@@ -387,8 +393,10 @@ impl Host {
         Some(message)
     }
 
-    /// Whether the hosting page has advertised that it keeps exports separate from the document's file. Connections to the same
-    /// host (same app id and canvas, or parent window) share the answer, so it does not matter which one listened.
+    /// Whether the hosting page has advertised, with a `host` message on this connection's own canvas or parent window,
+    /// that it keeps exports separate from the document's file. Connections to the same host (same app id and canvas,
+    /// or parent window and origin) share the answer, so it does not matter which one listened; a new canvas starts
+    /// without it, and a `host` on another canvas never changes it.
     pub fn supports_export(&self) -> bool {
         self.0.export.get()
     }
@@ -784,14 +792,24 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    fn a_remounted_canvas_keeps_export_support() {
+    fn a_remounted_canvas_gains_export_support_from_its_own_host() {
         forget_connection();
-        let canvas = page_canvas();
-        let first = Host::connect("remount-test", &canvas).unwrap();
+        let old = page_canvas();
+        let first = Host::connect("remount-test", &old).unwrap();
         first.listen(|_| {});
-        announce_export(&canvas, "remount-test", true);
-        let remounted = Host::connect("remount-test", &page_canvas()).unwrap();
-        assert!(remounted.supports_export(), "the page is the same host and does not send `host` again");
+        announce_export(&old, "remount-test", true);
+        let new = page_canvas();
+        let remounted = Host::connect("remount-test", &new).unwrap();
+        remounted.listen(|_| {});
+        assert!(!remounted.supports_export(), "a canvas whose host never advertised export does not export");
+        assert!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy).is_none());
+        // The old canvas's listener is still alive: its `host` must not change the new connection.
+        announce_export(&old, "remount-test", false);
+        announce_export(&old, "remount-test", true);
+        assert!(!remounted.supports_export(), "a `host` on the old canvas is not the new host");
+        announce_export(&new, "remount-test", true);
+        assert!(remounted.supports_export(), "its own host answered with export");
+        assert!(first.supports_export());
         forget_connection();
     }
 
