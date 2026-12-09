@@ -15,7 +15,7 @@ const FADE_STRENGTH: f32 = 0.5;
 const FADE_LENGTH: f32 = 20.0;
 
 /// The opacity at the view's edge, and the length in points, of the fade under a slight edge's line.
-const SLIGHT_FADE: (f32, f32) = (0.3, 8.0);
+const SLIGHT_FADE: (f32, f32) = (0.3, 6.0);
 
 /// How far a scroll view's content runs past each of its edges, in points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -74,13 +74,14 @@ impl ScrollBar {
         Self::fades_of(view, hidden, background, (FADE_STRENGTH, FADE_LENGTH))
     }
 
-    /// [`fades`](Self::fades) as opaque at the edge and as long as `fade`.
+    /// [`fades`](Self::fades) as opaque at the edge and as long as `fade`, at its full opacity once as much is hidden
+    /// as for those: a fainter fade is fainter however little is hidden.
     fn fades_of(view: Rect, hidden: HiddenContent, background: Color32, fade: (f32, f32)) -> Vec<Shape> {
         let (strength, reach) = fade;
         let across = |hidden: f32, extent: f32, edge: fn(Rect, f32) -> Rect, direction: Direction| {
             let length = reach.min(extent);
             (hidden > 0.0 && length > 0.0).then(|| {
-                let at = background.gamma_multiply((hidden / reach).clamp(0.0, 1.0) * strength);
+                let at = background.gamma_multiply((hidden / FADE_LENGTH).clamp(0.0, 1.0) * strength);
                 Shape::gradient_rect(edge(view, length), direction, [at, Color32::TRANSPARENT])
             })
         };
