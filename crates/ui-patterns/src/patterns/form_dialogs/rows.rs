@@ -2247,7 +2247,6 @@ fn random_in(state: &mut u64, lo: i64, hi: i64) -> i64 {
     (i128::from(lo) + (u128::from(z) % span) as i128) as i64
 }
 
-/// A step a whole-only row may keep: a finite whole number of at least one.
 /// A converted step that is whole in the shown unit up to rounding error (25.4 cm is 9.999999999999998 in), rounded to
 /// that whole number; a step that really is a fraction, or is below one, is `None`.
 fn whole_shown_step(step: f64) -> Option<f64> {
@@ -2256,6 +2255,7 @@ fn whole_shown_step(step: f64) -> Option<f64> {
     (near && is_whole_step(rounded)).then_some(rounded)
 }
 
+/// A step a whole-only row may keep: a finite whole number of at least one.
 fn is_whole_step(step: f64) -> bool {
     step.is_finite() && step >= 1.0 && step.fract() == 0.0
 }
