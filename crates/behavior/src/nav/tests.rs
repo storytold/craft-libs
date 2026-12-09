@@ -128,6 +128,8 @@ fn the_bar_wheel_rule_counts_whole_notches_and_reads_alt_and_ctrl_by_the_field_s
     use craft_keymap::Mods;
     let opacity = ValueSteps::new(50.0, 0.0, 100.0, 1.0, 10.0);
     let feather = ValueSteps::new(0.5, 0.0, 1000.0, 0.1, 1.0);
+    // A fractional step above one is still fractional.
+    let spacing = ValueSteps::new(3.0, 0.0, 1000.0, 1.5, 15.0);
     let alt = Mods { alt: true, ..Mods::NONE };
     let cmd = Mods { cmd: true, ..Mods::NONE };
     let ctrl = Mods { ctrl: true, ..Mods::NONE };
@@ -142,6 +144,7 @@ fn the_bar_wheel_rule_counts_whole_notches_and_reads_alt_and_ctrl_by_the_field_s
     for mods in [alt, cmd, ctrl] {
         assert_eq!(set(bar(&opacity, 1.0, mods)), Some(plain), "{mods:?} on a whole-step field steps like a plain notch");
         assert_eq!(set(bar(&feather, 1.0, mods)), None, "{mods:?} on a fractional-step field steps nothing");
+        assert_eq!(set(bar(&spacing, 1.0, mods)), None, "{mods:?} on a step of 1.5 steps nothing");
     }
     let ten = set(bar(&opacity, 1.0, shift)).expect("Shift steps");
     assert!(ten > plain, "Shift steps further than a plain notch");

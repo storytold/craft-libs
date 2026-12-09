@@ -156,7 +156,7 @@ pub fn wheel_step_by(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bo
             let command = wheel.mods.cmd || wheel.mods.ctrl;
             match (wheel.mods.shift, wheel.mods.alt || command) {
                 (true, _) if !wheel.mods.alt && steps.small != 0.0 => steps.large / steps.small,
-                (false, true) if steps.small < 1.0 => return StepResult::Ignored,
+                (false, true) if steps.small.fract() != 0.0 => return StepResult::Ignored,
                 _ => 1.0,
             }
         }
