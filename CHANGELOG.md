@@ -4,6 +4,54 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### API changes from the FilmCraft UI port (storytold/craft-libs#5715)
+
+#5715 changed some public signatures without saying so. Where the old form can stand beside the new one, it is back,
+deprecated; the rest are breaking and listed with their migration. No app other than FilmCraft used any of the broken
+items at the time of writing (checked against the `main` branches of PhotoCraft, VectorCraft, PDFCraft, AniCraft,
+SoundCraft, DeckCraft, LightCraft, EffectCraft, DesignCraft, GridCraft, WordCraft, CADCraft, StencilCraft,
+TextureCraft and MaterialCraft); FilmCraft already uses the new forms.
+
+Back, deprecated beside the new form:
+
+- craft-timeline: `TimeView::zoom_about(factor, anchor, width)` zooms as before, clamped only to `MIN_ZOOM`. The form
+  that also stops zooming out where content ending at `end` fills the view is `TimeView::zoom_about_within(factor,
+  anchor, width, end)`.
+- craft-timeline: `snap_time(targets, t, view, tolerance)` keeps its four arguments and snaps to every target, as
+  before (not deprecated). `snap_time_except(targets, t, view, tolerance, except)` skips the targets the clips in
+  `except` own (`SnapTargets::owned`).
+- craft-automation: `synthetic::At::resolve(map, controls)` resolves as before; a node point (new in #5715) is the
+  error `synthetic::NO_NODES`. `At::resolve_with_nodes(map, controls, nodes)` also places a node point.
+- craft-imaging: the associated `CurveRules::can_delete(points, i)` and `CurveRules::delete(points, i)` keep the tone
+  curve rules. The `&self` methods that follow the rules' `CurveDomain` are `CurveRules::can_delete_point` and
+  `CurveRules::delete_point`.
+
+Breaking (migrate as shown):
+
+- craft-timeline: `SnapTargets::times` returns `impl Iterator<Item = Tick>` instead of `&[Tick]`, since a target can
+  now have an owner. Iterate it (items are `Tick`, not `&Tick`), or `.collect::<Vec<_>>()` for a slice.
+- craft-timeline: the paint closure of `ui::ClipContent::new` takes the clip's `&ClipFace` instead of the body `Rect`:
+  `|cx, body, visible, clip|` becomes `|cx, face, visible, clip|`, drawing the waveform or thumbnails in
+  `face.picture` (the body below the name band on a tall clip, the whole body on a compact one).
+- craft-timeline: `ui::ClipLane` is a `Component`: show it with `.show(ui)` and read its `ClipLaneOutput`. Its public
+  `parts`, `access`, `update` and `paint(lane, axis, look, cx)` are gone; a host that drove a lane inside its own
+  component shows the lane as a child instead. `ClipLane::tool` takes `impl Into<Option<TimelineTool>>`, so
+  `.tool(TimelineTool::Selection)` still compiles; `.tool(None)` shows the clips without editing.
+- craft-behavior: `ScrollSpan::resize_ends` takes the visible lengths an end drag may give
+  (`resize_ends(lengths: RangeInclusive<f64>)`) instead of `on: bool`, and the field is
+  `Option<RangeInclusive<f64>>`. `resize_ends(true)` becomes `resize_ends(min..=max)`; drop `resize_ends(false)`;
+  read the field with `resize_ends.is_some()`. `scroll::resize_end` applies the range.
+- craft-imaging: the histogram paint functions take the plot's direction. `level_x`, `level_at`, `outline`,
+  `tone_mesh`, `rgb_mesh`, `marker_shapes` and `outline_shapes` take a last `HistogramAxis`, and `plot_shapes` and
+  `paint_bins` a last `PlotOrientation`. Pass `HistogramAxis::LevelsAcross` and `PlotOrientation::default()` for the
+  plot as it was.
+- craft-ui-widgets: `text::WordRun::new` binds `Option<WordRange<K>>` instead of `Option<K>`, and
+  `WordRunOutput::edit` carries `Option<WordRange<K>>`: a run selects a range of words. Bind
+  `Some(WordRange::one(key))` for one word and read `range.first()` (or `anchor`/`end`) back.
+- craft-ui-contract: `testing::Fixture::opened` and `testing::Frames::opened` return `&[runtime::open::OpenRequest]`
+  instead of `&[(String, bool)]`, since a frame can also ask to open a file or reveal one. A URL is
+  `OpenRequest::Url { url, new_tab, .. }`.
+
 ### craft-layers
 
 - No Thumbnails: a pixel layer's row shows a brush glyph where its picture was, a video layer's a play mark,
