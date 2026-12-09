@@ -127,10 +127,6 @@ impl Lazy {
             let at = visibility_rect(ui, &env, (id, memo), available);
             let estimate = view.estimate(self.estimate.unwrap_or_else(|| env.tokens.tokens().size.panel_header));
             if self.reveal {
-                eprintln!(
-                    "DIAG a_panels_strip_stays_put_while_its_jump_tab_scrolls_the_body: lazy {id:?} queues a reveal to owner {:?} (real {real})",
-                    view.owner
-                );
                 crate::contract::queue_child_reveal(&ctx, view.owner, id);
             }
             if let Decision::Skip(size) = lazy::decide(&ctx, id, &view, at, sizing, estimate) {
@@ -145,11 +141,6 @@ impl Lazy {
                 count_memo_run(&ctx, name, id, MemoRun::OutOfView, real);
                 return Shown::OutOfView;
             }
-        } else if self.reveal {
-            eprintln!(
-                "DIAG a_panels_strip_stays_put_while_its_jump_tab_scrolls_the_body: lazy {id:?} asks a reveal with no scroll view around it (view {})",
-                view.is_some()
-            );
         }
         let layout = *ui.layout();
         let access = crate::runtime::egui::access::builds_nodes(&ctx);
