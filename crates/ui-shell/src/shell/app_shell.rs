@@ -118,8 +118,8 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     if let Some((rect, strip_width)) = fixed_float {
         let overlay = Overlay::floating().modeless().placed(rect).body_scroll(false);
         let layer = FloatingBar::new(overlay, label, BodyLayout::TopRow).id_salt(("slot", key)).show(ui, |ui, bcx| {
-            let body = Rect::from_min_size(ui.max_rect().min, rect.size());
-            let strip = FloatingBarGrip(Some((body, strip_width)));
+            let body = ui.max_rect();
+            let strip = FloatingBarGrip(Some((body, strip_width * (body.width() / rect.width()))));
             ui.set_clip_rect(ui.clip_rect().intersect(body));
             with_env(
                 ui,
@@ -912,7 +912,13 @@ impl<'a, S> AppShell<'a, S> {
         let floating_options = floating_options.map(|[wide, strip, high]| {
             let unit = tokens.size.bar.options / f32::from(high);
             let rtl = env.view().direction().is_rtl();
-            FloatingOptionsBar { width: f32::from(wide) * unit, strip_width: f32::from(strip) * unit, rtl }
+            let scale = ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(1.0, |transform| transform.scaling);
+            FloatingOptionsBar {
+                width: f32::from(wide) * unit,
+                strip_width: f32::from(strip) * unit,
+                leading_inset: tokens.space.pad.regular / scale,
+                rtl,
+            }
         });
         let body_label = body_label.unwrap_or_else(|| words.document.clone());
         let held = match place.reborrow().get() {

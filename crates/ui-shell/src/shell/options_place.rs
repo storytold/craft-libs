@@ -68,6 +68,8 @@ pub(super) struct Landing {
 pub(super) struct FloatingOptionsBar {
     pub(super) width: f32,
     pub(super) strip_width: f32,
+    /// The regular Options bar can inset the grip from the slot's leading edge.
+    pub(super) leading_inset: f32,
     pub(super) rtl: bool,
 }
 
@@ -77,7 +79,12 @@ impl FloatingOptionsBar {
         let visible_x = (self.strip_width / 2.0).min(window.width());
         let visible_y = (height / 2.0).min(window.height());
         let strip_left = if self.rtl { self.width - self.strip_width } else { 0.0 };
-        let x = corner.x.clamp(window.left() + visible_x - self.strip_width - strip_left, window.right() - visible_x - strip_left);
+        let left = window.left() + visible_x - self.strip_width - strip_left;
+        let right = window.right() - visible_x - strip_left;
+        // Keep room for an inset grip at the far edge while still allowing a bare grip at either edge.
+        let inset = self.leading_inset.min((right - left).max(0.0));
+        let (left, right) = if self.rtl { ((left + inset).min(right), right) } else { (left, (right - inset).max(left)) };
+        let x = corner.x.clamp(left, right);
         let y = corner.y.clamp(window.top() + visible_y - height, window.bottom() - visible_y);
         Rect::from_min_size(pos2(x, y), vec2(self.width, height))
     }

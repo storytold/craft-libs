@@ -2,12 +2,15 @@
 //! the body leave it where it was.
 
 use craft_i18n::Direction;
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::bars::{Bar, BarKind};
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::shell::{AppShell, BarGrip, OptionsBarPlace};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
+use egui::emath::TSTransform;
 use egui::{Event, Key, Modifiers, Pos2, Rect, pos2, vec2};
 
 /// What one frame of the shell showed.
@@ -27,18 +30,31 @@ struct Window {
     bottom_dock: bool,
     fixed_float: bool,
     wide_content: bool,
+    padded_bar: bool,
+    scale: f32,
 }
 
 impl Window {
     fn new() -> Self {
-        Window { frames: Frames::new(), place: OptionsBarPlace::default(), bottom_dock: true, fixed_float: false, wide_content: false }
+        Window {
+            frames: Frames::new(),
+            place: OptionsBarPlace::default(),
+            bottom_dock: true,
+            fixed_float: false,
+            wide_content: false,
+            padded_bar: false,
+            scale: 1.0,
+        }
     }
 
     fn pass(&mut self, events: Vec<Event>) -> Seen {
-        let Window { frames, place, bottom_dock, fixed_float, wide_content } = self;
+        let Window { frames, place, bottom_dock, fixed_float, wide_content, padded_bar, scale } = self;
         let bottom_dock = *bottom_dock;
         let mut seen = Seen { grip: Rect::NOTHING, content: Rect::NOTHING, body: Rect::NOTHING, options: None, clip: Rect::NOTHING };
         frames.frame(events, |ui| {
+            if *scale != 1.0 {
+                ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::from_scaling(*scale));
+            }
             let mut grip = Rect::NOTHING;
             let mut content = Rect::NOTHING;
             let mut clip = Rect::NOTHING;
@@ -51,11 +67,20 @@ impl Window {
                     true,
                     |_| None,
                     |ui, _, _: &mut ()| {
-                        grip = BarGrip::new().show(ui).rect;
                         clip = ui.clip_rect();
-                        let contents =
-                            if *wide_content { "Options with far more than one fixed bar's worth of controls ".repeat(10) } else { "Options".into() };
-                        content = Text::new(contents).show(ui).rect;
+                        let mut show_grip = |ui: &mut egui::Ui| {
+                            grip = BarGrip::new().show(ui).rect;
+                            let contents =
+                                if *wide_content { "Options with far more than one fixed bar's worth of controls ".repeat(10) } else { "Options".into() };
+                            content = Text::new(contents).show(ui).rect;
+                        };
+                        if *padded_bar {
+                            Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+                                Row::new().show(ui, |ui, _| show_grip(ui));
+                            });
+                        } else {
+                            show_grip(ui);
+                        }
                     },
                 )
                 .body(|_, _, _| {})
@@ -243,6 +268,42 @@ fn fixed_float_keeps_its_width_and_reachable_drag_strip() {
     assert!(after_resize.grip.left() < after_resize.body.left(), "the saved bar can extend left of the window");
     assert!(after_resize.grip.intersect(after_resize.clip).width() > 1.0, "the left strip remains reachable after restore");
     assert_eq!(window.place, restored, "view constraints do not rewrite saved coordinates");
+}
+
+#[trial]
+fn fixed_float_keeps_a_padded_grip_reachable_at_both_edges() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut window = Window { fixed_float: true, bottom_dock: false, padded_bar: true, ..Window::new() };
+        window.frames.window(vec2(640.0, 400.0));
+        window.frames.root(RootEnv::default().direction(direction));
+        for x in [-1_000.0, 1_000.0] {
+            let restored = OptionsBarPlace::new(false, true, Some([x, 80.0]));
+            window.place = restored;
+            let shown = window.settle();
+            assert!(shown.grip.intersect(shown.clip).is_positive(), "the padded grip is visible at {direction:?} edge {x}");
+
+            let to = shown.body.center();
+            window.hold(to);
+            window.drop_at(to);
+            assert!(window.place.floating && window.place != restored, "the padded grip can move the bar");
+        }
+    }
+}
+
+#[trial]
+fn fixed_float_uses_the_scaled_mount_for_its_clip_and_grip() {
+    let mut window = Window { fixed_float: true, bottom_dock: false, wide_content: true, ..Window::new() };
+    window.frames.window(vec2(840.0, 500.0));
+    window.place = OptionsBarPlace::new(false, true, Some([80.0, 60.0]));
+    let base = window.settle();
+
+    for scale in [0.75, 1.5] {
+        window.scale = scale;
+        let shown = window.settle();
+        assert!((shown.clip.width() - base.clip.width() * scale).abs() < 1.0, "the clip follows the mounted width at {scale}");
+        assert!((shown.grip.width() - base.grip.width() * scale).abs() < 1.0, "the grip follows the mounted scale at {scale}");
+        assert!(shown.grip.intersect(shown.clip).is_positive(), "the grip is inside the bar's clip at {scale}");
+    }
 }
 
 #[trial]
