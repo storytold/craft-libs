@@ -438,6 +438,14 @@ struct PagedPanels {
 impl DockPanels<usize> for PagedPanels {
     fn strip(&mut self, _: &usize, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         self.jumped = JumpTabs::new(&self.sections).label("Sections").show(ui, cx).jumped;
+        if self.jumped.is_some() {
+            eprintln!(
+                "DIAG a_panels_strip_stays_put_while_its_jump_tab_scrolls_the_body: strip jumped {:?} pass {} measuring {}",
+                self.jumped,
+                ui.ctx().current_pass_index(),
+                ui.is_sizing_pass()
+            );
+        }
     }
 
     fn body(&mut self, _: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
@@ -475,7 +483,17 @@ fn a_panels_strip_stays_put_while_its_jump_tab_scrolls_the_body() {
     assert!(before.is_none_or(|row| row.top() >= room.y), "the third section starts below the group: {before:?}");
 
     let target = fixture.by_label("Third").expect("the third section's tab");
-    fixture.click(&target).settle();
+    // The jump glides the body to the section over many frames, longer than `settle` waits for a view that keeps
+    // repainting, so the trial idles through the glide as the panel's jump trial does.
+    fixture.click(&target);
+    for frame in 0..40 {
+        fixture.idle(1);
+        eprintln!(
+            "DIAG a_panels_strip_stays_put_while_its_jump_tab_scrolls_the_body: frame {frame} third row {:?} tab {:?}",
+            third(&fixture),
+            fixture.by_label("Third").map(|tab| tab.rect)
+        );
+    }
     let row = third(&fixture).expect("the jump shows the third section");
     assert!(row.top() >= tab.bottom() && row.bottom() <= room.y, "the third section shows under the strip: {row:?}, strip {tab:?}");
     assert_eq!(fixture.by_label("Third").map(|tab| tab.rect), Some(tab), "the strip stays where it was");

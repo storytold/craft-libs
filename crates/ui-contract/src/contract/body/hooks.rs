@@ -960,6 +960,10 @@ impl BodyHooks<'_> {
         // its aim.
         self.glide = if self.moved { None } else { state.glide };
         if let Some(child) = crate::contract::child_reveal(&ctx, id, quiet) {
+            eprintln!(
+                "DIAG a_panels_strip_stays_put_while_its_jump_tab_scrolls_the_body: owner {id:?} takes the reveal of {child:?} (quiet {quiet}) at offset {:?}",
+                self.offset
+            );
             self.glide = Some(Glide { child, to: None, running: false });
         }
         // A glide that starts or ends here is in the area's state at once, not only after the run: the regions of this
