@@ -239,6 +239,9 @@ fn every_truncation_and_extension_is_refused() {
     let mut longer = bytes.clone();
     longer.push(0);
     assert!(use_all(&longer, &source).is_err());
+    // A header that claims the padded length still disagrees with the length its layout derives.
+    let claims = patched(&longer, 72, &(longer.len() as u64).to_le_bytes());
+    assert!(matches!(PeakFile::open(Cursor::new(&claims), &source), Err(PeakFileError::Corrupt(_))));
     assert!(matches!(PeakFile::open(Cursor::new(&bytes[..50]), &source), Err(PeakFileError::Truncated)));
 }
 
