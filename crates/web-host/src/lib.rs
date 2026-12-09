@@ -52,8 +52,8 @@
 //! and `popup` (wasm32 only) connects windows over same-origin `postMessage`.
 //! `web` (wasm32 only) is the bridge an app's web shell calls, and
 //! `files` (wasm32 only) is the `craft_host::Files` service of a web build, whose Save and Save As go to
-//! the page through that bridge when one hosts the app, and whose copies (Save a Copy, Export) go to it only when the
-//! host advertised `export` in its `host` message; every other write downloads.
+//! the page through that bridge when one hosts the app, and whose copies (Save a Copy, Export) and other non-Save intents go
+//! to it only when the host advertised `export` in its `host` message, and download otherwise.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -396,16 +396,6 @@ mod tests {
         assert_eq!(flags(SaveKind::Export), (false, true), "a copy is never a Save As: the document keeps its file");
         assert_eq!(SaveKind::from_save_as(true), SaveKind::SaveAs);
         assert_eq!(SaveKind::from_save_as(false), SaveKind::Save);
-    }
-
-    #[test]
-    fn a_copy_goes_to_the_page_only_when_the_host_exports() {
-        for exports in [false, true] {
-            assert!(SaveKind::Save.deliverable(exports));
-            assert!(SaveKind::SaveAs.deliverable(exports));
-        }
-        assert!(!SaveKind::Export.deliverable(false), "no advertised export: the copy downloads");
-        assert!(SaveKind::Export.deliverable(true));
     }
 
     #[test]

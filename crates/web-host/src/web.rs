@@ -234,6 +234,9 @@ struct Inner {
     app: &'static str,
     transport: Transport,
     dirty: Cell<Option<bool>>,
+    /// Whether the host advertised export support. Shared by the connections made to the same host, so it does not
+    /// matter which one listened, and never by another host.
+    export: Rc<Cell<bool>>,
 }
 
 /// The connection to the page hosting the app. Clones share the one connection.
@@ -244,14 +247,24 @@ thread_local! {
     /// The connection [`Host::connect`] made, for the services that deliver through the page
     /// ([`crate::files::BrowserFiles`]).
     static CONNECTED: RefCell<Option<Host>> = const { RefCell::new(None) };
-    /// Whether the hosting page has advertised export support. It belongs to the page, not to one [`Host`]: an app
-    /// may connect twice and listen on only one, and `files::page_save_for` reads the connected one.
-    static EXPORT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The connection to the hosting page, once [`Host::connect`] found one.
 pub(crate) fn connected() -> Option<Host> {
     CONNECTED.with(|connected| connected.borrow().clone())
+}
+
+impl Transport {
+    /// Whether both reach the same host: the same canvas, or the same parent window and origin.
+    fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Page { canvas: a }, Self::Page { canvas: b }) => js_sys::Object::is(a, b),
+            (Self::Parent { window: wa, parent: pa, origin: oa }, Self::Parent { window: wb, parent: pb, origin: ob }) => {
+                js_sys::Object::is(wa, wb) && js_sys::Object::is(pa, pb) && oa == ob
+            }
+            _ => false,
+        }
+    }
 }
 
 impl Host {
@@ -280,7 +293,12 @@ impl Host {
             }
             Mode::Page => Transport::Page { canvas: canvas.clone().into() },
         };
-        let host = Self(Rc::new(Inner { app, transport, dirty: Cell::new(None) }));
+        // A second connection to the same host (same app id and target) shares the first one's export flag; another host
+        // starts without export support until it advertises it.
+        let export = connected()
+            .filter(|previous| previous.0.app == app && previous.0.transport.same_target(&transport))
+            .map_or_else(|| Rc::new(Cell::new(false)), |previous| previous.0.export.clone());
+        let host = Self(Rc::new(Inner { app, transport, dirty: Cell::new(None), export }));
         CONNECTED.with(|connected| *connected.borrow_mut() = Some(host.clone()));
         Some(host)
     }
@@ -338,15 +356,15 @@ impl Host {
     fn receive(&self, kind: Incoming, data: &JsValue) -> Option<Message> {
         let message = read(kind, data)?;
         if matches!(message, Message::Host { .. }) {
-            EXPORT.with(|export| export.set(get(data, "export").as_bool() == Some(true)));
+            self.0.export.set(get(data, "export").as_bool() == Some(true));
         }
         Some(message)
     }
 
-    /// Whether the hosting page has advertised that it keeps exports separate from the document's file. The answer is
-    /// shared by every `Host` of the app, so it does not matter which one listened for the host's message.
+    /// Whether the hosting page has advertised that it keeps exports separate from the document's file. Connections to the same
+    /// host (same app id and canvas, or parent window) share the answer, so it does not matter which one listened.
     pub fn supports_export(&self) -> bool {
-        EXPORT.with(Cell::get)
+        self.0.export.get()
     }
 
     /// The app is listening: send a document now. `app_version` is the app's own release;
@@ -602,6 +620,7 @@ mod tests {
             app: "pdf-attach-test",
             transport: Transport::Parent { window: window.clone(), parent: window.clone(), origin: origin.clone() },
             dirty: Cell::new(None),
+            export: Rc::new(Cell::new(false)),
         }));
         let received = Rc::new(Cell::new(0));
         let counter = received.clone();
@@ -637,6 +656,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn a_copy_waits_for_the_hosts_export_capability() {
+        forget_connection();
         let canvas = web_sys::window().unwrap().document().unwrap().create_element("canvas").unwrap();
         canvas.set_attribute("data-host", "page").unwrap();
         let host = Host::connect("copy-test", &canvas).unwrap();
@@ -667,23 +687,61 @@ mod tests {
         CONNECTED.with(|connected| connected.borrow_mut().take());
     }
 
-    #[wasm_bindgen_test]
-    fn export_support_is_shared_by_every_connection() {
+    fn forget_connection() {
+        CONNECTED.with(|connected| connected.borrow_mut().take());
+    }
+
+    fn page_canvas() -> web_sys::Element {
         let canvas = web_sys::window().unwrap().document().unwrap().create_element("canvas").unwrap();
         canvas.set_attribute("data-host", "page").unwrap();
+        canvas
+    }
+
+    fn announce_export(canvas: &web_sys::Element, app: &str, export: bool) {
+        let init = web_sys::CustomEventInit::new();
+        init.set_detail(&obj(&[("export", export.into())]));
+        canvas.dispatch_event(&web_sys::CustomEvent::new_with_event_init_dict(&format!("{app}:host"), &init).unwrap()).unwrap();
+    }
+
+    #[wasm_bindgen_test]
+    fn export_support_is_shared_by_every_connection_to_one_host() {
+        forget_connection();
+        let canvas = page_canvas();
         let first = Host::connect("twice-test", &canvas).unwrap();
         let second = Host::connect("twice-test", &canvas).unwrap();
         first.listen(|_| {});
-        let init = web_sys::CustomEventInit::new();
-        init.set_detail(&obj(&[("export", true.into())]));
-        canvas.dispatch_event(&web_sys::CustomEvent::new_with_event_init_dict("twice-test:host", &init).unwrap()).unwrap();
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let messages = received.clone();
+        let save = Closure::<dyn Fn(web_sys::CustomEvent)>::new(move |event: web_sys::CustomEvent| {
+            let message = event.detail();
+            messages.borrow_mut().push((get(&message, "saveAs").as_bool(), get(&message, "export").as_bool()));
+        });
+        canvas.add_event_listener_with_callback("twice-test:save", save.as_ref().unchecked_ref()).unwrap();
+        announce_export(&canvas, "twice-test", true);
         assert!(second.supports_export(), "the connected host sees what the listening one heard");
-        assert!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy).is_some());
-        let init = web_sys::CustomEventInit::new();
-        init.set_detail(&obj(&[]));
-        canvas.dispatch_event(&web_sys::CustomEvent::new_with_event_init_dict("twice-test:host", &init).unwrap()).unwrap();
-        assert!(!first.supports_export());
-        CONNECTED.with(|connected| connected.borrow_mut().take());
+        assert_eq!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy), Some(Ok(())));
+        assert_eq!(*received.borrow(), [(Some(false), Some(true))], "the copy went out as an export, not a Save As");
+        announce_export(&canvas, "twice-test", false);
+        assert!(!second.supports_export());
+        canvas.remove_event_listener_with_callback("twice-test:save", save.as_ref().unchecked_ref()).unwrap();
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn another_host_starts_without_export_support() {
+        forget_connection();
+        let canvas = page_canvas();
+        let first = Host::connect("host-a-test", &canvas).unwrap();
+        first.listen(|_| {});
+        announce_export(&canvas, "host-a-test", true);
+        assert!(first.supports_export());
+        let other_app = Host::connect("host-b-test", &canvas).unwrap();
+        assert!(!other_app.supports_export(), "another app id is another host");
+        assert!(crate::files::page_save_for("copy.pdf", b"copy", craft_host::WriteIntent::Copy).is_none());
+        let other_canvas = Host::connect("host-a-test", &page_canvas()).unwrap();
+        assert!(!other_canvas.supports_export(), "another canvas is another host");
+        assert!(first.supports_export(), "the first host keeps what it advertised");
+        forget_connection();
     }
 
     #[wasm_bindgen_test]
