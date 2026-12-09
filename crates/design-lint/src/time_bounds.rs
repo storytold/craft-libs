@@ -26,24 +26,27 @@
 //! A block or an `if` expression can return a reading through a tail expression. A `match` can return one through
 //! an arm body. The check tracks all possible clock values across branches, including both elapsed and remaining
 //! time. A match with arms merges their outputs. Locals follow block scope, so a shadowing `let` ends with its block.
-//! A `for`, `while let`, or `if let` pattern shadows outer locals in its body. A `let` chain also uses the
-//! new binding for later conditions. The check scans closures and async blocks and confines their assignments to
-//! their bodies.
+//! The check tracks values across loop iterations and short-circuit paths. It classifies arithmetic operands in
+//! evaluation order. A `for`, `while let`, or `if let` pattern shadows outer locals in its body. A `let` chain
+//! also uses the new binding for later conditions. A match pattern shadows locals in its arm's guard and body.
+//! The check scans closures and async blocks and confines their assignments to their bodies.
 //!
 //! Test code is a test file (`tests.rs`, `*_test.rs`, `*_tests.rs`, a `tests_*` file or folder, a file under
 //! `tests/` or `benches/`, a `testing` folder below `src/`, `crates/testkit`), a file that test code declares with
-//! `mod`, an item under `#[cfg(test)]`, or a function with a test attribute (`#[test]`, `#[tokio::test]`,
-//! `#[rstest]`, `#[test_case]`, `#[wasm_bindgen_test]`). Tests inside `proptest!` bodies are not read.
+//! `mod`, a file with `#![cfg(test)]`, an item under `#[cfg(test)]`, or a function with a test attribute
+//! (`#[test]`, `#[tokio::test]`, `#[rstest]`, `#[test_case]`, `#[wasm_bindgen_test]`).
+//! Tests inside `proptest!` bodies are not read.
 //! The check parses files that can hold a finding or declare an out-of-line module, and reports syntax errors
 //! in those files as `parse` findings. Module declarations may contain nested block comments. The check reports
 //! Rust files over 16 MiB as `parse` findings before reading them.
 //!
 //! The marker `// time-bound: allow(<reason>)` at the end of a line covers the findings that start on that line.
-//! Alone on a line, it covers the next code line, or the whole function when that line starts a function in test
-//! code (its first attribute other than a doc comment, or `fn`). A marker without a reason covers nothing and is
-//! reported, and so is a marker that covers nothing.
+//! Alone on a line, it skips blank lines and comments and covers the next code line. It covers the whole function
+//! in test code if that line starts the first attribute other than a doc comment, the signature, or `fn`. The check
+//! reports markers that have no reason or cover nothing.
 
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Read as _};
@@ -73,6 +76,8 @@ pub const TIME_BOUNDS_BASELINE: &str = "design/time-bounds.toml";
 
 const MARKER: &str = "time-bound: allow";
 const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_LOOP_PASSES: usize = 32;
+const MAX_FILE_LOOP_PASSES: usize = 4096;
 const READINGS: [&str; 4] = ["elapsed", "duration_since", "saturating_duration_since", "checked_duration_since"];
 /// Methods whose result combines their receiver and arguments, so a clock value in either carries through.
 const ARITHMETIC: [&str; 20] = [
@@ -143,7 +148,7 @@ pub fn run_time_bounds(args: &[String]) -> Result<ExitCode, Error> {
         for f in &report.findings {
             println!("{f}");
         }
-        println!("time-bounds: {} findings in {} files", report.findings.len(), report.files);
+        println!("time-bounds: {} findings, {} files parsed", report.findings.len(), report.files);
         return Ok(ExitCode::SUCCESS);
     }
     if let Some(path) = write {
@@ -219,19 +224,23 @@ pub fn check_time_bounds(root: &Path) -> Result<Report, Error> {
         if relative.components().any(|c| c.as_os_str() == "fixtures") {
             continue;
         }
-        report.files += 1;
         match read_source(&path).map_err(|source| Error::Io { path, source })? {
-            Ok(src) if needs_parse(&src) => match syn::parse_file(&src) {
-                Ok(tree) => files.push(Source { relative, src, tree }),
-                Err(e) => report.findings.push(Finding { path: relative, ..parse_finding(&e) }),
-            },
+            Ok(src) if needs_parse(&src) => {
+                report.files += 1;
+                match syn::parse_file(&src) {
+                    Ok(tree) => files.push(Source { relative, src, tree }),
+                    Err(e) => report.findings.push(Finding { path: relative, ..parse_finding(&e) }),
+                }
+            }
             Ok(_) => {}
             Err(finding) => report.findings.push(Finding { path: relative, ..finding }),
         }
     }
     let tests = test_files(&files);
     for (file, test) in files.into_iter().zip(tests) {
-        for mut finding in analyze_parsed(&file.src, &file.tree, test) {
+        let (findings, markers) = analyze_parsed(&file.src, &file.tree, test);
+        report.markers += markers;
+        for mut finding in findings {
             finding.path.clone_from(&file.relative);
             report.findings.push(finding);
         }
@@ -268,11 +277,11 @@ pub fn is_test_source(relative: &Path) -> bool {
 }
 
 /// The `time-bound` and `time-bound/marker` findings of one file's source, with no path set. `test_file` makes the
-/// whole file test code; otherwise only `#[cfg(test)]` items and test functions are. A source that does not parse is
-/// one `parse` finding.
+/// whole file test code, as does `#![cfg(test)]`. The check also visits `#[cfg(test)]` items and test functions.
+/// A source that does not parse is one `parse` finding.
 pub fn analyze_time_bounds(src: &str, test_file: bool) -> Vec<Finding> {
     match syn::parse_file(src) {
-        Ok(tree) => analyze_parsed(src, &tree, test_file),
+        Ok(tree) => analyze_parsed(src, &tree, test_file).0,
         Err(e) => vec![parse_finding(&e)],
     }
 }
@@ -351,46 +360,55 @@ fn parse_finding(e: &syn::Error) -> Finding {
     Finding::new(PARSE, start.line.max(1), start.column + 1, start.line.max(1), e.to_string())
 }
 
-/// Which files are test code: by path, then every file a test file or a `#[cfg(test)]` module declares, until no
-/// more are found.
+/// Which files are test code by path, by an inner attribute, or by a declaration in test code.
 fn test_files(files: &[Source]) -> Vec<bool> {
     let index: HashMap<&Path, usize> = files.iter().enumerate().map(|(i, f)| (f.relative.as_path(), i)).collect();
-    let mut test: Vec<bool> = files.iter().map(|f| is_test_source(&f.relative)).collect();
-    let decls: Vec<Vec<ModDecl>> = files.iter().map(|f| declared_modules(&f.tree, &f.relative)).collect();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (i, list) in decls.iter().enumerate() {
-            let parent = test[i];
-            for candidate in list.iter().filter(|d| d.test || parent).flat_map(|d| &d.candidates) {
-                if let Some(&j) = index.get(candidate.as_path())
-                    && !test[j]
-                {
-                    test[j] = true;
-                    changed = true;
-                }
+    let test: Vec<bool> = files.iter().map(|f| is_test_source(&f.relative) || f.tree.attrs.iter().any(is_test_attr)).collect();
+    let decls: Vec<_> = files.iter().map(|f| [declared_modules(f, false), declared_modules(f, true)]).collect();
+    let referenced: HashSet<&Path> = decls.iter().flatten().flatten().flat_map(|decl| decl.candidates.iter().map(PathBuf::as_path)).collect();
+    let roots = (0..files.len()).filter(|&i| !referenced.contains(files[i].relative.as_path()));
+    // Each file can be reached through a plain declaration, a path override, or both.
+    let mut visited = vec![[None; 2]; files.len()];
+    for root in roots.chain(0..files.len()) {
+        if visited[root].iter().any(Option::is_some) {
+            continue;
+        }
+        let mut pending = vec![(root, false, false)];
+        while let Some((i, path_override, parent_test)) = pending.pop() {
+            let test = test[i] || parent_test;
+            let layout = usize::from(path_override);
+            let seen = &mut visited[i][layout];
+            if seen.is_some_and(|seen| seen || !test) {
+                continue;
+            }
+            *seen = Some(test);
+            for decl in &decls[i][layout] {
+                let children = decl.candidates.iter().filter_map(|candidate| index.get(candidate.as_path()));
+                pending.extend(children.map(|&child| (child, decl.path_override, test || decl.test)));
             }
         }
     }
-    test
+    visited.into_iter().map(|layouts| layouts.into_iter().flatten().any(|test| test)).collect()
 }
 
 /// A `mod name;` declaration: the files it may load, and whether it is under `#[cfg(test)]`.
 struct ModDecl {
     candidates: Vec<PathBuf>,
+    path_override: bool,
     test: bool,
 }
 
-fn declared_modules(file: &syn::File, relative: &Path) -> Vec<ModDecl> {
-    let file_dir = relative.parent().unwrap_or(Path::new("")).to_owned();
+fn declared_modules(file: &Source, path_override: bool) -> Vec<ModDecl> {
+    let relative = &file.relative;
+    let file_dir = relative.parent().unwrap_or(Path::new(""));
     let name = relative.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let dir = if matches!(name, "mod.rs" | "lib.rs" | "main.rs" | "build.rs") {
-        file_dir.clone()
+    let dir = if path_override || matches!(name, "mod.rs" | "lib.rs" | "main.rs" | "build.rs") {
+        file_dir.to_owned()
     } else {
         file_dir.join(relative.file_stem().unwrap_or_default())
     };
     let mut out = Vec::new();
-    collect_mods(&file.items, &file_dir, &dir, false, false, &mut out);
+    collect_mods(&file.tree.items, file_dir, &dir, false, false, &mut out);
     out
 }
 
@@ -406,11 +424,12 @@ fn collect_mods(items: &[Item], file_dir: &Path, dir: &Path, inline: bool, test:
                 collect_mods(inner, file_dir, &sub, true, test, out);
             }
             None => {
+                let path_override = path.is_some();
                 let candidates = match path {
                     Some(p) => vec![normalize(&if inline { dir.join(p) } else { file_dir.join(p) })],
                     None => vec![normalize(&dir.join(format!("{name}.rs"))), normalize(&dir.join(&name).join("mod.rs"))],
                 };
-                out.push(ModDecl { candidates, test });
+                out.push(ModDecl { candidates, path_override, test });
             }
         }
     }
@@ -443,18 +462,25 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-fn analyze_parsed(src: &str, tree: &syn::File, test_file: bool) -> Vec<Finding> {
+fn analyze_parsed(src: &str, tree: &syn::File, test_file: bool) -> (Vec<Finding>, usize) {
     let lines: Vec<&str> = src.lines().collect();
+    let loop_passes_left = Cell::new(MAX_FILE_LOOP_PASSES);
     let mut scan = Scan {
         lines: &lines,
-        test: usize::from(test_file),
+        test: usize::from(test_file || tree.attrs.iter().any(is_test_attr)),
         scopes: vec![HashMap::new()],
-        branch_values: HashMap::new(),
+        values: HashMap::new(),
+        loop_passes_left: &loop_passes_left,
+        loops: Vec::new(),
         findings: Vec::new(),
         functions: Vec::new(),
     };
     scan.visit_file(tree);
-    apply_markers(src, &lines, scan.findings, &scan.functions)
+    scan.findings.sort_by_key(|f| (f.line, f.column));
+    scan.findings.dedup_by_key(|f| (f.line, f.column));
+    let markers = markers(src, &lines);
+    let findings = apply_markers(&markers, scan.findings, &scan.functions);
+    (findings, markers.len())
 }
 
 /// What a clock expression can hold, in order of precedence in arithmetic.
@@ -489,7 +515,7 @@ impl Clock {
 
     fn subtract(left: Self, right: Self) -> Self {
         match (left, right) {
-            (Self::Sample | Self::Deadline | Self::Now | Self::Offset, Self::Other) => left,
+            (_, Self::Other) => left,
             _ => Self::between(left, right),
         }
     }
@@ -554,17 +580,24 @@ impl Clocks {
 
 type Scope = HashMap<String, Option<Clocks>>;
 
+struct LoopContinues {
+    label: Option<String>,
+    scope_count: usize,
+    scopes: Option<Vec<Scope>>,
+}
+
 struct Scan<'a> {
     lines: &'a [&'a str],
     /// Test contexts around the current node; 0 outside test code.
     test: usize,
     /// The locals of each enclosing block. A parameter has no tracked value.
     scopes: Vec<Scope>,
-    /// Values of branch and block expressions, evaluated before their scopes end.
-    branch_values: HashMap<*const Expr, Clocks>,
+    /// Expression values at their evaluation points.
+    values: HashMap<*const Expr, Clocks>,
+    loop_passes_left: &'a Cell<usize>,
+    loops: Vec<LoopContinues>,
     findings: Vec<Finding>,
-    /// First and last line of each function in test code, from its first attribute other than a doc comment.
-    functions: Vec<(usize, usize)>,
+    functions: Vec<FunctionLines>,
 }
 
 impl<'ast> Visit<'ast> for Scan<'_> {
@@ -576,13 +609,13 @@ impl<'ast> Visit<'ast> for Scan<'_> {
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-        let start = function_start(&f.attrs, &f.vis, f.sig.span());
-        self.function(&f.attrs, start, f.span().end().line, |s| visit::visit_item_fn(s, f));
+        let lines = function_lines(&f.attrs, &f.vis, &f.sig, f.span());
+        self.function(&f.attrs, lines, |s| visit::visit_item_fn(s, f));
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        let start = function_start(&f.attrs, &f.vis, f.sig.span());
-        self.function(&f.attrs, start, f.span().end().line, |s| visit::visit_impl_item_fn(s, f));
+        let lines = function_lines(&f.attrs, &f.vis, &f.sig, f.span());
+        self.function(&f.attrs, lines, |s| visit::visit_impl_item_fn(s, f));
     }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
@@ -606,9 +639,17 @@ impl<'ast> Visit<'ast> for Scan<'_> {
     }
 
     fn visit_expr_binary(&mut self, e: &'ast syn::ExprBinary) {
+        if matches!(e.op, BinOp::And(_) | BinOp::Or(_)) {
+            self.visit_expr(&e.left);
+            let skipped = self.scopes.clone();
+            self.visit_expr(&e.right);
+            merge(&mut self.scopes, &skipped);
+            return;
+        }
         visit::visit_expr_binary(self, e);
         if matches!(e.op, BinOp::AddAssign(_) | BinOp::SubAssign(_) | BinOp::MulAssign(_) | BinOp::DivAssign(_)) {
-            let clock = self.clock(&e.left).arithmetic(self.clock(&e.right));
+            let target = self.local_clock(&e.left).unwrap_or(Clocks::OTHER);
+            let clock = target.arithmetic(self.clock(&e.right));
             let clock = if matches!(e.op, BinOp::AddAssign(_) | BinOp::SubAssign(_)) { clock.map(Clock::shifted) } else { clock };
             self.assign(&e.left, clock.bound());
         }
@@ -626,9 +667,12 @@ impl<'ast> Visit<'ast> for Scan<'_> {
             Expr::If(e) => self.if_value(e),
             Expr::Match(e) => self.match_value(e),
             Expr::Block(e) => self.block_value(&e.block),
-            _ => return visit::visit_expr(self, expr),
+            _ => {
+                visit::visit_expr(self, expr);
+                self.expression_clock(expr)
+            }
         };
-        self.branch_values.insert(std::ptr::from_ref(expr), value);
+        self.values.insert(std::ptr::from_ref(expr), value);
     }
 
     fn visit_expr_closure(&mut self, e: &'ast syn::ExprClosure) {
@@ -645,33 +689,75 @@ impl<'ast> Visit<'ast> for Scan<'_> {
     }
 
     fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {
-        let before = self.scopes.clone();
         self.visit_pat(&e.pat);
         self.visit_expr(&e.expr);
-        self.scopes.push(HashMap::new());
-        self.bind_pattern(&e.pat);
-        self.visit_block(&e.body);
-        self.scopes.pop();
-        merge(&mut self.scopes, &before);
+        self.repeat_loop(&e.body, e.label.as_ref(), |scan| {
+            scan.scopes.push(HashMap::new());
+            scan.bind_pattern(&e.pat);
+            scan.visit_block(&e.body);
+            scan.scopes.pop();
+        });
     }
 
     fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
-        let before = self.scopes.clone();
-        self.scopes.push(HashMap::new());
-        self.visit_condition(&e.cond, |_, _| false);
-        self.visit_block(&e.body);
-        self.scopes.pop();
-        merge(&mut self.scopes, &before);
+        let mut exits = None;
+        self.repeat_loop(&e.body, e.label.as_ref(), |scan| {
+            scan.scopes.push(HashMap::new());
+            let failed = scan.visit_condition(&e.cond);
+            merge_path(&mut exits, &failed);
+            scan.visit_block(&e.body);
+            scan.scopes.pop();
+        });
+        if let Some(exits) = exits {
+            merge(&mut self.scopes, &exits);
+        }
     }
 
     fn visit_expr_loop(&mut self, e: &'ast syn::ExprLoop) {
-        let before = self.scopes.clone();
-        visit::visit_expr_loop(self, e);
-        merge(&mut self.scopes, &before);
+        self.repeat_loop(&e.body, e.label.as_ref(), |scan| visit::visit_expr_loop(scan, e));
+    }
+
+    fn visit_expr_continue(&mut self, e: &'ast syn::ExprContinue) {
+        let label = e.label.as_ref().map(|label| label.ident.to_string());
+        if let Some(target) = self.loops.iter_mut().rev().find(|target| label.is_none() || target.label == label)
+            && let Some(scopes) = self.scopes.get(..target.scope_count)
+        {
+            merge_path(&mut target.scopes, scopes);
+        }
     }
 }
 
 impl Scan<'_> {
+    fn repeat_loop(&mut self, block: &syn::Block, label: Option<&syn::Label>, mut body: impl FnMut(&mut Self)) {
+        let ends_in_break = matches!(block.stmts.last(), Some(syn::Stmt::Expr(Expr::Break(_), _)));
+        self.loops.push(LoopContinues { label: label.map(|label| label.name.ident.to_string()), scope_count: self.scopes.len(), scopes: None });
+        let mut breaks = None;
+        for _ in 0..MAX_LOOP_PASSES {
+            self.loop_passes_left.set(self.loop_passes_left.get().saturating_sub(1));
+            let entry = self.scopes.clone();
+            body(self);
+            let continued = self.loops.last_mut().and_then(|target| target.scopes.take());
+            if ends_in_break {
+                let Some(continued) = continued else {
+                    merge(&mut self.scopes, &entry);
+                    break;
+                };
+                merge_path(&mut breaks, &self.scopes);
+                self.scopes = continued;
+            } else if let Some(continued) = continued {
+                merge(&mut self.scopes, &continued);
+            }
+            merge(&mut self.scopes, &entry);
+            if self.scopes == entry || self.loop_passes_left.get() == 0 {
+                break;
+            }
+        }
+        self.loops.pop();
+        if let Some(breaks) = breaks {
+            merge(&mut self.scopes, &breaks);
+        }
+    }
+
     fn bind_pattern(&mut self, pattern: &Pat) {
         struct Bindings<'a>(&'a mut Scope);
         impl<'ast> Visit<'ast> for Bindings<'_> {
@@ -688,18 +774,32 @@ impl Scan<'_> {
     }
 
     /// Visits each condition in order and binds its pattern for the conditions that follow.
-    fn visit_condition(&mut self, expr: &Expr, caps: impl Fn(&Self, &Expr) -> bool + Copy) -> bool {
-        if let Expr::Binary(e) = expr
-            && matches!(e.op, BinOp::And(_))
-        {
-            let left = self.visit_condition(&e.left, caps);
-            return self.visit_condition(&e.right, caps) || left;
+    /// Records the locals on paths where a condition fails.
+    fn visit_condition(&mut self, expr: &Expr) -> Vec<Scope> {
+        match expr {
+            Expr::Paren(e) => self.visit_condition(&e.expr),
+            Expr::Group(e) => self.visit_condition(&e.expr),
+            Expr::Binary(e) if matches!(e.op, BinOp::And(_)) => {
+                let mut failed = self.visit_condition(&e.left);
+                merge(&mut failed, &self.visit_condition(&e.right));
+                failed
+            }
+            Expr::Binary(e) if matches!(e.op, BinOp::Or(_)) => {
+                let left_failed = self.visit_condition(&e.left);
+                let left_passed = std::mem::replace(&mut self.scopes, left_failed);
+                let failed = self.visit_condition(&e.right);
+                merge(&mut self.scopes, &left_passed);
+                failed
+            }
+            _ => {
+                self.visit_expr(expr);
+                let failed = self.scopes.clone();
+                if let Expr::Let(e) = expr {
+                    self.bind_pattern(&e.pat);
+                }
+                failed
+            }
         }
-        self.visit_expr(expr);
-        if let Expr::Let(e) = expr {
-            self.bind_pattern(&e.pat);
-        }
-        caps(self, expr)
     }
 
     fn block_value(&mut self, block: &syn::Block) -> Clocks {
@@ -722,15 +822,14 @@ impl Scan<'_> {
         let then_panics = self.test > 0 && panics(&e.then_branch);
         let else_panics = self.test > 0 && matches!(otherwise, Some(Expr::Block(block)) if panics(&block.block));
         self.scopes.push(HashMap::new());
-        let bounded = self.visit_condition(&e.cond, |scan, expr| (then_panics && scan.bound(expr, true)) || (else_panics && scan.bound(expr, false)));
-        if bounded {
+        let mut failed = self.visit_condition(&e.cond);
+        if (then_panics && self.bound(&e.cond, true)) || (else_panics && self.bound(&e.cond, false)) {
             self.report(e.if_token.span.join(e.cond.span()).unwrap_or(e.if_token.span));
         }
-        let mut before = self.scopes.clone();
-        before.pop();
         let then_value = self.block_value(&e.then_branch);
         self.scopes.pop();
-        let mut merged = std::mem::replace(&mut self.scopes, before);
+        failed.pop();
+        let mut merged = std::mem::replace(&mut self.scopes, failed);
         let else_value = otherwise.map_or(Clocks::OTHER, |expr| {
             self.visit_expr(expr);
             self.clock(expr)
@@ -756,18 +855,19 @@ impl Scan<'_> {
     }
 
     fn arm_value(&mut self, arm: &syn::Arm) -> Clocks {
-        self.scopes.push(bound_name(&arm.pat).map(|name| (name, None)).into_iter().collect());
+        self.scopes.push(HashMap::new());
+        self.bind_pattern(&arm.pat);
         self.visit_arm(arm);
         let value = self.clock(&arm.body);
         self.scopes.pop();
         value
     }
 
-    fn function(&mut self, attrs: &[Attribute], start: usize, end: usize, body: impl FnOnce(&mut Self)) {
+    fn function(&mut self, attrs: &[Attribute], lines: FunctionLines, body: impl FnOnce(&mut Self)) {
         let test = usize::from(attrs.iter().any(|a| is_test_attr(a) || is_test_harness(a)));
         self.test += test;
         if self.test > 0 {
-            self.functions.push((start, end));
+            self.functions.push(lines);
         }
         let enclosing = std::mem::replace(&mut self.scopes, vec![HashMap::new()]);
         body(self);
@@ -814,7 +914,11 @@ impl Scan<'_> {
         }
         let receiver = self.clock(&m.receiver);
         if ARITHMETIC.iter().any(|a| m.method == *a) {
-            let value = m.args.iter().map(|arg| self.clock(arg)).fold(receiver, Clocks::arithmetic);
+            let value = if ["sub", "checked_sub", "saturating_sub"].iter().any(|name| m.method == *name) {
+                m.args.first().map_or(receiver, |arg| receiver.combine(self.clock(arg), Clock::subtract))
+            } else {
+                m.args.iter().map(|arg| self.clock(arg)).fold(receiver, Clocks::arithmetic)
+            };
             if ["add", "checked_add", "saturating_add", "wrapping_add", "checked_sub", "saturating_sub"].iter().any(|name| m.method == *name) {
                 value.map(Clock::shifted)
             } else {
@@ -835,33 +939,18 @@ impl Scan<'_> {
         }
     }
 
-    fn branch_clock(&self, expr: &Expr) -> Clocks {
-        let key = std::ptr::from_ref(expr);
-        if let Some(&value) = self.branch_values.get(&key) {
-            return value;
-        }
-        // Assertion arguments are parsed separately from the file's syntax tree.
-        let mut scan = Scan {
-            lines: self.lines,
-            test: 0,
-            scopes: self.scopes.clone(),
-            branch_values: HashMap::new(),
-            findings: Vec::new(),
-            functions: Vec::new(),
-        };
-        scan.visit_expr(expr);
-        scan.branch_values.get(&key).copied().unwrap_or(Clocks::OTHER)
-    }
-
     /// What clock values `e` may hold.
     fn clock(&self, e: &Expr) -> Clocks {
+        self.values.get(&std::ptr::from_ref(e)).copied().unwrap_or(Clocks::OTHER)
+    }
+
+    fn expression_clock(&self, e: &Expr) -> Clocks {
         match e {
             Expr::MethodCall(m) => self.method_clock(m),
             Expr::Call(c) => self.call_clock(c),
             Expr::Binary(b) if matches!(b.op, BinOp::Sub(_)) => self.clock(&b.left).combine(self.clock(&b.right), Clock::subtract),
             Expr::Binary(b) if matches!(b.op, BinOp::Add(_)) => self.clock(&b.left).arithmetic(self.clock(&b.right)).map(Clock::shifted),
             Expr::Binary(b) if matches!(b.op, BinOp::Mul(_) | BinOp::Div(_)) => self.clock(&b.left).arithmetic(self.clock(&b.right)),
-            Expr::If(_) | Expr::Match(_) | Expr::Block(_) => self.branch_clock(e),
             Expr::Paren(p) => self.clock(&p.expr),
             Expr::Group(g) => self.clock(&g.expr),
             Expr::Reference(r) => self.clock(&r.expr),
@@ -894,6 +983,7 @@ impl Scan<'_> {
             Expr::Group(g) => self.bound(&g.expr, negated),
             Expr::Unary(u) if matches!(u.op, UnOp::Not(_)) => self.bound(&u.expr, !negated),
             Expr::Binary(b) => match b.op {
+                BinOp::Or(_) if has_true_disjunct(cond) => false,
                 BinOp::And(_) | BinOp::Or(_) => self.bound(&b.left, negated) || self.bound(&b.right, negated),
                 BinOp::Lt(_) | BinOp::Le(_) if negated => self.capped(&b.right, &b.left),
                 BinOp::Lt(_) | BinOp::Le(_) => self.capped(&b.left, &b.right),
@@ -914,7 +1004,27 @@ impl Scan<'_> {
             return false;
         }
         let Ok(args) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) else { return false };
-        if eq { args.iter().take(2).any(|e| self.reading(e)) } else { args.first().is_some_and(|cond| self.bound(cond, false)) }
+        let mut scan = Scan {
+            lines: self.lines,
+            test: 0,
+            scopes: self.scopes.clone(),
+            values: HashMap::new(),
+            loop_passes_left: self.loop_passes_left,
+            loops: Vec::new(),
+            findings: Vec::new(),
+            functions: Vec::new(),
+        };
+        if eq {
+            args.iter().take(2).any(|e| {
+                scan.visit_expr(e);
+                scan.reading(e)
+            })
+        } else if let Some(cond) = args.first() {
+            scan.visit_expr(cond);
+            scan.bound(cond, false)
+        } else {
+            false
+        }
     }
 
     fn report(&mut self, span: Span) {
@@ -922,6 +1032,14 @@ impl Scan<'_> {
         let text = snippet(self.lines, start.line, start.column, end.line, end.column);
         let message = format!("`{text}` bounds wall-clock time in test code, so it fails when a busy runner is slow; {FIX}");
         self.findings.push(Finding::new(TIME_BOUND, start.line, start.column + 1, end.line, message));
+    }
+}
+
+fn merge_path(into: &mut Option<Vec<Scope>>, from: &[Scope]) {
+    if let Some(into) = into {
+        merge(into, from);
+    } else {
+        *into = Some(from.to_vec());
     }
 }
 
@@ -935,6 +1053,16 @@ fn merge(into: &mut [Scope], from: &[Scope]) {
                 (left, right) => left.or(right),
             };
         }
+    }
+}
+
+fn has_true_disjunct(expr: &Expr) -> bool {
+    match expr {
+        Expr::Lit(syn::ExprLit { lit: syn::Lit::Bool(value), .. }) => value.value,
+        Expr::Paren(e) => has_true_disjunct(&e.expr),
+        Expr::Group(e) => has_true_disjunct(&e.expr),
+        Expr::Binary(e) if matches!(e.op, BinOp::Or(_)) => has_true_disjunct(&e.left) || has_true_disjunct(&e.right),
+        _ => false,
     }
 }
 
@@ -962,11 +1090,17 @@ fn is_test_harness(attr: &Attribute) -> bool {
     })
 }
 
-/// The first line of a function: its first attribute other than a doc comment, its visibility, or its signature.
-fn function_start(attrs: &[Attribute], vis: &Visibility, sig: Span) -> usize {
-    let attr_lines = attrs.iter().filter(|a| !a.path().is_ident("doc")).map(|a| a.pound_token.span.start().line);
-    let vis_line = (!matches!(vis, Visibility::Inherited)).then(|| vis.span().start().line);
-    attr_lines.chain(vis_line).chain([sig.start().line]).min().unwrap_or_default()
+struct FunctionLines {
+    start: usize,
+    signature: usize,
+    keyword: usize,
+    end: usize,
+}
+
+fn function_lines(attrs: &[Attribute], vis: &Visibility, sig: &syn::Signature, span: Span) -> FunctionLines {
+    let signature = if matches!(vis, Visibility::Inherited) { sig.span().start().line } else { vis.span().start().line };
+    let start = attrs.iter().find(|a| !a.path().is_ident("doc")).map_or(signature, |a| a.pound_token.span.start().line);
+    FunctionLines { start, signature, keyword: sig.fn_token.span.start().line, end: span.end().line }
 }
 
 fn bound_name(pat: &Pat) -> Option<String> {
@@ -1020,8 +1154,8 @@ fn snippet(lines: &[&str], line: usize, column: usize, end_line: usize, end_colu
 struct Marker {
     line: usize,
     column: usize,
-    /// Alone on its line, rather than after code.
-    alone: bool,
+    /// The next code line for a marker that stands alone.
+    next: Option<usize>,
     /// The text inside the parentheses; `None` when the marker has none.
     reason: Option<String>,
 }
@@ -1031,30 +1165,22 @@ impl Marker {
         self.reason.as_ref().is_some_and(|r| r.chars().count() >= MIN_REASON)
     }
 
-    fn covers(&self, line: usize, lines: &[&str], functions: &[(usize, usize)]) -> bool {
-        if !self.alone {
+    fn covers(&self, line: usize, functions: &[FunctionLines]) -> bool {
+        let Some(next) = self.next else {
             return self.line == line;
-        }
-        let Some(next) = lines.iter().enumerate().skip(self.line).find(|(_, l)| {
-            let t = l.trim();
-            !t.is_empty() && !t.starts_with("//")
-        }) else {
-            return false;
         };
-        let next = next.0 + 1;
-        match functions.iter().find(|(start, _)| *start == next) {
-            Some((start, end)) => (*start..=*end).contains(&line),
+        match functions.iter().find(|f| [f.start, f.signature, f.keyword].contains(&next)) {
+            Some(f) => (f.start..=f.end).contains(&line),
             None => line == next,
         }
     }
 }
 
-fn apply_markers(src: &str, lines: &[&str], findings: Vec<Finding>, functions: &[(usize, usize)]) -> Vec<Finding> {
-    let markers = markers(src, lines);
+fn apply_markers(markers: &[Marker], findings: Vec<Finding>, functions: &[FunctionLines]) -> Vec<Finding> {
     let mut used = vec![false; markers.len()];
     let mut out = Vec::new();
     for finding in findings {
-        match markers.iter().position(|m| m.has_reason() && m.covers(finding.line, lines, functions)) {
+        match markers.iter().position(|m| m.has_reason() && m.covers(finding.line, functions)) {
             Some(i) => used[i] = true,
             None => out.push(finding),
         }
@@ -1077,6 +1203,16 @@ fn apply_markers(src: &str, lines: &[&str], findings: Vec<Finding>, functions: &
 /// The `// time-bound: allow` markers in line comments, outside strings, character literals, block comments and doc
 /// comments.
 fn markers(src: &str, lines: &[&str]) -> Vec<Marker> {
+    if !src.contains(MARKER) {
+        return Vec::new();
+    }
+    let line_ends: Vec<_> = src
+        .split_inclusive('\n')
+        .scan(0, |offset, text| {
+            *offset += text.len();
+            Some(*offset)
+        })
+        .collect();
     Lexer::line_comments(src)
         .into_iter()
         .filter_map(|(line, column)| {
@@ -1087,8 +1223,17 @@ fn markers(src: &str, lines: &[&str]) -> Vec<Marker> {
             }
             let rest = after.trim_start().strip_prefix(MARKER)?;
             let reason = rest.trim().strip_prefix('(').and_then(|r| r.strip_suffix(')')).map(|r| r.trim().to_owned());
-            let alone = text.chars().take(column).all(char::is_whitespace);
-            Some(Marker { line, column: column + 1, alone, reason })
+            let next = text.chars().take(column).all(char::is_whitespace).then(|| {
+                let rest = &src[line_ends[line - 1]..];
+                let code = skip_trivia(rest);
+                if code.is_empty() {
+                    lines.len() + 1
+                } else {
+                    let trivia = &rest[..rest.len() - code.len()];
+                    line + 1 + trivia.bytes().filter(|&b| b == b'\n').count()
+                }
+            });
+            Some(Marker { line, column: column + 1, next, reason })
         })
         .collect()
 }

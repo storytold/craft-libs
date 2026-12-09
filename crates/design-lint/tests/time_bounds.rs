@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, reason = "tests")]
 
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use craft_design_lint::{
     Baseline, TIME_BOUND, TIME_BOUND_MARKER, analyze_time_bounds, check_time_bounds, is_test_source, render_check, run_time_bounds,
@@ -108,6 +108,127 @@ fn locals_follow_assignments_and_block_scope() {
 }
 
 #[test]
+fn loops_track_clock_readings_across_iterations() {
+    for head in ["for _ in 0..3", "while ready()", "loop"] {
+        let body = format!(
+            "    let mut first = Duration::ZERO;\n    let mut second = Duration::ZERO;\n    {head} {{\n        assert!(first < LIMIT);\n        assert!(second < LIMIT);\n        first = second;\n        second = start.elapsed();\n    }}\n"
+        );
+        assert_eq!(hits(&in_test(&body), false), [(6, TIME_BOUND), (7, TIME_BOUND)], "{head}");
+    }
+    for head in ["for _ in counts", "while ready()"] {
+        let skipped = format!("    let mut took = start.elapsed();\n    {head} {{ took = Duration::ZERO; }}\n    assert!(took < LIMIT);\n");
+        assert_eq!(hits(&in_test(&skipped), false), [(5, TIME_BOUND)], "{head}");
+    }
+}
+
+#[test]
+fn a_trailing_break_keeps_its_assignments_out_of_the_next_iteration() {
+    for head in ["loop", "while ready()", "for _ in counts"] {
+        for exit in ["break;", "break"] {
+            let body = format!(
+                "    let mut took = Duration::ZERO;\n    {head} {{\n        assert!(took < LIMIT);\n        took = start.elapsed();\n        {exit}\n    }}\n    assert!(took < LIMIT);\n"
+            );
+            assert_eq!(hits(&in_test(&body), false), [(9, TIME_BOUND)], "{head}: {exit}");
+        }
+    }
+
+    let body = concat!(
+        "    let mut repeated = Duration::ZERO;\n",
+        "    let mut finished = Duration::ZERO;\n",
+        "    loop {\n",
+        "        assert!(repeated < LIMIT);\n",
+        "        assert!(finished < LIMIT);\n",
+        "        if ready() { repeated = start.elapsed(); continue; }\n",
+        "        finished = start.elapsed();\n",
+        "        break;\n",
+        "    }\n",
+        "    assert!(finished < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(6, TIME_BOUND), (12, TIME_BOUND)]);
+}
+
+#[test]
+fn nested_loops_use_a_file_wide_pass_budget() {
+    let mut body = String::new();
+    // Each level changes its own local, so without the budget every level would need two passes per outer pass.
+    for level in 0..16 {
+        body.push_str(&format!("    let mut t{level} = Duration::ZERO;\n    loop {{\n"));
+    }
+    for level in (0..16).rev() {
+        body.push_str(&format!("        t{level} = start.elapsed();\n        if done() {{ break; }}\n    }}\n"));
+    }
+    body.push_str(concat!(
+        "    let mut took = Duration::ZERO;\n",
+        "    while ready() {\n",
+        "        assert!(took < LIMIT);\n",
+        "        took = start.elapsed();\n",
+        "    }\n",
+    ));
+    let after_loop = 3 + body.lines().count();
+    body.push_str("    assert!(took < LIMIT);\n");
+    assert_eq!(hits(&in_test(&body), false), [(after_loop, TIME_BOUND)]);
+}
+
+#[test]
+fn short_circuiting_keeps_assignments_on_the_paths_that_run() {
+    let body = concat!(
+        "    let mut took = start.elapsed();\n",
+        "    if reset && { took = Duration::ZERO; true } {\n",
+        "        assert!(took < LIMIT);\n",
+        "    } else {\n",
+        "        assert!(took < LIMIT);\n",
+        "    }\n",
+        "    assert!(took < LIMIT);\n",
+        "    let mut took = start.elapsed();\n",
+        "    if keep || { took = Duration::ZERO; false } {}\n",
+        "    assert!(took < LIMIT);\n",
+        "    let mut took = start.elapsed();\n",
+        "    let reset = ready && { took = Duration::ZERO; true };\n",
+        "    assert!(took < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(7, TIME_BOUND), (9, TIME_BOUND), (12, TIME_BOUND), (15, TIME_BOUND)]);
+}
+
+#[test]
+fn the_else_branch_of_an_or_condition_uses_the_right_operand_state() {
+    let body = concat!(
+        "    let mut took = start.elapsed();\n",
+        "    if ready() || { took = Duration::ZERO; probe() } {\n",
+        "        assert!(took < LIMIT);\n",
+        "    } else {\n",
+        "        assert!(took < LIMIT);\n",
+        "    }\n",
+        "    assert!(took < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(5, TIME_BOUND), (9, TIME_BOUND)]);
+}
+
+#[test]
+fn arithmetic_classifies_operands_in_evaluation_order() {
+    let body = concat!(
+        "    let mut took = start.elapsed();\n",
+        "    let total = took + { took = Duration::ZERO; Duration::ZERO };\n",
+        "    assert!(total < LIMIT);\n",
+        "    assert!(took < LIMIT);\n",
+        "    let total = took + { took = start.elapsed(); Duration::ZERO };\n",
+        "    assert!(total < LIMIT);\n",
+        "    assert!(took < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(5, TIME_BOUND), (9, TIME_BOUND)]);
+}
+
+#[test]
+fn compound_assignment_reads_the_target_after_the_right_operand() {
+    let body = concat!(
+        "    let start = Instant::now();\n",
+        "    let mut nanos = 0_u128;\n",
+        "    nanos += { nanos = start.elapsed().as_nanos(); 0 };\n",
+        "    assert!(nanos < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(6, TIME_BOUND)]);
+}
+
+#[test]
 fn a_for_pattern_shadows_locals_only_in_the_body() {
     let body = concat!(
         "    let elapsed = start.elapsed();\n",
@@ -189,6 +310,19 @@ fn match_merges_only_the_arms_that_can_run() {
 }
 
 #[test]
+fn match_patterns_shadow_locals_in_the_guard_and_body() {
+    let body = concat!(
+        "    let took = start.elapsed();\n",
+        "    match counts {\n",
+        "        Some((took, _)) if { assert!(took < 1); true } => assert!(took < 1),\n",
+        "        _ => assert!(took < LIMIT),\n",
+        "    }\n",
+        "    assert!(took < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(6, TIME_BOUND), (8, TIME_BOUND)]);
+}
+
+#[test]
 fn closure_assignments_stay_inside_the_closure() {
     let body = concat!(
         "    let mut took = start.elapsed();\n",
@@ -224,6 +358,31 @@ fn time_left_before_a_deadline_is_bounded_from_below() {
     assert_eq!(hits(&in_test(minus), false), [(5, TIME_BOUND)]);
     let upper = "    let deadline = Instant::now() + WAIT;\n    assert!(deadline.saturating_duration_since(Instant::now()) <= WAIT);\n";
     assert_eq!(hits(&in_test(upper), false), [], "time left only shrinks, so an upper bound on it holds");
+}
+
+#[test]
+fn duration_subtraction_methods_preserve_the_direction_of_the_bound() {
+    let body = concat!(
+        "    assert!(WAIT.saturating_sub(start.elapsed()) > Duration::ZERO);\n",
+        "    assert!(WAIT.checked_sub(start.elapsed()).unwrap() >= MIN);\n",
+        "    assert!(WAIT.sub(start.elapsed()) <= WAIT);\n",
+        "    assert!(start.elapsed().saturating_sub(WAIT) >= Duration::ZERO);\n",
+        "    assert!(start.elapsed().saturating_sub(WAIT) < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(3, TIME_BOUND), (4, TIME_BOUND), (7, TIME_BOUND)]);
+}
+
+#[test]
+fn a_literal_true_disjunct_prevents_a_time_bound() {
+    let body = concat!(
+        "    assert!(start.elapsed() < LIMIT || true);\n",
+        "    assert!(start.elapsed() < LIMIT || (ready() || true));\n",
+        "    assert!(true || start.elapsed() < LIMIT);\n",
+        "    assert!(start.elapsed() < LIMIT);\n",
+        "    assert!(ready() && start.elapsed() < LIMIT);\n",
+        "    assert!(start.elapsed() < LIMIT || ready());\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(6, TIME_BOUND), (7, TIME_BOUND), (8, TIME_BOUND)]);
 }
 
 #[test]
@@ -311,6 +470,22 @@ fn a_marker_above_a_test_covers_the_whole_test() {
 }
 
 #[test]
+fn a_marker_between_test_attributes_and_the_signature_covers_the_whole_test() {
+    let src = "#[test]\n// time-bound: allow(measures the parser's own budget)\nfn t() {\n    assert!(start.elapsed() < A);\n    assert!(start.elapsed() < B);\n}\n";
+    assert_eq!(hits(src, false), []);
+}
+
+#[test]
+fn a_standalone_marker_skips_block_comments() {
+    for comment in ["/** Test docs. */", "/* outer\n   /* nested */\n*/"] {
+        let src = format!(
+            "// time-bound: allow(measures the parser's own budget)\n{comment}\n#[test]\nfn t() {{\n    assert!(start.elapsed() < A);\n    assert!(start.elapsed() < B);\n}}\n"
+        );
+        assert_eq!(hits(&src, false), [], "{comment}");
+    }
+}
+
+#[test]
 fn a_marker_works_only_with_a_reason() {
     for marker in ["// time-bound: allow()", "// time-bound: allow( x )", "// time-bound: allow"] {
         let src = in_test(&format!("    let t = Instant::now();\n    assert!(t.elapsed() < LIMIT); {marker}\n"));
@@ -391,6 +566,37 @@ fn files_declared_by_test_modules_are_test_code() {
 }
 
 #[test]
+fn inner_test_attributes_apply_to_the_file_and_its_modules() {
+    let src = format!("#![cfg(test)]\nmod helper;\n{HELPER}");
+    assert_eq!(hits(&src, false), [(4, TIME_BOUND)]);
+    let root =
+        tree("inner-test", &[("crates/a/src/lib.rs", "mod checks;\n"), ("crates/a/src/checks.rs", &src), ("crates/a/src/checks/helper.rs", HELPER)]);
+    let report = check_time_bounds(&root).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.as_path(), f.line, f.rule)).collect();
+    let mut expected = [(Path::new("crates/a/src/checks.rs"), 4, TIME_BOUND), (Path::new("crates/a/src/checks/helper.rs"), 2, TIME_BOUND)];
+    expected.sort();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn path_overrides_resolve_child_modules_beside_the_loaded_file() {
+    let root = tree(
+        "path-children",
+        &[
+            ("crates/a/src/lib.rs", "#[cfg(test)]\n#[path = \"relocated.rs\"]\nmod checks;\n#[cfg(test)]\nmod plain;\n"),
+            ("crates/a/src/relocated.rs", "mod helper;\n"),
+            ("crates/a/src/helper.rs", HELPER),
+            ("crates/a/src/relocated/helper.rs", HELPER),
+            ("crates/a/src/plain.rs", "mod helper;\n"),
+            ("crates/a/src/plain/helper.rs", HELPER),
+        ],
+    );
+    let report = check_time_bounds(&root).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.as_path(), f.line, f.rule)).collect();
+    assert_eq!(found, [(Path::new("crates/a/src/helper.rs"), 2, TIME_BOUND), (Path::new("crates/a/src/plain/helper.rs"), 2, TIME_BOUND)]);
+}
+
+#[test]
 fn test_module_declarations_allow_nested_block_comments() {
     let root = tree(
         "nested-comments",
@@ -426,9 +632,24 @@ fn syntax_errors_are_reported_only_for_files_the_scan_parses() {
     let skipped = "crates/a/tests/skipped.rs";
     let root = tree("syntax-errors", &[(parsed, "fn () { motion::now(); }\n"), (skipped, "fn () {}\n")]);
     let report = check_time_bounds(&root).unwrap();
-    assert_eq!(report.files, 2);
+    assert_eq!(report.files, 1);
     let found: Vec<_> = report.findings.iter().map(|f| (f.path.as_path(), f.line, f.rule)).collect();
     assert_eq!(found, [(Path::new(parsed), 1, "parse")]);
+}
+
+#[test]
+fn the_report_counts_parsed_files_and_recognized_markers() {
+    let src = in_test(concat!(
+        "    let sample = start.elapsed();\n",
+        "    assert!(sample < LIMIT); // time-bound: allow(measures the parser's own budget)\n",
+        "    // time-bound: allow\n",
+    ));
+    let root = tree("report-counts", &[("crates/a/tests/t.rs", &src), ("crates/a/src/lib.rs", "fn helper() {}\n")]);
+    let report = check_time_bounds(&root).unwrap();
+    assert_eq!(report.files, 1);
+    assert_eq!(report.markers, 2);
+    let found: Vec<_> = report.findings.iter().map(|f| (f.line, f.rule)).collect();
+    assert_eq!(found, [(5, TIME_BOUND_MARKER)]);
 }
 
 #[test]
@@ -437,7 +658,7 @@ fn oversized_rust_sources_are_reported_before_parsing() {
     let root = tree("oversized", &[(relative, "fn f() {}\n")]);
     std::fs::OpenOptions::new().write(true).open(root.join(relative)).unwrap().set_len(16 * 1024 * 1024 + 1).unwrap();
     let report = check_time_bounds(&root).unwrap();
-    assert_eq!(report.files, 1);
+    assert_eq!(report.files, 0);
     let found: Vec<_> = report.findings.iter().map(|f| (f.path.as_path(), f.line, f.rule)).collect();
     assert_eq!(found, [(Path::new(relative), 1, "parse")]);
     assert!(report.findings[0].message.contains("16777217 bytes"));
@@ -468,11 +689,23 @@ fn the_baseline_fails_when_a_file_rises_and_names_a_file_that_fell() {
 
 #[test]
 fn a_flag_in_the_place_of_a_path_is_a_usage_error() {
-    for args in [["--write-baseline", "--all"], ["--baseline", "--root"], ["--root", "--all"]] {
-        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
-        assert_eq!(run_time_bounds(&args).unwrap(), ExitCode::from(2), "{args:?}");
+    const CHILD: &str = "CRAFT_DESIGN_LINT_TIME_BOUNDS_CLI_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        for args in [["--write-baseline", "--all"], ["--baseline", "--root"], ["--root", "--all"]] {
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            assert_eq!(run_time_bounds(&args).unwrap(), ExitCode::from(2), "{args:?}");
+        }
+        println!("{CHILD}");
+        return;
     }
-    assert!(!Path::new("--all").exists());
+    let root = tree("cli-path-flags", &[("crates/a/src/lib.rs", "")]);
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::a_flag_in_the_place_of_a_path_is_a_usage_error");
+    let output =
+        Command::new(std::env::current_exe().unwrap()).args(["--exact", &test, "--nocapture"]).env(CHILD, "1").current_dir(&root).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains(CHILD), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!root.join("--all").exists());
 }
 
 /// The repository's own test code stays within `design/time-bounds.toml`. CI runs the same check on every pull

@@ -43,13 +43,7 @@ time-bound = 1
 ["crates/doc-binary/src/tests/drawing.rs"]
 time-bound = 1
 
-["crates/flow/src/lib.rs"]
-time-bound = 1
-
 ["crates/gpu/src/startup/probe_tests.rs"]
-time-bound = 1
-
-["crates/html/src/doc/tests.rs"]
 time-bound = 1
 
 ["crates/image-codecs/tests/it/orientation.rs"]
