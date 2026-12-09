@@ -161,12 +161,14 @@ fn open_fold(fixture: &mut Fixture) {
 
 /// Two folding rows in a room too narrow for their line, as a narrow shelf header shows them: each is one icon button
 /// whose menu lists the entries. The first has a mode picked, so its button carries the marker dot; the second is
-/// optional and picks none, so its menu ends with "Show all".
+/// optional and picks none, so its menu ends with "Show all", and it lists a size not offered yet that only the menu
+/// shows, as a shelf's type row lists a type to come.
 #[story(Segmented<'static, u8>, covers = [Open], drive = Drive::Custom(open_fold), group = "Fold", title = "Folded")]
 fn segmented_folded(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ui.set_max_width(FOLDED);
     let modes = modes(5);
-    let sizes = optional_sizes();
+    let mut sizes = optional_sizes().to_vec();
+    sizes.push(Entry::new(Some(4), "Huge").menu_only(true).disabled_reason("Not offered yet"));
     crate::testing::memory::scoped(ui, |ui| {
         let shown: StoryOutput = Segmented::new("Combine (folded)", data.bind("mode", 2u8), &modes)
             .layout(SegmentedLayout::Fold { icon: IconId::new("funnel") })

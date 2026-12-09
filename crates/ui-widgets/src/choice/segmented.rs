@@ -71,7 +71,8 @@ pub enum SegmentedLayout {
     #[default]
     Wrap,
     /// One line while it fits; otherwise one icon button with a marker dot that opens the entries in a menu (an
-    /// optional row ends with "Show all"). The fit is decided at measure from the room.
+    /// optional row ends with "Show all"). The fit is decided at measure from the room, by the line's segments: a
+    /// [menu-only](Entry::menu_only) entry takes no room on the line and shows only in the menu.
     Fold {
         /// The icon of the button the strip folds into.
         icon: IconId,
@@ -80,7 +81,8 @@ pub enum SegmentedLayout {
 
 impl<'a, T: Value + 'static> Segmented<'a, T> {
     /// A row over `value` named `label`, one segment per entry. An entry's label is its text, or its tooltip and name
-    /// when it has an icon; separators are not segments.
+    /// when it has an icon; separators are not segments, nor are [menu-only](Entry::menu_only) entries, which only
+    /// a `Fold` strip's menu lists.
     pub fn new(label: impl Into<Label>, value: Bind<'a, T>, entries: &'a [Entry<T>]) -> Self {
         debug_assert!(entries.iter().all(|entry| !entry.is_separator()), "a `Segmented` has no separators");
         Segmented { common: Common::new(), value, entries, layout: SegmentedLayout::default(), none: None, folded: None }.label(label)
@@ -88,6 +90,13 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
 
     fn part(at: usize) -> PartRef {
         SEGMENT.at(at as u64)
+    }
+
+    /// The entries the strip lays out as segments, each with its place among the entries: every entry but a
+    /// [menu-only](Entry::menu_only) one, which only a folded strip's menu lists.
+    fn segments(&self) -> impl Iterator<Item = (usize, &'a Entry<T>)> {
+        let entries: &'a [Entry<T>] = self.entries;
+        entries.iter().enumerate().filter(|(_, entry)| !entry.is_menu_only())
     }
 }
 
@@ -130,9 +139,9 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
         matches!(self.layout, SegmentedLayout::Fold { .. }) && place(wants, f32::INFINITY, gap).extent > room + 0.5
     }
 
-    /// Each segment's width: its face's own measure.
+    /// Each segment's width, in the order of [`Segmented::segments`]: its face's own measure.
     fn widths(&self, cx: &MeasureCx<'_, Self>) -> Vec<f32> {
-        self.entries.iter().map(|entry| cx.face(Self::face(entry)).x).collect()
+        self.segments().map(|(_, entry)| cx.face(Self::face(entry)).x).collect()
     }
 
     /// The segments measured and flowed into lines `room` wide. At the least proposal the room is the widest segment,
@@ -265,10 +274,10 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
         let one_line = self.layout == SegmentedLayout::Row || rect.height() < 2.0 * cx.style.height + gap - 0.5;
         let placement = if one_line { place(&wants, f32::INFINITY, gap) } else { self.arrange(cx, rect.width()) };
         let current = self.position_of(cx.value());
-        for (at, entry) in self.entries.iter().enumerate() {
-            let cell = placement.rect(at, rect, gap, rtl);
+        for (slot, (at, entry)) in self.segments().enumerate() {
+            let cell = placement.rect(slot, rect, gap, rtl);
             let mut part = cx.part(Self::part(at), cell);
-            let named = entry.icon_spec().is_some() || cell.width() < placement.wants[at] - 0.5;
+            let named = entry.icon_spec().is_some() || cell.width() < placement.wants[slot] - 0.5;
             let tip = match (entry.why_disabled(), entry.description_text()) {
                 (Some(reason), _) => Some(TooltipSpec::new(reason.clone()).disabled_text(reason.clone())),
                 (None, Some(text)) if entry.is_enabled() => Some(TooltipSpec::new(text.clone())),
@@ -295,8 +304,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let entries = self.entries;
-        for (at, entry) in entries.iter().enumerate() {
+        for (at, entry) in self.segments() {
             let hit = cx.part_activated(Self::part(at)).is_some();
             if let Some(value) = entry.value().filter(|_| entry.is_enabled() && hit) {
                 self.pick(cx, value);
@@ -329,10 +337,11 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             access.node(FOLD, Role::BUTTON).name = Name::Text(cx.resolved.label.to_owned());
             return;
         }
-        for (at, entry) in self.entries.iter().enumerate() {
+        let count = self.segments().count();
+        for (slot, (at, entry)) in self.segments().enumerate() {
             let node = access.node(Self::part(at), Role::RADIO_BUTTON);
             node.name = Name::Text(cx.env.resolve(entry.label()).as_str().to_owned());
-            node.position = Some(SetPosition::new(at).of(self.entries.len()));
+            node.position = Some(SetPosition::new(slot).of(count));
         }
     }
 
@@ -346,7 +355,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             }
             return;
         }
-        for (at, entry) in self.entries.iter().enumerate() {
+        for (at, entry) in self.segments() {
             ui.face(Self::part(at), Self::face(entry));
         }
     }

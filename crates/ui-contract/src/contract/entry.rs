@@ -35,6 +35,7 @@ struct Item<T> {
     description: Option<Label>,
     checked: bool,
     stepped: bool,
+    menu_only: bool,
     hue: Option<Hue>,
 }
 
@@ -69,6 +70,7 @@ impl<T> Entry<T> {
                 description: None,
                 checked: false,
                 stepped: true,
+                menu_only: false,
                 hue: None,
             })),
         }
@@ -148,6 +150,17 @@ impl<T> Entry<T> {
         self
     }
 
+    /// Whether the entry shows only in a menu of the entries: a strip that lays its entries out side by side (a
+    /// `Segmented` row) leaves it out and gives it no room, and a strip that folds lists it in its folded menu only (a
+    /// type that is not offered yet, after the types a narrow shelf folds away). A heading or separator has none.
+    #[must_use]
+    pub fn menu_only(mut self, on: bool) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.menu_only = on;
+        }
+        self
+    }
+
     /// Whether the entry shows as the current choice.
     #[must_use]
     pub fn checked(mut self, on: bool) -> Self {
@@ -162,8 +175,8 @@ impl<T> Entry<T> {
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Entry<U> {
         let row = match self.row {
             Row::Item(item) => {
-                let Item { value, label, closed, icon, enabled, reason, description, checked, stepped, hue } = *item;
-                Row::Item(Box::new(Item { value: f(value), label, closed, icon, enabled, reason, description, checked, stepped, hue }))
+                let Item { value, label, closed, icon, enabled, reason, description, checked, stepped, menu_only, hue } = *item;
+                Row::Item(Box::new(Item { value: f(value), label, closed, icon, enabled, reason, description, checked, stepped, menu_only, hue }))
             }
             Row::Heading(label) => Row::Heading(label),
             Row::Separator => Row::Separator,
@@ -250,6 +263,11 @@ impl<T> Entry<T> {
             Row::Item(item) if !item.enabled => item.reason.as_ref(),
             _ => None,
         }
+    }
+
+    /// Whether the entry shows only in a menu of the entries ([`Entry::menu_only`]).
+    pub fn is_menu_only(&self) -> bool {
+        matches!(&self.row, Row::Item(item) if item.menu_only)
     }
 
     /// Whether the entry shows as the current choice.

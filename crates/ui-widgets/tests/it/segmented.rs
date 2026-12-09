@@ -205,3 +205,50 @@ fn a_folded_row_opens_its_entries_and_show_all_clears() {
     assert!(fold(&fixture).is_none(), "a room that holds the line unfolds the row");
     assert_eq!(fixture.by_role(Role::RADIO_BUTTON).len(), SIZES.len(), "the unfolded row shows a segment per entry");
 }
+
+/// A fixture showing a `Fold` row over `picked` with the id `id`: the sizes, then, when `menu_only` names one, an
+/// entry of that label that only the folded menu shows.
+fn fold_row(picked: &Rc<Cell<u8>>, menu_only: Option<&'static str>, id: Id) -> Fixture {
+    let held = Rc::clone(picked);
+    Fixture::new(move |ui| {
+        let mut entries: Vec<Entry<u8>> = (0..).zip(SIZES).map(|(at, name)| Entry::new(at, name)).collect();
+        if let Some(name) = menu_only {
+            entries.push(Entry::new(SIZES.len() as u8, name).menu_only(true));
+        }
+        let mut value = held.get();
+        let _ = Segmented::new("Size", Bind::bound(&mut value), &entries).layout(SegmentedLayout::Fold { icon: IconId::new("funnel") }).id(id).show(ui);
+        held.set(value);
+    })
+}
+
+/// A menu-only entry is no segment of an unfolded `Fold` row and takes no room on its line; the folded row's menu
+/// lists it with the other entries, and the keyboard reaches and picks it there.
+#[trial]
+fn a_menu_only_entry_shows_only_in_the_folded_menu() {
+    use egui::{Key, Modifiers};
+    const ONLY: &str = "Huge";
+    const WIDE: Vec2 = Vec2::new(600.0, 300.0);
+    let id = Id::unique("menu-only segmented");
+    let picked = Rc::new(Cell::new(0_u8));
+    let mut fixture = fold_row(&picked, Some(ONLY), id);
+    fixture.room(WIDE).settle();
+    assert!(fixture.part(id, PartKey::new("fold")).is_none(), "a wide room unfolds the row");
+    assert_eq!(fixture.by_role(Role::RADIO_BUTTON).len(), SIZES.len(), "the unfolded row shows every entry but the menu-only one");
+    assert!(fixture.by_label(ONLY).is_none(), "the menu-only entry is no segment");
+    let width = fixture.node_of(id).expect("the row's node").rect.width();
+    let plain_id = Id::unique("plain segmented");
+    let mut plain = fold_row(&Rc::new(Cell::new(0_u8)), None, plain_id);
+    plain.room(WIDE).settle();
+    let plain_width = plain.node_of(plain_id).expect("the plain row's node").rect.width();
+    assert!((width - plain_width).abs() < 0.5, "the menu-only entry takes no room on the line: {width} vs {plain_width}");
+
+    fixture.room(Vec2::new(plain_width / 2.0, 300.0)).settle();
+    assert!(fixture.part(id, PartKey::new("fold")).is_some(), "a room narrower than the segments' line folds the row");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(fixture.by_role(Role::MENU_ITEM_RADIO).len() > SIZES.len(), "the folded menu lists every entry, the menu-only one too");
+    assert!(fixture.by_label(ONLY).is_some(), "the menu lists the menu-only entry");
+    fixture.key(Key::End, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(usize::from(picked.get()), SIZES.len(), "the keyboard reaches the menu-only entry in the menu and picks it");
+}
