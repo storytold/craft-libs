@@ -127,9 +127,6 @@ fn a_fill_width_well_in_a_popover_takes_the_contents_width_not_the_screens() {
         frame.set(shown.output.response.rect);
     });
     let (screen, frame, button, well, dropper) = (screen.get(), frame.get(), button.get(), well.get(), dropper.get());
-    eprintln!(
-        "DIAG a_fill_width_well_in_a_popover_takes_the_contents_width_not_the_screens: screen {screen:?} frame {frame:?} button {button:?} well {well:?} dropper {dropper:?}"
-    );
     assert!(frame.is_positive() && well.is_positive(), "the popover shows its well: {frame:?} {well:?}");
     assert!(frame.width() < screen.width(), "the popover is narrower than the screen: {frame:?} in {screen:?}");
     assert!(frame.width() + SNAP >= button.width(), "the popover is as wide as its widest content-sized member: {frame:?} vs {button:?}");
