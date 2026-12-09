@@ -662,11 +662,12 @@ pub(crate) fn content_facts(ctx: &Context, id: Id, sizing: bool) -> ContentFacts
 /// The extent the child `id` took in this pass's measuring run once it ran, else in the last real run that showed it,
 /// at whatever room it had; `None` before any run showed it.
 pub(crate) fn last_extent(ctx: &Context, id: Id) -> Option<Vec2> {
-    with(ctx, |store, pass_nr, _| {
-        let entry = store.entries.get(&id)?;
-        let measured = entry.sizes[0].filter(|_| entry.measuring_pass == pass_nr);
-        measured.or(entry.sizes[1]).map(|measured| measured.size)
-    })
+    with(ctx, |store, pass_nr, _| last_measurement(store.entries.get(&id)?, pass_nr).map(|measured| measured.size))
+}
+
+fn last_measurement(entry: &Entry, pass_nr: u64) -> Option<Measured> {
+    let measured = entry.sizes[0].filter(|_| entry.measuring_pass == pass_nr);
+    measured.or(entry.sizes[1])
 }
 
 /// The extent the child `id` took in its last sizing run, else its last real run; `None` before any run showed it.
