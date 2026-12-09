@@ -294,10 +294,11 @@ pub struct Track {
     pub encodings: Vec<ContentEncoding>,
     /// The Dolby Vision configuration of a video track: the decoder configuration record in the
     /// `BlockAddIDExtraData` of its `BlockAdditionMapping` whose `BlockAddIDType` is `dvcC`, `dvvC`
-    /// or `dvwC`, read as [`DolbyVisionSummary::from_record`] reads it (5 to 24 bytes). `None` for
-    /// other tracks, and when the track has a second Dolby Vision mapping, or the mapping, its type
-    /// or its record is cut short, it states its type or record twice, or it holds a record outside
-    /// those lengths.
+    /// or `dvwC` (an unsigned integer, so at most 8 bytes), read as
+    /// [`DolbyVisionSummary::from_record`] reads it (5 to 24 bytes). `None` for other tracks, and
+    /// when the track has a second Dolby Vision mapping, or the mapping, its type or its record is
+    /// cut short, it states its type or record twice, it holds a record outside those lengths, or a
+    /// header in the track entry or in one of its mappings doesn't decode.
     pub dolby_vision: Option<DolbyVisionSummary>,
     /// Timebase numerator/denominator in seconds: `TimestampScale / 1e9`, reduced.
     pub timebase: (u64, u64),

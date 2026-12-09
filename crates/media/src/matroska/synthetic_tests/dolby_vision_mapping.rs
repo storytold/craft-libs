@@ -11,6 +11,9 @@ const DVVC_8_4: [u8; 24] = [1, 0, 0x10, 0x25, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 /// Profile 5, level 4, RPU and base layer present, compatibility ID 0: a base layer that shows only
 /// with the Dolby Vision metadata.
 const DVCC_5_4: [u8; 24] = [1, 0, 0x0A, 0x25, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// Nine bytes, one more than an unsigned integer holds. Its first 8 are `dvvC` with leading zeros,
+/// so a reader that took only those would read `dvvC`, which the element doesn't state.
+const OVERLONG_TYPE: &[u8] = &[0, 0, 0, 0, b'd', b'v', b'v', b'C', 0xFF];
 
 /// `children` as consecutive elements.
 fn fields(children: &[(u32, &[u8])]) -> Vec<u8> {
@@ -28,6 +31,14 @@ fn overrunning(id: u32, declared: usize, data: &[u8]) -> Vec<u8> {
     write_id(&mut out, id);
     ebml::write_size(&mut out, declared as u64, 1);
     out.extend_from_slice(data);
+    out
+}
+
+/// The ID of element `id` with no size after it: a header cut off by the end of the element around
+/// it.
+fn cut_header(id: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_id(&mut out, id);
     out
 }
 
@@ -95,6 +106,16 @@ fn hostile_entries() -> Vec<(&'static str, Vec<u8>)> {
         ),
         ("a record in a mapping of another type", entry(11, 1, &mapping(&[(BLOCK_ADD_ID_TYPE, &[4]), (BLOCK_ADD_ID_EXTRA_DATA, &DVVC_8_4)]))),
         ("a Dolby Vision mapping on an audio track", entry(12, 2, &good)),
+        (
+            "a type longer than an unsigned integer",
+            entry(13, 1, &mapping(&[(BLOCK_ADD_ID_TYPE, OVERLONG_TYPE), (BLOCK_ADD_ID_EXTRA_DATA, &DVVC_8_4)])),
+        ),
+        // A second record could follow the header that doesn't decode.
+        ("a record header cut off by the end of its mapping", entry(14, 1, &mapping_of(&[body, cut_header(BLOCK_ADD_ID_EXTRA_DATA)].concat()))),
+        // A second mapping could follow the header that doesn't decode.
+        ("a mapping header cut off by the end of its track entry", [entry(15, 1, &good), cut_header(BLOCK_ADDITION_MAPPING)].concat()),
+        // The first mapping's type could be `dvvC`.
+        ("a type header cut off before a good mapping", entry(16, 1, &[mapping_of(&cut_header(BLOCK_ADD_ID_TYPE)), good.clone()].concat())),
     ]
 }
 
@@ -122,6 +143,16 @@ fn a_video_tracks_dolby_vision_mapping_is_its_configuration() {
     // ITU-T T.35 metadata (type 4) in the block additions with ID 2 is not a second configuration.
     let t35 = mapping(&[(BLOCK_ADD_ID_VALUE, &[2]), (BLOCK_ADD_ID_TYPE, &[4])]);
     assert_eq!(configuration(&[t35, dolby_vision(b"dvvC", &DVVC_8_4)].concat()), Some(camera));
+
+    // An unsigned integer may have leading zeros, up to 8 bytes in all.
+    let padded: &[u8] = &[0, 0, 0, 0, b'd', b'v', b'v', b'C'];
+    assert_eq!(configuration(&mapping(&[(BLOCK_ADD_ID_TYPE, padded), (BLOCK_ADD_ID_EXTRA_DATA, &DVVC_8_4)])), Some(camera));
+
+    // An over-long type decodes, and it isn't a Dolby Vision type. Unlike a header that doesn't
+    // decode, it hides nothing, so its mapping isn't a Dolby Vision mapping and a good one beside
+    // it still reads.
+    let long_map = mapping(&[(BLOCK_ADD_ID_TYPE, OVERLONG_TYPE), (BLOCK_ADD_ID_EXTRA_DATA, &DVVC_8_4)]);
+    assert_eq!(configuration(&[long_map, dolby_vision(b"dvvC", &DVVC_8_4)].concat()), Some(camera));
 }
 
 /// A malformed, repeated or misplaced Dolby Vision mapping reads as no configuration, and the

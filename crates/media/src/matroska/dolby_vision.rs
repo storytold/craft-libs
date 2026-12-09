@@ -18,21 +18,32 @@ fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
     items.next().filter(|_| items.next().is_none())
 }
 
-/// True for a `BlockAdditionMapping` with a `BlockAddIDType` of a Dolby Vision configuration.
+/// The children of `master`, or `None` when one of their headers doesn't decode: a scan stops
+/// there, so what follows, such as a second mapping, type or record, is unseen.
+fn children(master: &[u8]) -> Option<Children<'_>> {
+    let mut scan = Children::new(master);
+    scan.by_ref().for_each(drop);
+    (!scan.damaged()).then(|| Children::new(master))
+}
+
+/// True for a `BlockAdditionMapping` that states a `BlockAddIDType` of a Dolby Vision
+/// configuration, or whose children don't all decode, since that type could be among them. A type
+/// longer than the 8 bytes of an unsigned integer (RFC 8794 §7.2) is none of them: [`uint`] reads
+/// only its first 8, which would give a value the element doesn't state.
 fn is_dolby_vision(mapping: &Elem<'_>) -> bool {
-    mapping.id == BLOCK_ADDITION_MAPPING
-        && Children::new(mapping.data).any(|e| e.id == BLOCK_ADD_ID_TYPE && DOLBY_VISION_TYPES.contains(&uint(e.data)))
+    let is_type = |e: Elem<'_>| e.id == BLOCK_ADD_ID_TYPE && e.data.len() <= 8 && DOLBY_VISION_TYPES.contains(&uint(e.data));
+    mapping.id == BLOCK_ADDITION_MAPPING && children(mapping.data).is_none_or(|mut c| c.any(is_type))
 }
 
 /// The Dolby Vision configuration in `entry`, the body of a `TrackEntry`. Only an entry with
 /// exactly one Dolby Vision mapping has one: with two, even if one of them doesn't read, which
 /// record applies is unknown, as with a second configuration box in ISO BMFF.
 pub(crate) fn parse_dolby_vision(entry: &[u8]) -> Option<DolbyVisionSummary> {
-    let mapping = only(Children::new(entry).filter(is_dolby_vision)).filter(|m| !m.truncated)?;
+    let mapping = only(children(entry)?.filter(is_dolby_vision)).filter(|m| !m.truncated)?;
     // RFC 9559 allows each child once. A type or record stated twice, or cut short by the end of
     // its mapping or track entry, is not one the muxer wrote: a type cut short reads as fewer bytes
     // than it states, so as another value.
-    let field = |id: u32| only(Children::new(mapping.data).filter(move |e| e.id == id)).filter(|e| !e.truncated);
+    let field = |id: u32| only(children(mapping.data)?.filter(move |e| e.id == id)).filter(|e| !e.truncated);
     field(BLOCK_ADD_ID_TYPE)?;
     DolbyVisionSummary::from_record(field(BLOCK_ADD_ID_EXTRA_DATA)?.data)
 }

@@ -440,10 +440,12 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
 - **Dolby Vision:** `Track::dolby_vision` is a video track's Dolby Vision configuration, as a
   `craft_media::dolby_vision::DolbyVisionSummary` (see [Dolby Vision summary](#dolby-vision-summary)).
   It is read from the `BlockAddIDExtraData` of the track's `BlockAdditionMapping` whose
-  `BlockAddIDType` is `dvcC`, `dvvC` or `dvwC`, a record of 5 to 24 bytes as in ISO BMFF. It is
-  `None` when the track has a second Dolby Vision mapping, when the mapping, its type or its
-  record is cut short, when it states its type or record twice, or when the record is of another
-  length; the rest of the track reads as without it.
+  `BlockAddIDType` is `dvcC`, `dvvC` or `dvwC` (an unsigned integer, so at most 8 bytes), a record
+  of 5 to 24 bytes as in ISO BMFF. It is `None` when the track has a second Dolby Vision mapping,
+  when the mapping, its type or its record is cut short, when it states its type or record twice,
+  when the record is of another length, or when a header in the track entry or in one of its
+  mappings doesn't decode, since a second mapping, type or record could follow it; the rest of the
+  track reads as without it.
   `MkvWriter` writes no block addition mappings (`TrackSpec` has none), so a file it writes has
   no Dolby Vision configuration.
   Sources: RFC 9559 §5.1.4.1.17 for the elements, and the Block Additional Mappings of the
