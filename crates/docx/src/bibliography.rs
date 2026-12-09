@@ -104,6 +104,14 @@ pub(crate) fn parse(root: &El, seen: &mut Seen, room: usize) -> Sources {
             None => (String::new(), String::new(), String::new()),
         };
         let editor = if editor.is_empty() { src_el.els().find(|e| e.local() == "Editor").map(parse_persons).unwrap_or_default() } else { editor };
+        // A translator is one more role inside `b:Author` (ECMA-376 `CT_AuthorType`), read like the editor.
+        let translator = src_el
+            .els()
+            .find(|e| e.local() == "Author")
+            .and_then(|a| a.els().find(|e| e.local() == "Translator"))
+            .or_else(|| src_el.els().find(|e| e.local() == "Translator"))
+            .map(parse_persons)
+            .unwrap_or_default();
         let title = child_text(src_el, "Title");
         let year = child_text(src_el, "Year");
         let month = child_text(src_el, "Month");
@@ -163,6 +171,7 @@ pub(crate) fn parse(root: &El, seen: &mut Seen, room: usize) -> Sources {
             pages,
             url,
             editor,
+            translator,
             edition,
             issue,
             month,

@@ -2672,6 +2672,27 @@ fn a_corporate_author_round_trips() {
     assert_eq!(got, [("World Health Organization", "", "Chadha, Shelly"), ("Harbor Guild, Inc.", "", "")]);
 }
 
+/// A translated book keeps its translators through save and open (`b:Translator`, a name list in
+/// `b:Author` like `b:Editor`), apart from its author and editor.
+#[test]
+fn a_source_translator_round_trips() {
+    let mut d = Document::new();
+    d.sources.push(Source {
+        tag: "Tra21".into(),
+        kind: "book".into(),
+        author: "Ortega, Lucia".into(),
+        editor: "Brandt, Nils".into(),
+        translator: "Park, Jamie; Moreau, Anne Claire".into(),
+        title: "Rivers in Winter".into(),
+        ..Default::default()
+    });
+    let bytes = craft_docx::write(&d).expect("write");
+    let back = craft_docx::read(&bytes).expect("read");
+    let got = &back.sources[0];
+    assert_eq!(got.translator, d.sources[0].translator);
+    assert_eq!((got.author.as_str(), got.editor.as_str()), (d.sources[0].author.as_str(), d.sources[0].editor.as_str()));
+}
+
 fn assert_bibliography_parts(bytes: &[u8]) {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     assert!(zip.by_name("customXml/item1.xml").is_ok());
