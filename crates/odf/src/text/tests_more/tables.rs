@@ -300,3 +300,49 @@ fn a_table_style_without_a_direction_takes_the_default_styles() {
         r#"<style:style style:name="T" style:family="table"><style:table-properties style:width="200pt" style:writing-mode="lr-tb"/></style:style>"#;
     assert!(!first_table(&one_cell_table(ltr, Some(&styles))).props.bidi_visual, "its own direction wins");
 }
+
+/// A one-cell table WordCraft writes from the model (no markup kept for it).
+fn new_table(rtl: bool, align: Option<craft_wordmodel::Align>) -> Block {
+    let mut t = craft_wordmodel::Table::new(1, 1, 200.0);
+    t.props.bidi_visual = rtl;
+    t.props.align = align;
+    Block::Table(t)
+}
+
+/// ODF's `table:align` names the page's side (§20.300); the model's names the table's own, and a
+/// right-to-left table starts at the right. A table at the page's left stays there, read and
+/// written.
+#[test]
+fn a_right_to_left_tables_alignment_keeps_its_side_of_the_page() {
+    use craft_wordmodel::Align;
+    let at_left = |dir: &str| {
+        format!(
+            r#"<style:style style:name="T" style:family="table"><style:table-properties style:width="200pt" table:align="left" style:writing-mode="{dir}"/></style:style>"#
+        )
+    };
+    let rtl = first_table(&one_cell_table(&at_left("rl-tb"), None));
+    let ltr = first_table(&one_cell_table(&at_left("lr-tb"), None));
+    assert_eq!(rtl.props.align.map(|a| a.visual(true)), ltr.props.align, "both at the page's left: {:?}", rtl.props.align);
+    assert_ne!(rtl.props.align, ltr.props.align, "the table's own sides differ");
+    // Written from the model: a right-to-left table at its start is at the page's right.
+    let mut d = Document::from_text("");
+    d.body.push(std::sync::Arc::new(new_table(true, Some(Align::Left))));
+    let bytes = export(&d).unwrap();
+    assert!(crate::text::tests::content_of(&bytes).contains(r#"table:align="right""#));
+    assert_eq!(first_table(&import(&bytes).unwrap()).props.align, Some(Align::Left), "back at its start");
+}
+
+/// A left-to-right table added to a file whose tables run right to left by default (its
+/// `style:default-style`, kept as read) stays left to right.
+#[test]
+fn a_new_left_to_right_table_ignores_a_right_to_left_default() {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:default-style style:family="table"><style:table-properties style:writing-mode="rl-tb"/></style:default-style></office:styles></office:document-styles>"#
+    );
+    let plain = r#"<style:style style:name="T" style:family="table"><style:table-properties style:width="200pt"/></style:style>"#;
+    let mut d = one_cell_table(plain, Some(&styles));
+    d.body.push(std::sync::Arc::new(new_table(false, None)));
+    let back = import(&export(&d).unwrap()).unwrap();
+    let dirs: Vec<bool> = back.body.iter().filter_map(|b| if let Block::Table(t) = &**b { Some(t.props.bidi_visual) } else { None }).collect();
+    assert_eq!(dirs, [true, false], "the file's table keeps the default, the new one its own");
+}

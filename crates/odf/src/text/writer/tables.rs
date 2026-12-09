@@ -1,9 +1,23 @@
 //! Tables written (ODF 1.3 §9.1): columns, rows, cells and their borders, padding and shading.
 
-use super::{Border, BorderStyle, Borders, FBlock, FTable, Rgb, VAlign, Writer, model, odf_border, pt, x};
+use super::{Align, Border, BorderStyle, Borders, FBlock, FTable, Rgb, VAlign, Writer, model, odf_border, pt, x};
 
 /// Word's default cell margins (top, left, bottom, right), points.
 pub(in crate::text) const WORD_CELL_MARGINS: [f32; 4] = [0.0, 5.4, 0.0, 5.4];
+
+/// A table's `table:align` (§20.300): the page's side, where the model's alignment is the
+/// table's own (a right-to-left table starts at the right). One narrower than the text (`narrow`)
+/// with no alignment stands at its start; else it fills the margins.
+pub(super) fn odf_align(align: Option<Align>, narrow: bool, rtl: bool) -> &'static str {
+    let (start, end) = if rtl { ("right", "left") } else { ("left", "right") };
+    match align {
+        Some(Align::Left) => start,
+        Some(Align::Center) => "center",
+        Some(Align::Right) => end,
+        _ if narrow => start,
+        _ => "margins",
+    }
+}
 
 /// The cell of `row` that starts at grid column `g`.
 pub(in crate::text) fn cell_starting_at(row: &[model::Cell], g: usize) -> Option<&model::Cell> {
@@ -157,7 +171,7 @@ impl Writer {
         // Its first paragraph starting a page: the table does (§20.191).
         let first = t.rows.first().and_then(|r| r.first()).and_then(|c| c.blocks.first());
         self.table_spaces.push(t.extra.as_ref().map(|x| x.space).unwrap_or_default());
-        self.table_dirs.push(if t.extra.as_ref().is_some_and(|x| x.rtl) { " style:writing-mode=\"rl-tb\"" } else { "" });
+        self.table_dirs.push(t.extra.as_ref().is_some_and(|x| x.rtl));
         self.table_breaks.push(matches!(first, Some(FBlock::Para(p)) if p.page_break));
         self.table_starts.push(self.master.take());
         let tn = format!("{}{}", self.prefix, self.tables.len());
