@@ -1,0 +1,734 @@
+//! Page background fills (Design › Page Color › Fill Effects): a solid colour, a gradient, a
+//! preset pattern or a picture with transparency, read from and written to `w:background`'s VML
+//! fill (ECMA-376 Part 4 §2.2.1, VML §6.1.2.5), plus hostile fills.
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::sync::Arc;
+
+use craft_wordmodel::Document;
+use craft_wordmodel::PagePicture;
+use craft_wordmodel::fill::{Gradient, GradientFlip, GradientKind, PathShape};
+use craft_wordmodel::pattern::PagePattern;
+use craft_wordmodel::props::Rgb;
+use craft_wordmodel::wordart::GradStop;
+
+const W_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office""#;
+const ROOT_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+
+fn rels(list: &[(&str, &str, &str)]) -> String {
+    let mut s = String::from(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#);
+    for (id, ty, target) in list {
+        s.push_str(&format!(
+            r#"<Relationship Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{ty}" Target="{target}"/>"#
+        ));
+    }
+    s.push_str("</Relationships>");
+    s
+}
+
+/// A package whose document holds `before_body` (the `w:background`) before an empty paragraph.
+fn package(before_body: &str, doc_rels: &[(&str, &str, &str)], extra: &[(&str, &[u8])]) -> Vec<u8> {
+    let document =
+        format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {W_NS}>{before_body}<w:body><w:p/></w:body></w:document>"#);
+    let r = rels(doc_rels);
+    let mut entries: Vec<(&str, &[u8])> =
+        vec![("_rels/.rels", ROOT_RELS.as_bytes()), ("word/document.xml", document.as_bytes()), ("word/_rels/document.xml.rels", r.as_bytes())];
+    for (path, bytes) in extra {
+        entries.push((path, bytes));
+    }
+    crate::fixtures::zip(&entries)
+}
+
+fn read_markup(before_body: &str) -> Document {
+    craft_docx::read(&package(before_body, &[], &[])).expect("read")
+}
+
+fn rt(doc: &Document) -> Document {
+    let bytes = craft_docx::write(doc).expect("write");
+    craft_docx::read(&bytes).expect("read")
+}
+
+fn unzip(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip");
+    let mut out = BTreeMap::new();
+    for i in 0..z.len() {
+        let mut entry = z.by_index(i).expect("entry");
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).expect("bytes");
+        out.insert(entry.name().expect("part name").to_string(), data);
+    }
+    out
+}
+
+fn document_xml(bytes: &[u8]) -> String {
+    String::from_utf8(unzip(bytes)["word/document.xml"].clone()).expect("utf-8")
+}
+
+fn gradient(stops: Vec<GradStop>, kind: GradientKind) -> Gradient {
+    Gradient { stops, kind, tile: None, rot_with_shape: false, flip: GradientFlip::None }
+}
+
+fn stop(pos: f32, color: Rgb, transparency: f32) -> GradStop {
+    GradStop { pos, color, transparency }
+}
+
+/// A tiny valid PNG.
+fn png() -> Vec<u8> {
+    let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 150, 100, 255]));
+    let mut out = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).expect("png");
+    out
+}
+
+#[test]
+fn solid_page_background_round_trips() {
+    let mut d = Document::new();
+    d.settings.page_color = Some(Rgb(0x12, 0x34, 0x56));
+    let bytes = craft_docx::write(&d).expect("write");
+    let xml = document_xml(&bytes);
+    assert!(xml.contains(r#"<w:background w:color="123456">"#), "{xml}");
+    assert!(!xml.contains("<v:background"), "a solid page has no VML fill: {xml}");
+    let r = craft_docx::read(&bytes).expect("read");
+    assert_eq!(r.settings.page_color, Some(Rgb(0x12, 0x34, 0x56)));
+    assert!(r.settings.page_gradient.is_none() && r.settings.page_pattern.is_none() && r.settings.page_picture.is_none());
+}
+
+/// A multi-stop gradient keeps its stops (the ends as `color`/`color2`, the rest in `colors`),
+/// its angle and its ends' transparency; the page colour older readers show is written but not
+/// read back as an explicit page colour.
+#[test]
+fn gradient_page_background_round_trips() {
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(
+        vec![stop(0.0, Rgb(0x10, 0x00, 0x30), 20.0), stop(50.0, Rgb(0x80, 0x20, 0x40), 20.0), stop(100.0, Rgb(0xFA, 0xFB, 0xFC), 40.0)],
+        GradientKind::Linear { angle: 135.0, scaled: false },
+    ));
+    let bytes = craft_docx::write(&d).expect("write");
+    let xml = document_xml(&bytes);
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    assert!(fill.contains(r#"type="gradient""#), "{fill}");
+    assert!(fill.contains(r##"color="#100030""##) && fill.contains(r##"color2="#FAFBFC""##), "{fill}");
+    assert_eq!(fill.matches("f #").count(), 3, "every stop is a `colors` pair: {fill}");
+    assert!(fill.contains(r#"angle="315""#), "VML's angle is counter-clockwise from vertical: {fill}");
+    assert!(fill.contains(r#"opacity="0.8""#) && fill.contains(r#"o:opacity2="0.6""#), "{fill}");
+    // The page colour Word's older readers show is the first stop, not an explicit page colour.
+    assert!(xml.contains(r#"w:color="100030""#), "{xml}");
+
+    let r = rt(&d);
+    let g = r.settings.page_gradient.as_ref().expect("gradient kept");
+    assert_eq!(
+        g.stops.iter().map(|s| (s.pos, s.color)).collect::<Vec<_>>(),
+        [(0.0, Rgb(0x10, 0x00, 0x30)), (50.0, Rgb(0x80, 0x20, 0x40)), (100.0, Rgb(0xFA, 0xFB, 0xFC))]
+    );
+    let transparency = |i: usize| g.stops.get(i).map_or(f32::NAN, |s| s.transparency);
+    assert!([(0, 20.0), (1, 20.0), (2, 40.0)].iter().all(|&(i, want)| (transparency(i) - want).abs() < 0.01), "{:?}", g.stops);
+    assert!(matches!(g.kind, GradientKind::Linear { angle, .. } if (angle - 135.0).abs() < 0.01), "{:?}", g.kind);
+    assert_eq!(r.settings.page_color, None, "the fallback colour belongs to the gradient");
+    assert!(r.settings.page_pattern.is_none() && r.settings.page_picture.is_none());
+    assert!(rt(&r).settings.page_gradient.is_some());
+}
+
+/// A radial gradient keeps its whole focus rectangle: `focusposition` is its centre and
+/// `focussize` its size, so an asymmetric focus is not rebuilt from the centre alone.
+#[test]
+fn radial_gradient_page_background_round_trips() {
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(
+        vec![stop(0.0, Rgb::WHITE, 0.0), stop(100.0, Rgb::BLACK, 0.0)],
+        GradientKind::Path { shape: PathShape::Circle, focus: [20.0, 30.0, 40.0, 50.0] },
+    ));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r#"type="gradientRadial""#), "{xml}");
+    assert!(xml.contains(r#"focusposition="0.4,0.4""#) && xml.contains(r#"focussize="0.4,0.2""#), "{xml}");
+    let r = rt(&d);
+    let Some(GradientKind::Path { focus, .. }) = r.settings.page_gradient.as_ref().map(|g| g.kind) else {
+        panic!("radial kept: {:?}", r.settings.page_gradient)
+    };
+    assert!(focus.iter().zip([20.0, 30.0, 40.0, 50.0]).all(|(got, want)| (got - want).abs() < 0.01), "{focus:?}");
+}
+
+/// A gradient's `rot_with_shape` is written as VML's `rotate="t"` and read back; the false
+/// default is left out.
+#[test]
+fn gradient_rotation_survives_a_save() {
+    let mut d = Document::new();
+    let mut g = gradient(
+        vec![stop(0.0, Rgb(0x10, 0x20, 0x30), 0.0), stop(100.0, Rgb(0x40, 0x50, 0x60), 0.0)],
+        GradientKind::Linear { angle: 90.0, scaled: false },
+    );
+    g.rot_with_shape = true;
+    d.settings.page_gradient = Some(g.clone());
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r#"rotate="t""#), "{xml}");
+    assert!(rt(&d).settings.page_gradient.as_ref().is_some_and(|g| g.rot_with_shape));
+
+    g.rot_with_shape = false;
+    d.settings.page_gradient = Some(g);
+    assert!(!document_xml(&craft_docx::write(&d).expect("write")).contains("rotate="), "the false default is omitted");
+}
+
+/// `colors` carries the stop positions, so it is left out only for the two ends at 0% and 100%.
+#[test]
+fn gradient_stop_positions_are_written() {
+    let mut d = Document::new();
+    let kind = GradientKind::Linear { angle: 90.0, scaled: false };
+    d.settings.page_gradient = Some(gradient(vec![stop(25.0, Rgb(0x10, 0x00, 0x00), 0.0), stop(75.0, Rgb(0x00, 0x00, 0x10), 0.0)], kind));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    assert!(fill.contains("colors=") && fill.contains("16384f") && fill.contains("49152f"), "{fill}");
+    let r = rt(&d);
+    let g = r.settings.page_gradient.as_ref().expect("gradient kept");
+    assert!(g.stops.iter().map(|s| s.pos).eq([25.0, 75.0]), "{:?}", g.stops);
+
+    // The two ends at 0% and 100% need no list: `color`/`color2` already carry them.
+    d.settings.page_gradient = Some(gradient(vec![stop(0.0, Rgb(0x10, 0x00, 0x00), 0.0), stop(100.0, Rgb(0x00, 0x00, 0x10), 0.0)], kind));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(!xml.contains("colors="), "{xml}");
+}
+
+/// A one-stop gradient is that solid colour, so it writes the page colour even when nothing else
+/// gives a page fill; a document with no fill still writes no background.
+#[test]
+fn single_stop_gradient_writes_a_solid_page_background() {
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(vec![stop(0.0, Rgb(0xFF, 0x00, 0x00), 0.0)], GradientKind::Linear { angle: 90.0, scaled: false }));
+    let bytes = craft_docx::write(&d).expect("write");
+    let xml = document_xml(&bytes);
+    assert!(xml.contains(r#"<w:background w:color="FF0000">"#), "{xml}");
+    assert!(!xml.contains("<v:background"), "a one-stop gradient is a solid: {xml}");
+    assert_eq!(craft_docx::read(&bytes).expect("read").settings.page_color, Some(Rgb(0xFF, 0x00, 0x00)));
+
+    assert!(!document_xml(&craft_docx::write(&Document::new()).expect("write")).contains("<w:background"), "no fill, no background");
+}
+
+/// A one-stop gradient that is transparent has no solid page colour to stand for it: it is
+/// written as two identical stops, whose opacities keep the transparency.
+#[test]
+fn transparent_single_stop_gradient_keeps_its_opacity() {
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(vec![stop(0.0, Rgb(0xFF, 0x00, 0x00), 50.0)], GradientKind::Linear { angle: 90.0, scaled: false }));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    assert!(fill.contains(r##"color="#FF0000""##) && fill.contains(r#"opacity="0.5""#), "{fill}");
+    assert!(fill.contains(r#"o:opacity2="0.5""#), "{fill}");
+    let g = rt(&d).settings.page_gradient.expect("gradient kept");
+    assert_eq!(g.stops.len(), 2, "two identical stops carry the opacity: {:?}", g.stops);
+    assert!(g.stops.iter().all(|s| s.color == Rgb(0xFF, 0x00, 0x00) && (s.transparency - 50.0).abs() < 0.01), "{:?}", g.stops);
+}
+
+/// A focus the page fractions cannot express (a negative size, a rectangle larger than the page)
+/// is clamped, so the saved `focusposition` and `focussize` stay valid fractions.
+#[test]
+fn out_of_range_focus_is_clamped_to_page_fractions() {
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(
+        vec![stop(0.0, Rgb::WHITE, 0.0), stop(100.0, Rgb::BLACK, 0.0)],
+        GradientKind::Path { shape: PathShape::Circle, focus: [80.0, 30.0, 80.0, 50.0] },
+    ));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r#"focusposition="0.5,0.4""#) && xml.contains(r#"focussize="0,0.2""#), "{xml}");
+    assert!(rt(&d).settings.page_gradient.is_some(), "the clamped rectangle still reads");
+}
+
+/// A solid fill's retained Office extras are written back on a `v:fill`, beside the page colour.
+#[test]
+fn solid_fill_extras_survive_a_round_trip() {
+    let markup = r##"<w:background w:color="FFFFFF"><v:background fillcolor="#FFFFFF"><v:fill aspect="atmost"><o:fill v:ext="view" type="solid"/></v:fill></v:background></w:background>"##;
+    let d = read_markup(markup);
+    assert_eq!(d.settings.page_color, Some(Rgb::WHITE));
+    let bytes = craft_docx::write(&d).expect("write");
+    let xml = document_xml(&bytes);
+    assert!(xml.contains(r#"<w:background w:color="FFFFFF">"#), "{xml}");
+    assert!(xml.contains(r#"<v:fill aspect="atmost"><o:fill v:ext="view" type="solid"/></v:fill>"#), "{xml}");
+    let again = craft_docx::read(&bytes).expect("read");
+    assert_eq!(again.settings.page_color, Some(Rgb::WHITE));
+    assert!(again.settings.page_fill_extra.attrs.contains(&("aspect".to_string(), "atmost".to_string())), "{:?}", again.settings.page_fill_extra);
+}
+
+/// A pattern's `v:fill/@color` overrides the parent `v:background/@fillcolor`, and the foreground
+/// it gives survives a save.
+#[test]
+fn pattern_fill_colour_overrides_the_parent_fillcolor() {
+    let markup = r##"<w:background w:color="FF0000"><v:background fillcolor="#FF0000"><v:fill type="pattern" o:title="Dark upward diagonal" color="0000FF" color2="FFFFFF"/></v:background></w:background>"##;
+    let d = read_markup(markup);
+    let p = d.settings.page_pattern.as_ref().expect("pattern kept");
+    assert_eq!(p.fore, Rgb(0x00, 0x00, 0xFF), "the fill's own colour wins: {p:?}");
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r##"fillcolor="#0000FF""##), "{xml}");
+    assert_eq!(rt(&d).settings.page_pattern.map(|p| p.fore), Some(Rgb(0x00, 0x00, 0xFF)));
+}
+
+/// A `focus` that bends a two-colour gradient pairs each colour with its own opacity; only an
+/// explicit `colors` list takes the ends' opacities.
+#[test]
+fn gradient_focus_keeps_each_colours_opacity() {
+    let markup = r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" opacity="1" o:opacity2="0.25" focus="50%"/></v:background></w:background>"#;
+    let g = read_markup(markup).settings.page_gradient.expect("gradient");
+    let stops: Vec<(f32, f32)> = g.stops.iter().map(|s| (s.pos, s.transparency)).collect();
+    assert_eq!(stops, [(0.0, 0.0), (50.0, 75.0), (100.0, 0.0)], "the final red stop keeps red's opacity");
+}
+
+/// A `focus`-bent gradient is written in VML's `focus` form, which keeps the middle stop's own
+/// opacity (a `colors` list has no per-stop opacity).
+#[test]
+fn focus_bent_gradient_keeps_its_middle_opacity() {
+    let markup = r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" opacity="1" o:opacity2="0.25" focus="50%"/></v:background></w:background>"#;
+    let d = read_markup(markup);
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    assert!(fill.contains(r#"focus="50%""#) && fill.contains(r##"color2="#0000FF""##), "{fill}");
+    assert!(!fill.contains("colors="), "the focus form needs no stop list: {fill}");
+    assert!(fill.contains(r#"o:opacity2="0.25""#), "{fill}");
+    let g = rt(&d).settings.page_gradient.expect("gradient");
+    assert_eq!(
+        g.stops.iter().map(|s| (s.pos, s.color, s.transparency)).collect::<Vec<_>>(),
+        [(0.0, Rgb(0xFF, 0x00, 0x00), 0.0), (50.0, Rgb(0x00, 0x00, 0xFF), 75.0), (100.0, Rgb(0xFF, 0x00, 0x00), 0.0)]
+    );
+}
+
+/// A three-stop gradient whose ends are the same colour but do not span the gradient (25%, 50%,
+/// 75%) keeps its positions in `colors`: the `focus` form would rebuild them at 0% and 100%.
+#[test]
+fn an_off_span_focus_shaped_gradient_keeps_its_positions() {
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(
+        vec![stop(25.0, Rgb(0xFF, 0x00, 0x00), 0.0), stop(50.0, Rgb(0x00, 0x00, 0xFF), 0.0), stop(75.0, Rgb(0xFF, 0x00, 0x00), 0.0)],
+        GradientKind::Linear { angle: 90.0, scaled: false },
+    ));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    assert!(fill.contains("colors=") && !fill.contains("focus="), "the positions need a `colors` list: {fill}");
+    let g = rt(&d).settings.page_gradient.expect("gradient");
+    assert_eq!(
+        g.stops.iter().map(|s| (s.pos, s.color)).collect::<Vec<_>>(),
+        [(25.0, Rgb(0xFF, 0x00, 0x00)), (50.0, Rgb(0x00, 0x00, 0xFF)), (75.0, Rgb(0xFF, 0x00, 0x00))]
+    );
+}
+
+/// `focus="100%"` reverses `Color` and `Color2`, as `-100%` does (VML Focus).
+#[test]
+fn focus_100_reverses_the_gradient() {
+    let markup = r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" focus="100%"/></v:background></w:background>"#;
+    let want = [Rgb(0x00, 0x00, 0xFF), Rgb(0xFF, 0x00, 0x00)];
+    let d = read_markup(markup);
+    assert_eq!(d.settings.page_gradient.as_ref().expect("gradient").stops.iter().map(|s| s.color).collect::<Vec<_>>(), want);
+    assert_eq!(rt(&d).settings.page_gradient.expect("gradient").stops.iter().map(|s| s.color).collect::<Vec<_>>(), want);
+}
+
+/// A solid `v:fill`'s `color` overrides the parent `v:background/@fillcolor`, as it does for a
+/// pattern.
+#[test]
+fn solid_fill_color_overrides_the_parent_fillcolor() {
+    let d =
+        read_markup(r##"<w:background w:color="FF0000"><v:background fillcolor="#FF0000"><v:fill color="#0000FF"/></v:background></w:background>"##);
+    assert_eq!(d.settings.page_color, Some(Rgb(0x00, 0x00, 0xFF)));
+    assert_eq!(craft_docx::read(&craft_docx::write(&d).expect("write")).expect("read").settings.page_color, Some(Rgb(0x00, 0x00, 0xFF)));
+}
+
+/// VML's own `opacity2` is read as `o:opacity2`, kept out of the extras, and written back in the
+/// Office spelling.
+#[test]
+fn vml_opacity2_is_read_and_normalised() {
+    let markup =
+        r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" opacity2="0.5"/></v:background></w:background>"#;
+    let d = read_markup(markup);
+    let g = d.settings.page_gradient.as_ref().expect("gradient");
+    assert!((g.stops.last().map_or(f32::NAN, |s| s.transparency) - 50.0).abs() < 0.01, "{:?}", g.stops);
+    assert!(!d.settings.page_fill_extra.attrs.iter().any(|(n, _)| n == "opacity2"), "the alias is modeled, not kept");
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r#"o:opacity2="0.5""#) && !xml.contains(r#" opacity2="#), "{xml}");
+}
+
+/// A gradient's VML `method`, which the model does not hold, is kept in the fill's extras and
+/// written back instead of the generated default.
+#[test]
+fn gradient_method_survives_a_save() {
+    let markup =
+        r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" method="linear sigma"/></v:background></w:background>"#;
+    let d = read_markup(markup);
+    assert!(d.settings.page_fill_extra.attrs.contains(&("method".to_string(), "linear sigma".to_string())), "{:?}", d.settings.page_fill_extra);
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r#"method="linear sigma""#), "the file's method wins: {xml}");
+
+    // A stop list this crate writes still states its own method when the file had none.
+    let mut d = Document::new();
+    d.settings.page_gradient = Some(gradient(
+        vec![stop(0.0, Rgb(0x10, 0x00, 0x00), 0.0), stop(50.0, Rgb(0x80, 0x20, 0x40), 0.0), stop(100.0, Rgb(0x00, 0x00, 0x10), 0.0)],
+        GradientKind::Linear { angle: 90.0, scaled: false },
+    ));
+    assert!(document_xml(&craft_docx::write(&d).expect("write")).contains(r#"method="none""#));
+}
+
+/// VML's `colors` holds the stops between `Color` (0%) and `Color2` (100%); this crate's writer
+/// puts every stop there. Both forms read back with their stops, endpoints included.
+#[test]
+fn vml_gradient_colors_keep_both_endpoints() {
+    let markup = r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="30% #FFFF00;70% #00FF00"/></v:background></w:background>"#;
+    let g = read_markup(markup).settings.page_gradient.expect("gradient");
+    let want = [(0.0, Rgb(0xFF, 0x00, 0x00)), (30.0, Rgb(0xFF, 0xFF, 0x00)), (70.0, Rgb(0x00, 0xFF, 0x00)), (100.0, Rgb(0x00, 0x00, 0xFF))];
+    assert_eq!(g.stops.len(), want.len(), "{:?}", g.stops);
+    assert!(g.stops.iter().zip(want).all(|(s, (pos, color))| (s.pos - pos).abs() < 0.01 && s.color == color), "{:?}", g.stops);
+
+    // A single intermediate entry stays one, between the two ends.
+    let markup =
+        r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="50% #FFFF00"/></v:background></w:background>"#;
+    let g = read_markup(markup).settings.page_gradient.expect("gradient");
+    assert_eq!(
+        g.stops.iter().map(|s| (s.pos, s.color)).collect::<Vec<_>>(),
+        [(0.0, Rgb(0xFF, 0x00, 0x00)), (50.0, Rgb(0xFF, 0xFF, 0x00)), (100.0, Rgb(0x00, 0x00, 0xFF))]
+    );
+
+    // The stop limit keeps room for both ends: nine intermediates lose the last one, not `color2`.
+    let colors: Vec<String> = (1..=9).map(|i| format!("{}% #00FF00", i * 10)).collect();
+    let markup = format!(
+        r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="{}"/></v:background></w:background>"#,
+        colors.join(";")
+    );
+    let g = read_markup(&markup).settings.page_gradient.expect("gradient");
+    assert_eq!(g.stops.len(), craft_wordmodel::wordart::MAX_STOPS, "{:?}", g.stops);
+    assert_eq!(g.stops.last().map(|s| (s.pos, s.color)), Some((100.0, Rgb(0x00, 0x00, 0xFF))), "{:?}", g.stops);
+
+    // A list already holding 0% reserves only the 100% end, so its last intermediate survives.
+    let mut colors: Vec<String> = vec!["0% #FF0000".to_string()];
+    colors.extend((1..=8).map(|i| format!("{}% #00FF00", i * 10)));
+    let markup = format!(
+        r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" colors="{}"/></v:background></w:background>"#,
+        colors.join(";")
+    );
+    let g = read_markup(&markup).settings.page_gradient.expect("gradient");
+    assert_eq!(g.stops.len(), craft_wordmodel::wordart::MAX_STOPS, "{:?}", g.stops);
+    assert!(g.stops.iter().any(|s| (s.pos - 80.0).abs() < 0.01), "the 80% stop is kept: {:?}", g.stops);
+    assert_eq!(g.stops.last().map(|s| (s.pos, s.color)), Some((100.0, Rgb(0x00, 0x00, 0xFF))), "{:?}", g.stops);
+}
+
+/// A pattern is written as Word writes one: an 8 × 8 one-bit BMP of the preset, its set bits the
+/// `fillcolor`, the rest `color2`, the preset named by its `o:title` label.
+#[test]
+fn pattern_page_background_round_trips() {
+    let mut d = Document::new();
+    d.settings.page_pattern = Some(PagePattern {
+        preset: "dkUpDiag".into(),
+        fore: Rgb(0x33, 0x66, 0x99),
+        back: Rgb(0xEE, 0xE8, 0xD8),
+        transparency: 35.0,
+        media: String::new(),
+    });
+    let bytes = craft_docx::write(&d).expect("write");
+    let parts = unzip(&bytes);
+    let xml = String::from_utf8(parts["word/document.xml"].clone()).expect("utf-8");
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    assert!(fill.contains(r#"type="pattern""#), "{fill}");
+    assert!(fill.contains(r#"o:title="Dark upward diagonal""#), "{fill}");
+    assert!(fill.contains(r##"color2="#EEE8D8""##) && fill.contains(r#"opacity="0.65""#), "{fill}");
+    assert!(xml.contains(r##"fillcolor="#336699""##), "the foreground inks the tile's set bits: {xml}");
+    // The tile picture is a related 8 x 8 one-bit BMP, tiled by Word at the preset's size.
+    let tile = parts.get("word/media/page-pattern.bmp").expect("pattern tile part");
+    assert_eq!(tile.len(), 94, "8 x 8 one-bit BMP with a two-colour palette");
+    assert_eq!(&tile[..2], b"BM");
+    assert_eq!(u32::from_le_bytes([tile[18], tile[19], tile[20], tile[21]]), 8);
+    assert_eq!(u32::from_le_bytes([tile[22], tile[23], tile[24], tile[25]]), 8);
+    assert_eq!(u16::from_le_bytes([tile[28], tile[29]]), 1, "one bit a pixel");
+    // The tile's rows bottom-up, each byte with the leftmost pixel in its high bit: `dkUpDiag`'s
+    // rows are 0x33, 0x99, 0xcc, 0x66 from the top, so 0x66, 0x33, 0x99, 0xcc from the bottom,
+    // bit-reversed into Word's pixel order.
+    assert_eq!(PagePattern::bits("dkUpDiag"), Some([0x33, 0x99, 0xcc, 0x66, 0x33, 0x99, 0xcc, 0x66]));
+    let rows: Vec<u8> = (0..8).map(|row| tile[62 + row * 4]).collect();
+    assert_eq!(rows, [0x66, 0x33, 0x99, 0xcc, 0x66, 0x33, 0x99, 0xcc], "the tile's 8 rows");
+    let types = String::from_utf8(parts["[Content_Types].xml"].clone()).expect("utf-8");
+    assert!(types.contains(r#"Extension="bmp""#) && types.contains("image/bmp"), "{types}");
+    let rid = fill.split(r#"r:id=""#).nth(1).and_then(|r| r.split('"').next()).expect("the fill relates its tile");
+    let rels = String::from_utf8(parts["word/_rels/document.xml.rels"].clone()).expect("utf-8");
+    assert!(rels.contains(&format!(r#"Id="{rid}""#)) && rels.contains(r#"Target="media/page-pattern.bmp""#), "{rels}");
+
+    let r = rt(&d);
+    let p = r.settings.page_pattern.as_ref().expect("pattern kept");
+    assert_eq!((p.preset.as_str(), p.fore, p.back), ("dkUpDiag", Rgb(0x33, 0x66, 0x99), Rgb(0xEE, 0xE8, 0xD8)));
+    assert!((p.transparency - 35.0).abs() < 0.01, "{p:?}");
+    assert_eq!(p.media, "page-pattern.bmp", "the saved tile reads back as the fill's own picture");
+    // A save keeps that picture rather than building a second tile.
+    let again = unzip(&craft_docx::write(&r).expect("write"));
+    assert_eq!(again.get("word/media/page-pattern.bmp"), parts.get("word/media/page-pattern.bmp"), "the same tile");
+    assert_eq!(r.settings.page_color, None, "the pattern's back colour is its fallback, not the page's");
+}
+
+/// A known `o:title` does not prove the picture is the preset's own: the file's linked tile is
+/// kept and written back rather than replaced by a generated preset tile.
+#[test]
+fn a_known_pattern_title_keeps_the_files_own_tile() {
+    let tile: Vec<u8> = {
+        let mut b = vec![0u8; 94];
+        b[..2].copy_from_slice(b"BM");
+        b[18..22].copy_from_slice(&8u32.to_le_bytes());
+        b[22..26].copy_from_slice(&8u32.to_le_bytes());
+        b[28..30].copy_from_slice(&1u16.to_le_bytes());
+        b[62..].copy_from_slice(&[
+            0x81, 0, 0, 0, 0x18, 0, 0, 0, 0x81, 0, 0, 0, 0x18, 0, 0, 0, 0x81, 0, 0, 0, 0x18, 0, 0, 0, 0x81, 0, 0, 0, 0x18, 0, 0, 0,
+        ]);
+        b
+    };
+    let markup = r##"<w:background><v:background fillcolor="#336699"><v:fill type="pattern" o:title="5%" r:id="rIdBg" color2="#FFFFFF"/></v:background></w:background>"##;
+    let d = craft_docx::read(&package(markup, &[("rIdBg", "image", "media/custom.bmp")], &[("word/media/custom.bmp", &tile)])).expect("read");
+    let p = d.settings.page_pattern.as_ref().expect("pattern kept");
+    assert_eq!(p.preset, "pct5", "the label names the preset");
+    assert!(!p.media.is_empty(), "the linked tile is kept");
+
+    let parts = unzip(&craft_docx::write(&d).expect("write"));
+    let media: Vec<&String> = parts.keys().filter(|n| n.starts_with("word/media/")).collect();
+    assert_eq!(media.len(), 1, "no second tile is made: {media:?}");
+    assert_eq!(parts[media[0].as_str()].as_slice(), tile.as_slice(), "the file's own tile is written back");
+}
+
+/// A picture page background keeps its transparency (`v:fill/@opacity`, the complement).
+#[test]
+fn picture_page_background_keeps_transparency() {
+    let mut d = Document::new();
+    d.settings.page_color = Some(Rgb(0xFF, 0xFF, 0xCC));
+    let bytes = png();
+    d.media.insert("paper.png".into(), Arc::new(bytes.clone()));
+    d.settings.page_picture = Some(PagePicture { media: "paper.png".into(), fill_type: "tile".into(), title: "Paper".into(), transparency: 40.0 });
+    let written = craft_docx::write(&d).expect("write");
+    let xml = document_xml(&written);
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    assert!(fill.contains(r#"type="tile""#) && fill.contains(r#"opacity="0.6""#), "{fill}");
+    let r = craft_docx::read(&written).expect("read");
+    let p = r.settings.page_picture.as_ref().expect("picture kept");
+    assert!((p.transparency - 40.0).abs() < 0.01, "{p:?}");
+    assert_eq!(r.media.get(&p.media).map(|b| b.as_slice()), Some(bytes.as_slice()));
+    assert_eq!(r.settings.page_color, Some(Rgb(0xFF, 0xFF, 0xCC)));
+}
+
+/// A pattern whose label this build doesn't know keeps the file's own tile picture and label, so a
+/// save writes the fill back as it found it, with unknown children of the fill ignored.
+#[test]
+fn unknown_pattern_tile_survives_a_round_trip() {
+    let tile: Vec<u8> = {
+        let mut b = vec![0u8; 94];
+        b[..2].copy_from_slice(b"BM");
+        b[18..22].copy_from_slice(&8u32.to_le_bytes());
+        b[22..26].copy_from_slice(&8u32.to_le_bytes());
+        b[28..30].copy_from_slice(&1u16.to_le_bytes());
+        b[62..].copy_from_slice(&[
+            0x5a, 0, 0, 0, 0xa5, 0, 0, 0, 0x5a, 0, 0, 0, 0xa5, 0, 0, 0, 0x5a, 0, 0, 0, 0xa5, 0, 0, 0, 0x5a, 0, 0, 0, 0xa5, 0, 0, 0,
+        ]);
+        b
+    };
+    let markup = r##"<w:background w:color="102030"><v:background fillcolor="#102030"><v:fill type="pattern" o:title="Fancy weave" r:id="rIdBg" color2="#FFFFFF" o:detectmouseclick="t"><o:fill v:ext="view" type="gradientCenter"/></v:fill></v:background></w:background>"##;
+    let d = craft_docx::read(&package(markup, &[("rIdBg", "image", "media/tile.bmp")], &[("word/media/tile.bmp", &tile)])).expect("read");
+    let p = d.settings.page_pattern.as_ref().expect("unknown pattern kept as a pattern");
+    assert_eq!((p.preset.as_str(), p.fore, p.back), ("Fancy weave", Rgb(0x10, 0x20, 0x30), Rgb::WHITE));
+    assert_eq!(d.media.get(&p.media).map(|b| b.as_slice()), Some(tile.as_slice()));
+
+    let bytes = craft_docx::write(&d).expect("write");
+    let parts = unzip(&bytes);
+    let xml = String::from_utf8(parts["word/document.xml"].clone()).expect("utf-8");
+    let fill = xml.split("<v:fill ").nth(1).and_then(|f| f.split("/>").next()).unwrap_or_default();
+    assert!(fill.contains(r#"type="pattern""#) && fill.contains(r#"o:title="Fancy weave""#), "{fill}");
+    let kept = parts.iter().find(|(name, b)| name.starts_with("word/media/") && b.as_slice() == tile.as_slice());
+    assert!(kept.is_some(), "the file's tile picture is written back: {:?}", parts.keys().collect::<Vec<_>>());
+    let again = craft_docx::read(&bytes).expect("read");
+    assert_eq!(again.settings.page_pattern.as_ref().map(|p| p.preset.as_str()), Some("Fancy weave"));
+}
+
+/// An unknown attribute of `v:fill` (Office's `o:` extension) and an unknown child (`o:fill`) are
+/// kept on the document and written back, while an attribute in a namespace a document doesn't
+/// declare is dropped.
+#[test]
+fn unknown_fill_attributes_and_children_survive_a_round_trip() {
+    let markup = r##"<w:background w:color="FFFFFF"><v:background fillcolor="#FFFFFF"><v:fill type="gradient" color="#FF0000" color2="#0000FF" angle="0" o:detectmouseclick="t" xmlns:x="urn:x" x:y="1"><o:fill v:ext="view" type="gradientCenter"/><v:extrusion on="f"/></v:fill></v:background></w:background>"##;
+    let d = read_markup(markup);
+    let g = d.settings.page_gradient.as_ref().expect("gradient read past the unknown children");
+    assert_eq!(g.stops.iter().map(|s| s.color).collect::<Vec<_>>(), [Rgb(255, 0, 0), Rgb(0, 0, 255)]);
+    assert!(matches!(g.kind, GradientKind::Linear { angle, .. } if (angle - 90.0).abs() < 0.01), "{:?}", g.kind);
+    let extra = &d.settings.page_fill_extra;
+    assert!(extra.attrs.contains(&("o:detectmouseclick".to_string(), "t".to_string())), "{:?}", extra.attrs);
+    assert!(extra.attrs.iter().all(|(name, _)| name != "x:y"), "a namespace the document doesn't declare is not written: {:?}", extra.attrs);
+    assert_eq!(extra.children.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["o:fill", "v:extrusion"]);
+
+    // Saved, the gradient is unchanged and the Office extensions are still there.
+    let bytes = craft_docx::write(&d).expect("write");
+    let xml = document_xml(&bytes);
+    assert!(xml.contains(r#"o:detectmouseclick="t""#), "{xml}");
+    assert!(xml.contains(r#"<o:fill v:ext="view" type="gradientCenter"/>"#), "{xml}");
+    assert!(xml.contains(r#"<v:extrusion on="f"/>"#), "{xml}");
+    assert!(!xml.contains("x:y"), "{xml}");
+    let r = craft_docx::read(&bytes).expect("read");
+    assert_eq!(
+        r.settings.page_gradient.as_ref().map(|g| g.stops.iter().map(|s| s.color).collect::<Vec<_>>()),
+        Some(vec![Rgb(255, 0, 0), Rgb(0, 0, 255)])
+    );
+    assert!(r.settings.page_fill_extra.attrs.contains(&("o:detectmouseclick".to_string(), "t".to_string())));
+}
+
+/// VML's `angle` runs counter-clockwise from a top-to-bottom blend, so an explicit 0 is the
+/// model's 90° and saving gives VML's angle back.
+#[test]
+fn vml_gradient_angle_is_read_and_written_back() {
+    let base = r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" angle="ANGLE"/></v:background></w:background>"#;
+    let angle = |a: &str| {
+        read_markup(&base.replace("ANGLE", a)).settings.page_gradient.as_ref().map(|g| match g.kind {
+            GradientKind::Linear { angle, .. } => angle,
+            _ => f32::NAN,
+        })
+    };
+    assert_eq!(angle("0"), Some(90.0));
+    assert_eq!(angle("315"), Some(135.0));
+    assert_eq!(angle("not a number"), Some(90.0), "an unreadable angle is VML's default");
+    let d = read_markup(&base.replace("ANGLE", "0"));
+    let xml = document_xml(&craft_docx::write(&d).expect("write"));
+    assert!(xml.contains(r#"angle="0""#), "the blend is still top to bottom: {xml}");
+}
+
+/// `focus` bends a two-colour gradient: 50 % puts the second colour in the middle and the first
+/// at both ends, which the model keeps as three stops and writes back in `colors`.
+#[test]
+fn vml_gradient_focus_becomes_a_three_stop_gradient() {
+    let markup = r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" focus="50%"/></v:background></w:background>"#;
+    let d = read_markup(markup);
+    let g = d.settings.page_gradient.as_ref().expect("gradient");
+    assert_eq!(
+        g.stops.iter().map(|s| (s.pos, s.color)).collect::<Vec<_>>(),
+        [(0.0, Rgb(255, 0, 0)), (50.0, Rgb(0, 0, 255)), (100.0, Rgb(255, 0, 0))]
+    );
+    let r = rt(&d);
+    assert_eq!(r.settings.page_gradient.as_ref().map(|g| g.stops.len()), Some(3));
+}
+
+/// VML `opacity` in each form Word and other writers give it.
+#[test]
+fn vml_opacity_forms_are_read() {
+    let transparency = |opacity: &str| {
+        let markup = format!(
+            r##"<w:background><v:background fillcolor="#000000"><v:fill type="pattern" o:title="20%" color2="#FFFFFF" opacity="{opacity}"/></v:background></w:background>"##
+        );
+        read_markup(&markup).settings.page_pattern.expect("pattern read").transparency
+    };
+    for form in ["0.75", "75%", "49152f", "75"] {
+        assert!((transparency(form) - 25.0).abs() < 0.01, "{form} is three quarters opaque");
+    }
+    assert_eq!(transparency("0"), 100.0);
+    assert_eq!(transparency("1"), 0.0);
+    assert_eq!(transparency("not a number"), 0.0);
+}
+
+/// Word writes a one-colour gradient's other colour as Office's `fill darken(n)` / `fill
+/// lighten(n)` formula against the first; it is read as that shade and saved as a hex colour.
+#[test]
+fn office_shade_formulas_are_read_as_colours() {
+    let base = Rgb(0x9B, 0xBB, 0x59);
+    let shade = |formula: &str| {
+        let markup = format!(
+            r##"<w:background><v:background fillcolor="#9BBB59"><v:fill type="gradient" color2="{formula}" method="linear sigma" focus="100%"/></v:background></w:background>"##
+        );
+        let d = read_markup(&markup);
+        let g = d.settings.page_gradient.expect("gradient");
+        // `focus="100%"` reverses `Color` and `Color2`: the formula's colour comes first.
+        assert_eq!(g.stops.last().map(|s| s.color), Some(base), "{formula}");
+        g.stops.first().map(|s| s.color).expect("first stop")
+    };
+    let dark = shade("fill darken(118)");
+    let light = shade("fill lighten(118)");
+    assert!(dark.luma() < base.luma(), "darkened: {dark:?}");
+    assert!(light.luma() > base.luma(), "lightened: {light:?}");
+    assert_ne!(dark, Rgb::WHITE, "not the missing-colour default");
+    // Office scales each encoded channel by the amount/256 (MS-OE376 Part 4 §6.2.3.5 f).
+    let gray = read_markup(
+        r##"<w:background><v:background><v:fill type="gradient" color="808080" color2="fill darken(128)"/></v:background></w:background>"##,
+    );
+    assert_eq!(gray.settings.page_gradient.expect("gradient").stops.last().map(|s| s.color), Some(Rgb(0x40, 0x40, 0x40)));
+    // Saved, the formula is a concrete colour.
+    let d = read_markup(
+        r##"<w:background><v:background fillcolor="#9BBB59"><v:fill type="gradient" color2="fill darken(118)"/></v:background></w:background>"##,
+    );
+    assert!(document_xml(&craft_docx::write(&d).expect("write")).contains(&format!("#{}", dark.hex())));
+}
+
+/// A pattern is recognised by its label (`o:title`) as well as by its name, and an unlabelled one
+/// with no readable tile falls back to the page colour rather than inventing a pattern.
+#[test]
+fn patterns_are_named_by_label_or_name() {
+    for label in ["Light downward diagonal", "ltDnDiag", "light DOWNWARD diagonal"] {
+        let markup =
+            format!(r#"<w:background><v:background><v:fill type="pattern" o:title="{label}" color2="FFFFFF"/></v:background></w:background>"#);
+        assert_eq!(read_markup(&markup).settings.page_pattern.as_ref().map(|p| p.preset.as_str()), Some("ltDnDiag"), "{label}");
+    }
+    let bare = read_markup(r#"<w:background w:color="102030"><v:background><v:fill type="pattern" color2="FFFFFF"/></v:background></w:background>"#);
+    assert!(bare.settings.page_pattern.is_none());
+    assert_eq!(bare.settings.page_color, Some(Rgb(0x10, 0x20, 0x30)));
+    // Every preset is named by its own name and label (see the wordmodel unit test).
+    assert_eq!(PagePattern::preset_named("pct5"), Some("pct5"));
+    assert_eq!(PagePattern::preset_named("5%"), Some("pct5"));
+}
+
+/// A solid `v:background/@fillcolor` with no `w:color` is the page colour.
+#[test]
+fn a_vml_fill_color_stands_in_for_the_page_color() {
+    let d = read_markup(r##"<w:background><v:background fillcolor="#336699"/></w:background>"##);
+    assert_eq!(d.settings.page_color, Some(Rgb(0x33, 0x66, 0x99)));
+}
+
+/// Hostile fills: a huge `colors` list, an oversized label, a non-finite angle and a giant
+/// focusposition are bounded, and a truncated package is an error rather than a panic.
+#[test]
+fn hostile_page_fills_are_bounded() {
+    let colors: Vec<String> = (0..5_000).map(|i| format!("{}f #00FF00", i % 101)).collect();
+    let markup = format!(
+        r#"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF" angle="not-a-number" colors="{}" focusposition="nan,1e99"/></v:background></w:background>"#,
+        colors.join(";")
+    );
+    let d = read_markup(&markup);
+    let g = d.settings.page_gradient.as_ref().expect("gradient");
+    assert!(g.stops.len() <= craft_wordmodel::wordart::MAX_STOPS);
+    assert!(g.stops.iter().all(|s| (0.0..=100.0).contains(&s.pos)));
+    assert!(matches!(g.kind, GradientKind::Linear { angle, .. } if angle.is_finite()), "{:?}", g.kind);
+
+    // Many unknown attributes and children are capped.
+    let attrs: String = (0..200).map(|i| format!(r#" o:k{i}="v""#)).collect();
+    let kids: String = (0..200).map(|i| format!(r#"<o:x{i}/>"#)).collect();
+    let markup = format!(
+        r##"<w:background><v:background><v:fill type="gradient" color="FF0000" color2="0000FF"{attrs}>{kids}</v:fill></v:background></w:background>"##
+    );
+    let d = read_markup(&markup);
+    assert!(d.settings.page_fill_extra.attrs.len() <= craft_wordmodel::MAX_FILL_EXTRA_ATTRS);
+    assert!(d.settings.page_fill_extra.children.len() <= craft_wordmodel::MAX_FILL_EXTRA_CHILDREN);
+    assert!(craft_docx::write(&d).is_ok());
+
+    let label = "x".repeat(10_000);
+    let markup = format!(
+        r##"<w:background><v:background fillcolor="#000000"><v:fill type="pattern" o:title="{label}" r:id="rIdBg" color2="#FFFFFF" opacity="1e300"/></v:background></w:background>"##
+    );
+    let tile = vec![0u8; 94];
+    let d = craft_docx::read(&package(&markup, &[("rIdBg", "image", "media/t.bmp")], &[("word/media/t.bmp", &tile)])).expect("read");
+    let p = d.settings.page_pattern.as_ref().expect("unknown pattern kept");
+    assert_eq!(p.preset.chars().count(), 64);
+    assert!((0.0..=100.0).contains(&p.transparency));
+    assert!(craft_docx::write(&d).is_ok());
+
+    // A truncated package is an error, not a panic.
+    let good = craft_docx::write(&d).expect("write");
+    for cut in (0..good.len()).step_by(97) {
+        assert!(craft_docx::read(&good[..cut]).is_err(), "a package cut at {cut} is an error, not a panic");
+    }
+}
+
+/// A radial gradient's `focusposition` that is not numbers at all still reads as a gradient.
+#[test]
+fn unreadable_focusposition_keeps_the_radial_gradient() {
+    let markup = r#"<w:background><v:background><v:fill type="gradientRadial" color="FF0000" color2="0000FF" focusposition="x,y"/></v:background></w:background>"#;
+    let d = read_markup(markup);
+    let Some(g) = d.settings.page_gradient.as_ref() else { panic!("gradient kept") };
+    // An unreadable centre is VML's default, `0,0`.
+    assert_eq!(g.kind, GradientKind::Path { shape: PathShape::Circle, focus: [0.0, 0.0, 100.0, 100.0] });
+}
+
+/// A radial gradient without `focusposition` sits at VML's default `0,0`, not at the page's
+/// centre (which a file states as `50%,50%`).
+#[test]
+fn absent_focusposition_is_vmls_default() {
+    let markup = r#"<w:background><v:background><v:fill type="gradientRadial" color="FF0000" color2="0000FF"/></v:background></w:background>"#;
+    let g = read_markup(markup).settings.page_gradient.expect("gradient");
+    assert_eq!(g.kind, GradientKind::Path { shape: PathShape::Circle, focus: [0.0, 0.0, 100.0, 100.0] });
+    let centred = r#"<w:background><v:background><v:fill type="gradientRadial" color="FF0000" color2="0000FF" focusposition="0.5,0.5"/></v:background></w:background>"#;
+    let g = read_markup(centred).settings.page_gradient.expect("gradient");
+    assert_eq!(g.kind, GradientKind::Path { shape: PathShape::Circle, focus: [50.0, 50.0, 50.0, 50.0] });
+}
