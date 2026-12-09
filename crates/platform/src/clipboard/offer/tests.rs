@@ -663,5 +663,54 @@ fn wayland_html_bom_and_image_decoding_respect_limits() {
     let missing = existing.join("craft-clipboard-nonexistent-path-for-test");
     assert!(!crate::clipboard::backend::all_paths_exist(&[]));
     assert!(crate::clipboard::backend::all_paths_exist(std::slice::from_ref(&existing)));
-    assert!(!crate::clipboard::backend::all_paths_exist(&[existing, missing]));
+    assert!(!crate::clipboard::backend::all_paths_exist(&[existing, missing.clone()]));
+
+    // Grayscale PNG whose decoded 1-bpp buffer is under limit (64 KiB < 100 KiB), but whose
+    // prospective RGBA8 conversion (256 KiB) exceeds limit, must be rejected before conversion.
+    let mut gray_png = Vec::new();
+    craft_png::write_8bit(&mut gray_png, 256, 256, craft_png::Layout::Gray, &vec![128; 256 * 256]).unwrap();
+    assert_eq!(decode_image_bytes(&gray_png, image::ImageFormat::Png, 100 * 1024), Err(ClipboardError::TooLarge { limit: 100 * 1024 }));
+    let decoded_gray = decode_image_bytes(&gray_png, image::ImageFormat::Png, 256 * 1024).unwrap();
+    assert_eq!((decoded_gray.width, decoded_gray.height, decoded_gray.rgba.len()), (256, 256, 256 * 1024));
+
+    // HTML alias and BMP image predicates agree with native Wayland readers, while PNG stays specific.
+    use super::unix::{limit_types, offered_has};
+    use crate::clipboard::types::{BITMAP, GNOME_COPIED_FILES, HTML, PNG, PORTAL_FILE_TRANSFER, RGBA8};
+    assert!(offered_has(&["text/html;charset=utf-8".to_owned()], HTML));
+    assert!(offered_has(&["image/bmp".to_owned()], BITMAP));
+    assert!(offered_has(&["IMAGE/X-BMP".to_owned()], RGBA8));
+    assert!(!offered_has(&["image/bmp".to_owned()], PNG));
+
+    // Repeated case-variants of one reserved MIME type do not crowd out other reserved types.
+    let mut crowded: Vec<String> = (0..128).map(|i| format!("application/x-type-{i}")).collect();
+    crowded.extend([
+        "Text/URI-List".to_owned(),
+        "TEXT/URI-LIST".to_owned(),
+        "text/uri-list".to_owned(),
+        "text/Uri-List".to_owned(),
+        "x-special/gnome-copied-files".to_owned(),
+        PORTAL_FILE_TRANSFER.to_owned(),
+        "application/x-craft-clipboard-owner".to_owned(),
+    ]);
+    let kept = limit_types(crowded);
+    assert_eq!(kept.len(), 132);
+    assert!(kept.iter().any(|m| m == "Text/URI-List"));
+    assert!(kept.iter().any(|m| m == GNOME_COPIED_FILES));
+    assert!(kept.iter().any(|m| m == PORTAL_FILE_TRANSFER));
+    assert!(kept.iter().any(|m| m == "application/x-craft-clipboard-owner"));
+
+    // Portal errors fall back to a non-empty parsed URI list, and propagate when no fallback exists.
+    use crate::clipboard::backend::resolve_portal_or_fallback;
+    let uri_paths = vec![missing];
+    let portal_paths = vec![std::env::temp_dir()];
+    assert_eq!(resolve_portal_or_fallback(Ok(Some(portal_paths.clone())), Some(uri_paths.clone())), Ok(Some(portal_paths)));
+    assert_eq!(resolve_portal_or_fallback(Err(ClipboardError::Other("portal down".to_owned())), Some(uri_paths.clone())), Ok(Some(uri_paths)));
+    assert_eq!(
+        resolve_portal_or_fallback(Err(ClipboardError::Other("portal down".to_owned())), Some(Vec::new())),
+        Err(ClipboardError::Other("portal down".to_owned()))
+    );
+    assert_eq!(
+        resolve_portal_or_fallback(Err(ClipboardError::Other("portal down".to_owned())), None),
+        Err(ClipboardError::Other("portal down".to_owned()))
+    );
 }

@@ -34,6 +34,12 @@ const UTF8_TEXT: &str = "text/plain;charset=utf-8";
 /// wl-clipboard-rs would fill them from the first type it counts as text, which can be HTML or
 /// SVG markup (any type ending in `xml`).
 const TEXT_ALIASES: [&str; 5] = [UTF8_TEXT, "text/plain", "UTF8_STRING", "STRING", "TEXT"];
+/// HTML MIME names accepted by both offer probes and native Wayland HTML reads.
+const HTML_ALIASES: [&str; 2] = [HTML, "text/html;charset=utf-8"];
+/// BMP MIME names accepted by both bitmap offer probes and native Wayland image reads.
+const BMP_ALIASES: [&str; 2] = ["image/bmp", "image/x-bmp"];
+/// File-list and owner marker MIME types preserved even past [`MAX_TYPES`].
+const RESERVED_MIMES: [&str; 4] = [URI_LIST, GNOME_COPIED_FILES, PORTAL_FILE_TRANSFER, OWNER_MIME];
 /// The MIME type of the owner marker in a Wayland offer.
 const OWNER_MIME: &str = "application/x-craft-clipboard-owner";
 /// RTF types a clipboard may offer, best first.
@@ -151,20 +157,21 @@ impl State {
 }
 
 /// Whether the target or MIME names in `offered` contain a format that can be read as `mime`.
-/// Text includes the X11 text targets; a bitmap is `image/png`, the only bitmap arboard reads
-/// on Linux.
+/// Text includes the X11 text targets; a bitmap is `image/png`, `image/bmp`, or `image/x-bmp`
+/// (`image/png` only on X11 via arboard).
 pub(super) fn offered_has(offered: &[String], mime: &str) -> bool {
     let any = |names: &[&str]| offered.iter().any(|offer| names.iter().any(|name| offer.eq_ignore_ascii_case(name)));
     match mime {
         TEXT => any(&["text/plain", UTF8_TEXT, "UTF8_STRING", "STRING", "TEXT"]),
-        HTML => any(&[HTML]),
+        HTML => any(&HTML_ALIASES),
         RTF => rtf_target(offered).is_some(),
         MATHML => any(&[MATHML]),
         SVG => any(&[SVG]),
         PDF => any(&[PDF]),
         EMF => any(&[EMF]),
         EPS => any(&[EPS]),
-        BITMAP | RGBA8 | PNG => any(&[PNG]),
+        BITMAP | RGBA8 => any(&[PNG, BMP_ALIASES[0], BMP_ALIASES[1]]),
+        PNG => any(&[PNG]),
         // GNOME Files' own list and Flatpak FileTransfer portal keys read as copied files too.
         URI_LIST => any(&[URI_LIST, GNOME_COPIED_FILES, PORTAL_FILE_TRANSFER]),
         _ => false,
@@ -226,9 +233,13 @@ fn data_control_types(state: &mut State) -> Option<Vec<String>> {
             state.data_control = Some(true);
             Some(Vec::new())
         }
-        Err(error) => {
+        Err(error @ (paste::Error::MissingProtocol { .. } | paste::Error::PrimarySelectionUnsupported)) => {
             log::debug!("no Wayland data control for the clipboard, falling back: {error}");
             state.data_control = Some(false);
+            None
+        }
+        Err(error) => {
+            log::debug!("Wayland data control probe failed transiently, falling back: {error}");
             None
         }
     }
@@ -240,7 +251,6 @@ fn resolve_wayland(state: &mut State) -> Option<(WaylandBackend, Vec<String>)> {
     }
     #[cfg(target_os = "linux")]
     if let Some(wl) = state.wayland_clipboard() {
-        state.data_control = Some(false);
         return match wl.formats() {
             Ok(types) => Some((WaylandBackend::DataDevice(wl), limit_types(types))),
             Err(error) => {
@@ -253,15 +263,14 @@ fn resolve_wayland(state: &mut State) -> Option<(WaylandBackend, Vec<String>)> {
 }
 
 pub(super) fn uses_data_device(state: &mut State) -> bool {
-    matches!(resolve_wayland(state), Some((WaylandBackend::DataControl, _)) if false) || {
-        #[cfg(target_os = "linux")]
-        {
-            matches!(resolve_wayland(state), Some((WaylandBackend::DataDevice(_), _)))
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            false
-        }
+    #[cfg(target_os = "linux")]
+    {
+        matches!(resolve_wayland(state), Some((WaylandBackend::DataDevice(_), _)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = state;
+        false
     }
 }
 
@@ -273,15 +282,17 @@ fn wayland_types(state: &mut State) -> Option<Vec<String>> {
 
 /// The first [`MAX_TYPES`] of a Wayland offer's `types`, followed by the file-list and owner
 /// types ([`URI_LIST`], [`GNOME_COPIED_FILES`], [`PORTAL_FILE_TRANSFER`], [`OWNER_MIME`], in any
-/// letter case) the offer lists after them.
+/// letter case) the offer lists after them, deduplicated case-insensitively.
 pub(super) fn limit_types(mut types: Vec<String>) -> Vec<String> {
-    let later: Vec<String> = types
-        .iter()
-        .skip(MAX_TYPES)
-        .filter(|name| [URI_LIST, GNOME_COPIED_FILES, PORTAL_FILE_TRANSFER, OWNER_MIME].iter().any(|mime| name.eq_ignore_ascii_case(mime)))
-        .take(4)
-        .cloned()
-        .collect();
+    let mut later: Vec<String> = Vec::new();
+    for name in types.iter().skip(MAX_TYPES) {
+        if RESERVED_MIMES.iter().any(|mime| name.eq_ignore_ascii_case(mime)) && !later.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
+            later.push(name.clone());
+            if later.len() == RESERVED_MIMES.len() {
+                break;
+            }
+        }
+    }
     types.truncate(MAX_TYPES);
     types.extend(later);
     types
@@ -466,7 +477,7 @@ pub(super) fn read_wayland_text(state: &mut State, limit: u64) -> Option<Result<
 pub(super) fn read_wayland_html(state: &mut State, limit: u64) -> Option<Result<Option<String>, ClipboardError>> {
     #[cfg(target_os = "linux")]
     if let Some((WaylandBackend::DataDevice(wl), types)) = resolve_wayland(state) {
-        let Some(mime) = offered_name(&types, HTML).or_else(|| offered_name(&types, "text/html;charset=utf-8")) else {
+        let Some(mime) = HTML_ALIASES.into_iter().find_map(|alias| offered_name(&types, alias)) else {
             return Some(Ok(None));
         };
         let bytes = match wl.read(mime, limit) {
@@ -504,16 +515,15 @@ pub(super) fn read_wayland_image(state: &mut State, limit: u64) -> Option<Result
     if let Some((WaylandBackend::DataDevice(wl), types)) = resolve_wayland(state) {
         let (mime, format) = if let Some(name) = offered_name(&types, PNG) {
             (name, image::ImageFormat::Png)
-        } else if let Some(name) = offered_name(&types, "image/bmp").or_else(|| offered_name(&types, "image/x-bmp")) {
+        } else if let Some(name) = BMP_ALIASES.into_iter().find_map(|alias| offered_name(&types, alias)) {
             (name, image::ImageFormat::Bmp)
         } else {
             return Some(Ok(None));
         };
-        let read_cap = limit.min(MAX_ENCODED_IMAGE_BYTES);
-        let bytes = match wl.read(mime, read_cap) {
+        let bytes = match wl.read(mime, MAX_ENCODED_IMAGE_BYTES) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Some(Ok(None)),
-            Err(WaylandReadError::TooLarge) => return Some(Err(ClipboardError::TooLarge { limit })),
+            Err(WaylandReadError::TooLarge) => return Some(Err(ClipboardError::TooLarge { limit: MAX_ENCODED_IMAGE_BYTES })),
             Err(WaylandReadError::Failed(reason)) => return Some(Err(ClipboardError::Other(reason))),
         };
         return Some(decode_image_bytes(&bytes, format, limit).map(Some));
@@ -532,12 +542,16 @@ pub(super) fn decode_image_bytes(bytes: &[u8], format: image::ImageFormat, limit
         image::ImageError::Limits(_) => ClipboardError::TooLarge { limit },
         _ => ClipboardError::Undecodable,
     })?;
+    let rgba_bytes = u64::from(dynamic.width())
+        .checked_mul(u64::from(dynamic.height()))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .filter(|&bytes| bytes <= limit && usize::try_from(bytes).is_ok());
+    if rgba_bytes.is_none() {
+        return Err(ClipboardError::TooLarge { limit });
+    }
     let rgba = dynamic.into_rgba8();
     let (width, height) = rgba.dimensions();
     let raw = rgba.into_raw();
-    if raw.len() as u64 > limit {
-        return Err(ClipboardError::TooLarge { limit });
-    }
     Ok(ClipboardImage { width, height, rgba: raw })
 }
 

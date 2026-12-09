@@ -318,14 +318,9 @@ impl SystemClipboard {
             if gnome.as_deref().is_some_and(all_paths_exist) {
                 return Ok(gnome);
             }
-            if let Some(portal_files) = offer::read_portal_files(&mut self.offer, limit)?
-                && !portal_files.is_empty()
-            {
-                return Ok(Some(portal_files));
-            }
-            let fallback = listed.filter(|files| !files.is_empty()).or(gnome);
-            if fallback.is_some() {
-                return Ok(fallback);
+            let fallback = listed.filter(|files| !files.is_empty()).or_else(|| gnome.filter(|files| !files.is_empty()));
+            if let Some(files) = resolve_portal_or_fallback(offer::read_portal_files(&mut self.offer, limit), fallback)? {
+                return Ok(Some(files));
             }
             if !offer::uses_wayland_data_device(&mut self.offer) {
                 self.open()?;
@@ -348,6 +343,25 @@ impl SystemClipboard {
 #[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 pub(super) fn all_paths_exist(files: &[PathBuf]) -> bool {
     !files.is_empty() && files.iter().all(|path| path.exists())
+}
+
+/// Resolves XDG FileTransfer portal results against a parsed URI-list fallback: non-empty portal
+/// results win, portal errors fall back to a non-empty parsed URI list, and errors without a
+/// fallback are propagated.
+#[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+pub(super) fn resolve_portal_or_fallback(
+    portal: Result<Option<Vec<PathBuf>>, ClipboardError>,
+    fallback: Option<Vec<PathBuf>>,
+) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+    let fallback = fallback.filter(|files| !files.is_empty());
+    match portal {
+        Ok(Some(portal_files)) if !portal_files.is_empty() => Ok(Some(portal_files)),
+        Ok(_) => Ok(fallback),
+        Err(error) => match fallback {
+            Some(files) => Ok(Some(files)),
+            None => Err(error),
+        },
+    }
 }
 
 /// Whether an outage of the system clipboard has been logged and not yet followed by "available

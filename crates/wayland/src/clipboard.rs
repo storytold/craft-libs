@@ -113,10 +113,15 @@ impl std::error::Error for WriteError {}
 
 /// A Wayland `wl_data_device` clipboard client running on the app's own `wl_display`.
 ///
-/// Dropping this handle stops the background event-queue thread, destroys or releases the
-/// clipboard protocol proxies it created when supported by the bound version (`wl_data_source`,
-/// `wl_data_offer`, `wl_data_device`, and `wl_seat`/input proxies), and releases the retained
-/// display owner without closing the app's `wl_display`.
+/// Dropping this handle stops the background event-queue thread, explicitly destroys
+/// `wl_data_source` and tracked `wl_data_offer` proxies, sends `.release()` for `wl_data_device`
+/// (v2+), `wl_keyboard`/`wl_pointer`/`wl_touch` (v3+), and `wl_seat` (v5+) when supported by the
+/// bound version, and flushes pending requests before dropping the client proxies and guest
+/// `Backend` / `Connection`. `wl_registry` and `wl_data_device_manager` have no server-side
+/// destructor request, so compositor-side objects without a supported destructor remain until the
+/// underlying `wl_display` disconnects. Dropping the guest backend does not close the
+/// application's `wl_display`, and the retained `Arc<D>` display handle is held on the worker
+/// thread until after the `EventQueue` and `Connection` are dropped.
 pub struct WaylandClipboard {
     display_ptr: usize,
     tx: Sender<Command>,
@@ -302,6 +307,7 @@ struct SourceEntry {
 struct CurrentOffer {
     offer: WlDataOffer,
     mimes: Vec<String>,
+    expired: bool,
 }
 
 struct SeatEntry {
@@ -313,6 +319,7 @@ struct SeatEntry {
     touch: Option<WlTouch>,
     has_keyboard_focus: bool,
     latest_serial: Option<u32>,
+    published_source: Option<u64>,
     selection: Option<CurrentOffer>,
     dnd_offer: Option<WlDataOffer>,
 }
@@ -358,7 +365,6 @@ struct State {
     pending_offers: HashMap<ObjectId, Vec<String>>,
     sources: HashMap<u64, SourceEntry>,
     next_source_id: u64,
-    active_source: Option<u64>,
     outgoing: Vec<OutgoingWrite>,
     next_sync_id: u64,
     last_sync_done: u64,
@@ -376,7 +382,6 @@ impl State {
             pending_offers: HashMap::new(),
             sources: HashMap::new(),
             next_source_id: 1,
-            active_source: None,
             outgoing: Vec::new(),
             next_sync_id: 1,
             last_sync_done: 0,
@@ -419,6 +424,7 @@ impl State {
                 touch: None,
                 has_keyboard_focus: false,
                 latest_serial: None,
+                published_source: None,
                 selection: None,
                 dnd_offer: None,
             },
@@ -427,7 +433,14 @@ impl State {
 
     fn remove_seat(&mut self, name: u32) {
         if let Some(entry) = self.seats.remove(&name) {
+            let source_id = entry.published_source;
             entry.destroy();
+            if let Some(id) = source_id
+                && !self.seats.values().any(|seat| seat.published_source == Some(id))
+                && let Some(old) = self.sources.remove(&id)
+            {
+                old.source.destroy();
+            }
         }
         if self.latest_seat == Some(name) {
             self.latest_seat = self.seats.keys().copied().next();
@@ -450,22 +463,26 @@ impl State {
             .or_else(|| self.seats.iter().find_map(|(&id, s)| is_focused(s).then_some(id)))
     }
 
-    fn current_formats(&self) -> Vec<String> {
-        if let Some(source_id) = self.active_source
-            && let Some(entry) = self.sources.get(&source_id)
-        {
-            return entry.payload.iter().map(|(mime, _)| mime.clone()).collect();
-        }
-        self.active_seat_key()
-            .and_then(|id| self.seats.get(&id))
-            .and_then(|seat| seat.selection.as_ref())
-            .map(|sel| sel.mimes.clone())
-            .unwrap_or_default()
+    fn seat_published_source(&self, seat_id: u32) -> Option<&SourceEntry> {
+        let source_id = self.seats.get(&seat_id)?.published_source?;
+        self.sources.get(&source_id)
     }
 
-    fn read_own_source(&self, mime: &str, limit: u64) -> Option<Result<Vec<u8>, ReadError>> {
-        let source_id = self.active_source?;
-        let entry = self.sources.get(&source_id)?;
+    fn current_formats(&self) -> Vec<String> {
+        let Some(seat_id) = self.active_seat_key() else {
+            return Vec::new();
+        };
+        let Some(seat) = self.seats.get(&seat_id) else {
+            return Vec::new();
+        };
+        if let Some(entry) = seat.published_source.and_then(|id| self.sources.get(&id)) {
+            return entry.payload.iter().map(|(mime, _)| mime.clone()).collect();
+        }
+        seat.selection.as_ref().filter(|sel| !sel.expired).map(|sel| sel.mimes.clone()).unwrap_or_default()
+    }
+
+    fn read_own_source(&self, seat_id: u32, mime: &str, limit: u64) -> Option<Result<Vec<u8>, ReadError>> {
+        let entry = self.seat_published_source(seat_id)?;
         let (_, bytes) = entry.payload.iter().find(|(m, _)| m == mime)?;
         if bytes.len() as u64 > limit {
             return Some(Err(ReadError::TooLarge));
@@ -475,20 +492,22 @@ impl State {
 
     fn current_offer_for(&self, mime: &str) -> Option<WlDataOffer> {
         let seat_id = self.active_seat_key()?;
-        let sel = self.seats.get(&seat_id)?.selection.as_ref()?;
+        let sel = self.seats.get(&seat_id)?.selection.as_ref().filter(|sel| !sel.expired)?;
         sel.mimes.iter().any(|m| m == mime).then(|| sel.offer.clone())
     }
 
     fn prune_sources(&mut self) {
         while self.sources.len() >= MAX_SOURCES {
-            let candidate =
-                self.sources.keys().copied().filter(|id| Some(*id) != self.active_source).min().or_else(|| self.sources.keys().copied().min());
+            let is_published = |id: u64| self.seats.values().any(|seat| seat.published_source == Some(id));
+            let candidate = self.sources.keys().copied().filter(|id| !is_published(*id)).min().or_else(|| self.sources.keys().copied().min());
             let Some(evict) = candidate else { break };
             if let Some(old) = self.sources.remove(&evict) {
                 old.source.destroy();
             }
-            if self.active_source == Some(evict) {
-                self.active_source = None;
+            for seat in self.seats.values_mut() {
+                if seat.published_source == Some(evict) {
+                    seat.published_source = None;
+                }
             }
         }
     }
@@ -535,7 +554,6 @@ impl State {
         for (_, entry) in self.sources.drain() {
             entry.source.destroy();
         }
-        self.active_source = None;
         for (_, seat) in self.seats.drain() {
             seat.destroy();
         }
@@ -609,11 +627,11 @@ fn check_owns(
     owner_token: &[u8],
     stop: &AtomicBool,
 ) -> Option<bool> {
-    if let Some(res) = state.read_own_source(owner_mime, owner_token.len() as u64) {
-        return Some(matches!(res, Ok(bytes) if bytes == owner_token));
-    }
     let seat_id = state.active_seat_key()?;
-    let sel = state.seats.get(&seat_id)?.selection.as_ref()?;
+    if let Some(entry) = state.seat_published_source(seat_id) {
+        return Some(entry.payload.iter().find(|(m, _)| m == owner_mime).is_some_and(|(_, bytes)| bytes.as_ref() == owner_token));
+    }
+    let sel = state.seats.get(&seat_id)?.selection.as_ref().filter(|sel| !sel.expired)?;
     if !sel.mimes.iter().any(|m| m == owner_mime) {
         return Some(false);
     }
@@ -645,7 +663,9 @@ fn write_offer(
         return Err(WriteError::Unavailable);
     };
     if offer.is_empty() {
-        state.active_source = None;
+        if let Some(seat) = state.seats.get_mut(&seat_id) {
+            seat.published_source = None;
+        }
         device.set_selection(None, serial);
         let _ = queue.flush();
         sync_bounded(queue, state, display, WRITE_SYNC_WAIT, stop, None).map_err(WriteError::Failed)?;
@@ -663,7 +683,9 @@ fn write_offer(
         }
     }
     state.sources.insert(source_id, SourceEntry { source: source.clone(), payload });
-    state.active_source = Some(source_id);
+    if let Some(seat) = state.seats.get_mut(&seat_id) {
+        seat.published_source = Some(source_id);
+    }
     device.set_selection(Some(&source), serial);
     let _ = queue.flush();
     sync_bounded(queue, state, display, WRITE_SYNC_WAIT, stop, None).map_err(WriteError::Failed)?;
@@ -678,8 +700,14 @@ fn read_offer(
     limit: u64,
     stop: &AtomicBool,
 ) -> Result<Option<Vec<u8>>, ReadError> {
-    if let Some(res) = state.read_own_source(mime, limit) {
-        return res.map(Some);
+    let Some(seat_id) = state.active_seat_key() else {
+        return Ok(None);
+    };
+    if state.seat_published_source(seat_id).is_some() {
+        return match state.read_own_source(seat_id, mime, limit) {
+            Some(res) => res.map(Some),
+            None => Ok(None),
+        };
     }
     let Some(offer) = state.current_offer_for(mime) else {
         return Ok(None);
@@ -947,6 +975,9 @@ impl Dispatch<WlSeat, u32> for State {
                 && let Some(kb) = entry.keyboard.take()
             {
                 entry.has_keyboard_focus = false;
+                if let Some(sel) = &mut entry.selection {
+                    sel.expired = true;
+                }
                 if kb.version() >= INPUT_RELEASE_SINCE {
                     kb.release();
                 }
@@ -978,10 +1009,16 @@ impl Dispatch<WlKeyboard, u32> for State {
             wl_keyboard::Event::Enter { serial, .. } => {
                 entry.has_keyboard_focus = true;
                 entry.latest_serial = Some(serial);
+                if let Some(sel) = &mut entry.selection {
+                    sel.expired = false;
+                }
                 state.latest_seat = Some(seat_name);
             }
             wl_keyboard::Event::Leave { .. } => {
                 entry.has_keyboard_focus = false;
+                if let Some(sel) = &mut entry.selection {
+                    sel.expired = true;
+                }
             }
             wl_keyboard::Event::Key { serial, .. } | wl_keyboard::Event::Modifiers { serial, .. } => {
                 entry.latest_serial = Some(serial);
@@ -1037,7 +1074,7 @@ impl Dispatch<WlDataDevice, u32> for State {
                 }
                 if let Some(offer) = id {
                     let mimes = state.pending_offers.remove(&offer.id()).unwrap_or_default();
-                    entry.selection = Some(CurrentOffer { offer, mimes });
+                    entry.selection = Some(CurrentOffer { offer, mimes, expired: false });
                 }
             }
             wl_data_device::Event::Enter { id: Some(offer), .. } => {
@@ -1091,8 +1128,10 @@ impl Dispatch<WlDataSource, u64> for State {
                 } else {
                     source.destroy();
                 }
-                if state.active_source == Some(source_id) {
-                    state.active_source = None;
+                for seat in state.seats.values_mut() {
+                    if seat.published_source == Some(source_id) {
+                        seat.published_source = None;
+                    }
                 }
             }
             _ => {}
@@ -1143,13 +1182,15 @@ mod tests {
             pub(super) destroyed: Arc<Mutex<Vec<&'static str>>>,
             pub(super) push_external: Arc<Mutex<Option<OfferItems>>>,
             pub(super) send_leave: Arc<AtomicBool>,
+            pub(super) send_enter: Arc<AtomicBool>,
+            pub(super) switch_to_seat2: Arc<Mutex<Option<OfferItems>>>,
         }
 
         pub(super) struct ServerState {
             pub(super) shared: Shared,
             pub(super) surface: Option<ServerSurface>,
-            pub(super) keyboard: Option<ServerKeyboard>,
-            pub(super) data_device: Option<ServerDataDevice>,
+            pub(super) keyboards: Vec<ServerKeyboard>,
+            pub(super) data_devices: Vec<ServerDataDevice>,
             pub(super) client_source: Option<(ServerDataSource, Vec<String>)>,
             pub(super) serial: u32,
         }
@@ -1223,11 +1264,13 @@ mod tests {
                 match request {
                     wl_seat::Request::GetKeyboard { id } => {
                         let kb = data_init.init(id, ());
-                        if let Some(surface) = &state.surface {
+                        if state.keyboards.is_empty()
+                            && let Some(surface) = &state.surface
+                        {
                             state.serial += 1;
                             kb.enter(state.serial, surface, Vec::new());
                         }
-                        state.keyboard = Some(kb);
+                        state.keyboards.push(kb);
                     }
                     wl_seat::Request::Release => {
                         state.shared.destroyed.lock().unwrap_or_else(PoisonError::into_inner).push("wl_seat");
@@ -1288,7 +1331,8 @@ mod tests {
                     wl_data_device_manager::Request::GetDataDevice { id, .. } => {
                         let device = data_init.init(id, ());
                         let items = state.shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                        if !items.is_empty()
+                        if state.data_devices.is_empty()
+                            && !items.is_empty()
                             && let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(dh, 1, items.clone())
                         {
                             device.data_offer(&offer);
@@ -1297,7 +1341,7 @@ mod tests {
                             }
                             device.selection(Some(&offer));
                         }
-                        state.data_device = Some(device);
+                        state.data_devices.push(device);
                     }
                     _ => {}
                 }
@@ -1418,7 +1462,7 @@ mod tests {
         }
 
         pub(super) fn start(stream: UnixStream, with_ddm: bool, shared: Shared, stop: Arc<AtomicBool>) -> JoinHandle<()> {
-            start_with_versions(stream, 5, with_ddm.then_some(3), shared, stop)
+            start_with_config(stream, 5, with_ddm.then_some(3), 1, shared, stop)
         }
 
         pub(super) fn start_with_versions(
@@ -1428,25 +1472,61 @@ mod tests {
             shared: Shared,
             stop: Arc<AtomicBool>,
         ) -> JoinHandle<()> {
+            start_with_config(stream, seat_version, ddm_version, 1, shared, stop)
+        }
+
+        pub(super) fn start_with_config(
+            stream: UnixStream,
+            seat_version: u32,
+            ddm_version: Option<u32>,
+            seat_count: usize,
+            shared: Shared,
+            stop: Arc<AtomicBool>,
+        ) -> JoinHandle<()> {
             std::thread::spawn(move || {
                 let mut display = ServerDisplay::<ServerState>::new().unwrap();
                 let mut dh = display.handle();
                 dh.create_global::<ServerState, ServerCompositor, ()>(1, ());
-                dh.create_global::<ServerState, ServerSeat, ()>(seat_version, ());
+                for _ in 0..seat_count {
+                    dh.create_global::<ServerState, ServerSeat, ()>(seat_version, ());
+                }
                 if let Some(ddm_version) = ddm_version {
                     dh.create_global::<ServerState, ServerDdm, ()>(ddm_version, ());
                 }
-                let mut state = ServerState { shared, surface: None, keyboard: None, data_device: None, client_source: None, serial: 0 };
+                let mut state =
+                    ServerState { shared, surface: None, keyboards: Vec::new(), data_devices: Vec::new(), client_source: None, serial: 0 };
                 let client = dh.insert_client(stream, Arc::new(())).unwrap();
                 while !stop.load(Ordering::SeqCst) {
                     if state.shared.send_leave.swap(false, Ordering::SeqCst)
-                        && let (Some(kb), Some(surface)) = (&state.keyboard, &state.surface)
+                        && let (Some(kb), Some(surface)) = (state.keyboards.first(), &state.surface)
                     {
                         state.serial += 1;
                         kb.leave(state.serial, surface);
                     }
+                    if state.shared.send_enter.swap(false, Ordering::SeqCst)
+                        && let (Some(kb), Some(surface)) = (state.keyboards.first(), &state.surface)
+                    {
+                        state.serial += 1;
+                        kb.enter(state.serial, surface, Vec::new());
+                    }
+                    if let Some(items) = state.shared.switch_to_seat2.lock().unwrap_or_else(PoisonError::into_inner).take()
+                        && let (Some(kb0), Some(kb1), Some(dev1), Some(surface)) =
+                            (state.keyboards.first(), state.keyboards.get(1), state.data_devices.get(1), &state.surface)
+                    {
+                        state.serial += 1;
+                        kb0.leave(state.serial, surface);
+                        state.serial += 1;
+                        kb1.enter(state.serial, surface, Vec::new());
+                        if let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(&dh, 1, items.clone()) {
+                            dev1.data_offer(&offer);
+                            for (mime, _) in &items {
+                                offer.offer(mime.clone());
+                            }
+                            dev1.selection(Some(&offer));
+                        }
+                    }
                     if let Some(items) = state.shared.push_external.lock().unwrap_or_else(PoisonError::into_inner).take()
-                        && let Some(device) = state.data_device.clone()
+                        && let Some(device) = state.data_devices.first().cloned()
                     {
                         if let Some((old_source, _)) = state.client_source.take() {
                             old_source.cancelled();
@@ -1703,6 +1783,85 @@ mod tests {
         assert_eq!(clip.write(vec![("text/plain;charset=utf-8".to_owned(), b"still unfocused".to_vec())]), Err(WriteError::Unavailable));
         assert_eq!(clip.write(Vec::new()), Err(WriteError::Unavailable));
         assert_eq!(*shared.client_set_selection_count.lock().unwrap_or_else(PoisonError::into_inner), after_leave);
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn keyboard_leave_invalidates_offer_and_enter_restores_without_new_selection() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) =
+            vec![("text/plain;charset=utf-8".to_owned(), b"still valid".to_vec())];
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let clip = WaylandClipboard::start("test-leave-offer", window).unwrap().unwrap();
+        assert_eq!(clip.formats().unwrap(), ["text/plain;charset=utf-8"]);
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"still valid".to_vec()));
+
+        shared.send_leave.store(true, Ordering::SeqCst);
+        let mut saw_empty = false;
+        for _ in 0..100 {
+            if clip.formats().unwrap().is_empty() {
+                saw_empty = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(saw_empty, "expected formats to become empty after wl_keyboard.leave");
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), None);
+
+        shared.send_enter.store(true, Ordering::SeqCst);
+        let mut restored = false;
+        for _ in 0..100 {
+            if clip.formats().unwrap() == ["text/plain;charset=utf-8"] {
+                restored = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(restored, "expected offer to be preserved across wl_keyboard.enter without a new selection");
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"still valid".to_vec()));
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn per_seat_published_source_does_not_leak_across_seats() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start_with_config(server_end, 5, Some(3), 2, shared.clone(), Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let clip = WaylandClipboard::start("test-seat-source", window).unwrap().unwrap();
+        clip.write(vec![
+            ("text/plain;charset=utf-8".to_owned(), b"seat1-own".to_vec()),
+            ("text/html".to_owned(), b"<b>seat1</b>".to_vec()),
+            ("application/x-craft-clipboard-owner".to_owned(), b"tok1".to_vec()),
+        ])
+        .unwrap();
+        assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(true));
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"seat1-own".to_vec()));
+
+        *shared.switch_to_seat2.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(vec![("text/plain;charset=utf-8".to_owned(), b"seat2-external".to_vec())]);
+        let mut switched = false;
+        for _ in 0..100 {
+            if clip.formats().unwrap() == ["text/plain;charset=utf-8"] {
+                switched = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(switched, "expected active seat switch to expose seat 2's external offer");
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"seat2-external".to_vec()));
+        assert_eq!(clip.read("text/html", 1024).unwrap(), None);
+        assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(false));
 
         stop.store(true, Ordering::SeqCst);
         let _ = server_thread.join();
