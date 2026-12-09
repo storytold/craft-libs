@@ -797,7 +797,7 @@ fn every_percent_field_has_a_slider_chevron() {
     let fields = [
         (PaintTool::Brush, &["Opacity", "Flow", "Smoothing"][..]),
         (PaintTool::Pencil, &["Opacity", "Smoothing"][..]),
-        (PaintTool::Eraser, &["Opacity", "Flow"][..]),
+        (PaintTool::Eraser, &["Opacity", "Flow", "Smoothing"][..]),
         (PaintTool::MixerBrush, &["Wet", "Load", "Mix", "Flow"][..]),
     ];
     for (tool, labels) in fields {

@@ -1,7 +1,7 @@
 //! The presets list and the popup slider of a number field.
 
-use super::NumberField;
 use super::value::{NumberPick, NumberValue};
+use super::{NumberField, PopupSliderEscape, round_to};
 use crate::contract::overlay::Dismiss;
 use crate::contract::{
     Bind, CollectionEvent, Cx, Edit as _, Entry, Overlay, OverlayUi, Overlays as _, Props as _, Show as _, ShowCollection as _, WordSetCx as _,
@@ -71,8 +71,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let name = cx.label();
         let step = self.step.filter(|_| self.snap_popup_slider).map(|step| self.to_stored(step));
         let (rule, scale) = (self.rule(), self.scale);
-        let restores = self.popup_slider_escape_restores;
-        // With `popup_slider_escape_restores`, Enter closes the slider as a press outside does, keeping the value.
+        let places = self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only);
+        let restores = self.popup_slider_escape == PopupSliderEscape::Restore;
+        // With `PopupSliderEscape::Restore`, Enter closes the slider as a press outside does, keeping the value.
         let overlay = if restores { Overlay::popover().dismiss(Dismiss::new().focus_left(true).enter(true)) } else { Overlay::popover() };
         let edit = ui.show(popup, overlay, |ui, _| {
             let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
@@ -81,13 +82,18 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 None => slider.show(ui),
             }
         });
-        let to_field = |value: f64| V::of_number(rule.settle(value * scale) / scale);
         if !restores {
+            let to_field = |value: f64| V::of_number(rule.settle(value * scale) / scale);
             if let Some(edit) = edit {
                 cx.adopt(&edit, &V::of_number(start), |value, mine| *mine = to_field(*value));
             }
             return;
         }
+        // A restoring slider rounds to the commit decimals, as a typed value does, so the field stores what it shows.
+        let to_field = |value: f64| {
+            let shown = value * scale;
+            V::of_number(rule.settle(places.map_or(shown, |places| round_to(shown, places))) / scale)
+        };
         // While the slider is open its changes are proposals of one gesture: Escape cancels it, putting back the value
         // from before the slider opened, and any other close (Enter, a press outside, the focus leaving) commits it.
         let mut escaped = false;
@@ -98,6 +104,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 // A drag on the track takes Escape before the popup sees it: the slider cancels its drag, and that
                 // cancels the whole edit too.
                 EditEvent::Cancel { reason: CancelReason::Escape, .. } => escaped = true,
+                // Any other cancel of the slider's own drag (the window lost focus, a second finger, a disabled part,
+                // a removed or moved host) puts back the value from before the popup opened, as the slider did for
+                // its drag; the popup stays open.
+                EditEvent::Cancel { reason, .. } => cx.cancel(*reason),
                 _ => {}
             }
         }
@@ -112,6 +122,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             match ui.closing(popup) {
                 Some(CloseReason::Escape) => cx.cancel(CancelReason::Escape),
                 Some(_) => cx.commit(),
+                // A close queued from outside (a command, a modal) shuts the popup before it is shown: no reason comes
+                // back, and the gesture still ends with the proposal. A gesture that runs with the popup closed all
+                // along (typing) is not the slider's.
+                None if popup.changed(cx) && !popup.is_open(cx) => cx.commit(),
                 None => {}
             }
         }
