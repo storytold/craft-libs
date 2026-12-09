@@ -249,6 +249,10 @@ pub fn with_env<R>(ui: &mut Ui, set: impl FnOnce(&mut Overrides), body: impl FnO
             scoped.wheel_area = Some(shown);
         }
     });
+    if inner.wheel_area != outer.wheel_area {
+        // The area is where the scope shows now: a record open around it replays only here.
+        crate::runtime::replay::note_bar(&ctx);
+    }
     let direction = (inner.direction != outer.direction).then(|| inner.direction.is_rtl());
     let disabled = !inner.enabled;
     child::scope(ui, id_salt, disabled, direction, |child| {

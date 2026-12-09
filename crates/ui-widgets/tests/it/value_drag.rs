@@ -529,6 +529,69 @@ fn in_a_bar_scope_a_number_field_takes_the_wheel_only_focused_and_only_over_the_
     assert_ne!(*number.borrow(), stepped, "the field kept its focus: back over the bar, the wheel steps it again");
 }
 
+thread_local! {
+    /// The id of the number field the bar view showed when it last ran.
+    static BAR_FIELD: std::cell::Cell<egui::Id> = const { std::cell::Cell::new(egui::Id::NULL) };
+}
+
+/// A memoized view holding a number field, which opens a `WheelScope::Bar` scope of its own when `opens_bar`.
+#[derive(craft_ui::contract::MemoProps)]
+struct BarView<'a> {
+    value: Bind<'a, Option<f64>>,
+    opens_bar: bool,
+}
+
+fn bar_view(props: &mut BarView<'_>, ui: &mut Ui) {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::text::NumberField;
+    let opens_bar = props.opens_bar;
+    let value = props.value.reborrowed();
+    with_env(
+        ui,
+        |set| set.wheel = opens_bar.then_some(WheelScope::Bar),
+        |ui| BAR_FIELD.with(|field| field.set(NumberField::new("Opacity", value).show(ui).edit.response.id)),
+    );
+}
+
+/// Shows `view` in `room` with the number bound to it.
+fn show_bar_view(ui: &mut Ui, room: Rect, number: &RefCell<craft_ui::contract::Tracked<Option<f64>>>, opens_bar: bool) {
+    use craft_ui::contract::{MemoView, bind_tracked};
+    craft_ui::testing::layout::in_region(ui, room, |ui| {
+        let mut value = number.borrow_mut();
+        MemoView::new("bar", BarView { value: bind_tracked!(value), opens_bar }, bar_view).show(ui);
+    });
+}
+
+/// One wheel notch with the pointer at `at`, a gesture of its own, after idle frames that let the views settle.
+fn settled_turn(at: Pos2, frames: &mut Frames, show: &mut impl FnMut(&mut Ui)) {
+    frames.idle(30, &mut *show);
+    frames.advance(1.0);
+    frames.frame(vec![pointer::moved(at)], &mut *show);
+    frames.frame(vec![pointer::wheel(-40.0)], &mut *show);
+    frames.idle(2, &mut *show);
+}
+
+/// A settled view that opens an options bar of its own and moves is not replayed with the bar's area where it was:
+/// with the field focused, the wheel over the bar where it is now steps the field.
+#[trial]
+fn a_settled_view_that_opens_a_bar_and_moves_takes_the_wheel_over_the_bar_where_it_is() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use std::cell::Cell;
+    let size = Vec2::new(300.0, 40.0);
+    let at = Cell::new(Pos2::new(10.0, 10.0));
+    let number = RefCell::new(craft_ui::contract::Tracked::new(Some(START)));
+    let mut show = |ui: &mut Ui| show_bar_view(ui, Rect::from_min_size(at.get(), size), &number, true);
+    let mut frames = Frames::new();
+    frames.root(craft_ui::runtime::env::RootEnv::default().motion(MotionMode::Off));
+    frames.idle(3, &mut show);
+    request(&frames.ctx, FocusTarget::Id(BAR_FIELD.with(std::cell::Cell::get)));
+    frames.idle(3, &mut show);
+    at.set(Pos2::new(210.0, 10.0));
+    let only_now = Pos2::new(at.get().x + size.x - 20.0, at.get().y + size.y / 2.0);
+    settled_turn(only_now, &mut frames, &mut show);
+    assert_ne!(**number.borrow(), Some(START), "the wheel over the moved bar, past where it was, steps the field");
+}
+
 /// A wheel gesture that starts over a free control (the font field in an options bar) steps it; once the pointer
 /// leaves, the gesture is no longer the control's, and coming back over it in the same gesture does not step it again.
 #[trial]
