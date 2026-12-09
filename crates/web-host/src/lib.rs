@@ -51,8 +51,9 @@
 //! itself and builds everywhere; `link` carries bounded app text between windows on every target,
 //! and `popup` (wasm32 only) connects windows over same-origin `postMessage`.
 //! `web` (wasm32 only) is the bridge an app's web shell calls, and
-//! `files` (wasm32 only) is the `craft_host::Files` service of a web build, whose writes go to the
-//! page through that bridge when one hosts the app and download otherwise.
+//! `files` (wasm32 only) is the `craft_host::Files` service of a web build, whose Save and Save As go to
+//! the page through that bridge when one hosts the app, and whose copies (Save a Copy, Export) go to it only when the
+//! host advertised `export` in its `host` message; every other write downloads.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -343,6 +344,12 @@ impl SaveKind {
         matches!(self, Self::Export)
     }
 
+    /// Whether a host that has (or has not) advertised export support can be sent this kind: a copy needs the host's
+    /// `export` support, so without it the app downloads the copy; Save and Save As always go to a connected page.
+    pub const fn deliverable(self, host_exports: bool) -> bool {
+        !self.export() || host_exports
+    }
+
     /// The kind a `saveAs` flag alone says, for callers that cannot tell an export.
     pub const fn from_save_as(save_as: bool) -> Self {
         if save_as { Self::SaveAs } else { Self::Save }
@@ -389,6 +396,16 @@ mod tests {
         assert_eq!(flags(SaveKind::Export), (false, true), "a copy is never a Save As: the document keeps its file");
         assert_eq!(SaveKind::from_save_as(true), SaveKind::SaveAs);
         assert_eq!(SaveKind::from_save_as(false), SaveKind::Save);
+    }
+
+    #[test]
+    fn a_copy_goes_to_the_page_only_when_the_host_exports() {
+        for exports in [false, true] {
+            assert!(SaveKind::Save.deliverable(exports));
+            assert!(SaveKind::SaveAs.deliverable(exports));
+        }
+        assert!(!SaveKind::Export.deliverable(false), "no advertised export: the copy downloads");
+        assert!(SaveKind::Export.deliverable(true));
     }
 
     #[test]

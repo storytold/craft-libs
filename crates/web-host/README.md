@@ -6,7 +6,7 @@ The crate has three parts:
 
 - **The contract** (all targets): the message kinds and their `<app>:<kind>` types, the contract version, how the hosting mode is read from the URL and the canvas, and the clean-up of file names a host passes in. Pure, tested natively.
 - **The bridge** (`web`, wasm32 only): `Host::connect(app, canvas)` finds the host, `listen` hears its messages, and `post_ready`, `post_save`, `post_save_kind`, `post_dirty`, `post_failed` and `post_handoff` answer it. Only the same-origin parent window is heard and answered; with a parent on another origin the app runs as if unframed.
-- **The file service** (`files`, wasm32 only, deprecated): `BrowserFiles::new(wake, max_read)` wraps `craft_platform::browser_files::BrowserFiles`, which holds its picks and saves (`Files::save`). It installs `page_saves_for` so saves and writes post the bytes through the connection `Host::connect` made; when no page takes a save, the browser picker or download handles it. New code uses the platform service directly.
+- **The file service** (`files`, wasm32 only, deprecated): `BrowserFiles::new(wake, max_read)` wraps `craft_platform::browser_files::BrowserFiles`, which holds its picks and saves (`Files::save`). It installs `page_saves_for` so Save and Save As post the bytes through the connection `Host::connect` made, and a copy does so only when the host advertised export; when no page takes a write, the browser picker or download handles it. New code uses the platform service directly.
 
 ## Messages
 
