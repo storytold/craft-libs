@@ -529,6 +529,14 @@ pub fn mark(ctx: &Context) -> Option<DropMark> {
     board(ctx, |board| board.session.as_ref().and_then(|session| session.mark.as_ref().map(|shown| shown.mark)))
 }
 
+/// The current native file drag's identity and whether the OS has delivered the files.
+pub(crate) fn os_drop_phase(ctx: &Context) -> Option<(u64, bool)> {
+    board(ctx, |board| {
+        let session = board.session.as_ref().filter(|session| session.os && !session.taken)?;
+        Some((session.began, session.dropped.is_some() || session.waiting_for_pointer))
+    })
+}
+
 /// Whether the running session carries files from the OS.
 fn carries_os_files(ctx: &Context) -> bool {
     board(ctx, |board| board.session.as_ref().is_some_and(|session| session.os))
