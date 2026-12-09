@@ -355,11 +355,20 @@ impl<V: NumberValue> Codec for Ruled<V> {
         let text = self.unwritten(text);
         let shown = self.in_shown_units(start);
         // Check a rejecting field's input before f32 conversion can round a fractional value to a whole number.
-        let (read, mut note) = if rejects_fraction && self.round_trip_f32 {
-            self.inner.clone().round_trip_f32(false).parse_tagged(text, &shown)?
+        let parsed = if rejects_fraction && self.round_trip_f32 {
+            self.inner.clone().round_trip_f32(false).parse_tagged(text, &shown)
         } else {
-            self.inner.parse_tagged(text, &shown)?
+            self.inner.parse_tagged(text, &shown)
         };
+        // A custom parser may refuse the text the field displays. For a matching spelling, the
+        // ordinary reader can still confirm it is a whole number before we keep the stored value.
+        if parsed.is_err()
+            && let Some(number) = unchanged
+            && self.inner.reader().read(text, None).is_ok_and(|displayed| displayed.fract() == 0.0)
+        {
+            return Ok((V::of_number(number), ParseNote::default()));
+        }
+        let (read, mut note) = parsed?;
         if let Some(number) = unchanged
             && !read.is_some_and(|read| read.fract() != 0.0)
         {

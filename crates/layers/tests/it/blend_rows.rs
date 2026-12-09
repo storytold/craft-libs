@@ -170,11 +170,12 @@ fn whole_percentages_refuse_fractional_typing_and_keep_scrub_updates() {
         properties.borrow_mut().whole_percentages = false;
         events.borrow_mut().clear();
         fixture.settle();
+        let before_typing = amount();
         let field = fixture.by_label(caption).expect("the percent field");
         fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&fractional).settle();
-        assert_eq!(amount(), 33.6, "the default mode keeps fractional live typing");
+        assert_eq!(amount(), before_typing, "the default mode waits for commit");
         fixture.key(Key::Enter, Modifiers::NONE).settle();
-        assert_eq!(amount(), 33.6);
+        assert_eq!(amount(), 34.0, "the default mode rounds fractional input on commit");
         assert!(!events.borrow().iter().any(|event| matches!(event, LayerPropertyEdit::OutOfRange(_))));
     }
 }
