@@ -209,19 +209,23 @@ fn percent_field(ui: &mut Ui, caption: &Label, value: f64, enabled: bool, reason
 
 /// The 0 to 100 % number field with its tooltip and pop-up slider; returns its edits.
 pub(crate) fn percent_input(ui: &mut Ui, name: &Label, value: f64, enabled: bool, reason: &Label) -> EditEvents<f64> {
-    percent_events(percent_number(name, value, enabled, reason).show(ui).edit.events, value)
+    percent_events(percent_number(name, value, enabled, Some(reason)).show(ui).edit.events, value)
 }
 
-/// The 0 to 100 % field `percent_input` shows, named `name`, with its pop-up slider and `reason` as its disabled tooltip,
-/// for a host that places it itself (`BlendPair`).
-pub(crate) fn percent_number(name: &Label, value: f64, enabled: bool, reason: &Label) -> NumberField<'static> {
+/// The 0 to 100 % field `percent_input` shows, named `name`, with its pop-up slider and `reason`, if any, as its
+/// disabled tooltip, for a host that places it itself (`BlendPair`).
+pub(crate) fn percent_number(name: &Label, value: f64, enabled: bool, reason: Option<&Label>) -> NumberField<'static> {
+    let tip = TooltipSpec::new(name.clone());
     NumberField::new(name.clone(), Bind::given(Some(value)))
         .range(0.0..=100.0)
         .unit_kind(UnitKind::Percent)
         .popup_slider(0.0..=100.0)
         .scrub_by_label()
         .enabled(enabled)
-        .tooltip(TooltipSpec::new(name.clone()).disabled_text(reason.clone()))
+        .tooltip(match reason {
+            Some(reason) => tip.disabled_text(reason.clone()),
+            None => tip,
+        })
 }
 
 /// The percent field's edits as values: a cleared field keeps `value`.

@@ -10,6 +10,7 @@ use craft_ui::contract::{
 use craft_ui::pickers::{Select, SelectLook};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, StyleCx};
+use craft_ui::text::NumberField;
 use egui::{Rect, Response, Vec2};
 
 use super::rows::{BlendRowsWords, LayerPropertyEdit, percent_events, percent_number};
@@ -58,7 +59,8 @@ pub struct BlendPairStyle {
 /// - **Modes**: the pair owns its entries, built each pass in the language shown (`tr(mode.label())`).
 /// - **Names**: with [`name`](Self::name), "Blend Mode of {owner}" and "Opacity of {owner}"; else "Blend Mode" and
 ///   "Opacity".
-/// - **Off**: both controls disabled, the off word their reason.
+/// - **Off**: both controls disabled, the off word their reason, shown in their tooltips and read in their
+///   descriptions. A pair disabled by its scope is not off: its controls give no reason, so they take no focus.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component]
 pub struct BlendPair {
@@ -142,12 +144,20 @@ impl BlendPair {
         (blend, opacity, words.off.clone())
     }
 
+    /// The blend select; while off, `reason` is its disabled tooltip and its description.
     fn select<'s>(&'s self, name: &Label, reason: &Label) -> Select<'s, String> {
-        Select::new(name.clone(), Bind::given(self.mode.clone()), &self.modes)
+        let tip = TooltipSpec::new(name.clone());
+        let select = Select::new(name.clone(), Bind::given(self.mode.clone()), &self.modes)
             .look(SelectLook::Quiet)
             .sizing(Sizing::FillWidth)
-            .enabled(!self.off)
-            .tooltip(TooltipSpec::new(name.clone()).disabled_text(reason.clone()))
+            .enabled(!self.off);
+        if self.off { select.tooltip(tip.disabled_text(reason.clone())).description(reason.as_str()) } else { select.tooltip(tip) }
+    }
+
+    /// The opacity field; while off, `reason` is its disabled tooltip and its description.
+    fn field(&self, name: &Label, reason: &Label) -> NumberField<'static> {
+        let field = percent_number(name, self.opacity, !self.off, self.off.then_some(reason));
+        if self.off { field.description(reason.as_str()) } else { field }
     }
 }
 
@@ -170,7 +180,7 @@ impl Component for BlendPair {
     /// offered.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let (blend, opacity, reason) = self.names(&cx.words::<BlendPairWords>(), &cx.words::<BlendRowsWords>());
-        let field = cx.child("opacity", &mut percent_number(&opacity, self.opacity, !self.off, &reason), Proposal::Ideal);
+        let field = cx.child("opacity", &mut self.field(&opacity, &reason), Proposal::Ideal);
         let gap = cx.style.gap;
         let select = {
             let mut select = self.select(&blend, &reason);
@@ -212,7 +222,7 @@ impl Component for BlendPair {
         };
         let picked = ui.child("mode", mode_at, self.select(&blend, &reason));
         self.events.extend(picked.events.into_iter().map(LayerPropertyEdit::Blend));
-        let typed = ui.child("opacity", field_at, percent_number(&opacity, self.opacity, !self.off, &reason));
+        let typed = ui.child("opacity", field_at, self.field(&opacity, &reason));
         self.events.extend(percent_events(typed.edit.events, self.opacity).into_iter().map(LayerPropertyEdit::Opacity));
     }
 

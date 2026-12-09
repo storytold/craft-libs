@@ -51,7 +51,7 @@ fn blend_pair_inline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show(ui, data, BlendArrangement::Inline, false)
 }
 
-#[story(BlendPair, covers = [], drive = Drive::Never, group = "Arrangements", title = "Off")]
+#[story(BlendPair, covers = [], drive = Drive::Never, disabled_text = "Off", group = "Arrangements", title = "Off")]
 fn blend_pair_off(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show(ui, data, BlendArrangement::Stacked, true)
 }
