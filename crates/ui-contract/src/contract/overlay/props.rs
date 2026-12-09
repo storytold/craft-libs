@@ -285,6 +285,21 @@ impl Overlay {
         }
     }
 
+    /// The overlay as its container decides its sizing before it measured its regions: a resizable layer with a
+    /// default body size (`body_size`) and no default size has a default size of its own, as one given `size` does,
+    /// so the container fills the rect its host shows it at. The host takes the exact size, the regions laid around
+    /// that body (`BodyHooks::body_sized`); here the body size stands for it.
+    pub(crate) fn sized_by_body(&self) -> Cow<'_, Overlay> {
+        match (self.size, self.body_size) {
+            (None, Some(body)) => {
+                let mut sized = self.clone();
+                sized.size = Some(body);
+                Cow::Owned(sized)
+            }
+            _ => Cow::Borrowed(self),
+        }
+    }
+
     /// The overlay with what its caller gives in the parent's layer space (`placed`, `placed_at`, a float position
     /// and `bounds`) in screen space, by the parent layer's map `to_screen`: where the layer host places the layer and
     /// its body moves and resizes it.

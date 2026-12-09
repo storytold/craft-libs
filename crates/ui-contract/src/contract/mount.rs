@@ -262,6 +262,18 @@ impl Host for LayerHost {
         }
         let sized = placement.size.map(Vec2::from);
         let at = placement.pos.zip(sized).map(|(pos, size)| ShowAt::Rect(Rect::from_min_size(Pos2::from(pos), size)));
+        if overlay.body_size.is_some() {
+            eprintln!(
+                "DIAG a_filling_body_takes_the_dialogs_default_body_size: layer fit={:?} size={:?} screen={screen:?} placement={:?} at={:?}",
+                overlay.fit,
+                overlay.size,
+                (placement.pos, placement.size),
+                at.map(|shown| match shown {
+                    ShowAt::Rect(rect) => Some(rect),
+                    ShowAt::Flow => None,
+                })
+            );
+        }
         // Without an opener, an anchor given as a rect or point is in the parent's layer, and `Response` is the
         // parent's cursor.
         let own = Rect::from_min_max(parent.cursor().min, parent.cursor().min);

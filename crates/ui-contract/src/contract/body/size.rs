@@ -390,7 +390,9 @@ impl<'b> BodyHooks<'b> {
             && !overlay.is_full_window()
         {
             let ctx = ui.ctx();
-            let opened = overlay.opened_in(env);
+            // A default body size stands for the layer's default size here, as it does for `fixed`: the measuring run
+            // takes about the room the host shows the layer in, which `host_in` then sizes exactly.
+            let opened = overlay.sized_by_body().opened_in(env);
             let overlay = opened.in_screen(areas::layer_to_screen(ctx, ui.layer_id()));
             let screen = crate::contract::overlay::screen_for(ctx, env, &overlay);
             let placement = super::placement::shown_placement(ctx, id, props.save.as_ref(), &overlay, None, screen, tokens);
