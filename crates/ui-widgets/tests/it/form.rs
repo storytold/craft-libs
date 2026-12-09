@@ -509,12 +509,13 @@ fn a_slider_handoff_starts_a_fresh_text_history_in_its_number_field() {
     assert!(fixture.texts().iter().any(|text| text.text == "25+25+0"), "the typed text shows");
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     let committed = model.get();
-    assert_ne!(committed, 20.0, "Tab committed the typed sum");
+    let typed_sum = 25.0 + 25.0 + 0.0;
+    assert_eq!(committed, typed_sum, "Tab committed the typed sum, so the model is no longer its starting value");
     let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
     fixture.click(&slider).settle();
     assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "the release handed focus to the number field");
     assert_eq!(model.get(), committed, "the release left the bound value as committed, so no resync ends the history");
-    assert!(fixture.texts().iter().any(|text| text.text == format!("{committed}")), "the field shows the committed value");
+    assert!(fixture.texts().iter().any(|text| text.text.parse::<f64>().is_ok_and(|shown| shown == committed)), "the field shows the committed value");
     fixture.key(Key::Z, Modifiers::COMMAND).settle();
     let texts = fixture.texts();
     assert!(!texts.iter().any(|text| text.text == "25+25" || text.text == "25+25+0"), "Undo does not step back through the old typing");
@@ -550,6 +551,7 @@ fn a_slider_handoff_keeps_an_unrelated_fields_history() {
     fixture.settle();
     assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "the release handed focus to the slider's number field");
     assert_eq!(other.get(), Some(14.0), "the handoff pass left the other field's value alone");
+    assert!(fixture.texts().iter().any(|text| text.text == "14"), "the other field still shows its committed 14 after the handoff pass");
 
     // Back in the other field, Undo steps back through the typing from before the handoff.
     fixture.click(&spin(&fixture, "Other")).settle();
@@ -557,12 +559,18 @@ fn a_slider_handoff_keeps_an_unrelated_fields_history() {
     fixture.key(Key::Z, Modifiers::COMMAND).settle();
     let texts = fixture.texts();
     assert!(!texts.iter().any(|text| text.text == "14"), "Undo leaves the committed text for the typing before the handoff");
-    assert!(texts.iter().any(|text| ["7+7", "7+", "5"].contains(&text.text.as_str())), "and shows a state from that typing");
+    assert!(texts.iter().any(|text| ["7+7", "7+"].contains(&text.text.as_str())), "and shows a state from that typing");
+
+    // A new draft in the same field still shows and has its own Undo step.
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3+3").settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "3+3"), "a new draft shows in the field");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert!(!fixture.texts().iter().any(|text| text.text == "3+3"), "Undo steps back from the new draft");
 }
 
 /// A release whose handoff is still pending when the option goes off is spent: turning the option back on while the
-/// slider is still focused does not move focus without a new release. Consuming it also leaves the number field's Undo
-/// history from before the release as it was (no new edit target), in both layouts.
+/// slider is still focused does not move focus without a new release. Consuming it also leaves the number field's draft,
+/// its Undo history from before the release and the bound value as they were (no new edit target), in both layouts.
 #[trial]
 fn a_pending_handoff_does_not_survive_the_option_going_off() {
     for layout in [SliderFieldLayout::Inline, SliderFieldLayout::Stacked] {
@@ -570,8 +578,10 @@ fn a_pending_handoff_does_not_survive_the_option_going_off() {
         let shown = handoff.clone();
         // Held at 50 so the sum typed below and the click on the track's centre both leave the value alone: nothing but
         // the consume can end the number field's history.
-        let mut value = 50.0;
+        let model = Rc::new(Cell::new(50.0));
+        let shown_model = model.clone();
         let mut fixture = Fixture::new(move |ui| {
+            let mut value = shown_model.get();
             let after = if shown.get() { AfterSlider::FocusNumber } else { AfterSlider::Stay };
             fn field(value: &mut f64, layout: SliderFieldLayout, after: AfterSlider) -> SliderField<'_> {
                 SliderField::new("Size", Bind::bound(value), 0.0..=100.0).layout(layout).edit_target(1).after_slider(after)
@@ -581,8 +591,10 @@ fn a_pending_handoff_does_not_survive_the_option_going_off() {
             } else {
                 field(&mut value, layout, after).show(ui);
             }
+            shown_model.set(value);
         });
         fixture.settle();
+        let start = model.get();
         // Undoable history in the number field before the release.
         let caption = label(&fixture);
         fixture.click(&caption).key(Key::A, Modifiers::COMMAND).type_text("25+25").settle();
@@ -601,6 +613,8 @@ fn a_pending_handoff_does_not_survive_the_option_going_off() {
         fixture.settle();
         assert_eq!(focused(&fixture), size(Role::SLIDER), "the stale release does not move focus ({layout:?})");
 
+        assert_eq!(model.get(), start, "the click on the slider and the flips left the bound value alone ({layout:?})");
+
         // The consume left the number field's history: refocused, Undo steps back through the earlier typing.
         let caption = label(&fixture);
         fixture.click(&caption).settle();
@@ -611,6 +625,17 @@ fn a_pending_handoff_does_not_survive_the_option_going_off() {
             texts.iter().any(|text| text.text == "25+25+0" || text.text == "25+25"),
             "and steps back through the typing from before the release ({layout:?})"
         );
+
+        // A draft opened after the consume survives the option flipping, and so does its Undo step.
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("8+8").settle();
+        handoff.set(false);
+        fixture.settle();
+        handoff.set(true);
+        fixture.settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "8+8"), "the flips keep the draft ({layout:?})");
+        assert_eq!(model.get(), start, "the open draft is not committed by the flips ({layout:?})");
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        assert!(!fixture.texts().iter().any(|text| text.text == "8+8"), "Undo still steps back through the history ({layout:?})");
 
         // A new release still hands off.
         let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
