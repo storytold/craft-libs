@@ -95,7 +95,7 @@ pub struct Node<'r, E: 'static = ()> {
     #[style_key]
     dot: bool,
     /// For each input port, the id and source port of the wire that ends there.
-    fed: Vec<Option<(u64, PortRef)>>,
+    fed: Option<super::geometry::IncomingPorts>,
     /// When the ports' names show.
     port_labels: PortLabels,
     /// The bounds the title and footer keep on screen, and the graph's zoom.
@@ -117,7 +117,7 @@ impl<'r, E: 'static> Node<'r, E> {
             failed: false,
             bypassed: false,
             dot: kind.shape() == NodeShape::Dot,
-            fed: Vec::new(),
+            fed: None,
             port_labels: PortLabels::default(),
             text: (NodeTextBounds::default(), 1.0),
             place: Pos2::ZERO,
@@ -132,7 +132,7 @@ impl<'r, E: 'static> Node<'r, E> {
     /// The node as a member of a graph: `fed[port]` is the id and source port of the wire that ends at that input
     /// port, `port_labels` says when the ports' names show, and `text` gives the bounds its title and footer keep on
     /// screen at the graph's zoom.
-    pub(super) fn in_graph(self, fed: Vec<Option<(u64, PortRef)>>, port_labels: PortLabels, text: (NodeTextBounds, f32)) -> Self {
+    pub(super) fn in_graph(self, fed: Option<super::geometry::IncomingPorts>, port_labels: PortLabels, text: (NodeTextBounds, f32)) -> Self {
         Node { fed, port_labels, text, ..self }
     }
 
@@ -148,7 +148,7 @@ impl<'r, E: 'static> Node<'r, E> {
     fn wire_from(&self, port: usize) -> Option<WireDrag> {
         let here = PortRef::new(self.id, port);
         Some(match self.kind.port_direction(port) {
-            PortDirection::Input => match self.fed.get(port).copied().flatten() {
+            PortDirection::Input => match self.fed.as_ref().and_then(|ports| ports.get(&port)).copied() {
                 Some((wire, source)) if !self.kind.port_takes_many(port) => {
                     if !self.kind.port_detaches(port) {
                         return None;

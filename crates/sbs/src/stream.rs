@@ -4,9 +4,13 @@ pub use quick_xml::events::Event;
 use std::io::{self, BufRead, Read};
 
 #[derive(Clone, Copy, Debug)]
+/// Admission budgets for forward XML parsing.
 pub struct Limits {
+    /// Maximum size of the entire encoded document.
     pub bytes: u64,
+    /// Maximum scratch bytes for one XML token.
     pub event_bytes: usize,
+    /// Maximum XML nodes visited.
     pub nodes: u32,
 }
 impl Default for Limits {

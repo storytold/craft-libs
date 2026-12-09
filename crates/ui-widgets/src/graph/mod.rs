@@ -702,14 +702,7 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
             self.hovered.set(None);
         }
         let place = self.positions.get(id.0 as usize).map_or(Pos2::ZERO, |rect| rect.min);
-        let mut fed = vec![None; self.kinds.get(id.0 as usize).map_or(0, |kind| kind.port_count())];
-        let cache = self.geometry.get();
-        for i in cache.incoming.get(&id).into_iter().flatten() {
-            let wire = &self.wires[*i];
-            if let Some(slot) = fed.get_mut(wire.to.port) {
-                *slot = Some((wire.id, wire.from));
-            }
-        }
+        let fed = self.geometry.get().incoming.get(&id).cloned();
         node.in_graph(fed, self.port_labels, (self.text_bounds, self.zoom.scale)).placed(place)
     }
 

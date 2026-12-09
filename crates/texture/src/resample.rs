@@ -173,3 +173,42 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod cooperative_tests {
+    use super::*;
+    use std::{
+        cell::Cell,
+        task::{Context, Poll, Waker},
+    };
+    #[test]
+    fn cancel_between_strips_drops_partial_pixels_and_the_next_resize_matches_the_oracle() {
+        let src = Image::gray(17, 13, |x, y| (x + 3 * y) as f32);
+        let limits = Limits::default();
+        let rows = NonZeroU32::new(3).unwrap();
+        let checkpoints = Cell::new(0);
+        let yield_then_cancel = || {
+            let n = checkpoints.get() + 1;
+            checkpoints.set(n);
+            let mut yielded = false;
+            std::future::poll_fn(move |cx| {
+                if std::mem::replace(&mut yielded, true) {
+                    Poll::Ready(if n == 2 { ControlFlow::Break(()) } else { ControlFlow::Continue(()) })
+                } else {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+            })
+        };
+        let mut task = std::pin::pin!(src.resize_cooperatively([23, 11], true, ResizeFilter::AreaOrLinear, &limits, rows, yield_then_cancel));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(task.as_mut().poll(&mut cx).is_pending());
+        assert!(task.as_mut().poll(&mut cx).is_pending());
+        assert!(matches!(task.as_mut().poll(&mut cx), Poll::Ready(Ok(None))));
+        let mut next = std::pin::pin!(
+            src.resize_cooperatively([23, 11], true, ResizeFilter::AreaOrLinear, &limits, rows, || std::future::ready(ControlFlow::Continue(())))
+        );
+        let Poll::Ready(Ok(Some(image))) = next.as_mut().poll(&mut cx) else { panic!("full resize") };
+        assert_eq!(image.data(), src.resize(23, 11, true).data());
+    }
+}

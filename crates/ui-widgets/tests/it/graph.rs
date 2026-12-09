@@ -848,3 +848,76 @@ fn a_kept_white_title_shows_centred_and_shadowed(icon: bool) {
     let dark = |ink: &&egui::Color32| egui::Rgba::from(**ink).intensity() < 0.5;
     assert!(inks.iter().filter(dark).count() > 1, "a dark shadow rings the title: {inks:?}");
 }
+
+#[trial]
+fn a_wire_with_both_ends_outside_the_view_can_be_selected_and_marqueed() {
+    let kinds = vec![Kind::new("Source", ["in", "out"]), Kind::new("Destination", ["in", "out"])];
+    let mut setup = Setup::cards(kinds, vec![Pos2::new(-2300.0, 120.0), Pos2::new(2700.0, 120.0)]);
+    setup.wires.push(Wire::new(40, port(0, 1), port(1, 0)));
+    let mut rig = rig(setup);
+    let graph = rig.fixture.by_label("Graph").expect("graph");
+    let crossing = graph.rect.min + Vec2::new(150.0, 120.0 + CARD.y * 0.5);
+    rig.click(crossing, Modifiers::NONE);
+    assert_eq!(rig.wires_selected(), [40]);
+    rig.click(crossing - Vec2::splat(16.0), Modifiers::NONE);
+    assert!(rig.wires_selected().is_empty());
+    rig.drag(crossing - Vec2::splat(8.0), crossing + Vec2::splat(8.0));
+    assert_eq!(rig.wires_selected(), [40]);
+}
+
+#[trial]
+fn a_high_port_instance_detaches_the_wire_at_its_last_input_after_a_move() {
+    use std::cell::Cell;
+    struct Wide;
+    impl NodeKind for Wide {
+        fn port_direction(&self, _port: usize) -> PortDirection {
+            PortDirection::Input
+        }
+        fn title(&self) -> &str {
+            "Wide instance"
+        }
+        fn port_count(&self) -> usize {
+            320
+        }
+        fn port_name(&self, i: usize) -> String {
+            format!("Input {i}")
+        }
+        fn port_offset(&self, i: usize, size: Vec2) -> Vec2 {
+            Vec2::new(0.0, if i == 319 { 0.5 * size.y } else { -2000.0 - i as f32 * 16.0 })
+        }
+    }
+    let offset = Rc::new(Cell::new(0.0));
+    let position = offset.clone();
+    let detached = Rc::new(Cell::new(None));
+    let result = detached.clone();
+    let source_kind = Kind::new("Source", ["first", "out"]);
+    let wide = Wide;
+    let mut fixture = Fixture::new(move |ui| {
+        let kinds: [&dyn NodeKind; 2] = [&source_kind, &wide];
+        let rects = [Rect::from_min_size(Pos2::new(15.0, 20.0), CARD), Rect::from_min_size(Pos2::new(260.0, 50.0 + position.get()), CARD)];
+        let wires = [Wire::new(77, port(0, 1), port(1, 319))];
+        let ids = [NodeId::new(0), NodeId::new(1)];
+        let source = keyed(&ids, |id: &NodeId| *id);
+        let out = NodeGraph::new(&rects, &kinds, &wires).geometry_changes(1, &[NodeId::new(1)]).label("Wide graph").show_items(
+            ui,
+            &source,
+            &mut |id, _| Node::new(*id, kinds[id.0 as usize]),
+        );
+        for event in out.collection.events {
+            if let CollectionEvent::Item(_, NodeEvent::WireEnded { detached, .. }) = event {
+                result.set(detached);
+            }
+        }
+    });
+    fixture.settle();
+    let before = fixture.by_label("Input 319").expect("last input").center();
+    offset.set(65.0);
+    fixture.frame(vec![]).settle();
+    let from = fixture.by_label("Input 319").expect("moved last input").center();
+    assert!(from.y > before.y);
+    fixture.frame(vec![pointer::moved(from), pointer::press(from)]);
+    let to = from - Vec2::splat(25.0);
+    fixture.frame(vec![pointer::moved(to)]);
+    fixture.frame(vec![pointer::release(to)]).settle();
+    assert_eq!(detached.get(), Some(77));
+}

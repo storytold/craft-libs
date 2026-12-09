@@ -3,17 +3,20 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io};
 
 #[derive(Clone, Default, Debug)]
+/// Source names and content digests observed while loading a package.
 pub struct ResourceLookups {
     sources: BTreeMap<String, Option<[u8; 32]>>,
 }
 
 impl ResourceLookups {
+    /// Read a dependency and record its presence and content.
     pub fn read(&mut self, name: &str, mut load: impl FnMut(&str) -> io::Result<Option<Vec<u8>>>) -> io::Result<Option<Vec<u8>>> {
         let bytes = load(name)?;
         let digest = bytes.as_ref().map(|b| Sha256::digest(b).into());
         self.sources.insert(name.to_owned(), digest);
         Ok(bytes)
     }
+    /// Recheck the exact lookups that contributed to the cached package.
     pub fn is_current(&self, mut load: impl FnMut(&str) -> io::Result<Option<Vec<u8>>>) -> io::Result<bool> {
         for (name, previous) in &self.sources {
             let digest = load(name)?.map(|b| <[u8; 32]>::from(Sha256::digest(&b)));

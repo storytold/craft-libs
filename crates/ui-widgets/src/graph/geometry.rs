@@ -1,6 +1,6 @@
 //! Unzoomed graph geometry survives pan, selection and frame boundaries. A wire's hull contains
 //! even a folded cubic with both endpoints outside the viewport.
-use super::{NodeGraph, NodeId, Wire, sampled, wire_controls};
+use super::{NodeGraph, NodeId, PortRef, Wire, sampled, wire_controls};
 use craft_behavior::SpatialLayout;
 use egui::{Pos2, Rect};
 use std::{
@@ -32,6 +32,8 @@ impl Curve {
         Some(self.samples.get_or_init(|| sampled(controls)))
     }
 }
+pub(super) type IncomingPorts = Arc<HashMap<usize, (u64, PortRef)>>;
+
 #[derive(Debug, Default)]
 pub(super) struct Geometry {
     revision: Option<u64>,
@@ -39,7 +41,7 @@ pub(super) struct Geometry {
     curves: Vec<Curve>,
     wire_bounds: SpatialLayout,
     pub(super) nodes: SpatialLayout,
-    pub(super) incoming: HashMap<NodeId, Vec<usize>>,
+    pub(super) incoming: HashMap<NodeId, IncomingPorts>,
     incident: HashMap<NodeId, Vec<usize>>,
     pub(super) by_id: HashMap<u64, usize>,
 }
@@ -61,7 +63,7 @@ impl Geometry {
                 .enumerate()
                 .map(|(i, wire)| {
                     self.by_id.insert(wire.id, i);
-                    self.incoming.entry(wire.to.node).or_default().push(i);
+                    Arc::make_mut(self.incoming.entry(wire.to.node).or_default()).insert(wire.to.port, (wire.id, wire.from));
                     self.incident.entry(wire.from.node).or_default().push(i);
                     if wire.to.node != wire.from.node {
                         self.incident.entry(wire.to.node).or_default().push(i);
