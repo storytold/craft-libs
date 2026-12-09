@@ -282,6 +282,44 @@ pub(crate) fn report_line_break(ctx: &egui::Context) {
 #[derive(Default)]
 pub(crate) struct CountedRows(Vec<(Id, bool)>);
 
+fn counting_row<R>(ctx: &egui::Context, id: Id, sweep: impl FnOnce() -> R) -> (R, bool) {
+    struct CountingRow<'a> {
+        ctx: &'a egui::Context,
+        depth: usize,
+    }
+
+    impl Drop for CountingRow<'_> {
+        fn drop(&mut self) {
+            pass_state::with::<CountedRows, _>(self.ctx, |open| open.0.truncate(self.depth));
+        }
+    }
+
+    let depth = pass_state::with::<CountedRows, _>(ctx, |open| {
+        let depth = open.0.len();
+        open.0.push((id, false));
+        depth
+    });
+    let _row = CountingRow { ctx, depth };
+    let inner = sweep();
+    let no_room = depth == 0 && pass_state::with::<CountedRows, _>(ctx, |open| open.0.last().is_some_and(|(_, no_room)| *no_room));
+    (inner, no_room)
+}
+
+#[cfg(test)]
+#[test]
+fn counting_row_unwind_leaves_the_context_ready_for_another_row() {
+    let ctx = egui::Context::default();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        counting_row(&ctx, Id::unique("interrupted row"), || panic!("row measurement interrupted"));
+    }));
+    assert!(failed.is_err());
+
+    let (_, no_room) = counting_row(&ctx, Id::unique("next row"), || {
+        layout_memory::Contribution::apply(&ColumnInNoRoom, &ctx);
+    });
+    assert!(no_room);
+}
+
 /// A content-sized column's report that it ran in no room in a row's counting sweep, as a measuring run hands it
 /// forward: a pass that takes a body's kept transcript makes it again, so every row counting around it learns it.
 struct ColumnInNoRoom;
@@ -1299,12 +1337,7 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
         if labelled.is_some() {
             pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.insert(id, 0.0));
         }
-        pass_state::with::<CountedRows, _>(&ctx, |open| open.0.push((id, false)));
-        let inner = sweep(&mut first, Shrink::Count(id), &mut body);
-        let no_room = pass_state::with::<CountedRows, _>(&ctx, |open| {
-            let reported = open.0.pop().is_some_and(|(_, no_room)| no_room);
-            reported && open.0.is_empty()
-        });
+        let (inner, no_room) = counting_row(&ctx, id, || sweep(&mut first, Shrink::Count(id), &mut body));
         let leaves = pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
         let fills = pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
         let rect = first.min_rect();
