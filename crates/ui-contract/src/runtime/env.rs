@@ -200,6 +200,19 @@ impl Flow {
     }
 }
 
+/// The control size a layer's content starts at (a menu, a pick list, a popover or a dialog). An app sets it once at
+/// its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum LayerSize {
+    /// The size of the control that opened it: a pick list opened from a status bar's small select has small rows.
+    #[default]
+    Opener,
+    /// The root (medium) size, as the layer's glyphs take the root role: a menu or a pick list opened from small
+    /// controls has the rows of every other menu. FilmCraft's.
+    Root,
+}
+
 /// The values of an env.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -606,8 +619,9 @@ impl Scoped {
     /// Starts a layer from its opener's scope: the inherited group stays, the layer-local fields start fresh, and the
     /// layer is no line of a bar it was opened from. A layer's content measures and runs in this.
     ///
-    /// A layer's controls stand at the root size, as its glyphs take the root role: a menu or a pick list opened from
-    /// a status bar's small controls has the rows of every other menu, not the bar's.
+    /// A layer's controls stand at the opener's size, unless the app starts every layer at the root size
+    /// ([`LayerSize::Root`]): then a menu or a pick list opened from a status bar's small controls has the rows of
+    /// every other menu, not the bar's.
     ///
     /// The layer is outside its opener's flow: an inside label and a filling cell belong to the beside label's own
     /// control, and the opener's least measure is not the layer's. A tooltip of a control in an inspector cell keeps
@@ -633,7 +647,9 @@ impl Scoped {
         self.unbounded = (false, false);
         self.room_from_scroll_y = false;
         self.lazy = None;
-        self.size = ControlSize::Md;
+        if self.values.get::<LayerSize>() == LayerSize::Root {
+            self.size = ControlSize::Md;
+        }
         self.glyphs = GlyphRole::Control;
         self.item = None;
         self.row = None;
