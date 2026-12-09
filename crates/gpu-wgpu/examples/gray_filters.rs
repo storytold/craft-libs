@@ -41,20 +41,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         last = filters.len() + 1;
     }
     let plan = FilterPlan::new(2, &filters, last).ok_or("invalid filter group")?;
-    let normal = NormalOutput { strength: 4.0, repeat: [true; 2], green_down: true, height_in_alpha: true, precision: Precision::U8 };
+    let normal = (!args.iter().any(|arg| arg == "--height-only")).then_some(NormalOutput {
+        strength: 4.0,
+        repeat: [true; 2],
+        green_down: true,
+        height_in_alpha: true,
+        precision: Precision::U8,
+    });
     let start = Instant::now();
-    let (reference, _) = evaluate(&plan, &[&a, &b], None, Some(normal), &limits, &|| false)?.ok_or("CPU declined")?;
+    let (reference, _) = evaluate(&plan, &[&a, &b], None, normal, &limits, &|| false)?.ok_or("CPU declined")?;
     println!("CPU {:.3} ms", start.elapsed().as_secs_f64() * 1e3);
     checkpoint("before-open")?;
     for cycle in 0..2 {
         let start = Instant::now();
         let ctx = WgpuContext::new(WorkerKind::Main);
         let mut worker = ctx.gray_filters(128 << 20, 512 << 20).ok_or("no compatible device")?;
-        println!("{} open {:.3} ms", ctx.caps().device_name, start.elapsed().as_secs_f64() * 1e3);
+        println!("{} / {} open {:.3} ms", ctx.caps().backend_name, ctx.caps().device_name, start.elapsed().as_secs_f64() * 1e3);
         for name in ["cold", "reuse"] {
             let start = Instant::now();
-            let (image, Route::Device(work)) = evaluate(&plan, &[&a, &b], Some(&mut worker), Some(normal), &limits, &|| false)?.ok_or("canceled")?
-            else {
+            let (image, Route::Device(work)) = evaluate(&plan, &[&a, &b], Some(&mut worker), normal, &limits, &|| false)?.ok_or("canceled")? else {
                 return Err("CPU fallback".into());
             };
             let elapsed = start.elapsed();

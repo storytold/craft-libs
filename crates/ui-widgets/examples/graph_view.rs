@@ -1,7 +1,7 @@
 //! Profile normal scale and overview, with or without wires. Threads are unnecessary for this UI workload.
-use craft_behavior::{CanvasTransform, SpatialLayout, keyed};
+use craft_behavior::{CanvasTransform, Selection, SpatialLayout, keyed};
 use craft_ui_widgets::{
-    contract::{Props as _, ShowCollection as _},
+    contract::{Bind, Props as _, ShowCollection as _},
     graph::{Node, NodeGraph, NodeId, NodeKind, PortRef, Wire},
     testing::Fixture,
 };
@@ -29,7 +29,15 @@ impl NodeKind for Wide {
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let [count, ports, scale, connections] = args.as_slice() else { return Err("usage: graph_view <nodes> <ports> <zoom> <wired|unwired>".into()) };
+    let [count, ports, scale, connections, options @ ..] = args.as_slice() else {
+        return Err("usage: graph_view <nodes> <ports> <zoom> <wired|unwired> [move|pan|zoom|select|delete] [access|no-access]".into());
+    };
+    let motion = options.first().map_or("move", String::as_str);
+    let access = options.get(1).map_or("access", String::as_str);
+    if options.len() > 2 || !matches!(motion, "move" | "pan" | "zoom" | "select" | "delete") || !matches!(access, "access" | "no-access") {
+        return Err("unknown frame workload or accessibility setting".into());
+    }
+    let detailed = !options.is_empty();
     let count: u32 = count.parse()?;
     let ports: usize = ports.parse()?;
     let zoom: f32 = scale.parse()?;
@@ -50,38 +58,94 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let first = rects[0];
     let mut layout = SpatialLayout::new(rects.clone());
-    let travel = Rc::new(Cell::new(0.0));
+    let travel = Rc::new(Cell::new(0usize));
     let moves = travel.clone();
     let counter = Rc::new(Cell::new(0));
     let kind = Wide { calls: counter.clone(), ports };
+    let layout_time = Rc::new(Cell::new(std::time::Duration::ZERO));
+    let measure_layout = layout_time.clone();
+    let workload = motion.to_owned();
     let start = Instant::now();
     let mut rig = Fixture::new(move |ui| {
-        rects[0] = first.translate(Vec2::new(moves.get(), 0.0));
-        layout.set(0, rects[0]);
-        let kinds = vec![&kind as &dyn NodeKind; ids.len()];
-        let source = keyed(&ids, |k: &NodeId| *k);
-        let graph = NodeGraph::new(&rects, &kinds, &wires).label("Material graph").zoom(CanvasTransform::new(zoom, Vec2::ZERO));
+        let motion = workload.as_str();
+        let frame = moves.get();
+        let distance = (frame % 12) as f32;
+        let t = Instant::now();
+        let mut transform = CanvasTransform::new(zoom, Vec2::ZERO);
+        let mut len = ids.len();
+        let mut links = wires.len();
+        match motion {
+            "move" => {
+                rects[0] = first.translate(Vec2::new(distance, 0.0));
+                layout.set(0, rects[0]);
+            }
+            "pan" => transform = CanvasTransform::new(zoom, Vec2::splat(distance)),
+            "zoom" => transform = CanvasTransform::new(zoom * (1.0 + distance / 100.0), Vec2::ZERO),
+            "delete" => {
+                len = len.saturating_sub(frame).max(1);
+                // Remove the incident wire and a second independent selected wire each edit.
+                links = links.saturating_sub(2 * frame);
+                if layout.rows().len() != len {
+                    layout = SpatialLayout::new(rects[..len].to_vec());
+                }
+            }
+            _ => {}
+        }
+        measure_layout.set(measure_layout.get() + t.elapsed());
+        let source = keyed(&ids[..len], |k: &NodeId| *k);
+        let kinds = vec![&kind as &dyn NodeKind; len];
+        let mut selection = Selection::single(ids[if motion == "select" { frame % len } else { 0 }]);
+        let graph = NodeGraph::new(&rects[..len], &kinds, &wires[..links]).label("Material graph").zoom(transform);
+        let graph = if motion == "select" { graph.selection(Bind::bound(&mut selection)) } else { graph };
         let dirty = [NodeId::new(0)];
-        let graph = graph.geometry_changes(1, &dirty).row_layout(layout.clone());
+        let revision = if motion == "delete" { len as u64 } else { 1 };
+        let graph = graph.geometry_changes(revision, if motion == "move" { &dirty } else { &[] }).row_layout(layout.clone());
         let _ = graph.show_items(ui, &source, &mut |id, _| Node::new(*id, &kind));
     });
+    if access == "no-access" {
+        rig.ctx().disable_accesskit();
+    }
+    if detailed {
+        rig.record_paint();
+    }
     rig.settle();
+    let _ = rig.take_paint();
     let open = start.elapsed();
     counter.set(0);
     let mut samples = Vec::new();
+    let mut tessellation = Vec::new();
+    let mut layout_samples = Vec::new();
     for i in 1..=24 {
-        travel.set((i % 12) as f32);
+        travel.set(i);
+        layout_time.set(std::time::Duration::ZERO);
         let t = Instant::now();
         rig.frame(vec![]);
+        let paint = Instant::now();
+        if let Some(output) = rig.take_paint() {
+            let _mesh = rig.ctx().tessellate(output.shapes, output.pixels_per_point);
+        }
+        tessellation.push(paint.elapsed());
+        layout_samples.push(layout_time.get());
         samples.push(t.elapsed());
     }
     samples.sort();
+    tessellation.sort();
+    layout_samples.sort();
     println!(
-        "{count} nodes × {ports} ports, {connections}, zoom {zoom}: open {:.1} ms, move median {:.2} ms, p95 {:.2} ms, {} port position queries",
+        "{count} nodes × {ports} ports, {connections}, zoom {zoom}, {motion}, {access}: open {:.1} ms, median {:.2} ms, p95 {:.2} ms, {} port position queries",
         open.as_secs_f64() * 1e3,
         samples[12].as_secs_f64() * 1e3,
         samples[22].as_secs_f64() * 1e3,
         counter.get()
     );
+    if detailed {
+        println!(
+            "host layout median/p95 {:.3}/{:.3} ms, CPU tessellation {:.3}/{:.3} ms",
+            layout_samples[12].as_secs_f64() * 1e3,
+            layout_samples[22].as_secs_f64() * 1e3,
+            tessellation[12].as_secs_f64() * 1e3,
+            tessellation[22].as_secs_f64() * 1e3
+        );
+    }
     Ok(())
 }

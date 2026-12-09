@@ -184,20 +184,28 @@ struct WireDrop {
 
 /// A node accepts a wire only where the pointer is over one of its ports, from another node, on a port whose
 /// direction pairs with the wire's start.
-struct PortsTarget {
+struct PortsTarget<'a, E: 'static> {
     node: NodeId,
-    ports: Vec<(usize, Pos2, PortDirection)>,
+    kind: &'a dyn NodeKind<E>,
+    rect: Rect,
     reach: f32,
 }
 
-impl DropTarget<WireDrag> for PortsTarget {
+impl<E: 'static> PortsTarget<'_, E> {
+    fn port_at(&self, at: Pos2) -> Option<usize> {
+        (0..self.kind.port_count()).find(|&port| port_center(self.kind, self.rect, port).distance(at) <= self.reach)
+    }
+}
+
+impl<E: 'static> DropTarget<WireDrag> for PortsTarget<'_, E> {
     type Drop = WireDrop;
 
     fn accept(&self, wire: &WireDrag, at: Pos2, op: DropOperation) -> Option<WireDrop> {
         if wire.from.node == self.node {
             return None;
         }
-        let &(port, _, direction) = self.ports.iter().find(|(_, center, _)| center.distance(at) <= self.reach)?;
+        let port = self.port_at(at)?;
+        let direction = self.kind.port_direction(port);
         if direction == wire.from_direction && direction != PortDirection::Any {
             return None;
         }
@@ -210,12 +218,12 @@ impl DropTarget<WireDrag> for PortsTarget {
 
     /// The port under `at`: `accept` refused it for the same-node or direction rule.
     fn refusal(&self, _wire: &WireDrag, at: Pos2) -> Option<Arc<dyn Any + Send + Sync>> {
-        let &(port, _, _) = self.ports.iter().find(|(_, center, _)| center.distance(at) <= self.reach)?;
+        let port = self.port_at(at)?;
         Some(Arc::new(PortRef::new(self.node, port)))
     }
 
     fn mark(&self, drop: &WireDrop) -> DropMark {
-        let center = self.ports.iter().find(|(port, _, _)| *port == drop.port).map_or(Pos2::ZERO, |(_, center, _)| *center);
+        let center = port_center(self.kind, self.rect, drop.port);
         DropMark::Into(Rect::from_center_size(center, Vec2::splat(2.0 * self.reach)))
     }
 }
@@ -363,9 +371,7 @@ impl<E: 'static> Component for Node<'_, E> {
         if primary_click(&body) {
             self.event = Some(NodeEvent::Clicked { port: None, mods: body.mods });
         }
-        let centers = (0..ports).map(|port| (port, port_center(self.kind, cx.rect, port), self.kind.port_direction(port)));
-        let centers = centers.collect();
-        let target = PortsTarget { node: self.id, ports: centers, reach: cx.style.reach };
+        let target = PortsTarget { node: self.id, kind: self.kind, rect: cx.rect, reach: cx.style.reach };
         if let Some(WireDrop { from, to, op, detached, .. }) = cx.drop_target::<WireDrag, _>(&target) {
             self.event = Some(NodeEvent::Wired { from, to, op, detached });
         }

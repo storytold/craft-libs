@@ -3000,3 +3000,25 @@ fn staged_output_follows_the_open_directory_through_a_rename() {
     assert_eq!(std::fs::read(after.join("map")).unwrap(), b"map");
     assert!(!before.join("map").exists());
 }
+
+#[cfg(windows)]
+#[test]
+fn a_reader_that_denies_delete_sharing_preserves_the_old_file_until_retry() {
+    use crate::{PublishMode, StagedFile};
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = TempDir::new("staged-sharing");
+    let path = dir.0.join("map");
+    std::fs::write(&path, b"old").unwrap();
+    let prepare = || StagedFile::prepare(&path, PublishMode::Replace, |file| file.write_all(b"new"));
+    let staged = prepare().unwrap();
+    // A Windows reader can allow other writers yet refuse rename/delete.
+    let reader = File::options().read(true).share_mode(1 | 2).open(&path).unwrap();
+    assert!(staged.commit().is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"old");
+    assert_no_temp(&dir.0);
+    drop(reader);
+    prepare().unwrap().commit().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    assert_no_temp(&dir.0);
+}
