@@ -1984,7 +1984,8 @@ pub(crate) fn place_in_cell(ui: &mut Ui, env: &Env, size: Vec2, child: InFlow) -
     let height = line.and_then(|line| line.height).or(wrapped);
     let slot = Vec2::new(size.x, height.map_or(above + size.y, |height| height.max(above + size.y)));
     let (rect, in_cell) = take_in_flow(ui, env, slot);
-    count_view_child(ui, env, rect, above + size.y);
+    let centers_on_line = one_line(child.first, size.y).is_some();
+    count_view_child(ui, env, rect, above + size.y, centers_on_line);
     wrap_took(ui, env, rect);
     let placed = if child.fill && in_cell {
         rect
@@ -1993,7 +1994,7 @@ pub(crate) fn place_in_cell(ui: &mut Ui, env: &Env, size: Vec2, child: InFlow) -
         let (above, below) = match line {
             Some(_) => (above, (rect.height() - above - size.y).max(0.0)),
             None => {
-                let top = if wrapped.is_some() { one_line(child.first, size.y).is_none() } else { env.grid_top };
+                let top = if wrapped.is_some() { !centers_on_line } else { env.grid_top };
                 if top { (0.0, spare) } else { (spare / 2.0, spare / 2.0) }
             }
         };
@@ -2037,12 +2038,12 @@ pub(crate) fn take_in_flow(ui: &mut Ui, env: &Env, size: Vec2) -> (Rect, bool) {
 /// the view (`place_in_cell`). It counts on the line it was placed on (`wrapped_region`): a new one when `rect` lies
 /// below the line the flow is on. A memoized view whose content holds this one counts it `own` tall, the height it
 /// reports to the layout memory (`lazy::ContentFacts::line_extent`).
-pub(crate) fn take_view_in_flow(ui: &mut Ui, env: &Env, rect: Rect, own: f32) {
+pub(crate) fn take_view_in_flow(ui: &mut Ui, env: &Env, rect: Rect, own: f32, centers_on_line: bool) {
     let starts = rect.top() > ui.cursor().top() + ONE_LINE_SLACK;
     wrap_line_on(ui, env, rect.size(), None, starts);
     close_flow_start(ui.ctx(), env);
     alloc::advance_past(ui, rect);
-    count_view_child(ui, env, rect, own);
+    count_view_child(ui, env, rect, own, centers_on_line);
     wrap_took(ui, env, rect);
 }
 
@@ -2122,16 +2123,18 @@ pub(crate) fn close_view_children(ctx: &egui::Context, view: Id, content: Option
         facts.one_line &= content.y <= height + ONE_LINE_SLACK;
     }
     facts.own_height = (counted && stretched && facts.one_line).then_some(own);
+    facts.centers_on_line &= facts.one_line;
     facts
 }
 
 /// Counts a child placed under `env` whose slot is `rect` in `ui`, `own` tall at its own height, when it is a direct
 /// child of the content of a memoized view on a wrapping row's line (`Scoped::view_line`): a child whose slot starts
 /// below the content's first line takes the line's height from the view no longer.
-fn count_view_child(ui: &Ui, env: &Env, rect: Rect, own: f32) {
-    let Some(line) = env.view_line.filter(|_| env.flow_body.is_none()) else { return };
+fn count_view_child(ui: &Ui, env: &Env, rect: Rect, own: f32, centers_on_line: bool) {
+    let Some(view) = env.memo_child_owner.filter(|_| env.flow_body.is_none()) else { return };
     pass_state::with::<ViewChildren, _>(ui.ctx(), |children| {
-        if let Some(count) = children.0.get_mut(&line.view) {
+        if let Some(count) = children.0.get_mut(&view) {
+            count.facts.centers_on_line = centers_on_line && (!count.counted || count.facts.centers_on_line);
             count.counted = true;
             count.facts.one_line &= rect.top() <= ui.max_rect().top() + ONE_LINE_SLACK;
             count.height = count.height.max(rect.height());

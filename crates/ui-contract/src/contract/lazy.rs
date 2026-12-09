@@ -236,7 +236,7 @@ impl Lazy {
         let rect = measured_rect(ui, &env, available, rect, (memo, real));
         let (fills, content_facts) = if memo {
             let stretched = wrap_line.and_then(|line| line.height).is_some();
-            (crate::layout::take_view_fill(&ctx, id), crate::layout::close_view_children(&ctx, id, wrap_line.map(|_| rect.size()), stretched))
+            (crate::layout::take_view_fill(&ctx, id), crate::layout::close_view_children(&ctx, id, Some(rect.size()), stretched))
         } else {
             (None, lazy::ContentFacts::default())
         };
@@ -573,7 +573,8 @@ fn place_unit(ui: &mut Ui, env: &Env, (shrink, fills, ran): (Option<Shrink>, Opt
 /// counts on its line (`layout::take_view_in_flow`), where a memoized view whose content holds it counts it `own` tall.
 fn place_view(ui: &mut Ui, env: &Env, rect: Rect, own: f32) -> Rect {
     if take_cell(ui, env, rect.size()).is_none() {
-        crate::layout::take_view_in_flow(ui, env, rect, own);
+        let centers_on_line = lazy::content_facts(ui.ctx(), id, ui.is_sizing_pass()).centers_on_line;
+        crate::layout::take_view_in_flow(ui, env, rect, own, centers_on_line);
     }
     rect
 }

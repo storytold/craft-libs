@@ -225,6 +225,8 @@ struct Entry {
 pub(crate) struct ContentFacts {
     /// Every direct child sat on the content's first line; true for content with no direct children.
     pub(crate) one_line: bool,
+    /// All the view's direct children, when placed on a wrapping line, center vertically.
+    pub(crate) centers_on_line: bool,
     /// The content's height at its direct children's own heights, when they took the height of the wrapping row's line
     /// the view goes on and all stayed on that line; `None` when they kept their own heights, whose height the extent
     /// is.
@@ -233,7 +235,7 @@ pub(crate) struct ContentFacts {
 
 impl Default for ContentFacts {
     fn default() -> Self {
-        Self { one_line: true, own_height: None }
+        Self { one_line: true, centers_on_line: false, own_height: None }
     }
 }
 
@@ -604,7 +606,8 @@ pub(crate) fn decide(
         });
         let centered = || {
             last_measurement(entry, pass_nr)
-                .filter(|result| result.content_facts.own_height.is_some())
+                .or(entry.sizes[0])
+                .filter(|result| result.content_facts.centers_on_line)
                 .map(|result| result.content_facts.line_extent(result.size))
         };
         let promoted = skip && wrapping_line_visible(centered());
