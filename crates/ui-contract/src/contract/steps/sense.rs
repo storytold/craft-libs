@@ -12,7 +12,8 @@ use egui::{Context, Id, Rect};
 /// part whose text overflows registers its own scroll taker (`text_adapter`), which passes the wheel on at its ends.
 /// Every value control that takes the wheel is a `WheelTaker::value` taker, in any scope: a wheel gesture it owns ends
 /// with a `WheelPhase::End` share. A value control with a text part that steps by the wheel (a number field) is a field
-/// (`WheelTaker::field`), which takes the plain wheel while focused wherever the pointer is. A value control takes the
+/// (`WheelTaker::field`), which takes the plain wheel while focused wherever the pointer is (in a `WheelScope::Bar`
+/// scope, only inside the scope's area). A value control takes the
 /// wheel only while focused or armed, on the axes it senses; inside a `WheelScope::Free` scope one that senses the
 /// wheel takes it without focus, unless it senses `Sense::WHEEL_Y_FOCUSED`, which no scope frees (a range whose wheel
 /// steps its focused thumb). Inside a `WheelScope::Gated` scope every taker waits for focus or arming. A zoom zone that

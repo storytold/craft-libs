@@ -1706,9 +1706,18 @@ fn escaping_dialog(ctx: &Context, modal: bool) -> Option<FocusPolicy> {
     })?;
     // A modeless dialog that holds its rows until OK (`FocusPolicy::holds_edits`) counts as a modal one: its typing is
     // the dialog's draft, not the app's edit.
-    let on_top = crate::runtime::overlay::top(ctx) == Some(id)
+    let on_top = crate::runtime::overlay::escape_reaches(ctx, id)
         && crate::runtime::overlay::entry(ctx, id).is_some_and(|entry| !modal || entry.rank.is_modal() || policy.holds_edits);
     on_top.then_some(policy)
+}
+
+/// Whether the layer `layer` has a focus scope that leaves the focus where it was (`Initial::Keep`) and the focus is
+/// somewhere outside it: the layer holds no focus, so the keys are not its.
+pub(crate) fn keeps_focus_elsewhere(ctx: &Context, layer: Id) -> bool {
+    let keeps = with(ctx, |state| {
+        state.scopes.get(&layer).or_else(|| state.last_scopes.get(&layer)).is_some_and(|scope| scope.policy.initial == Initial::Keep)
+    });
+    keeps && focus_in_scope(ctx, layer) == Some(false)
 }
 
 /// Whether the focus is in the focus scope of the layer `layer`, or, for an `Initial::KeepAnchor` scope, on the stop

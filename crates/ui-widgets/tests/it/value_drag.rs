@@ -23,6 +23,8 @@ pub(crate) mod slider_field;
 
 pub(crate) mod thumb_shapes;
 
+pub(crate) mod faced_axis;
+
 use craft_behavior::{EditEvent, MotionMode};
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::pointer;
@@ -365,7 +367,7 @@ fn a_leaf_at_a_degenerate_rect_neither_panics_nor_changes_its_value() {
 
 /// The wheel over a value control in a scrolling panel (a slider, a number field, a select) scrolls the panel while the
 /// control has no focus; it steps the control once the control has focus, or without focus inside a `WheelScope::Free`
-/// scope (an adjustment dialog, an options bar). An outer `WheelScope::Gated` scope (a card in the Overview) wins over a
+/// scope (an adjustment dialog). An outer `WheelScope::Gated` scope (a card in the Overview) wins over a
 /// free one inside it. A trackpad steps the control only while it has focus, in a free scope too.
 #[trial]
 fn the_wheel_steps_a_value_control_when_focused_or_freed_and_otherwise_scrolls_the_panel() {

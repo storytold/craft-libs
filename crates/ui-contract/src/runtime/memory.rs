@@ -1117,6 +1117,13 @@ impl<T: Clone + Send + Sync + 'static> Facts<T> {
         T: PartialEq + std::fmt::Debug + crate::runtime::Shift,
     {
         crate::runtime::replay::journal(ctx, || fact.clone(), |ctx, fact| Self::register(ctx, fact.clone()));
+        Self::register_unjournaled(ctx, fact);
+    }
+
+    /// Registers a fact whose caller already journals its registration.
+    /// The caller must preserve any condition that decides whether the
+    /// fact is registered when its journal entry replays.
+    pub(crate) fn register_unjournaled(ctx: &Context, fact: T) {
         Self::with_record(ctx, |record| record.this.push(fact));
     }
 
