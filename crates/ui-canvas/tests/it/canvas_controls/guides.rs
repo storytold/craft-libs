@@ -389,11 +389,10 @@ fn brightness(color: egui::Color32) -> u32 {
     u32::from(color.r()) + u32::from(color.g()) + u32::from(color.b())
 }
 
-// While a guide is dragged out of a ruler, the guide itself does not follow the pointer: a line darker than the guides
-// does, as wide as a guide. The released guide takes the guide colour and is not selected. Moving that guide leaves it
-// drawn at its old place until the release, with the dark line at the pointer.
+// While a guide is dragged, its live position is visible on light artwork and a dark pasteboard.
+// Releasing a ruler drag places an unselected guide. When moving that guide, the starting position remains a reference until release.
 #[trial]
-fn a_dragged_guide_is_a_dark_line_at_the_pointer_and_a_new_guide_is_not_selected() {
+fn a_dragged_guide_is_visible_at_the_pointer_and_a_new_guide_is_not_selected() {
     let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(Vec::new()));
     let selected: Shared<Vec<GuideKey>> = Rc::default();
     let (shown, picked) = (Rc::clone(&guides), Rc::clone(&selected));
@@ -422,10 +421,14 @@ fn a_dragged_guide_is_a_dark_line_at_the_pointer_and_a_new_guide_is_not_selected
     let placed = level_lines(&fixture.fixture().frame_shapes());
     let Some(&(guide_width, guide_color)) = lines_at(&placed, to).first() else { panic!("the guide is drawn where it was released: {placed:?}") };
     let live = lines_at(&dragging, to);
-    assert!(
-        matches!(live.as_slice(), [(width, color)] if brightness(*color) < brightness(guide_color) && *width >= guide_width - 1.0),
-        "during the drag one line follows the pointer, as wide as the guide and darker than its {guide_color:?}: {live:?}"
-    );
+    for background in [craft_theme::Rgba::rgb(40, 40, 40), craft_theme::Rgba::WHITE] {
+        assert!(
+            live.iter().any(|&(width, color)| width >= guide_width - 1.0 && craft_theme::contrast_ratio(color.into(), background) >= 3.0),
+            "the preview across the canvas and pasteboard must contrast with {background:?}: {live:?}"
+        );
+    }
+    let (_, core) = *live.last().expect("the live line is drawn");
+    assert!(brightness(core) < brightness(guide_color), "the live line keeps its darker centre stroke");
 
     fixture.fixture().frame(vec![pointer::moved(pos2(x, to))]);
     fixture.fixture().frame(vec![pointer::press(pos2(x, to))]);
@@ -433,10 +436,10 @@ fn a_dragged_guide_is_a_dark_line_at_the_pointer_and_a_new_guide_is_not_selected
     let moving = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, to + 40.0))]));
     let (old, new) = (lines_at(&moving, to), lines_at(&moving, to + 40.0));
     assert!(
-        matches!(old.as_slice(), [(_, color)] if brightness(*color) > brightness(live[0].1)),
+        matches!(old.as_slice(), [(_, color)] if brightness(*color) > brightness(core)),
         "while moving, the guide stays drawn at its old place: {old:?}"
     );
-    assert!(matches!(new.as_slice(), [(_, color)] if *color == live[0].1), "and the dark line is at the pointer: {new:?}");
+    assert_eq!(new, live, "moving an existing guide shows the same live preview at the pointer");
     fixture.fixture().frame(vec![pointer::release(pos2(x, to + 40.0))]);
     fixture.fixture().frame(Vec::new());
     let moved = level_lines(&fixture.fixture().frame_shapes());
