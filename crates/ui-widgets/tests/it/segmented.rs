@@ -216,7 +216,8 @@ fn fold_row(picked: &Rc<Cell<u8>>, menu_only: Option<&'static str>, id: Id) -> F
             entries.push(Entry::new(SIZES.len() as u8, name).menu_only(true));
         }
         let mut value = held.get();
-        let _ = Segmented::new("Size", Bind::bound(&mut value), &entries).layout(SegmentedLayout::Fold { icon: IconId::new("funnel") }).id(id).show(ui);
+        let _ =
+            Segmented::new("Size", Bind::bound(&mut value), &entries).layout(SegmentedLayout::Fold { icon: IconId::new("funnel") }).id(id).show(ui);
         held.set(value);
     })
 }
