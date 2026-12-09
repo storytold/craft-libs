@@ -1919,7 +1919,8 @@ fn escape_in_a_row_field_of_a_dialog_whose_fields_escape_leaves_leaves_the_field
                     let keys = [0_usize];
                     let source = keyed(&keys, |key: &usize| *key);
                     let columns = vec![ColumnSpec::new(FILE, "File", ColumnWidth::fill(1.0))];
-                    Table::<usize>::new("Outputs", columns).show_items(ui, &source, &mut |_, icx| {
+                    // The dialog's body scrolls along the rows, so the table takes its natural height (16.3).
+                    Table::<usize>::new("Outputs", columns).natural_height(true).show_items(ui, &source, &mut |_, icx| {
                         let field = TextField::new(FIELD, Bind::given("base".to_owned()));
                         ListRow::new("Output").cells(icx.cells()).cell_field(FILE, field, |_| {})
                     });
