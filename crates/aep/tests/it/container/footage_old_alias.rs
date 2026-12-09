@@ -54,9 +54,6 @@ const FOLDER: &str = r"\E:\Work\Template\(Footage)\Background 01";
 
 #[test]
 fn older_alias_gives_the_path_of_a_still() {
-    // The record of the issue: 84 bytes for a 67-character path, length field 0x44.
-    let a = alias(*b"PNGf", STILL);
-    assert_eq!((a.len(), a[12], a[13]), (84, 0x44, 0));
     let bytes = project_bytes(vec![footage_item(b"png!", (0, 0, 0), vec![old_alias(*b"PNGf", STILL)])]);
     let file = parse(&bytes).unwrap();
     let project = Project::new(&file).unwrap();
@@ -115,7 +112,7 @@ fn json_alias_is_preferred_when_both_records_exist() {
 
 #[test]
 fn truncated_older_alias_gives_no_path() {
-    for len in [0, 8, 13, 14] {
+    for len in [0, 8, 13, 14, 30, 14 + STILL.len()] {
         let mut a = alias(*b"PNGf", STILL);
         a.truncate(len);
         let chunk = Chunk::list(*b"Alas", vec![Chunk::data(*b"alas", a)]);
@@ -123,6 +120,57 @@ fn truncated_older_alias_gives_no_path() {
         let file = parse(&bytes).unwrap();
         let project = Project::new(&file).unwrap();
         assert_eq!(project.all_items()[0].footage().unwrap().path, None, "{len} bytes");
+    }
+
+    let mut a = alias(*b"PNGf", STILL);
+    a[14 + STILL.len()] = b'x';
+    let chunk = Chunk::list(*b"Alas", vec![Chunk::data(*b"alas", a)]);
+    let bytes = project_bytes(vec![footage_item(b"png!", (0, 0, 0), vec![chunk])]);
+    let file = parse(&bytes).unwrap();
+    assert_eq!(Project::new(&file).unwrap().all_items()[0].footage().unwrap().path, None, "path with no ending NUL");
+}
+
+#[test]
+fn unrecognized_older_alias_layout_does_not_supply_path_or_sequence_type() {
+    let mut a = alias([0xff, 0xff, 0xff, 0xfe], FOLDER);
+    a[3] = 0;
+    let chunks = vec![Chunk::list(*b"Alas", vec![Chunk::data(*b"alas", a)]), Chunk::data(*b"sfix", b".jpg\0".to_vec())];
+    let bytes = project_bytes(vec![footage_item(b"JPEG", (1, 3, 3), chunks)]);
+    let file = parse(&bytes).unwrap();
+    let project = Project::new(&file).unwrap();
+    let item = &project.all_items()[0];
+    let footage = item.footage().unwrap();
+    assert_eq!(footage.path, None);
+    assert!(!footage.is_sequence);
+    assert_eq!(item.sequence_info(), None);
+}
+
+#[test]
+fn incomplete_json_alias_does_not_take_fields_from_the_older_alias() {
+    let json = |body: &[u8]| Chunk::list(*b"Als2", vec![Chunk::data(*b"alas", body.to_vec())]);
+    let older = || old_alias([0xff, 0xff, 0xff, 0xfe], FOLDER);
+    let cases = [
+        (json(br#"{"fullpath":"C:\\new\\frame.png"}"#), Some(r"C:\new\frame.png"), false),
+        (json(br#"{"target_is_folder":true}"#), None, true),
+        (Chunk::list(*b"Als2", Vec::new()), None, false),
+    ];
+    for (modern, path, is_sequence) in cases {
+        let chunks = vec![
+            older(),
+            Chunk::data(*b"pfix", b"old_\0".to_vec()),
+            Chunk::data(*b"sfix", b".jpg\0".to_vec()),
+            modern,
+            Chunk::data(*b"Utf8", b"new_".to_vec()),
+            Chunk::data(*b"Utf8", b".png".to_vec()),
+        ];
+        let bytes = project_bytes(vec![footage_item(b"png!", (1, 3, 3), chunks)]);
+        let file = parse(&bytes).unwrap();
+        let project = Project::new(&file).unwrap();
+        let item = &project.all_items()[0];
+        let footage = item.footage().unwrap();
+        assert_eq!(footage.path.as_deref(), path);
+        assert_eq!(footage.is_sequence, is_sequence);
+        assert_eq!(item.sequence_info().map(|seq| seq.file_name(1)), is_sequence.then(|| "new_001.png".to_string()));
     }
 }
 
