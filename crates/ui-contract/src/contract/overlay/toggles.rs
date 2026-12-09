@@ -101,6 +101,12 @@ pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
         let clicked = |request: &craft_behavior::AccessRequest| request.target == Some(part) && request.action == craft_behavior::AccessAction::Click;
         let by_access = core.intents.take_access_where(clicked).is_some();
         let toggled = by_pointer || by_access || key_activated(core, active, part);
+        if active == Some(part) && core.activation.is_some() {
+            eprintln!(
+                "DIAG a_flyout_takes_the_key_focus_only_when_the_keyboard_opens_it: toggle {part:?} of {owner:?} activated, by_key {:?}, toggled {toggled}",
+                core.activation.map(|activation| activation.by_key)
+            );
+        }
         if toggled {
             popup.registered(core);
             let opens = !popup.is_open_in(core);

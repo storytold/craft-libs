@@ -20,7 +20,7 @@ use crate::contract::{
 use crate::menu::GroupItem;
 use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::env::{Env, EnvValue, Label, with_env};
-use crate::runtime::focus::KeyUse;
+use crate::runtime::focus::{ActivateKeys, KeyUse};
 use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, StyleColor, StyleCx, SurfaceKind, SurfaceStyle};
 use crate::tabs::PanelTabLook;
 use craft_behavior::dock::{Column, DockEdge, Group};
@@ -557,7 +557,9 @@ type FlyoutView<'a, P> = Box<dyn FnMut(&Group<P>, GroupAt, &mut Ui, &mut BodyCx<
 
 impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
     const ROLE: Role = Role::GROUP;
-    const KEYS: KeyUse = KeyUse::SPLITTER;
+    /// The edge's arrows, and Enter and Space for an icon, which toggles its flyout, and the chevron: a part stop takes
+    /// its component's keys.
+    const KEYS: KeyUse = KeyUse::SPLITTER.with_activate(ActivateKeys::Both);
     type Style = IconicColumnStyle;
     type Output = IconicColumnOutput<P>;
 
