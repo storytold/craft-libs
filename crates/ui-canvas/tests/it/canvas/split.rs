@@ -2,7 +2,7 @@
 //! bounds and spans as the pointer drags them, and the document tabs dropped on the views.
 
 use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{CancelReason, CanvasView, PartKey};
+use craft_behavior::{CancelReason, CanvasView, PartKey, PointerButton};
 use craft_ui::canvas::{
     Canvas, CanvasTool, PanePress, SplitAt, SplitLayout, SplitViews, TabDrop, TabDropTarget, ToolAction, ToolContext, ToolHost, ToolPath,
     ToolPointer, tool_pass,
@@ -11,7 +11,8 @@ use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::env::Direction;
 use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
-use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
+use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, pointer, trial};
+use craft_keymap::Mods;
 use egui::{Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -58,10 +59,15 @@ fn clicking_a_control_in_an_inactive_pane_activates_both() {
     assert_eq!(seen.1, 1, "the same click operates the control");
 }
 
-/// A tool that counts the presses it takes.
+/// A tool that counts the presses it takes, of every button: one that takes the secondary button (a 3D view's
+/// right-drag orbit) would act on a secondary press the divider let through.
 struct Counter(Rc<Cell<usize>>);
 
 impl CanvasTool for Counter {
+    fn takes(&self, _: PointerButton, _: Mods) -> bool {
+        true
+    }
+
     fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
         self.0.set(self.0.get() + 1);
         ToolAction::Claimed
@@ -82,6 +88,7 @@ impl CanvasTool for Counter {
 
 /// L-160d: the divider between two pane canvases, one with a view (its body on a layer of its own) and one without,
 /// takes a press on either side of the line between them: its drag moves the divider and no canvas tool takes it.
+/// L-164c: a secondary press on it, clicked or dragged, stays with it too, as it does on the nav column.
 #[trial]
 fn a_divider_between_pane_canvases_takes_the_press_over_both() {
     let presses = Rc::new(Cell::new(0));
@@ -112,6 +119,23 @@ fn a_divider_between_pane_canvases_takes_the_press_over_both() {
         assert_ne!(seen.borrow().0, before, "a drag {side} pt off the divider's middle moves it");
     }
     assert_eq!(presses.get(), 0, "neither canvas's tool took a press on the divider");
+
+    // The tool counts a secondary press beside the divider, so its silence below means something.
+    let divider = fixture.part(id, DIVIDER.at(0)).unwrap_or_else(|| panic!("the divider is shown")).rect;
+    let beside = divider.center() + Vec2::new(divider.width() + 40.0, 0.0);
+    fixture.frame(vec![pointer::moved(beside)]).frame(vec![pointer::secondary(beside, true)]).frame(vec![pointer::secondary(beside, false)]).settle();
+    let reached = presses.get();
+    assert!(reached > 0, "a secondary press beside the divider reaches the canvas's tool");
+    let before = seen.borrow().0.clone();
+    for side in [-1.0, 1.0] {
+        let at = divider.center() + Vec2::new(side, 0.0);
+        let to = at + Vec2::new(40.0, 0.0);
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).settle();
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::moved(to)]);
+        fixture.frame(vec![pointer::secondary(to, false)]).settle();
+    }
+    assert_eq!(presses.get(), reached, "no secondary press on the divider reached a canvas's tool");
+    assert_eq!(seen.borrow().0, before, "a secondary drag across the divider moves nothing");
 }
 
 /// Guards the no-edge option losing its meaning: two panes with `ActiveMark::None` paint less than the same panes with
