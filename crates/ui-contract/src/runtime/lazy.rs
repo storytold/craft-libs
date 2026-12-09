@@ -597,6 +597,19 @@ pub(crate) fn decide(ctx: &Context, id: Id, view: &View, at: impl FnOnce(Vec2) -
     })
 }
 
+/// The last measured width in this flow for the current content.
+pub(crate) fn measured_width(ctx: &Context, id: Id, key: Key, flow: Flow) -> Option<f32> {
+    with(ctx, |store, _, _| {
+        store
+            .entries
+            .get(&id)?
+            .measures
+            .iter()
+            .rev()
+            .find_map(|(measured, ..)| (measured.key == key && measured.flow == flow).then_some(measured.size.x))
+    })
+}
+
 /// Records what a run that showed the child `id` found: what it measured in a run of this kind and, from a real run,
 /// what it registered with the focus service, and from a memoized view's sizing run what it handed forward. A sizing
 /// run also publishes its content facts for this pass's real run.
