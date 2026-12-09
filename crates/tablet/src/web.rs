@@ -88,7 +88,10 @@ mod page {
         static PRESS: RefCell<super::PenPressure> = RefCell::default();
     }
 
-    /// Listen to the canvas's pointer presses, moves and releases, for the life of the page.
+    /// Listen to the pointer presses on the canvas, and to the moves and releases on its page, for the life of the
+    /// page. The listeners run in the capture phase, ahead of eframe's own, which can run the app's frame from inside
+    /// a press or release; and a pen dragged off the canvas without pointer capture still reports its pressure and
+    /// its release there, as eframe, which listens for moves and releases on the document, does.
     pub fn install(canvas: &web_sys::HtmlCanvasElement) -> Result<(), wasm_bindgen::JsValue> {
         let listener = Closure::<dyn Fn(web_sys::PointerEvent)>::new(move |e: web_sys::PointerEvent| {
             let phase = match e.type_().as_str() {
@@ -98,10 +101,17 @@ mod page {
             };
             PRESS.with_borrow_mut(|press| press.event(&e.pointer_type(), phase, e.pressure()));
         });
+        let listener_fn = listener.as_ref().unchecked_ref();
+        let canvas_target: &web_sys::EventTarget = canvas;
+        let document = canvas.owner_document();
+        let page: &web_sys::EventTarget = match &document {
+            Some(document) => document,
+            None => canvas,
+        };
         // Listeners already added keep the closure, so it is forgotten on every path.
-        let added = ["pointerdown", "pointermove", "pointerup", "pointercancel"]
+        let added = [(canvas_target, "pointerdown"), (page, "pointermove"), (page, "pointerup"), (page, "pointercancel")]
             .into_iter()
-            .try_for_each(|kind| canvas.add_event_listener_with_callback(kind, listener.as_ref().unchecked_ref()));
+            .try_for_each(|(target, kind)| target.add_event_listener_with_callback_and_bool(kind, listener_fn, true));
         listener.forget();
         added
     }
