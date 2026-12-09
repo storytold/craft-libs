@@ -73,9 +73,6 @@ time-bound = 1
 ["crates/ipp/src/tests.rs"]
 time-bound = 1
 
-["crates/material-graph/tests/it/nodes.rs"]
-time-bound = 1
-
 ["crates/media/src/mxf/write/tests.rs"]
 time-bound = 1
 
@@ -104,12 +101,6 @@ time-bound = 1
 time-bound = 1
 
 ["crates/time/src/soundcraft/tempo.rs"]
-time-bound = 1
-
-["crates/trace/src/tests.rs"]
-time-bound = 1
-
-["crates/update/src/install/tests.rs"]
 time-bound = 1
 
 ["crates/video/tests/it/vmd/main.rs"]

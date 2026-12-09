@@ -1762,6 +1762,7 @@ dependencies = [
  "craft-ease",
  "craft-ecproj-format",
  "craft-elf",
+ "craft-embroidery",
  "craft-eps",
  "craft-epub",
  "craft-esign",
@@ -2644,6 +2645,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-embroidery"
+version = "0.1.0"
+dependencies = [
+ "kurbo",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-eps"
 version = "0.1.0"
 dependencies = [
@@ -2771,6 +2780,7 @@ name = "craft-file-import"
 version = "0.1.0"
 dependencies = [
  "craft-dxf",
+ "craft-embroidery",
  "craft-eps",
  "craft-file-formats",
  "craft-geom",
@@ -3200,9 +3210,11 @@ dependencies = [
  "craft-behavior",
  "craft-color",
  "craft-color-ui",
+ "craft-develop-model",
  "craft-host",
  "craft-i18n",
  "craft-keymap",
+ "craft-naming",
  "craft-theme",
  "craft-ui",
  "craft-ui-test-kit",
@@ -3905,6 +3917,7 @@ dependencies = [
  "craft-png",
  "craft-testkit",
  "craft-theme",
+ "craft-wayland",
  "craft-win32",
  "fmv-macos-events",
  "futures-lite",
@@ -3916,6 +3929,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",
