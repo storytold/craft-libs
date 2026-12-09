@@ -7,17 +7,27 @@
 //!
 //! What is saved is the whole [`File`] the scan gave: its format, its streams with their unit
 //! tables, the program, the clock range and the warnings. An open from the store gives the same
-//! `File` as a scan.
+//! `File` as a scan, as long as the source's content version (below) changes whenever its bytes
+//! do.
 //!
-//! A file is known by its length and by hashes of its first and last 64 KiB. A saved index starts
-//! with the version of its form and the craft-media version that wrote it, and ends with a
-//! checksum of all of it: an index of another version, or one damaged in the store, is not used.
-//! Saved tables are also checked before they are used: every count against the bytes that hold
-//! it, every unit's packet against the file's length, stream ids against the format, the format
-//! against the one the file's first bytes show, and a spread of every stream's units must start
-//! at one of that stream's packets in the file (a transport stream packet of its PID, a program
-//! stream PES packet of its stream id). Anything that does not fit is ignored, and the file is
-//! scanned and saved again.
+//! A file is known by its length, hashes of its first and last 64 KiB, and the source's
+//! [`ByteSource::content_version`]: for a file on disk, its modification time and what else the
+//! file system changes on a write. An open from the store reads only a spread of the units (that
+//! is the point of it), so an edit between those 64 KiB that keeps the length is seen only through
+//! the content version. A source without one (an in-memory buffer, a
+//! [`crate::source::ReadSeekSource`]) does not use the store: it is scanned at every open. An edit
+//! that keeps the length, the first and last 64 KiB and the content version (on Windows, a write
+//! that sets the modification time back) is not seen: an open then gives the index saved before
+//! it.
+//!
+//! A saved index starts with the version of its form and the craft-media version that wrote it, and
+//! ends with a checksum of all of it: an index of another version, or one damaged in the store, is
+//! not used. Saved tables are also checked before they are used: every count against the bytes that
+//! hold it, every unit's packet against the file's length, stream ids against the format, the
+//! format against the one the file's first bytes show, and a spread of every stream's units must
+//! start at one of that stream's packets in the file (a transport stream packet of its PID, a
+//! program stream PES packet of its stream id). Anything that does not fit is ignored, and the file
+//! is scanned and saved again.
 
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -25,6 +35,10 @@ use super::{ByteSource, Codec, File, Format, LpcmFormat, PictureInfo, Stream, St
 
 /// Where an app keeps transport and program stream indexes between runs (a directory, a
 /// database…).
+///
+/// A file is known by its length, hashes of its first and last 64 KiB and the source's
+/// [`ByteSource::content_version`]. A source without a content version (an in-memory buffer) does
+/// not use the store, and an edit that changes none of these is not seen.
 pub trait IndexStore: Send + Sync {
     /// The index saved under `key`, when there is one.
     fn load(&self, key: &str) -> Option<Vec<u8>>;
@@ -92,16 +106,18 @@ const UNKNOWN_TAG: u8 = 0xFF;
 const SUBTITLES: [&str; 5] = ["PGS subtitles", "Text subtitles", "DVB subtitles", "Teletext", "DVD sub-pictures"];
 
 /// The key of the file `src` holds, `len` bytes long, whose first bytes are `head` (as many as
-/// `open` reads to sniff the format): its length and hashes of its start and of its last
-/// [`TAIL_BYTES`]. `None` when the end cannot be read.
+/// `open` reads to sniff the format): its length, hashes of its start and of its last
+/// [`TAIL_BYTES`], and its [`ByteSource::content_version`]. `None` when the source has no content
+/// version or the end cannot be read: the store is not used then.
 pub(crate) fn key_of<S: ByteSource + ?Sized>(src: &S, len: u64, head: &[u8]) -> Option<String> {
+    let version = src.content_version()?;
     let tail_start = len.saturating_sub(TAIL_BYTES);
     let mut tail = vec![0u8; usize::try_from(len - tail_start).ok()?];
     src.read_at(tail_start, &mut tail).ok()?;
     let length = len.to_le_bytes();
-    let first = fnv1a(0xcbf2_9ce4_8422_2325, &[head, &tail, &length]);
-    let second = fnv1a(0x8422_2325_cbf2_9ce4 ^ len, &[&tail, &length, head]);
-    Some(format!("mpegts1-{len:x}-{first:016x}{second:016x}"))
+    let first = fnv1a(0xcbf2_9ce4_8422_2325, &[head, &tail, &length, &version]);
+    let second = fnv1a(0x8422_2325_cbf2_9ce4 ^ len, &[&tail, &length, head, &version]);
+    Some(format!("mpegts2-{len:x}-{first:016x}{second:016x}"))
 }
 
 /// FNV-1a (64-bit) of `parts` one after another, from `seed`.
@@ -634,20 +650,45 @@ mod tests {
         }
     }
 
+    /// Bytes in memory with the content version `.1`.
+    struct Versioned<'a>(&'a [u8], u8);
+
+    impl ByteSource for Versioned<'_> {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            self.0.read_at(offset, buf)
+        }
+        fn content_version(&self) -> Option<Vec<u8>> {
+            Some(vec![self.1])
+        }
+    }
+
     #[test]
-    fn the_key_follows_the_start_the_end_and_the_length() {
-        let key = |file: &[u8]| key_of(file, file.len() as u64, &file[..file.len().min(64 * 1024)]).expect("a key");
+    fn the_key_follows_the_start_the_end_the_length_and_the_content_version() {
+        let head = |file: &[u8]| file[..file.len().min(64 * 1024)].to_vec();
+        let key = |file: &[u8], version: u8| key_of(&Versioned(file, version), file.len() as u64, &head(file)).expect("a key");
         for size in [300_000usize, 1000] {
             let file: Vec<u8> = (0..size as u32).map(|i| (i % 251) as u8).collect();
             let mut changed = file.clone();
             changed[10] ^= 1;
-            assert_ne!(key(&changed), key(&file));
+            assert_ne!(key(&changed, 1), key(&file, 1));
             let mut changed = file.clone();
             changed[size - 10] ^= 1;
-            assert_ne!(key(&changed), key(&file));
+            assert_ne!(key(&changed, 1), key(&file, 1));
             let mut longer = file.clone();
             longer.push(0);
-            assert_ne!(key(&longer), key(&file));
+            assert_ne!(key(&longer, 1), key(&file, 1));
+            assert_ne!(key(&file, 2), key(&file, 1));
+            // A source without a content version has no key.
+            assert!(key_of(&file[..], file.len() as u64, &head(&file)).is_none());
         }
+        // An edit between the first and last 64 KiB is seen only through the content version.
+        let file: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let mut changed = file.clone();
+        changed[150_000] ^= 1;
+        assert_eq!(key(&changed, 1), key(&file, 1));
+        assert_ne!(key(&changed, 2), key(&file, 1));
     }
 }

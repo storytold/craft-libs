@@ -1185,6 +1185,25 @@ impl IndexStore for CountingStore {
     }
 }
 
+/// Held by each test that registers a store: one store serves the whole process.
+static STORE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Bytes in memory with a content version, as a file on disk has one, so the store is used for
+/// them (a plain buffer has none, and is scanned at every open).
+struct Versioned<'a>(&'a [u8]);
+
+impl ByteSource for Versioned<'_> {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.0.read_at(offset, buf)
+    }
+    fn content_version(&self) -> Option<Vec<u8>> {
+        Some(vec![1])
+    }
+}
+
 /// A store registered for as long as this lives: dropping it (at the end of a scope, or when an
 /// assertion fails) registers again the store that was registered before.
 struct Registered(Option<std::sync::Arc<dyn IndexStore>>);
@@ -1207,11 +1226,11 @@ impl Drop for Registered {
 /// open, which gives the same `File` as a scan, its warnings too. A saved index whose units do not
 /// start at their stream's packets in the file, or that was damaged in the store, is not used: the
 /// file is scanned again and saved again. For a transport stream (192-byte packets, garbage that
-/// loses sync once) and a program stream.
-///
-/// (One test, as the store is registered for the whole process.)
+/// loses sync once) and a program stream. A buffer without a content version does not use the
+/// store.
 #[test]
 fn an_index_store_keeps_the_scan() {
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut mux = TsMux::new(true);
     mux.psi(&[(0x02, 0x1011), (0x03, 0x1100)]);
     for k in 0..40u16 {
@@ -1233,9 +1252,13 @@ fn an_index_store_keeps_the_scan() {
         }
         let store = std::sync::Arc::new(CountingStore::new());
         let registered = Registered::new(store.clone());
+        let versioned = Versioned(&data);
         // Scanned and saved; then taken from the store: the same file.
-        assert_eq!(format!("{:?}", open(&data).unwrap()), expected);
+        assert_eq!(format!("{:?}", open(&versioned).unwrap()), expected);
         assert_eq!(store.counts(), (1, 1));
+        assert_eq!(format!("{:?}", open(&versioned).unwrap()), expected);
+        assert_eq!(store.counts(), (2, 1));
+        // A buffer without a content version is scanned, and the store is not asked.
         assert_eq!(format!("{:?}", open(&data).unwrap()), expected);
         assert_eq!(store.counts(), (2, 1));
         // A unit moved off its packet (an index saved whole, its checksum matching): scanned again,
@@ -1245,19 +1268,76 @@ fn an_index_store_keeps_the_scan() {
             file.streams[0].units[0].pos += 1;
             *saved = index_store::encode(&file, data.len() as u64).unwrap();
         });
-        assert_eq!(format!("{:?}", open(&data).unwrap()), expected);
+        assert_eq!(format!("{:?}", open(&versioned).unwrap()), expected);
         assert_eq!(store.counts(), (3, 2));
-        assert_eq!(format!("{:?}", open(&data).unwrap()), expected);
+        assert_eq!(format!("{:?}", open(&versioned).unwrap()), expected);
         assert_eq!(store.counts(), (4, 2));
         // An index damaged in the store (its checksum does not match): scanned again, and saved again.
         store.change(|saved| {
             let middle = saved.len() / 2;
             saved[middle] ^= 0x10;
         });
-        assert_eq!(format!("{:?}", open(&data).unwrap()), expected);
+        assert_eq!(format!("{:?}", open(&versioned).unwrap()), expected);
         assert_eq!(store.counts(), (5, 3));
-        assert_eq!(format!("{:?}", open(&data).unwrap()), expected);
+        assert_eq!(format!("{:?}", open(&versioned).unwrap()), expected);
         assert_eq!(store.counts(), (6, 3));
         drop(registered);
     }
+}
+
+/// A transport stream of 100 MPEG-2 frames of about 2 KiB; frame `edited`'s PTS is `shift` ticks
+/// later than the others' 3600-tick steps.
+fn spread_frames(edited: u16, shift: i64) -> Vec<u8> {
+    let mut mux = TsMux::new(false);
+    mux.psi(&[(0x02, 0x1011)]);
+    for k in 0..100u16 {
+        let f = mpeg2_frame(if k % 10 == 0 { 1 } else { 2 }, k % 10, false, 2000);
+        let pts = 90_000 + 3600 * i64::from(k) + if k == edited { shift } else { 0 };
+        mux.pes(0x1011, &pes(0xE0, Some(pts), None, &f, false));
+    }
+    mux.out
+}
+
+/// A file on disk whose index was saved, then edited in the middle: one frame's PTS changed, its
+/// length and its first and last 64 KiB as they were, its modification time not. An open then
+/// gives what a scan of the edited file gives, not the saved index, through a `std::fs::File` and
+/// through a [`crate::FileReader`].
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_file_edited_in_the_middle_is_not_taken_from_the_store() {
+    use std::time::{Duration, SystemTime};
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = spread_frames(50, 0);
+    let after = spread_frames(50, 1800);
+    assert_eq!(before.len(), after.len());
+    let window = 64 * 1024;
+    let changed: Vec<usize> = (0..before.len()).filter(|&i| before[i] != after[i]).collect();
+    assert!(!changed.is_empty() && changed.iter().all(|&i| i >= window && i < before.len() - window), "{changed:?}");
+    let scan_before = format!("{:?}", open(&before).unwrap());
+    let scan_after = format!("{:?}", open(&after).unwrap());
+    assert_ne!(scan_before, scan_after);
+    let dir = craft_media_testkit::private_dir("mpegts-index-store-edit");
+    let path = dir.join("edited.ts");
+    let write = |bytes: &[u8], modified: u64| {
+        std::fs::write(&path, bytes).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(modified)).unwrap();
+    };
+    write(&before, 1_600_000_000);
+    let store = std::sync::Arc::new(CountingStore::new());
+    let registered = Registered::new(store.clone());
+    let open_file = || format!("{:?}", open(&std::fs::File::open(&path).unwrap()).unwrap());
+    // Scanned and saved, then taken from the store.
+    assert_eq!(open_file(), scan_before);
+    assert_eq!(open_file(), scan_before);
+    assert_eq!(store.counts(), (2, 1));
+    // Edited in the middle: what a scan of the edited file gives.
+    write(&after, 1_700_000_000);
+    assert_eq!(open_file(), scan_after);
+    assert_eq!(open_file(), scan_after);
+    let reader = crate::FileReader::open(&path).unwrap();
+    assert_eq!(format!("{:?}", open(&reader).unwrap()), scan_after);
+    drop(reader);
+    drop(registered);
+    std::fs::remove_dir_all(&dir).ok();
 }

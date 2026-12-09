@@ -17,7 +17,8 @@
 //!   index costs a few dozen bytes per access unit.
 //! - [`mux`] writes one program as a transport stream to any `io::Write`, frame by frame.
 //! - An app can keep indexes between runs: [`open`] takes a file's index from the [`IndexStore`]
-//!   registered with [`set_index_store`] when the store has it, and saves it there after a scan.
+//!   registered with [`set_index_store`] when the store has it, and saves it there after a scan
+//!   (for a source with a [`ByteSource::content_version`], such as a file on disk).
 //!
 //! The module does no decoding. No dependencies beyond `std`, no `unsafe`, builds for
 //! `wasm32-unknown-unknown`.
@@ -424,8 +425,9 @@ impl File {
 /// Scan a transport or program stream and index its access units.
 ///
 /// The index is taken from the [`IndexStore`] registered with [`set_index_store`] when the store
-/// holds this file's, and saved there after a scan (see the store for how a file is known and its
-/// saved index checked).
+/// holds this file's, and saved there after a scan. Only a source with a
+/// [`ByteSource::content_version`] (a file on disk) uses the store; see the store for how a file is
+/// known and its saved index checked.
 pub fn open<S: ByteSource + ?Sized>(src: &S) -> Result<File> {
     let mut head = vec![0u8; 64 * 1024];
     let n = read_some(src, 0, &mut head)?;
