@@ -206,16 +206,19 @@ impl<'s, 'a> Indexer<'s, 'a> {
 
     /// Where the frame `h` at `s` ends, or `None` when it does not decode. Its subframes fix its
     /// length and its CRC-16 confirms it. It is read from the bound's bytes, doubled while it
-    /// needs more and the file has them, up to [`MAX_FRAME`].
+    /// needs more and the file has them, up to [`MAX_FRAME`]. Until a frame has set the stream's
+    /// block strategy, a frame's samples must decode too.
     fn frame_end(&mut self, s: u64, h: &HeaderFields) -> Result<Option<u64>> {
         let left = (self.size - s).min(MAX_FRAME);
         let mut n = self.bound(h).min(left);
+        let first = self.variable.is_none();
         loop {
             let dec = self.dec;
             let want = usize::try_from(n).unwrap_or(usize::MAX);
             let b = self.get(s, want)?;
             let b = &b[..b.len().min(want)];
-            let (len, read) = (dec.frame_len(b), b.len() as u64);
+            let len = dec.frame_len(b).and_then(|len| if first { dec.decode_frame(&b[..len]).map(|_| len) } else { Ok(len) });
+            let read = b.len() as u64;
             match len {
                 Ok(len) => {
                     self.spend(len as u64)?;
@@ -242,8 +245,8 @@ impl<'s, 'a> Indexer<'s, 'a> {
         while let Some((s, h)) = cand {
             cand = match self.frame_end(s, &h)? {
                 Some(e) => {
-                    // The first frame that decodes sets the block strategy, so a header that
-                    // only looked valid does not.
+                    // The first frame that decodes, samples and all, sets the block strategy,
+                    // so a header or frame that only looked valid does not.
                     if self.variable.is_none() {
                         self.variable = Some(h.variable);
                         if self.nominal == 0 {
@@ -421,6 +424,34 @@ mod tests {
         // a subframe header whose padding bit is set
         fake.extend_from_slice(&[0x80, 0, 0, 0]);
         bytes.splice(42..42, fake);
+        let (info, buf) = crate::decode(&bytes, None).unwrap();
+        assert_eq!(info.damaged, 0);
+        assert_eq!(buf.channels, vec![samples(&frames)]);
+    }
+
+    /// A first frame of the other block strategy whose length and CRC-16 read but whose samples
+    /// overflow their bit depth does not set the stream's strategy.
+    #[test]
+    fn a_frame_whose_samples_do_not_decode_does_not_set_the_block_strategy() {
+        let frames = ramps(3);
+        let mut bytes = file(&frames);
+        let mut bad = header(0);
+        bad[1] = 0xF9;
+        bad.pop();
+        let crc = crc8(&bad);
+        bad.push(crc);
+        // fixed order 1 from a warm-up sample of 32,767, then residuals of +1: past 16 bits
+        let mut bits = Vec::new();
+        let mut push = |value: u32, n: u32| bits.extend((0..n).rev().map(|i| value >> i & 1 == 1));
+        push(0x12, 8);
+        push(0x7FFF, 16);
+        push(0, 10);
+        for _ in 1..BLOCK {
+            push(0b001, 3);
+        }
+        bad.extend(bits.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |b, (i, &x)| b | u8::from(x) << (7 - i))));
+        bad.extend_from_slice(&crc16_update(0, &bad).to_be_bytes());
+        bytes.splice(42..42, bad);
         let (info, buf) = crate::decode(&bytes, None).unwrap();
         assert_eq!(info.damaged, 0);
         assert_eq!(buf.channels, vec![samples(&frames)]);
