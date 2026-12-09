@@ -456,7 +456,13 @@ impl<'a> Native<'a> {
         match sniffed.or(detected) {
             Some(Container::Wav) if wav::is_wav(&head) => single(open_wav(src)),
             Some(Container::Aiff) if aiff::is_aiff(&head) => single(open_aiff(src)),
-            Some(Container::Flac) if src.bytes_upto(at, 4) == b"fLaC" => single(Some(open_flac(src, at))),
+            // A tag longer than the head leaves the marker to its own read, whose failure is the
+            // source's, not an unknown format.
+            Some(Container::Flac) => match src.read_upto(at, 4) {
+                Ok(marker) if marker == b"fLaC" => single(Some(open_flac(src, at))),
+                Ok(_) => None,
+                Err(e) => Some(Err(e)),
+            },
             Some(Container::Ogg) if ogg::sniff(body) => open_ogg(src, track),
             Some(c @ (Container::Mp4 | Container::QuickTime)) if head.get(4..8) == Some(b"ftyp") => open_mp4(src, c, track),
             Some(c @ (Container::Matroska | Container::WebM)) if body.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) => open_mkv(src, c, track),
@@ -1755,6 +1761,23 @@ mod adts_tests {
         let file = w.finish().unwrap().into_inner();
         let (_, buf) = decode(&file, None).unwrap();
         assert_eq!(buf.frames(), 13 * 1024);
+    }
+
+    /// A source that fails where a `.flac` file's marker is read, after a tag longer than the
+    /// head, reports the failure rather than an unknown format.
+    #[test]
+    fn a_source_failing_at_the_flac_marker_is_an_io_error() {
+        let size = 300_000u32;
+        let tag = [
+            b"ID3\x03\x00\x00".to_vec(),
+            [size >> 21, size >> 14, size >> 7, size].iter().map(|v| (v & 0x7F) as u8).collect(),
+            vec![0; size as usize],
+        ]
+        .concat();
+        let good = tag.len() as u64 + 2;
+        let bytes = [tag, b"fLaC".to_vec(), vec![0; 64]].concat();
+        let src = super::Src::Shared(std::sync::Arc::new(Failing { bytes, good }));
+        assert!(matches!(super::Native::open(&src, Some(Container::Flac), None), Some(Err(AudioError::Io(_)))));
     }
 
     #[test]
