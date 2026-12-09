@@ -149,6 +149,9 @@ fn the_bar_wheel_rule_counts_whole_notches_and_reads_alt_and_ctrl_by_the_field_s
     let ten = set(bar(&opacity, 1.0, shift)).expect("Shift steps");
     assert!(ten > plain, "Shift steps further than a plain notch");
     assert_eq!(set(bar(&opacity, 1.0, cmd_shift)), Some(ten), "Ctrl/Cmd with Shift steps as Shift does");
+    let shift_alt = Mods { shift: true, alt: true, ..Mods::NONE };
+    assert_eq!(set(bar(&opacity, 1.0, shift_alt)), Some(plain), "Shift with Alt keeps the notch on a whole-step field");
+    assert_eq!(set(bar(&feather, 1.0, shift_alt)), Some(0.6), "Shift with Alt keeps the notch on a fractional-step field too");
     assert!(set(bar(&feather, 1.0, shift)).is_some_and(|v| v > 0.5), "Shift still steps a fractional-step field");
     assert_eq!(set(bar(&opacity, 0.34, Mods::NONE)), None, "part of a notch steps nothing");
     let two = set(bar(&opacity, 2.0, Mods::NONE)).expect("two notches step");

@@ -121,8 +121,9 @@ pub enum WheelRule {
     Scaled,
     /// An options bar's field: only whole wheel lines step, so a share of part of a notch steps nothing (the parts do
     /// not add up). Shift, with or without Ctrl/Cmd, scales the notch by `large / small`. Alt or Ctrl/Cmd alone step a
-    /// plain notch on a field whose small step is whole, and nothing on a field with a fractional one. A share of
-    /// points or pages steps one notch, as with `Scaled`.
+    /// plain notch on a field whose small step is whole, and nothing on a field with a fractional one. Shift with Alt
+    /// keeps the notch, as with `Scaled`, whatever the field's step. A share of points or pages steps one notch, as
+    /// with `Scaled`.
     Bar,
 }
 
