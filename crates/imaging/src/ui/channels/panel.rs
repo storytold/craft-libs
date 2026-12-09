@@ -129,7 +129,8 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
     }
 
     /// Displays the host's numbered shortcuts in row order. Use `None` for an unnumbered row.
-    /// Missing entries leave trailing rows unnumbered. The host still owns the key bindings.
+    /// Missing entries leave trailing rows unnumbered. Entries past the last row are ignored.
+    /// The host still owns the key bindings.
     pub fn shortcut_numbers(mut self, mut numbers: Vec<Option<u8>>) -> Self {
         numbers.resize(self.rows.len(), None);
         self.shortcut_numbers = Some(numbers);
