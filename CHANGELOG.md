@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: DaVinci Resolve projects (feature `drp`)
+
+- `drp` reads a DaVinci Resolve project archive (`.drp`) or one of its XML documents into `interchange::Project`:
+  bins, media, timelines, compound clips as nested sequences, multicam clips flattened to the active angle,
+  transforms, volume, fades, transitions and titles (a `drp::TITLE` effect on an `Uncarried` `"title"` item). Moved
+  from FilmCraft's importer (storytold/filmcraft#670) with its limits and tests; the archive is now read with craft-zip.
+
 ### craft-naming: file-name templates (new crate)
 
 - LightCraft's file-name template engine, moved here unchanged and no longer tied to its catalog: tokens
