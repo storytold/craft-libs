@@ -109,7 +109,7 @@ impl Ranges {
     }
 
     /// Whether some byte is in both: one pass over the two sorted, disjoint span lists.
-    pub fn intersects(&self, other: &Ranges) -> bool {
+    pub(crate) fn intersects(&self, other: &Ranges) -> bool {
         let (mut i, mut j) = (0, 0);
         while let (Some(&(a, b)), Some(&(c, d))) = (self.0.get(i), other.0.get(j)) {
             if a < d && c < b {
