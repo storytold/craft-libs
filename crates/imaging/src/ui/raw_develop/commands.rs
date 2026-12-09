@@ -19,4 +19,7 @@ pub enum RawDevelopCommands {
     /// The zoom tool.
     #[command(modal = "in_dialogs", label = "Zoom Tool", default = "Z")]
     Zoom,
+    /// Selects every raw of the filmstrip.
+    #[command(modal = "in_dialogs", label = "Select All", default = "Cmd+A")]
+    SelectAll,
 }

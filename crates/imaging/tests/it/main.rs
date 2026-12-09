@@ -25,6 +25,7 @@ pub(crate) mod perspective_warp;
 pub(crate) mod pin_warp;
 pub(crate) mod raw_develop;
 pub(crate) mod raw_develop_coalesce;
+pub(crate) mod raw_develop_selection;
 pub(crate) mod scopes;
 pub(crate) mod select;
 pub(crate) mod select_mask;

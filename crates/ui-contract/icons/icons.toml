@@ -52,7 +52,7 @@ stroke_drawings = [
     "mark-in", "mark-in-brace", "mark-out", "mark-out-brace", "marker", "marquee-column", "marquee-row", "nest", "next-edit", "offline",
     "overwrite-clip", "overwrite-clip-box", "padding-bottom", "padding-left", "padding-right", "padding-top", "painting-symmetry",
     "pen-add-anchor", "pen-curvature", "pen-delete-anchor", "pen-freeform", "previous-edit", "protractor",
-    "proxy", "quick-selection", "rate-stretch", "razor", "remix", "ripple-edit", "rolling-edit",
+    "proxy", "question-mark", "quick-selection", "rate-stretch", "razor", "remix", "ripple-edit", "rolling-edit",
     "route-curved", "route-elbow", "route-straight", "save-to-preset", "sequence", "skew-horizontal",
     "skew-vertical", "slide", "slip", "sort-bars", "sound-effect", "stroke-align-center",
     "stroke-align-inside", "stroke-align-outside", "stroke-cap-butt", "stroke-cap-round",
@@ -1611,6 +1611,11 @@ phosphor = "pen-delete-anchor"
 name = "pen_freeform"
 directional = false
 phosphor = "pen-freeform"
+
+[[icon]]
+name = "question_mark"
+directional = false
+phosphor = "question-mark"  # drawn in Phosphor's style: no match in any set
 
 [[icon]]
 name = "quick_selection"

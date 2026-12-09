@@ -10,6 +10,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `false`, follows scroll shares and is cleared from zoom-only shares. `Wheel` remains non-exhaustive and existing
   constructors retain their behavior. Ctrl+Shift page navigation keeps fine raw wheel input at its classified distance.
 
+### craft-naming: file-name templates (new crate)
+
+- LightCraft's file-name template engine, moved here unchanged and no longer tied to its catalog: tokens
+  for the original name, its trailing number, a padded sequence number, the date in any format, the folder
+  name and photo metadata, expanded from a `NameInput` into a file name or into safe folder levels
+  (storytold/photocraft#21758).
+- Names from parts (`NamePart`): the document name in three cases, a 1- to 6-digit serial number, serial
+  letters, seven date orders and typed text, with one serial counter across a list of files, the begin
+  number padded to the serial's width, the next begin number after a save and the example name for a save
+  dialog (storytold/photocraft#21758).
+
 ### craft-ui: shared defaults restored after the FilmCraft UI port
 
 craft-libs#5715 changed some shared defaults for FilmCraft's look; they are back for every app, and FilmCraft's look is

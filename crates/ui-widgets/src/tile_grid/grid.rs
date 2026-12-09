@@ -13,7 +13,7 @@ use super::layout::{
     Around, ArrangeSpacing, GridLayout, HeaderScroll, Slot, TailRow, TileGroup, Tiling, arrange, aspects_of, columns_in, fit_candidates,
     normalize_columns, slot_at,
 };
-use super::tile::AroundPicture;
+use super::tile::{AroundPicture, PictureLook};
 use super::{CaptionPlace, CaptionType, CardMark, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
 use crate::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
@@ -217,6 +217,13 @@ pub struct TileGridStyle {
     insert_width: f32,
 }
 
+/// The card thumbnail's side at zoom 1, from the style in the env of `ui`: what a grid with no thumbnail size and no
+/// content cells takes as its picture side, whatever its other settings and its key type.
+pub fn card_picture_side(ui: &Ui) -> f32 {
+    let env = crate::runtime::env::Env::of(ui);
+    GridSizes::card_side(&StyleCx::of_env(ui.ctx(), &env))
+}
+
 /// The sizes the grid lays its tiles out with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct GridSizes {
@@ -241,13 +248,27 @@ impl GridSizes {
             grid.items.row_height.of(cx),
         );
         GridSizes {
-            card: cx.tokens.size.thumb.card,
+            card: Self::card_side(cx),
             thumbs: [cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg],
-            around: Tile::around(cx, card, grid.card_text, grid.caption_type, grid.regular_card_padding, grid.action_place, grid.name_lines),
+            around: Tile::around(
+                cx,
+                card,
+                grid.card_text,
+                grid.caption_type,
+                grid.regular_card_padding,
+                PictureLook { action_place: grid.action_place, edge: grid.picture_edge },
+                grid.name_lines,
+            ),
             spacing,
             // Bare tiles sit with no gap between them: the room around each picture keeps them apart.
             bare_spacing: if card { spacing } else { ArrangeSpacing { gap: 0.0, ..spacing } },
         }
+    }
+
+    /// The picture side of a card at zoom 1 when a grid names no thumbnail size: the one source of [`GridSizes::card`],
+    /// and of the grid-independent [`card_picture_side`].
+    fn card_side(cx: &StyleCx<'_>) -> f32 {
+        cx.tokens.size.thumb.card
     }
 
     /// The spacing of a grid whose tiles have their caption in `place`.

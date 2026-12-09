@@ -16,6 +16,220 @@ use std::sync::Arc;
 
 const START: f64 = 10.0;
 
+#[trial]
+fn numeric_only_inline_affixes_preserve_caret_input_without_restoring_deleted_text() {
+    use craft_behavior::{AccessAction, AccessData, NumberCodec};
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NumberLook;
+    use egui::accesskit::{ActionRequest, NodeId, Role as AccessRole, TextPosition, TextSelection, TreeId};
+    use std::rc::Rc;
+
+    for policy in 0..3 {
+        for paste in [false, true] {
+            for edit in 0..4 {
+                let value = Rc::new(Cell::new(Some(1.0)));
+                let shown = value.clone();
+                let mut fixture = Fixture::new(move |ui| {
+                    let mut now = shown.get();
+                    let field = NumberField::new("Area", Bind::bound(&mut now)).unit("m2").numeric_only(policy == 1);
+                    let field = if policy == 2 { field.codec(NumberCodec::default().numeric_only()) } else { field };
+                    field.show(ui);
+                    shown.set(now);
+                });
+                fixture.root_value(NumberLook::Inline);
+                fixture.settle();
+                let field = fixture.by_label("Area").expect("the inline number field");
+                let run = fixture
+                    .tree()
+                    .children_of(field.node)
+                    .into_iter()
+                    .find(|node| fixture.tree().role_of(*node) == Some(Role::Node(AccessRole::TextRun)))
+                    .expect("the field's accessible text run");
+                let (anchor, focus) = match edit {
+                    0 => (1, 1),
+                    1 => (1, 4),
+                    2 => (0, 1),
+                    _ => (1, 2),
+                };
+                let selection = TextSelection {
+                    anchor: TextPosition { node: NodeId(run.raw()), character_index: anchor },
+                    focus: TextPosition { node: NodeId(run.raw()), character_index: focus },
+                };
+                fixture
+                    .frame(vec![Event::AccessKitActionRequest(ActionRequest {
+                        action: AccessAction::SetTextSelection,
+                        target_tree: TreeId::ROOT,
+                        target_node: NodeId(field.node.raw()),
+                        data: Some(AccessData::SetTextSelection(selection)),
+                    })])
+                    .settle();
+                let tree = fixture.tree();
+                let selected = tree.update().nodes.iter().find(|(id, _)| id.0 == field.node.raw()).unwrap().1.text_selection().unwrap();
+                assert_eq!((selected.anchor.character_index, selected.focus.character_index), (anchor, focus));
+                assert_eq!(value.get(), Some(1.0), "placing a caret or selection must not step the field");
+                if edit != 0 {
+                    fixture.key(Key::Backspace, Modifiers::NONE).settle();
+                }
+                if edit == 3 {
+                    assert_eq!(
+                        fixture.tree().value_of(field.node),
+                        Some("1m2"),
+                        "deleting the separator preserves the remaining unit without restoring whitespace"
+                    );
+                    assert_eq!(value.get(), Some(1.0));
+                }
+                if edit < 2 {
+                    let input = if policy == 0 { "3" } else { "a3" };
+                    if paste {
+                        fixture.frame(vec![Event::Paste(input.into())]).settle();
+                    } else {
+                        fixture.type_text(input).settle();
+                    }
+                    assert!(!fixture.tree().value_of(field.node).unwrap_or_default().contains('a'));
+                    if edit == 1 {
+                        assert_eq!(fixture.tree().value_of(field.node), Some("13"), "a deleted suffix stays absent from the draft");
+                    }
+                }
+                fixture.key(Key::Enter, Modifiers::NONE).settle();
+                assert_eq!(
+                    value.get(),
+                    if edit == 2 {
+                        None
+                    } else if edit == 3 {
+                        Some(1.0)
+                    } else {
+                        Some(13.0)
+                    },
+                    "the unit's digit is never numeric input: policy={policy}, paste={paste}, edit={edit}"
+                );
+            }
+        }
+    }
+}
+
+#[trial]
+fn numeric_only_draft_does_not_mistake_input_digits_for_a_unit_without_its_separator() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NumberLook;
+
+    let value = std::rc::Rc::new(Cell::new(Some(1.0)));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        NumberField::new("Count", Bind::bound(&mut now)).unit("2").numeric_only(true).show(ui);
+        shown.set(now);
+    });
+    fixture.root_value(NumberLook::Inline);
+    fixture.settle();
+    let field = fixture.by_label("Count").expect("the inline number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("12").settle();
+    assert_eq!(fixture.tree().value_of(field.node), Some("12"), "an all-digit affix without its separator cannot identify formatting");
+}
+
+#[trial]
+fn display_clamped_relative_text_uses_the_stored_run_start() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for (initial, input, expected) in [(0.0, "+5", 5.0), (1000.0, "*0.5", 500.0), (100.0, "+5", 105.0)] {
+        for clamp in [false, true] {
+            let value = Rc::new(Cell::new(Some(initial)));
+            let shown = value.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = shown.get();
+                NumberField::new("Length", Bind::bound(&mut now)).range(1.0..=500.0).clamp_display(clamp).show(ui);
+                shown.set(now);
+            });
+            fixture.settle();
+            let field = fixture.by_label("Length").expect("the number field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(input).key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(value.get(), Some(expected), "initial={initial}, input={input}, clamp={clamp}");
+        }
+    }
+}
+
+#[trial]
+fn strict_number_display_clamped_scrubs_start_at_the_visible_bound_and_cancel_to_the_stored_value() {
+    use craft_behavior::{EditEvent, Mixed};
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for (initial, travel, bounded) in [(1000.0, -10.0, 490.0), (-100.0, 10.0, 11.0)] {
+        for clamp in [false, true] {
+            for cancel in [false, true] {
+                let value = Rc::new(Cell::new(Some(initial)));
+                let events = Rc::new(RefCell::new(Vec::new()));
+                let (shown, seen) = (value.clone(), events.clone());
+                let mut fixture = Fixture::new(move |ui| {
+                    Field::new("Length").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                        let mut now = shown.get();
+                        let out = NumberField::new("Length", Bind::bound(&mut now))
+                            .range(1.0..=500.0)
+                            .step(1.0)
+                            .clamp_display(clamp)
+                            .scrub_by_label()
+                            .show(ui);
+                        shown.set(now);
+                        seen.borrow_mut().extend(out.edit.events);
+                    });
+                });
+                fixture.settle();
+                let label = fixture.by_role(Role::LABEL).first().expect("the scrub label").center();
+                fixture.drag_hold_at(label, Vec2::new(travel, 0.0)).settle();
+                let expected = if clamp { bounded } else { initial.clamp(1.0, 500.0) };
+                assert_eq!(value.get(), Some(expected), "the first inward movement uses the visible origin only when opted in");
+                if cancel {
+                    fixture.key(Key::Escape, Modifiers::NONE).settle();
+                    assert_eq!(value.get(), Some(initial), "Escape restores the actual stored value");
+                }
+                fixture.release_at(label + Vec2::new(travel, 0.0)).settle();
+                if !cancel {
+                    assert!(
+                        events.borrow().iter().any(|event| matches!(event,
+                            EditEvent::Commit { before: Mixed::Same(Some(before)), after: Some(after), .. }
+                                if *before == initial && *after == expected
+                        )),
+                        "Undo's before value is stored, not the display bound: {:?}",
+                        events.borrow()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[trial]
+fn strict_number_named_presets_honor_the_effective_codec_policy() {
+    use craft_behavior::NumberCodec;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NamedOr;
+    use std::rc::Rc;
+
+    for policy in 0..3 {
+        let value = Rc::new(RefCell::new(NamedOr::Number(5.0)));
+        let shown = value.clone();
+        let presets = vec![Entry::new(NumberPick::Choice(METRICS_ROW), "Metrics")];
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = shown.borrow_mut();
+            let field = NumberField::named("Kerning", Bind::bound(&mut *now)).presets(&presets).numeric_only(policy == 1);
+            let field = if policy == 2 { field.codec(NumberCodec::default().numeric_only()) } else { field };
+            field.show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Kerning").expect("the named number");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("metrics").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(
+            *value.borrow(),
+            if policy == 0 { NamedOr::Named(Metrics) } else { NamedOr::Number(5.0) },
+            "a supplied strict codec cannot reopen preset-name typing"
+        );
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("13").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*value.borrow(), NamedOr::Number(13.0), "all policies still accept numbers");
+    }
+}
+
 /// A number field of a fixed id, driven frame by frame.
 struct Rig {
     frames: Frames,
@@ -4243,4 +4457,28 @@ fn a_click_on_the_text_opens_the_presets_list_when_the_field_asks_for_it() {
     };
     assert!(!open_after_click(PresetClick::Caret), "a plain field keeps a click on its text for the caret");
     assert!(open_after_click(PresetClick::OpensList), "a font size box opens its list on a click on its text");
+}
+
+/// Preset names must not reopen the alphabet when the host explicitly requests numeric insertion.
+#[trial]
+fn numeric_only_named_fields_filter_letters_and_leave_default_name_typing_available() {
+    use craft_ui::text::NamedOr;
+    for strict in [false, true] {
+        let value = std::rc::Rc::new(RefCell::new(NamedOr::Number(5.0)));
+        let held = value.clone();
+        let presets = vec![Entry::new(NumberPick::Choice(METRICS_ROW), "Metrics")];
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut guard = held.borrow_mut();
+            NumberField::named("Kerning", Bind::bound(&mut *guard)).presets(&presets).numeric_only(strict).show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Kerning").unwrap();
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("a13").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*value.borrow(), NamedOr::Number(if strict { 13.0 } else { 5.0 }));
+        if !strict {
+            let field = fixture.by_label("Kerning").unwrap();
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("metrics").key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(*value.borrow(), NamedOr::Named(Metrics), "the default field still accepts named presets");
+        }
+    }
 }
