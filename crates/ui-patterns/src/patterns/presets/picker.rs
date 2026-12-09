@@ -293,6 +293,10 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// The most rows the popover's browser shows before it scrolls.
     #[prop]
     max_rows: Option<u16>,
+    /// Whether the popover scrolls the current preset into view as it opens (on by default); off, it opens at the
+    /// top of the presets, for a value that is a default the user rarely comes back to.
+    #[prop]
+    reveal_current: bool,
     /// The host's open state; without it the picker keeps its own.
     opened: Option<Bind<'a, bool>>,
     /// The point the popover opens at, in the parent's layer space, with no field.
@@ -356,6 +360,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             resizable: self.resizable.clone(),
             caption_place: self.caption_place,
             max_rows: self.max_rows,
+            reveal_current: self.reveal_current,
             opened: self.opened.as_mut().map(|open| open.reborrowed()),
             at: self.at,
             width: self.width,
@@ -408,6 +413,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             resizable: None,
             caption_place: None,
             max_rows: None,
+            reveal_current: true,
             opened: None,
             at: None,
             width: None,
@@ -509,6 +515,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             resizable,
             caption_place,
             max_rows,
+            reveal_current,
             mut opened,
             at,
             width,
@@ -567,7 +574,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 _ => None,
             };
             // The pass the popover goes from closed to open, by any of its openers, starts it over: an empty search
-            // and the current preset scrolled into view.
+            // and, unless the host turned it off, the current preset scrolled into view.
             let opening = open && !session.was_open;
             if opening
                 && let Some(Mixed::Same(held)) = state.reborrow().read(cx)
@@ -577,7 +584,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 fresh.filter.clear();
                 let _ = state.reborrow().write(cx, &EditEvent::set(Mixed::Same(held), fresh, Arc::clone(&name), None));
             }
-            let reveal = current.clone().filter(|_| opening);
+            let reveal = current.clone().filter(|_| opening && reveal_current);
             let popover = Popover::new(label.clone(), Bind::bound(&mut open));
             let popover = match (&face_edit, at) {
                 (Some(edit), _) => popover.opened_by(&edit.response),

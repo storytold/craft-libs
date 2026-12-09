@@ -985,9 +985,9 @@ impl<'a> ListRow<'a> {
     }
 
     /// A component at the trailing end as [`trailing_field`](Self::trailing_field) adds one (its own width, its own
-    /// height up to the row's), that drops out when the
-    /// label would get narrower than its least width with it (a binding's badge). A row sized to its content makes
-    /// room for it.
+    /// height up to the row's), that narrows toward its own least width first and drops out only when the label would
+    /// get narrower than its least width even with it at its least (a binding's badge). A row sized to its content
+    /// makes room for it.
     #[must_use]
     pub fn optional_field<C: Show + 'a>(self, field: C, output: impl FnOnce(C::Output) + 'a) -> Self {
         self.hosted(Hosting::new(field, output), true)

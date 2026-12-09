@@ -74,6 +74,9 @@ pub struct BlendPair {
     owner: Option<String>,
     /// The sizes the select and the field measured, which `paint` places them by.
     sizes: [Vec2; 2],
+    /// The least widths of the select and the field, which an inline pair narrows them toward in a rect narrower
+    /// than its sizes.
+    least: [f32; 2],
     /// The edits the two controls reported in this pass.
     events: Vec<LayerPropertyEdit>,
 }
@@ -109,6 +112,7 @@ impl BlendPair {
             off: false,
             owner: None,
             sizes: [Vec2::ZERO; 2],
+            least: [0.0; 2],
             events: Vec::new(),
         }
         .sizing(Sizing::FillWidth)
@@ -177,11 +181,24 @@ impl Component for BlendPair {
     }
 
     /// Stacked, the select over the field; inline, the field's own width after the select. Either fills the width
-    /// offered.
+    /// offered. At its least, each control is at its own least: a row with little room keeps the pair narrowed rather
+    /// than dropping it.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let (blend, opacity, reason) = self.names(&cx.words::<BlendPairWords>(), &cx.words::<BlendRowsWords>());
-        let field = cx.child("opacity", &mut self.field(&opacity, &reason), Proposal::Ideal);
         let gap = cx.style.gap;
+        let least_select = cx.child("mode", &mut self.select(&blend, &reason), Proposal::Min);
+        let least_field = cx.child("opacity", &mut self.field(&opacity, &reason), Proposal::Min);
+        self.least = [least_select.x, least_field.x];
+        if cx.proposal == Proposal::Min {
+            if self.arrangement == BlendArrangement::Inline {
+                eprintln!("DIAG an_effect_row_sets_its_blend_mode_and_opacity: inline pair least select {least_select:?} field {least_field:?} gap {gap}");
+            }
+            return match self.arrangement {
+                BlendArrangement::Stacked => Vec2::new(least_select.x.max(least_field.x), least_select.y + gap + least_field.y),
+                BlendArrangement::Inline => Vec2::new(least_select.x + gap + least_field.x, least_select.y.max(least_field.y)),
+            };
+        }
+        let field = cx.child("opacity", &mut self.field(&opacity, &reason), Proposal::Ideal);
         let select = {
             let mut select = self.select(&blend, &reason);
             let room = match (self.arrangement, cx.room.filter(|room| room.is_finite())) {
@@ -213,6 +230,9 @@ impl Component for BlendPair {
                 (top, Rect::from_min_size(egui::pos2(x, top.max.y + gap), Vec2::new(field_width, field.y)))
             }
             BlendArrangement::Inline => {
+                // In a rect narrower than the two sizes, the select narrows to its least first, then the field to its.
+                let [least_select, least_field] = self.least;
+                let field_width = field_width.min((rect.width() - gap - least_select).max(least_field)).min(rect.width());
                 let rest = (rect.width() - field_width - gap).max(0.0);
                 let (mode_x, field_x) = if rtl { (rect.max.x - rest, rect.min.x) } else { (rect.min.x, rect.max.x - field_width) };
                 let centred =

@@ -263,6 +263,33 @@ fn a_picker_opens_on_its_current_preset_with_an_empty_search() {
     }
 }
 
+/// A picker told not to reveal its current preset opens at the top of its presets: the first preset is in view and
+/// the current one, at the end of a grid two rows high, is not.
+#[trial]
+fn a_picker_that_does_not_reveal_its_current_preset_opens_at_the_top() {
+    const FIRST: u32 = 100;
+    let host = Rc::new(RefCell::new(OpenHost { value: Some(LAST), state: PresetState::new(), open: false }));
+    let shown = Rc::clone(&host);
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| (FIRST..=LAST).map(|key| pictured(PresetRow::item(key, format!("Preset {key}"), 0))).collect()),
+    );
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let OpenHost { value, state, .. } = &mut *host;
+        let _ = PresetPicker::new("Swatch", Bind::bound(value), &rows, Bind::bound(state)).max_rows(2).reveal_current(false).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 700.0)).settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    let popover = fixture.by_role(Role::DIALOG).first().map(|popover| popover.rect).expect("the popover opens");
+    let first = fixture.by_label(&format!("Preset {FIRST}")).map(|tile| tile.rect);
+    let last = fixture.by_label(&format!("Preset {LAST}")).map(|tile| tile.rect);
+    assert!(first.is_some_and(|first| popover.contains_rect(first)), "the first preset is in view: {popover:?} {first:?}");
+    assert!(!last.is_some_and(|last| popover.contains_rect(last)), "the current preset is not scrolled into view: {popover:?} {last:?}");
+}
+
 /// The host's `opened` binding and the field are two writers of one open state: the host's `true` opens the popover
 /// under the field, Escape writes `false`, the field's own click writes `true`, and a pick writes `false`.
 #[trial]

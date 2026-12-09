@@ -389,6 +389,9 @@ struct Segment {
     #[common]
     common: Common,
     icon: Option<IconSpec<'static>>,
+    /// Whether the segment shows its icon alone: it then measures a square the control height, as an icon button does.
+    #[style_key]
+    icon_only: bool,
     /// The hue the word reads in while the segment is not picked.
     hue: Option<Hue>,
 }
@@ -399,7 +402,7 @@ impl Segment {
     }
 
     fn new(label: Label, icon: Option<IconSpec<'static>>) -> Self {
-        Segment { common: Common::new(), icon, hue: None }.label(label)
+        Segment { common: Common::new(), icon_only: icon.is_some(), icon, hue: None }.label(label)
     }
 
     fn hue(mut self, hue: Option<Hue>) -> Self {
@@ -435,7 +438,7 @@ impl Component for Segment {
         self.icon.is_none()
     }
 
-    fn style(cx: &StyleCx<'_>, _: SegmentStyleKey) -> SegmentStyle {
+    fn style(cx: &StyleCx<'_>, key: SegmentStyleKey) -> SegmentStyle {
         let colors = &cx.tokens.color;
         let c = |rgba| cx.color(rgba);
         // The picked segment wears the look of an icon button that is on (`face::filled_parts` under `Pressed` and `Control`).
@@ -463,7 +466,9 @@ impl Component for Segment {
                 .radius(UiTokens::corner(cx.tokens.shape.radius.control))
                 .border(edge, cx.tokens.stroke.thin)
                 .border_replaces_edge(),
-            metrics: control.metrics(),
+            // An icon-only segment is a square the control height with no side padding, so a strip of them packs as a
+            // row of icon buttons does.
+            metrics: if key.icon_only { Metrics::new().min_size(Vec2::splat(control.height)) } else { control.metrics() },
             focus: face::focus(cx),
             text: TextLook::new(TypeRole::Label, ink.clone()),
             icon: IconLook::new(control.icon, ink),

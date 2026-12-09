@@ -554,10 +554,12 @@ impl ListRow<'_> {
         let required: f32 = items.iter().filter(|item| !item.optional).map(|item| item.width + sizes.gap).sum();
         let mut used = required;
         let mut kept: Vec<bool> = items.iter().map(|item| !item.optional).collect();
+        // An optional item stays while it fits at its least beside the required items at their widths; the shrink
+        // step below narrows it, so it drops only where even its least would take the label's least width.
         for (at, item) in items.iter().enumerate() {
-            if item.optional && end - (used + item.width + sizes.gap) - (base + indent_full + column + leading_width) >= sizes.min_label {
+            if item.optional && end - (used + item.least + sizes.gap) - (base + indent_full + column + leading_width) >= sizes.min_label {
                 kept[at] = true;
-                used += item.width + sizes.gap;
+                used += item.least + sizes.gap;
             }
         }
         // A row that lacks room for the label's least width narrows its kept items and its indent by the shrink rule of
