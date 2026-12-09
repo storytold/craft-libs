@@ -138,7 +138,7 @@ fn focus_in_no_layer(ctx: &Context) -> bool {
 /// dialog (`focus::escape_closes_dialog`).
 fn escape(ctx: &Context, layer: &Layer<'_>, scope: Option<FocusPolicy>, inside: Option<bool>) -> Option<CloseReason> {
     let policy = scope?;
-    if policy.cancel == CancelRule::Ignore || overlay::top(ctx) != Some(layer.id) {
+    if policy.cancel == CancelRule::Ignore || !overlay::escape_reaches(ctx, layer.id) {
         return None;
     }
     // A modal on top also owns Escape while the focus is in no layer (nothing focused, or a stop of the window
