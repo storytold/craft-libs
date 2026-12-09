@@ -62,6 +62,8 @@ struct Strip<'a> {
     label_selection: bool,
     /// A tool host claimed the lone Alt tap: it goes to the claimer on every OS, not to the menu bar.
     alt_claimed: bool,
+    /// An unclaimed lone Alt focuses the menu bar off a Mac (`RootEnv::alt_focuses_menu_bar`).
+    alt_focuses_menu_bar: bool,
     /// The focus is in a menu (`FocusedRecord::menu`).
     in_menu: bool,
     /// An Alt release in this input ended an Alt+numpad code (`raw_input::take_alt_code_ended`): the code's digits
@@ -353,7 +355,8 @@ impl Strip<'_> {
     /// between, goes to the tool that claims it on every OS, else focuses the menu bar off a Mac (9.7). In a field that
     /// holds drafts it only alerts, so the draft keeps its focus (L-52). A release that ended an Alt+numpad code is no
     /// lone Alt: the code's digits were the keys between. Nor is one the window loses the focus with, before or after it
-    /// in the frame: Alt+Tab switched windows, and its Tab never came.
+    /// in the frame: Alt+Tab switched windows, and its Tab never came. With `RootEnv::alt_focuses_menu_bar` off, an
+    /// unclaimed lone Alt neither focuses the bar nor alerts.
     fn alt_change(&self, batch: &mut Batch, alt: &mut AltTrack, held: Mods, arrival: Arrival) {
         // An Alt reported held while the window is away, or in the frame the focus comes back, is a hold that began in
         // another window (Alt+Tab and back with Alt still down), not a press here: its release is no lone Alt.
@@ -365,7 +368,7 @@ impl Strip<'_> {
             alt.other_key = true;
         }
         let lone = !alt.other_key && !self.alt_code_ended && !arrival.focus_lost_next;
-        if !held.alt && alt.down && lone && (self.alt_claimed || self.os != Os::Mac) {
+        if !held.alt && alt.down && lone && (self.alt_claimed || (self.os != Os::Mac && self.alt_focuses_menu_bar)) {
             if self.holds_drafts {
                 batch.refused = true;
             } else if self.alt_claimed {
@@ -784,7 +787,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     // disabled (Word's Alt+Shift+- Collapse outside Outline) leaves the text typed (Option+Shift+- is an em dash).
     let bound = |chord: &Chord| commands::runs_now(ctx, viewport, chord);
     let press_captured = crate::runtime::pointer::press_captured_in(ctx, viewport) || crate::runtime::drag::running(ctx);
-    let repeats = Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat);
+    let root = Env::root_for(ctx, viewport);
+    let repeats = root.as_ref().is_some_and(|env| env.shortcuts_repeat);
+    let alt_focuses_menu_bar = root.as_ref().is_none_or(|env| env.alt_focuses_menu_bar);
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
     let latest_pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
     let (batch, visible, later, split) = with(ctx, viewport, |stage| {
@@ -818,6 +823,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             egui_edits: keys.filter(|_| record.host).or(canvas).map_or(EditSet::NONE, |keys| keys.edits),
             label_selection: record.label_selection,
             alt_claimed: !stage.alt_claims.is_empty(),
+            alt_focuses_menu_bar,
             in_menu: record.menu.is_some(),
             alt_code_ended,
             bound: &bound,

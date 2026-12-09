@@ -45,6 +45,9 @@ pub struct RootEnv {
     /// Whether a held key's repeats run the command its chord binds again (`FirePhase::Repeat`), as a held Cmd+= keeps
     /// zooming in. A key with a hold binding, and a key held down while a modal layer opened or closed, repeat nothing.
     pub shortcuts_repeat: bool,
+    /// Whether a lone Alt tap focuses the window's menu bar on Windows and Linux. On by default. Off, a lone Alt does
+    /// nothing unless a tool claims it (`keys::claim_alt_tap`); F10 and Alt with a title's letter still reach the bar.
+    pub alt_focuses_menu_bar: bool,
     /// Which Tab stops a dialog's Tab order visits.
     pub dialog_tab: TabReach,
     /// Where a dialog with the default first focus puts the focus when it opens: its first field, or nothing
@@ -103,6 +106,7 @@ impl Default for RootEnv {
             tab_toggles_chrome: false,
             escape_leaves_fields: false,
             shortcuts_repeat: false,
+            alt_focuses_menu_bar: true,
             dialog_tab: TabReach::Root,
             dialog_focus: DialogFocus::FirstField,
             canvas_pattern: true,
@@ -324,6 +328,12 @@ impl RootEnv {
     /// Sets whether a fractional Ctrl+wheel arrives as a pinch (`ctrl_wheel_pinch`).
     pub fn ctrl_wheel_pinch(mut self, pinch: bool) -> Self {
         self.ctrl_wheel_pinch = pinch;
+        self
+    }
+
+    /// Sets whether a lone Alt tap focuses the menu bar (`alt_focuses_menu_bar`).
+    pub fn alt_focuses_menu_bar(mut self, focuses: bool) -> Self {
+        self.alt_focuses_menu_bar = focuses;
         self
     }
 }

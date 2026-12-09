@@ -335,6 +335,18 @@ fn an_alt_release_after_a_wheel_turn_or_a_touch_is_no_lone_alt() {
     }
 }
 
+/// With `RootEnv::alt_focuses_menu_bar` off, a lone Alt in a field that holds drafts does not alert, since it would
+/// focus no menu bar; an Alt code still types its character.
+#[trial]
+fn with_the_menu_bar_alt_off_a_lone_alt_in_a_field_does_not_alert() {
+    for os in [Os::Windows, Os::Linux] {
+        let root = RootEnv::default().alt_code_pages(AltCodePages::new(1252, 437)).alt_focuses_menu_bar(false);
+        let mut session = Session::with_root(os, root);
+        assert_eq!(session.send(vec![vec![alt(true)], vec![alt(false)]]), typed(""), "{os:?}: the lone Alt does not alert");
+        assert_eq!(session.send(code("0233")), typed("é"), "{os:?}: an Alt code still types");
+    }
+}
+
 /// Alt+Tab away and back with Alt still down: the platform reports Alt held again when the focus returns, before or
 /// after the focus event, or while the window is still away. That hold began in another window, so its release is no
 /// lone Alt, and the next lone Alt still is one.

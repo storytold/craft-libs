@@ -354,6 +354,63 @@ fn a_settled_menu_bar_takes_its_mnemonics_and_f10() {
     assert!(fixture.by_label("New").is_some(), "Alt+F opens File");
 }
 
+/// With `RootEnv::alt_focuses_menu_bar` off, a lone Alt leaves the focus where it was, while F10 still focuses the bar,
+/// Alt with a title's letter still opens its menu and a tool that claims the tap still gets it. On, a lone Alt focuses
+/// the bar.
+#[trial]
+fn a_lone_alt_focuses_the_bar_only_while_the_app_says_so() {
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::keys::{claim_alt_tap, take_alt_tap};
+    use craft_ui::testing::focus::named_id;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let lone_alt = |fixture: &mut Fixture| {
+        fixture.hold(Modifiers::ALT).settle();
+        fixture.hold(Modifiers::NONE).settle();
+    };
+    for os in [Os::Windows, Os::Linux] {
+        let menu_bar = |os: Os, focuses: bool, claims: bool, taps: &Rc<Cell<usize>>| {
+            let tapped = Rc::clone(taps);
+            let mut fixture = Fixture::new(move |ui| {
+                let tool = named_id("alt tap tool");
+                tapped.set(tapped.get() + usize::from(take_alt_tap(ui.ctx(), tool)));
+                if claims {
+                    claim_alt_tap(ui.ctx(), tool);
+                }
+                main_menu(&mut MainMenu {}, ui);
+            });
+            fixture.os(os);
+            fixture.root(RootEnv::default().alt_focuses_menu_bar(focuses));
+            fixture.settle().idle(2);
+            assert!(fixture.focused_stop().is_none(), "{os:?}: nothing holds the focus at the start");
+            fixture
+        };
+        let taps = Rc::new(Cell::new(0));
+
+        let mut fixture = menu_bar(os, false, false, &taps);
+        lone_alt(&mut fixture);
+        assert!(fixture.focused_stop().is_none(), "{os:?}: off, a lone Alt leaves the bar unfocused");
+        fixture.key(Key::F10, Modifiers::NONE);
+        fixture.settle();
+        assert!(fixture.focused_stop().is_some(), "{os:?}: off, F10 still focuses the bar");
+
+        let mut fixture = menu_bar(os, false, false, &taps);
+        fixture.key(Key::F, Modifiers::ALT);
+        fixture.settle();
+        assert!(fixture.by_label("New").is_some(), "{os:?}: off, Alt+F still opens File");
+
+        let mut fixture = menu_bar(os, false, true, &taps);
+        lone_alt(&mut fixture);
+        assert_eq!(taps.get(), 1, "{os:?}: off, a claimed tap still reaches its tool");
+        assert!(fixture.focused_stop().is_none(), "{os:?}: a claimed tap leaves the bar unfocused");
+
+        let mut fixture = menu_bar(os, true, false, &taps);
+        lone_alt(&mut fixture);
+        assert!(fixture.focused_stop().is_some(), "{os:?}: on, a lone Alt focuses the bar");
+        assert_eq!(taps.get(), 1, "{os:?}: an unclaimed tap reaches no tool");
+    }
+}
+
 /// An Alt+letter the keymap binds to an enabled command runs that command and opens no menu, as a shortcut comes before
 /// a mnemonic; without the binding the same chord opens the menu.
 #[trial]
