@@ -82,7 +82,8 @@ pub struct Table<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     #[prop]
     tree: bool,
     /// The header menu lists the column choices and Reset Columns only, without the column commands (Resize Column,
-    /// Move Column Left and Right): a table whose columns the pointer arranges.
+    /// Move Column Left and Right): a table whose columns the pointer arranges. With nothing to arrange (no column
+    /// hideable, resizable, movable or removable, no bound `column_layout` and no `header_commands`) no menu opens.
     #[prop]
     plain_header_menu: bool,
     /// Which rows may be renamed; a rename request on another row does nothing.
@@ -187,6 +188,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
     /// The header menu: the item step's header asks for it after `update`, so it opens here.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         let popup = cx.popup(HEADER_MENU);
+        let arranges = |spec: &ColumnSpec| spec.hideable || spec.resizable || spec.movable || spec.remove.is_some();
+        // A plain menu would hold only a Reset Columns with nothing to reset.
+        if self.plain_header_menu && self.header_commands.is_empty() && self.column_layout.is_none() && !self.items.columns.iter().any(arranges) {
+            return;
+        }
         let Some((_, asked)) = cx.header_menu() else { return };
         if asked {
             popup.open(cx);

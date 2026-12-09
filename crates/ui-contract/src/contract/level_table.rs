@@ -33,6 +33,7 @@ pub(super) const SURFACES: &[(&str, &str, Surface)] = &[
     ("craft_draw", "RulerOverlay", Canvas),
     ("craft_draw", "ShapeMenu", Chrome),
     ("craft_draw", "SliceOverlay", Canvas),
+    ("craft_draw", "StarGearPopover", Chrome),
     ("craft_draw", "StrokeCells", Chrome),
     ("craft_draw", "SymmetryHandles", Canvas),
     ("craft_draw", "SymmetryOverlay", Canvas),
