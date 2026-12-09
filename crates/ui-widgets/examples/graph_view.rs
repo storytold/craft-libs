@@ -115,10 +115,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut samples = Vec::new();
     let mut tessellation = Vec::new();
     let mut layout_samples = Vec::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut phases = Vec::new();
     for i in 1..=24 {
         travel.set(i);
         layout_time.set(std::time::Duration::ZERO);
         let t = Instant::now();
+        #[cfg(not(target_arch = "wasm32"))]
+        if detailed {
+            phases.push(craft_ui_widgets::graph::timings::measure(|| {
+                rig.frame(vec![]);
+            }));
+        } else {
+            rig.frame(vec![]);
+        }
+        #[cfg(target_arch = "wasm32")]
         rig.frame(vec![]);
         let paint = Instant::now();
         if let Some(output) = rig.take_paint() {
@@ -146,6 +157,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tessellation[12].as_secs_f64() * 1e3,
             tessellation[22].as_secs_f64() * 1e3
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        for (label, mut values) in [
+            ("geometry sync", phases.iter().map(|p| p.geometry).collect::<Vec<_>>()),
+            ("wire hit geometry", phases.iter().map(|p| p.wire_hits).collect()),
+            ("wire paint", phases.iter().map(|p| p.wire_paint).collect()),
+            ("node paint", phases.iter().map(|p| p.node_paint).collect()),
+            ("port accessibility declarations", phases.iter().map(|p| p.port_access).collect()),
+        ] {
+            values.sort();
+            println!("{label} median/p95 {:.3}/{:.3} ms", values[12].as_secs_f64() * 1e3, values[22].as_secs_f64() * 1e3);
+        }
     }
     Ok(())
 }

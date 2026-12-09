@@ -386,6 +386,8 @@ impl<E: 'static> Component for Node<'_, E> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+        let _paint = super::timings::span(|t| &mut t.node_paint);
         let (rect, style) = (cx.rect, cx.style);
         let variant = cx.resolved.variant;
         let inner = rect.shrink(style.pad);
@@ -532,6 +534,8 @@ impl<E: 'static> Component for Node<'_, E> {
 
     /// The ports are buttons named by the kind; the footer's caption is the node's description.
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+        let _access = super::timings::span(|t| &mut t.port_access);
         for port in 0..self.kind.port_count() {
             access.node(PORT.at(port as u64), Role::BUTTON).name = Name::Text(self.kind.port_name(port));
         }

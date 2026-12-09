@@ -14,6 +14,9 @@ pub(crate) mod node;
 pub(crate) mod stories;
 
 mod geometry;
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub mod timings;
 pub use annotation::{AnnotationEvent, AnnotationKey, AnnotationRect, Backdrop, Marker, Note};
 use geometry::GeometryStore;
 pub use kind::{
@@ -556,7 +559,11 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let origin = rect.min;
         self.geometry = cx.recall::<GeometryStore>();
+        #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+        let geometry = timings::start();
         self.geometry.get().sync(self);
+        #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+        timings::record(geometry, |t| &mut t.geometry);
         let kept = cx.recall::<Held>();
         self.held = Held {
             active_wire: kept.active_wire,
@@ -573,6 +580,8 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
             })
             .collect();
         let selected = self.held.wires.as_ref();
+        #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+        let wires = timings::start();
         let cache = self.geometry.get();
         self.declared_wires = cache.wires_in(self.local_clip(origin, cx.clip));
         if let Some(i) = self.held.active_wire.and_then(|id| cache.by_id.get(&id)).copied()
@@ -591,6 +600,8 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
                 .flags(flags)
                 .pointer_only("the graph's wire commands act on the selected wire: Insert reroute dot, Swap, Delete links");
         }
+        #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+        timings::record(wires, |t| &mut t.wire_hits);
     }
 
     /// Reads each wire's press, which reads in the rows' space: document units from the graph's top left. It selects
@@ -716,6 +727,8 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
     /// a drag detaches is not drawn.
     fn paint_body_under(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         self.layers().paint_under(cx.rect.min, ui, cx);
+        #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+        let _wire_paint = timings::span(|t| &mut t.wire_paint);
         let detached = cx.dragging::<WireDrag>().and_then(|(drag, _)| drag.detached);
         let selected = self.held.wires.as_ref();
         let nodes = self.selection.as_ref().and_then(Bind::value);
