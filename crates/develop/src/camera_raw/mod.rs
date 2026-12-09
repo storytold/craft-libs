@@ -221,6 +221,10 @@ fn box_mean_on_grid(v: &[f32], w: usize, h: usize, r: usize, origin: Option<[usi
             acc += at(x as i64 + r as i64 + 1) - at(x as i64 - r as i64);
         }
     });
+    if h == 1 {
+        // Every vertical tap reads the one row: its mean is the row itself.
+        return tmp;
+    }
     const BAND: usize = 256;
     let bands = util::par_map(w.div_ceil(BAND), |b| {
         let (x0, x1) = (b * BAND, ((b + 1) * BAND).min(w));
@@ -765,7 +769,8 @@ impl PreparedRegionDevelop {
     }
 
     /// [`Self::new`], asking `stop` between the frame-wide measurements. Also returns None when
-    /// `stop` ended it; ask `stop` again to tell that from nothing to prepare.
+    /// `stop` ended it; ask `stop` again to tell that from nothing to prepare, which needs a `stop`
+    /// that stays true once it has said so (a cancellation flag, not one that is consumed).
     pub fn new_until(frame: &[[f32; 4]], frame_size: [usize; 2], p: &CameraRaw, inputs: &DevelopInputs, stop: &dyn Fn() -> bool) -> Option<Self> {
         let region = DevelopRegion { frame_size, origin: [0, 0], size: frame_size };
         let points_active = has_whites_blacks(p);
@@ -1874,6 +1879,16 @@ mod tests {
         // At sigma 24,000 the three boxes should include a narrower box, so
         // their combined forward reach is below three radii of 24,000.
         assert!((71_995..72_000).contains(&(input.axis(0).end - output.axis(0).end)));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn clarity_support_handles_a_huge_frame_at_a_small_scale() {
+        let p = cr! { clarity: 40.0 };
+        let inputs = DevelopInputs { pixel_scale: 0.01, ..DevelopInputs::default() };
+        let output = DevelopRegion { frame_size: [3_000_000_000, 1], origin: [1_500_000_000, 0], size: [1, 1] };
+        let input = output.required_input(&p, &inputs).expect("the part has support");
+        assert!(input.includes(output));
     }
 
     #[cfg(target_pointer_width = "64")]
