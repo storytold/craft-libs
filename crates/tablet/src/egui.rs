@@ -120,6 +120,14 @@ impl Feed {
         }
     }
 
+    /// Another pointer took over: the pen's sample ends, and so does a contact no frame has taken yet, so the mouse's
+    /// frame gets no pen pressure.
+    #[cfg(any(all(target_os = "linux", feature = "wayland"), test))]
+    fn mouse(&self) {
+        self.pen.lock().unwrap_or_else(PoisonError::into_inner).contact = None;
+        self.set(None);
+    }
+
     fn now(&self) -> Option<Sample> {
         self.pen.lock().unwrap_or_else(PoisonError::into_inner).now
     }
@@ -290,8 +298,7 @@ impl Tablet {
         }
         #[cfg(all(target_os = "linux", feature = "wayland"))]
         if let Some(wayland) = &mut self.wayland {
-            let feed = self.feed.clone();
-            wayland.add_to(ctx, raw, &|sample| feed.set(sample));
+            wayland.add_to(ctx, raw, &self.feed);
         }
         #[cfg(all(windows, feature = "wintab"))]
         if self.wintab {
@@ -336,6 +343,7 @@ mod wayland {
 
     use std::sync::{Arc, Mutex, PoisonError};
 
+    use super::Feed;
     use crate::Sample;
     use crate::wayland::pointer::{Action, Button};
 
@@ -343,6 +351,8 @@ mod wayland {
     pub(super) struct Input {
         reader: crate::WaylandPointer,
         last: Option<egui::Pos2>,
+        /// The tool that holds the pointer, see [`one_tool`].
+        active: Option<u32>,
         cursor: RootCursor,
         /// The buttons the pen's actions pressed and did not release yet.
         held: Vec<egui::PointerButton>,
@@ -379,29 +389,43 @@ mod wayland {
                 ctx.add_plugin(cursor.clone());
                 cursor
             });
-            Some(Self { reader, last: None, cursor, held: Vec::new(), closed, ended: false })
+            Some(Self { reader, last: None, active: None, cursor, held: Vec::new(), closed, ended: false })
         }
 
-        pub(super) fn add_to(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput, sink: &dyn Fn(Option<Sample>)) {
+        pub(super) fn add_to(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput, feed: &Feed) {
             self.reader.set_cursor(cursor_for(self.cursor.icon()));
-            // One pen at a time: the window has one pointer, so every tool's actions go to it in order.
             if self.ended {
                 return;
             }
             // Read before the drain: the reader queues its last actions before it stops, so they are in this drain.
             let closed = self.closed.load(std::sync::atomic::Ordering::Acquire);
-            let actions = self.reader.drain().into_iter().map(|(_, action)| action).collect();
+            let actions = one_tool(self.reader.drain(), &mut self.active);
             let start = raw.events.len();
             let modifiers = ctx.input(|i| i.modifiers);
-            add_actions(actions, raw, &mut self.last, ctx.pixels_per_point(), modifiers, sink);
+            add_actions(actions, raw, &mut self.last, ctx.pixels_per_point(), modifiers, feed);
             track_held(&mut self.held, &raw.events[start..]);
             // The reader stopped: it sends no more releases, so end what its pen left pressed, after its last actions.
             if closed {
                 self.ended = true;
                 raw.events.extend(end_events(std::mem::take(&mut self.held), self.last.take(), modifiers));
-                sink(None);
+                feed.set(None);
             }
         }
+    }
+
+    /// One pen at a time, as the window has one pointer: the tool that acts first holds it until it leaves, and other
+    /// tools' actions meanwhile are dropped, so another tool's leave cannot take the position a held press releases at.
+    pub(super) fn one_tool(actions: Vec<(u32, Action)>, active: &mut Option<u32>) -> Vec<Action> {
+        actions
+            .into_iter()
+            .filter_map(|(tool, action)| {
+                if active.is_some_and(|a| a != tool) {
+                    return None;
+                }
+                *active = (action != Action::Leave).then_some(tool);
+                Some(action)
+            })
+            .collect()
     }
 
     /// Follows which buttons `events` leave pressed.
@@ -455,12 +479,12 @@ mod wayland {
         last: &mut Option<egui::Pos2>,
         ppp: f32,
         before: egui::Modifiers,
-        sink: &dyn Fn(Option<Sample>),
+        feed: &Feed,
     ) {
         // The compositor moves no pointer for the pen, so pointer events already here are a mouse's: it must not paint
-        // with a hovering pen's reading.
+        // with the pen's reading or a contact no frame took yet.
         if raw.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. })) {
-            sink(None);
+            feed.mouse();
         }
         let modifiers = raw
             .events
@@ -474,7 +498,7 @@ mod wayland {
             .unwrap_or(before);
         let native = raw.viewport().native_pixels_per_point.unwrap_or(1.0);
         for action in actions {
-            if let Some(event) = event(action, last, native, ppp, modifiers, sink) {
+            if let Some(event) = event(action, last, native, ppp, modifiers, &|sample| feed.set(sample)) {
                 raw.events.push(event);
             }
         }
@@ -747,17 +771,32 @@ mod tests {
     #[test]
     fn wayland_input_follows_the_frames_mouse_and_modifiers() {
         let feed = Feed::default();
-        let sink = |s: Option<Sample>| feed.set(s);
         let mut last = Some(egui::pos2(5.0, 5.0));
-        feed.set(pen(0.0));
+        feed.set(pen(0.5));
         let mut raw = egui::RawInput { events: vec![egui::Event::PointerMoved(egui::pos2(9.0, 9.0))], ..Default::default() };
-        wayland::add_actions(Vec::new(), &mut raw, &mut last, 1.0, egui::Modifiers::NONE, &sink);
+        wayland::add_actions(Vec::new(), &mut raw, &mut last, 1.0, egui::Modifiers::NONE, &feed);
         assert_eq!(feed.now(), None, "the mouse is not the pen");
+        assert_eq!(frame(&feed), None, "and its frame gets none of the pen's pressure");
 
         let mut raw = egui::RawInput { events: vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT)], ..Default::default() };
         let press = Action::Button { button: Button::Primary, pressed: true };
-        wayland::add_actions(vec![press], &mut raw, &mut last, 1.0, egui::Modifiers::NONE, &sink);
+        wayland::add_actions(vec![press], &mut raw, &mut last, 1.0, egui::Modifiers::NONE, &feed);
         assert!(matches!(raw.events.last(), Some(egui::Event::PointerButton { modifiers, .. }) if modifiers.shift), "{:?}", raw.events);
+    }
+
+    /// A second tool moving and leaving while the first holds its tip doesn't strand the first tool's release.
+    #[test]
+    fn another_tools_leave_does_not_strand_a_held_press() {
+        let at = |x: f64| Action::Move { x, y: 1.0, sample: Sample::default() };
+        let press = |pressed| Action::Button { button: Button::Primary, pressed };
+        let mut active = None;
+        let actions = wayland::one_tool(vec![(1, at(1.0)), (1, press(true)), (2, at(9.0)), (2, Action::Leave), (1, press(false))], &mut active);
+        let feed = Feed::default();
+        let mut raw = egui::RawInput::default();
+        wayland::add_actions(actions, &mut raw, &mut None, 1.0, egui::Modifiers::NONE, &feed);
+        let release = raw.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, .. }));
+        assert!(release, "{:?}", raw.events);
+        assert_eq!(active, Some(1));
     }
 
     /// The pen's cursor is the one the UI showed in its last frame, read between frames.
