@@ -270,10 +270,8 @@ fn a_picker_that_does_not_reveal_its_current_preset_opens_at_the_top() {
     const FIRST: u32 = 100;
     let host = Rc::new(RefCell::new(OpenHost { value: Some(LAST), state: PresetState::new(), open: false }));
     let shown = Rc::clone(&host);
-    let rows = PresetSource::new(
-        (),
-        PresetFns::new(|_, _| (FIRST..=LAST).map(|key| pictured(PresetRow::item(key, format!("Preset {key}"), 0))).collect()),
-    );
+    let rows =
+        PresetSource::new((), PresetFns::new(|_, _| (FIRST..=LAST).map(|key| pictured(PresetRow::item(key, format!("Preset {key}"), 0))).collect()));
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
         let OpenHost { value, state, .. } = &mut *host;

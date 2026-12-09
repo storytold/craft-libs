@@ -4,8 +4,8 @@
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CancelReason, CanvasView, PartKey};
 use craft_ui::canvas::{
-    Canvas, CanvasTool, PanePress, SplitAt, SplitLayout, SplitViews, TabDrop, TabDropTarget, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer,
-    tool_pass,
+    Canvas, CanvasTool, PanePress, SplitAt, SplitLayout, SplitViews, TabDrop, TabDropTarget, ToolAction, ToolContext, ToolHost, ToolPath,
+    ToolPointer, tool_pass,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::Draw;
@@ -89,10 +89,9 @@ fn a_divider_between_pane_canvases_takes_the_press_over_both() {
     let (counted, held) = (Rc::clone(&presses), Rc::clone(&seen));
     let mut at = SplitAt::default();
     let mut fixture = Fixture::new(move |ui| {
-        let views = SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at))
-            .count(2)
-            .pane_press(PanePress::Interact)
-            .show_panes(ui, |ui, _, pane| {
+        let views = SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at)).count(2).pane_press(PanePress::Interact).show_panes(
+            ui,
+            |ui, _, pane| {
                 let canvas = Canvas::new(if pane.index == 0 { "Scene" } else { "Flat" }).document(Size::new(600.0, 400.0));
                 let canvas = if pane.index == 1 { canvas.view(CanvasView::new(pane.rect, Point::new(300.0, 200.0), 1.0)) } else { canvas };
                 let _ = canvas.show_at(ui, pane.rect, |ui, body| {
@@ -100,7 +99,8 @@ fn a_divider_between_pane_canvases_takes_the_press_over_both() {
                         let _ = ToolHost::new().run(ui, &pass, &mut Counter(Rc::clone(&counted)));
                     }
                 });
-            });
+            },
+        );
         *held.borrow_mut() = (at.clone(), Some(views.output.edit.response.id));
     });
     fixture.room(ROOM).settle();

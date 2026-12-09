@@ -198,12 +198,9 @@ fn a_press_navigation_takes_leaves_a_closing_popover_open() {
         let opener = Button::new("Colour").show(ui);
         let mut is_open = shown.get();
         let dismiss = Dismiss::new().outside(Outside::Close).focus_left(true);
-        Popover::new("Colour picker", Bind::bound(&mut is_open)).opened_by(&opener).dismiss(dismiss).show(
-            ui,
-            |ui, _| {
-                let _ = Button::new("Swatch").show(ui);
-            },
-        );
+        Popover::new("Colour picker", Bind::bound(&mut is_open)).opened_by(&opener).dismiss(dismiss).show(ui, |ui, _| {
+            let _ = Button::new("Swatch").show(ui);
+        });
         shown.set(is_open);
         Canvas::new("Document").document(Size::new(800.0, 600.0)).show(ui, |ui, body| {
             if let Some(pass) = tool_pass(&body.env) {

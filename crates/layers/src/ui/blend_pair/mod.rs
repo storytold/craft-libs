@@ -191,7 +191,9 @@ impl Component for BlendPair {
         self.least = [least_select.x, least_field.x];
         if cx.proposal == Proposal::Min {
             if self.arrangement == BlendArrangement::Inline {
-                eprintln!("DIAG an_effect_row_sets_its_blend_mode_and_opacity: inline pair least select {least_select:?} field {least_field:?} gap {gap}");
+                eprintln!(
+                    "DIAG an_effect_row_sets_its_blend_mode_and_opacity: inline pair least select {least_select:?} field {least_field:?} gap {gap}"
+                );
             }
             return match self.arrangement {
                 BlendArrangement::Stacked => Vec2::new(least_select.x.max(least_field.x), least_select.y + gap + least_field.y),
