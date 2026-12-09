@@ -211,13 +211,26 @@ fn the_row_menus_label_color_submenu_colours_the_layer() {
 }
 
 /// The row menu the keyboard opens from a focused mask thumbnail (Shift+F10) gives the focus back to the thumbnail when
-/// Escape closes it, as a menu button takes the focus back, not to the rows' list the menu hangs from.
+/// Escape closes it, as a menu button takes the focus back, not to the rows' list the menu hangs from. The keyboard
+/// reaches the thumbnail: a click on the row gives the rows' list the focus (a press focuses the list's stop, not a
+/// row's part), Right enters the row's parts and moves along them.
 #[trial]
 fn a_row_menu_opened_from_a_focused_thumbnail_returns_the_focus_to_it() {
     let (mut fixture, _, asked) = rig();
-    fixture.click_at(mask_thumb(&fixture, MASKED)).idle(3);
+    let info = FakeLayers::sample().info(&MASKED);
+    let mask = info.thumb(LayerPart::LayerMask).expect("the masked layer shows a mask thumbnail").part();
+    let on_mask = |fixture: &Fixture| fixture.focused_stop().is_some_and(|(_, part)| part == Some(mask));
+    let row = node(&fixture, &info.name).center();
+    fixture.click_at(row).idle(3);
+    for _ in 0..8 {
+        if on_mask(&fixture) {
+            break;
+        }
+        fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(2);
+        eprintln!("DIAG a_row_menu_opened_from_a_focused_thumbnail_returns_the_focus_to_it: after Right {:?}", fixture.focused_stop());
+    }
     let thumbnail = fixture.focused_stop();
-    assert!(thumbnail.is_some_and(|(_, part)| part.is_some()), "the click focuses the thumbnail: {thumbnail:?}");
+    assert!(on_mask(&fixture), "Right reaches the mask thumbnail: {thumbnail:?}");
     fixture.key(egui::Key::F10, Modifiers::SHIFT).idle(3);
     assert!(!asked.borrow().is_empty(), "Shift+F10 opens the row menu");
     assert!(fixture.by_label("Rename Layer…").is_some(), "the menu shows");
