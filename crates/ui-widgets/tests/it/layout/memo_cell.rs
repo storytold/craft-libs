@@ -130,14 +130,18 @@ fn memoized_grid_fill_keeps_running_during_a_press_below_its_natural_height() {
 
 #[trial]
 fn memoized_grid_fill_stays_visible_when_scrolled_past_its_natural_height() {
-    fn show(frames: &mut Frames, events: Vec<egui::Event>) -> (Option<Rect>, Rect, Rect) {
+    fn content(fill: &mut bool, ui: &mut Ui) -> Rect {
+        if *fill { fill_stack(&mut (), ui) } else { Block::new(Vec2::new(100.0, 20.0)).show(ui).rect }
+    }
+
+    fn show(frames: &mut Frames, stretched: bool, events: Vec<egui::Event>) -> (Option<Rect>, Rect, Rect) {
         let (mut fill, mut row, mut view) = (None, Rect::NOTHING, Rect::NOTHING);
         frames.frame(events, |ui| {
             in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)), |ui| {
                 Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, cx| {
                     view = cx.rect;
                     Grid::new(&HALVES).cells(CellAlign::Top).show(ui, |ui, _| {
-                        fill = MemoView::new("scroll lower fill", (), fill_stack).show(ui);
+                        fill = MemoView::new("scroll lower fill", stretched, content).show(ui);
                         row = Block::new(Vec2::new(100.0, 400.0)).show(ui).rect;
                     });
                     Block::new(Vec2::new(100.0, 500.0)).show(ui);
@@ -147,16 +151,21 @@ fn memoized_grid_fill_stays_visible_when_scrolled_past_its_natural_height() {
         (fill, row, view)
     }
 
-    let mut frames = Frames::new();
-    for _ in 0..3 {
-        show(&mut frames, vec![]);
+    for initial_fill in [true, false] {
+        let mut frames = Frames::new();
+        for _ in 0..3 {
+            show(&mut frames, initial_fill, vec![]);
+        }
+        let (_, _, view) = show(&mut frames, initial_fill, vec![]);
+        show(&mut frames, initial_fill, vec![pointer::moved(view.center())]);
+        show(&mut frames, initial_fill, vec![pointer::wheel(-170.0)]);
+        if !initial_fill {
+            assert!(show(&mut frames, false, vec![]).0.is_none(), "the short cell has scrolled out of view");
+        }
+        let (fill, row, view) = show(&mut frames, true, vec![]);
+        assert!(row.top() + 20.0 < view.top() && row.bottom() > view.top(), "{row:?} in {view:?}");
+        assert!(fill.is_some_and(|fill| fill.intersect(view).is_positive()), "the lower half of the Fill is visible: {fill:?}");
     }
-    let (_, _, view) = show(&mut frames, vec![]);
-    show(&mut frames, vec![pointer::moved(view.center())]);
-    show(&mut frames, vec![pointer::wheel(-170.0)]);
-    let (fill, row, view) = show(&mut frames, vec![]);
-    assert!(row.top() + 20.0 < view.top() && row.bottom() > view.top(), "{row:?} in {view:?}");
-    assert!(fill.is_some_and(|fill| fill.intersect(view).is_positive()), "the lower half of the Fill is visible: {fill:?}");
 }
 
 /// Where a line of text lands in `around`, beside a stack of four lines, in `direction`, in the last of four frames:
