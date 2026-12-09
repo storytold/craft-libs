@@ -21,7 +21,7 @@ fn two_documents() -> Vec<SpellingItem> {
 }
 
 /// A fixture showing `dialog`, and the dialog itself for reading `current` between the frames.
-fn shown(dialog: CheckSpellingDialog) -> (Fixture, Rc<RefCell<CheckSpellingDialog>>) {
+fn shown_dialog(dialog: CheckSpellingDialog) -> (Fixture, Rc<RefCell<CheckSpellingDialog>>) {
     let dialog = Rc::new(RefCell::new(dialog));
     let shared = dialog.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -38,14 +38,14 @@ fn press(fixture: &mut Fixture, label: &str) {
 
 #[trial]
 fn current_is_the_word_the_dialog_opens_on_and_none_when_nothing_is_left() {
-    let (_, dialog) = shown(CheckSpellingDialog::new(two_documents()));
+    let (_, dialog) = shown_dialog(CheckSpellingDialog::new(two_documents()));
     assert_eq!(dialog.borrow().current().map(|item| (item.object, item.range.clone(), item.word.clone())), Some((7, 4..7, "teh".to_owned())));
     assert!(CheckSpellingDialog::new(Vec::new()).current().is_none(), "an empty list shows no word");
 }
 
 #[trial]
 fn ignore_moves_current_to_the_next_word_and_past_the_end_is_none() {
-    let (mut fixture, dialog) = shown(CheckSpellingDialog::new(two_documents()));
+    let (mut fixture, dialog) = shown_dialog(CheckSpellingDialog::new(two_documents()));
     press(&mut fixture, "Ignore");
     assert_eq!(dialog.borrow().current().map(|item| (item.object, item.range.clone(), item.word.clone())), Some((9, 20..27, "recieve".to_owned())));
     // Ignore also reports the word it moved past (next's action rule for the button).
@@ -62,7 +62,7 @@ fn ignore_moves_current_to_the_next_word_and_past_the_end_is_none() {
 
 #[trial]
 fn after_an_action_the_kept_position_makes_current_the_next_misspelling() {
-    let (mut fixture, dialog) = shown(CheckSpellingDialog::new(two_documents()));
+    let (mut fixture, dialog) = shown_dialog(CheckSpellingDialog::new(two_documents()));
     // Change on the first word: the app replaces it and lists again without it, and `set_items` keeps the position.
     press(&mut fixture, "Change");
     let action = dialog.borrow_mut().take_action();
