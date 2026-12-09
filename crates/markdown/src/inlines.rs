@@ -505,6 +505,16 @@ fn emph_index(ch: char) -> usize {
     }
 }
 
+fn literal_format<'a>(nodes: impl Iterator<Item = &'a Node>) -> Fmt {
+    nodes
+        .inspect(|_| work(1))
+        .find_map(|node| match node {
+            Node::Text(_, f) => Some(Fmt { bold: false, italic: false, strike: false, ..f.clone() }),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 /// The CommonMark "process emphasis" pass over the delimiter runs, then flattening into spans.
 fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
     // Delimiter stack of node indexes; bottoms per (char, closer length % 3, closer can open).
@@ -604,12 +614,12 @@ fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
     // Delimiter literals take the formatting (link, …) of the text before them: the last text
     // node, tracked here rather than searched for backwards from every delimiter (quadratic on
     // a paragraph of delimiters).
-    let mut last_text: Option<&Fmt> = None;
+    let mut last_text: Option<&Node> = None;
     for n in &nodes {
         match n {
             Node::Text(t, f) => {
                 push(&mut out, t, f, em, strong, strike);
-                last_text = Some(f);
+                last_text = Some(n);
             }
             Node::Inl(Inline::Text(t, f)) => push(&mut out, t, f, em, strong, strike),
             Node::Inl(other) => out.push(other.clone()),
@@ -623,10 +633,7 @@ fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
                 }
                 if *left > 0 {
                     let lit: String = std::iter::repeat_n(*ch, *left).collect();
-                    // The lookup counts each node it inspects: here the one tracked node. A
-                    // search back through `nodes` must count every node it passes.
-                    work(1);
-                    let f = last_text.map_or_else(Fmt::default, |f| Fmt { bold: false, italic: false, strike: false, ..f.clone() });
+                    let f = literal_format(last_text.into_iter());
                     push(&mut out, &lit, &f, em, strong, strike);
                 }
                 for e in opens {
