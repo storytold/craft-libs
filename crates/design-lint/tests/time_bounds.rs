@@ -20,6 +20,121 @@ fn in_test(body: &str) -> String {
 }
 
 #[test]
+fn repair_explicit_target_layouts() {
+    let root = tree(
+        "explicit-targets",
+        &[
+            (
+                "crates/a/Cargo.toml",
+                "[package]\nname = 'a'\nversion = '0.1.0'\n[lib]\npath = 'code/entry.rs'\n[[bin]]\nname = 'tool'\npath = 'tools/run.rs'\n",
+            ),
+            ("crates/a/code/entry.rs", "#[cfg(test)] mod checks;"),
+            ("crates/a/code/checks.rs", HELPER),
+            ("crates/a/code/entry/checks.rs", HELPER),
+            ("crates/a/code/mod.rs", "mod entry;"),
+            ("crates/a/src/lib.rs", "#[path = \"../code/mod.rs\"] mod code;"),
+            ("crates/a/tools/run.rs", "#[cfg(test)] mod checks;"),
+            ("crates/a/tools/checks.rs", HELPER),
+        ],
+    );
+    let report = check_time_bounds(&root).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| f.path.to_string_lossy().replace('\\', "/")).collect();
+    assert_eq!(found, ["crates/a/code/checks.rs", "crates/a/code/entry/checks.rs", "crates/a/tools/checks.rs"]);
+}
+
+#[test]
+fn repair_items_after_exit() {
+    for block in [
+        "loop { helper(); break; fn helper() { assert!(start.elapsed() < LIMIT); } assert!(other.elapsed() < LIMIT); }",
+        "let value = { loop {} fn helper() { assert!(start.elapsed() < LIMIT); } assert!(other.elapsed() < LIMIT); };",
+    ] {
+        assert_eq!(hits(&in_test(block), false).len(), 1, "{block}");
+    }
+}
+
+#[test]
+fn repair_labeled_block_reachability() {
+    for block in [
+        "'done: { break 'done; }",
+        "'done: { loop { 'inner: { break 'done; } } }",
+        "loop { 'inner: { break; } assert!(unreachable.elapsed() < LIMIT); }",
+    ] {
+        let body = format!("{block}\nassert!(start.elapsed() < LIMIT);");
+        assert_eq!(hits(&in_test(&body), false), [(4, TIME_BOUND)], "{body}");
+    }
+}
+
+#[test]
+fn repair_break_values() {
+    for value in [
+        "loop { break start.elapsed(); }",
+        "'done: { break 'done start.elapsed(); }",
+        "'outer: loop { loop { break 'outer start.elapsed(); } }",
+        "loop { if ready() { break start.elapsed(); } break Duration::ZERO; }",
+    ] {
+        let body = format!("let took = {value}; assert!(took < LIMIT);");
+        assert_eq!(hits(&in_test(&body), false).len(), 1, "{body}");
+    }
+    assert!(hits(&in_test("let mut took = Duration::ZERO; loop { assert!(took < LIMIT); took = start.elapsed(); break; }"), false).is_empty());
+    assert!(hits(&in_test("let took = loop { break { break Duration::ZERO; start.elapsed() }; }; assert!(took < LIMIT);"), false).is_empty());
+}
+
+#[test]
+fn repair_saturated_zero_comparisons() {
+    for (condition, count) in [
+        ("Duration::ZERO <= WAIT.saturating_sub(start.elapsed())", 0),
+        ("WAIT.saturating_sub(start.elapsed()) >= Duration::ZERO", 0),
+        ("!(WAIT.saturating_sub(start.elapsed()) < Duration::ZERO)", 0),
+        ("Duration::ZERO < WAIT.saturating_sub(start.elapsed())", 1),
+        ("!(WAIT.saturating_sub(start.elapsed()) <= Duration::ZERO)", 1),
+        ("MINIMUM <= WAIT.saturating_sub(start.elapsed())", 1),
+    ] {
+        assert_eq!(hits(&in_test(&format!("assert!({condition});")), false).len(), count, "{condition}");
+    }
+}
+
+#[test]
+fn repair_assertion_analysis_scales_linearly() {
+    let work = |count| {
+        let body = format!("assert!({}start.elapsed() < LIMIT);", "ready() && ".repeat(count));
+        crate::time_bounds::CONSTANT_VISITS.with(|work| work.set(0));
+        assert_eq!(hits(&in_test(&body), false).len(), 1);
+        crate::time_bounds::CONSTANT_VISITS.with(std::cell::Cell::get)
+    };
+    let (small, large) = (work(32), work(64));
+    assert!(large <= small * 3, "{small} -> {large}");
+}
+
+#[test]
+fn repair_assertion_control_exits() {
+    for name in ["assert", "debug_assert", "prop_assert", "assert_eq", "debug_assert_eq", "prop_assert_eq"] {
+        let operand = if name.ends_with("eq") { "{ if ready() { break; } true }, true" } else { "{ if ready() { break; } true }" };
+        let body = format!("loop {{ {name}!({operand}); }} assert!(start.elapsed() < LIMIT);");
+        assert_eq!(hits(&in_test(&body), false).len(), 1, "{body}");
+    }
+    let body = "'done: { assert!({ break 'done; true }); } assert!(start.elapsed() < LIMIT);";
+    assert_eq!(hits(&in_test(body), false).len(), 1);
+    let body = "let mut took = Duration::ZERO; loop { debug_assert!({ took = start.elapsed(); break; true }); break; } assert!(took < LIMIT);";
+    assert_eq!(hits(&in_test(body), false).len(), 1);
+    let body = "loop { debug_assert!({ break; true }); assert!(start.elapsed() < LIMIT); break; }";
+    assert_eq!(hits(&in_test(body), false).len(), 1);
+    let body = "let mut took = Duration::ZERO;\nwhile ready() {\nassert!(took < LIMIT);\nassert!({ took = start.elapsed(); continue; true });\n}\nassert!(took < LIMIT);";
+    assert_eq!(hits(&in_test(body), false), [(5, TIME_BOUND), (8, TIME_BOUND)]);
+}
+
+#[test]
+fn repair_ambiguous_match_identifiers() {
+    for pattern in ["idle", "IDLE", "(idle,)"] {
+        let body = format!("let mut took = Duration::ZERO; match mode {{ {pattern} => (), _ => took = start.elapsed() }} assert!(took < LIMIT);");
+        assert_eq!(hits(&in_test(&body), false).len(), 1, "{body}");
+    }
+    for pattern in ["_", "()", "(_,)", "binding @ _", "mut binding", "ref binding"] {
+        let body = format!("let mut took = Duration::ZERO; match mode {{ {pattern} => (), _ => took = start.elapsed() }} assert!(took < LIMIT);");
+        assert!(hits(&in_test(&body), false).is_empty(), "{body}");
+    }
+}
+
+#[test]
 fn an_upper_bound_on_a_clock_reading_is_flagged() {
     for body in [
         "    let t = Instant::now();\n    assert!(t.elapsed() < Duration::from_secs(5), \"{:?}\", t.elapsed());\n",

@@ -80,6 +80,7 @@ const MAX_LOOP_PASSES: usize = 32;
 const MAX_FILE_LOOP_PASSES: usize = 4096;
 #[cfg(test)]
 std::thread_local! {
+    pub(crate) static CONSTANT_VISITS: Cell<usize> = const { Cell::new(0) };
     pub(crate) static MARKER_LOOKUPS: Cell<usize> = const { Cell::new(0) };
     pub(crate) static MARKER_TRIVIA_BYTES: Cell<usize> = const { Cell::new(0) };
 }
@@ -241,7 +242,8 @@ pub fn check_time_bounds(root: &Path) -> Result<Report, Error> {
             Err(finding) => report.findings.push(Finding { path: relative, ..finding }),
         }
     }
-    let tests = test_files(&files);
+    let targets = explicit_targets(root, &files)?;
+    let tests = test_files(&files, &targets);
     for (file, test) in files.into_iter().zip(tests) {
         let (findings, markers) = analyze_parsed(&file.src, &file.tree, test);
         report.markers += markers;
@@ -365,8 +367,30 @@ fn parse_finding(e: &syn::Error) -> Finding {
     Finding::new(PARSE, start.line.max(1), start.column + 1, start.line.max(1), e.to_string())
 }
 
+fn explicit_targets(root: &Path, files: &[Source]) -> Result<HashSet<PathBuf>, Error> {
+    let directories: BTreeSet<_> = files.iter().flat_map(|file| file.relative.ancestors().skip(1)).collect();
+    let mut targets = HashSet::new();
+    for directory in directories {
+        let path = root.join(directory).join("Cargo.toml");
+        let source = match std::fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(Error::Io { path, source }),
+        };
+        let Ok(manifest) = source.parse::<toml::Table>() else { continue };
+        let lib = manifest.get("lib").into_iter();
+        let others = ["bin", "test", "bench", "example"].into_iter().filter_map(|key| manifest.get(key).and_then(toml::Value::as_array)).flatten();
+        for target in lib.chain(others) {
+            if let Some(path) = target.get("path").and_then(toml::Value::as_str) {
+                targets.insert(normalize(&directory.join(path)));
+            }
+        }
+    }
+    Ok(targets)
+}
+
 /// Which files are test code by path, by an inner attribute, or by a declaration in test code.
-fn test_files(files: &[Source]) -> Vec<bool> {
+fn test_files(files: &[Source], targets: &HashSet<PathBuf>) -> Vec<bool> {
     let index: HashMap<&Path, usize> = files.iter().enumerate().map(|(i, f)| (f.relative.as_path(), i)).collect();
     let test: Vec<bool> = files.iter().map(|f| is_test_source(&f.relative) || f.tree.attrs.iter().any(is_test_attr)).collect();
     let decls: Vec<_> = files.iter().map(|f| [declared_modules(f, false), declared_modules(f, true)]).collect();
@@ -377,7 +401,8 @@ fn test_files(files: &[Source]) -> Vec<bool> {
     for root in roots.chain(0..files.len()) {
         let path = &files[root].relative;
         let parent = path.parent().unwrap_or(Path::new(""));
-        let crate_root = parent.ends_with("src/bin")
+        let crate_root = targets.contains(path)
+            || parent.ends_with("src/bin")
             || (parent.ends_with("src") && matches!(path.file_name().and_then(|n| n.to_str()), Some("lib.rs" | "main.rs")))
             || (path.ends_with("main.rs") && parent.parent().is_some_and(|p| p.ends_with("src/bin")))
             || path.file_name().is_some_and(|name| name == "build.rs") && parent.parent().is_some_and(|p| p.ends_with("crates"))
@@ -591,11 +616,14 @@ impl Clocks {
 
 type Scope = HashMap<String, Option<Clocks>>;
 
+#[derive(Clone)]
 struct LoopContinues {
     label: Option<String>,
     scope_count: usize,
     scopes: Option<Vec<Scope>>,
     breaks: Option<Vec<Scope>>,
+    value: Clocks,
+    is_loop: bool,
 }
 
 struct Scan<'a> {
@@ -634,10 +662,9 @@ impl<'ast> Visit<'ast> for Scan<'_> {
     fn visit_block(&mut self, block: &'ast syn::Block) {
         self.scopes.push(HashMap::new());
         for stmt in &block.stmts {
-            if !self.live {
-                break;
+            if self.live || matches!(stmt, syn::Stmt::Item(_)) {
+                self.visit_stmt(stmt);
             }
-            self.visit_stmt(stmt);
         }
         self.scopes.pop();
     }
@@ -715,7 +742,12 @@ impl<'ast> Visit<'ast> for Scan<'_> {
         let value = match expr {
             Expr::If(e) => self.if_value(e),
             Expr::Match(e) => self.match_value(e),
-            Expr::Block(e) => self.block_value(&e.block),
+            Expr::Block(e) => self.labeled_block_value(e),
+            Expr::Loop(e) => self.repeat_loop(e.label.as_ref(), false, |scan, _, run_body| {
+                if run_body {
+                    scan.visit_block(&e.body);
+                }
+            }),
             _ => {
                 visit::visit_expr(self, expr);
                 self.expression_clock(expr)
@@ -781,7 +813,7 @@ impl<'ast> Visit<'ast> for Scan<'_> {
 
     fn visit_expr_continue(&mut self, e: &'ast syn::ExprContinue) {
         let label = e.label.as_ref().map(|label| label.ident.to_string());
-        if let Some(target) = self.loops.iter_mut().rev().find(|target| label.is_none() || target.label == label)
+        if let Some(target) = self.loops.iter_mut().rev().find(|target| target.is_loop && (label.is_none() || target.label == label))
             && let Some(scopes) = self.scopes.get(..target.scope_count)
         {
             merge_path(&mut target.scopes, scopes);
@@ -793,23 +825,30 @@ impl<'ast> Visit<'ast> for Scan<'_> {
         if let Some(expr) = &e.expr {
             self.visit_expr(expr);
         }
+        if !self.live {
+            return;
+        }
+        let value = e.expr.as_ref().map_or(Clocks::OTHER, |expr| self.clock(expr));
         let label = e.label.as_ref().map(|label| label.ident.to_string());
-        if let Some(target) = self.loops.iter_mut().rev().find(|target| label.is_none() || target.label == label)
+        if let Some(target) = self.loops.iter_mut().rev().find(|target| if label.is_none() { target.is_loop } else { target.label == label })
             && let Some(scopes) = self.scopes.get(..target.scope_count)
         {
             merge_path(&mut target.breaks, scopes);
+            target.value = target.value.union(value);
         }
         self.live = false;
     }
 }
 
 impl Scan<'_> {
-    fn repeat_loop(&mut self, label: Option<&syn::Label>, may_skip: bool, mut body: impl FnMut(&mut Self, &mut Option<Vec<Scope>>, bool)) {
+    fn repeat_loop(&mut self, label: Option<&syn::Label>, may_skip: bool, mut body: impl FnMut(&mut Self, &mut Option<Vec<Scope>>, bool)) -> Clocks {
         self.loops.push(LoopContinues {
             label: label.map(|label| label.name.ident.to_string()),
             scope_count: self.scopes.len(),
             scopes: None,
             breaks: None,
+            value: Clocks::default(),
+            is_loop: true,
         });
         let mut exits = may_skip.then(|| self.scopes.clone());
         for _ in 0..MAX_LOOP_PASSES {
@@ -834,13 +873,18 @@ impl Scan<'_> {
                 break;
             }
         }
-        if let Some(breaks) = self.loops.pop().and_then(|target| target.breaks) {
-            merge_path(&mut exits, &breaks);
+        let mut value = Clocks::default();
+        if let Some(target) = self.loops.pop() {
+            value = target.value;
+            if let Some(breaks) = target.breaks {
+                merge_path(&mut exits, &breaks);
+            }
         }
         self.live = exits.is_some();
         if let Some(exits) = exits {
             self.scopes = exits;
         }
+        value
     }
 
     fn bind_pattern(&mut self, pattern: &Pat) {
@@ -915,13 +959,37 @@ impl Scan<'_> {
     fn block_value(&mut self, block: &syn::Block) -> Clocks {
         self.scopes.push(HashMap::new());
         for stmt in &block.stmts {
-            if !self.live {
-                break;
+            if self.live || matches!(stmt, syn::Stmt::Item(_)) {
+                self.visit_stmt(stmt);
             }
-            self.visit_stmt(stmt);
         }
-        let value = self.tail_value(block);
+        let value = if self.live { self.tail_value(block) } else { Clocks::default() };
         self.scopes.pop();
+        value
+    }
+
+    fn labeled_block_value(&mut self, block: &syn::ExprBlock) -> Clocks {
+        let Some(label) = &block.label else { return self.block_value(&block.block) };
+        self.loops.push(LoopContinues {
+            label: Some(label.name.ident.to_string()),
+            scope_count: self.scopes.len(),
+            scopes: None,
+            breaks: None,
+            value: Clocks::default(),
+            is_loop: false,
+        });
+        let mut value = self.block_value(&block.block);
+        if let Some(target) = self.loops.pop() {
+            value = value.union(target.value);
+            if let Some(breaks) = target.breaks {
+                if self.live {
+                    merge(&mut self.scopes, &breaks);
+                } else {
+                    self.scopes = breaks;
+                }
+                self.live = true;
+            }
+        }
         value
     }
 
@@ -1113,31 +1181,36 @@ impl Scan<'_> {
     }
 
     /// Whether any possible values for `small < large` make the comparison a time bound.
-    fn capped(&self, small: &Expr, large: &Expr) -> bool {
+    fn capped(&self, small: &Expr, large: &Expr, strict: bool) -> bool {
+        let zero = is_zero(small);
         let small = self.clock(small);
         let large = self.clock(large);
         small.grows()
             || large.has(Clock::Remaining)
-            || large.has(Clock::SaturatedRemaining)
+            || (large.has(Clock::SaturatedRemaining) && (strict || !zero))
             || (small.has(Clock::Sample) && large.has(Clock::Deadline))
     }
 
     /// Whether `cond` holds only while a clock reading stays under a limit; `negated`, whether it holds once a
     /// reading passes one. Reads through `&&`, `||`, `!` and parentheses.
     fn bound(&self, cond: &Expr, negated: bool) -> bool {
-        if constant_bool(cond).is_some() {
+        self.bound_cached(cond, negated, &mut HashMap::new())
+    }
+
+    fn bound_cached(&self, cond: &Expr, negated: bool, constants: &mut HashMap<*const Expr, Option<bool>>) -> bool {
+        if constant_bool_cached(cond, constants).is_some() {
             return false;
         }
         match cond {
-            Expr::Paren(p) => self.bound(&p.expr, negated),
-            Expr::Group(g) => self.bound(&g.expr, negated),
-            Expr::Unary(u) if matches!(u.op, UnOp::Not(_)) => self.bound(&u.expr, !negated),
+            Expr::Paren(p) => self.bound_cached(&p.expr, negated, constants),
+            Expr::Group(g) => self.bound_cached(&g.expr, negated, constants),
+            Expr::Unary(u) if matches!(u.op, UnOp::Not(_)) => self.bound_cached(&u.expr, !negated, constants),
             Expr::Binary(b) => match b.op {
-                BinOp::And(_) | BinOp::Or(_) => self.bound(&b.left, negated) || self.bound(&b.right, negated),
-                BinOp::Lt(_) | BinOp::Le(_) if negated => self.capped(&b.right, &b.left),
-                BinOp::Lt(_) | BinOp::Le(_) => self.capped(&b.left, &b.right),
-                BinOp::Gt(_) | BinOp::Ge(_) if negated => self.capped(&b.left, &b.right),
-                BinOp::Gt(_) | BinOp::Ge(_) => self.capped(&b.right, &b.left),
+                BinOp::And(_) | BinOp::Or(_) => self.bound_cached(&b.left, negated, constants) || self.bound_cached(&b.right, negated, constants),
+                BinOp::Lt(_) | BinOp::Le(_) if negated => self.capped(&b.right, &b.left, matches!(b.op, BinOp::Le(_))),
+                BinOp::Lt(_) | BinOp::Le(_) => self.capped(&b.left, &b.right, matches!(b.op, BinOp::Lt(_))),
+                BinOp::Gt(_) | BinOp::Ge(_) if negated => self.capped(&b.left, &b.right, matches!(b.op, BinOp::Ge(_))),
+                BinOp::Gt(_) | BinOp::Ge(_) => self.capped(&b.right, &b.left, matches!(b.op, BinOp::Gt(_))),
                 BinOp::Eq(_) if !negated => self.equality_bound(&b.left, &b.right),
                 BinOp::Ne(_) if negated => self.equality_bound(&b.left, &b.right),
                 _ => false,
@@ -1167,7 +1240,7 @@ impl Scan<'_> {
             scopes: self.scopes.clone(),
             values: HashMap::new(),
             loop_passes_left: self.loop_passes_left,
-            loops: Vec::new(),
+            loops: self.loops.clone(),
             live: true,
             findings: Vec::new(),
             functions: Vec::new(),
@@ -1185,6 +1258,7 @@ impl Scan<'_> {
         } else {
             false
         };
+        self.loops = scan.loops;
         if name.starts_with("debug_") {
             if scan.live {
                 merge(&mut self.scopes, &scan.scopes);
@@ -1226,35 +1300,49 @@ fn merge(into: &mut [Scope], from: &[Scope]) {
 }
 
 fn constant_bool(expr: &Expr) -> Option<bool> {
-    match expr {
+    constant_bool_cached(expr, &mut HashMap::new())
+}
+
+fn constant_bool_cached(expr: &Expr, constants: &mut HashMap<*const Expr, Option<bool>>) -> Option<bool> {
+    let key = std::ptr::from_ref(expr);
+    if let Some(value) = constants.get(&key) {
+        return *value;
+    }
+    #[cfg(test)]
+    CONSTANT_VISITS.with(|work| work.set(work.get() + 1));
+    let value = match expr {
         Expr::Lit(syn::ExprLit { lit: syn::Lit::Bool(value), .. }) => Some(value.value),
-        Expr::Paren(e) => constant_bool(&e.expr),
-        Expr::Group(e) => constant_bool(&e.expr),
-        Expr::Unary(e) if matches!(e.op, UnOp::Not(_)) => constant_bool(&e.expr).map(|value| !value),
-        Expr::Binary(e) if matches!(e.op, BinOp::Or(_)) => match (constant_bool(&e.left), constant_bool(&e.right)) {
-            (Some(true), _) | (_, Some(true)) => Some(true),
-            (Some(false), Some(false)) => Some(false),
-            _ => None,
-        },
-        Expr::Binary(e) if matches!(e.op, BinOp::And(_)) => match (constant_bool(&e.left), constant_bool(&e.right)) {
-            (Some(false), _) | (_, Some(false)) => Some(false),
-            (Some(true), Some(true)) => Some(true),
-            _ => None,
-        },
+        Expr::Paren(e) => constant_bool_cached(&e.expr, constants),
+        Expr::Group(e) => constant_bool_cached(&e.expr, constants),
+        Expr::Unary(e) if matches!(e.op, UnOp::Not(_)) => constant_bool_cached(&e.expr, constants).map(|value| !value),
+        Expr::Binary(e) if matches!(e.op, BinOp::Or(_)) => {
+            match (constant_bool_cached(&e.left, constants), constant_bool_cached(&e.right, constants)) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            }
+        }
+        Expr::Binary(e) if matches!(e.op, BinOp::And(_)) => {
+            match (constant_bool_cached(&e.left, constants), constant_bool_cached(&e.right, constants)) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            }
+        }
         Expr::Block(e) => match e.block.stmts.last() {
-            Some(syn::Stmt::Expr(tail, None)) => constant_bool(tail),
+            Some(syn::Stmt::Expr(tail, None)) => constant_bool_cached(tail, constants),
             _ => None,
         },
         _ => None,
-    }
+    };
+    constants.insert(key, value);
+    value
 }
 
 fn irrefutable(pat: &Pat) -> bool {
     match pat {
         Pat::Wild(_) => true,
-        Pat::Ident(p) => {
-            p.ident.to_string().starts_with(|c: char| c.is_ascii_lowercase() || c == '_') && p.subpat.as_ref().is_none_or(|(_, pat)| irrefutable(pat))
-        }
+        Pat::Ident(p) => p.subpat.as_ref().map_or(p.by_ref.is_some() || p.mutability.is_some(), |(_, pat)| irrefutable(pat)),
         Pat::Paren(p) => irrefutable(&p.pat),
         Pat::Type(p) => irrefutable(&p.pat),
         Pat::Tuple(p) => p.elems.iter().all(irrefutable),
