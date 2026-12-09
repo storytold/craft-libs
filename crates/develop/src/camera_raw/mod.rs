@@ -1260,6 +1260,19 @@ mod tests {
         noise_luminance_contrast: f32::NAN, noise_color_smoothness: 1.0e30};
         develop(&mut wild, w, h, &hostile, false);
         assert!(wild.iter().all(|q| q[0].is_finite()));
+        // Out of range, Luminance Contrast and Color Smoothness read as at rest (0 and 50); 100 stays 100.
+        let detail = |v: f32| {
+            Detail::new(
+                &cr! { noise_luminance: 80.0, noise_color: 80.0, noise_luminance_contrast: v, noise_color_smoothness: v},
+                &DevelopInputs::default(),
+            )
+        };
+        for v in [101.0, -1.0, f32::NAN] {
+            let d = detail(v).unwrap();
+            assert!(d.luminance.unwrap().contrast.is_none() && d.color.unwrap().smooth.is_none(), "{v} reads as at rest");
+        }
+        let d = detail(100.0).unwrap();
+        assert!(d.luminance.unwrap().contrast.is_some() && d.color.unwrap().smooth.is_some(), "100 is kept");
         let mut sh = noisy.clone();
         develop(&mut sh, w, h, &cr! { sharpen_amount: 100.0}, false);
         assert!(var(&sh) > var(&noisy));

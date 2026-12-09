@@ -218,9 +218,9 @@ impl Detail {
         let ps = scale_of(inputs);
         // The controls' documented 0..=100 range: raw values drive the filter radii below.
         let [nl, nld, nc, ncd] = [p.noise_luminance, p.noise_luminance_detail, p.noise_color, p.noise_color_detail].map(|v| v.clamp(0.0, 100.0));
-        // Not a number reads as the slider at rest.
-        let contrast = if p.noise_luminance_contrast.is_nan() { 0.0 } else { p.noise_luminance_contrast.clamp(0.0, 100.0) };
-        let smoothness = if p.noise_color_smoothness.is_nan() { 50.0 } else { p.noise_color_smoothness.clamp(0.0, 100.0) };
+        // A value outside 0..=100 (or not a number) reads as the slider at rest: 0 and 50. Both ends stay as they are.
+        let at_rest = |v: f32, rest: f32| if (0.0..=100.0).contains(&v) { v } else { rest };
+        let (contrast, smoothness) = (at_rest(p.noise_luminance_contrast, 0.0), at_rest(p.noise_color_smoothness, 50.0));
         // A filter faded to `weight` keeps `1 − weight × (1 − keep)` of the detail it smooths.
         let fade = |keep: f32, weight: f32| 1.0 - weight * (1.0 - keep);
         let luminance = (nl > 0.0)
