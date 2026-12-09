@@ -178,7 +178,8 @@ pub fn header_plan(bytes: &[u8], loaded: &Ranges) -> HeaderPlan {
 
 /// [`header_plan`] for a raw shown from its embedded preview (a coding not decoded yet): also what
 /// [`crate::embedded_preview`] reads — a CR3's JPEG track and preview boxes, the strips of a TIFF
-/// raw's preview images.
+/// raw's preview images. A format whose header probe reads samples is not read whole for it, so
+/// its buffer is for the preview only; any other buffer also probes as the whole file does.
 pub fn preview_plan(bytes: &[u8], loaded: &Ranges) -> HeaderPlan {
     plan(bytes, loaded, true)
 }
@@ -289,10 +290,10 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
             Ok(info) if !preview && info.compression == 32766 => return HeaderPlan::Whole("ARW6 support not built"),
             Ok(info) => {
                 let chunks = info.chunks(len);
-                // (Sony Compressed RAW 2: the header probe reads on into the strip; a preview reads none of it)
+                // (Sony Compressed RAW 2: the header probe reads on into the strip. A preview reads none of it, but
+                // its plan's buffer is described too, so both plans load what the probe reads.)
                 #[cfg(feature = "arw")]
-                if !preview
-                    && info.compression == 32766
+                if info.compression == 32766
                     && let [strip] = chunks.as_slice()
                 {
                     arw6.push((*strip, info.width as usize, info.height as usize));
@@ -573,6 +574,11 @@ mod tests {
 
     /// Run a plan to its end, loading from `file` what it asks for; the buffer's unloaded bytes are `fill`.
     pub(crate) fn run(file: &[u8], prefix: usize, fill: u8) -> (HeaderPlan, Vec<u8>, Ranges) {
+        run_plan(file, prefix, fill, false)
+    }
+
+    /// [`run`] for the header plan or, with `preview`, the preview plan.
+    fn run_plan(file: &[u8], prefix: usize, fill: u8, preview: bool) -> (HeaderPlan, Vec<u8>, Ranges) {
         let mut buf = vec![fill; file.len()];
         let mut loaded = Ranges::new();
         let load = |buf: &mut Vec<u8>, loaded: &mut Ranges, a: u64, b: u64| {
@@ -581,7 +587,7 @@ mod tests {
         };
         load(&mut buf, &mut loaded, 0, prefix.min(file.len()) as u64);
         for _ in 0..32 {
-            match header_plan(&buf, &loaded) {
+            match plan(&buf, &loaded, preview) {
                 HeaderPlan::Need(r) => {
                     for &(a, b) in r.spans() {
                         assert!(!loaded.overlaps(a, b), "asked again for {a}..{b}");
@@ -708,7 +714,8 @@ mod tests {
 
     /// An ARW6 header probe reads every tile's header, its streams' header words and index entries and the first half
     /// of its residual stream, which lie in the strip a plan skips. The plan loads them, in part of the file, and the
-    /// buffer then probes as the whole file does, whatever fills the rest.
+    /// buffer then probes as the whole file does, whatever fills the rest. The preview plan's buffer is described the
+    /// same way, so it loads them too.
     #[cfg(feature = "arw")]
     #[test]
     fn arw6_is_described_from_the_ranges_its_probe_reads() {
@@ -730,11 +737,11 @@ mod tests {
         for (i, file) in files.iter().enumerate() {
             let whole = crate::probe_info(file);
             assert!(whole.is_ok(), "file {i}: {whole:?}");
-            for fill in [0, 0xff] {
-                let (plan, buf, loaded) = run(file, 16, fill);
+            for (fill, preview) in [(0, false), (0xff, false), (0, true), (0xff, true)] {
+                let (plan, buf, loaded) = run_plan(file, 16, fill, preview);
                 assert_eq!(plan, HeaderPlan::Ready, "file {i}");
                 assert!(loaded.total() < file.len() as u64, "file {i} was read whole");
-                assert_eq!(format!("{:?}", crate::probe_info(&buf)), format!("{whole:?}"), "file {i}, skipped bytes {fill}");
+                assert_eq!(format!("{:?}", crate::probe_info(&buf)), format!("{whole:?}"), "file {i}, skipped bytes {fill}, preview plan {preview}");
             }
         }
     }
