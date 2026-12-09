@@ -108,6 +108,9 @@ fn the_filter_shows_only_the_photos_that_pass_and_the_bar_reaches_it() {
     let (host, mut fixture) = opened();
     let filter = fixture.by_label("Filter").expect("the bar's Filter button");
     fixture.click(&filter).idle(4);
+    let canvas = fixture.by_role(Role::CANVAS).into_iter().next().expect("the preview");
+    let tile = fixture.by_label("b.CR3").expect("a tile");
+    assert!(canvas.rect.width() > 3.0 * tile.rect.width(), "the filter row leaves the preview its width: {canvas:?} {tile:?}");
     assert!(fixture.by_label("At Least").is_some() || fixture.by_label("Rating").is_some(), "Filter shows the filter row");
     set(&host, &mut fixture, "browse", json!({"filter": {"stars": 3, "compare": "atLeast"}}));
     assert_eq!(order(&host), json!([1]), "only the three-star photo passes");

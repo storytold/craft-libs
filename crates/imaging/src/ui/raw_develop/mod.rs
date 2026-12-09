@@ -1129,6 +1129,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 bar = bar.note(note);
                             }
                             bar.show(ui);
+                            if show_strip && browse.borrow().filter_bar {
+                                let mut held = browse.borrow_mut();
+                                grid::filter_row(ui, &words, &items, &mut held.filter);
+                            }
                             if let Some(readouts) = &readouts {
                                 Row::new().show(ui, |ui, _| {
                                     for readout in readouts.iter() {

@@ -448,7 +448,8 @@ pub(crate) fn star_bar(ui: &mut Ui, words: &RawDevelopWords, item: &RawFilmItem)
     mark
 }
 
-/// The bar under the filmstrip: Grid View, Sort By with Reverse Order, and Filter, which shows the filter row.
+/// The bar under the filmstrip: Grid View, Sort By with Reverse Order, and Filter, which shows the filter row over the
+/// preview ([`filter_row`]).
 pub(crate) fn browse_bar(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmItem], browse: &mut RawBrowse) {
     Row::new().wrap(true).show(ui, |ui, _| {
         let grid = ToggleButton::new(words.grid_view.clone(), Bind::given(browse.grid)).icon(IconSpec::svg(IconId::new("grid"))).icon_only().show(ui);
@@ -472,14 +473,11 @@ pub(crate) fn browse_bar(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmI
             browse.filter_bar = *on;
         }
     });
-    if browse.filter_bar {
-        filter_row(ui, words, items, &mut browse.filter);
-    }
 }
 
-/// The filter row: the rating comparison and its stars, a toggle per label and one for no label, Rejected and Marked
+/// The filter row over the preview or the grid, across their width: the rating comparison and its stars, a toggle per label and one for no label, Rejected and Marked
 /// for Deletion, then the Date, Type, Camera and Lens selects the raws have values for.
-fn filter_row(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmItem], filter: &mut RawFilter) {
+pub(crate) fn filter_row(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmItem], filter: &mut RawFilter) {
     Row::new().wrap(true).show(ui, |ui, _| {
         let compares = [
             Entry::new(RatingCompare::AtLeast, words.rating_at_least.clone()),
