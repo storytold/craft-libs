@@ -108,7 +108,11 @@ pass_state! {
         content_fills: crate::layout::body::ContentFills,
         view_fills: crate::layout::body::ViewFills,
         view_content_fills: crate::layout::body::ViewContentFills,
+        view_children: crate::layout::body::ViewChildren,
         held_widths: crate::layout::body::HeldWidths,
+        line_breaks: crate::layout::body::LineBreaks,
+        counted_rows: crate::layout::body::CountedRows,
+        rows_extents: crate::layout::body::RowsExtents,
         first_lines: crate::layout::body::FirstLines,
         row_lines: crate::layout::body::RowLines,
         wrap_rows: crate::layout::body::WrapRows,
@@ -117,6 +121,7 @@ pass_state! {
         cursors: crate::layout::body::Cursors,
         footer_slots: crate::contract::footer_slot::Slots,
         column_groups: crate::layout::column_group::Open,
+        section_groups: crate::layout::section_group::Open,
         popups: crate::contract::overlay::popups::Popups,
         access_reported: crate::runtime::egui::access::Reported,
         windows: crate::runtime::windows::Shared,
@@ -126,6 +131,7 @@ pass_state! {
         inspect: crate::runtime::inspect::Log,
         recorder: crate::runtime::replay::Recorder,
         pen: crate::runtime::pen::InstalledPen,
+        links: crate::runtime::egui::output::InstalledLinks,
         clipboard: crate::runtime::egui::clipboard::Installed,
         #[cfg(feature = "testing")]
         noted: crate::runtime::egui::widgets::noted::Noted,
@@ -329,6 +335,21 @@ pub(crate) fn running(ctx: &Context) -> Option<PassFacts> {
     }
     note_unbound();
     HELD.with(|held| held.borrow().get(ctx).and_then(|entry| entry.passes.borrow().last().copied()))
+}
+
+/// Whether a pass of `viewport` is on the running stack of `ctx` under the innermost one: an outer pass waiting for
+/// the immediate child viewport it opened.
+pub(crate) fn outer_running(ctx: &Context, viewport: egui::ViewportId) -> bool {
+    let outer = |entry: &Held| {
+        let passes = entry.passes.borrow();
+        passes.split_last().is_some_and(|(_, below)| below.iter().any(|pass| pass.viewport == viewport))
+    };
+    if RUNNING.is_set()
+        && let Some(found) = RUNNING.with(|entry| (entry.ctx == *ctx).then(|| outer(entry)))
+    {
+        return found;
+    }
+    HELD.with(|held| held.borrow().get(ctx).is_some_and(outer))
 }
 
 /// Puts the pass the begin hook starts on the running stack of `ctx`, whose state this thread holds: a pass of the

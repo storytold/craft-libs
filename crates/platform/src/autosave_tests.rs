@@ -33,6 +33,34 @@ fn meta(name: &str, revision: u64) -> RecoveryMeta {
     RecoveryMeta { name: name.into(), original: None, extension: "pcraft".into(), revision, protected: false }
 }
 
+#[test]
+fn a_document_the_timer_never_tracked_is_never_discarded() {
+    let start = Instant::now();
+    let interval = Duration::from_secs(1);
+    let mut timer = Autosave::new(Some(interval));
+    for step in 0..3 {
+        assert!(timer.due(start + interval * step, [doc(1, 0, false)]).discard.is_empty());
+    }
+}
+
+#[test]
+fn a_failed_discard_comes_back_at_the_next_interval() {
+    let start = Instant::now();
+    let interval = Duration::from_secs(2);
+    let mut timer = Autosave::new(Some(interval));
+    timer.mark_autosaved(1, 1);
+    assert_eq!(timer.due(start, [doc(1, 1, false)]).discard, vec![1]);
+    timer.discarded(1, Err("failed".into()));
+    assert!(timer.deadline().is_some());
+    assert!(timer.due(start + interval / 2, [doc(1, 1, false)]).discard.is_empty());
+    assert_eq!(timer.due(start + interval, [doc(1, 1, false)]).discard, vec![1]);
+    timer.discarded(1, Err("failed".into()));
+    let dirty = timer.due(start + interval * 2, [doc(1, 2, true)]);
+    assert!(dirty.discard.is_empty());
+    assert_eq!(dirty.save, vec![1]);
+    assert!(timer.deadline().is_none());
+}
+
 // Nothing is due before the interval; then only dirty documents with a new revision and no
 // autosave in flight; a failure returns "Autosave failed: …".
 #[test]
@@ -462,6 +490,47 @@ fn failed_adoption_preserves_the_original_recovery_copy() {
     let next = RecoveryStore::open(&dir).unwrap();
 
     assert!(listed(&next, key).is_some());
+}
+
+#[test]
+fn failed_discard_retains_adopted_key_until_retry_succeeds() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let store = RecoveryStore::open(&dir).unwrap();
+
+    let key = "orphan";
+    let copy = dir.join(format!("{key}.pcraft"));
+
+    std::fs::write(&copy, b"recoverable work").unwrap();
+    std::fs::write(dir.join(format!("{key}.json")), sidecar("recovered.psd", None).as_bytes()).unwrap();
+
+    let entry = listed(&store, key).unwrap();
+    store.adopt(7, &entry).unwrap();
+
+    assert_eq!(store.key(7), key.to_owned());
+
+    // Force remove_key to encounter a deletion error.
+    let blocker = dir.join(format!("{key}.blocked"));
+    std::fs::create_dir(&blocker).unwrap();
+
+    let result = store.discard(7);
+
+    assert!(result.is_err());
+    assert_eq!(store.key(7), key.to_owned());
+
+    // A subsequent autosave must still use the adopted key.
+    store.write(7, &meta("recovered.psd", 2), b"updated recovery").unwrap();
+
+    assert_eq!(store.key(7), key.to_owned());
+    assert_eq!(std::fs::read(&copy).unwrap(), b"updated recovery");
+
+    // Successful retry must finally clear the mapping.
+    std::fs::remove_dir(&blocker).unwrap();
+    store.discard(7).unwrap();
+
+    assert!(!copy.exists());
+    assert!(!dir.join(format!("{key}.json")).exists());
+    assert_ne!(store.key(7), key.to_owned());
 }
 
 #[test]
