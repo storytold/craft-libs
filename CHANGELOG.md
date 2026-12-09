@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-scraft-format: default group attributes
+
+- `Session::group_attribute_defaults: Option<Vec<String>>`: the attributes a new mix group links. `None` is the app's
+  built-in set. `Group::use_defaults: bool`: the group links those defaults and follows them when they change, while
+  its `attributes` still hold the set it links, for older readers (storytold/soundcraft#2230). `Session::to_json`
+  writes a following group with the session defaults as its `attributes` (when the defaults are set), whatever its
+  own list held.
+- Both are skipped when unset (`None`, `false`), so a session that uses neither saves exactly as before and keeps
+  declaring 1, or 2 with an instrument route. A session that uses either declares `format_version` 3
+  (`Session::FORMAT_VERSION` is now 3), so readers up to v2 refuse it with `SessionError::Version` instead of opening
+  it and dropping the fields on their next save.
+- Breaking: `Group` and `Session` gain public fields, so struct literals and exhaustive destructuring patterns of
+  them need the new field. Affected app: SoundCraft (a `Group` literal in `crates/engine/src/cmd/track.rs`, and an
+  exhaustive `Session` pattern in `crates/engine/src/dirty.rs`).
+
 ### craft-naming: file-name templates (new crate)
 
 - LightCraft's file-name template engine, moved here unchanged and no longer tied to its catalog: tokens

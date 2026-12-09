@@ -16,7 +16,9 @@ MIDI sequence values use `craft-midi`'s serde representation.
 A session file declares the lowest `format_version` able to read it back, not the writer's own
 version: `Session::to_json` writes 1 unless the document holds a `Route::Instrument` (an
 instrument's auxiliary output bus, used as a track input), which serializes an enum tag v1 cannot
-parse — those files declare 2. A reader refuses anything above `Session::FORMAT_VERSION` with
+parse — those files declare 2. A document with session default group attributes
+(`Session::group_attribute_defaults`) or a group that follows them (`Group::use_defaults`) declares
+3: a v2 reader would skip those fields and drop them on its next save. A reader refuses anything above `Session::FORMAT_VERSION` with
 `SessionError::Version`, so an older build fails such files with the newer-version message rather
 than a generic parse error.
 

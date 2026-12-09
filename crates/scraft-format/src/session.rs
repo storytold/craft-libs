@@ -366,6 +366,10 @@ pub struct Session {
     pub outputs: Vec<OutputPath>,
     pub markers: Vec<MemoryLocation>,
     pub groups: Vec<Group>,
+    /// The attributes a new mix group links, and that a group with [`Group::use_defaults`] follows.
+    /// `None` is the app's built-in set. Not written when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_attribute_defaults: Option<Vec<String>>,
     /// Clip List › Auto Rename schemes, keyed by the ids in [`Clip::auto_name`]. The clips separated
     /// from one clip share its scheme, so they count up one number sequence.
     #[serde(default)]
@@ -406,13 +410,20 @@ impl Default for Session {
 }
 
 impl Session {
-    /// Highest session version this build reads. Newer files get `SessionError::Version`,
-    /// not a parse error.
-    pub const FORMAT_VERSION: u32 = 2;
+    /// Highest session version this build reads: the newest feature's version below. Newer
+    /// files get `SessionError::Version`, not a parse error.
+    pub const FORMAT_VERSION: u32 = Self::GROUP_DEFAULTS_FORMAT_VERSION;
 
-    /// The version a session declares when nothing in it needs a newer reader. Today only
-    /// `Route::Instrument` (an instrument's auxiliary output bus) is unreadable to v1.
+    /// The version a session declares when nothing in it needs a newer reader.
     const BASE_FORMAT_VERSION: u32 = 1;
+
+    /// The first version that reads `Route::Instrument` (an instrument's auxiliary output bus).
+    const INSTRUMENT_ROUTE_FORMAT_VERSION: u32 = 2;
+
+    /// The first version that reads session default group attributes
+    /// ([`Self::group_attribute_defaults`], [`Group::use_defaults`]). The one number to change
+    /// if another feature takes 3 first (craft-libs#7273); `FORMAT_VERSION` follows it.
+    const GROUP_DEFAULTS_FORMAT_VERSION: u32 = 3;
 
     pub fn new(name: impl Into<String>, sample_rate: SampleRate) -> Self {
         let mut s = Session {
@@ -431,6 +442,7 @@ impl Session {
             outputs: vec![OutputPath { name: "Out 1-2".into(), first_channel: 0, format: ChannelFormat::Stereo }],
             markers: Vec::new(),
             groups: Vec::new(),
+            group_attribute_defaults: None,
             auto_names: std::collections::BTreeMap::new(),
             edit: EditState::default(),
             next_id: 1,
@@ -757,22 +769,43 @@ impl Session {
 
     // ---- persistence ---------------------------------------------------------------------
 
+    /// Serialize the session. A group that follows the session's default attributes is written
+    /// with those defaults as its `attributes`, so a reader that ignores `use_defaults` links what
+    /// this one does.
     pub fn to_json(&self) -> Result<String, SessionError> {
         let version = self.saved_format_version();
-        if version == self.format_version {
-            serde_json::to_string_pretty(self).map_err(|e| SessionError::Format(e.to_string()))
+        let stale = |g: &Group| g.use_defaults && self.group_attribute_defaults.as_ref().is_some_and(|d| *d != g.attributes);
+        if version == self.format_version && !self.groups.iter().any(stale) {
+            return serde_json::to_string_pretty(self).map_err(|e| SessionError::Format(e.to_string()));
+        }
+        let mut session = self.clone();
+        session.format_version = version;
+        if let Some(defaults) = &self.group_attribute_defaults {
+            for g in session.groups.iter_mut().filter(|g| g.use_defaults) {
+                g.attributes.clone_from(defaults);
+            }
+        }
+        serde_json::to_string_pretty(&session).map_err(|e| SessionError::Format(e.to_string()))
+    }
+
+    /// The lowest format version that can read this document back, so an older reader refuses
+    /// a file it would misread with `SessionError::Version`:
+    /// - `Route::Instrument` writes an enum tag a v1 reader cannot parse (v2).
+    /// - Session default group attributes are fields a v2 reader would skip, and its next save
+    ///   would drop them, cutting every following group loose from the defaults (v3).
+    fn saved_format_version(&self) -> u32 {
+        if self.uses_group_attribute_defaults() {
+            Self::GROUP_DEFAULTS_FORMAT_VERSION
+        } else if self.uses_instrument_routes() {
+            Self::INSTRUMENT_ROUTE_FORMAT_VERSION
         } else {
-            let mut session = self.clone();
-            session.format_version = version;
-            serde_json::to_string_pretty(&session).map_err(|e| SessionError::Format(e.to_string()))
+            Self::BASE_FORMAT_VERSION
         }
     }
 
-    /// The lowest format version that can read this document back. `Route::Instrument` writes
-    /// an enum tag a v1 reader does not know, so a file holding one must declare v2: a v1
-    /// reader then refuses it with `SessionError::Version` rather than a generic parse error.
-    fn saved_format_version(&self) -> u32 {
-        if self.uses_instrument_routes() { Self::FORMAT_VERSION } else { Self::BASE_FORMAT_VERSION }
+    /// Session default group attributes, or a group that follows them.
+    fn uses_group_attribute_defaults(&self) -> bool {
+        self.group_attribute_defaults.is_some() || self.groups.iter().any(|g| g.use_defaults)
     }
 
     /// Any `Route::Instrument` on a track's input, output or send.
@@ -1263,7 +1296,7 @@ mod tests {
 
         let text = s.to_json().unwrap();
         let head: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(head["format_version"], serde_json::json!(Session::FORMAT_VERSION), "v2 so a v1 reader refuses by version");
+        assert_eq!(head["format_version"], serde_json::json!(2), "v2 so a v1 reader refuses by version");
         let back = Session::from_json(&text).unwrap();
         assert_eq!(
             back.track(aux_track).map(|t| &t.mixer.input),
@@ -1274,7 +1307,127 @@ mod tests {
         let mut plain = Session::default();
         plain.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
         let head: serde_json::Value = serde_json::from_str(&plain.to_json().unwrap()).unwrap();
-        assert_eq!(head["format_version"], serde_json::json!(Session::BASE_FORMAT_VERSION), "nothing v2-only stays v1");
+        assert_eq!(head["format_version"], serde_json::json!(1), "nothing v2-only stays v1");
+    }
+
+    /// A mix group linking `attributes`, for the group-defaults tests.
+    fn mix_group(s: &mut Session, attributes: &[&str], use_defaults: bool) -> GroupId {
+        let member = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let id = GroupId(s.alloc());
+        s.groups.push(Group {
+            id,
+            name: "Drums".into(),
+            letter: 'a',
+            members: vec![member],
+            edit: true,
+            mix: true,
+            active: true,
+            color: [0, 0, 0],
+            attributes: attributes.iter().map(|a| a.to_string()).collect(),
+            use_defaults,
+        });
+        id
+    }
+
+    /// A session that uses neither default group attributes nor a following group writes neither
+    /// key, so it saves as it did before they existed.
+    #[test]
+    fn a_session_without_group_defaults_writes_no_new_keys() {
+        let mut s = Session::default();
+        mix_group(&mut s, &["volume", "mute"], false);
+        let v: serde_json::Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
+        assert!(v.get("group_attribute_defaults").is_none(), "{v}");
+        assert!(v["groups"][0].get("use_defaults").is_none(), "{}", v["groups"][0]);
+        assert_eq!(v["format_version"], serde_json::json!(1));
+    }
+
+    /// Default group attributes and a group that follows them survive a save and load, and the
+    /// file declares a version above every reader that would drop them.
+    #[test]
+    fn group_attribute_defaults_round_trip_above_older_readers() {
+        let mut s = Session { group_attribute_defaults: Some(vec!["volume".into(), "solo".into()]), ..Session::default() };
+        let following = mix_group(&mut s, &["volume", "solo"], true);
+        let own = mix_group(&mut s, &["mute"], false);
+        let text = s.to_json().unwrap();
+        let head: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(head["format_version"], serde_json::json!(3), "readers up to v2 refuse it by version");
+        let back = Session::from_json(&text).unwrap();
+        assert_eq!(back.group_attribute_defaults, s.group_attribute_defaults);
+        let follows = |id| back.groups.iter().find(|g| g.id == id).map(|g| g.use_defaults);
+        assert_eq!((follows(following), follows(own)), (Some(true), Some(false)));
+        // Defaults set to an empty list are kept, not read back as the built-in set.
+        s.group_attribute_defaults = Some(Vec::new());
+        let back = Session::from_json(&s.to_json().unwrap()).unwrap();
+        assert_eq!(back.group_attribute_defaults, Some(Vec::new()));
+    }
+
+    /// The version a file declares is a contract with older readers, so it is checked against
+    /// literal versions, not the constants that produce it.
+    #[test]
+    fn each_feature_declares_the_version_older_readers_expect() {
+        let saved = |s: &Session| -> serde_json::Value {
+            serde_json::from_str::<serde_json::Value>(&s.to_json().unwrap()).unwrap()["format_version"].clone()
+        };
+        let mut plain = Session::default();
+        mix_group(&mut plain, &["volume"], false);
+        assert_eq!(saved(&plain), serde_json::json!(1), "no feature");
+
+        let mut instrument = Session::default();
+        let keys = instrument.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let out = instrument.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        instrument.track_mut(out).unwrap().mixer.input = Route::Instrument { track: keys, bus: 1 };
+        assert_eq!(saved(&instrument), serde_json::json!(2), "instrument route only");
+
+        let defaults = Session { group_attribute_defaults: Some(vec!["volume".into()]), ..Session::default() };
+        assert_eq!(saved(&defaults), serde_json::json!(3), "session defaults only");
+
+        let mut following = Session::default();
+        mix_group(&mut following, &["volume"], true);
+        assert_eq!(saved(&following), serde_json::json!(3), "a following group only");
+
+        instrument.group_attribute_defaults = Some(Vec::new());
+        assert_eq!(saved(&instrument), serde_json::json!(3), "defaults and instrument route");
+
+        // Every group counts, not only the first.
+        let mut later = Session::default();
+        mix_group(&mut later, &["mute"], false);
+        mix_group(&mut later, &["volume"], true);
+        assert_eq!(saved(&later), serde_json::json!(3), "a following group after a group of its own");
+    }
+
+    /// A following group is written with the session defaults as its attributes, whatever its
+    /// own list held, so an older reader links what this one does. The session is not changed.
+    #[test]
+    fn a_following_group_is_saved_with_the_defaults_as_its_attributes() {
+        let mut s = Session { group_attribute_defaults: Some(vec!["solo".into()]), ..Session::default() };
+        let following = mix_group(&mut s, &["volume"], true);
+        let own = mix_group(&mut s, &["mute"], false);
+        let back = Session::from_json(&s.to_json().unwrap()).unwrap();
+        let attributes = |id| back.groups.iter().find(|g| g.id == id).map(|g| g.attributes.clone());
+        assert_eq!(attributes(following), Some(vec!["solo".to_string()]));
+        assert_eq!(attributes(own), Some(vec!["mute".to_string()]), "a group with its own set keeps it");
+        assert_eq!(s.groups[0].attributes, ["volume"], "saving changes no group in the session");
+
+        // A session that is already v3 when read, whose defaults then change, writes the new set.
+        let mut reread = Session::from_json(&s.to_json().unwrap()).unwrap();
+        reread.group_attribute_defaults = Some(vec!["mute".into()]);
+        let again = Session::from_json(&reread.to_json().unwrap()).unwrap();
+        assert_eq!(again.groups.iter().find(|g| g.id == following).map(|g| g.attributes.clone()), Some(vec!["mute".to_string()]));
+        // Empty defaults are written as an empty list, not left at the group's old one.
+        reread.group_attribute_defaults = Some(Vec::new());
+        let empty = Session::from_json(&reread.to_json().unwrap()).unwrap();
+        assert_eq!(empty.groups.iter().find(|g| g.id == following).map(|g| g.attributes.len()), Some(0));
+    }
+
+    /// The highest version this build reads is checked against literals, so raising the ceiling
+    /// without a feature that needs it fails here.
+    #[test]
+    fn this_build_reads_up_to_version_3_and_refuses_4() {
+        let mut v = serde_json::to_value(Session::default()).unwrap();
+        v["format_version"] = serde_json::json!(3);
+        assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(3));
+        v["format_version"] = serde_json::json!(4);
+        assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(4)));
     }
 
     #[test]
@@ -1307,7 +1460,8 @@ mod tests {
             assert_eq!(format(t), want, "{t}");
         }
         let mut v = serde_json::to_value(Session::default()).unwrap();
-        for (ver, want) in [(serde_json::json!(3), 3), (serde_json::json!(1u64 << 40), u32::MAX)] {
+        let next = Session::FORMAT_VERSION + 1;
+        for (ver, want) in [(serde_json::json!(next), next), (serde_json::json!(1u64 << 40), u32::MAX)] {
             v["format_version"] = ver;
             assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(want)));
         }
@@ -1318,7 +1472,7 @@ mod tests {
         // A newer version is refused even when the rest would not parse.
         assert_eq!(Session::from_json(r#"{"format_version":7,"tracks":5}"#), Err(SessionError::Version(7)));
         // An older or the current version loads as it did.
-        for ver in [0, 1, 2] {
+        for ver in 0..=Session::FORMAT_VERSION {
             v["format_version"] = serde_json::json!(ver);
             assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(ver));
         }
