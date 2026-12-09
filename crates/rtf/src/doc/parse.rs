@@ -73,11 +73,13 @@ fn parse_full(bytes: &[u8], marks: bool) -> Result<Parsed, String> {
                         k += 1;
                     }
                     let d0 = k;
-                    while bytes.get(k).is_some_and(u8::is_ascii_digit) && k - d0 < 10 {
+                    // The whole run of digits, however long: a digit left behind would be read
+                    // as text (`crate::lex::param_value`).
+                    while bytes.get(k).is_some_and(u8::is_ascii_digit) {
                         k += 1;
                     }
                     let param = if k > d0 {
-                        let v = std::str::from_utf8(bytes.get(d0..k).unwrap_or(b"0")).ok().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+                        let v = crate::lex::param_value(bytes.get(d0..k).unwrap_or_default());
                         let v = if neg { -v } else { v };
                         // A date (DTTM) is a 32-bit pattern some writers put unsigned.
                         let v = if matches!(word, "revdttm" | "revdttmdel" | "crdate" | "prdate")
