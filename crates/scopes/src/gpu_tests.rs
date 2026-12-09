@@ -163,6 +163,47 @@ fn live_scope_textures_match_the_cpu_traces_when_frames_and_settings_change() {
 }
 
 #[test]
+fn scope_traces_match_for_float_values_outside_the_sdr_range() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut stage = GpuScopes::new(&device).expect("compute capable adapter");
+    let mut upload = SignalTexture::default();
+    let mut output = None;
+    // Include valid extended-range levels, levels outside the plot, and invalid individual
+    // channels beside valid siblings. Leaving PQ off reaches the unclamped SDR bins.
+    let samples = [[-0.08, 0.54, 1.07], [-0.26, 0.21, 1.24], [f32::NAN, 0.53, 0.53], [f32::INFINITY, 0.28, f32::NEG_INFINITY], [0.19, 0.62, 0.83]];
+    let signal = Signal::from_fn(samples.len(), 3, |x, y| samples[(x + y) % samples.len()]);
+    let size = (signal.w as u32, signal.h as u32);
+    let view = upload.upload(&device, &queue, &signal).unwrap();
+    for (clamp, sdr_to_pq) in [(false, false), (true, false), (false, true)] {
+        let params = Params { clamp, rows: 96, vector_size: 129, parade: ParadeType::RgbWhite, ..Params::default() };
+        let waveform = ScopeSettings { gain: 0.85, sdr_to_pq, sampling: Sampling::AsIs, ..ScopeSettings::new(ScopeKind::Waveform, params) };
+        let luma = ScopeSettings { params: Params { waveform: WaveformType::Luma, ..params }, ..waveform };
+        let other = [ScopeKind::Parade, ScopeKind::Histogram, ScopeKind::VectorscopeYuv, ScopeKind::VectorscopeHls]
+            .map(|kind| ScopeSettings { kind, ..waveform });
+        for settings in [waveform, luma].into_iter().chain(other) {
+            assert!(stage.render(&device, &queue, view, size, settings, &mut output));
+            assert_matches_cpu(&pixels(&device, &queue, output.as_ref().unwrap()), &signal, settings);
+        }
+    }
+}
+
+#[test]
+fn signal_upload_rejects_dimensions_larger_than_the_device_limit() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut upload = SignalTexture::default();
+    upload.upload_rgb(&device, &queue, 1, 1, &[[0.0; 3]]).unwrap();
+    let oversized = device.limits().max_texture_dimension_2d as usize + 1;
+    let samples = vec![[0.0; 3]; oversized];
+    assert!(upload.upload_rgb(&device, &queue, oversized, 1, &samples).is_none());
+    assert!(upload.upload_rgb(&device, &queue, 1, oversized, &samples).is_none());
+    assert_eq!((upload.view().unwrap().texture().width(), upload.view().unwrap().texture().height()), (1, 1));
+}
+
+#[test]
 fn waveform_and_parade_sample_decimated_rgba8_display_textures() {
     let Some((device, queue)) = device() else {
         return;

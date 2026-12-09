@@ -1,6 +1,7 @@
 //! Trace images computed on the GPU from a texture already there (an app's presented frame) or
-//! from an uploaded [`Signal`](crate::Signal), matching the [`paint`](crate::paint) images of the
-//! same settings. The numeric API (summaries, automation) keeps using the count grids.
+//! from an uploaded [`Signal`](crate::Signal). The traces use the CPU scopes' sample, binning and
+//! intensity rules with a fixed palette. The numeric API (summaries, automation) keeps using the
+//! count grids.
 
 mod signal;
 pub use signal::SignalTexture;
@@ -11,6 +12,7 @@ pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 use crate::{BINS, MAX_H, MAX_W, ParadeType, Params, ScopeKind, VECTOR_EXTENT, WaveformType};
 
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct ScopeSettings {
     pub kind: ScopeKind,
     /// Matrix, clamping, levels and vectorscope size, and the waveform and parade traces.
@@ -23,8 +25,16 @@ pub struct ScopeSettings {
     pub sampling: Sampling,
 }
 
+impl ScopeSettings {
+    /// Settings for a display texture, at unit brightness and without SDR-to-PQ conversion.
+    pub const fn new(kind: ScopeKind, params: Params) -> Self {
+        Self { kind, params, gain: 1.0, sdr_to_pq: false, sampling: Sampling::Decimate }
+    }
+}
+
 /// How [`GpuScopes::render`] picks input texels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Sampling {
     /// Nearest-sample decimation to at most [`MAX_W`] × [`MAX_H`] samples, like
     /// [`Signal::from_rgba8`](crate::Signal::from_rgba8). For a display texture of any size.
@@ -36,6 +46,7 @@ pub enum Sampling {
 }
 
 /// Premultiplied display-encoded RGBA8. The caller can keep the UI registration while its size is unchanged.
+#[non_exhaustive]
 pub struct ScopeTexture {
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,

@@ -17,18 +17,17 @@ impl SignalTexture {
     /// Upload borrowed row-major RGB samples as `Rgba32Float`, preserving out-of-range
     /// and HDR code values. The scope shader uses `textureLoad` with an unfilterable binding.
     ///
-    /// Returns `None` for empty dimensions, dimensions that do not fit in `u32`,
-    /// or a sample count other than `w * h`. Reuse this instance with the same device
-    /// and its queue.
+    /// Returns `None` for empty dimensions, dimensions exceeding the device's 2D texture limit,
+    /// or a sample count other than `w * h`. Reuse this instance with the same device and its queue.
     ///
     /// # Panics
     ///
     /// The default native wgpu error handler panics on uncaptured validation errors,
-    /// including a texture larger than the device supports.
+    /// including when the queue or cached texture belongs to a different device.
     pub fn upload_rgb(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, w: usize, h: usize, rgb: &[[f32; 3]]) -> Option<&wgpu::TextureView> {
         let width = u32::try_from(w).ok()?;
         let height = u32::try_from(h).ok()?;
-        if width == 0 || height == 0 || w.checked_mul(h)? != rgb.len() {
+        if width == 0 || height == 0 || width.max(height) > device.limits().max_texture_dimension_2d || w.checked_mul(h)? != rgb.len() {
             return None;
         }
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };

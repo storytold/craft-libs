@@ -11,7 +11,7 @@ repository.workspace = true
 workspace = true
 
 [features]
-# Trace images computed on the GPU from a texture already there, matching `paint`.
+# Trace images computed on the GPU from a texture already there, with fixed trace colors.
 gpu = ["dep:wgpu", "dep:bytemuck"]
 
 [dependencies]

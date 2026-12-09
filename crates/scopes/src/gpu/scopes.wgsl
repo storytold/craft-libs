@@ -29,8 +29,25 @@ const HISTOGRAM = 7u;
 const VECTOR_YUV = 8u;
 const VECTOR_HLS = 9u;
 
-fn read_signal(x: u32, y: u32) -> vec3<f32> {
-    var c = textureLoad(source, vec2<i32>(vec2(x, y) * cfg.signal.zw), 0).rgb;
+struct SignalSample {
+    rgb: vec3<f32>,
+    valid: vec3<bool>,
+}
+
+fn read_signal(x: u32, y: u32) -> SignalSample {
+    let raw = textureLoad(source, vec2<i32>(vec2(x, y) * cfg.signal.zw), 0).rgb;
+    // Test the bits before clamp or arithmetic can turn a NaN into a plotted level.
+    let bits = bitcast<vec3<u32>>(raw);
+    let magnitude = bits & vec3(0x7fffffffu);
+    let infinity = vec3(0x7f800000u);
+    var valid = magnitude < infinity;
+    var c = bitcast<vec3<f32>>(select(vec3(0u), bits, valid));
+    if cfg.flags.x != 0u || cfg.flags.y != 0u {
+        // The CPU clamps infinities to the endpoints when clamping or mapping SDR to PQ.
+        let endpoint = select(vec3(0.0), vec3(1.0), bits == infinity);
+        c = select(c, endpoint, magnitude == infinity);
+        valid = magnitude <= infinity;
+    }
     if cfg.flags.y != 0u {
         // BT.1886 SDR, 100 cd/m² white, on the ST 2084 axis.
         let p = pow(pow(clamp(c, vec3(0.0), vec3(1.0)), vec3(2.4)) * 0.01, vec3(0.15930176));
@@ -39,7 +56,7 @@ fn read_signal(x: u32, y: u32) -> vec3<f32> {
     if cfg.flags.x != 0u {
         c = clamp(c, vec3(0.0), vec3(1.0));
     }
-    return c;
+    return SignalSample(c, valid);
 }
 
 fn ycbcr(c: vec3<f32>) -> vec3<f32> {
@@ -92,13 +109,14 @@ fn columns(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
     let x = group.x;
     let mode = cfg.plot.x;
     for (var y = lane; y < cfg.signal.y; y += 64u) {
-        let c = read_signal(x, y);
+        let sample = read_signal(x, y);
+        let c = sample.rgb;
         if mode == WAVE_RGB || mode == PARADE_RGB || mode == PARADE_RGB_WHITE {
-            add_level(0u, c.r);
-            add_level(1u, c.g);
-            add_level(2u, c.b);
-            if mode == PARADE_RGB_WHITE { add_level(3u, ycbcr(c).x); }
-        } else {
+            for (var ch = 0u; ch < 3u; ch++) {
+                if sample.valid[ch] { add_level(ch, c[ch]); }
+            }
+            if mode == PARADE_RGB_WHITE && all(sample.valid) { add_level(3u, ycbcr(c).x); }
+        } else if all(sample.valid) {
             let v = ycbcr(c);
             add_level(0u, v.x);
             if mode == PARADE_YUV {
@@ -154,14 +172,15 @@ fn accumulate(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
     var hits = 0u;
     let n = cfg.plot.z;
     for (var y = lane; y < cfg.signal.y; y += 64u) {
-        let c = read_signal(group.x, y);
+        let sample = read_signal(group.x, y);
+        let c = sample.rgb;
         if cfg.plot.x == HISTOGRAM {
             for (var ch = 0u; ch < 3u; ch++) {
-                if c[ch] >= 0.0 && c[ch] <= 1.0 + 1e-6 {
+                if sample.valid[ch] && c[ch] >= 0.0 && c[ch] <= 1.0 + 1e-6 {
                     atomicAdd(&bins[ch * 256u + min(255u, u32(floor(c[ch] * 255.0 + 0.5)))], 1u);
                 }
             }
-        } else {
+        } else if all(sample.valid) {
             var point = vec2(0.0);
             if cfg.plot.x == VECTOR_HLS { point = hls_point(c); } else { point = ycbcr(c).yz; }
             let limit = f32(n - 1u);
