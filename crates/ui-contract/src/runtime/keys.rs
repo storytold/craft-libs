@@ -435,10 +435,8 @@ pub(crate) struct Stage {
     hold_ends: Vec<(Key, usize)>,
     /// The paste the focused component reads through its clipboard handle.
     pasted: Option<(Id, ClipContent)>,
-    /// The paste queued alongside `queued_edits` for the next pass.
-    queued_paste: Option<ClipContent>,
-    /// Edit commands fired from the queue for the focused component.
-    queued_edits: Vec<EditCommand>,
+    /// Edit commands fired from the queue, each retaining its original destination and optional paste snapshot.
+    queued_edits: Vec<QueuedEdit>,
     /// A component read its intents in this pass, so the pass's UI is running: an edit fired from now on waits for the
     /// next pass.
     intents_read: bool,
@@ -463,6 +461,13 @@ pub(crate) struct Stage {
     fired_panes: Vec<bool>,
     /// A menu, palette or automation fire of `NavCommand::FocusMenuBar` asked for the menu bar.
     fired_menu: bool,
+}
+
+/// A queued edit command with its original destination and optional paste snapshot.
+struct QueuedEdit {
+    target: Id,
+    command: EditCommand,
+    paste: Option<ClipContent>,
 }
 
 fn with<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut Stage) -> R) -> R {

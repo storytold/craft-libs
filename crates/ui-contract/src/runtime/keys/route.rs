@@ -1,7 +1,9 @@
 //! The begin hook's routing: key presses, shortcuts and AccessKit requests to the intents of their owners.
 
 use super::input::chrome_toggle_of;
-use super::{Batch, EscapePress, Item, LeftClip, MenuKey, Node, Nudge, Press, Released, Routed, Shortcuts, Source, Taken, current, scalar, with};
+use super::{
+    Batch, EscapePress, Item, LeftClip, MenuKey, Node, Nudge, Press, QueuedEdit, Released, Routed, Shortcuts, Source, Taken, current, scalar, with,
+};
 use crate::runtime::commands::{self, ClipContent, FirePhase};
 use crate::runtime::egui::input::{Action, ActionKind, Leftover, leftover};
 use crate::runtime::focus::{self, StopRec};
@@ -182,13 +184,13 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         let source = Some(Source { place, shift: false });
         routed.entry(focused).or_default().items.push(Item { intent: Intent::Edit(command), horizontal: false, source, reported: None });
     }
-    let queued_paste = route_queued_edits(ctx, focused, batch.paste.is_some(), &mut routed);
+    let queued_paste = route_queued_edits(ctx, target.as_ref(), batch.paste.is_some(), &mut routed);
     let over: Vec<bool> = batch.presses.iter().map(held_press).collect();
     let (shortcuts, held) = owned_shortcuts(ctx, target.as_ref(), &batch, &consumed, &taken_texts, &over, &scalar_owned);
     // The app's own widget, focused or the window's canvas, reads its keys from egui.
     let host = target.as_ref().or(canvas.as_ref()).is_some_and(|rec| rec.stop.host);
     withdraw_taken(ctx, host, &batch, &held, &withdrawn_texts, &scalar_owned);
-    let pasted = batch.paste.clone().or(queued_paste).zip(focused).map(|(content, id)| (id, content));
+    let pasted = batch.paste.clone().zip(focused).map(|(content, id)| (id, content)).or(queued_paste);
     // PLAN: a repeat Tab of a held-over key is not gated; `take_nav` reads `batch.tabs` before this hook runs (owner: focus).
     // One Escape press cancels once: its repeats cancel nothing more, in the layer it closed or in what that uncovered.
     let kept: Vec<&EscapePress> = batch.escapes.iter().filter(|escape| !escape.repeat).collect();
@@ -332,25 +334,41 @@ fn page_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
         && commands::runs_now(ctx, crate::runtime::egui::pass::current_viewport(ctx), &Chord { mods: press.mods, key: press.key })
 }
 
-/// Routes queued edit commands into `routed` and returns any queued paste snapshot. When the current batch
-/// already carries a platform paste, a queued `EditCommand::Paste` and its snapshot are deferred together to the
-/// next pass so neither paste overwrites the other.
-fn route_queued_edits(ctx: &Context, focused: Option<Id>, has_batch_paste: bool, routed: &mut HashMap<Option<Id>, Routed>) -> Option<ClipContent> {
+/// Routes queued edit commands into `routed` and returns any queued paste snapshot with its destination. Each
+/// queued command keeps its original destination and is dropped if that stop is no longer the focused edit target.
+/// When a queued `EditCommand::Paste` conflicts with a platform paste (or an earlier queued paste in the same pass),
+/// it and the remaining queue suffix are deferred in order to the next pass.
+fn route_queued_edits(
+    ctx: &Context,
+    target: Option<&StopRec>,
+    has_batch_paste: bool,
+    routed: &mut HashMap<Option<Id>, Routed>,
+) -> Option<(Id, ClipContent)> {
     let queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
-    let mut deferred_paste = false;
-    for command in queued {
-        if command == EditCommand::Paste && has_batch_paste {
-            deferred_paste = true;
-        } else {
-            push(routed, focused, Intent::Edit(command), false);
+    let mut deferred = Vec::new();
+    let mut queued_paste = None;
+    let mut iter = queued.into_iter();
+    while let Some(edit) = iter.next() {
+        let valid = target.is_some_and(|rec| rec.stop.id == edit.target && !rec.stop.host && rec.stop.keys.edits.contains(edit.command));
+        if !valid {
+            continue;
+        }
+        if edit.command == EditCommand::Paste && (has_batch_paste || queued_paste.is_some()) {
+            deferred.push(edit);
+            deferred.extend(iter);
+            break;
+        }
+        push(routed, Some(edit.target), Intent::Edit(edit.command), false);
+        if let Some(content) = edit.paste {
+            queued_paste = Some((edit.target, content));
         }
     }
-    if deferred_paste {
+    if !deferred.is_empty() {
         let viewport = crate::runtime::egui::pass::current_viewport(ctx);
-        with(ctx, viewport, |stage| stage.queued_edits.push(EditCommand::Paste));
+        with(ctx, viewport, |stage| stage.queued_edits.extend(deferred));
         crate::runtime::egui::repaint::request_of(ctx, viewport);
     }
-    if has_batch_paste { None } else { current(ctx, |stage| std::mem::take(&mut stage.queued_paste)) }
+    queued_paste
 }
 
 pub(super) fn push(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, intent: Intent, horizontal: bool) {
@@ -864,18 +882,16 @@ pub(crate) fn queue_edit(ctx: &Context, command: EditCommand) -> bool {
         None
     };
     if with(ctx, viewport, |stage| {
-        if !stage.intents_read {
+        if !stage.intents_read && stage.queued_edits.is_empty() && !(command == EditCommand::Paste && stage.pasted.is_some()) {
             push(&mut stage.routed, Some(id), Intent::Edit(command), false);
             if let Some(content) = queued_paste {
                 stage.pasted = Some((id, content));
             }
+            false
         } else {
-            stage.queued_edits.push(command);
-            if let Some(content) = queued_paste {
-                stage.queued_paste = Some(content);
-            }
+            stage.queued_edits.push(QueuedEdit { target: id, command, paste: queued_paste });
+            true
         }
-        stage.intents_read
     }) {
         crate::runtime::egui::repaint::request_of(ctx, viewport);
     }

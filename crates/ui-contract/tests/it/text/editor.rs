@@ -1246,3 +1246,151 @@ fn menu_paste_and_platform_paste_preserve_both_contents() {
     rig.frame(Vec::new());
     assert_eq!(rig.doc().text.borrow().as_str(), "BA", "both platform paste B and queued menu paste A reach the editor");
 }
+
+/// When a queued `Paste` conflicts with a platform `Event::Paste`, it and any subsequent queued edits are deferred
+/// together in order rather than running later edits before the deferred `Paste`.
+#[trial]
+fn menu_paste_conflict_defers_remaining_queued_edits_in_order() {
+    use craft_platform::clipboard::{Clipboard, Flavor, MemoryClipboard};
+    use craft_ui::runtime::commands::{self, EditCommands, FireSource};
+
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    let _ = clipboard.write(&[Flavor::text("A")]).expect("the clipboard writes");
+    let frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, craft_ui::testing::install_spec().clipboard(clipboard)).expect("the runtime installs once");
+    let mut rig = Rig {
+        frames,
+        log: RefCell::new(Vec::new()),
+        id: Cell::new(Id::NULL),
+        read_only: false,
+        purpose: EditorPurpose::Text,
+        doc: Some(Doc::default()),
+        next: None,
+        canvas: true,
+    };
+    for _ in 0..3 {
+        rig.frame(Vec::new());
+    }
+    rig.focus();
+    rig.frame(Vec::new());
+    rig.take();
+
+    assert!(commands::fire(&rig.frames.ctx, EditCommands::Paste, FireSource::Menu), "the Paste command fires");
+    assert!(commands::fire(&rig.frames.ctx, EditCommands::SelectAll, FireSource::Menu), "the SelectAll command fires");
+    rig.frame(vec![Event::Paste("B".into())]);
+    let pass1 = rig.take();
+    assert!(pass1.iter().any(|input| matches!(input, EditorInput::Edit(EditCommand::Paste))), "platform paste runs in the first pass: {pass1:?}");
+    assert!(
+        !pass1.iter().any(|input| matches!(input, EditorInput::Edit(EditCommand::SelectAll))),
+        "queued SelectAll after conflicting Paste must not run before the deferred Paste: {pass1:?}"
+    );
+
+    rig.frame(Vec::new());
+    let pass2: Vec<EditCommand> = rig
+        .take()
+        .into_iter()
+        .filter_map(|input| match input {
+            EditorInput::Edit(cmd) => Some(cmd),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pass2, [EditCommand::Paste, EditCommand::SelectAll], "deferred Paste and SelectAll run in original order");
+    assert_eq!(rig.doc().text.borrow().as_str(), "BA");
+}
+
+/// A deferred `Paste` retains its original destination and is dropped rather than routed to a newly focused field if
+/// focus changes before delivery.
+#[trial]
+fn deferred_menu_paste_does_not_route_to_new_focus_when_focus_changes() {
+    use craft_platform::clipboard::{Clipboard, Flavor, MemoryClipboard};
+    use craft_ui::runtime::commands::{self, EditCommands, FireSource};
+
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    let _ = clipboard.write(&[Flavor::text("A")]).expect("the clipboard writes");
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, craft_ui::testing::install_spec().clipboard(clipboard)).expect("the runtime installs once");
+
+    let first_log = RefCell::new(Vec::new());
+    let second_log = RefCell::new(Vec::new());
+    let first_doc = Doc::default();
+    let second_doc = Doc::default();
+    let first_id = Cell::new(Id::NULL);
+    let second_id = Cell::new(Id::NULL);
+    let second_rect = Rect::from_min_size(Pos2::new(10.0, 120.0), egui::vec2(200.0, 80.0));
+
+    let mut show = |ui: &mut egui::Ui| {
+        let mut first = Probe::new(&first_log, true);
+        first.purpose = EditorPurpose::Text;
+        first.doc = Some(&first_doc);
+        first.canvas = true;
+        let first_resp = first.show_at(ui, AT);
+        first_id.set(first_resp.id);
+
+        let mut second = Probe::new(&second_log, true);
+        second.purpose = EditorPurpose::Text;
+        second.doc = Some(&second_doc);
+        let second_resp = second.show_at(ui, second_rect);
+        second_id.set(second_resp.id);
+    };
+
+    for _ in 0..3 {
+        frames.frame(Vec::new(), &mut show);
+    }
+    click(&mut frames, AT.center(), &mut show);
+    first_log.borrow_mut().clear();
+    second_log.borrow_mut().clear();
+
+    assert!(commands::fire(&frames.ctx, EditCommands::Paste, FireSource::Menu), "the Paste command fires on first field");
+    // Platform paste arrives in the same pass while a click moves focus to the second field.
+    frames.frame(vec![Event::Paste("B".into()), moved(second_rect.center()), press(second_rect.center()), release(second_rect.center())], &mut show);
+    first_log.borrow_mut().clear();
+    second_log.borrow_mut().clear();
+
+    frames.frame(Vec::new(), &mut show);
+    assert!(
+        !second_log.borrow().iter().any(|input| matches!(input, EditorInput::Edit(EditCommand::Paste))),
+        "newly focused second field must not receive the first field's deferred paste"
+    );
+    assert_eq!(first_doc.text.borrow().as_str(), "B");
+    assert_eq!(second_doc.text.borrow().as_str(), "");
+}
+
+/// When `stage.pasted` is already occupied in a pass before `intents_read`, a queued `Paste` defers itself and its
+/// snapshot to the next pass instead of overwriting `stage.pasted`.
+#[trial]
+fn immediate_menu_paste_defers_when_pasted_slot_is_occupied() {
+    use craft_platform::clipboard::{Clipboard, Flavor, MemoryClipboard};
+    use craft_ui::runtime::commands::{self, EditCommands, FireSource};
+
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    let _ = clipboard.write(&[Flavor::text("A")]).expect("the clipboard writes");
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, craft_ui::testing::install_spec().clipboard(clipboard)).expect("the runtime installs once");
+
+    let log = RefCell::new(Vec::new());
+    let doc = Doc::default();
+    let fire_before_ui = Cell::new(false);
+    let mut show = |ui: &mut egui::Ui| {
+        if fire_before_ui.take() {
+            assert!(commands::fire(ui.ctx(), EditCommands::Paste, FireSource::Menu), "the Paste command fires before intents_read");
+        }
+        let mut probe = Probe::new(&log, true);
+        probe.purpose = EditorPurpose::Text;
+        probe.doc = Some(&doc);
+        probe.canvas = true;
+        probe.show_at(ui, AT);
+    };
+
+    for _ in 0..3 {
+        frames.frame(Vec::new(), &mut show);
+    }
+    click(&mut frames, AT.center(), &mut show);
+    log.borrow_mut().clear();
+
+    fire_before_ui.set(true);
+    frames.frame(vec![Event::Paste("B".into())], &mut show);
+    assert_eq!(doc.text.borrow().as_str(), "B", "platform paste B is not overwritten by immediate menu paste");
+
+    frames.frame(Vec::new(), &mut show);
+    assert_eq!(doc.text.borrow().as_str(), "BA", "deferred menu paste A delivers on the following pass");
+}
