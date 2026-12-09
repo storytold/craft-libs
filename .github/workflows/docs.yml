@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   docs:
-    timeout-minutes: 30
+    timeout-minutes: 45
     name: Workspace docs
     runs-on: ubuntu-latest
     # craft-proof's build embeds the Language data from craft-i18n, at the commit in craft-i18n.rev.

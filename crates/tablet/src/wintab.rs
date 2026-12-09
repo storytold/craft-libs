@@ -55,13 +55,36 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
-/// Opens a WinTab system context named `context_name` (the driver shows it, e.g. "MyApp WinTab") on `hwnd`.
+/// What [`install`] needs besides the window: the context's name and the wake-up callback. Built with [`Options::new`];
+/// it can grow (more WinTab options) without breaking callers.
+#[non_exhaustive]
+pub struct Options {
+    /// The WinTab context's name, which the driver shows (e.g. "MyApp WinTab").
+    pub context_name: String,
+    /// Called from the thread's message hook for every WinTab message; see [`install`].
+    pub wake: Box<dyn Fn()>,
+}
+
+impl Options {
+    /// Options for a context named `context_name`, with `wake` called as [`install`] describes.
+    pub fn new(context_name: impl Into<String>, wake: Box<dyn Fn()>) -> Self {
+        Self { context_name: context_name.into(), wake }
+    }
+}
+
+/// Opens a WinTab system context named `options.context_name` (the driver shows it, e.g. "MyApp WinTab") on `hwnd`.
 ///
 /// Call on the UI thread. A previous context on this thread is replaced, so the caller keeps the
-/// app's normal single-window lifetime. The context is polled with [`poll`]. `wake` is called from
-/// the thread's message hook for every WinTab message: a frame is then requested even when the
-/// pen only changes pressure (no cursor movement, no other input event).
-pub fn install(hwnd: isize, context_name: &str, wake: Box<dyn Fn()>) -> Result<(), Error> {
+/// app's normal single-window lifetime. The context is polled with [`poll`]. `options.wake` is called from
+/// the thread's message hook (`crate::windows_ink::Monitor`) for every WinTab message: a frame is
+/// then requested even when the pen only changes pressure (no cursor movement, no other input
+/// event). A message that arrives while [`poll`] runs is skipped and does not call `wake`.
+///
+/// `options.wake` runs inside the Win32 hook with this thread's WinTab state borrowed, and nothing catches
+/// a panic there: it must not panic (an unwind out of the hook aborts the process) and must not
+/// call [`install`], [`poll`] or [`uninstall`] (each of them would panic on the borrow).
+pub fn install(hwnd: isize, options: Options) -> Result<(), Error> {
+    let Options { context_name, wake } = options;
     if hwnd == 0 {
         return Err(Error::Unavailable("no window handle".into()));
     }
@@ -69,19 +92,19 @@ pub fn install(hwnd: isize, context_name: &str, wake: Box<dyn Fn()>) -> Result<(
     let device = wintab.device(0).ok_or_else(|| Error::Unavailable("no Wintab digitizer".into()))?;
     let pressure_axis = device.pressure.ok_or_else(|| Error::Unavailable("Wintab device has no pressure axis".into()))?;
     let hwnd = HWND(hwnd as *mut c_void);
-    let options = wintab::ContextOptions::new().system(true).name(context_name);
+    let context_options = wintab::ContextOptions::new().system(true).name(context_name);
     // Ask only for the fields the device reports: a pressure-only tablet never fills
     // orientation, and reading a zeroed orientation would invent a maximum tilt.
     let backend = match device.orientation {
         Some(axes) => {
-            let context = wintab.open::<PenPacket>(hwnd, &options).map_err(|e| Error::Unavailable(e.to_string()))?;
+            let context = wintab.open::<PenPacket>(hwnd, &context_options).map_err(|e| Error::Unavailable(e.to_string()))?;
             if let Err(error) = context.overlap(true) {
                 log::warn!("WinTab: could not take overlap priority: {error}");
             }
             Backend::Oriented { context, axes }
         }
         None => {
-            let context = wintab.open::<PressurePacket>(hwnd, &options).map_err(|e| Error::Unavailable(e.to_string()))?;
+            let context = wintab.open::<PressurePacket>(hwnd, &context_options).map_err(|e| Error::Unavailable(e.to_string()))?;
             if let Err(error) = context.overlap(true) {
                 log::warn!("WinTab: could not take overlap priority: {error}");
             }
@@ -94,9 +117,10 @@ pub fn install(hwnd: isize, context_name: &str, wake: Box<dyn Fn()>) -> Result<(
     Ok(())
 }
 
-/// Drains queued packets and reports the newest sample.
+/// Drains the queued packets and reports each of them, oldest first, to `callback`.
 ///
-/// Reports `Some` while a pen is in use, `None` once the pen has left the tablet. Leaving is the
+/// `callback` gets `Some(sample)` for every packet while a pen is in use, so one poll can call it
+/// many times or not at all, and `None` once the pen has left the tablet. Leaving is the
 /// packet's proximity status, not a quiet period: a pen held still may send no packets for a
 /// while, and treating that as left painted a held airbrush build-up at mouse pressure. A long
 /// timeout remains only as a fallback for drivers that never report the leave.
@@ -107,6 +131,12 @@ pub fn install(hwnd: isize, context_name: &str, wake: Box<dyn Fn()>) -> Result<(
 /// `focused` is whether the app's window has focus. Another tablet application can take the top
 /// WinTab overlap priority; when the app is activated again it has to ask for it back. The
 /// window procedure belongs to winit, so focus from the app's input is the activation signal.
+/// Priority is asked for once when `focused` turns true; a refused request is logged and asked
+/// again only after `focused` has been false.
+///
+/// Call on the thread that called [`install`]; without a context there this does nothing.
+/// `callback` runs with this thread's WinTab state borrowed: it must not call [`install`],
+/// [`poll`] or [`uninstall`], each of which would panic on the borrow.
 pub fn poll(focused: bool, callback: &dyn Fn(Option<Sample>)) {
     STATE.with_borrow_mut(|slot| {
         let Some(state) = slot.as_mut() else { return };

@@ -1,6 +1,6 @@
 use crate::font::blob::{CffFontBlob, OpenTypeFontBlob, Type1FontBlob};
 use crate::font::generated::glyph_names;
-use crate::font::standard_font::select_standard_font;
+use crate::font::standard_font::{COMPOSITE_GLYPH_BASE, composed_outline, composite_id, select_standard_font};
 use crate::font::{
     FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_glyph, strip_subset_prefix,
 };
@@ -358,6 +358,14 @@ impl Type0Font {
                 // U+00AD, which ISO 32000-2 Annex D.2 calls typographically the same as the
                 // hyphen; without this the CID, taken as a glyph index, drew an unrelated glyph.
                 by_name(character).or_else(|| (character == '\u{00ad}').then(|| by_name('-')).flatten())
+                    .or_else(|| {
+                        // An explicit Latin scalar in an unembedded Arial/Times CID font can
+                        // name a letter missing from the substitute (PdfCraft #8924).
+                        if !self.mac_glyph_order || c.is_cid() || selector.is_some() {
+                            return None;
+                        }
+                        composite_id(u32::from(character), glyph_names::get_reverse(character)?, |name| c.glyph_index_by_name(name))
+                    })
             }
             FontType::Type1(_) => {
                 // We could in theory map to a glyph via AFL and then look up
@@ -404,7 +412,17 @@ impl Type0Font {
     pub(crate) fn outline_glyph(&self, glyph: GlyphId, code: u32) -> BezPath {
         let path = match &self.font_type {
             FontType::OpenType(t) => t.outline_glyph(glyph),
-            FontType::Cff(c) => c.outline_glyph(glyph),
+            FontType::Cff(c) => {
+                if let Some(character) = glyph.to_u32().checked_sub(COMPOSITE_GLYPH_BASE).and_then(char::from_u32)
+                    && let Some(name) = glyph_names::get_reverse(character)
+                    && let Some(path) = composed_outline(name, self.is_italic(), |part| {
+                        c.glyph_index_by_name(part).map(|g| c.outline_glyph(g))
+                    })
+                {
+                    return path;
+                }
+                c.outline_glyph(glyph)
+            }
             FontType::Type1(t) => t.outline_glyph(glyph),
         };
 

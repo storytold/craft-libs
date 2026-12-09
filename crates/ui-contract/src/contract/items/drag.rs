@@ -278,6 +278,9 @@ impl SweepApply {
 pub(super) struct Drags<K> {
     /// The row a row drag started on: it stays built while scrolled out of view.
     pub(super) grabbed: Option<K>,
+    /// Where the last pass painted each row's name, in the rows' layer space, with the layer's mapping to the screen at
+    /// that paint, for a `rename_on_name_only` collection: a double click renames a row only on its name.
+    pub(super) names: Vec<(K, Rect, Option<crate::runtime::egui::areas::LayerMap>)>,
     sweep: Option<Sweep<K>>,
     moving: Option<GestureId>,
     /// The drop a release would make this pass.
@@ -340,6 +343,7 @@ impl<K> Default for Drags<K> {
     fn default() -> Self {
         Drags {
             grabbed: None,
+            names: Vec::new(),
             sweep: None,
             moving: None,
             pending: None,

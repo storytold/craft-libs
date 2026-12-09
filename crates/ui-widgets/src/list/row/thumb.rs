@@ -37,6 +37,13 @@ impl ThumbAspect {
     pub(crate) fn of(self, height: f32) -> f32 {
         self.0 * height
     }
+
+    /// The shape of a picture `width` by `height`; a square for a size that is not positive and finite.
+    pub fn of_size(width: f32, height: f32) -> Self {
+        // Both sides are checked: two negative sides would make a positive ratio.
+        let side = |length: f32| length.is_finite() && length > 0.0;
+        if side(width) && side(height) { Self::from_ratio(width / height) } else { Self::SQUARE }
+    }
 }
 
 /// The thumbnail setting of a list, which the host stores.
@@ -187,6 +194,17 @@ impl<const N: usize> From<[ThumbTarget; N]> for ThumbTargets {
     }
 }
 
+/// How a row frames the thumbnails its editing is aimed at ([`ListRow::thumb_target`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ThumbTargetLook {
+    /// Four corner brackets just outside the thumbnails.
+    #[default]
+    Brackets,
+    /// A thin continuous line all round, a small gap outside the thumbnails' frame (a Layers panel's targeted layer).
+    Ring,
+}
+
 /// Paints into a thumbnail's rect through the content painter, which is clipped to it.
 pub type ThumbPaint<'a> = Box<dyn FnOnce(&ContentPainterCx, Rect) + 'a>;
 
@@ -195,6 +213,8 @@ pub(in crate::list) struct Thumb<'a> {
     pub paint: Option<ThumbPaint<'a>>,
     /// The state of the link glyph before an extra thumbnail and its name, a whole pattern with `{row}`.
     pub link: Option<(bool, Label)>,
+    /// The picture's own shape in a row of fitted thumbnails; `None` keeps the first thumbnail's.
+    pub aspect: Option<ThumbAspect>,
 }
 
 /// The payload a thumbnail's drag session carries.

@@ -1,13 +1,15 @@
 craft-tablet
 ============
 
-Pen input from a drawing tablet on X11 and Xwayland, where winit reports the pen as a plain mouse.
-`spawn_pen` reads XInput2 raw events on a second, pure-Rust X connection (no libxcb) in a thread of
-its own and reports each pen event as a `Sample` (pressure 0..=1, tilt and barrel rotation in
-radians, an airbrush's finger wheel, and whether the eraser end is in use), or `None` when another
-pointer moves. `spawn` reports the pressure alone. `pen` is the pure mapping from XInput2
-valuators to samples, and `xi` the one to pressure alone. Under Xwayland a pen reads no rotation
-and no wheel, since Xwayland sends both summed on one valuator.
+Pen input from a drawing tablet that the windowing library drops, on Linux (X11, Xwayland and native Wayland), macOS
+and Windows (Windows Ink and WinTab).
+
+On X11 and Xwayland, winit reports the pen as a plain mouse. `spawn_pen` reads XInput2 raw events on a second, pure-Rust
+X connection (no libxcb) in a thread of its own and reports each pen event as a `Sample` (pressure 0..=1, tilt and
+barrel rotation in radians, an airbrush's finger wheel, and whether the eraser end is in use), or `None` when another
+pointer moves. `spawn` reports the pressure alone. `pen` is the pure mapping from XInput2 valuators to samples, and `xi`
+the one to pressure alone. Under Xwayland a pen reads no rotation and no wheel, since Xwayland sends both summed on one
+valuator.
 
 A native Wayland window gets no tablet input through X, so an app starts the X reader only for an X11 or Xwayland
 window. For a native Wayland window, `spawn_wayland_pen` binds the tablet v2 protocol on the window's own connection
@@ -20,7 +22,32 @@ returned `WaylandPen` stops the reader. Each update carries the tool's protocol 
 once. The Wayland reader is behind the `wayland` feature, which links libwayland-client; without it
 `spawn_wayland_pen` returns `Error::Unavailable` and the X reader builds without Wayland development files.
 
-Linux only: elsewhere `spawn`, `spawn_pen` and `spawn_wayland_pen` return `Error::Unsupported`.
+`spawn_wayland_pointer` reads the same events as ordered pointer actions instead of per-frame state: moves with their
+`Sample`, presses, releases and leaves, so a tap within one frame still arrives as a press and a release. The app takes
+them with `WaylandPointer::drain` after `wake` runs, and chooses the pen's cursor with `WaylandPointer::set_cursor`.
+
+`spawn`, `spawn_pen`, `spawn_wayland_pen` and `spawn_wayland_pointer` are Linux only: elsewhere they return
+`Error::Unsupported`.
+
+On macOS and Windows the windowing library drops some of the pen's fields, and the crate has readers of its own:
+
+- macOS: `macos::Monitor` installs an AppKit local event monitor, on the main thread, that reads the tablet fields of
+  each `NSEvent` before the windowing library handles it, and reports a `Sample` for pen events and `None` when a
+  mouse moves. A panic in the callback is caught.
+- Windows Ink: `windows_ink::Monitor` installs message hooks on the UI thread that read `GetPointerPenInfo`'s pen
+  flags. `windows_ink::is_barrel_button_down`, `pen_end` and `take_pen_end` then report the barrel button and whether
+  the tip or the eraser end is in use (`PEN_FLAG_INVERTED`; `PEN_FLAG_ERASER` alone is an eraser button). This reader
+  reports no pressure or angles. A thread has one live monitor: a second `install` there returns an error and leaves
+  the first one working.
+- WinTab, behind the `wintab` feature (`craft/tablet-wintab` in the facade): for tablets whose driver has Windows Ink
+  turned off, `wintab::install` opens a WinTab context on the app's window and `wintab::poll`, called once per frame on
+  the same thread, reports a `Sample` for each queued packet and `None` once the pen leaves. The WinTab proximity
+  messages reach it through the Windows Ink hooks, so the UI thread runs `windows_ink::Monitor` as well.
+
+The macOS and WinTab readers report the same `Sample` type as the X11 reader, with tilt and rotation in radians
+(rotation −π..=π) and `wheel: None`.
+The `unsafe` platform calls they need are in `craft-appkit`, `craft-win32` and, for WinTab, the `wintab` crate; `appkit`
+and `windows_ink` are pure mappings that build and are tested on every platform.
 
 ```no_run
 craft_tablet::spawn("my-app-tablet", |pressure| println!("pen: {pressure:?}"), || println!("X closed"))

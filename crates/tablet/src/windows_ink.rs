@@ -1,8 +1,8 @@
 //! Windows Ink: the pen barrel button and which end of the pen is in use, which windowing libraries drop.
 //!
 //! winit 0.30 drops `POINTER_PEN_INFO::penFlags` (`PEN_FLAG_BARREL`, `PEN_FLAG_INVERTED`,
-//! `PEN_FLAG_ERASER`) on Windows and turns pen inputs into `WindowEvent::Touch`, mapping them to
-//! `PointerButton::Primary`. Windows Ink also does not update `GetAsyncKeyState(VK_RBUTTON)` for
+//! `PEN_FLAG_ERASER`) on Windows and turns pen inputs into `WindowEvent::Touch`, which carries the
+//! pen's pressure as its force and nothing else of the pen. Windows Ink also does not update `GetAsyncKeyState(VK_RBUTTON)` for
 //! stylus barrel buttons. Thread-local hooks (`craft-win32`'s `pointer_hooks`) inspect `WM_POINTER*`
 //! messages on the UI thread to track the physical barrel button state and which end of the pen is
 //! in use: `WH_GETMESSAGE` for the posted ones (`WM_POINTERDOWN`, `WM_POINTERUPDATE`, `WM_POINTERUP`)
@@ -62,7 +62,8 @@ pub const PEN_FLAG_INVERTED: u32 = 0x00000002;
 /// `PEN_FLAG_ERASER` (winuser.h): the eraser button of the pen is pressed.
 pub const PEN_FLAG_ERASER: u32 = 0x00000004;
 
-/// `POINTER_MESSAGE_FLAG_SECONDBUTTON` (winuser.h): the secondary action button is pressed.
+/// `POINTER_MESSAGE_FLAG_SECONDBUTTON` (winuser.h, the same value as `POINTER_FLAG_SECONDBUTTON`): the secondary
+/// action button is pressed. A pointer message carries it in the high word of its `wParam`.
 pub const POINTER_FLAG_SECONDBUTTON: u32 = 0x00000020;
 
 /// Pure decode of which end of the pen is in use: `Some(true)` for the eraser end, `Some(false)`
@@ -77,8 +78,10 @@ pub fn is_eraser_end(pen_flags: Option<u32>) -> Option<bool> {
 
 /// Pure decode of whether the stylus barrel button is pressed.
 ///
-/// Plain tip contact sets `POINTER_FLAG_INCONTACT` (`0x0004`) and optionally `POINTER_FLAG_FIRSTBUTTON`
-/// (`0x0010`), which must never be confused with the barrel button (`POINTER_FLAG_SECONDBUTTON`, `0x0020`).
+/// `pen_flags` is `GetPointerPenInfo`'s `penFlags` (`None`: not a pen) and `pointer_message_flags` the message's
+/// `POINTER_MESSAGE_FLAG_*` bits. Plain tip contact sets `POINTER_MESSAGE_FLAG_INCONTACT` (`0x0004`) and optionally
+/// `POINTER_MESSAGE_FLAG_FIRSTBUTTON` (`0x0010`), which must never be confused with the barrel button
+/// (`POINTER_MESSAGE_FLAG_SECONDBUTTON`, `0x0020`).
 pub fn is_barrel_pressed(pen_flags: Option<u32>, pointer_message_flags: u32) -> bool {
     let second_button = (pointer_message_flags & POINTER_FLAG_SECONDBUTTON) != 0;
     match pen_flags {
@@ -89,6 +92,7 @@ pub fn is_barrel_pressed(pen_flags: Option<u32>, pointer_message_flags: u32) -> 
 
 /// What the hooks track between pointer messages.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PenState {
     /// The barrel button is pressed.
     pub barrel: bool,
@@ -103,7 +107,7 @@ pub struct PenState {
 
 /// Pure transition of [`PenState`] for one pointer message. `w_param` is the message's (pointer
 /// id in the low word, pointer flags in the high word); `pen_flags` reads `GetPointerPenInfo`'s
-/// `penFlags` for a pointer id (`None`: not a pen), and only down and update read it.
+/// `penFlags` for a pointer id (`None`: not a pen), and only down, update and enter read it.
 pub fn next_state(prev: PenState, message: u32, w_param: usize, pen_flags: impl FnOnce(u32) -> Option<u32>) -> PenState {
     let pointer_id = (w_param & 0xFFFF) as u32;
     match message {
@@ -145,7 +149,9 @@ pub fn handle_pointer_message(message: u32, w_param: usize, pen_flags: impl FnOn
 }
 
 /// Keeps the thread-local pointer message hooks installed; dropping it removes them and forgets the pen.
-/// Main-thread only (not `Send`).
+/// The hooks see only the thread that installed them, so the monitor stays on that thread (not `Send`).
+/// Keep the one monitor for as long as the window takes pen input: [`Monitor::install`] declines a
+/// second one on the same thread.
 #[cfg(windows)]
 #[derive(Debug)]
 pub struct Monitor {
@@ -154,9 +160,13 @@ pub struct Monitor {
 
 #[cfg(windows)]
 impl Monitor {
-    /// Installs the thread-local pointer message hooks on the UI thread. Only a failed
-    /// `WH_GETMESSAGE` hook is an error: it carries the barrel button and the pen end. Without
+    /// Installs the thread-local pointer message hooks on the UI thread. Without
     /// `WH_CALLWNDPROC` the pen may not be seen leaving (see [`Monitor::tracks_leave`]).
+    ///
+    /// A thread has one live monitor at a time. [`crate::Error::Unavailable`] when the thread
+    /// already has one, which is left as it is and keeps reporting, or when the `WH_GETMESSAGE`
+    /// hook, which carries the barrel button and the pen end, did not install. Once the monitor is
+    /// dropped the thread can install another.
     pub fn install() -> Result<Self, crate::Error> {
         craft_win32::pointer_hooks::PointerHooks::install(posted, sent)
             .map(|hooks| Self { hooks })
