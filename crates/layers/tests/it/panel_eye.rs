@@ -1,24 +1,12 @@
-<<<<<<< HEAD
-//! `LayersPanel` eye boxes: a hidden layer's box stays empty, also under the pointer (photocraft#16321), and the
-//! eye's Alt rule (`EyeAlt`).
+//! `LayersPanel` eye boxes: a hidden layer's box shows an empty square and no icon, also under the pointer
+//! (photocraft#16321, #20350); an effect row's off box stays empty; and the eye's Alt rule (`EyeAlt`).
 
-use craft_layers::ui::mock::FakeLayers;
+use craft_layers::ui::mock::{FakeLayers, effects};
 use craft_layers::ui::panel::{EyeAlt, LayerColumn, LayersEvent, LayersPanel};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerRowKey};
 use craft_ui::contract::Tracked;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Modifiers, Rect, Vec2};
-=======
-//! `LayersPanel` eye boxes: a hidden layer's box shows an empty square and no icon, also under the pointer
-//! (photocraft#16321, #20350); an effect row's off box stays empty.
-
-use craft_layers::ui::mock::{FakeLayers, effects};
-use craft_layers::ui::panel::LayersPanel;
-use craft_layers::ui::tree::{LayerInfo, LayerKind};
-use craft_ui::contract::Tracked;
-use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Rect, Shape, Vec2};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use egui::{Modifiers, Rect, Shape, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 

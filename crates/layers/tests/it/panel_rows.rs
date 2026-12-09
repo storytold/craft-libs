@@ -66,7 +66,11 @@ fn apply(tree: &mut FakeLayers, event: &LayersEvent<u32>) {
 }
 
 fn rig(tree: FakeLayers) -> (Fixture, Shared) {
-<<<<<<< HEAD
+    rig_with(tree, None)
+}
+
+/// [`rig`] with the panel's saved `settings`, when given.
+fn rig_with(tree: FakeLayers, settings: Option<LayersSettings>) -> (Fixture, Shared) {
     let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new(), hovered: None, rename: None }));
     let shared = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
@@ -76,27 +80,13 @@ fn rig(tree: FakeLayers) -> (Fixture, Shared) {
         if let Some(row) = rename.clone() {
             panel = panel.start_rename(row);
         }
+        if let Some(settings) = &settings {
+            panel = panel.settings(settings);
+        }
         let out = panel.show(ui);
         if out.requests_taken {
             *rename = None;
         }
-=======
-    rig_with(tree, None)
-}
-
-/// [`rig`] with the panel's saved `settings`, when given.
-fn rig_with(tree: FakeLayers, settings: Option<LayersSettings>) -> (Fixture, Shared) {
-    let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new(), hovered: None }));
-    let shared = Rc::clone(&app);
-    let mut fixture = Fixture::new(move |ui| {
-        let mut app = shared.borrow_mut();
-        let App { tree, events, hovered } = &mut *app;
-        let panel = LayersPanel::new(tree);
-        let out = match &settings {
-            Some(settings) => panel.settings(settings).show(ui),
-            None => panel.show(ui),
-        };
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         for event in &out.events {
             apply(tree, event);
         }
