@@ -269,6 +269,10 @@ pub use craft_metafile as metafile;
 pub use craft_midi as midi;
 #[cfg(feature = "mime")]
 pub use craft_mime as mime;
+#[cfg(feature = "naming")]
+pub use craft_naming as naming;
+#[cfg(feature = "nest")]
+pub use craft_nest as nest;
 #[cfg(feature = "nightly")]
 pub use craft_nightly as nightly;
 #[cfg(feature = "odf")]

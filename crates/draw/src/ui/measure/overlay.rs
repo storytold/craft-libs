@@ -207,7 +207,8 @@ impl Component for RulerOverlay<'_> {
             cx.part(POINT.at(part.key()), HitShape::Rect(square))
                 .sense(Sense::DRAG | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Handle, sub))
-                .focusable();
+                .focusable()
+                .deletes();
             any = true;
         }
         if any {

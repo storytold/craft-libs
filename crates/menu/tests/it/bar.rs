@@ -89,3 +89,55 @@ fn a_disabled_submenu_is_greyed_and_does_not_open() {
     fixture.click(&export).settle();
     assert!(fixture.by_label("PDF").is_some(), "the enabled one opens");
 }
+
+/// A model item marked `mixed` reaches the row as the mixed toggle state: the bar's row builder maps
+/// `ItemKind::Mixed` to a checked row showing the mixed dash, so a screen reader hears "mixed" where a
+/// plain checked item is heard as "checked".
+#[trial]
+fn a_mixed_item_in_the_bar_reports_the_mixed_state() {
+    use craft_behavior::Mixed;
+    let bar = Tracked::new(MenuBar::new(vec![Menu::new(
+        "Edit",
+        vec![
+            Item::new("edit.snap", "Snap").mixed().into(),
+            Item::new("edit.rulers", "Rulers").check(true).into(),
+            Item::new("edit.grid", "Show Grid").into(),
+        ],
+    )]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).show(ui);
+    });
+    // The in-window bar's rows; the same row builder runs for a context menu.
+    fixture.os(Os::Linux);
+    fixture.settle();
+    let Some(edit) = fixture.by_label("Edit") else { panic!("the bar shows Edit") };
+    fixture.click(&edit).settle();
+    let tree = fixture.tree();
+    let mixed = fixture.by_label("Snap").expect("Edit shows the mixed item").node;
+    let checked = fixture.by_label("Rulers").expect("Edit shows the checked item").node;
+    let plain = fixture.by_label("Show Grid").expect("Edit shows the plain item").node;
+    assert_eq!(tree.toggled_of(mixed), Some(Mixed::Mixed), "the mixed item reports the mixed state");
+    assert_eq!(tree.toggled_of(checked), Some(Mixed::Same(true)), "a checked item reports checked");
+    assert_eq!(tree.toggled_of(plain), None, "a plain item reports no toggle state");
+}
+
+#[trial]
+fn hovering_another_title_switches_the_open_menu() {
+    let bar = Tracked::new(MenuBar::new(vec![
+        Menu::new("File", vec![Item::new("file.open", "Open file").into()]),
+        Menu::new("Edit", vec![Item::new("edit.copy", "Copy item").into()]),
+    ]));
+    let mut fixture = Fixture::new(move |ui| {
+        MenuBarUi::new(&bar).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let edit = fixture.by_label("Edit").expect("Edit title");
+    fixture.frame(vec![egui::Event::PointerMoved(edit.center())]).settle();
+    assert!(fixture.by_label("Copy item").is_none());
+    let file = fixture.by_label("File").expect("File title");
+    fixture.click(&file).settle();
+    assert!(fixture.by_label("Open file").is_some());
+    fixture.frame(vec![egui::Event::PointerMoved(edit.center())]).settle();
+    assert!(fixture.by_label("Open file").is_none());
+    assert!(fixture.by_label("Copy item").is_some());
+}
