@@ -23,6 +23,7 @@ pub use footer::{LayersFooterAction, LayersFooterButton};
 pub use menu::{LayersMenuAction, LayersPanelCommands, LayersPanelKeys, panel_rows};
 #[cfg(feature = "screen-testing")]
 pub(crate) use row::FX_BADGE;
+pub use row::LAYER_THUMB_CHECKER;
 
 use std::cell::{Cell, RefCell};
 
@@ -81,8 +82,11 @@ craft_ui::words! {
         kind_layer: "layersPanel.kindLayer" = "layer";
         kind_guide: "layersPanel.kindGuide" = "guide";
         kind_spine: "layersPanel.kindSpine" = "spine";
+        kind_video: "layersPanel.kindVideo" = "video layer";
         clipped: "layersPanel.clipped" = "clipped";
         locked: "layersPanel.locked" = "locked";
+        fully_locked: "layersPanel.fullyLocked" = "fully locked";
+        partly_locked: "layersPanel.partlyLocked" = "partly locked";
         linked: "layersPanel.linked" = "linked";
         layer_mask: "layersPanel.layerMask" = "layer mask";
         vector_mask: "layersPanel.vectorMask" = "vector mask";
@@ -105,6 +109,10 @@ craft_ui::words! {
         filter_options: "layersPanel.filterOptions" = "Filter Options";
         row_menu: "layersPanel.rowMenu" = "Layer";
         label_color_menu: "layersPanel.labelColorMenu" = "Label Color";
+        hide_this_layer: "layersPanel.hideThisLayer" = "Hide this layer";
+        show_this_layer: "layersPanel.showThisLayer" = "Show this layer";
+        show_hide_others: "layersPanel.showHideOthers" = "Show/Hide all other layers";
+        no_color: "layersPanel.noColor" = "No Color";
     }
 }
 
@@ -171,7 +179,7 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 ///   commands ([`LayersPanelCommands`]).
 /// - **Pointer**: clicks select (Cmd/Ctrl toggles, Shift extends, the empty space clears), the eye
 ///   and lock columns sweep, Alt-click on an eye shows only that layer, the eye's right-click opens
-///   its colour menu, a modified thumbnail click is a [`LayersEvent::ThumbClick`], double clicks
+///   its menu (show or hide the row, show or hide the others, the label colours), a modified thumbnail click is a [`LayersEvent::ThumbClick`], double clicks
 ///   rename or activate, rows drag to reorder (Alt copies) and onto the footer, a mask thumbnail drags onto
 ///   another layer's row to move the mask there and the `fx` badge to move every effect (Alt copies). The empty space's
 ///   right-click opens the host's menu for no row ([`MenuTarget::row`] `None`). With Cmd/Ctrl held over a thumbnail

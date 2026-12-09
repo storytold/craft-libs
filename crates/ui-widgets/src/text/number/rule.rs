@@ -149,6 +149,7 @@ pub(super) struct Ruled<V> {
     pub(super) inner: NumberCodec,
     pub(super) rule: Rule,
     pub(super) snap: bool,
+    pub(super) commit_typed: bool,
     pub(super) defer_plain: bool,
     pub(super) round_trip_f32: bool,
     /// The original stored-unit range, before the display rule limits its samples to finite f32.
@@ -177,6 +178,7 @@ impl<V> Clone for Ruled<V> {
             inner: self.inner.clone(),
             rule: self.rule.clone(),
             snap: self.snap,
+            commit_typed: self.commit_typed,
             defer_plain: self.defer_plain,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.stored_range.clone(),
@@ -320,7 +322,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     fn applies_as_typed(&self, text: &str) -> bool {
-        if self.waits(text) {
+        if self.commit_typed || self.waits(text) {
             return false;
         }
         let text = self.unwritten(text);
