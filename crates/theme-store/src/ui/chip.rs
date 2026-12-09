@@ -1,7 +1,7 @@
 //! `ThemeChip`: a miniature of a theme, a member of a row's radio group.
 
 use super::page::AppearanceWords;
-use craft_behavior::{Flow, IconId, Insets, Metrics, PartKey, Sense};
+use craft_behavior::{Flow, IconId, Insets, Metrics, PartKey, Sense, Value};
 use craft_theme::{Appearance, Contrast, Mode, Size, Stateful, States, TextSize, ThemeDef, ThemeId};
 use craft_ui::choice::RadioKind;
 use craft_ui::contract::{
@@ -107,11 +107,18 @@ impl Sampled {
 /// chips with the arrow keys and takes Tab to the chosen one.
 #[must_use = "show the chip with `show`"]
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
-pub struct ThemeChip<'a> {
+#[component(probe(ThemeChip<'static>))]
+pub struct ThemeChip<'a, V: Value + 'static = Option<ThemeId>> {
     #[common]
     common: Common,
     theme: &'a ThemeDef,
     dark: bool,
+    /// The value the chip stands for in the enclosing radio group.
+    value: V,
+    /// How the chip is drawn.
+    #[prop]
+    #[allow(dead_code)] // P3(settings-performance-w3): sp.S10
+    look: ThemeChipLook,
     /// Whether the chip shows the favourite star.
     #[prop]
     favorite: bool,
@@ -125,6 +132,26 @@ pub struct ThemeChip<'a> {
     toggled: bool,
 }
 
+/// The look of a theme chip.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ThemeChipLook {
+    /// The miniature of the Appearance page: a panel fill with a chrome strip and an accent dot.
+    #[default]
+    Swatch,
+    /// A raised miniature of the theme and mode: a chrome strip, a well with four steps alternating accent and chrome,
+    /// a dot in the theme's good colour at the top end, and the name centred at the bottom; taller than `Swatch`.
+    Sequencer,
+}
+
+impl<'a, V: Value + 'static> ThemeChip<'a, V> {
+    /// The chip standing for `value` in the enclosing `RadioGroup<W>`, in place of the theme's id.
+    pub fn member<W: Value + 'static>(self, value: W) -> ThemeChip<'a, W> {
+        let _ = (self, value);
+        todo!("sp.S9")
+    }
+}
+
 impl<'a> ThemeChip<'a> {
     /// The chip of `theme` in its dark variant when `dark`, else its light one.
     pub fn new(theme: &'a ThemeDef, dark: bool) -> Self {
@@ -132,6 +159,8 @@ impl<'a> ThemeChip<'a> {
             common: Common::new(),
             theme,
             dark,
+            value: Some(theme.id.clone()),
+            look: ThemeChipLook::default(),
             favorite: false,
             can_favorite: true,
             checked: false,
@@ -143,14 +172,14 @@ impl<'a> ThemeChip<'a> {
     }
 }
 
-impl Component for ThemeChip<'_> {
+impl<V: Value + 'static> Component for ThemeChip<'_, V> {
     const ROLE: Role = Role::RADIO_BUTTON;
     const OVERLAYS: bool = false;
     const SHOWS_LABEL: bool = false;
     type Style = ThemeChipStyle;
     type Output = ThemeChipOutput;
 
-    fn style(cx: &StyleCx<'_>, _: ThemeChipStyleKey) -> ThemeChipStyle {
+    fn style(cx: &StyleCx<'_>, _: ThemeChipStyleKey<V>) -> ThemeChipStyle {
         let tokens = cx.tokens;
         let (colors, size, space) = (&tokens.color, &tokens.size, &tokens.space);
         let rest = cx.color(colors.line.border);
@@ -197,8 +226,9 @@ impl Component for ThemeChip<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let group = cx.env.get::<GroupHandle<RadioKind<Option<ThemeId>>>>();
-        let member = Some(self.theme.id.clone());
+        // P3(settings-performance-w3): sp.S9
+        let group = cx.env.get::<GroupHandle<RadioKind<V>>>();
+        let member = self.value.clone();
         group.register(member.clone(), cx.id, cx.resolved.enabled);
         cx.join_roving();
         self.checked = group.is(&member);

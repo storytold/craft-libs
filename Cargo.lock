@@ -2081,9 +2081,11 @@ name = "craft-audio"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-keymap",
  "craft-media",
  "craft-media-testkit",
  "craft-theme",
+ "craft-timeline",
  "craft-ui",
  "craft-xml",
  "egui",

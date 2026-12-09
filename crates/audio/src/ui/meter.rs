@@ -7,7 +7,7 @@ use craft_theme::{
     Mix as _, Stateful, Variant,
     variant::{Emphasis, Tone},
 };
-use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, Name, Numeric, PaintUi, Props, Role, Styled as _};
+use craft_ui::contract::{Access, Bind, Common, Component, Cx, MeasureCx, Name, Numeric, PaintUi, Props, Role, Styled as _};
 use craft_ui::primitives::{HAlign, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, Ink, StyleColor, StyleCx, TrackLook, TypeRole, UiTokens};
@@ -47,6 +47,10 @@ pub enum MeterLook {
     /// edges; the scale's numbers small, faint and against the well's end with no ticks; the names centred under their
     /// bars; the readout across the bridge, its captions faint and its values in figures against its end.
     Video,
+    /// Production's desk meter: one sunken well with a hairline edge holds every bar, the bars a hairline apart with no
+    /// frames of their own, no scale ticks and no names; every zone shades from its floor tone up to the tone at the
+    /// level, in steps.
+    Desk,
 }
 
 /// A bar over a dBFS range (default −60…0) filled from its start, each stretch in its zone's tone, with a peak line and an
@@ -54,7 +58,7 @@ pub enum MeterLook {
 /// token arithmetic; nothing carries between passes; the AccessKit role is `Role::METER`.
 #[must_use = "show the meter"]
 #[derive(Component, Props)]
-pub struct LevelMeter {
+pub struct LevelMeter<'a> {
     #[common]
     common: Common,
     level: f32,
@@ -74,13 +78,18 @@ pub struct LevelMeter {
     /// The clip light: a cell at the bar's end, `Tone::Bad` once `peak >= threshold`, else the well's sunken fill.
     #[prop]
     clip_light: Option<f32>,
+    /// The clip latch: when bound, the clip cell shows whether or not `clip_light` is set, lit while the latch is
+    /// true, and a click on it sets the latch false.
+    #[prop]
+    #[allow(dead_code)] // P3(controls-w3): sp.S11
+    clip_latch: Option<Bind<'a, bool>>,
     /// Whether the bar stands in a bridge's shared well, which draws the groove and edge behind every bar.
     in_well: bool,
 }
 
-impl Component for LevelMeter {
+impl Component for LevelMeter<'_> {
     const ROLE: Role = Role::METER;
-    const PARTS: bool = false;
+    const PARTS: bool = true;
     const INPUT: craft_behavior::Input = craft_behavior::Input::Display;
     const SHOWS_LABEL: bool = false;
     const OVERLAYS: bool = false;
@@ -212,7 +221,7 @@ impl Component for LevelMeter {
     }
 }
 
-impl LevelMeter {
+impl LevelMeter<'_> {
     /// A meter named `label` at `level` dBFS.
     pub fn new(label: impl Into<Label>, level: f32) -> Self {
         let mut common = Common::new();
@@ -226,6 +235,7 @@ impl LevelMeter {
             peak_danger: -0.5,
             axis: Axis::Y,
             clip_light: None,
+            clip_latch: None,
             in_well: false,
         }
     }
@@ -296,6 +306,14 @@ pub struct MeterBridge<'a> {
     /// The clip light threshold of every bar.
     #[prop]
     clip_light: Option<f32>,
+    /// The dBFS range the bars and the scale cover: the given range, else the scale's, else −60…0.
+    #[prop]
+    #[allow(dead_code)] // P3(controls-w3): cw.C13
+    range: Option<RangeInclusive<f32>>,
+    /// The bars' warn and bad thresholds.
+    #[prop]
+    #[allow(dead_code)] // P3(controls-w3): cw.C14
+    zones: MeterZones,
 }
 
 /// The bridge's spacing, text and sunken well.
@@ -600,7 +618,11 @@ impl Component for MeterBridge<'_> {
         }
         for (i, (channel, rect)) in self.channels.iter().zip(&parts.bars).enumerate() {
             let name = self.names.get(i).map(|n| cx.env.resolve(n).as_str().to_owned()).unwrap_or_else(|| i.to_string());
-            let mut meter = LevelMeter::new(name.clone(), channel.level).peak(channel.peak).range(range.clone());
+            let mut meter = LevelMeter::new(name.clone(), channel.level).range(range.clone());
+            // P3(controls-w3): cw.C15
+            if let Some(peak) = channel.peak {
+                meter = meter.peak(peak);
+            }
             meter.in_well = true;
             if let Some(key) = cx.resolved.automation_key {
                 meter = meter.automation_key(craft_ui::runtime::access::part_key(key, &format!("channel.{name}")));
@@ -720,7 +742,7 @@ impl<'a> MeterBridge<'a> {
     pub fn new(label: impl Into<Label>, channels: &'a [ChannelLevel]) -> Self {
         let mut common = Common::new();
         common.label = label.into();
-        Self { common, channels, names: Vec::new(), scale: None, readout: None, clip_light: None }
+        Self { common, channels, names: Vec::new(), scale: None, readout: None, clip_light: None, range: None, zones: MeterZones::default() }
     }
 }
 
@@ -729,8 +751,8 @@ impl<'a> MeterBridge<'a> {
 pub struct ChannelLevel {
     /// The level.
     pub level: f32,
-    /// The peak.
-    pub peak: f32,
+    /// The held peak; `None` draws no peak line.
+    pub peak: Option<f32>,
 }
 
 /// The dB scale beside a bridge.

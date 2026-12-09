@@ -9,8 +9,8 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
-const STEREO: [ChannelLevel; 2] = [ChannelLevel { level: -12.0, peak: -6.0 }, ChannelLevel { level: -18.0, peak: -9.0 }];
-const SURROUND: [ChannelLevel; 6] = [ChannelLevel { level: -12.0, peak: -6.0 }; 6];
+const STEREO: [ChannelLevel; 2] = [ChannelLevel { level: -12.0, peak: Some(-6.0) }, ChannelLevel { level: -18.0, peak: Some(-9.0) }]; // P3(rack-mixer-w2): cw.C15
+const SURROUND: [ChannelLevel; 6] = [ChannelLevel { level: -12.0, peak: Some(-6.0) }; 6]; // P3(rack-mixer-w2): cw.C15
 
 fn strip(ui: &mut Ui, label: &'static str, name: &'static str, kind: StripKind, channels: &'static [ChannelLevel], routing: bool) -> egui::Response {
     let mut strip = ChannelStrip::new(label, name)
@@ -47,7 +47,7 @@ fn strip(ui: &mut Ui, label: &'static str, name: &'static str, kind: StripKind, 
             });
         });
     }
-    strip.show(ui)
+    strip.show(ui).response // P3(rack-mixer-w2): rm.R31
 }
 
 #[story(ChannelStrip<'static>, covers = [Default], drive = Drive::Never)]

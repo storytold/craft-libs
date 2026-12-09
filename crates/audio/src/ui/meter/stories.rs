@@ -6,29 +6,29 @@ use craft_ui::contract::Show as _;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
-#[story(LevelMeter, covers = [Default], drive = Drive::Never)]
+#[story(LevelMeter<'static>, covers = [Default], drive = Drive::Never)] // P3(controls-w3): sp.S11
 fn level_meter(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     LevelMeter::new("Level", -9.0).peak(-5.0).show(ui).into()
 }
 
-#[story(LevelMeter, covers = [], drive = Drive::Never)]
+#[story(LevelMeter<'static>, covers = [], drive = Drive::Never)] // P3(controls-w3): sp.S11
 fn level_meter_silent(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     LevelMeter::new("Silent level", f32::NEG_INFINITY).show(ui).into()
 }
 
-#[story(LevelMeter, covers = [], drive = Drive::Never)]
+#[story(LevelMeter<'static>, covers = [], drive = Drive::Never)] // P3(controls-w3): sp.S11
 fn level_meter_clipping(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     LevelMeter::new("Clipping level", 0.0).peak(0.0).clip_light(0.0).show(ui).into()
 }
 
-#[story(LevelMeter, covers = [], drive = Drive::Never)]
+#[story(LevelMeter<'static>, covers = [], drive = Drive::Never)] // P3(controls-w3): sp.S11
 fn level_meter_horizontal(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     LevelMeter::new("Horizontal level", -12.0).peak(-6.0).axis(Axis::X).show(ui).into()
 }
 
-static STEREO: [ChannelLevel; 2] = [ChannelLevel { level: -9.0, peak: -5.0 }, ChannelLevel { level: -15.0, peak: -8.0 }];
-static SURROUND: [ChannelLevel; 6] = [ChannelLevel { level: -9.0, peak: -5.0 }; 6];
-static HOT: [ChannelLevel; 2] = [ChannelLevel { level: 0.0, peak: 0.0 }; 2];
+static STEREO: [ChannelLevel; 2] = [ChannelLevel { level: -9.0, peak: Some(-5.0) }, ChannelLevel { level: -15.0, peak: Some(-8.0) }]; // P3(controls-w3): cw.C15
+static SURROUND: [ChannelLevel; 6] = [ChannelLevel { level: -9.0, peak: Some(-5.0) }; 6]; // P3(controls-w3): cw.C15
+static HOT: [ChannelLevel; 2] = [ChannelLevel { level: 0.0, peak: Some(0.0) }; 2]; // P3(controls-w3): cw.C15
 
 fn bridge<'a>(channels: &'a [ChannelLevel]) -> MeterBridge<'a> {
     MeterBridge::new("Meters", channels)

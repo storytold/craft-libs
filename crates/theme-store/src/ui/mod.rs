@@ -8,5 +8,5 @@ pub(crate) mod stories;
 #[cfg(feature = "suite")]
 craft_ui::registry!();
 
-pub use chip::{ThemeChip, ThemeChipOutput, ThemeChipStyle};
+pub use chip::{ThemeChip, ThemeChipLook, ThemeChipOutput, ThemeChipStyle};
 pub use page::{AppearancePage, AppearancePageOutput, AppearanceWords};

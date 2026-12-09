@@ -38,7 +38,7 @@ fn row_fixture(count: usize, width: f32) -> (Fixture, StripRects, Rc<Cell<usize>
                         });
                     })
                     .show(ui);
-                shown.borrow_mut()[index] = response.rect;
+                shown.borrow_mut()[index] = response.response.rect; // P3(rack-mixer-w2): rm.R31
             });
         });
     });
@@ -135,7 +135,7 @@ fn least_strip(surround: bool) -> (Rect, Vec<Rect>) {
                             .show(ui);
                     });
                 }
-                shown.set(strip.show(ui).rect);
+                shown.set(strip.show(ui).response.rect); // P3(rack-mixer-w2): rm.R31
             });
         });
     });

@@ -169,6 +169,9 @@ pub enum PlotKind {
     /// The editor's main surface, whose nodes the user drags (a parametric equaliser's response):
     /// `size.plot.editor` high.
     Editor,
+    /// An axis-free compact trace: `size.control.md` high at the room's width, with no grid rules, labels, corner
+    /// captions or nodes.
+    Trace,
 }
 
 /// The x axis of a plot.
@@ -442,6 +445,7 @@ impl Component for ResponsePlot<'_> {
         let height = match self.kind {
             PlotKind::Standard => cx.tokens.size.plot.height,
             PlotKind::Editor => cx.tokens.size.plot.editor,
+            PlotKind::Trace => cx.tokens.size.control.md,
         };
         let most = if square { least } else { f32::INFINITY };
         cx.picture_size(least, most, |width| if square { width } else { height })
@@ -604,6 +608,8 @@ pub struct NodeOutput {
     /// Whether the node was double-clicked. A double click proposes nothing; it is read from the press of the pass, so a
     /// pass that runs again within one frame does not report it twice.
     pub toggled: bool,
+    /// The modifiers held on the node's drag this pass, while a drag gesture runs; `None` otherwise.
+    pub held: Option<craft_keymap::Mods>,
 }
 
 impl Outcome for NodeOutput {
@@ -815,6 +821,7 @@ impl Component for PlotHandle<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> NodeOutput {
-        NodeOutput { edit: cx.edit_response(), wheel: self.wheel, toggled: self.toggled }
+        // P3(rack-mixer-w3): rm.R17
+        NodeOutput { edit: cx.edit_response(), wheel: self.wheel, toggled: self.toggled, held: None }
     }
 }

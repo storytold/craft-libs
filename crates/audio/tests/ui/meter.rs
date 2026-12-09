@@ -18,7 +18,7 @@ fn fills(shapes: &[Shape], out: &mut Vec<(Rect, Color32)>) {
     }
 }
 
-static CHANNELS: [ChannelLevel; 6] = [ChannelLevel { level: -12.0, peak: -6.0 }; 6];
+static CHANNELS: [ChannelLevel; 6] = [ChannelLevel { level: -12.0, peak: Some(-6.0) }; 6]; // P3(controls-w3): cw.C15
 
 fn bridge(channels: usize) -> MeterBridge<'static> {
     MeterBridge::new("Meters", &CHANNELS[..channels])
@@ -141,7 +141,7 @@ fn a_surround_strips_bridge_keeps_its_scale_inside_the_strip() {
         let meter = |ui: &mut egui::Ui| {
             bridge(6).show(ui);
         };
-        let strip = ChannelStrip::new("Mix", "").fader_meter(fader_meter(fader, meter)).show(ui);
+        let strip = ChannelStrip::new("Mix", "").fader_meter(fader_meter(fader, meter)).show(ui).response; // P3(controls-w3): rm.R31
         out.set(strip.rect);
     });
     fixture.room(vec2(600.0, 500.0)).settle();
@@ -381,7 +381,7 @@ fn no_part_of_a_video_bridge_overlaps_at_any_size() {
 /// reaches past them, and shades the good zone from a darker tone at the floor up to the good tone.
 #[trial]
 fn a_video_bridge_holds_bars_and_scale_in_one_well_and_shades_its_good_zone() {
-    static LOUD: [ChannelLevel; 2] = [ChannelLevel { level: -6.0, peak: -6.0 }; 2];
+    static LOUD: [ChannelLevel; 2] = [ChannelLevel { level: -6.0, peak: Some(-6.0) }; 2]; // P3(controls-w3): cw.C15
     let room = Rect::from_min_size(pos2(20.0, 20.0), vec2(120.0, 400.0));
     let mut fixture = Fixture::new(move |ui| {
         MeterBridge::new("Meters", &LOUD)

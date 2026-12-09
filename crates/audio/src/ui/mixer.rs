@@ -32,6 +32,26 @@ pub struct ChannelStrip<'a> {
     switches: Option<Region<'a>>,
     fader_meter: Option<Region<'a>>,
     value: Option<Region<'a>>,
+    /// The order of the regions: the console's or the desk's.
+    #[prop]
+    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R6
+    layout: StripLayout,
+    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R7
+    head: Option<Region<'a>>,
+    /// Whether the strip is the selected one: the framework selection fill stands behind the head section.
+    #[prop]
+    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R8
+    selected: bool,
+    /// The strip's width role.
+    #[prop]
+    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R9
+    width: StripWidth,
+    /// How the desk head shows the strip's name.
+    #[prop]
+    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R29
+    name_turn: NameTurn,
+    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R31
+    key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> ChannelStrip<'a> {
@@ -48,7 +68,26 @@ impl<'a> ChannelStrip<'a> {
             switches: None,
             fader_meter: None,
             value: None,
+            layout: StripLayout::default(),
+            head: None,
+            selected: false,
+            width: StripWidth::default(),
+            name_turn: NameTurn::default(),
+            key: None,
         }
+    }
+
+    /// Sets the head region: in the desk layout the first section, run inside the head's select target before the
+    /// strip's name. A region runs as often as the layout pass runs the body, hence `FnMut`.
+    pub fn head(mut self, region: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        self.head = Some(Box::new(region));
+        self
+    }
+
+    /// Names the strip for automation: the desk head's select target is `<key>.select`.
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// Sets the inserts region: its buttons stand in a rack (`ControlPlace::Rack`).
@@ -95,10 +134,11 @@ impl<'a> ChannelStrip<'a> {
     }
 
     /// Draws the strip.
-    pub fn show(mut self, ui: &mut Ui) -> Response {
+    pub fn show(mut self, ui: &mut Ui) -> ChannelStripOutput {
         let name = self.name.clone();
         let label = self.label.clone();
-        Row::new()
+        // P3(rack-mixer-w2): rm.R31
+        let response = Row::new()
             .sizing(Sizing::FillHeight)
             .gap(Gap::None)
             .show(ui, |ui, _| {
@@ -158,8 +198,88 @@ impl<'a> ChannelStrip<'a> {
                 });
                 Divider::vertical().show(ui);
             })
-            .output
+            .output;
+        ChannelStripOutput { response, head: None, head_clicks: 0 }
     }
+}
+
+/// What a channel strip reports.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct ChannelStripOutput {
+    /// The strip's response.
+    pub response: Response,
+    /// The desk head's response, for the host to hang its context menu from; `None` in the console layout.
+    pub head: Option<Response>,
+    /// The press count of the head's activation this pass: 0 when not activated, 1 for a click or a key.
+    pub head_clicks: u32,
+}
+
+/// The order of a strip's regions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StripLayout {
+    /// Production's console order: inserts, routing, pan, mode, switches, fader and meter, value, name.
+    #[default]
+    Console,
+    /// Production's desk order: head, switches, pan, value, fader and meter, then routing as the foot.
+    Desk,
+}
+
+/// A track strip's width role.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StripWidth {
+    /// `size.length.strip`.
+    #[default]
+    Narrow,
+    /// `size.length.strip_wide`.
+    Wide,
+    /// `size.length.strip_large`.
+    Large,
+}
+
+/// How the desk head shows a strip's name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NameTurn {
+    /// One line across the strip.
+    #[default]
+    Level,
+    /// A quarter turn, reading bottom to top.
+    Upward,
+}
+
+/// Which signal a route carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RouteKind {
+    /// An aux send.
+    Send,
+    /// A sidechain.
+    Sidechain,
+}
+
+/// A cable from the strip with id `from` to the strip with id `to`, drawn behind the row's strips.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StripRoute {
+    /// The source strip's id.
+    pub from: u64,
+    /// The destination strip's id.
+    pub to: u64,
+    /// The kind of the route.
+    pub kind: RouteKind,
+    /// The route's level; the cable's opacity follows it.
+    pub level: f32,
+}
+
+/// What a strip row reports.
+#[non_exhaustive]
+pub struct StripRowOutput {
+    /// The row's response.
+    pub response: Response,
+    /// The horizontal offset of the row's own scroll container; 0 without fixed strips.
+    pub scroll: f32,
 }
 
 /// Shows `region`, the strip's section `name`, at least as tall as the tallest such section of the strips in the
@@ -215,22 +335,43 @@ pub struct StripRow {
     /// Whether surplus width is shared among the strips.
     #[prop]
     share: bool,
+    /// How many leading strips stand fixed, before the scrolling rest.
+    #[prop]
+    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R10
+    fixed: usize,
+    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R10
+    key: Option<std::sync::Arc<str>>,
+    /// The id of the strip to scroll into view.
+    #[prop]
+    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R11
+    reveal: Option<u64>,
+    /// The routes painted over the strips.
+    #[prop]
+    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R12
+    routes: Vec<StripRoute>,
 }
 
 impl StripRow {
     /// A row named `label`.
     pub fn new(label: impl Into<Label>) -> Self {
-        Self { label: label.into(), share: false }
+        Self { label: label.into(), share: false, fixed: 0, key: None, reveal: None, routes: Vec::new() }
+    }
+
+    /// Names the row for automation: with fixed strips its scroll container is `<key>.scroll`.
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// Shows one strip per id in `ids`, each drawn by `strips` with its index; strip `i` is kept by `ids[i]`.
-    pub fn show(self, ui: &mut Ui, ids: &[u64], mut strips: impl FnMut(&mut Ui, usize)) {
+    pub fn show(self, ui: &mut Ui, ids: &[u64], mut strips: impl FnMut(&mut Ui, usize)) -> StripRowOutput {
         // An unseen strip is a column of fields, so estimate its width by the field-width token until it runs.
         let estimate = Env::of(ui).tokens.size.length.field.md;
         // The strips are as tall as the row's room: in a body scrolling along y, the view's height or the strips' need,
         // whichever is taller.
         let row = Row::new().label(self.label).gap(Gap::Tight).sizing(if self.share { Sizing::Fill } else { Sizing::FillHeight });
-        row.show(ui, |ui, _| {
+        // P3(rack-mixer-w2): rm.R13
+        let shown = row.show(ui, |ui, _| {
             // The strips share each section's height, so their faders start level whatever sections a strip lacks.
             SectionGroup::scope(ui, "sections", |ui| {
                 for (index, id) in ids.iter().enumerate() {
@@ -238,5 +379,6 @@ impl StripRow {
                 }
             });
         });
+        StripRowOutput { response: shown.output, scroll: 0.0 }
     }
 }

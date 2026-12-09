@@ -117,6 +117,44 @@ impl<'a> Fader<'a> {
     }
 }
 
+/// A centred stack of a caption, a control and the value text: a dial over a range, or a button stepping through
+/// labelled choices (a click steps forward, a secondary click back, both wrapping).
+#[must_use = "show the cell with `show`"]
+#[derive(Pattern, Props)]
+pub struct ParamCell<'a> {
+    #[allow(dead_code)] // P3(rack-mixer-w3): rm.R15
+    label: Label,
+    #[allow(dead_code)] // P3(rack-mixer-w3): rm.R15
+    control: ParamControl<'a>,
+    /// The text under the control.
+    #[prop(into)]
+    #[allow(dead_code)] // P3(rack-mixer-w3): rm.R15
+    value_text: Option<Label>,
+}
+
+impl<'a> ParamCell<'a> {
+    /// A cell captioned `label` around `control`.
+    pub fn new(label: impl Into<Label>, control: ParamControl<'a>) -> Self {
+        let _ = (label.into(), control);
+        todo!("rm.R15")
+    }
+
+    /// Draws the cell and reports the edit; a `Steps` edit is reported as its index.
+    pub fn show(self, ui: &mut Ui) -> EditResponse<f64> {
+        let _ = ui;
+        todo!("rm.R15")
+    }
+}
+
+/// The control of a [`ParamCell`].
+#[non_exhaustive]
+pub enum ParamControl<'a> {
+    /// An `AngleDial` over a range.
+    Dial(Bind<'a, f64>, RangeInclusive<f64>),
+    /// A button showing the chosen label and stepping through the choices.
+    Steps(Bind<'a, usize>, &'a [Label]),
+}
+
 /// An `AngleDial` (relative, sweep 135, reset 0) whose value text is the pan value, with captions for its two ends and an
 /// inline `NumberField` whose commit is `typed` and whose Enter ends the edit. L and R are physical sides, so the knob
 /// does not mirror in RTL.
