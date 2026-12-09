@@ -206,8 +206,9 @@ pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
     use craft_file_formats::Format as F;
     // Stitch files have no entry in the shared detector. PES has a signature; DST, EXP and JEF
     // are named by their extension unless the content has another format's signature. EXP data
-    // has no header, so its first stitch can spell a short signature ("BM", "%!", "8BPS", ...):
-    // those only count as another format when more than the short signature is there.
+    // has no header, so its first stitch can spell a short signature ("BM", "%!", "8BPS", JPEG's
+    // `FF D8 FF`, ...): a short signature only counts as another format when more than the
+    // signature is there, and a format with nothing more to check yields to the extension.
     let stitch = craft_embroidery::Format::detect(name, bytes);
     if stitch == Some(craft_embroidery::Format::Pes) {
         return Some(ImportFormat::Embroidery);
@@ -219,7 +220,8 @@ pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
     let short_signature = |format: F| match format {
         F::Bmp => !bmp_header(),
         F::Eps | F::PostScript | F::Illustrator => !postscript_header(),
-        F::Psd | F::Ase | F::Pdn | F::Tiff => true,
+        F::Jpeg | F::JpegLs => !jpeg_segments(bytes),
+        F::Psd | F::Ase | F::Pdn | F::Tiff | F::OpenExr | F::Affinity => true,
         _ => false,
     };
     if stitch.is_some() && detected.is_none_or(short_signature) {
@@ -235,6 +237,35 @@ pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
         F::Png | F::Jpeg | F::JpegLs | F::Bmp | F::Gif | F::Tiff | F::WebP => Some(ImportFormat::Raster),
         _ => None,
     }
+}
+
+/// Whether the bytes after a JPEG start-of-image marker are marker segments that lead to a frame
+/// or scan header (or an SOF55 JPEG-LS header), as a real JPEG's do. Three bytes of stitch data
+/// can spell `FF D8 FF`; a chain of segments with valid lengths is not likely to follow.
+fn jpeg_segments(bytes: &[u8]) -> bool {
+    let mut pos = 2;
+    for _ in 0..64 {
+        let (Some(&0xFF), Some(&marker)) = (bytes.get(pos), bytes.get(pos + 1)) else {
+            return false;
+        };
+        match marker {
+            // A frame header (not DHT, JPG or DAC), a scan header, or an SOF55 JPEG-LS header.
+            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xDA | 0xF7 => return true,
+            // DHT, DQT, DNL, DRI, DHP, EXP, APPn and COM carry a big-endian length.
+            0xC4 | 0xDB..=0xDF | 0xE0..=0xEF | 0xFE => {
+                let Some(&[hi, lo]) = bytes.get(pos + 2..pos + 4).and_then(|len| <&[u8; 2]>::try_from(len).ok()) else {
+                    return false;
+                };
+                let length = usize::from(u16::from_be_bytes([hi, lo]));
+                if length < 2 {
+                    return false;
+                }
+                pos += 2 + length;
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Return supported extensions in the same registry used by [`format_for`].
@@ -563,7 +594,11 @@ mod format_tests {
         assert_eq!(format_for("rose.exp", &[b'%', b'!', 10, 0, 10, 0]), Some(ImportFormat::Embroidery));
         assert_eq!(format_for("rose.dst", b"8BPS\x0a\x00\x0a\x00"), Some(ImportFormat::Embroidery));
         assert_eq!(format_for("rose.jef", b"II*\0\x0a\x00\x0a\x00"), Some(ImportFormat::Embroidery));
-        // ...while a real PostScript header keeps its reader.
+        assert_eq!(format_for("rose.exp", &[0xFF, 0xD8, 0xFF, 0x20, 10, 10]), Some(ImportFormat::Embroidery));
+        assert_eq!(format_for("rose.exp", b"\0\xffKA\x0a\x00\x0a\x00"), Some(ImportFormat::Embroidery));
+        assert_eq!(format_for("rose.exp", &[0x76, 0x2f, 0x31, 0x01, 10, 0, 10, 0]), Some(ImportFormat::Embroidery));
+        // ...while a real JPEG (segments leading to a scan) and a real PostScript header keep their reader.
+        assert_eq!(format_for("scan.exp", &[0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xDA, 0, 2]), Some(ImportFormat::Raster));
         assert_eq!(format_for("figure.exp", b"%!PS-Adobe-3.0 EPSF-3.0\n"), Some(ImportFormat::Eps));
     }
 
