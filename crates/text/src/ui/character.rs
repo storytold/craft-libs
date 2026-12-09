@@ -888,6 +888,8 @@ pub struct CharacterControls<'a> {
     /// resolution for pixels. Values stay in points. Default points.
     #[prop]
     unit: DocUnit,
+    /// Leading's own display and input unit. The default uses the same unit as font size.
+    #[prop]
     leading_unit: Option<DocUnit>,
     /// Shows the Superscript and Subscript toggles (Photoshop; off by default, PhotoCraft has no superscript).
     #[prop]
@@ -955,12 +957,6 @@ impl<'a> CharacterControls<'a> {
     /// text has the same value, and the field keeps its focus.
     pub fn edit_target(mut self, key: impl AsIdSalt) -> Self {
         self.edit_target = Some(IdSalt::new(key));
-        self
-    }
-
-    /// Gives Leading its own display and input unit. The default uses the same unit as font size.
-    pub fn leading_unit(mut self, unit: DocUnit) -> Self {
-        self.leading_unit = Some(unit);
         self
     }
 
