@@ -3,7 +3,7 @@
 //! turned down (`tb-rl`, or `tb-lr` with its lines stacking from left to right) or up opens as
 //! WordCraft's cell text direction and text box direction, and is written back the same way.
 
-use crate::text::tests::{NS_T, content_of, package};
+use crate::text::tests::{NS_T, content_of, export_model, package};
 use crate::text::{export, import};
 use craft_wordmodel::Document;
 use craft_wordmodel::para::{InlineObject, ShapeKind};
@@ -57,13 +57,15 @@ fn turned_cells_open_and_save_turned() {
     let d = open(&styles, &body);
     let want = [TextDirection::Horizontal, TextDirection::Down, TextDirection::Up, TextDirection::Horizontal, TextDirection::DownLeftToRight];
     assert_eq!(cell_directions(&d), want);
-    let saved = export(&d).unwrap();
-    let c = content_of(&saved);
-    assert!(
-        c.contains(r#"style:writing-mode="tb-rl""#) && c.contains(r#"loext:writing-mode="bt-lr""#) && c.contains(r#"style:writing-mode="tb-lr""#),
-        "{c}"
-    );
-    assert_eq!(cell_directions(&import(&saved).unwrap()), want);
+    // As read (retained markup) and from the model alone (the writer's own mappings).
+    for saved in [export(&d).unwrap(), export_model(&d).unwrap()] {
+        let c = content_of(&saved);
+        assert!(
+            c.contains(r#"style:writing-mode="tb-rl""#) && c.contains(r#"loext:writing-mode="bt-lr""#) && c.contains(r#"style:writing-mode="tb-lr""#),
+            "{c}"
+        );
+        assert_eq!(cell_directions(&import(&saved).unwrap()), want);
+    }
 }
 
 #[test]
@@ -85,8 +87,9 @@ fn turned_text_boxes_open_and_save_turned() {
     let d = open(&styles, &format!("<text:p>{}{}{}{}</text:p>", frame("down"), frame("up"), frame("across"), frame("rightwards")));
     let want = [TextVert::Vert, TextVert::Vert270, TextVert::Horz, TextVert::VertLeftToRight];
     assert_eq!(box_directions(&d), want);
-    let saved = export(&d).unwrap();
-    assert_eq!(box_directions(&import(&saved).unwrap()), want);
+    for saved in [export(&d).unwrap(), export_model(&d).unwrap()] {
+        assert_eq!(box_directions(&import(&saved).unwrap()), want);
+    }
 }
 
 #[test]
