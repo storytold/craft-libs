@@ -4562,25 +4562,32 @@ fn rejected_whole_number_typing_checks_fractions_smaller_than_f32_precision() {
 fn a_custom_codec_keeps_the_unchanged_f32_spelling() {
     use craft_behavior::NumberCodec;
     use craft_ui::testing::Fixture;
+    use std::rc::Rc;
 
-    for (start, spelling, different, reject_fractional) in [(0.5, "0.5", "0.6", false), (50.0, "50", "51", true)] {
+    let cases = [(0.5, "0.5", "0.6", false, None), (50.0, "50", "51", true, None), (0.5, "0.5", "0.6", true, Some(0.5))];
+    for (start, spelling, different, reject_fractional, expected_alert) in cases {
         let codec = NumberCodec::default().parse_with(|text| text.strip_prefix("raw:")?.parse().ok());
         let mut value = Some(start);
+        let alerts = Rc::new(RefCell::new(Vec::new()));
+        let reported = Rc::clone(&alerts);
         let mut fixture = Fixture::new(move |ui| {
-            let _ = NumberField::new("Exact", Bind::bound(&mut value))
+            let out = NumberField::new("Exact", Bind::bound(&mut value))
                 .look(FieldLook::Inline)
                 .codec(codec.clone())
                 .round_trip_f32(true)
                 .whole_only(reject_fractional)
                 .reject_fractional_typing(reject_fractional)
                 .show(ui);
+            reported.borrow_mut().extend(out.out_of_range);
         });
         fixture.host(region_host("en-US")).settle();
         let field = fixture.by_label("Exact").expect("the f32 field");
         fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(spelling).settle();
         assert!(fixture.focused_stop().is_some());
         fixture.key(Key::Enter, Modifiers::NONE).settle();
-        assert!(fixture.focused_stop().is_none(), "retyping {spelling} commits without a custom parse");
+        assert!(fixture.focused_stop().is_none(), "retyping {spelling} finishes without a custom parse");
+        let attempts: Vec<_> = alerts.borrow().iter().map(|alert| alert.typed).collect();
+        assert_eq!(attempts, expected_alert.into_iter().collect::<Vec<_>>(), "alerts for {spelling}, rejecting={reject_fractional}");
         let field = fixture.by_label("Exact").expect("the committed f32 field");
         fixture.advance(1.0).click(&field).key(Key::A, Modifiers::COMMAND).type_text(different).key(Key::Enter, Modifiers::NONE).settle();
         assert!(fixture.focused_stop().is_some(), "different plain text is rejected by the custom parser");

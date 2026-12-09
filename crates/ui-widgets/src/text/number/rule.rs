@@ -360,15 +360,12 @@ impl<V: NumberValue> Codec for Ruled<V> {
         } else {
             self.inner.parse_tagged(text, &shown)
         };
-        // A custom parser may refuse the text the field displays. For a matching spelling, the
-        // ordinary reader can still confirm it is a whole number before we keep the stored value.
-        if parsed.is_err()
-            && let Some(number) = unchanged
-            && self.inner.reader().read(text, None).is_ok_and(|displayed| displayed.fract() == 0.0)
-        {
-            return Ok((V::of_number(number), ParseNote::default()));
-        }
-        let (read, mut note) = parsed?;
+        // For the unchanged display spelling, the ordinary reader can supply the shown value
+        // when the custom parser refuses it. Put that value through the same fraction check.
+        let (read, mut note) = match parsed {
+            Err(NotAValue) if unchanged.is_some() => (Some(self.inner.reader().read(text, None)?), ParseNote::default()),
+            result => result?,
+        };
         if let Some(number) = unchanged
             && !read.is_some_and(|read| read.fract() != 0.0)
         {
