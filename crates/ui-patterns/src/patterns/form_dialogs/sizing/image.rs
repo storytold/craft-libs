@@ -7,6 +7,7 @@ use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswe
 use crate::layout_components::Row;
 use crate::pickers::Select;
 use crate::runtime::env::{ColumnSize, Label, UnitKind};
+use crate::runtime::focus::Initial;
 use crate::runtime::{keys, overlay};
 use craft_behavior::PixelSize;
 use craft_keymap::{Chord, Mods};
@@ -162,6 +163,9 @@ pub struct ImageSize<'a> {
     /// document's depth, no alpha (1/8 for Bitmap, 1 for Indexed).
     #[prop(quantity = "bytes per pixel")]
     bytes_per_pixel: f64,
+    /// Where focus goes when the dialog opens: Width (the first field) unless a caller asks for `Initial::Keep`.
+    #[prop]
+    initial_focus: Initial,
     /// OK files the values in `held` and the dialog stays open until the host answers.
     #[prop(vis = "pub(crate)")]
     held: Option<&'a mut HeldAnswer<ImageSizeValues>>,
@@ -170,12 +174,12 @@ pub struct ImageSize<'a> {
 impl<'a> ImageSize<'a> {
     /// The dialog over `values`.
     pub fn new(values: Bind<'a, ImageSizeValues>) -> Self {
-        ImageSize { values, open: None, methods: Vec::new(), bytes_per_pixel: 4.0, held: None }
+        ImageSize { values, open: None, methods: Vec::new(), bytes_per_pixel: 4.0, initial_focus: Initial::FirstField, held: None }
     }
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> ImageSizeOutput {
-        let ImageSize { values, open, methods, bytes_per_pixel, held } = self;
+        let ImageSize { values, open, methods, bytes_per_pixel, initial_focus, held } = self;
         let kit = Kit::new(ui);
         let entries = Resample::entries(kit.words(), &methods);
         let first_method = entries.first().and_then(|entry| entry.value().copied());
@@ -187,7 +191,7 @@ impl<'a> ImageSize<'a> {
             title,
             open,
             values,
-            held,
+            (held, initial_focus),
             |ui, state| {
                 if let (false, Some(first)) = (entries.iter().any(|entry| entry.value() == Some(&state.method)), first_method) {
                     state.method = first;

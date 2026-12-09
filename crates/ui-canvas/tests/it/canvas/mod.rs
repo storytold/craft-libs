@@ -22,6 +22,8 @@ pub(crate) mod node_graph;
 
 pub(crate) mod opacity_keys;
 
+pub(crate) mod overscroll_off_one_axis;
+
 pub(crate) mod overscroll_off_limit;
 
 pub(crate) mod page_step_overlap;
@@ -39,6 +41,8 @@ pub(crate) mod rotate_angle_field;
 pub(crate) mod rulers;
 
 pub(crate) mod rotate_compass_overlay;
+
+pub(crate) mod rotate_view_cursor;
 
 pub(crate) mod scrollbars;
 
@@ -75,3 +79,5 @@ pub(crate) mod zoom_motion_step_easing;
 #[path = "../../../src/canvas/zoom_motion_scrub_rate_tests.rs"]
 pub(crate) mod zoom_motion_scrub_rate_tests;
 pub(crate) mod zoom_wheel_pref_ctrl;
+
+pub(crate) mod rotate_angle_label_scrub;

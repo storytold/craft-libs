@@ -22,6 +22,10 @@ use crate::server::{self, Listening};
 /// freeing a taken port is enough. A refused token file is not tried again: see [`AgentLink::sync`].
 pub const RETRY: Duration = Duration::from_secs(5);
 
+/// A timed-out token check may recover, but repeating Windows owner-only tools at the port
+/// retry cadence would stall the UI every few seconds (photocraft#17006).
+const TOKEN_RETRY: Duration = Duration::from_secs(60);
+
 /// How long recovery keeps the refusal of an unchanged token file before checking it again. A
 /// change to the file's size, time, mode, attributes or contents is checked at once; a change to a
 /// Windows access list alone is seen at this later check.
@@ -38,6 +42,8 @@ pub enum LinkProblem {
     NoSettingsFolder,
     /// The token file could not be read or written.
     TokenFile(String),
+    /// A token-file operation exceeded its bounded wait; a later attempt must check it again.
+    TokenFileTimeout(String),
     /// The control server could not listen on `port`.
     Listen {
         /// The port asked for (0 is any).
@@ -58,7 +64,7 @@ impl fmt::Display for LinkProblem {
         match self {
             Self::NotAllowed => f.write_str("Agents can't connect: Allow Agent Control is off in the preferences file."),
             Self::NoSettingsFolder => f.write_str("Agents can't connect: the app has no settings folder (no home folder)."),
-            Self::TokenFile(e) => write!(f, "Agents can't connect: the token file could not be written: {e}"),
+            Self::TokenFile(e) | Self::TokenFileTimeout(e) => write!(f, "Agents can't connect: the token file could not be written: {e}"),
             Self::Listen { port, error } => write!(f, "Couldn't listen on 127.0.0.1:{port}: {error}"),
             Self::PortOutOfRange(port) => write!(f, "Agents can't connect: the control port {port} is outside 0 to 65535."),
             Self::Publish(e) => write!(f, "Couldn't publish the agent connection: {e}"),
@@ -226,7 +232,8 @@ impl AgentLink {
     /// can't be used (a folder in its place, a folder that can't be written) schedules no retry:
     /// that lasts until someone changes it, and on Windows each check blocks the UI thread for
     /// about 300 ms (`owner_only` starts `whoami` and PowerShell), which a retry every [`RETRY`]
-    /// turned into a stall every few seconds (photocraft#17006). Changing the settings tries again.
+    /// turned into a stall every few seconds (photocraft#17006). A timed-out check is transient:
+    /// it leaves the token untouched and schedules a slower retry. Changing the settings tries again.
     pub fn sync(&mut self, want: Option<&AgentSettings>, host: &WindowHost) -> LinkUpdate {
         let mut update = LinkUpdate::default();
         if self.launch.is_some() {
@@ -285,7 +292,17 @@ impl AgentLink {
         let Ok(port) = u16::try_from(want.control_port) else {
             return Err(LinkProblem::PortOutOfRange(want.control_port));
         };
-        match self.start(&dir, port, want.control_port, host) {
+        let result = self.start(&dir, port, want.control_port, host);
+        self.started(result, host, update)
+    }
+
+    fn started(
+        &mut self,
+        result: Result<(Running, Receiver<ControlRequest>), LinkProblem>,
+        host: &WindowHost,
+        update: &mut LinkUpdate,
+    ) -> Result<(), LinkProblem> {
+        match result {
             Ok((running, requests)) => {
                 log::info!("agents can connect on {}", running.server.addr);
                 self.running = Some(running);
@@ -300,8 +317,9 @@ impl AgentLink {
             }
             Err(problem) => {
                 log::warn!("{problem}");
-                self.retry_at = Some(motion::now() + self.retry);
-                host.repaint_in(ViewportId::ROOT, self.retry.as_secs_f64());
+                let delay = if matches!(problem, LinkProblem::TokenFileTimeout(_)) { TOKEN_RETRY } else { self.retry };
+                self.retry_at = Some(motion::now() + delay);
+                host.repaint_in(ViewportId::ROOT, delay.as_secs_f64());
                 Err(problem)
             }
         }
@@ -506,11 +524,28 @@ fn check_token(token_file: &Path, expected: &str) -> Result<(), String> {
 /// reads the new one from the file. Kept, its refusal would keep agents out until someone deleted
 /// the file. Anything else in the way (a folder, a link) is reported, not removed.
 fn fresh_token(token_file: &Path) -> Result<String, LinkProblem> {
-    let read = || security::server_token(None, Some(token_file)).map_err(|e| LinkProblem::TokenFile(e.to_string()));
+    fresh_token_with(token_file, || security::server_token_classified(token_file))
+}
+
+fn token_problem(error: security::TokenFileError) -> LinkProblem {
+    if error.kind == Some(std::io::ErrorKind::TimedOut) {
+        LinkProblem::TokenFileTimeout(error.error.to_string())
+    } else {
+        LinkProblem::TokenFile(error.error.to_string())
+    }
+}
+
+fn fresh_token_with(token_file: &Path, mut read: impl FnMut() -> Result<String, security::TokenFileError>) -> Result<String, LinkProblem> {
+    let mut read = || read().map_err(token_problem);
     let problem = match read() {
         Ok(token) => return Ok(token),
         Err(problem) => problem,
     };
+    // A slow check says nothing about whether the token is usable. Do not replace it or run
+    // another potentially blocking check immediately; the link schedules a later retry.
+    if matches!(problem, LinkProblem::TokenFileTimeout(_)) {
+        return Err(problem);
+    }
     if !std::fs::symlink_metadata(token_file).is_ok_and(|meta| meta.is_file()) {
         return Err(problem);
     }
@@ -524,6 +559,48 @@ pub(crate) mod tests {
     use craft_ui::testing::trial;
 
     use super::*;
+
+    fn token_error(kind: std::io::ErrorKind) -> security::TokenFileError {
+        security::TokenFileError { error: security::AutomationError::Io("token check failed".into()), kind: Some(kind) }
+    }
+
+    #[trial]
+    fn a_token_timeout_schedules_a_later_retry_without_trusting_the_token() {
+        let mut link = AgentLink::new(None, "test");
+        let host = WindowHost::of(&egui::Context::default());
+        let mut update = LinkUpdate::default();
+        let error = link.started(Err(token_problem(token_error(std::io::ErrorKind::TimedOut))), &host, &mut update).unwrap_err();
+        assert!(matches!(error, LinkProblem::TokenFileTimeout(_)));
+        assert!(
+            link.retry_at.is_some_and(|at| at.saturating_duration_since(motion::now()) > RETRY),
+            "token checks must not stall the UI at the ordinary port-retry cadence"
+        );
+        assert!(link.checked_token.is_none() && link.running.is_none() && update.requests.is_none());
+    }
+
+    #[trial]
+    fn a_permanent_token_failure_still_schedules_no_retry() {
+        let mut link = AgentLink::new(None, "test");
+        let host = WindowHost::of(&egui::Context::default());
+        let mut update = LinkUpdate::default();
+        let error = link.started(Err(token_problem(token_error(std::io::ErrorKind::PermissionDenied))), &host, &mut update).unwrap_err();
+        assert!(matches!(error, LinkProblem::TokenFile(_)));
+        assert!(link.retry_at.is_none());
+        assert!(link.checked_token.is_none() && link.running.is_none() && update.requests.is_none());
+    }
+
+    #[trial]
+    fn a_timeout_does_not_replace_a_token_file_or_retry_it_immediately() {
+        let (_dir, path) = token_file();
+        let calls = std::cell::Cell::new(0);
+        let result = fresh_token_with(&path, || {
+            calls.set(calls.get() + 1);
+            Err(token_error(std::io::ErrorKind::TimedOut))
+        });
+        assert_eq!(calls.get(), 1, "a slow owner-only check waits for the scheduled retry");
+        assert!(matches!(result, Err(LinkProblem::TokenFileTimeout(_))));
+        assert_eq!(std::fs::read(&path).expect("the token was not removed"), b"first\n");
+    }
 
     fn token_file() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::Builder::new().prefix("craft-agents-stamp-").tempdir().expect("a temp dir");

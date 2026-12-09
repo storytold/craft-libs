@@ -319,6 +319,13 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// field, so an enclosing dialog's default button waits until the host has shown its alert.
     #[prop]
     whole_only: bool,
+    /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
+    #[prop]
+    numeric_only: bool,
+    /// Show, step and scrub from the bounded number without changing the binding or the gesture's original stored value.
+    /// Relative text input still starts from that stored value, before display clamping.
+    #[prop]
+    clamp_display: bool,
     /// An empty field means automatic: it shows the "Auto" word as its placeholder.
     #[prop]
     automatic: bool,
@@ -457,6 +464,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             derived: false,
             commit_decimals: None,
             whole_only: false,
+            numeric_only: false,
+            clamp_display: false,
             fixed_decimals: None,
             explicit_plus: false,
             leading_plus_absolute: false,
@@ -715,7 +724,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The number the field holds, in the shown unit.
     fn shown_number(&self, value: Option<&V>) -> Option<f64> {
-        value.and_then(NumberValue::number).map(|stored| self.to_shown(stored))
+        value.and_then(NumberValue::number).map(|stored| self.rule().displayed(self.to_shown(stored), self.clamp_display))
     }
 
     /// The decimals a committed value is rounded to: none for a field that takes whole numbers only.
@@ -757,6 +766,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// reads every length spelling).
     fn number_codec(&self, units: &Units) -> NumberCodec {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
+        let codec = if self.numeric_only { codec.numeric_only() } else { codec };
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
         if self.explicit_plus { codec.explicit_plus() } else { codec }
@@ -821,8 +831,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     fn ruled(&self, env: &EnvView<'_>, mixed: bool, names: Vec<(u32, String)>) -> Ruled<V> {
+        let inner = self.number_codec(&env.units());
+        let numeric_only = inner.is_numeric_only();
         Ruled {
-            inner: self.number_codec(&env.units()),
+            inner,
             rule: self.rule(),
             snap: self.snap_typed && !self.round_trip_f32,
             commit_typed: self.commit_typed,
@@ -833,6 +845,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
             reject_fractional_typing: self.reject_fractional_typing,
+            clamp_display: self.clamp_display,
+            numeric_only,
             mixed,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
@@ -1209,12 +1223,14 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // moves by a share of it.
         let decimals = self.decimals().max(decimals_for_step(rule.step));
         let scale = self.scale;
+        let shown_rule = rule.clone();
+        let clamp_display = self.clamp_display;
         let exact = self.round_trip_f32;
         let range = self.range.clone();
         let fallback = if exact { in_f32_range(0.0, range.as_ref())? } else { 0.0 };
         let mut scrub = Scrub::new(
             drag,
-            move |value: &V| value.number().unwrap_or(0.0) * scale,
+            move |value: &V| shown_rule.displayed(value.number().unwrap_or(0.0) * scale, clamp_display),
             move |number| {
                 V::of_number(if exact {
                     in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)

@@ -159,8 +159,8 @@ mod tests {
         assert!(!is_correct("પુસ્\u{200D}તકક"));
         let text = "ઘર\u{200D} ગામ";
         assert!(crate::words(text).contains(&(0, "ઘર".len())));
-        // A word with a joiner written twice is a repeated word.
-        let text = "પુસ્\u{200D}તક પુસ્\u{200D}તક";
+        // A word never doubled on purpose, with a joiner, written twice is a repeated word.
+        let text = "કિન્\u{200D}તુ કિન્\u{200D}તુ";
         let issues = crate::check_grammar_in(text, crate::ProofLang::Gu);
         assert!(issues.iter().any(|i| i.start == 0 && i.end == text.len()), "{issues:?}");
         // A word Gujarati repeats on purpose (`જલ્દી જલ્દી`) still is one when typed with a joiner.
