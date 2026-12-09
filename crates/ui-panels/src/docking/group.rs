@@ -650,7 +650,11 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let rest = if self.shows_menu_button() { rest.take_end(gap).1 } else { rest };
         if self.float_button {
             let float = rest.take_end((float_room - gap).max(0.0)).0;
-            let _ = cx.header_part(HeaderEdge::End, FLOAT, square(float)).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(words.float_panel.clone());
+            let _ = cx
+                .header_part(HeaderEdge::End, FLOAT, square(float))
+                .sense(Sense::CLICK | Sense::FOCUS)
+                .focusable()
+                .tooltip(words.float_panel.clone());
         }
     }
 
