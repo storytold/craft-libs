@@ -374,7 +374,7 @@ fn the_hosts_warnings_and_cancellation_are_kept() {
 }
 
 fn luma(width: u32, height: u32, data: Vec<u8>) -> LumaData {
-    LumaData { data, width, height, interpolate: false, scale_factors: (1.0, 1.0) }
+    LumaData { data, width, height, interpolate: false, one_bit: false, scale_factors: (1.0, 1.0) }
 }
 
 #[test]
