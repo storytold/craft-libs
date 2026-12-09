@@ -1407,6 +1407,16 @@ mod tests {
         assert_eq!(attributes(following), Some(vec!["solo".to_string()]));
         assert_eq!(attributes(own), Some(vec!["mute".to_string()]), "a group with its own set keeps it");
         assert_eq!(s.groups[0].attributes, ["volume"], "saving changes no group in the session");
+
+        // A session that is already v3 when read, whose defaults then change, writes the new set.
+        let mut reread = Session::from_json(&s.to_json().unwrap()).unwrap();
+        reread.group_attribute_defaults = Some(vec!["mute".into()]);
+        let again = Session::from_json(&reread.to_json().unwrap()).unwrap();
+        assert_eq!(again.groups.iter().find(|g| g.id == following).map(|g| g.attributes.clone()), Some(vec!["mute".to_string()]));
+        // Empty defaults are written as an empty list, not left at the group's old one.
+        reread.group_attribute_defaults = Some(Vec::new());
+        let empty = Session::from_json(&reread.to_json().unwrap()).unwrap();
+        assert_eq!(empty.groups.iter().find(|g| g.id == following).map(|g| g.attributes.len()), Some(0));
     }
 
     /// The highest version this build reads is checked against literals, so raising the ceiling
