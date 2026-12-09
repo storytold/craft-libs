@@ -34,8 +34,10 @@ pub struct SegmentedStyle {
     metrics: Metrics,
     #[style(focus)]
     focus: FocusLook,
-    /// Between neighbouring segments.
+    /// Between wrapped lines, and between neighbouring segments of a strip with any word.
     gap: f32,
+    /// Between neighbouring segments of a strip whose segments are all icon-only, as between the icon buttons of a row.
+    icon_gap: f32,
     height: f32,
     /// The side of the folded strip's icon, as a segment's icon is.
     glyph: f32,
@@ -133,6 +135,14 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
         Segment::new(entry.label().clone(), entry.icon_spec().cloned()).hue(entry.hue_of()).enabled(entry.is_enabled())
     }
 
+    /// The gap between neighbouring segments on a line: a strip whose segments are all icon-only packs its squares at
+    /// the style's icon gap, as a row of icon buttons does; a strip with any word keeps the item gap.
+    fn segment_gap(&self, style: &SegmentedStyle) -> f32 {
+        let mut segments = self.segments().peekable();
+        let icons_only = segments.peek().is_some() && segments.all(|(_, entry)| entry.icon_spec().is_some());
+        if icons_only { style.icon_gap } else { style.gap }
+    }
+
     /// Whether a `Fold` strip folds in `room`: its one line, `gap` between the segments `wants` wide, is wider. Measure
     /// and parts both decide by it, so the size measured and the parts laid out agree.
     fn folds(&self, wants: &[f32], room: f32, gap: f32) -> bool {
@@ -156,7 +166,7 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
         } else {
             room
         };
-        place(&wants, room, cx.style.gap)
+        place(&wants, room, self.segment_gap(&cx.style))
     }
 }
 
@@ -231,6 +241,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             metrics: Metrics::new().min_size(Vec2::new(0.0, control.height)),
             focus: cx.focus_look(),
             gap: cx.tokens.space.gap.item,
+            icon_gap: cx.tokens.space.gap.tight,
             height: control.height,
             glyph: cx.segment_control().icon,
             marker: MarkerStyle::of(cx),
@@ -246,7 +257,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             _ => cx.column_room().unwrap_or(f32::INFINITY),
         };
         let least_fold = cx.proposal == Proposal::Min && matches!(self.layout, SegmentedLayout::Fold { .. });
-        if least_fold || self.folds(&self.widths(cx), room, cx.style.gap) {
+        if least_fold || self.folds(&self.widths(cx), room, self.segment_gap(&cx.style)) {
             return Vec2::splat(cx.style.height);
         }
         self.arrange(cx, room).size(cx.style.height, cx.style.gap)
@@ -261,9 +272,9 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     /// icon or one cut to its line, its label. A `Fold` strip whose line `rect` does not hold is one button that
     /// toggles the menu of the entries.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let (gap, rtl) = (cx.style.gap, cx.flow.is_rtl());
+        let (gap, between, rtl) = (cx.style.gap, self.segment_gap(&cx.style), cx.flow.is_rtl());
         let wants = self.widths(cx);
-        if self.folds(&wants, rect.width(), gap) {
+        if self.folds(&wants, rect.width(), between) {
             let cell = Flow::new(rect, rtl).span(0.0, rect.height().min(rect.width()));
             self.folded = Some(cell);
             let label = cx.label();
@@ -272,7 +283,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             return;
         }
         let one_line = self.layout == SegmentedLayout::Row || rect.height() < 2.0 * cx.style.height + gap - 0.5;
-        let placement = if one_line { place(&wants, f32::INFINITY, gap) } else { self.arrange(cx, rect.width()) };
+        let placement = if one_line { place(&wants, f32::INFINITY, between) } else { self.arrange(cx, rect.width()) };
         let current = self.position_of(cx.value());
         for (slot, (at, entry)) in self.segments().enumerate() {
             let cell = placement.rect(slot, rect, gap, rtl);
