@@ -7,9 +7,10 @@ use crate::canvas::testing::tool_fixture::ToolFixture;
 use crate::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer, tool_pass};
 use crate::contract::Show as _;
 use crate::primitives::Draw;
-use crate::testing::pointer::{moved, press, release, secondary};
+use crate::testing::pointer::{middle, moved, press, release, secondary};
 use crate::testing::{Fixture, Target, trial};
-use craft_behavior::{CancelReason, GesturePhase, IconId, Proposal};
+use craft_behavior::{CancelReason, GesturePhase, IconId, PointerButton, Proposal};
+use craft_keymap::Mods;
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -17,13 +18,18 @@ use std::rc::Rc;
 /// The column's distance from the canvas's top and end edges, in points.
 const INSET: f32 = 16.0;
 
-/// A tool that only counts the presses that reach it.
+/// A tool that only counts the presses that reach it, of every button: one that takes the secondary button (a 3D
+/// view's right-drag orbit) would act on a secondary press the column let through.
 #[derive(Default)]
 struct Recorder {
     presses: usize,
 }
 
 impl CanvasTool for Recorder {
+    fn takes(&self, _: PointerButton, _: Mods) -> bool {
+        true
+    }
+
     fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
         self.presses += 1;
         ToolAction::Claimed
@@ -99,6 +105,9 @@ fn a_press_anywhere_in_the_column_reaches_no_tool_and_a_drag_reports_its_phases(
     let away = shown.canvas().rect.left_bottom() + Vec2::new(INSET, -INSET);
     shown.fixture().frame(vec![moved(away)]).frame(vec![press(away)]).frame(vec![release(away)]).idle(1);
     assert_eq!(shown.tool().presses, 1, "a press away from the column reaches the tool");
+    shown.fixture().frame(vec![secondary(away, true)]).frame(vec![secondary(away, false)]).idle(1);
+    let reached = shown.tool().presses;
+    assert!(reached > 1, "a secondary press away from the column reaches the tool too");
     shown.forget();
 
     // A click and a drag in the gap between two buttons, and a click in the padding, stay with the column.
@@ -109,15 +118,23 @@ fn a_press_anywhere_in_the_column_reaches_no_tool_and_a_drag_reports_its_phases(
     }
     shown.fixture().frame(vec![moved(gap)]).frame(vec![press(gap)]).frame(vec![moved(gap + Vec2::new(0.0, 40.0))]);
     shown.fixture().frame(vec![release(gap + Vec2::new(0.0, 40.0))]).idle(1);
-    assert_eq!(shown.tool().presses, 1, "no press in the column's gaps or padding reaches the tool");
+    for at in [gap, padding] {
+        shown.fixture().frame(vec![moved(at)]).frame(vec![secondary(at, true)]).frame(vec![secondary(at, false)]).idle(1);
+    }
+    assert_eq!(shown.tool().presses, reached, "no press in the column's gaps or padding reaches the tool");
     assert!(take().is_empty(), "a press off the buttons drags no button");
 
-    // A click on a button, with no drag, reports nothing; neither does a drag with the secondary button.
+    // A click on a button, with no drag, reports nothing; neither does a click or a drag with the secondary or middle
+    // button, and none of them reaches the tool.
     let start = orbit.center();
     shown.fixture().frame(vec![moved(start)]).frame(vec![press(start)]).frame(vec![release(start)]).idle(1);
-    shown.fixture().frame(vec![secondary(start, true)]).frame(vec![moved(start + Vec2::new(0.0, 40.0))]);
+    shown.fixture().frame(vec![secondary(start, true)]).frame(vec![secondary(start, false)]).idle(1);
+    shown.fixture().frame(vec![moved(start)]).frame(vec![secondary(start, true)]).frame(vec![moved(start + Vec2::new(0.0, 40.0))]);
     shown.fixture().frame(vec![secondary(start + Vec2::new(0.0, 40.0), false)]).idle(1);
-    assert!(take().is_empty(), "a click and a secondary drag on a button report no drag");
+    shown.fixture().frame(vec![moved(start)]).frame(vec![middle(start, true)]).frame(vec![moved(start + Vec2::new(0.0, 40.0))]);
+    shown.fixture().frame(vec![middle(start + Vec2::new(0.0, 40.0), false)]).idle(1);
+    assert!(take().is_empty(), "a click and a secondary or middle press on a button report no drag");
+    assert_eq!(shown.tool().presses, reached, "a secondary or middle press on a button reaches no tool");
 
     // A drag on a button: Begin where it passes slop, Updates that add up to the travel since, Commit at the release.
     let began = start + Vec2::new(0.0, 20.0);
@@ -135,7 +152,7 @@ fn a_press_anywhere_in_the_column_reaches_no_tool_and_a_drag_reports_its_phases(
     assert!(order[1..order.len() - 1].iter().all(|phase| *phase == GesturePhase::Update), "updates run between: {order:?}");
     assert!(drag.iter().all(|(_, drag)| drag.button == 0), "every phase names the pressed button: {drag:?}");
     assert!((travel(&drag) - (path[2] - began)).length() < 0.5, "the updates add up to the travel: {:?} {drag:?}", path[2] - began);
-    assert_eq!(shown.tool().presses, 1, "a drag on a button never reaches the tool");
+    assert_eq!(shown.tool().presses, reached, "a drag on a button never reaches the tool");
     assert!(shown.gestures().is_empty(), "the tool runs no gesture: {:?}", shown.gestures());
 
     // A button held still reports nothing; Escape cancels the drag once, and nothing follows it.
@@ -169,5 +186,5 @@ fn a_press_anywhere_in_the_column_reaches_no_tool_and_a_drag_reports_its_phases(
     rerun.set(false);
     shown.fixture().frame(vec![release(start + Vec2::new(0.0, 20.0) + step)]).idle(1);
     assert_eq!(phases(&take()), vec![GesturePhase::Commit], "the release commits");
-    assert_eq!(shown.tool().presses, 1, "no press on the column reached the tool");
+    assert_eq!(shown.tool().presses, reached, "no press on the column reached the tool");
 }

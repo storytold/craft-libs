@@ -178,21 +178,26 @@ impl Component for NavColumn<'_> {
 
     /// The column part under the buttons, then one drag part per button above it. Both rank at `Edge`, above the
     /// canvas tool's `Background` part, so a press anywhere on the column stays with it; the buttons rank above the
-    /// column by their sub-rank, not by the order they are declared in.
+    /// column by their sub-rank, not by the order they are declared in. Both take secondary presses
+    /// (`Sense::CONTEXT_CLICK`), which do nothing: a shape without it passes a secondary press to the canvas under it.
+    /// A middle press stays with them by their drag.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         if self.buttons.is_empty() {
             return;
         }
         let style = cx.style;
         let content = cx.content_rect;
-        cx.part(COLUMN, rect).sense(Sense::CLICK | Sense::DRAG).priority(HitPriority::new(HitLevel::Edge, 0)).pointer_only(POINTER_ONLY);
+        cx.part(COLUMN, rect)
+            .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
+            .priority(HitPriority::new(HitLevel::Edge, 0))
+            .pointer_only(POINTER_ONLY);
         let side = button_side(content, self.buttons.len(), style);
         let dragged = cx.press_slot::<DraggedButton>();
         for (index, button) in self.buttons.iter().enumerate() {
             let name = cx.env.resolve(&button.label);
             let part = cx
                 .part(BUTTON.at(index as u64), button_rect(content, side, style.metrics.gap, index))
-                .sense(Sense::DRAG)
+                .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
                 .priority(HitPriority::new(HitLevel::Edge, 1))
                 .cursor(CursorIcon::Grab)
                 .drag_cursor(CursorIcon::Grabbing)
