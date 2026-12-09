@@ -200,6 +200,21 @@ fn a_sparse_page_is_measured_by_its_edges() {
     assert_eq!(estimate_skew(&image, &projection_only), None);
 }
 
+/// A correction whose result can't be measured with confidence is not known to be one.
+#[test]
+fn a_residual_below_the_confidence_floor_is_declined() {
+    let layout = Layout::grey8(W, H);
+    let samples = pack(layout, |x, y| text_band(x, y, 12.0, 500.0, 600.0), &[0], &[255]);
+    let image = Image::new(layout, &samples).unwrap();
+    // Straightened, this page measures at 0.74; before that, at 0.81.
+    let options = Options::default().edge_fallback(false).min_confidence(0.78);
+    let outcome = straighten(&image, &options);
+    let Outcome::Declined(Reason::CorrectionFailed { skew, residual_degrees: None }) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!((skew.angle_degrees - 12.0).abs() < 0.1 && skew.confidence >= 0.78);
+}
+
 #[test]
 fn blank_and_solid_pages_are_unmeasured_not_straight() {
     for value in [255u8, 0] {

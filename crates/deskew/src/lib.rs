@@ -119,7 +119,8 @@ pub enum Reason {
     NothingToMeasure,
     /// The best measurement is below [`Options::min_confidence`].
     NotConfident(Skew),
-    /// Rotating by the measurement did not remove most of the skew, so it was wrong.
+    /// Rotating by the measurement did not remove most of the skew, so it was wrong; or what it
+    /// left could not be measured with confidence, and `residual_degrees` is `None`.
     CorrectionFailed { skew: Skew, residual_degrees: Option<f64> },
 }
 
@@ -167,7 +168,11 @@ pub fn straighten(image: &Image<'_>, options: &Options) -> Outcome {
         return Outcome::AlreadyStraight(skew);
     }
     let samples = rotate(image, -skew.angle_degrees);
-    let residual = Image::new(image.layout(), &samples).ok().and_then(|r| estimate_skew(&r, options)).map(|r| r.angle_degrees);
+    let residual = Image::new(image.layout(), &samples)
+        .ok()
+        .and_then(|r| estimate_skew(&r, options))
+        .filter(|r| r.confidence >= options.min_confidence)
+        .map(|r| r.angle_degrees);
     match residual {
         Some(left) if corrected(skew.angle_degrees, left) => Outcome::Straightened { skew, residual_degrees: left, samples },
         residual_degrees => Outcome::Declined(Reason::CorrectionFailed { skew, residual_degrees }),
