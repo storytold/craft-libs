@@ -227,7 +227,6 @@ fn a_row_menu_opened_from_a_focused_thumbnail_returns_the_focus_to_it() {
             break;
         }
         fixture.key(egui::Key::ArrowRight, Modifiers::NONE).idle(2);
-        eprintln!("DIAG a_row_menu_opened_from_a_focused_thumbnail_returns_the_focus_to_it: after Right {:?}", fixture.focused_stop());
     }
     let thumbnail = fixture.focused_stop();
     assert!(on_mask(&fixture), "Right reaches the mask thumbnail: {thumbnail:?}");
