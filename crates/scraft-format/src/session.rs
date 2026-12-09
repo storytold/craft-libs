@@ -1276,7 +1276,7 @@ mod tests {
 
         let text = s.to_json().unwrap();
         let head: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(head["format_version"], serde_json::json!(Session::INSTRUMENT_ROUTE_FORMAT_VERSION), "v2 so a v1 reader refuses by version");
+        assert_eq!(head["format_version"], serde_json::json!(2), "v2 so a v1 reader refuses by version");
         let back = Session::from_json(&text).unwrap();
         assert_eq!(
             back.track(aux_track).map(|t| &t.mixer.input),
@@ -1287,7 +1287,7 @@ mod tests {
         let mut plain = Session::default();
         plain.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
         let head: serde_json::Value = serde_json::from_str(&plain.to_json().unwrap()).unwrap();
-        assert_eq!(head["format_version"], serde_json::json!(Session::BASE_FORMAT_VERSION), "nothing v2-only stays v1");
+        assert_eq!(head["format_version"], serde_json::json!(1), "nothing v2-only stays v1");
     }
 
     /// A basic folder is a kind older readers do not know. Its file declares a version above
@@ -1300,19 +1300,52 @@ mod tests {
         let member = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Kick"));
         s.track_mut(member).unwrap().folder = Some(folder);
         s.track_mut(folder).unwrap().folder_open = false;
+        let alone: serde_json::Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
+        assert_eq!(alone["format_version"], serde_json::json!(3), "a basic folder alone declares v3");
         // An instrument route as well must not pull the version back down.
         let keys = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
         s.track_mut(member).unwrap().mixer.input = Route::Instrument { track: keys, bus: 1 };
 
         let text = s.to_json().unwrap();
         let head: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let saved = head["format_version"].as_u64().unwrap();
-        assert!(saved > u64::from(Session::INSTRUMENT_ROUTE_FORMAT_VERSION), "readers up to v2 refuse it by version");
-        assert!(saved <= u64::from(Session::FORMAT_VERSION), "this build reads it");
+        assert_eq!(head["format_version"], serde_json::json!(3), "readers up to v2 refuse it by version");
 
         let back = Session::from_json(&text).unwrap();
         assert_eq!(back.track(folder).map(|t| (t.kind, t.folder_open)), Some((TrackKind::BasicFolder, false)));
         assert_eq!(back.track(member).and_then(|t| t.folder), Some(folder), "the member stays inside");
+    }
+
+    /// The version a file declares is a contract with older readers, so it is checked against
+    /// literal versions, not the constants that produce it.
+    #[test]
+    fn each_feature_declares_the_version_older_readers_expect() {
+        let saved = |s: &Session| -> serde_json::Value {
+            serde_json::from_str::<serde_json::Value>(&s.to_json().unwrap()).unwrap()["format_version"].clone()
+        };
+
+        let mut plain = Session::default();
+        plain.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        assert_eq!(saved(&plain), serde_json::json!(1), "neither feature");
+
+        let mut routing = Session::default();
+        let bus = routing.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Bus"));
+        let inside = routing.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        routing.track_mut(inside).unwrap().folder = Some(bus);
+        assert_eq!(saved(&routing), serde_json::json!(1), "routing folder only");
+
+        let mut instrument = Session::default();
+        let keys = instrument.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let out = instrument.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        instrument.track_mut(out).unwrap().mixer.input = Route::Instrument { track: keys, bus: 1 };
+        assert_eq!(saved(&instrument), serde_json::json!(2), "instrument route only");
+
+        let mut basic = Session::default();
+        basic.add_track(TrackKind::BasicFolder, ChannelFormat::Stereo, None);
+        assert_eq!(saved(&basic), serde_json::json!(3), "basic folder only");
+
+        let both = instrument.add_track(TrackKind::BasicFolder, ChannelFormat::Stereo, None);
+        instrument.track_mut(out).unwrap().folder = Some(both);
+        assert_eq!(saved(&instrument), serde_json::json!(3), "basic folder and instrument route");
     }
 
     /// A track kind this build does not know fails the load; it is never read as another kind.
