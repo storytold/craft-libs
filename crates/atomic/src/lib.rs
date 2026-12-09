@@ -60,6 +60,10 @@
 //!   full volume is still an error. On Windows the copies in the system's temporary folder take
 //!   that folder's access rules, which by default admit only the user.
 //!   [`read_only_location`] tells a location that cannot be written from such a recovery error.
+//! - **Linux document portal**: a single-file grant can acknowledge a different name while keeping
+//!   the data in a hidden staging file. After writing, check the host name reported by the portal.
+//!   A different name is an error. Remove a staging entry only when it still identifies the file
+//!   just published, and preserve any recovery copies made by the fallback writer.
 //! - **Apple Network Shares (macOS)**: `sync_all` issues `F_FULLFSYNC`. Where SMB shares or
 //!   virtual filesystems reject this with `ENOTSUP` or `ENOTTY`, [`sync_file`] falls back to standard
 //!   `fsync`.
@@ -95,6 +99,11 @@ pub trait AtomicFs {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Give the file `from` the second name `to`; fails with `AlreadyExists` when `to` exists.
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Host location reported by the Linux document portal for a file at `path`.
+    /// The default treats the file as outside the portal.
+    fn document_portal_host_path(&self, _path: &Path) -> Option<PathBuf> {
+        None
+    }
     /// Remove a file.
     fn remove(&self, path: &Path) -> io::Result<()>;
     /// Flush a directory entry change to durable storage (Unix); no-op elsewhere.
@@ -158,6 +167,10 @@ impl AtomicFs for RealFs {
 
     fn remove(&self, path: &Path) -> io::Result<()> {
         std::fs::remove_file(path)
+    }
+
+    fn document_portal_host_path(&self, path: &Path) -> Option<PathBuf> {
+        portal::host_path(path)
     }
 
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
@@ -476,6 +489,7 @@ fn replace_with_options(
         restore_kept_attributes(&target, replaced);
     }
 
+    check_portal_publication(fs, path, &dir, &target, tmp.identity, identity)?;
     // A checked write reports the file it wrote, which a moved folder link no longer names.
     sync_written_dir(fs, &dir, if check.is_some() { &target } else { path }, pin.as_ref().map(|p| (p, identity)))
 }
@@ -799,13 +813,31 @@ fn file_identity(metadata: Option<&std::fs::Metadata>) -> Option<FolderIdentity>
 /// identity here; there a checked write holds the folder with [`pin_folder`], so it cannot be
 /// replaced.
 fn remove_stage(fs: &dyn AtomicFs, dir: &Path, stage: &Stage, folder: Option<FolderIdentity>) {
-    if file_identity(std::fs::symlink_metadata(&stage.path).ok().as_ref()) != stage.identity {
-        return;
+    if file_identity(std::fs::symlink_metadata(&stage.path).ok().as_ref()) == stage.identity && folder_still_here(dir, folder) {
+        let _ = fs.remove(&stage.path);
     }
-    if folder.is_some() && (std::fs::canonicalize(dir).ok().as_deref() != Some(dir) || folder_identity(dir).ok() != folder) {
-        return;
-    }
-    let _ = fs.remove(&stage.path);
+}
+
+fn folder_still_here(dir: &Path, folder: Option<FolderIdentity>) -> bool {
+    folder.is_none() || (std::fs::canonicalize(dir).ok().as_deref() == Some(dir) && folder_identity(dir).ok() == folder)
+}
+
+/// A rename or link may succeed inside the portal without publishing the requested host name.
+fn check_portal_publication(
+    fs: &dyn AtomicFs,
+    path: &Path,
+    dir: &Path,
+    target: &Path,
+    published: Option<FolderIdentity>,
+    folder: Option<FolderIdentity>,
+) -> io::Result<()> {
+    portal::check(path, target, fs.document_portal_host_path(target), || {
+        let at_name = std::fs::symlink_metadata(target)?;
+        if !at_name.is_file() || published.is_none() || file_identity(Some(&at_name)) != published || !folder_still_here(dir, folder) {
+            return Err(io::Error::other("the destination changed after publication"));
+        }
+        fs.remove(target)
+    })
 }
 
 /// Clear the group and other permission bits of `file` (Unix), when it has any. Elsewhere nothing
@@ -1025,6 +1057,12 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
         let why = format!("{refused}, and the file changed before it was overwritten ({e}); the new content is kept in {}", new.display());
         return Err(io::Error::new(refused.kind(), RecoveryError(why)));
     }
+    // An existing entry can belong to another writer. Refuse an ungranted name without removing it.
+    let check_portal = || portal::check(path, target, fs.document_portal_host_path(target), || Ok(()));
+    if let Err(e) = check_portal() {
+        let why = format!("{e} (the new content is kept in {})", new.display());
+        return Err(io::Error::new(e.kind(), RecoveryError(why)));
+    }
     // An empty file has nothing to keep.
     let kept = to.metadata().map_or(true, |m| m.len() > 0);
     if kept && let Err(e) = keep_old(fs, &mut to, &old) {
@@ -1056,7 +1094,8 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
         .and_then(|_| to.set_len(0))
         .and_then(|()| io::copy(&mut from, &mut to))
         .and_then(|_| fs.sync(&to))
-        .and_then(|()| still_at_name(target, &to));
+        .and_then(|()| still_at_name(target, &to))
+        .and_then(|()| check_portal());
     #[allow(
         clippy::drop_non_drop,
         reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes both before the next step"
@@ -1324,7 +1363,7 @@ fn write_bytes(f: &mut File, bytes: &[u8]) -> io::Result<()> {
 /// file is in place and only its folder flush failed ([`written_but_not_flushed`]).
 pub fn read_only_location(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::PermissionDenied)
-        && !error.get_ref().is_some_and(|e| e.is::<RecoveryError>() || e.is::<CallbackError>() || e.is::<NotFlushed>())
+        && !error.get_ref().is_some_and(|e| e.is::<RecoveryError>() || e.is::<CallbackError>() || e.is::<NotFlushed>() || e.is::<portal::PortalNameError>())
 }
 
 /// Whether creating the stage failed because something already has its name: a file, a link
@@ -1574,6 +1613,7 @@ fn create_with_options(
                 Ok(())
             }
         },
+        Ok(()) => check_portal_publication(fs, path, &dir, &target, tmp.identity, identity),
         linked => linked,
     };
     remove_stage(fs, &dir, &tmp, identity);
@@ -1581,6 +1621,9 @@ fn create_with_options(
         return Err(e);
     }
     if let Err(e) = placed {
+        if e.get_ref().is_some_and(|cause| cause.is::<portal::PortalNameError>()) {
+            return Err(e);
+        }
         // A file that appeared in the meantime is someone else's and stays as it is.
         let existed = e.kind() == io::ErrorKind::AlreadyExists;
         return Err(write_error(e, path, &dir, existed));
@@ -1653,6 +1696,19 @@ fn fill_new(
         fs.sync(&to)
     });
     let copied = copied.and_then(|()| if shared { still_at_name(target, &to) } else { Ok(()) });
+    if copied.is_ok() {
+        // The caller keeps any recovery copy until this file has the requested host name.
+        let host_path = fs.document_portal_host_path(target);
+        portal::check(target, target, host_path, || {
+            if let Some((dir, folder)) = guard
+                && !folder_still_here(dir, folder)
+            {
+                return Err(io::Error::other("the destination folder changed after publication"));
+            }
+            still_at_name(target, &to)?;
+            fs.remove(target)
+        })?;
+    }
     // A failed copy is checked again just before it is removed; a successful one is not.
     let ours = copied.is_ok() || !shared || still_at_name(target, &to).is_ok();
     // With `shared`, a failed `target` is removed while `to` is still open: `to` holds the lock
@@ -1919,6 +1975,7 @@ fn is_cross_device(e: &io::Error) -> bool {
 
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
 mod anchored;
+mod portal;
 
 #[cfg(test)]
 mod tests;

@@ -94,12 +94,38 @@ pub(crate) fn replace_checked(path: &Path, fill: impl FnOnce(&mut File) -> io::R
         remove_tmp();
         return Err(rename_error(e.into(), path, existed));
     }
+    #[cfg(target_os = "linux")]
+    {
+        let folder = folder_now(&dir, &real);
+        let host = super::portal::host_path_at(&dir, &folder, &approved);
+        let target = folder.join(&approved);
+        check_portal_publication(&dir, path, &target, &approved, staged, host)?;
+    }
     // The stage's handles are closed before the folder flush opens the folder again.
     drop(file);
     drop(stage_handle);
     // The new bytes are in place and stay there; a failed folder flush is reported, as in the other
     // writes.
     flushed(flush_folder(&dir), path)
+}
+
+/// Clean up through the checked folder, only while the name identifies the staged file.
+#[cfg(target_os = "linux")]
+pub(crate) fn check_portal_publication(
+    dir: &OwnedFd,
+    path: &Path,
+    target: &Path,
+    name: &OsStr,
+    staged: Option<super::FolderIdentity>,
+    host: Option<PathBuf>,
+) -> io::Result<()> {
+    super::portal::check(path, target, host, || {
+        let named = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if staged != Some((named.st_dev, named.st_ino)) || FileType::from_raw_mode(named.st_mode) != FileType::RegularFile {
+            return Err(io::Error::other("the destination changed after publication"));
+        }
+        rustix::fs::unlinkat(dir, name, AtFlags::empty()).map_err(Into::into)
+    })
 }
 
 /// Flush the open folder `dir`. It is opened for reading here: the folder handle may allow name
