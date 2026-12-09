@@ -1366,13 +1366,23 @@ fn scope_applies(scopes: &Scopes, scope: &Scope, active: &Active<'_>, outer: &[&
 }
 
 /// Whether a press of `chord` in `viewport` belongs to an enabled command the app runs itself ([`Dispatch::App`]): one that
-/// binds the chord with a single press in a scope that applies to the focus of the viewport's last pass: the
+/// binds the chord with a single press in a scope that applies to the focus the viewport's last pass ended with: the
 /// application scope, the focused panel, a panel around it, one it shares shortcuts with, or an active context. Another
-/// panel's binding does not apply, though panel fallthrough would let it run a keymap command. The keymap matches none of those chords (the input hook leaves them in the raw input for
-/// the app), so `runs_now` never counts them. Notes no reader.
+/// panel's binding does not apply, though panel fallthrough would let it run a keymap command. The keymap matches none of
+/// those chords (the input hook leaves them in the raw input for the app), so `runs_now` never counts them. Notes no reader.
 pub(crate) fn app_runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bool {
+    let focused = focus::record(ctx, viewport).focused;
+    // The focus the last pass recorded (`note_focus`), as `begin` reads it, not the chain `begin` last copied into `here`: a
+    // pass that moved the focus has ended before the next input hook runs, and `begin` copies only after the hook. A focus
+    // inside a menu or on the bar returns to another stop for a shortcut (`Returning`), which `here` holds.
+    let returning = focused.and_then(|focused| Returning::of(ctx, focused));
     let keys = with(ctx, |board| {
-        let chain = board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default();
+        let recorded = returning
+            .is_none()
+            .then(|| board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.ids().collect::<Vec<Id>>()));
+        let chain = recorded
+            .flatten()
+            .unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default());
         board.key_scopes(&chain)
     });
     let Some(keys) = keys else { return false };
