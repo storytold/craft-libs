@@ -953,7 +953,8 @@ impl Driven {
 enum PressRoute {
     /// Nothing takes it: the press is a shortcut candidate.
     Free,
-    /// The intent of a list key, for the focused stop's `Driven` collection.
+    /// The intent of a list key, for the focused stop's `Driven` collection, or the menu key of a row part, for the
+    /// row's collection.
     List(Id, Intent),
     /// The press as a chord, for a recorder.
     Chord,
@@ -1011,6 +1012,13 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         Some(Intent::Close) => match driven {
             Some(Driven { layer: Some(layer), .. }) => PressRoute::Close(layer),
             _ => PressRoute::Intent(Intent::Close),
+        },
+        // The menu key on a part of a collection row (a thumbnail that is a button) asks for the row's menu: the
+        // collection opens it at its lead and names the focused part, as a secondary click names the part under the
+        // pointer. A child component of the row keeps the key for a menu of its own.
+        Some(Intent::ContextMenu) => match stop.part.is_some().then(|| focus::row_collection(ctx, stop)).flatten() {
+            Some(list) => PressRoute::List(list, Intent::ContextMenu),
+            None => PressRoute::Intent(Intent::ContextMenu),
         },
         Some(intent) => PressRoute::Intent(intent),
         // Enter the key table leaves unbound activates a stop that takes Enter with any modifier held; the component

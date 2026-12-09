@@ -1205,6 +1205,12 @@ pub(crate) fn is_row_child(ctx: &Context, stop: &Stop) -> bool {
     with(ctx, |state| stop.group.and_then(|group| state.group(group)).is_some_and(|group| group.row))
 }
 
+/// The collection whose row's roving group holds the stop `stop`; `None` when `stop` is no child or part of a
+/// collection row. Focus stays where it is.
+pub(crate) fn row_collection(ctx: &Context, stop: &Stop) -> Option<Id> {
+    with(ctx, |state| stop.group.and_then(|group| state.group(group)).filter(|group| group.row).and_then(|group| group.owner))
+}
+
 /// Whether the focus stop is the component `id`: the focused member or item of its arena, or a root that
 /// holds focus while none of its members is the stop. A root's own focused part counts as the root.
 pub fn is_focused(ctx: &Context, id: Id) -> bool {
