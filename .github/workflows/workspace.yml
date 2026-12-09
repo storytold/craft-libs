@@ -154,10 +154,13 @@ jobs:
       cache-key: &cache-key photocraft-corpus
       cache-key-files: &cache-key-files scripts/ci-test-inputs.sh
       # A `lint (<os>)` leg beside each `gate (<os>)` leg, so clippy is off the tests' critical path.
+      # The Linux leg also fails when a file's wall-clock bounds in test code outnumber its entry in
+      # design/time-bounds.toml (crates/design-lint/README.md, "Time bounds in tests").
       lint-command: &lint |
         if [ "$RUNNER_OS" = Linux ]; then
           python3 scripts/test-workspace-concurrency.py
           python3 scripts/test-workspace-tests.py
+          cargo run --locked -q -p craft-design-lint -- time-bounds
         fi
         # One rustfmt call gets every source root of the workspace, which is longer than
         # Windows allows for a command line (os error 206). rustfmt's result is the same on
