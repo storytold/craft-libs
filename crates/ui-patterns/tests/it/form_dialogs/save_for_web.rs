@@ -943,3 +943,67 @@ fn the_preview_panes_take_the_height_beside_the_settings() {
         assert!(lower.iter().all(|pane| upper.iter().all(|up| pane.top() >= up.bottom())), "{view}: the second row is below the first");
     }
 }
+
+/// The panes of a ready 4-Up dialog, with the theme's accent colour the dialog was drawn with.
+fn four_up_with_accent() -> (Fixture, Rc<RefCell<egui::Color32>>) {
+    use craft_ui::runtime::env::Env;
+    let accent = Rc::new(RefCell::new(egui::Color32::TRANSPARENT));
+    let seen = Rc::clone(&accent);
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        *seen.borrow_mut() = egui::Color32::from(Srgba::from(Env::of(ui).tokens.color.accent.solid));
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    host.borrow_mut().open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    fixture.settle();
+    let tab = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&tab).settle();
+    {
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        for variant in web.wanted_variants() {
+            web.set_variant(WebVariant::new(variant.index, variant.request.revision, texture(), 1000));
+        }
+    }
+    fixture.advance(1.0).settle();
+    (fixture, accent)
+}
+
+/// Whether a shape stroked in the accent colour lies along the edge of `pane`.
+fn accent_outlined(fixture: &mut Fixture, accent: egui::Color32, pane: Rect) -> bool {
+    fixture.frame_shapes().iter().any(|shape| {
+        let stroke = match shape {
+            egui::Shape::Rect(rect) => rect.stroke,
+            egui::Shape::Path(path) => match path.stroke.color {
+                egui::epaint::ColorMode::Solid(color) => egui::Stroke::new(path.stroke.width, color),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let bounds = shape.visual_bounding_rect();
+        stroke.color == accent && stroke.width > 0.0 && bounds.expand(2.0).contains_rect(pane) && pane.expand(8.0).contains_rect(bounds)
+    })
+}
+
+#[trial]
+fn the_selected_four_up_pane_has_the_accent_outline() {
+    let (mut fixture, accent) = four_up_with_accent();
+    let accent = *accent.borrow();
+    let optimized = variant_target(&fixture, "Optimized: ").rect;
+    let alternative = variant_target(&fixture, "Optimized 2: ").rect;
+    let original = variant_target(&fixture, "Original: ").rect;
+    assert!(accent_outlined(&mut fixture, accent, optimized), "Optimized is outlined at first");
+    assert!(!accent_outlined(&mut fixture, accent, alternative), "an alternative is not");
+    assert!(!accent_outlined(&mut fixture, accent, original), "Original is not");
+
+    let pane = variant_target(&fixture, "Optimized 2: ");
+    fixture.click(&pane).advance(1.0).settle();
+    assert!(accent_outlined(&mut fixture, accent, optimized), "the pane whose settings are current stays outlined after a click");
+    assert!(!accent_outlined(&mut fixture, accent, alternative), "the clicked alternative is not outlined: its settings were adopted by Optimized");
+
+    let pane = variant_target(&fixture, "Original: ");
+    fixture.click(&pane).advance(1.0).settle();
+    assert!(!accent_outlined(&mut fixture, accent, original), "Original is never outlined");
+}

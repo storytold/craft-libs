@@ -196,9 +196,15 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         ("second", second.as_str()),
     ]));
     let state = state_of(panes, pane);
+    // Among four panes the one whose settings are the dialog's (Optimized, which a click on an alternative adopts into)
+    // is outlined; Original never is, though a click selects it.
     let shade = if live.selected == pane { Shade::Normal } else { Shade::Muted };
     Stack::new().fill().id_salt(at).show(ui, |ui, _| {
-        let mut preview = PreviewPane::state(name.clone(), state.clone(), &live.shared).click_centres(false).sizing(Sizing::Fill).id_salt("pane");
+        let mut preview = PreviewPane::state(name.clone(), state.clone(), &live.shared)
+            .click_centres(false)
+            .selected(live.view == WebView::FourUp && pane == WebPane::Encoded(0))
+            .sizing(Sizing::Fill)
+            .id_salt("pane");
         if !panes.slices.is_empty() {
             let (slices, chosen) = (panes.slices, panes.chosen);
             preview = preview.overlay(move |painter: &ContentPainterCx, view: CanvasTransform, picture: Rect| {
