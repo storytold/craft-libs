@@ -441,6 +441,12 @@ pub struct DisplayPart {
 /// according to their data and display windows. `keep` and `fill` receive the part-qualified name
 /// from [`part_channel_name`], which is also returned in [`DisplayChannel::name`]. Both decoded
 /// block data and display-window buffers are bounded by `limits` before allocation.
+///
+/// `limits.max_bytes` bounds the kept display-window planes and, separately, each decompressed
+/// all-channel block; it is not a cap on total memory. With the `parallel` feature several blocks
+/// of a flat part decompress at once (up to the thread pool's size plus two), so peak scratch
+/// memory is that many blocks on top of the planes. A host sizing a cache for a sequence of frames
+/// should budget for that, or leave the feature off for one block at a time.
 pub fn decode_display_part(
     bytes: &[u8],
     index: usize,
@@ -547,10 +553,12 @@ impl<'s> ReadChannels<'s> for DisplaySelect<'_> {
         }
         // The EXR crate decompresses each accepted block, with every channel, before `read_block`
         // can discard the ignored ones, so bound that all-channel block separately from the
-        // selected output planes. Blocks are decompressed one at a time, so the bound is the
-        // largest block (a tile within the data window, or a scan-line group across it), not the
-        // whole part: a part whose full channel set is larger than `max_bytes` still decodes when
-        // the kept planes and each block fit.
+        // selected output planes. The check is per block: the bound is the largest block (a tile
+        // within the data window, or a scan-line group across it), not the whole part, so a part
+        // whose full channel set is larger than `max_bytes` still decodes when the kept planes and
+        // each block fit. Without the `parallel` feature blocks are decompressed one at a time; with
+        // it the EXR crate keeps up to its pool's thread count plus two blocks in flight, each held
+        // to this bound, on top of the output planes.
         let block_pixels = match header.blocks {
             exr::meta::BlockDescription::Tiles(tiles) => tiles.tile_size.0.min(layer_w).checked_mul(tiles.tile_size.1.min(layer_h)),
             // a part shorter than its compression's scan-line group has only its own rows
