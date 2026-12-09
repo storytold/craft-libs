@@ -447,7 +447,11 @@ fn switching_sibling_submenus_paints_only_the_new_submenu() {
     use craft_ui::menu::Menu;
     use craft_ui::runtime::env::Scale;
     use craft_ui::testing::{MemoRun, last_frame_memo_runs, pointer};
-    use egui::Shape;
+    use egui::{Rect, Shape};
+
+    fn row_has_fill(shapes: &[Shape], target: Rect) -> bool {
+        shapes.iter().any(|shape| matches!(shape, Shape::Rect(row) if row.rect == target && row.fill.a() > 0))
+    }
 
     for motion in [MotionMode::Full, MotionMode::Off] {
         let mut fixture = Fixture::new(move |ui| {
@@ -479,8 +483,7 @@ fn switching_sibling_submenus_paints_only_the_new_submenu() {
             let painted = |label: &str| fixture.texts().iter().any(|run| run.text == label);
             assert!(painted(shown), "the switch frame paints {shown}");
             assert!(!painted(hidden), "the switch frame no longer paints {hidden}");
-            let highlighted = |target| shapes.iter().any(|shape| matches!(shape, Shape::Rect(row) if row.rect == target && row.fill.a() > 0));
-            assert!(highlighted(next.rect) && !highlighted(previous.rect), "only the new parent row is highlighted");
+            assert!(row_has_fill(&shapes, next.rect) && !row_has_fill(&shapes, previous.rect), "only the new parent row is highlighted");
             let child_surfaces = shapes.iter().filter(|shape| {
                 matches!(shape, Shape::Rect(surface)
                     if surface.rect.left() >= next.rect.right() && surface.corner_radius != egui::CornerRadius::ZERO && surface.fill.a() == 255
@@ -492,10 +495,16 @@ fn switching_sibling_submenus_paints_only_the_new_submenu() {
 
         // Moving diagonally across Sharpen toward the open Blur menu keeps Blur open.
         let toward_blur = egui::pos2(sharpen.rect.right() - 2.0, sharpen.center().y);
-        fixture.frame(vec![pointer::moved(toward_blur)]);
+        let crossed = fixture.frame_shapes_with(vec![pointer::moved(toward_blur)]);
         assert!(!fixture.texts().iter().any(|run| run.text == "Unsharp Mask"), "aiming into Blur does not switch menus");
+        assert!(row_has_fill(&crossed, sharpen.rect), "the crossed sibling can light while aiming");
         let blur_item = fixture.by_label("Gaussian Blur").expect("the Blur submenu is still open");
-        fixture.frame(vec![pointer::moved(blur_item.center())]);
+        let entered = fixture.frame_shapes_with(vec![pointer::moved(blur_item.center())]);
+        assert!(row_has_fill(&entered, blur.rect), "the open parent stays highlighted");
+        assert!(!row_has_fill(&entered, sharpen.rect), "entering the submenu clears the crossed sibling's fill");
+        fixture.advance(0.25);
+        let idle = fixture.frame_shapes();
+        assert!(row_has_fill(&idle, blur.rect) && !row_has_fill(&idle, sharpen.rect), "a stationary pointer keeps only the open parent lit");
 
         fixture.key(Key::Escape, Modifiers::NONE);
         assert_eq!(
