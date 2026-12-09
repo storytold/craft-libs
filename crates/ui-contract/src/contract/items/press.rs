@@ -29,6 +29,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let names = primary
             && press.clicks == 2
             && props.rename
+            && (!props.rename_on_name_only || self.on_name(&key, press.layer))
             && props.rename_column.is_some()
             && layout.column_at(press.origin, press.offset).and_then(|column| self.header.key_at(column)) == props.rename_column.as_ref()
             && comp.can_rename(&key);
@@ -50,6 +51,25 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         } else if on_release {
             self.drags.activate = Some(key);
         }
+    }
+
+    /// Keeps where the item `key` painted its name this pass, for a `rename_on_name_only` collection. A name with no
+    /// width (an empty label) counts as none.
+    pub(super) fn keep_name(&mut self, comp: &C, key: &C::Key, name: Option<Rect>) {
+        if let Some(name) = name.filter(|name| name.width() > 0.0 && comp.items().rename_on_name_only) {
+            self.drags.names.push((key.clone(), name, self.xf));
+        }
+    }
+
+    /// Whether the press point `at` (the rows' layer space this pass) lies on the name of `key` as the last pass painted
+    /// it, read through that pass's mapping; true when the item reported no name, so the whole rename column renames.
+    fn on_name(&self, key: &C::Key, at: Pos2) -> bool {
+        let screen = self.xf.map_or(at, |map| map.to_screen(at));
+        self.drags
+            .names
+            .iter()
+            .find(|(shown, ..)| shown == key)
+            .is_none_or(|(_, name, painted)| name.contains(painted.map_or(screen, |map| map.to_layer(screen))))
     }
 
     /// A press on a row selects it; a double press activates it; a right press asks for its menu.
@@ -289,7 +309,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         .is_none()
                     && let Some(row) = layout.hit(local(pos), offset).filter(|&row| self.source.enabled(row) && layout.shown(row))
                 {
-                    let request = self.menu_request(layout, Placement { rect, offset, rtl }, row, local(pos));
+                    let request = self.menu_request(layout, Placement { rect, offset, rtl }, row, pos, local(pos));
                     self.ask_menu(request);
                 }
                 match self.drags.slow.as_mut() {
@@ -365,8 +385,17 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // it.
         let released = crate::runtime::pointer::frame_raw(&ctx);
         let hover = crate::primitives::sensing::read_outcome(&ctx, ArenaId::new(cx.core.id)).hover;
-        let menu_at = if released.release == Some(craft_behavior::PointerButton::Secondary)
-            && cx.core.response.hovered()
+        if let Some(start) = released.press.filter(|start| start.button == PointerButton::Secondary) {
+            self.drags.secondary_origin = rect.contains(start.origin).then_some(start.origin);
+        }
+        if let (Some(origin), Some(pos)) = (self.drags.secondary_origin, released.pos)
+            && origin.distance(pos) > released.slop
+        {
+            self.drags.secondary_origin = None;
+        }
+        let secondary_click =
+            if released.release == Some(PointerButton::Secondary) { self.drags.secondary_origin.take().and(released.pos) } else { None };
+        let menu_at = if cx.core.response.hovered()
             && hover
                 .find(|hit| {
                     hit.part.is_some()
@@ -377,7 +406,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 .is_none()
         {
             // On screen, as `in_rows`: under a body transform a shown row's layer point can lie outside `rect`.
-            released.pos.filter(|pos| rect.contains(*pos))
+            secondary_click.filter(|pos| rect.contains(*pos))
         } else {
             None
         };
@@ -398,7 +427,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
             }
             self.move_lead(at, LeadSource::Pointer);
-            let mut request = self.menu_request(layout, Placement { rect, offset, rtl }, at, local(pos));
+            let mut request = self.menu_request(layout, Placement { rect, offset, rtl }, at, pos, local(pos));
             request.part = hover.find(|hit| hit.owner != cx.core.id).and_then(|hit| hit.part);
             self.ask_menu(request);
         }
@@ -438,13 +467,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// The request for the menu of the row `at`, opened by a pointer at `point` (the layout's coordinates): at the
-    /// row's bottom start corner, with the column the point lies in.
-    fn menu_request(&self, layout: &C::ItemLayout, at: Placement, row: usize, point: Pos2) -> ContextMenuRequest<C::Key> {
+    /// The request for the menu of the row `at`, opened by a pointer at `pointer` on the screen and `point` in the
+    /// layout's coordinates: at the row's bottom start corner, with the column the point lies in.
+    fn menu_request(&self, layout: &C::ItemLayout, at: Placement, row: usize, pointer: Pos2, point: Pos2) -> ContextMenuRequest<C::Key> {
         let Placement { rect, offset, rtl } = at;
         let place = self.on_screen(self.screen(layout, rect, row, offset, rtl).left_bottom());
         let column = self.row_cells(layout, row, offset).into_iter().find(|(_, cell)| cell.contains(point)).map(|(column, _)| column);
-        ContextMenuRequest { key: self.source.key(row), at: place, column, part: None }
+        ContextMenuRequest { key: self.source.key(row), at: place, column, part: None, pointer: Some(pointer) }
     }
 
     /// Reports a request for the menu of a row; the row keeps its menu button shown while a menu hung from the
@@ -461,7 +490,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         if let Some(rect) = output.menu_request() {
             crate::runtime::keys::request_context(ctx, id, rect, None);
-            self.ask_menu(ContextMenuRequest { key: key.clone(), at: self.on_screen(rect.left_bottom()), column: None, part: None });
+            self.ask_menu(ContextMenuRequest { key: key.clone(), at: self.on_screen(rect.left_bottom()), column: None, part: None, pointer: None });
         }
         if let Some(event) = output.into_event() {
             self.events.push(CollectionEvent::Item(key.clone(), event));

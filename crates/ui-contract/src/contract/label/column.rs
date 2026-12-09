@@ -1,0 +1,84 @@
+//! The label column a composite's caption joins (`PaintUi::labelled_in_column`), as the composite's measure reads it.
+
+use super::leaf::{LabelLeaf, colon};
+use super::place::{ColumnRow, column_floor, label_gap, shared_column};
+use super::props::{CaptionColumn, FieldLayout, LabelKind, LabelScheme, SideLabel, UncaptionedRows};
+use crate::contract::cx::Under;
+use crate::runtime::env::{Env, Label};
+use egui::{Id, Ui};
+
+/// The label column a caption beside its control takes (`caption_column`).
+#[derive(Clone, Copy)]
+pub(crate) struct CaptionWidth {
+    /// The column with its lead: the group's shared column, or the lead and the caption's own width, at least the
+    /// scheme's floor, where it shares none.
+    pub width: f32,
+    /// The caption's natural width; 0 for a hidden label, which draws none.
+    pub own: f32,
+    /// `width` is the group's shared column.
+    pub shared: bool,
+}
+
+/// The label column `text` with `side` takes beside its control with `lead` points kept free before it, measured in
+/// `ui` under `under` as the label step measures the label, beside a control at least `control_min` wide (0 where the
+/// caller does not know it): the column of the group around, which the label and its lead report their width to, at
+/// least the scheme's floor and capped as every labelled row of the group reads it, or the lead and the label's own
+/// width where it shares none (no group, a field's control, an inline form without a shared column). A hidden label
+/// reports only the lead and reads the column a hidden label's control skips (`place::hidden_control`). A label not
+/// beside its control takes the lead and its own width.
+pub(crate) fn caption_column(
+    ui: &Ui,
+    env: &Env,
+    id: Id,
+    text: &Label,
+    side: &SideLabel,
+    under: &Under,
+    (lead, control_min): (f32, f32),
+) -> CaptionWidth {
+    let hidden = side.kind == LabelKind::Hidden;
+    let glyph = matches!(side.kind, LabelKind::Glyph(_));
+    // A hidden label draws no caption, so its name widens no column.
+    let own = if hidden { 0.0 } else { natural_width(ui, env, id, text, side, under) };
+    if side.layout != FieldLayout::Beside {
+        return CaptionWidth { width: lead + own, own, shared: false };
+    }
+    let floor = if hidden { 0.0 } else { column_floor(env, glyph) };
+    let alone = CaptionWidth { width: lead + own.max(floor), own, shared: false };
+    let scheme = env.values.get::<LabelScheme>();
+    let shared = if hidden {
+        // As a hidden label's control: under `UncaptionedRows::Start` a form's row without a caption starts at its start.
+        !(scheme == LabelScheme::Form && env.values.get::<UncaptionedRows>() == UncaptionedRows::Start)
+    } else {
+        // As the label step decides a beside label's column: an inline form shares none unless it asks for one.
+        scheme != LabelScheme::Inline || env.values.get::<CaptionColumn>().shared()
+    };
+    if !shared {
+        return alone;
+    }
+    let reported = if hidden { lead } else { (lead + own).max(floor) };
+    let column = if glyph {
+        crate::layout::ambient_width(ui.ctx(), &crate::layout::GLYPHS, reported)
+    } else {
+        let row = ColumnRow { control_min, bounded: !env.content.0, leaf: true };
+        shared_column(ui.ctx(), label_gap(env), reported, row)
+    };
+    match column.filter(|width| *width > 0.0) {
+        Some(width) => CaptionWidth { width, own, shared: true },
+        None => alone,
+    }
+}
+
+/// The natural width of the label `text` with `side`, with the colon the label step draws after it (`leaf::colon`).
+fn natural_width(ui: &Ui, env: &Env, id: Id, text: &Label, side: &SideLabel, under: &Under) -> f32 {
+    let mut leaf = LabelLeaf::new(side.kind.shown(text).clone(), 0.0);
+    leaf.named = !side.content_only(false);
+    leaf.colon = colon(env, side, text).filter(|_| leaf.named);
+    match &side.kind {
+        LabelKind::Glyph(glyph) => leaf.glyph = Some(glyph.resolved(env.view())),
+        _ => {
+            leaf.icon = side.icon.clone();
+            leaf.detail = side.detail.as_ref().map(|detail| env.view().resolve(detail));
+        }
+    }
+    crate::contract::run::measure_under(&mut leaf, ui, Some(id), craft_behavior::Proposal::Ideal, Some(under)).x
+}

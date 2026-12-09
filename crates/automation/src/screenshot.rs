@@ -274,12 +274,14 @@ impl Captures {
         self.records.iter().map(|r| r.reserved_bytes).sum()
     }
 
-    /// Whether any request is pending.
+    /// Whether any request is pending. The app keeps running passes while any, issued or not: an unissued request
+    /// settles and issues in passes, and an issued one's pixels come back only when the renderer next polls the GPU,
+    /// in the submit of a later frame, so an app that draws nothing else would never get them.
     pub fn any_pending(&self) -> bool {
         self.pending() > 0
     }
 
-    /// Requests not yet issued (the app keeps repainting while any).
+    /// Requests not yet issued.
     pub fn any_unissued(&self) -> bool {
         !self.waiting.is_empty() || self.records.iter().any(|r| !r.issued())
     }

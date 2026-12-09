@@ -183,6 +183,8 @@ struct State {
     handles: HandlesShown,
     anchors: AnchorsShown,
     segment_mark: SegmentMark,
+    body_drag: bool,
+    pressed_empty: bool,
     constrain: bool,
     rotation: f64,
     flip: bool,
@@ -263,6 +265,8 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         handles: HandlesShown::Selected,
         anchors: AnchorsShown::All,
         segment_mark: SegmentMark::HandlesOnly,
+        body_drag: false,
+        pressed_empty: false,
         constrain: false,
         rotation: 0.0,
         flip: false,
@@ -332,6 +336,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 .handles(st.handles)
                 .anchors(st.anchors)
                 .segment_mark(st.segment_mark)
+                .body_drag(st.body_drag)
                 .constrain_path_dragging(st.constrain)
                 .show_at(ui, body.rect);
             if let (Some(tool), Some(pass)) = (st.canvas_tool, tool_pass(&body.env)) {
@@ -363,6 +368,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         }
         st.seen.extend(output.edit.events.iter().map(kind));
         st.hover = output.hover;
+        st.pressed_empty |= output.pressed_empty;
         st.changes.extend(output.change);
         if let Some(select) = output.select {
             st.lone_selects += usize::from(output.edit.events.is_empty());
@@ -439,6 +445,75 @@ fn sel(path: u64, anchors: &[(usize, usize)]) -> PathSelection {
 
 /// A distance past any click slop.
 const FAR: f32 = 20.0;
+
+#[trial]
+fn a_press_in_the_fill_moves_the_whole_path_only_when_body_drag_is_on() {
+    let mut click = two_paths();
+    click.update(|st| st.body_drag = true);
+    let at = click.screen(p(100.0, 230.0));
+    click.press_at(at);
+    click.release_at(at);
+    assert!(click.state.borrow().changes.is_empty());
+    let mut h = two_paths();
+    h.update(|st| st.body_drag = true);
+    let at = h.screen(p(100.0, 230.0));
+    h.drag(at, vec2(30.0, 10.0));
+    let st = h.state.borrow();
+    assert!(matches!(st.changes.last(), Some(PathEdit::MoveAnchors { path: 2, anchors, .. }) if anchors.len() == 6));
+    assert_eq!((st.seen.first(), st.seen.last()), (Some(&Seen::Begin), Some(&Seen::Commit)));
+    assert!(!st.pressed_empty);
+    drop(st);
+    let mut h = two_paths();
+    let at = h.screen(p(100.0, 230.0));
+    h.drag(at, vec2(30.0, 10.0));
+    assert!(h.state.borrow().pressed_empty);
+    assert!(h.state.borrow().changes.is_empty());
+    let mut h = two_paths();
+    h.update(|st| st.body_drag = true);
+    let at = h.screen(p(100.0, 230.0));
+    h.fixture.hold(egui::Modifiers::SHIFT);
+    h.drag(at, vec2(30.0, 5.0));
+    assert!(matches!(h.last_change(), Some(PathEdit::MoveAnchors { by, .. }) if by.y == 0.0));
+    let mut h = two_paths();
+    h.update(|st| st.body_drag = true);
+    let at = h.screen(p(100.0, 230.0));
+    h.press_at(at);
+    h.move_to(at + vec2(20.0, 0.0));
+    h.fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    h.release_at(at + vec2(20.0, 0.0));
+    assert!(h.state.borrow().seen.contains(&Seen::Cancel));
+    assert!(!h.state.borrow().seen.contains(&Seen::Commit));
+    for point in [p(60.0, 200.0), p(100.0, 200.0)] {
+        let mut h = two_paths();
+        h.update(|st| st.body_drag = true);
+        let at = h.screen(point);
+        h.drag(at, vec2(0.0, 20.0));
+        assert!(!matches!(h.last_change(), Some(PathEdit::MoveAnchors { anchors, .. }) if anchors.len() == 6));
+    }
+    let mut h = harness(vec![path_a()]);
+    h.update(|st| st.body_drag = true);
+    let at = h.screen(p(200.0, 100.0));
+    h.drag(at, vec2(20.0, 0.0));
+    assert!(h.state.borrow().pressed_empty);
+}
+
+// With body drag on, a press outside every fill is still the Direct tool's marquee: the rectangle selects the anchors
+// inside it on the path it sweeps, leaves the anchors outside it alone and moves nothing.
+#[trial]
+fn with_body_drag_on_a_drag_from_outside_the_fills_marquees_the_anchors_inside() {
+    let mut h = two_paths();
+    h.update(|st| st.body_drag = true);
+    let from = h.screen(p(40.0, 180.0));
+    let to = h.screen(p(150.0, 280.0));
+    h.drag(from, to - from);
+    let st = h.state.borrow();
+    assert_eq!(st.selection.path, Some(2), "the swept path is the one edited: {:?}", st.selection);
+    let square = [(0, 0), (0, 1), (0, 2), (0, 3)].map(|(s, k)| KnotRef::new(s, k));
+    assert!(square.iter().all(|k| st.selection.anchors.contains(k)), "every anchor inside is selected: {:?}", st.selection);
+    let line = [(1, 0), (1, 1)].map(|(s, k)| KnotRef::new(s, k));
+    assert!(!line.iter().any(|k| st.selection.anchors.contains(k)), "the anchors outside are not: {:?}", st.selection);
+    assert!(st.changes.is_empty(), "the marquee moves nothing: {:?}", st.changes);
+}
 
 // `hit_test` answers what a press takes, without a pass: handles, then anchors, then segments, in a rotated and
 // flipped view, as the overlay's own press does.
@@ -1546,7 +1621,7 @@ fn add_anchor_reaches_a_segment_within_5_points() {
 
 // The anchor tools' canvas tool: a press off the paths begins nothing (it never starts a path), and off the paths the
 // cursor says what a click does: the arrow for Add Anchor (with "+" under ⌥, PhotoCraft #12709), the pen
-// with "-" for Delete Anchor, the Convert Point icon, the arrow for Direct Selection and under ⌘, the crosshair when
+// for Delete Anchor with a targeted path, the Convert Point icon, the arrow for Direct Selection and under ⌘, the crosshair when
 // the canvas's cursor is precise.
 #[trial]
 fn the_anchor_tools_take_no_press_off_the_paths_and_show_their_own_cursor() {
@@ -1560,7 +1635,6 @@ fn the_anchor_tools_take_no_press_off_the_paths_and_show_their_own_cursor() {
         h.fixture.hold(egui::Modifiers::NONE);
         craft_ui::runtime::cursor::current(h.fixture.ctx())
     };
-    let pen = |badge: CursorBadge, cursor: &Option<Cursor>| matches!(cursor, Some(Cursor::Painted(PaintedCursor::Tool { badge: b, .. })) if *b == Some(badge));
     let arrow = Some(Cursor::Painted(PaintedCursor::arrow(false)));
 
     let mut h = two_paths();
@@ -1586,7 +1660,7 @@ fn the_anchor_tools_take_no_press_off_the_paths_and_show_their_own_cursor() {
         st.canvas_tool = Some(PathTool::DeleteAnchor);
     });
     let delete = cursor_at(&mut h, egui::Modifiers::NONE);
-    assert!(pen(CursorBadge::Subtract, &delete), "{delete:?}");
+    assert_eq!(delete, arrow);
 
     h.update(|st| {
         st.tool = BezierTool::Convert;
@@ -2428,6 +2502,56 @@ fn a_translated_pull_mirrors_around_its_anchor_and_refuses_nonfinite_geometry() 
     }
 }
 
+/// The Delete Anchor cursor follows the shown hit and the modifier, through the real canvas overlay.
+#[trial]
+fn delete_anchor_cursor_matches_the_shown_hit_and_modifiers() {
+    use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
+    let mut h = two_paths();
+    h.update(|st| {
+        st.tool = BezierTool::DeleteAnchor;
+        st.canvas_tool = Some(PathTool::DeleteAnchor);
+    });
+    let at = |h: &mut Harness, point: Point, mods: egui::Modifiers| {
+        let screen = h.screen(point);
+        h.fixture.hold(mods).frame(vec![pointer::moved(screen)]).frame(Vec::new());
+        let cursor = craft_ui::runtime::cursor::current(h.fixture.ctx());
+        h.fixture.hold(egui::Modifiers::NONE);
+        cursor
+    };
+    let (anchor, segment, handle, empty) = (p(160.0, 60.0), p(110.0, 60.0), p(230.0, 20.0), p(320.0, 250.0));
+    assert!(matches!(
+        at(&mut h, anchor, egui::Modifiers::NONE),
+        Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Subtract), .. }))
+    ));
+    for point in [segment, handle, empty] {
+        assert_eq!(at(&mut h, point, egui::Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::arrow(false))), "{point:?}");
+    }
+    assert!(matches!(at(&mut h, segment, egui::Modifiers::ALT), Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Add), .. }))));
+    assert_eq!(at(&mut h, anchor, egui::Modifiers::ALT), Some(Cursor::Painted(PaintedCursor::arrow(true))));
+    assert_eq!(at(&mut h, empty, egui::Modifiers::ALT), Some(Cursor::Painted(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add))));
+    for point in [anchor, segment] {
+        assert_eq!(at(&mut h, point, egui::Modifiers::COMMAND), Some(Cursor::Painted(PaintedCursor::arrow(false))));
+    }
+    h.update(|st| st.selection = PathSelection::new(Some(2), Vec::new(), None).shown(Some(vec![0])));
+    assert_eq!(
+        at(&mut h, p(200.0, 220.0), egui::Modifiers::NONE),
+        Some(Cursor::Painted(PaintedCursor::arrow(false))),
+        "a hidden anchor is selected before deletion"
+    );
+    h.update(|st| st.anchors = AnchorsShown::Hidden);
+    assert_eq!(
+        at(&mut h, anchor, egui::Modifiers::NONE),
+        Some(Cursor::Painted(PaintedCursor::arrow(false))),
+        "a targeted path with hidden anchors offers no deletion"
+    );
+    h.update(|st| st.paths.clear());
+    for point in [anchor, segment, empty] {
+        assert_eq!(at(&mut h, point, egui::Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::arrow(true))), "no path is targeted");
+    }
+    h.update(|st| st.precise = true);
+    assert_eq!(at(&mut h, empty, egui::Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::Crosshair)));
+}
+
 /// The number of stroked lines among `shapes` that `keep` picks, and the farthest any of them reaches past the box of
 /// its own points once tessellated, in line widths. SVG's default miter limit of 4 widths keeps it at 2 or less.
 pub(crate) fn line_reach(shapes: Vec<egui::Shape>, keep: impl Fn(&egui::epaint::PathShape) -> bool) -> (usize, f32) {
@@ -2468,4 +2592,50 @@ fn the_outline_of_a_corner_that_turns_back_on_itself_stays_near_the_path() {
     let (lines, farthest) = line_reach(fixture.frame_shapes(), red_line);
     assert!(lines > 0, "the overlay strokes the path");
     assert!(farthest <= 2.0 + 1e-3, "the outline reaches {farthest} line widths past the path");
+}
+
+/// The direction handles' lines lie under the marks: in the overlay's kept mesh every handle line's triangles come before
+/// the triangles of the handle ends and the anchor marks, so no line crosses a selected anchor's square (a mask's vertex
+/// read with the accent line through it) or a handle's end dot.
+#[trial]
+fn handle_lines_lie_under_the_anchor_marks() {
+    let mut h = harness(vec![path_a()]);
+    h.update(|st| (st.handles, st.selection) = (HandlesShown::All, sel(1, &[(0, 2)])));
+    let anchor = h.screen(p(260.0, 60.0));
+    let ends = [h.screen(p(230.0, 20.0)), h.screen(p(290.0, 100.0))];
+    let shapes = h.fixture.frame_shapes();
+    let near = |q: Pos2, center: Pos2, reach: f32| (q.x - center.x).abs() <= reach && (q.y - center.y).abs() <= reach;
+    let mesh = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.vertices.iter().any(|v| near(v.pos, anchor, 1.0)) => Some(mesh),
+            _ => None,
+        })
+        .expect("the anchors and handles paint as one mesh");
+    // Each triangle's corners, in paint order.
+    let triangles: Vec<[Pos2; 3]> = mesh
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|tri| {
+            let corner = |i: u32| mesh.vertices.get(usize::try_from(i).ok()?).map(|v| v.pos);
+            Some([corner(tri[0])?, corner(tri[1])?, corner(tri[2])?])
+        })
+        .collect();
+    // A handle line is a feathered strip from the anchor to the handle's end: each of its triangles has every corner
+    // within the line's half width and feather of one of the two points. A mark's corners lie farther out, on its
+    // square or circle.
+    let at_line_end = |q: Pos2| std::iter::once(anchor).chain(ends).any(|point| q.distance(point) <= 1.6);
+    let line = |tri: &[Pos2; 3]| tri.iter().all(|&q| at_line_end(q));
+    let lines: Vec<usize> = triangles.iter().enumerate().filter(|(_, tri)| line(tri)).map(|(n, _)| n).collect();
+    let long = |n: &usize| egui::Rect::from_points(&triangles[*n]).size().max_elem() > 24.0;
+    assert!(lines.iter().filter(|n| long(n)).count() >= 2, "the anchor's handle lines are painted");
+    let last_line = *lines.last().expect("the anchor's handle lines are painted");
+    for (what, center) in [("the anchor's mark", anchor), ("a handle end", ends[0]), ("the other handle end", ends[1])] {
+        let marks: Vec<usize> =
+            triangles.iter().enumerate().filter(|(_, tri)| !line(tri) && tri.iter().all(|&q| near(q, center, 12.0))).map(|(n, _)| n).collect();
+        let first_mark = *marks.first().unwrap_or_else(|| panic!("{what} is painted"));
+        assert!(first_mark > last_line, "{what} (from triangle {first_mark}) is painted over every handle line (the last at {last_line})");
+    }
 }

@@ -1,14 +1,82 @@
-//! The native Wayland reader: craft-wayland's tablet events on the window's own connection, fed to one
-//! [`Tool`](crate::wayland::Tool) per tablet tool.
+//! The native Wayland readers: craft-wayland's tablet events on the window's own connection, fed to one
+//! [`Tool`](crate::wayland::Tool) per tablet tool ([`spawn`]), or to one [`pointer::Tool`] per tablet tool, whose
+//! actions are queued for the app ([`spawn_pointer`]).
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use craft_wayland::{Capability, TabletEvent, ToolType};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use crate::Error;
+use crate::wayland::pointer::{self, Action, ToolEvent};
 use crate::wayland::{PenEvent, Tool, ToolAxis, ToolKind};
+
+/// The most actions [`spawn_pointer`] queues before the oldest moves make way (see [`pointer::trim`]).
+const MOST_QUEUED: usize = 4096;
+
+/// The actions queued for the app, each with the protocol id of its tool.
+pub(crate) type Queue = Arc<Mutex<Vec<(u32, Action)>>>;
+
+pub(crate) fn spawn_pointer<W>(
+    thread_name: &str,
+    window: Arc<W>,
+    wake: impl Fn() + Send + 'static,
+    on_closed: impl FnOnce() + Send + 'static,
+) -> Result<(craft_wayland::Tablet, Queue), Error>
+where
+    W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
+{
+    let queue = Queue::default();
+    let mut tools: HashMap<u32, pointer::Tool> = HashMap::new();
+    let pushed = Arc::clone(&queue);
+    let on_event = move |event: TabletEvent| {
+        let actions = handle_pointer(&mut tools, event);
+        if actions.is_empty() {
+            return;
+        }
+        {
+            let mut queued = pushed.lock().unwrap_or_else(PoisonError::into_inner);
+            queued.extend(actions);
+            pointer::trim_by(&mut queued, MOST_QUEUED, |&(tool, action)| (tool, matches!(action, Action::Move { .. })));
+        }
+        // A panic in `wake` would stop the reader (craft-wayland ends it on a callback panic); the queue keeps going.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&wake));
+    };
+    match craft_wayland::spawn_tablet(thread_name, window, on_event, on_closed) {
+        Ok(Some(tablet)) => Ok((tablet, queue)),
+        Ok(None) => Err(Error::Unavailable("not a Wayland window".to_owned())),
+        Err(reason) => Err(Error::Unavailable(reason)),
+    }
+}
+
+/// Applies one event to its tool; the actions a frame ends with, each with the tool's id.
+fn handle_pointer(tools: &mut HashMap<u32, pointer::Tool>, event: TabletEvent) -> Vec<(u32, Action)> {
+    let (tool, mapped) = match event {
+        TabletEvent::Type { tool, kind } => (tool, ToolEvent::Eraser(kind == ToolType::Eraser)),
+        TabletEvent::Capability { tool, capability: Capability::Pressure } => (tool, ToolEvent::HasPressure),
+        TabletEvent::Capability { .. } => return Vec::new(),
+        TabletEvent::ProximityIn { tool, on_window, .. } => (tool, ToolEvent::ProximityIn { on_window }),
+        TabletEvent::ProximityOut { tool } => (tool, ToolEvent::ProximityOut),
+        TabletEvent::Down { tool } => (tool, ToolEvent::Down),
+        TabletEvent::Up { tool } => (tool, ToolEvent::Up),
+        TabletEvent::Motion { tool, x, y } => (tool, ToolEvent::Motion { x, y }),
+        TabletEvent::Pressure { tool, value } => (tool, ToolEvent::Pressure(value)),
+        TabletEvent::Tilt { tool, x, y } => (tool, ToolEvent::Tilt { x, y }),
+        TabletEvent::Rotation { tool, degrees } => (tool, ToolEvent::Rotation(degrees)),
+        TabletEvent::Slider { tool, position } => (tool, ToolEvent::Slider(position)),
+        TabletEvent::Button { tool, button, pressed } => (tool, ToolEvent::Button { code: button, pressed }),
+        TabletEvent::Frame { tool } => (tool, ToolEvent::Frame),
+        TabletEvent::Removed { tool } => {
+            // The tool sends nothing more: it ends with a last frame of its own.
+            let Some(mut removed) = tools.remove(&tool) else { return Vec::new() };
+            let mut actions = removed.handle(ToolEvent::Removed);
+            actions.extend(removed.handle(ToolEvent::Frame));
+            return actions.into_iter().map(|action| (tool, action)).collect();
+        }
+    };
+    tools.entry(tool).or_default().handle(mapped).into_iter().map(|action| (tool, action)).collect()
+}
 
 pub(crate) fn spawn<W>(
     thread_name: &str,
@@ -116,6 +184,47 @@ mod tests {
         assert_eq!(handle(&mut tools, TabletEvent::Removed { tool: 8 }), None, "a tool the reader never saw");
     }
 
+    /// A tap within one frame reaches the app as a press and a release, and a tool removed while touching
+    /// releases and leaves.
+    #[test]
+    fn pointer_actions_keep_the_edges_of_each_tool() {
+        use crate::wayland::pointer::Button;
+        fn run(tools: &mut HashMap<u32, pointer::Tool>, events: &[TabletEvent]) -> Vec<(u32, Action)> {
+            events.iter().flat_map(|&e| handle_pointer(tools, e)).collect()
+        }
+        let mut tools = HashMap::new();
+        run(
+            &mut tools,
+            &[
+                TabletEvent::Type { tool: 7, kind: ToolType::Pen },
+                TabletEvent::Capability { tool: 7, capability: Capability::Pressure },
+                TabletEvent::ProximityIn { tool: 7, surface: 3, on_window: true },
+                TabletEvent::Motion { tool: 7, x: 1.0, y: 2.0 },
+                TabletEvent::Frame { tool: 7 },
+            ],
+        );
+        let tap = run(
+            &mut tools,
+            &[
+                TabletEvent::Down { tool: 7 },
+                TabletEvent::Pressure { tool: 7, value: 32_768 },
+                TabletEvent::Up { tool: 7 },
+                TabletEvent::Frame { tool: 7 },
+            ],
+        );
+        let buttons: Vec<_> = tap.iter().filter_map(|(tool, a)| matches!(a, Action::Button { .. }).then_some((*tool, *a))).collect();
+        assert_eq!(
+            buttons,
+            [(7, Action::Button { button: Button::Primary, pressed: true }), (7, Action::Button { button: Button::Primary, pressed: false })],
+            "{tap:?}"
+        );
+        run(&mut tools, &[TabletEvent::Down { tool: 7 }, TabletEvent::Frame { tool: 7 }]);
+        let removed = run(&mut tools, &[TabletEvent::Removed { tool: 7 }]);
+        assert_eq!(removed, [(7, Action::Button { button: Button::Primary, pressed: false }), (7, Action::Leave)]);
+        assert!(tools.is_empty());
+        assert!(run(&mut tools, &[TabletEvent::Removed { tool: 8 }]).is_empty(), "a tool the reader never saw");
+    }
+
     #[test]
     fn a_window_that_is_not_wayland_is_refused() {
         use raw_window_handle::{DisplayHandle, HandleError, WindowHandle};
@@ -132,5 +241,7 @@ mod tests {
         }
         let started = spawn("test-tablet", Arc::new(NotWayland), |_, _| {}, || {});
         assert!(matches!(started, Err(Error::Unavailable(_))), "{started:?}");
+        let started = spawn_pointer("test-tablet", Arc::new(NotWayland), || {}, || {});
+        assert!(matches!(started, Err(Error::Unavailable(_))), "the pointer reader too");
     }
 }

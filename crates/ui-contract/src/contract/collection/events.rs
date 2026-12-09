@@ -148,13 +148,16 @@ pub struct ContextMenuRequest<K> {
     pub column: Option<ColumnKey>,
     /// The part of the item under the pointer (a thumbnail); `None` on the item's own area and from the keyboard.
     pub part: Option<PartRef>,
+    /// Where the pointer was when its click asked for the menu, on the screen; `None` from the keyboard and from
+    /// assistive technology. A menu its caller hangs itself opens here, as a context menu opens at the pointer.
+    pub pointer: Option<Pos2>,
 }
 
 impl<K> ContextMenuRequest<K> {
     /// A request for the menu of `key` that opens at `at`, from the item itself: no column and no part. A component
     /// that hosts its own parts builds its requests here, since the struct is `non_exhaustive`.
     pub fn new(key: K, at: Pos2) -> Self {
-        ContextMenuRequest { key, at, column: None, part: None }
+        ContextMenuRequest { key, at, column: None, part: None, pointer: None }
     }
 }
 
@@ -176,6 +179,8 @@ pub enum ColumnEvent {
         key: ColumnKey,
         /// Its new width.
         width: f32,
+        /// False for each drag step, true where the gesture ends (release, each key step, double-click fit, cancel's restore).
+        settled: bool,
     },
     /// The user moved the column.
     #[non_exhaustive]
@@ -288,6 +293,8 @@ pub enum CollectionEvent<K, E> {
     Open(OpenChange<K>),
     /// An item moved to another place.
     Reorder(EditEvent<ReorderMove<K>>),
+    /// A pointer began dragging this item.
+    DragStarted(K),
     /// The selected items of a free layout moved by an offset.
     Move(EditEvent<Vec2>),
     /// A drop a drop kind took (`Collection::drops`): a payload from a drag that did not start in the collection.
