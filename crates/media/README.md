@@ -268,6 +268,14 @@ fragments) is capped at 2²⁶ samples.
 `moov`/`moof` are capped at 1 GiB. Compressed movie headers (`cmov`) are rejected with
 `Error::Unsupported`.
 
+A file cut short (a recording that stopped, a download that did not finish) opens when its `moov` is
+whole: the scan of top-level boxes ends at the box, or the box header, that the file ends inside. In a
+fragmented file, a `moof` the file ends inside is left out, since the media data its runs point to
+follows it (`fragment_count` counts only the `moof`s read). When the cut falls in the media data of the
+last `moof`, each track ends at the last of its samples in that `moof` whose bytes are in the file.
+Samples listed in `moov` (all of a progressive file's) are kept as listed: `read_sample` of one the cut
+lost fails with `Truncated`.
+
 ### Muxing
 
 ```rust
@@ -1177,6 +1185,9 @@ than the stream's previous packet.
   sequential reader against `open`, Opus timing (end trimming, hostile granules) and the codec parameters of each codec.
 - `tests/roundtrip.rs`: property tests that write random multi-track files (progressive and
   fragmented) and read them back.
+- `tests/fragment_cut.rs`: a fragmented file cut at every length after its `moov` opens and lists
+  exactly the samples whose `moof` and bytes are in the file; damage before the end of the file
+  still fails to open, or stays listed.
 - `tests/oracle_demux.rs` and `tests/oracle_mux.rs` compare the demuxer and muxer with ffprobe and
   ffmpeg on generated fixtures in `target/fixtures/isobmff/` (`$CRAFT_MEDIA_FIXTURES_DIR`
   overrides it). Fixtures are never committed. `chapters_are_listed_by_ffprobe` checks that
