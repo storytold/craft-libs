@@ -610,11 +610,12 @@ struct Core<P> {
 /// this times log2 of how much information, its own and taken over, a block carries over its own.
 const TREE_STRENGTH: f32 = 2.0;
 
-/// The lowest offset the macroblock tree gives a block. On natural 1080p footage the offsets stay above it; on a still,
-/// noisy picture whose blocks every later picture takes over, they reached -9, coding the noise of the reference
-/// frames at many times the size the second pass's size model expected, and two passes undershot their target by up
-/// to 6%.
-const TREE_MIN_OFFSET: f32 = -6.0;
+/// The lowest offset the macroblock tree gives a block. In still pictures, whose blocks every later picture of the GOP
+/// takes over, the offsets reach it: at -6 most blocks of the I and P frames of a near-still 1080p clip stopped there,
+/// and its reference frames were coded coarser than the pictures that take them over could use (0.5 VMAF less than at
+/// -9, in one pass and in two; -12 measured as -9). It was -6 because on a still, noisy picture two passes undershot
+/// their target by up to 6% at -9; the second pass's fitted size model lands them on it now.
+const TREE_MIN_OFFSET: f32 = -9.0;
 
 const LOG2_MAX_FRAME_NUM: u32 = 8;
 const LOG2_MAX_POC_LSB: u32 = 8;

@@ -63,14 +63,15 @@ fn cfg(profile: Profile, preset: Preset, rate: RateControl) -> EncoderConfig {
 /// B-frame ones (all but the Baseline one) with bi-predicted blocks weighted by their references' distances, and the
 /// High ones again with the two vectors of 16x16 bi-predictions refined together; the Balanced ones with the intra
 /// candidate analysed in every P macroblock; the one-pass VBR and CBR ones again with I frames given their quantiser
-/// by what the P frame after them costs to predict.
+/// by what the P frame after them costs to predict, and the Balanced and Quality ones again with the macroblock tree's
+/// offsets going down to -9.
 #[test]
 fn coded_slices_are_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0xbdb5_e276_d5a1_3c0fu64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x1799_c6e5_d275_cd71),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x64df_efc1_4107_8e02u64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0xb954_19cc_c8d5_2387),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x0a84_0b6f_fdbf_c269),
-        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xb225_089a_a990_ffa5),
+        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0xfee9_37a5_5417_f84f),
     ];
     let got: Vec<u64> = cases.iter().map(|(_, c, _)| slices_hash(c.clone(), 20)).collect();
     for ((name, _, _), got) in cases.iter().zip(&got) {
@@ -93,14 +94,15 @@ fn coded_slices_are_pinned() {
 /// High ones again, and implicit weighted bi-prediction all but the Baseline one: the Main Speed one, FilmCraft's own
 /// value until then, too; and the joint refinement of bi-predictions' vectors the High ones again, and the intra
 /// candidate analysed in every P macroblock the Balanced ones again, and one-pass I frames given their quantiser by what
-/// the P frame after them costs to predict the VBR and CBR ones again.
+/// the P frame after them costs to predict the VBR and CBR ones again, and the macroblock tree's offsets going down to
+/// -9 the Balanced and Quality ones again.
 #[test]
 fn filmcraft_writer_keeps_shared_search_decisions_pinned() {
     let cases = [
-        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0xfefd_b84f_85a6_b84cu64),
-        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x14c0_5c37_9766_f457),
+        ("high balanced crf", cfg(Profile::High, Preset::Balanced, RateControl::Crf(23.0)), 0x76f1_7cb7_e0a5_fdcau64),
+        ("high quality vbr", cfg(Profile::High, Preset::Quality, RateControl::Vbr { target_kbps: 800, max_kbps: 1200 }), 0x37e6_7768_37b6_968d),
         ("main speed qp", cfg(Profile::Main, Preset::Speed, RateControl::Qp(30)), 0x448c_5394_ac93_62d0),
-        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x83e7_0645_75fe_8c78),
+        ("baseline balanced cbr", cfg(Profile::Baseline, Preset::Balanced, RateControl::Cbr { kbps: 600 }), 0x6038_1ff5_982a_600b),
     ];
     let got: Vec<u64> = cases
         .iter()
