@@ -193,8 +193,19 @@ fn wide_pgm_preserves_samples_after_a_final_header_comment() {
 
 #[test]
 fn binary_pnm_rejects_an_unterminated_final_comment() {
-    for bytes in [b"P5\n1 1\n255# no terminating separator".as_slice(), b"P5\n1 1\n255# no raster\n", b"P5\n1 1\n255# no raster\r"] {
-        assert!(matches!(decode_as(Format::Pnm, bytes), Err(CodecError::Malformed { .. })));
+    let bytes = b"P5\n1 1\n255# no terminating separator";
+    assert!(
+        matches!(decode_as(Format::Pnm, bytes), Err(CodecError::Malformed { format: Format::Pnm, message }) if message == "missing whitespace after header")
+    );
+}
+
+#[test]
+fn binary_pnm_rejects_missing_raster_after_final_comment() {
+    for bytes in [b"P5\n1 1\n255# no raster\n", b"P5\n1 1\n255# no raster\r"] {
+        assert!(
+            matches!(decode_as(Format::Pnm, bytes), Err(CodecError::Malformed { format: Format::Pnm, message }) if message == "truncated raster"),
+            "fixture {bytes:?}"
+        );
     }
 }
 
