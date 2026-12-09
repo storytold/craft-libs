@@ -100,7 +100,7 @@ pub struct Written {
     /// open as, or off its own look where its own look would not.
     pub merged_looks: bool,
     /// The drawing held what the file does not hold: hidden layers, groups or shapes, guide and
-    /// grid layers, guidelines and master layers (left out), opacity below 1 or a blend mode
+    /// grid layers, guidelines, master layers, bitmaps and text (left out), opacity below 1 or a blend mode
     /// (written opaque and normal), clipping (written unclipped), locked layers, groups or shapes
     /// (written unlocked), art on a desktop layer (written on a drawing layer), shapes whose paths
     /// have no segments (left out) or a layer with nothing on it (written, and left out by the
@@ -679,6 +679,8 @@ fn spot_looks(drawing: &Drawing) -> HashMap<String, [f32; 3]> {
     while let Some(o) = stack.pop() {
         let shape = match o {
             Object::Shape(s) => s,
+            // Bitmaps and text are not written.
+            Object::Image(_) | Object::Text(_) => continue,
             Object::Group { objects, .. } => {
                 stack.extend(objects);
                 continue;
@@ -860,6 +862,9 @@ impl Writer {
                 // A hidden clipping container hides what it clips too.
                 Object::Shape(s) | Object::Clip { container: s, .. } if s.flags.hidden => self.left_out = true,
                 Object::Group { flags, .. } if flags.hidden => self.left_out = true,
+                Object::Image(_) => self.left_out = true,
+                // The tables hold no text.
+                Object::Text(_) => self.left_out = true,
                 Object::Shape(s) => self.shape(s, out)?,
                 Object::Group { objects, flags } => {
                     self.left_out |= flags.locked;

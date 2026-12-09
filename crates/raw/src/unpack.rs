@@ -45,11 +45,12 @@ pub fn unpack_lsb(src: &[u8], bits: u32, out: &mut [u16]) {
 /// number first, then its bits are taken from the top): the layout of some cameras' uncompressed 12- and 14-bit
 /// data, which is not the byte-wise MSB stream of [`unpack_msb`] unless `order` is big-endian. A short last word
 /// is padded with zeros.
+#[cfg(any(feature = "raf", test))]
 pub fn unpack_words32_msb(src: &[u8], order: ByteOrder, bits: u32, out: &mut [u16]) {
     unpack_words32_msb_with(src, order, bits, out, &mut Vec::new());
 }
 
-/// [`unpack_words32_msb`] with the byte-swapped copy of `src` kept in `scratch` (reused across rows).
+/// `unpack_words32_msb` with the byte-swapped copy of `src` kept in `scratch` (reused across rows).
 pub fn unpack_words32_msb_with(src: &[u8], order: ByteOrder, bits: u32, out: &mut [u16], scratch: &mut Vec<u8>) {
     scratch.clear();
     scratch.extend(src.chunks(4).flat_map(|c| {

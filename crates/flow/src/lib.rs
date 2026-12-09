@@ -190,19 +190,24 @@ mod tests {
     #[test]
     fn trim_drops_a_long_run_of_blank_spans_in_linear_time() {
         // Separately formatted line breaks don't merge; each used to be removed with
-        // `Vec::remove(0)`, shifting all the rest (quadratic).
-        let mut p = Para::default();
+        // `Vec::remove(0)`, shifting all the rest (quadratic). The spans handled are counted, not timed.
         let (b, i) = (Fmt { bold: true, ..Default::default() }, Fmt { italic: true, ..Default::default() });
-        for _ in 0..200_000 {
-            p.push_text("\n", &b);
-            p.push_text(" ", &i);
-        }
-        p.push_text("  x ", &Fmt::default());
-        let t = std::time::Instant::now();
-        p.trim();
-        // A fraction of a second; `Vec::remove(0)` per span ran past 6 minutes.
-        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
-        assert_eq!(p.inlines, vec![Inline::Text("x".into(), Fmt::default())]);
+        let trimmed = |n: usize| {
+            let mut p = Para::default();
+            for _ in 0..n {
+                p.push_text("\n", &b);
+                p.push_text(" ", &i);
+            }
+            p.push_text("  x ", &Fmt::default());
+            types::TRIM_STEPS.with(|steps| steps.set(0));
+            p.trim();
+            assert_eq!(p.inlines, vec![Inline::Text("x".into(), Fmt::default())], "{n} pairs");
+            types::TRIM_STEPS.with(std::cell::Cell::get)
+        };
+        let (small, large) = (trimmed(1_000), trimmed(8_000));
+        // Each span is handled a few times at most; removing them one at a time moves millions of
+        // spans at 8,000 pairs, 64 times as many as at 1,000.
+        assert!(small > 0 && large <= small * 16, "{small} spans handled at 1,000 pairs, {large} at 8,000");
         // The first span left keeps its formatting and loses only its leading blanks.
         let mut p = Para::default();
         p.push_text(" \t", &b);

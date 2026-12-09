@@ -216,6 +216,23 @@ fn a_lone_alt_tap_toggles_the_keytips_but_a_chord_a_pointer_press_or_altgr_does_
     rig.fixture.settle();
     assert!(!rig.last().output.active, "Alt released after a pointer press is no tap");
 
+    // Alt held over a wheel turn (Alt+wheel zooms a canvas) or a touch is part of that turn or touch.
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::ALT,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    let touch = Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase: egui::TouchPhase::Move, pos: at, force: None };
+    for used in [wheel, touch] {
+        rig.fixture.frame(vec![Event::ModifiersChanged(Modifiers::ALT)]);
+        rig.fixture.frame(vec![used.clone()]);
+        rig.fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        rig.fixture.settle();
+        assert!(!rig.last().output.active, "Alt released after {used:?} is no tap");
+    }
+
     // AltGr is the right Alt key, with Ctrl on Windows: it types characters.
     let altgr = |pressed: bool| Event::Key {
         key: Key::AltRight,
