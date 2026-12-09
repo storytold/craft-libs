@@ -140,6 +140,25 @@ fn an_inline_slider_fields_tooltip_describes_both_its_parts() {
     }
 }
 
+/// An inline slider field with no label of its own, in a `Field` that shows the row's label, gives that label to both
+/// its parts: each is read on its own, so an unnamed slider or number field would be read as nothing.
+#[trial]
+fn an_unlabelled_inline_slider_field_names_its_parts_by_the_enclosing_field() {
+    let mut fixture = Fixture::new(|ui| {
+        let mut offset = 0.25;
+        Field::new("Offset U").show(ui, |ui, _| SliderField::new("", Bind::bound(&mut offset), 0.0..=1.0).layout(SliderFieldLayout::Inline).show(ui));
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    for role in [Role::SLIDER, Role::SPIN_BUTTON] {
+        let names: Vec<Option<&str>> = tree.with_role(role).into_iter().map(|key| tree.name_of(key)).collect();
+        assert!(
+            !names.is_empty() && names.iter().all(|name| name.is_some_and(|name| name.starts_with("Offset U"))),
+            "the {role:?} of an inline slider field inside the \"Offset U\" field is named {names:?}"
+        );
+    }
+}
+
 /// A disabled slider field's reason is carried by the part read first, which stays the one Tab stop of the field: the
 /// slider on the inline line, the number field when stacked.
 #[trial]

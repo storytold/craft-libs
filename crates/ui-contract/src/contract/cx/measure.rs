@@ -127,6 +127,12 @@ impl<C: Component> MeasureCx<'_, C> {
         self.resolved.label_value.clone()
     }
 
+    /// The label of the enclosing field container, when the component sits in one: `Accessible::field_label` as the
+    /// measure reads it, so a composite that names its parts by it measures them as it shows them.
+    pub fn field_label(&self) -> Option<crate::runtime::access::FieldLabel> {
+        crate::runtime::access::scope::field_label(self.ui.ctx())
+    }
+
     /// Reports, from the `Ideal` measure of a collection's item, the width its content in `column` takes unclipped,
     /// its padding included. The collection sizes its `Content` columns by the widest it hears and fits a column to it
     /// on a double click on the column's edge. Outside such a measure it does nothing.
