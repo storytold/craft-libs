@@ -1464,7 +1464,7 @@ fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep
     steps::unfade(ui, e.core(), fade);
     ui.set_clip_rect(h.outer_clip);
     if bar_rule.is_none() {
-        steps::paint_focus(ui, e.core_ref(), p.style, e.shape() != ShapeKind::Item);
+        steps::paint_focus(ui, e.core_ref(), p.style);
     }
     ui.set_clip_rect(h.inside);
 }
