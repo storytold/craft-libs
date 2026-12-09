@@ -606,3 +606,64 @@ fn a_held_legacy_move_keeps_its_origin_and_tablet_batch_while_resting() {
         assert!(seen.take().iter().any(|(injected, origin, _)| *injected && origin.is_none()), "the next step runs after the deadline");
     }
 }
+
+#[trial]
+fn a_resting_injected_move_waits_through_two_physical_presses_without_taking_their_origin() {
+    use craft_keymap::Mods;
+    use craft_ui::runtime::windows::WindowHost;
+    let source = PenSource::default();
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+    frames.idle(2, |_| {});
+    frames.still_clock();
+    let at = Pos2::new(10.0, 10.0);
+    WindowHost::of(&frames.ctx).inject_move(ViewportId::ROOT, Pos2::new(20.0, 10.0), Mods::NONE, 1.0);
+    frames.frame(vec![pointer::press(at), pointer::release(at), pointer::press(at)], |_| {});
+    source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+    let seen = RefCell::new(Vec::new());
+    let record = |ui: &mut egui::Ui| {
+        with_pass_pointer(ui.ctx(), |pass| {
+            if pass
+                .events
+                .iter()
+                .any(|event| matches!(event, PointerEvent::Moved { .. } | PointerEvent::Pressed { .. } | PointerEvent::Released { .. }))
+            {
+                seen.borrow_mut().push((WindowHost::of(ui.ctx()).injected_pass(), pass.frame.as_ref().unwrap().verified_kind));
+            }
+        });
+    };
+    frames.frame(vec![], record);
+    assert_eq!(seen.take(), [(false, Some(PointerKind::Mouse))], "H0 delivered the second physical press, not the pending injected move");
+    source.set(Some(PointerSample::new(0.2)));
+    source.set(Some(PointerSample::new(0.8)));
+    frames.frame(vec![], record);
+    assert_eq!(seen.take(), [(true, None)], "the next pass actually delivers the injected move during rest");
+    let pressures = RefCell::new(Vec::new());
+    frames.frame(two_moves(), |ui| {
+        assert!(!WindowHost::of(ui.ctx()).injected_pass());
+        pressures.borrow_mut().extend(move_pressures(ui.ctx()));
+        with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, Some(PointerKind::Pen)));
+    });
+    assert_eq!(pressures.take(), [Some(0.2), Some(0.8)], "the injected pass did not drain the physical readings");
+}
+
+#[trial]
+fn a_held_physical_move_equal_to_the_injected_move_keeps_its_origin() {
+    use craft_keymap::Mods;
+    use craft_ui::runtime::windows::WindowHost;
+    let source = PenSource::default();
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).unwrap();
+    frames.idle(2, |_| {});
+    frames.still_clock();
+    let at = Pos2::new(20.0, 10.0);
+    WindowHost::of(&frames.ctx).inject_move(ViewportId::ROOT, at, Mods::NONE, 1.0);
+    frames.frame(vec![], |ui| assert!(WindowHost::of(ui.ctx()).injected_pass()));
+    // The physical press holds a byte-for-byte equal physical move behind it.
+    frames.frame(vec![pointer::press(at), moved(at)], |_| {});
+    source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+    frames.frame(vec![], |ui| {
+        assert!(!WindowHost::of(ui.ctx()).injected_pass());
+        with_pass_pointer(ui.ctx(), |pass| assert_eq!(pass.frame.as_ref().unwrap().verified_kind, Some(PointerKind::Mouse)));
+    });
+}

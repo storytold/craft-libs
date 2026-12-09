@@ -171,6 +171,10 @@ struct Step {
 }
 
 impl Step {
+    fn has_pointer(&self) -> bool {
+        self.events.iter().any(|event| matches!(event, Event::PointerMoved(_) | Event::PointerButton { .. }))
+    }
+
     /// Whether the step acts at a screen point: a pointer move, a button, a wheel turn, or files hovered or dropped.
     fn at_point(&self) -> bool {
         self.files.is_some()
@@ -305,10 +309,26 @@ struct Flight {
     focus: Option<Id>,
     /// The step is in this hook's raw input, rather than only in H0's tagged held records.
     raw_in_pass: bool,
+    /// A pointer step acts only in a pass that actually delivers its tagged records after H0.
+    pointer_pass: Option<u64>,
     /// The input time the step's rest ends at, when it rests.
     until: Option<f64>,
     /// What was held before the step: the state again when the step is withdrawn.
     before: Held,
+}
+
+impl Flight {
+    fn in_pass(&self, nr: u64) -> bool {
+        if self.step.has_pointer() { self.pointer_pass == Some(nr) } else { self.pass == nr }
+    }
+
+    fn pointer_delivered(&mut self, nr: u64) {
+        if self.step.has_pointer() {
+            self.pass = nr;
+            self.pointer_pass = Some(nr);
+            self.raw_in_pass = false;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -443,6 +463,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
     let frame = pass::frame_nr(ctx, viewport);
     let blurred = input.events.iter().any(|event| matches!(event, Event::WindowFocused(false)));
     let held = crate::runtime::frame::held_for(ctx, viewport, frame);
+    let held_pointer = crate::runtime::frame::held_injected_pointer(ctx, viewport, frame);
     let retargets = |lane: &Lane| lane.withdrawn || lane.flight.as_ref().is_some_and(|flight| flight.pass >= pass_nr && flight.focus != focused);
     // A target change reads the kept tree for the nodes its node actions address.
     let changed = Service::<Injected>::run(ctx, |injected| injected.lanes.get(&viewport).is_some_and(retargets));
@@ -478,22 +499,21 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
         let Some(lane) = injected.lanes.get_mut(&viewport) else { return false };
         if let Some(flight) = &mut lane.flight {
             if flight.pass < pass_nr {
-                // A held step belongs to its delivery pass even while its rest is running.
-                // Record this before the timer can return, so legacy injection neither borrows
-                // a physical origin nor consumes the pending tablet batch on delivery.
-                let arrived = flight.step.events.iter().any(|event| held.contains(event));
-                if arrived {
-                    flight.pass = pass_nr;
-                    flight.raw_in_pass = false;
-                }
                 if let (Some(until), Some(now)) = (flight.until, input.time)
                     && now < until
                 {
                     wake = Some(until - now);
                     return false;
                 }
-                // The next step still waits until the delivered one has had its pass.
-                if arrived {
+                // Pending tagged records can be split again by H0. Keep their step in flight,
+                // but let pointer_delivered mark only the records this pass actually receives.
+                if flight.step.has_pointer() && held_pointer {
+                    return !lane.queue.is_empty();
+                }
+                // Non-pointer steps retain their existing held-input scheduling.
+                if !flight.step.has_pointer() && flight.step.events.iter().any(|event| held.contains(event)) {
+                    flight.pass = pass_nr;
+                    flight.raw_in_pass = false;
                     return !lane.queue.is_empty();
                 }
                 lane.flight = None;
@@ -517,7 +537,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
             let before = held.clone();
             held.apply(&step);
             lane.running = Some(step.request);
-            lane.flight = Some(Flight { step, pass: pass_nr, focus: focused, raw_in_pass: true, until, before });
+            lane.flight = Some(Flight { step, pass: pass_nr, focus: focused, raw_in_pass: true, pointer_pass: None, until, before });
             return !lane.queue.is_empty();
         }
         false
@@ -911,12 +931,25 @@ pub(crate) fn caps_lock(ctx: &Context) -> Option<bool> {
     Service::<Injected>::run(ctx, |injected| injected.caps_lock)
 }
 
+/// Called after H0, key filtering and menu absorption, with the original records' provenance.
+pub(crate) fn pointer_delivered(ctx: &Context, viewport: ViewportId, delivered: bool) {
+    if !delivered {
+        return;
+    }
+    let nr = pass::pass_nr(ctx, viewport);
+    Service::<Injected>::run(ctx, |injected| {
+        if let Some(flight) = injected.lanes.get_mut(&viewport).and_then(|lane| lane.flight.as_mut()) {
+            flight.pointer_delivered(nr);
+        }
+    });
+}
+
 /// What `f` reads of the step the running pass's input carries, when it carries one.
 fn with_running<R>(ctx: &Context, f: impl FnOnce(Option<&Step>) -> R) -> R {
     let viewport = pass::current_viewport(ctx);
     let nr = pass::pass_nr(ctx, viewport);
     Service::<Injected>::run(ctx, |injected| {
-        f(injected.lanes.get(&viewport).and_then(|lane| lane.flight.as_ref()).filter(|flight| flight.pass == nr).map(|flight| &flight.step))
+        f(injected.lanes.get(&viewport).and_then(|lane| lane.flight.as_ref()).filter(|flight| flight.in_pass(nr)).map(|flight| &flight.step))
     })
 }
 

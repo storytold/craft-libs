@@ -54,11 +54,17 @@ impl Arrived {
             .collect()
     }
 
+    /// The original pointer record was injected; equality with a physical event is irrelevant.
+    fn injected_pointer(&self) -> bool {
+        matches!(self.event, Event::PointerMoved(_) | Event::PointerButton { .. }) && !self.physical_pointer
+    }
+
     /// Makes `events` egui's input events.
     pub(crate) fn into_input(ctx: &Context, events: Vec<Arrived>, input: &mut RawInput) {
         PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
             state.physical_pointed = events.iter().any(|arrived| arrived.physical_pointer);
         });
+        super::injected::pointer_delivered(ctx, input.viewport_id, events.iter().any(Arrived::injected_pointer));
         input.events = events.into_iter().map(|arrived| arrived.event).collect();
     }
 }
@@ -97,6 +103,11 @@ impl HeldInput {
     /// The held events the frame `frame`'s input gets: none once that frame took them.
     pub(crate) fn delivered_in(&self, frame: u64) -> Vec<Event> {
         if self.frame == Some(frame) { Vec::new() } else { self.events.iter().map(|arrived| arrived.event.clone()).collect() }
+    }
+
+    /// A pending injected pointer record, which H0 may hold again instead of delivering this pass.
+    pub(crate) fn has_injected_pointer(&self, frame: u64) -> bool {
+        self.frame != Some(frame) && self.events.iter().any(Arrived::injected_pointer)
     }
 
     /// Drops the held text-editing AccessKit requests without a report (a masked field's) whose target node `is_owner`
