@@ -1,7 +1,8 @@
 //! Stories of the row types of the list family: `ListRow`.
 
 use super::{
-    CellStatus, HueTarget, LabelLeast, LabelUnderline, ListRow, RowInk, RowRun, ThumbRows, ThumbSize, ThumbTarget, ToggleCell, TrailingFace, TrailingPart,
+    CellStatus, HueTarget, LabelLeast, LabelUnderline, ListRow, RowInk, RowRun, ThumbRows, ThumbSize, ThumbTarget, ToggleCell, TrailingFace,
+    TrailingPart,
 };
 use crate::buttons::Button;
 use crate::contract::{Props as _, SetPosition, Show as _, ShowContainer as _, show_item_in_flow};

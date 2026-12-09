@@ -219,15 +219,12 @@ pub(crate) const PERCENT: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 /// with `reason`, if any, as its disabled tooltip, for a host that places it itself (`BlendPair`).
 pub(crate) fn percent_number(name: &Label, value: f64, enabled: bool, reason: Option<&Label>) -> NumberField<'static> {
     let tip = TooltipSpec::new(name.clone());
-    NumberField::new(name.clone(), Bind::given(Some(value)))
-        .range(PERCENT)
-        .unit_kind(UnitKind::Percent)
-        .scrub_by_label()
-        .enabled(enabled)
-        .tooltip(match reason {
+    NumberField::new(name.clone(), Bind::given(Some(value))).range(PERCENT).unit_kind(UnitKind::Percent).scrub_by_label().enabled(enabled).tooltip(
+        match reason {
             Some(reason) => tip.disabled_text(reason.clone()),
             None => tip,
-        })
+        },
+    )
 }
 
 /// The percent field's edits as values: a cleared field keeps `value`.

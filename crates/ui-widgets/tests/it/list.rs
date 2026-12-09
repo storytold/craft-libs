@@ -2368,9 +2368,7 @@ fn a_right_click_on_a_component_with_its_own_menu_in_a_row_opens_that_menu_and_n
         fixture.frame(vec![pointer::moved(at), pointer::secondary(at, true)]);
         fixture.frame(vec![pointer::secondary(at, false)]).settle();
     };
-    let menus = |seen: &Events| {
-        seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::ContextMenu(_))).count()
-    };
+    let menus = |seen: &Events| seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::ContextMenu(_))).count();
     let label = fixture.by_label(NAMES[0]).expect("the first row shows").rect.center();
     right_click(&mut fixture, label);
     assert!(menus(&seen) > 0, "a right click on a row asks for the row's menu: {:?}", seen.borrow());
