@@ -18,7 +18,8 @@
 //! [`crate::source::ReadSeekSource`]) does not use the store: it is scanned at every open. An edit
 //! that keeps the length, the first and last 64 KiB and the content version (on Windows, a write
 //! that sets the modification time back) is not seen: an open then gives the index saved before
-//! it.
+//! it. The content version is read again after a scan, and the index is saved only when it is the
+//! one the key was made from: the index of a file written during the scan is not saved.
 //!
 //! A saved index starts with the version of its form and the craft-media version that wrote it, and
 //! ends with a checksum of all of it: an index of another version, or one damaged in the store, is
@@ -106,17 +107,16 @@ const UNKNOWN_TAG: u8 = 0xFF;
 const SUBTITLES: [&str; 5] = ["PGS subtitles", "Text subtitles", "DVB subtitles", "Teletext", "DVD sub-pictures"];
 
 /// The key of the file `src` holds, `len` bytes long, whose first bytes are `head` (as many as
-/// `open` reads to sniff the format): its length, hashes of its start and of its last
-/// [`TAIL_BYTES`], and its [`ByteSource::content_version`]. `None` when the source has no content
-/// version or the end cannot be read: the store is not used then.
-pub(crate) fn key_of<S: ByteSource + ?Sized>(src: &S, len: u64, head: &[u8]) -> Option<String> {
-    let version = src.content_version()?;
+/// `open` reads to sniff the format) and whose [`ByteSource::content_version`] is `version`: its
+/// length, hashes of its start and of its last [`TAIL_BYTES`], and that version. `None` when the
+/// end cannot be read: the store is not used then.
+pub(crate) fn key_of<S: ByteSource + ?Sized>(src: &S, len: u64, head: &[u8], version: &[u8]) -> Option<String> {
     let tail_start = len.saturating_sub(TAIL_BYTES);
     let mut tail = vec![0u8; usize::try_from(len - tail_start).ok()?];
     src.read_at(tail_start, &mut tail).ok()?;
     let length = len.to_le_bytes();
-    let first = fnv1a(0xcbf2_9ce4_8422_2325, &[head, &tail, &length, &version]);
-    let second = fnv1a(0x8422_2325_cbf2_9ce4 ^ len, &[&tail, &length, head, &version]);
+    let first = fnv1a(0xcbf2_9ce4_8422_2325, &[head, &tail, &length, version]);
+    let second = fnv1a(0x8422_2325_cbf2_9ce4 ^ len, &[&tail, &length, head, version]);
     Some(format!("mpegts2-{len:x}-{first:016x}{second:016x}"))
 }
 
@@ -650,25 +650,10 @@ mod tests {
         }
     }
 
-    /// Bytes in memory with the content version `.1`.
-    struct Versioned<'a>(&'a [u8], u8);
-
-    impl ByteSource for Versioned<'_> {
-        fn len(&self) -> u64 {
-            self.0.len() as u64
-        }
-        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
-            self.0.read_at(offset, buf)
-        }
-        fn content_version(&self) -> Option<Vec<u8>> {
-            Some(vec![self.1])
-        }
-    }
-
     #[test]
     fn the_key_follows_the_start_the_end_the_length_and_the_content_version() {
         let head = |file: &[u8]| file[..file.len().min(64 * 1024)].to_vec();
-        let key = |file: &[u8], version: u8| key_of(&Versioned(file, version), file.len() as u64, &head(file)).expect("a key");
+        let key = |file: &[u8], version: u8| key_of(file, file.len() as u64, &head(file), &[version]).expect("a key");
         for size in [300_000usize, 1000] {
             let file: Vec<u8> = (0..size as u32).map(|i| (i % 251) as u8).collect();
             let mut changed = file.clone();
@@ -681,8 +666,6 @@ mod tests {
             longer.push(0);
             assert_ne!(key(&longer, 1), key(&file, 1));
             assert_ne!(key(&file, 2), key(&file, 1));
-            // A source without a content version has no key.
-            assert!(key_of(&file[..], file.len() as u64, &head(&file)).is_none());
         }
         // An edit between the first and last 64 KiB is seen only through the content version.
         let file: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();

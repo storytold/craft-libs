@@ -425,24 +425,28 @@ impl File {
 /// Scan a transport or program stream and index its access units.
 ///
 /// The index is taken from the [`IndexStore`] registered with [`set_index_store`] when the store
-/// holds this file's, and saved there after a scan. Only a source with a
-/// [`ByteSource::content_version`] (a file on disk) uses the store; see the store for how a file is
-/// known and its saved index checked.
+/// holds this file's, and saved there after a scan (unless the file changed during it). Only a
+/// source with a [`ByteSource::content_version`] (a file on disk) uses the store; see the store for
+/// how a file is known and its saved index checked.
 pub fn open<S: ByteSource + ?Sized>(src: &S) -> Result<File> {
     let mut head = vec![0u8; 64 * 1024];
     let n = read_some(src, 0, &mut head)?;
     head.truncate(n);
     let format = sniff(&head).ok_or(Error::NotMpeg)?;
     let Some(store) = index_store::index_store() else { return scan(src, format) };
+    let version = src.content_version();
     let len = src.len();
-    let key = index_store::key_of(src, len, &head);
+    let key = version.as_deref().and_then(|version| index_store::key_of(src, len, &head, version));
     let saved = key.as_deref().and_then(|key| store.load(key)).and_then(|bytes| index_store::decode(&bytes, len));
     // An index that does not fit the file: scanned as if there were none, and saved again.
     if let Some(file) = saved.filter(|file| index_store::fits(file, format, src)) {
         return Ok(file);
     }
     let file = scan(src, format)?;
+    // A file whose content version changed during the scan (written meanwhile) is not saved: its
+    // index may not be the one of the bytes the key was made from.
     if let Some(key) = key.as_deref()
+        && src.content_version() == version
         && let Some(bytes) = index_store::encode(&file, len)
     {
         store.save(key, &bytes);

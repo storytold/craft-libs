@@ -1341,3 +1341,53 @@ fn a_file_edited_in_the_middle_is_not_taken_from_the_store() {
     drop(registered);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A file written while it is read: `before` with content version 1 until a read reaches between
+/// its first and last 64 KiB, then `after` with content version 2.
+struct EditedWhileRead<'a> {
+    before: &'a [u8],
+    after: &'a [u8],
+    edited: std::sync::atomic::AtomicBool,
+}
+
+impl ByteSource for EditedWhileRead<'_> {
+    fn len(&self) -> u64 {
+        self.before.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let window = 64 * 1024;
+        if offset + buf.len() as u64 > window && offset < self.len() - window {
+            self.edited.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let bytes = if self.edited.load(std::sync::atomic::Ordering::SeqCst) { self.after } else { self.before };
+        bytes.read_at(offset, buf)
+    }
+    fn content_version(&self) -> Option<Vec<u8>> {
+        Some(vec![if self.edited.load(std::sync::atomic::Ordering::SeqCst) { 2 } else { 1 }])
+    }
+}
+
+/// A file edited in the middle during the scan of an open (its content version changing with it)
+/// gives what the scan read, and that is not saved under the key of the file before the edit: when
+/// the file is back as it was, with the content version it had (a copy that keeps its times), an
+/// open gives what a scan of it gives, not the index of the edited bytes.
+#[test]
+fn a_file_edited_during_the_scan_is_not_saved() {
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = spread_frames(50, 0);
+    let after = spread_frames(50, 1800);
+    assert_eq!(before.len(), after.len());
+    let scan_before = format!("{:?}", open(&before).unwrap());
+    let scan_after = format!("{:?}", open(&after).unwrap());
+    assert_ne!(scan_before, scan_after);
+    let store = std::sync::Arc::new(CountingStore::new());
+    let registered = Registered::new(store.clone());
+    let edited = EditedWhileRead { before: &before, after: &after, edited: Default::default() };
+    assert_eq!(format!("{:?}", open(&edited).unwrap()), scan_after);
+    assert!(edited.edited.load(std::sync::atomic::Ordering::SeqCst));
+    // Back as it was: scanned and saved, then taken from the store.
+    assert_eq!(format!("{:?}", open(&Versioned(&before)).unwrap()), scan_before);
+    assert_eq!(format!("{:?}", open(&Versioned(&before)).unwrap()), scan_before);
+    assert_eq!(store.counts(), (3, 1));
+    drop(registered);
+}
