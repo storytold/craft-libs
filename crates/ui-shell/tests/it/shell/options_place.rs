@@ -1,9 +1,10 @@
 //! The options bar's place: a drag of its grip docks or floats it on the release; Escape, a blur and a release outside
 //! the body leave it where it was.
 
+use craft_i18n::Direction;
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::display::Text;
-use craft_ui::runtime::env::WindowKey;
+use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::shell::{AppShell, BarGrip, OptionsBarPlace};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
@@ -12,6 +13,7 @@ use egui::{Event, Key, Modifiers, Pos2, Rect, pos2, vec2};
 /// What one frame of the shell showed.
 struct Seen {
     grip: Rect,
+    content: Rect,
     body: Rect,
     options: Option<Rect>,
     clip: Rect,
@@ -35,9 +37,10 @@ impl Window {
     fn pass(&mut self, events: Vec<Event>) -> Seen {
         let Window { frames, place, bottom_dock, fixed_float, wide_content } = self;
         let bottom_dock = *bottom_dock;
-        let mut seen = Seen { grip: Rect::NOTHING, body: Rect::NOTHING, options: None, clip: Rect::NOTHING };
+        let mut seen = Seen { grip: Rect::NOTHING, content: Rect::NOTHING, body: Rect::NOTHING, options: None, clip: Rect::NOTHING };
         frames.frame(events, |ui| {
             let mut grip = Rect::NOTHING;
+            let mut content = Rect::NOTHING;
             let mut clip = Rect::NOTHING;
             let shell = AppShell::new(WindowKey::main());
             let shell = if *fixed_float { shell.fixed_floating_options_bar(160, 7, 18) } else { shell };
@@ -52,13 +55,13 @@ impl Window {
                         clip = ui.clip_rect();
                         let contents =
                             if *wide_content { "Options with far more than one fixed bar's worth of controls ".repeat(10) } else { "Options".into() };
-                        Text::new(contents).show(ui);
+                        content = Text::new(contents).show(ui).rect;
                     },
                 )
                 .body(|_, _, _| {})
                 .show(ui, &mut ());
             let options = out.regions.slots.iter().find(|(key, _)| *key == "options").map(|(_, rect)| *rect);
-            seen = Seen { grip, body: out.regions.body, options, clip };
+            seen = Seen { grip, content, body: out.regions.body, options, clip };
         });
         seen
     }
@@ -69,7 +72,8 @@ impl Window {
 
     /// Presses the grip, drags it past the slop and on to `to`, and stops there with the button held.
     fn hold(&mut self, to: Pos2) {
-        let from = self.settle().grip.center();
+        let seen = self.settle();
+        let from = seen.grip.intersect(seen.clip).center();
         self.pass(vec![moved(from)]);
         self.pass(vec![press(from)]);
         self.pass(vec![moved(from + vec2(0.0, 24.0))]);
@@ -203,6 +207,8 @@ fn fixed_float_keeps_its_width_and_reachable_drag_strip() {
     assert!(window.place.floating);
     assert!((short.grip.width() - bar_height * 7.0 / 18.0).abs() < 1.0, "the floating grip follows the configured strip ratio");
     assert!((short.clip.width() - bar_height * 160.0 / 18.0).abs() < 1.0, "the bar follows the configured aspect ratio");
+    assert!(short.content.intersect(short.clip).is_positive(), "short controls remain visible");
+    assert!(short.content.left() >= short.grip.right() - 0.5, "controls sit beside the grip");
 
     window.wide_content = true;
     let wide = window.settle();
@@ -237,4 +243,29 @@ fn fixed_float_keeps_its_width_and_reachable_drag_strip() {
     assert!(after_resize.grip.left() < after_resize.body.left(), "the saved bar can extend left of the window");
     assert!(after_resize.grip.intersect(after_resize.clip).width() > 1.0, "the left strip remains reachable after restore");
     assert_eq!(window.place, restored, "view constraints do not rewrite saved coordinates");
+}
+
+#[trial]
+fn fixed_float_rtl_keeps_its_leading_grip_reachable() {
+    let mut window = Window { fixed_float: true, bottom_dock: false, ..Window::new() };
+    window.frames.window(vec2(640.0, 400.0));
+    window.frames.root(RootEnv::default().direction(Direction::Rtl));
+    window.place = OptionsBarPlace::new(false, true, Some([120.0, 80.0]));
+    let centered = window.settle();
+    assert!(centered.content.intersect(centered.clip).is_positive(), "short controls remain visible in RTL");
+    assert!(centered.content.right() <= centered.grip.left() + 0.5, "controls read from the right-hand grip in RTL");
+
+    for x in [-1_000.0, 1_000.0] {
+        let restored = OptionsBarPlace::new(false, true, Some([x, 80.0]));
+        window.place = restored;
+        let shown = window.settle();
+        assert!(shown.grip.intersect(shown.clip).is_positive(), "the visible part of the RTL strip remains reachable at {x}");
+        assert_eq!(window.place, restored, "restoring does not change the saved corner");
+
+        let to = shown.body.center();
+        window.hold(to);
+        let dragged = window.drop_at(to);
+        assert!(window.place.floating && window.place != restored, "the visible strip can move the bar");
+        assert!(dragged.content.intersect(dragged.clip).is_positive(), "the bar brought back into the window shows its controls");
+    }
 }

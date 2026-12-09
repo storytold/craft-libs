@@ -4,8 +4,8 @@ use super::app_shell::ShellRegionOutput;
 use super::canvas_shell::slots as keys;
 use super::words::ShellWords;
 use crate::contract::{
-    Access, Bind, Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropOperation, DropTarget, MeasureCx, Mount, Name,
-    Overlay, Pad, PaintUi, Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
+    Access, Bind, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropOperation, DropTarget, MeasureCx, Mount,
+    Name, Overlay, Pad, PaintUi, Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{IconSpec, PaintShape};
 use crate::runtime::env::{Label, ShellEntry};
@@ -68,14 +68,16 @@ pub(super) struct Landing {
 pub(super) struct FloatingOptionsBar {
     pub(super) width: f32,
     pub(super) strip_width: f32,
+    pub(super) rtl: bool,
 }
 
 impl FloatingOptionsBar {
-    /// Use the same placement for a saved corner and a dropped preview. Keep a grab area on the left strip itself.
+    /// Use the same placement for a saved corner and a dropped preview. Keep the leading strip reachable.
     pub(super) fn rect(self, corner: Pos2, height: f32, window: Rect) -> Rect {
         let visible_x = (self.strip_width / 2.0).min(window.width());
         let visible_y = (height / 2.0).min(window.height());
-        let x = corner.x.clamp(window.left() + visible_x - self.strip_width, window.right() - visible_x);
+        let strip_left = if self.rtl { self.width - self.strip_width } else { 0.0 };
+        let x = corner.x.clamp(window.left() + visible_x - self.strip_width - strip_left, window.right() - visible_x - strip_left);
         let y = corner.y.clamp(window.top() + visible_y - height, window.bottom() - visible_y);
         Rect::from_min_size(pos2(x, y), vec2(self.width, height))
     }
@@ -262,9 +264,9 @@ pub(super) struct FloatingBar {
 
 impl FloatingBar {
     /// The layer `overlay` places, named `label` when the slot has a name.
-    pub(super) fn new(overlay: Overlay, label: Option<Label>) -> Self {
+    pub(super) fn new(overlay: Overlay, label: Option<Label>, layout: BodyLayout) -> Self {
         let props = ContainerProps::new().mount(Mount::Layer(overlay)).surface(SurfaceKind::Floating).pad(Pad::None).sizing(Sizing::Content);
-        let bar = FloatingBar { common: Common::new(), props, open: Bind::given(true) };
+        let bar = FloatingBar { common: Common::new(), props: props.layout(layout), open: Bind::given(true) };
         match label {
             Some(label) => bar.label(label),
             None => bar,

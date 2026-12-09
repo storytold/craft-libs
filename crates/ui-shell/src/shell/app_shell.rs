@@ -117,7 +117,7 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, label, popups } = place.clone();
     if let Some((rect, strip_width)) = fixed_float {
         let overlay = Overlay::floating().modeless().placed(rect).body_scroll(false);
-        let layer = FloatingBar::new(overlay, label).id_salt(("slot", key)).show(ui, |ui, bcx| {
+        let layer = FloatingBar::new(overlay, label, BodyLayout::row()).id_salt(("slot", key)).show(ui, |ui, bcx| {
             let body = Rect::from_min_size(ui.max_rect().min, rect.size());
             let strip = FloatingBarGrip(Some((body, strip_width)));
             ui.set_clip_rect(ui.clip_rect().intersect(body));
@@ -133,7 +133,7 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     }
     if let Some(corner) = floating {
         let overlay = Overlay::floating().modeless().bounds(room).placed_at(corner).body_scroll(false);
-        let layer = FloatingBar::new(overlay, label).id_salt(("slot", key)).show(ui, |ui, bcx| add(ui, bcx, app));
+        let layer = FloatingBar::new(overlay, label, BodyLayout::stack()).id_salt(("slot", key)).show(ui, |ui, bcx| add(ui, bcx, app));
         return (layer.output.response.rect, !ui.is_sizing_pass());
     }
     // A slot sized by its content is as large as its content from its outer edge, in the room it can grow into; any
@@ -694,7 +694,7 @@ impl<'a, S> AppShell<'a, S> {
         }
     }
 
-    /// Use a fixed-width floating bar with a full-height drag strip in place of its leftmost [`BarGrip`](super::BarGrip).
+    /// Use a fixed-width floating bar with a full-height drag strip in place of its leading [`BarGrip`](super::BarGrip).
     /// The ratios `wide:high` and `strip:high` use the theme's options bar height as their shared reference.
     /// A zero part or a strip wider than the bar leaves the default content-sized floating bar in use.
     pub fn fixed_floating_options_bar(mut self, wide: u16, strip: u16, high: u16) -> Self {
@@ -911,7 +911,8 @@ impl<'a, S> AppShell<'a, S> {
         let tokens = env.tokens.clone();
         let floating_options = floating_options.map(|[wide, strip, high]| {
             let unit = tokens.size.bar.options / f32::from(high);
-            FloatingOptionsBar { width: f32::from(wide) * unit, strip_width: f32::from(strip) * unit }
+            let rtl = env.direction() == craft_i18n::Direction::Rtl;
+            FloatingOptionsBar { width: f32::from(wide) * unit, strip_width: f32::from(strip) * unit, rtl }
         });
         let body_label = body_label.unwrap_or_else(|| words.document.clone());
         let held = match place.reborrow().get() {
