@@ -13,8 +13,8 @@ wayland-client = "0.31"
 # The window's own `wl_display` and `wl_surface` as a connection and a proxy, from their raw handles.
 wayland-backend = { version = "0.3", features = ["client_system"] }
 # The tablet v2 protocol (stable) and cursor-shape v1, for the pen reader. wayland-protocols builds cursor-shape v1 only
-# with both `staging` and `unstable`.
-wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+# with both `staging` and `unstable`; 0.32.7 is the first whose cursor shapes include `DndAsk` and `AllResize`.
+wayland-protocols = { version = "0.32.7", features = ["client", "staging", "unstable"] }
 # The pen reader's bounded wait on the connection's socket.
 rustix = { version = "1", features = ["event"] }
 

@@ -30,7 +30,7 @@ use super::transition::{TransitionInfo, TransitionSpanEvents, TransitionSpans};
 use super::value_line::{ValueLine, ValueLineEdit, ValueLineLook};
 use super::view::{TimelineLook, TimelineWords, time_axis};
 use super::{TimeAxis, label_palette};
-use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_time};
+use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_time_except};
 use crate::markers::MarkerColor;
 use crate::model::{ClipId, ClipInfo, EditPointInfo, TrackId, ValueLineInfo};
 use crate::time::{Tick, TimeRange};
@@ -638,7 +638,7 @@ pub enum ClipFill {
 /// - A press with the [`TimelineTool`] on an edge ([`edge_at`] with the look's edge and roll zones) starts a trim of the
 ///   kind the tool and modifiers give; on a body it moves (Selection), slips or slides; the Razor cuts at the
 ///   pointer (snapped to frames). The drag is the host's gesture of [`ClipEdit`]; moves snap to the
-///   [`snap`](Self::snap) targets within the snap reach ([`snap_time`]). Esc during the drag cancels it, and the
+///   [`snap`](Self::snap) targets within the snap reach ([`snap_time_except`]). Esc during the drag cancels it, and the
 ///   release after an Esc does nothing (FilmCraft #580).
 /// - A press acts on what it pressed, worked out on the press pass, not when the drag threshold passes (FilmCraft
 ///   `Pressed`, #259).
@@ -1861,7 +1861,7 @@ impl Lane<'_> {
     /// `t` snapped to the targets within the snap reach, skipping those `except` owns (the clips the drag moves).
     fn snapped(&self, t: Tick, except: &[ClipId]) -> (Tick, Option<Tick>) {
         match self.snap {
-            Some(targets) => snap_time(targets, t, &self.axis.view, self.tolerance, except),
+            Some(targets) => snap_time_except(targets, t, &self.axis.view, self.tolerance, except),
             None => (t, None),
         }
     }
