@@ -3698,6 +3698,42 @@ mod icc_fallback_tests {
         );
     }
 
+    /// A context used for a second page reports the profile for that page too.
+    #[test]
+    fn a_context_used_again_reports_the_profile_for_each_page() {
+        let pdf = pdf(
+            2,
+            FILL,
+            profile_stream(2, "/Alternate /DeviceRGB", &rgb_profile()),
+            &[],
+        );
+        let cache = InterpreterCache::new();
+        let reports = Arc::new(Mutex::new(0));
+        let settings = InterpreterSettings {
+            extended_warning_sink: {
+                let reports = reports.clone();
+                Arc::new(move |warning| {
+                    if let ExtendedWarning::IccProfileFallback(_) = warning {
+                        *reports.lock().expect("reports") += 1;
+                    }
+                })
+            },
+            ..InterpreterSettings::default()
+        };
+        let mut context = Context::new(
+            Affine::IDENTITY,
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+            &cache,
+            pdf.xref(),
+            settings,
+        );
+        let mut device = FillColours::default();
+        for page in pdf.pages().iter() {
+            interpret_page(page, &mut context, &mut device);
+        }
+        assert_eq!(*reports.lock().expect("reports"), pdf.pages().len());
+    }
+
     /// A profile stream whose `/Filter` does not decode its bytes.
     fn undecodable_profile() -> String {
         // `{` is not an ASCII base-85 digit.

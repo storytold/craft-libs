@@ -254,6 +254,8 @@ pub fn interpret_page<'a>(
     // PdfCraft patch (73): a context used again is another page.
     hayro_syntax::set_page_jbig2_work(context.settings.jbig2_work);
     let _allowance = PageJbig2Work;
+    // Craft patch (ICC fallback): and reports its own ICC profile fallbacks.
+    crate::color::reset_icc_fallbacks();
     let resources = page.resources();
     let mut content = page.content_reader();
     // PdfCraft patch: the page's own contents count against its content budget too, where they
