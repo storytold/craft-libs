@@ -703,10 +703,25 @@ pub fn develop_padded_region(
     inputs: &DevelopInputs,
     float: bool,
 ) -> bool {
+    develop_padded_region_until(px, input, output, p, inputs, float, &|| false)
+}
+
+/// [`develop_padded_region`], asking `stop` before each stage. Returns `false` when the input is
+/// invalid, with `px` untouched, or when `stop` ended it, with `px` part-way and not to be shown.
+#[must_use]
+pub fn develop_padded_region_until(
+    px: &mut [[f32; 4]],
+    input: DevelopRegion,
+    output: DevelopRegion,
+    p: &CameraRaw,
+    inputs: &DevelopInputs,
+    float: bool,
+    stop: &dyn Fn() -> bool,
+) -> bool {
     if has_whites_blacks(p) || !usable_padding(px.len(), input, output.required_input(p, inputs), p, inputs, false) {
         return false;
     }
-    develop_region_until(px, input, p, inputs, float, None, &|| false)
+    develop_region_until(px, input, p, inputs, float, None, stop)
 }
 
 fn usable_padding(
@@ -746,6 +761,12 @@ impl PreparedRegionDevelop {
     /// Prepares frame-wide Dehaze, Shadows and Highlights, and Whites and Blacks in pipeline
     /// order. Returns None when there is nothing to prepare or the frame buffer is invalid.
     pub fn new(frame: &[[f32; 4]], frame_size: [usize; 2], p: &CameraRaw, inputs: &DevelopInputs) -> Option<Self> {
+        Self::new_until(frame, frame_size, p, inputs, &|| false)
+    }
+
+    /// [`Self::new`], asking `stop` between the frame-wide measurements. Also returns None when
+    /// `stop` ended it; ask `stop` again to tell that from nothing to prepare.
+    pub fn new_until(frame: &[[f32; 4]], frame_size: [usize; 2], p: &CameraRaw, inputs: &DevelopInputs, stop: &dyn Fn() -> bool) -> Option<Self> {
         let region = DevelopRegion { frame_size, origin: [0, 0], size: frame_size };
         let points_active = has_whites_blacks(p);
         if (!points_active && p.dehaze == 0.0 && p.shadows == 0.0 && p.highlights == 0.0) || !region.valid_for(frame.len()) {
@@ -759,7 +780,13 @@ impl PreparedRegionDevelop {
         };
         let [w, h] = frame_size;
         let enc = Encoding::of(inputs.encoding_gamma);
+        if stop() {
+            return None;
+        }
         let dehaze = Dehaze::new(p, w, h).map(|d| measure_dehaze(frame, w, h, &d, before_dehaze));
+        if stop() {
+            return None;
+        }
         let before_local_tone = |x, y, q| {
             let mut q = before_dehaze(q);
             if let Some(d) = &dehaze {
@@ -769,6 +796,9 @@ impl PreparedRegionDevelop {
         };
         let local_tone = local_tone::LocalTone::new(p.shadows, p.highlights)
             .and_then(|tone| local_tone::PreparedLocalTone::measure(frame, frame_size, &tone, enc, before_local_tone));
+        if stop() {
+            return None;
+        }
         let mut clarity_guide = None;
         let whites_blacks_points = points_active.then(|| {
             let before_midtones = |x, y, q| {
@@ -798,6 +828,9 @@ impl PreparedRegionDevelop {
                 })
             }
         });
+        if stop() {
+            return None;
+        }
         Some(Self {
             frame_size,
             settings: p.clone(),
@@ -826,10 +859,24 @@ impl PreparedRegionDevelop {
     /// [Self::required_input] returns the support needed for it.
     #[must_use]
     pub fn develop_padded(&self, px: &mut [[f32; 4]], input: DevelopRegion, output: DevelopRegion, float: bool) -> bool {
+        self.develop_padded_until(px, input, output, float, &|| false)
+    }
+
+    /// [`Self::develop_padded`], asking `stop` before each stage. Returns `false` when the input is
+    /// invalid, with `px` untouched, or when `stop` ended it, with `px` part-way and not to be shown.
+    #[must_use]
+    pub fn develop_padded_until(
+        &self,
+        px: &mut [[f32; 4]],
+        input: DevelopRegion,
+        output: DevelopRegion,
+        float: bool,
+        stop: &dyn Fn() -> bool,
+    ) -> bool {
         if !usable_padding(px.len(), input, self.required_input(output), &self.settings, &self.inputs, self.stages.clarity_guide.is_some()) {
             return false;
         }
-        develop_region_until(px, input, &self.settings, &self.inputs, float, Some(&self.stages), &|| false)
+        develop_region_until(px, input, &self.settings, &self.inputs, float, Some(&self.stages), stop)
     }
 }
 
@@ -1172,6 +1219,29 @@ fn a_develop_told_to_stop_ends_at_the_next_stage() {
     };
     assert!(!develop_until(&mut stopped, w, h, &p, &inputs, false, &told), "a develop told to stop says it did not finish");
     assert_eq!(asks.get(), 2, "and asks nothing more once told: the later stages do not run");
+}
+
+#[cfg(test)]
+#[test]
+fn a_prepared_region_develop_told_to_stop_ends_early() {
+    let (w, h) = (24, 16);
+    let frame: Vec<[f32; 4]> = (0..w * h).map(|i| [(i % w) as f32 / w as f32, (i / w) as f32 / h as f32, 0.4, 1.0]).collect();
+    let p = CameraRaw { dehaze: 30.0, shadows: 40.0, whites: 20.0, ..CameraRaw::default() };
+    let inputs = DevelopInputs::default();
+    assert!(PreparedRegionDevelop::new_until(&frame, [w, h], &p, &inputs, &|| true).is_none(), "a preparation told to stop keeps nothing");
+    let prepared = PreparedRegionDevelop::new_until(&frame, [w, h], &p, &inputs, &|| false).expect("never told to stop, it prepares");
+    let region = DevelopRegion { frame_size: [w, h], origin: [4, 2], size: [8, 6] };
+    let input = prepared.required_input(region).expect("the part has support");
+    let read = |r: DevelopRegion| -> Vec<[f32; 4]> {
+        (r.origin[1]..r.origin[1] + r.size[1])
+            .flat_map(|y| (r.origin[0]..r.origin[0] + r.size[0]).map(move |x| (x, y)))
+            .map(|(x, y)| frame[y * w + x])
+            .collect()
+    };
+    let mut part = read(input);
+    assert!(prepared.develop_padded_until(&mut part, input, region, false, &|| false), "never told to stop, it develops");
+    let mut stopped = read(input);
+    assert!(!prepared.develop_padded_until(&mut stopped, input, region, false, &|| true), "told to stop, it says it did not finish");
 }
 
 #[cfg(test)]
