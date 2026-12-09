@@ -22,7 +22,7 @@ use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::{CancelRule, Metrics, Sense};
 use craft_host::target::WindowState;
 use craft_theme::variant::Tone;
-use egui::{Align2, Context, Id, Pos2, Rangef, Rect, Response, Ui, ViewportId};
+use egui::{Align2, Context, Id, Pos2, Rangef, Rect, Response, Ui, Vec2, ViewportId};
 
 /// The style of a dialog: the surface and padding come from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
@@ -237,6 +237,14 @@ impl<'a> Dialog<'a> {
     #[must_use]
     pub fn resizable(self, on: bool) -> Self {
         self.overlay(|overlay| if on { overlay.resizable(true).fit(OverlayFit::Resizable) } else { overlay.resizable(false) })
+    }
+
+    /// The size a resizable dialog's body has until the user resizes the dialog, its title and footer around it
+    /// (`Overlay::body_size`): for a body that fills its room (a split area), which gives the dialog no size of its own.
+    /// The size the user leaves it at is saved and wins, as for every resizable dialog.
+    #[must_use]
+    pub fn default_body_size(self, size: Vec2) -> Self {
+        self.overlay(|overlay| overlay.body_size(size))
     }
 
     /// What takes the keyboard focus when the dialog opens.

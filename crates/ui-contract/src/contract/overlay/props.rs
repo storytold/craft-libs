@@ -187,6 +187,10 @@ pub struct Overlay {
     pub popup: PopupKind,
     /// The size an `OverlayFit::Resizable` layer has before the user resizes it; `None` sizes it from its content.
     pub size: Option<Vec2>,
+    /// The size an `OverlayFit::Resizable` layer's body has before the user resizes it, when `size` is unset: the
+    /// layer takes it with the regions and padding its container measures around the body. For a body that fills its
+    /// room (a split area), which measures no size of its own.
+    pub body_size: Option<Vec2>,
     /// The least an `OverlayFit::Resizable` layer and the most a movable or resizable layer may be resized to.
     pub size_limits: SizeLimits,
     /// The rect the caller places the layer at, in the layer's parent space. The container reports the user's moves
@@ -261,6 +265,7 @@ impl Overlay {
             opener: None,
             popup: PopupKind::Dialog,
             size: None,
+            body_size: None,
             size_limits: SizeLimits::default(),
             placed: None,
             placed_at: None,
@@ -466,6 +471,12 @@ impl Overlay {
     /// Sets the size a resizable layer has before the user resizes it.
     pub fn size(mut self, size: Vec2) -> Overlay {
         self.size = Some(size);
+        self
+    }
+
+    /// Sets the size a resizable layer's body has before the user resizes it (`body_size`).
+    pub fn body_size(mut self, size: Vec2) -> Overlay {
+        self.body_size = Some(size);
         self
     }
 

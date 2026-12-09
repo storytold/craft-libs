@@ -278,12 +278,30 @@ impl BodyHooks<'_> {
     fn host_in(&mut self, props: &ContainerProps, at: crate::contract::run::HostCx<'_>) -> Box<dyn crate::contract::run::Host> {
         let moving = overlay_of(props).filter(|overlay| overlay.movable).and_then(|_| self.mode.running_move(at.ui.ctx(), at.id));
         let resolved = panel_anchored(props, at.env.panel_rect);
-        let mounted = crate::contract::mount::host(resolved.as_ref().unwrap_or(props), &at, self.open, at.label, moving);
+        let props = resolved.as_ref().unwrap_or(props);
+        let sized = self.body_sized(props, at.size);
+        let mounted = crate::contract::mount::host(sized.as_ref().unwrap_or(props), &at, self.open, at.label, moving);
         if mounted.exiting {
             self.exiting = true;
             self.open = true;
         }
         mounted.host
+    }
+
+    /// `props` with the default body size of its layer (`Overlay::body_size`) made the layer's default size: the
+    /// regions this pass measured, laid around that body, and what `measured` (the container's size) holds past the
+    /// regions it measured, its padding. `None` for a layer with no default body size or a default size of its own.
+    fn body_sized(&self, props: &ContainerProps, measured: Vec2) -> Option<ContainerProps> {
+        let body = overlay_of(props).filter(|overlay| overlay.size.is_none()).and_then(|overlay| overlay.body_size)?;
+        let (header, footer, end) = (self.measured_header.unwrap_or(Vec2::ZERO), self.measured_footer, self.measured_end.unwrap_or(Vec2::ZERO));
+        let took = self.regions_size(props, self.measured_body.unwrap_or(Vec2::ZERO), header, footer, end);
+        let size = self.regions_size(props, body, header, footer, end) + (measured - took).max(Vec2::ZERO);
+        let mut sized = props.clone();
+        match &mut sized.mount {
+            Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => overlay.size = Some(size),
+            _ => return None,
+        }
+        Some(sized)
     }
 
     fn dismissed_in(&mut self, pass: &mut dyn ContainerPass<'_>, why: CloseReason) {
