@@ -37,6 +37,8 @@ apple-events = ["dep:fmv-macos-events"]
 # kqueue) through `notify` instead of looking at every file every 250 ms. On by default: the watcher
 # starts only when an app watches a file, and falls back to polling. Off, it polls.
 watch-events = ["dep:notify"]
+# `trash::move_to_trash`: a file to the system's trash (Recycle Bin, Trash) through `trash` (MIT).
+trash = ["dep:trash"]
 
 [dependencies]
 craft-theme = { workspace = true, optional = true }
@@ -60,6 +62,9 @@ image = { version = "0.25", default-features = false, features = ["bmp", "png"],
 raw-window-handle = { version = "0.6", optional = true }
 # The system's file-change notifications for `watch` (CC0-1.0); FSEvents on macOS, its default.
 notify = { version = "9", optional = true }
+# The system's trash for `trash::move_to_trash` (MIT): IFileOperation on Windows, NSFileManager on macOS, the
+# freedesktop trash elsewhere. Never deletes for good: an item the system can't recycle fails and stays.
+trash = { version = "5.4", optional = true }
 
 [target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dependencies]
 zbus = { version = "5", default-features = false, features = ["async-io"], optional = true }

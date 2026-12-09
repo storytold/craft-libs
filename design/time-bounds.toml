@@ -31,12 +31,6 @@ time-bound = 2
 ["crates/crw/src/tests.rs"]
 time-bound = 1
 
-["crates/develop/src/raster/blur.rs"]
-time-bound = 1
-
-["crates/develop/src/tests_crystal.rs"]
-time-bound = 3
-
 ["crates/doc-binary/src/tests.rs"]
 time-bound = 1
 
@@ -110,12 +104,6 @@ time-bound = 1
 time-bound = 1
 
 ["crates/testkit/src/process.rs"]
-time-bound = 1
-
-["crates/theme-store/src/client/tests.rs"]
-time-bound = 1
-
-["crates/theme-store/src/watch/tests.rs"]
 time-bound = 1
 
 ["crates/time/src/soundcraft/tempo.rs"]
