@@ -3161,6 +3161,7 @@ name = "craft-image-codecs"
 version = "0.1.0"
 dependencies = [
  "avif-serialize",
+ "bytemuck",
  "craft-cms",
  "craft-dds",
  "craft-heif",
