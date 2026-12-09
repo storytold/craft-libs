@@ -1021,3 +1021,56 @@ fn pcm_of_4_2_2_and_high_bit_depths() {
         }
     }
 }
+
+/// One IDR period in `fmt` (its SPS and PPS, an IDR picture of I_PCM macroblocks and a skipped
+/// non-reference P picture) and the planes of both pictures.
+fn wide_period(fmt: Wide, seed: &mut u32) -> (Vec<u8>, Wide3) {
+    let all: Vec<Option<Vec<u8>>> = (0..NMB).map(|_| Some(wide_pcm_mb(fmt, seed))).collect();
+    let pics = [
+        Pic { idr: true, ref_idc: 3, poc_lsb: Some(0), mbs: all.clone(), ..Default::default() },
+        Pic { frame_num: 1, ref_idc: 0, poc_lsb: Some(2), mbs: vec![None; NMB], ..Default::default() },
+    ];
+    let mut stream = wide_sps(fmt);
+    stream.extend(pps(false, false));
+    for p in &pics {
+        stream.extend(slice_nal(p, false));
+    }
+    (stream, render_wide(fmt, &all, MB_W, MB_H, None))
+}
+
+const PLAIN: Wide = Wide { c422: false, bits_y: 8, bits_c: 8 };
+const DEEP: Wide = Wide { c422: true, bits_y: 10, bits_c: 10 };
+
+/// `decode` and `flush` return 8-bit 4:2:0 pictures only. Pictures of another format that
+/// `decode_pictures` left queued are not returned there, and that is reported as unsupported
+/// instead of the pictures going missing without a word.
+#[test]
+fn pictures_decode_and_flush_cannot_return_are_reported() {
+    use crate::h264::decode::Error;
+    let mut seed = 5;
+    let (deep, _) = wide_period(DEEP, &mut seed);
+    let (plain, plain_pic) = wide_period(PLAIN, &mut seed);
+    let unsupported = |e: &Option<Error>| matches!(e, Some(Error::Unsupported(m)) if m.contains("flush_pictures"));
+
+    // `flush` after `decode_pictures`
+    let mut dec = Decoder::with_threads(1);
+    let early = dec.decode_pictures(&deep, 0).unwrap().len();
+    assert!(early < 2, "a picture is still queued");
+    assert!(dec.flush().is_empty());
+    let e = dec.take_error();
+    assert!(unsupported(&e), "{e:?}");
+
+    // `decode` after `decode_pictures`: the IDR of an 8-bit 4:2:0 period outputs the queued
+    // pictures, and the next call returns the report
+    let mut dec = Decoder::with_threads(1);
+    let early = dec.decode_pictures(&deep, 0).unwrap().len();
+    assert!(early < 2, "a picture is still queued");
+    let mut got = dec.decode(&plain, 1).unwrap();
+    let e = dec.decode(&[], 2).err();
+    assert!(unsupported(&e), "{e:?}");
+    // the 8-bit 4:2:0 pictures still come out, with nothing else reported
+    got.extend(dec.flush());
+    assert!(dec.take_error().is_none());
+    assert_eq!(got.len(), 2);
+    assert!(got.iter().all(|p| p.y.iter().map(|&s| u16::from(s)).eq(plain_pic.0.iter().copied())), "8-bit pictures after the report");
+}
