@@ -25,7 +25,10 @@ run, which cannot return a passing compatibility status.
 A completed comparison reports COMPATIBLE, CANDIDATE_REGRESSION, BASELINE_FAILURE, or
 FIXED_IN_CANDIDATE. Regressions, incomplete comparisons, and cleanup failures make the
 command exit unsuccessfully. The report includes the selected revisions, test counts, and
-any cleanup errors.
+any cleanup errors. The overall status is PASS when compatibility is verified, or
+FAIL_REGRESSION when the comparison detects a regression. When verification is
+incomplete, the report gives the reason, such as INCOMPLETE_PATCH_COVERAGE,
+VACUOUS_EXECUTION_REJECTED, or INFRASTRUCTURE_FAILURE.
 
 Compare trusted checkouts. Their tests run with your permissions. An interrupted process
 can leave its temporary worktrees registered. After confirming it has stopped, use
