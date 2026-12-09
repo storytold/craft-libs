@@ -114,7 +114,6 @@ pub enum ScreenPickGesture {
     },
 }
 
-<<<<<<< HEAD
 /// The space the Compact picker's channel rows show and edit in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -124,7 +123,8 @@ pub enum ShownSpace {
     Encoded,
     /// The linear triplet; the bound colour stays encoded.
     Linear,
-=======
+}
+
 /// Input a field of the picker held to its range and replaced with the closest value, which the host reports with the
 /// reference image editor's "Closest value inserted" alert ([`ColorPickerDialog::take_range_alert`](super::ColorPickerDialog::take_range_alert)).
 #[derive(Clone, Debug, PartialEq)]
@@ -135,7 +135,6 @@ pub enum HeldInput {
     /// A Full layout channel field took a number outside its range and inserted the closest value; the alert names the
     /// range without the unit, as the reference does ("An integer between 0 and 360 is required.").
     Number(RangeAlert),
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// What [`ColorPicker`] reports.
@@ -208,7 +207,6 @@ craft_ui::words! {
         sample_screen: "colorPicker.sampleScreen" = "Sample color from the screen";
         /// The channel rows' group name.
         channels: "colorPicker.channels" = "Channels";
-<<<<<<< HEAD
         /// The space choice's accessible name.
         space: "colorPicker.space" = "Space";
         /// The encoded space's name.
@@ -223,10 +221,8 @@ craft_ui::words! {
         copy_rgb: "colorPicker.copyRgb" = "Copy RGB values";
         /// The menu entry that copies the hex colour.
         copy_hex: "colorPicker.copyHex" = "Copy hex color";
-=======
         /// Opens the system colour panel.
         choose_color: "colorPicker.chooseColor" = "Choose Color…";
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 }
 
@@ -452,7 +448,6 @@ pub struct ColorPicker<'a> {
     /// The Compact rows' model, held by the host; kept per picker without it.
     #[prop]
     shown_model: Option<Bind<'a, Option<&'static str>>>,
-<<<<<<< HEAD
     /// Compact: the space the channel rows show, held by the host. When bound, a space choice and a working-values
     /// line show; `Linear` edits the linear triplet while the bound colour stays encoded.
     #[prop]
@@ -460,7 +455,6 @@ pub struct ColorPicker<'a> {
     /// Compact: a "More" menu at the hex row's end with "Copy RGB values" and "Copy hex color".
     #[prop]
     copy: bool,
-=======
     /// Focuses Lab lightness on the first show of a full picker that has a Lab model.
     #[prop]
     focus_lab_lightness: bool,
@@ -469,7 +463,6 @@ pub struct ColorPicker<'a> {
     /// ff8000 keeps a 45 and b 75. For a host whose document is Lab. The Compact layout's channel rows do not use it.
     #[prop]
     lab_values_as_shown: bool,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl<'a> ColorPicker<'a> {
@@ -498,13 +491,10 @@ impl<'a> ColorPicker<'a> {
             constrain: None,
             sampled: None,
             shown_model: None,
-<<<<<<< HEAD
             space: None,
             copy: false,
-=======
             focus_lab_lightness: false,
             lab_values_as_shown: false,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
     }
 
@@ -574,15 +564,12 @@ impl<'a> ColorPicker<'a> {
             constrain,
             sampled,
             mut shown_model,
-<<<<<<< HEAD
             mut space,
             copy,
-=======
             system_panel,
             hosted_panel,
             focus_lab_lightness,
             lab_values_as_shown,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         } = self;
         // A host that holds the panel itself says whether it is offered; a lent slot opens the platform's panel or a
         // scripted one.
@@ -613,16 +600,13 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks,
             eyedropper,
             eyedropper_busy,
-<<<<<<< HEAD
             copy,
-=======
             keeps_incomplete_hex,
             incomplete_hex_note,
             hex_unfocused,
             key: automation_key.as_ref().map(|key| key.to_string()),
             retry_panel: layout == ColorPickerLayout::Compact && available && panel_error.is_some(),
             panel_error: panel_error.map(Label::from),
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         };
         let mut run = Run {
             name: Arc::from(label.as_str()),
@@ -632,12 +616,9 @@ impl<'a> ColorPicker<'a> {
             mode: mode.as_mut().map(|held| held.reborrow()),
             web: web_colors.as_mut().map(|held| held.reborrow()),
             shown_model: shown_model.as_mut().map(|held| held.reborrow()),
-<<<<<<< HEAD
             space: space.as_mut().map(|held| held.reborrow()),
-=======
             focus_lab_lightness,
             lab_values_as_shown,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             constrain,
             sampled,
             compare,
@@ -647,19 +628,13 @@ impl<'a> ColorPicker<'a> {
             events: EditEvents::new(),
             system_panel,
         };
-<<<<<<< HEAD
-        let shown = Stack::new().label(label).show(ui, |ui, body| run.show(ui, body));
-        let Got { events, screen_pick, restored, space, model } = shown.inner.unwrap_or_default();
-        ColorPickerOutput { response: shown.output, events, screen_pick, restored, space, model }
-=======
         let mut stack = Stack::new().label(label);
         if let Some(key) = automation_key {
             stack = stack.automation_key(key);
         }
         let shown = stack.show(ui, |ui, body| run.show(ui, body));
-        let (events, screen_pick, choose, held, restored) = shown.inner.unwrap_or_default();
-        ColorPickerOutput { response: shown.output, events, screen_pick, choose, held, restored }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        let Got { events, screen_pick, choose, held, restored, space, model } = shown.inner.unwrap_or_default();
+        ColorPickerOutput { response: shown.output, events, screen_pick, choose, held, restored, space, model }
     }
 }
 
@@ -668,6 +643,10 @@ impl<'a> ColorPicker<'a> {
 struct Got {
     events: EditEvents<PickedColor>,
     screen_pick: Option<ScreenPickGesture>,
+    /// The Choose Color press.
+    choose: bool,
+    /// Input a field committed held to its range.
+    held: Option<HeldInput>,
     restored: bool,
     /// The space the user switched to in this pass; a given binding does not show it to the host otherwise.
     space: Option<ShownSpace>,
@@ -688,13 +667,10 @@ struct Run<'s, 'a> {
     web: Option<BindMut<'s, bool>>,
     /// The host's model of the Compact rows; without it `Memo.model` holds it.
     shown_model: Option<BindMut<'s, Option<&'static str>>>,
-<<<<<<< HEAD
     /// The host's space of the Compact rows; without it the rows show the encoded colour.
     space: Option<BindMut<'s, ShownSpace>>,
-=======
     focus_lab_lightness: bool,
     lab_values_as_shown: bool,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     constrain: Option<ColorConstraint<'a>>,
     sampled: Option<Srgba>,
     /// The host's compare colour.
@@ -709,9 +685,6 @@ struct Run<'s, 'a> {
 }
 
 impl<'a> Run<'_, 'a> {
-<<<<<<< HEAD
-    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> Got {
-=======
     fn poll_panel(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, rules: &Rules<'_>) {
         // Each pass polls its own reading; AppKit does not wake egui while its panel changes.
         let mut panel_color = None;
@@ -739,8 +712,7 @@ impl<'a> Run<'_, 'a> {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, bool, Option<HeldInput>, bool) {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> Got {
         let memo = body.memory::<Memo>().clone();
         // Only the Compact rows show a space; the Full layout's fields stay encoded whatever the host binds.
         let space = match self.space.as_ref() {
@@ -806,22 +778,19 @@ impl<'a> Run<'_, 'a> {
             self.set(body, next);
         }
 
-<<<<<<< HEAD
-        let pass = Pass { shown: self.latest, empty, rules: rules.clone(), mode, model, space, web: held_web, compare, focus_hex };
-=======
         let pass = Pass {
             shown: self.latest,
             empty,
             rules: rules.clone(),
             mode,
             model,
+            space,
             web: held_web,
             compare,
             initial_focus,
             lab_lightness_first,
             lab_as_shown: self.lab_values_as_shown,
         };
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let mut got = Collected { empty, ..Collected::default() };
         self.parts.run(ui, &pass, &mut got);
 
@@ -881,7 +850,6 @@ impl<'a> Run<'_, 'a> {
                 None => body.memory::<Memo>().model = Some(next),
             }
         }
-<<<<<<< HEAD
         // A given binding never writes (`BindMut::write`), so a switch is also reported on the output; only a switch
         // made in this pass, so a host that applies it does not see it again.
         let space_switch = got.space_pick.filter(|next| *next != shown_space);
@@ -892,13 +860,12 @@ impl<'a> Run<'_, 'a> {
         Got {
             events: std::mem::take(&mut self.events),
             screen_pick: got.screen_pick,
+            choose: got.choose,
+            held: got.held,
             restored: got.restored,
             space: space_switch,
             model: got.model_pick.filter(|next| Some(*next) != model),
         }
-=======
-        (std::mem::take(&mut self.events), got.screen_pick, got.choose, got.held, got.restored)
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// Lands `event`, an edit of the colour: a gesture's end takes the colour it began from, the binding takes the

@@ -1745,7 +1745,6 @@ fn the_compact_pickers_percent_channels_show_the_decimals_they_declare() {
     assert_eq!(compact_field_number([210.0, 66.7, 60.0], "Hue"), "210", "a degree channel keeps its whole degrees");
 }
 
-<<<<<<< HEAD
 /// What the space trial's host holds: the colour, the space and the model it binds, the spaces the picker reported
 /// switching to, and whether each frame runs a second pass.
 struct SpaceHost {
@@ -1830,7 +1829,8 @@ fn a_linear_space_edits_linear_values_round_trips_and_a_black_keeps_its_hue() {
     assert_eq!(host.color.color, Srgba::BLACK, "a switch of space edits no colour");
     assert_eq!(channel_number(&fixture, "Hue"), "200", "a black keeps its hue through the switch");
     assert_eq!(channel_number(&fixture, "Saturation"), "60", "and its saturation");
-=======
+}
+
 /// A picker another dialog stands in for draws no dialog of its own and blocks the window beneath, Escape included;
 /// it answers the colour the app sets when the app confirms it, and shows itself once the stand-in is turned off.
 #[trial]
@@ -1891,7 +1891,6 @@ fn a_typed_hex_goes_through_the_hosts_constraint_once() {
         let red = picked.borrow().color.r;
         assert!((red - 0.5).abs() < 0.01, "{layout:?}: f00 under a constraint that halves red: red {red}");
     }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// Regression: a host that stores the colour in its own units (linear light, as a material editor does) and gives it

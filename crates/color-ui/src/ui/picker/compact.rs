@@ -5,17 +5,11 @@ use std::sync::Arc;
 
 use craft_behavior::IconId;
 use craft_theme::ColorModel;
-<<<<<<< HEAD
-use craft_ui::buttons::IconButton;
+use craft_theme::variant::Tone;
+use craft_ui::buttons::{Button, IconButton};
+use craft_ui::choice::Swatch;
 use craft_ui::contract::{Bind, Entry, Gap, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
 use craft_ui::display::{Shade, Text};
-=======
-use craft_theme::variant::Tone;
-use craft_ui::buttons::Button;
-use craft_ui::choice::Swatch;
-use craft_ui::contract::{Bind, Entry, Gap, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
-use craft_ui::display::Text;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::Row;
@@ -30,11 +24,7 @@ use egui::Ui;
 
 use super::channel::{ChannelRow, ChannelRule, ChannelUnit, channel_name};
 use super::screen_pick::ScreenPickButton;
-<<<<<<< HEAD
-use super::{Collected, ColorPickerLayout, ColorPickerWords, Pass, ShownSpace};
-=======
-use super::{Collected, ColorPickerLayout, ColorPickerWords, HeldInput, Pass, Rules};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use super::{Collected, ColorPickerLayout, ColorPickerWords, HeldInput, Pass, Rules, ShownSpace};
 use crate::ui::channels::WEB_LEVELS;
 use crate::ui::{AreaMode, AreaShape, ColorArea, ColorStrip, ColorWarning};
 
@@ -52,10 +42,8 @@ pub(super) struct Body<'a> {
     pub dynamic_tracks: bool,
     pub eyedropper: bool,
     pub eyedropper_busy: bool,
-<<<<<<< HEAD
     /// Compact only: the "More" menu at the hex row's end, which copies the shown colour.
     pub copy: bool,
-=======
     pub keeps_incomplete_hex: bool,
     pub incomplete_hex_note: Option<Label>,
     /// The first show leaves the hex field unfocused (`ColorPicker::hex_unfocused`).
@@ -63,7 +51,6 @@ pub(super) struct Body<'a> {
     pub key: Option<String>,
     pub panel_error: Option<Label>,
     pub retry_panel: bool,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl<'a> Body<'a> {
@@ -158,13 +145,13 @@ impl<'a> Body<'a> {
         }
         // The hex field at the row's start; the rest of the row puts the screen-pick button and the menu at its end.
         Row::new().fill_width().show(ui, |ui, _| {
-<<<<<<< HEAD
-            Field::new(words.hex.as_str().to_owned()).side(HexField::hash_label()).show(ui, |ui, _| self.hex_field(ui, pass, &words, None, got));
+            Field::new(words.hex.as_str().to_owned()).side(HexField::hash_label_in(ui)).show(ui, |ui, _| self.hex_field(ui, pass, &words, None, got));
             Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
                 self.sample_button(ui, &words, got);
                 self.copy_menu(ui, pass, &words);
             });
         });
+        self.hex_note(ui, got);
     }
 
     /// The colour's linear values, muted, under the channel rows: what a host working in linear light stores,
@@ -202,12 +189,7 @@ impl<'a> Body<'a> {
             if MenuItem::new(words.copy_hex.as_str().to_owned()).show(ui).ran {
                 cx.clipboard().put(&[ClipItem::Text(Arc::from(shown.with_alpha(255).to_hex()))]);
             }
-=======
-            Field::new(words.hex.as_str().to_owned()).side(HexField::hash_label_in(ui)).show(ui, |ui, _| self.hex_field(ui, pass, &words, None, got));
-            Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| self.sample_button(ui, &words, got));
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         });
-        self.hex_note(ui, got);
     }
 
     /// The area in `shape` and the strip beside it, as tall as the area, for the mode of the pass.
@@ -263,15 +245,10 @@ impl<'a> Body<'a> {
         let full = self.layout == ColorPickerLayout::Full;
         let mut held = None;
         let field =
-<<<<<<< HEAD
             TextField::hex(words.hex.as_str().to_owned(), Bind::given(pass.shows(pass.shown.hex(&pass.rules)))).empty(pass.shown.hex(&pass.rules));
-        let field = if self.layout == ColorPickerLayout::Compact { field.submits() } else { field };
-=======
-            TextField::hex(words.hex.as_str().to_owned(), Bind::given(pass.shows(pass.shown.color.to_rgba()))).empty(pass.shown.color.to_rgba());
         let field = if full { field.short_input(true).lower_case(true).held_into(&mut held) } else { field.submits() };
         let field = if self.keeps_incomplete_hex { field.keeps_rejected() } else { field };
         let field = if let Some(key) = &self.key { field.automation_key(format!("{key}.hex")) } else { field };
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let edit = match sizing {
             Some(sizing) => field.sizing(sizing),
             None => field,

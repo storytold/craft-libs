@@ -4,12 +4,8 @@ use craft_behavior::EditEvents;
 use craft_behavior::overlay::{Align, Side};
 use craft_theme::Srgba;
 use craft_ui::choice::Swatch;
-<<<<<<< HEAD
 use craft_ui::contract::overlay::{Anchor, Dismiss, DragBounds, Place};
-use craft_ui::contract::{Bind, Outcome, Pattern, Props as _, Remember as _, SaveKey, Show as _, ShowContainer as _, Sizing};
-=======
-use craft_ui::contract::{Bind, Outcome, Pattern, Props, Remember as _, Show as _, ShowContainer as _, Sizing};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use craft_ui::contract::{Bind, Outcome, Pattern, Props, Remember as _, SaveKey, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::Label;
@@ -119,10 +115,10 @@ impl Outcome for ColorPopoverOutput {
 impl<'a> ColorPopover<'a> {
     /// A well named `label` (its accessible name, translated: "Fill colour") over `value`, opening a picker.
     pub fn new(label: impl Into<Label>, value: Bind<'a, PickedColor>) -> Self {
-<<<<<<< HEAD
         ColorPopover {
             label: label.into(),
             value,
+            automation_key: None,
             setup: None,
             anchor: None,
             wide: false,
@@ -131,9 +127,6 @@ impl<'a> ColorPopover<'a> {
             remember: None,
             below: None,
         }
-=======
-        ColorPopover { label: label.into(), value, automation_key: None, setup: None, anchor: None, wide: false }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// Sets up the picker in the popover (alpha, eyedropper, constraint, models): `setup` gets the Compact picker the
@@ -185,11 +178,7 @@ impl<'a> ColorPopover<'a> {
 
     /// Shows the well and, while open, the popover.
     pub fn show(self, ui: &mut Ui) -> ColorPopoverOutput {
-<<<<<<< HEAD
-        let ColorPopover { label, mut value, setup, anchor, wide, kind, dismiss, remember, mut below } = self;
-=======
-        let ColorPopover { label, mut value, automation_key, setup, anchor, wide } = self;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        let ColorPopover { label, mut value, automation_key, setup, anchor, wide, kind, dismiss, remember, mut below } = self;
         if let Some((opener, mut open)) = anchor {
             let opens = Opens { kind, dismiss, remember, below: below.as_deref_mut() };
             return popover(ui, &label, &mut value, setup.as_ref(), &opener, open.reborrowed(), opens);
