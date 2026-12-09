@@ -10,8 +10,7 @@ use crate::contract::{
     Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, GlyphLabel, LabelKind, MeasureCx, Outcome, PaintUi, Props as _,
     Remember as _, Role, SideLabel, WordSetCx as _,
 };
-use crate::primitives::TextRun;
-use crate::runtime::env::{Label, LengthUnits};
+use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::{EditEvents, Flow, IconId, Metrics, Mixed, Proposal, Sense};
 use craft_i18n::Format;
@@ -61,6 +60,10 @@ pub enum LinkedLayout {
     Column,
     /// Two columns of fields (the first half, the second half) with the link between them, centred on their height.
     Columns,
+    /// The fields stacked, the link before their captions, centred on their height: in a field group the link and the
+    /// captions share the group's label column (`PaintUi::labelled_in_column_after`), each caption against its field,
+    /// so the fields start at the group's control edge, as an inspector shows width and height.
+    Gutter,
 }
 
 /// The chain toggle as a `ToggleButton` face: an unlinked chain while off, a linked chain while on, named by `label`
@@ -82,6 +85,8 @@ pub struct LinkedFieldsStyle {
 /// from them, and the link state of the last passes, to see the link turn on.
 #[derive(Clone, Default)]
 struct Memo<const N: usize> {
+    /// The target whose gesture and link history this memo holds.
+    edit_target: Option<egui::IdSalt>,
     base: Option<Parts<N>>,
     /// The link state the last pass ended with, as the link child showed it.
     seen: Option<bool>,
@@ -100,6 +105,8 @@ pub struct LinkedOutput<const N: usize> {
     pub edit: EditResponse<Parts<N>>,
     /// The link toggle's edits.
     pub link: EditEvents<bool>,
+    /// The field whose caption link was clicked in this pass (`caption_with` with a `Link` press), if any.
+    pub caption_link: Option<usize>,
 }
 
 impl<const N: usize> Outcome for LinkedOutput<N> {
@@ -111,7 +118,8 @@ impl<const N: usize> Outcome for LinkedOutput<N> {
 
     #[cfg(feature = "testing")]
     fn story_facts(&self) -> crate::testing::StoryOutput {
-        self.edit.story_facts()
+        let facts = self.edit.story_facts();
+        crate::testing::StoryOutput { clicked: facts.clicked || self.caption_link.is_some(), ..facts }
     }
 }
 
@@ -144,6 +152,12 @@ pub struct LinkedFields<'a, const N: usize> {
     /// The link child's event of this pass and the state it showed, kept from `paint` to `finish`.
     link_event: EditEvents<bool>,
     link_shown: Option<bool>,
+    /// The field whose caption link was clicked, kept from `paint` to `finish`.
+    caption_link: Option<usize>,
+    /// Whether any dimension or percentage child has a draft that cannot be accepted.
+    unparsed: bool,
+    /// What each caption takes besides its layout's side label (`caption_with`).
+    sides: [Option<SideLabel>; N],
     /// What the link keeps.
     #[prop]
     mode: LinkMode,
@@ -151,6 +165,8 @@ pub struct LinkedFields<'a, const N: usize> {
     #[prop]
     layout: LinkedLayout,
     captions: Option<[Label; N]>,
+    /// Opening dimensions and captions for percentage views of the same value.
+    scales: Option<([f64; N], [Label; N])>,
     /// Each field's own range.
     #[prop]
     ranges: Option<[RangeInclusive<f64>; N]>,
@@ -158,9 +174,24 @@ pub struct LinkedFields<'a, const N: usize> {
     /// `units.shown`. `range` is then in the stored unit.
     #[prop]
     lengths: Option<LengthUnits>,
+    /// Every field without `lengths` shows its numbers in this unit (`NumberField::unit_kind`); `lengths` wins when both
+    /// are set.
+    #[prop]
+    unit_kind: Option<crate::runtime::env::UnitKind>,
+    /// The target of the fields' edits ([`NumberField::edit_target`]), set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
 }
 
 impl<'a, const N: usize> LinkedFields<'a, N> {
+    /// Adds percentage fields in dimension order, measured against immutable opening `base` dimensions. Their edits
+    /// share the dimension gesture and its current starting ratio and ranges. Output remains dimensions; a base that
+    /// is not positive and finite leaves its percentage field disabled and blank.
+    #[must_use]
+    pub fn scales(mut self, base: [f64; N], captions: [Label; N]) -> Self {
+        self.scales = Some((base, captions));
+        self
+    }
+
     /// Fields named after `label`, showing `values`, joined by a link toggle that edits `link`.
     pub fn new(label: impl Into<Label>, values: Bind<'a, Parts<N>>, link: Bind<'a, bool>) -> Self {
         LinkedFields {
@@ -169,20 +200,60 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
             link,
             link_event: EditEvents::new(),
             link_shown: None,
+            caption_link: None,
+            unparsed: false,
+            sides: std::array::from_fn(|_| None),
             mode: LinkMode::Ratio,
             layout: LinkedLayout::Row,
             captions: None,
+            scales: None,
             ranges: None,
             lengths: None,
+            unit_kind: None,
+            edit_target: None,
         }
         .label(label)
     }
 
+    /// Identifies the target of the fields' edits, for fields reused across drawings or selections
+    /// ([`NumberField::edit_target`]). Changing the key discards a value typed into a field and not yet committed,
+    /// with its editor Undo/Redo and input-method composition, even when the new target has the same values, so a
+    /// later Enter or blur does not commit it to the new target. The next edit is built from the new target's values.
+    /// The new target's link state is recorded without treating it as a toggle click.
+    /// The fields keep their identity and focus.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
+    }
+
+    /// `field` with the edit target, when there is one.
+    fn targeted(&self, field: NumberField<'static>) -> NumberField<'static> {
+        match self.edit_target {
+            Some(target) => field.edit_target(target),
+            None => field,
+        }
+    }
+
     /// Shows a caption with each field that also scrubs it, and names the field: inside the field at its start in the
-    /// `Row` layout, beside it in the others. Without captions a field is named by the group's label and its position.
+    /// `Row` layout, beside it in the others. A caption beside its field joins the label column of the field group
+    /// around (`PaintUi::labelled_in_column`, after the link in the `Gutter` layout), so the fields start at the
+    /// group's control edge. Without captions a field is named by the group's label and its position.
     #[must_use]
     pub fn captions(mut self, captions: [impl Into<Label>; N]) -> Self {
         self.captions = Some(captions.map(Into::into));
+        self
+    }
+
+    /// Gives caption `i` the press and tooltip of `side`; its kind, layout and scrub stay those of the layout. A
+    /// `Link` press needs the `Column` or `Columns` layout: in `Row` the caption is a glyph inside the field with no
+    /// label of its own to click. `LinkedOutput::caption_link` reports the click. An index past the last field is
+    /// ignored.
+    #[must_use]
+    pub fn caption_with(mut self, i: usize, side: SideLabel) -> Self {
+        if let Some(slot) = self.sides.get_mut(i) {
+            *slot = Some(side);
+        }
         self
     }
 
@@ -197,6 +268,19 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
         self.ranges.as_ref().map_or(f64::NEG_INFINITY..=f64::INFINITY, |ranges| ranges[i].clone())
     }
 
+    fn field_count(&self) -> usize {
+        if self.scales.is_some() { 2 * N } else { N }
+    }
+
+    fn view(&self, at: usize) -> (usize, Option<(f64, &Label)>) {
+        if at < N {
+            (at, None)
+        } else {
+            let i = at - N;
+            (i, self.scales.as_ref().map(|(base, captions)| (base[i], &captions[i])))
+        }
+    }
+
     fn name(&self, i: usize, group: &Label, words: &LinkedWords, format: &Format) -> Label {
         match &self.captions {
             Some(captions) => captions[i].clone(),
@@ -205,21 +289,38 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
     }
 
     /// The side label of field `i`'s caption: a glyph inside the field in the `Row` layout, beside it in the others.
-    fn caption_side(&self, caption: &Label) -> SideLabel {
-        let side = SideLabel::new().scrub(true);
+    fn caption_side(&self, i: Option<usize>, caption: &Label) -> SideLabel {
+        let mut side = SideLabel::new().scrub(true);
+        if let Some(given) = i.and_then(|i| self.sides[i].as_ref()) {
+            side.press = given.press;
+            side.tooltip = given.tooltip.clone();
+        }
         match self.layout {
             LinkedLayout::Row => side.kind(LabelKind::Glyph(GlyphLabel::text(caption.clone()))).layout(FieldLayout::Inside),
-            LinkedLayout::Column | LinkedLayout::Columns => side,
+            LinkedLayout::Column | LinkedLayout::Columns | LinkedLayout::Gutter => side,
         }
     }
 
     fn field(&self, i: usize, group: &Label, words: &LinkedWords, format: &Format, value: Mixed<Option<f64>>) -> NumberField<'static> {
         let name = self.name(i, group, words, format);
-        let field = match self.lengths {
-            Some(units) => NumberField::length(name, Bind::given(value), units),
-            None => NumberField::new(name, Bind::given(value)),
+        let field = match (self.lengths, self.unit_kind) {
+            (Some(units), _) => NumberField::length(name, Bind::given(value), units),
+            (None, Some(kind)) => NumberField::new(name, Bind::given(value)).unit_kind(kind),
+            (None, None) => NumberField::new(name, Bind::given(value)),
         };
-        field.range(self.range_of(i))
+        self.targeted(field.range(self.range_of(i)))
+    }
+
+    fn scale_field(&self, i: usize, base: f64, caption: &Label, value: Mixed<Option<f64>>) -> NumberField<'static> {
+        let usable = base.is_finite() && base > 0.0;
+        let scale = |value: f64| value / base * 100.0;
+        let value = match value {
+            Mixed::Same(value) if usable => Mixed::Same(value.map(scale)),
+            _ => Mixed::Mixed,
+        };
+        let range = self.range_of(i);
+        let range = if usable { scale(*range.start())..=scale(*range.end()) } else { 0.0..=0.0 };
+        self.targeted(NumberField::new(caption.clone(), Bind::given(value)).unit_kind(UnitKind::Percent).range(range).enabled(usable))
     }
 }
 
@@ -244,31 +345,47 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let group = cx.label();
         let words = cx.words::<LinkedWords>();
         let gap = cx.gap();
-        let colon = cx.layout(&TextRun::new(crate::contract::colon_of(&cx.words::<crate::runtime::words::CommonWords>()))).size().x;
-        let mut cell = Vec2::ZERO;
+        // Each field's size and its caption beside it, if any (`None`: no caption, or one inside the field).
+        let mut fields: Vec<(Vec2, Option<Beside<'_>>)> = Vec::with_capacity(self.field_count());
         for (i, value) in shown.iter().enumerate() {
             let mut field = self.field(i, &group, &words, cx.format(), *value);
-            // A caption inside the field is part of the field's measure; one beside it adds its own room.
-            let (size, caption) = match &self.captions {
+            fields.push(match &self.captions {
                 Some(captions) => {
-                    let side = self.caption_side(&captions[i]);
+                    let side = self.caption_side(Some(i), &captions[i]);
                     let size = cx.labelled(("field", i), &side, &mut field, Proposal::Ideal);
-                    let beside = side.layout != FieldLayout::Inside;
-                    (size, if beside { cx.layout(&TextRun::new(captions[i].as_str())).size().x + colon + gap } else { 0.0 })
+                    (size, (side.layout != FieldLayout::Inside).then_some((&captions[i], side, ("field", i))))
                 }
-                None => (cx.child(("field", i), &mut field, Proposal::Ideal), 0.0),
-            };
-            cell = cell.max(Vec2::new(size.x + caption, size.y));
+                None => (cx.child(("field", i), &mut field, Proposal::Ideal), None),
+            });
+        }
+        if let Some((base, captions)) = &self.scales {
+            for (i, caption) in captions.iter().enumerate() {
+                let mut field = self.scale_field(i, base[i], caption, shown[i]);
+                let side = self.caption_side(None, caption);
+                let size = cx.labelled(("scale", i), &side, &mut field, Proposal::Ideal);
+                fields.push((size, (side.layout != FieldLayout::Inside).then_some((caption, side, ("scale", i)))));
+            }
         }
         let link = cx.child("link", &mut link_toggle("", Bind::given(false)), Proposal::Ideal);
-        let cell = Vec2::new(cell.x, cell.y.max(link.y));
-        let side = cell.y;
-        let n = N as f32;
+        let side = fields.iter().fold(link.y, |side, (size, _)| side.max(size.y));
+        // In the gutter layout the link, as wide as a row is high, and the gap come before every caption.
+        let lead = if self.layout == LinkedLayout::Gutter { side + gap } else { 0.0 };
+        // A caption beside its field adds its label column and the gap; a field without one in the gutter, the lead.
+        let cell = fields.iter().fold(Vec2::new(0.0, side), |cell, (size, caption)| {
+            let room = match caption {
+                Some((caption, label, key)) => cx.label_column(*key, caption, label, lead) + gap,
+                None => lead,
+            };
+            cell.max(Vec2::new(size.x + room, size.y))
+        });
+        let count = self.field_count();
+        let n = count as f32;
         match self.layout {
             LinkedLayout::Row => Vec2::new(n * cell.x + side + n * gap, cell.y),
             LinkedLayout::Column => Vec2::new(cell.x + gap + side, n * cell.y + (n - 1.0).max(0.0) * gap),
+            LinkedLayout::Gutter => Vec2::new(cell.x, n * cell.y + (n - 1.0).max(0.0) * gap),
             LinkedLayout::Columns => {
-                let rows = N.div_ceil(2) as f32;
+                let rows = count.div_ceil(2) as f32;
                 Vec2::new(2.0 * cell.x + 2.0 * gap + side, rows * cell.y + (rows - 1.0).max(0.0) * gap)
             }
         }
@@ -279,14 +396,20 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let target_changed = cx.recall::<Memo<N>>().edit_target != self.edit_target;
+        if target_changed {
+            // The new target starts with no link history, so its link state is not read as a toggle.
+            *cx.memory::<Memo<N>>() = Memo { edit_target: self.edit_target, ..Memo::default() };
+        }
         let shown = cx.value().copied();
         let running = cx.gesture().is_some();
         let memo = cx.memory::<Memo<N>>();
-        if !running {
+        if target_changed || !running {
             memo.base = Some(shown_of(shown.as_ref()));
         }
         let was = std::mem::replace(&mut memo.before, memo.seen);
-        let turned_on = memo.seen == Some(true) && was == Some(false);
+        // The link showed on in the last pass and not before it; a host that has turned it off again since keeps its values.
+        let turned_on = memo.seen == Some(true) && was == Some(false) && self.link.value() != Some(&false);
         if let (true, LinkMode::Equal, Some(values)) = (turned_on, self.mode, shown)
             && let Mixed::Same(Some(first)) = values[0]
             && values.iter().any(|value| *value != Mixed::Same(Some(first)))
@@ -302,9 +425,12 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let words = cx.words::<LinkedWords>();
         let ranges: [RangeInclusive<f64>; N] = std::array::from_fn(|i| self.range_of(i));
         let mode = self.mode;
-        let (cells, link_cell) = arrange(self.layout, N, cx.rect.size(), cx.style.metrics.gap);
+        let (cells, link_cell) = arrange(self.layout, self.field_count(), cx.rect.size(), cx.style.metrics.gap);
         let flow = Flow::new(cx.rect, cx.env.direction().is_rtl());
         let place = |logical: Rect| flow.to_physical(logical.translate(cx.rect.min.to_vec2()));
+        // In the gutter layout every caption keeps the link and the gap free before it; a field without one starts past them.
+        let lead = if self.layout == LinkedLayout::Gutter { link_cell.width() + cx.style.metrics.gap } else { 0.0 };
+        let bare = |cell: Rect| Rect::from_min_max(pos2((cell.min.x + lead).min(cell.max.x), cell.min.y), cell.max);
 
         // The fields are shown first, so the Tab order is the fields, then the link. The link's own pipeline reads,
         // applies and records its edit; the fields follow the state it shows after the pass, so their edits are
@@ -313,12 +439,30 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
             .into_iter()
             .enumerate()
             .map(|(i, cell)| {
-                let field = self.field(i, &group, &words, cx.format(), shown[i]);
-                match &self.captions {
-                    Some(captions) => {
-                        ui.labelled(("field", i), place(cell), captions[i].clone(), self.caption_side(&captions[i]), field.scrub_by_label())
+                let (i, scale) = self.view(i);
+                if let Some((base, caption)) = scale {
+                    let field = self.scale_field(i, base, caption, shown[i]);
+                    ui.labelled_in_column_after(
+                        ("scale", i),
+                        place(cell),
+                        lead,
+                        caption.clone(),
+                        self.caption_side(None, caption),
+                        field.scrub_by_label(),
+                    )
+                } else {
+                    let field = self.field(i, &group, &words, cx.format(), shown[i]);
+                    match &self.captions {
+                        Some(captions) => ui.labelled_in_column_after(
+                            ("field", i),
+                            place(cell),
+                            lead,
+                            captions[i].clone(),
+                            self.caption_side(Some(i), &captions[i]),
+                            field.scrub_by_label(),
+                        ),
+                        None => ui.child(("field", i), place(bare(cell)), field),
                     }
-                    None => ui.child(("field", i), place(cell), field),
                 }
             })
             .collect();
@@ -326,17 +470,28 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let is_on = |shown: &Mixed<Arc<bool>>| matches!(shown, Mixed::Same(on) if **on);
         let linked = link.shown.as_ref().is_some_and(is_on);
         self.link_shown = link.shown.as_ref().map(is_on);
-        self.link_event = link.events;
+        self.link_event = link.edit.events;
+        self.caption_link = children.iter().take(N).position(|child| child.link);
+        self.unparsed = children.iter().any(|child| child.unparsed);
         for (i, child) in children.iter().enumerate() {
-            cx.adopt(child, &base, |value, mine| *mine = follow(mode, linked, base, i, *value, &ranges));
+            let (changed, scale) = self.view(i);
+            cx.adopt(child, &base, |value, mine| {
+                let value = value.map(|value| scale.map_or(value, |(base, _)| base * value / 100.0));
+                *mine = follow(mode, linked, base, changed, value, &ranges);
+            });
         }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> LinkedOutput<N> {
         cx.memory::<Memo<N>>().seen = self.link_shown;
-        LinkedOutput { edit: cx.edit_response(), link: self.link_event }
+        let mut edit = cx.edit_response();
+        edit.unparsed |= self.unparsed;
+        LinkedOutput { edit, link: self.link_event, caption_link: self.caption_link }
     }
 }
+
+/// A caption beside its field, as the measure sizes it: its text, its side label and its key.
+type Beside<'a> = (&'a Label, SideLabel, (&'static str, usize));
 
 /// The rects of the `n` fields and of the link in a room of `size`, in logical coordinates from its start edge and top.
 fn arrange(layout: LinkedLayout, n: usize, size: Vec2, gap: f32) -> (Vec<Rect>, Rect) {
@@ -364,6 +519,11 @@ fn arrange(layout: LinkedLayout, n: usize, size: Vec2, gap: f32) -> (Vec<Rect>, 
             let width = (size.x - gap - height).max(0.0);
             let cells = (0..n).map(|i| rect(0.0, i as f32 * (height + gap), width, height)).collect();
             (cells, rect(width + gap, (size.y - height) / 2.0, height, height))
+        }
+        LinkedLayout::Gutter => {
+            let height = ((size.y - (count - 1.0) * gap) / count).max(0.0);
+            let cells = (0..n).map(|i| rect(0.0, i as f32 * (height + gap), size.x, height)).collect();
+            (cells, rect(0.0, (size.y - height) / 2.0, height, height))
         }
         LinkedLayout::Columns => {
             let first = n.div_ceil(2);

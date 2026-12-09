@@ -1,24 +1,27 @@
 //! Stories of the menu rows and the menu.
 
-use super::{Menu, MenuIcon, MenuIconRow, MenuItem};
+use super::{Alternate, Menu, MenuIcon, MenuIconRow, MenuItem, PanelMenu, PanelRow, ValueMark};
 use crate::buttons::{Button, IconButton};
 use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use crate::display::Divider;
+use crate::fonts::FontRef;
 use crate::layout_components::{Row, Stack};
-use crate::primitives::ContentPainterCx;
+use crate::list::ThumbAspect;
+use crate::primitives::{DocRun, DocText, FacePaint};
 use crate::runtime::commands::EditCommands;
 use crate::style::DataColor;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_behavior::{Axis, IconId};
-use craft_theme::ControlSize;
-use egui::{Color32, CornerRadius, Rect, Ui};
+use craft_keymap::Mods;
+use craft_theme::{ControlSize, Srgba};
+use egui::{Color32, CornerRadius, Ui, pos2};
 
-/// A sample that paints a colour ramp from `from` to `to` across its slot, as a style or colour preset row previews
+/// A sample that paints a colour ramp from `from` to `to` across its cell, as a style or colour preset row previews
 /// its look.
-fn ramp_sample(from: Color32, to: Color32) -> impl FnOnce(&ContentPainterCx<'_>, Rect) {
-    move |cx, rect| {
+fn ramp_sample(key: u64, from: Color32, to: Color32) -> FacePaint {
+    FacePaint::new(key, move |cx, rect| {
         cx.ramp(rect, CornerRadius::ZERO, &[(0.0, DataColor::new(from)), (1.0, DataColor::new(to))], Axis::X);
-    }
+    })
 }
 
 const WARM: (Color32, Color32) = (Color32::from_rgb(250, 200, 60), Color32::from_rgb(220, 60, 40));
@@ -26,12 +29,13 @@ const COOL: (Color32, Color32) = (Color32::from_rgb(80, 200, 220), Color32::from
 
 /// Rows with a sample between the label and the shortcut; the disabled row fades its sample.
 #[story(MenuItem<'static>, covers = [], drive = Drive::Never)]
-fn menu_item_samples(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+fn menu_item_ramp_samples(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let wide = ThumbAspect::new(3, 1);
     Stack::new()
         .show(ui, |ui, _| {
-            MenuItem::new("Sunset").sample(ramp_sample(WARM.0, WARM.1)).shortcut("Ctrl+Alt+1").show(ui);
-            MenuItem::new("Ocean").sample(ramp_sample(COOL.0, COOL.1)).shortcut("Ctrl+Alt+2").show(ui);
-            MenuItem::new("Ember").sample(ramp_sample(WARM.1, WARM.0)).enabled(false).show(ui)
+            MenuItem::new("Sunset").sample(wide, ramp_sample(1, WARM.0, WARM.1)).shortcut("Ctrl+Alt+1").show(ui);
+            MenuItem::new("Ocean").sample(wide, ramp_sample(2, COOL.0, COOL.1)).shortcut("Ctrl+Alt+2").show(ui);
+            MenuItem::new("Ember").sample(wide, ramp_sample(3, WARM.1, WARM.0)).enabled(false).show(ui)
         })
         .inner
         .map(StoryOutput::from)
@@ -41,10 +45,11 @@ fn menu_item_samples(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 /// Rows whose sample stands in for the label; the label stays each row's name.
 #[story(MenuItem<'static>, covers = [], drive = Drive::Never)]
 fn menu_item_sample_only(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let wide = ThumbAspect::new(3, 1);
     Stack::new()
         .show(ui, |ui, _| {
-            MenuItem::new("Warm").sample(ramp_sample(WARM.0, WARM.1)).sample_only().show(ui);
-            MenuItem::new("Cool").sample(ramp_sample(COOL.0, COOL.1)).sample_only().show(ui)
+            MenuItem::new("Warm").sample(wide, ramp_sample(1, WARM.0, WARM.1)).sample_only().show(ui);
+            MenuItem::new("Cool").sample(wide, ramp_sample(2, COOL.0, COOL.1)).sample_only().show(ui)
         })
         .inner
         .map(StoryOutput::from)
@@ -97,6 +102,52 @@ fn menu_item_marks_and_submenu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .unwrap_or_default()
 }
 
+/// Label rows of a text-only menu, each with its colour's swatch in the mark column; the checked row shows its check
+/// instead, so a row has one mark.
+#[story(MenuItem<'static>, covers = [], drive = Drive::Never)]
+fn menu_item_swatches(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .show(ui, |ui, _| {
+            MenuItem::new("None").no_icon(true).show(ui);
+            MenuItem::new("Red").no_icon(true).swatch(Srgba::rgb(0.86, 0.24, 0.2)).show(ui);
+            MenuItem::new("Green").no_icon(true).swatch(Srgba::rgb(0.3, 0.7, 0.32)).show(ui);
+            MenuItem::new("Blue").no_icon(true).swatch(Srgba::rgb(0.22, 0.42, 0.86)).check(true).show(ui)
+        })
+        .inner
+        .map(StoryOutput::from)
+        .unwrap_or_default()
+}
+
+/// A sample of `font` that paints "Handgloves" across its cell, as a font menu shows a family.
+fn family_sample(key: u64, font: FontRef, italic: bool) -> FacePaint {
+    FacePaint::new(key, move |painter, rect| {
+        let mut run = DocRun::new("Handgloves", font.clone(), rect.height() * 0.75, DataColor::new(painter.ink()));
+        if italic {
+            run = run.italic();
+        }
+        let runs = [run];
+        let layout = painter.layout(&DocText { wrap: Some(rect.width()), ..DocText::new(&runs) }.elide());
+        let at = pos2(rect.left(), rect.center().y - layout.size().y / 2.0);
+        painter.painter.galley(at, layout.galley, Color32::PLACEHOLDER);
+    })
+}
+
+/// A "Font family" menu: each row shows its face in the level's sample column, between the label and the shortcut.
+#[story(MenuItem<'static>, covers = [], drive = Drive::Never)]
+fn menu_item_samples(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let shown = Menu::inline("Font family").show(ui, |ui, _| {
+        let families = [
+            (1, "Sans", FontRef::proportional(), false, "Ctrl+1"),
+            (2, "Sans Italic", FontRef::proportional(), true, "Ctrl+2"),
+            (3, "Mono", FontRef::monospace(), false, "Ctrl+3"),
+        ];
+        for (key, label, font, italic, shortcut) in families {
+            MenuItem::new(label).shortcut(shortcut).sample(ThumbAspect::new(4, 1), family_sample(key, font, italic)).show(ui);
+        }
+    });
+    StoryOutput::from(shown.output)
+}
+
 /// Shows `story` in a row as wide as the room: the opener sits at the start edge and the menu hangs from it, so the
 /// menu's place mirrors with the direction.
 fn in_row(ui: &mut Ui, mut story: impl FnMut(&mut Ui) -> StoryOutput) -> StoryOutput {
@@ -143,6 +194,19 @@ fn menu_taller_than_the_window(ui: &mut Ui, data: &mut StoryData) -> StoryOutput
         let mut output = StoryOutput::from(shown.output);
         output.clicked |= ran;
         output
+    })
+}
+
+/// A panel menu whose Undo row runs Redo while Alt is held, and shows it then, as the bar's rows with an alternate do.
+#[story(PanelMenu, covers = [], drive = Drive::Never)]
+fn panel_menu_alternate(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    in_row(ui, |ui| {
+        let opener = Button::new("Panel menu").show(ui);
+        let shown = Menu::new("Panel menu").open(data.bind("open", true)).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            let undo = PanelRow::Alternated(EditCommands::Undo.into(), Alternate::new(Mods::ALT, EditCommands::Redo));
+            PanelMenu::new(vec![undo], vec![PanelRow::Command(EditCommands::Copy.into())]).show(ui);
+        });
+        StoryOutput::from(shown.output)
     })
 }
 
@@ -209,6 +273,29 @@ fn menu_of_values(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         output.clicked |= ran;
         output
     })
+}
+
+/// The value menu under `ValueMark::Fill`: no radio marks, the current value in the selection fill.
+#[story(Menu<'static>, covers = [], drive = Drive::Never)]
+fn menu_of_values_filled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ValueMark::Fill);
+        },
+        |ui| {
+            in_row(ui, |ui| {
+                let opener = Button::new("Zoom").show(ui);
+                let entries =
+                    [Entry::new(0u8, "Fit in Window").checked(true), Entry::new(1, "Fill Screen"), Entry::separator(), Entry::new(2, "100%")];
+                let picked = Menu::new("Zoom").values().open(data.bind("open", true)).opened_by(&opener, Trigger::Click).pick(ui, &entries);
+                let ran = picked.picked.is_some();
+                let mut output = StoryOutput::from(picked);
+                output.clicked |= ran;
+                output
+            })
+        },
+    )
 }
 
 /// A menu opened from a button with a formatting bar above it in its own layer, its list open.
@@ -280,6 +367,69 @@ fn context_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         output.clicked |= ran;
         output
     })
+}
+
+/// The context menu of an app that hides a context menu's shortcuts (`ContextMenuShortcuts::Hidden`, FilmCraft's): its
+/// rows and its submenu's show no shortcut column, while the click menu beside it keeps its shortcuts.
+#[story(Menu<'static>, covers = [], drive = Drive::Never, title = "Context menu without shortcuts")]
+fn context_menu_shortcuts_hidden(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::ContextMenuShortcuts::Hidden);
+        },
+        |ui| {
+            in_row(ui, |ui| {
+                let target = Button::new("Right-click, or focus and press Shift+F10").show(ui);
+                let mut ran = false;
+                let shown = Menu::context("Edit", &target).open(Bind::bound(data.value("open", true))).show(ui, |ui, _| {
+                    ran |= MenuItem::new("Cut").shortcut("Ctrl+X").show(ui).ran;
+                    ran |= MenuItem::new("Copy").shortcut("Ctrl+C").show(ui).ran;
+                    ran |= MenuItem::new("Paste").shortcut("Ctrl+V").show(ui).ran;
+                    Divider::horizontal().show(ui);
+                    Menu::submenu_row(ui, "Zoom", |ui, _| {
+                        ran |= MenuItem::new("Fit on Screen").shortcut("Ctrl+0").show(ui).ran;
+                        ran |= MenuItem::new("100%").shortcut("Ctrl+1").show(ui).ran;
+                    });
+                });
+                let tools = Button::new("Click menu").show(ui);
+                let _ = Menu::new("Tools").opened_by(&tools, Trigger::Click).show(ui, |ui, _| {
+                    ran |= MenuItem::new("Undo").shortcut("Ctrl+Z").show(ui).ran;
+                });
+                let mut output = StoryOutput::from(shown.output);
+                output.clicked |= ran;
+                output
+            })
+        },
+    )
+}
+
+/// The menu of an app whose menus show no icons (`MenuIcons::Hidden`, FilmCraft's): rows that name an icon start their
+/// labels at the menu's edge like the rest, and the check and swatch marks stay.
+#[story(Menu<'static>, covers = [], drive = Drive::Never, title = "Menu without icons")]
+fn menu_icons_hidden(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::MenuIcons::Hidden);
+        },
+        |ui| {
+            in_row(ui, |ui| {
+                let opener = Button::new("File").show(ui);
+                let mut ran = false;
+                let shown = Menu::new("File").open(data.bind("open", true)).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    ran |= MenuItem::new("New").icon(IconId::new("image")).shortcut("Ctrl+N").show(ui).ran;
+                    ran |= MenuItem::new("Open").icon(IconId::new("settings")).shortcut("Ctrl+O").show(ui).ran;
+                    Divider::horizontal().show(ui);
+                    ran |= MenuItem::new("Show Rulers").check(true).show(ui).ran;
+                    ran |= MenuItem::new("Red").swatch(Srgba::rgb(0.86, 0.24, 0.2)).show(ui).ran;
+                });
+                let mut output = StoryOutput::from(shown.output);
+                output.clicked |= ran;
+                output
+            })
+        },
+    )
 }
 
 /// An open context menu with a row of alignment icons between two rows, its middle icon disabled.

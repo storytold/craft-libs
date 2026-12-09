@@ -532,7 +532,7 @@ impl<'a> PageThumbnails<'a> {
         };
         for event in shown.response.events {
             match event {
-                CollectionEvent::Selection(change) => events.push(ThumbnailEvent::Selection(change)),
+                CollectionEvent::Selection { change, .. } => events.push(ThumbnailEvent::Selection(change)),
                 CollectionEvent::LeadMoved { key, .. } if key < count => events.push(ThumbnailEvent::Go(key)),
                 CollectionEvent::Activate(page) if page < count => events.push(ThumbnailEvent::Activate(page)),
                 CollectionEvent::Activate(key) if key == new_page => events.push(ThumbnailEvent::NewPage),
@@ -596,7 +596,7 @@ fn editing<'g>(
         .drag_count(words.count.counted())
         .takes_drop(DropKind::new(DropPlace::Between, |_: &OsFiles, _| true))
         .deletable(true)
-        .delete_target(craft_ui::contract::DeleteTarget::FocusOrHover);
+        .hover_keys(craft_ui::contract::HoverKeys::DELETE);
     match insert_label {
         Some(insert_label) if organize => grid.insert_gaps(insert_label),
         _ => grid,

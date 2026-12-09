@@ -8,8 +8,9 @@ use craft_behavior::CancelReason;
 use craft_behavior::geometry::SnapLine;
 use craft_behavior::geometry::quad::{BoxPart, BoxRules};
 use craft_keymap::Mods;
-use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer, canvas_space};
 use craft_ui::contract::Show as _;
+use craft_ui::contract::overlay::Opener;
 use craft_ui::contract::{Bind, Entry, IdSource, Props as _};
 use craft_ui::menu::Menu;
 use craft_ui::primitives::Draw;
@@ -53,8 +54,10 @@ pub struct TransformOverlayOutput<W> {
 ///   [`discard`](TransformOverlayOutput::discard). The app answers them with [`TransformSession::commit`] and
 ///   [`discard`](TransformSession::discard) after the edits.
 /// - A secondary click on the canvas opens the session's mode menu; a pick reports as the edit it stands for.
+///   A host may limit its pointer reach with [`context_menu_reach`](Self::context_menu_reach).
 /// - [`TransformReach::MoveOnly`] offers only the move reach outside the frame: no handle, side, inside, outside, key
-///   or menu, and the box is drawn only while its drag runs.
+///   or menu, and the box is drawn only while its drag runs. [`TransformReach::Shown`] draws the box and takes
+///   nothing: every press and key is the host's.
 /// - Warp phase: draws nothing, senses nothing and claims nothing; the app's warp widgets own the canvas.
 /// - Keyboard, AccessKit and right-to-left are the box's. Undo and Redo are the app's Edit commands.
 #[derive(craft_ui::contract::Pattern)]
@@ -68,6 +71,7 @@ pub struct TransformOverlay<'a, W> {
     menu_rows: &'a [Entry<String>],
     reach: TransformReach,
     rotate_zone: RotateZone,
+    context_menu_reach: Option<f32>,
     id: IdSource,
 }
 
@@ -83,6 +87,7 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
             menu_rows: &[],
             reach: TransformReach::Box,
             rotate_zone: RotateZone::Outside,
+            context_menu_reach: None,
             id: IdSource::Auto,
         }
     }
@@ -112,7 +117,7 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
     /// What of the box takes the pointer and the keys: the whole box (the default), or only the move reach outside
     /// the frame ([`TransformReach::MoveOnly`]), where a plain press moves the box and reaches
     /// [`TransformOverlayOutput::edits`] as a [`TransformEdit::Box`]; every other press is the host's, and the box has
-    /// no menu.
+    /// no menu. [`TransformReach::Shown`] only draws the box: every press and key is the host's.
     #[must_use]
     pub fn reach(mut self, reach: TransformReach) -> Self {
         self.reach = reach;
@@ -124,6 +129,16 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
     #[must_use]
     pub fn rotate_zone(mut self, zone: RotateZone) -> Self {
         self.rotate_zone = zone;
+        self
+    }
+
+    /// Limit pointer-opened context menus to `pixels` device-screen pixels outside the box.
+    /// A farther secondary release belongs to the box and reports
+    /// [`ApplyBy::SecondaryClickOutside`] without opening a menu. Inside clicks, keyboard menus,
+    /// other reaches and Warp are unchanged. The default is unlimited; invalid reaches keep that default.
+    #[must_use]
+    pub fn context_menu_reach(mut self, pixels: f32) -> Self {
+        self.context_menu_reach = (pixels.is_finite() && pixels >= 0.0).then_some(pixels);
         self
     }
 
@@ -159,6 +174,8 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
             .reference_point(session.reference_point())
             .reach(self.reach)
             .rotate_zone(self.rotate_zone)
+            .own_context_menu(self.reach == TransformReach::Box)
+            .snapped_by_tool()
             .id_source(self.id);
         if let Some(mods) = self.mods {
             tbox = tbox.mods(mods);
@@ -173,6 +190,10 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
         if self.reach != TransformReach::Box {
             return out;
         }
+        if let Some(at) = self.context_menu_reach.and_then(|pixels| far_context_click(ui, &shown.edit.response, session, pixels)) {
+            out.apply = Some(ApplyBy::SecondaryClickOutside { at });
+            return out;
+        }
         let words = Env::of(ui).words::<TransformMenuWords>();
         let entries = splice_rows(session.menu(&words), self.menu_rows);
         if let Some(choice) = Menu::context(self.label, &shown.edit.response).pick(ui, &entries).picked {
@@ -185,6 +206,29 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
         }
         out
     }
+}
+
+/// Keep the context press owned by the box, but do not attach its menu on a distant release.
+/// The framework pointer frame contains events only in their input pass, including on a rerun.
+fn far_context_click<W: TransformWarp>(
+    ui: &Ui,
+    response: &egui::Response,
+    session: &TransformSession<W>,
+    pixels: f32,
+) -> Option<craft_behavior::kurbo::Point> {
+    let at = Opener::context_release_at(response)?;
+    let env = Env::of(ui);
+    let space = canvas_space(&env.view())?;
+    let doc_at = space.view.to_doc(at);
+    if session.state().contains(doc_at) || !space.pixels_per_point.is_finite() || space.pixels_per_point <= 0.0 {
+        return None;
+    }
+    let quad = session.quad().map(|point| {
+        let screen = space.view.to_screen(point);
+        craft_behavior::kurbo::Point::new(f64::from(screen.x), f64::from(screen.y))
+    });
+    let distance = super::transform_box::border_distance(&quad, at) * space.pixels_per_point;
+    (distance.is_finite() && distance > pixels).then_some(doc_at)
 }
 
 /// `entries` (the session's menu) with the app's `rows` after the Warp entry, set off by a separator; the presets

@@ -26,6 +26,7 @@ pub mod focus;
 pub mod frame_step;
 pub mod grid;
 pub mod hit;
+pub mod hold_repeat;
 pub mod input;
 pub mod intent;
 pub mod item_layout;
@@ -66,14 +67,14 @@ pub use anchor::Anchor9;
 pub use arrangement::Arrangement;
 pub use canvas::CanvasTransform;
 
-pub use canvas::{CanvasView, RulerUnits, Ticks, ViewHistory, ViewPlace, ZoomLadder, resize_cursor};
+pub use canvas::{CanvasView, RulerUnits, TickLabels, Ticks, ViewHistory, ViewPlace, ZoomFloor, ZoomScheme, resize_cursor};
 /// The f64 geometry crate the canvas view and its callers share.
 pub use kurbo;
 
 pub use codec::{Caret, Codec, NotAValue, NumberCodec, ParseNote, PlainText, decimals_for_step};
 pub use columns::{ColumnKey, ColumnWidth, GridSection, GridView, sub_row_cells};
 pub use command::{CommandFlags, pick_instance, resolve_flags};
-pub use cursor::{CountMark, Cursor, CursorBadge, CursorIcon, CursorPriority, IconId, PaintedCursor, PointerGlyph};
+pub use cursor::{CountMark, Cursor, CursorBadge, CursorIcon, CursorPriority, IconId, OutlineWeight, PaintedCursor, PointerGlyph, RingTone};
 pub use digit_keys::{DigitEntry, DigitKeys};
 pub use doc_key::DocKey;
 pub use dock::DockSide;
@@ -100,13 +101,14 @@ pub use part::{PartKey, PartRef};
 
 pub use pixel_size::PixelSize;
 
+pub use hold_repeat::HoldRepeat;
 pub use press::{
-    Buttons, MultiTouch, PassInput, PointerButton, PointerEvent, PointerKind, PointerSample, PressAside, PressCancel, PressMachine, PressPhase,
-    PressPick, PressStart, PressState, PressStep, count_clicks,
+    Buttons, MultiTap, MultiTouch, PassInput, PointerButton, PointerEvent, PointerKind, PointerSample, PressAside, PressCancel, PressMachine,
+    PressPhase, PressPick, PressStart, PressState, PressStep, count_clicks,
 };
 pub use quantity::Reader;
 pub use role_rule::{GridFacts, RoleRule, is_checkable, is_selectable, role_violations};
-pub use scroll::{ScrollPos, ScrollSpan};
+pub use scroll::{ScrollPos, ScrollSpan, ThumbEnd};
 pub use selection::{
     CellAdvance, CellAt, CellDirection, CellRange, CellSelection, CellSpace, PlacedSelection, Positions, RowAt, Selection, SelectionChange,
     SelectionModel,
@@ -118,8 +120,10 @@ pub use value::{
     Applied, CancelReason, EditEvent, EditEvents, EditPolicy, Gesture, GestureId, GestureNote, GesturePhase, Mixed, Preview, Validity, Value,
     same_in_f32, same_in_f32_at,
 };
-pub use value_drag::{DragWarp, ValueDrag, wrap_value};
-pub use wheel::{GESTURE_GAP, Wheel, WheelEase, WheelFocus, WheelGesture, WheelNotch, WheelPhase, WheelRoom, WheelSource, WheelTaker, WheelUnit};
+pub use value_drag::{DragModifier, DragModifiers, DragWarp, ValueDrag, wrap_value};
+pub use wheel::{
+    GESTURE_GAP, SidewaysWheel, Wheel, WheelEase, WheelFocus, WheelGesture, WheelNotch, WheelPhase, WheelRoom, WheelSource, WheelTaker, WheelUnit,
+};
 
 #[cfg(test)]
 extern crate self as craft_behavior;

@@ -1,14 +1,14 @@
 //! Stories of the dialog shells.
 
 use super::modal::ModalDragStrip;
-use super::{BlockingOverlay, ButtonPlace, Dialog, DialogFrame, DialogHost, StackDialog};
+use super::{BlockingOverlay, ButtonPlace, Dialog, DialogFrame, DialogHost, JobProgress, StackDialog};
 use crate::buttons::Button;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, FooterSlot, Props as _, Show as _, ShowContainer as _, clicked};
 use crate::display::Text;
 use crate::layout::GridFit;
 use crate::layout_components::{Grid, Row};
-use crate::runtime::env::Label;
+use crate::runtime::env::{Label, with_env};
 use crate::runtime::focus::Initial;
 use crate::sections::{DialogRole, FooterButton};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
@@ -75,7 +75,7 @@ const COMMENT_PROPERTIES: &str = "Comment Properties…";
 
 /// The open state a story's dialog binds, behind the button that opens it: dialogs start closed, and the button opens
 /// the real one.
-fn opener<'d>(ui: &mut Ui, data: &'d mut StoryData, label: &'static str) -> &'d mut bool {
+pub(super) fn opener<'d>(ui: &mut Ui, data: &'d mut StoryData, label: &'static str) -> &'d mut bool {
     let open = data.value("open", false);
     if clicked(&Button::new(label).show(ui)) {
         *open = true;
@@ -115,6 +115,44 @@ fn dialog_with_footer(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         })
         .show(ui, |ui, _| body(ui, &mut checks))
         .into();
+    *data.value("checks", [true, false]) = checks;
+    shown
+}
+
+/// The dialog of an app that sets `DialogTitleAlign::Centre` at its root: the title stands on the centre of its row,
+/// the close action still at the end edge.
+#[story(Dialog<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Centred title")]
+fn dialog_centred_title(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut checks = *data.value("checks", [true, false]);
+    let mut shown = StoryOutput::default();
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::DialogTitleAlign::Centre);
+        },
+        |ui| {
+            shown = Dialog::new("Grid options").opened(Bind::bound(opener(ui, data, GRID_OPTIONS))).show(ui, |ui, _| body(ui, &mut checks)).into();
+        },
+    );
+    *data.value("checks", [true, false]) = checks;
+    shown
+}
+
+/// The dialog of an app that sets `ModalBackdrop::Clear` at its root: the window behind it is not dimmed, and still
+/// takes no presses while the dialog is open.
+#[story(Dialog<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Clear backdrop")]
+fn dialog_clear_backdrop(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut checks = *data.value("checks", [true, false]);
+    let mut shown = StoryOutput::default();
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::style::ModalBackdrop::Clear);
+        },
+        |ui| {
+            shown = Dialog::new("Grid options").opened(Bind::bound(opener(ui, data, GRID_OPTIONS))).show(ui, |ui, _| body(ui, &mut checks)).into();
+        },
+    );
     *data.value("checks", [true, false]) = checks;
     shown
 }
@@ -290,6 +328,53 @@ fn blocking_overlay(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let overlay = if card { overlay.message("Exporting 24 pages…").cancel("Cancel") } else { overlay };
     // Escape closes it too, so the story's overlay without a card can close.
     overlay.cancellable(true).opened(Bind::bound(opener(ui, data, EXPORT))).show(ui, |_, _| {}).into()
+}
+
+/// A job window behind its opener: the window shows while the story's value is on and the value goes off with an answer.
+fn job_window(ui: &mut Ui, data: &mut StoryData, window: JobProgress) -> StoryOutput {
+    let open = opener(ui, data, "Show progress…");
+    if *open && window.show(ui).answer.is_some() {
+        *open = false;
+    }
+    StoryOutput::default()
+}
+
+#[story(JobProgress, covers = [], drive = Drive::Never)]
+fn job_progress_counted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let window = JobProgress::new("Exporting", "Exporting page 3 of 24").fraction(Some(0.125)).counts("3 of 24 pages").can_hide(true);
+    job_window(ui, data, window)
+}
+
+#[story(JobProgress, covers = [], drive = Drive::Never)]
+fn job_progress_indeterminate(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    job_window(ui, data, JobProgress::new("Exporting", "Preparing the export…").can_hide(true))
+}
+
+#[story(JobProgress, covers = [], drive = Drive::Never)]
+fn job_progress_queued(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let window = JobProgress::new("Exporting", "Exporting page 3 of 24")
+        .fraction(Some(0.5))
+        .counts("12 of 24 pages")
+        .queued("2 more exports are waiting")
+        .can_hide(true);
+    job_window(ui, data, window)
+}
+
+#[story(JobProgress, covers = [], drive = Drive::Never)]
+fn job_progress_cancel_only(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    job_window(ui, data, JobProgress::new("Exporting", "Exporting page 3 of 24").fraction(Some(0.75)).counts("18 of 24 pages"))
+}
+
+#[story(JobProgress, covers = [], drive = Drive::Never)]
+fn job_progress_long_title(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let window = JobProgress::new(
+        "Exporting “Annual report with every regional appendix and the translated summaries” as a print-ready PDF",
+        "Embedding fonts and flattening transparency on page 3 of 24",
+    )
+    .fraction(Some(0.125))
+    .counts("3 of 24 pages")
+    .can_hide(true);
+    job_window(ui, data, window)
 }
 
 #[story(ModalDragStrip, covers = [Default], drive = Drive::Never)]

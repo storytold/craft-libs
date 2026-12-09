@@ -17,7 +17,9 @@ pub(crate) mod trials;
 
 pub use layout::{GuideGroup, GuideLayoutError, GuideLayoutOptions, GuideLayoutPreset, GuideLength, GuideRect, GuideTarget, GuideUnits, MAX_COUNT};
 
-pub use new_guide::{HostedNewGuideDialog, NewGuideDialog, NewGuideOutput, NewGuideValues};
+pub use new_guide::{
+    GuideColoring, GuideOrientationChoice, HostedNewGuideDialog, NewGuideDialog, NewGuideOutput, NewGuideValues, OrientationControl, OrientationOrder,
+};
 
 use super::color_choice::{self, ColorChoice, ColorRowTexts, apply_color_answers};
 use crate::runtime::requests::HostAnswer;
@@ -713,8 +715,10 @@ impl StackDialog for HostedGuideLayoutDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<GuideLayoutResult>> {
+        let measuring = crate::runtime::measure::active(ui.ctx());
+        let answers = if measuring { Vec::new() } else { self.requests.take_answers() };
         let shown = (self.build)(Bind::bound(&mut self.values))
-            .answers(self.requests.take_answers())
+            .answers(answers)
             .opened(Bind::bound(&mut self.open))
             .preview(Bind::bound(&mut self.preview_on))
             .show(ui);

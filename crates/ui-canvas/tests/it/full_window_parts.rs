@@ -1,48 +1,11 @@
 //! The full-window parts' own logic: the view's fit and zoom rules, the wheel zoom, Escape on a focused canvas, the
 //! close of the dialog's own window and the mapped overlay.
 
-use craft_behavior::PixelSize;
-use craft_ui::canvas::ViewCommands;
-use craft_ui::dialog::FullWindowView;
-use craft_ui::testing::trial;
-use egui::{Pos2, Rect, Vec2};
-
-/// The canvas region's size in points.
-const CANVAS: Vec2 = Vec2::new(800.0, 600.0);
-
-/// An image larger than the canvas, so a fitted view shows it reduced.
-const IMAGE: PixelSize = PixelSize::new(4000, 3000);
-
-/// Pixels per point of the tests' screen.
-const SCALE: f32 = 1.0;
-
-/// Zooms closer than this are the same zoom.
-const SAME: f64 = 1e-6;
-
-fn fitted() -> FullWindowView {
-    FullWindowView::new().settled(Rect::from_min_size(Pos2::ZERO, CANVAS), IMAGE, SCALE)
-}
-
-#[trial]
-fn a_zoom_command_ends_the_fit_and_fit_returns_to_it() {
-    let rect = Rect::from_min_size(Pos2::ZERO, CANVAS);
-    let mut view = fitted();
-    let fit = view.device_zoom();
-    assert!(view.is_fit() && fit < 1.0, "a new view fits an image larger than the canvas, reduced");
-    assert!(!view.apply(ViewCommands::FitOnScreen), "fitting a fitted view changes nothing");
-    assert!(view.apply(ViewCommands::ZoomIn));
-    assert!(!view.is_fit() && view.device_zoom() > fit);
-    let kept = view.settled(rect, IMAGE, SCALE);
-    assert!((kept.device_zoom() - view.device_zoom()).abs() < SAME, "a view that does not fit keeps its zoom when settled");
-    assert!(view.apply(ViewCommands::FitOnScreen));
-    assert!((view.settled(rect, IMAGE, SCALE).device_zoom() - fit).abs() < SAME, "settling a fitted view fits again");
-}
-
 /// The canvas's navigation: the wheel, the middle button and the Hand tool it falls back to.
 pub(crate) mod canvas_navigation {
     use craft_behavior::PixelSize;
     use craft_behavior::kurbo::Point;
-    use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, WheelScheme};
+    use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ViewCommands, WheelScheme};
     use craft_ui::contract::Bind;
     use craft_ui::dialog::{FullWindowCanvas, FullWindowView};
     use craft_ui::primitives::Revision;
@@ -101,6 +64,22 @@ pub(crate) mod canvas_navigation {
         fn zoom(&self) -> f64 {
             self.view.borrow().device_zoom()
         }
+    }
+
+    #[trial]
+    fn a_zoom_command_ends_the_fit_and_fit_returns_to_it() {
+        let mut rig = rig(NavigationOptions::default());
+        let fit = rig.zoom();
+        assert!(rig.view.borrow().is_fit() && fit < 1.0);
+        assert!(rig.view.borrow_mut().apply(ViewCommands::ZoomIn));
+        let zoom = rig.zoom();
+        assert!(!rig.view.borrow().is_fit() && zoom > fit);
+        rig.fixture.frame(vec![]);
+        assert!((rig.zoom() - zoom).abs() < 1e-6);
+        assert!(rig.view.borrow_mut().apply(ViewCommands::FitOnScreen));
+        rig.fixture.frame(vec![]);
+        assert!(rig.view.borrow().is_fit());
+        assert!((rig.zoom() - fit).abs() < 1e-6);
     }
 
     #[trial]
@@ -362,6 +341,58 @@ pub(crate) mod own_window {
         assert!(!open.get(), "closing the dialog's window closes the dialog");
         assert_eq!(closed.get(), Some((CloseReason::Requested, true)), "the close is a cancel");
     }
+
+    /// photocraft#16905: in a window the app frames, a full-window dialog's own window moves by its title row. Its
+    /// fallback covers the main window and does not move, and the window took that rule, so RAW Develop's window could
+    /// not be moved.
+    #[trial]
+    fn a_full_window_dialogs_own_window_moves_by_its_title_row() {
+        use craft_host::target::{Backend, Os, ShellInfo, WindowKind};
+        use craft_ui::runtime::InstallSpec;
+        use craft_ui::testing::pointer::{moved, press, release};
+        use craft_ui::testing::windows::FakeSystem;
+        use craft_window::policy::{Desktop, DesktopKind, Runtime, TitleBarPref};
+        use egui::{Pos2, Rect, Vec2, ViewportCommand, pos2, vec2};
+        use std::sync::Arc;
+
+        let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+        let integrated =
+            craft_window::policy::decide(Os::Linux, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())).frame(integrated));
+        let open = Cell::new(true);
+        let frame = |events: Vec<egui::Event>| {
+            windows.frame(vec![], events, |ui| {
+                let mut is_open = open.get();
+                FullWindowDialog::new("Workspace").own_window(WindowSpec::dialog()).opened(Bind::bound(&mut is_open)).show(ui, |_, _| {});
+                open.set(is_open);
+            })
+        };
+        let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(900.0, 640.0));
+        windows.child_info(ViewportInfo {
+            inner_rect: Some(rect),
+            outer_rect: Some(rect),
+            native_pixels_per_point: Some(1.0),
+            ..ViewportInfo::default()
+        });
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        // Clear of the top edge's grip and of the title row's own parts (the title at the start, the close action at
+        // the end).
+        let at = pos2(450.0, 14.0);
+        let mut sent = Vec::new();
+        for events in [
+            vec![moved(at)],
+            vec![press(at)],
+            vec![moved(at + vec2(20.0, 10.0))],
+            vec![moved(at + vec2(40.0, 20.0))],
+            vec![release(at + vec2(40.0, 20.0))],
+        ] {
+            sent.extend(frame(events).commands.into_iter().map(|(_, command)| command));
+        }
+        assert!(open.get(), "the dialog stays open");
+        assert!(sent.contains(&ViewportCommand::StartDrag), "a drag of the title row moves the window: {sent:?}");
+    }
 }
 
 /// An overlay drawn through a frame.
@@ -458,5 +489,34 @@ pub(crate) mod mapped_overlay {
         let half = half.iter().find(|mesh| mesh.vertices.len() == ((CELLS + 1) * (CELLS + 1)) as usize).expect("the placed mesh");
         let (whole, part) = (corners(mapped, CELLS), corners(half, CELLS));
         assert!(part[0].distance(whole[0]) < NEAR && (part[2] - whole[0]).length() < (whole[2] - whole[0]).length() * 0.51);
+    }
+}
+
+/// The title row under the macOS traffic lights.
+pub(crate) mod title {
+    use craft_host::target::WindowChrome;
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::dialog::FullWindowDialog;
+    use craft_ui::testing::{Fixture, trial};
+
+    const TITLE: &str = "Liquify (Photo, 66%)";
+
+    /// Where the title's text starts, with the window drawn as `chrome`.
+    fn title_left(chrome: WindowChrome) -> f32 {
+        let mut fixture = Fixture::new(|ui| {
+            let _ = FullWindowDialog::new(TITLE).show(ui, |_, _| {});
+        });
+        fixture.chrome(chrome).settle();
+        fixture.texts().iter().find(|text| text.text == TITLE).expect("the title is painted").rect.left()
+    }
+
+    // The dialog covers the window's top, where an inset frame (macOS) has the traffic lights over the content.
+    #[trial]
+    fn a_full_window_dialog_title_starts_after_the_traffic_lights() {
+        let native = title_left(WindowChrome::Native);
+        let inset = title_left(WindowChrome::Inset);
+        let lights = craft_window::policy::MacInset::default().leading;
+        assert!(native < lights, "with a native frame the title starts at the dialog's own inset");
+        assert!(inset >= lights, "with the traffic lights over the content the title starts after them ({inset} < {lights})");
     }
 }
