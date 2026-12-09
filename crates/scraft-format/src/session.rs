@@ -408,11 +408,16 @@ impl Default for Session {
 impl Session {
     /// Highest session version this build reads. Newer files get `SessionError::Version`,
     /// not a parse error.
-    pub const FORMAT_VERSION: u32 = 2;
+    pub const FORMAT_VERSION: u32 = 3;
 
-    /// The version a session declares when nothing in it needs a newer reader. Today only
-    /// `Route::Instrument` (an instrument's auxiliary output bus) is unreadable to v1.
+    /// The version a session declares when nothing in it needs a newer reader.
     const BASE_FORMAT_VERSION: u32 = 1;
+
+    /// The first version that reads `Route::Instrument` (an instrument's auxiliary output bus).
+    const INSTRUMENT_ROUTE_FORMAT_VERSION: u32 = 2;
+
+    /// The first version that reads `TrackKind::BasicFolder`.
+    const BASIC_FOLDER_FORMAT_VERSION: u32 = 3;
 
     pub fn new(name: impl Into<String>, sample_rate: SampleRate) -> Self {
         let mut s = Session {
@@ -768,11 +773,19 @@ impl Session {
         }
     }
 
-    /// The lowest format version that can read this document back. `Route::Instrument` writes
-    /// an enum tag a v1 reader does not know, so a file holding one must declare v2: a v1
-    /// reader then refuses it with `SessionError::Version` rather than a generic parse error.
+    /// The lowest format version that can read this document back. `Route::Instrument` and
+    /// `TrackKind::BasicFolder` write enum tags older readers do not know, so a file holding one
+    /// declares the version that added it: an older reader then refuses it with
+    /// `SessionError::Version` rather than a generic parse error, and never opens a basic
+    /// folder as something else.
     fn saved_format_version(&self) -> u32 {
-        if self.uses_instrument_routes() { Self::FORMAT_VERSION } else { Self::BASE_FORMAT_VERSION }
+        if self.tracks.iter().any(|t| t.kind == TrackKind::BasicFolder) {
+            Self::BASIC_FOLDER_FORMAT_VERSION
+        } else if self.uses_instrument_routes() {
+            Self::INSTRUMENT_ROUTE_FORMAT_VERSION
+        } else {
+            Self::BASE_FORMAT_VERSION
+        }
     }
 
     /// Any `Route::Instrument` on a track's input, output or send.
@@ -1263,7 +1276,7 @@ mod tests {
 
         let text = s.to_json().unwrap();
         let head: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(head["format_version"], serde_json::json!(Session::FORMAT_VERSION), "v2 so a v1 reader refuses by version");
+        assert_eq!(head["format_version"], serde_json::json!(Session::INSTRUMENT_ROUTE_FORMAT_VERSION), "v2 so a v1 reader refuses by version");
         let back = Session::from_json(&text).unwrap();
         assert_eq!(
             back.track(aux_track).map(|t| &t.mixer.input),
@@ -1275,6 +1288,42 @@ mod tests {
         plain.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
         let head: serde_json::Value = serde_json::from_str(&plain.to_json().unwrap()).unwrap();
         assert_eq!(head["format_version"], serde_json::json!(Session::BASE_FORMAT_VERSION), "nothing v2-only stays v1");
+    }
+
+    /// A basic folder is a kind older readers do not know. Its file declares a version above
+    /// every one they read, so they refuse it by version, not with a parse error; this build
+    /// reads it back with the members still inside.
+    #[test]
+    fn a_session_with_a_basic_folder_saves_above_older_readers_and_keeps_its_members() {
+        let mut s = Session::default();
+        let folder = s.add_track(TrackKind::BasicFolder, ChannelFormat::Stereo, Some("Drums"));
+        let member = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Kick"));
+        s.track_mut(member).unwrap().folder = Some(folder);
+        s.track_mut(folder).unwrap().folder_open = false;
+        // An instrument route as well must not pull the version back down.
+        let keys = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+        s.track_mut(member).unwrap().mixer.input = Route::Instrument { track: keys, bus: 1 };
+
+        let text = s.to_json().unwrap();
+        let head: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let saved = head["format_version"].as_u64().unwrap();
+        assert!(saved > u64::from(Session::INSTRUMENT_ROUTE_FORMAT_VERSION), "readers up to v2 refuse it by version");
+        assert!(saved <= u64::from(Session::FORMAT_VERSION), "this build reads it");
+
+        let back = Session::from_json(&text).unwrap();
+        assert_eq!(back.track(folder).map(|t| (t.kind, t.folder_open)), Some((TrackKind::BasicFolder, false)));
+        assert_eq!(back.track(member).and_then(|t| t.folder), Some(folder), "the member stays inside");
+    }
+
+    /// A track kind this build does not know fails the load; it is never read as another kind.
+    #[test]
+    fn an_unknown_track_kind_is_refused() {
+        let mut s = Session::default();
+        s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let mut v = serde_json::to_value(&s).unwrap();
+        v["format_version"] = serde_json::json!(Session::FORMAT_VERSION);
+        v["tracks"][0]["kind"] = serde_json::json!("SomeNewerFolder");
+        assert!(matches!(Session::from_json(&v.to_string()), Err(SessionError::Format(m)) if m.contains("SomeNewerFolder")));
     }
 
     #[test]
@@ -1307,7 +1356,8 @@ mod tests {
             assert_eq!(format(t), want, "{t}");
         }
         let mut v = serde_json::to_value(Session::default()).unwrap();
-        for (ver, want) in [(serde_json::json!(3), 3), (serde_json::json!(1u64 << 40), u32::MAX)] {
+        let next = Session::FORMAT_VERSION + 1;
+        for (ver, want) in [(serde_json::json!(next), next), (serde_json::json!(1u64 << 40), u32::MAX)] {
             v["format_version"] = ver;
             assert_eq!(Session::from_json(&v.to_string()), Err(SessionError::Version(want)));
         }
@@ -1318,7 +1368,7 @@ mod tests {
         // A newer version is refused even when the rest would not parse.
         assert_eq!(Session::from_json(r#"{"format_version":7,"tracks":5}"#), Err(SessionError::Version(7)));
         // An older or the current version loads as it did.
-        for ver in [0, 1, 2] {
+        for ver in 0..=Session::FORMAT_VERSION {
             v["format_version"] = serde_json::json!(ver);
             assert_eq!(Session::from_json(&v.to_string()).map(|s| s.format_version), Ok(ver));
         }
