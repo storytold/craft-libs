@@ -893,7 +893,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // Apply the draft before the component steps. Fields with a popup can opt in without changing key routing:
     // Alt+Down arrives as Open, so it does not count as a value step.
     let key_steps = || {
-        egui_input::step_key_pressed(ctx)
+        egui_input::step_key_pressed(ctx, input.options.steps_on_page_keys)
             && (input.options.steps_value
                 || (input.options.commit_before_step
                     && input

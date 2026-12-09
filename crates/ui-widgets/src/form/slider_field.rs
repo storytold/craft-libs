@@ -189,6 +189,9 @@ pub struct SliderField<'a> {
     /// rounds to zero unsigned: the slider and its field show that value the same way.
     #[prop(flag)]
     explicit_plus: bool,
+    /// Previews rounded whole numbers in the numeric child. See [NumberField::live_whole_input].
+    #[prop(flag)]
+    live_whole_input: bool,
     /// A typed value is cut toward zero to the typed decimals instead of rounded ([`NumberField::truncate_typed`]): 2.5
     /// in a whole-number field is 2. A slider drag or a step is unchanged.
     #[prop(flag)]
@@ -205,6 +208,8 @@ pub struct SliderField<'a> {
     out_of_range: Option<RangeAlert>,
     /// The field refused a typed entry that is not a number this pass, which `finish` reports.
     rejected: bool,
+    number_field_id: Option<egui::Id>,
+    number_left_by_tab: Option<bool>,
 }
 
 /// What a slider field reports: the edit of its value and its field's range alert.
@@ -217,6 +222,10 @@ pub struct SliderFieldOutput {
     pub out_of_range: Option<RangeAlert>,
     /// Enter committed text in the field that is not a number, in that pass; the value stays.
     pub rejected: bool,
+    /// The keyboard focus target of the numeric child when it was shown.
+    pub number_field_id: Option<egui::Id>,
+    /// The numeric child lost focus by forward (true) or backward (false) Tab.
+    pub number_left_by_tab: Option<bool>,
 }
 
 impl Deref for SliderFieldOutput {
@@ -275,12 +284,15 @@ impl<'a> SliderField<'a> {
             typed_range: None,
             select_on_focus: false,
             explicit_plus: false,
+            live_whole_input: false,
             truncate_typed: false,
             edit_target: None,
             blank_when_disabled: false,
             field_size: Vec2::ZERO,
             out_of_range: None,
             rejected: false,
+            number_field_id: None,
+            number_left_by_tab: None,
         }
         .label(label)
     }
@@ -341,6 +353,7 @@ impl<'a> SliderField<'a> {
             short: self.short,
             select_on_focus: self.select_on_focus,
             explicit_plus: self.explicit_plus,
+            live_whole_input: self.live_whole_input,
             truncate_typed: self.truncate_typed,
             edit_target: self.edit_target,
             blank: false,
@@ -389,6 +402,7 @@ struct Look {
     short: bool,
     select_on_focus: bool,
     explicit_plus: bool,
+    live_whole_input: bool,
     truncate_typed: bool,
     edit_target: Option<egui::IdSalt>,
     blank: bool,
@@ -555,6 +569,7 @@ impl Look {
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };
+        let field = if self.live_whole_input { field.live_whole_input() } else { field };
         let field = field.look(self.field_look);
         let field = match self.edit_target {
             Some(target) => field.edit_target(target),
@@ -681,10 +696,16 @@ impl Component for SliderField<'_> {
         let field_view = look.field(&name, shown, Some(bind.check_of()), look.length_scale(&cx.env));
         // A read-only field's track is read-only too: no press on it edits the value, whatever `track_press` is, and an
         // inert composite arms no first-Down gesture in its child for a later writable release.
-        let slider = look.slider(&name, look.on_track(shown), Some(bind.check_of()), face).read_only(cx.resolved.read_only);
-        let (slider, field_view) = match cx.resolved.automation_key {
-            Some(key) => (slider.automation_key(key), field_view.automation_key(crate::runtime::access::part_key(key, "field"))),
-            None => (slider, field_view),
+        let slider_at = |value| {
+            let slider = look.slider(&name, look.on_track(value), Some(bind.check_of()), face).read_only(cx.resolved.read_only);
+            match cx.resolved.automation_key {
+                Some(key) => slider.automation_key(key),
+                None => slider,
+            }
+        };
+        let field_view = match cx.resolved.automation_key {
+            Some(key) => field_view.automation_key(crate::runtime::access::part_key(key, "field")),
+            None => field_view,
         };
         let (typed, dragged) = match self.layout {
             // The label step puts the caption at the line's start and the field in the number cell at its end.
@@ -694,9 +715,16 @@ impl Component for SliderField<'_> {
                     None => field_view,
                 };
                 let typed = ui.labelled("field", place(field), name.clone(), SideLabel::new().layout(FieldLayout::Line).scrub(true), field_view);
-                (typed, ui.child("slider", place(track), slider))
+                // The Properties view can replay this pass while the draft is open. Show the numeric child's
+                // applied value on the track in the same pass, including when a cancel restores the starting value.
+                let track_value = match &typed.shown {
+                    Some(Mixed::Same(value)) if self.live_whole_input => shown_of(value.as_ref().as_ref()),
+                    _ => shown,
+                };
+                (typed, ui.child("slider", place(track), slider_at(track_value)))
             }
             SliderFieldLayout::Inline => {
+                let slider = slider_at(shown);
                 let slider = match cx.resolved.tooltip {
                     Some(tooltip) => slider.tooltip(tooltip.clone()),
                     None => slider,
@@ -715,6 +743,8 @@ impl Component for SliderField<'_> {
         };
         self.out_of_range = typed.out_of_range.clone();
         self.rejected = typed.rejected;
+        self.number_field_id = Some(typed.response.id);
+        self.number_left_by_tab = typed.left_by_tab;
         let start = *self.range.start();
         cx.adopt(&typed, &start, |value, mine| {
             if let Some(value) = value {
@@ -734,7 +764,13 @@ impl Component for SliderField<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> SliderFieldOutput {
-        SliderFieldOutput { edit: cx.edit_response(), out_of_range: self.out_of_range, rejected: self.rejected }
+        SliderFieldOutput {
+            edit: cx.edit_response(),
+            out_of_range: self.out_of_range,
+            rejected: self.rejected,
+            number_field_id: self.number_field_id,
+            number_left_by_tab: self.number_left_by_tab,
+        }
     }
 }
 

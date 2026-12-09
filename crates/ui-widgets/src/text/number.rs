@@ -360,6 +360,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The scope's precision, read from the env in measure and parts.
     precision: NumberPrecision,
     options: TextOptions,
+    live_whole_input: bool,
     positive_only: bool,
     /// A typed number outside the range stays a draft until it is committed (`zero_and_negative_clamp`).
     outside_waits: bool,
@@ -461,6 +462,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             fit: NumberFit::Range,
             precision: NumberPrecision::Standard,
             options: TextOptions::default(),
+            live_whole_input: false,
             positive_only: false,
             outside_waits: false,
             scrub: false,
@@ -561,6 +563,17 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// The range and step in the shown unit.
+    /// Previews whole numbers while typing and restores the opening value on Escape.
+    /// Enter commits and leaves, and the page keys leave the value alone.
+    #[must_use]
+    pub fn live_whole_input(mut self) -> Self {
+        self.live_whole_input = true;
+        self.options.live = true;
+        self.options.enter_leaves = true;
+        self.options.steps_on_page_keys = false;
+        self
+    }
+
     fn rule(&self) -> Rule {
         let range = self.range.as_ref().map(|range| range.start() * self.scale..=range.end() * self.scale);
         let mut rule = Rule::new(range.as_ref(), self.step);
@@ -813,18 +826,25 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     fn ruled(&self, env: &EnvView<'_>, mixed: bool, names: Vec<(u32, String)>) -> Ruled<V> {
+        let inner = self.number_codec(&env.units());
+        let (inner, decimals) = if self.live_whole_input {
+            (inner.leading_plus_absolute(true).scientific_notation(), Some(0))
+        } else {
+            (inner, self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only))
+        };
         Ruled {
-            inner: self.number_codec(&env.units()),
+            inner,
             rule: self.rule(),
-            snap: self.snap_typed && !self.round_trip_f32,
+            snap: self.snap_typed && !self.round_trip_f32 && !self.live_whole_input,
             commit_typed: self.commit_typed,
             defer_plain: self.field_look == super::FieldLook::Inline,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.range.clone(),
             truncate: self.truncate_typed,
-            decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
+            decimals,
             whole_only: self.whole_only,
             mixed,
+            require_number: self.live_whole_input,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
             names,
@@ -1283,8 +1303,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let (notches, scale) = match mv {
                 NavMove::Up => (1, key_scale(mods, fine_shows)),
                 NavMove::Down => (-1, key_scale(mods, fine_shows)),
-                NavMove::PageUp => (1, LARGE_STEPS),
-                NavMove::PageDown => (-1, LARGE_STEPS),
+                NavMove::PageUp if !self.live_whole_input => (1, LARGE_STEPS),
+                NavMove::PageDown if !self.live_whole_input => (-1, LARGE_STEPS),
                 // Left and Right move the text's caret (the inline look's from the end of its selected value), so only
                 // AccessKit Increment and Decrement step here.
                 NavMove::Forward if !keyed => (1, 1.0),

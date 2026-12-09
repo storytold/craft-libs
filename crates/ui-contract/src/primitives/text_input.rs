@@ -127,6 +127,8 @@ pub struct TextOptions {
     pub enabled: bool,
     /// The text is a value its arrows step: Alt with Up or Down is a fine move.
     pub steps_value: bool,
+    /// With `steps_value`, Page Up and Page Down apply the draft before stepping too. Defaults to true.
+    pub steps_on_page_keys: bool,
     /// The whole text is selected when the field takes focus, whatever the codec's caret rule says.
     pub select_on_focus: bool,
     /// Pointer focus keeps the text adapter's click position instead of the codec's initial caret or selection.
@@ -282,6 +284,7 @@ impl Default for TextOptions {
             refuse_keys: false,
             enabled: true,
             steps_value: false,
+            steps_on_page_keys: true,
             select_on_focus: false,
             pointer_caret_on_focus: false,
             double_click_selects_all: false,
