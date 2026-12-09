@@ -104,6 +104,13 @@ the page and interpreted by a device while it draws a form draws that form; befo
 the form was skipped. A form that draws itself through a soft mask, tiling pattern or Type 3
 glyph set inside it is still skipped. Tests: `self_draw_tests.rs` in hayro-interpret.
 
+A craft-libs patch, labeled `Craft patch (re start)` in code comments (craft-libs #4614), sets
+the current point and the subpath's start to `re`'s corner (x, y), as ISO 32000-2 Table 59
+defines `re` as `x y m`, three `l` and `h`. Patch 61 starts a segment after a closed subpath
+from the current point, which `re` left where the last `m` or `l` put it, or at the origin, so
+a line drawn straight after a rectangle ran from there. Tests: `path_tests.rs` in
+hayro-interpret.
+
 The output-intent conversion of patch 36 goes through a `color::CmykConversion` trait, so
 that callers can convert with their own color management. `CmykSimulation::new` keeps
 #2770's moxcms conversion as the default, and `CmykSimulation::with_conversion` takes a
@@ -354,6 +361,16 @@ patch 36 doesn't use this cache: it is built from the output intent's bytes by t
 and the digest that tells its profile from a document profile is still a hash of the
 decoded profile bytes. PdfCraft's two raster tests are adapted in `tests/upstream_raster.rs`
 (`icc_profile_cache`).
+
+The same kind of collision for inline images, local to this repository and marked
+`PdfCraft patch` at `impl CacheKey for ImageXObject`: an image's key was its stream
+dictionary's bytes, which tell image XObjects apart by `/Length` and object, but an inline
+image has neither of its own, so inline images of the same size and encoding (the bitmap
+glyphs of a Type 3 font, as PScript5 with Ghostscript writes them) shared one key, and a device
+that reuses images by key drew them all with the first one's samples. An inline image's key
+now also hashes its raw samples; an image XObject's key is unchanged. Tests:
+`inline_images::{inline_images_with_equal_dictionaries_are_told_apart_by_their_samples,
+an_image_xobject_drawn_twice_keeps_one_key}` in `crates/pdf/tests/interpretation.rs`.
 
 From [PdfCraft #3327](https://github.com/storytold/pdfcraft/pull/3327) (merged as
 b84121e978e13168caeaf86a63824111f16cdb99), hayro-interpret (35), marked `PdfCraft patch (35)` in

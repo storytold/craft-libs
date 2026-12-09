@@ -3,9 +3,9 @@ name: Proofing
 on:
   push:
     branches: [main]
-    paths: ["crates/proof/**", "Cargo.toml", "Cargo.lock", ".github/workflows/proof.yml"]
+    paths: ["crates/proof/**", "Cargo.toml", "Cargo.lock", "craft-i18n.rev", ".github/workflows/proof.yml"]
   pull_request:
-    paths: ["crates/proof/**", "Cargo.toml", "Cargo.lock", ".github/workflows/proof.yml"]
+    paths: ["crates/proof/**", "Cargo.toml", "Cargo.lock", "craft-i18n.rev", ".github/workflows/proof.yml"]
   workflow_dispatch:
 
 permissions:
@@ -31,13 +31,17 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      # The Language data (craft-i18n `language-data/`), embedded by crates/proof/build.rs.
+      # The Language data (craft-i18n `language-data/`), embedded by crates/proof/build.rs, at the
+      # commit in craft-i18n.rev, the pin the Workspace gate builds with too.
       # Pinned to storytold/craft-i18n#114's head (#109's SCOWL dictionaries + judgment/judgement,
       # CP2.1); TODO(CP2.1): move to #114's merge commit once it merges.
+      - name: Read craft-i18n.rev
+        id: i18n
+        run: echo "rev=$(tr -d '[:space:]' < craft-i18n.rev)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7.0.1
         with:
           repository: storytold/craft-i18n
-          ref: c239f934ace90b7939afaceb23b472ceeafd6b8a
+          ref: ${{ steps.i18n.outputs.rev }}
           path: craft-i18n
           persist-credentials: false
       - uses: step-security/dtolnay-rust-toolchain@v1.0.0
@@ -45,8 +49,15 @@ jobs:
           toolchain: stable
           components: clippy
           targets: wasm32-unknown-unknown
+      # The build passes and warns that it embeds no Language data.
       - name: The web build without Language data (a fork, docs.rs, offline)
-        run: cargo check -p craft-proof --locked --target wasm32-unknown-unknown
+        run: |
+          if ! cargo check -p craft-proof --locked --target wasm32-unknown-unknown 2>build.log; then
+            cat build.log; exit 1
+          fi
+          grep -q "CRAFT_I18N_DIR is unset: craft-proof embeds no Language data" build.log || {
+            cat build.log; echo "::error::a build without CRAFT_I18N_DIR did not warn"; exit 1
+          }
       - name: A release without Language data fails
         run: |
           if CRAFT_I18N_REQUIRED=1 cargo check -p craft-proof --locked 2>build.log; then
