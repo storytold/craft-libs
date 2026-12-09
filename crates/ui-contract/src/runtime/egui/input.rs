@@ -210,6 +210,8 @@ pub(crate) enum KeyEvent {
     Clip { command: craft_behavior::EditCommand, pasted: Option<ClipContent>, mods: craft_keymap::Mods },
     /// A pointer press, which ends keyboard modality.
     PointerPress,
+    /// A wheel turn or a touch, which keeps keyboard modality but makes a held Alt no lone Alt.
+    PointerUse,
     /// An AccessKit action request.
     Access(Action),
     /// The held modifiers changed.
@@ -274,6 +276,7 @@ pub(crate) fn key_event(event: &Event, os: Os, latin: &[(egui::Key, char)], held
             mods: held,
         },
         Event::PointerButton { pressed: true, .. } => KeyEvent::PointerPress,
+        Event::MouseWheel { .. } | Event::Touch { .. } => KeyEvent::PointerUse,
         Event::AccessKitActionRequest(request) => KeyEvent::Access(Action(request.clone(), None)),
         _ => KeyEvent::Other,
     }
@@ -445,7 +448,7 @@ pub(crate) fn button_of(button: egui::PointerButton) -> PointerButton {
 /// Converts the running pass's pointer input. The pen's readings since the last drain pair with the pass's pointer
 /// moves (`PenPass::paired`); a touch's force pairs with its moves instead. A pen tip pressed with the barrel button
 /// held is the secondary button until it lifts. A touch event without a force keeps its contact's last force
-/// ([`TouchForce`]).
+/// ([`TouchForce`]), and a hovering pen's touch event leaves the pass's force as its contacts left it.
 ///
 /// Only a pass whose events carry pointer events drains the pen's queue: a pass without one (another window's, or a
 /// rerun pass, whose events egui hands only to the frame's first pass) leaves the readings for the pass with the moves.
@@ -556,10 +559,15 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                 Event::Touch { device_id, id, phase, pos, force } => {
                     touched = true;
                     touches.push(Finger { id: *id, phase: *phase, pos: *pos });
-                    let force = touch_force.feed((*device_id, *id), *phase, *force);
+                    let key = (*device_id, *id);
+                    // A pen moving with no contact down hovers, as a Windows pen does right after it lifts, often in
+                    // the lift's own pass: no part of the stroke, so it leaves the pass's force alone.
+                    let hovers = *phase == TouchPhase::Move && !touch_force.holds(key);
+                    let force = touch_force.feed(key, *phase, *force);
                     // A contact that ends with a force keeps it for the release; one without keeps the pass's.
-                    if *phase != TouchPhase::End || force.is_some() {
-                        touch_sample = force.map(PointerSample::new);
+                    if !hovers && (*phase != TouchPhase::End || force.is_some()) {
+                        // Touch force carries pressure, not a tablet rotation reading.
+                        touch_sample = force.map(|pressure| PointerSample::new(pressure).with_rotation(None));
                     }
                 }
                 Event::ModifiersChanged(_) => stirred = true,
@@ -665,6 +673,11 @@ impl TouchForce {
             }
             self.pens.push(id);
         }
+    }
+
+    /// Whether contact `id` is down.
+    fn holds(&self, id: TouchKey) -> bool {
+        self.contacts.iter().any(|(contact, _)| *contact == id)
     }
 
     /// The force of touch event `id` in `phase` that reported `force`, after the contact's earlier events.
