@@ -725,11 +725,18 @@ impl<'s, 'a> Reader<'s, 'a> {
             Some(channels.apply_f32(&values))
         };
         // A parametric mesh is a vector only where its function's pieces are known.
-        let breaks = match function {
-            Some(f) => Some(mesh::clamp_breaks(&f.linear_breaks()?, &mut |t| shade::eval(f, &[t]))?),
-            None => None,
+        let (breaks, ranges);
+        let bends = match function {
+            Some(f) => {
+                breaks = mesh::clamp_breaks(&f.linear_breaks()?, &mut |t| shade::eval(f, &[t]))?;
+                mesh::Bends::Breaks(&breaks)
+            }
+            None => {
+                ranges = cs.default_decode_arr(8.0);
+                mesh::Bends::Ranges(&ranges)
+            }
         };
-        let mesh = mesh::mesh(sp.shading.shading_type.as_ref(), sp.matrix, &inks.stop_inks(), breaks.as_deref(), &mut convert)?;
+        let mesh = mesh::mesh(sp.shading.shading_type.as_ref(), sp.matrix, &inks.stop_inks(), bends, &mut convert)?;
         self.shared.report.vector_meshes += 1;
         Some(Paint::Mesh(Arc::new(mesh)))
     }

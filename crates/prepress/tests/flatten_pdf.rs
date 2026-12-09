@@ -503,6 +503,21 @@ fn a_mesh_function_clamped_by_its_space_is_split_where_it_clamps() {
 }
 
 #[test]
+fn a_mesh_decoded_past_its_space_is_split_where_it_clamps() {
+    // As above, without a function: the corners themselves decode to -0.5 and 1.5.
+    let mesh = coons_square("/DeviceGray", "-0.5 1.5", "00 FF FF 00");
+    let pdf = raw_pdf("q 1 0 0 1 10 10 cm /Sh1 sh Q", "/Shading << /Sh1 5 0 R >>", &[mesh]);
+    let (list, report) = read(&pdf);
+    assert_eq!((report.vector_meshes, report.rasterized_shadings), (1, 0));
+    assert!(meshes(&list)[0].patches.len() > 1);
+    assert!(!separates_like_the_source(&pdf), "no image");
+
+    let mesh = coons_square("/DeviceGray", "0 1", "00 FF FF 00");
+    let (list, _) = read(&raw_pdf("/Sh1 sh", "/Shading << /Sh1 5 0 R >>", &[mesh]));
+    assert_eq!(meshes(&list)[0].patches.len(), 1);
+}
+
+#[test]
 fn spots_aliased_onto_one_ink_combine_across_the_mesh() {
     // Gold and Silver both run 0 to 1 along v; on one plate they combine as overlapping
     // halftones, 1 - (1 - v)^2, which a single patch's bilinear blend doesn't follow.

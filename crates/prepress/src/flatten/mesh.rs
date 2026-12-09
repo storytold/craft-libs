@@ -10,6 +10,12 @@
 //! the edge midpoints and the center are within [`TOLERANCE`] of the bilinear blend of its
 //! converted corners. Each piece is written as the Coons patch of its boundary.
 //!
+//! A color space clamps components outside its range, and clamping bends a blend: over a piece
+//! whose corners straddle an end of the range, by up to e·r / (e + r), for the corners' largest
+//! overshoot e and largest distance r inside. Probes can miss it (clamping at both ends cancels
+//! midway), so a piece of a mesh without a function is also split where this passes
+//! [`TOLERANCE`] of the range ([`clamp_off`]).
+//!
 //! A parametric mesh (one with a function) needs the function's breaks: inputs between which
 //! every output is affine in the parameter t (`ShadingFunction::linear_breaks`), and the inputs
 //! where an output crosses 0 or 1, where the reading clamps it ([`clamp_breaks`]). A function
@@ -105,6 +111,15 @@ pub(super) fn clamp_breaks(breaks: &[f32], eval: &mut dyn FnMut(f32) -> Option<V
     Some(out)
 }
 
+/// Where a mesh's converted colors bend, besides in the conversion itself.
+#[derive(Clone, Copy)]
+pub(super) enum Bends<'a> {
+    /// A parametric mesh's breaks, sorted.
+    Breaks(&'a [f32]),
+    /// The range each source component is clamped to; components past the end aren't.
+    Ranges(&'a [(f32, f32)]),
+}
+
 /// Control points `net[i][j]`: `i` steps along u, `j` along v.
 type Net = [[Point; 4]; 4];
 
@@ -120,16 +135,16 @@ struct Piece {
 
 /// The mesh of a type 6 or 7 shading under `matrix` (shading space to page space). `convert`
 /// maps source components (after the shading's function, if any) to ink values; `kind` says
-/// what the values mean; `breaks` are the function's, sorted, for a parametric mesh. `None`
-/// for other types, a parametric mesh without breaks, and when the mesh must stay an image.
+/// what the values mean; `bends` are breaks for a parametric mesh only. `None` for other types,
+/// bends of the wrong kind, and when the mesh must stay an image.
 pub(super) fn mesh(
     shading: &ShadingType,
     matrix: Affine,
     kind: &StopInks,
-    breaks: Option<&[f32]>,
+    bends: Bends<'_>,
     convert: &mut dyn FnMut(&[f32]) -> Option<Vec<f32>>,
 ) -> Option<Mesh> {
-    if parametric(shading) != breaks.is_some() {
+    if parametric(shading) != matches!(bends, Bends::Breaks(_)) {
         return None;
     }
     let sources = source_nets(shading, matrix)?;
@@ -139,7 +154,7 @@ pub(super) fn mesh(
         pending = pending.saturating_sub(1);
         let ink = convert_all(&source, convert)?;
         let room = MAX_MESH_PATCHES.checked_sub(patches.len().saturating_add(pending))?;
-        for piece in pieces(Piece { net, source, ink, depth: 0 }, convert, breaks, room)? {
+        for piece in pieces(Piece { net, source, ink, depth: 0 }, convert, bends, room)? {
             patches.push(coons(&piece, kind));
         }
     }
@@ -160,7 +175,7 @@ pub(super) fn resolved(mesh: &Mesh, convert: &mut dyn FnMut(&InkColor) -> Option
         let mut by_values = |v: &[f32]| convert(&InkColor::Tints(ids.iter().copied().zip(v.iter().copied()).collect()));
         let ink = convert_all(&source, &mut by_values)?;
         let room = MAX_MESH_PATCHES.checked_sub(patches.len().saturating_add(pending))?;
-        for piece in pieces(Piece { net: implied_net(&patch.points), source, ink, depth: 0 }, &mut by_values, None, room)? {
+        for piece in pieces(Piece { net: implied_net(&patch.points), source, ink, depth: 0 }, &mut by_values, Bends::Ranges(&[]), room)? {
             let colors = piece.source.map(|v| InkColor::Tints(ids.iter().copied().zip(v).collect()));
             patches.push(MeshPatch { points: BOUNDARY.map(|(i, j)| piece.net[i][j]), colors });
         }
@@ -193,10 +208,10 @@ fn tints_of(color: &InkColor, ids: &[InkId]) -> Vec<f32> {
 
 /// `first` split into pieces within tolerance, (u low, v low) first; `None` past `room`
 /// pieces, past [`MAX_DEPTH`], or when a conversion fails.
-fn pieces(first: Piece, convert: &mut dyn FnMut(&[f32]) -> Option<Vec<f32>>, breaks: Option<&[f32]>, room: usize) -> Option<Vec<Piece>> {
+fn pieces(first: Piece, convert: &mut dyn FnMut(&[f32]) -> Option<Vec<f32>>, bends: Bends<'_>, room: usize) -> Option<Vec<Piece>> {
     let (mut done, mut stack) = (Vec::new(), vec![first]);
     while let Some(piece) = stack.pop() {
-        match refine(piece, convert, breaks)? {
+        match refine(piece, convert, bends)? {
             Refined::Done(piece) => done.push(*piece),
             Refined::Split(children) => {
                 if done.len().saturating_add(stack.len()).saturating_add(children.len()) > room {
@@ -253,6 +268,26 @@ fn line_off(piece: &Piece, breaks: &[f32], convert: &mut dyn FnMut(&[f32]) -> Op
         }
     }
     Some(off)
+}
+
+/// How far clamping to `ranges` can bend a blend of `corners`, as the largest share of a
+/// component's range; infinite for a component that isn't finite.
+fn clamp_off(corners: &Corners, ranges: &[(f32, f32)]) -> f32 {
+    let mut off = 0.0_f32;
+    for (k, &(lo, hi)) in ranges.iter().enumerate() {
+        let values = || corners.iter().filter_map(|c| c.get(k).copied());
+        if !values().all(f32::is_finite) {
+            return f32::INFINITY;
+        }
+        let span = hi - lo;
+        if span <= 0.0 {
+            continue;
+        }
+        let (least, most) = values().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+        let bend = |over: f32, inside: f32| if over > 0.0 && inside > 0.0 { over / (over + inside) * inside } else { 0.0 };
+        off = off.max((bend(lo - least, most - lo) + bend(most - hi, hi - least)) / span);
+    }
+    off
 }
 
 /// Every source patch as a page-space net with its corner components; `None` past
@@ -335,7 +370,7 @@ enum Refined {
 
 /// `piece` as it is, or its four halves; `None` when it must be split past [`MAX_DEPTH`] or a
 /// conversion fails.
-fn refine(piece: Piece, convert: &mut dyn FnMut(&[f32]) -> Option<Vec<f32>>, breaks: Option<&[f32]>) -> Option<Refined> {
+fn refine(piece: Piece, convert: &mut dyn FnMut(&[f32]) -> Option<Vec<f32>>, bends: Bends<'_>) -> Option<Refined> {
     let [c0, c1, c2, c3] = &piece.source;
     // Edge midpoints (u = 0, v = 1, u = 1, v = 0) and the center, in source components.
     let source = [blend(&[c0, c1]), blend(&[c1, c2]), blend(&[c2, c3]), blend(&[c3, c0]), blend(&[c0, c1, c2, c3])];
@@ -349,11 +384,11 @@ fn refine(piece: Piece, convert: &mut dyn FnMut(&[f32]) -> Option<Vec<f32>>, bre
         }
         off = got.iter().zip(want).map(|(g, w)| (g - w).abs()).fold(off, f32::max);
     }
-    let line = match breaks {
-        Some(breaks) => line_off(&piece, breaks, convert)?,
-        None => 0.0,
+    let straight = match bends {
+        Bends::Breaks(breaks) => line_off(&piece, breaks, convert)? <= LINE_TOLERANCE,
+        Bends::Ranges(ranges) => clamp_off(&piece.source, ranges) <= TOLERANCE,
     };
-    let within = off <= TOLERANCE && line <= LINE_TOLERANCE;
+    let within = off <= TOLERANCE && straight;
     if within {
         return Some(Refined::Done(Box::new(piece)));
     }
@@ -473,12 +508,31 @@ mod tests {
         }
     }
 
+    const WHOLE: Bends<'static> = Bends::Ranges(&[]);
     const BLACK: [InkId; 1] = [InkId::process(Process::Black)];
+
+    #[test]
+    fn a_blend_that_leaves_its_range_is_split() {
+        let count = |low: f32, high: f32, range: (f32, f32)| {
+            let mut clamped = |s: &[f32]| Some(vec![((s[0] - range.0) / (range.1 - range.0)).clamp(0.0, 1.0)]);
+            let ranges = Bends::Ranges(std::slice::from_ref(&range));
+            let found = mesh(&patches(1, [low, high, high, low]), Affine::IDENTITY, &StopInks::Inks(BLACK.to_vec()), ranges, &mut clamped);
+            found.map(|m| m.patches.len())
+        };
+        // Symmetric about the middle, where every probe of the whole patch reads 1/2.
+        assert!(count(-0.5, 1.5, (0.0, 1.0)).is_some_and(|n| n > 1));
+        assert!(count(-50.0, 150.0, (0.0, 100.0)).is_some_and(|n| n > 1));
+        // In range, or clamped to one end all over.
+        assert_eq!(count(0.0, 1.0, (0.0, 1.0)), Some(1));
+        assert_eq!(count(0.0, 100.0, (0.0, 100.0)), Some(1));
+        assert_eq!(count(1.5, 2.5, (0.0, 1.0)), Some(1));
+        assert_eq!(count(-0.5, f32::INFINITY, (0.0, 1.0)), None);
+    }
 
     #[test]
     fn a_linear_conversion_keeps_every_patch_whole() {
         let kind = StopInks::Inks(BLACK.to_vec());
-        let found = mesh(&patches(3, [0.0, 0.2, 0.9, 1.0]), Affine::IDENTITY, &kind, None, &mut |s| Some(vec![s[0] * 0.5])).unwrap();
+        let found = mesh(&patches(3, [0.0, 0.2, 0.9, 1.0]), Affine::IDENTITY, &kind, WHOLE, &mut |s| Some(vec![s[0] * 0.5])).unwrap();
         assert_eq!(found.patches.len(), 3);
         assert_eq!(values(&found.patches[0].colors[2]), [0.45]);
     }
@@ -487,7 +541,7 @@ mod tests {
     fn a_bending_conversion_splits_until_each_piece_is_within_tolerance() {
         let kind = StopInks::Inks(BLACK.to_vec());
         let square_of = |s: &[f32]| Some(vec![s[0] * s[0]]);
-        let found = mesh(&patches(1, [0.0, 1.0, 1.0, 0.0]), Affine::IDENTITY, &kind, None, &mut |s| square_of(s)).unwrap();
+        let found = mesh(&patches(1, [0.0, 1.0, 1.0, 0.0]), Affine::IDENTITY, &kind, WHOLE, &mut |s| square_of(s)).unwrap();
         assert!(found.patches.len() > 4, "{}", found.patches.len());
         for patch in &found.patches {
             // Colors run along v only (u = 0 and u = 1 match), so v is the corner color's root.
@@ -501,17 +555,17 @@ mod tests {
     fn meshes_past_the_patch_limit_or_the_depth_are_left_to_the_image_path() {
         let kind = StopInks::Inks(BLACK.to_vec());
         let linear = &mut |s: &[f32]| Some(vec![s[0]]);
-        assert!(mesh(&patches(MAX_MESH_PATCHES, [0.0; 4]), Affine::IDENTITY, &kind, None, linear).is_some());
-        assert!(mesh(&patches(MAX_MESH_PATCHES + 1, [0.0; 4]), Affine::IDENTITY, &kind, None, linear).is_none());
+        assert!(mesh(&patches(MAX_MESH_PATCHES, [0.0; 4]), Affine::IDENTITY, &kind, WHOLE, linear).is_some());
+        assert!(mesh(&patches(MAX_MESH_PATCHES + 1, [0.0; 4]), Affine::IDENTITY, &kind, WHOLE, linear).is_none());
         let step = &mut |s: &[f32]| Some(vec![if s[0] < 0.3 { 0.0 } else { 1.0 }]);
-        assert!(mesh(&patches(1, [0.0, 1.0, 1.0, 0.0]), Affine::IDENTITY, &kind, None, step).is_none());
+        assert!(mesh(&patches(1, [0.0, 1.0, 1.0, 0.0]), Affine::IDENTITY, &kind, WHOLE, step).is_none());
         let failing = &mut |_: &[f32]| None;
-        assert!(mesh(&patches(1, [0.0; 4]), Affine::IDENTITY, &kind, None, failing).is_none());
+        assert!(mesh(&patches(1, [0.0; 4]), Affine::IDENTITY, &kind, WHOLE, failing).is_none());
         // One patch failing is the whole mesh failing.
         let ShadingType::CoonsPatchMesh { patches: mut two, .. } = patches(2, [0.0; 4]) else { panic!() };
         two[1].colors = [0.9; 4].map(|c| ColorComponents::from_slice(&[c]));
         let partly = &mut |s: &[f32]| (s[0] < 0.5).then(|| vec![s[0]]);
-        assert!(mesh(&ShadingType::CoonsPatchMesh { patches: two, function: None }, Affine::IDENTITY, &kind, None, partly).is_none());
+        assert!(mesh(&ShadingType::CoonsPatchMesh { patches: two, function: None }, Affine::IDENTITY, &kind, WHOLE, partly).is_none());
     }
 
     /// A piece whose t runs 0 to 1 along v, with `f` of its corners as its ink.
@@ -540,24 +594,24 @@ mod tests {
         }
         let convert = &mut |s: &[f32]| Some(vec![band(s[0])]);
         // Unseen without its breaks, one blank piece.
-        let blank = pieces(ramp_piece(band), convert, Some(&[0.0, 1.0]), MAX_MESH_PATCHES).unwrap();
+        let blank = pieces(ramp_piece(band), convert, Bends::Breaks(&[0.0, 1.0]), MAX_MESH_PATCHES).unwrap();
         assert_eq!(blank.len(), 1);
         // Its edges are jumps, which no piece fits.
-        assert!(pieces(ramp_piece(band), convert, Some(&[0.0, 0.126, 0.127, 1.0]), MAX_MESH_PATCHES).is_none());
+        assert!(pieces(ramp_piece(band), convert, Bends::Breaks(&[0.0, 0.126, 0.127, 1.0]), MAX_MESH_PATCHES).is_none());
         // Nor does a jump that a split puts at a corner, which takes only one side of it, even
         // one small enough that the midpoint checks pass the piece beside it.
         fn step(t: f32) -> f32 {
             if t < 0.5 { 0.0 } else { TOLERANCE * 1.5 }
         }
         let convert = &mut |s: &[f32]| Some(vec![step(s[0])]);
-        assert!(pieces(ramp_piece(step), convert, Some(&[0.0, 0.5, 1.0]), MAX_MESH_PATCHES).is_none());
+        assert!(pieces(ramp_piece(step), convert, Bends::Breaks(&[0.0, 0.5, 1.0]), MAX_MESH_PATCHES).is_none());
 
         // A kink at a break the split reaches: four pieces, none across it.
         fn kink(t: f32) -> f32 {
             if t < 0.5 { t * 1.5 } else { 0.5 + t * 0.5 }
         }
         let convert = &mut |s: &[f32]| Some(vec![kink(s[0])]);
-        let found = pieces(ramp_piece(kink), convert, Some(&[0.0, 0.5, 1.0]), MAX_MESH_PATCHES).unwrap();
+        let found = pieces(ramp_piece(kink), convert, Bends::Breaks(&[0.0, 0.5, 1.0]), MAX_MESH_PATCHES).unwrap();
         assert_eq!(found.len(), 4);
         assert!(found.iter().all(|p| p.ink.iter().any(|v| v == &[0.75])));
         // A kink no split reaches: split until each piece is within tolerance of its line.
@@ -565,7 +619,7 @@ mod tests {
             if t < 0.3 { t } else { 0.3 + (t - 0.3) * 0.5 }
         }
         let convert = &mut |s: &[f32]| Some(vec![off_grid(s[0])]);
-        let found = pieces(ramp_piece(off_grid), convert, Some(&[0.0, 0.3, 1.0]), MAX_MESH_PATCHES).unwrap();
+        let found = pieces(ramp_piece(off_grid), convert, Bends::Breaks(&[0.0, 0.3, 1.0]), MAX_MESH_PATCHES).unwrap();
         for p in &found {
             let ts = p.source.each_ref().map(|v| v[0]);
             let (lo, hi) = (ts.iter().copied().fold(1.0, f32::min), ts.iter().copied().fold(0.0, f32::max));
@@ -581,11 +635,11 @@ mod tests {
     fn values_and_points_that_arent_finite_are_left_to_the_image_path() {
         let kind = StopInks::Inks(BLACK.to_vec());
         let nan_in_the_middle = &mut |s: &[f32]| Some(vec![if s[0] == 0.5 { f32::NAN } else { s[0] }]);
-        assert!(mesh(&patches(1, [0.0, 1.0, 1.0, 0.0]), Affine::IDENTITY, &kind, None, nan_in_the_middle).is_none());
+        assert!(mesh(&patches(1, [0.0, 1.0, 1.0, 0.0]), Affine::IDENTITY, &kind, WHOLE, nan_in_the_middle).is_none());
         let ShadingType::CoonsPatchMesh { patches: mut one, .. } = patches(1, [0.0; 4]) else { panic!() };
         one[0].control_points[4].x = f64::NAN;
         let linear = &mut |s: &[f32]| Some(vec![s[0]]);
-        assert!(mesh(&ShadingType::CoonsPatchMesh { patches: one, function: None }, Affine::IDENTITY, &kind, None, linear).is_none());
+        assert!(mesh(&ShadingType::CoonsPatchMesh { patches: one, function: None }, Affine::IDENTITY, &kind, WHOLE, linear).is_none());
     }
 
     #[test]
@@ -651,7 +705,7 @@ mod tests {
         let linear = &mut |s: &[f32]| Some(vec![s[0]]);
         let mut found = |pulls: &[f64], scale: f64| {
             let shading = ShadingType::TensorProductPatchMesh { patches: pulls.iter().map(|p| tensor(*p)).collect(), function: None };
-            mesh(&shading, Affine::scale(scale), &kind, None, linear)
+            mesh(&shading, Affine::scale(scale), &kind, WHOLE, linear)
         };
         let flat = found(&[0.0], 1.0).unwrap();
         let [patch] = flat.patches.as_slice() else { panic!("{flat:?}") };

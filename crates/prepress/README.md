@@ -37,7 +37,8 @@ Prepress for the Craft apps: separations, ink limits and the ink manager.
   would need too many pieces, and one in a tiling cell are read as images, as function-based
   shadings are. A mesh with a function is kept only where the function's pieces are known
   (sampled, exponential with N 1 and stitched functions), and is split at their bounds and where
-  an output leaves 0 to 1, which the color space clamps; a PostScript function, or a jump of more
+  an output leaves 0 to 1, which the color space clamps; one without a function is split where
+  its colors leave their space's range; a PostScript function, or a jump of more
   than half a level between pieces, sends it to the image path. Regions a gradient, image or soft
   mask reaches are listed for rasterizing. `flatten::raster` rasterizes them: each region's
   items are written alone, separated with `plates` and written back as a DeviceN image of the
