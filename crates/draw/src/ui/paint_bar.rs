@@ -215,6 +215,7 @@ pub const MIXER_GROUP_STARTS: [usize; 4] = [1, 4, 7, 10];
 struct Percents {
     range: RangeInclusive<f64>,
     enabled: bool,
+    pointer_caret: bool,
     leading_plus_absolute: bool,
     whole: bool,
     /// The field's document key, which a host names to move the keyboard into it.
@@ -224,13 +225,13 @@ struct Percents {
 impl Percents {
     /// 0 to 100 %.
     fn any(enabled: bool) -> Self {
-        Percents { range: 0.0..=100.0, enabled, leading_plus_absolute: false, whole: false, key: None }
+        Percents { range: 0.0..=100.0, enabled, pointer_caret: false, leading_plus_absolute: false, whole: false, key: None }
     }
 
     /// 1 to 100 %, for Opacity and Flow: a stroke at 0 % paints nothing, so a typed 0 is out of range like 150, and
     /// the range alert names 1 %.
-    fn from_one(enabled: bool) -> Self {
-        Percents { range: 1.0..=100.0, enabled, leading_plus_absolute: false, whole: false, key: None }
+    fn from_one(enabled: bool, pointer_caret: bool) -> Self {
+        Percents { range: 1.0..=100.0, enabled, pointer_caret, leading_plus_absolute: false, whole: false, key: None }
     }
 
     /// The same percents, taking only digits, `-` and `%` as typed when `whole` is set.
@@ -420,13 +421,14 @@ impl<'a, M: Value> PaintBar<'a, M> {
             } else {
                 pass.mode(ui, &words.mode, modes);
             }
-            let mut opacity = Percents::from_one(sized).whole_typing(whole_percent_typing);
+            let brush = tool == PaintTool::Brush;
+            let mut opacity = Percents::from_one(sized, brush).whole_typing(whole_percent_typing);
             opacity.leading_plus_absolute = opacity_leading_plus_absolute;
             opacity.key = opacity_key;
             pass.percent(ui, "opacity", &words.opacity, opacity, pass.values.opacity, |v, x| v.opacity = x);
             pass.toggle(ui, PRESSURE, &words.pressure_opacity, sized, pass.values.pressure_opacity, |v, x| v.pressure_opacity = x);
             if tool != PaintTool::Pencil {
-                let flow = Percents::from_one(sized && soft).whole_typing(whole_percent_typing);
+                let flow = Percents::from_one(sized && soft, brush).whole_typing(whole_percent_typing);
                 pass.percent(ui, "flow", &words.flow, flow, pass.values.flow, |v, x| v.flow = x);
                 pass.toggle(ui, "sparkles", &words.build_up, sized && soft, pass.values.build_up, |v, x| v.build_up = x);
             }
@@ -513,7 +515,7 @@ impl<M: Value> Pass<'_, M> {
 
     /// A percent field over a fraction 0..1, holding `percents`.
     fn percent(&mut self, ui: &mut Ui, salt: &'static str, caption: &Label, percents: Percents, current: f64, set: fn(&mut PaintValues<M>, f64)) {
-        let Percents { range, enabled, leading_plus_absolute, whole, key } = percents;
+        let Percents { range, enabled, pointer_caret, leading_plus_absolute, whole, key } = percents;
         // The body may run more than once in a pass and only the run that reads the input reports its events, so every
         // run's events and alert are collected.
         // Named because three results in one inline tuple type reads worse than an alias, and the lint gate says so:
@@ -526,6 +528,7 @@ impl<M: Value> Pass<'_, M> {
                 .unit_kind(UnitKind::Percent)
                 .range(range.clone())
                 .commit_decimals(0)
+                .pointer_caret_on_focus(pointer_caret)
                 .whole_percent_typing(whole)
                 .scrub_by_label();
             let field = match key {

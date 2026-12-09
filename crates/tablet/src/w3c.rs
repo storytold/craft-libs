@@ -1,5 +1,7 @@
-//! A pen reading in degrees, as AppKit, Windows Ink and WinTab report it (W3C Pointer Events convention: +x tilts to
-//! the right, +y towards the user, rotation clockwise), clamped and made into a [`Sample`].
+//! A pen reading in degrees, which the AppKit and WinTab readers convert their fields to and the Wayland pointer mapper
+//! reads (W3C Pointer Events convention: +x tilts to the right, +y towards the user, rotation clockwise), clamped and
+//! made into a [`Sample`] (radians). AppKit reports tilt as -1..=1 of the device's range and WinTab in its axes' units;
+//! the Windows Ink reader reports no angles.
 
 use crate::Sample;
 

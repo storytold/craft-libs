@@ -49,7 +49,8 @@ pub const PEN_FLAG_INVERTED: u32 = 0x00000002;
 /// `PEN_FLAG_ERASER` (winuser.h): the eraser button of the pen is pressed.
 pub const PEN_FLAG_ERASER: u32 = 0x00000004;
 
-/// `POINTER_MESSAGE_FLAG_SECONDBUTTON` (winuser.h): the secondary action button is pressed.
+/// `POINTER_MESSAGE_FLAG_SECONDBUTTON` (winuser.h, the same value as `POINTER_FLAG_SECONDBUTTON`): the secondary
+/// action button is pressed. A pointer message carries it in the high word of its `wParam`.
 pub const POINTER_FLAG_SECONDBUTTON: u32 = 0x00000020;
 
 /// `POINTER_FLAG_INRANGE`, `POINTER_FLAG_INCONTACT` and `POINTER_FLAG_CANCELED` (winuser.h), the same bits in a frame's
@@ -95,8 +96,10 @@ pub fn is_eraser_end(pen_flags: Option<u32>) -> Option<bool> {
 
 /// Pure decode of whether the stylus barrel button is pressed.
 ///
-/// Plain tip contact sets `POINTER_FLAG_INCONTACT` (`0x0004`) and optionally `POINTER_FLAG_FIRSTBUTTON`
-/// (`0x0010`), which must never be confused with the barrel button (`POINTER_FLAG_SECONDBUTTON`, `0x0020`).
+/// `pen_flags` is `GetPointerPenInfo`'s `penFlags` (`None`: not a pen) and `pointer_message_flags` the message's
+/// `POINTER_MESSAGE_FLAG_*` bits. Plain tip contact sets `POINTER_MESSAGE_FLAG_INCONTACT` (`0x0004`) and optionally
+/// `POINTER_MESSAGE_FLAG_FIRSTBUTTON` (`0x0010`), which must never be confused with the barrel button
+/// (`POINTER_MESSAGE_FLAG_SECONDBUTTON`, `0x0020`).
 pub fn is_barrel_pressed(pen_flags: Option<u32>, pointer_message_flags: u32) -> bool {
     let second_button = (pointer_message_flags & POINTER_FLAG_SECONDBUTTON) != 0;
     match pen_flags {
@@ -227,7 +230,8 @@ pub(crate) fn step(prev: PenState, message: u32, w_param: usize, frames: &[Frame
 
 /// Pure transition of [`PenState`] for one pointer message. `w_param` is the message's (pointer
 /// id in the low word, pointer flags in the high word); `pen_flags` reads `GetPointerPenInfo`'s
-/// `penFlags` for a pointer id (`None`: not a pen). The hooks read the whole pen info instead.
+/// `penFlags` for a pointer id (`None`: not a pen), and only down, update, up and enter read it. The hooks read the
+/// whole pen info instead.
 pub fn next_state(prev: PenState, message: u32, w_param: usize, pen_flags: impl FnOnce(u32) -> Option<u32>) -> PenState {
     let reads = matches!(message, WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERENTER);
     let frames: Vec<Frame> = if reads {
@@ -280,17 +284,18 @@ mod monitor {
     type Callback = Rc<dyn Fn(Option<Sample>)>;
 
     thread_local! {
-        /// Where the hooks deliver samples: the callback of the [`Monitor`] installed last on this thread.
+        /// Where the hooks deliver samples: the callback of this thread's one live [`Monitor`].
         static SINK: RefCell<Option<Callback>> = const { RefCell::new(None) };
         /// The last sample delivered was a pen's, so a `None` is news.
         static PEN_DELIVERED: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Keeps the thread-local pointer message hooks installed; dropping it removes them and forgets the pen.
-    /// Main-thread only (not `Send`).
+    /// The hooks see only the thread that installed them, so the monitor stays on that thread (not `Send`).
+    /// Keep the one monitor for as long as the window takes pen input: [`Monitor::install`] declines a
+    /// second one on the same thread.
     pub struct Monitor {
         hooks: PointerHooks,
-        sink: Callback,
     }
 
     impl std::fmt::Debug for Monitor {
@@ -300,9 +305,13 @@ mod monitor {
     }
 
     impl Monitor {
-        /// Installs the thread-local pointer message hooks on the UI thread. Only a failed
-        /// `WH_GETMESSAGE` hook is an error: it carries the barrel button and the pen end. Without
+        /// Installs the thread-local pointer message hooks on the UI thread. Without
         /// `WH_CALLWNDPROC` the pen may not be seen leaving (see [`Monitor::tracks_leave`]).
+        ///
+        /// A thread has one live monitor at a time. [`crate::Error::Unavailable`] when the thread
+        /// already has one, which is left as it is and keeps reporting, or when the `WH_GETMESSAGE`
+        /// hook, which carries the barrel button and the pen end, did not install. Once the monitor is
+        /// dropped the thread can install another.
         pub fn install() -> Result<Self, crate::Error> {
             Self::install_with(|_| {})
         }
@@ -311,15 +320,11 @@ mod monitor {
         /// sees each message: one per frame of a pen message, oldest first, and `None` once another pointer, a real
         /// mouse or the pen leaving takes over (see the module docs). A panic in it is caught.
         pub fn install_with(on_sample: impl Fn(Option<Sample>) + 'static) -> Result<Self, crate::Error> {
-            let sink: Callback = Rc::new(on_sample);
-            let previous = SINK.replace(Some(sink.clone()));
-            match PointerHooks::install(posted, sent) {
-                Ok(hooks) => Ok(Self { hooks, sink }),
-                Err(e) => {
-                    SINK.set(previous);
-                    Err(crate::Error::Unavailable(e.to_string()))
-                }
-            }
+            // A declined install leaves the live monitor's sink alone.
+            let hooks = PointerHooks::install(posted, sent).map_err(|e| crate::Error::Unavailable(e.to_string()))?;
+            SINK.set(Some(Rc::new(on_sample)));
+            PEN_DELIVERED.set(false);
+            Ok(Self { hooks })
         }
 
         /// Whether the `WH_CALLWNDPROC` hook installed. Without it the pen leaving range may be
@@ -332,11 +337,8 @@ mod monitor {
     impl Drop for Monitor {
         fn drop(&mut self) {
             *state() = PenState::default();
-            SINK.with_borrow_mut(|s| {
-                if s.as_ref().is_some_and(|s| Rc::ptr_eq(s, &self.sink)) {
-                    *s = None;
-                }
-            });
+            SINK.set(None);
+            PEN_DELIVERED.set(false);
         }
     }
 

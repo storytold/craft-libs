@@ -1,4 +1,4 @@
-//! One layer row: `LayerInfo` to `ListRow` (eye, thumbnails, kind icon, masks, brackets, trailing
+//! One layer row: `LayerInfo` to `ListRow` (eye, thumbnails, kind icon, masks, target marks, trailing
 //! parts, sub-rows).
 
 use craft_behavior::{ColumnKey, Cursor, CursorBadge, CursorIcon, IconId, PaintedCursor};
@@ -6,9 +6,12 @@ use craft_keymap::Mods;
 use craft_theme::{LabelColor, Rgba, Srgba};
 use craft_ui::contract::Props as _;
 use craft_ui::display::Icon;
-use craft_ui::list::{ListRow, RowDragSpot, RowInk, ThumbSize, ThumbTarget, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart};
+use craft_ui::list::{
+    ListRow, RowDragSpot, RowInk, ThumbAspect, ThumbSize, ThumbTarget, ThumbTargetLook, ToggleCell, ToggleFace, ToggleState, TrailingFace,
+    TrailingPart,
+};
 use craft_ui::primitives::textures::{Priority, ThumbPaint as PicturePaint, ThumbRequest};
-use craft_ui::primitives::{ContentPainterCx, IconSpec, StrokeWidth};
+use craft_ui::primitives::{Checker, ContentPainterCx, IconSpec, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{Corners, DataColor, SurfaceKind};
 use egui::emath::GuiRounding as _;
@@ -18,7 +21,7 @@ use super::body::thumb_click_replaces_select;
 use super::context::{PanelContext, ThumbHost};
 use super::drag::LayersDrag;
 use super::{LayerRowLook, LayersPanelWords};
-use crate::ui::thumbs::LayerThumb;
+use crate::ui::thumbs::{LayerThumb, ThumbContents};
 use crate::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree, LayerView, MaskInfo, SubRowGroup, ThumbBadge};
 
 /// The eye column.
@@ -44,11 +47,29 @@ const MARK_WIDTH_SHARE: f32 = 0.06;
 const BADGE_GLYPH_SHARE: f32 = 0.28;
 /// The side of a shape badge's anchor point, as a share of the badge.
 const ANCHOR_SHARE: f32 = 0.25;
+/// The width of a film strip's sprocket rail, as a share of the strip.
+const FILM_RAIL_SHARE: f32 = 0.28;
+/// The side of a sprocket hole, as a share of its rail.
+const FILM_HOLE_SHARE: f32 = 0.5;
 /// The kind glyph's share of the tile's shorter side.
 const KIND_GLYPH_SHARE: f32 = 0.64;
 /// A type layer's tile is ink on paper, the same in every theme, as the checkerboard is.
 const TYPE_PAPER: Color32 = Color32::from_rgb(0xfa, 0xfa, 0xfa);
 const TYPE_INK: Color32 = Color32::from_rgb(0x28, 0x28, 0x28);
+/// The transparency grid behind a layer's picture, light and dark cells: white and a light grey, the same in every
+/// theme (the reference application, photocraft#20346). The canvas keeps the theme's checkerboard. An app that
+/// composites a picture over the grid itself (a thumbnail blended in linear light) takes the same two colours.
+pub const LAYER_THUMB_CHECKER: [Color32; 2] = [Color32::from_gray(255), Color32::from_gray(204)];
+
+/// How a layer's picture paints: over the layer thumbnail grid.
+fn layer_picture() -> PicturePaint {
+    let [light, dark] = LAYER_THUMB_CHECKER;
+    PicturePaint::default().grid(Checker::new().colors(DataColor::new(light), DataColor::new(dark)))
+}
+/// A frame's shape cell with no picture yet: the mid grey of the document outside the frame, the same in every theme.
+const FRAME_SHAPE_GREY: Color32 = Color32::from_gray(128);
+/// An empty frame's content cell: a plain white placeholder, the same in every theme.
+const FRAME_PLACEHOLDER: Color32 = Color32::from_gray(255);
 
 /// A data colour as the painter takes it.
 pub(super) fn paint_color(color: Rgba) -> Color32 {
@@ -108,7 +129,11 @@ fn kind_icon(kind: LayerKind) -> Option<IconId> {
 
 /// The row's description for assistive technology: its kind, its flags and its target.
 pub(super) fn row_description(words: &LayersPanelWords, info: &LayerInfo, target: Option<LayerPart>) -> String {
+    // The film-strip badge is painted, with no access node of its own: the row names the layer a video layer. A
+    // frame's badge is its content's, so a frame holding a video stays a frame.
     let kind = match info.kind {
+        LayerKind::Frame => &words.kind_frame,
+        _ if info.thumb_badge == Some(ThumbBadge::Video) => &words.kind_video,
         LayerKind::Pixel => &words.kind_pixel,
         LayerKind::Group => &words.kind_group,
         LayerKind::Adjustment => &words.kind_adjustment,
@@ -120,7 +145,6 @@ pub(super) fn row_description(words: &LayersPanelWords, info: &LayerInfo, target
         LayerKind::Path => &words.kind_path,
         LayerKind::Image => &words.kind_image,
         LayerKind::Object => &words.kind_object,
-        LayerKind::Frame => &words.kind_frame,
         LayerKind::Layer => &words.kind_layer,
         LayerKind::Guide => &words.kind_guide,
         LayerKind::Spine => &words.kind_spine,
@@ -128,7 +152,9 @@ pub(super) fn row_description(words: &LayersPanelWords, info: &LayerInfo, target
     let has = |part: LayerPart| info.masks.iter().any(|mask| mask.part == part);
     let flags = [
         (info.clipped, &words.clipped),
-        (info.locks.any() || info.inherited_lock, &words.locked),
+        (info.locks.all, &words.fully_locked),
+        (info.locks.any() && !info.locks.all, &words.partly_locked),
+        (info.inherited_lock && !info.locks.any(), &words.locked),
         (info.linked, &words.linked),
         (has(LayerPart::LayerMask), &words.layer_mask),
         (has(LayerPart::VectorMask), &words.vector_mask),
@@ -210,6 +236,7 @@ fn paint_thumb_badge(painter: &ContentPainterCx<'_>, rect: Rect, mark: ThumbBadg
     let (area, ink) = badge_box(painter, rect);
     let badge = area.width();
     match mark {
+        ThumbBadge::Video => paint_film_strip(painter, area, ink),
         ThumbBadge::SmartObject => {
             let side = painter.style_cx().tokens.size.icon.glyph_sm.min(badge);
             let glyph = Rect::from_center_size(area.center(), vec2(side, side));
@@ -223,6 +250,37 @@ fn paint_thumb_badge(painter: &ContentPainterCx<'_>, rect: Rect, mark: ThumbBadg
                 painter.painter.rect_filled(Rect::from_center_size(corner, anchor), 0.0, ink);
             }
         }
+    }
+}
+
+/// A video layer's badge in the badge box `area`: an upright strip of film in `ink`, a frame window in its middle and
+/// a column of sprocket holes down each side, punched in the badge's well colour.
+/// Provenance: our own drawing, made here from filled rects; it traces no icon set or other product's artwork.
+fn paint_film_strip(painter: &ContentPainterCx<'_>, area: Rect, ink: Color32) {
+    let badge = area.width();
+    let strip = area.shrink(badge * CROSS_INSET_SHARE);
+    painter.painter.rect_filled(strip, 0.0, ink);
+    let cx = painter.style_cx();
+    let hole = cx.color(cx.tokens.color.surface.sunken).egui();
+    let rail = strip.width() * FILM_RAIL_SHARE;
+    let window = Rect::from_min_max(pos2(strip.left() + rail, strip.top() + rail * 0.5), pos2(strip.right() - rail, strip.bottom() - rail * 0.5));
+    painter.painter.rect_filled(window, 0.0, hole);
+    let side = rail * FILM_HOLE_SHARE;
+    for x in [strip.left() + rail * 0.5, strip.right() - rail * 0.5] {
+        for step in [1.0, 3.0, 5.0] {
+            let y = strip.top() + strip.height() * step / 6.0;
+            painter.painter.rect_filled(Rect::from_center_size(pos2(x, y), vec2(side, side)), 0.0, hole);
+        }
+    }
+}
+
+/// The frame badge in the bottom corner of a frame's shape cell: the frame glyph, a crossed box.
+fn paint_frame_badge(painter: &ContentPainterCx<'_>, rect: Rect) {
+    let (area, _) = badge_box(painter, rect);
+    let side = painter.style_cx().tokens.size.icon.glyph_sm.min(area.width());
+    let glyph = Rect::from_center_size(area.center(), vec2(side, side));
+    if let Some(icon) = kind_icon(LayerKind::Frame) {
+        painter.icon(glyph, &IconSpec::svg(icon).ink(SurfaceKind::Well.ink()));
     }
 }
 
@@ -258,8 +316,9 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
         LayerView::Template => "layer_template",
     };
     let face = ToggleFace::icons(IconId::new(on), IconId::new("eye_off"));
-    // A hidden layer's eye box stays empty, also under the pointer (the reference application, photocraft#16321).
-    let mut eye = ToggleCell::new(EYE, face, ToggleState::of(info.visible), named(&words.visibility, &info.name)).empty_off();
+    // A hidden layer's eye cell shows an empty square box with no icon, also under the pointer (the reference
+    // application, photocraft#16321, #20350).
+    let mut eye = ToggleCell::new(EYE, face, ToggleState::of(info.visible), named(&words.visibility, &info.name)).off_box();
     if !bar && let Some(color) = info.label {
         eye = eye.fill(DataColor::new(paint_color(color.fill())));
     }
@@ -268,6 +327,55 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
         row = row.toggle(ToggleCell::lock(LOCK, info.locks.any() || info.inherited_lock).name(named(&words.lock_cell, &info.name)));
     }
     row
+}
+
+/// `row` with its thumbnails fitted at `aspect` (`LayerTree::thumb_aspect`), as tall as the square box under Layer
+/// Bounds; unchanged without one.
+fn fitted(row: ListRow<'_>, aspect: Option<ThumbAspect>, contents: ThumbContents) -> ListRow<'_> {
+    match aspect {
+        Some(aspect) if contents == ThumbContents::LayerBounds => row.thumb_fit(aspect).thumb_box_high(),
+        Some(aspect) => row.thumb_fit(aspect),
+        None => row,
+    }
+}
+
+/// `row` with an extra thumbnail painted by `paint`, fitted at `aspect` in a row of fitted thumbnails.
+/// A frame's shape cell: its picture, grey until it comes, with the frame badge; the content's badge goes on the
+/// content cell.
+fn paint_frame_cell(painter: &ContentPainterCx<'_>, rect: Rect, painted: bool) {
+    if !painted {
+        painter.painter.rect_filled(rect.round_to_pixels(painter.pixels_per_point()), 0.0, FRAME_SHAPE_GREY);
+    }
+    paint_frame_badge(painter, rect);
+}
+
+/// No Thumbnails: the glyph of a layer kind that has no glyph of its own, where its picture was: a brush for a pixel
+/// layer, a play mark for a video layer (photocraft#20345). A clipped row shows it right of its clip arrow.
+fn no_thumbnail_glyph(info: &LayerInfo, size: ThumbSize) -> Option<IconId> {
+    let video = info.thumb_badge == Some(ThumbBadge::Video);
+    (size == ThumbSize::None && info.kind == LayerKind::Pixel).then(|| IconId::new(if video { "play" } else { "brush" }))
+}
+
+fn with_extra<'r>(row: ListRow<'r>, aspect: Option<ThumbAspect>, paint: impl FnOnce(&ContentPainterCx, Rect) + 'r) -> ListRow<'r> {
+    match aspect {
+        Some(aspect) => row.extra_thumb_fit(aspect, paint),
+        None => row.extra_thumb(paint),
+    }
+}
+
+/// The row's lock indicator, the outermost trailing item. Lock All shows a filled lock, a partial lock set (the
+/// Background's) an outlined one (photocraft#20351); an inherited lock alone shows a dimmed one.
+fn lock_indicator<'r>(row: ListRow<'r>, words: &LayersPanelWords, info: &LayerInfo) -> ListRow<'r> {
+    if info.locks.any() {
+        let name = named(&words.unlock, &info.name);
+        let icon = IconId::new(if info.locks.all { "lock_filled" } else { "lock" });
+        row.trailing_part(TrailingPart::new(LOCK_PART), TrailingFace::Icon(IconSpec::svg(icon)), name)
+    } else if info.inherited_lock {
+        // An inherited lock is decoration: unlocking belongs to the parent, so this adds no action or focus stop.
+        row.trailing_field(Icon::new(IconSpec::svg(IconId::new("lock"))).enabled(false), |_| {})
+    } else {
+        row
+    }
 }
 
 fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListRow<'r> {
@@ -306,25 +414,36 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     let tiled = size != ThumbSize::None && !compact;
     // A guide or a spine shows its glyph where a thumbnail would be, like a row that asks for no thumbnail.
     let glyph_only = !info.thumbnail || matches!(info.kind, LayerKind::Guide | LayerKind::Spine);
+    let fit = if tiled { cx.tree.thumb_aspect(&LayerThumb::pixels(id.clone(), contents)) } else { None };
+    row = fitted(row, fit, contents);
     if tiled && !glyph_only {
         let host = cx.thumbs;
         let (layer, kind, badge) = (id.clone(), info.kind, info.thumb_badge);
+        let frame = kind == LayerKind::Frame;
         row = row.thumb(size, move |painter, rect| {
-            if !paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &PicturePaint::default()) {
+            let painted = paint_picture(host, &LayerThumb::pixels(layer, contents), painter, rect, &layer_picture());
+            if frame {
+                paint_frame_cell(painter, rect, painted);
+                return;
+            }
+            if !painted {
                 paint_kind_tile(painter, rect, kind, glyph.clone());
             }
             if let Some(mark) = badge {
                 paint_thumb_badge(painter, rect, mark);
             }
         });
-        let frame = info.kind == LayerKind::Frame;
         let first = if frame { LayerPart::FrameShape } else { LayerPart::Pixels };
         row = with_load_cursor(row, cx.held, ThumbTarget::First, first, &info);
         if frame {
             let layer = id.clone();
-            row = row.extra_thumb(move |painter, rect| {
-                if !paint_picture(host, &LayerThumb::frame_content(layer, contents), painter, rect, &PicturePaint::default()) {
-                    paint_kind_tile(painter, rect, LayerKind::Frame, kind_icon(LayerKind::Frame));
+            let aspect = fit.and_then(|_| cx.tree.thumb_aspect(&LayerThumb::frame_content(id.clone(), contents)));
+            row = with_extra(row, aspect, move |painter, rect| {
+                if !paint_picture(host, &LayerThumb::frame_content(layer, contents), painter, rect, &layer_picture()) {
+                    painter.painter.rect_filled(rect.round_to_pixels(painter.pixels_per_point()), 0.0, FRAME_PLACEHOLDER);
+                }
+                if let Some(mark) = badge {
+                    paint_thumb_badge(painter, rect, mark);
                 }
             });
             row = with_load_cursor(row, cx.held, ThumbTarget::Extra(0), LayerPart::FrameContent, &info);
@@ -332,7 +451,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         let masks_from = usize::from(frame);
         for (at, mask) in info.masks.iter().enumerate() {
             let (layer, mask, badges, part) = (id.clone(), *mask, cx.options.show_layer_mask_badges, mask.part);
-            row = row.extra_thumb(move |painter, rect| {
+            let aspect = fit.and_then(|_| cx.tree.thumb_aspect(&LayerThumb::of_part(id.clone(), part, contents)));
+            row = with_extra(row, aspect, move |painter, rect| {
                 paint_picture(host, &LayerThumb::of_part(layer, part, contents), painter, rect, &PicturePaint::default().checker(false));
                 paint_mask_marks(painter, rect, &mask, badges);
             });
@@ -346,9 +466,9 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         if active && !bar {
             match cx.selection.target {
                 LayerPart::FilterMask => {}
-                // A frame as a whole: its shape and its content.
-                LayerPart::Pixels if frame => row = row.thumb_target([ThumbTarget::First, ThumbTarget::Extra(0)]),
-                LayerPart::Pixels | LayerPart::FrameShape => row = row.thumb_target(ThumbTarget::First),
+                // The layer itself, a frame as a whole too: a thin line all round its first picture, the frame cell
+                // (the reference application, photocraft#20347).
+                LayerPart::Pixels | LayerPart::FrameShape => row = row.thumb_target(ThumbTarget::First).thumb_target_look(ThumbTargetLook::Ring),
                 part => row = row.thumb_target(info.thumb(part).unwrap_or(ThumbTarget::First)),
             }
         }
@@ -356,20 +476,14 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         if tiled {
             row = row.thumb_height(size);
         }
-        if let Some(icon) = glyph {
+        if let Some(icon) = glyph.or_else(|| no_thumbnail_glyph(&info, size)) {
             row = row.icon(IconSpec::svg(icon));
         }
     }
 
     // The first trailing item is the outermost: the lock closes the row, the effects disclosure sits inside it, and the
     // blend label is the first to drop out when the panel is narrow.
-    if info.locks.any() {
-        let name = named(&words.unlock, &info.name);
-        row = row.trailing_part(TrailingPart::new(LOCK_PART), TrailingFace::Icon(IconSpec::svg(IconId::new("lock"))), name);
-    } else if info.inherited_lock {
-        // An inherited lock is decoration: unlocking belongs to the parent, so this adds no action or focus stop.
-        row = row.trailing_field(Icon::new(IconSpec::svg(IconId::new("lock"))).enabled(false), |_| {});
-    }
+    row = lock_indicator(row, words, &info);
     if info.has_effects || info.has_smart_filters {
         let open = cx.tree.effects_open(id);
         let pattern = if open { &words.collapse_effects } else { &words.expand_effects };
@@ -422,6 +536,7 @@ fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: Sub
     let header_mask = group == SubRowGroup::SmartFilters && index.is_none() && sub.mask && size != ThumbSize::None;
     if header_mask {
         let (host, layer) = (cx.thumbs, id.clone());
+        row = fitted(row, cx.tree.thumb_aspect(&LayerThumb::filter_mask(id.clone())), ThumbContents::EntireDocument);
         row = row.thumb(size, move |painter, rect| {
             paint_picture(host, &LayerThumb::filter_mask(layer), painter, rect, &PicturePaint::default().checker(false));
         });

@@ -19,7 +19,7 @@ use crate::layout_components::Row;
 use crate::menu::{GroupItem, Menu, PanelMenu, PanelRow};
 use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{self, CommandSet as _, CommandState, Commands as _};
-use crate::runtime::env::Label;
+use crate::runtime::env::{EnvValue, Label};
 use crate::runtime::focus::{self, FocusRequest, FocusTarget};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{Remember as _, sub};
@@ -27,7 +27,7 @@ use crate::sections::FooterBar;
 use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use crate::tabs::{PanelTabLook, Tab, TabKind, TabStrip, TornOff};
 use craft_behavior::{CursorIcon, CursorPriority, DockSide, IconId, Metrics, PartKey, PressPhase, Sense, keyed};
-use craft_theme::{ControlSize, GripMark, GripShape, Tokens};
+use craft_theme::{ControlSize, Tokens};
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 use std::borrow::Cow;
 use std::fmt::Debug;
@@ -47,27 +47,45 @@ pub struct GroupGripStyle {
     marks: GripMarks,
 }
 
+/// Whether the dock's grips show their marks. An app sets it once at its root (`RootEnv::values`); this is how an app
+/// hides the grip marks. Every app that shows them shows the same marks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DockGripMarks {
+    /// Each grip shows a row of upright ticks in the theme's `line.grip`.
+    #[default]
+    Shown,
+    /// No marks. The grip strips stay, with their drag, their focus ring and the height they have when the marks are
+    /// zero high; a toolbar's grip and a floating panel's edge keep their hit areas.
+    Hidden,
+}
+
+/// How many ticks a grip's row has, at every display scale.
+const GRIP_TICK_COUNT: u16 = 11;
+/// How tall a grip tick is, in points.
+const GRIP_TICK_LENGTH: f32 = 5.0;
+/// How wide a grip tick is, in points.
+const GRIP_TICK_WIDTH: f32 = 1.0;
+/// The space between two grip ticks, in points.
+const GRIP_TICK_GAP: f32 = 1.0;
+
 /// The row of marks a dock grip shows, centred on the grip, in the theme's `line.grip` (photocraft#16406: the
-/// references' 0.83 of the panel was almost invisible on our darker panels). Its shape is the theme's `shape.grip`
-/// (photocraft#16426): ticks, dots or one level bar, how many, how large and how far apart; by default eleven upright ticks, a thin
-/// stroke wide, five points tall and a thin stroke apart. The marks keep their ink under the pointer. A toolbar's grip
-/// under its column bar and the grip above each icon group of a collapsed column paint the same marks, unless the app
-/// separates icon groups by a rule (`IconGroupSeparator::Rule`), where the groups have no grip strips.
+/// references' 0.83 of the panel was almost invisible on our darker panels): upright ticks, [`GRIP_TICK_COUNT`] of
+/// them, the same in every app and theme. The marks keep their ink under the pointer. A toolbar's grip under its column
+/// bar and the grip above each icon group of a collapsed column paint the same marks, unless the app separates icon
+/// groups by a rule (`IconGroupSeparator::Rule`), where the groups have no grip strips, or hides them
+/// ([`DockGripMarks::Hidden`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct GripMarks {
     ink: StyleColor,
-    shape: GripShape,
+    look: DockGripMarks,
 }
 
 impl GripMarks {
-    /// The marks in the tokens of `cx`.
+    /// The marks in the tokens and environment of `cx`.
     pub(super) fn style(cx: &StyleCx<'_>) -> Self {
-        GripMarks { ink: cx.color(cx.tokens.color.line.grip), shape: cx.tokens.shape.grip }
-    }
-
-    /// How tall the row is, in points.
-    pub(super) fn height(&self) -> f32 {
-        marks_height(self.shape)
+        GripMarks { ink: cx.color(cx.tokens.color.line.grip), look: cx.env::<DockGripMarks>() }
     }
 
     /// Paints the row in the grip strip `strip`: centred across it, and [`GRIP_ABOVE`] below its middle, so the strip
@@ -78,22 +96,19 @@ impl GripMarks {
 
     /// Paints the row centred on `centre`.
     fn paint(&self, ui: &PaintUi<'_>, centre: Pos2) {
-        let GripShape { mark, count, length, width, gap } = self.shape;
-        if mark == GripMark::Bar {
-            let bar = Rect::from_center_size(centre, Vec2::new(length, width));
-            ui.draw().fill(&PaintShape::Rect(bar, egui::CornerRadius::ZERO), self.ink);
+        if self.look == DockGripMarks::Hidden {
             return;
         }
-        let look = RuleLook { color: self.ink.egui(), width: RuleWidth::Points(width) };
-        ui.draw().grip_ticks(&look, centre, count.max(1), gap, self.height());
+        let look = RuleLook { color: self.ink.egui(), width: RuleWidth::Points(GRIP_TICK_WIDTH) };
+        ui.draw().grip_ticks(&look, centre, GRIP_TICK_COUNT, GRIP_TICK_GAP, GRIP_TICK_LENGTH);
     }
 }
 
-/// How tall a grip's row of `shape` is, in points: a tick's length, a dot's side, or the bar's thickness.
-fn marks_height(shape: GripShape) -> f32 {
-    match shape.mark {
-        GripMark::Ticks => shape.length,
-        GripMark::Dots | GripMark::Bar => shape.width,
+/// How tall a grip's row of marks is, in points; none when they are hidden.
+fn marks_height(look: DockGripMarks) -> f32 {
+    match look {
+        DockGripMarks::Shown => GRIP_TICK_LENGTH,
+        DockGripMarks::Hidden => 0.0,
     }
 }
 
@@ -102,10 +117,10 @@ fn marks_height(shape: GripShape) -> f32 {
 pub(super) const GRIP_ABOVE: f32 = 2.0;
 
 /// The height of a grip strip (above an icon group, under a tool rail's column bar): at least the least hit size, and
-/// tall enough that the theme's marks keep `space.gap.tight` below them and that plus [`GRIP_ABOVE`] above them, so
+/// tall enough that the marks keep `space.gap.tight` below them and that plus [`GRIP_ABOVE`] above them, so
 /// they never touch the strip's edge (photocraft#16426).
-pub(crate) fn grip_strip(tokens: &Tokens) -> f32 {
-    let marks = marks_height(tokens.shape.grip);
+pub(crate) fn grip_strip(cx: &StyleCx<'_>) -> f32 {
+    let (tokens, marks) = (cx.tokens, marks_height(cx.env::<DockGripMarks>()));
     tokens.size.hit.target.max(marks + 2.0 * tokens.space.gap.tight) + GRIP_ABOVE
 }
 

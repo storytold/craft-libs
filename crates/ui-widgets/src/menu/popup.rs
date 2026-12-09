@@ -248,6 +248,8 @@ pub struct Menu<'a> {
     back: bool,
     /// The Left or Right key a top-level level left unhandled.
     step: Option<MenuStep>,
+    /// The mnemonic letters the level claimed in this run, read from the rows of the run before.
+    lettered: Vec<(char, egui::Id)>,
     /// The bar shown above the menu in its own modeless layer.
     companion: Option<&'a mut dyn FnMut(&mut Ui)>,
     /// The key the menu's keyed rows are keyed under (`<key>.<row key>`), for a menu whose opener carries the key and
@@ -288,6 +290,7 @@ impl<'a> Menu<'a> {
             opener: None,
             back: false,
             step: None,
+            lettered: Vec::new(),
             companion: None,
             rows_key: None,
         }
@@ -332,6 +335,7 @@ impl<'a> Menu<'a> {
             opener: None,
             back: false,
             step: None,
+            lettered: Vec::new(),
             companion: None,
             rows_key: None,
         }
@@ -539,7 +543,8 @@ impl Component for Menu<'_> {
         }
         // The letters the rows' mnemonics name are the level's claims while focus is in it; any other key reaches the
         // app.
-        for (letter, row) in level.lettered_rows() {
+        self.lettered = level.lettered_rows();
+        for &(letter, row) in &self.lettered {
             let Some(key) = Key::from_char(letter) else { continue };
             let chord = Chord::plain(key);
             cx.claim(chord);
@@ -555,8 +560,15 @@ impl Component for Menu<'_> {
         values.set(InMenu(true));
     }
 
+    /// A level whose rows changed their letters in this run (a submenu's first run registers its rows) asks for one
+    /// more pass: the letters it claimed came from the rows before, and a memoized view must not keep that run as
+    /// settled, or its replays would keep the old claims.
     fn finish(self, cx: Cx<'_, Self>) -> MenuOutput {
-        MenuLevel::of(&cx.recall::<LevelMemory>()).end(cx.core.ctx.cumulative_pass_nr());
+        let level = MenuLevel::of(&cx.recall::<LevelMemory>());
+        level.end(cx.core.ctx.cumulative_pass_nr());
+        if level.lettered_rows() != self.lettered {
+            frame::request_repaint(&cx.core.ctx);
+        }
         MenuOutput { response: cx.response.clone(), closed: self.closed.or(self.back.then_some(CloseReason::Requested)), step: self.step }
     }
 }

@@ -462,6 +462,9 @@ pub struct ParamDialog<'a> {
     /// The pager row under the preview pane; its step comes back as `ParamDialogOutput::preview_step`.
     #[prop]
     preview_pager: Option<PanePager>,
+    /// Optional document thumbnail width in points, bounded by the window; other layouts ignore it.
+    #[prop(quantity = "points, from the host's document thumbnail preference")]
+    document_preview_width: Option<f32>,
     /// The host's drawing over the picture of a `Ready` preview.
     #[prop(func = "FnOnce(&ContentPainterCx, CanvasTransform, Rect)")]
     preview_overlay: Option<PaneOverlay<'a>>,
@@ -601,6 +604,7 @@ impl<'a> ParamDialog<'a> {
             preview_on: None,
             preview: None,
             preview_pager: None,
+            document_preview_width: None,
             preview_overlay: None,
             preview_tint: None,
             click_centres: true,
@@ -754,6 +758,7 @@ impl<'a> ParamDialog<'a> {
             preview_on,
             preview,
             preview_pager,
+            document_preview_width,
             mut preview_overlay,
             preview_tint,
             click_centres,
@@ -966,7 +971,7 @@ impl<'a> ParamDialog<'a> {
                     Stack::new().show(ui, |ui, _| {
                         show_rows(ui, values);
                         let notes = (host_notes.as_slice(), host_note_keys.as_slice());
-                        shown_preview = show_thumbnail_preview(ui, &preview_label, state, &mut extras, click_centres, notes);
+                        shown_preview = show_thumbnail_preview(ui, &preview_label, state, &mut extras, click_centres, notes, document_preview_width);
                     });
                 }
                 (Some(state), layout) => {
@@ -1549,6 +1554,7 @@ fn show_thumbnail_preview(
     extras: &mut PaneExtras<'_>,
     click_centres: bool,
     (notes, note_keys): (&[Label], &[(usize, Arc<str>)]),
+    width: Option<f32>,
 ) -> ShownPreview {
     let picture = match state {
         PreviewState::Ready(texture) => Some(texture.size),
@@ -1557,6 +1563,9 @@ fn show_thumbnail_preview(
     let mut shown = ShownPreview::default();
     Row::new().show(ui, |ui, _| {
         let mut pane = PreviewPane::state(label.clone(), state.clone(), &PreviewView::fixed()).click_centres(click_centres).thumbnail(true);
+        if let Some(width) = width {
+            pane = pane.thumbnail_width(width);
+        }
         if let Some(tint) = extras.tint {
             pane = pane.tint(tint);
         }

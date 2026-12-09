@@ -10,6 +10,8 @@ mod settings_merge;
 pub(crate) use settings_merge::has_unowned as settings_has_unowned;
 mod math;
 mod props;
+#[cfg(test)]
+mod save_cost;
 mod sdt;
 mod story;
 pub(crate) use story::written_toc_span;
