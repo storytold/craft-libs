@@ -222,7 +222,10 @@ pub fn render_check(baseline: &Baseline, report: &Report, baseline_path: &Path) 
 /// It reports files over 16 MiB as `parse` findings before reading them.
 pub fn check_time_bounds(root: &Path) -> Result<Report, Error> {
     let mut paths = Vec::new();
-    crate::collect_rust_files(&root.join("crates"), &mut paths)?;
+    crate::collect_files(&root.join("crates"), &mut paths, &|path| {
+        path.extension().is_some_and(|e| e == "rs") || path.file_name().is_some_and(|name| name == "Cargo.toml")
+    })?;
+    let mut manifests = vec![root.join("Cargo.toml")];
     let mut files = Vec::new();
     let mut report = Report::default();
     for path in paths {
@@ -230,7 +233,11 @@ pub fn check_time_bounds(root: &Path) -> Result<Report, Error> {
         if relative.components().any(|c| c.as_os_str() == "fixtures") {
             continue;
         }
-        match read_source(&path).map_err(|source| Error::Io { path, source })? {
+        if path.file_name().is_some_and(|name| name == "Cargo.toml") {
+            manifests.push(path);
+            continue;
+        }
+        match read_source(&path, "Rust source").map_err(|source| Error::Io { path, source })? {
             Ok(src) if needs_parse(&src) => {
                 report.files += 1;
                 match syn::parse_file(&src) {
@@ -242,7 +249,7 @@ pub fn check_time_bounds(root: &Path) -> Result<Report, Error> {
             Err(finding) => report.findings.push(Finding { path: relative, ..finding }),
         }
     }
-    let targets = explicit_targets(root, &files)?;
+    let targets = explicit_targets(root, &manifests, &mut report)?;
     let tests = test_files(&files, &targets);
     for (file, test) in files.into_iter().zip(tests) {
         let (findings, markers) = analyze_parsed(&file.src, &file.tree, test);
@@ -256,22 +263,22 @@ pub fn check_time_bounds(root: &Path) -> Result<Report, Error> {
     Ok(report)
 }
 
-fn read_source(path: &Path) -> io::Result<Result<String, Finding>> {
+fn read_source(path: &Path, kind: &str) -> io::Result<Result<String, Finding>> {
     let file = File::open(path)?;
     let size = file.metadata()?.len();
     if size > MAX_SOURCE_BYTES {
-        return Ok(Err(oversized_source(&size.to_string())));
+        return Ok(Err(oversized_source(kind, &size.to_string())));
     }
     let mut bytes = Vec::new();
     file.take(MAX_SOURCE_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_SOURCE_BYTES {
-        return Ok(Err(oversized_source(&format!("at least {}", bytes.len()))));
+        return Ok(Err(oversized_source(kind, &format!("at least {}", bytes.len()))));
     }
     String::from_utf8(bytes).map(Ok).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-fn oversized_source(size: &str) -> Finding {
-    Finding::new(PARSE, 1, 1, 1, format!("Rust source is {size} bytes and exceeds the 16 MiB limit"))
+fn oversized_source(kind: &str, size: &str) -> Finding {
+    Finding::new(PARSE, 1, 1, 1, format!("{kind} is {size} bytes and exceeds the 16 MiB limit"))
 }
 
 /// Whether the file at `relative` (from the workspace root) is test code by its path alone.
@@ -374,15 +381,19 @@ fn parse_finding(e: &syn::Error) -> Finding {
     Finding::new(PARSE, start.line.max(1), start.column + 1, start.line.max(1), e.to_string())
 }
 
-fn explicit_targets(root: &Path, files: &[Source]) -> Result<HashMap<PathBuf, bool>, Error> {
-    let directories: BTreeSet<_> = files.iter().flat_map(|file| file.relative.ancestors().skip(1)).collect();
+fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> Result<HashMap<PathBuf, bool>, Error> {
     let mut targets = HashMap::new();
-    for directory in directories {
-        let path = root.join(directory).join("Cargo.toml");
-        let source = match std::fs::read_to_string(&path) {
-            Ok(source) => source,
+    for path in manifests {
+        let relative = normalize(path.strip_prefix(root).unwrap_or(path));
+        let directory = relative.parent().unwrap_or(Path::new(""));
+        let source = match read_source(path, "Cargo manifest") {
+            Ok(Ok(source)) => source,
+            Ok(Err(finding)) => {
+                report.findings.push(Finding { path: relative, ..finding });
+                continue;
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(Error::Io { path, source }),
+            Err(source) => return Err(Error::Io { path: path.clone(), source }),
         };
         let Ok(manifest) = source.parse::<toml::Table>() else { continue };
         let lib = manifest.get("lib").into_iter().map(|target| (target, false));

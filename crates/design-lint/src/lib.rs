@@ -190,6 +190,10 @@ fn area_of(base: &Path, file: &Path) -> String {
 
 /// Every `.rs` file under `path` (or `path` itself), sorted, skipping hidden directories and `target`.
 fn collect_rust_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
+    collect_files(path, out, &|entry| entry.extension().is_some_and(|e| e == "rs"))
+}
+
+fn collect_files(path: &Path, out: &mut Vec<PathBuf>, include: &impl Fn(&Path) -> bool) -> Result<(), Error> {
     let io = |source| Error::Io { path: path.to_owned(), source };
     if path.is_file() {
         out.push(path.to_owned());
@@ -201,9 +205,9 @@ fn collect_rust_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> 
         let name = entry.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         if entry.is_dir() {
             if !name.starts_with('.') && name != "target" {
-                collect_rust_files(&entry, out)?;
+                collect_files(&entry, out, include)?;
             }
-        } else if entry.extension().is_some_and(|e| e == "rs") {
+        } else if include(&entry) {
             out.push(entry);
         }
     }

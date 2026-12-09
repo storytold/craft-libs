@@ -46,6 +46,59 @@ fn explicit_integration_test_roots_and_modules_are_test_code() {
 }
 
 #[test]
+fn explicit_test_targets_are_found_without_parsed_package_sources() {
+    let root = tree(
+        "independent-manifests",
+        &[
+            ("crates/a/Cargo.toml", "[package]\nname = 'a'\nversion = '0.1.0'\n[[test]]\nname = 'smoke'\npath = '../shared/checks/./smoke.rs'\n"),
+            ("crates/a/src/lib.rs", "pub fn helper() {}"),
+            ("crates/shared/checks/smoke.rs", &format!("mod child;\n{HELPER}")),
+            ("crates/shared/checks/child.rs", HELPER),
+        ],
+    );
+    let report = check_time_bounds(&root).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule)).collect();
+    assert_eq!(found, ["crates/shared/checks/child.rs", "crates/shared/checks/smoke.rs"].map(|path| (path.to_owned(), TIME_BOUND)));
+    assert_eq!(report.files, 2);
+}
+
+#[test]
+fn manifest_discovery_preserves_root_nested_and_excluded_locations() {
+    let root = tree(
+        "manifest-locations",
+        &[
+            ("Cargo.toml", "[[test]]\nname = 'root'\npath = 'crates/shared/root.rs'\n"),
+            ("crates/a/nested/Cargo.toml", "[[test]]\nname = 'nested'\npath = '../../shared/nested.rs'\n"),
+            ("crates/a/fixtures/Cargo.toml", "[[test]]\nname = 'fixture'\npath = '../../shared/fixture.rs'\n"),
+            ("crates/a/.hidden/Cargo.toml", "[[test]]\nname = 'hidden'\npath = '../../shared/hidden.rs'\n"),
+            ("crates/a/target/Cargo.toml", "[[test]]\nname = 'target'\npath = '../../shared/target.rs'\n"),
+            ("crates/shared/root.rs", HELPER),
+            ("crates/shared/nested.rs", HELPER),
+            ("crates/shared/fixture.rs", HELPER),
+            ("crates/shared/hidden.rs", HELPER),
+            ("crates/shared/target.rs", HELPER),
+        ],
+    );
+    let report = check_time_bounds(&root).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule)).collect();
+    assert_eq!(found, ["crates/shared/nested.rs", "crates/shared/root.rs"].map(|path| (path.to_owned(), TIME_BOUND)));
+}
+
+#[test]
+fn oversized_manifests_are_reported_without_parsed_package_sources() {
+    for relative in ["Cargo.toml", "crates/a/Cargo.toml"] {
+        let root = tree("oversized-manifest", &[(relative, ""), ("crates/a/src/lib.rs", "pub fn helper() {}")]);
+        std::fs::OpenOptions::new().write(true).open(root.join(relative)).unwrap().set_len(16 * 1024 * 1024 + 1).unwrap();
+        let report = check_time_bounds(&root).unwrap();
+        assert_eq!(report.files, 0);
+        let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule)).collect();
+        assert_eq!(found, [(relative.to_owned(), "parse")]);
+        assert!(report.findings[0].message.contains("16777217 bytes"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
 fn repair_explicit_target_layouts() {
     let root = tree(
         "explicit-targets",
