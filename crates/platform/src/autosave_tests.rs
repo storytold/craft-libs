@@ -33,6 +33,34 @@ fn meta(name: &str, revision: u64) -> RecoveryMeta {
     RecoveryMeta { name: name.into(), original: None, extension: "pcraft".into(), revision, protected: false }
 }
 
+#[test]
+fn a_document_the_timer_never_tracked_is_never_discarded() {
+    let start = Instant::now();
+    let interval = Duration::from_secs(1);
+    let mut timer = Autosave::new(Some(interval));
+    for step in 0..3 {
+        assert!(timer.due(start + interval * step, [doc(1, 0, false)]).discard.is_empty());
+    }
+}
+
+#[test]
+fn a_failed_discard_comes_back_at_the_next_interval() {
+    let start = Instant::now();
+    let interval = Duration::from_secs(2);
+    let mut timer = Autosave::new(Some(interval));
+    timer.mark_autosaved(1, 1);
+    assert_eq!(timer.due(start, [doc(1, 1, false)]).discard, vec![1]);
+    timer.discarded(1, Err("failed".into()));
+    assert!(timer.deadline().is_some());
+    assert!(timer.due(start + interval / 2, [doc(1, 1, false)]).discard.is_empty());
+    assert_eq!(timer.due(start + interval, [doc(1, 1, false)]).discard, vec![1]);
+    timer.discarded(1, Err("failed".into()));
+    let dirty = timer.due(start + interval * 2, [doc(1, 2, true)]);
+    assert!(dirty.discard.is_empty());
+    assert_eq!(dirty.save, vec![1]);
+    assert!(timer.deadline().is_none());
+}
+
 // Nothing is due before the interval; then only dirty documents with a new revision and no
 // autosave in flight; a failure returns "Autosave failed: …".
 #[test]

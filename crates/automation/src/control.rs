@@ -9,6 +9,13 @@
 //! held OK ([`Reply::AfterHeldOk`]), or when a screenshot completes ([`Reply::Screenshot`], through
 //! [`crate::screenshot::Captures`]).
 //!
+//! Before the frame, the app can also take the synthetic input requests at the front of the queue
+//! with [`ControlChannel::next_request_if`] and [`crate::synthetic::is_input_method`]; their input
+//! then starts in the frame about to run. That frame replies to a request whose input is one step
+//! (a wheel turn where the pointer already is, with the same modifiers); input of several steps (a
+//! wheel turn that moves the pointer first, a key press and its release, a click, a drag) takes one
+//! frame per step, and a move with `rest` replies once its wait ends.
+//!
 //! Deadlines: a request still queued when its [`REPLY_DEADLINE`] passes is dropped before dispatch
 //! and the transport replies [`expired_error`] (safe to re-send); one that was dispatched and gave
 //! no reply in time gets [`timeout_error`] (it may still apply). [`Dispatch`] settles which of the
@@ -99,6 +106,11 @@ impl Dispatch {
     /// The UI thread claims the request to run it: false once the transport gave up on it.
     pub fn start(&self) -> bool {
         self.settle(DISPATCHED) == DISPATCHED
+    }
+
+    /// Whether the transport gave up on the request, read without claiming it.
+    fn abandoned(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == ABANDONED
     }
 
     /// The transport stops waiting: [`expired_error`] when the command can no longer run,
@@ -216,6 +228,36 @@ impl ControlChannel {
     pub fn next_request(&mut self) -> Option<ControlRequest> {
         while let Some(req) = self.held.take().or_else(|| self.rx.try_recv().ok()) {
             if req.deadline.is_some_and(|deadline| motion::now() >= deadline) || !req.dispatch.start() {
+                let _ = req.reply.send(json!({"ok": false, "error": expired_error()}));
+                continue;
+            }
+            return Some(req);
+        }
+        None
+    }
+
+    /// The request at the front of the queue when `wanted` takes it, claimed as [`Self::next_request`] claims it.
+    /// `None` when the queue is empty or the front request is not wanted: that request stays first, and
+    /// [`Self::next_request`] returns it next. An expired or abandoned request at the front is replied with
+    /// [`expired_error`] and skipped.
+    ///
+    /// Call it before the frame (eframe's `App::raw_input_hook`) with [`crate::synthetic::is_input_method`]: input a
+    /// request queues there starts in the frame about to run. When that input is one step (a wheel turn where the
+    /// pointer already is, with the same modifiers), its [`Reply::AfterInput`] goes out at the end of that frame; input
+    /// of several steps (a wheel turn that moves the pointer first, a key press and its release, a click, a drag) takes
+    /// one frame per step, and a move with `rest` replies once its wait ends. Input queued from the logic phase starts in the next
+    /// frame, and a client that waits for each reply then gets one single-step request through every two frames.
+    pub fn next_request_if(&mut self, wanted: impl Fn(&ControlRequest) -> bool) -> Option<ControlRequest> {
+        while let Some(req) = self.held.take().or_else(|| self.rx.try_recv().ok()) {
+            if req.deadline.is_some_and(|deadline| motion::now() >= deadline) || req.dispatch.abandoned() {
+                let _ = req.reply.send(json!({"ok": false, "error": expired_error()}));
+                continue;
+            }
+            if !wanted(&req) {
+                self.held = Some(req);
+                return None;
+            }
+            if !req.dispatch.start() {
                 let _ = req.reply.send(json!({"ok": false, "error": expired_error()}));
                 continue;
             }
