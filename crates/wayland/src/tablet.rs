@@ -195,7 +195,7 @@ pub enum Cursor {
     Default,
     /// No cursor (the app draws its own, a brush outline for example).
     Hidden,
-    /// A cursor shape from `wp_cursor_shape_v1`. A shape newer than the version the reader binds (version 1, so
+    /// A cursor shape from `cursor_shape_v1`. A shape newer than the version the reader binds (version 1, so
     /// `DndAsk` and `AllResize`) shows as the default arrow.
     Shape(Shape),
 }

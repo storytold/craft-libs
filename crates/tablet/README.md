@@ -45,8 +45,8 @@ On macOS and Windows the windowing library drops some of the pen's fields, and t
   messages reach it through the Windows Ink hooks, so the UI thread runs `windows_ink::Monitor` as well.
 
 With the `egui` feature, `egui::Tablet` starts the reader that fits an egui app's main window and, from
-`raw_input_hook`, gives each frame the pen's pressure (`egui::pen_force`), on native Wayland the pen's moves and
-presses as pointer input, and every sample to an optional callback.
+`raw_input_hook`, gives each frame the pen's pressure (`egui::pen_force`), on native Wayland (with the `wayland`
+feature as well) the pen's moves and presses as pointer input, and every sample to an optional callback.
 
 The macOS and WinTab readers report the same `Sample` type as the X11 reader, with tilt and rotation in radians
 (rotation −π..=π) and `wheel: None`.
