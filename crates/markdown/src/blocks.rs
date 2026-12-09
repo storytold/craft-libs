@@ -699,6 +699,7 @@ fn parse_list(lines: &[String], mut i: usize, depth: usize, level: u8, out: &mut
                     if !placed {
                         p.list = Some(li);
                         placed = true;
+                        task_box(&mut p);
                     } else if p.kind == Kind::Normal {
                         // The item's further paragraph: one with no number, at the item's text.
                         p.item = Some(li.level);
@@ -747,4 +748,29 @@ fn parse_list(lines: &[String], mut i: usize, depth: usize, level: u8, out: &mut
         }
     }
     i
+}
+
+/// A task list item (GFM): the item's text starts with `[ ]`, `[x]` or `[X]` and a space; the
+/// marker becomes a check box control, ticked for `x`, and the text after it stays.
+fn task_box(p: &mut Para) {
+    use model::Inline;
+    let Some(Inline::Text(t, f)) = p.inlines.first() else { return };
+    let checked = match t.as_bytes().get(..4) {
+        Some(b"[ ] " | b"[ ]\t") => false,
+        Some(b"[x] " | b"[X] " | b"[x]\t" | b"[X]\t") => true,
+        _ => return,
+    };
+    let rest = t.get(3..).unwrap_or("").to_string();
+    let fmt = f.clone();
+    let kind = craft_wordmodel::ControlKind::CheckBox {
+        checked,
+        checked_char: '\u{2612}',
+        checked_font: "MS Gothic".to_string(),
+        unchecked_char: '\u{2610}',
+        unchecked_font: "MS Gothic".to_string(),
+    };
+    let control = Box::new(craft_wordmodel::ContentControl { kind, ..Default::default() });
+    let text = if checked { "\u{2612}" } else { "\u{2610}" }.to_string();
+    p.inlines[0] = Inline::Control { control, text, fmt: fmt.clone() };
+    p.inlines.insert(1, Inline::Text(rest, fmt));
 }

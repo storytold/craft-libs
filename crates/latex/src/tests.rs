@@ -335,7 +335,7 @@ fn equations_survive_a_round_trip() {
 fn leading_brackets_stay_text() {
     // `\item [x]` and `\\ [1]` would read the bracket as an optional argument.
     assert_eq!(escape_text("[x] a\n [1] b [c]"), "{[}x] a\\\\\n {[}1] b [c]");
-    let doc = craft_markdown::import("- [x] done");
+    let doc = craft_markdown::import("[x] done");
     let back = import(export(&doc).as_bytes());
     assert_eq!(back.plain_text(Default::default()), "[x] done");
 }

@@ -9,6 +9,8 @@ from the [craft-flow](../flow/README.md) model and a craft-wordmodel `Document`.
   definitions; inlines by the CommonMark delimiter algorithm: emphasis and strong, `~~strike~~`,
   code spans, inline, reference and autolinks, images (`data:` URIs become pictures, others their
   alt text), backslash escapes, character references, HTML comments, `<br>` and `<a id>` anchors.
+- Task lists (GitHub's): a list item starting with `[ ]` or `[x]` and a space begins with a
+  check box content control (ticked for `x`); `export` writes it back as `[ ]` or `[x]`.
 - Write (`export`): the same constructs; pictures become `![alt](name)`.
 
 ```rust
