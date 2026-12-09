@@ -80,7 +80,7 @@ impl<'a> PenDraft<'a> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct PenStyle {
-    /// The path so far and the rubber band: the Path Options' colour, else the overlay line.
+    /// The path so far, the rubber band and the direction lines: the Path Options' colour, else the overlay line.
     pub line: StyleColor,
     /// An anchor and a direction handle's end.
     pub handle: HandleLook,
@@ -824,7 +824,7 @@ impl PenTool {
         for side in [HandleSide::In, HandleSide::Out] {
             if !last.retracted(side) {
                 let line = PaintShape::Path(vec![view.to_screen(last.anchor), view.to_screen(last.handle(side))]);
-                draw.stroke(&line, StrokeWidth::Thin, look.handle.fill.off.rest);
+                draw.stroke(&line, StrokeWidth::Thin, look.line);
             }
         }
         paint_anchors(draw, look, view, draft);
