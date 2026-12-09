@@ -2,7 +2,7 @@
 
 use std::hash::Hash;
 
-use craft_behavior::{ItemSource, Metrics, Selection, Sense, SpanLayout};
+use craft_behavior::{ItemSource, Metrics, Selection, Sense, TileLayout};
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, MeasureCx, PaintUi, Props, Role,
 };
@@ -34,6 +34,10 @@ pub struct PadGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     props: ContainerProps,
     #[collection]
     items: CollectionProps,
+    /// Pads per row (at least one), as `TileLayout::in_columns`.
+    #[prop]
+    #[allow(dead_code)] // P3(rack-mixer-w5): rm.R23
+    in_columns: usize,
     /// Which end the first pad stands at.
     #[prop]
     #[allow(dead_code)] // P3(rack-mixer-w5): rm.R23
@@ -145,8 +149,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for PadGrid<'_, K> 
 
 impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for PadGrid<'_, K> {
     type Key = K;
-    // P3(rack-mixer-w5): rm.R23, chosen in stage 3: the contract names no layout; the writer confirms.
-    type ItemLayout = SpanLayout;
+    // P3(rack-mixer-w5): rm.R23 (L-73): a `TileLayout` in `in_columns` columns.
+    type ItemLayout = TileLayout;
     type Selection = Selection<K>;
     type Item<'r> = Pad;
     type ItemEvent = PadEvent;
@@ -159,7 +163,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for PadGrid<'_, K>
         self.selection.as_mut().map(Bind::reborrow)
     }
 
-    fn item_layout(&self, _source: &dyn ItemSource<K>, _width: f32, _cx: &StyleCx<'_>) -> SpanLayout {
+    fn item_layout(&self, _source: &dyn ItemSource<K>, _width: f32, _cx: &StyleCx<'_>) -> TileLayout {
         todo!("rm.R23")
     }
 
