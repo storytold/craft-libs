@@ -1593,7 +1593,7 @@ fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &Naviga
                 CanvasScrollbars::clamp_image(view, document);
             } else {
                 let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
-                CanvasScrollbars::clamp_with_margin(view, document, margin);
+                CanvasScrollbars::clamp_with_margin(view, document, margin, false);
             }
         });
     }
