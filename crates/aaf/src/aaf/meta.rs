@@ -7,11 +7,15 @@
 //! writer sets on it; [`TYPES`] holds every type those properties use and the types those are
 //! made of. Labels, local tags, parents, optionality and type structure are copied from the SMPTE
 //! registers (Groups ST 395, Elements ST 335, Types ST 2003 and Labels ST 400, as published at
-//! registry.smpte-ra.org on 2026-11-02); names are the AAF names the registers give.
+//! registry.smpte-ra.org on 2026-11-02); names are the AAF names the registers give. One
+//! exception: the Types register starts a weak reference's target path with the Header class
+//! label, but the path is made of properties from the root object (§27.19), so it starts with the
+//! root's Header property ([`ROOT_HEADER_PROPERTY`]), as in the files other writers produce.
 //! `tests::the_meta_dictionary_holds_the_class_model_of_the_file` checks that every property
-//! written is defined and that every reference in the model resolves.
+//! written is defined and that every reference in the model resolves;
+//! `tests::every_weak_reference_target_path_resolves_from_the_root` walks the target paths.
 
-use super::ids::{META_DICTIONARY, class, meta, path, pid, ul};
+use super::ids::{META_DICTIONARY, ROOT_HEADER_PROPERTY, class, meta, path, pid, ul};
 use super::store::{Auid, Obj, Value, utf16z};
 
 /// A class definition: name, class id, parent class id, concrete, the properties it defines.
@@ -63,8 +67,8 @@ pub(crate) enum Kind {
     Set(Auid),
     /// Referenced class.
     StrongReference(Auid),
-    /// Referenced class, and the labels of the path to the set of targets: the Header class, then
-    /// the properties down to the set.
+    /// Referenced class, and the labels of the path to the set of targets: the root's Header
+    /// property, then the properties down to the set.
     WeakReference(Auid, &'static [Auid]),
     /// Element type, names and values.
     Enumeration(Auid, &'static [(&'static str, i64)]),
@@ -389,11 +393,11 @@ pub(crate) const TYPES: &[Type] = &[
     t("TrackStrongReference", T_TRACK_STRONG_REFERENCE, StrongReference(class(0x38))),
     t("EssenceDescriptorStrongReference", T_ESSENCE_DESCRIPTOR_STRONG_REFERENCE, StrongReference(class(0x24))),
     t("ControlPointStrongReference", T_CONTROL_POINT_STRONG_REFERENCE, StrongReference(class(0x19))),
-    t("DataDefinitionWeakReference", T_DATA_DEFINITION_WEAK_REFERENCE, WeakReference(class(0x1B), &[class(0x2F), u(0x060E2B34_01010102_06010104_02020000), u(0x060E2B34_01010102_06010104_05050000)])),
-    t("OperationDefinitionWeakReference", T_OPERATION_DEFINITION_WEAK_REFERENCE, WeakReference(class(0x1C), &[class(0x2F), u(0x060E2B34_01010102_06010104_02020000), u(0x060E2B34_01010102_06010104_05030000)])),
-    t("ParameterDefinitionWeakReference", T_PARAMETER_DEFINITION_WEAK_REFERENCE, WeakReference(class(0x1D), &[class(0x2F), u(0x060E2B34_01010102_06010104_02020000), u(0x060E2B34_01010102_06010104_05040000)])),
-    t("ContainerDefinitionWeakReference", T_CONTAINER_DEFINITION_WEAK_REFERENCE, WeakReference(class(0x20), &[class(0x2F), u(0x060E2B34_01010102_06010104_02020000), u(0x060E2B34_01010102_06010104_05080000)])),
-    t("InterpolationDefinitionWeakReference", T_INTERPOLATION_DEFINITION_WEAK_REFERENCE, WeakReference(class(0x21), &[class(0x2F), u(0x060E2B34_01010102_06010104_02020000), u(0x060E2B34_01010102_06010104_05090000)])),
+    t("DataDefinitionWeakReference", T_DATA_DEFINITION_WEAK_REFERENCE, WeakReference(class(0x1B), &[ROOT_HEADER_PROPERTY, u(0x060E2B34_01010102_06010104_02020000), u(0x060E2B34_01010102_06010104_05050000)])),
+    t("OperationDefinitionWeakReference", T_OPERATION_DEFINITION_WEAK_REFERENCE, WeakReference(class(0x1C), &[ROOT_HEADER_PROPERTY, u(0x060E2B34_01010102_06010104_02020000), u(0x060E2B34_01010102_06010104_05030000)])),
+    t("ParameterDefinitionWeakReference", T_PARAMETER_DEFINITION_WEAK_REFERENCE, WeakReference(class(0x1D), &[ROOT_HEADER_PROPERTY, u(0x060E2B34_01010102_06010104_02020000), u(0x060E2B34_01010102_06010104_05040000)])),
+    t("ContainerDefinitionWeakReference", T_CONTAINER_DEFINITION_WEAK_REFERENCE, WeakReference(class(0x20), &[ROOT_HEADER_PROPERTY, u(0x060E2B34_01010102_06010104_02020000), u(0x060E2B34_01010102_06010104_05080000)])),
+    t("InterpolationDefinitionWeakReference", T_INTERPOLATION_DEFINITION_WEAK_REFERENCE, WeakReference(class(0x21), &[ROOT_HEADER_PROPERTY, u(0x060E2B34_01010102_06010104_02020000), u(0x060E2B34_01010102_06010104_05090000)])),
     t("TaggedValueStrongReferenceVector", T_TAGGED_VALUE_STRONG_REFERENCE_VECTOR, VariableArray(T_TAGGED_VALUE_STRONG_REFERENCE)),
     t("SegmentStrongReferenceVector", T_SEGMENT_STRONG_REFERENCE_VECTOR, VariableArray(T_SEGMENT_STRONG_REFERENCE)),
     t("ParameterStrongReferenceVector", T_PARAMETER_STRONG_REFERENCE_VECTOR, VariableArray(T_PARAMETER_STRONG_REFERENCE)),

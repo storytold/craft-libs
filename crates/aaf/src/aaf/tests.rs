@@ -160,6 +160,79 @@ fn the_meta_dictionary_holds_the_class_model_of_the_file() {
     }
 }
 
+/// AAF Object Specification v1.1 §27.19: a weak reference type's TargetSet holds "the AUIDs that
+/// specify the properties from the root of the file to the property that has the
+/// StrongReferenceSet" of its targets. Walked from the root object through the property
+/// definitions in the meta-dictionary, each one reaches a set of objects of the referenced class,
+/// by the same local ids that the weak references of that type use in the referenced-properties
+/// table. Readers that resolve the path (pyaaf2) fail on a step that names no property.
+#[test]
+fn every_weak_reference_target_path_resolves_from_the_root() {
+    let bytes = written(&rich_document(), false);
+    let root = store::read(&bytes).unwrap();
+    let meta = root.strong(pid::ROOT_META_DICTIONARY).unwrap();
+    let classes: HashMap<Vec<u8>, &Obj> =
+        meta.objs(pid::META_CLASS_DEFINITIONS).iter().map(|c| (c.data(pid::META_IDENTIFICATION).unwrap().to_vec(), c)).collect();
+    let interchange_object = ids::class(0x01).to_vec();
+    let ancestry = |class: &[u8]| -> Vec<&Obj> {
+        let mut at = class.to_vec();
+        let mut chain = Vec::new();
+        loop {
+            let c = classes.get(&at).unwrap_or_else(|| panic!("class {at:02x?}"));
+            chain.push(*c);
+            if at == interchange_object {
+                return chain;
+            }
+            at = weak_target(c.get(pid::CLASS_PARENT), path::META_CLASSES);
+        }
+    };
+    // the definitions of the properties an object of `class` may have
+    let properties = |class: &[u8]| -> Vec<&Obj> { ancestry(class).into_iter().flat_map(|c| c.objs(pid::CLASS_PROPERTIES)).collect() };
+    let header = root.strong(pid::ROOT_HEADER).unwrap();
+    let mut all = Vec::new();
+    walk(header, &mut all);
+
+    let weak_types: Vec<&Obj> = meta.objs(pid::META_TYPE_DEFINITIONS).iter().filter(|t| t.class == ids::meta::TYPE_WEAK_REFERENCE).collect();
+    assert!(!weak_types.is_empty());
+    let mut references = 0;
+    for t in weak_types {
+        let name = t.string(pid::META_NAME).unwrap_or_default();
+        let (first, steps) = t.data(pid::WEAK_TARGET_SET).unwrap().as_chunks::<16>().0.split_first().unwrap();
+        assert_eq!(first, &ids::ROOT_HEADER_PROPERTY, "{name}: the path starts at the root's Header property");
+        let (mut object, mut pids) = (header, vec![pid::ROOT_HEADER]);
+        for (i, label) in steps.iter().enumerate() {
+            let definition = properties(&object.class)
+                .into_iter()
+                .find(|d| d.data(pid::META_IDENTIFICATION) == Some(&label[..]))
+                .unwrap_or_else(|| panic!("{name}: step {} is not a property of class {:02x?}", i + 1, object.class));
+            let p = definition.u16(pid::PROPERTY_LOCAL_ID).unwrap();
+            pids.push(p);
+            if i + 1 < steps.len() {
+                object = object.strong(p).unwrap_or_else(|| panic!("{name}: step {} is not a strong reference", i + 1));
+            } else {
+                assert!(matches!(object.get(p), Some(Value::StrongSet(..))), "{name}: the path ends at a strong reference set");
+                let target = weak_target(t.get(pid::WEAK_REFERENCED_TYPE), path::META_CLASSES);
+                for o in object.objs(p) {
+                    assert!(
+                        ancestry(&o.class).iter().any(|c| c.data(pid::META_IDENTIFICATION) == Some(&target[..])),
+                        "{name}: a target of another class"
+                    );
+                }
+            }
+        }
+        let id = t.data(pid::META_IDENTIFICATION).unwrap();
+        for o in &all {
+            for d in properties(&o.class).into_iter().filter(|d| d.data(pid::PROPERTY_TYPE) == Some(id)) {
+                if let Some(Value::Weak(path, ..)) = o.get(d.u16(pid::PROPERTY_LOCAL_ID).unwrap()) {
+                    assert_eq!(path, &pids, "{name}: a weak reference stored with another path");
+                    references += 1;
+                }
+            }
+        }
+    }
+    assert!(references > 0);
+}
+
 #[test]
 fn written_files_have_the_required_structure() {
     for small in [false, true] {

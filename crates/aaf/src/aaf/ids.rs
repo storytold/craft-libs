@@ -26,6 +26,11 @@ pub(crate) const fn class(xx: u8) -> Auid {
 
 /// The root object's class (the storage class of the file's root).
 pub(crate) const ROOT: Auid = guid(0xB3B398A5, 0x1C90, 0x11D4, [0x80, 0x53, 0x08, 0x00, 0x36, 0x21, 0x08, 0x04]);
+/// The root object's Header property (`pid::ROOT_HEADER`) as a label: the first step of a weak
+/// reference type's target path, which runs from the root object through properties to the
+/// target set (AAF Object Specification v1.1 §27.19). No published register lists it; this is
+/// the label in files that other AAF writers produce.
+pub(crate) const ROOT_HEADER_PROPERTY: Auid = ul([0x06, 0x0E, 0x2B, 0x34, 0x01, 0x01, 0x01, 0x02, 0x0D, 0x01, 0x03, 0x01, 0x01, 0x02, 0x01, 0x00]);
 /// The meta-dictionary (class 0x25 of the meta-model, 06.0E.2B.34.02.06.01.01.0D.01.01.01.02.25.00.00).
 pub(crate) const META_DICTIONARY: Auid = meta_class(0x25);
 
