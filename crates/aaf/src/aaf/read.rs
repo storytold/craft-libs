@@ -97,6 +97,10 @@ struct R<'a> {
     /// Composition mobs read as nested compositions: their index in `doc.nested`.
     nests: HashMap<(MobId, Option<u32>), usize>,
     deferred: Option<&'a HashMap<MobId, usize>>,
+    /// The sample rate in the header of a deferred essence stream that is a whole WAVE file, read
+    /// from its first bytes, so a deferred read finds the rate an eager one does. Asked only for a
+    /// source whose rate nothing else gives.
+    deferred_rate: &'a dyn Fn(&MobId) -> Option<u32>,
     /// The compositions being read, outermost first.
     open: Vec<MobId>,
     /// Sources whose sample rate is only a picture-rate SampleRate's numerator, which says
@@ -137,7 +141,7 @@ pub(crate) fn read(
     references: Option<&mut BTreeMap<usize, super::FileReference>>,
 ) -> Result<Document> {
     let root = store::read(bytes).map_err(|e| Error::Parse { format: "AAF", message: e })?;
-    document(&root, options, report, None, references, |_, _, _| {})
+    document(&root, options, report, None, &|_| None, references, |_, _, _| {})
 }
 
 /// Visit the concrete file source behind each model source index, including nested edits.
@@ -146,6 +150,7 @@ pub(super) fn document(
     options: &super::ReadOptions,
     report: &mut Report,
     deferred: Option<&HashMap<MobId, usize>>,
+    deferred_rate: &dyn Fn(&MobId) -> Option<u32>,
     references: Option<&mut BTreeMap<usize, super::FileReference>>,
     mut file: impl FnMut(usize, MobId, &Obj),
 ) -> Result<Document> {
@@ -166,6 +171,7 @@ pub(super) fn document(
     let mut r = R {
         report,
         deferred,
+        deferred_rate,
         options: *options,
         mobs,
         essence,
@@ -759,6 +765,11 @@ impl R<'_> {
                     s.bits = bits;
                     rate_known = true;
                 }
+            } else if (!rate_known || s.sample_rate < MIN_AUDIO_RATE)
+                && let Some(sr) = (self.deferred_rate)(&id)
+            {
+                s.sample_rate = sr;
+                rate_known = true;
             }
         }
         if s.kind == CKind::Picture && s.width == 0 {
@@ -878,8 +889,7 @@ fn find_class(seg: &Obj, class: Auid) -> Option<&Obj> {
 /// chunk is read, since a summary may end there, before any sample data.
 fn summary_rate(d: &Obj) -> Option<u32> {
     let rate = if d.class == cls::WAVE_DESCRIPTOR {
-        let fmt = chunk(d.data(pid::WAVE_SUMMARY)?, b"RIFF", &[b"WAVE"], b"fmt ", u32::from_le_bytes)?;
-        u32::from_le_bytes(fmt.get(4..8)?.try_into().ok()?)
+        wave_rate(d.data(pid::WAVE_SUMMARY)?)?
     } else if d.class == cls::AIFC_DESCRIPTOR {
         let comm = chunk(d.data(pid::AIFC_SUMMARY)?, b"FORM", &[b"AIFC", b"AIFF"], b"COMM", u32::from_be_bytes)?;
         extended_rate(comm.get(8..18)?.try_into().ok()?)?
@@ -887,6 +897,12 @@ fn summary_rate(d: &Obj) -> Option<u32> {
         return None;
     };
     Some(rate).filter(|r| *r > 0)
+}
+
+/// The sample rate in the `fmt ` chunk of a WAVE file's header, in a RIFF, RF64 or BW64 container.
+pub(super) fn wave_rate(b: &[u8]) -> Option<u32> {
+    let fmt = [b"RIFF", b"RF64", b"BW64"].iter().find_map(|c| chunk(b, c, &[b"WAVE"], b"fmt ", u32::from_le_bytes))?;
+    Some(u32::from_le_bytes(fmt.get(4..8)?.try_into().ok()?)).filter(|r| *r > 0)
 }
 
 /// The body of the first `id` chunk of a RIFF or IFF file of one of the given forms.

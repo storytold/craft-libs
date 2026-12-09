@@ -641,6 +641,56 @@ fn an_unreduced_whole_sample_rate_is_an_audio_rate() {
     assert_eq!(doc.compositions[0].sample_rate, 44_100);
 }
 
+/// An RF64 or BW64 WAVE summary gives the media's rate, as a RIFF one does.
+#[test]
+fn rf64_and_bw64_wave_summaries_give_the_media_sample_rate() {
+    for container in [b"RF64", b"BW64"] {
+        let mut root = picture_clocked_sound(44_100);
+        let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+        let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+        let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+        d.class = cls::WAVE_DESCRIPTOR;
+        d.props.retain(|(p, _)| {
+            ![pid::AUDIO_SAMPLING_RATE, pid::CHANNELS, pid::QUANTIZATION_BITS, pid::BLOCK_ALIGN, pid::AVERAGE_BPS, pid::LOCKED].contains(p)
+        });
+        d.set(pid::SAMPLE_RATE, Value::Data(store::rational(25, 1)));
+        d.set(pid::FILE_LENGTH, Value::Data(2500i64.to_le_bytes().to_vec()));
+        let mut summary = craft_audio::essence_pcm::wav_header(0, 2, 96_000, 24);
+        summary[..4].copy_from_slice(container);
+        d.set(pid::WAVE_SUMMARY, Value::Data(summary));
+        let (doc, _) = read_with_report(&root);
+        assert_eq!(doc.compositions[0].sample_rate, 96_000, "{}", String::from_utf8_lossy(container));
+    }
+}
+
+/// Embedded essence that is a whole 96 kHz WAVE file, behind a descriptor that only gives the
+/// picture rate, sets the edit's rate in the preview, which leaves the essence unread, as in a
+/// full read.
+#[test]
+fn the_preview_takes_the_rate_of_embedded_wave_essence() {
+    let pcm = crate::testdoc::pcm_ramp(9_600, 2, 3);
+    let mut doc = crate::testdoc::sound_only(Some(pcm.clone()));
+    doc.sources[0].sample_rate = 25;
+    doc.compositions[0].sample_rate = 25;
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    comp.props.retain(|(p, _)| *p != pid::MOB_USER_COMMENTS);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.props.retain(|(p, _)| *p != pid::AUDIO_SAMPLING_RATE);
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(25, 1)));
+    let mut wave = craft_audio::essence_pcm::wav_header(pcm.len() as u32, 2, 96_000, 16);
+    wave.extend_from_slice(&pcm);
+    let essence = objs_mut(content, pid::ESSENCE_DATA).first_mut().unwrap();
+    essence.set(pid::ESSENCE_STREAM, Value::Stream(wave));
+    let (full, _) = read_with_report(&root);
+    assert_eq!(full.compositions[0].sample_rate, 96_000, "a full read takes the essence's rate");
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let preview = preview::Preview::open(std::io::Cursor::new(bytes), &Default::default(), &mut Report::default()).unwrap();
+    assert_eq!(preview.document().compositions[0].sample_rate, 96_000);
+}
+
 /// A sound slot clocked at a whole rate stored unreduced, such as 88200/2, gives the edit that
 /// rate, as the same value on a descriptor does.
 #[test]
