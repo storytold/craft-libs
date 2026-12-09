@@ -443,10 +443,11 @@ pub struct DisplayPart {
 /// block data and display-window buffers are bounded by `limits` before allocation.
 ///
 /// `limits.max_bytes` bounds the kept display-window planes and, separately, each decompressed
-/// all-channel block; it is not a cap on total memory. With the `parallel` feature several blocks
-/// of a flat part decompress at once (up to the thread pool's size plus two), so peak scratch
-/// memory is that many blocks on top of the planes. A host sizing a cache for a sequence of frames
-/// should budget for that, or leave the feature off for one block at a time.
+/// all-channel block; it is not a cap on total memory. On top of the planes, each block being
+/// decoded holds its compressed input, its decompressed bytes and the codec's own work buffers.
+/// Blocks of a flat part decode one at a time, or, when anything in the build turns on `exr/rayon`
+/// (as the `parallel` feature does), up to the thread pool's size plus two at once. A host sizing a
+/// cache for a sequence of frames should leave room for that.
 pub fn decode_display_part(
     bytes: &[u8],
     index: usize,
@@ -556,9 +557,10 @@ impl<'s> ReadChannels<'s> for DisplaySelect<'_> {
         // selected output planes. The check is per block: the bound is the largest block (a tile
         // within the data window, or a scan-line group across it), not the whole part, so a part
         // whose full channel set is larger than `max_bytes` still decodes when the kept planes and
-        // each block fit. Without the `parallel` feature blocks are decompressed one at a time; with
-        // it the EXR crate keeps up to its pool's thread count plus two blocks in flight, each held
-        // to this bound, on top of the output planes.
+        // each block fit. Without `exr/rayon` in the build (which the `parallel` feature turns on) blocks
+        // are decompressed one at a time; with it the EXR crate keeps up to its pool's thread count
+        // plus two blocks in flight, each held to this bound, on top of the output planes. Their
+        // compressed input and the codec's work buffers aren't counted.
         let block_pixels = match header.blocks {
             exr::meta::BlockDescription::Tiles(tiles) => tiles.tile_size.0.min(layer_w).checked_mul(tiles.tile_size.1.min(layer_h)),
             // a part shorter than its compression's scan-line group has only its own rows
