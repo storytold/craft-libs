@@ -238,7 +238,8 @@ impl<P: Clone + Send + Sync + 'static> Component for GroupGrip<P> {
 const GRIP: PartKey = PartKey::new("grip");
 
 /// The width of the band a group is dragged by: an icon's room with the panel padding on each side. The strip keeps it
-/// free at its end, so long tab names shrink before the band narrows, as in the old dock headers.
+/// free at its end, so long tab names shrink before the band narrows, as in the old dock headers; beside
+/// [`PanelTabLook::Underline`] tabs the band narrows first (`DockGroup::tabs_keep`).
 fn grip_width(tokens: &Tokens) -> f32 {
     tokens.size.icon.lg + 2.0 * tokens.space.pad.regular
 }
@@ -624,6 +625,24 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         if tabs.len() > 1 { size.x + size.y } else { size.x }
     }
 
+    /// The room the header keeps for the tabs before the drag band narrows: the shown tab's least room. Under
+    /// [`PanelTabLook::Underline`], whose shown tab is cut with the rest, every tab's whole title, so the band is at
+    /// its least before any title is cut. Beside items after the tabs ([`HeaderPlace::End`]) it stays the least room:
+    /// those items fill the room the tabs leave, so a room that counts both would follow from itself.
+    fn tabs_keep(&self, cx: &MeasureCx<'_, Self>) -> f32 {
+        let items_follow = self.extra.is_some() && matches!(self.place, HeaderPlace::End { .. });
+        if self.tab_look != PanelTabLook::Underline || items_follow {
+            return self.shown_tab_least(cx);
+        }
+        let panels = self.panels.as_slice();
+        let env = crate::runtime::env::Env::of(cx.ui);
+        let (tabs, marks) = (strip_tabs(panels, self.closable), tab_marks(cx.ui.ctx(), panels));
+        let whole =
+            panel_strip(Label::default(), self.tab_look).ideal_width(cx.ui, tabs.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &[], &env)));
+        // A whole point up, so no rounding of the line leaves the strip a hair short of the titles.
+        whole.ceil()
+    }
+
     /// Starts a drag of the whole group: its drop region shows the group's name.
     fn start_drag(&mut self, cx: &mut Cx<'_, Self>) {
         start_group_drag(cx, DragUnit::Group(self.anchor.clone()), self.active, Some(self.size), Some(cx.label()));
@@ -848,8 +867,8 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
     }
 
     /// The drag band, then the panel menu button when it shows, at the header's end edge. In a header too narrow for
-    /// them, the host's items and the shown tab's least room, the band narrows to an icon's room, so the shown tab stays
-    /// visible. The host's items count with the width the header last handed forward for them; before it has, they
+    /// them, the host's items and the tabs' room (`tabs_keep`), the band narrows to an icon's room, so the shown tab
+    /// stays visible. The host's items count with the width the header last handed forward for them; before it has, they
     /// count as none.
     fn header_parts(&self, cx: &MeasureCx<'_, Self>) -> HeaderParts {
         let button = self.menu_room(cx);
@@ -858,7 +877,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
             return parts;
         }
         let host = self.extra.as_ref().and_then(|_| layout_memory::width(cx.ui.ctx(), host_items_key(sub(cx.id, "body")))).unwrap_or(0.0);
-        parts.end_narrows(grip_least(cx.tokens) + button, host + self.shown_tab_least(cx))
+        parts.end_narrows(grip_least(cx.tokens) + button, host + self.tabs_keep(cx))
     }
 
     fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {

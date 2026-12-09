@@ -614,6 +614,71 @@ fn a_narrow_groups_drag_band_leaves_room_for_the_hosts_header_items() {
     }
 }
 
+// Underline tabs: as a group narrows, the drag band narrows to its least before any tab is cut, for one tab, one after a
+// host item, and several. Plain tabs are still cut beside the whole band.
+#[trial]
+fn underline_tabs_keep_their_titles_until_the_drag_band_is_at_its_least() {
+    use craft_behavior::IconId;
+    use craft_theme::Size;
+    use craft_ui::buttons::IconButton;
+    use craft_ui::contract::Props as _;
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::tabs::PanelTabLook;
+    // Each tab's width, `None` for a tab in the overflow menu, and the band's.
+    let header = |width: f32, look: PanelTabLook, (density, direction): (Size, Direction), names: &'static [&'static str], host: bool| {
+        let panels: Vec<PanelTitle> = names.iter().enumerate().map(|(at, name)| PanelTitle::new(PanelKey::new(at as u64 + 1), *name)).collect();
+        let group_rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(width, 200.0));
+        let grip = Rc::new(Cell::new(0.0_f32));
+        let seen = Rc::clone(&grip);
+        let mut fixture = Fixture::new(move |ui| {
+            let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).tab_look(look).extra(move |ui, _| {
+                if host {
+                    IconButton::new(IconId::new("settings")).label("Host item").show(ui);
+                }
+            });
+            let out = group.show_at(ui, group_rect, |_, _| ());
+            seen.set(out.output.grip.map_or(0.0, |(rect, _)| rect.width()));
+        });
+        fixture.density(density).direction(direction).settle();
+        let tabs = names.iter().map(|name| fixture.by_label(name).map(|node| node.rect.width()).filter(|tab| *tab < width - 0.5)).collect::<Vec<_>>();
+        (tabs, grip.get())
+    };
+    let cut = |tabs: &[Option<f32>], whole: &[Option<f32>]| {
+        tabs.iter().zip(whole).any(|(tab, whole)| tab.zip(*whole).is_none_or(|(tab, whole)| tab < whole - 0.5))
+    };
+    let (ltr, rtl) = ((Size::Compact, Direction::Ltr), (Size::Comfortable, Direction::Rtl));
+    let (lone, several) = (&["Audio Meters"][..], &["Project", "Media Browser", "Effects"][..]);
+    for (look, names, host, at) in [
+        (PanelTabLook::Underline, lone, false, ltr),
+        (PanelTabLook::Underline, lone, true, rtl),
+        (PanelTabLook::Underline, several, false, rtl),
+        (PanelTabLook::Plain, several, false, ltr),
+    ] {
+        let case = format!("{look:?}, {names:?}, host item {host}, {at:?}");
+        let (whole, full) = header(500.0, look, at, names, host);
+        assert!(whole.iter().all(Option::is_some), "a wide group shows every tab ({case})");
+        let (_, least) = header(40.0, look, at, names, host);
+        assert!(least < full - 0.5, "the band narrows in a 40 pt group ({case})");
+        // Per width: a tab is cut, the band is narrower than its whole width, the band is at its least.
+        let steps: Vec<_> = (0..40)
+            .map(|step| 80.0 + 8.0 * step as f32)
+            .map(|width| {
+                let (tabs, grip) = header(width, look, at, names, host);
+                (width, cut(&tabs, &whole), grip < full - 0.5, grip <= least + 0.5)
+            })
+            .collect();
+        assert!(steps.iter().any(|(_, cut, narrowed, _)| !cut && !narrowed), "a wide group keeps the whole band ({case})");
+        if look == PanelTabLook::Plain {
+            assert!(steps.iter().any(|(_, cut, narrowed, _)| *cut && !narrowed), "plain tabs are cut beside the whole band ({case})");
+            continue;
+        }
+        for (width, cut, _, least) in &steps {
+            assert!(!cut || *least, "no tab is cut in {width} pt while the band can narrow ({case})");
+        }
+        assert!(steps.iter().any(|(_, cut, narrowed, _)| !cut && *narrowed), "the band gives its room to whole titles ({case})");
+    }
+}
+
 // Closable panel tabs stay panel tabs: in a group too narrow for their whole names every tab keeps its place in the
 // strip, the shown one its whole name, and each shows a close button. A middle click closes an inactive tab without
 // showing it first.
