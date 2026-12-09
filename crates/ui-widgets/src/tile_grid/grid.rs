@@ -14,7 +14,7 @@ use super::layout::{
     normalize_columns, slot_at,
 };
 use super::tile::AroundPicture;
-use super::{CaptionPlace, CaptionType, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
+use super::{CaptionPlace, CaptionType, CardMark, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
 use crate::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
     ContainerProps, Cx, DragPayload, DragPreview, DropKind, DropMark, DropTarget, EditResponse, Focus as _, ListDrag, Meta as _, NoValue, Notch,
@@ -365,6 +365,9 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// How the edge of every picture shows when the tiles are not cards: open, or framed as slides or pages.
     #[prop]
     picture_edge: PictureEdge,
+    /// Where a card shows that it is selected or current: a ring round its picture, or an outline round the card.
+    #[prop]
+    card_mark: CardMark,
     /// The headers over runs of tiles, in display order.
     #[prop]
     groups: &'a [TileGroup<K>],
@@ -521,6 +524,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             regular_card_padding: false,
             name_lines: 1,
             picture_edge: PictureEdge::Open,
+            card_mark: CardMark::Picture,
             groups: &[],
             collapsible: false,
             header_scroll: HeaderScroll::Pinned,
@@ -1329,6 +1333,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
             self.caption_type,
             self.regular_card_padding,
             self.picture_edge,
+            self.card_mark,
             self.action_place,
             self.checks,
             self.name_lines,
@@ -1382,7 +1387,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
             .renaming(row.renaming)
             .selected(row.selected);
         let tile = if self.checks { tile.check(if row.selected { ToggleState::On } else { ToggleState::Off }) } else { tile };
-        if self.card { tile.card().card_text(self.card_text).regular_card_padding(self.regular_card_padding) } else { tile }
+        if self.card { tile.card().card_text(self.card_text).regular_card_padding(self.regular_card_padding).card_mark(self.card_mark) } else { tile }
     }
 
     fn can_rename(&self, key: &K) -> bool {
@@ -1392,6 +1397,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     fn can_rename_section(&self, key: &K) -> bool {
         self.can_rename_groups
             && self.group_heads == GroupHeads::Titled
+            && self.can_rename(key)
             && self.groups.iter().any(|group| group.key == *key && !group.title.trim().is_empty())
     }
 

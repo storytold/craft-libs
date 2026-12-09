@@ -3,8 +3,9 @@
 //! marquee, so it takes [`PressRule::Drags`].
 
 use craft_behavior::geometry::{ConstrainStyle, Directions, MoveGesture, MoveValue, SelectionOperation, SnapKind, SnapKinds};
-use craft_behavior::{CancelReason, Cursor, CursorBadge, CursorIcon, EditEvent, GestureId, Mixed, PaintedCursor};
+use craft_behavior::{CancelReason, Cursor, CursorBadge, CursorIcon, EditEvent, GestureId, Mixed, PaintedCursor, PointerGlyph};
 use craft_keymap::Mods;
+use craft_ui::primitives::ToolIcon;
 use kurbo::{Point, Vec2};
 use std::sync::Arc;
 
@@ -17,7 +18,8 @@ pub enum PressRule {
     /// A drag tool (the marquees, the Lasso, the app's Magic Wand): a plain press with the operation New drags the
     /// outline, Cmd the pixels.
     Drags,
-    /// A click-driven tool (the Polygonal Lasso): only Cmd drags, and never while `outline_open`.
+    /// A click-driven tool (the Polygonal Lasso): with no outline open a press inside the selection drags as with
+    /// [`Drags`](Self::Drags), on a floating piece only Cmd drags; nothing drags while `outline_open`.
     #[non_exhaustive]
     Clicks {
         /// The tool has an outline open (the Polygonal Lasso between clicks).
@@ -39,7 +41,9 @@ impl PressRule {
 /// app drops the piece before the outline moves); elsewhere the press draws a new selection. Without one, a press
 /// outside the selection draws; inside, Cmd without Shift is `Pixels { copy: Alt }` (Cmd+Alt copies), and a drag tool
 /// with no Cmd whose resolved operation (`SelectionOperation::resolve(bar, mods, has_selection)`) is New drags the
-/// `Outline`. A click-driven tool needs Cmd, and returns `None` for everything while its outline is open.
+/// `Outline`. A click-driven tool takes a press inside the selection the same way (the app takes a plain New press that
+/// ends as a click as Deselect), needs Cmd on a floating piece, and returns `None` for everything while its outline is
+/// open.
 pub fn drag_kind(probe: &dyn SelectionProbe, at: Point, mods: Mods, bar: SelectionOperation, rule: PressRule) -> Option<DragKind> {
     let clicky = match rule {
         PressRule::Drags => false,
@@ -64,7 +68,7 @@ pub fn drag_kind(probe: &dyn SelectionProbe, at: Point, mods: Mods, bar: Selecti
     if cut {
         return Some(DragKind::Pixels { copy });
     }
-    let plain = !clicky && !mods.cmd && SelectionOperation::resolve(bar, mods, probe.has_selection()) == SelectionOperation::New;
+    let plain = !mods.cmd && SelectionOperation::resolve(bar, mods, probe.has_selection()) == SelectionOperation::New;
     plain.then_some(DragKind::Outline)
 }
 
@@ -104,6 +108,22 @@ pub fn cursor_over(
         DragKind::Pixels { copy: false } => {
             probe.uncut_layer_cursor().unwrap_or_else(|| PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors).into())
         }
+    })
+}
+
+/// The cursor Cmd shows at `at` away from the selection, where the press goes to the temporary Move tool: that tool's
+/// cursor (the arrow with the Move icon), and for Cmd+Alt the move-duplicate cursor the selection shows inside. `None`
+/// without Cmd, inside the selection (on a floating piece, when there is one), which keeps the tool's cursors there, and
+/// over a layer with no pixels to cut, where the tool keeps its own cursor (not measured there).
+pub(super) fn cmd_move_cursor(probe: &dyn SelectionProbe, at: Point, mods: Mods) -> Option<Cursor> {
+    let inside = if probe.floating() { probe.on_floating(at) } else { probe.inside_selection(at) };
+    if !mods.cmd || inside || probe.uncut_layer_cursor().is_some() {
+        return None;
+    }
+    Some(if mods.alt {
+        PaintedCursor::badged(CursorIcon::Default, CursorBadge::Copy).into()
+    } else {
+        PaintedCursor::pointer_tool(PointerGlyph::Arrow, ToolIcon::Move.icon()).into()
     })
 }
 

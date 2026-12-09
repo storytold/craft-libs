@@ -20,11 +20,12 @@
 pub(crate) mod stories;
 
 use super::ScrollBounds;
+use super::tools::{CoveredEdges, uncovered_view, with_whole_rect};
 use super::words::CanvasWords;
 use crate::contract::overlay::{Anchor, Place};
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Name, Outcome, Overlay, OverlayUi, Overlays as _, PaintUi,
-    PartsCx, Pointer as _, Props as _, Remember as _, Role, Show as _, THUMB, WordSetCx as _,
+    Access, Bind, BindMut, Common, Component, Cx, END_ARROW, Edit as _, EditResponse, MeasureCx, Name, Outcome, Overlay, OverlayUi, Overlays as _,
+    PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, START_ARROW, Show as _, THUMB, WordSetCx as _,
 };
 use crate::display::Text;
 use crate::primitives::{Draw, PaintShape, ScrollBar, StrokeWidth};
@@ -44,8 +45,6 @@ use std::ops::{Deref, Range};
 const HORIZONTAL: PartKey = PartKey::new("horizontal");
 const CORNER: PartKey = PartKey::new("corner");
 const VERTICAL: PartKey = PartKey::new("vertical");
-const START_ARROW: u64 = 1;
-const END_ARROW: u64 = 2;
 /// Distance of a line step in device pixels, like the canvas's scroll wheel.
 const ARROW_STEP_PIXELS: f64 = 16.0;
 const ARROW_HOLD_DELAY: f64 = 0.4;
@@ -447,6 +446,12 @@ pub struct CanvasScrollbars<'a> {
     /// The axes whose scroll bars show.
     #[prop]
     bars: ShownBars,
+    /// The view's edges that chrome drawn over the canvas covers, as the canvas's [`ViewTarget::covered`]: the bars
+    /// measure and scroll the part they leave, so a thumb at its end shows the document's edge clear of them.
+    ///
+    /// [`ViewTarget::covered`]: crate::canvas::ViewTarget::covered
+    #[prop]
+    covered: CoveredEdges,
     /// Use floating indicators with a narrow thumb at rest. Document chrome takes precedence.
     #[prop(flag)]
     #[style_key]
@@ -473,6 +478,7 @@ impl<'a> CanvasScrollbars<'a> {
             overscroll: false,
             scroll_bounds: ScrollBounds::Document,
             bars: ShownBars::Both,
+            covered: CoveredEdges::default(),
             document_chrome: false,
             floating: false,
             tip: None,
@@ -592,7 +598,13 @@ impl<'a> CanvasScrollbars<'a> {
         Rect::from_min_max(rect.min, pos2(right, bottom))
     }
 
+    /// `view` with the visible range of the part the covered edges leave on `axis` moved to `range`.
+    fn moved(&self, view: &CanvasView, axis: Axis, range: &Range<f64>) -> CanvasView {
+        with_whole_rect(&moved(&uncovered_view(view, self.covered), self.document, axis, range), view.rect)
+    }
+
     fn layout(&self, view: &CanvasView, rect: Rect, style: &ScrollbarsStyle, held: Option<&HeldThumb>) -> Bars {
+        let view = &uncovered_view(view, self.covered);
         let [x, y] = Bars::spans(view, self.document);
         let overscroll = self.overscroll || (self.scroll_bounds == ScrollBounds::Image && upright_overflows_both_axes(view, self.document));
         let shown = |axis, span: Option<Span>| {
@@ -702,7 +714,7 @@ impl Component for CanvasScrollbars<'_> {
                     let toward_end = after != (axis == Axis::X && cx.flow.is_rtl());
                     let sign = if toward_end { 1.0 } else { -1.0 };
                     let range = craft_behavior::scroll::shifted(&bar.span, sign * ARROW_STEP_PIXELS / pixel_zoom);
-                    let next = moved(&view, self.document, axis, &range);
+                    let next = self.moved(&view, axis, &range);
                     if next != view {
                         cx.set(next);
                     }
@@ -733,6 +745,7 @@ impl Component for CanvasScrollbars<'_> {
                 _ => {}
             }
             let range = match phase {
+                PressPhase::Cancel { .. } => continue,
                 // The thumb follows the pointer from the press, over the extent it was pressed at, so it stays under the
                 // pointer: past a track's end the view waits until the pointer comes back to the thumb. A click with
                 // no drag changes nothing: neither a held press nor a release supplies a thumb movement.
@@ -762,7 +775,7 @@ impl Component for CanvasScrollbars<'_> {
                     }
                 }
             };
-            let next = moved(&view, self.document, axis, &range);
+            let next = self.moved(&view, axis, &range);
             if phase.is_drag() {
                 cx.propose(next);
             } else if next != view {
