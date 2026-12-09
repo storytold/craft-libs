@@ -273,11 +273,11 @@ fn clips_after_a_refusal_do_not_turn_it_into_the_limit() {
 }
 
 #[test]
-fn overprint_is_handed_back() {
+fn overprint_is_drawn_as_vectors() {
     for key in ["op", "OP"] {
         let resources = format!("<< /ExtGState << /G1 << /{key} true >> >> >>");
         let result = drawn_with("/G1 gs 0 1 0 0 k 10 10 50 50 re f", &resources, &[], Limits::default());
-        assert!(matches!(result, Err(Error::NeedsRaster("overprint"))), "{key}: {result:?}");
+        assert!(result.is_ok(), "{key}: {result:?}");
     }
 }
 

@@ -1,8 +1,9 @@
 //! One PDF page as an Enhanced Metafile of vector drawing calls (feature `emf`), for printing
 //! through GDI: paths and glyph outlines become filled and stroked paths, images keep their
 //! pixels, and clips become path clips. GDI has no transparency model, so a page that needs one
-//! (translucent paint, a blend mode, a soft mask, a group with opacity, a pattern or shading,
-//! overprint) is refused with [`Error::NeedsRaster`], and the caller draws that page as pixels.
+//! (translucent paint, a blend mode, a soft mask, a group with opacity, a pattern or shading)
+//! is refused with [`Error::NeedsRaster`], and the caller draws that page as pixels. Overprint is
+//! ignored, as the `raster` module ignores it.
 //!
 //! The picture is in points, y down, over the page's displayed box (`/UserUnit`, `/Rotate` and
 //! the crop origin applied), as the `paths` module returns paths. [`Pictures`] opens a PDF once for
@@ -416,12 +417,6 @@ impl<'a> Device<'a> for Emitter {
     fn set_blend_mode(&mut self, blend_mode: BlendMode) {
         if blend_mode != BlendMode::Normal {
             self.refuse("a blend mode");
-        }
-    }
-
-    fn set_overprint(&mut self, fill: bool, stroke: bool, _mode: u8) {
-        if fill || stroke {
-            self.refuse("overprint");
         }
     }
 
