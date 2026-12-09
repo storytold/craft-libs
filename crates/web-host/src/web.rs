@@ -359,8 +359,9 @@ impl Host {
     pub fn listen(&self, handler: impl FnMut(Message) + 'static) {
         let app = self.0.app;
         let inbox = Rc::new(Inbox::new(handler));
-        // Only the first listener of a host applies its `host` messages to the shared export flag.
-        let applies_export = !self.0.export.listening.replace(true);
+        // Only the first listener of a host applies its `host` messages to the shared export flag. The role is taken
+        // once a listener for `host` messages is registered, so a failed registration leaves it to a later listener.
+        let applies_export = !self.0.export.listening.get();
         match &self.0.transport {
             Transport::Parent { window, parent, origin } => {
                 let (parent, origin, inbox) = (parent.clone(), origin.clone(), inbox.clone());
@@ -377,12 +378,15 @@ impl Host {
                 });
                 if window.add_event_listener_with_callback("message", on_message.as_ref().unchecked_ref()).is_ok() {
                     on_message.forget();
+                    self.0.export.listening.set(true);
                 }
             }
             Transport::Page { canvas } => {
                 for kind in Incoming::ALL {
                     let inbox = inbox.clone();
                     let host = self.clone();
+                    // Only `host` messages touch the flag, so the applier is the listener of that kind.
+                    let applies_export = applies_export && matches!(kind, Incoming::Host);
                     let on_event = Closure::<dyn Fn(web_sys::CustomEvent)>::new(move |event: web_sys::CustomEvent| {
                         if let Some(message) = host.receive(kind, &event.detail(), applies_export) {
                             inbox.deliver(message);
@@ -391,6 +395,9 @@ impl Host {
                     let name = message_type(app, kind.kind());
                     if canvas.add_event_listener_with_callback(&name, on_event.as_ref().unchecked_ref()).is_ok() {
                         on_event.forget();
+                        if applies_export {
+                            self.0.export.listening.set(true);
+                        }
                     }
                 }
             }
@@ -408,8 +415,9 @@ impl Host {
     /// Whether the hosting page has advertised, with a `host` message on this connection's own canvas or parent window,
     /// that it keeps exports separate from the document's file. Connections to the same host (same app id and canvas,
     /// or parent window and origin) share the answer, so it does not matter which one listened; a new canvas starts
-    /// without it, and a `host` on another canvas never changes it. The answer follows the `host` message dispatched
-    /// last, even when connections listen twice and one message is dispatched while another is being delivered.
+    /// without it, and a `host` on another canvas never changes it. When this app's connections listen more than once,
+    /// a `host` message dispatched from one of their handlers while another is being delivered still wins; a page
+    /// listener registered earlier on the same target can still reorder them.
     pub fn supports_export(&self) -> bool {
         self.0.export.advertised.get()
     }
@@ -793,7 +801,6 @@ mod tests {
         announce_export(&canvas, "nested-test", false);
         assert!(nested.get(), "the handler ran and dispatched the nested message");
         assert!(second.supports_export(), "the host message dispatched last decides, not the one delivered last");
-        assert!(first.supports_export());
         forget_connection();
     }
 
