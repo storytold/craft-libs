@@ -4,7 +4,7 @@ use craft_color_ui::ui::gradient::{ColorStop, GradientStops};
 use craft_draw::ui::gradient::GradientSwatch;
 use craft_theme::Srgba;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Props as _, Show as _, Sizing};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::popover::Popover;
 use craft_ui::testing::{Frames, trial};
 use egui::Rect;

@@ -146,7 +146,7 @@ fn icon_jump_tabs_keep_a_named_tab_for_every_section_in_a_narrow_strip() {
                 for section in &sections {
                     JumpTabs::section(ui, &section.key, None, None, |ui| {
                         Section::new(section.title.clone()).id_salt(section.key).show(ui, |ui, _| {
-                            Button::new(section.title.as_str()).show(ui);
+                            Button::new(section.title.clone()).show(ui);
                         });
                     });
                 }
