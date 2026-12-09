@@ -222,7 +222,7 @@ impl LogListLook {
 }
 
 /// The style of the event list: the ground its app's [`LogListLook`] names, and the focus ring around the whole list.
-#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct EventListStyle {
     #[style(metrics)]
@@ -230,7 +230,7 @@ pub struct EventListStyle {
     #[style(surface)]
     surface: Option<SurfaceLook>,
     #[style(focus)]
-    focus: FocusLook,
+    focus: Option<FocusLook>,
 }
 
 /// The list of events: one selected event; an empty log says so.
@@ -283,7 +283,7 @@ impl Component for EventList<'_> {
     type Output = CollectionResponse<u64, RowEvent>;
 
     fn style(cx: &StyleCx<'_>, _: EventListStyleKey) -> EventListStyle {
-        EventListStyle { metrics: Metrics::default(), surface: LogListLook::surface(cx), focus: cx.focus_look() }
+        EventListStyle { metrics: Metrics::default(), surface: LogListLook::surface(cx), focus: Some(cx.focus_look()) }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {

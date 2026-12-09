@@ -8,6 +8,44 @@ use craft_ui::table::Table;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Shape};
 
+#[trial]
+fn collection_focus_is_above_its_background() {
+    use craft_ui::contract::Props as _;
+    use craft_ui::style::SurfaceKind;
+
+    for populated in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let names = if populated { vec!["A file"] } else { vec![] };
+            let source = keyed(&names, |name: &&str| *name);
+            List::new("Files").surface(SurfaceKind::Background).show_items(ui, &source, &mut |name, _| ListRow::new(*name));
+        });
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let list = fixture.by_label("Files").expect("the list");
+        assert_eq!(fixture.tree().focused_key(), list.node);
+        let shapes = fixture.frame_shapes();
+        let ring = shapes
+            .iter()
+            .position(|shape| matches!(shape, Shape::Rect(rect) if rect.stroke.width >= 2.0 && rect.rect.expand(1.0).contains_rect(list.rect)))
+            .expect("the focus ring");
+        let background = shapes
+            .iter()
+            .rposition(|shape| matches!(shape, Shape::Rect(rect) if rect.fill.a() == 255 && rect.rect.contains_rect(list.rect)))
+            .expect("the opaque collection background");
+        assert!(ring > background, "the ring must be painted after the background (populated: {populated})");
+    }
+}
+
+#[trial]
+fn event_list_style_default_keeps_the_empty_surface() {
+    use craft_ui::list::EventListStyle;
+    use craft_ui::style::ComponentStyle as _;
+
+    let style = EventListStyle::default();
+    assert!(style.surface().is_none());
+    assert!(style.focus().is_none());
+}
+
 /// The widest rectangle stroke in the latest frame.
 fn widest_stroke(fixture: &mut Fixture) -> f32 {
     fixture

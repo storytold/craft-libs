@@ -1463,7 +1463,7 @@ fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep
     e.content_env(&mut h.values);
     steps::unfade(ui, e.core(), fade);
     ui.set_clip_rect(h.outer_clip);
-    if bar_rule.is_none() {
+    if bar_rule.is_none() && e.shape() != ShapeKind::Item {
         steps::paint_focus(ui, e.core_ref(), p.style);
     }
     ui.set_clip_rect(h.inside);
@@ -1509,6 +1509,9 @@ fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostSte
     e.paint_over(ui, env);
     steps::unfade(ui, e.core(), fade);
     ui.set_clip_rect(h.outer_clip);
+    if e.shape() == ShapeKind::Item && h.line.filter(|_| p.facts.rule && !h.cut).is_none() {
+        steps::paint_focus(ui, e.core_ref(), p.style);
+    }
     // Every member of the root's arena has joined: its widgets take their senses.
     if h.member.is_none() {
         sensing::widen_root(&h.ctx, h.id, p.facts.role == Role::None);
