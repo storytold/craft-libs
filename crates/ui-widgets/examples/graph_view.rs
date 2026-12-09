@@ -150,6 +150,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         counter.get()
     );
     if detailed {
+        let nodes = &rig.tree().update().nodes;
+        let hidden_parents = nodes.iter().filter(|(_, node)| node.is_hidden() && !node.children().is_empty()).count();
+        println!("accessibility nodes {}, hidden parents {hidden_parents}", nodes.len());
         println!(
             "host layout median/p95 {:.3}/{:.3} ms, CPU tessellation {:.3}/{:.3} ms",
             layout_samples[12].as_secs_f64() * 1e3,

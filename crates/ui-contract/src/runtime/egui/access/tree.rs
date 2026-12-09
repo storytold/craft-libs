@@ -105,9 +105,13 @@ impl Declared {
 
 /// Every node that has a hidden node among its ancestors.
 fn nodes_below_hidden(update: &TreeUpdate) -> HashSet<NodeId> {
-    let by_id: HashMap<NodeId, &Node> = update.nodes.iter().map(|(id, node)| (*id, node)).collect();
     let mut below = HashSet::new();
-    let mut pending: Vec<NodeId> = update.nodes.iter().filter(|(_, node)| node.is_hidden()).map(|(id, _)| *id).collect();
+    let mut pending: Vec<NodeId> =
+        update.nodes.iter().filter(|(_, node)| node.is_hidden() && !node.children().is_empty()).map(|(id, _)| *id).collect();
+    if pending.is_empty() {
+        return below;
+    }
+    let by_id: HashMap<NodeId, &Node> = update.nodes.iter().map(|(id, node)| (*id, node)).collect();
     while let Some(id) = pending.pop() {
         let Some(node) = by_id.get(&id) else { continue };
         for child in node.children() {
