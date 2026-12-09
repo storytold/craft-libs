@@ -887,16 +887,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 
     #[test]
     fn test_generate_patch_config_includes_crates_io_for_vendor() {
+        let fixture = tempfile::tempdir().unwrap();
+        let candidate = fixture.path().join("vendor/project");
+        for (path, name) in [("crates/ui", "craft-ui"), ("vendor/krilla", "krilla")] {
+            let package = candidate.join(path);
+            fs::create_dir_all(&package).unwrap();
+            fs::write(package.join("Cargo.toml"), format!("[package]\nname = '{name}'\n")).unwrap();
+        }
         let pinned = vec!["craft-ui".to_string(), "krilla".to_string()];
-        let mut candidate_crates = BTreeMap::new();
-        candidate_crates.insert("craft-ui".to_string(), CandidateCrate { path: PathBuf::from("/vendor/projects/crates/ui"), vendored: false });
-        candidate_crates.insert("krilla".to_string(), CandidateCrate { path: PathBuf::from("/path/to/vendor/krilla"), vendored: true });
-
-        let toml = generate_patch_config(&pinned, &candidate_crates).expect("patch config");
-        assert!(toml.contains("[patch.\"https://github.com/storytold/craft-libs\"]"));
-        assert!(toml.contains("[patch.crates-io]"));
-        assert!(toml.contains("krilla = { path = \"/path/to/vendor/krilla\" }"));
-        let (_, registry) = toml.split_once("[patch.crates-io]").unwrap();
+        let candidate_crates = discover_candidate_crates(&candidate).unwrap();
+        let toml = generate_patch_config(&pinned, &candidate_crates).unwrap();
+        let (git, registry) = toml.split_once("[patch.crates-io]").unwrap();
+        assert!(git.contains("[patch.\"https://github.com/storytold/craft-libs\"]"));
+        assert!(git.contains("craft-ui = { path = "));
+        assert!(registry.contains("krilla = { path = "));
         assert!(!registry.contains("craft-ui"));
     }
 
