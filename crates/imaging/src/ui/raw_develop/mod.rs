@@ -179,6 +179,7 @@ pub enum RawDevelopEvent {
     Show(usize),
     /// An edit of the shown raw, or its undo or redo, changed filmstrip raw `index`, selected beside it: the app keeps
     /// its settings and demosaic for that raw.
+    #[non_exhaustive]
     Item {
         /// The raw's place in the filmstrip.
         index: usize,
