@@ -103,6 +103,8 @@ pub struct StrokeEditor<'a> {
     mixed: StrokeMixed,
     rows: &'a [StrokeChoiceRow<'a>],
     host_labels: bool,
+    /// The target of the number fields' edits, set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
 }
 
 impl<'a> StrokeEditor<'a> {
@@ -118,6 +120,7 @@ impl<'a> StrokeEditor<'a> {
             mixed: StrokeMixed::default(),
             rows: &[],
             host_labels: false,
+            edit_target: None,
         }
     }
 
@@ -167,9 +170,20 @@ impl<'a> StrokeEditor<'a> {
         self
     }
 
+    /// Identifies the target of the editor's edits, for an editor reused across drawings or selections
+    /// ([`NumberField::edit_target`]). Changing the key discards a value typed into a number field (Miter limit,
+    /// Opacity, the dash and gap fields, Dash offset) and not yet committed, with its editor Undo/Redo and
+    /// input-method composition, even when the new target has the same style, so a later Enter or blur does not
+    /// commit it to the new target. Changing the key also drops the invalid edit the editor shows. The fields keep
+    /// their identity and focus.
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
+    }
+
     /// Shows the editor.
     pub fn show(self, ui: &mut Ui) -> StrokeEditorOutput {
-        let StrokeEditor { label, mut value, sections, closed, caps_on_closed, corners, mixed, rows, host_labels } = self;
+        let StrokeEditor { label, mut value, sections, closed, caps_on_closed, corners, mixed, rows, host_labels, edit_target } = self;
         let env = Env::of(ui);
         let words = env.words::<StrokeWords>();
         let name: Arc<str> = label.as_str().into();
@@ -182,10 +196,26 @@ impl<'a> StrokeEditor<'a> {
             };
             let kept = cx.memory::<Pending>().clone();
             let style = match kept.0 {
-                Some((base, draft)) if base == held => draft,
+                Some((target, _, _)) if target != edit_target => {
+                    *cx.memory::<Pending>() = Pending(None);
+                    held.clone()
+                }
+                Some((target, base, draft)) if target == edit_target && base == held => draft,
                 _ => held.clone(),
             };
-            let body = Body { words: &words, style: &style, sections, closed, caps_on_closed, corners, mixed, rows, host_labels, name: name.clone() };
+            let body = Body {
+                words: &words,
+                style: &style,
+                sections,
+                closed,
+                caps_on_closed,
+                corners,
+                mixed,
+                rows,
+                host_labels,
+                name: name.clone(),
+                edit_target,
+            };
             body.show(ui, &mut found);
             if !found.events.is_empty() {
                 for event in &found.events {
@@ -193,17 +223,17 @@ impl<'a> StrokeEditor<'a> {
                 }
                 *cx.memory::<Pending>() = Pending(None);
             } else if let Some(draft) = found.invalid.take() {
-                *cx.memory::<Pending>() = Pending(Some((held, draft)));
+                *cx.memory::<Pending>() = Pending(Some((edit_target, held, draft)));
             }
         });
         StrokeEditorOutput { response: shown.output, events: found.events, field: found.field, choice: found.choice }
     }
 }
 
-/// The invalid edit the user last made on `base`, kept until the host's value or a valid edit replaces it: the fields
-/// show it and the message names it.
+/// The invalid edit the user last made on `base` for the edit target: the fields show it and the message names it
+/// while the host's value matches. Changing the edit target or making a valid edit clears it.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Pending(Option<(StrokeStyle, StrokeStyle)>);
+struct Pending(Option<(Option<egui::IdSalt>, StrokeStyle, StrokeStyle)>);
 
 /// What one pass found: the events of the first control that reported, the field they came from, a choice pick and the
 /// last invalid edit.
@@ -280,6 +310,8 @@ struct Body<'a> {
     host_labels: bool,
     /// The name of the edits, for the host's undo.
     name: Arc<str>,
+    /// The target of the number fields' edits.
+    edit_target: Option<egui::IdSalt>,
 }
 
 impl Body<'_> {
@@ -404,11 +436,12 @@ impl Body<'_> {
                 wide(StrokeStyle::MITER_LIMIT_RANGE),
                 UnitKind::Times,
                 miter,
+                self.edit_target,
             );
             found.push(StrokeField::MiterLimit, event.map(|v| StrokeStyle { miter_limit: v as f32, ..style.clone() }));
             if self.sections.contains(StrokeSections::OPACITY) {
-                let event =
-                    number(ui, &words.opacity, "opacity", f64::from(style.opacity) * 100.0, mixed.opacity, 0.0..=100.0, UnitKind::Percent, true);
+                let opacity = f64::from(style.opacity) * 100.0;
+                let event = number(ui, &words.opacity, "opacity", opacity, mixed.opacity, 0.0..=100.0, UnitKind::Percent, true, self.edit_target);
                 found.push(StrokeField::Opacity, event.map(|v| StrokeStyle { opacity: v as f32 / 100.0, ..style.clone() }));
             }
         });
@@ -473,13 +506,13 @@ impl Body<'_> {
                     let name = Label::from(name.fill(&[("n", &(index / 2 + 1).to_string())]));
                     Stack::new().id_salt(("dash", index)).show(ui, |ui, _| {
                         let shown = style.dashes.get(index).map(|length| f64::from(*length));
-                        let out = NumberField::new(name.clone(), Bind::<Option<f64>>::given(shown))
+                        let field = NumberField::new(name.clone(), Bind::<Option<f64>>::given(shown))
                             .id_salt("field")
                             .range(wide(StrokeStyle::DASH_RANGE))
                             .unit_kind(self.dash_unit())
                             .enabled(index <= style.dashes.len() && index < StrokeStyle::MAX_DASHES)
-                            .sizing(Sizing::Content)
-                            .show(ui);
+                            .sizing(Sizing::Content);
+                        let out = targeted(field, self.edit_target).show(ui);
                         let with = |v: Option<f64>| StrokeStyle { dashes: dashes_with(&style.dashes, index, v), ..style.clone() };
                         found.push(StrokeField::Dash(index), out.edit.events.map(with));
                         Text::new(caption.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
@@ -489,8 +522,8 @@ impl Body<'_> {
         }
         self.group(ui, &words.dash_offset, Some("offset"), |ui| {
             let range = -f64::from(StrokeStyle::DASH_OFFSET_MAX)..=f64::from(StrokeStyle::DASH_OFFSET_MAX);
-            let event =
-                number(ui, &words.dash_offset, "dash-offset", f64::from(style.dash_offset), self.mixed.dash_offset, range, self.dash_unit(), true);
+            let (offset, mixed, unit) = (f64::from(style.dash_offset), self.mixed.dash_offset, self.dash_unit());
+            let event = number(ui, &words.dash_offset, "dash-offset", offset, mixed, range, unit, true, self.edit_target);
             found.push(StrokeField::DashOffset, event.map(|v| StrokeStyle { dash_offset: v as f32, ..style.clone() }));
         });
         if self.sections.contains(StrokeSections::DASH_ALIGN) {
@@ -553,7 +586,16 @@ fn choice<T: Value + 'static>(
     event
 }
 
-/// A number row; the event of an edit, in the field's own units. A mixed field shows the mixed state.
+/// `field` with the editor's edit target, when it has one.
+fn targeted(field: NumberField<'_>, target: Option<egui::IdSalt>) -> NumberField<'_> {
+    match target {
+        Some(target) => field.edit_target(target),
+        None => field,
+    }
+}
+
+/// A number row; the event of an edit, in the field's own units. A mixed field shows the mixed state. `target` is the
+/// editor's edit target.
 #[expect(clippy::too_many_arguments, reason = "one call per field")]
 fn number(
     ui: &mut Ui,
@@ -564,11 +606,13 @@ fn number(
     range: RangeInclusive<f64>,
     kind: UnitKind,
     enabled: bool,
+    target: Option<egui::IdSalt>,
 ) -> EditEvents<f64> {
     let mut event = EditEvents::new();
     Field::new(label.clone()).id_salt(salt).enabled(enabled).show(ui, |ui, _| {
         let bind = if mixed { Bind::<Option<f64>>::given(Mixed::Mixed) } else { Bind::<Option<f64>>::given(Some(value)) };
-        let out = NumberField::new(label.clone(), bind).id_salt("field").range(range.clone()).unit_kind(kind).show(ui);
+        let field = NumberField::new(label.clone(), bind).id_salt("field").range(range.clone()).unit_kind(kind);
+        let out = targeted(field, target).show(ui);
         event = out.edit.events.map(|v| v.unwrap_or(value));
     });
     event
