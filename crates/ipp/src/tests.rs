@@ -491,7 +491,8 @@ fn requests_start_with_the_mandatory_attributes() {
 
 /// A server that keeps the connection open after its reply (a printer reached directly, a proxy)
 /// must not hold the client until the read times out: the reply ends at Content-Length, or at
-/// the last chunk.
+/// the last chunk. The fake holds every connection open until `printers` has returned, so a
+/// client that waited for the close would get a read timeout instead of the list.
 #[test]
 fn replies_end_at_content_length_or_the_last_chunk_without_waiting_for_close() {
     for chunked in [false, true] {
@@ -499,6 +500,8 @@ fn replies_end_at_content_length_or_the_last_chunk_without_waiting_for_close() {
         let port = listener.local_addr().unwrap().port();
         let one = ipp(0, &[ok_header(), (TAG_PRINTER_GROUP, &[(TAG_NAME, "printer-name", &[b"Office"])])]);
         let none = ipp(0x0406, &[ok_header()]);
+        let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let server_held = std::sync::Arc::clone(&held);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { return };
@@ -538,21 +541,21 @@ fn replies_end_at_content_length_or_the_last_chunk_without_waiting_for_close() {
                     );
                     resp.extend_from_slice(&reply);
                 }
+                // Keep this connection open until the test drops it, before the client can read
+                // the reply, and go on serving.
+                let Ok(keep) = out.try_clone() else { continue };
+                server_held.lock().unwrap().push(keep);
                 if out.write_all(&resp).and_then(|()| out.flush()).is_err() {
                     continue;
                 }
-                // Keep this connection open for a while, on its own thread, and go on serving.
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(10));
-                    drop(out);
-                });
             }
         });
         let ep = Endpoint::Tcp("127.0.0.1".into(), port);
-        let started = std::time::Instant::now();
         let list = printers(&ep).unwrap();
         assert_eq!(list.len(), 1, "chunked {chunked}");
-        assert!(started.elapsed() < Duration::from_secs(5), "waited for the server to close (chunked {chunked}): {:?}", started.elapsed());
+        // Get-Printers, Get-Classes and Get-Default each returned on a connection still open.
+        let open = std::mem::take(&mut *held.lock().unwrap());
+        assert_eq!(open.len(), 3, "chunked {chunked}");
     }
 }
 
