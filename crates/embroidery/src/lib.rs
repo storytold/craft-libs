@@ -3,12 +3,17 @@
 //! layouts; no thread-colour tables are included (they are vendors' data), so each colour block
 //! is reported by its index.
 //!
+//! One format is also written: [`pes::write`] turns a [`Design`] into a PES file.
+//!
 //! Every reader works on untrusted bytes: lengths and offsets are checked, the number of
 //! stitches is capped ([`MAX_STITCHES`]) and coordinates are kept within ±[`MAX_EXTENT_MM`].
 //! Coordinates are millimetres with y down (the files store 0.1 mm steps; DST, EXP and JEF
 //! count y upwards, PEC downwards).
 
 use kurbo::{BezPath, Point};
+
+pub mod pes;
+mod preview;
 
 /// The most records read from one file: stitches, jumps and colour changes all count.
 pub const MAX_STITCHES: usize = 2_000_000;
