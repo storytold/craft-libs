@@ -101,6 +101,7 @@ impl State {
         let mut slot = WAYLAND_DISPLAY.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(existing) = slot.as_ref().and_then(Weak::upgrade)
             && existing.display_ptr() == ptr
+            && existing.is_running()
         {
             self.wayland = Some(existing);
             return;
@@ -122,9 +123,17 @@ impl State {
     #[cfg(target_os = "linux")]
     fn wayland_clipboard(&mut self) -> Option<Arc<WaylandClipboard>> {
         if let Some(wl) = &self.wayland {
-            return Some(Arc::clone(wl));
+            if wl.is_running() {
+                return Some(Arc::clone(wl));
+            }
+            self.wayland = None;
         }
-        let wl = WAYLAND_DISPLAY.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(Weak::upgrade)?;
+        let mut slot = WAYLAND_DISPLAY.lock().unwrap_or_else(PoisonError::into_inner);
+        let wl = slot.as_ref().and_then(Weak::upgrade)?;
+        if !wl.is_running() {
+            *slot = None;
+            return None;
+        }
         self.wayland = Some(Arc::clone(&wl));
         Some(wl)
     }
@@ -157,9 +166,10 @@ impl State {
 }
 
 /// Whether the target or MIME names in `offered` contain a format that can be read as `mime`.
-/// Text includes the X11 text targets; a bitmap is `image/png`, `image/bmp`, or `image/x-bmp`
-/// (`image/png` only on X11 via arboard).
-pub(super) fn offered_has(offered: &[String], mime: &str) -> bool {
+/// Text includes the X11 text targets; a bitmap is `image/png`, plus `image/bmp` or `image/x-bmp`
+/// when `data_device` is true (the native `wl_data_device` reader; X11 and `data-control` via
+/// arboard read `image/png` only).
+pub(super) fn offered_has(offered: &[String], mime: &str, data_device: bool) -> bool {
     let any = |names: &[&str]| offered.iter().any(|offer| names.iter().any(|name| offer.eq_ignore_ascii_case(name)));
     match mime {
         TEXT => any(&["text/plain", UTF8_TEXT, "UTF8_STRING", "STRING", "TEXT"]),
@@ -170,8 +180,8 @@ pub(super) fn offered_has(offered: &[String], mime: &str) -> bool {
         PDF => any(&[PDF]),
         EMF => any(&[EMF]),
         EPS => any(&[EPS]),
-        BITMAP | RGBA8 => any(&[PNG, BMP_ALIASES[0], BMP_ALIASES[1]]),
-        PNG => any(&[PNG]),
+        BITMAP | RGBA8 if data_device => any(&[PNG, BMP_ALIASES[0], BMP_ALIASES[1]]),
+        BITMAP | RGBA8 | PNG => any(&[PNG]),
         // GNOME Files' own list and Flatpak FileTransfer portal keys read as copied files too.
         URI_LIST => any(&[URI_LIST, GNOME_COPIED_FILES, PORTAL_FILE_TRANSFER]),
         _ => false,
@@ -216,6 +226,20 @@ enum WaylandBackend {
     DataControl,
     #[cfg(target_os = "linux")]
     DataDevice(Arc<WaylandClipboard>),
+}
+
+impl WaylandBackend {
+    fn is_data_device(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return matches!(self, Self::DataDevice(_));
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+}
+
+pub(in crate::clipboard) struct Offered {
+    pub(super) formats: Vec<String>,
+    pub(super) data_device: bool,
 }
 
 fn data_control_types(state: &mut State) -> Option<Vec<String>> {
@@ -664,19 +688,24 @@ pub(super) fn encoded(state: &mut State, mime: &str, limit: u64) -> Result<Optio
     }
 }
 
-pub(super) fn formats(state: &mut State) -> Vec<String> {
-    if let Some(types) = wayland_types(state) {
-        return types;
+fn offered_for(state: &mut State, asker: Asker) -> Offered {
+    if let Some((backend, formats)) = resolve_wayland(state) {
+        return Offered { formats, data_device: backend.is_data_device() };
     }
-    state.targets().map(x11::Targets::offered).unwrap_or_default()
+    Offered { formats: state.targets_for(asker).map(x11::Targets::offered).unwrap_or_default(), data_device: false }
 }
 
-/// [`formats`] for the paste probe, which retries a failed X11 connection after the growing wait.
-pub(super) fn probe_formats(state: &mut State) -> Vec<String> {
-    if let Some(types) = wayland_types(state) {
-        return types;
-    }
-    state.targets_for(Asker::Probe).map(x11::Targets::offered).unwrap_or_default()
+pub(super) fn offered(state: &mut State) -> Offered {
+    offered_for(state, Asker::User)
+}
+
+/// [`offered`] for the paste probe, which retries a failed X11 connection after the growing wait.
+pub(super) fn probe_offered(state: &mut State) -> Offered {
+    offered_for(state, Asker::Probe)
+}
+
+pub(super) fn formats(state: &mut State) -> Vec<String> {
+    offered_for(state, Asker::User).formats
 }
 
 /// `None` for every type but [`URI_LIST`] on X11: [`encoded`] reads only a type that [`formats`]

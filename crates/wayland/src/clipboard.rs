@@ -169,6 +169,25 @@ impl WaylandClipboard {
             drop(connection);
             return Err("the Wayland compositor does not advertise wl_data_device_manager".to_owned());
         }
+        state.bind_initial_globals(&registry);
+        let cleanup_startup = |mut state: State, registry: WlRegistry, queue: EventQueue<State>, connection: Connection| {
+            state.destroy_all();
+            flush_until_sent(&queue, &connection.display());
+            drop(state);
+            drop(registry);
+            drop(queue);
+            drop(connection);
+        };
+        if let Err(e) = sync_bounded(&mut queue, &mut state, &wl_display, STARTUP_WAIT, &initial_stop, None) {
+            cleanup_startup(state, registry, queue, connection);
+            return Err(format!("Wayland clipboard startup sync failed: {e}"));
+        }
+        if !state.seats.is_empty()
+            && let Err(e) = sync_bounded(&mut queue, &mut state, &wl_display, STARTUP_WAIT, &initial_stop, None)
+        {
+            cleanup_startup(state, registry, queue, connection);
+            return Err(format!("Wayland clipboard seat sync failed: {e}"));
+        }
         let (wake_read, wake_write) =
             pipe_with(PipeFlags::NONBLOCK | PipeFlags::CLOEXEC).map_err(|e| format!("could not create Wayland clipboard wake pipe: {e}"))?;
         let (tx, rx) = mpsc::channel();
@@ -182,13 +201,7 @@ impl WaylandClipboard {
                 let _display = display;
                 let connection = connection;
                 let (mut queue, mut state, registry) = (queue, state, registry);
-                state.bind_initial_globals(&registry);
-                if sync_bounded(&mut queue, &mut state, &connection.display(), STARTUP_WAIT, &worker_stop, Some(wake_read.as_fd())).is_ok()
-                    && (state.seats.is_empty()
-                        || sync_bounded(&mut queue, &mut state, &connection.display(), STARTUP_WAIT, &worker_stop, Some(wake_read.as_fd())).is_ok())
-                {
-                    run_worker(&mut queue, &mut state, &connection.display(), &rx, wake_read.as_fd(), &worker_stop);
-                }
+                run_worker(&mut queue, &mut state, &connection.display(), &rx, wake_read.as_fd(), &worker_stop);
                 state.destroy_all();
                 flush_until_sent(&queue, &connection.display());
                 drop(state);
@@ -204,6 +217,11 @@ impl WaylandClipboard {
     /// Raw `*mut wl_display` pointer address for matching against another `HasDisplayHandle`.
     pub fn display_ptr(&self) -> usize {
         self.display_ptr
+    }
+
+    /// Whether the background Wayland clipboard worker thread is still running.
+    pub fn is_running(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
 
     /// MIME types offered by the current clipboard selection.
@@ -267,10 +285,7 @@ impl Drop for WaylandClipboard {
 
 impl std::fmt::Debug for WaylandClipboard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WaylandClipboard")
-            .field("display_ptr", &self.display_ptr)
-            .field("running", &self.thread.as_ref().is_some_and(|t| !t.is_finished()))
-            .finish()
+        f.debug_struct("WaylandClipboard").field("display_ptr", &self.display_ptr).field("running", &self.is_running()).finish()
     }
 }
 
@@ -1184,6 +1199,7 @@ mod tests {
             pub(super) send_leave: Arc<AtomicBool>,
             pub(super) send_enter: Arc<AtomicBool>,
             pub(super) switch_to_seat2: Arc<Mutex<Option<OfferItems>>>,
+            pub(super) stop_on_get_data_device: Arc<AtomicBool>,
         }
 
         pub(super) struct ServerState {
@@ -1193,6 +1209,7 @@ mod tests {
             pub(super) data_devices: Vec<ServerDataDevice>,
             pub(super) client_source: Option<(ServerDataSource, Vec<String>)>,
             pub(super) serial: u32,
+            pub(super) stop_now: bool,
         }
 
         impl GlobalDispatch<ServerCompositor, ()> for ServerState {
@@ -1330,6 +1347,10 @@ mod tests {
                     }
                     wl_data_device_manager::Request::GetDataDevice { id, .. } => {
                         let device = data_init.init(id, ());
+                        if state.shared.stop_on_get_data_device.load(Ordering::SeqCst) {
+                            state.stop_now = true;
+                            return;
+                        }
                         let items = state.shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner).clone();
                         if state.data_devices.is_empty()
                             && !items.is_empty()
@@ -1493,10 +1514,17 @@ mod tests {
                 if let Some(ddm_version) = ddm_version {
                     dh.create_global::<ServerState, ServerDdm, ()>(ddm_version, ());
                 }
-                let mut state =
-                    ServerState { shared, surface: None, keyboards: Vec::new(), data_devices: Vec::new(), client_source: None, serial: 0 };
+                let mut state = ServerState {
+                    shared,
+                    surface: None,
+                    keyboards: Vec::new(),
+                    data_devices: Vec::new(),
+                    client_source: None,
+                    serial: 0,
+                    stop_now: false,
+                };
                 let client = dh.insert_client(stream, Arc::new(())).unwrap();
-                while !stop.load(Ordering::SeqCst) {
+                while !stop.load(Ordering::SeqCst) && !state.stop_now {
                     if state.shared.send_leave.swap(false, Ordering::SeqCst)
                         && let (Some(kb), Some(surface)) = (state.keyboards.first(), &state.surface)
                     {
@@ -1862,6 +1890,22 @@ mod tests {
         assert_eq!(clip.read("text/plain;charset=utf-8", 1024).unwrap(), Some(b"seat2-external".to_vec()));
         assert_eq!(clip.read("text/html", 1024).unwrap(), None);
         assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(false));
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn startup_sync_failure_returns_error_instead_of_stopped_client() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        shared.stop_on_get_data_device.store(true, Ordering::SeqCst);
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared, Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let err = WaylandClipboard::start("test-startup-fail", window).unwrap_err();
+        assert!(err.contains("startup sync"), "{err}");
 
         stop.store(true, Ordering::SeqCst);
         let _ = server_thread.join();

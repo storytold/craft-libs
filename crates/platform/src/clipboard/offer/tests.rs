@@ -193,11 +193,11 @@ fn svg_and_pdf_are_found_on_offer() {
     use crate::clipboard::types::{PDF, PNG, SVG};
     let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let offered = names(&["TARGETS", "image/svg+xml", "UTF8_STRING"]);
-    assert!(offered_has(&offered, SVG));
-    assert!(!offered_has(&offered, PDF));
-    assert!(!offered_has(&offered, PNG));
-    assert!(offered_has(&names(&["application/pdf"]), PDF));
-    assert!(offered_has(&names(&["image/png"]), PNG));
+    assert!(offered_has(&offered, SVG, false));
+    assert!(!offered_has(&offered, PDF, false));
+    assert!(!offered_has(&offered, PNG, false));
+    assert!(offered_has(&names(&["application/pdf"]), PDF, false));
+    assert!(offered_has(&names(&["image/png"]), PNG, false));
 }
 
 // EMF and EPS on offer are found by their MIME types on Linux and the BSDs, as the read that takes them finds them, so
@@ -209,9 +209,9 @@ fn emf_and_eps_are_found_on_offer() {
     use crate::clipboard::types::{EMF, EPS};
     let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let offered = names(&["TARGETS", "Application/PostScript", "UTF8_STRING"]);
-    assert!(offered_has(&offered, EPS));
-    assert!(!offered_has(&offered, EMF));
-    assert!(offered_has(&names(&["image/emf"]), EMF));
+    assert!(offered_has(&offered, EPS, false));
+    assert!(!offered_has(&offered, EMF, false));
+    assert!(offered_has(&names(&["image/emf"]), EMF, false));
 }
 
 // Files copied in GNOME Files, offered under its own type alone, count as copied files.
@@ -221,10 +221,10 @@ fn a_gnome_file_list_alone_is_found_as_copied_files() {
     use super::unix::offered_has;
     use crate::clipboard::types::{GNOME_COPIED_FILES, TEXT, URI_LIST};
     let offered = ["TARGETS".to_string(), "X-Special/GNOME-Copied-Files".to_string()];
-    assert!(offered_has(&offered, URI_LIST));
-    assert!(!offered_has(&offered, GNOME_COPIED_FILES));
-    assert!(!offered_has(&offered, TEXT));
-    assert!(!offered_has(&["application/x-kde-cutselection".to_string()], URI_LIST));
+    assert!(offered_has(&offered, URI_LIST, false));
+    assert!(!offered_has(&offered, GNOME_COPIED_FILES, false));
+    assert!(!offered_has(&offered, TEXT, false));
+    assert!(!offered_has(&["application/x-kde-cutselection".to_string()], URI_LIST, false));
 }
 
 // On X11 a file list past the targets read is still requested and counts as held when the owner's
@@ -261,7 +261,7 @@ fn a_wayland_file_list_past_the_types_kept_is_still_found() {
     assert_eq!(offered_name(&kept, "x-special/gnome-copied-files"), Some("x-special/gnome-copied-files"));
     let none = limit_types((0..200).map(|i| format!("application/x-type-{i}")).collect());
     assert_eq!(none.len(), 128);
-    assert!(!offered_has(&none, URI_LIST));
+    assert!(!offered_has(&none, URI_LIST, false));
 }
 
 // A read finds the name an offer lists in any letter case, as discovery does, and reads it by the source's spelling.
@@ -273,7 +273,7 @@ fn a_read_finds_the_offered_spelling_of_a_type() {
     let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let offered = names(&["TARGETS", "IMAGE/SVG+XML", "Image/PNG"]);
     for mime in [SVG, PNG] {
-        assert!(offered_has(&offered, mime));
+        assert!(offered_has(&offered, mime, false));
     }
     assert_eq!(offered_name(&offered, SVG), Some("IMAGE/SVG+XML"));
     assert_eq!(offered_name(&offered, PNG), Some("Image/PNG"));
@@ -633,7 +633,7 @@ fn portal_key_validation_and_wayland_file_offer_and_limits() {
     long[150] = PORTAL_FILE_TRANSFER.to_string();
     long[180] = "application/x-craft-clipboard-owner".to_string();
     let kept = limit_types(long);
-    assert!(offered_has(&kept, URI_LIST));
+    assert!(offered_has(&kept, URI_LIST, true));
     assert_eq!(offered_name(&kept, PORTAL_FILE_TRANSFER), Some(PORTAL_FILE_TRANSFER));
     assert_eq!(offered_name(&kept, "application/x-craft-clipboard-owner"), Some("application/x-craft-clipboard-owner"));
 }
@@ -673,13 +673,17 @@ fn wayland_html_bom_and_image_decoding_respect_limits() {
     let decoded_gray = decode_image_bytes(&gray_png, image::ImageFormat::Png, 256 * 1024).unwrap();
     assert_eq!((decoded_gray.width, decoded_gray.height, decoded_gray.rgba.len()), (256, 256, 256 * 1024));
 
-    // HTML alias and BMP image predicates agree with native Wayland readers, while PNG stays specific.
+    // HTML alias and BMP image predicates agree with native Wayland readers, while X11/data-control and PNG stay PNG-only.
     use super::unix::{limit_types, offered_has};
     use crate::clipboard::types::{BITMAP, GNOME_COPIED_FILES, HTML, PNG, PORTAL_FILE_TRANSFER, RGBA8};
-    assert!(offered_has(&["text/html;charset=utf-8".to_owned()], HTML));
-    assert!(offered_has(&["image/bmp".to_owned()], BITMAP));
-    assert!(offered_has(&["IMAGE/X-BMP".to_owned()], RGBA8));
-    assert!(!offered_has(&["image/bmp".to_owned()], PNG));
+    assert!(offered_has(&["text/html;charset=utf-8".to_owned()], HTML, false));
+    assert!(offered_has(&["text/html;charset=utf-8".to_owned()], HTML, true));
+    assert!(offered_has(&["image/bmp".to_owned()], BITMAP, true));
+    assert!(offered_has(&["IMAGE/X-BMP".to_owned()], RGBA8, true));
+    assert!(!offered_has(&["image/bmp".to_owned()], BITMAP, false));
+    assert!(!offered_has(&["IMAGE/X-BMP".to_owned()], RGBA8, false));
+    assert!(offered_has(&["image/png".to_owned()], BITMAP, false));
+    assert!(!offered_has(&["image/bmp".to_owned()], PNG, true));
 
     // Repeated case-variants of one reserved MIME type do not crowd out other reserved types.
     let mut crowded: Vec<String> = (0..128).map(|i| format!("application/x-type-{i}")).collect();

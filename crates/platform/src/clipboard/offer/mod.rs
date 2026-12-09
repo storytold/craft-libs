@@ -478,6 +478,11 @@ pub(super) fn formats(offer: &mut Offer) -> Vec<String> {
     platform::formats(&mut offer.state)
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) type Offered = unix::Offered;
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) type Offered = Vec<String>;
+
 /// Whether the offer holds one of `mimes`, each looked up as [`holds`] does. This is the paste
 /// probe's check: on Linux and the BSDs a failed X11 connection is retried after a growing wait.
 pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
@@ -488,10 +493,10 @@ pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
         #[cfg(any(windows, target_os = "macos"))]
         let encoded = platform::holds_encoded(&mut offer.state, mime);
         #[cfg(all(unix, not(target_os = "macos")))]
-        let formats = || platform::probe_formats(&mut offer.state);
+        let formats = || platform::probe_offered(&mut offer.state);
         #[cfg(any(windows, target_os = "macos"))]
         let formats = || platform::formats(&mut offer.state);
-        held(mime, encoded, &mut offered, formats)
+        held_offered(mime, encoded, &mut offered, formats)
     })
 }
 
@@ -499,22 +504,41 @@ pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
 /// on macOS, are looked up by the one format [`read_rtf`] or [`read_encoded`] reads, so a bitmap in another format does not count as PNG, and a
 /// format past the fixed count [`formats`] lists is still found. Any other type is looked up in [`formats`], which
 /// is asked once and kept in `offered` for the next lookup.
-pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Vec<String>>) -> bool {
+pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Offered>) -> bool {
     let encoded = platform::holds_encoded(&mut offer.state, mime);
-    held(mime, encoded, offered, || formats(offer))
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let formats = || platform::offered(&mut offer.state);
+    #[cfg(any(windows, target_os = "macos"))]
+    let formats = || platform::formats(&mut offer.state);
+    held_offered(mime, encoded, offered, formats)
+}
+
+fn held_with<T>(encoded: Option<bool>, offered: &mut Option<T>, formats: impl FnOnce() -> T, lookup: impl FnOnce(&T) -> bool) -> bool {
+    match encoded {
+        Some(held) => held,
+        None => lookup(offered.get_or_insert_with(formats)),
+    }
+}
+
+fn held_offered(mime: &str, encoded: Option<bool>, offered: &mut Option<Offered>, formats: impl FnOnce() -> Offered) -> bool {
+    held_with(encoded, offered, formats, |cached| {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return unix::offered_has(&cached.formats, mime, cached.data_device);
+        #[cfg(any(windows, target_os = "macos"))]
+        return named_has(cached, mime);
+    })
 }
 
 /// Whether `mime` is on offer: `encoded`, the platform's answer for a type it looks up by its own format, else a
 /// lookup in the formats on offer, which `formats` lists the first time `offered` is empty.
+#[cfg(test)]
 fn held(mime: &str, encoded: Option<bool>, offered: &mut Option<Vec<String>>, formats: impl FnOnce() -> Vec<String>) -> bool {
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let lookup = unix::offered_has;
-    #[cfg(any(windows, target_os = "macos"))]
-    let lookup = named_has;
-    match encoded {
-        Some(held) => held,
-        None => lookup(offered.get_or_insert_with(formats), mime),
-    }
+    held_with(encoded, offered, formats, |cached| {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return unix::offered_has(cached, mime, false);
+        #[cfg(any(windows, target_os = "macos"))]
+        return named_has(cached, mime);
+    })
 }
 
 /// Whether this process owns the clipboard, by the `owner` marker; `None` when the platform cannot tell.
