@@ -339,7 +339,7 @@ pub struct DockGroupOutput {
     /// The collapse arrow, or a double click on the band or the strip's empty room, asked to minimize or expand the
     /// group.
     pub toggle_minimized: bool,
-    /// A tab was dragged out of the dock's windows.
+    /// A panel tab was dragged out of the dock's windows.
     pub torn_off: Option<TornOff<PanelKey>>,
     /// A drag started on the group this pass: of the whole group on its band or its strip's empty room, or of a tab.
     /// The host may add the size
@@ -1220,8 +1220,8 @@ fn strip_tab<'t>(
 type TabRowShown = (Id, Vec<(PanelKey, Rect)>, Option<(Rect, Id)>);
 
 /// A group's tab strip with its tab insertion spots. Returns the strip's id, the rect of each tab it shows and the
-/// overflow button with its node id, which a replay returns again, moved with the row. The panels' documents are tabs of the same strip after the panel tabs: one
-/// fit, one overflow menu and one keyboard order for both. Only panel tabs drag and take tab insertions.
+/// overflow button with its node id, which a replay returns again, moved with the row. Panel and document tabs share
+/// one fit, overflow menu and keyboard order. Documents can reorder inside their panel. Only panel tabs can tear off.
 fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mut TabRow<'_, P>, ui: &mut Ui) -> TabRowShown {
     let env = crate::runtime::env::Env::of(ui);
     let name = Label::from(env.words::<DockWords>().panels.as_str().to_owned());
@@ -1301,7 +1301,11 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
     if let Some(request) = strip.menu {
         row.sent.send(TabEvent::Menu(request));
     }
-    if let Some(torn) = strip.torn_off {
+    let is_panel = |key: &PanelKey| panels.iter().any(|panel| &panel.key == key);
+    if let Some(mut torn) = strip.torn_off
+        && is_panel(&torn.grabbed)
+    {
+        torn.keys.retain(is_panel);
         row.sent.send(TabEvent::TornOff(torn));
     }
     if strip.empty_drag {
