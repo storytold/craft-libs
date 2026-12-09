@@ -490,6 +490,12 @@ fn state_id(canvas: Id) -> Id {
 }
 
 /// Whether the key of a stand-in is held in `mods`.
+/// Whether the stand-in `stand` is navigation that takes a primary press made with `mods` held: it changes only the
+/// view.
+fn stand_in_navigates(stand: Option<&dyn CanvasTool>, mods: Mods) -> bool {
+    stand.is_some_and(|tool| tool.view_only() && tool.takes(PointerButton::Primary, mods))
+}
+
 fn held_at(key: StandInKey, mods: Mods) -> bool {
     match key {
         StandInKey::Command => mods.cmd,
@@ -684,6 +690,21 @@ impl<'m> ToolHost<'m> {
         }
         // A momentary tool takes the next press anywhere on the canvas, over the session members on its body.
         pointer::withhold_members(&ctx, pass.id, momentary_tool.is_some());
+        // The presses navigation takes here, which a layer that closes on a press beside it leaves alone.
+        if !disabled {
+            if momentary_tool.is_some() {
+                if view_only {
+                    overlay::note_navigation(&ctx, rect, overlay::NavigationHold::Nothing);
+                }
+            } else {
+                if stand_in_navigates(alt_stand_in.as_deref(), Mods::ALT) {
+                    overlay::note_navigation(&ctx, rect, overlay::NavigationHold::Alt);
+                }
+                if stand_in_navigates(command_stand_in.as_deref(), Mods::CMD) {
+                    overlay::note_navigation(&ctx, rect, overlay::NavigationHold::Command);
+                }
+            }
+        }
         let mut run = Run {
             selected: &mut *tool,
             temporary_tool,

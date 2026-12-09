@@ -64,11 +64,15 @@ pub(super) fn dismissal(
         }
     } else if press_outside(ctx, layer, rect, anchor) {
         if dismiss.outside == Outside::Close {
-            return Some(CloseReason::Outside);
+            // A press navigation takes (a stand-in's orbit) changes only the view: the layer stays open over it.
+            if !overlay::press_navigates(ctx) {
+                return Some(CloseReason::Outside);
+            }
+        } else {
+            // `Keep` and `Ask` leave the layer open and tell its owner. The input hook already marked an `Ask` layer's
+            // press for the canvas tools (`overlay::press_beside_asking`), before any canvas of the pass ran.
+            overlay::note_pressed_outside(ctx, layer.id);
         }
-        // `Keep` and `Ask` leave the layer open and tell its owner. The input hook already marked an `Ask` layer's
-        // press for the canvas tools (`overlay::press_beside_asking`), before any canvas of the pass ran.
-        overlay::note_pressed_outside(ctx, layer.id);
     }
     if dismiss.on_activate && overlay::closed_by_activation(ctx, layer.id) {
         // An activation closes the menus as a row's run does, and focus leaves them the same way.
@@ -85,6 +89,7 @@ pub(super) fn dismissal(
         && was_inside
         && inside == Some(false)
         && overlay::is_open(ctx, layer.id)
+        && !(dismiss.outside == Outside::Close && overlay::press_navigates(ctx))
     {
         return Some(CloseReason::FocusLeft(focus::move_this_pass(ctx)));
     }
@@ -110,7 +115,7 @@ pub(super) fn popup_dismissal(ctx: &Context, layer: &Layer<'_>, rect: Rect, anch
     let here = match layer.overlay.dismiss.outside {
         Outside::Keep | Outside::Ask => return None,
         Outside::Absorb => overlay::absorbed_press(ctx).is_some(),
-        Outside::Close => press_outside(ctx, layer, rect, anchor),
+        Outside::Close => press_outside(ctx, layer, rect, anchor) && !overlay::press_navigates(ctx),
     };
     let away = layer.overlay.rank == Rank::Popup && crate::runtime::windows::app_away(ctx);
     let appeared = overlay::appeared_this_frame(ctx, layer.id);

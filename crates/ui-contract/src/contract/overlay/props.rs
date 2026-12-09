@@ -18,7 +18,9 @@ use std::borrow::Cow;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Outside {
-    /// Closes the layer; the press reaches the widget below.
+    /// Closes the layer; the press reaches the widget below. A press navigation takes (a canvas's stand-in orbit or a
+    /// momentary Hand, [`overlay::press_navigates`](crate::runtime::overlay::press_navigates)) changes only the view
+    /// and leaves the layer open.
     #[default]
     Close,
     /// Nothing.
@@ -27,7 +29,7 @@ pub enum Outside {
     /// below, so a right-click elsewhere closes a menu and opens the menu there.
     Absorb,
     /// Asks the owner: the layer stays open and the press is reported (`PopoverOutput::pressed_outside`), so the owner
-    /// closes it or keeps it (a colour popover kept open on an Alt press). The press goes on below as the layer's own:
+    /// closes it or keeps it. The press goes on below as the layer's own:
     /// a canvas tool or a canvas control's handle does not take a primary one, while navigation does (a momentary or
     /// stand-in tool's orbit or pan),
     /// as [`overlay::press_beside_asking`](crate::runtime::overlay::press_beside_asking) records.

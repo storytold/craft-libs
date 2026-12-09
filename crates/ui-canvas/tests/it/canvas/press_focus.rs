@@ -3,15 +3,17 @@
 //! control's.
 
 use craft_behavior::CancelReason;
-use craft_behavior::kurbo::Rect as DocRect;
+use craft_behavior::kurbo::{Rect as DocRect, Size};
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_ui::buttons::Button;
-use craft_ui::canvas::{CanvasTool, CanvasWords, CropOverlay, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft_ui::canvas::{
+    Canvas, CanvasTool, CanvasWords, CropOverlay, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, tool_pass,
+};
 use craft_ui::contract::overlay::{Dismiss, Outside};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::popover::Popover;
 use craft_ui::primitives::Draw;
-use craft_ui::testing::{ToolFixture, trial};
+use craft_ui::testing::{Fixture, ToolFixture, trial};
 use egui::{Key, Modifiers, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -142,6 +144,73 @@ fn a_press_that_dismisses_an_asking_popover_does_not_drag_a_canvas_control() {
     canvas.drag_from(corner, vec2(20.0, 12.0));
     canvas.fixture().settle();
     assert_ne!(crop.borrow().rect, start, "with the popover closed, a drag moves the handle");
+}
+
+/// A stand-in that only changes the view (an Alt orbit), counting the presses it takes.
+#[derive(Default)]
+struct Orbit {
+    presses: usize,
+}
+
+impl CanvasTool for Orbit {
+    fn view_only(&self) -> bool {
+        true
+    }
+
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        self.presses += 1;
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the orbit's form")
+    }
+}
+
+/// q189: a popover that closes on a press beside it (`Outside::Close`) stays open over a press navigation takes (the
+/// canvas's Alt stand-in orbit), as every popup stayed open on an Alt press; a plain press on the canvas still closes it.
+#[trial]
+fn a_press_navigation_takes_leaves_a_closing_popover_open() {
+    let open = Rc::new(Cell::new(false));
+    let (orbit, main) = (Rc::new(RefCell::new(Orbit::default())), Rc::new(RefCell::new(PressCounter::default())));
+    let (shown, orbiting, selected) = (Rc::clone(&open), Rc::clone(&orbit), Rc::clone(&main));
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Colour").show(ui);
+        let mut is_open = shown.get();
+        Popover::new("Colour picker", Bind::bound(&mut is_open)).opened_by(&opener).dismiss(Dismiss::new().outside(Outside::Close)).show(
+            ui,
+            |ui, _| {
+                let _ = Button::new("Swatch").show(ui);
+            },
+        );
+        shown.set(is_open);
+        Canvas::new("Document").document(Size::new(800.0, 600.0)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                let mut stand_in = orbiting.borrow_mut();
+                let _ = ToolHost::new().stand_in(StandInKey::Alt, &mut *stand_in).run(ui, &pass, &mut *selected.borrow_mut());
+            }
+        });
+    });
+    fixture.settle();
+    open.set(true);
+    fixture.idle(4);
+    let background = fixture.by_label("Document").expect("the canvas is shown").rect.max - vec2(20.0, 20.0);
+
+    fixture.hold(Modifiers::ALT).click_at(background).settle();
+    assert_eq!(orbit.borrow().presses, 1, "the orbit took the Alt press");
+    assert!(open.get(), "the popover stays open over the orbit");
+
+    fixture.hold(Modifiers::NONE).click_at(background).settle();
+    assert_eq!(main.borrow().presses, 1, "the plain press is the selected tool's");
+    assert!(!open.get(), "a plain press beside the popover closes it");
 }
 
 #[trial]

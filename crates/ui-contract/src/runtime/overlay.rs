@@ -294,6 +294,9 @@ pub(crate) struct Pass {
     claimed: Vec<Id>,
     /// The layers a primary press landed outside of, this pass, while their dismissal keeps them open.
     pressed_outside: Vec<Id>,
+    /// Where navigation takes a primary press, and what that press needs held, as this pass's canvases noted
+    /// (`note_navigation`).
+    navigation: Vec<(Rect, NavigationHold)>,
     /// The popup a press that opened it ended on, and where, this pass.
     dragged_release: Option<(Id, Pos2)>,
     /// The layers asked to come to the front this pass (`raise`).
@@ -340,6 +343,10 @@ pub(crate) struct Persist {
     ask_zone: Option<Vec<Rect>>,
     /// The input hook found a primary press outside `ask_zone` for the running pass.
     asked_press: bool,
+    /// Where navigation takes a primary press, as the last finished pass's canvases noted.
+    navigation_zone: Vec<(Rect, NavigationHold)>,
+    /// The input hook found a primary press that navigation takes (`navigation_zone`) for the running pass.
+    navigation_press: bool,
     /// The top live modal layer of the last finished pass in this viewport.
     top_modal: Option<TopModal>,
     /// The live modal layers over the whole window of the last finished pass in this viewport, bottom to top: the last
@@ -384,6 +391,7 @@ fn with_pass<R>(ctx: &Context, f: impl FnOnce(&mut Pass) -> R) -> R {
             pass.activated.clear();
             pass.claimed.clear();
             pass.pressed_outside.clear();
+            pass.navigation.clear();
             pass.dragged_release = None;
             pass.raise.clear();
             pass.place = None;
@@ -826,6 +834,15 @@ pub(crate) fn closed_by_activation(ctx: &Context, id: Id) -> bool {
 /// in this pass was not, and its dismissal reads none of it (`opening`). Returns whether it removed one.
 pub(crate) fn absorb_presses(ctx: &Context, input: &mut crate::runtime::egui::input::RawInput) -> bool {
     let (zone, ask) = with_persist(ctx, input.viewport_id, |persist| (persist.absorb_zone.clone(), persist.ask_zone.clone()));
+    // A primary press that navigation takes is marked for the layers that close on a press beside them.
+    let navigation = with_persist(ctx, input.viewport_id, |persist| persist.navigation_zone.clone());
+    let navigates = input.events.iter().any(|event| {
+        matches!(event, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers }
+            if navigation.iter().any(|(rect, hold)| rect.contains(*pos) && hold.held(modifiers)))
+    });
+    if navigates {
+        with_persist(ctx, input.viewport_id, |persist| persist.navigation_press = true);
+    }
     // A primary press beside an asking layer stays in the input, marked for the canvas tools of every pass that reads it.
     if let Some(ask) = ask {
         let beside = input.events.iter().any(|event| {
@@ -867,6 +884,44 @@ pub(crate) fn absorbed_press(ctx: &Context) -> Option<Pos2> {
 pub fn press_beside_asking(ctx: &Context) -> bool {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Press);
     with_persist(ctx, pass::current_viewport(ctx), |persist| persist.asked_press)
+}
+
+/// What a primary press in a canvas needs held for navigation to take it (`note_navigation`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NavigationHold {
+    /// Nothing: navigation takes every primary press there (a momentary Hand or Zoom in effect).
+    Nothing,
+    /// Alt, Option on macOS (a stand-in that orbits or pans).
+    Alt,
+    /// The command modifier.
+    Command,
+}
+
+impl NavigationHold {
+    /// Whether `mods`, held at a press, hold what this asks.
+    fn held(self, mods: &egui::Modifiers) -> bool {
+        match self {
+            NavigationHold::Nothing => true,
+            NavigationHold::Alt => mods.alt,
+            NavigationHold::Command => mods.command || mods.mac_cmd,
+        }
+    }
+}
+
+/// Notes for this pass that navigation takes a primary press in `rect` (screen space) made with `hold` held: a canvas
+/// whose momentary tool or stand-in only changes the view. The input hook marks such a press in the next pass, before
+/// any layer's dismissal runs, so a layer that closes on a press beside it (`Outside::Close`) leaves that press to
+/// navigation and stays open (`press_navigates`).
+pub fn note_navigation(ctx: &Context, rect: Rect, hold: NavigationHold) {
+    with_pass(ctx, |pass| pass.navigation.push((rect, hold)));
+}
+
+/// Whether the running pass's primary press is one navigation takes (`note_navigation`), as the input hook found from
+/// the canvases the last pass showed. A tracked input (`Input::Press`).
+pub fn press_navigates(ctx: &Context) -> bool {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Press);
+    with_persist(ctx, pass::current_viewport(ctx), |persist| persist.navigation_press)
 }
 
 /// `absorbed_press` without noting the read: for the pointer's begin hook, which moves `Input::Press` by it.
@@ -1050,8 +1105,9 @@ fn families(entries: &[OpenEntry], raised: &IdMap<u64>) -> Vec<Vec<OpenEntry>> {
 /// area in the pass before, so egui raises none.
 pub(crate) fn end_pass(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
-    let (current, last, raise) = with_pass(ctx, |pass| {
-        (pass.current.clone(), pass.last.iter().map(|entry| (entry.id, entry.exiting)).collect::<Vec<_>>(), pass.raise.clone())
+    let (current, last, raise, navigation) = with_pass(ctx, |pass| {
+        let last = pass.last.iter().map(|entry| (entry.id, entry.exiting)).collect::<Vec<_>>();
+        (pass.current.clone(), last, pass.raise.clone(), pass.navigation.clone())
     });
     let pressed = pointer::frame_raw(ctx).press.map(|press| press.origin);
     let now = pass::root_frame_nr(ctx);
@@ -1176,6 +1232,8 @@ pub(crate) fn end_pass(ctx: &Context) {
         });
         persist.outside_press = None;
         persist.asked_press = false;
+        persist.navigation_press = false;
+        persist.navigation_zone = navigation;
         let top_family = families
             .iter()
             .rev()
