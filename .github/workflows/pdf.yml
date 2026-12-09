@@ -2,7 +2,7 @@ name: Shared PDF
 
 on:
   push:
-    branches: [main, next]
+    branches: [main]
     paths: ["crates/pdf/**", "crates/plate-test/**", "crates/prepress/**", "crates/cms/**", "vendor/hayro*/**", "vendor/krilla/**", "vendor/linesweeper/**", "vendor/vello_common/**", "vendor/vello_cpu/**", "scripts/test-pdf-backends.sh", "scripts/*fetch-pdf-test-fonts.py", "Cargo.toml", "Cargo.lock", ".github/workflows/pdf.yml"]
   pull_request:
     paths: ["crates/pdf/**", "crates/plate-test/**", "crates/prepress/**", "crates/cms/**", "vendor/hayro*/**", "vendor/krilla/**", "vendor/linesweeper/**", "vendor/vello_common/**", "vendor/vello_cpu/**", "scripts/test-pdf-backends.sh", "scripts/*fetch-pdf-test-fonts.py", "Cargo.toml", "Cargo.lock", ".github/workflows/pdf.yml"]
@@ -97,7 +97,7 @@ jobs:
       - name: Install the matching WASM test runner
         # A prebuilt, checksum-verified binary instead of building it from source on every run.
         # A version the pinned action does not list yet falls back to `cargo install --locked`.
-        uses: step-security/taiki-e-install-action@v2.87.32
+        uses: step-security/taiki-e-install-action@v2.90.11
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
           fallback: cargo-install

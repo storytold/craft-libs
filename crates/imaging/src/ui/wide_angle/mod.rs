@@ -597,11 +597,22 @@ fn pick(command: WideAngleCommands, fired: &Fired, body: &Body) -> Option<WideAn
 /// the history steps.
 fn end_gesture(ctx: &egui::Context, body: &mut Body, reason: CancelReason) {
     let Some(canvas) = body.canvas else { return };
+    // These tools request no URLs, so the cancel response has nothing to open.
     match body.tool {
-        WideAngleTool::Constraint => ToolHost::new().cancel(ctx, canvas, &mut body.constraint, reason),
-        WideAngleTool::Hand => body.hand.as_mut().is_some_and(|hand| ToolHost::new().cancel(ctx, canvas, hand, reason)),
-        WideAngleTool::Zoom => body.zoom.as_mut().is_some_and(|zoom| ToolHost::new().cancel(ctx, canvas, zoom, reason)),
-    };
+        WideAngleTool::Constraint => {
+            let _ = ToolHost::new().cancel(ctx, canvas, &mut body.constraint, reason);
+        }
+        WideAngleTool::Hand => {
+            if let Some(hand) = body.hand.as_mut() {
+                let _ = ToolHost::new().cancel(ctx, canvas, hand, reason);
+            }
+        }
+        WideAngleTool::Zoom => {
+            if let Some(zoom) = body.zoom.as_mut() {
+                let _ = ToolHost::new().cancel(ctx, canvas, zoom, reason);
+            }
+        }
+    }
 }
 
 /// The rows of the Add Constraint form: the two end points (percent of the image) and the orientation.

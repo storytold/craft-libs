@@ -234,7 +234,7 @@ pub enum Action<P> {
         /// The destination.
         to: Target<P>,
     },
-    /// Close Tab Group.
+    /// Close Panel Group.
     #[non_exhaustive]
     CloseGroup {
         /// The panel the action applies to.
@@ -297,6 +297,14 @@ pub enum Action<P> {
         /// Preferred height in points; `None` shares the free height.
         height: Option<f32>,
     },
+    /// Preferred height of the group's flyout, separate from its docked height.
+    #[non_exhaustive]
+    ResizeFlyoutHeight {
+        /// The panel the action applies to.
+        panel: P,
+        /// Preferred flyout height in points; `None` fits its content.
+        height: Option<f32>,
+    },
     /// Set the width in points of the flyout of the group holding the panel; `None` takes the column's width.
     #[non_exhaustive]
     ResizeFlyoutWidth {
@@ -339,6 +347,16 @@ pub enum Action<P> {
         panel: P,
         /// The destination.
         to: Target<P>,
+    },
+    /// Move one shown panel, without the rest of its group, to a recorded place, as reopening a closed panel
+    /// restores it: the split size, sibling subtree, group, column and accordion state of `location` come back
+    /// with it. Dock Panel returns a floating panel to the docked place it left this way.
+    #[non_exhaustive]
+    Restore {
+        /// The panel the action applies to.
+        panel: P,
+        /// Where the panel goes back.
+        location: Location<P>,
     },
 }
 
@@ -465,6 +483,11 @@ impl<P> Action<P> {
         Self::ResizeGroup { panel, height }
     }
 
+    /// Builds [`Action::ResizeFlyoutHeight`].
+    pub fn resize_flyout_height(panel: P, height: Option<f32>) -> Self {
+        Self::ResizeFlyoutHeight { panel, height }
+    }
+
     /// Builds [`Action::ResizeFlyoutWidth`].
     pub fn resize_flyout_width(panel: P, width: Option<f32>) -> Self {
         Self::ResizeFlyoutWidth { panel, width }
@@ -488,6 +511,11 @@ impl<P> Action<P> {
     /// Builds [`Action::MovePanel`].
     pub fn move_panel(panel: P, to: Target<P>) -> Self {
         Self::MovePanel { panel, to }
+    }
+
+    /// Builds [`Action::Restore`].
+    pub fn restore(panel: P, location: Location<P>) -> Self {
+        Self::Restore { panel, location }
     }
 }
 

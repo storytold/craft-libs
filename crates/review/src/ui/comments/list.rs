@@ -88,10 +88,10 @@ pub(crate) enum CardEvent {
     EditPost,
     /// The inline editor was cancelled.
     EditCancel,
-    /// The reply box's text changed.
-    ReplyText(String),
-    /// The reply box's Post.
-    ReplyPost,
+    /// The reply box of `thread`'s card changed to `text`.
+    ReplyText { thread: ThreadId, text: String },
+    /// The reply box of `thread`'s card was posted.
+    ReplyPost { thread: ThreadId },
 }
 
 /// What a card row returns.
