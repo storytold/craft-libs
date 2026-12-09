@@ -704,6 +704,14 @@ impl Decoder {
         self.queued_bytes = self.queued_bytes.saturating_sub(o.frame.bytes());
         Some(o)
     }
+
+    /// Recycled picture buffers held: of 8-bit pictures, and of pictures with wider samples.
+    #[cfg(test)]
+    pub(super) fn recycled_buffers(&self) -> (usize, usize) {
+        let narrow = self.shared.pool.lock().map(|p| p.len()).unwrap_or(0);
+        let wide = self.shared.pool_wide.lock().map(|p| p.len()).unwrap_or(0);
+        (narrow, wide)
+    }
 }
 
 /// The sample layout of the pictures of `sps`.

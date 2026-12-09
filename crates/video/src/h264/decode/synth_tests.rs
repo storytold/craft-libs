@@ -1074,3 +1074,19 @@ fn pictures_decode_and_flush_cannot_return_are_reported() {
     assert_eq!(got.len(), 2);
     assert!(got.iter().all(|p| p.y.iter().map(|&s| u16::from(s)).eq(plain_pic.0.iter().copied())), "8-bit pictures after the report");
 }
+
+/// A stream that changes between 8-bit and wider samples keeps no recycled picture buffers of the
+/// sample type it left: they cannot serve its pictures.
+#[test]
+fn recycled_buffers_follow_a_change_of_sample_type() {
+    let mut seed = 9;
+    let (deep, _) = wide_period(DEEP, &mut seed);
+    let (plain, _) = wide_period(PLAIN, &mut seed);
+    let mut dec = Decoder::with_threads(1);
+    for (i, (stream, wide)) in [(&plain, false), (&deep, true), (&plain, false)].into_iter().enumerate() {
+        dec.decode_pictures(stream, i as i64).unwrap();
+        let (narrow_held, wide_held) = dec.recycled_buffers();
+        let (kept, left) = if wide { (wide_held, narrow_held) } else { (narrow_held, wide_held) };
+        assert!(kept > 0 && left == 0, "period {i} (wide {wide}): {narrow_held} 8-bit and {wide_held} wide buffers held");
+    }
+}
