@@ -237,8 +237,21 @@ struct Inner {
     dirty: Cell<Option<bool>>,
     /// Whether the host advertised export support. Shared by the connections made to the same host (same app id and
     /// the same canvas or parent window and origin), so it does not matter which one listened, and never by another
-    /// host or another canvas: only a `host` message on this connection's own target sets it.
-    export: Rc<Cell<bool>>,
+    /// host or another canvas: only a `host` message on this connection's own target sets it, and only through the
+    /// first connection that listened (see [`ExportState`]).
+    export: Rc<ExportState>,
+}
+
+/// What the connections to one host share about export support.
+#[derive(Default)]
+struct ExportState {
+    /// Whether the host advertised export support.
+    advertised: Cell<bool>,
+    /// Whether a connection already listens and so applies the `host` messages to `advertised`. Every listener hears
+    /// every message, so if each applied it, a message dispatched while an earlier one is still being delivered would
+    /// be overwritten by the earlier one reaching the second listener; one applier keeps the flag at the message
+    /// dispatched last.
+    listening: Cell<bool>,
 }
 
 /// The connection to the page hosting the app. Clones share the one connection.
@@ -259,11 +272,11 @@ thread_local! {
 }
 
 /// A host this page connected to: app id, target, and its export flag.
-type KnownHost = (&'static str, Transport, Rc<Cell<bool>>);
+type KnownHost = (&'static str, Transport, Rc<ExportState>);
 
 /// The export flag for a connection to `app` at `transport`: the one a connection to the same host already has, or a
 /// new one (no export support until the host advertises it).
-fn export_flag(app: &'static str, transport: &Transport) -> Rc<Cell<bool>> {
+fn export_flag(app: &'static str, transport: &Transport) -> Rc<ExportState> {
     EXPORT_FLAGS.with(|flags| {
         let mut flags = flags.borrow_mut();
         // Drop the entries only the registry holds: no connection and no listener can update them, so a fresh flag
@@ -273,7 +286,7 @@ fn export_flag(app: &'static str, transport: &Transport) -> Rc<Cell<bool>> {
         if let Some((.., flag)) = flags.iter().find(|(known, target, _)| *known == app && target.same_target(transport)) {
             return flag.clone();
         }
-        let flag = Rc::new(Cell::new(false));
+        let flag = Rc::new(ExportState::default());
         flags.push((app, transport.clone(), flag.clone()));
         flag
     })
@@ -346,6 +359,8 @@ impl Host {
     pub fn listen(&self, handler: impl FnMut(Message) + 'static) {
         let app = self.0.app;
         let inbox = Rc::new(Inbox::new(handler));
+        // Only the first listener of a host applies its `host` messages to the shared export flag.
+        let applies_export = !self.0.export.listening.replace(true);
         match &self.0.transport {
             Transport::Parent { window, parent, origin } => {
                 let (parent, origin, inbox) = (parent.clone(), origin.clone(), inbox.clone());
@@ -356,7 +371,7 @@ impl Host {
                     }
                     let data = event.data();
                     let Some(kind) = string(&data, "type").and_then(|t| Incoming::parse(app, &t)) else { return };
-                    if let Some(message) = host.receive(kind, &data) {
+                    if let Some(message) = host.receive(kind, &data, applies_export) {
                         inbox.deliver(message);
                     }
                 });
@@ -369,7 +384,7 @@ impl Host {
                     let inbox = inbox.clone();
                     let host = self.clone();
                     let on_event = Closure::<dyn Fn(web_sys::CustomEvent)>::new(move |event: web_sys::CustomEvent| {
-                        if let Some(message) = host.receive(kind, &event.detail()) {
+                        if let Some(message) = host.receive(kind, &event.detail(), applies_export) {
                             inbox.deliver(message);
                         }
                     });
@@ -382,10 +397,10 @@ impl Host {
         }
     }
 
-    fn receive(&self, kind: Incoming, data: &JsValue) -> Option<Message> {
+    fn receive(&self, kind: Incoming, data: &JsValue, applies_export: bool) -> Option<Message> {
         let message = read(kind, data)?;
-        if matches!(message, Message::Host { .. }) {
-            self.0.export.set(get(data, "export").as_bool() == Some(true));
+        if applies_export && matches!(message, Message::Host { .. }) {
+            self.0.export.advertised.set(get(data, "export").as_bool() == Some(true));
         }
         Some(message)
     }
@@ -393,9 +408,10 @@ impl Host {
     /// Whether the hosting page has advertised, with a `host` message on this connection's own canvas or parent window,
     /// that it keeps exports separate from the document's file. Connections to the same host (same app id and canvas,
     /// or parent window and origin) share the answer, so it does not matter which one listened; a new canvas starts
-    /// without it, and a `host` on another canvas never changes it.
+    /// without it, and a `host` on another canvas never changes it. The answer follows the `host` message dispatched
+    /// last, even when connections listen twice and one message is dispatched while another is being delivered.
     pub fn supports_export(&self) -> bool {
-        self.0.export.get()
+        self.0.export.advertised.get()
     }
 
     /// The app is listening: send a document now. `app_version` is the app's own release;
@@ -651,7 +667,7 @@ mod tests {
             app: "pdf-attach-test",
             transport: Transport::Parent { window: window.clone(), parent: window.clone(), origin: origin.clone() },
             dirty: Cell::new(None),
-            export: Rc::new(Cell::new(false)),
+            export: Rc::new(ExportState::default()),
         }));
         let received = Rc::new(Cell::new(0));
         let counter = received.clone();
@@ -756,6 +772,28 @@ mod tests {
         announce_export(&canvas, "twice-test", false);
         assert!(!second.supports_export());
         canvas.remove_event_listener_with_callback("twice-test:save", save.as_ref().unchecked_ref()).unwrap();
+        forget_connection();
+    }
+
+    #[wasm_bindgen_test]
+    fn a_host_message_dispatched_during_another_wins_with_two_listeners() {
+        forget_connection();
+        let canvas = page_canvas();
+        let first = Host::connect("nested-test", &canvas).unwrap();
+        let second = Host::connect("nested-test", &canvas).unwrap();
+        let nested = Rc::new(Cell::new(false));
+        let (target, once) = (canvas.clone(), nested.clone());
+        // The first handler answers the outer `export: false` with `export: true` while the outer one is still delivered.
+        first.listen(move |message| {
+            if matches!(message, Message::Host { .. }) && !once.replace(true) {
+                announce_export(&target, "nested-test", true);
+            }
+        });
+        second.listen(|_| {});
+        announce_export(&canvas, "nested-test", false);
+        assert!(nested.get(), "the handler ran and dispatched the nested message");
+        assert!(second.supports_export(), "the host message dispatched last decides, not the one delivered last");
+        assert!(first.supports_export());
         forget_connection();
     }
 
