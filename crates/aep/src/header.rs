@@ -28,10 +28,17 @@ impl Rational {
 
     /// The same value in lowest terms with a positive denominator, `None` for a zero denominator.
     pub fn reduced(&self) -> Option<Self> {
-        if self.den == 0 {
+        Self::reduced_from(i128::from(self.num), i128::from(self.den))
+    }
+
+    /// `num / den` in lowest terms with a positive denominator, reduced before it is narrowed to
+    /// `i64`, so a fraction with large terms still fits when its reduced form does. `None` for a zero
+    /// denominator or a reduced form outside `i64`.
+    fn reduced_from(num: i128, den: i128) -> Option<Self> {
+        if den == 0 {
             return None;
         }
-        let (mut a, mut b) = (i128::from(self.num).unsigned_abs(), i128::from(self.den).unsigned_abs());
+        let (mut a, mut b) = (num.unsigned_abs(), den.unsigned_abs());
         let (mut x, mut y) = (a, b);
         while y != 0 {
             (x, y) = (y, x % y);
@@ -41,7 +48,7 @@ impl Rational {
         }
         a /= x;
         b /= x;
-        let negative = (self.num < 0) != (self.den < 0);
+        let negative = (num < 0) != (den < 0);
         let num = i64::try_from(a).ok()?;
         let den = i64::try_from(b).ok()?;
         Some(Self { num: if negative { num.checked_neg()? } else { num }, den })
@@ -57,7 +64,7 @@ impl Rational {
         let scaled_den = i128::from(other.den).checked_mul(i128::from(factor.den))?;
         let den = i128::from(self.den).checked_mul(scaled_den)?;
         let num = i128::from(self.num).checked_mul(scaled_den)?.checked_add(scaled_num.checked_mul(i128::from(self.den))?)?;
-        Rational { num: i64::try_from(num).ok()?, den: i64::try_from(den).ok()? }.reduced()
+        Self::reduced_from(num, den)
     }
 }
 
