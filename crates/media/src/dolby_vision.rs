@@ -9,6 +9,13 @@
 
 #![warn(missing_docs)]
 
+/// The four-character code under which each container marks the configuration record: `dvcC`,
+/// `dvvC` and `dvwC`. ISO BMFF keeps the record in a box of each name and Matroska registers the
+/// same codes as Block Additional Mappings, so both readers match one list. Only those readers use
+/// it, so it is built only with one of them.
+#[cfg(any(feature = "isobmff", feature = "matroska"))]
+pub(crate) const RECORD_TYPES: [[u8; 4]; 3] = [*b"dvcC", *b"dvvC", *b"dvwC"];
+
 /// The fields of a Dolby Vision decoder configuration record that say what the stream is: the
 /// record's first five bytes, after its version. It is `Copy` and small, so stream information
 /// can carry it without the record.

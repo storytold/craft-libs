@@ -8,6 +8,7 @@ use crate::matroska::mux::{el, el_float, el_str, el_uint};
 use crate::matroska::track::ContentEncoding;
 use crate::matroska::{ByteSource, Demuxer, MkvFile, OpenOptions, Packet, open_with};
 
+mod dolby_vision_mapping;
 mod hostile;
 
 fn block(track: u8, rel: i16, flags: u8, data: &[u8]) -> Vec<u8> {
@@ -226,8 +227,9 @@ fn synthetic_file() {
     assert_seek_builds_an_index(&bytes);
 }
 
-/// One video track and one cluster at timestamp `ts` holding `content`.
-fn one_cluster(ts: u64, content: &[u8]) -> Vec<u8> {
+/// A file with a track for each of `entries`, the bodies of its `TrackEntry` elements, and one
+/// cluster at timestamp `ts` holding `content`.
+fn with_tracks(entries: &[Vec<u8>], ts: u64, content: &[u8]) -> Vec<u8> {
     let mut f = Vec::new();
     let mut h = Vec::new();
     el_str(&mut h, DOC_TYPE, "matroska");
@@ -237,19 +239,26 @@ fn one_cluster(ts: u64, content: &[u8]) -> Vec<u8> {
     let mut info = Vec::new();
     el_uint(&mut info, TIMESTAMP_SCALE, 1_000_000);
     el(&mut f, INFO, &info);
-    let mut v = Vec::new();
-    el_uint(&mut v, TRACK_NUMBER, 1);
-    el_uint(&mut v, TRACK_UID, 1);
-    el_uint(&mut v, TRACK_TYPE, 1);
-    el_str(&mut v, CODEC_ID, "V_VP9");
     let mut tr = Vec::new();
-    el(&mut tr, TRACK_ENTRY, &v);
+    for entry in entries {
+        el(&mut tr, TRACK_ENTRY, entry);
+    }
     el(&mut f, TRACKS, &tr);
     write_id(&mut f, CLUSTER);
     write_unknown_size(&mut f, 8);
     el_uint(&mut f, TIMESTAMP, ts);
     f.extend_from_slice(content);
     f
+}
+
+/// One video track and one cluster at timestamp `ts` holding `content`.
+fn one_cluster(ts: u64, content: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    el_uint(&mut v, TRACK_NUMBER, 1);
+    el_uint(&mut v, TRACK_UID, 1);
+    el_uint(&mut v, TRACK_TYPE, 1);
+    el_str(&mut v, CODEC_ID, "V_VP9");
+    with_tracks(&[v], ts, content)
 }
 
 /// Counts the bytes read from `data`.

@@ -12,6 +12,7 @@
 
 mod codec;
 mod demux;
+mod dolby_vision;
 pub mod ebml;
 mod error;
 mod ids;
