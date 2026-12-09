@@ -639,7 +639,7 @@ image-codecs-tiff = ["image-codecs", "craft-image-codecs/tiff"]
 image-codecs-webp = ["image-codecs", "craft-image-codecs/webp"]
 image-codecs-xpm = ["image-codecs", "craft-image-codecs/xpm"]
 
-imaging = ["dep:craft-imaging", "color-ui", "keymap"]
+imaging = ["dep:craft-imaging", "color-ui", "develop-model", "keymap"]
 
 indd = ["dep:craft-indd"]
 

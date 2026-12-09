@@ -28,6 +28,60 @@ craft_ui::words! {
         auto: "rawDevelop.auto" = "Auto";
         /// The history step of Load Settings.
         load_step: "rawDevelop.loadStep" = "Load Settings";
+        /// The "…" button and the settings menu it opens.
+        more_settings: "rawDevelop.moreSettings" = "More image settings";
+        /// The history step of Reset to Open.
+        reset_to_open: "rawDevelop.resetToOpen" = "Reset to Open";
+        /// The history step of Reset to Default.
+        reset_to_default: "rawDevelop.resetToDefault" = "Reset to Default";
+        /// The history step of Apply Previous Settings.
+        apply_previous: "rawDevelop.applyPrevious" = "Apply Previous Settings";
+        /// The history step of Paste Edit Settings.
+        paste_settings: "rawDevelop.pasteSettings" = "Paste Edit Settings";
+        /// The Synchronize window's title and the history step of its OK.
+        sync_title: "rawDevelop.syncTitle" = "Synchronize";
+        /// The Copy Edit Settings window's title.
+        copy_title: "rawDevelop.copyTitle" = "Copy Edit Settings";
+        /// The Copy Edit Settings window's accept button.
+        copy: "rawDevelop.copy" = "Copy";
+        /// The Synchronize window's button that ticks every group.
+        check_all: "rawDevelop.checkAll" = "Check All";
+        /// The Synchronize window's button that unticks every group.
+        check_none: "rawDevelop.checkNone" = "Check None";
+        /// The Subset list of the Synchronize and Copy Edit Settings windows.
+        subset: "rawDevelop.subset" = "Subset";
+        /// The Subset entry that ticks every group.
+        subset_all: "rawDevelop.subsetAll" = "All";
+        /// The Subset entry that ticks the groups the shown raw has edits in.
+        subset_modified: "rawDevelop.subsetModified" = "Modified";
+        /// The Subset entry that ticks the groups that start ticked.
+        subset_default: "rawDevelop.subsetDefault" = "Default";
+        /// The Subset entry that unticks every group.
+        subset_none: "rawDevelop.subsetNone" = "None";
+        /// The Subset entry shown for any other pick of groups.
+        subset_custom: "rawDevelop.subsetCustom" = "Custom Subset";
+        /// The accessible name of the list of groups in the Synchronize and Copy Edit Settings windows.
+        groups: "rawDevelop.groups" = "Settings groups";
+        /// The note beside a group RAW Develop has no settings for yet.
+        not_yet: "rawDevelop.notYet" = "Not in RAW Develop yet";
+        /// The announcement once the shown raw's settings are copied.
+        copied: "rawDevelop.copied" = "Edit settings copied";
+        /// The Profile group.
+        group_profile: "rawDevelop.groupProfile" = "Profile";
+        /// The High Dynamic Range group.
+        group_hdr: "rawDevelop.groupHdr" = "High Dynamic Range";
+        /// The Optics group.
+        group_optics: "rawDevelop.groupOptics" = "Optics";
+        /// The Lens Blur group.
+        group_lens_blur: "rawDevelop.groupLensBlur" = "Lens Blur";
+        /// The Process Version group.
+        group_process_version: "rawDevelop.groupProcessVersion" = "Process Version";
+        /// The Crop & Geometry group.
+        group_crop_geometry: "rawDevelop.groupCropGeometry" = "Crop & Geometry";
+        /// The Remove group.
+        group_remove: "rawDevelop.groupRemove" = "Remove";
+        /// The Masking group.
+        group_masking: "rawDevelop.groupMasking" = "Masking";
         /// The accessible name of the filmstrip.
         filmstrip: "rawDevelop.filmstrip" = "Raw files";
         /// The tip of the edited dot on a filmstrip tile.
