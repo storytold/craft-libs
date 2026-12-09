@@ -312,6 +312,25 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 // (`KeyUse::claims`).
                 let held = |owner: Option<Id>| held_claims.iter().find(|(id, held)| Some(*id) == owner && held == chord).map(|(id, _)| *id);
                 let owner = captures.iter().find(|(_, held)| held == chord).map(|(owner, _)| *owner);
+                // An unfocused canvas's Delete claim is its automatic fallback. A collection
+                // taking bare Delete under the pointer keeps it when no explicit owner has it.
+                if chord.key == Key::Delete
+                    && chord.mods.is_none()
+                    && !press_captured
+                    && owner.is_none()
+                    && focused.is_none()
+                    && menu.is_none()
+                    && held(root).is_none()
+                    && held(menu_bar).is_none()
+                    && held(record.canvas).is_some()
+                    && let Some((id, target)) = hover
+                    && target.delete
+                {
+                    let intent = Intent::delete(true, craft_behavior::Granularity::Unit);
+                    let source = place.map(|place| Source { place, shift: false, mods: chord.mods });
+                    routed.entry(Some(id)).or_default().items.push(Item { intent, horizontal: false, source, reported: None });
+                    continue;
+                }
                 claimed.extend(
                     owner
                         .or_else(|| held(focused))
