@@ -1823,6 +1823,7 @@ dependencies = [
  "craft-kra",
  "craft-latex",
  "craft-layers",
+ "craft-lcp",
  "craft-lottie",
  "craft-macho",
  "craft-markdown",
@@ -3349,6 +3350,14 @@ dependencies = [
  "egui",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "craft-lcp"
+version = "0.1.0"
+dependencies = [
+ "craft-xml",
+ "serde",
 ]
 
 [[package]]
