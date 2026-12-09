@@ -4,7 +4,10 @@
 //! - **X11 and Xwayland:** the XInput2 reader ([`crate::spawn_pen`]).
 //! - **Native Wayland** (feature `wayland` as well): the tablet v2 pointer reader ([`crate::spawn_wayland_pointer`]).
 //!   The compositor then stops moving the pointer with the pen, so its moves and presses become the window's pointer
-//!   input here, and the pen shows the cursor the UI last asked for.
+//!   input here, and the pen shows the cursor the UI last asked for. The compositor stops moving the pointer with the
+//!   pen for every surface of the reader's connection, but only the main window's surface gets those actions: over
+//!   the app's other viewports and the window's client-side decorations (the title bar the windowing library draws)
+//!   the pen gives no pointer input at all.
 //! - **macOS:** the AppKit event monitor (`crate::macos::Monitor`).
 //! - **Windows:** winit already reports a Windows Ink pen's pressure as a touch force; the pointer hooks
 //!   (`crate::windows_ink::Monitor`) add the barrel button and the eraser end, read through
@@ -230,8 +233,13 @@ impl Tablet {
                             return;
                         }
                         feed.set(sample);
-                        // The main window takes the pen, whichever viewport's pass is running on the UI thread.
-                        ctx.request_repaint_of(egui::ViewportId::ROOT);
+                        // The reader hears the pen over every window on the desktop. The main window needs a frame only
+                        // while the pointer is over it (winit wakes it for the pen's motion there; this is for a
+                        // pressure change). Whichever viewport's pass is running on the UI thread, the main window's
+                        // input is the one asked.
+                        if ctx.input_for(egui::ViewportId::ROOT, |i| i.pointer.has_pointer()) {
+                            ctx.request_repaint_of(egui::ViewportId::ROOT);
+                        }
                     },
                     || log::info!("tablet: the XInput2 reader's X connection closed"),
                 );
