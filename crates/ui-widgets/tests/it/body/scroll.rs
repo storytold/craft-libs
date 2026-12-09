@@ -341,15 +341,17 @@ fn a_fresh_multirow_grid_culls_lazy_cells_at_their_rows() {
 #[trial]
 fn a_visible_lazy_cell_can_make_a_grid_stack_during_the_width_probe() {
     const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content; 2];
+    let first = Cell::new(Rect::NOTHING);
     let second = Cell::new(Rect::NOTHING);
     let paragraph = "word ".repeat(48);
     let mut show = |ui: &mut Ui| {
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
             Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("minimum_width_grid").show(ui, |ui, _| {
                 Grid::new(COLUMNS).show(ui, |ui, _| {
-                    Text::new(paragraph.clone()).show(ui);
+                    let text = Text::new(paragraph.clone()).show(ui);
                     let block = Block::new(Vec2::new(VIEW.x * 0.62, LINE.y)).show(ui);
                     if !ui.is_sizing_pass() {
+                        first.set(text.rect);
                         second.set(block.rect);
                     }
                     craft_ui::contract::Lazy::new("visible_lower_row", LINE.y).show(ui, |ui| {
@@ -361,8 +363,11 @@ fn a_visible_lazy_cell_can_make_a_grid_stack_during_the_width_probe() {
         });
     };
     Frames::new().frame(vec![], &mut show);
-    let cell = second.get();
-    assert!(cell.is_finite() && cell.top() > ORIGIN.y + LINE.y, "the two wide columns stack below the paragraph: {cell:?}");
+    let (text, cell) = (first.get(), second.get());
+    assert!(
+        text.is_finite() && cell.is_finite() && (cell.left() - text.left()).abs() < 1.0 && cell.top() >= text.bottom(),
+        "the two wide columns stack below the paragraph: {text:?} and {cell:?}"
+    );
 }
 
 /// Regression: a Lazy card that fills its grid cell took the cell the row's kept measure gave it, so content that grew
