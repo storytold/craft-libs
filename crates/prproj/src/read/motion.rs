@@ -39,9 +39,9 @@ fn value(raw: &str, key: &str) -> Result<Value> {
 /// keyframes, linear or hold.
 pub(super) fn read(p: Node<'_, '_>, key: &str, report: &mut Report) -> Result<Param> {
     let raw = static_parameter_value(p).ok_or_else(|| error("animated Motion missing base value"))?;
-    let mut param = Param::new(value(raw, key)?);
+    let mut param = Param::new(value(&raw, key)?);
     let hold = child_text(p, "DiscontinuousInterpolate").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    for entry in child_text(p, "Keyframes").unwrap_or("").split(';').filter(|s| !s.trim().is_empty()) {
+    for entry in child_text(p, "Keyframes").unwrap_or_default().split(';').filter(|s| !s.trim().is_empty()) {
         if param.keyframes.len() >= 10000 {
             return Err(error("too many Motion keyframes"));
         }

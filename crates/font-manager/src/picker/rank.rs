@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use craft_font_catalog::{Catalog, FaceData, FaceInfo, LocalizedName, Outlines, is_private_family};
+use craft_font_catalog::{Catalog, FaceData, FaceInfo, LocalizedName, Outlines};
 use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
 use craft_host::target::Runtime;
@@ -29,6 +29,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// What the catalog says about a family, read once per catalog generation.
+#[derive(Clone)]
 pub(super) struct Info {
     pub(super) localized: Vec<LocalizedName>,
     /// Variable when any face of the family is; else the outlines of the regular face.
@@ -246,27 +247,40 @@ struct RankKey {
 impl FamilyInfos {
     /// The family data of `catalog` as it is now; build it again when the catalog's generation moves.
     pub fn of(catalog: &Catalog) -> FamilyInfos {
+        // Grouped ignoring ASCII case as the catalog groups families. Each spelling of the family's faces finds the
+        // family's data; the first face's spelling is the catalog's ([`Catalog::families`]).
         let mut groups: HashMap<String, Vec<FaceInfo>> = HashMap::new();
         for face in catalog.faces().iter() {
-            groups.entry(face.family.clone()).or_default().push(face.clone());
+            groups.entry(face.family.to_ascii_lowercase()).or_default().push(face.clone());
         }
-        let families = groups
-            .into_iter()
-            .filter_map(|(family, faces)| {
-                let regular = regular_face(&faces)?.clone();
-                let localized = faces.iter().flat_map(|f| f.localized_families.iter().cloned()).collect();
-                let format = if faces.iter().any(|f| f.variable) {
-                    FontFormat::Variable
-                } else if regular.outlines == Outlines::TrueType {
-                    FontFormat::TrueType
-                } else {
-                    FontFormat::OpenType
-                };
-                let weights = grades(&faces, |face| weight_grade(face.weight));
-                let widths = grades(&faces, |face| width_grade(face.width));
-                Some((family, Info { localized, format, styles: faces.len(), regular, weights, widths }))
-            })
-            .collect();
+        let mut families: HashMap<String, Info> = HashMap::new();
+        for mut faces in groups.into_values() {
+            let mut spellings: Vec<String> = Vec::new();
+            for face in &faces {
+                if !spellings.contains(&face.family) {
+                    spellings.push(face.family.clone());
+                }
+            }
+            // A family with listed faces shows only those; a hidden family (a document's) keeps all of its faces.
+            if faces.iter().any(|f| !f.is_hidden()) {
+                faces.retain(|f| !f.is_hidden());
+            }
+            let Some(regular) = regular_face(&faces).cloned() else { continue };
+            let localized = faces.iter().flat_map(|f| f.localized_families.iter().cloned()).collect();
+            let format = if faces.iter().any(|f| f.variable) {
+                FontFormat::Variable
+            } else if regular.outlines == Outlines::TrueType {
+                FontFormat::TrueType
+            } else {
+                FontFormat::OpenType
+            };
+            let weights = grades(&faces, |face| weight_grade(face.weight));
+            let widths = grades(&faces, |face| width_grade(face.width));
+            let info = Info { localized, format, styles: faces.len(), regular, weights, widths };
+            for spelling in spellings {
+                families.insert(spelling, info.clone());
+            }
+        }
         FamilyInfos {
             families,
             scripts: Mutex::new(HashMap::new()),
@@ -296,9 +310,8 @@ impl FamilyInfos {
         }
         let matcher = Matcher::new(language.folder, listing.query);
         let mut ranked: Vec<(Rank, FamilyRow)> = catalog
-            .families()
+            .listed_families()
             .iter()
-            .filter(|family| !is_private_family(family))
             .filter_map(|family| {
                 let info = self.families.get(family)?;
                 let shown = shown_name(info, family, listing.language, english);
