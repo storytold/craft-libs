@@ -95,13 +95,8 @@ pub struct ToggleCell {
     pub check_box: bool,
     /// A press on the row's own area shows on the cell: the row's click acts on what the cell shows.
     pub row_press: bool,
-<<<<<<< HEAD
-    /// The tone the glyph inks in, against the row's surface; `None` keeps the row's quiet glyph ink.
-    pub tone: Option<craft_theme::variant::Tone>,
-=======
     /// The cell's whole key, which [`key`](Self::key) sets.
     pub(super) key: Option<std::sync::Arc<str>>,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl ToggleCell {
@@ -121,11 +116,7 @@ impl ToggleCell {
             off_box: false,
             check_box: false,
             row_press: false,
-<<<<<<< HEAD
-            tone: None,
-=======
             key: None,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
     }
 
@@ -220,13 +211,6 @@ impl ToggleCell {
     #[must_use]
     pub fn row_press(mut self) -> Self {
         self.row_press = true;
-        self
-    }
-
-    /// The glyph inks in `tone` against the row surface.
-    #[must_use]
-    pub fn tone(mut self, tone: craft_theme::variant::Tone) -> Self {
-        self.tone = Some(tone);
         self
     }
 

@@ -105,15 +105,12 @@ pub struct Picture<'a> {
     /// a picture that is a mask on the surface it sits on, such as an equation.
     #[prop]
     checker: bool,
-<<<<<<< HEAD
     /// The caller's decoration painted over the picture's rect after the picture, whatever its source draws.
     over: Option<Paint<'a>>,
-=======
     /// Paints `text` muted, in the body type, centred in the picture's rect, over what the content paints, and gives it to a
     /// screen reader as the image's description: a picture with nothing of its own to show ("Audio only").
     #[prop(into)]
     placeholder: Option<Label>,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl<'a> Picture<'a> {
@@ -175,9 +172,17 @@ impl<'a> Picture<'a> {
     }
 
     fn from_source(label: impl Into<Label>, source: Source<'a>) -> Self {
-<<<<<<< HEAD
-        Picture { common: Common::new(), revision: Revision::default(), source, aspect: None, extent: PictureSize::Icon, checker: true, over: None }
-            .label(label)
+        Picture {
+            common: Common::new(),
+            revision: Revision::default(),
+            source,
+            aspect: None,
+            extent: PictureSize::Icon,
+            checker: true,
+            over: None,
+            placeholder: None,
+        }
+        .label(label)
     }
 
     /// Paints the picture's source into `rect`: a texture fitted at its own aspect, a painter or rendered picture
@@ -234,18 +239,6 @@ impl<'a> Picture<'a> {
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
             }
         }
-=======
-        Picture {
-            common: Common::new(),
-            revision: Revision::default(),
-            source,
-            aspect: None,
-            extent: PictureSize::Icon,
-            checker: true,
-            placeholder: None,
-        }
-        .label(label)
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// The width of the picture's rect at `height`: the set aspect, else the SVG's own, else a square.

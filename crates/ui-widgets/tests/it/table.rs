@@ -870,7 +870,6 @@ fn a_dragged_column_width_stays_through_sideways_scrolling() {
     assert!((returned.width() - dragged.width()).abs() < 0.5, "returning preserves the dragged width");
 }
 
-<<<<<<< HEAD
 /// A table keyed by name whose rows each end in a button named after the row's key, as the source in `order` lists
 /// them. Returns the fixture and the order, which the trial changes.
 fn keyed_buttons() -> (Fixture, Rc<RefCell<Vec<String>>>) {
@@ -904,7 +903,8 @@ fn a_focused_row_button_keeps_the_focus_with_its_key_when_the_rows_reorder() {
     let moved = fixture.by_label("Open beta").expect("the row's button after the reorder");
     assert!(moved.rect.top() > beta.rect.top(), "premise: the reorder moves the row down");
     assert_eq!(focused(&fixture).as_deref(), Some("Open beta"), "the focus follows the row's key, not its place");
-=======
+}
+
 /// A table's leading label column: every row's label chip stands at the row's start before the tree indent, a row
 /// without a chip keeps the chip's room, the label column's header indents past the chips, and each chip keeps its
 /// accessible name.
@@ -1010,5 +1010,4 @@ fn a_saved_column_width_round_trips_with_a_chip_strip() {
     assert!((width - dragged.width()).abs() < 0.5, "the saved width is the width the column shows: {width} {dragged:?}");
     let reopened = chip_table(LabelChips::Strip, saved.clone());
     assert!((column_rect(&reopened, "Name").width() - width).abs() < 0.5, "a table opened with the saved layout shows the same width");
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }

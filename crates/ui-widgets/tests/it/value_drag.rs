@@ -21,17 +21,15 @@ pub(crate) mod thumb_row;
 
 pub(crate) mod slider_field;
 
-<<<<<<< HEAD
 pub(crate) mod gestures;
 
 pub(crate) mod fill_origin;
 
 pub(crate) mod vertical;
-=======
+
 pub(crate) mod thumb_shapes;
 
 pub(crate) mod faced_axis;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 
 use craft_behavior::{EditEvent, MotionMode};
 use craft_ui::contract::{Bind, Props as _, Show as _};

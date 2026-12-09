@@ -38,19 +38,10 @@ pub enum EventLevel {
 }
 
 impl EventLevel {
-<<<<<<< HEAD
-    fn icon(self) -> IconId {
+    /// The icon of the level: the mark of its tone, the one tone-to-icon mapping.
+    pub fn icon(self) -> IconId {
         // Every level's tone has a mark; the fallback only satisfies the neutral tones, which no level has.
         IconId::new(tone_icon(self.tone()).unwrap_or("info"))
-=======
-    /// The icon of the level: the one level-to-icon mapping.
-    pub fn icon(self) -> IconId {
-        match self {
-            EventLevel::Info => IconId::new("info"),
-            EventLevel::Warning => IconId::new("warning"),
-            EventLevel::Error => IconId::new("error"),
-        }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// The semantic tone of the level.

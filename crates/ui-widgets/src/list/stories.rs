@@ -1,18 +1,11 @@
 //! Stories of the row types of the list family: `ListRow`.
 
 use super::{
-<<<<<<< HEAD
-    CellStatus, HueTarget, LabelLeast, LabelUnderline, ListRow, RowInk, RowRun, ThumbRows, ThumbSize, ThumbTarget, ToggleCell, TrailingFace,
-    TrailingPart,
+    CellStatus, HueTarget, LabelLeast, LabelUnderline, LeadAlign, LeadColumn, ListRow, ProgressLayout, RowInk, RowProgress, RowRun, StripeLook,
+    ThumbRows, ThumbSize, ThumbTarget, ToggleCell, TrailingFace, TrailingPart,
 };
 use crate::buttons::Button;
 use crate::contract::{Props as _, SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
-=======
-    CellStatus, HueTarget, LabelUnderline, LeadAlign, LeadColumn, ListRow, ProgressLayout, RowInk, RowProgress, RowRun, StripeLook, ThumbRows,
-    ThumbSize, TrailingFace, TrailingPart,
-};
-use crate::contract::{SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 use crate::layout_components::Stack;
 use crate::primitives::{ContentPainterCx, IconSpec, Span, StrokeWidth};
 use crate::runtime::env::{Env, with_env};
@@ -444,7 +437,7 @@ fn list_row_outlines(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         vec![
             ListRow::new("Soloed layer").outline(Tone::Accent),
             ListRow::new("Layer with mask").thumb(ThumbSize::Medium, thumb).extra_thumb(thumb).thumb_outline(ThumbTarget::Extra(0), Tone::Info),
-            ListRow::new("Toned toggle").cells(&cells).toggle(ToggleCell::eye(EYE, true).tone(Tone::Warn)),
+            ListRow::new("Toned toggle").cells(&cells).toggle(ToggleCell::eye(EYE, true).on_tone(Tone::Warn)),
         ]
     })
 }

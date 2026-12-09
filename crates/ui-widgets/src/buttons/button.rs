@@ -10,13 +10,8 @@ use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, PaintShape, Wrap};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-<<<<<<< HEAD
-use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
-use craft_behavior::{GesturePhase, Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
-=======
 use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
-use craft_behavior::{Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use craft_behavior::{GesturePhase, Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
 use craft_theme::{

@@ -41,14 +41,11 @@ const TRAILING_ICON: PartKey = PartKey::new("trailing-icon");
 const TRAILING_TEXT: PartKey = PartKey::new("trailing-text");
 pub(super) const THUMB: PartKey = PartKey::new("thumb");
 const LEAD: PartKey = PartKey::new("lead");
-<<<<<<< HEAD
 /// The grip in the leading slot (`ListRow::grip`).
 const GRIP: PartKey = PartKey::new("grip");
-=======
 /// The leading icon's access sub-node.
 const ICON: PartKey = PartKey::new("icon");
 const CHIP: PartKey = PartKey::new("chip");
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 /// A status cell, by its column's position: its tip's part and its cell node.
 const STATUS: PartKey = PartKey::new("status");
 /// A status cell's action link, by the cell's index among the row's status cells.
@@ -97,17 +94,9 @@ impl Component for ListRow<'_> {
             surface = surface.border(edge, tokens.stroke.thin);
         }
         let ink = |base: Rgba| row_ink_of(cx, c(base), form);
-<<<<<<< HEAD
         // The label and text cells of a toned row take its tone's ink; a `Neutral` tone reads `text.normal` below.
         let toned = key.ink == RowInk::Tone && key.tone != Tone::Neutral;
-        let base = match key.ink {
-            RowInk::Normal | RowInk::Accent | RowInk::Tone => text.normal,
-            RowInk::Muted => text.muted,
-            RowInk::Dimmed => text.faint,
-        };
-=======
         let base = key.ink.color(text);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let label = if key.ink == RowInk::Accent { colors.accent.text } else { base };
         let text_ink = |base: Rgba| if toned { row_ink_of(cx, cx.tone(key.tone), form) } else { ink(base) };
         // A side menu's row names its place in the large body role, as the menu's buttons do.
@@ -116,17 +105,12 @@ impl Component for ListRow<'_> {
             _ if cx.env::<ControlPlace>() == ControlPlace::SideMenu && !key.sub_row => TypeRole::BodyLarge,
             _ => TypeRole::Body,
         });
-<<<<<<< HEAD
         let sizes = Sizes::of(cx, role, key.rows, key.sub_row, key.label_least);
-        let muted = if key.ink == RowInk::Dimmed { text.faint } else { text.muted };
-=======
-        let sizes = Sizes::of(cx, role, key.rows, key.sub_row);
         let muted = match key.ink {
             RowInk::Dimmed => text.faint,
             RowInk::Disabled => text.disabled,
             _ => text.muted,
         };
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         ListRowStyle {
             surface,
             // A separator is as high as its rule and the room around it.
@@ -151,10 +135,6 @@ impl Component for ListRow<'_> {
             // A dimmed row's toggles dim with its name: the children of a hidden group read hidden all along the row.
             toggle: IconLook::new(sizes.icon, quiet_row_ink(cx, form, muted)),
             toggle_off: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.faint)),
-<<<<<<< HEAD
-            detail: TextLook::new(TypeRole::Caption, ink(text.faint)),
-            cell: TextLook::new(role, text_ink(base)),
-=======
             detail: TextLook::new(
                 TypeRole::Caption,
                 match key.detail_tone {
@@ -166,8 +146,7 @@ impl Component for ListRow<'_> {
                     tone => row_ink_of(cx, cx.tone(tone), form),
                 },
             ),
-            cell: TextLook::new(role, ink(base)),
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+            cell: TextLook::new(role, text_ink(base)),
             cell_muted: TextLook::new(role, ink(muted)),
 
             toggle_box: c(colors.line.control_edge),
@@ -433,21 +412,6 @@ impl Component for ListRow<'_> {
         if focusable {
             cx.roving(Roving::new(NavShape::Flat));
         }
-<<<<<<< HEAD
-        if let (Some(slot), Some(_)) = (placed.icon, &self.lead_text) {
-            let rect = Rect::from_x_y_ranges(slot.x_range(), rect.y_range());
-            cx.part(LEAD, rect).sense(Sense::CLICK | Sense::PICKS_ITEM).pointer_only("The leading text is a pointer target; the keys act on the row");
-=======
-        let thumbs = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb));
-        for (at, thumb) in thumbs.enumerate() {
-            let target = target_at(at);
-            let sense =
-                if self.drag_at(RowDragSpot::Thumb(target)).is_some() { Sense::CLICK | Sense::DRAG } else { Sense::CLICK } | Sense::PICKS_ITEM;
-            let part = cx.part(target.part(), thumb).sense(sense).pointer_only("A thumbnail is a pointer target; the keys act on the row");
-            if let Some((_, cursor)) = self.cursors.iter().find(|(held, _)| *held == target) {
-                part.cursor(cursor.clone());
-            }
-        }
         self.declare_lead_part(&placed, rect, cx);
         if let Some(slot) = placed.icon.filter(|_| self.shows_icon(&cx.style.sizes)) {
             let shape = Rect::from_center_size(slot.center(), Vec2::splat(cx.style.sizes.mark));
@@ -455,7 +419,6 @@ impl Component for ListRow<'_> {
         }
         if let (Some(slot), Some((_, name))) = (placed.chip, &self.label_chip) {
             cx.part(CHIP, slot).tooltip(name.clone());
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
         if let (true, Some(slot)) = (self.grip, placed.icon) {
             // The click is the grip's (the row's menu); a drag passes on to the list, whose own press moves the row.
@@ -539,14 +502,10 @@ impl Component for ListRow<'_> {
                 self.event = Some(RowEvent::CellAction { column: cell.column.clone() });
             }
         }
-<<<<<<< HEAD
         if self.grip && cx.part_activated(GRIP).is_some() {
             self.menu = Some(cx.part(GRIP).rect);
         }
-        if self.lead_text.is_some()
-=======
         if self.lead.is_some()
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             && let Some(source) = cx.part_activated(LEAD)
         {
             self.event =
@@ -714,7 +673,6 @@ impl Component for ListRow<'_> {
                 access.node(LINK.at(at as u64), Role::BUTTON).name = Name::Text(named(name, label));
             }
         }
-<<<<<<< HEAD
         // A thumbnail the row does not show has no recorded rect, so it gets no node.
         for (target, name, description) in &self.thumb_names {
             let Some(rect) = self.cell_rect(target.part()) else { continue };
@@ -726,6 +684,9 @@ impl Component for ListRow<'_> {
             if let Some(Some(open)) = button {
                 node.expanded(open);
             }
+            if let Some(key) = self.thumb_key(*target) {
+                node.full_key(key);
+            }
         }
         if let (Some(status), Some(rect)) = (&self.thumb_status, self.cell_rect(THUMB_STATUS)) {
             let node = access.node(THUMB_STATUS, Role::IMAGE);
@@ -733,41 +694,7 @@ impl Component for ListRow<'_> {
             node.name = Name::Text(status.text.as_str().to_owned());
             node.description = status.tip.as_ref().map(|tip| tip.as_str().to_owned());
         }
-        for (at, trailing) in self.trailing.iter().enumerate() {
-            match &trailing.item {
-                TrailingItem::Text { .. } | TrailingItem::Hosted(_) => {}
-                TrailingItem::Part { part, .. } if handle(part) => {}
-                TrailingItem::Icon { name, .. } => {
-                    access.node(TRAILING_ICON.at(at as u64), Role::IMAGE).name = Name::Text(name.as_str().to_owned());
-                }
-                TrailingItem::Part { part, face, revealed, .. }
-                    if !Self::part_shown(
-                        cx,
-                        part.part(),
-                        *revealed,
-                        matches!(face, TrailingFace::Toggle { on: true, .. }),
-                        selected,
-                        self.menu_open,
-                    ) => {}
-                TrailingItem::Part { part, face, name, enabled, .. } => {
-                    let name = self.part_name(*part, name, &words, label);
-                    let role = if matches!(face, TrailingFace::Toggle { .. }) { Role::SWITCH } else { Role::BUTTON };
-                    let node = access.node(part.part(), role);
-                    node.name = Name::Text(name.as_str().to_owned());
-                    node.enabled = *enabled;
-                    match face {
-                        TrailingFace::Disclosure { open } => {
-                            node.expanded(*open);
-                        }
-                        TrailingFace::Toggle { on, .. } => node.flags.set(Flags::CHECKED, *on),
-                        _ => {}
-                    }
-                }
-            }
-        }
-=======
         self.trailing_nodes(access, cx, &words, label, selected);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -1121,13 +1048,23 @@ impl ListRow<'_> {
             node.full_key(key.clone());
         }
         for (at, key) in &self.thumb_keys {
-            let part = target_at(*at).part();
+            let target = target_at(*at);
+            // A named thumbnail's node carries its key (`thumb_names` in `access`).
+            if self.thumb_names.iter().any(|(named, ..)| *named == target) {
+                continue;
+            }
+            let part = target.part();
             if cx.part_if_declared(part).is_some() {
                 let node = access.node(part, Role::IMAGE);
                 node.name = Name::Text(label.to_owned());
                 node.full_key(key.clone());
             }
         }
+    }
+
+    /// The whole key the host gave the thumbnail `target` (`thumb_key`).
+    fn thumb_key(&self, target: super::ThumbTarget) -> Option<std::sync::Arc<str>> {
+        self.thumb_keys.iter().find(|(at, _)| target_at(*at) == target).map(|(_, key)| key.clone())
     }
 
     /// The nodes of the trailing icons and of the trailing parts shown (a drag handle has none: it is part of the
@@ -1145,16 +1082,30 @@ impl ListRow<'_> {
                         node.full_key(key);
                     }
                 }
-                TrailingItem::Part { part, revealed, .. } if !Self::part_shown(cx, part.part(), *revealed, selected, self.menu_open) => {}
-                TrailingItem::Part { part, face, name, .. } => {
+                TrailingItem::Part { part, face, revealed, .. }
+                    if !Self::part_shown(
+                        cx,
+                        part.part(),
+                        *revealed,
+                        matches!(face, TrailingFace::Toggle { on: true, .. }),
+                        selected,
+                        self.menu_open,
+                    ) => {}
+                TrailingItem::Part { part, face, name, enabled, .. } => {
                     let name = self.part_name(*part, name, words, label);
-                    let node = access.node(part.part(), Role::BUTTON);
+                    let role = if matches!(face, TrailingFace::Toggle { .. }) { Role::SWITCH } else { Role::BUTTON };
+                    let node = access.node(part.part(), role);
                     node.name = Name::Text(name.as_str().to_owned());
+                    node.enabled = *enabled;
                     if let Some(key) = trailing_key(at) {
                         node.full_key(key);
                     }
-                    if let TrailingFace::Disclosure { open } = face {
-                        node.expanded(*open);
+                    match face {
+                        TrailingFace::Disclosure { open } => {
+                            node.expanded(*open);
+                        }
+                        TrailingFace::Toggle { on, .. } => node.flags.set(Flags::CHECKED, *on),
+                        _ => {}
                     }
                 }
             }
@@ -1166,11 +1117,6 @@ impl ListRow<'_> {
         if part == TrailingPart::MENU { Label::from(named(&words.more, row)) } else { name.clone() }
     }
 
-<<<<<<< HEAD
-    /// Keeps the placed rect of each node the access step bounds: the cells (the label cell's is the label band, which
-    /// spans the label column and the empty toggle columns beside it), the thumbnails and the status `badge`.
-    fn record_cell_bounds(&mut self, placed: &Placed, badge: Option<Rect>) {
-=======
     /// Declares the leading text's row-picking target around any hosted fields.
     fn declare_lead_part(&self, placed: &Placed, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         if let (Some(slot), Some(column)) = (placed.icon, &self.lead) {
@@ -1210,10 +1156,9 @@ impl ListRow<'_> {
         Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + self.room_above(sizes)).min(rect.bottom())), rect.max)
     }
 
-    /// Keeps the placed rect of each cell node for the access step: the label cell's is the label band, which spans
-    /// the label column and the empty toggle columns beside it.
-    fn record_cell_bounds(&mut self, placed: &Placed) {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    /// Keeps the placed rect of each node the access step bounds: the cells (the label cell's is the label band, which
+    /// spans the label column and the empty toggle columns beside it), the thumbnails and the status `badge`.
+    fn record_cell_bounds(&mut self, placed: &Placed, badge: Option<Rect>) {
         let toggles = placed.toggles.iter().map(|(at, cell)| (TOGGLE_CELL.at(*at as u64), *cell));
         let texts = placed.texts.iter().map(|(_, position, cell)| (TEXT_CELL.at(*position as u64), *cell));
         let statuses = placed.statuses.iter().map(|(_, position, cell)| (STATUS.at(*position as u64), *cell));

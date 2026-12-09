@@ -28,7 +28,6 @@ fn breadcrumb_bar_hidden_crumbs(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     crate::testing::memory::scoped(ui, |ui| BreadcrumbBar::new("Path", &crumbs()).show(ui)).into()
 }
 
-<<<<<<< HEAD
 /// The three levels of the level-menu story, the root first.
 fn level_crumbs() -> Vec<Entry<u8>> {
     ["photos", "2026", "trip"].into_iter().zip(0u8..).map(|(name, at)| Entry::new(at, name)).collect()
@@ -62,7 +61,8 @@ fn breadcrumb_bar_level_menus(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
     }
     let readout = format!("Picked: {}", (*picked).map_or_else(|| "nothing".to_owned(), |value| value.to_string()));
     StoryOutput::from(shown).readout(readout)
-=======
+}
+
 /// FilmCraft's path (`BreadcrumbLook::Plain`): the current crumb in the ancestors' plain text, the crumbs joined by `/`.
 #[story(BreadcrumbBar<'static, u8>, covers = [], drive = Drive::Never, title = "Plain")]
 fn plain_breadcrumb_bar(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
@@ -73,5 +73,4 @@ fn plain_breadcrumb_bar(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         },
         |ui| BreadcrumbBar::new("Path", &crumbs()).show(ui).into(),
     )
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }

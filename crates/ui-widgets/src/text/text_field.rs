@@ -602,11 +602,8 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
                 caret,
                 top: self.options.multiline(),
                 look: self.look,
-<<<<<<< HEAD
                 elide: self.elide.wrap(),
-=======
                 inline: self.look == FieldLook::Inline,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
                 ..self.options.clone()
             };
             cx.text(text_part::<C::Value>(), placed.text, &self.codec, start, &options);

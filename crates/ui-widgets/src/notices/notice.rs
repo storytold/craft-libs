@@ -117,34 +117,31 @@ pub struct NoticeAction {
     command: Option<CommandRef>,
     enabled: bool,
     default: bool,
-<<<<<<< HEAD
     /// Why the action is disabled, while it is.
     reason: Option<Label>,
     /// The hover text and accessible description of the enabled action.
     tooltip: Option<Label>,
-=======
     /// The name of the action's part in the notice's automation key.
     part: Option<&'static str>,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl NoticeAction {
     /// An action named `label`; the notice reports it as `NoticeOutput.action`.
     pub fn new(label: impl Into<Label>) -> Self {
-<<<<<<< HEAD
-        NoticeAction { label: label.into(), command: None, enabled: true, default: false, reason: None, tooltip: None }
-=======
-        NoticeAction { label: label.into(), command: None, enabled: true, default: false, part: None }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        NoticeAction { label: label.into(), command: None, enabled: true, default: false, reason: None, tooltip: None, part: None }
     }
 
     /// An action that shows `command`'s label and fires it when taken; the notice reports it as well.
     pub fn command(command: impl Into<CommandRef>) -> Self {
-<<<<<<< HEAD
-        NoticeAction { label: Label::Empty, command: Some(command.into()), enabled: true, default: false, reason: None, tooltip: None }
-=======
-        NoticeAction { label: Label::Empty, command: Some(command.into()), enabled: true, default: false, part: None }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        NoticeAction {
+            label: Label::Empty,
+            command: Some(command.into()),
+            enabled: true,
+            default: false,
+            reason: None,
+            tooltip: None,
+            part: None,
+        }
     }
 
     /// Sets whether the action can be focused or taken. Disabled actions remain visible.
@@ -154,7 +151,6 @@ impl NoticeAction {
         self
     }
 
-<<<<<<< HEAD
     /// Disables the action and says why: the action shows `reason` as its tooltip and its accessible description
     /// while it is disabled ("A bake is already running").
     #[must_use]
@@ -171,21 +167,20 @@ impl NoticeAction {
         self
     }
 
-    /// The tooltip the action shows in its state: the reason while disabled, else its own text.
-    fn tip(&self) -> Option<TooltipSpec> {
+    /// The tooltip the action shows while it is `enabled` or not: the reason while disabled, else its own text.
+    fn tip(&self, enabled: bool) -> Option<TooltipSpec> {
         match (&self.reason, &self.tooltip) {
-            (Some(reason), _) if !self.enabled => Some(TooltipSpec::new(reason.clone()).disabled_text(reason.clone())),
-            (_, Some(text)) if self.enabled => Some(TooltipSpec::new(text.clone())),
+            (Some(reason), _) if !enabled => Some(TooltipSpec::new(reason.clone()).disabled_text(reason.clone())),
+            (_, Some(text)) if enabled => Some(TooltipSpec::new(text.clone())),
             _ => None,
         }
     }
 
-    /// The text the action's tooltip shows in its state.
-    fn tip_text(&self) -> Option<&Label> {
-        if self.enabled { self.tooltip.as_ref() } else { self.reason.as_ref() }
+    /// The text the action's tooltip shows while it is `enabled` or not.
+    fn tip_text(&self, enabled: bool) -> Option<&Label> {
+        if enabled { self.tooltip.as_ref() } else { self.reason.as_ref() }
     }
 
-=======
     /// Names the action's part: its automation key is `<notice key>.<name>`, `<notice key>.action.<index>` without a
     /// name.
     #[must_use]
@@ -194,7 +189,6 @@ impl NoticeAction {
         self
     }
 
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     /// Makes this the notice's default action: a layer with `Initial::Default` focuses it when it opens, so Enter
     /// takes it. When several enabled actions are marked, the last one is the default.
     #[must_use]
@@ -554,21 +548,11 @@ impl<'a> Notice<'a> {
         self.layout != NoticeLayout::Centred
     }
 
-<<<<<<< HEAD
-    /// Whether the actions are links on the notice's line rather than buttons.
-    fn linked(&self) -> bool {
-        self.row() && self.layout != NoticeLayout::Bar
-    }
-
     /// Whether a title shows above the message: a [`NoticeLayout::Line`] keeps it in its tooltip.
     fn titled(&self) -> bool {
         self.title.is_some() && self.layout != NoticeLayout::Line
     }
 
-    /// The face of a centred notice's action `at`: the first is the primary button.
-    fn button(at: usize, label: Label) -> Button<'static> {
-        Button::new(label).variant(if at == 0 { Variant::PRIMARY } else { Variant::SECONDARY })
-=======
     /// The face of a centred or bar notice's action `at`: the first is the primary button. A card's button actions
     /// (`button_actions`) are all plain push buttons, alike, as a decision offers its choices side by side. A plain
     /// button asks for no variant, so it takes the app's push button look (`PushButtonLook`) as the app's other buttons
@@ -578,13 +562,12 @@ impl<'a> Notice<'a> {
         let button = Button::new(label);
         let button = if field && self.layout == NoticeLayout::Card { button.frame(crate::buttons::ButtonFrame::Dropdown) } else { button };
         if primary { button.variant(Variant::PRIMARY) } else { button }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
-    /// The actions are links (an inline notice, a toast, a card without `button_actions`), not buttons.
+    /// The actions are links (an inline notice, a line, a toast, a card without `button_actions`), not buttons.
     fn links(&self) -> bool {
         match self.layout {
-            NoticeLayout::Inline | NoticeLayout::Toast => true,
+            NoticeLayout::Inline | NoticeLayout::Line | NoticeLayout::Toast => true,
             NoticeLayout::Card => !self.button_actions,
             NoticeLayout::Bar | NoticeLayout::Centred => false,
         }
@@ -1020,26 +1003,20 @@ impl Component for Notice<'_> {
         if let Some(more) = &texts.more {
             cx.selectable_text(MORE, &self.run(more, cx.style.more.role));
         }
-<<<<<<< HEAD
-        let default = self.actions.iter().rposition(|action| action.enabled && action.default);
-        for (at, (action, rect)) in self.actions.iter().zip(&placed.actions).enumerate() {
-            let mut part = cx.part(ACTION.at(at as u64), *rect);
-            if let Some(tip) = action.tip() {
-                part = part.tooltip(tip);
-            }
-=======
         let default = self.actions.iter().zip(&placed.labels).rposition(|(action, resolved)| resolved.enabled && action.default);
-        for (at, (rect, action)) in placed.actions.iter().zip(&placed.labels).enumerate() {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
-            if action.enabled {
-                let part = cx.part(ACTION.at(at as u64), *rect).sense(Sense::CLICK | Sense::FOCUS).focusable();
+        for (at, ((rect, resolved), action)) in placed.actions.iter().zip(&placed.labels).zip(&self.actions).enumerate() {
+            let mut part = cx.part(ACTION.at(at as u64), *rect);
+            // The action's own words (its reason while disabled, else its hover text) win over a disabled command's hint.
+            if let Some(tip) = action.tip(resolved.enabled) {
+                part = part.tooltip(tip);
+            } else if let (false, Some(hint)) = (resolved.enabled, &resolved.hint) {
+                part = part.tooltip(hint.to_string());
+            }
+            if resolved.enabled {
+                let part = part.sense(Sense::CLICK | Sense::FOCUS).focusable();
                 if default == Some(at) {
                     part.default_stop();
                 }
-            } else if let Some(hint) = &action.hint {
-                cx.part(ACTION.at(at as u64), *rect).tooltip(hint.to_string());
-            } else {
-                cx.part(ACTION.at(at as u64), *rect);
             }
         }
         if let Some(rect) = placed.dismiss {
@@ -1068,21 +1045,17 @@ impl Component for Notice<'_> {
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
-<<<<<<< HEAD
-        // A face's own description does not reach the tree: each action that says something (its reason while
-        // disabled, else its hover text) declares its node, which its face then fills in.
-        let role = if self.linked() { Role::LINK } else { Role::BUTTON };
-        for (at, action) in self.actions.iter().enumerate() {
-            if let Some(text) = action.tip_text() {
-                access.node(ACTION.at(at as u64), role).description = Some(cx.env.resolve(text).as_str().to_owned());
-            }
-        }
-=======
+        // A face's own description does not reach the tree: each action's node carries its name, its key and what it
+        // says (its reason while disabled, else its hover text), and its face fills in the rest.
         if let Some(placed) = &self.placed {
+            let role = if self.links() { Role::LINK } else { Role::BUTTON };
             for (at, (action, resolved)) in self.actions.iter().zip(&placed.labels).enumerate() {
-                let node = access.node(ACTION.at(at as u64), Role::BUTTON);
+                let node = access.node(ACTION.at(at as u64), role);
                 node.name = Name::Text(cx.env.resolve(&resolved.label).as_str().to_owned());
                 node.automation_key(&action.part.map_or_else(|| format!("action.{at}"), str::to_owned));
+                if let Some(text) = action.tip_text(resolved.enabled) {
+                    node.description = Some(cx.env.resolve(text).as_str().to_owned());
+                }
             }
         }
         if self.layout == NoticeLayout::Toast && self.placed.as_ref().is_some_and(|placed| placed.dismiss.is_some()) {
@@ -1090,7 +1063,6 @@ impl Component for Notice<'_> {
             node.name = Name::Text(cx.env.resolve(&cx.words::<NoticeWords>().dismiss).as_str().to_owned());
             node.automation_key("close");
         }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         match (self.announce, self.tone) {
             (None, _) => {
                 access.role(Role::LABEL);
@@ -1131,13 +1103,8 @@ impl Component for Notice<'_> {
         }
         for (at, action) in placed.labels.iter().enumerate() {
             let part = ACTION.at(at as u64);
-<<<<<<< HEAD
-            if self.linked() {
-                ui.face(part, self.link(cx.style.message.role, label).enabled(action.enabled));
-=======
             if self.links() {
                 ui.face(part, self.link(cx.style.message.role, action.label.clone()).enabled(action.shown));
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             } else {
                 ui.face(part, self.button(at, action.label.clone(), cx.style.field_actions).enabled(action.shown));
             }

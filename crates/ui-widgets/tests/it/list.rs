@@ -1004,7 +1004,6 @@ fn hosted_items_take_their_own_width_and_an_optional_one_drops_first() {
     assert!(field.right() <= row_rect.right() + 0.5, "the row's items stay inside it: {field:?} in {row_rect:?}");
 }
 
-<<<<<<< HEAD
 /// A row with the short label least keeps its optional item at list widths where the same row with the standard least
 /// drops it for its name, and never the other way round; the name still shows beside the kept item.
 #[trial]
@@ -1029,7 +1028,8 @@ fn a_short_label_least_keeps_an_optional_item_where_the_standard_least_drops_it(
         }
     }
     assert!(kept_by_short_only, "some list width keeps the item only in the row with the short least");
-=======
+}
+
 /// A tag badge in a row is a mark as tall as its label's line: shorter than a pill with the same label and than the
 /// row, inside the row (an effect's capability tags).
 #[trial]
@@ -1053,7 +1053,6 @@ fn a_tag_badge_in_a_row_is_shorter_than_a_pill_and_the_row() {
     assert!(tag.height() < pill.height(), "the tag is shorter than the pill: {tag:?} against {pill:?}");
     assert!(tag.height() < row_rect.height(), "the tag is shorter than its row: {tag:?} in {row_rect:?}");
     assert!(row_rect.contains_rect(tag), "the tag stands inside its row: {tag:?} in {row_rect:?}");
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// A leaf that measures far taller than any row, to show the height a row gives its hosted fields.
@@ -3898,7 +3897,6 @@ fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
     assert!((row.height() - below.height()).abs() < 0.5, "the row keeps its two-line height: {row:?} {below:?}");
 }
 
-<<<<<<< HEAD
 /// A list of the three rows with grips that reorders, and every event it reported.
 fn grip_rig() -> (Fixture, Events) {
     let seen = Rc::new(RefCell::new(Vec::new()));
@@ -3932,7 +3930,10 @@ fn moves(events: &Events) -> Vec<usize> {
         .filter_map(|event| match event {
             CollectionEvent::Reorder(EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) => Some(after.key),
             _ => None,
-=======
+        })
+        .collect()
+}
+
 /// The shapes of `shapes`, nested ones too.
 fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
     shapes
@@ -3940,12 +3941,10 @@ fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
         .flat_map(|shape| match shape {
             egui::Shape::Vec(inner) => flat(inner),
             shape => vec![shape],
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         })
         .collect()
 }
 
-<<<<<<< HEAD
 /// A click on a row's grip asks for that row's menu and moves nothing; a drag from the grip moves the row, as a drag
 /// on the row does; and the menu key reaches the same menu from the keyboard.
 #[trial]
@@ -3968,7 +3967,8 @@ fn a_rows_grip_opens_its_menu_on_a_click_and_moves_it_on_a_drag() {
 
     fixture.key(egui::Key::F10, egui::Modifiers::SHIFT).settle();
     assert!(!menus(&events).is_empty(), "Shift+F10 opens a row's menu from the keyboard");
-=======
+}
+
 /// A row's targeted thumbnail is framed by corner brackets unless the row asks for a ring: one line all round it, a
 /// gap outside the thumbnail's frame, instead of four marks at its corners.
 #[trial]
@@ -4164,5 +4164,4 @@ fn a_thumbnail_shape_from_a_size_needs_two_positive_sides() {
     for (width, height) in [(-20.0, -10.0), (-20.0, 10.0), (20.0, 0.0), (f32::NAN, 10.0), (20.0, f32::INFINITY)] {
         assert_eq!(ThumbAspect::of_size(width, height), ThumbAspect::SQUARE, "{width} by {height} is square");
     }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }

@@ -2,16 +2,11 @@
 //! it asks for one) and the type role its look sets on the face.
 
 use craft_theme::ControlSize;
-<<<<<<< HEAD
+use craft_theme::TypeRole;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Row;
-use craft_ui::pickers::{Select, SelectLook};
-use craft_ui::testing::layout::in_region;
-=======
-use craft_theme::TypeRole;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, Sizing};
 use craft_ui::pickers::{Select, SelectFace, SelectLook};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use std::cell::Cell;
@@ -122,7 +117,6 @@ fn a_quiet_select_fits_the_entry_it_shows() {
     assert!(short > 0.0 && short < long, "the quiet select is narrower showing the short entry: {short} against {long}");
 }
 
-<<<<<<< HEAD
 /// A quiet select showing a short entry is at least `size.length.short` wide on its own; in a row that is short of
 /// room beside a number field it narrows past that, and the two do not overlap.
 #[trial]
@@ -160,7 +154,8 @@ fn a_quiet_select_narrows_past_its_least_width_only_in_a_row_short_of_room() {
     assert!(in_row.width() < short - 0.5, "the row narrows the quiet select past size.length.short ({short}): {dump}");
     assert!(in_row.max.x <= field.min.x + 0.5, "the select ends before the field starts: {dump}");
     assert!(field.max.x <= room.max.x + 0.5, "the field ends inside the room: {dump}");
-=======
+}
+
 /// The type role of the picked text (the face style's first text look) in each face style a select in `look`
 /// resolved.
 fn face_roles(look: SelectLook) -> Vec<TypeRole> {
@@ -185,7 +180,6 @@ fn a_caption_select_sets_its_face_in_the_caption_role() {
         "the caption select's face takes the caption role: {caption:?}"
     );
     assert!(!quiet.is_empty() && quiet.iter().all(|role| *role == TypeRole::Body), "the quiet select's face keeps the body role: {quiet:?}");
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// A filled select (`SelectLook::Filled`, VectorCraft's status bar) paints its closed box in `surface.control`, which

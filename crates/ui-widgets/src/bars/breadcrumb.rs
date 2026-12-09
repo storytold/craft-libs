@@ -143,7 +143,6 @@ impl<'a, K: Value + 'static> BreadcrumbBar<'a, K> {
         at + 1 == self.crumbs.len()
     }
 
-<<<<<<< HEAD
     /// Whether the bar has level menus: its crumbs are then labels, and only the level buttons act.
     fn with_levels(&self) -> bool {
         !self.menus.is_empty()
@@ -168,12 +167,8 @@ impl<'a, K: Value + 'static> BreadcrumbBar<'a, K> {
         self.crumbs.len().checked_sub(1).is_some_and(|last| self.level(last).is_some())
     }
 
-    /// The face crumb `at` wears: plain text for an ancestor, strong text for the current crumb.
-    fn crumb_face(&self, at: usize, label: &Label) -> CrumbFace {
-=======
     /// The face crumb `at` wears: plain text for an ancestor, the `current` role for the current crumb.
     fn crumb_face(&self, at: usize, label: &Label, current: TypeRole) -> CrumbFace {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         if self.is_last(at) {
             CrumbFace::Current(Text::new(label.clone()).role(current).elide(Elide::Middle))
         } else {
@@ -277,12 +272,8 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
         let faces: Vec<Vec2> = (0..self.crumbs.len()).map(|at| self.natural(at, cx)).collect();
         let crumbs: f32 = faces.iter().map(|face| face.x).sum();
         let height = faces.iter().map(|face| face.y).fold(cx.face(Text::new("x")).y, f32::max);
-<<<<<<< HEAD
-        let joints = (self.crumbs.len().saturating_sub(1) + usize::from(self.trails())) as f32 * cx.style.joint;
-=======
         let joint = Self::separator_width(cx.style, || cx.face(Text::new(SLASH)).x) + 2.0 * cx.style.gap;
-        let joints = self.crumbs.len().saturating_sub(1) as f32 * joint;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        let joints = (self.crumbs.len().saturating_sub(1) + usize::from(self.trails())) as f32 * joint;
         let whole = crumbs + joints;
         Vec2::new(cx.room.map_or(whole, |room| whole.min(room)), height)
     }
@@ -308,13 +299,9 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
         // The fit runs from the current crumb back, so the root end overflows first.
         let backwards: Vec<FitItem> =
             (0..total).rev().map(|at| FitItem::new(wanted[at], 0, if self.is_last(at) { FitKeep::Pinned } else { FitKeep::Free })).collect();
-<<<<<<< HEAD
         // The trailing level button keeps its joint whatever the fit hides.
-        let trailing = if self.trails() { cx.style.joint } else { 0.0 };
-        let hidden = fit_items(&backwards, (rect.width() - trailing).max(0.0), cx.style.joint, cx.style.joint, ellipsis_width).overflow.len();
-=======
-        let hidden = fit_items(&backwards, rect.width(), joint, joint, ellipsis_width).overflow.len();
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        let trailing = if self.trails() { joint } else { 0.0 };
+        let hidden = fit_items(&backwards, (rect.width() - trailing).max(0.0), joint, joint, ellipsis_width).overflow.len();
         let shown = total - hidden;
         let mut laid = Laid { hidden, ..Laid::default() };
         let mut flow = Flow::new(rect, cx.flow.is_rtl());
@@ -327,11 +314,7 @@ impl<K: Value + 'static> Component for BreadcrumbBar<'_, K> {
             laid.separators.push(chevron);
             flow = rest.take_start(gap).1;
         }
-<<<<<<< HEAD
-        let room = (flow.rect().width() - shown.saturating_sub(1) as f32 * cx.style.joint - trailing).max(0.0);
-=======
-        let room = (flow.rect().width() - shown.saturating_sub(1) as f32 * joint).max(0.0);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        let room = (flow.rect().width() - shown.saturating_sub(1) as f32 * joint - trailing).max(0.0);
         let widths = fair_widths(&wanted[hidden..], room);
         for (at, width) in (hidden..total).zip(widths) {
             let (cell, rest) = flow.take_start(width);

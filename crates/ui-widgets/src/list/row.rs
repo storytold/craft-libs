@@ -118,24 +118,8 @@ pub fn label_color_label(color: Option<LabelColor>, words: &ListWords) -> Label 
     word.clone()
 }
 
-<<<<<<< HEAD
-/// How strongly a row's label reads.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum RowInk {
-    /// `text.normal`.
-    #[default]
-    Normal,
-    /// `text.muted`: a secondary row that is still on.
-    Muted,
-    /// `text.faint`: a hidden layer.
-    Dimmed,
-    /// `accent.text` for the label, with the icon and the text cells in `text.normal`: a row that reads as a link,
-    /// such as a start page's recent file.
-    Accent,
-    /// The ink of the row's tone, for the label and the text cells.
-    Tone,
-}
+/// How strongly a row's label reads: the shared [`TextInk`](crate::style::TextInk), also a button's.
+pub type RowInk = crate::style::TextInk;
 
 /// How narrow a row lets its label get before its indent and its trailing items narrow, and an optional item drops.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -148,10 +132,6 @@ pub enum LabelLeast {
     /// and opacity) keeps them whole and lets its name elide first.
     Short,
 }
-=======
-/// How strongly a row's label reads: the shared [`TextInk`](crate::style::TextInk), also a button's.
-pub type RowInk = crate::style::TextInk;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 
 /// The part of a row that a colour from data inks.
 #[non_exhaustive]
@@ -668,7 +648,6 @@ pub struct ListRow<'a> {
     /// whether or not the row is selected, as `thumb_target_look` says.
     #[prop(into, name = "thumb_target")]
     pub(super) targets: ThumbTargets,
-<<<<<<< HEAD
     /// The thumbnails outlined in a tone (`thumb_outline`), each once.
     pub(super) thumb_outlines: Vec<(ThumbTarget, Tone)>,
     /// The names, each a pattern with `{row}`, and descriptions of thumbnails (`thumb_name`), each once.
@@ -677,11 +656,9 @@ pub struct ListRow<'a> {
     pub(super) thumb_buttons: Vec<(ThumbTarget, Option<bool>)>,
     /// The status badge at the first thumbnail's end-bottom corner (`thumb_status`).
     pub(super) thumb_status: Option<CellStatus>,
-=======
     /// How the targets are framed: corner brackets unless set.
     #[prop(name = "thumb_target_look")]
     pub(super) target_look: ThumbTargetLook,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     pub(super) trailing: Vec<Trailing<'a>>,
     /// The components under the label band's text, in one line (`below`).
     pub(super) below: Vec<Hosted<'a>>,
@@ -854,14 +831,11 @@ impl<'a> ListRow<'a> {
             first: None,
             extras: Vec::new(),
             targets: ThumbTargets::default(),
-<<<<<<< HEAD
             thumb_outlines: Vec::new(),
             thumb_names: Vec::new(),
             thumb_buttons: Vec::new(),
             thumb_status: None,
-=======
             target_look: ThumbTargetLook::Brackets,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             trailing: Vec::new(),
             below: Vec::new(),
             cell_fields: Vec::new(),

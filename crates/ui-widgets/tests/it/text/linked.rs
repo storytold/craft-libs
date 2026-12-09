@@ -2,14 +2,10 @@
 //! target dropping the typed value, and captions beside the fields joining the label column of the group around.
 
 use craft_behavior::{EditEvent, Mixed};
-<<<<<<< HEAD
-use craft_ui::contract::{Bind, Role, Show as _};
-=======
-use craft_ui::contract::{Bind, CaptionColumn, InspectorLabelColumn, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, CaptionColumn, InspectorLabelColumn, LabelScheme, Props as _, Role, Show as _, ShowContainer as _, Sizing};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::with_env;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use craft_ui::text::{LinkMode, LinkedFields, LinkedLayout};
