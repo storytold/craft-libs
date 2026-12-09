@@ -374,7 +374,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
             }
         });
         let first_name = if frame { &words.frame_thumb } else { &words.content_thumb };
-        row = row.thumb_name(ThumbTarget::First, first_name.clone(), None);
+        row = row.thumb_name(ThumbTarget::First, first_name.clone(), None).thumb_button(ThumbTarget::First, stack);
         row = with_load_cursor(row, cx.held, ThumbTarget::First, first, &info);
         if frame {
             let (layer, stack) = (id.clone(), stack_badge(LayerPart::FrameContent));
@@ -386,7 +386,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
                     paint_stack_badge(painter, rect, open);
                 }
             });
-            row = row.thumb_name(ThumbTarget::Extra(0), words.content_thumb.clone(), None);
+            row = row.thumb_name(ThumbTarget::Extra(0), words.content_thumb.clone(), None).thumb_button(ThumbTarget::Extra(0), stack);
             row = with_load_cursor(row, cx.held, ThumbTarget::Extra(0), LayerPart::FrameContent, &info);
         }
         let masks_from = info.masks_from();
@@ -407,7 +407,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
             }
             let target = ThumbTarget::Extra(masks_from + at);
             let state = if mask.enabled { &words.mask_on } else { &words.mask_off };
-            row = row.thumb_name(target, words.mask_thumb.clone(), Some(state.clone()));
+            row = row.thumb_name(target, words.mask_thumb.clone(), Some(state.clone())).thumb_button(target, stack);
             if mask.in_view {
                 row = row.thumb_outline(target, Tone::Warn);
             }
@@ -418,7 +418,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         // on it opens the row menu at the mask (body/map.rs, `LayerInfo::is_mask_slot`).
         if info.shows_mask_slot() {
             let target = ThumbTarget::Extra(masks_from + info.masks.len());
-            row = row.extra_thumb(paint_mask_slot).thumb_name(target, words.add_mask.clone(), None);
+            row = row.extra_thumb(paint_mask_slot).thumb_name(target, words.add_mask.clone(), None).thumb_button(target, None);
         }
         if active && !bar {
             match cx.selection.target {

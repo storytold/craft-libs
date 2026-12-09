@@ -1,8 +1,8 @@
 //! The component contract and the show pipeline: the steps each shape runs, and the rules the steps keep.
 
 pub(crate) mod fixes;
-pub(crate) mod ghost;
 pub(crate) mod gesture;
+pub(crate) mod ghost;
 pub(crate) mod hit_order;
 pub(crate) mod inspect_region;
 pub(crate) mod level;

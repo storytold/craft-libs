@@ -4,8 +4,8 @@
 pub(crate) mod stories;
 
 use crate::contract::{
-    Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome, PaintUi, Props as _, Role,
-    SideLabel, Sizing, Validity, WordSetCx as _,
+    Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome, PaintUi,
+    Props as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
 };
 use crate::runtime::access::{FieldLabel, FieldLabelRole};
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
