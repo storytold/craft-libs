@@ -6,6 +6,7 @@ use craft_imaging::ui::ChannelColor;
 use craft_imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveEditor, CurveGraph};
 use craft_theme::{Contrast, Mode};
 use craft_ui::contract::{Bind, Show as _};
+use craft_ui::runtime::env::Direction;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Room, style, trial};
 use egui::{Pos2, Vec2, pos2, vec2};
@@ -403,6 +404,42 @@ fn a_graph_that_fills_its_width_takes_a_wide_room_and_caps_its_height() {
     let narrow = Vec2::new(plain.width(), grown * 3.0);
     let small = graph(true, narrow);
     assert!(small.height() >= small.width() * 0.99, "below its greatest height it is as tall as it is wide: {small:?}");
+}
+
+/// Under a right-to-left interface the graph keeps input running left to right: the platform reads its axis as left
+/// to right, a lower input's point stays left of a higher one's, and Right Arrow nudges the selected point to a higher
+/// input.
+#[trial]
+fn a_graph_keeps_its_axis_left_to_right_under_right_to_left() {
+    let curve = Rc::new(RefCell::new(Curve::smooth(THREE.to_vec())));
+    let selected = Rc::new(Cell::new(None));
+    let (shared, held) = (curve.clone(), selected.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = shared.borrow().clone();
+        let graph = CurveGraph::new("Curve", Bind::bound(&mut value));
+        let out = match held.get() {
+            Some(at) => graph.selection(at),
+            None => graph,
+        }
+        .show(ui);
+        held.set(out.selected);
+        *shared.borrow_mut() = value;
+    });
+    fixture.room(room());
+    fixture.direction(Direction::Rtl);
+    fixture.settle();
+    let graph = fixture.by_label("Curve").expect("the graph").node;
+    assert!(fixture.tree().in_ltr_axis(graph), "the platform reads the graph's axis as left to right");
+    let (low, middle) = (fixture.by_label("Point 1 of 3").expect("first point"), fixture.by_label("Point 2 of 3").expect("middle point"));
+    assert!(low.center().x < middle.center().x, "input 0 lies left of input 100: {:?}, {:?}", low.rect, middle.rect);
+    fixture.frame(vec![moved(middle.center())]);
+    fixture.frame(vec![press(middle.center())]);
+    fixture.frame(vec![release(middle.center())]);
+    fixture.idle(1);
+    assert_eq!(selected.get(), Some(1), "the click selects the middle point");
+    fixture.key(egui::Key::ArrowRight, egui::Modifiers::NONE).idle(1);
+    let input = curve.borrow().points().expect("points")[1][0];
+    assert!(input > 100.0, "Right Arrow raises the input: {input}");
 }
 
 /// Both hue tracks cover the same closed spectrum at their respective resolutions.

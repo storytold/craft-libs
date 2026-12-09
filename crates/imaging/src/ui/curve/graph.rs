@@ -390,7 +390,8 @@ impl Deref for CurveGraphOutput {
 /// The graph of a curve editor: the plot with its grid, the diagonal, the curve, the other channels' curves, the
 /// histogram backdrop, the tone bars and the points. A press on a point drags it, a press on the plot adds a point
 /// there, and the keys select, nudge, add and delete points. Pencil mode draws one output per input level. The
-/// selection comes in as a prop and goes out in the output.
+/// selection comes in as a prop and goes out in the output. Input runs left to right under a right-to-left interface
+/// too (`ltr_axis`): Right Arrow nudges a point to a higher input in either direction.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
 pub struct CurveGraph<'a> {
@@ -484,6 +485,7 @@ impl<'a> CurveGraph<'a> {
             hovered: None,
         }
         .label(label)
+        .ltr_axis()
     }
 
     /// The top level of input and output.
@@ -958,8 +960,8 @@ impl CurveGraph<'_> {
                 }
             }
         }
-        let rtl = cx.flow.is_rtl();
         let mut by = [0.0f32; 2];
+        // The graph keeps its axis (`ltr_axis`), so Forward is Right Arrow in either direction.
         while let Some((mv, mods)) = cx.intents().take_move() {
             // Alt and Cmd/Ctrl with an arrow stay the app's.
             if mods.fine || mods.lead {
@@ -967,8 +969,8 @@ impl CurveGraph<'_> {
             }
             let steps = if mods.extend { NUDGE_LARGE } else { NUDGE };
             let (dx, dy) = match mv {
-                NavMove::Forward => (if rtl { -1.0 } else { 1.0 }, 0.0),
-                NavMove::Back => (if rtl { 1.0 } else { -1.0 }, 0.0),
+                NavMove::Forward => (1.0, 0.0),
+                NavMove::Back => (-1.0, 0.0),
                 NavMove::Up => (0.0, 1.0),
                 NavMove::Down => (0.0, -1.0),
                 _ => continue,

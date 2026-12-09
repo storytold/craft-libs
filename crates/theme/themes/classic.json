@@ -58,5 +58,12 @@
     "text.muted": "#3c3c3c",
     "text.normal": "#000000",
     "text.on_selected": "{text.on_accent}"
+  },
+  "apps": {
+    "photocraft": {
+      "light": {
+        "overlay.cursor": "#ffffff"
+      }
+    }
   }
 }
