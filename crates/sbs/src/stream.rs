@@ -71,7 +71,7 @@ pub fn visit<R: BufRead>(source: R, limits: Limits, mut visitor: impl FnMut(Even
         match &event {
             Event::Start(e) | Event::Empty(e) => {
                 if depth == 0 {
-                    if seen || e.name().as_ref() != b"package" {
+                    if seen || e.local_name().as_ref() != b"package" {
                         return Err(invalid("expected one SBS package root"));
                     }
                     seen = true;
@@ -111,7 +111,11 @@ mod tests {
         for n in 0..300 {
             write!(source, "<node id='{n}'><port name='mask_{n}' type='grayscale'/></node>").unwrap();
         }
-        source.push_str("<edge from='0' to='299' port='mask_299'/></graph></package>");
+        let topology: Vec<_> = (1..300).map(|i| ((i - 1) / 2, i, format!("mask_{i}"))).collect();
+        for (from, to, port) in &topology {
+            write!(source, "<edge from='{from}' to='{to}' port='{port}'/>").unwrap();
+        }
+        source.push_str("</graph></package>");
         let mut zip = Writer::new();
         zip.add_with("graph.sbs", Compression::Stored, |sink| {
             let mut writer = quick_xml::Writer::new(sink);
@@ -128,7 +132,19 @@ mod tests {
         let dom = PackageDocument::parse(&bytes).unwrap();
         let records: Vec<_> = dom.root().descendants().filter(|n| n.has_tag_name("port")).collect();
         assert_eq!(records.len(), 300);
-        let edge = dom.root().descendants().find(|n| n.has_tag_name("edge")).unwrap();
+        let edges: Vec<_> = dom.root().descendants().filter(|n| n.has_tag_name("edge")).collect();
+        let reopened: Vec<_> = edges
+            .iter()
+            .map(|n| {
+                (
+                    n.attribute("from").unwrap().parse::<i32>().unwrap(),
+                    n.attribute("to").unwrap().parse::<i32>().unwrap(),
+                    n.attribute("port").unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(reopened, topology);
+        let edge = edges.last().unwrap();
         assert_eq!(records.last().unwrap().attribute("name"), edge.attribute("port"));
         assert_eq!(records.last().unwrap().attribute("type"), Some("grayscale"));
         assert_eq!(source.as_bytes(), bytes);

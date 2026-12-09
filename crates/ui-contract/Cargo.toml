@@ -137,3 +137,10 @@ write-fonts = "0.54"
 name = "it"
 path = "tests/it/main.rs"
 harness = false
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"
+
+[[test]]
+name = "web_access"
+path = "tests/web_access.rs"

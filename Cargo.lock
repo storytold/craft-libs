@@ -4778,6 +4778,7 @@ dependencies = [
  "typeid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-bindgen-test",
  "web-sys",
  "web-time",
  "write-fonts 0.54.1",

@@ -406,7 +406,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
     /// `port_offset`, in document units. The one function behind the wires' parts, their paint and the loose wire.
     fn port_in_body(&self, origin: Pos2, port: PortRef) -> Option<Pos2> {
         let rect = self.positions.get(port.node.0 as usize)?;
-        let kind = self.kinds.get(port.node.0 as usize)?;
+        let kind = self.kinds.get(port.node.0 as usize).filter(|kind| port.port < kind.port_count())?;
         Some(origin + port_center(*kind, *rect, port.port).to_vec2())
     }
 
@@ -417,7 +417,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
 
     /// The side of its node a port sits on, as the node's kind places it.
     fn port_side(&self, port: PortRef) -> Option<PortSide> {
-        Some(self.kinds.get(port.node.0 as usize)?.port_side(port.port))
+        Some(self.kinds.get(port.node.0 as usize).filter(|kind| port.port < kind.port_count())?.port_side(port.port))
     }
 
     fn local_clip(&self, origin: Pos2, clip: Rect) -> Rect {

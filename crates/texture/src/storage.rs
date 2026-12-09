@@ -25,6 +25,8 @@ pub struct Statistics {
     pub range: (f32, f32),
     /// Every channel, including alpha, is finite and within the unit interval.
     pub normalized: bool,
+    /// All samples have a portable normalized encoding, including positive zero and excluding subnormals.
+    pub portable_unorm: bool,
 }
 
 impl Backing {
@@ -152,11 +154,13 @@ impl Image {
             let mut sum = [0.0f64; 4];
             let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
             let mut normalized = true;
+            let mut portable_unorm = true;
             for i in 0..self.data.len() {
                 let k = i % self.channels();
                 let v = self.data.channel(i);
                 sum[k] += f64::from(v);
                 normalized &= (0.0..=1.0).contains(&v);
+                portable_unorm &= v.to_bits() <= 1.0f32.to_bits() && !v.is_subnormal();
                 if k != 3 {
                     lo = lo.min(v);
                     hi = hi.max(v);
@@ -167,8 +171,33 @@ impl Image {
                 mean: if gray { [mean[0], mean[0], mean[0], 1.0] } else { mean },
                 range: if lo > hi { (0.0, 0.0) } else { (lo, hi) },
                 normalized,
+                portable_unorm,
             }
         })
+    }
+
+    /// Visit contiguous float samples without retaining an expanded view of packed pixels.
+    /// A float plane is borrowed directly. Packed planes use at most 64 KiB of temporary storage.
+    pub fn visit_float_samples(&self, mut visit: impl FnMut(&[f32])) {
+        fn packed<T: Copy>(codes: &[T], decode: impl Fn(T) -> f32, visit: &mut impl FnMut(&[f32])) {
+            const CHUNK: usize = 16 * 1024;
+            let mut scratch: Vec<f32> = Vec::with_capacity(codes.len().min(CHUNK));
+            for chunk in codes.chunks(CHUNK) {
+                scratch.clear();
+                scratch.extend(chunk.iter().copied().map(&decode));
+                visit(&scratch);
+            }
+        }
+        match &self.data.samples {
+            Samples::Float(v) => visit(v),
+            Samples::U8(v) => packed(v, |v| f32::from(v) / 255.0, &mut visit),
+            Samples::U16(v) => packed(v, |v| f32::from(v) / 65535.0, &mut visit),
+        }
+    }
+
+    /// Whether a device that flushes subnormals can read these normalized samples exactly.
+    pub fn is_portable_unorm(&self) -> bool {
+        !matches!(self.data.samples, Samples::Float(_)) || self.statistics().portable_unorm
     }
 
     /// Whether every stored channel is finite and inside the unit interval.

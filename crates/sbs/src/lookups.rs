@@ -11,7 +11,7 @@ pub struct ResourceLookups {
 impl ResourceLookups {
     /// Read a dependency and record its presence and content.
     pub fn read(&mut self, name: &str, mut load: impl FnMut(&str) -> io::Result<Option<Vec<u8>>>) -> io::Result<Option<Vec<u8>>> {
-        let bytes = load(name)?;
+        let bytes = located(load(name))?;
         let digest = bytes.as_ref().map(|b| Sha256::digest(b).into());
         self.sources.insert(name.to_owned(), digest);
         Ok(bytes)
@@ -19,12 +19,19 @@ impl ResourceLookups {
     /// Recheck the exact lookups that contributed to the cached package.
     pub fn is_current(&self, mut load: impl FnMut(&str) -> io::Result<Option<Vec<u8>>>) -> io::Result<bool> {
         for (name, previous) in &self.sources {
-            let digest = load(name)?.map(|b| <[u8; 32]>::from(Sha256::digest(&b)));
+            let digest = located(load(name))?.map(|b| <[u8; 32]>::from(Sha256::digest(&b)));
             if &digest != previous {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+}
+
+fn located(result: io::Result<Option<Vec<u8>>>) -> io::Result<Option<Vec<u8>>> {
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        other => other,
     }
 }
 
@@ -37,6 +44,7 @@ mod tests {
         for (name, bytes) in [("tile", Some(vec![1])), ("profile", None)] {
             deps.read(name, |_| Ok(bytes.clone())).unwrap();
         }
+        deps.read("absent", |_| Err(io::ErrorKind::NotFound.into())).unwrap();
         assert!(deps.is_current(|name| Ok((name == "tile").then(|| vec![1]))).unwrap());
         assert!(!deps.is_current(|_| Ok(Some(vec![1]))).unwrap());
         assert!(!deps.is_current(|name| Ok((name == "tile").then(|| vec![2]))).unwrap());

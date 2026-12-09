@@ -34,8 +34,12 @@ pub fn sample_gray(image: &Image, uv: [f32; 2], repeat: [bool; 2]) -> Option<f32
     if !image.is_gray() || !image.integer_sampling() || !image.is_normalized() {
         return None;
     }
+    Some(sample_normalized(image, uv, repeat))
+}
+
+fn sample_normalized(image: &Image, uv: [f32; 2], repeat: [bool; 2]) -> f32 {
     if !uv.iter().all(|v| v.is_finite()) {
-        return Some(0.0);
+        return 0.0;
     }
     let axis = |u: f32, n: u32, tile: bool| {
         let u = if tile { u.fract() } else { u.clamp(-1.0, 2.0) };
@@ -49,7 +53,7 @@ pub fn sample_gray(image: &Image, uv: [f32; 2], repeat: [bool; 2]) -> Option<f32
     let coords = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)];
     let sum: u32 =
         coords.into_iter().zip(weights).map(|((ix, iy), weight)| (image.get_axes(ix, iy, repeat)[0] * 65535.0).round() as u32 * weight).sum();
-    Some(((sum + 128) / 256) as f32 / 65535.0)
+    ((sum + 128) / 256) as f32 / 65535.0
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -201,7 +205,7 @@ impl FilterPlan {
                     GrayFilter::Warp { uv_step, repeat, .. } => {
                         let uv = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
                         let amount = at(b);
-                        sample_gray(a, [uv_step[0].mul_add(amount, uv[0]), uv_step[1].mul_add(amount, uv[1])], repeat).unwrap_or_default()
+                        sample_normalized(a, [uv_step[0].mul_add(amount, uv[0]), uv_step[1].mul_add(amount, uv[1])], repeat)
                     }
                     GrayFilter::Blend { opacity, .. } => at(b).mul_add(1.0 - opacity, at(a) * opacity),
                 };
@@ -239,5 +243,44 @@ mod tests {
         assert_eq!(im.get(0, 0, false)[0], expected);
         assert_eq!(sample_gray(&a, [-0.25, 0.5], [true, false]), Some(0.0));
         assert_eq!(sample_gray(&a, [-0.25, 0.5], [false, false]), Some(1.0));
+    }
+}
+
+/// A terminal tangent-space normal from the backward height differences at each pixel.
+/// Strength is in texel units. Applications choose any resolution scaling before dispatch.
+#[derive(Clone, Copy, Debug)]
+pub struct NormalOutput {
+    /// Scale applied to the signed horizontal and vertical differences.
+    pub strength: f32,
+    /// Wrap independently at the horizontal and vertical edges.
+    pub repeat: [bool; 2],
+    /// Negate the green component before encoding.
+    pub green_down: bool,
+    /// Preserve input height in alpha. Otherwise the output is opaque.
+    pub height_in_alpha: bool,
+    /// Normalized precision of the final color plane.
+    pub precision: Precision,
+}
+impl NormalOutput {
+    /// CPU reference for an optional terminal normal pass.
+    pub fn evaluate(self, height: &Image, limits: &Limits) -> Result<Option<Image>, ImageError> {
+        if !self.strength.is_finite() || !height.is_gray() {
+            return Ok(None);
+        }
+        Image::try_generate(height.width(), height.height(), Kind::Color, limits, |x, y| {
+            let (x, y) = (i64::from(x), i64::from(y));
+            let h = height.get(x, y, false)[0];
+            self.stored(h, height.get_axes(x - 1, y, self.repeat)[0], height.get_axes(x, y - 1, self.repeat)[0])
+        })
+        .map(|im| Some(im.with_integer_sampling(true)))
+    }
+    /// Encode a normal from the center, left and upper height samples with the host's exact rounding.
+    pub fn stored(self, h: f32, left: f32, above: f32) -> [f32; 4] {
+        let nx = -(h - left) * self.strength;
+        let ny = (h - above) * self.strength;
+        let len = (nx * nx + ny * ny + 1.0).sqrt();
+        let ny = if self.green_down { -ny } else { ny };
+        [nx / len * 0.5 + 0.5, ny / len * 0.5 + 0.5, 1.0 / len * 0.5 + 0.5, if self.height_in_alpha { h } else { 1.0 }]
+            .map(|v| self.precision.store(v))
     }
 }

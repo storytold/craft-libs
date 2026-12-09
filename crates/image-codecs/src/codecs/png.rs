@@ -1245,7 +1245,8 @@ pub(crate) fn encode_to<W: Write>(out: W, src: &Image, plan: Plan, opts: &Encode
         return write_data(writer, &data, (w, h), plan.layout.channels() * plan.sample.bytes(), opts);
     }
     let stride = src.data().len() / src.height() as usize;
-    let rows_per_band = band_rows(stride.max(src.width() as usize * plan.layout.channels() * plan.sample.bytes()));
+    // Feed several bands together so the parallel deflater stays busy, bounded to 4 MiB of input bands.
+    let rows_per_band = band_rows(stride.max(src.width() as usize * plan.layout.channels() * plan.sample.bytes())) * encode_threads().min(8);
     let mut stream = PngRows::new(out, src, src.height(), opts)?;
     for chunk in src.data().chunks(rows_per_band.saturating_mul(stride)) {
         let band = Image::from_raw(src.width(), (chunk.len() / stride) as u32, src.layout(), src.sample_type(), chunk.to_vec())?;

@@ -53,7 +53,7 @@ impl<K: Hash + Eq + Clone> DecodeCache<K> {
     /// Content and the caller's interpretation (e.g. color space) form the key. Decode options
     /// are fixed for this cache, so a hit cannot circumvent a tighter caller's admission limits.
     pub fn decode(&self, bytes: &[u8], interpretation: K) -> Outcome {
-        self.decode_with(bytes, interpretation, |data, opts| crate::decode_with(data, opts))
+        self.decode_with(bytes, interpretation, crate::decode_with)
     }
     /// Supply color conversion or a format-specific decoder. The interpretation must identify
     /// every option varied by this callback. None means the pending request was retired.

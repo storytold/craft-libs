@@ -4,22 +4,35 @@ use crate::{Backing, WgpuContext};
 use craft_gpu_device::{DeviceHealth, WaitOutcome};
 use craft_texture::{
     Image, ImageBacking, ImageError, Kind, Limits,
-    filters::{FilterPlan, GrayFilter},
+    filters::{FilterPlan, GrayFilter, NormalOutput},
 };
 use std::{collections::VecDeque, sync::mpsc, time::Duration};
 use wgpu::{Buffer, BufferUsages as Usage, util::DeviceExt};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// Measured operations and bytes for one successfully delivered device result.
 pub struct Transfers {
+    /// Bytes uploaded for distinct immutable inputs.
     pub uploaded_bytes: u64,
+    /// Bytes read from device-resident inputs instead of uploading them.
     pub reused_bytes: u64,
+    /// Peak device storage assigned to intermediate planes.
     pub scratch_bytes: u64,
+    /// Bytes copied from the final device plane.
+    pub readback_bytes: u64,
+    /// Number of output buffers mapped on the host.
     pub readbacks: usize,
+    /// Normal pixels close enough to a stored-code boundary to require host rounding.
+    pub corrected_normal_pixels: u64,
+    /// Number of compute passes submitted.
     pub dispatches: usize,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Backend that produced the returned pixels.
 pub enum Route {
+    /// The CPU reference implementation completed the group.
     Cpu,
+    /// The group completed on the device with these transfers.
     Device(Transfers),
 }
 
@@ -28,11 +41,14 @@ struct Resident {
     buffer: Buffer,
 }
 struct Kernels {
-    warp: wgpu::ComputePipeline,
-    blend: wgpu::ComputePipeline,
+    module: wgpu::ShaderModule,
+    warp: std::sync::OnceLock<wgpu::ComputePipeline>,
+    blend: std::sync::OnceLock<wgpu::ComputePipeline>,
+    normal: std::sync::OnceLock<wgpu::ComputePipeline>,
     normalized: Buffer,
 }
 
+/// A filter worker and immutable input cache for one device generation.
 pub struct GrayFilters {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -42,6 +58,35 @@ pub struct GrayFilters {
     resident_budget: u64,
     working_budget: u64,
     kernels: Option<Kernels>,
+    draining: Option<wgpu::SubmissionIndex>,
+}
+
+/// Run a group using the selected worker or the CPU oracle when the host has no eligible device.
+pub fn evaluate(
+    plan: &FilterPlan,
+    inputs: &[&Image],
+    device: Option<&mut GrayFilters>,
+    normal: Option<NormalOutput>,
+    limits: &Limits,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<(Image, Route)>, ImageError> {
+    if cancelled() || normal.is_some_and(|n| !n.strength.is_finite()) {
+        return Ok(None);
+    }
+    if let Some(worker) = device
+        && let Some((image, stats)) = worker.checked_dispatch(plan, inputs, normal, limits, cancelled)
+    {
+        return Ok(Some((image, Route::Device(stats))));
+    }
+    if cancelled() {
+        return Ok(None);
+    }
+    let image = plan.evaluate(inputs, limits)?;
+    let image = match (normal, image) {
+        (Some(n), Some(im)) if !cancelled() => n.evaluate(&im, limits)?,
+        (_, value) => value,
+    };
+    Ok(image.filter(|_| !cancelled()).map(|im| (im, Route::Cpu)))
 }
 
 impl WgpuContext {
@@ -53,6 +98,7 @@ impl WgpuContext {
 }
 
 impl GrayFilters {
+    /// Create a worker on an existing compatible device with its health owner.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, health: DeviceHealth, resident_budget: u64, working_budget: u64) -> Option<Self> {
         let l = device.limits();
         if !health.is_ok()
@@ -63,7 +109,17 @@ impl GrayFilters {
         {
             return None;
         }
-        Some(Self { device, queue, health, display_lost: None, resident: Default::default(), resident_budget, working_budget, kernels: None })
+        Some(Self {
+            device,
+            queue,
+            health,
+            display_lost: None,
+            resident: Default::default(),
+            resident_budget,
+            working_budget,
+            draining: None,
+            kernels: None,
+        })
     }
 
     /// Reuse the presentation device and observe its owner's loss flag without replacing any callbacks.
@@ -78,9 +134,11 @@ impl GrayFilters {
         Some(worker)
     }
 
+    /// Release all cached inputs and outputs.
     pub fn clear(&mut self) {
         self.resident.clear();
     }
+    /// Remove dead source allocations and report live device storage.
     pub fn resident_bytes(&mut self) -> u64 {
         self.resident.retain(|e| e.source.is_live());
         self.resident.iter().map(|e| e.buffer.size()).sum()
@@ -109,46 +167,97 @@ impl GrayFilters {
         limits: &Limits,
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Option<(Image, Route)>, ImageError> {
-        if cancelled() {
-            return Ok(None);
+        self.evaluate_to(plan, inputs, None, limits, cancelled)
+    }
+
+    /// Optionally append a backward-difference normal pass and read only its completed RGBA plane.
+    pub fn evaluate_to(
+        &mut self,
+        plan: &FilterPlan,
+        inputs: &[&Image],
+        normal: Option<NormalOutput>,
+        limits: &Limits,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Option<(Image, Route)>, ImageError> {
+        evaluate(plan, inputs, Some(self), normal, limits, cancelled)
+    }
+
+    fn checked_dispatch(
+        &mut self,
+        plan: &FilterPlan,
+        inputs: &[&Image],
+        normal: Option<NormalOutput>,
+        limits: &Limits,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Option<(Image, Transfers)> {
+        if !self.ready(cancelled) {
+            return None;
         }
-        if let Some((im, stats)) = self.dispatch(plan, inputs, limits, cancelled) {
-            return Ok(Some((im, Route::Device(stats))));
+        let device = self.device.clone();
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let output = self.dispatch(plan, inputs, normal, limits, cancelled);
+        let errors = [pollster::block_on(allocation.pop()), pollster::block_on(validation.pop()), pollster::block_on(internal.pop())];
+        if errors.iter().any(Option::is_some) {
+            self.clear();
+            return None;
         }
-        if cancelled() {
-            return Ok(None);
+        output
+    }
+    /// Wait for a superseded submission before allocating storage for its successor.
+    fn ready(&mut self, cancelled: &(dyn Fn() -> bool + Sync)) -> bool {
+        if self.lost() {
+            self.clear();
+            return false;
         }
-        let image = plan.evaluate(inputs, limits)?;
-        Ok(image.filter(|_| !cancelled()).map(|im| (im, Route::Cpu)))
+        if let Some(index) = self.draining.take() {
+            match self.health.wait_timeout_cancelable(&self.device, index.clone(), Duration::from_secs(30), cancelled) {
+                WaitOutcome::Finished => {}
+                WaitOutcome::Canceled => {
+                    self.draining = Some(index);
+                    return false;
+                }
+                WaitOutcome::TimedOut => {
+                    self.clear();
+                    return false;
+                }
+            }
+        }
+        true
     }
     fn dispatch(
         &mut self,
         plan: &FilterPlan,
         inputs: &[&Image],
+        normal: Option<NormalOutput>,
         limits: &Limits,
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Option<(Image, Transfers)> {
-        if self.lost() {
-            self.clear();
+        self.resident_bytes();
+        if normal.is_some_and(|n| n.strength.abs() > 16384.0) {
             return None;
         }
-        self.resident_bytes();
         let grid = inputs.first()?;
         let (w, h) = (grid.width(), grid.height());
         let plane = (limits.check(w, h, Kind::Gray).ok()? as u64).checked_mul(4)?;
+        let kind = if normal.is_some() { Kind::Color } else { Kind::Gray };
+        let delivery = (limits.check(w, h, kind).ok()? as u64).checked_mul(4)?;
         let l = self.device.limits();
         if inputs.len() != plan.inputs()
             || !w.is_power_of_two()
             || !h.is_power_of_two()
             || w.max(h) > 1 << 20
             || w.max(h).div_ceil(8) > l.max_compute_workgroups_per_dimension
-            || plane > l.max_buffer_size.min(l.max_storage_buffer_binding_size)
+            || delivery > l.max_buffer_size.min(l.max_storage_buffer_binding_size)
             || inputs.iter().any(|im| !im.is_gray() || !im.integer_sampling() || !im.is_normalized() || (im.width(), im.height()) != (w, h))
         {
             return None;
         }
         let scratch = plane.checked_mul(plan.working_planes() as u64)?;
-        let working = scratch.checked_add(plane)?.checked_add((plan.passes().len() as u64).checked_mul(32)?)?;
+        let working = scratch
+            .checked_add(if normal.is_some() { delivery.checked_mul(2)? } else { delivery })?
+            .checked_add((plan.passes().len() as u64).checked_mul(32)?)?;
         if working > self.working_budget {
             return None;
         }
@@ -173,16 +282,29 @@ impl GrayFilters {
                 if working.checked_add(stats.uploaded_bytes)?.checked_add(plane)? > self.working_budget {
                     return None;
                 }
-                // Some adapters flush subnormals. These inputs use the CPU oracle.
-                if !image.data().iter().all(|v| !v.is_subnormal() && v.to_bits() <= 1.0f32.to_bits()) {
+                // Map the upload allocation directly. Packed host storage stays packed even after upload.
+                if !image.is_portable_unorm() {
                     return None;
                 }
-                stats.uploaded_bytes += plane;
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Gray filter source"),
-                    contents: bytemuck::cast_slice(image.data()),
+                    size: plane,
                     usage: Usage::STORAGE | Usage::COPY_SRC,
-                })
+                    mapped_at_creation: true,
+                });
+                {
+                    let mut mapped = buffer.slice(..).get_mapped_range_mut().ok()?;
+                    let mut offset = 0usize;
+                    image.visit_float_samples(|samples| {
+                        let bytes = bytemuck::cast_slice(samples);
+                        let end = offset + bytes.len();
+                        mapped.slice(offset..end).copy_from_slice(bytes);
+                        offset = end;
+                    });
+                }
+                buffer.unmap();
+                stats.uploaded_bytes += plane;
+                buffer
             };
             unique.push((image, buffers.len()));
             buffers.push(buffer);
@@ -198,8 +320,10 @@ impl GrayFilters {
                 return None;
             }
             let (pipeline, step, tile) = match pass.filter {
-                GrayFilter::Warp { uv_step, repeat, .. } => (&kernels.warp, uv_step, u32::from(repeat[0]) | u32::from(repeat[1]) << 1),
-                GrayFilter::Blend { opacity, .. } => (&kernels.blend, [opacity, 0.0], 0),
+                GrayFilter::Warp { uv_step, repeat, .. } => {
+                    (kernels.pipeline(device, &kernels.warp, "warp"), uv_step, u32::from(repeat[0]) | u32::from(repeat[1]) << 1)
+                }
+                GrayFilter::Blend { opacity, .. } => (kernels.pipeline(device, &kernels.blend, "blend_switch"), [opacity, 0.0], 0),
             };
             let settings = [w, h, w, h, step[0].to_bits(), step[1].to_bits(), tile, pass.filter.precision().maximum()];
             let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -220,9 +344,35 @@ impl GrayFilters {
             compute.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
             stats.dispatches += 1;
         }
-        let output = &buffers[plan.output()];
-        let readback = buffer("Gray filter readback", plane, Usage::MAP_READ | Usage::COPY_DST);
-        encoder.copy_buffer_to_buffer(output, 0, &readback, 0, plane);
+        let gray = &buffers[plan.output()];
+        let normal_buffer;
+        let output = if let Some(n) = normal {
+            normal_buffer = buffer("Terminal normal", delivery, Usage::STORAGE | Usage::COPY_SRC);
+            let flags = u32::from(n.repeat[0]) | u32::from(n.repeat[1]) << 1 | u32::from(n.green_down) << 2 | u32::from(n.height_in_alpha) << 3;
+            let settings = [w, h, w, h, n.strength.to_bits(), 0, flags, n.precision.maximum()];
+            let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Normal settings"),
+                usage: Usage::UNIFORM,
+                contents: bytemuck::cast_slice(&settings),
+            });
+            let normal_pipeline = kernels.pipeline(device, &kernels.normal, "height_normal");
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Terminal normal"),
+                layout: &normal_pipeline.get_bind_group_layout(0),
+                entries: &[(0, &uniform), (1, gray), (3, &normal_buffer), (4, &kernels.normalized)]
+                    .map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }),
+            });
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(normal_pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+            stats.dispatches += 1;
+            &normal_buffer
+        } else {
+            gray
+        };
+        let readback = buffer("Filter output readback", delivery, Usage::MAP_READ | Usage::COPY_DST);
+        encoder.copy_buffer_to_buffer(output, 0, &readback, 0, delivery);
         if cancelled() || self.lost() {
             return None;
         }
@@ -232,28 +382,50 @@ impl GrayFilters {
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = sent.send(result);
         });
-        if self.health.wait_timeout_cancelable(device, index, Duration::from_secs(30), cancelled) != WaitOutcome::Finished
-            || self.lost()
-            || cancelled()
-        {
+        match self.health.wait_timeout_cancelable(device, index.clone(), Duration::from_secs(30), cancelled) {
+            WaitOutcome::Finished => {}
+            WaitOutcome::Canceled => {
+                self.draining = Some(index);
+                return None;
+            }
+            WaitOutcome::TimedOut => {
+                self.clear();
+                return None;
+            }
+        }
+        if self.lost() {
             self.clear();
             return None;
         }
+        if cancelled() {
+            return None;
+        }
         received.try_recv().ok()?.ok()?;
-        let data = {
+        let mut data = {
             let mapped = slice.get_mapped_range().ok()?;
             bytemuck::try_cast_slice::<u8, f32>(&mapped).ok()?.to_vec()
         };
         readback.unmap();
-        let image = Image::from_data(w, h, Kind::Gray, data, limits).ok()?.with_integer_sampling(true);
+        if let Some(n) = normal {
+            for pixel in data.as_chunks_mut::<4>().0 {
+                if pixel[3] < 0.0 {
+                    *pixel = n.stored(pixel[0], pixel[1], pixel[2]);
+                    stats.corrected_normal_pixels += 1;
+                }
+            }
+        }
+        let image = Image::from_data(w, h, kind, data, limits).ok()?.with_integer_sampling(true);
         if cancelled() {
             return None;
         }
         for (source, i) in unique {
             self.remember(source, &buffers[i]);
         }
-        self.remember(&image, output);
+        if normal.is_none() {
+            self.remember(&image, output);
+        }
         stats.readbacks = 1;
+        stats.readback_bytes = delivery;
         Some((image, stats))
     }
 }
@@ -262,18 +434,8 @@ impl Kernels {
     fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Normalized grayscale filters"),
-            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("warp.wgsl"), include_str!("normalized.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("warp.wgsl"), include_str!("normalized.wgsl"), include_str!("normal.wgsl")).into()),
         });
-        let pipeline = |name| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(name),
-                layout: None,
-                module: &module,
-                entry_point: Some(name),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
         // Correctly rounded division lives in one shared lookup table across devices and passes.
         let values: Vec<_> = (0..=u16::MAX).map(|n| f32::from(n) / 65535.0).collect();
         let normalized = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -281,7 +443,19 @@ impl Kernels {
             usage: Usage::STORAGE,
             contents: bytemuck::cast_slice(&values),
         });
-        Self { warp: pipeline("warp"), blend: pipeline("blend_switch"), normalized }
+        Self { module, warp: Default::default(), blend: Default::default(), normal: Default::default(), normalized }
+    }
+    fn pipeline<'a>(&self, device: &wgpu::Device, slot: &'a std::sync::OnceLock<wgpu::ComputePipeline>, name: &str) -> &'a wgpu::ComputePipeline {
+        slot.get_or_init(|| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: None,
+                module: &self.module,
+                entry_point: Some(name),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        })
     }
 }
 
@@ -313,11 +487,13 @@ mod tests {
         }
         let plan = FilterPlan::new(2, &ops, last).unwrap();
         let expected = plan.evaluate(&[&a, &b], &l).unwrap().unwrap();
+        let packed_bytes = a.storage_bytes() + b.storage_bytes();
         let (out, route) = device.evaluate(&plan, &[&a, &b], &l, &|| false).unwrap().unwrap();
         let Route::Device(stats) = route else { panic!("expected a real dispatch") };
         assert_eq!(out.data(), expected.data());
         assert_eq!(stats.dispatches, ops.len());
         assert_eq!(stats.readbacks, 1);
+        assert_eq!(a.storage_bytes() + b.storage_bytes(), packed_bytes);
         assert_eq!(stats.uploaded_bytes, 2 * 64 * 32 * 4);
         assert!(device.evaluate(&plan, &[&a, &b], &l, &|| true).unwrap().is_none());
         let odd = image(63, 2);
@@ -326,6 +502,41 @@ mod tests {
         assert_eq!(warm.uploaded_bytes, 0);
         assert_eq!(warm.reused_bytes, stats.uploaded_bytes);
         assert_eq!(next.data(), plan.evaluate(&[&out, &b], &l).unwrap().unwrap().data());
+        for precision in [Precision::U8, Precision::U16] {
+            for strength in [-2.5, 0.0, 7.0] {
+                let normal = NormalOutput { strength, repeat: [true, false], green_down: true, height_in_alpha: true, precision };
+                let (n, Route::Device(t)) = device.evaluate_to(&plan, &[&a, &b], Some(normal), &l, &|| false).unwrap().unwrap() else {
+                    panic!("terminal normal declined")
+                };
+                let reference = normal.evaluate(&expected, &l).unwrap().unwrap();
+                assert_eq!(n.data(), reference.data());
+                assert_eq!(t.readbacks, 1);
+                assert_eq!(t.readback_bytes, 4 * 64 * 32 * 4);
+                assert_eq!(t.dispatches, ops.len() + 1);
+            }
+        }
+        // Cancel successively at every checkpoint of a real submission, including its bounded wait.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        device
+            .evaluate(&plan, &[&a, &b], &l, &|| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                false
+            })
+            .unwrap()
+            .unwrap();
+        for stop in 0..calls.load(Ordering::Relaxed) {
+            let at = AtomicUsize::new(0);
+            let canceled = device.evaluate(&plan, &[&a, &b], &l, &|| at.fetch_add(1, Ordering::Relaxed) >= stop).unwrap();
+            if let Some((image, _)) = canceled {
+                assert_eq!(image.data(), expected.data());
+            } // A short wait can finish before another poll.
+            let (image, Route::Device(stats)) = device.evaluate(&plan, &[&a, &b], &l, &|| false).unwrap().unwrap() else {
+                panic!("failed to recover after cancellation")
+            };
+            assert_eq!(stats.uploaded_bytes, 0);
+            assert_eq!(image.data(), expected.data());
+        }
         drop((a, b, out, next));
         assert_eq!(device.resident_bytes(), 0);
         let (a, b) = (image(64, 7), image(64, 31));
