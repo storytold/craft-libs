@@ -45,7 +45,8 @@ pub fn is_gujarati_char(c: char) -> bool {
 }
 
 /// Is `word` spelled correctly in Gujarati? Numbers, single letters, short words with digits and words in other scripts are accepted, and so
-/// is every word when no Gujarati dictionary is installed.
+/// is every word when no Gujarati dictionary is installed. A word written with a nukta (`ફ઼`) is
+/// also accepted when the dictionary lists it without one.
 pub fn is_correct(word: &str) -> bool {
     is_correct_with(&dictionary(), word)
 }
@@ -66,8 +67,19 @@ fn check(d: &AffixDict, word: &str, opts: &crate::Options) -> bool {
 }
 
 /// Gujarati for the shared checks: the whole block is kept in words, its letters are everything
-/// in it but the digits.
-pub(crate) const SCRIPT: Script = Script { in_words: is_gujarati_char, is_letter, is_digit: is_gujarati_digit, variant: None };
+/// in it but the digits, and a word with a nukta is also tried without it ([`without_nukta`]).
+pub(crate) const SCRIPT: Script =
+    Script { in_words: is_gujarati_char, is_letter, is_digit: is_gujarati_digit, variant: Some(without_nukta as fn(&str) -> Option<String>) };
+
+/// The nukta sign (U+0ABC).
+const NUKTA: char = '\u{0ABC}';
+
+/// `w` without its nukta signs, if it has any. Loanword sounds written with the nukta (`ફ઼` for
+/// "f", `જ઼` for "z") are mostly written, and listed in dictionaries, as plain `ફ` and `જ`.
+/// Gujarati has no precomposed nukta letters, so this is the one other spelling.
+pub(crate) fn without_nukta(w: &str) -> Option<String> {
+    w.contains(NUKTA).then(|| w.replace(NUKTA, ""))
+}
 
 fn is_letter(c: char) -> bool {
     is_gujarati_char(c) && !c.is_numeric()
@@ -201,5 +213,34 @@ mod tests {
         let text = "ઘર this is is wrong";
         let issues = crate::check_text(text, &[(0..3, crate::ProofLang::Gu), (4..text.len(), crate::ProofLang::En)]);
         assert!(issues.iter().any(|i| i.lang == crate::ProofLang::En && i.message.starts_with("Repeated word")));
+    }
+
+    /// A word written with the nukta (`ફ઼ળ`, `ઝ઼ાડ`, with a joiner too) is the dictionary's word
+    /// without it, in text as well; a misspelling is still one with a nukta.
+    #[test]
+    fn nukta_spellings_match_the_word_without_nukta() {
+        test_dict::install();
+        for w in ["ફ\u{0ABC}ળ", "ઝ\u{0ABC}ાડ", "પુસ્\u{200D}ત\u{0ABC}ક"] {
+            assert!(is_correct(w), "{w:?}");
+            let issues = crate::check_text(w, &[(0..w.len(), crate::ProofLang::Gu)]);
+            assert!(issues.is_empty(), "{w:?}: {issues:?}");
+        }
+        assert!(!is_correct("ફ\u{0ABC}ળળ"));
+        // A dictionary that forbids the nukta spelling keeps it wrong.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "2\nફળ\nફ\u{0ABC}ળ/F\n", &[]).unwrap();
+        assert!(is_correct_with(&d, "ફળ"));
+        assert!(!is_correct_with(&d, "ફ\u{0ABC}ળ"));
+        // Also typed with a joiner, or with a character the dictionary ignores.
+        assert!(!is_correct_with(&d, "ફ\u{0ABC}\u{200C}ળ"));
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\nIGNORE x\n", "2\nફળ\nફ\u{0ABC}ળ/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "ફ\u{0ABC}xળ"));
+        // A forbidden form typed with a joiner, when the dictionary lists the joined plain form.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "2\nફ\u{200C}ળ\nફ\u{0ABC}ળ/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "ફ\u{0ABC}\u{200C}ળ"));
+        // A forbidden hyphenated word is not accepted through its parts' plain spellings, but a
+        // hyphenated word that is not forbidden still is.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "3\nફળ\nઘર\nફ\u{0ABC}ળ-ઘર/F\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "ફ\u{0ABC}ળ-ઘર"));
+        assert!(is_correct_with(&d, "ઘર-ફ\u{0ABC}ળ"));
     }
 }

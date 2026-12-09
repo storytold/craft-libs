@@ -7,7 +7,7 @@
 use super::track::{self, Along, Fill, MarkInk, MarkSpace, Marks, Press, Scale, SliderScale, ThumbRing, TrackFace, Travel};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
-    Remember as _, Role, Styled as _,
+    Props, Remember as _, Role, Styled as _,
 };
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
@@ -162,9 +162,7 @@ pub struct Slider<'a> {
     /// technology reads it, and so does a viewer that shows the value beside the slider.
     #[prop(into)]
     value_text: Option<Label>,
-    /// Paints the groove with `face`, a component shown as the look of the track (a colour gradient). The fill is not
-    /// drawn over it.
-    #[prop]
+    /// The look of the groove ([`Slider::track_face`]).
     track_face: Option<TrackFace<'a>>,
     /// The kept part of the range, its ends drawn across the track ([`Slider::trim`]).
     trim: Option<(f64, f64)>,
@@ -274,6 +272,14 @@ impl<'a> Slider<'a> {
     pub fn marks(mut self, marks: &[f64]) -> Self {
         self.marks.set(marks);
         self
+    }
+
+    /// Paints the groove with `face`, a component shown as the look of the track (a colour gradient). The fill is not
+    /// drawn over it. A face paints left to right in either direction, so the slider keeps its axis's left-to-right
+    /// order under a right-to-left interface ([`Props::ltr_axis`]) and its thumb stays over the colour of its value.
+    pub fn track_face(mut self, face: TrackFace<'a>) -> Self {
+        self.track_face = Some(face);
+        self.ltr_axis()
     }
 
     /// `count + 1` evenly spaced ticks under the track, none for 0. The thumb does not snap to them.

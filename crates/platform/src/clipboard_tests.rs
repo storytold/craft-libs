@@ -98,12 +98,52 @@ impl ClipboardBackend for CountedClipboard {
     fn has(&mut self, mimes: &[&str]) -> bool {
         self.held.lock().unwrap().has(mimes)
     }
+    fn try_read_later_with_text(&mut self, mimes: &[&str], limit: u64, _text_limit: u64) -> Result<Option<TryLaterReadWithText>, ClipboardError> {
+        let held = Arc::clone(&self.held);
+        let mimes: Vec<_> = mimes.iter().map(|mime| (*mime).to_owned()).collect();
+        Ok(Some(Box::new(move || {
+            let mimes: Vec<_> = mimes.iter().map(String::as_str).collect();
+            let mut held = held.lock().unwrap();
+            let Some(flavor) = held.read(&mimes, limit)? else { return Ok(None) };
+            let text = held.read(&[TEXT], u64::MAX)?.map(|text| text.data);
+            Ok(Some(FlavorWithText { flavor, text }))
+        })))
+    }
 }
 
 fn counted(flavors: &[Flavor]) -> CountedClipboard {
     let mut clipboard = CountedClipboard { held: Arc::default(), bitmap_reads: Arc::default(), encoded_reads: Arc::default(), busy: false };
     clipboard.write(flavors).unwrap();
     clipboard
+}
+
+#[test]
+fn a_later_read_carries_the_text_from_acquisition_and_checks_both_limits() {
+    let limits = ClipboardLimits { text_bytes: 8, image_bytes: 64, ..ClipboardLimits::DEFAULT };
+    let mut backend = counted(&[Flavor::rgba8(&image(1)), Flavor::text("initial")]);
+    let mut clipboard = Clipboard::new(Box::new(backend.clone()) as Box<dyn ClipboardBackend>).limits(limits);
+    let later = clipboard.try_read_later_with_text(&[BITMAP]).unwrap().unwrap();
+    backend.write(&[Flavor::rgba8(&image(2)), Flavor::text("acquired")]).unwrap();
+    let read = std::thread::spawn(later).join().unwrap().unwrap().unwrap();
+    assert_eq!(read.flavor.data, Flavor::rgba8(&image(2)).data);
+    assert_eq!(read.text.as_deref(), Some(b"acquired".as_slice()));
+
+    backend.write(&[Flavor::rgba8(&image(2)), Flavor::text("over the text limit")]).unwrap();
+    let read = clipboard.try_read_later_with_text(&[BITMAP]).unwrap().unwrap()().unwrap().unwrap();
+    assert!(read.text.is_none());
+
+    let mut clipboard = clipboard.limits(ClipboardLimits { image_bytes: 16, ..limits });
+    let read = clipboard.try_read_later_with_text(&[BITMAP]).unwrap().unwrap();
+    assert!(matches!(read(), Err(ClipboardError::TooLarge { limit: 16 })));
+}
+
+#[test]
+fn a_backend_without_acquisition_text_can_still_read_a_flavor() {
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    clipboard.backend_mut().write(&[Flavor::rgba8(&image(1)), Flavor::text("initial")]).unwrap();
+    let read = clipboard.try_read_later_with_text(&[BITMAP]).unwrap().unwrap()().unwrap().unwrap();
+    assert_eq!(read.flavor.data, Flavor::rgba8(&image(1)).data);
+    assert!(read.text.is_none());
 }
 
 fn read_later_counted(clipboard: &mut CountedClipboard, mimes: &[&str]) -> Option<TryLaterRead> {
