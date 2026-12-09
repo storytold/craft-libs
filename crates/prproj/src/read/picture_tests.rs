@@ -89,8 +89,10 @@ fn an_unknown_blend_number_and_animated_or_out_of_range_opacity_are_reported_not
     let item = &tree.sequences[0].tracks[0].items[0];
     assert_eq!(item.blend_mode.and_then(blend_mode_name), None);
     assert!(report.mentions("blend mode number 27"), "{report:?}");
-    let animated =
-        opacity("<IsTimeVarying>true</IsTimeVarying><StartKeyframe>-100,50,0,0</StartKeyframe>", "<StartKeyframe>-100,1.5,0,0</StartKeyframe>");
+    let animated = opacity(
+        "<IsTimeVarying>true</IsTimeVarying><Keyframes>0,50;254016000000,10;</Keyframes><StartKeyframe>-100,50,0,0</StartKeyframe>",
+        "<StartKeyframe>-100,1.5,0,0</StartKeyframe>",
+    );
     let (tree, report) = read_test(animated.as_bytes()).unwrap();
     let item = &tree.sequences[0].tracks[0].items[0];
     assert_eq!((item.opacity, item.blend_mode), (None, None));
@@ -99,6 +101,16 @@ fn an_unknown_blend_number_and_animated_or_out_of_range_opacity_are_reported_not
     let (tree, report) = read_test(out_of_range.as_bytes()).unwrap();
     assert_eq!(tree.sequences[0].tracks[0].items[0].opacity, None);
     assert!(report.mentions("outside 0 to 100"), "{report:?}");
+}
+
+#[test]
+fn an_opacity_flagged_time_varying_without_keyframes_is_read_as_static() {
+    for flag in ["<IsTimeVarying>true</IsTimeVarying>", "<IsTimeVarying>true</IsTimeVarying><Keyframes></Keyframes>"] {
+        let xml = opacity(&format!("{flag}<StartKeyframe>-100,62,0,0</StartKeyframe>"), "<StartKeyframe>-100,10,0,0</StartKeyframe>");
+        let (tree, report) = read_test(xml.as_bytes()).unwrap();
+        assert_eq!(tree.sequences[0].tracks[0].items[0].opacity, Some(62.0), "{flag}");
+        assert!(!report.mentions("animated"), "{flag}: {report:?}");
+    }
 }
 
 #[test]

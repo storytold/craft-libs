@@ -1353,7 +1353,9 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
                 Some("3") => "blend mode",
                 _ => continue,
             };
-            if child_text(p, "IsTimeVarying").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1") {
+            // A parameter flagged time-varying that stores no keyframes has one value: static.
+            let keyed = child_text(p, "Keyframes").is_some_and(|k| k.split(';').any(|entry| !entry.trim().is_empty()));
+            if keyed && child_text(p, "IsTimeVarying").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1") {
                 warning(self.report, format!("{label}: animated {control} is not read"));
                 continue;
             }

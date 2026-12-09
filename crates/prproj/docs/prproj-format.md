@@ -150,7 +150,8 @@ identifying as `AE.Impact_Blur_FX`).
   such component in the projects seen. By `ParameterID` (the `Name` is localised): 1 is the
   percent, 0 to 100, and 3 the blend mode number; 2 is a second numbering whose meaning is not
   established and is not read. Static values only; an animated, unreadable or out-of-range value
-  is reported. `blend_mode_name` names the known numbers: 10 is Screen (observed on a user-owned
+  is reported. A parameter flagged `IsTimeVarying` that stores no `Keyframes` entry has one value
+  and is read as static. `blend_mode_name` names the known numbers: 10 is Screen (observed on a user-owned
   clip); 0 Normal and 15 Overlay are inferred from the order of Adobe's public help page "Blend
   mode options", counting from 0 with one unused number between its groups, which puts Screen at
   10 and fits the stored upper bound 31. Any other number is kept and reported, not named. Seen
