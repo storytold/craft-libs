@@ -303,26 +303,33 @@ struct Source {
 /// marker. A declaration is the word `mod`, a name and `;`, with any spaces, line breaks and comments between them.
 fn needs_parse(src: &str) -> bool {
     let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut trivia_bytes = src.len();
     ["elapsed", "duration_since", "Instant", "SystemTime", "time-bound"].iter().any(|w| src.contains(w))
-        || has_qualified_now(src)
+        || has_qualified_now(src, &mut trivia_bytes)
         || src.match_indices("mod").any(|(at, _)| {
             let rest = &src[at + 3..];
             if src[..at].ends_with(ident) || rest.starts_with(ident) {
                 return false;
             }
-            let rest = skip_trivia(rest);
+            let Some(rest) = skip_prefilter_trivia(rest, &mut trivia_bytes) else { return true };
             let rest = rest.strip_prefix("r#").unwrap_or(rest);
             let name = rest.len() - rest.trim_start_matches(ident).len();
-            name > 0 && skip_trivia(&rest[name..]).starts_with(';')
+            name > 0 && skip_prefilter_trivia(&rest[name..], &mut trivia_bytes).is_none_or(|end| end.starts_with(';'))
         })
 }
 
-fn has_qualified_now(src: &str) -> bool {
+fn has_qualified_now(src: &str, trivia_bytes: &mut usize) -> bool {
     src.contains("now")
         && src.match_indices("::").any(|(at, _)| {
-            let name = skip_trivia(&src[at + 2..]);
-            name.strip_prefix("r#").unwrap_or(name).starts_with("now")
+            skip_prefilter_trivia(&src[at + 2..], trivia_bytes).is_none_or(|name| name.strip_prefix("r#").unwrap_or(name).starts_with("now"))
         })
+}
+
+/// Returns `None` when the prefilter has skipped more trivia bytes than the file contains.
+fn skip_prefilter_trivia<'a>(src: &'a str, trivia_bytes: &mut usize) -> Option<&'a str> {
+    let rest = skip_trivia(src);
+    *trivia_bytes = trivia_bytes.checked_sub(src.len() - rest.len())?;
+    Some(rest)
 }
 
 /// `s` without its leading spaces, line breaks, line comments and block comments.

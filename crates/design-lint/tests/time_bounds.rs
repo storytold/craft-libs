@@ -945,6 +945,18 @@ fn test_module_declarations_allow_nested_block_comments() {
 }
 
 #[test]
+fn ambiguous_source_is_parsed_after_the_prefilter_budget_is_spent() {
+    let modules = format!("const SAMPLE: &str = r\"{}\";", "mod /* ".repeat(64));
+    let clocks = format!("const SAMPLE: &str = r\"now {}\";", ":: /* ".repeat(64));
+    let plain = "const SAMPLE: &str = r\"mod /*\";";
+    let root =
+        tree("prefilter-budget", &[("crates/a/src/modules.rs", &modules), ("crates/a/src/clocks.rs", &clocks), ("crates/a/src/plain.rs", plain)]);
+    let report = check_time_bounds(&root).unwrap();
+    assert_eq!(report.files, 2);
+    assert!(report.findings.is_empty());
+}
+
+#[test]
 fn files_with_only_module_clock_calls_are_scanned() {
     let relative = "crates/a/tests/wrapper.rs";
     let src = in_test(concat!(
