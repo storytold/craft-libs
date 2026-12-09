@@ -229,6 +229,134 @@ fn compound_assignment_reads_the_target_after_the_right_operand() {
 }
 
 #[test]
+fn regression_subtract_assignment_tracks_remaining_time() {
+    let body = "let mut left = WAIT;\nleft -= start.elapsed();\nassert!(left > Duration::ZERO);\nassert!(left < WAIT);\nlet start = Instant::now();\nlet mut sample = Instant::now();\nsample -= SLACK;\nassert!(start < sample);\n";
+    assert_eq!(hits(&in_test(body), false), [(5, TIME_BOUND)]);
+}
+
+#[test]
+fn regression_while_exits_include_condition_effects_only() {
+    for condition in ["{ took = Duration::ZERO; ready() }", "{ took = Duration::ZERO; false }"] {
+        let body = format!("let mut took = start.elapsed();\nwhile {condition} {{ took = start.elapsed(); }}\nassert!(took < LIMIT);\n");
+        assert_eq!(hits(&in_test(&body), false), [], "{condition}");
+    }
+}
+
+#[test]
+fn regression_breaks_and_continues_follow_their_targets() {
+    for exit in ["{ break; }", "if ready() { break; } else { break; }"] {
+        let body =
+            format!("let mut took = Duration::ZERO;\nloop {{\nassert!(took < LIMIT);\ntook = start.elapsed();\n{exit}\n}}\nassert!(took < LIMIT);\n");
+        assert_eq!(hits(&in_test(&body), false), [(9, TIME_BOUND)], "{exit}");
+    }
+    let body = "let mut took = Duration::ZERO;\n'outer: loop {\nassert!(took < LIMIT);\nloop { took = start.elapsed(); break 'outer; }\ntook = Duration::ZERO;\n}\nassert!(took < LIMIT);\n";
+    assert_eq!(hits(&in_test(body), false), [(9, TIME_BOUND)]);
+    for exit in ["continue", "continue 'outer"] {
+        let body = format!(
+            "let mut took = Duration::ZERO;\n'outer: while ready() {{\nassert!(took < LIMIT);\nloop {{ took = start.elapsed(); {exit}; }}\ntook = Duration::ZERO;\n}}\nassert!(took < LIMIT);\n"
+        );
+        let expected = if exit == "continue" { vec![] } else { vec![(5, TIME_BOUND), (9, TIME_BOUND)] };
+        assert_eq!(hits(&in_test(&body), false), expected, "{exit}");
+    }
+}
+
+#[test]
+fn regression_negated_conditions_swap_short_circuit_states() {
+    let body = "let mut took = start.elapsed();\nif !(ready() && { took = Duration::ZERO; probe() }) {\nassert!(took < LIMIT);\n} else {\nassert!(took < LIMIT);\n}\n";
+    assert_eq!(hits(&in_test(body), false), [(5, TIME_BOUND)]);
+}
+
+#[test]
+fn regression_failed_guards_carry_outer_effects_to_later_arms() {
+    for pattern in ["_", "Some(_)", "Some(took)"] {
+        let body = format!(
+            "let mut took = Duration::ZERO;\nmatch next() {{\n{pattern} if {{ took = start.elapsed(); false }} => {{}},\n_ => assert!(took < LIMIT),\n}}\n"
+        );
+        let expected = if pattern == "Some(took)" { vec![] } else { vec![(6, TIME_BOUND)] };
+        assert_eq!(hits(&in_test(&body), false), expected, "{pattern}");
+    }
+    let body = "let mut took = start.elapsed();\nmatch next() {\n_ if { took = Duration::ZERO; false } => {},\n_ => assert!(took < LIMIT),\n}\nassert!(took < LIMIT);\n";
+    assert_eq!(hits(&in_test(body), false), []);
+}
+
+#[test]
+fn regression_false_conditions_remove_irrelevant_bounds() {
+    for condition in ["false && start.elapsed() >= LIMIT", "start.elapsed() >= LIMIT && false"] {
+        assert_eq!(hits(&in_test(&format!("assert!(!({condition}));\nif {condition} {{ panic!(); }}\n")), false), []);
+    }
+    assert_eq!(hits(&in_test("assert!(!(start.elapsed() >= LIMIT));\n"), false), [(3, TIME_BOUND)]);
+    let body = "let mut took = Duration::ZERO;\nif false && { took = start.elapsed(); true } {}\nassert!(took < LIMIT);\nif { took = start.elapsed(); true } && false {}\nassert!(took < LIMIT);\n";
+    assert_eq!(hits(&in_test(body), false), [(7, TIME_BOUND)]);
+}
+
+#[test]
+fn regression_saturated_remaining_zero_is_a_lower_threshold() {
+    let body = "assert!(WAIT.saturating_sub(start.elapsed()) == Duration::ZERO);\nassert_eq!(WAIT.saturating_sub(start.elapsed()), Duration::ZERO);\nassert!(WAIT - start.elapsed() == Duration::ZERO);\nassert_eq!(start.elapsed(), WAIT);\nassert!(WAIT.saturating_sub(start.elapsed()) > Duration::ZERO);\nassert!(start.elapsed().saturating_sub(WAIT) == Duration::ZERO);\n";
+    assert_eq!(hits(&in_test(body), false), [(5, TIME_BOUND), (6, TIME_BOUND), (7, TIME_BOUND), (8, TIME_BOUND)]);
+}
+
+#[test]
+fn regression_assertions_propagate_success_but_debug_may_skip() {
+    for assertion in ["assert", "debug_assert"] {
+        let body = format!("let mut took = start.elapsed();\n{assertion}!(ready() && {{ took = Duration::ZERO; true }});\nassert!(took < LIMIT);\n");
+        let expected = if assertion == "assert" { vec![] } else { vec![(5, TIME_BOUND)] };
+        assert_eq!(hits(&in_test(&body), false), expected, "{assertion}");
+        let body = format!("let mut took = Duration::ZERO;\n{assertion}!({{ took = start.elapsed(); true }});\nassert!(took < LIMIT);\n");
+        assert_eq!(hits(&in_test(&body), false), [(5, TIME_BOUND)], "{assertion}");
+    }
+}
+
+#[test]
+fn regression_function_markers_do_not_cover_previous_statements_on_attribute_lines() {
+    let src = "#[test]\nfn t() {\n// time-bound: allow(the helper measures its own time)\nassert!(start.elapsed() < LIMIT); #[inline]\nfn helper() { assert!(start.elapsed() < LIMIT); }\n}\n";
+    assert_eq!(hits(src, false), [(4, TIME_BOUND)]);
+    let after = "#[test]\nfn t() {\n// time-bound: allow(the helper measures its own time)\n#[inline] fn helper() { assert!(start.elapsed() < LIMIT); }assert!(start.elapsed() < LIMIT);\n}\n";
+    assert_eq!(hits(after, false), [(4, TIME_BOUND)]);
+}
+
+#[test]
+fn regression_adjacent_markers_keep_inline_and_eof_positions() {
+    let mut src = String::from("#[test]\nfn t() {\n");
+    for _ in 0..256 {
+        src.push_str("// time-bound: allow(the helper measures its own time)\n/* nested /* comment */ */\n");
+    }
+    src.push_str("assert!(start.elapsed() < LIMIT); // time-bound: allow(the helper measures its own time)\n}\n// time-bound: allow(the helper measures its own time)");
+    let found = hits(&src, false);
+    assert_eq!(found.iter().filter(|(_, rule)| *rule == TIME_BOUND).count(), 0);
+    assert_eq!(found.last(), Some(&(517, TIME_BOUND_MARKER)));
+}
+
+#[test]
+fn regression_marker_coverage_work_scales_with_input() {
+    let work = |count| {
+        let mut src = String::new();
+        for i in 0..count {
+            src.push_str(&format!(
+                "// time-bound: allow(the helper measures its own time)\n#[test]\nfn t{i}() {{ assert!(start.elapsed() < LIMIT); }}\n"
+            ));
+        }
+        crate::time_bounds::MARKER_LOOKUPS.with(|work| work.set(0));
+        assert_eq!(hits(&src, false), []);
+        crate::time_bounds::MARKER_LOOKUPS.with(std::cell::Cell::get)
+    };
+    let (small, large) = (work(32), work(128));
+    assert!(large > small && large <= small * 5, "{small} -> {large}");
+}
+
+#[test]
+fn regression_adjacent_markers_scan_each_trivia_byte_once() {
+    for count in [32, 128] {
+        let mut src = "// time-bound: allow(the helper measures its own time)\n/* nested /* comment */ */\n".repeat(count);
+        src.push_str("#[test]\nfn t() { assert!(start.elapsed() < LIMIT); }\n");
+        crate::time_bounds::MARKER_TRIVIA_BYTES.with(|work| work.set(0));
+        let found = hits(&src, false);
+        assert!(found.iter().all(|(_, rule)| *rule == TIME_BOUND_MARKER));
+        let bytes = crate::time_bounds::MARKER_TRIVIA_BYTES.with(std::cell::Cell::get);
+        assert!(bytes <= src.len(), "{bytes} bytes scanned in {} bytes of source", src.len());
+    }
+}
+
+#[test]
 fn a_for_pattern_shadows_locals_only_in_the_body() {
     let body = concat!(
         "    let elapsed = start.elapsed();\n",
@@ -540,6 +668,71 @@ fn tree(name: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 const HELPER: &str = "pub fn wait(t: Instant) {\n    assert!(t.elapsed() < LIMIT);\n}\n";
+
+#[test]
+fn regression_binary_roots_and_ordinary_root_named_modules_resolve_children() {
+    let root = tree(
+        "binary-roots",
+        &[
+            ("crates/a/src/bin/tool.rs", "#[cfg(test)] mod checks;"),
+            ("crates/a/src/bin/checks.rs", HELPER),
+            ("crates/b/src/lib.rs", "mod main; mod build; mod lib;"),
+            ("crates/b/src/main.rs", "#[cfg(test)] mod checks;"),
+            ("crates/b/src/build.rs", "#[cfg(test)] mod checks;"),
+            ("crates/b/src/lib/mod.rs", "#[cfg(test)] mod checks;"),
+            ("crates/b/src/main/checks.rs", HELPER),
+            ("crates/b/src/build/checks.rs", HELPER),
+            ("crates/b/src/lib/checks.rs", HELPER),
+            ("crates/c/src/bin/nested/main.rs", "#[cfg(test)] mod checks;"),
+            ("crates/c/src/bin/nested/checks.rs", HELPER),
+        ],
+    );
+    let report = check_time_bounds(&root).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| f.path.to_string_lossy().replace('\\', "/")).collect();
+    assert_eq!(
+        found,
+        [
+            "crates/a/src/bin/checks.rs",
+            "crates/b/src/build/checks.rs",
+            "crates/b/src/lib/checks.rs",
+            "crates/b/src/main/checks.rs",
+            "crates/c/src/bin/nested/checks.rs",
+        ]
+    );
+}
+
+#[test]
+fn regression_a_binary_can_also_be_loaded_as_an_ordinary_module() {
+    let root = tree(
+        "binary-module",
+        &[
+            ("crates/a/src/bin/launcher.rs", "mod tool;"),
+            ("crates/a/src/bin/tool.rs", "#[cfg(test)] mod checks;"),
+            ("crates/a/src/bin/checks.rs", HELPER),
+            ("crates/a/src/bin/tool/checks.rs", HELPER),
+            ("crates/b/src/lib.rs", "mod child;"),
+            ("crates/b/src/child/mod.rs", "mod lib; mod main; mod build;"),
+            ("crates/b/src/child/lib.rs", "#[cfg(test)] mod checks;"),
+            ("crates/b/src/child/main.rs", "#[cfg(test)] mod checks;"),
+            ("crates/b/src/child/build.rs", "#[cfg(test)] mod checks;"),
+            ("crates/b/src/child/lib/checks.rs", HELPER),
+            ("crates/b/src/child/main/checks.rs", HELPER),
+            ("crates/b/src/child/build/checks.rs", HELPER),
+        ],
+    );
+    let report = check_time_bounds(&root).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| f.path.to_string_lossy().replace('\\', "/")).collect();
+    assert_eq!(
+        found,
+        [
+            "crates/a/src/bin/checks.rs",
+            "crates/a/src/bin/tool/checks.rs",
+            "crates/b/src/child/build/checks.rs",
+            "crates/b/src/child/lib/checks.rs",
+            "crates/b/src/child/main/checks.rs",
+        ]
+    );
+}
 
 #[test]
 fn files_declared_by_test_modules_are_test_code() {

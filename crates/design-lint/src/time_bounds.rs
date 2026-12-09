@@ -46,7 +46,7 @@
 //! reports markers that have no reason or cover nothing.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Read as _};
@@ -78,6 +78,11 @@ const MARKER: &str = "time-bound: allow";
 const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LOOP_PASSES: usize = 32;
 const MAX_FILE_LOOP_PASSES: usize = 4096;
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static MARKER_LOOKUPS: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static MARKER_TRIVIA_BYTES: Cell<usize> = const { Cell::new(0) };
+}
 const READINGS: [&str; 4] = ["elapsed", "duration_since", "saturating_duration_since", "checked_duration_since"];
 /// Methods whose result combines their receiver and arguments, so a clock value in either carries through.
 const ARITHMETIC: [&str; 20] = [
@@ -370,10 +375,17 @@ fn test_files(files: &[Source]) -> Vec<bool> {
     // Each file can be reached through a plain declaration, a path override, or both.
     let mut visited = vec![[None; 2]; files.len()];
     for root in roots.chain(0..files.len()) {
-        if visited[root].iter().any(Option::is_some) {
+        let path = &files[root].relative;
+        let parent = path.parent().unwrap_or(Path::new(""));
+        let crate_root = parent.ends_with("src/bin")
+            || (parent.ends_with("src") && matches!(path.file_name().and_then(|n| n.to_str()), Some("lib.rs" | "main.rs")))
+            || (path.ends_with("main.rs") && parent.parent().is_some_and(|p| p.ends_with("src/bin")))
+            || path.file_name().is_some_and(|name| name == "build.rs") && parent.parent().is_some_and(|p| p.ends_with("crates"))
+            || (!referenced.contains(path.as_path()) && (is_test_source(path) || path.ends_with("main.rs")));
+        if if crate_root { visited[root][1].is_some() } else { visited[root].iter().any(Option::is_some) } {
             continue;
         }
-        let mut pending = vec![(root, false, false)];
+        let mut pending = vec![(root, crate_root, false)];
         while let Some((i, path_override, parent_test)) = pending.pop() {
             let test = test[i] || parent_test;
             let layout = usize::from(path_override);
@@ -402,11 +414,7 @@ fn declared_modules(file: &Source, path_override: bool) -> Vec<ModDecl> {
     let relative = &file.relative;
     let file_dir = relative.parent().unwrap_or(Path::new(""));
     let name = relative.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let dir = if path_override || matches!(name, "mod.rs" | "lib.rs" | "main.rs" | "build.rs") {
-        file_dir.to_owned()
-    } else {
-        file_dir.join(relative.file_stem().unwrap_or_default())
-    };
+    let dir = if path_override || name == "mod.rs" { file_dir.to_owned() } else { file_dir.join(relative.file_stem().unwrap_or_default()) };
     let mut out = Vec::new();
     collect_mods(&file.tree.items, file_dir, &dir, false, false, &mut out);
     out
@@ -472,6 +480,7 @@ fn analyze_parsed(src: &str, tree: &syn::File, test_file: bool) -> (Vec<Finding>
         values: HashMap::new(),
         loop_passes_left: &loop_passes_left,
         loops: Vec::new(),
+        live: true,
         findings: Vec::new(),
         functions: Vec::new(),
     };
@@ -494,6 +503,7 @@ enum Clock {
     /// The time left until a kept instant: `deadline.duration_since(Instant::now())`, `deadline - Instant::now()`.
     /// It shrinks on a slower runner.
     Remaining,
+    SaturatedRemaining,
     /// The current instant, `Instant::now()` or `SystemTime::now()`.
     Now,
     /// The current instant with an offset.
@@ -508,7 +518,8 @@ impl Clock {
     fn between(until: Self, since: Self) -> Self {
         match (until, since) {
             (Self::Other, Self::Other) => Self::Other,
-            (Self::Other | Self::Sample | Self::Deadline, Self::Now | Self::Offset | Self::Span) | (Self::Deadline, Self::Sample) => Self::Remaining,
+            (Self::Other | Self::Sample | Self::Deadline | Self::Remaining | Self::SaturatedRemaining, Self::Now | Self::Offset | Self::Span)
+            | (Self::Deadline, Self::Sample) => Self::Remaining,
             _ => Self::Span,
         }
     }
@@ -548,7 +559,7 @@ impl Clocks {
     }
 
     fn kinds(self) -> impl Iterator<Item = Clock> {
-        [Clock::Other, Clock::Sample, Clock::Deadline, Clock::Remaining, Clock::Now, Clock::Offset, Clock::Span]
+        [Clock::Other, Clock::Sample, Clock::Deadline, Clock::Remaining, Clock::SaturatedRemaining, Clock::Now, Clock::Offset, Clock::Span]
             .into_iter()
             .filter(move |&clock| self.has(clock))
     }
@@ -584,6 +595,7 @@ struct LoopContinues {
     label: Option<String>,
     scope_count: usize,
     scopes: Option<Vec<Scope>>,
+    breaks: Option<Vec<Scope>>,
 }
 
 struct Scan<'a> {
@@ -596,6 +608,7 @@ struct Scan<'a> {
     values: HashMap<*const Expr, Clocks>,
     loop_passes_left: &'a Cell<usize>,
     loops: Vec<LoopContinues>,
+    live: bool,
     findings: Vec<Finding>,
     functions: Vec<FunctionLines>,
 }
@@ -620,7 +633,12 @@ impl<'ast> Visit<'ast> for Scan<'_> {
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
         self.scopes.push(HashMap::new());
-        visit::visit_block(self, block);
+        for stmt in &block.stmts {
+            if !self.live {
+                break;
+            }
+            self.visit_stmt(stmt);
+        }
         self.scopes.pop();
     }
 
@@ -640,17 +658,45 @@ impl<'ast> Visit<'ast> for Scan<'_> {
 
     fn visit_expr_binary(&mut self, e: &'ast syn::ExprBinary) {
         if matches!(e.op, BinOp::And(_) | BinOp::Or(_)) {
-            self.visit_expr(&e.left);
-            let skipped = self.scopes.clone();
-            self.visit_expr(&e.right);
-            merge(&mut self.scopes, &skipped);
+            let mut failed = self.visit_condition(&e.left);
+            if matches!(e.op, BinOp::And(_)) {
+                if let Some(right) = self.visit_condition(&e.right) {
+                    merge_path(&mut failed, &right);
+                }
+            } else {
+                let mut passed = self.live.then(|| self.scopes.clone());
+                self.live = failed.is_some();
+                if let Some(left_failed) = failed {
+                    self.scopes = left_failed;
+                }
+                failed = self.visit_condition(&e.right);
+                if self.live {
+                    merge_path(&mut passed, &self.scopes);
+                }
+                self.live = passed.is_some();
+                if let Some(passed) = passed {
+                    self.scopes = passed;
+                }
+            }
+            if let Some(failed) = failed {
+                if self.live {
+                    merge(&mut self.scopes, &failed);
+                } else {
+                    self.scopes = failed;
+                    self.live = true;
+                }
+            }
             return;
         }
         visit::visit_expr_binary(self, e);
         if matches!(e.op, BinOp::AddAssign(_) | BinOp::SubAssign(_) | BinOp::MulAssign(_) | BinOp::DivAssign(_)) {
             let target = self.local_clock(&e.left).unwrap_or(Clocks::OTHER);
-            let clock = target.arithmetic(self.clock(&e.right));
-            let clock = if matches!(e.op, BinOp::AddAssign(_) | BinOp::SubAssign(_)) { clock.map(Clock::shifted) } else { clock };
+            let clock = if matches!(e.op, BinOp::SubAssign(_)) {
+                target.combine(self.clock(&e.right), Clock::subtract)
+            } else {
+                target.arithmetic(self.clock(&e.right))
+            };
+            let clock = if matches!(e.op, BinOp::AddAssign(_)) { clock.map(Clock::shifted) } else { clock };
             self.assign(&e.left, clock.bound());
         }
     }
@@ -663,6 +709,9 @@ impl<'ast> Visit<'ast> for Scan<'_> {
     }
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
+        if !self.live {
+            return;
+        }
         let value = match expr {
             Expr::If(e) => self.if_value(e),
             Expr::Match(e) => self.match_value(e),
@@ -677,21 +726,30 @@ impl<'ast> Visit<'ast> for Scan<'_> {
 
     fn visit_expr_closure(&mut self, e: &'ast syn::ExprClosure) {
         let before = self.scopes.clone();
+        let loops = std::mem::take(&mut self.loops);
         self.scopes.push(e.inputs.iter().filter_map(bound_name).map(|name| (name, None)).collect());
         visit::visit_expr_closure(self, e);
         self.scopes = before;
+        self.loops = loops;
+        self.live = true;
     }
 
     fn visit_expr_async(&mut self, e: &'ast syn::ExprAsync) {
         let before = self.scopes.clone();
+        let loops = std::mem::take(&mut self.loops);
         visit::visit_expr_async(self, e);
         self.scopes = before;
+        self.loops = loops;
+        self.live = true;
     }
 
     fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {
         self.visit_pat(&e.pat);
         self.visit_expr(&e.expr);
-        self.repeat_loop(&e.body, e.label.as_ref(), |scan| {
+        self.repeat_loop(e.label.as_ref(), true, |scan, _, run_body| {
+            if !run_body {
+                return;
+            }
             scan.scopes.push(HashMap::new());
             scan.bind_pattern(&e.pat);
             scan.visit_block(&e.body);
@@ -700,21 +758,25 @@ impl<'ast> Visit<'ast> for Scan<'_> {
     }
 
     fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
-        let mut exits = None;
-        self.repeat_loop(&e.body, e.label.as_ref(), |scan| {
+        self.repeat_loop(e.label.as_ref(), false, |scan, exits, run_body| {
             scan.scopes.push(HashMap::new());
-            let failed = scan.visit_condition(&e.cond);
-            merge_path(&mut exits, &failed);
-            scan.visit_block(&e.body);
+            if let Some(mut failed) = scan.visit_condition(&e.cond) {
+                failed.pop();
+                merge_path(exits, &failed);
+            }
+            if run_body {
+                scan.visit_block(&e.body);
+            }
             scan.scopes.pop();
         });
-        if let Some(exits) = exits {
-            merge(&mut self.scopes, &exits);
-        }
     }
 
     fn visit_expr_loop(&mut self, e: &'ast syn::ExprLoop) {
-        self.repeat_loop(&e.body, e.label.as_ref(), |scan| visit::visit_expr_loop(scan, e));
+        self.repeat_loop(e.label.as_ref(), false, |scan, _, run_body| {
+            if run_body {
+                scan.visit_block(&e.body);
+            }
+        });
     }
 
     fn visit_expr_continue(&mut self, e: &'ast syn::ExprContinue) {
@@ -724,37 +786,60 @@ impl<'ast> Visit<'ast> for Scan<'_> {
         {
             merge_path(&mut target.scopes, scopes);
         }
+        self.live = false;
+    }
+
+    fn visit_expr_break(&mut self, e: &'ast syn::ExprBreak) {
+        if let Some(expr) = &e.expr {
+            self.visit_expr(expr);
+        }
+        let label = e.label.as_ref().map(|label| label.ident.to_string());
+        if let Some(target) = self.loops.iter_mut().rev().find(|target| label.is_none() || target.label == label)
+            && let Some(scopes) = self.scopes.get(..target.scope_count)
+        {
+            merge_path(&mut target.breaks, scopes);
+        }
+        self.live = false;
     }
 }
 
 impl Scan<'_> {
-    fn repeat_loop(&mut self, block: &syn::Block, label: Option<&syn::Label>, mut body: impl FnMut(&mut Self)) {
-        let ends_in_break = matches!(block.stmts.last(), Some(syn::Stmt::Expr(Expr::Break(_), _)));
-        self.loops.push(LoopContinues { label: label.map(|label| label.name.ident.to_string()), scope_count: self.scopes.len(), scopes: None });
-        let mut breaks = None;
+    fn repeat_loop(&mut self, label: Option<&syn::Label>, may_skip: bool, mut body: impl FnMut(&mut Self, &mut Option<Vec<Scope>>, bool)) {
+        self.loops.push(LoopContinues {
+            label: label.map(|label| label.name.ident.to_string()),
+            scope_count: self.scopes.len(),
+            scopes: None,
+            breaks: None,
+        });
+        let mut exits = may_skip.then(|| self.scopes.clone());
         for _ in 0..MAX_LOOP_PASSES {
             self.loop_passes_left.set(self.loop_passes_left.get().saturating_sub(1));
             let entry = self.scopes.clone();
-            body(self);
+            self.live = true;
+            body(self, &mut exits, true);
             let continued = self.loops.last_mut().and_then(|target| target.scopes.take());
-            if ends_in_break {
-                let Some(continued) = continued else {
-                    merge(&mut self.scopes, &entry);
-                    break;
-                };
-                merge_path(&mut breaks, &self.scopes);
-                self.scopes = continued;
-            } else if let Some(continued) = continued {
-                merge(&mut self.scopes, &continued);
+            let mut back = self.live.then(|| self.scopes.clone());
+            if let Some(continued) = continued {
+                merge_path(&mut back, &continued);
             }
-            merge(&mut self.scopes, &entry);
+            let Some(mut back) = back else { break };
+            if may_skip {
+                merge_path(&mut exits, &back);
+            }
+            merge(&mut back, &entry);
+            self.scopes = back;
             if self.scopes == entry || self.loop_passes_left.get() == 0 {
+                self.live = true;
+                body(self, &mut exits, false);
                 break;
             }
         }
-        self.loops.pop();
-        if let Some(breaks) = breaks {
-            merge(&mut self.scopes, &breaks);
+        if let Some(breaks) = self.loops.pop().and_then(|target| target.breaks) {
+            merge_path(&mut exits, &breaks);
+        }
+        self.live = exits.is_some();
+        if let Some(exits) = exits {
+            self.scopes = exits;
         }
     }
 
@@ -775,25 +860,50 @@ impl Scan<'_> {
 
     /// Visits each condition in order and binds its pattern for the conditions that follow.
     /// Records the locals on paths where a condition fails.
-    fn visit_condition(&mut self, expr: &Expr) -> Vec<Scope> {
+    fn visit_condition(&mut self, expr: &Expr) -> Option<Vec<Scope>> {
+        if !self.live {
+            return None;
+        }
         match expr {
             Expr::Paren(e) => self.visit_condition(&e.expr),
             Expr::Group(e) => self.visit_condition(&e.expr),
+            Expr::Unary(e) if matches!(e.op, UnOp::Not(_)) => {
+                let failed = self.visit_condition(&e.expr);
+                let passed = self.live.then(|| self.scopes.clone());
+                self.live = failed.is_some();
+                if let Some(failed) = failed {
+                    self.scopes = failed;
+                }
+                passed
+            }
             Expr::Binary(e) if matches!(e.op, BinOp::And(_)) => {
                 let mut failed = self.visit_condition(&e.left);
-                merge(&mut failed, &self.visit_condition(&e.right));
+                if let Some(right) = self.visit_condition(&e.right) {
+                    merge_path(&mut failed, &right);
+                }
                 failed
             }
             Expr::Binary(e) if matches!(e.op, BinOp::Or(_)) => {
                 let left_failed = self.visit_condition(&e.left);
-                let left_passed = std::mem::replace(&mut self.scopes, left_failed);
+                let mut left_passed = self.live.then(|| self.scopes.clone());
+                self.live = left_failed.is_some();
+                if let Some(left_failed) = left_failed {
+                    self.scopes = left_failed;
+                }
                 let failed = self.visit_condition(&e.right);
-                merge(&mut self.scopes, &left_passed);
+                if self.live {
+                    merge_path(&mut left_passed, &self.scopes);
+                }
+                self.live = left_passed.is_some();
+                if let Some(passed) = left_passed {
+                    self.scopes = passed;
+                }
                 failed
             }
             _ => {
                 self.visit_expr(expr);
-                let failed = self.scopes.clone();
+                let failed = (self.live && constant_bool(expr) != Some(true)).then(|| self.scopes.clone());
+                self.live &= constant_bool(expr) != Some(false);
                 if let Expr::Let(e) = expr {
                     self.bind_pattern(&e.pat);
                 }
@@ -804,7 +914,12 @@ impl Scan<'_> {
 
     fn block_value(&mut self, block: &syn::Block) -> Clocks {
         self.scopes.push(HashMap::new());
-        visit::visit_block(self, block);
+        for stmt in &block.stmts {
+            if !self.live {
+                break;
+            }
+            self.visit_stmt(stmt);
+        }
         let value = self.tail_value(block);
         self.scopes.pop();
         value
@@ -826,40 +941,66 @@ impl Scan<'_> {
         if (then_panics && self.bound(&e.cond, true)) || (else_panics && self.bound(&e.cond, false)) {
             self.report(e.if_token.span.join(e.cond.span()).unwrap_or(e.if_token.span));
         }
-        let then_value = self.block_value(&e.then_branch);
+        let then_value = if self.live { self.block_value(&e.then_branch) } else { Clocks::default() };
         self.scopes.pop();
-        failed.pop();
-        let mut merged = std::mem::replace(&mut self.scopes, failed);
+        if let Some(failed) = &mut failed {
+            failed.pop();
+        }
+        let mut merged = self.live.then(|| self.scopes.clone());
+        self.live = failed.is_some();
+        if let Some(failed) = failed {
+            self.scopes = failed;
+        }
         let else_value = otherwise.map_or(Clocks::OTHER, |expr| {
             self.visit_expr(expr);
             self.clock(expr)
         });
-        merge(&mut merged, &self.scopes);
-        self.scopes = merged;
+        if self.live {
+            merge_path(&mut merged, &self.scopes);
+        }
+        self.live = merged.is_some();
+        if let Some(merged) = merged {
+            self.scopes = merged;
+        }
         then_value.union(else_value)
     }
 
     fn match_value(&mut self, e: &syn::ExprMatch) -> Clocks {
         self.visit_expr(&e.expr);
-        let Some((first, rest)) = e.arms.split_first() else { return Clocks::OTHER };
-        let before = self.scopes.clone();
-        let mut value = self.arm_value(first);
-        let mut merged = self.scopes.clone();
-        for arm in rest {
-            self.scopes.clone_from(&before);
-            value = value.union(self.arm_value(arm));
-            merge(&mut merged, &self.scopes);
+        if e.arms.is_empty() {
+            return Clocks::OTHER;
         }
-        self.scopes = merged;
-        value
-    }
-
-    fn arm_value(&mut self, arm: &syn::Arm) -> Clocks {
-        self.scopes.push(HashMap::new());
-        self.bind_pattern(&arm.pat);
-        self.visit_arm(arm);
-        let value = self.clock(&arm.body);
-        self.scopes.pop();
+        let mut pending = Some(self.scopes.clone());
+        let mut merged = None;
+        let mut value = Clocks::default();
+        for arm in &e.arms {
+            let Some(before) = pending.take() else { break };
+            if !irrefutable(&arm.pat) {
+                pending = Some(before.clone());
+            }
+            self.scopes = before;
+            self.live = true;
+            self.scopes.push(HashMap::new());
+            self.bind_pattern(&arm.pat);
+            if let Some((_, guard)) = &arm.guard
+                && let Some(mut failed) = self.visit_condition(guard)
+            {
+                failed.pop();
+                merge_path(&mut pending, &failed);
+            }
+            if self.live {
+                self.visit_expr(&arm.body);
+                value = value.union(self.clock(&arm.body));
+            }
+            self.scopes.pop();
+            if self.live {
+                merge_path(&mut merged, &self.scopes);
+            }
+        }
+        self.live = merged.is_some();
+        if let Some(merged) = merged {
+            self.scopes = merged;
+        }
         value
     }
 
@@ -870,8 +1011,12 @@ impl Scan<'_> {
             self.functions.push(lines);
         }
         let enclosing = std::mem::replace(&mut self.scopes, vec![HashMap::new()]);
+        let loops = std::mem::take(&mut self.loops);
+        let live = std::mem::replace(&mut self.live, true);
         body(self);
         self.scopes = enclosing;
+        self.loops = loops;
+        self.live = live;
         self.test -= test;
     }
 
@@ -919,6 +1064,11 @@ impl Scan<'_> {
             } else {
                 m.args.iter().map(|arg| self.clock(arg)).fold(receiver, Clocks::arithmetic)
             };
+            let value = if m.method == "saturating_sub" {
+                value.map(|clock| if clock == Clock::Remaining { Clock::SaturatedRemaining } else { clock })
+            } else {
+                value
+            };
             if ["add", "checked_add", "saturating_add", "wrapping_add", "checked_sub", "saturating_sub"].iter().any(|name| m.method == *name) {
                 value.map(Clock::shifted)
             } else {
@@ -962,42 +1112,49 @@ impl Scan<'_> {
         }
     }
 
-    /// Whether `e` is a reading that changes with the runner's speed.
-    fn reading(&self, e: &Expr) -> bool {
-        let clock = self.clock(e);
-        clock.grows() || clock.has(Clock::Remaining)
-    }
-
     /// Whether any possible values for `small < large` make the comparison a time bound.
     fn capped(&self, small: &Expr, large: &Expr) -> bool {
         let small = self.clock(small);
         let large = self.clock(large);
-        small.grows() || large.has(Clock::Remaining) || (small.has(Clock::Sample) && large.has(Clock::Deadline))
+        small.grows()
+            || large.has(Clock::Remaining)
+            || large.has(Clock::SaturatedRemaining)
+            || (small.has(Clock::Sample) && large.has(Clock::Deadline))
     }
 
     /// Whether `cond` holds only while a clock reading stays under a limit; `negated`, whether it holds once a
     /// reading passes one. Reads through `&&`, `||`, `!` and parentheses.
     fn bound(&self, cond: &Expr, negated: bool) -> bool {
+        if constant_bool(cond).is_some() {
+            return false;
+        }
         match cond {
             Expr::Paren(p) => self.bound(&p.expr, negated),
             Expr::Group(g) => self.bound(&g.expr, negated),
             Expr::Unary(u) if matches!(u.op, UnOp::Not(_)) => self.bound(&u.expr, !negated),
             Expr::Binary(b) => match b.op {
-                BinOp::Or(_) if has_true_disjunct(cond) => false,
                 BinOp::And(_) | BinOp::Or(_) => self.bound(&b.left, negated) || self.bound(&b.right, negated),
                 BinOp::Lt(_) | BinOp::Le(_) if negated => self.capped(&b.right, &b.left),
                 BinOp::Lt(_) | BinOp::Le(_) => self.capped(&b.left, &b.right),
                 BinOp::Gt(_) | BinOp::Ge(_) if negated => self.capped(&b.left, &b.right),
                 BinOp::Gt(_) | BinOp::Ge(_) => self.capped(&b.right, &b.left),
-                BinOp::Eq(_) if !negated => self.reading(&b.left) || self.reading(&b.right),
-                BinOp::Ne(_) if negated => self.reading(&b.left) || self.reading(&b.right),
+                BinOp::Eq(_) if !negated => self.equality_bound(&b.left, &b.right),
+                BinOp::Ne(_) if negated => self.equality_bound(&b.left, &b.right),
                 _ => false,
             },
             _ => false,
         }
     }
 
-    fn bounding_assertion(&self, mac: &syn::Macro) -> bool {
+    fn equality_bound(&self, left: &Expr, right: &Expr) -> bool {
+        let reading = |expr: &Expr, other: &Expr| {
+            let clocks = self.clock(expr);
+            clocks.grows() || clocks.has(Clock::Remaining) || (clocks.has(Clock::SaturatedRemaining) && !is_zero(other))
+        };
+        reading(left, right) || reading(right, left)
+    }
+
+    fn bounding_assertion(&mut self, mac: &syn::Macro) -> bool {
         let Some(name) = mac.path.segments.last().map(|s| s.ident.to_string()) else { return false };
         let eq = ASSERT_EQS.contains(&name.as_str());
         if !eq && !ASSERTS.contains(&name.as_str()) {
@@ -1011,20 +1168,32 @@ impl Scan<'_> {
             values: HashMap::new(),
             loop_passes_left: self.loop_passes_left,
             loops: Vec::new(),
+            live: true,
             findings: Vec::new(),
             functions: Vec::new(),
         };
-        if eq {
-            args.iter().take(2).any(|e| {
+        let bounded = if eq {
+            for e in args.iter().take(2) {
                 scan.visit_expr(e);
-                scan.reading(e)
-            })
+            }
+            args.first().zip(args.iter().nth(1)).is_some_and(|(left, right)| scan.equality_bound(left, right))
         } else if let Some(cond) = args.first() {
-            scan.visit_expr(cond);
+            scan.scopes.push(HashMap::new());
+            scan.visit_condition(cond);
+            scan.scopes.pop();
             scan.bound(cond, false)
         } else {
             false
+        };
+        if name.starts_with("debug_") {
+            if scan.live {
+                merge(&mut self.scopes, &scan.scopes);
+            }
+        } else {
+            self.scopes = scan.scopes;
+            self.live = scan.live;
         }
+        bounded
     }
 
     fn report(&mut self, span: Span) {
@@ -1056,12 +1225,49 @@ fn merge(into: &mut [Scope], from: &[Scope]) {
     }
 }
 
-fn has_true_disjunct(expr: &Expr) -> bool {
+fn constant_bool(expr: &Expr) -> Option<bool> {
     match expr {
-        Expr::Lit(syn::ExprLit { lit: syn::Lit::Bool(value), .. }) => value.value,
-        Expr::Paren(e) => has_true_disjunct(&e.expr),
-        Expr::Group(e) => has_true_disjunct(&e.expr),
-        Expr::Binary(e) if matches!(e.op, BinOp::Or(_)) => has_true_disjunct(&e.left) || has_true_disjunct(&e.right),
+        Expr::Lit(syn::ExprLit { lit: syn::Lit::Bool(value), .. }) => Some(value.value),
+        Expr::Paren(e) => constant_bool(&e.expr),
+        Expr::Group(e) => constant_bool(&e.expr),
+        Expr::Unary(e) if matches!(e.op, UnOp::Not(_)) => constant_bool(&e.expr).map(|value| !value),
+        Expr::Binary(e) if matches!(e.op, BinOp::Or(_)) => match (constant_bool(&e.left), constant_bool(&e.right)) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        },
+        Expr::Binary(e) if matches!(e.op, BinOp::And(_)) => match (constant_bool(&e.left), constant_bool(&e.right)) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        },
+        Expr::Block(e) => match e.block.stmts.last() {
+            Some(syn::Stmt::Expr(tail, None)) => constant_bool(tail),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn irrefutable(pat: &Pat) -> bool {
+    match pat {
+        Pat::Wild(_) => true,
+        Pat::Ident(p) => {
+            p.ident.to_string().starts_with(|c: char| c.is_ascii_lowercase() || c == '_') && p.subpat.as_ref().is_none_or(|(_, pat)| irrefutable(pat))
+        }
+        Pat::Paren(p) => irrefutable(&p.pat),
+        Pat::Type(p) => irrefutable(&p.pat),
+        Pat::Tuple(p) => p.elems.iter().all(irrefutable),
+        Pat::Or(p) => p.cases.iter().any(irrefutable),
+        _ => false,
+    }
+}
+
+fn is_zero(expr: &Expr) -> bool {
+    match expr {
+        Expr::Path(p) => p.path.segments.iter().rev().take(2).map(|s| s.ident.to_string()).eq(["ZERO", "Duration"].map(str::to_owned)),
+        Expr::Paren(p) => is_zero(&p.expr),
+        Expr::Group(p) => is_zero(&p.expr),
         _ => false,
     }
 }
@@ -1092,15 +1298,21 @@ fn is_test_harness(attr: &Attribute) -> bool {
 
 struct FunctionLines {
     start: usize,
+    start_column: usize,
     signature: usize,
     keyword: usize,
     end: usize,
+    end_column: usize,
 }
 
 fn function_lines(attrs: &[Attribute], vis: &Visibility, sig: &syn::Signature, span: Span) -> FunctionLines {
     let signature = if matches!(vis, Visibility::Inherited) { sig.span().start().line } else { vis.span().start().line };
     let start = attrs.iter().find(|a| !a.path().is_ident("doc")).map_or(signature, |a| a.pound_token.span.start().line);
-    FunctionLines { start, signature, keyword: sig.fn_token.span.start().line, end: span.end().line }
+    let start_column = attrs.iter().find(|a| !a.path().is_ident("doc")).map_or_else(
+        || if matches!(vis, Visibility::Inherited) { sig.span().start().column } else { vis.span().start().column },
+        |a| a.pound_token.span.start().column,
+    ) + 1;
+    FunctionLines { start, start_column, signature, keyword: sig.fn_token.span.start().line, end: span.end().line, end_column: span.end().column }
 }
 
 fn bound_name(pat: &Pat) -> Option<String> {
@@ -1164,24 +1376,57 @@ impl Marker {
     fn has_reason(&self) -> bool {
         self.reason.as_ref().is_some_and(|r| r.chars().count() >= MIN_REASON)
     }
-
-    fn covers(&self, line: usize, functions: &[FunctionLines]) -> bool {
-        let Some(next) = self.next else {
-            return self.line == line;
-        };
-        match functions.iter().find(|f| [f.start, f.signature, f.keyword].contains(&next)) {
-            Some(f) => (f.start..=f.end).contains(&line),
-            None => line == next,
-        }
-    }
 }
 
 fn apply_markers(markers: &[Marker], findings: Vec<Finding>, functions: &[FunctionLines]) -> Vec<Finding> {
     let mut used = vec![false; markers.len()];
     let mut out = Vec::new();
+    let mut headers = HashMap::new();
+    for f in functions {
+        for line in [f.start, f.signature, f.keyword] {
+            #[cfg(test)]
+            MARKER_LOOKUPS.with(|work| work.set(work.get() + 1));
+            headers.entry(line).or_insert(f);
+        }
+    }
+    let mut ranges: Vec<_> = markers
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.has_reason())
+        .map(|(i, m)| {
+            #[cfg(test)]
+            MARKER_LOOKUPS.with(|work| work.set(work.get() + 1));
+            let line = m.next.unwrap_or(m.line);
+            let (start, end) = match m.next.and_then(|next| headers.get(&next)) {
+                Some(f) => ((f.start, f.start_column), (f.end, f.end_column)),
+                None => ((line, 0), (line, usize::MAX)),
+            };
+            (start, end, i)
+        })
+        .collect();
+    ranges.sort_unstable();
+    let mut ranges = ranges.into_iter().peekable();
+    let mut active = BTreeSet::new();
+    let mut ends: BTreeMap<_, Vec<usize>> = BTreeMap::new();
     for finding in findings {
-        match markers.iter().position(|m| m.has_reason() && m.covers(finding.line, functions)) {
-            Some(i) => used[i] = true,
+        #[cfg(test)]
+        MARKER_LOOKUPS.with(|work| work.set(work.get() + 1));
+        let point = (finding.line, finding.column);
+        while ranges.peek().is_some_and(|(start, _, _)| *start <= point) {
+            if let Some((_, end, i)) = ranges.next() {
+                active.insert(i);
+                ends.entry(end).or_default().push(i);
+            }
+        }
+        while ends.first_key_value().is_some_and(|(end, _)| *end < point) {
+            if let Some((_, indices)) = ends.pop_first() {
+                for i in indices {
+                    active.remove(&i);
+                }
+            }
+        }
+        match active.first() {
+            Some(&i) => used[i] = true,
             None => out.push(finding),
         }
     }
@@ -1213,6 +1458,7 @@ fn markers(src: &str, lines: &[&str]) -> Vec<Marker> {
             Some(*offset)
         })
         .collect();
+    let mut next_code = None;
     Lexer::line_comments(src)
         .into_iter()
         .filter_map(|(line, column)| {
@@ -1224,14 +1470,19 @@ fn markers(src: &str, lines: &[&str]) -> Vec<Marker> {
             let rest = after.trim_start().strip_prefix(MARKER)?;
             let reason = rest.trim().strip_prefix('(').and_then(|r| r.strip_suffix(')')).map(|r| r.trim().to_owned());
             let next = text.chars().take(column).all(char::is_whitespace).then(|| {
-                let rest = &src[line_ends[line - 1]..];
-                let code = skip_trivia(rest);
-                if code.is_empty() {
-                    lines.len() + 1
-                } else {
-                    let trivia = &rest[..rest.len() - code.len()];
-                    line + 1 + trivia.bytes().filter(|&b| b == b'\n').count()
+                let offset = line_ends[line - 1];
+                if let Some((code, next)) = next_code
+                    && offset <= code
+                {
+                    return next;
                 }
+                let rest = &src[offset..];
+                let code = skip_trivia(rest);
+                #[cfg(test)]
+                MARKER_TRIVIA_BYTES.with(|work| work.set(work.get() + rest.len() - code.len()));
+                let next = if code.is_empty() { lines.len() + 1 } else { line_ends.partition_point(|&end| end <= src.len() - code.len()) + 1 };
+                next_code = Some((src.len() - code.len(), next));
+                next
             });
             Some(Marker { line, column: column + 1, next, reason })
         })
