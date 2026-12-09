@@ -241,7 +241,7 @@ pub struct StrokeTrail<'a> {
     /// that is not a finite number, keeps the tone's own share. The share scales the colour's
     /// channels as well as its alpha - a host's `#208060` at 0.5 shows as `#104030` - so a control
     /// labelled "Opacity" fades the footprint's colour too, not only its strength.
-    #[prop]
+    #[prop(quantity = "share of the colour, 0 to 1")]
     share: Option<f32>,
 }
 
