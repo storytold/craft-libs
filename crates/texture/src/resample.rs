@@ -2,13 +2,16 @@
 use super::{Image, ImageBacking, ImageError, Kind, Limits};
 use std::{future::Future, num::NonZeroU32, ops::ControlFlow};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+/// How a destination texel samples the source grid.
 pub enum ResizeFilter {
+    /// Sample the nearest source texel.
     Nearest,
     /// Area average at integral reductions and bilinear otherwise, as in `Image::resize`.
     AreaOrLinear,
 }
 
+/// Synchronous access to a resampled image, one destination texel or row at a time.
 pub struct ResizeRows<'a> {
     width: u32,
     height: u32,
@@ -16,6 +19,11 @@ pub struct ResizeRows<'a> {
 }
 
 impl ResizeRows<'_> {
+    /// Sample a destination texel without making a destination plane.
+    pub fn pixel(&self, x: u32, y: u32) -> Option<[f32; 4]> {
+        (x < self.width && y < self.height).then(|| (self.sample)(x, y))
+    }
+
     /// Write one row synchronously on the calling thread. An invalid extent leaves the buffer untouched.
     pub fn write(&self, y: u32, out: &mut [[f32; 4]]) -> bool {
         if y >= self.height || out.len() != self.width as usize {
@@ -29,6 +37,7 @@ impl ResizeRows<'_> {
 }
 
 impl Image {
+    /// Prepare a validated destination grid without allocating its pixel plane.
     pub fn resize_rows(&self, w: u32, h: u32, tile: bool, filter: ResizeFilter, limits: &Limits) -> Result<ResizeRows<'_>, ImageError> {
         limits.check(w, h, self.kind())?;
         let sample: Box<dyn Fn(u32, u32) -> [f32; 4] + Sync + '_> = if (w, h) == (self.width(), self.height()) {
@@ -43,6 +52,28 @@ impl Image {
             self.resampler(w, h, tile)
         };
         Ok(ResizeRows { width: w, height: h, sample })
+    }
+
+    /// Resize on a single-threaded host, yielding between strips to service input and newer requests.
+    pub async fn resize_cooperatively<Y, Fut>(
+        &self,
+        target: [u32; 2],
+        tile: bool,
+        filter: ResizeFilter,
+        limits: &Limits,
+        rows: NonZeroU32,
+        checkpoint: Y,
+    ) -> Result<Option<Self>, ImageError>
+    where
+        Y: FnMut() -> Fut,
+        Fut: Future<Output = ControlFlow<()>>,
+    {
+        let [w, h] = target;
+        let sampler = self.resize_rows(w, h, tile, filter, limits)?;
+        if (w, h) == (self.width(), self.height()) {
+            return Ok(Some(self.clone()));
+        }
+        Self::try_generate_cooperatively(w, h, self.kind(), limits, rows, sampler.sample, checkpoint).await
     }
 
     /// Render a bounded number of rows between host checkpoints. On cancellation the partial plane is dropped.
@@ -90,10 +121,12 @@ pub struct DisplayResizeCache {
 }
 
 impl DisplayResizeCache {
+    /// Release the last materialized display image.
     pub fn clear(&mut self) {
         self.last = None;
     }
 
+    /// Return the exact cached destination or build it from the current source.
     pub fn get(&mut self, source: &Image, w: u32, h: u32, tile: bool, filter: ResizeFilter, limits: &Limits) -> Result<Image, ImageError> {
         limits.check(w, h, source.kind())?;
         if (w, h) == (source.width(), source.height()) {

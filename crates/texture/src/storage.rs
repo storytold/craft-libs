@@ -17,7 +17,9 @@ pub(super) struct Backing {
 }
 
 #[derive(Debug, Clone, Copy)]
+/// Summary of one immutable backing interpreted as gray or RGBA.
 pub struct Statistics {
+    /// Mean of each channel. Grayscale values repeat in RGB with opaque alpha.
     pub mean: [f32; 4],
     /// Extrema of the color channels, including gray, excluding alpha.
     pub range: (f32, f32),
@@ -71,15 +73,18 @@ impl std::ops::Deref for Backing {
 pub struct ImageBacking(Weak<Backing>);
 
 impl ImageBacking {
+    /// Whether an image still uses this exact immutable allocation.
     pub fn matches(&self, image: &Image) -> bool {
         self.0.ptr_eq(&Arc::downgrade(&image.data))
     }
+    /// Whether an image still owns the pixel allocation.
     pub fn is_live(&self) -> bool {
         self.0.strong_count() != 0
     }
 }
 
 impl Image {
+    /// A weak identity for caches that must release closed images.
     pub fn backing(&self) -> ImageBacking {
         ImageBacking(Arc::downgrade(&self.data))
     }
@@ -88,6 +93,7 @@ impl Image {
     pub fn from_unorm8(w: u32, h: u32, kind: Kind, codes: Vec<u8>, limits: &Limits) -> Result<Self, ImageError> {
         Self::from_codes(w, h, kind, Samples::U8(codes), limits)
     }
+    /// Build a packed image from normalized sixteen-bit codes.
     pub fn from_unorm16(w: u32, h: u32, kind: Kind, codes: Vec<u16>, limits: &Limits) -> Result<Self, ImageError> {
         Self::from_codes(w, h, kind, Samples::U16(codes), limits)
     }
@@ -165,6 +171,7 @@ impl Image {
         })
     }
 
+    /// Whether every stored channel is finite and inside the unit interval.
     pub fn is_normalized(&self) -> bool {
         !matches!(self.data.samples, Samples::Float(_)) || self.statistics().normalized
     }

@@ -2,11 +2,15 @@
 use crate::{Image, ImageError, Kind, Limits};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Normalized channel storage for an intermediate or output.
 pub enum Precision {
+    /// Eight-bit normalized codes.
     U8,
+    /// Sixteen-bit normalized codes.
     U16,
 }
 impl Precision {
+    /// Largest code in this precision.
     pub fn maximum(self) -> u32 {
         match self {
             Self::U8 => 255,
@@ -49,17 +53,20 @@ pub fn sample_gray(image: &Image, uv: [f32; 2], repeat: [bool; 2]) -> Option<f32
 }
 
 #[derive(Clone, Copy, Debug)]
+/// A binary operation referencing earlier input or operation slots.
 pub enum GrayFilter {
     Warp { source: usize, map: usize, uv_step: [f32; 2], repeat: [bool; 2], precision: Precision },
     Blend { foreground: usize, background: usize, opacity: f32, precision: Precision },
 }
 impl GrayFilter {
+    /// Operand slots, preserving foreground and background order.
     pub fn inputs(self) -> [usize; 2] {
         match self {
             Self::Warp { source, map, .. } => [source, map],
             Self::Blend { foreground, background, .. } => [foreground, background],
         }
     }
+    /// Storage precision after this operation.
     pub fn precision(self) -> Precision {
         match self {
             Self::Warp { precision, .. } | Self::Blend { precision, .. } => precision,
@@ -74,14 +81,18 @@ impl GrayFilter {
 }
 
 #[derive(Clone, Copy, Debug)]
+/// A scheduled operation and the physical buffer indices it uses.
 pub struct Pass {
+    /// The original operation and its numerical parameters.
     pub filter: GrayFilter,
     /// Input and scratch buffer indices in the physical plan.
     pub sources: [usize; 2],
+    /// The scratch plane to write, distinct from both source planes.
     pub destination: usize,
 }
 
 #[derive(Debug)]
+/// Dependency-ordered passes with bounded live scratch storage.
 pub struct FilterPlan {
     inputs: usize,
     planes: usize,
@@ -153,19 +164,24 @@ impl FilterPlan {
         }
         Some(Self { inputs: input_count, planes: next - input_count, output: physical[output], passes })
     }
+    /// Number of external input planes required by the plan.
     pub fn inputs(&self) -> usize {
         self.inputs
     }
+    /// Peak number of writable planes in the schedule.
     pub fn working_planes(&self) -> usize {
         self.planes
     }
+    /// Physical plane containing the requested result after the last pass.
     pub fn output(&self) -> usize {
         self.output
     }
+    /// The ordered operations to dispatch.
     pub fn passes(&self) -> &[Pass] {
         &self.passes
     }
 
+    /// Run the same schedule on the CPU, or decline an incompatible input layout.
     pub fn evaluate(&self, inputs: &[&Image], limits: &Limits) -> Result<Option<Image>, ImageError> {
         let Some(grid) = inputs.first() else { return Ok(None) };
         let (w, h) = (grid.width(), grid.height());

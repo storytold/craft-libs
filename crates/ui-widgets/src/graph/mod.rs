@@ -13,7 +13,9 @@ pub(crate) mod node;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+mod geometry;
 pub use annotation::{AnnotationEvent, AnnotationKey, AnnotationRect, Backdrop, Marker, Note};
+use geometry::GeometryStore;
 pub use kind::{
     NodeEvent, NodeFooter, NodeHeader, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, PortSide, Wire, WireDrag,
 };
@@ -28,8 +30,8 @@ use crate::runtime::focus::{KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, Flags, Stateful, States, StyleColor, StyleCx, TypeRole, UiTokens};
 use annotation::Layers;
 use craft_behavior::{
-    CanvasTransform, EditEvent, FreeLayout, GestureId, HitLevel, HitPriority, HitShape, ItemSource, Metrics, Mixed, PartKey, PartRef, PointerButton,
-    PressPhase, PressState, Selection, SelectionChange, SelectionModel, Sense, Value,
+    CanvasTransform, EditEvent, GestureId, HitLevel, HitPriority, HitShape, ItemLayout, ItemSource, Metrics, Mixed, PartKey, PartRef, PointerButton,
+    PressPhase, PressState, ScrollPos, Selection, SelectionChange, SelectionModel, Sense, SpatialLayout, Value,
 };
 use craft_keymap::Mods;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
@@ -144,6 +146,7 @@ fn read_held<T: Value + Clone, C: Component>(bind: Option<&mut Bind<'_, T>>, cx:
 #[derive(Clone, Debug, Default)]
 struct Held {
     wires: Option<Selection<u64>>,
+    active_wire: Option<u64>,
     annotation: Option<AnnotationKey>,
 }
 
@@ -210,6 +213,10 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     wires: &'a [Wire],
     kinds: &'a [&'a dyn NodeKind<E>],
     positions: &'a [Rect],
+    geometry: GeometryStore,
+    geometry_changes: Option<(u64, &'a [NodeId])>,
+    row_layout: Option<SpatialLayout>,
+    declared_wires: Vec<usize>,
     /// The selection, owned by the app.
     #[prop]
     selection: Option<Bind<'a, Selection<NodeId>>>,
@@ -340,6 +347,10 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             wires,
             kinds,
             positions,
+            geometry: Default::default(),
+            geometry_changes: None,
+            row_layout: None,
+            declared_wires: Vec::new(),
             selection: None,
             wire_selection: None,
             port_labels: PortLabels::default(),
@@ -357,6 +368,21 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             marquee: None,
             hovered: Cell::new(None),
         }
+    }
+
+    /// Retain the endpoint index across frames. Increment the revision when wiring, stable keys
+    /// or node order change. Include every moved, resized or port-edited node in the dirty list.
+    #[must_use]
+    pub fn geometry_changes(mut self, topology_revision: u64, dirty_nodes: &'a [NodeId]) -> Self {
+        self.geometry_changes = Some((topology_revision, dirty_nodes));
+        self
+    }
+
+    /// Reuse a spatial layout in collection source order. The host can update individual rows between frames.
+    #[must_use]
+    pub fn row_layout(mut self, layout: SpatialLayout) -> Self {
+        self.row_layout = Some(layout);
+        self
     }
 
     /// Takes the drops of `kind` from drags that did not start in the graph; kinds given earlier come first. A kind
@@ -394,11 +420,11 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
         Some(self.kinds.get(port.node.0 as usize)?.port_side(port.port))
     }
 
-    /// The curve of `wire` in the rows' space, from the graph's top left at `origin`.
-    fn wire_curve(&self, origin: Pos2, wire: &Wire) -> Option<Vec<Pos2>> {
-        let (from, from_side) = (self.port_in_body(origin, wire.from)?, self.port_side(wire.from)?);
-        let (to, to_side) = (self.port_in_body(origin, wire.to)?, self.port_side(wire.to)?);
-        Some(sampled(wire_controls(from, from_side, to, to_side)))
+    fn local_clip(&self, origin: Pos2, clip: Rect) -> Rect {
+        let scale = self.zoom.scale.max(f32::MIN_POSITIVE);
+        let local = |p: Pos2| ((p - origin - self.zoom.offset) / scale).to_pos2();
+        // Keep the hit halo and the one-device-pixel minimum stroke at overview zoom.
+        Rect::from_two_pos(local(clip.min), local(clip.max)).expand(12.0 / scale)
     }
 
     /// A primary drag from empty space sweeps a marquee: the nodes it touches and the wires it crosses become the
@@ -409,14 +435,14 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
         let origin = cx.rect.min;
         let to_rows = |at: Pos2| origin + ((at - origin - self.zoom.offset) / self.zoom.scale.max(f32::EPSILON));
         let (from, to) = (to_rows(start.origin), to_rows(pos));
-        let rows = |node: &Rect| node.translate(origin.to_vec2());
+        let local_from = (from - origin).to_pos2();
         if start.button != PointerButton::Primary {
             return;
         }
         // Whether the press landed on a node is read where the nodes lay at the drag's start and held for the press:
         // the app moves a dragged node under the pointer, so a later pass may find its start point outside it.
         let gesture = GestureId::new(start.time.to_bits());
-        let on_node = self.positions.iter().any(|node| rows(node).contains(from));
+        let on_node = self.geometry.get().nodes.hit(local_from, ScrollPos::default()).is_some();
         let held = cx.press_slot::<MarqueeFrom>();
         if matches!(own.phase, PressPhase::DragStart { .. }) || held.is_none_or(|kept| kept.gesture != Some(gesture)) {
             *held = Some(MarqueeFrom { gesture: Some(gesture), on_node });
@@ -424,13 +450,15 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
         if held.is_some_and(|kept| kept.on_node) {
             return;
         }
-        let swept = Rect::from_two_pos(from, to);
+        let swept = Rect::from_two_pos(from, to).translate(-origin.to_vec2());
         let keep = own.mods.shift || own.mods.cmd;
         let mut nodes: Vec<NodeId> =
             if keep { self.selection.as_ref().and_then(Bind::value).map(|held| held.items.clone()).unwrap_or_default() } else { Vec::new() };
-        for (at, node) in self.positions.iter().enumerate() {
+        let mut hits = Vec::new();
+        self.geometry.get().nodes.intersecting(swept, &mut hits);
+        for at in hits {
             let id = NodeId::new(at as u32);
-            if rows(node).intersects(swept) && !nodes.contains(&id) {
+            if !nodes.contains(&id) {
                 nodes.push(id);
             }
         }
@@ -441,12 +469,10 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             edit_selection(bind.reborrow(), cx, |all: &mut Selection<NodeId>| *all = Selection::new(picked, None, None));
         }
         self.marquee = Some((Rect::from_two_pos(start.origin, pos), changed, own.mods));
-        let crossed: Vec<u64> = self
-            .wires
-            .iter()
-            .filter(|wire| self.wire_curve(origin, wire).is_some_and(|points| crosses(&points, swept)))
-            .map(|wire| wire.id)
-            .collect();
+        let crossed: Vec<u64> = {
+            let cache = self.geometry.get();
+            cache.wires_in(swept).into_iter().filter(|&i| cache.points(i).is_some_and(|p| crosses(p, swept))).map(|i| self.wires[i].id).collect()
+        };
         // A kept wire selection reads what its memory holds, as `press_wire` reads it.
         let before = read_held(self.wire_selection.as_mut(), cx).unwrap_or_default();
         let Some(bind) = self.wire_selection.as_mut() else { return };
@@ -529,8 +555,11 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
     /// on look.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let origin = rect.min;
+        self.geometry = cx.recall::<GeometryStore>();
+        self.geometry.get().sync(self);
         let kept = cx.recall::<Held>();
         self.held = Held {
+            active_wire: kept.active_wire,
             wires: shown(self.wire_selection.as_mut(), kept.wires),
             annotation: shown(self.annotation_selection.as_mut(), Some(kept.annotation)).flatten(),
         };
@@ -544,8 +573,17 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
             })
             .collect();
         let selected = self.held.wires.as_ref();
-        for wire in self.wires {
-            let Some(points) = self.wire_curve(rect.min, wire) else { continue };
+        let cache = self.geometry.get();
+        self.declared_wires = cache.wires_in(self.local_clip(origin, cx.clip));
+        if let Some(i) = self.held.active_wire.and_then(|id| cache.by_id.get(&id)).copied()
+            && self.declared_wires.binary_search(&i).is_err()
+        {
+            self.declared_wires.push(i);
+        }
+        for &i in &self.declared_wires {
+            let wire = &self.wires[i];
+            let Some(local) = cache.points(i) else { continue };
+            let points = local.iter().map(|p| *p + origin.to_vec2()).collect();
             let flags = if selected.is_some_and(|wires| wires.contains(&wire.id)) { Flags::SELECTED } else { Flags::empty() };
             cx.in_body(WIRE.at(wire.id), HitShape::polyline(points, false))
                 .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
@@ -563,10 +601,12 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let origin = cx.rect.min;
         let document = |at: Pos2| (at - origin).to_pos2();
-        for wire in self.wires {
+        for at in 0..self.declared_wires.len() {
+            let wire = &self.wires[self.declared_wires[at]];
             let Some(press) = cx.part_if_declared(WIRE.at(wire.id)).map(|result| result.press) else { continue };
             match press.phase {
                 PressPhase::Down { start, .. } => {
+                    self.held.active_wire = Some(wire.id);
                     if press.double_pressed() {
                         self.wire_events.push(WireEvent::DoubleClicked { wire: wire.id, at: document(start.origin) });
                     }
@@ -581,6 +621,9 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
                     self.wire_events.push(WireEvent::Pulled { wire: wire.id, at: document(pos) });
                 }
                 _ => {}
+            }
+            if matches!(press.phase, PressPhase::Release { .. } | PressPhase::Cancel { .. }) && self.held.active_wire == Some(wire.id) {
+                self.held.active_wire = None;
             }
             if let Some(at) = press.context {
                 self.wire_events.push(WireEvent::ContextMenu { wire: wire.id, at: self.to_layer(origin, at) });
@@ -597,9 +640,13 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
         self.sweep_marquee(cx, own);
         let layers = self.layers();
         self.annotation_events = layers.update(self.zoom, origin, cx, self.annotation_selection.as_mut(), self.selection.as_mut());
-        self.held =
-            Held { wires: read_held(self.wire_selection.as_mut(), cx), annotation: read_held(self.annotation_selection.as_mut(), cx).flatten() };
+        self.held = Held {
+            active_wire: self.held.active_wire,
+            wires: read_held(self.wire_selection.as_mut(), cx),
+            annotation: read_held(self.annotation_selection.as_mut(), cx).flatten(),
+        };
         *cx.memory::<Held>() = self.held.clone();
+        *cx.memory::<GeometryStore>() = self.geometry.clone();
     }
 
     /// The loose wire from the port a drag started on to the pointer, in the graph's layer. Its free end enters by the
@@ -632,7 +679,7 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
 
 impl<E: 'static> Collection for NodeGraph<'_, E> {
     type Key = NodeId;
-    type ItemLayout = FreeLayout;
+    type ItemLayout = SpatialLayout;
     type Selection = Selection<NodeId>;
     type Item<'r> = Node<'r, E>;
     type ItemEvent = NodeEvent<E>;
@@ -656,7 +703,9 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
         }
         let place = self.positions.get(id.0 as usize).map_or(Pos2::ZERO, |rect| rect.min);
         let mut fed = vec![None; self.kinds.get(id.0 as usize).map_or(0, |kind| kind.port_count())];
-        for wire in self.wires.iter().filter(|wire| wire.to.node == id) {
+        let cache = self.geometry.get();
+        for i in cache.incoming.get(&id).into_iter().flatten() {
+            let wire = &self.wires[*i];
             if let Some(slot) = fed.get_mut(wire.to.port) {
                 *slot = Some((wire.id, wire.from));
             }
@@ -678,8 +727,15 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
         let selected = self.held.wires.as_ref();
         let nodes = self.selection.as_ref().and_then(Bind::value);
         let draw = ui.draw();
-        for wire in self.wires.iter().filter(|wire| Some(wire.id) != detached) {
-            let Some(points) = self.wire_curve(cx.rect.min, wire) else { continue };
+        let cache = self.geometry.get();
+        let origin = cx.rect.min.to_vec2();
+        for &i in &self.declared_wires {
+            let wire = &self.wires[i];
+            if Some(wire.id) == detached {
+                continue;
+            }
+            let Some(local) = cache.points(i) else { continue };
+            let points = local.iter().map(|p| *p + origin).collect();
             let picked = selected.is_some_and(|wires| wires.contains(&wire.id));
             let hovered = cx.part(WIRE.at(wire.id)).hovered;
             let hot = !picked && !hovered && nodes.is_some_and(|nodes| nodes.contains(&wire.from.node) || nodes.contains(&wire.to.node));
@@ -726,8 +782,13 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
         part.key == WIRE
     }
 
-    fn item_layout(&self, source: &dyn ItemSource<NodeId>, _width: f32, _cx: &StyleCx<'_>) -> FreeLayout {
+    fn item_layout(&self, source: &dyn ItemSource<NodeId>, _width: f32, _cx: &StyleCx<'_>) -> SpatialLayout {
+        if let Some(layout) = &self.row_layout
+            && layout.rows().len() == source.len()
+        {
+            return layout.clone();
+        }
         let rects = (0..source.len()).map(|at| self.positions.get(source.key(at).0 as usize).copied().unwrap_or(Rect::NOTHING)).collect();
-        FreeLayout::new(rects)
+        SpatialLayout::new(rects)
     }
 }

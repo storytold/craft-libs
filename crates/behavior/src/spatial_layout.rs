@@ -4,11 +4,19 @@ use emath::{Pos2, Rect, Vec2};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
+/// Row rectangles with ordered viewport queries and incremental bound updates.
 pub struct SpatialLayout {
     levels: Arc<Vec<Vec<Rect>>>,
 }
 
+impl Default for SpatialLayout {
+    fn default() -> Self {
+        Self::new(Vec::new())
+    }
+}
+
 impl SpatialLayout {
+    /// Build a hierarchy over rows in collection order.
     pub fn new(rows: Vec<Rect>) -> Self {
         let mut levels = vec![rows];
         while levels.last().is_some_and(|level| level.len() > 1) {
@@ -36,9 +44,11 @@ impl SpatialLayout {
         }
         true
     }
+    /// Combined document bounds of the rows.
     pub fn bounds(&self) -> Rect {
         self.levels.last().and_then(|l| l.first()).copied().unwrap_or(Rect::NOTHING)
     }
+    /// Leaf bounds in the original row order.
     pub fn rows(&self) -> &[Rect] {
         &self.levels[0]
     }

@@ -44,7 +44,9 @@ pub use tool_host::{
 };
 
 mod raster_source;
+mod resized_raster;
 pub use raster_source::{PixelRect, RasterSource};
+pub use resized_raster::ResizedRaster;
 
 pub(crate) mod pasteboard;
 pub(crate) mod split;
