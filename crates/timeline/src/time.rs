@@ -72,12 +72,25 @@ impl TimeView {
     /// [`least_zoom(end, width)`](Self::least_zoom)…[`MAX_ZOOM`](Self::MAX_ZOOM), so zooming out
     /// stops where content ending at `end` fills the view, and `start` never goes below zero.
     // filmcraft: crates/ui-egui/src/panels/timeline/layout.rs:108 `zoom_about`.
-    pub fn zoom_about(&mut self, factor: f64, anchor: Tick, width: f32, end: Tick) {
+    pub fn zoom_about_within(&mut self, factor: f64, anchor: Tick, width: f32, end: Tick) {
+        self.zoom_clamped(factor, anchor, width, Self::least_zoom(end, width));
+    }
+
+    /// Zoom by `factor` keeping `anchor` under the same x, as [`zoom_about_within`](Self::zoom_about_within) but
+    /// clamped only to [`MIN_ZOOM`](Self::MIN_ZOOM)…[`MAX_ZOOM`](Self::MAX_ZOOM), so zooming out does not stop where
+    /// the content fills the view.
+    #[deprecated(note = "use `TimeView::zoom_about_within`, which also stops zooming out where the content fills the view")]
+    pub fn zoom_about(&mut self, factor: f64, anchor: Tick, width: f32) {
+        self.zoom_clamped(factor, anchor, width, Self::MIN_ZOOM);
+    }
+
+    /// Zoom by `factor` about `anchor`, the zoom clamped to `least`…[`MAX_ZOOM`](Self::MAX_ZOOM).
+    fn zoom_clamped(&mut self, factor: f64, anchor: Tick, width: f32, least: f64) {
         if !factor.is_finite() || !(self.points_per_second > 0.0 && self.points_per_second.is_finite()) {
             return;
         }
         let old = self.points_per_second;
-        let new = (old * factor).clamp(Self::least_zoom(end, width), Self::MAX_ZOOM);
+        let new = (old * factor).clamp(least.min(Self::MAX_ZOOM), Self::MAX_ZOOM);
         let x = ((anchor - self.start).seconds() * old) as f32;
         let x = if (0.0..=width).contains(&x) { x } else { width / 2.0 };
         self.points_per_second = new;

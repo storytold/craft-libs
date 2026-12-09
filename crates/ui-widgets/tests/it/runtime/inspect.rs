@@ -485,3 +485,453 @@ fn a_region_exposes_displayed_text_but_not_masked_text() {
     let exposed: Vec<_> = fields.iter().map(|elem| elem.facts.as_ref().and_then(|facts| facts.value.as_deref())).collect();
     assert_eq!(exposed, [Some("shown"), None], "the masked field’s value stays absent");
 }
+
+/// A command's clipped hit geometry follows its registered clip
+/// without changing the original sensing bounds.
+#[trial]
+fn a_command_hit_area_reports_only_the_portion_inside_its_clip() {
+    use std::cell::Cell;
+
+    let key = Id::NULL.with("trial.inspect.command_clip");
+    let requested = Rc::new(Cell::new(None::<Rect>));
+    let clip_for_frame = Rc::clone(&requested);
+
+    let seen = Rc::new(RefCell::new(None::<(Arc<Recorded>, Rect)>));
+    let out = Rc::clone(&seen);
+
+    let mut fixture = Fixture::new(move |ui| {
+        let outer = ui.clip_rect();
+
+        if let Some(clip) = clip_for_frame.get() {
+            ui.set_clip_rect(outer.intersect(clip));
+        }
+
+        let applied = ui.clip_rect();
+
+        let (_, recorded) = inspect::record(ui, key, |ui| {
+            Button::command(Bound::Apply).show(ui);
+        });
+
+        ui.set_clip_rect(outer);
+
+        if let Some(recorded) = recorded {
+            *out.borrow_mut() = Some((recorded, applied));
+        }
+    });
+
+    fixture.ctx().disable_accesskit();
+    fixture.settle();
+
+    let command = CommandRef::from(Bound::Apply);
+
+    let geometry = |recorded: &Recorded| {
+        let element = recorded.elements.iter().find(|element| element.part.is_none() && element.command.as_ref() == Some(&command))?;
+
+        let hit = recorded.hits.iter().find(|hit| hit.owner == element.id && hit.part.is_none())?;
+
+        Some((hit.bounds, hit.rect, hit.clipped_rect()))
+    };
+
+    let (original_bounds, original, outer) = {
+        let seen = seen.borrow();
+        let (recorded, outer) = seen.as_ref().expect("the initial region ran");
+
+        let (bounds, raw, clipped) = geometry(recorded).expect("the command has a hit area");
+
+        assert!(raw.is_positive());
+        assert!(outer.contains_rect(raw));
+        assert_eq!(clipped, Some(raw));
+
+        (bounds, raw, *outer)
+    };
+
+    // Cut through the middle of the command's hit rectangle.
+    let mut clip = outer;
+    clip.max.x = original.center().x;
+
+    requested.set(Some(clip));
+    fixture.settle();
+
+    {
+        let seen = seen.borrow();
+        let (recorded, applied) = seen.as_ref().expect("the clipped region ran");
+
+        let (bounds, raw, clipped) = geometry(recorded).expect("the partially visible command is recorded");
+
+        let expected = raw.intersect(*applied);
+
+        assert!(expected.is_positive());
+        assert!(expected.width() < raw.width());
+
+        println!(
+            "CLIPPED_GEOMETRY | raw={raw:?} \
+             actual={clipped:?} expected={expected:?}"
+        );
+
+        assert_eq!(clipped, Some(expected), "RECOVERY_OF_CLIPPED_GEOMETRY: hit extends beyond its clip",);
+
+        assert_eq!(bounds, original_bounds);
+        assert_eq!(raw, original);
+        assert_eq!(recorded.command_hit_rects(fixture.ctx(), &command), vec![expected], "the command query returns the clipped rectangle",);
+    }
+
+    // Move the clip beyond the control entirely. A fully clipped
+    // command must not report a positive clipped hit rectangle.
+    let mut hidden = outer;
+    hidden.min.x = original.max.x + 5.0;
+
+    requested.set(Some(hidden));
+    fixture.settle();
+
+    let seen = seen.borrow();
+    let (recorded, _) = seen.as_ref().expect("the hidden region ran");
+
+    let hidden_geometry = geometry(recorded);
+
+    assert!(recorded.command_hit_rects(fixture.ctx(), &command).is_empty(), "the command query excludes fully clipped hits",);
+
+    println!("HIDDEN_GEOMETRY | {hidden_geometry:?}");
+
+    assert!(hidden_geometry.is_none_or(|(_, _, clipped)| clipped.is_none()), "a fully clipped command must not offer a clipped hit rectangle",);
+}
+
+/// A settled command view may replay at a new place under
+/// a different clip. Its hit rectangle must follow both.
+#[trial]
+fn a_replayed_command_hit_area_respects_the_new_clip() {
+    use craft_ui::runtime::inspect::HitArea;
+    use craft_ui::testing::layout::in_region;
+    use craft_ui::testing::{Frames, audit_replays};
+    use egui::{pos2, vec2};
+
+    #[derive(MemoProps)]
+    struct InspectedCommand {}
+
+    fn key() -> Id {
+        Id::NULL.with("trial.inspect.replayed-command-clip")
+    }
+
+    fn show(_: &mut InspectedCommand, ui: &mut Ui) {
+        inspect::record(ui, key(), |ui| {
+            Button::command(Bound::Apply).show(ui);
+        });
+    }
+
+    fn command_hit(record: &Recorded) -> &HitArea {
+        let command = CommandRef::from(Bound::Apply);
+
+        let element = record
+            .elements
+            .iter()
+            .find(|element| element.part.is_none() && element.command.as_ref() == Some(&command))
+            .expect("the command is recorded");
+
+        record.hits.iter().find(|hit| hit.owner == element.id && hit.part.is_none()).expect("the command has a hit area")
+    }
+
+    let mut frames = Frames::new();
+
+    frames.ctx.disable_accesskit();
+    audit_replays(&frames.ctx, false);
+
+    let draw = |frames: &mut Frames, y: f32, bottom: Option<f32>| {
+        let room = Rect::from_min_size(pos2(30.0, y), vec2(250.0, 80.0));
+
+        let mut hit = None;
+        let mut applied = Rect::NOTHING;
+
+        frames.frame(vec![], |ui| {
+            let outer = ui.clip_rect();
+            let mut clip = outer;
+
+            if let Some(bottom) = bottom {
+                clip.max.y = clip.max.y.min(bottom);
+            }
+
+            ui.set_clip_rect(clip);
+            applied = ui.clip_rect();
+
+            in_region(ui, room, |ui| {
+                MemoView::new("clipped-command", InspectedCommand {}, show).show(ui);
+            });
+
+            hit = inspect::recorded(ui.ctx(), key()).map(|record| command_hit(&record).clone());
+
+            ui.set_clip_rect(outer);
+        });
+
+        (hit.expect("the inspection record exists"), applied)
+    };
+
+    // Establish a settled, fully visible view.
+    for _ in 0..3 {
+        draw(&mut frames, 40.0, None);
+    }
+
+    let (original, _) = draw(&mut frames, 40.0, None);
+
+    assert_eq!(original.clipped_rect(), Some(original.rect),);
+
+    let shift = vec2(0.0, 32.0);
+
+    // The moved command crosses the new clipping boundary.
+    let bottom = original.rect.center().y + shift.y;
+
+    let (moved, clip) = draw(&mut frames, 72.0, Some(bottom));
+
+    let runs = last_frame_memo_runs(&frames.ctx);
+
+    println!("MEMO_RUNS | {runs:?}");
+
+    assert!(
+        runs.iter().any(|(name, _, run)| { name.ends_with("InspectedCommand") && *run == MemoRun::Replayed }),
+        "the command view must actually replay: {runs:?}",
+    );
+
+    assert_eq!(moved.owner, original.owner);
+
+    assert_eq!(moved.rect, original.rect.translate(shift), "raw geometry follows the view",);
+
+    let expected = moved.rect.intersect(clip);
+
+    assert!(expected.is_positive());
+    assert!(expected.height() < moved.rect.height());
+
+    println!(
+        "REPLAY_GEOMETRY | raw={:?} \
+         clipped={:?} expected={expected:?}",
+        moved.rect,
+        moved.clipped_rect(),
+    );
+
+    assert_eq!(moved.clipped_rect(), Some(expected), "REPLAY_CLIP: replay retained obsolete clipping geometry",);
+
+    // Compare with a separately rendered view at the same
+    // place and clip, without reusing the original context.
+    let mut fresh = Frames::new();
+    fresh.ctx.disable_accesskit();
+    audit_replays(&fresh.ctx, false);
+
+    let (rendered, rendered_clip) = draw(&mut fresh, 72.0, Some(bottom));
+
+    assert_eq!(rendered_clip, clip, "both contexts use the same clipping boundary",);
+
+    assert_eq!(rendered.bounds, moved.bounds, "replayed and freshly rendered sensing bounds agree",);
+
+    assert_eq!(rendered.rect, moved.rect, "replayed and freshly rendered hit rectangles agree",);
+
+    assert_eq!(rendered.clipped_rect(), Some(expected), "the fresh render respects the clipping boundary",);
+
+    assert_eq!(rendered.clipped_rect(), moved.clipped_rect(), "replayed and freshly rendered clipped geometry agree",);
+}
+
+/// A region reading a control on a transformed layer receives
+/// its raw and clipped hit geometry in the region's coordinates.
+#[trial]
+fn clipped_hit_geometry_follows_transformed_layers() {
+    use craft_ui::runtime::inspect::HitArea;
+    use egui::emath::TSTransform;
+    use egui::{Area, LayerId, Order, pos2, vec2};
+
+    fn render(scale: f32, local: bool, hidden: bool) -> (HitArea, Rect) {
+        let seen = Rc::new(RefCell::new(None));
+        let out = Rc::clone(&seen);
+
+        let key = Id::NULL.with("trial.inspect.transformed");
+        let area_id = Id::NULL.with("trial.inspect.transformed.area");
+
+        let transform = TSTransform::new(vec2(120.0, 80.0), scale);
+
+        let mut fixture = Fixture::new(move |ui| {
+            let layer = LayerId::new(Order::Foreground, area_id);
+
+            let mut applied = Rect::NOTHING;
+
+            let mut show_area = |parent: &mut Ui| {
+                parent.ctx().set_transform_layer(layer, transform);
+
+                Area::new(area_id)
+                    .order(Order::Foreground)
+                    .fixed_pos(pos2(30.0, 40.0))
+                    .constrain(false)
+                    .fade_in(false)
+                    .show(parent.ctx(), |ui| {
+                        ui.set_clip_rect(Rect::from_min_max(
+                            pos2(if hidden { 110.0 } else { 0.0 }, 0.0),
+                            pos2(if hidden { 150.0 } else { 60.0 }, 200.0),
+                        ));
+
+                        applied = ui.clip_rect();
+
+                        if local {
+                            inspect::record(ui, key, |ui| {
+                                Button::command(Bound::Apply).show(ui);
+                            })
+                            .1
+                        } else {
+                            Button::command(Bound::Apply).show(ui);
+                            None
+                        }
+                    })
+                    .inner
+            };
+
+            let recorded = if local {
+                show_area(ui)
+            } else {
+                inspect::record(ui, key, |ui| {
+                    show_area(ui);
+                })
+                .1
+            };
+
+            if let Some(recorded) = recorded {
+                *out.borrow_mut() = Some((recorded, applied));
+            }
+        });
+
+        fixture.ctx().disable_accesskit();
+        fixture.settle();
+
+        let seen = seen.borrow();
+
+        let (recorded, clip) = seen.as_ref().expect("the transformed region ran");
+
+        let command = CommandRef::from(Bound::Apply);
+
+        let element = recorded
+            .elements
+            .iter()
+            .find(|element| element.part.is_none() && element.command.as_ref() == Some(&command))
+            .expect("the transformed command is recorded");
+
+        let hit = recorded.hits.iter().find(|hit| hit.owner == element.id && hit.part.is_none()).expect("the transformed command has a hit area");
+
+        let expected = hit.clipped_rect().map(|rect| if local { transform * rect } else { rect });
+
+        let actual = recorded.command_hit_rects(fixture.ctx(), &command);
+
+        match expected {
+            Some(expected) => {
+                assert_eq!(actual.len(), 1);
+                assert_rect(actual[0], expected);
+            }
+            None => assert!(actual.is_empty()),
+        }
+
+        (hit.clone(), *clip)
+    }
+
+    fn assert_rect(actual: Rect, expected: Rect) {
+        const TOLERANCE: f32 = 0.01;
+
+        assert!(
+            actual.min.distance(expected.min) < TOLERANCE && actual.max.distance(expected.max) < TOLERANCE,
+            "TRANSFORMED_CLIP: actual={actual:?}, expected={expected:?}",
+        );
+    }
+
+    for scale in [1.5, 2.0] {
+        let transform = TSTransform::new(vec2(120.0, 80.0), scale);
+
+        let (local, local_clip) = render(scale, true, false);
+        let (parent, parent_clip) = render(scale, false, false);
+
+        assert_eq!(local_clip, parent_clip);
+
+        let expected_local = local.rect.intersect(local_clip);
+
+        assert!(expected_local.is_positive());
+        assert!(expected_local.width() < local.rect.width());
+
+        assert_rect(local.clipped_rect().expect("local clipped hit"), expected_local);
+
+        assert_rect(parent.bounds, transform * local.bounds);
+        assert_rect(parent.rect, transform * local.rect);
+
+        let expected_parent = transform * expected_local;
+
+        println!(
+            "TRANSFORMED_GEOMETRY | scale={scale} \
+             local={expected_local:?} \
+             parent={:?} expected={expected_parent:?}",
+            parent.clipped_rect(),
+        );
+
+        assert_rect(parent.clipped_rect().expect("TRANSFORMED_CLIP: missing parent hit"), expected_parent);
+
+        for local in [true, false] {
+            let (hidden, _) = render(scale, local, true);
+
+            assert!(hidden.clipped_rect().is_none(), "TRANSFORMED_CLIP: fully clipped hit must be absent",);
+        }
+    }
+}
+
+/// Controls with the same command id but different parameters
+/// retain their own geometry.
+#[trial]
+fn command_hit_rects_distinguish_parameterised_bindings() {
+    fn command(percent: u32) -> CommandRef {
+        CommandRef::parse_key(&format!("trial.zoom {{\"percent\":{percent}}}")).expect("valid parameterised command")
+    }
+
+    let seen: Rc<RefCell<Option<Arc<Recorded>>>> = Rc::new(RefCell::new(None));
+
+    let out = Rc::clone(&seen);
+
+    let mut fixture = Fixture::new(move |ui| {
+        let (_, recorded) = inspect::record(ui, Id::NULL.with("trial.inspect.parameters"), |ui| {
+            Stack::new().show(ui, |ui, _| {
+                Button::new("100%").command(command(100)).show(ui);
+                Button::new("200%").command(command(200)).show(ui);
+                Button::new("Reset").command(CommandRef::new("trial.reset")).show(ui);
+            });
+        });
+
+        if let Some(recorded) = recorded {
+            *out.borrow_mut() = Some(recorded);
+        }
+    });
+
+    fixture.ctx().disable_accesskit();
+    fixture.settle();
+
+    let seen = seen.borrow();
+    let recorded = seen.as_ref().expect("the region is recorded");
+
+    let query = |command: &CommandRef| recorded.command_hit_rects(fixture.ctx(), command);
+
+    let first = query(&command(100));
+    let second = query(&command(200));
+
+    assert_eq!(first.len(), 1, "COMMAND_PARAMETERS: only the 100% control matches",);
+
+    assert_eq!(second.len(), 1, "COMMAND_PARAMETERS: only the 200% control matches",);
+
+    assert!(!first[0].intersect(second[0]).is_positive(), "the two bindings have distinct hit geometry",);
+
+    for (percent, actual) in [(100, first[0]), (200, second[0])] {
+        let bound = command(percent);
+
+        let element = recorded
+            .elements
+            .iter()
+            .find(|element| element.part.is_none() && element.command.as_ref() == Some(&bound))
+            .expect("the exact command is recorded");
+
+        let hit = recorded.hits.iter().find(|hit| hit.owner == element.id && hit.part == element.part).expect("the command has a hit area");
+
+        assert_eq!(Some(actual), hit.clipped_rect(), "the query returns this binding's own geometry",);
+    }
+
+    assert!(query(&command(300)).is_empty(), "COMMAND_PARAMETERS: unknown parameters do not match",);
+
+    assert!(query(&CommandRef::new("trial.zoom")).is_empty(), "COMMAND_PARAMETERS: a bare id is not a parameter wildcard",);
+
+    let reset = query(&CommandRef::new("trial.reset"));
+    let empty = CommandRef::parse_key("trial.reset {}").expect("valid empty parameters");
+
+    assert_eq!(reset.len(), 1);
+    assert_eq!(query(&empty), reset, "null and empty parameters retain CommandRef equality",);
+}
