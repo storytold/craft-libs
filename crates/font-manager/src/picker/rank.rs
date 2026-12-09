@@ -1056,6 +1056,19 @@ fn list_with_read(
                 || matches!(read(&r.family, ReadKind::Scripts), Some(FontRead::Scripts(scripts)) if scripts.contains(&script))
         });
     }
+    if let Some(preset) = filters.indic_preset {
+        rows.retain(|r| {
+            if !preset.family_matches(&r.family) {
+                return false;
+            }
+            // Served families have unknown coverage, just as they do for a single-script filter.
+            !infos.families.contains_key(&r.family)
+                || matches!(
+                    read(&r.family, ReadKind::Scripts),
+                    Some(FontRead::Scripts(scripts)) if preset.scripts().iter().any(|script| scripts.contains(script))
+                )
+        });
+    }
     if filters.properties.any() {
         rows.retain(|r| infos.has(&r.family, &filters.properties, read));
     }
