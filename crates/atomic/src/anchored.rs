@@ -95,37 +95,19 @@ pub(crate) fn replace_checked(path: &Path, fill: impl FnOnce(&mut File) -> io::R
         return Err(rename_error(e.into(), path, existed));
     }
     #[cfg(target_os = "linux")]
-    {
+    let publication = {
         let folder = folder_now(&dir, &real);
         let host = super::portal::host_path_at(&dir, &folder, &approved);
-        let target = folder.join(&approved);
-        check_portal_publication(&dir, path, &target, &approved, staged, host)?;
-    }
+        super::portal::check(path, &folder.join(&approved), host)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let publication = Ok(());
     // The stage's handles are closed before the folder flush opens the folder again.
     drop(file);
     drop(stage_handle);
     // The new bytes are in place and stay there; a failed folder flush is reported, as in the other
     // writes.
-    flushed(flush_folder(&dir), path)
-}
-
-/// Clean up through the checked folder, only while the name identifies the staged file.
-#[cfg(target_os = "linux")]
-pub(crate) fn check_portal_publication(
-    dir: &OwnedFd,
-    path: &Path,
-    target: &Path,
-    name: &OsStr,
-    staged: Option<super::FolderIdentity>,
-    host: Option<PathBuf>,
-) -> io::Result<()> {
-    super::portal::check(path, target, host, || {
-        let named = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        if staged != Some((named.st_dev, named.st_ino)) || FileType::from_raw_mode(named.st_mode) != FileType::RegularFile {
-            return Err(io::Error::other("the destination changed after publication"));
-        }
-        rustix::fs::unlinkat(dir, name, AtFlags::empty()).map_err(Into::into)
-    })
+    super::portal::finish(path, publication, flush_folder(&dir))
 }
 
 /// Flush the open folder `dir`. It is opened for reading here: the folder handle may allow name
@@ -147,16 +129,6 @@ fn flush_folder(dir: &OwnedFd) -> io::Result<()> {
             Err(io::Error::new(io::ErrorKind::Unsupported, io::Error::from(e)))
         }
         flushed => flushed.map_err(io::Error::from),
-    }
-}
-
-/// The result of the folder flush after `path` was put in place: a folder that can't be flushed
-/// on this file system (`Unsupported`, `InvalidInput`) counts as flushed, and any other failure is
-/// reported as [`super::NotFlushed`], with the file already written.
-fn flushed(result: io::Result<()>, path: &Path) -> io::Result<()> {
-    match result {
-        Err(e) if !matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Err(super::written_error(e, path)),
-        _ => Ok(()),
     }
 }
 
@@ -392,11 +364,11 @@ mod flush_tests {
     #[test]
     fn a_failed_folder_flush_is_reported() {
         let path = Path::new("doc.txt");
-        let e = super::flushed(Err(io::Error::from_raw_os_error(5)), path).unwrap_err();
+        let e = crate::portal::finish(path, Ok(()), Err(io::Error::from_raw_os_error(5))).unwrap_err();
         assert!(crate::written_but_not_flushed(&e), "EIO is reported as not flushed: {e}");
-        assert!(super::flushed(Err(io::Error::new(io::ErrorKind::Unsupported, "no")), path).is_ok());
-        assert!(super::flushed(Err(io::Error::new(io::ErrorKind::InvalidInput, "no")), path).is_ok());
-        assert!(super::flushed(Ok(()), path).is_ok());
+        assert!(crate::portal::finish(path, Ok(()), Err(io::Error::new(io::ErrorKind::Unsupported, "no"))).is_ok());
+        assert!(crate::portal::finish(path, Ok(()), Err(io::Error::new(io::ErrorKind::InvalidInput, "no"))).is_ok());
+        assert!(crate::portal::finish(path, Ok(()), Ok(())).is_ok());
     }
 
     /// A folder that can be flushed is flushed through the open handle.

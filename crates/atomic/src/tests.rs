@@ -51,6 +51,8 @@ struct Faulty {
     refuse_hard_links: bool,
     /// The portal entry and the host location it reports.
     portal_names: Option<(PathBuf, PathBuf)>,
+    /// Internal recovery copies can have a different name on the host.
+    hidden_portal_recovery: bool,
     fail_recovery_create: bool,
     /// Simulate a share that refuses new staging files in this folder.
     refuse_stage_in: Option<PathBuf>,
@@ -133,6 +135,10 @@ impl AtomicFs for Faulty {
         RealFs.remove(path)
     }
     fn document_portal_host_path(&self, path: &Path) -> Option<PathBuf> {
+        if self.hidden_portal_recovery && path.extension().is_some_and(|extension| extension == "new") {
+            self.events.borrow_mut().push("portal_recovery");
+            return Some(PathBuf::from("/host/.xdp-recovery"));
+        }
         let (target, host) = self.portal_names.as_ref()?;
         if path != target {
             return None;
@@ -842,19 +848,22 @@ fn portal_checks_the_host_name_after_renaming() -> io::Result<()> {
     let d = TempDir::new("portal_rename");
     let target = d.0.join("edit.psd");
     let unrelated = d.0.join(".xdp-reported");
-    std::fs::write(&unrelated, ORIGINAL)?;
+    std::fs::write(&target, ORIGINAL)?;
+    std::fs::write(&unrelated, b"separate entry")?;
     let fs = Faulty { portal_names: Some((target.clone(), unrelated.clone())), ..Default::default() };
 
     let err = atomic_write_custom(&fs, NO_RETRY, &target, b"new content").unwrap_err();
     assert!(err.to_string().contains("document portal"), "{err}");
     assert!(!read_only_location(&err));
-    assert!(!target.exists());
-    assert_eq!(std::fs::read(&unrelated)?, ORIGINAL);
+    assert!(err.to_string().contains(&unrelated.display().to_string()), "{err}");
+    assert_eq!(std::fs::read(&target)?, b"new content");
+    assert_eq!(std::fs::read(&unrelated)?, b"separate entry");
     let events = fs.events.borrow();
-    let rename = events.iter().position(|event| *event == "rename");
-    let check = events.iter().position(|event| *event == "portal");
-    assert!(rename.is_some() && check > rename);
-    assert!(!events.contains(&"sync_dir"));
+    let rename = events.iter().position(|event| *event == "rename").unwrap();
+    let check = events.iter().position(|event| *event == "portal").unwrap();
+    let flush = events.iter().position(|event| *event == "sync_dir").unwrap();
+    assert!(rename < check && check < flush);
+    assert!(!events.contains(&"remove"));
 
     let granted = Faulty { portal_names: Some((target.clone(), PathBuf::from("/host/edit.psd"))), ..Default::default() };
     atomic_write_custom(&granted, NO_RETRY, &target, b"granted")?;
@@ -874,15 +883,24 @@ fn portal_copy_refuses_a_hidden_name_and_keeps_recovery_bytes() -> io::Result<()
         if existed {
             std::fs::write(&target, ORIGINAL)?;
         }
-        let fs = Faulty { refuse_renames: true, portal_names: Some((target.clone(), PathBuf::from("/host/.xdp-staging"))), ..Default::default() };
+        let fs = Faulty {
+            refuse_renames: true,
+            refuse_hard_links: true,
+            portal_names: Some((target.clone(), PathBuf::from("/host/.xdp-staging"))),
+            hidden_portal_recovery: true,
+            ..Default::default()
+        };
         let err = copying().atomic_write_custom(&fs, NO_RETRY, &target, b"recoverable").unwrap_err();
         assert!(err.to_string().contains("document portal"), "{err}");
         assert!(err.to_string().contains("new content is kept"), "{err}");
         if existed {
             assert_eq!(std::fs::read(&target)?, ORIGINAL);
         } else {
-            assert!(!target.exists());
+            assert_eq!(std::fs::read(&target)?, b"recoverable");
         }
+        let events = fs.events.borrow();
+        assert!(events.contains(&"portal"));
+        assert!(!events.contains(&"portal_recovery"));
         let copies = std::fs::read_dir(&d.0)?
             .filter_map(Result::ok)
             .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "new"))
@@ -903,7 +921,8 @@ fn portal_write_new_preserves_the_name_error_on_link_and_copy() -> io::Result<()
         let err = write_new_custom(&fs, &target, b"new content").unwrap_err();
         assert!(err.to_string().contains("document portal"), "{err}");
         assert!(!read_only_location(&err));
-        assert!(!target.exists());
+        assert_eq!(std::fs::read(&target)?, b"new content");
+        assert!(fs.events.borrow().contains(&"sync_dir"));
         assert_no_temp(&d.0);
     }
     Ok(())
@@ -911,28 +930,20 @@ fn portal_write_new_preserves_the_name_error_on_link_and_copy() -> io::Result<()
 
 #[cfg(target_os = "linux")]
 #[test]
-fn checked_portal_cleanup_uses_its_open_directory_and_published_identity() -> io::Result<()> {
-    use rustix::fs::{Mode, OFlags, fstat, open};
-    use std::ffi::OsStr;
-    let d = TempDir::new("portal_anchored");
-    let opened = d.0.join("opened");
-    std::fs::create_dir(&opened)?;
-    let dir = open(&opened, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
-    let name = OsStr::new("edit.psd");
-    let target = opened.join(name);
-    std::fs::write(&target, b"staging payload")?;
-    let stage = File::open(&target)?;
-    let id = fstat(&stage)?;
-    let expected = Some((id.st_dev, id.st_ino));
-    let host = PathBuf::from("/host/.xdp-staging");
-    let err = anchored::check_portal_publication(&dir, &target, &target, name, expected, Some(host.clone())).unwrap_err();
+fn portal_refusal_reports_a_failed_folder_flush_without_claiming_success() -> io::Result<()> {
+    let d = TempDir::new("portal_flush");
+    let target = d.0.join("edit.psd");
+    let fs = Faulty {
+        portal_names: Some((target.clone(), PathBuf::from("/host/.xdp-staging"))),
+        sync_dir_error: Some(io::ErrorKind::StorageFull),
+        ..Default::default()
+    };
+    let err = atomic_write_custom(&fs, NO_RETRY, &target, b"retained content").unwrap_err();
     assert!(err.to_string().contains("document portal"), "{err}");
-    assert!(!target.exists());
-
-    std::fs::write(&target, ORIGINAL)?;
-    let err = anchored::check_portal_publication(&dir, &target, &target, name, expected, Some(host)).unwrap_err();
-    assert!(err.to_string().contains("destination changed"), "{err}");
-    assert_eq!(std::fs::read(&target)?, ORIGINAL);
+    assert!(err.to_string().contains("injected folder flush failure"), "{err}");
+    assert!(!read_only_location(&err));
+    assert!(!written_but_not_flushed(&err));
+    assert_eq!(std::fs::read(&target)?, b"retained content");
     Ok(())
 }
 

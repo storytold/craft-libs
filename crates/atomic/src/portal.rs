@@ -15,21 +15,27 @@ impl fmt::Display for PortalNameError {
 
 impl std::error::Error for PortalNameError {}
 
-/// The reported host path is evidence only. Cleanup always uses the published portal entry.
-pub(super) fn check(path: &Path, target: &Path, host: Option<PathBuf>, cleanup: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-    if host.as_deref().is_none_or(|host| host.file_name() == target.file_name()) {
-        return Ok(());
-    }
-    let mut message = format!(
-        "cannot save {}: the document portal can only publish the file name chosen in the save dialog; choose this name again or grant access to the folder",
-        path.display()
+/// Check the reported host name without deleting the entry, which may hold the only new content.
+pub(super) fn check(path: &Path, target: &Path, host: Option<PathBuf>) -> io::Result<()> {
+    let Some(host) = host.filter(|host| host.file_name() != target.file_name()) else { return Ok(()) };
+    let message = format!(
+        "cannot save {}: the document portal can only publish the file name chosen in the save dialog; choose this name again or grant access to the folder; the entry at {} was left in place (the portal reports {})",
+        path.display(),
+        target.display(),
+        host.display()
     );
-    if let Err(e) = cleanup()
-        && e.kind() != io::ErrorKind::NotFound
-    {
-        message.push_str(&format!("; could not remove the portal staging entry {} ({e})", target.display()));
-    }
     Err(io::Error::new(io::ErrorKind::PermissionDenied, PortalNameError(message)))
+}
+
+/// Report an unverified portal name even if flushing the retained entry also failed.
+pub(super) fn finish(path: &Path, publication: io::Result<()>, flushed: io::Result<()>) -> io::Result<()> {
+    let flush_error = flushed.err().filter(|e| !matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput));
+    match (publication, flush_error) {
+        (Err(e), Some(flush)) => Err(io::Error::new(e.kind(), PortalNameError(format!("{e}; the folder could not be flushed ({flush})")))),
+        (Err(e), None) => Err(e),
+        (Ok(()), Some(e)) => Err(super::written_error(e, path)),
+        (Ok(()), None) => Ok(()),
+    }
 }
 
 /// Only ask the actual portal mount. A file copied out of the portal can carry a stale attribute.

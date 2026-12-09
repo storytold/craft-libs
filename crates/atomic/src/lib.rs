@@ -489,9 +489,10 @@ fn replace_with_options(
         restore_kept_attributes(&target, replaced);
     }
 
-    check_portal_publication(fs, path, &dir, &target, tmp.identity, identity)?;
+    let publication = check_portal_publication(fs, path, &target);
     // A checked write reports the file it wrote, which a moved folder link no longer names.
-    sync_written_dir(fs, &dir, if check.is_some() { &target } else { path }, pin.as_ref().map(|p| (p, identity)))
+    let written_path = if check.is_some() { &target } else { path };
+    sync_written_dir(fs, &dir, written_path, pin.as_ref().map(|p| (p, identity)), publication)
 }
 
 /// Flush `dir` after `path` was put in place in it. A folder that can't be flushed on this file
@@ -500,7 +501,13 @@ fn replace_with_options(
 /// folder's identity), a Unix `dir` that no longer names the folder the file was put in (moved,
 /// removed or replaced) is flushed through the handle instead, so a folder moved after the
 /// placement is still flushed.
-fn sync_written_dir(fs: &dyn AtomicFs, dir: &Path, path: &Path, pinned: Option<(&File, Option<FolderIdentity>)>) -> io::Result<()> {
+fn sync_written_dir(
+    fs: &dyn AtomicFs,
+    dir: &Path,
+    path: &Path,
+    pinned: Option<(&File, Option<FolderIdentity>)>,
+    publication: io::Result<()>,
+) -> io::Result<()> {
     #[cfg(unix)]
     let flushed = match pinned {
         Some((folder, identity)) if folder_identity(dir).ok() != identity => sync_file(folder),
@@ -511,10 +518,7 @@ fn sync_written_dir(fs: &dyn AtomicFs, dir: &Path, path: &Path, pinned: Option<(
         let _ = pinned;
         fs.sync_dir(dir)
     };
-    match flushed {
-        Err(e) if !matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Err(written_error(e, path)),
-        _ => Ok(()),
-    }
+    portal::finish(path, publication, flushed)
 }
 
 /// A rename replaces a file the user can't write (Unix only needs the folder to be writable), so
@@ -823,21 +827,8 @@ fn folder_still_here(dir: &Path, folder: Option<FolderIdentity>) -> bool {
 }
 
 /// A rename or link may succeed inside the portal without publishing the requested host name.
-fn check_portal_publication(
-    fs: &dyn AtomicFs,
-    path: &Path,
-    dir: &Path,
-    target: &Path,
-    published: Option<FolderIdentity>,
-    folder: Option<FolderIdentity>,
-) -> io::Result<()> {
-    portal::check(path, target, fs.document_portal_host_path(target), || {
-        let at_name = std::fs::symlink_metadata(target)?;
-        if !at_name.is_file() || published.is_none() || file_identity(Some(&at_name)) != published || !folder_still_here(dir, folder) {
-            return Err(io::Error::other("the destination changed after publication"));
-        }
-        fs.remove(target)
-    })
+fn check_portal_publication(fs: &dyn AtomicFs, path: &Path, target: &Path) -> io::Result<()> {
+    portal::check(path, target, fs.document_portal_host_path(target))
 }
 
 /// Clear the group and other permission bits of `file` (Unix), when it has any. Elsewhere nothing
@@ -982,7 +973,10 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
             );
             return Err(io::Error::new(e.kind(), RecoveryError(why)));
         }
-        return match fill_new(fs, &new, to, target, new_permissions, true, None) {
+        let copied = fill_new(fs, &new, to, target, new_permissions, true, None).and_then(|()| {
+            check_portal_publication(fs, path, target).or_else(|e| sync_written_dir(fs, dir, path, None, Err(e)))
+        });
+        return match copied {
             // The new content stays until the name of the file is flushed.
             Ok(()) => match sync_recovery_folder(fs, target) {
                 Ok(()) => {
@@ -1058,7 +1052,7 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
         return Err(io::Error::new(refused.kind(), RecoveryError(why)));
     }
     // An existing entry can belong to another writer. Refuse an ungranted name without removing it.
-    let check_portal = || portal::check(path, target, fs.document_portal_host_path(target), || Ok(()));
+    let check_portal = || check_portal_publication(fs, path, target);
     if let Err(e) = check_portal() {
         let why = format!("{e} (the new content is kept in {})", new.display());
         return Err(io::Error::new(e.kind(), RecoveryError(why)));
@@ -1109,7 +1103,7 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
             if kept {
                 let _ = fs.remove(&old);
             }
-            sync_written_dir(fs, dir, path, None)
+            sync_written_dir(fs, dir, path, None, Ok(()))
         }
         Err(e) => {
             let was = if kept { format!(", the file as it was in {}", old.display()) } else { String::new() };
@@ -1615,7 +1609,6 @@ fn create_with_options(
                 Ok(())
             }
         },
-        Ok(()) => check_portal_publication(fs, path, &dir, &target, tmp.identity, identity),
         linked => linked,
     };
     remove_stage(fs, &dir, &tmp, identity);
@@ -1623,16 +1616,15 @@ fn create_with_options(
         return Err(e);
     }
     if let Err(e) = placed {
-        if e.get_ref().is_some_and(|cause| cause.is::<portal::PortalNameError>()) {
-            return Err(e);
-        }
         // A file that appeared in the meantime is someone else's and stays as it is.
         let existed = e.kind() == io::ErrorKind::AlreadyExists;
         return Err(write_error(e, path, &dir, existed));
     }
 
+    let publication = check_portal_publication(fs, path, &target);
     // As in `replace_with_options`, a checked write reports the file it wrote.
-    sync_written_dir(fs, &dir, if check.is_some() { &target } else { path }, pin.as_ref().map(|p| (p, identity)))
+    let written_path = if check.is_some() { &target } else { path };
+    sync_written_dir(fs, &dir, written_path, pin.as_ref().map(|p| (p, identity)), publication)
 }
 
 /// Copy `tmp` into `target`, which must not exist yet, and flush it. A partly written `target` is
@@ -1698,19 +1690,6 @@ fn fill_new(
         fs.sync(&to)
     });
     let copied = copied.and_then(|()| if shared { still_at_name(target, &to) } else { Ok(()) });
-    if copied.is_ok() {
-        // The caller keeps any recovery copy until this file has the requested host name.
-        let host_path = fs.document_portal_host_path(target);
-        portal::check(target, target, host_path, || {
-            if let Some((dir, folder)) = guard
-                && !folder_still_here(dir, folder)
-            {
-                return Err(io::Error::other("the destination folder changed after publication"));
-            }
-            still_at_name(target, &to)?;
-            fs.remove(target)
-        })?;
-    }
     // A failed copy is checked again just before it is removed; a successful one is not.
     let ours = copied.is_ok() || !shared || still_at_name(target, &to).is_ok();
     // With `shared`, a failed `target` is removed while `to` is still open: `to` holds the lock
