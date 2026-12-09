@@ -707,7 +707,7 @@ impl<'a> ListRow<'a> {
     #[must_use]
     pub fn grip(mut self) -> Self {
         self.grip = true;
-        self.icon = Some(IconSpec::svg(craft_behavior::IconId::new("dots-six-vertical")));
+        self.icon = Some(IconSpec::svg(craft_behavior::IconId::new("grip")));
         self
     }
 
