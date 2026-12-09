@@ -24,7 +24,6 @@ fn a_fill_width_gradient_swatch_in_a_popover_takes_the_contents_width() {
         frame.set(shown.output.response.rect);
     });
     let (frame, button, swatch) = (frame.get(), button.get(), swatch.get());
-    eprintln!("DIAG a_fill_width_gradient_swatch_in_a_popover_takes_the_contents_width: frame {frame:?} button {button:?} swatch {swatch:?}");
     assert!(frame.is_positive() && swatch.is_positive(), "the popover shows its swatch: {frame:?} {swatch:?}");
     assert!(frame.contains_rect(swatch), "the swatch lies inside the popover: {swatch:?} in {frame:?}");
     assert!(swatch.width() <= button.width() + 1.0, "the swatch never sets the width, the widest member does: {swatch:?} vs {button:?}");
