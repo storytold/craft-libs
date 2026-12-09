@@ -296,10 +296,6 @@ impl BodyHooks<'_> {
         let (header, footer, end) = (self.measured_header.unwrap_or(Vec2::ZERO), self.measured_footer, self.measured_end.unwrap_or(Vec2::ZERO));
         let took = self.regions_size(props, self.measured_body.unwrap_or(Vec2::ZERO), header, footer, end);
         let size = self.regions_size(props, body, header, footer, end) + (measured - took).max(Vec2::ZERO);
-        eprintln!(
-            "DIAG a_filling_body_takes_the_dialogs_default_body_size: body_sized fixed={} body={body:?} header={header:?} footer={footer:?} end={end:?} measured_body={:?} measured={measured:?} took={took:?} size={size:?}",
-            self.fixed, self.measured_body
-        );
         let mut sized = props.clone();
         match &mut sized.mount {
             Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => overlay.size = Some(size),
@@ -890,13 +886,6 @@ impl BodyHooks<'_> {
                     let screen = crate::contract::overlay::screen_for(&ctx, env, &overlay);
                     shown_placement(&ctx, id, save.as_ref(), &overlay, None, screen, &env.tokens)
                 });
-                if overlay_of(props).is_some_and(|overlay| overlay.body_size.is_some()) {
-                    eprintln!(
-                        "DIAG a_filling_body_takes_the_dialogs_default_body_size: read fixed={} placement={:?}",
-                        placement.size.is_some(),
-                        (placement.pos, placement.size)
-                    );
-                }
                 // A layer the user sized takes that size, at its saved position or where its anchor places it.
                 placement.size.is_some()
             }

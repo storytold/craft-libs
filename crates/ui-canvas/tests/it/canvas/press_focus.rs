@@ -2,8 +2,8 @@
 //! a tool's claimed chords then reach the tool. A press that dismisses an asking popover is not the tool's, nor a canvas
 //! control's.
 
-use craft_behavior::{CancelReason, PointerButton};
 use craft_behavior::kurbo::{Rect as DocRect, Size};
+use craft_behavior::{CancelReason, PointerButton};
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{

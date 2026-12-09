@@ -699,12 +699,6 @@ impl<'m> ToolHost<'m> {
             } else {
                 let alt_navigates = stand_in_navigates(&*tool, alt_stand_in.as_deref(), Mods::ALT);
                 let command_navigates = stand_in_navigates(&*tool, command_stand_in.as_deref(), Mods::CMD);
-                if alt_stand_in.is_some() || command_stand_in.is_some() {
-                    eprintln!(
-                        "DIAG a_press_navigation_takes_leaves_a_closing_popover_open: note rect={rect:?} selected_takes_alt={} alt_navigates={alt_navigates} command_navigates={command_navigates}",
-                        tool.takes(PointerButton::Primary, Mods::ALT)
-                    );
-                }
                 if alt_navigates {
                     overlay::note_navigation(&ctx, rect, overlay::NavigationHold::Alt);
                 }
@@ -1459,14 +1453,6 @@ impl<'a, 't: 'a> Run<'a, 't> {
         // A primary press beside a popup that asks its owner about such presses (a colour popover) is that popup's
         // dismissal: the selected tool does not take it, while a momentary tool or a held stand-in (navigation) does.
         let dismissal = self.momentary.is_none() && pointer.button == PointerButton::Primary && overlay::press_beside_asking(self.ctx);
-        if self.alt.is_some() {
-            eprintln!(
-                "DIAG a_press_navigation_takes_leaves_a_closing_popover_open: begin mods={:?} dismissal={dismissal} selected_takes={} stand_for={:?}",
-                pointer.mods,
-                self.pick_as(None).takes(pointer.button, pointer.mods),
-                self.stand_for(&pointer)
-            );
-        }
         if dismissal || !self.pick_as(None).takes(pointer.button, pointer.mods) {
             who = self.stand_for(&pointer);
             if who.is_none() {

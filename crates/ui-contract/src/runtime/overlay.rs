@@ -843,13 +843,6 @@ pub(crate) fn absorb_presses(ctx: &Context, input: &mut crate::runtime::egui::in
     if navigates {
         with_persist(ctx, input.viewport_id, |persist| persist.navigation_press = true);
     }
-    let pressed = input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
-    if pressed && !navigation.is_empty() {
-        eprintln!(
-            "DIAG a_press_navigation_takes_leaves_a_closing_popover_open: hook zone={navigation:?} navigates={navigates} absorb_zone={}",
-            zone.is_some()
-        );
-    }
     // A primary press beside an asking layer stays in the input, marked for the canvas tools of every pass that reads it.
     if let Some(ask) = ask {
         let beside = input.events.iter().any(|event| {
