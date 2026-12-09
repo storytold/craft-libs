@@ -1,7 +1,7 @@
 //! The platform's font service through fontique: CoreText's available fonts on macOS (fonts that
 //! Adobe Fonts, RightFont and other managers activate from their own folders included),
 //! DirectWrite's system font collection on Windows (per-user fonts and font-service fonts
-//! included), and fontconfig on Linux and FreeBSD (Flatpak's host fonts included).
+//! included, with the files of fonts GDI has loaded that the collection leaves out), and fontconfig on Linux and FreeBSD (Flatpak's host fonts included).
 //!
 //! One fontique collection serves the whole process: the catalog lists its files, and the UI's
 //! font fallback ([`collection`]) queries the same collection, so the system's fonts are
@@ -138,9 +138,9 @@ mod imp {
     }
 
     pub fn font_files(refresh: bool) -> Vec<PathBuf> {
-        with(refresh, |s| {
+        let mut files = with(refresh, |s| {
             let names: Vec<String> = s.collection.family_names().map(str::to_owned).collect();
-            let mut files: Vec<PathBuf> = names
+            names
                 .iter()
                 .filter_map(|name| s.collection.family_by_name(name))
                 .flat_map(|family| {
@@ -153,11 +153,15 @@ mod imp {
                         })
                         .collect::<Vec<_>>()
                 })
-                .collect();
-            files.sort();
-            files.dedup();
-            files
-        })
+                .collect::<Vec<PathBuf>>()
+        });
+        // Fonts a font service loads with GDI from its own folders, which DirectWrite's collection
+        // doesn't always hold. Read after the shared collection's lock is released.
+        #[cfg(windows)]
+        files.extend(craft_font_os_windows::gdi_font_files(refresh));
+        files.sort();
+        files.dedup();
+        files
     }
 
     pub fn generic_family_names(generic: crate::Generic) -> Vec<String> {
@@ -176,6 +180,45 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// DirectWrite lists the installed fonts, by their files' full paths.
+        #[cfg(windows)]
+        #[test]
+        fn directwrite_lists_the_installed_font_files() {
+            let files = font_files(true);
+            assert!(files.iter().all(|f| f.is_absolute()), "{:?}", files.first());
+            let fonts = Path::new(&std::env::var("WINDIR").unwrap()).join("Fonts").to_string_lossy().to_lowercase();
+            assert!(files.iter().any(|f| f.to_string_lossy().to_lowercase().starts_with(&fonts)), "{} files, {:?}", files.len(), files.first());
+        }
+
+        /// A font only GDI has loaded, from a file without an extension outside the font folders,
+        /// is in the catalog's families after a scan with the font service.
+        #[cfg(windows)]
+        #[test]
+        fn a_font_only_gdi_has_loaded_is_in_the_catalog() {
+            let dir = std::env::temp_dir().join(format!("craft-font-catalog-gdi-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf");
+            let mut data = std::fs::read(source).unwrap();
+            let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+            for (from, to) in [(utf16("Ubuntu"), utf16("GdiCat")), (b"Ubuntu".to_vec(), b"GdiCat".to_vec())] {
+                let mut i = 0;
+                while let Some(at) = data[i..].windows(from.len()).position(|w| w == from) {
+                    data[i + at..i + at + to.len()].copy_from_slice(&to);
+                    i += at + to.len();
+                }
+            }
+            let file = dir.join("29458");
+            std::fs::write(&file, data).unwrap();
+            let font = craft_font_os_windows::PrivateFont::load(&file).unwrap();
+            let catalog = crate::Catalog::new(crate::FontEnv::from_process()).with_font_service(true).with_registry(false);
+            catalog.rescan();
+            drop(font);
+            let families = catalog.families();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(families.iter().any(|f| f == "GdiCat"), "GdiCat not in {} families", families.len());
+        }
 
         #[test]
         fn store_files_leave_out_large_collections_and_deep_folders_and_follow_links() {

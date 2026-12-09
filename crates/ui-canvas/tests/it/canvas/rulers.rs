@@ -4,8 +4,8 @@ use craft_behavior::geometry::{SnapOptions, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{CancelReason, CanvasView, Mixed, RulerUnits, TickLabels, Ticks};
 use craft_ui::canvas::{
-    CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, PageFrame, Pasteboard, RulerText, Rulers, Snap,
-    StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
+    CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, PageFrame, Pasteboard,
+    RulerNumbers, RulerText, Rulers, Snap, StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::TickRank;
@@ -170,6 +170,174 @@ fn signed_tick_labels_carry_the_sign_and_drop_trailing_zeros() {
     for (padded, plain) in distance.iter().zip(&signed) {
         let (padded, plain) = (padded.parse::<f64>(), plain.parse::<f64>().map(f64::abs));
         assert_eq!(padded, plain, "each tick is the same distance from the zero point in both styles");
+    }
+}
+
+/// The top strip's furthest labelled value over a pixel ruler whose rulers count `scale` of their units per canvas unit
+/// along x, and the fixture, its strips keyed `rulers.top` and `rulers.left`.
+fn scaled_top_reach(scale: f64) -> (f64, Fixture) {
+    let room = Vec2::new(800.0, 600.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 300.0), 1.0);
+    let text = RulerText::new(RulerUnits::new(1.0, Ticks::decimal(true)).with_labels(TickLabels::Signed), UnitKind::Pixels);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero)).top_key("rulers.top").left_key("rulers.left").unit_scale((scale, 1.0));
+        let _ = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+    });
+    fixture.room(room).settle();
+    let top = fixture.tree().find_key("rulers.top");
+    let strip = top.first().and_then(|node| fixture.tree().bounds_of(*node)).expect("the keyed top strip");
+    let reach =
+        fixture.texts().iter().filter(|run| strip.contains_rect(run.rect)).filter_map(|run| run.text.parse::<f64>().ok()).fold(f64::MIN, f64::max);
+    (reach, fixture)
+}
+
+/// The host's keys name the two strips, and a top ruler that counts two of its units per canvas unit labels twice the
+/// reach over the same strip; the left ruler is unchanged.
+#[trial]
+fn a_scaled_top_ruler_counts_further_over_the_same_strip_and_the_strips_take_the_hosts_keys() {
+    let (plain, _) = scaled_top_reach(1.0);
+    let (scaled, fixture) = scaled_top_reach(2.0);
+    assert!(plain > 0.0, "the plain ruler labels the strip: {plain}");
+    assert!(scaled > plain * 1.5, "the scaled ruler reaches further ({scaled}) than the plain one ({plain})");
+    let (top, left) = (fixture.tree().find_key("rulers.top"), fixture.tree().find_key("rulers.left"));
+    assert!(top.len() == 1 && left.len() == 1 && top != left, "each strip takes its own key");
+}
+
+/// A host table that labels every unit, whatever the zoom.
+fn every_unit(_: f64) -> (f64, u32) {
+    (1.0, 1)
+}
+
+/// Where a host's table labels ticks closer than a label is long, the rulers leave the labels out rather than run one
+/// into the next: no two label runs in the strips overlap, the vertical strip's stacked characters included.
+#[trial]
+fn labels_that_do_not_fit_between_labelled_ticks_are_left_out() {
+    let room = Vec2::new(800.0, 600.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 300.0), 1.0);
+    // A unit every 8 points: two-digit labels are longer than that across and down.
+    let text = RulerText::new(RulerUnits::new(1.0 / 8.0, Ticks::Custom(every_unit)), UnitKind::Points);
+    let content = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&content);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero));
+        let shown = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+        if let Some(rulers) = shown.output.rulers {
+            seen.set(rulers.content_rect());
+        }
+    });
+    fixture.room(room);
+    fixture.settle();
+    let content = content.get();
+    let runs: Vec<Rect> =
+        fixture.texts().iter().map(|run| run.rect).filter(|rect| rect.max.y <= content.min.y + 0.5 || rect.max.x <= content.min.x + 0.5).collect();
+    for (at, a) in runs.iter().enumerate() {
+        for b in &runs[at + 1..] {
+            assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "ruler labels overlap: {a:?} and {b:?}");
+        }
+    }
+}
+
+/// A host table that labels every unit and ticks its halves.
+fn every_unit_halved(_: f64) -> (f64, u32) {
+    (1.0, 2)
+}
+
+/// A two-digit number stacked down the vertical strip reaches the half-unit tick, which would cut it in two. The
+/// rulers leave out a stacked number a tick runs into; the level two-digit labels across the top stay.
+#[trial]
+fn no_tick_cuts_a_stacked_vertical_label() {
+    let room = Vec2::new(800.0, 900.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(0.0, 0.0), 1.0);
+    let text = RulerText::new(RulerUnits::new(2.54 / 72.0, Ticks::Custom(every_unit_halved)), UnitKind::Centimetres);
+    let content = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&content);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero));
+        let shown = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+        if let Some(rulers) = shown.output.rulers {
+            seen.set(rulers.content_rect());
+        }
+    });
+    fixture.room(room);
+    fixture.settle();
+    let content = content.get();
+    let (top, left) = (|rect: &Rect| rect.max.y <= content.min.y + 0.5, |rect: &Rect| rect.max.x <= content.min.x + 0.5);
+    let runs: Vec<(Rect, String)> =
+        fixture.texts().iter().filter(|run| top(&run.rect) || left(&run.rect)).map(|run| (run.rect, run.text.clone())).collect();
+    let ticks: Vec<Rect> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::LineSegment { points, .. } => Some(Rect::from_two_pos(points[0], points[1])),
+            _ => None,
+        })
+        // The painter clips the strip's ticks to it, off the corner box.
+        .filter(|tick| left(tick) && tick.height() < 0.5 && tick.min.y >= content.min.y)
+        .collect();
+    assert!(!ticks.is_empty(), "the vertical strip paints ticks");
+    for (run, label) in runs.iter().filter(|(run, _)| left(run) && run.min.y >= content.min.y) {
+        let crossing: Vec<&Rect> = ticks.iter().filter(|tick| tick.intersects(run.shrink(0.5))).collect();
+        assert!(crossing.is_empty(), "the label {label:?} at {run:?} is crossed by {crossing:?}");
+    }
+    assert!(runs.iter().any(|(run, label)| top(run) && label.len() == 2), "two-digit labels stay across the top: {runs:?}");
+}
+
+/// The shapes a settled frame of rulers draws, their zero point `locked` or not, under the app's `mark`.
+fn ruler_shapes(locked: bool, mark: LockedZeroMark) -> usize {
+    let room = Vec2::new(800.0, 600.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 300.0), 1.0);
+    let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero)).origin_locked(locked);
+        let _ = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+    });
+    fixture.root_value(mark).room(room).settle();
+    fixture.frame_shapes().len()
+}
+
+/// The corner of rulers whose zero point is locked keeps its "+" by default; under `LockedZeroMark::Hidden` it shows
+/// none, while an unlocked zero point keeps its "+" under either.
+#[trial]
+fn a_locked_zero_point_keeps_its_corner_mark_unless_the_app_hides_it() {
+    let shown = ruler_shapes(true, LockedZeroMark::Shown);
+    assert_eq!(shown, ruler_shapes(false, LockedZeroMark::Shown), "by default a locked zero point's corner is drawn as an unlocked one's");
+    assert!(ruler_shapes(true, LockedZeroMark::Hidden) < shown, "a hidden mark draws fewer shapes in the corner");
+    assert_eq!(ruler_shapes(false, LockedZeroMark::Hidden), shown, "an unlocked zero point keeps its mark");
+}
+
+/// Upright numbers read across the left strip, so the strip holds a three-digit number whole: a picture's rows in the
+/// hundreds read as written, not cut to their first two digits at the strip's edge.
+#[trial]
+fn an_upright_left_strip_holds_three_digit_numbers_whole() {
+    let room = Vec2::new(800.0, 900.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 450.0), 1.0);
+    let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let content = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&content);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero));
+        let shown = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+        if let Some(rulers) = shown.output.rulers {
+            seen.set(rulers.content_rect());
+        }
+    });
+    fixture.root_value(RulerNumbers::Upright).room(room);
+    fixture.settle();
+    let content = content.get();
+    let left: Vec<(Rect, String)> = fixture
+        .texts()
+        .iter()
+        .filter(|run| run.rect.min.x < content.min.x && run.rect.min.y >= content.min.y)
+        .map(|run| (run.rect, run.text.clone()))
+        .collect();
+    assert!(left.iter().any(|(_, label)| label.len() == 3), "the left strip labels rows in the hundreds: {left:?}");
+    for (run, label) in left.iter().filter(|(_, label)| label.len() <= 3) {
+        assert!(run.max.x <= content.min.x + 0.5, "the upright {label:?} at {run:?} runs past the strip's edge at {}", content.min.x);
     }
 }
 

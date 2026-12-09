@@ -1,14 +1,24 @@
 //! Incremental flat OpenEXR output (feature `decode`).
 //!
 //! [`write_scanlines`] asks for one typed channel row at a time. [`write_tiles`] asks for one
-//! tile at a time. Both buffer a single compression block, with sample and codec scratch space,
-//! metadata and one offset per chunk.
+//! tile at a time. Both hold one row or tile of samples, metadata and one offset per chunk. Blocks
+//! of at least 16 KiB are compressed on up to eight threads: a bounded number of filled blocks (16
+//! MiB of samples plus one block at most) wait for compression, each thread holds its own codec
+//! scratch space, and chunks are written in file order, so the bytes match a single-threaded write.
+//! The choice is made per part: blocks of an uncompressed part or smaller than 16 KiB are filled,
+//! compressed and written one at a time, after every earlier chunk has been written, also in a file
+//! whose other parts are compressed in parallel.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{Seek, SeekFrom, Write};
+use std::num::NonZero;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, mpsc};
+use std::thread;
 
+use exr::block::chunk::Chunk;
 use exr::block::writer::ChunksWriter;
 use exr::block::{BlockIndex, UncompressedBlock, enumerate_ordered_header_block_indices};
 use exr::math::{RoundingMode, Vec2};
@@ -28,6 +38,14 @@ const SHORT_NAME_BYTES: usize = 31;
 const VERSION_WORD_OFFSET: u64 = 4;
 const MAX_HEADER_BYTES: usize = 8 << 20;
 const MAX_TEXT_ATTRIBUTES: usize = 16_384;
+// Below this many uncompressed bytes per block, handing a block to another thread costs about as
+// much as compressing it.
+const MIN_PARALLEL_BLOCK_BYTES: usize = 16 << 10;
+// Uncompressed bytes of the blocks filled but not yet written.
+const MAX_PENDING_BYTES: usize = 16 << 20;
+// Eight threads compress a large ZIP or PIZ file about seven times as fast as one; more mostly add
+// codec scratch memory.
+const MAX_WORKERS: usize = 8;
 
 /// Name and stored sample type of a full-resolution channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +165,11 @@ impl RowSamples<'_> {
 /// and cleanup of partial output after an I/O or callback error. Invalid descriptors are rejected
 /// before output begins. Maximums are 1,024 parts, 16,384 channels across all parts, 1,048,576
 /// chunks across all parts and 64 MiB of uncompressed samples per chunk.
+///
+/// Rows of a compressed part with blocks of at least 16 KiB are requested ahead of the output by up
+/// to two blocks per compression thread (at most eight) and 16 MiB of samples plus one block, so
+/// that the blocks can be compressed in parallel. Rows of other parts are requested one block at a
+/// time, after the previous chunk has been written.
 pub fn write_scanlines<W: Write + Seek + ?Sized>(
     out: &mut W,
     display_window: Window,
@@ -162,11 +185,23 @@ pub fn write_scanlines_with_metadata<W: Write + Seek + ?Sized>(
     display_window: Window,
     parts: &[Part<'_>],
     metadata: &Metadata<'_>,
+    fill_row: impl FnMut(usize, usize, usize, RowSamples<'_>) -> Result<usize>,
+) -> Result<()> {
+    write_scanlines_with_workers(out, display_window, parts, metadata, available_workers(), fill_row)
+}
+
+/// [`write_scanlines_with_metadata`] with at most `workers` compression threads.
+pub(crate) fn write_scanlines_with_workers<W: Write + Seek + ?Sized>(
+    out: &mut W,
+    display_window: Window,
+    parts: &[Part<'_>],
+    metadata: &Metadata<'_>,
+    workers: usize,
     mut fill_row: impl FnMut(usize, usize, usize, RowSamples<'_>) -> Result<usize>,
 ) -> Result<()> {
     let (headers, channel_orders) = prepare_headers(display_window, parts.iter().map(|&part| (part, Storage::ScanLines)), metadata)?;
     let mut rows = SampleBuffers::new(&headers, |header| header.layer_size.0)?;
-    write_blocks(out, headers, |index, header| {
+    write_blocks(out, headers, workers, |index, header| {
         let order = channel_orders.get(index.layer).ok_or_else(|| encode("invalid scan-line block part"))?;
         fill_block(index, header, order, &mut rows, &mut fill_row)
     })
@@ -185,6 +220,18 @@ pub fn write_tiles<W: Write + Seek + ?Sized>(
     display_window: Window,
     parts: &[TilePart<'_>],
     metadata: &Metadata<'_>,
+    fill_tile: impl FnMut(usize, Window, &mut TileWriter<'_>) -> Result<()>,
+) -> Result<()> {
+    write_tiles_with_workers(out, display_window, parts, metadata, available_workers(), fill_tile)
+}
+
+/// [`write_tiles`] with at most `workers` compression threads.
+pub(crate) fn write_tiles_with_workers<W: Write + Seek + ?Sized>(
+    out: &mut W,
+    display_window: Window,
+    parts: &[TilePart<'_>],
+    metadata: &Metadata<'_>,
+    workers: usize,
     mut fill_tile: impl FnMut(usize, Window, &mut TileWriter<'_>) -> Result<()>,
 ) -> Result<()> {
     let layouts = parts.iter().map(|part| (part.part, Storage::Tiles(part.tile_width, part.tile_height)));
@@ -195,7 +242,7 @@ pub fn write_tiles<W: Write + Seek + ?Sized>(
     })?;
     let layouts: Vec<_> = headers.iter().zip(&channel_orders).map(|(header, order)| tile_layout(header, order)).collect::<Result<_>>()?;
     let mut supplied = vec![false; layouts.iter().map(Vec::len).max().unwrap_or_default()];
-    write_blocks(out, headers, |index, header| {
+    write_blocks(out, headers, workers, |index, header| {
         let layout = layouts.get(index.layer).ok_or_else(|| encode("invalid tile part"))?;
         let supplied = supplied.get_mut(..layout.len()).ok_or_else(|| encode("invalid tile channel count"))?;
         supplied.fill(false);
@@ -287,6 +334,7 @@ fn tile_window(index: BlockIndex, header: &Header) -> Result<Window> {
 fn write_blocks<W: Write + Seek + ?Sized>(
     mut out: &mut W,
     headers: Headers,
+    workers: usize,
     mut read_block: impl FnMut(BlockIndex, &Header) -> Result<Vec<u8>>,
 ) -> Result<()> {
     if out.stream_position().map_err(encode)? != 0 {
@@ -303,15 +351,31 @@ fn write_blocks<W: Write + Seek + ?Sized>(
             if has_long_names && !meta.requirements.has_long_names {
                 version_update = Some(exr::meta::Requirements { has_long_names: true, ..meta.requirements });
             }
-            for (chunk_index, index) in enumerate_ordered_header_block_indices(&meta.headers) {
+            let headers = &meta.headers;
+            let blocks = enumerate_ordered_header_block_indices(headers);
+            let mut fill = |index: BlockIndex| {
                 let data =
-                    meta.headers.get(index.layer).ok_or_else(|| encode("invalid block part")).and_then(|header| read_block(index, header)).map_err(
+                    headers.get(index.layer).ok_or_else(|| encode("invalid block part")).and_then(|header| read_block(index, header)).map_err(
                         |error| {
                             block_error = Some(error);
                             exr::error::Error::Aborted
                         },
                     )?;
-                let chunk = UncompressedBlock { index, data }.compress_to_chunk(&meta.headers)?;
+                Ok(UncompressedBlock { index, data })
+            };
+            if workers > 1 && headers.iter().any(compresses_large_blocks) {
+                return compress_in_parallel(
+                    &AtomicBool::new(false),
+                    workers,
+                    blocks,
+                    |index| headers.get(index.layer).is_some_and(compresses_large_blocks),
+                    fill,
+                    |block| block.compress_to_chunk(headers),
+                    |chunk_index, chunk| writer.write_chunk(chunk_index, chunk),
+                );
+            }
+            for (chunk_index, index) in blocks {
+                let chunk = fill(index)?.compress_to_chunk(headers)?;
                 writer.write_chunk(chunk_index, chunk)?;
             }
             Ok(())
@@ -330,6 +394,108 @@ fn write_blocks<W: Write + Seek + ?Sized>(
         out.seek(SeekFrom::Start(position)).map_err(encode)?;
     }
     out.flush().map_err(encode)
+}
+
+fn available_workers() -> usize {
+    thread::available_parallelism().map_or(1, NonZero::get).min(MAX_WORKERS)
+}
+
+fn compresses_large_blocks(header: &Header) -> bool {
+    let Vec2(width, height) = header.max_block_pixel_size();
+    let pixels = width.min(header.layer_size.0).saturating_mul(height.min(header.layer_size.1));
+    header.compression != exr::compression::Compression::Uncompressed
+        && pixels.saturating_mul(header.channels.bytes_per_pixel) >= MIN_PARALLEL_BLOCK_BYTES
+}
+
+type Compressed = (usize, usize, exr::error::Result<Chunk>);
+
+/// Fills blocks in order on this thread, compresses those for which `parallel` is true on
+/// `workers` threads, and writes the chunks on this thread in the order the blocks were filled.
+/// Every block is compressed on its own, so the chunks and their offsets are the ones a serial
+/// write produces. A block for which `parallel` is false waits until every earlier chunk has been
+/// written, then is filled, compressed and written on this thread before the next block is filled.
+/// After an error the workers drop the blocks still queued instead of compressing them; `cancelled`
+/// is set at that moment, so a caller can also watch it.
+pub(crate) fn compress_in_parallel(
+    cancelled: &AtomicBool,
+    workers: usize,
+    blocks: impl Iterator<Item = (usize, BlockIndex)>,
+    parallel: impl Fn(BlockIndex) -> bool,
+    mut fill: impl FnMut(BlockIndex) -> exr::error::Result<UncompressedBlock>,
+    compress: impl Fn(UncompressedBlock) -> exr::error::Result<Chunk> + Sync,
+    mut write: impl FnMut(usize, Chunk) -> exr::error::UnitResult,
+) -> exr::error::UnitResult {
+    let (job_sender, jobs) = mpsc::channel::<(usize, UncompressedBlock)>();
+    let (done_sender, done) = mpsc::channel::<Compressed>();
+    let jobs = Mutex::new(jobs);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            let (jobs, done_sender, compress) = (&jobs, done_sender.clone(), &compress);
+            scope.spawn(move || {
+                // A worker stops when the job sender is dropped, the writer stops listening or the
+                // write was cancelled.
+                while let Some((sequence, block)) = jobs.lock().ok().and_then(|jobs| jobs.recv().ok()) {
+                    if cancelled.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let bytes = block.data.len();
+                    let chunk = catch_unwind(AssertUnwindSafe(|| compress(block)))
+                        .unwrap_or_else(|_| Err(exr::error::Error::Invalid("block compressor panicked".into())));
+                    if done_sender.send((sequence, bytes, chunk)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(done_sender);
+        let written = || {
+            let mut blocks = blocks.fuse().peekable();
+            let mut chunk_indices = VecDeque::new();
+            let mut ready = BTreeMap::new();
+            let (mut next_fill, mut next_write, mut pending_bytes) = (0usize, 0usize, 0usize);
+            loop {
+                match blocks.peek().copied() {
+                    Some((chunk_index, index)) if parallel(index) => {
+                        if next_fill - next_write < 2 * workers && pending_bytes < MAX_PENDING_BYTES {
+                            blocks.next();
+                            let block = fill(index)?;
+                            pending_bytes += block.data.len();
+                            chunk_indices.push_back(chunk_index);
+                            job_sender.send((next_fill, block)).map_err(|_| exr::error::Error::Invalid("block compressors stopped".into()))?;
+                            next_fill += 1;
+                            continue;
+                        }
+                    }
+                    Some((chunk_index, index)) if next_write == next_fill => {
+                        blocks.next();
+                        let chunk = compress(fill(index)?)?;
+                        write(chunk_index, chunk)?;
+                        continue;
+                    }
+                    Some(_) => {}
+                    None if next_write == next_fill => return Ok(()),
+                    None => {}
+                }
+                while !ready.contains_key(&next_write) {
+                    let (sequence, bytes, chunk) = done.recv().map_err(|_| exr::error::Error::Invalid("block compressors stopped".into()))?;
+                    ready.insert(sequence, (bytes, chunk));
+                }
+                while let Some((bytes, chunk)) = ready.remove(&next_write) {
+                    let chunk_index = chunk_indices.pop_front().ok_or_else(|| exr::error::Error::Invalid("block order bookkeeping".into()))?;
+                    write(chunk_index, chunk?)?;
+                    pending_bytes -= bytes;
+                    next_write += 1;
+                }
+            }
+        };
+        let result = written();
+        if result.is_err() {
+            cancelled.store(true, Ordering::Release);
+        }
+        // Lets the workers finish before the scope joins them, also after an error.
+        drop(job_sender);
+        result
+    })
 }
 
 #[derive(Clone, Copy)]

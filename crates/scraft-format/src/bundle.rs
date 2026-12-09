@@ -51,7 +51,19 @@ pub fn write_bundle(session: &Session, limits: BundleLimits) -> Result<(Vec<u8>,
     let mut total = 0u64;
 
     for source in &mut fresh.sources {
-        let Some(audio) = fresh.pool.get(source.id) else { continue };
+        // Refuse a recording whose samples alone exceed the limit before a paged source is read in full.
+        if let Some(media) = fresh.pool.media(source.id) {
+            let samples = (media.frames() as u64).saturating_mul(u64::from(media.channels())).saturating_mul(4);
+            let (mut next_count, mut next_total) = (count, total);
+            account(&mut next_count, &mut next_total, usize::try_from(samples).unwrap_or(usize::MAX), limits)?;
+        }
+        let Some(audio) = fresh.pool.get(source.id) else {
+            // A source whose audio exists but cannot be read must not be left out silently.
+            if fresh.pool.media(source.id).is_some() {
+                return Err(BundleError::Invalid(format!("{}: audio cannot be read", source.name)));
+            }
+            continue;
+        };
         let bytes = encode(&audio.buffer, &EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(BitDepth::Float32))
             .map_err(|e| BundleError::Audio(e.to_string()))?;
         let base = sanitize_name(&source.name);
@@ -219,6 +231,115 @@ mod tests {
         let wav = files.get(&source.path).unwrap();
         let (_, decoded) = craft_audio::decode(wav, Some("wav")).unwrap();
         assert_eq!(decoded.channels[0], samples);
+    }
+
+    #[test]
+    fn a_paged_source_that_cannot_be_read_fails_the_save() {
+        use crate::{FileFormat, MonoReader, PagedAudio, PoolAudio, Source, SourceId};
+        use std::sync::Arc;
+
+        #[derive(Debug)]
+        struct Unplugged;
+        impl MonoReader for Unplugged {
+            fn read(&self, _: usize, _: usize) -> std::io::Result<Vec<f32>> {
+                Err(std::io::Error::other("drive disconnected"))
+            }
+        }
+        let id = SourceId(7);
+        let mut session = Session::default();
+        session.sources.push(Source {
+            id,
+            name: "Boom".into(),
+            path: "/Volumes/Shuttle/boom.mxf".into(),
+            channels: 1,
+            frames: 1000,
+            sample_rate: 48_000,
+            format: FileFormat::Other,
+            time_reference: 0,
+            unsaved: false,
+        });
+        session.pool.insert(id, PoolAudio::Paged(Arc::new(PagedAudio::new(48_000, 1000, Box::new(Unplugged)).unwrap())));
+        let error = write_bundle(&session, DEFAULT_BUNDLE_LIMITS).unwrap_err();
+        assert!(error.to_string().contains("Boom: audio cannot be read"), "{error}");
+    }
+
+    #[test]
+    fn a_read_failure_after_materializing_makes_the_cached_copy_unavailable_and_fails_the_save() {
+        use crate::{FileFormat, MonoReader, PagedAudio, PoolAudio, Source, SourceId};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        #[derive(Debug)]
+        struct Shuttle(Arc<AtomicBool>);
+        impl MonoReader for Shuttle {
+            fn read(&self, start: usize, frames: usize) -> std::io::Result<Vec<f32>> {
+                if self.0.load(Ordering::Relaxed) {
+                    return Err(std::io::Error::other("drive disconnected"));
+                }
+                Ok((start..start + frames).map(|n| n as f32 / 1e6).collect())
+            }
+        }
+        let ejected = Arc::new(AtomicBool::new(false));
+        let paged = Arc::new(PagedAudio::new(48_000, 1000, Box::new(Shuttle(ejected.clone()))).unwrap());
+        let id = SourceId(8);
+        let mut session = Session::default();
+        session.sources.push(Source {
+            id,
+            name: "Lav".into(),
+            path: "/Volumes/Shuttle/lav.mxf".into(),
+            channels: 1,
+            frames: 1000,
+            sample_rate: 48_000,
+            format: FileFormat::Other,
+            time_reference: 0,
+            unsaved: false,
+        });
+        session.pool.insert(id, PoolAudio::Paged(paged.clone()));
+        assert!(session.pool.get(id).is_some(), "the full recording materializes while the drive is there");
+        assert!(write_bundle(&session, DEFAULT_BUNDLE_LIMITS).is_ok());
+        // the drive goes away and playback reads a page the transport cache does not hold yet
+        ejected.store(true, Ordering::Relaxed);
+        assert!(paged.prefetch(0).is_err());
+        assert!(!session.pool.contains(id));
+        assert!(session.pool.get(id).is_none() && session.pool.media(id).unwrap().ready_full().is_none(), "the cached copy is not served");
+        let error = write_bundle(&session, DEFAULT_BUNDLE_LIMITS).unwrap_err();
+        assert!(error.to_string().contains("Lav: audio cannot be read"), "{error}");
+    }
+
+    #[test]
+    fn a_paged_source_over_the_size_limit_is_refused_before_it_is_read() {
+        use crate::{FileFormat, MonoReader, PagedAudio, PoolAudio, Source, SourceId};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug)]
+        struct Counted(Arc<AtomicUsize>);
+        impl MonoReader for Counted {
+            fn read(&self, start: usize, frames: usize) -> std::io::Result<Vec<f32>> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(vec![0.0; frames.min(1000 - start)])
+            }
+        }
+        let reads = Arc::new(AtomicUsize::new(0));
+        let id = SourceId(9);
+        let mut session = Session::default();
+        session.sources.push(Source {
+            id,
+            name: "Long".into(),
+            path: "/Volumes/Shuttle/long.mxf".into(),
+            channels: 1,
+            frames: 1000,
+            sample_rate: 48_000,
+            format: FileFormat::Other,
+            time_reference: 0,
+            unsaved: false,
+        });
+        session.pool.insert(id, PoolAudio::Paged(Arc::new(PagedAudio::new(48_000, 1000, Box::new(Counted(reads.clone()))).unwrap())));
+        // 1000 mono float frames need 4000 bytes of samples, more than the 1000-byte limit.
+        let limits = BundleLimits { bytes: 1000, ..DEFAULT_BUNDLE_LIMITS };
+        let error = write_bundle(&session, limits).unwrap_err();
+        assert!(error.to_string().contains("too large to save"), "{error}");
+        assert_eq!(reads.load(Ordering::Relaxed), 0, "the recording was read before the size check");
     }
 
     #[test]

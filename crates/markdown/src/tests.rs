@@ -21,6 +21,29 @@ fn emphasis() {
     assert!(matches!(&s[0], Inline::Text(t, f) if t == "gone" && f.strike));
 }
 
+/// An empty `<a id>` or `<a name>` is an anchor whatever the case of its `</a>` (wordcraft#3715).
+#[test]
+fn empty_html_anchor() {
+    let anchors = |s: &str| inl(s).into_iter().filter_map(|i| if let Inline::Anchor(a) = i { Some(a) } else { None }).collect::<Vec<_>>();
+    assert_eq!(anchors(r#"x <a id="n"></a> y"#), vec!["n"]);
+    assert_eq!(anchors(r#"x <a name="m"></A> y"#), vec!["m"]);
+    assert_eq!(anchors(r#"<A id="p"></a>"#), vec!["p"]);
+    assert!(anchors(r#"<a id="n">text</a>"#).is_empty());
+    assert!(anchors(r#"<a id="n"></"#).is_empty());
+    assert!(anchors(r#"<a id="n"></aé"#).is_empty());
+}
+
+/// Every `<a …>` tag lower-cased a copy of the rest of its paragraph to look for `</a>`
+/// (wordcraft#3715): quadratic on a paragraph of tags.
+#[test]
+fn a_paragraph_of_anchor_tags_parses_in_linear_time() {
+    let src = "<a x>".repeat(1_000_000);
+    let t = std::time::Instant::now();
+    inl(&src);
+    // Well under a second now; the per-tag copy took 40 s in a release build.
+    assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+}
+
 #[test]
 fn links_code_escapes() {
     let s = inl("see [the *site*](http://x.org \"T\") and `a*b*` \\*lit\\* &amp; <https://y.com>");
@@ -34,6 +57,28 @@ fn links_code_escapes() {
     assert!(s.iter().any(|i| matches!(i, Inline::Text(t, f) if t == "a*b*" && f.code)));
     let text: String = s.iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect();
     assert!(text.contains("*lit* & "), "{text}");
+}
+
+#[test]
+fn numeric_references_respect_commonmark_digit_limits() {
+    for (input, expected) in [
+        ("&#4294967296;", "&#4294967296;"),
+        ("&#x100000000;", "&#x100000000;"),
+        ("&#87654321;", "&#87654321;"),
+        ("&#xabcdef0;", "&#xabcdef0;"),
+        ("&#X0000041;", "&#X0000041;"),
+        ("&#00000065;", "&#00000065;"),
+        ("&#0000065;", "A"),
+        ("&#x000041;", "A"),
+        ("&#X000041;", "A"),
+        ("&#9999999;", "\u{FFFD}"),
+        ("&#x10FFFF;", "\u{10FFFF}"),
+        ("&#0;", "\u{FFFD}"),
+        ("&#xD800;", "\u{FFFD}"),
+        ("&amp;", "&"),
+    ] {
+        assert_eq!(spans(input), vec![(expected.into(), false, false)], "{input}");
+    }
 }
 
 /// Reference links: `[text][label]`, `[text][]` and `[text]` take their destination from a
