@@ -87,7 +87,7 @@ impl<'a> BodyCx<'a> {
     /// Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set: the opener
     /// `Link` uses. The footer's closure gets this context too.
     pub fn open_url(&mut self, url: &str, new_tab: bool) {
-        crate::runtime::egui::output::open_url(self.memory.ctx(), url, new_tab);
+        crate::runtime::open::request_open(self.memory.ctx(), crate::runtime::open::OpenRequest::url(url, new_tab));
     }
 
     /// The host file service's answer to the picker `ticket`, taken once. A measuring run gets none and leaves
