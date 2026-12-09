@@ -109,11 +109,11 @@ impl Region {
         SYSTEM.get_or_init(read_system).clone()
     }
 
-    /// Makes [`Region::system`] `region` in this process, on every machine. It must run before the first
-    /// `Region::system`, which keeps what it read: a later call changes nothing.
+    /// Makes [`Region::system`] `region` in this process, on every machine, and says whether it is. It must run
+    /// before the first `Region::system`, which keeps what it read: a later call changes nothing.
     #[cfg(feature = "testing")]
-    pub fn pin_system(region: Region) {
-        let _ = SYSTEM.set(region);
+    pub fn pin_system(region: Region) -> bool {
+        *SYSTEM.get_or_init(|| region.clone()) == region
     }
 
     fn from_parts(tag: &Tag) -> Region {
