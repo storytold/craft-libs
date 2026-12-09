@@ -3,7 +3,7 @@
 use craft_behavior::{CursorIcon, CursorPriority, Metrics, Sense};
 use craft_ui::choice::SwatchMetrics;
 use craft_ui::contract::{
-    Access, Common, Component, Cx, DisabledLook, InBar, MeasureCx, Outcome, PaintUi, Pointer as _, PopupKind, Props as _, Role, Sizing,
+    Access, Common, Component, Cx, DisabledLook, InBar, MeasureCx, Outcome, PaintUi, Pointer as _, PopupKind, Props as _, Role,
 };
 use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
 use egui::{CornerRadius, Response, Vec2};
@@ -57,7 +57,7 @@ impl Outcome for GradientSwatchOutput {
 /// The ramp is drawn over the checkerboard where it is translucent, inside the swatch's ring. The
 /// swatch edits nothing; a click is the host's cue. The well has the gradient chip aspect
 /// (`GradientRamp::CHIP_ASPECT`); among a bar's members it is `size.length.short` wide, and with
-/// `Sizing::FillWidth` it takes the wider width the layout offers. AccessKit sees a button named by the label, with `has_popup`
+/// `Sizing::FillWidth` it takes the width the body around gives it. AccessKit sees a button named by the label, with `has_popup`
 /// when the host opens a dialog on the click.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
@@ -123,13 +123,9 @@ impl Component for GradientSwatch<'_> {
         }
         let (wide, high) = GradientRamp::CHIP_ASPECT;
         let chip = height * f32::from(wide) / f32::from(high);
-        let width = if cx.resolved.sizing() == Some(Sizing::FillWidth) {
-            cx.room.filter(|room| room.is_finite()).map_or(chip, |room| room.max(chip))
-        } else if cx.env.get::<InBar>().0 {
-            cx.style.in_bar.max(chip)
-        } else {
-            chip
-        };
+        // A swatch that fills its width (`Sizing::FillWidth`) measures its chip too: the size step widens it where the
+        // body around gives it the width, and a body sizing from its content (a popover's) keeps it at the chip.
+        let width = if cx.env.get::<InBar>().0 { cx.style.in_bar.max(chip) } else { chip };
         Vec2::new(width, height)
     }
 

@@ -6,7 +6,7 @@ use super::radio::RadioKind;
 use super::words::ChoiceWords;
 use crate::contract::{
     Access, Activation, Common, Component, Cx, DisabledLook, DragPreview, GroupHandle, MeasureCx, Meta as _, Outcome, PaintUi, Pointer as _,
-    Props as _, Role, Sizing, Styled as _, WordSetCx as _,
+    Props as _, Role, Styled as _, WordSetCx as _,
 };
 use crate::primitives::textures::UNTINTED;
 use crate::primitives::{
@@ -557,13 +557,9 @@ impl<T: Value + 'static> Component for Swatch<T> {
         if self.shape == SwatchShape::Bar {
             return cx.style.bar;
         }
-        let side = cx.style.side;
-        let width = if cx.resolved.sizing() == Some(Sizing::FillWidth) {
-            cx.room.filter(|room| room.is_finite()).map_or(side, |room| room.max(side))
-        } else {
-            side
-        };
-        Vec2::new(width, side)
+        // A well that fills its width (`Sizing::FillWidth`) measures its square too: the size step widens it where the
+        // body around gives it the width, and a body sizing from its content (a popover's) keeps it at the square.
+        Vec2::splat(cx.style.side)
     }
 
     fn sense(&self) -> Sense {

@@ -3,8 +3,10 @@
 //! column holds its fill children and shows them across the width it settles on. A collection that fills the width
 //! follows the same rule as a container.
 
-use craft_behavior::keyed;
-use craft_ui::buttons::Button;
+use craft_behavior::{IconId, keyed};
+use craft_theme::Srgba;
+use craft_ui::buttons::{Button, IconButton};
+use craft_ui::choice::Swatch;
 use craft_ui::contract::{Bind, LeastWidth, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Divider, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -104,6 +106,35 @@ fn a_content_column_in_a_popover_holds_its_fill_children() {
     assert!((hug.column - hug.text).abs() <= SNAP, "the column is as wide as its widest content-sized child");
     assert!((hug.divider - hug.column).abs() <= SNAP, "a divider in it shows across it");
     assert!(hug.button < hug.column, "a button keeps its own width");
+}
+
+/// A fill-width well on a fill-width row (a colour bar: the well, then its eyedropper) in a popover that sizes to its
+/// content takes the content's width: the popover stays narrower than the screen and as wide as its widest
+/// content-sized member, and the well spans the row's rest inside it.
+#[trial]
+fn a_fill_width_well_in_a_popover_takes_the_contents_width_not_the_screens() {
+    let (screen, frame, button, well, dropper) =
+        (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+    Frames::new().idle(4, |ui| {
+        screen.set(ui.ctx().content_rect());
+        let shown = Popover::new("Settings", Bind::given(true)).show(ui, |ui, _| {
+            button.set(Button::new(LONG).show(ui).rect);
+            Row::new().fill_width().show(ui, |ui, _| {
+                well.set(Swatch::new("Colour", Srgba::rgb(0.2, 0.4, 0.8)).sizing(Sizing::FillWidth).show(ui).response.rect);
+                dropper.set(IconButton::new(IconId::new("eyedropper")).label("Pick").show(ui).rect);
+            });
+        });
+        frame.set(shown.output.response.rect);
+    });
+    let (screen, frame, button, well, dropper) = (screen.get(), frame.get(), button.get(), well.get(), dropper.get());
+    eprintln!("DIAG a_fill_width_well_in_a_popover_takes_the_contents_width_not_the_screens: screen {screen:?} frame {frame:?} button {button:?} well {well:?} dropper {dropper:?}");
+    assert!(frame.is_positive() && well.is_positive(), "the popover shows its well: {frame:?} {well:?}");
+    assert!(frame.width() < screen.width(), "the popover is narrower than the screen: {frame:?} in {screen:?}");
+    assert!(frame.width() + SNAP >= button.width(), "the popover is as wide as its widest content-sized member: {frame:?} vs {button:?}");
+    let row = well.union(dropper);
+    assert!(frame.contains_rect(row), "the well and its eyedropper lie inside the popover: {row:?} in {frame:?}");
+    assert!(row.width() <= button.width() + SNAP, "the fill-width row never sets the width, its widest member does: {row:?} vs {button:?}");
+    assert!(well.width() > well.height(), "the well spans the row's rest, wider than its square: {well:?}");
 }
 
 /// A box the overlay places at its least width lays the column in it out across that width: a search field in the
