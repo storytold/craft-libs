@@ -68,6 +68,13 @@ pub trait Codec {
         true
     }
 
+    /// Filters a complete draft, dropping characters without reordering or adding them. The default applies
+    /// [`filter`](Self::filter) to every character. A codec with fixed formatting may retain that syntax here
+    /// while still refusing those characters when they are newly inserted.
+    fn filter_draft(&self, text: &str) -> String {
+        text.chars().filter(|c| self.filter(*c)).collect()
+    }
+
     /// The rule a typed key meets on top of [`filter`](Self::filter) in a part that refuses keys
     /// (`TextOptions::refuse_keys`); pasted and composed text never meets it. The default takes every key.
     fn key_rule(&self, _c: char) -> bool {
@@ -129,6 +136,10 @@ impl<C: Codec + ?Sized> Codec for &C {
 
     fn filter(&self, c: char) -> bool {
         (**self).filter(c)
+    }
+
+    fn filter_draft(&self, text: &str) -> String {
+        (**self).filter_draft(text)
     }
 
     fn key_rule(&self, c: char) -> bool {
@@ -206,6 +217,8 @@ pub struct NumberCodec {
     round_trip_f32: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
+    /// Only decimal digits, the locale decimal mark and a minus may be inserted.
+    numeric_only: bool,
     /// A leading plus is an absolute sign when reading typed values.
     absolute_plus: bool,
     /// Typed keys take only digits, `-` and `%` ([`NumberCodec::whole_percent_typing`]).
@@ -224,6 +237,7 @@ impl fmt::Debug for NumberCodec {
             .field("signed_zoom", &self.signed_zoom)
             .field("colon_ratio", &self.colon_ratio)
             .field("round_trip_f32", &self.round_trip_f32)
+            .field("numeric_only", &self.numeric_only)
             .field("plus", &self.plus)
             .field("absolute_plus", &self.absolute_plus)
             .field("whole_percent", &self.whole_percent)
@@ -254,6 +268,7 @@ impl PartialEq for NumberCodec {
             && self.signed_zoom == other.signed_zoom
             && self.colon_ratio == other.colon_ratio
             && self.round_trip_f32 == other.round_trip_f32
+            && self.numeric_only == other.numeric_only
             && self.plus == other.plus
             && self.absolute_plus == other.absolute_plus
             && self.whole_percent == other.whole_percent
@@ -314,6 +329,7 @@ impl NumberCodec {
             colon_ratio: false,
             round_trip_f32: false,
             plus: false,
+            numeric_only: false,
             absolute_plus: false,
             whole_percent: false,
         }
@@ -347,6 +363,20 @@ impl NumberCodec {
     pub fn fixed(mut self) -> Self {
         self.fixed = true;
         self
+    }
+
+    /// Limits inserted text to supported decimal digits, the reader's decimal mark and minus.
+    /// Parsing itself still accepts expressions and units for callers that set values directly.
+    #[must_use]
+    pub fn numeric_only(mut self) -> Self {
+        self.numeric_only = true;
+        self
+    }
+
+    /// Whether inserted characters use the numeric-only alphabet.
+    #[must_use]
+    pub const fn is_numeric_only(&self) -> bool {
+        self.numeric_only
     }
 
     /// The same codec writing at least `decimals` decimal places (at most its own), trailing zeros up to them included,
@@ -583,6 +613,9 @@ impl Codec for NumberCodec {
     /// Zoom typing takes digits of any script the reader reads, `/` (and `:` with [`NumberCodec::colon_ratio`]) and the
     /// decimal separator, with an optional minus; other fields take every character.
     fn filter(&self, c: char) -> bool {
+        if self.numeric_only {
+            return crate::quantity::digit(c).is_some() || c == '-' || c == self.reader.decimal_separator();
+        }
         !self.zoom
             || crate::quantity::digit(c).is_some()
             || (self.signed_zoom && c == '-')
