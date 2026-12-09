@@ -345,7 +345,8 @@ pub(crate) struct Persist {
     asked_press: bool,
     /// Where navigation takes a primary press, as the last finished pass's canvases noted.
     navigation_zone: Vec<(Rect, NavigationHold)>,
-    /// The input hook found a primary press that navigation takes (`navigation_zone`) for the running pass.
+    /// The primary press under way is one navigation takes (`navigation_zone`), as the input hook found at its press:
+    /// it stays set over the passes of the press, until the pass that ends with the primary button up.
     navigation_press: bool,
     /// The top live modal layer of the last finished pass in this viewport.
     top_modal: Option<TopModal>,
@@ -836,12 +837,15 @@ pub(crate) fn absorb_presses(ctx: &Context, input: &mut crate::runtime::egui::in
     let (zone, ask) = with_persist(ctx, input.viewport_id, |persist| (persist.absorb_zone.clone(), persist.ask_zone.clone()));
     // A primary press that navigation takes is marked for the layers that close on a press beside them.
     let navigation = with_persist(ctx, input.viewport_id, |persist| persist.navigation_zone.clone());
-    let navigates = input.events.iter().any(|event| {
-        matches!(event, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers }
-            if navigation.iter().any(|(rect, hold)| rect.contains(*pos) && hold.held(modifiers)))
+    let press = input.events.iter().rev().find_map(|event| match event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers } => Some((*pos, *modifiers)),
+        _ => None,
     });
-    if navigates {
-        with_persist(ctx, input.viewport_id, |persist| persist.navigation_press = true);
+    if let Some((pos, modifiers)) = press {
+        let navigates = navigation.iter().any(|(rect, hold)| rect.contains(pos) && hold.held(&modifiers));
+        let alt = modifiers.alt;
+        eprintln!("DIAG an_alt_orbit_keeps_the_brush_presets_open: press {pos:?} alt {alt} zone {navigation:?} navigates {navigates}");
+        with_persist(ctx, input.viewport_id, |persist| persist.navigation_press = navigates);
     }
     // A primary press beside an asking layer stays in the input, marked for the canvas tools of every pass that reads it.
     if let Some(ask) = ask {
@@ -917,8 +921,10 @@ pub fn note_navigation(ctx: &Context, rect: Rect, hold: NavigationHold) {
     with_pass(ctx, |pass| pass.navigation.push((rect, hold)));
 }
 
-/// Whether the running pass's primary press is one navigation takes (`note_navigation`), as the input hook found from
-/// the canvases the last pass showed. A tracked input (`Input::Press`).
+/// Whether the primary press under way is one navigation takes (`note_navigation`), as the input hook found at its
+/// press from the canvases the pass before showed: from the press's pass until the pass that ends with the button up,
+/// so the focus a later pass of an orbit moves is not the focus leaving a layer either. A tracked input
+/// (`Input::Press`).
 pub fn press_navigates(ctx: &Context) -> bool {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Press);
     with_persist(ctx, pass::current_viewport(ctx), |persist| persist.navigation_press)
@@ -1109,7 +1115,9 @@ pub(crate) fn end_pass(ctx: &Context) {
         let last = pass.last.iter().map(|entry| (entry.id, entry.exiting)).collect::<Vec<_>>();
         (pass.current.clone(), last, pass.raise.clone(), pass.navigation.clone())
     });
-    let pressed = pointer::frame_raw(ctx).press.map(|press| press.origin);
+    let pointer_frame = pointer::frame_raw(ctx);
+    let pressed = pointer_frame.press.map(|press| press.origin);
+    let primary_held = pointer_frame.buttons.contains(craft_behavior::Buttons::PRIMARY);
     let now = pass::root_frame_nr(ctx);
     let (order, lifted, floats, asked) = with_persist(ctx, viewport, |persist| {
         let carried = std::mem::take(&mut persist.raise_again);
@@ -1232,7 +1240,7 @@ pub(crate) fn end_pass(ctx: &Context) {
         });
         persist.outside_press = None;
         persist.asked_press = false;
-        persist.navigation_press = false;
+        persist.navigation_press &= primary_held;
         persist.navigation_zone = navigation;
         let top_family = families
             .iter()

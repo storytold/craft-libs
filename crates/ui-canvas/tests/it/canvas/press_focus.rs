@@ -182,10 +182,12 @@ impl CanvasTool for Orbit {
     }
 }
 
-/// q189: a popover that closes on a press beside it (`Outside::Close`) stays open over a press navigation takes (the
-/// canvas's Alt stand-in orbit), as every popup stayed open on an Alt press; a plain press on the canvas still closes it.
-/// The selected tool leaves Alt presses to the stand-in, as a tool does under the app's Alt navigation: the host offers
-/// a press to the selected tool first, and one it takes is no navigation.
+/// q189, L-160a: a popover that closes on a press beside it (`Outside::Close`) and when the focus leaves it, as every
+/// popover does by default, stays open over a press navigation takes (the canvas's Alt stand-in orbit), a click or a
+/// drag over many passes, as every popup stayed open on an Alt press; a plain press on the canvas still closes it. The
+/// press focuses the canvas, and the passes of the orbit after its press see that focus outside the popover. The
+/// selected tool leaves Alt presses to the stand-in, as a tool does under the app's Alt navigation: the host offers a
+/// press to the selected tool first, and one it takes is no navigation.
 #[trial]
 fn a_press_navigation_takes_leaves_a_closing_popover_open() {
     let open = Rc::new(Cell::new(false));
@@ -195,7 +197,8 @@ fn a_press_navigation_takes_leaves_a_closing_popover_open() {
     let mut fixture = Fixture::new(move |ui| {
         let opener = Button::new("Colour").show(ui);
         let mut is_open = shown.get();
-        Popover::new("Colour picker", Bind::bound(&mut is_open)).opened_by(&opener).dismiss(Dismiss::new().outside(Outside::Close)).show(
+        let dismiss = Dismiss::new().outside(Outside::Close).focus_left(true);
+        Popover::new("Colour picker", Bind::bound(&mut is_open)).opened_by(&opener).dismiss(dismiss).show(
             ui,
             |ui, _| {
                 let _ = Button::new("Swatch").show(ui);
@@ -217,6 +220,10 @@ fn a_press_navigation_takes_leaves_a_closing_popover_open() {
     fixture.hold(Modifiers::ALT).click_at(background).settle();
     assert_eq!(orbit.borrow().presses, 1, "the orbit took the Alt press");
     assert!(open.get(), "the popover stays open over the orbit");
+
+    fixture.drag_at(background, vec2(-60.0, -40.0)).settle();
+    assert_eq!(orbit.borrow().presses, 2, "the orbit took the Alt drag");
+    assert!(open.get(), "the popover stays open over every pass of the orbit's drag");
 
     fixture.hold(Modifiers::NONE).click_at(background).settle();
     assert_eq!(main.borrow().presses, 1, "the plain press is the selected tool's");

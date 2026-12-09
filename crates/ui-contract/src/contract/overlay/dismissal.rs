@@ -66,6 +66,7 @@ pub(super) fn dismissal(
         if dismiss.outside == Outside::Close {
             // A press navigation takes (a stand-in's orbit) changes only the view: the layer stays open over it.
             if !overlay::press_navigates(ctx) {
+                eprintln!("DIAG an_alt_orbit_keeps_the_brush_presets_open: outside close of {:?} press {:?}", layer.id, pointer::primary_press(ctx));
                 return Some(CloseReason::Outside);
             }
         } else {
