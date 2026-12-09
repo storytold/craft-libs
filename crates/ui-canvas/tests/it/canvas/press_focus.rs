@@ -7,7 +7,8 @@ use craft_behavior::kurbo::{Rect as DocRect, Size};
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{
-    Canvas, CanvasTool, CanvasWords, CropOverlay, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, tool_pass,
+    Canvas, CanvasTool, CanvasWords, CropOverlay, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer,
+    tool_pass,
 };
 use craft_ui::contract::overlay::{Dismiss, Outside};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
