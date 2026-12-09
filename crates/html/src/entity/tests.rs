@@ -1,4 +1,6 @@
-use super::{BARE_NAMES, GREEK_LOWER, GREEK_UPPER, LATIN1, decode_entity, escape, escape_dq, named, reference, unescape, unescape_attr};
+use super::{
+    BARE_NAMES, GREEK_LOWER, GREEK_UPPER, LATIN1, REFERENCE_READS, decode_entity, escape, escape_dq, named, reference, unescape, unescape_attr,
+};
 
 #[test]
 fn escapes_the_five() {
@@ -115,6 +117,21 @@ fn a_long_run_of_ampersands_is_quick() {
     assert_eq!(unescape(&s), s);
     let s = "&aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".repeat(20_000);
     assert_eq!(unescape(&s), s);
+}
+
+#[test]
+fn a_run_of_references_is_read_in_linear_time() {
+    // No `&` in these runs starts a reference, so a reader that scans past a reference's first
+    // bytes reads the rest of the run again for every `&`.
+    for unit in ["&#", "&#x", "&aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] {
+        for n in [1_000, 4_000] {
+            let text = unit.repeat(n);
+            REFERENCE_READS.with(|reads| reads.set(0));
+            assert_eq!(unescape(&text), text);
+            let reads = REFERENCE_READS.with(std::cell::Cell::get);
+            assert!(reads <= 2 * text.len(), "{n} of {unit}: {reads} bytes read for {} bytes", text.len());
+        }
+    }
 }
 
 proptest::proptest! {

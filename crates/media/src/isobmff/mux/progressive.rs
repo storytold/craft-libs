@@ -286,7 +286,26 @@ impl<W: Write + Seek> Mp4Writer<W> {
 impl<W: Read + Write + Seek> Mp4Writer<W> {
     /// Finish with `moov` in front of `mdat` ("fast start"): media data is shifted forward in place.
     pub fn finish_faststart(mut self) -> Result<W> {
+        self.move_index_to_front(|_, _| true)?;
+        Ok(self.w)
+    }
+
+    /// Finish with the index in front, reporting `(bytes_moved, total_bytes)` before moving
+    /// media data and after each chunk. The counts cover the bytes shifted in place.
+    ///
+    /// Return `false` from `progress` to stop. `Ok(None)` means the output is incomplete and
+    /// must be discarded. I/O and muxing errors are still returned as errors.
+    pub fn finish_faststart_with_progress(mut self, progress: impl FnMut(u64, u64) -> bool) -> Result<Option<W>> {
+        self.move_index_to_front(progress).map(|finished| finished.then_some(self.w))
+    }
+
+    fn move_index_to_front(&mut self, mut progress: impl FnMut(u64, u64) -> bool) -> Result<bool> {
         self.finish_mdat()?;
+        let (start, end) = (self.pad_pos, self.pos);
+        let total = end - start;
+        if !progress(0, total) {
+            return Ok(false);
+        }
         let mut moov = self.build_moov(0, false)?;
         let mut force = false;
         loop {
@@ -301,8 +320,6 @@ impl<W: Read + Write + Seek> Mp4Writer<W> {
             moov = next;
         }
         let shift = moov.len() as u64;
-        let start = self.pad_pos;
-        let end = self.pos;
         let mut buf = vec![0u8; 1 << 20];
         let mut cur = end;
         while cur > start {
@@ -312,11 +329,14 @@ impl<W: Read + Write + Seek> Mp4Writer<W> {
             self.w.read_exact(&mut buf[..n])?;
             self.w.seek(SeekFrom::Start(cur + shift))?;
             self.w.write_all(&buf[..n])?;
+            if !progress(end - cur, total) {
+                return Ok(false);
+            }
         }
         self.w.seek(SeekFrom::Start(start))?;
         self.w.write_all(&moov)?;
         self.w.seek(SeekFrom::Start(end + shift))?;
         self.w.flush()?;
-        Ok(self.w)
+        Ok(true)
     }
 }

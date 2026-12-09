@@ -10,6 +10,17 @@ craft_ui::words! {
         x: "guides.x" = "X";
         y: "guides.y" = "Y";
 
+        /// A vertical guide left of the bounds' centre.
+        left_of_centre: template "guides.leftOfCentre" = "{distance} left of centre";
+        /// A vertical guide right of the bounds' centre.
+        right_of_centre: template "guides.rightOfCentre" = "{distance} right of centre";
+        /// A horizontal guide above the bounds' centre.
+        above_centre: template "guides.aboveCentre" = "{distance} above centre";
+        /// A horizontal guide below the bounds' centre.
+        below_centre: template "guides.belowCentre" = "{distance} below centre";
+        /// A guide through the bounds' centre.
+        at_centre: "guides.atCentre" = "Centre";
+
         shape_rect: "marquee.shapeRect" = "Rectangle";
         shape_ellipse: "marquee.shapeEllipse" = "Ellipse";
         shape_polygon: "marquee.shapePolygon" = "Polygon";
