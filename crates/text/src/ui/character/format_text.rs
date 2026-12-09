@@ -231,7 +231,7 @@ impl<'a> FormatText<'a> {
         let dialog_words = env.words::<ParagraphDialogWords>();
         let units = env.units();
         let unit = DocUnit::points();
-        let lengths = Lengths { units: &units, unit };
+        let lengths = Lengths { units: &units, unit, target: None };
         let reason = |control: FormatControl| unsupported.iter().find(|(c, _)| *c == control).map(|(_, reason)| reason);
 
         let size_presets = length_menu(&units, unit, self.size_presets);
@@ -335,12 +335,13 @@ impl<'a> FormatText<'a> {
         let mut requests = HostRequests::new();
         let character_edits = |events: Vec<EditEvent<CharacterChange>>| events.into_iter().map(|event| event.map(FormatTextChange::Character));
 
-        let panel = Stack::new().label(self.label).show(ui, |ui, _| {
+        // The panel is as wide as the room its fill-width font field lays out in.
+        let panel = Stack::new().fill_width().label(self.label).show(ui, |ui, _| {
             // The font, across the panel.
             #[cfg(feature = "font-picker")]
-            let family = family_field(ui, &cw, character, families, reason(FormatControl::Font), picker.as_mut());
+            let family = family_field(ui, &cw, character, families, reason(FormatControl::Font), Some(Sizing::FillWidth), picker.as_mut());
             #[cfg(not(feature = "font-picker"))]
-            let family = family_field(ui, &cw, character, families, reason(FormatControl::Font));
+            let family = family_field(ui, &cw, character, families, reason(FormatControl::Font), Some(Sizing::FillWidth));
             edits.extend(character_edits(family.edits));
             if let Some(key) = family.host_picked {
                 edits.push(picked_event(FormatTextChange::HostFont(key), cw.family.as_str()));

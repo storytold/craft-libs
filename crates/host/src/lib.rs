@@ -13,7 +13,7 @@ use std::sync::Arc;
 use craft_i18n::{I18n, Lang, Words};
 
 pub use files::{
-    FileError, FileFilter, Files, NoPickFiles, PendingPick, PickAnswer, PickId, PickKind, PickRequest, Picked, ScriptedFiles, WriteIntent,
+    FileError, FileFilter, FileHandle, Files, NoPickFiles, PendingPick, PickAnswer, PickId, PickKind, PickRequest, Picked, ScriptedFiles, WriteIntent,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::ThreadJobs;
@@ -26,6 +26,7 @@ pub use ui::HostScope;
 #[derive(Clone)]
 pub struct Host {
     app: AppInfo,
+    icon_png: Option<&'static [u8]>,
     i18n: Option<Arc<I18n>>,
     lang: Lang,
     settings: Arc<dyn SectionStore>,
@@ -45,6 +46,7 @@ fn next_generation() -> u64 {
 /// Collects a [`Host`]'s services; each one defaults when not set.
 pub struct HostBuilder {
     app: AppInfo,
+    icon_png: Option<&'static [u8]>,
     i18n: Option<Arc<I18n>>,
     lang: Option<Lang>,
     settings: Option<Arc<dyn SectionStore>>,
@@ -56,7 +58,7 @@ pub struct HostBuilder {
 impl Host {
     /// Starts a host for `app`; every service not set on the builder gets its default.
     pub fn builder(app: AppInfo) -> HostBuilder {
-        HostBuilder { app, i18n: None, lang: None, settings: None, commands: None, jobs: None, files: None }
+        HostBuilder { app, icon_png: None, i18n: None, lang: None, settings: None, commands: None, jobs: None, files: None }
     }
 
     /// Which host this is: a host and its clones hold the same services and language, and one built anew
@@ -69,6 +71,11 @@ impl Host {
     /// The app's name and version.
     pub fn app(&self) -> &AppInfo {
         &self.app
+    }
+
+    /// The app's icon as PNG bytes ([`HostBuilder::icon_png`]); `None` when the app gave none.
+    pub fn icon_png(&self) -> Option<&'static [u8]> {
+        self.icon_png
     }
 
     /// The app's catalogs; `None` until the app uses craft-i18n (library words are English then).
@@ -151,6 +158,13 @@ impl Host {
 }
 
 impl HostBuilder {
+    /// The app's icon as PNG bytes, its 128 px app icon: the library dialogs that name the app (the update dialogs)
+    /// show it beside the name. Default: none; those dialogs then show the name's first letter in its place.
+    pub fn icon_png(mut self, png: &'static [u8]) -> Self {
+        self.icon_png = Some(png);
+        self
+    }
+
     /// Default: none (English).
     pub fn i18n(mut self, i18n: Arc<I18n>) -> Self {
         self.i18n = Some(i18n);
@@ -192,6 +206,7 @@ impl HostBuilder {
         let lang = self.lang.or_else(|| self.i18n.as_ref().map(|i18n| i18n.system_lang())).unwrap_or(Lang::EN);
         Host {
             app: self.app,
+            icon_png: self.icon_png,
             i18n: self.i18n,
             lang,
             settings: self.settings.unwrap_or_else(|| Arc::new(MemorySections::default())),
@@ -363,5 +378,32 @@ mod tests {
         Host::builder(APP).lang(Lang::PSEUDO).install(&ctx);
         ctx.memory_mut(|m| *m = Default::default());
         assert_eq!(Host::try_of_ctx(&ctx).map(|h| h.lang()), Some(Lang::PSEUDO));
+    }
+
+    /// `Picked` keeps the variants apps match without a wildcard: a match over these compiles only while no other
+    /// answer exists.
+    #[test]
+    fn a_pick_answer_matches_exhaustively_over_its_variants() {
+        let named = |picked: &Picked| match picked {
+            Picked::Cancelled => "cancelled",
+            Picked::Paths(_) => "paths",
+            Picked::Saved { .. } => "saved",
+            Picked::Contents(_) => "contents",
+            Picked::Unavailable(_) => "unavailable",
+            Picked::Failed(_) => "failed",
+            Picked::Downloaded(_) => "downloaded",
+        };
+        assert_eq!(named(&Picked::Contents(vec![("a.png".into(), Vec::new())])), "contents");
+        assert_eq!(Picked::Contents(vec![("a.png".into(), Vec::new())]).paths(), [std::path::PathBuf::from("a.png")]);
+    }
+
+    /// A service that never answers by reference keeps `take_handles` at `None`, a by-reference request included: its
+    /// answer comes from `take_answer` as any pick's does.
+    #[test]
+    fn a_service_without_handles_answers_a_by_reference_pick_in_take_answer() {
+        let files = NoPickFiles::default();
+        let id = files.pick(PickRequest::open("import").by_reference());
+        assert_eq!(files.take_handles(id), None);
+        assert_eq!(files.take_answer(id), Some(Picked::Cancelled));
     }
 }
