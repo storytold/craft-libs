@@ -432,6 +432,12 @@ pub struct SwatchTable<'a> {
     /// Whether the cells are wells at the control height, as a palette's swatches are, instead of small touching cells.
     #[prop]
     wells: bool,
+    /// Whether the table asks for the width of one cell, not of every cell in one row, where it takes its width from
+    /// its content: in a host sized by its content (a floating panel) the host's other content sets the width and the
+    /// cells wrap to it, so a list that grows (recent colors) adds rows instead of widening the host. A count
+    /// `per_row` and a honeycomb ask for their own width.
+    #[prop]
+    follow_width: bool,
     /// How the cells sit: touching, or the theme's item gap apart.
     #[prop]
     spacing: SwatchSpacing,
@@ -474,6 +480,7 @@ impl<'a> SwatchTable<'a> {
             span: false,
             tips: false,
             wells: false,
+            follow_width: false,
             spacing: SwatchSpacing::Touching,
             marks: None,
             max_rows: None,
@@ -635,13 +642,15 @@ impl Collection for SwatchTable<'_> {
     }
 
     /// Where the table takes its width from its content it asks for every cell in one row, or its count per row: the
-    /// room it is offered then wraps the cells, as it does where it is given the width.
+    /// room it is offered then wraps the cells, as it does where it is given the width. With `follow_width` it asks
+    /// for one cell and wraps to the width the host's other content sets.
     fn ideal_width(&self, _item: Option<Vec2>, _line: f32, cx: &StyleCx<'_>) -> f32 {
         let cells = self.cells();
         if self.arrangement == SwatchArrangement::Honeycomb {
             return HoneycombLayout::new(cells, self.cell(cx)).columns() as f32 * self.cell(cx) + 0.5;
         }
-        let columns = self.per_row.map_or(cells, |columns| columns.max(1).min(cells));
+        let wrapped = if self.follow_width { cells.min(1) } else { cells };
+        let columns = self.per_row.map_or(wrapped, |columns| columns.max(1).min(cells));
         // Half a point over, so the division that counts the columns back never rounds below `columns`.
         columns as f32 * self.cell(cx) + columns.saturating_sub(1) as f32 * self.gap(cx) + 0.5
     }

@@ -6,6 +6,7 @@ use crate::runtime::egui::text_layout;
 pub use crate::style::Span;
 use crate::style::text_measure::{paragraph_job, span_format};
 use crate::style::{DataColor, LetterCase, StyleColor, TypeRole, UiTokens};
+use craft_behavior::layout_memory::measure_tolerance;
 use craft_i18n::Direction;
 use craft_theme::variant::Tone;
 use egui::epaint::text::FontCacheRevision;
@@ -440,6 +441,7 @@ impl LayoutQuery<'_> {
                 italic: span.italic,
                 tabular: span.tabular,
                 mono: span.mono,
+                role_size: span.role_size,
                 muted: span.muted,
                 shortcut: span.shortcut,
                 highlight: span.highlight,
@@ -723,11 +725,13 @@ impl TextRun<'_> {
     }
 
     /// The run on one row, cut where its wrap says (the end for `Elide`) with one ellipsis, keeping the most characters
-    /// that fit `max_width`; whole when it fits.
+    /// that fit `max_width`; whole when it fits. A run wider than `max_width` by no more than the measuring tolerance
+    /// fits: the layout counts such widths as equal, so a room handed on from a kept measure of a text a hair narrower
+    /// (a status message whose count changed from 3 to 8) does not cut it.
     fn layout_cut(&self, ctx: &Context, env: &TextEnv<'_>, full: &str, max_width: f32) -> Cut {
         let (job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), f32::INFINITY);
         let whole = text_layout::layout(ctx, job);
-        if whole.size().x <= max_width {
+        if whole.size().x <= max_width + measure_tolerance(ctx.pixels_per_point()) {
             return (whole, flags);
         }
         // Right-to-left text in a left-to-right paragraph keeps its ellipsis at its own end, the left.
@@ -1067,6 +1071,26 @@ pub(crate) mod memo_tests {
 
     fn entries(ctx: &Context) -> usize {
         with_memo(ctx, |memo| memo.len())
+    }
+
+    #[trial]
+    fn a_tabular_run_gives_every_digit_the_same_advance() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let ctx = Context::default();
+        ctx.set_fonts(crate::fonts::deflated_default_definitions());
+        pass(&ctx, |ctx| {
+            let width = |text, tabular| {
+                let span = Span::new(text);
+                let span = if tabular { span.tabular() } else { span };
+                TextRun::spans(vec![span]).layout(ctx, &env, f32::INFINITY).size().x
+            };
+            let plain = (width("11:11", false), width("88:08", false));
+            let tabular = (width("11:11", true), width("88:08", true));
+            assert!(plain.0 < plain.1, "the interface face has proportional digits: {plain:?}");
+            let tolerance = f32::EPSILON * tabular.0.max(tabular.1).max(1.0);
+            assert!((tabular.0 - tabular.1).abs() <= tolerance, "tabular digits have equal advances: {tabular:?}");
+        });
     }
 
     #[trial]

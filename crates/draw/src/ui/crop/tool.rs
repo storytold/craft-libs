@@ -243,6 +243,14 @@ impl CropTool {
         self.dragging
     }
 
+    /// The view an image-mode gesture of this pass moved, which the host takes in the next pass; the frame of this pass
+    /// shows through it. A control hung on the frame later in the same pass maps the frame through it too, so it does
+    /// not jump by the step for a pass. It holds this pass's canvas rect, as the frame paints. `None` when no gesture moved
+    /// the view.
+    pub fn pending_view(&self) -> Option<CanvasView> {
+        self.view
+    }
+
     /// This pass's tool for the host, borrowing `input`'s data. `shown` is what [`show_frame`](Self::show_frame)
     /// reported in this pass's canvas body; `None` when the body showed no frame. Its events come first in the
     /// pass's output, and the host takes its snap lines and scroll request.
