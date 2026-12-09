@@ -21,8 +21,9 @@ pub struct Monitor {
 
 impl Monitor {
     /// Installs the monitor. `callback` gets `Some(sample)` for pen events (hovering or touching) and `None` when the
-    /// pen is no longer the pointer: any mouse event (a move or a button), the pen leaving proximity, or a puck
-    /// entering. It runs on the main thread, and a panic in it is contained. Call on the main thread, before or after
+    /// pen is no longer the pointer: a mouse event that is not the pen's own (a mouse or trackpad move or button), the
+    /// pen leaving proximity, or a puck entering. A pen's own mouse events (the tablet-point subtype) give `Some`, and
+    /// its button-ups no call. It runs on the main thread, and a panic in it is contained. Call on the main thread, before or after
     /// the event loop starts; elsewhere this returns [`Error::Unavailable`].
     pub fn install(callback: impl Fn(Option<Sample>) + 'static) -> Result<Self, Error> {
         let state = RefCell::new(State::default());

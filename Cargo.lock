@@ -4476,6 +4476,7 @@ dependencies = [
  "craft-appkit",
  "craft-wayland",
  "craft-win32",
+ "egui",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

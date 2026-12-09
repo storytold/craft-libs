@@ -10,6 +10,9 @@
 //! - **WinTab** (`wintab`, feature `wintab`): with Windows Ink disabled for the tablet, a WinTab 1.4 system context on
 //!   the app's window supplies pressure, tilt, rotation and the eraser end, polled once per frame.
 //!
+//! - **egui apps** (`egui::Tablet`, feature `egui`): one call starts the reader that fits the window, and each frame
+//!   gets the pen's pressure (`egui::pen_force`), the pen's moves and presses on native Wayland, and a sample callback.
+//!
 //! The `unsafe` platform calls those need live in `craft-appkit` (macOS), in `craft-win32` (the Windows Ink hooks) and in
 //! the `wintab` crate (WinTab); this crate has none.
 //!
@@ -40,6 +43,8 @@ use std::sync::Arc;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 pub mod appkit;
+#[cfg(feature = "egui")]
+pub mod egui;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod pen;
