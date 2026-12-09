@@ -1,7 +1,6 @@
 use super::{
-    Avail, BLK4_XY, Cand, Deadzone, Edge4, Edge8, MbCtx, MbEdges, MbKind, Pixel, RASTER_TO_BLK4, SliceEnc, Src, ZIGZAG4, ZIGZAG8, cavlc,
-    dequant_luma_dc, dequant4, dequant8, fdct4, fdct8, filter8, idct4, idct8, mode_available, pred_chroma, pred4x4, pred8x8, pred16x16,
-    quant_luma_dc, quant4, quant8, satd,
+    Avail, BLK4_XY, Cand, Deadzone, Edge4, Edge8, MbCtx, MbEdges, MbKind, Pixel, RASTER_TO_BLK4, SliceEnc, Src, cavlc, dequant_luma_dc, dequant4,
+    dequant8, fdct4, fdct8, filter8, idct4, idct8, mode_available, pred_chroma, pred4x4, pred8x8, pred16x16, quant_luma_dc, quant4, quant8, satd,
 };
 
 impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
@@ -63,7 +62,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
         }
         for k in 0..16 {
-            c.code.luma_dc[k] = dcl[ZIGZAG4[k]] as i16;
+            c.code.luma_dc[k] = dcl[self.f.p.scan4[k]] as i16;
         }
         let ac_any = coefs.iter().any(|t| t[1..].iter().any(|&v| v != 0));
         let dcq = dequant_luma_dc(&dcl, qt, qp);
@@ -73,7 +72,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             let mut t = coefs[blk];
             let mut scan = [0i16; 16];
             for k in 1..16 {
-                scan[k] = t[ZIGZAG4[k]] as i16;
+                scan[k] = t[self.f.p.scan4[k]] as i16;
             }
             c.code.luma4[blk] = if ac_any { scan } else { [0; 16] };
             let nz = if ac_any { scan.iter().filter(|&&v| v != 0).count() as u8 } else { 0 };
@@ -268,7 +267,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
             let mut scan = [0i16; 16];
             for k in 0..16 {
-                scan[k] = t[ZIGZAG4[k]] as i16;
+                scan[k] = t[self.f.p.scan4[k]] as i16;
             }
             c.code.luma4[blk] = scan;
             c.info.nnz[by * 4 + bx] = nz as u8;
@@ -353,7 +352,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             let nz = quant8(&mut t, qt, qp, Deadzone::INTRA);
             let mut scan = [0i16; 64];
             for k in 0..64 {
-                scan[k] = t[ZIGZAG8[k]] as i16;
+                scan[k] = t[self.f.p.scan8[k]] as i16;
             }
             c.code.luma8[b8] = scan;
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {

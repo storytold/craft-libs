@@ -16,6 +16,8 @@ pub struct MbCode {
     pub t8x8: bool,
     /// mvd per list per partition.
     pub mvd: [[Mv; 4]; 2],
+    /// ref_idx per list per partition (written when the list has more than one active reference).
+    pub refs: [[i8; 4]; 2],
     pub cbp: u8,
     pub qp_delta: i32,
     /// Intra16x16 DC levels in zig-zag order.
@@ -41,6 +43,7 @@ impl Default for MbCode {
             ipred: [-1; 16],
             t8x8: false,
             mvd: [[Mv::ZERO; 4]; 2],
+            refs: [[0; 4]; 2],
             cbp: 0,
             qp_delta: 0,
             luma_dc: [0; 16],
@@ -85,6 +88,10 @@ pub struct NbCtx<'a> {
     pub slice_type: SliceType,
     pub prev_dqp_nz: bool,
     pub t8x8_mode: bool,
+    /// A field picture: field-coded significance contexts.
+    pub field: bool,
+    /// num_ref_idx_lX_active per list.
+    pub num_ref: [u8; 2],
 }
 
 impl NbCtx<'_> {

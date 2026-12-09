@@ -42,13 +42,6 @@ impl<P: Pixel> Plane<P> {
             self.data.copy_within(last..last + stride, (pad + h + y) * stride);
         }
     }
-    /// Copy the picture area out as a tightly packed plane of `cw x ch` (cropping), as bytes ([`Pixel::extend_bytes`]).
-    pub fn copy_out(&self, cw: usize, ch: usize, out: &mut Vec<u8>) {
-        for y in 0..ch {
-            let o = self.idx(0, y as isize);
-            P::extend_bytes(&self.data[o..o + cw], out);
-        }
-    }
 }
 
 /// A 4:2:0 frame with padded planes.
@@ -77,7 +70,12 @@ pub struct RefPic<P> {
     pub hpel: [Plane<P>; 3],
     pub mbs: Vec<MbInfo>,
     pub poc: i32,
+    /// Identity of the picture (each field of a frame has its own).
     pub id: u32,
+    /// The field this picture is (0 top, 1 bottom), or `None` for a frame.
+    pub parity: Option<u8>,
+    /// The reference frame the picture belongs to, counted in decoding order (both fields of a frame share it).
+    pub pair: u32,
 }
 
 /// Compute the H, V and centre half-sample planes over the whole padded area (clamped at the buffer edge,

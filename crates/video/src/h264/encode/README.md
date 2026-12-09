@@ -49,15 +49,16 @@ for p in enc.flush() { /* ... */ }
 
 | Area | Implemented |
 |---|---|
-| Profiles | Constrained Baseline (CAVLC, I/P), Main (CABAC, I/P/B), High (CABAC, 8x8 transform, I/P/B), 4:2:0 8-bit; High 10 and High 10 Intra (4:2:0, 8 to 10 bits); frame coding |
+| Profiles | Constrained Baseline (CAVLC, I/P), Main (CABAC, I/P/B), High (CABAC, 8x8 transform, I/P/B), 4:2:0 8-bit; High 10 and High 10 Intra (4:2:0, 8 to 10 bits); progressive frames, and interlaced frames as field pairs (below) |
 | Bit depth | the encoder is generic over the sample type: `u8` at 8 bits (the same code as before High 10), `u16` above; QP' = QP + QpBdOffset in quantisation and lambdas (QPY down to −6·(BitDepth − 8)), mb_qp_delta range and wrap, chroma QP mapping, α/β/tC0 scaled by 2^(BitDepth − 8), clipping in prediction, interpolation and reconstruction; SATD heuristics scaled; lookahead, AQ and rate control work on 8-bit-scaled statistics |
 | Parameter sets | SPS (level auto-selected from size/rate/DPB/bitrate with the profile's cpbBrVclFactor, cropping, bit depth, VUI: SAR, colour description + range, timing, bitstream restriction/reorder), PPS, AUD, user-data SEI, avcC (with the High-profile chroma format and bit depth fields) |
 | Intra | 16x16 (4 modes, SATD), 4x4 (9 modes, SATD + mode-cost, sequential reconstruction), 8x8 (9 modes with reference filtering, High), chroma (4 modes) |
 | Inter P | hexagon integer search from predictors, half- then quarter-sample refinement (SATD) on precomputed 6-tap half-sample planes; 16x16/16x8/8x16/8x8 partitions (Balanced/Quality); P_Skip detection with the normative skip MV |
 | Inter B | 1–3 non-reference B-frames, spatial direct / B_Skip, L0/L1/Bi 16x16 and (Balanced/Quality) 16x8/8x16 with a per-partition direction; all B-frames of a mini-GOP are encoded concurrently |
+| Interlaced | `interlaced`: every frame is a frame picture or a pair of field pictures (PAFF without MBAFF), the first shown first, in one packet. A frame goes to fields when more than one in fifteen of its 16x16 luma blocks is combed (its lines differ from the mean of the other field's neighbours by more than 4 per sample and by an eighth more than from their own field's); a P frame and its B-frames take the structure their combined count gives, so a B-frame's co-located picture has its structure. A reference coded one way is made over the other way (fields split from a frame, a frame woven from a field pair, each padded and interpolated) when a picture of that structure refers to it. In field pairs the second field of an I frame is a P field predicted from the first; P and B fields refer to two fields per list (the default lists of 8.2.4.2.2/8.2.4.2.4 with the alternating parity of 8.2.4.2.5: the same-parity field first), each macroblock choosing its reference (partitions keep the 16x16 choice) and coding ref_idx; chroma vectors offset for opposite-parity references (8.4.1.4), field scans and field CABAC contexts, field deblocking (bS 3 on horizontal intra macroblock edges, vertical vector threshold of 2), two reference frames in the DPB; a picture timing SEI with pic_struct 1/2 on every field and 3/4 on every frame picture. With `intra_only`, frame pictures only |
 | Residual | 4x4 / 8x8 integer transforms, Intra16x16 and chroma DC Hadamards, deadzone quantisation (intra 1/3, inter 1/6), adaptive 4x4/8x8 inter transform choice, coefficient decimation for inter blocks |
 | Entropy | CABAC (all I and cabac_init_idc 0 context tables, verified against the spec text) and CAVLC (all coeff_token/total_zeros/run_before tables, level escapes) |
-| Loop filter | normative deblocking (bS 0–4 incl. bi-predicted rules, 8x8-transform edges, chroma QP mapping) in the reconstruction loop |
+| Loop filter | normative deblocking (bS 0–4 incl. bi-predicted rules, 8x8-transform edges, chroma QP mapping) in the reconstruction loop, of frames and of fields |
 | Mode decision | SATD + λ·bits for Speed/Balanced; Quality adds RD-lite (SSD + λ·CABAC-estimated bits) between the best intra/inter/skip candidates |
 | Rate control | `Qp`, `Crf` (constant quality with I/P/B offsets), 1-pass ABR with complexity model + VBV (`Cbr`, 1-pass `Vbr`), closed-loop 2-pass VBR; variance adaptive quantisation (`aq_strength`), lookahead scene-cut IDR insertion |
 | Threading | slice-parallel encoding (MB-row slices, `disable_deblocking_filter_idc = 2` with >1 slice so each slice is also deblocked in parallel), parallel half-sample interpolation and lookahead |
@@ -95,7 +96,8 @@ Results on the synthetic content (moving gradient, grain noise, text-like edges,
 
 ## Limitations / not yet implemented
 
-- Single reference frame per list; no B-pyramid, no weighted prediction, no interlaced/MBAFF, no 4:2:2/4:4:4,
+- Single reference frame per list in frames (two fields per list in field pairs); no B-pyramid, no weighted
+  prediction, no MBAFF (the frame/field choice is per picture), no 4:2:2/4:4:4,
   no bit depths above 10, no lossless (transform bypass), no custom scaling matrices, no sub-8x8 partitions, no
   B_8x8 (#1221 plans High 4:2:2, High 4:4:4 Predictive and lossless).
 - CAVLC is used only for Baseline (High/Main always use CABAC); 8x8 transform is therefore CABAC-only.

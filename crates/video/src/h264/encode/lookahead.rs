@@ -130,6 +130,36 @@ pub fn complexity(cur: &LowRes, prev: Option<&LowRes>) -> Complexity {
     Complexity { intra, inter }
 }
 
+/// How many of the 16x16 luma blocks of a `w` x `h` frame are combed, and how many blocks there are. A block is
+/// combed when its lines differ from the mean of their neighbours (the other field) by more than 4 per sample and by
+/// an eighth more than from the mean of the lines two away (their own field): the two fields show different moments
+/// of motion. Progressive and still pictures differ less from their neighbours, and noise or film grain about
+/// equally (the eighth keeps it out). Every other column is measured.
+pub fn combed_blocks<P: Pixel>(f: &Frame<P>, w: usize, h: usize, shift: u32) -> (u64, u64) {
+    let (bw, bh) = (w / 16, h / 16);
+    block_rows(bh, |by| {
+        let mut combed = 0;
+        for bx in 0..bw {
+            let (mut cross, mut own) = (0i64, 0i64);
+            for y in (by * 16).max(2)..(by * 16 + 16).min(h.saturating_sub(2)) {
+                let row = |d: isize| f.y.idx(0, y as isize + d);
+                let (a, b, c, d, e) = (row(-2), row(-1), row(0), row(1), row(2));
+                for x in (bx * 16..bx * 16 + 16).step_by(2) {
+                    let p = |i: usize| i64::from(f.y.data[i + x].get());
+                    let mid = 2 * p(c);
+                    cross += (mid - p(b) - p(d)).abs();
+                    own += (mid - p(a) - p(e)).abs();
+                }
+            }
+            // 128 samples measured: a mean second difference of 4 at 8 bits
+            if cross * 8 > own * 9 && cross > (512 << shift) {
+                combed += 1;
+            }
+        }
+        (combed, bw as u64)
+    })
+}
+
 /// Variance-based adaptive quantisation offsets per macroblock (QP units, mean ~0). Variances are measured
 /// in 8-bit units (divided by 4^`shift`).
 pub fn aq_offsets<P: Pixel>(f: &Frame<P>, mbw: usize, mbh: usize, strength: f32, shift: u32) -> Vec<f32> {

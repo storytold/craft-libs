@@ -10,7 +10,7 @@ use crate::h264::encode::nal::{SliceHeader, SliceType, nal};
 use crate::h264::encode::picture::{CHROMA_PAD, Frame, LUMA_PAD, RefPic, avg_into};
 use crate::h264::encode::pixel::{Depth, Pixel, QP_PRIME_MAX};
 use crate::h264::encode::syntax::{MbCode, NbCtx};
-use crate::h264::encode::tables::{BLK4_XY, NUM_CTX, RASTER_TO_BLK4, ZIGZAG4, ZIGZAG8, chroma_qp_prime};
+use crate::h264::encode::tables::{BLK4_XY, NUM_CTX, RASTER_TO_BLK4, chroma_qp_prime};
 use crate::h264::encode::transform::{
     Deadzone, QuantTables, dequant_chroma_dc, dequant_luma_dc, dequant4, dequant8, fdct4, fdct8, idct4, idct8, quant_chroma_dc, quant_luma_dc,
     quant4, quant8,
@@ -22,6 +22,9 @@ mod intra;
 mod macroblock;
 mod motion;
 mod residual;
+
+/// Most active references per list.
+pub const MAX_REFS: usize = 4;
 
 /// Encoder tuning derived from the preset.
 #[derive(Clone, Debug)]
@@ -50,6 +53,11 @@ pub struct EncParams {
     /// Whether the 16x16 motion search tries skip, zero and co-located starts.
     pub extra_motion_search_starts: bool,
     pub depth: Depth,
+    /// The pictures are fields (`mbh` is the height of one field): field scans and field CABAC contexts.
+    pub field: bool,
+    /// Coefficient scans (frame zig-zag or field scan, 8.5.6): scan index -> raster index.
+    pub scan4: &'static [usize; 16],
+    pub scan8: &'static [usize; 64],
 }
 
 /// Per-frame shared encoding state.
@@ -59,8 +67,11 @@ pub struct FrameEnc<'a, P> {
     pub cost_tab: &'a CostTable,
     pub st: SliceType,
     pub src: &'a Frame<P>,
-    pub l0: Option<&'a RefPic<P>>,
-    pub l1: Option<&'a RefPic<P>>,
+    /// RefPicList0 and RefPicList1, as many entries as are active (at most [`MAX_REFS`] each).
+    pub l0: Vec<&'a RefPic<P>>,
+    pub l1: Vec<&'a RefPic<P>>,
+    /// The field this picture is (0 top, 1 bottom), or `None` for a frame.
+    pub parity: Option<u8>,
     /// Slice QP'Y (QPY + QpBdOffsetY); every `qp` in this module is a QP'.
     pub qp: u8,
     pub aq: &'a [i8],
@@ -424,13 +435,30 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
     }
 
     /// Whether a luma block at picture (x, y) of size w x h with `mv` stays within the padded reference.
+    /// A field's vertical vectors are in field lines, so they are held to half the frame range.
     fn mv_ok(&self, x: usize, y: usize, w: usize, h: usize, mv: Mv) -> bool {
         let pw = (self.f.p.mbw * 16) as i32;
         let ph = (self.f.p.mbh * 16) as i32;
         let m = LUMA_PAD as i32 - 20;
         let x0 = x as i32 + (mv.x as i32 >> 2);
         let y0 = y as i32 + (mv.y as i32 >> 2);
-        mv.x.unsigned_abs() < 2000 && mv.y.unsigned_abs() < 2000 && x0 >= -m && y0 >= -m && x0 + w as i32 <= pw + m && y0 + h as i32 <= ph + m
+        let ylim = if self.f.p.field { 1000 } else { 2000 };
+        mv.x.unsigned_abs() < 2000 && mv.y.unsigned_abs() < ylim && x0 >= -m && y0 >= -m && x0 + w as i32 <= pw + m && y0 + h as i32 <= ph + m
+    }
+
+    /// The vertical offset (in 1/8 chroma samples) a chroma vector gets in a field predicted from a field of
+    /// the other parity (8.4.1.4, Table 8-10): -2 from a bottom field into a top one, +2 the other way.
+    fn chroma_dy(&self, r: &RefPic<P>) -> i32 {
+        match (self.f.parity, r.parity) {
+            (Some(0), Some(1)) => -2,
+            (Some(1), Some(0)) => 2,
+            _ => 0,
+        }
+    }
+
+    /// Approximate bits of ref_idx `i` in a list of `n` active references (none with one).
+    fn ref_bits(i: usize, n: usize) -> u32 {
+        if n < 2 { 0 } else { i as u32 + 1 }
     }
 }
 
@@ -484,6 +512,18 @@ struct PartSearch {
     list: usize,
     lam: u32,
     seed: Mv,
+    /// Search only this reference index (the one the 16x16 search chose), not every reference of the list.
+    only: Option<i8>,
+}
+
+/// The result of a per-partition search: the reference index, vector and predictor of each partition, and the
+/// summed cost.
+#[derive(Clone, Copy)]
+struct PartResult {
+    refs: [i8; 4],
+    mvs: [Mv; 4],
+    mvps: [Mv; 4],
+    cost: u32,
 }
 
 /// Destination buffers (luma 16x16, chroma 8x8 each) of a motion-compensated prediction.

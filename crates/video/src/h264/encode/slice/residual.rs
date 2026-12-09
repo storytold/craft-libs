@@ -1,6 +1,6 @@
 use super::{
-    BLK4_XY, Cand, Deadzone, Depth, Pixel, SliceEnc, Src, ZIGZAG4, ZIGZAG8, cavlc, chroma_qp_prime, decimate_score, dequant_chroma_dc, dequant4,
-    dequant8, fdct4, fdct8, idct4, idct8, quant_chroma_dc, quant4, quant8, ssd,
+    BLK4_XY, Cand, Deadzone, Depth, Pixel, SliceEnc, Src, cavlc, chroma_qp_prime, decimate_score, dequant_chroma_dc, dequant4, dequant8, fdct4,
+    fdct8, idct4, idct8, quant_chroma_dc, quant4, quant8, ssd,
 };
 
 /// The transform trial's bit estimate of a level `v`: `0.4` for zero, `3 + 2·log2|v|` otherwise.
@@ -52,7 +52,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
         }
         let mut scan = [0i16; 16];
         for k in 1..16 {
-            scan[k] = t[ZIGZAG4[k]] as i16;
+            scan[k] = t[self.f.p.scan4[k]] as i16;
         }
         (dc, t, scan)
     }
@@ -165,7 +165,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             }
             let mut scan = [0i16; 16];
             for k in 0..16 {
-                scan[k] = t[ZIGZAG4[k]] as i16;
+                scan[k] = t[self.f.p.scan4[k]] as i16;
             }
             score8[blk / 4] += decimate_score(&scan);
             c.code.luma4[blk] = scan;
@@ -228,7 +228,7 @@ impl<'a, 'b, P: Pixel> SliceEnc<'a, 'b, P> {
             quant8(&mut t, qt, qp, dz);
             let mut scan = [0i16; 64];
             for k in 0..64 {
-                scan[k] = t[ZIGZAG8[k]] as i16;
+                scan[k] = t[self.f.p.scan8[k]] as i16;
             }
             score[b8] = decimate_score(&scan);
             c.code.luma8[b8] = scan;
