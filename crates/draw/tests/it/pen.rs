@@ -360,8 +360,7 @@ fn a_quick_drag_in_one_frame_pulls_the_handles() {
 #[trial]
 fn the_direction_lines_are_drawn_in_the_path_colour() {
     for color in [None, Some([230, 110, 20])] {
-        let mut options = PathOptionsSettings::default();
-        options.color = color;
+        let options: PathOptionsSettings = serde_json::from_value(serde_json::json!({ "color": color })).expect("the Path Options read");
         let mut tool = PenTool::new();
         tool.path_options(options);
         let mut pen = pen_with(tool, view_of);
