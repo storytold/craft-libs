@@ -100,10 +100,11 @@ impl CanvasTool for Recorder {
 
 const BY: Vec2 = Vec2::new(60.0, 40.0);
 
-/// A brush-like tool that keeps the pressure each move hands it.
+/// A brush-like tool that keeps the pressure and the place each move hands it.
 #[derive(Default)]
 struct Pressures {
     drags: Vec<f32>,
+    at: Vec<Pos2>,
 }
 
 impl CanvasTool for Pressures {
@@ -113,6 +114,7 @@ impl CanvasTool for Pressures {
 
     fn drag(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) {
         self.drags.push(pointer.sample.pressure);
+        self.at.push(pointer.pos);
     }
 
     fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
@@ -181,6 +183,38 @@ fn the_last_move_of_a_pen_stroke_keeps_the_pens_pressure_when_the_lift_carries_n
         "the last move reads the pen's last pressure, nearer the light move than the firm press: {:?}",
         tool.drags
     );
+}
+
+#[trial]
+fn a_pen_hovering_in_its_lifts_pass_neither_presses_the_strokes_end_nor_extends_it() {
+    let mut fixture = ToolFixture::new("Document", Pressures::default());
+    let from = fixture.canvas().center();
+    let (firm, light) = (0.9, 0.2);
+    let step = Vec2::new(12.0, 0.0);
+    let frames = fixture.fixture();
+    frames.frame(vec![pointer::moved(from)]);
+    frames.frame(vec![pen_touch(egui::TouchPhase::Start, from, Some(firm)), pointer::press(from)]);
+    frames.frame(vec![pen_touch(egui::TouchPhase::Move, from + step, Some(light)), pointer::moved(from + step)]);
+    // A Windows pen lifting, in the order egui-winit hands it on: the last contact move, the touch's end and the
+    // release, then the pen hovering on past the release in the same pass, with no force.
+    let (to, hover) = (from + step * 2.0, from + step * 3.0);
+    frames.frame(vec![
+        pen_touch(egui::TouchPhase::Move, to, None),
+        pointer::moved(to),
+        pen_touch(egui::TouchPhase::End, to, None),
+        pointer::release(to),
+        egui::Event::PointerGone,
+        pen_touch(egui::TouchPhase::Move, hover, None),
+        pointer::moved(hover),
+    ]);
+    frames.frame(Vec::new());
+    let tool = fixture.tool();
+    assert!(
+        tool.drags.iter().all(|pressure| *pressure < (firm + light) / 2.0),
+        "every move reads the pen's light pressure, not a full or the press's: {:?}",
+        tool.drags
+    );
+    assert!(tool.at.iter().all(|at| at.x <= to.x), "no move lands past the release: {:?} (release at {to:?})", tool.at);
 }
 
 #[trial]
