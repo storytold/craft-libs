@@ -454,6 +454,16 @@ fn every_level_agrees_with_the_samples_it_covers() {
 }
 
 #[test]
+fn a_builder_stays_failed_even_when_the_cause_goes_away() {
+    // Stands in for a reservation that fails once and would succeed on a retry.
+    let mut b = PeakBuilder::new(1, PeakOptions::default().with_frames_per_bucket(16)).unwrap().with_max_bytes(0);
+    assert!(b.push_interleaved(&[0.5; 16]).is_err());
+    let mut b = b.with_max_bytes(1 << 20);
+    assert!(b.push_interleaved(&[0.5]).is_err(), "a push after a failed flush must fail");
+    assert!(b.finish().is_err(), "finish after a failed flush must fail");
+}
+
+#[test]
 fn a_builder_over_its_size_limit_stays_failed() {
     let mut b = PeakBuilder::new(1, PeakOptions::default().with_frames_per_bucket(16)).unwrap().with_max_bytes(24);
     b.push_interleaved(&[0.5; 32]).unwrap();

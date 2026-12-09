@@ -433,6 +433,8 @@ pub struct PeakBuilder {
     filled: u64,
     frames: u64,
     max_bytes: u64,
+    /// Set when a flush fails: the frames counted no longer match the buckets kept.
+    failed: bool,
 }
 
 impl PeakBuilder {
@@ -448,6 +450,7 @@ impl PeakBuilder {
             filled: 0,
             frames: 0,
             max_bytes: MAX_FILE_BYTES,
+            failed: false,
         })
     }
 
@@ -463,8 +466,10 @@ impl PeakBuilder {
         self.frames
     }
 
-    /// Add the next frames, one slice per channel, all of one length.
+    /// Add the next frames, one slice per channel, all of one length. Once a push has failed for
+    /// lack of room, every later push and [`PeakBuilder::finish`] fails too.
     pub fn push_planar(&mut self, channels: &[&[f32]]) -> Result<()> {
+        self.check_not_failed()?;
         if channels.len() != usize::from(self.channels) {
             return Err(PeakFileError::Invalid("one slice per channel"));
         }
@@ -481,8 +486,10 @@ impl PeakBuilder {
         Ok(())
     }
 
-    /// Add the next frames, channels interleaved.
+    /// Add the next frames, channels interleaved. Once a push has failed for lack of room, every
+    /// later push and [`PeakBuilder::finish`] fails too.
     pub fn push_interleaved(&mut self, samples: &[f32]) -> Result<()> {
+        self.check_not_failed()?;
         let ch = usize::from(self.channels);
         if !samples.len().is_multiple_of(ch) {
             return Err(PeakFileError::Invalid("interleaved samples must be whole frames"));
@@ -499,8 +506,16 @@ impl PeakBuilder {
     fn advance(&mut self) -> Result<()> {
         self.filled += 1;
         self.frames += 1;
-        // `>=`: after a flush fails, every later push tries it again and fails too.
-        if self.filled >= u64::from(self.options.frames_per_bucket) { self.flush() } else { Ok(()) }
+        if self.filled < u64::from(self.options.frames_per_bucket) {
+            return Ok(());
+        }
+        let flushed = self.flush();
+        self.failed = flushed.is_err();
+        flushed
+    }
+
+    fn check_not_failed(&self) -> Result<()> {
+        if self.failed { Err(PeakFileError::TooLarge("an earlier push ran out of room; start a new builder")) } else { Ok(()) }
     }
 
     fn flush(&mut self) -> Result<()> {
@@ -522,6 +537,7 @@ impl PeakBuilder {
 
     /// The overview of every frame pushed.
     pub fn finish(mut self) -> Result<PeakLevels> {
+        self.check_not_failed()?;
         if self.filled > 0 {
             self.flush()?;
         }
