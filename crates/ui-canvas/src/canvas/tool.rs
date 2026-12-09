@@ -949,6 +949,15 @@ pub trait CanvasTool {
         button == PointerButton::Primary
     }
 
+    /// Whether a secondary press with `mods` held that this tool takes only moves the view (the momentary Hand's pan, a
+    /// 3D view's right-drag orbit): its drag is the tool's, and a release within the click distance still asks for the
+    /// canvas menu ([`ToolHostResponse::context`](super::ToolHostResponse::context)), as a secondary press the tool does
+    /// not take does. A secondary press the tool takes for its own work (a Polygonal Lasso's retract, a dropper's pick)
+    /// asks for no menu. Default: `false`.
+    fn secondary_navigates(&self, _mods: Mods) -> bool {
+        false
+    }
+
     /// With a stand-in's key held ([`ToolHost::stand_in`](super::ToolHost::stand_in)) and no gesture running, whether
     /// this tool, though it takes the primary press, lends hover, cursor and paint at `cx.pointer` to the stand-in:
     /// where it would answer the press [`ToolAction::Ignored`], so the pointer shows what a press there does (the
@@ -1057,6 +1066,10 @@ impl<T: CanvasTool + ?Sized> CanvasTool for &mut T {
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
         (**self).takes(button, mods)
+    }
+
+    fn secondary_navigates(&self, mods: Mods) -> bool {
+        (**self).secondary_navigates(mods)
     }
 
     fn lends(&self, cx: &ToolContext<'_>) -> bool {

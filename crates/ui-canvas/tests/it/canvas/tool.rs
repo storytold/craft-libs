@@ -627,6 +627,8 @@ struct Probe {
     /// Lends the pointer to a stand-in while it takes the press (`CanvasTool::lends`).
     lends: bool,
     secondary: bool,
+    /// The secondary press it takes only moves the view, as a 3D view's right-drag orbit (`CanvasTool::secondary_navigates`).
+    orbits: bool,
     every_move: bool,
     snaps: bool,
     /// Adds an equal gap's measure every pass.
@@ -653,6 +655,7 @@ impl Probe {
             ignores: None,
             lends: false,
             secondary: false,
+            orbits: false,
             every_move: false,
             snaps: false,
             gaps: false,
@@ -736,6 +739,10 @@ impl CanvasTool for Probe {
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
         (button == PointerButton::Primary || (self.secondary && button == PointerButton::Secondary)) && !holds(self.refuses, mods)
+    }
+
+    fn secondary_navigates(&self, _: Mods) -> bool {
+        self.orbits
     }
 
     fn lends(&self, _: &ToolContext<'_>) -> bool {
@@ -2394,6 +2401,21 @@ fn a_secondary_click_the_tool_did_not_take_asks_for_the_menu() {
     let at = rig.centre();
     rig.fixture.frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]);
     assert!(rig.contexts.borrow().is_empty(), "{:?}", rig.contexts.borrow());
+
+    // L-160b: a press the tool took only to move the view (a right-drag orbit) asks as a click, and its drag asks for
+    // nothing.
+    let log = Log::default();
+    let mut orbit = Probe::new("main", &log);
+    (orbit.secondary, orbit.orbits) = (true, true);
+    let mut rig = Rig::new(orbit, &log, None);
+    let at = rig.centre();
+    rig.fixture.frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]);
+    assert_eq!(rig.main.borrow().secondary_presses, 1, "the tool took the press");
+    assert_eq!(rig.contexts.borrow().iter().map(|request| request.at).collect::<Vec<_>>(), [at], "its click asks where it came up");
+    rig.fixture.frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::moved(at + BY * 2.0)]);
+    rig.fixture.frame(vec![pointer::secondary(at + BY * 2.0, false)]);
+    assert!(!rig.main.borrow().drags.is_empty(), "the drag is the tool's");
+    assert_eq!(rig.contexts.borrow().len(), 1, "the drag asks for nothing: {:?}", rig.contexts.borrow());
 
     // A press on the scroll bars reports none.
     let (mut fixture, contexts, _, rect) = menu_canvas(false, true);

@@ -481,6 +481,10 @@ impl CanvasTool for HandTool {
         button == PointerButton::Primary || (self.lent && button == PointerButton::Secondary)
     }
 
+    fn secondary_navigates(&self, _mods: Mods) -> bool {
+        self.lent
+    }
+
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         if self.start.is_some() || !self.flick.gliding() {
             return;
