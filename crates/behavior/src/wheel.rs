@@ -710,7 +710,8 @@ const fn scroll_only(wheel: Wheel) -> Wheel {
 }
 
 /// The split rule. A focused field (a `WheelTaker::field` taker that holds `focus`, or an app's own text field) takes
-/// the field's share of the scroll wherever the pointer is, except over another layer that goes by position (a popup
+/// the field's share of the scroll wherever the pointer is (a field with a `field_area`: only with the pointer inside
+/// it; outside, the share goes to no taker), except over another layer that goes by position (a popup
 /// opened above it, the canvas its modal dialog keeps open: `WheelFocus::by_position`): a vertical or Shift wheel without Alt or Cmd/Ctrl; an app's field reads it itself, so
 /// no taker gets it. A running `gesture` (an event at `now` less than [`GESTURE_GAP`] after
 /// its last one, inside its device phase) keeps the taker it started on: each scroll axis that taker takes goes to it
