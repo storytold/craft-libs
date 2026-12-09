@@ -325,6 +325,61 @@ impl AccessUnitInfo {
     pub fn is_disposable(&self) -> bool {
         !self.pictures.is_empty() && self.pictures.iter().all(|p| p.0.coding_type == PictureType::B)
     }
+    /// Whether this access unit opens a clean closed GOP, from its GOP header: `Some(true)` only
+    /// when `closed_gop` is set and `broken_link` is not. The leading B pictures of such a GOP
+    /// predict only from its first I picture, so they decode without the previous GOP. A broken
+    /// link means their forward reference is gone even in a closed GOP. `None` without a GOP
+    /// header.
+    pub fn opens_clean_closed_gop(&self) -> Option<bool> {
+        self.gop.as_ref().map(|g| g.closed_gop && !g.broken_link)
+    }
+}
+
+/// Presentation positions of MPEG-2 access units in stored order, from the picture headers:
+/// a picture's `temporal_reference` counts display order within its GOP, and GOPs present in
+/// the order their first pictures are stored. A GOP opens at its GOP header, or, in a stream
+/// that omits them, at an I picture whose reference restarts the count. Pictures that share
+/// a reference (the two fields of one frame) keep their stored order between themselves.
+///
+/// Without GOP headers, an I picture opens a GOP when its reference is not above the highest
+/// one seen in the current GOP: within a GOP every anchor picture (I or P) presents after all
+/// pictures stored before it, so only a restarted count goes back. The second field of a frame
+/// stored as its own access unit shares the first field's reference and never opens a GOP.
+///
+/// For containers whose index has no usable presentation order (an MXF index without temporal
+/// offsets, or with offsets that reach past a cut). `heads` is consumed one access unit at a
+/// time, and each head need only reach the picture header. `None` when some head carries no
+/// picture header at all.
+pub fn presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>) -> Option<Vec<i64>> {
+    let mut keys: Vec<(i64, i64)> = Vec::new();
+    let mut gop = 0i64;
+    let mut max_reference: Option<i64> = None;
+    // The first field of a frame whose second field has not been seen yet: (reference, structure).
+    let mut open_field: Option<(i64, u8)> = None;
+    for h in heads {
+        let au = scan_access_unit(h.as_ref());
+        let first = au.pictures.first()?;
+        let reference = first.0.temporal_reference as i64;
+        // picture_structure: 1 top field, 2 bottom field, 3 frame (also when the extension is absent)
+        let structure = first.1.as_ref().map_or(3, |e| e.picture_structure);
+        let field = structure == 1 || structure == 2;
+        let second_field = field && open_field.is_some_and(|(r, s)| r == reference && s != structure);
+        let opens = !second_field && if au.gop.is_some() { !keys.is_empty() } else { au.is_intra() && max_reference.is_some_and(|m| reference <= m) };
+        if opens {
+            gop += 1;
+            max_reference = None;
+        }
+        open_field = if field && !second_field { Some((reference, structure)) } else { None };
+        max_reference = Some(max_reference.map_or(reference, |m| m.max(reference)));
+        keys.push((gop, reference));
+    }
+    let mut stored_by_key: Vec<usize> = (0..keys.len()).collect();
+    stored_by_key.sort_by_key(|&s| keys[s]);
+    let mut pts = vec![0i64; keys.len()];
+    for (d, s) in stored_by_key.into_iter().enumerate() {
+        pts[s] = d as i64;
+    }
+    Some(pts)
 }
 
 pub fn scan_access_unit(data: &[u8]) -> AccessUnitInfo {
