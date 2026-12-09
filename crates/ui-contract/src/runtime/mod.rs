@@ -25,6 +25,7 @@ pub mod lock_keys;
 pub mod measure;
 pub mod memory;
 pub mod motion;
+pub mod open;
 pub mod overlay;
 pub(crate) mod pass_state;
 pub mod pen;
@@ -42,7 +43,7 @@ pub mod windows;
 pub mod words;
 
 pub use ::egui::RecordShift;
-pub use install::{InstallError, InstallSpec, install};
+pub use install::{InstallError, InstallSpec, LinkOpener, install};
 #[doc(hidden)]
 pub use replay::{hole as shown_apart, journal, open_depth};
 pub use shift::{Clip, Shift};

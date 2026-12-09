@@ -1,9 +1,9 @@
 //! `ThumbRow` rules: the order thumbs keep, split halves, wrapping; and what a press on the row moves.
 
-use craft_behavior::{Mixed, MotionMode, MoveMods, NavMove};
+use craft_behavior::{EditEvent, Mixed, MotionMode, MoveMods, NavMove};
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::{Fixture, pointer, trial};
-use craft_ui::value_drag::{Anchor, Neighbours, OffThumbs, Order, RowOp, Thumb, ThumbOp, ThumbRow};
+use craft_ui::value_drag::{Anchor, Neighbours, OffThumbs, Order, RowOp, SliderScale, SpanEnd, SpanInk, Thumb, ThumbOp, ThumbRow, ThumbSpan};
 use egui::{Modifiers, Pos2, Rangef, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -168,6 +168,134 @@ fn a_tap_off_the_thumbs_focuses_the_nearest_or_does_nothing_as_the_row_says() {
         assert_eq!(split.values(), [100.0, 150.0], "a tap in a {off:?} row moved a thumb");
         assert_eq!(focused(&fixture), expected, "a tap in a {off:?} row focused another thumb");
     }
+}
+
+/// Equal frequency ratios occupy equal distances, and dragging a thumb cannot cross its neighbour.
+#[trial]
+fn a_log_row_spreads_equal_ratios_evenly_and_keeps_its_thumbs_in_order() {
+    use craft_ui::runtime::access::Role;
+    let values = Rc::new(RefCell::new(Mixed::each([10.0, 100.0, 1000.0])));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let thumbs = [
+            Thumb::new("Low").order(Order::between(None, Some(1), 0.0)),
+            Thumb::new("Middle").order(Order::between(Some(0), Some(2), 0.0)),
+            Thumb::new("High").order(Order::between(Some(1), None, 0.0)),
+        ];
+        ThumbRow::new(Bind::bound(&mut *shown.borrow_mut()), 1.0..=10000.0)
+            .scale(SliderScale::Log)
+            .thumbs(thumbs)
+            .label("Frequency")
+            .show_at(ui, FIELD);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let mut nodes = fixture.by_role(Role::SLIDER);
+    nodes.sort_by(|a, b| a.center().x.total_cmp(&b.center().x));
+    assert_eq!(nodes.len(), 3);
+    let [a, b, c] = [nodes[0].center().x, nodes[1].center().x, nodes[2].center().x];
+    assert!(((b - a) - (c - b)).abs() < 1.0, "equal ratios: {a}, {b}, {c}");
+    drag(&mut fixture, nodes[1].center(), FIELD.width(), false);
+    let row = values.borrow();
+    assert!(*row[1].same().unwrap() > 100.0);
+    assert!(row[1].same().unwrap() <= row[2].same().unwrap());
+}
+
+/// A value near the end reads the caller's words and paints them before the tip within the row.
+#[trial]
+fn a_value_text_flips_before_its_tip_at_the_row_end_and_is_the_thumbs_access_value() {
+    use craft_ui::runtime::access::Role;
+    let mut fixture = Fixture::new(|ui| {
+        ThumbRow::new(Bind::given(Mixed::each([100.0])), 0.0..=100.0)
+            .thumbs([Thumb::new("High")])
+            .value_texts(["High frequency".into()])
+            .label("Frequency")
+            .show_at(ui, FIELD);
+    });
+    fixture.settle();
+    let thumb = fixture.by_role(Role::SLIDER).first().copied().expect("thumb");
+    assert_eq!(fixture.tree().value_of(thumb.node), Some("High frequency"));
+    let shapes = fixture.frame_shapes();
+    let text = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == "High frequency" => Some(text.visual_bounding_rect()),
+            _ => None,
+        })
+        .expect("value text");
+    assert!(text.left() >= FIELD.left() && text.right() <= FIELD.right());
+    assert!(text.right() < thumb.center().x, "text precedes the end thumb: {text:?}");
+}
+
+/// Captions at either row end appear only when the corresponding span has room.
+#[trial]
+fn a_span_caption_is_dropped_when_it_does_not_fit_and_a_span_may_start_at_the_row_start() {
+    let value = Rc::new(Cell::new(50.0));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let spans = [
+            ThumbSpan::between(SpanEnd::Start, SpanEnd::Thumb(0), SpanInk::Faint).caption("Start band".into()),
+            ThumbSpan::between(SpanEnd::Thumb(0), SpanEnd::End, SpanInk::Muted).caption("End band".into()),
+        ];
+        ThumbRow::new(Bind::given(Mixed::each([shown.get()])), 0.0..=100.0)
+            .thumbs([Thumb::new("Cut")])
+            .spans(&spans)
+            .label("Bands")
+            .show_at(ui, FIELD);
+    });
+    fixture.settle();
+    let text_rect = |shapes: &[egui::Shape], label: &str| {
+        shapes.iter().find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == label => Some(text.visual_bounding_rect()),
+            _ => None,
+        })
+    };
+    let shapes = fixture.frame_shapes();
+    let start = text_rect(&shapes, "Start band").expect("start caption");
+    let end = text_rect(&shapes, "End band").expect("end caption");
+    assert!(start.center().x < FIELD.center().x && end.center().x > FIELD.center().x);
+    value.set(1.0);
+    let shapes = fixture.frame_shapes();
+    assert!(text_rect(&shapes, "Start band").is_none());
+    assert!(text_rect(&shapes, "End band").is_some());
+    value.set(99.0);
+    let shapes = fixture.frame_shapes();
+    assert!(text_rect(&shapes, "Start band").is_some());
+    assert!(text_rect(&shapes, "End band").is_none());
+}
+
+#[trial]
+fn keyed_thumb_row_names_each_thumb_separately() {
+    let mut fixture = Fixture::new(|ui| {
+        ThumbRow::new(Bind::given(Mixed::each([0.2, 0.8])), 0.0..=1.0)
+            .thumbs([Thumb::new("Low"), Thumb::new("High")])
+            .automation_key("levels")
+            .show(ui);
+    });
+    fixture.settle();
+    let low = fixture.tree().find_key("levels.thumb.0");
+    let high = fixture.tree().find_key("levels.thumb.1");
+    assert_eq!(low.len(), 1);
+    assert_eq!(high.len(), 1);
+    assert_ne!(low, high);
+}
+
+#[trial]
+fn a_thumb_drag_reports_its_own_gesture_for_the_thumb_moved() {
+    let values = Rc::new(RefCell::new(Mixed::each([0.2, 0.8])));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown, captured) = (values.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = ThumbRow::new(Bind::bound(&mut *shown.borrow_mut()), 0.0..=1.0).thumbs([Thumb::new("Low"), Thumb::new("High")]).show_at(ui, FIELD);
+        captured.borrow_mut().extend(out.thumb_events);
+    });
+    fixture.settle();
+    let high = fixture.by_label("High").expect("high thumb");
+    drag(&mut fixture, high.center(), -20.0, false);
+    let events = events.borrow();
+    assert!(events.iter().all(|(thumb, _)| *thumb == 1), "only the dragged thumb is named: {events:?}");
+    assert!(matches!(events.first(), Some((_, EditEvent::Begin { .. }))), "the thumb's gesture begins: {events:?}");
+    let Some((_, EditEvent::Commit { after, .. })) = events.last() else { panic!("the thumb's gesture commits: {events:?}") };
+    assert!(*after < 0.8, "the committed value is the thumb's own, moved left: {after}");
 }
 
 /// Where the thumbs of the locked rig start; the middle one is locked.
