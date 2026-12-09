@@ -838,3 +838,61 @@ fn a_focus_request_on_the_opacity_key_selects_the_whole_value() {
     let opacity = model.borrow().opacity;
     assert!((opacity - 0.37).abs() < 1e-9, "the typed digits replaced the selected value: {opacity}");
 }
+
+/// The ▾ of the percent field labelled `label`: the field's Slider button, inside the field's bounds.
+fn slider_chevron(fixture: &Fixture, label: &str) -> Option<craft_ui::testing::Target> {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::access::name;
+    let field = fixture.by_label(label)?;
+    fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .find(|button| name(fixture.tree(), button.node) == Some("Slider") && field.rect.contains(button.rect.center()))
+}
+
+/// Every percent field of the shared paint bar has the ▾ that opens a slider over its range (photocraft#16810):
+/// Opacity, Flow and Smoothing, and the Mixer Brush's Wet, Load, Mix and Flow.
+#[trial]
+fn every_percent_field_has_a_slider_chevron() {
+    let fields = [
+        (PaintTool::Brush, &["Opacity", "Flow", "Smoothing"][..]),
+        (PaintTool::Pencil, &["Opacity", "Smoothing"][..]),
+        (PaintTool::Eraser, &["Opacity", "Flow", "Smoothing"][..]),
+        (PaintTool::MixerBrush, &["Wet", "Load", "Mix", "Flow"][..]),
+    ];
+    for (tool, labels) in fields {
+        let (mut fixture, _) = harness(tool, EraserMode::Brush, |_| {});
+        for label in labels {
+            if fixture.by_label(label).is_some_and(|field| fixture.visible(&field).is_none_or(|seen| seen.rect.width() <= 0.0)) {
+                page_to_end(&mut fixture);
+            }
+            assert!(slider_chevron(&fixture, label).is_some(), "{tool:?} {label} has a slider chevron");
+        }
+    }
+}
+
+/// The Opacity slider: a click on its track sets that value and leaves it open, Escape closes it and puts back the
+/// value from before it opened, and Enter closes it and keeps the value (photocraft#16810).
+#[trial]
+fn the_opacity_slider_sets_on_a_track_click_and_escape_restores_the_value_before_it_opened() {
+    use craft_ui::contract::Role;
+    for (close, kept) in [(Key::Escape, false), (Key::Enter, true)] {
+        let (mut fixture, host) = harness(PaintTool::Brush, EraserMode::Brush, |v| v.opacity = 0.5);
+        let chevron = slider_chevron(&fixture, "Opacity").expect("Opacity has a slider chevron");
+        fixture.click(&chevron).settle();
+        let track = fixture.by_role(Role::SLIDER).into_iter().next().expect("the chevron opened the slider");
+        fixture.click_at(Pos2::new(track.rect.left() + track.rect.width() * 0.9, track.rect.center().y)).settle();
+        let set = host.borrow().values.opacity;
+        assert!(set > 0.5, "the track click raised Opacity: {set}");
+        assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider stays open after a track click");
+        fixture.key(close, Modifiers::NONE);
+        fixture.settle();
+        assert!(fixture.by_role(Role::SLIDER).is_empty(), "{close:?} closes the slider");
+        let after = host.borrow().values.opacity;
+        if kept {
+            assert_eq!(after, set, "Enter keeps the slider's value");
+        } else {
+            assert_eq!(after, 0.5, "Escape puts back the value from before the slider opened");
+        }
+    }
+}

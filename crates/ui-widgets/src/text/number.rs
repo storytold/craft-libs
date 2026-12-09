@@ -83,6 +83,18 @@ pub enum PresetClick {
     OpensList,
 }
 
+/// What Escape and the other closes of a number field's popup slider do to the value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PopupSliderEscape {
+    /// Each slider change is its own edit, so Escape closes the slider and keeps the last one; Enter does not close it.
+    #[default]
+    KeepLast,
+    /// The open slider is one edit: each change is a proposal, Escape closes it and puts back the value from before it
+    /// opened, and Enter, a press outside and the focus leaving close it and keep the value.
+    Restore,
+}
+
 /// How a number field sets its value and unit. An app sets it once at its root (`RootEnv::values`); the default is
 /// the centred number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -265,6 +277,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Whether the popup slider snaps to the configured step; defaults to true.
     #[prop]
     snap_popup_slider: bool,
+    /// What Escape does in the open popup slider: keep the last value (the default, each change its own edit) or put
+    /// back the value from before it opened ([`PopupSliderEscape::Restore`]).
+    #[prop]
+    popup_slider_escape: PopupSliderEscape,
     /// A typed value goes to the nearest multiple of the step when it commits.
     #[prop]
     snap_typed: bool,
@@ -422,6 +438,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             preset_click: PresetClick::Caret,
             popup_slider: None,
             snap_popup_slider: true,
+            popup_slider_escape: PopupSliderEscape::KeepLast,
             snap_typed: false,
             commit_typed: false,
             round_trip_f32: false,
