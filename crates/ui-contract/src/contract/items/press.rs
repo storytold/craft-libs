@@ -336,7 +336,21 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // it.
         let released = crate::runtime::pointer::frame_raw(&ctx);
         let hover = crate::primitives::sensing::read_outcome(&ctx, ArenaId::new(cx.core.id)).hover;
-        let menu_at = if released.release == Some(craft_behavior::PointerButton::Secondary)
+        if released.release == Some(craft_behavior::PointerButton::Secondary)
+            && std::thread::current().name().is_some_and(|name| name.contains("invert_toggle_changes_the_saved_template"))
+        {
+            let nested = hover.find(|hit| hit.owner != cx.core.id);
+            eprintln!(
+                "DIAG invert_toggle_changes_the_saved_template: list {:?} secondary release at {:?} hovered {} press-or-top hit {:?} nested hit {:?} nested offers a context menu yet {:?}",
+                cx.core.id,
+                released.pos,
+                cx.core.response.hovered(),
+                hover.find(|_| true),
+                nested,
+                nested.map(|hit| crate::runtime::egui::access::offers_context_menu(&ctx, hit.owner)),
+            );
+        }
+        let menu_at =if released.release == Some(craft_behavior::PointerButton::Secondary)
             && cx.core.response.hovered()
             && hover
                 .find(|hit| {
