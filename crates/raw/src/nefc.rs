@@ -795,6 +795,47 @@ mod tests {
         }
     }
 
+    /// An uncompressed NEF in several strips, the first padded past its rows: the strips holding the probed
+    /// rows are kept whole, so the plan does not read the second strip's rows from the first one's padding.
+    #[test]
+    fn a_padded_strip_does_not_hide_the_next_strips_probed_rows() {
+        use crate::sparse::{HeaderPlan, tests::run};
+        use craft_tiff::tags::{self as t, photometric};
+        use craft_tiff::{IfdBuilder, ImageData, TiffWriter, Value};
+        let (w, h, rps) = (1600usize, 1024usize, 64usize);
+        let strips: Vec<Vec<u8>> = (0..h / rps)
+            .map(|i| {
+                let mut strip: Vec<u8> = (0..rps * w).flat_map(|k| if i == 0 && k % w >= w - 8 { 0u16 } else { 1000u16 }.to_be_bytes()).collect();
+                if i == 0 {
+                    strip.resize(strip.len() * 5, 0);
+                }
+                strip
+            })
+            .collect();
+        let mut raw = IfdBuilder::new();
+        raw.set(t::NEW_SUBFILE_TYPE, Value::Long(vec![0]));
+        raw.set(t::IMAGE_WIDTH, Value::Long(vec![w as u32]));
+        raw.set(t::IMAGE_LENGTH, Value::Long(vec![h as u32]));
+        raw.set(t::BITS_PER_SAMPLE, Value::Short(vec![16]));
+        raw.set(t::COMPRESSION, Value::Short(vec![t::compression::NONE]));
+        raw.set(t::PHOTOMETRIC, Value::Short(vec![photometric::CFA]));
+        raw.set(t::CFA_REPEAT_PATTERN_DIM, Value::Short(vec![2, 2]));
+        raw.set(t::CFA_PATTERN_EP, Value::Byte(vec![0, 1, 1, 2]));
+        raw.set_image(ImageData::Strips { rows_per_strip: rps as u32, strips });
+        let mut ifd0 = IfdBuilder::new();
+        ifd0.set(t::MAKE, Value::Ascii("NIKON CORPORATION".into()));
+        ifd0.set(t::MODEL, Value::Ascii("NIKON TEST".into()));
+        ifd0.add_sub_ifd(raw);
+        let file = TiffWriter::new(ByteOrder::Big, false).write(&[ifd0]).unwrap();
+        let whole = crate::probe_info(&file).unwrap();
+        assert_eq!(whole.active_area.width, w, "the second strip's rows keep the right columns");
+        for fill in [0, 0xff] {
+            let (plan, buf, _) = run(&file, 4096, fill);
+            assert_eq!(plan, HeaderPlan::Ready);
+            assert_eq!(crate::probe_info(&buf).unwrap(), whole, "fill {fill:#x}");
+        }
+    }
+
     /// A long run of the largest difference drove a predictor past i32: a panic in builds with overflow checks,
     /// wrapped values otherwise (storytold/lightcraft#1515). Both the row and the column predictors now stop with an error.
     #[test]

@@ -296,13 +296,23 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
                 return HeaderPlan::Whole("a tiled NEF");
             }
             let chunks = info.chunks(len);
+            if chunks.len() > 1 {
+                // several strips: keep each strip holding a probed row whole (a strip's padding is its own,
+                // so an average row length says nothing about where the next strip's rows start)
+                for c in chunks.iter().filter(|c| u64::from(c.y) > NEF_PROBE_ROWS) {
+                    let end = c.offset.saturating_add(c.len).min(len);
+                    if c.offset < end {
+                        spans.push((c.offset, end));
+                    }
+                }
+                continue;
+            }
+            // one strip: keep its first `keep` bytes, skip the rest
             let total = chunks.iter().fold(0u64, |n, c| n.saturating_add(c.len));
-            // the chunks hold the rows in order: keep their first `keep` bytes, skip the rest
-            let mut left = nef_keep(&info, total);
+            let keep = nef_keep(&info, total);
             for c in &chunks {
                 let end = c.offset.saturating_add(c.len).min(len);
-                let start = c.offset.saturating_add(left);
-                left = left.saturating_sub(c.len);
+                let start = c.offset.saturating_add(keep);
                 if start < end {
                     spans.push((start, end));
                 }
