@@ -386,7 +386,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                     None => Label::Shared(title),
                 });
             }
-        } else if !own.is_empty() {
+        } else if !own.is_empty() && !tipped {
             face.tooltip(Label::from(own));
         }
         if self.has_flyout() {
