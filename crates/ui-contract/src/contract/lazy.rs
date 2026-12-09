@@ -447,13 +447,14 @@ fn wrapping_width(ui: &Ui, env: &Env) -> Option<f32> {
 /// are read here, before the decision, which calls the returned closure.
 fn visibility_rect(ui: &Ui, env: &Env, (id, memo): (egui::Id, bool), available: Rect) -> impl Fn(Vec2) -> [Option<Rect>; 3] {
     let (width, row) = if memo { decided_extent(ui.ctx(), env, id, available) } else { (None, None) };
+    let cull_offset = Vec2::new(0.0, crate::layout::body::grid_cull_offset(ui, env));
     let rtl = ui.layout().prefer_right_to_left();
     let line = (memo && in_wrapping_row(ui, env)).then(|| (flow_region(ui, env), ui.min_rect().bottom() + ui.spacing().item_spacing.y));
     // The next line as the row wraps a child there: in a row of finite line width, once its current line has begun.
     let next = line.filter(|_| wrapping_width(ui, env).is_some()).and_then(|_| crate::layout::wrapped_region(ui, env, f32::INFINITY));
     move |size: Vec2| {
         let size = Vec2::new(width.map_or(size.x, |width| width.max(size.x)), size.y);
-        let rect = row_bounds(Rect::from_min_size(at_start(available, rtl, size), size), row);
+        let rect = row_bounds(Rect::from_min_size(at_start(available, rtl, size), size), row).translate(cull_offset);
         let current = |mut rect: Rect| {
             if let Some((_, next_top)) = line {
                 rect.max.y = rect.max.y.max(next_top);

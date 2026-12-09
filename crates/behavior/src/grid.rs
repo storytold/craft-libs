@@ -78,6 +78,8 @@ pub struct GridCursor {
     /// it took.
     alone: bool,
     last_rows: Vec<f32>,
+    /// The heights and gaps of completed rows that had no previous measurement.
+    new_row_offset: f32,
     next: usize,
     measured: GridMeasure,
 }
@@ -107,6 +109,7 @@ impl GridCursor {
             unbounded: false,
             alone: false,
             last_rows: last.rows.clone(),
+            new_row_offset: 0.0,
             next: 0,
             measured: GridMeasure::default(),
         }
@@ -171,6 +174,9 @@ impl GridCursor {
             self.measured.rows.resize(row + 1, 0.0);
         }
         self.measured.rows[row] = self.measured.rows[row].max(size.y);
+        if row >= self.last_rows.len() && column + 1 == count {
+            self.new_row_offset += self.measured.rows[row] + self.gap.y;
+        }
         // A `Content` column is at least as wide as the cell placed in it, so a column no pass has measured yet takes its
         // first cell's width and the cells after it are placed past it.
         if let (Some(ColumnWidth::Content), Some(width)) = (self.columns.get(column), self.widths.get_mut(column)) {
@@ -232,6 +238,12 @@ impl GridCursor {
         Rect::from_min_size(Pos2::new(span.min.x, self.flow.rect().top() + top), room)
     }
 
+    /// How far below its provisional region the next cell is for scroll visibility. Sizing uses
+    /// the original room, while visibility also counts rows already measured in the new sweep.
+    pub fn next_cull_offset(&self) -> f32 {
+        self.new_row_offset
+    }
+
     /// The column and row of the next cell, how far its column starts from the start edge and how far its row
     /// starts below the grid's top.
     fn next_place(&self) -> (usize, usize, f32, f32) {
@@ -270,7 +282,11 @@ impl GridCursor {
         let count = self.columns.len().max(1);
         let (column, row) = (placed % count, placed / count);
         self.measured.columns[column] = self.measured.columns[column].max(size.x);
-        self.measured.rows[row] = self.measured.rows[row].max(size.y);
+        let previous = self.measured.rows[row];
+        self.measured.rows[row] = previous.max(size.y);
+        if row >= self.last_rows.len() && column + 1 == count {
+            self.new_row_offset += self.measured.rows[row] - previous;
+        }
         if let (Some(ColumnWidth::Content), Some(width)) = (self.columns.get(column), self.widths.get_mut(column)) {
             *width = width.max(size.x);
         }

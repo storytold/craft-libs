@@ -2175,6 +2175,17 @@ pub(crate) fn flow_region(ui: &Ui, env: &Env) -> Rect {
     cell.unwrap_or_else(|| ui.available_rect_before_wrap())
 }
 
+/// Fresh Grid sweeps measure rows at a provisional origin. A lazy cell can still use the heights
+/// of earlier rows to decide whether it reaches the scroll viewport.
+pub(crate) fn grid_cull_offset(ui: &Ui, env: &Env) -> f32 {
+    env.grid.map_or(0.0, |body| {
+        pass_state::with::<Cursors, _>(ui.ctx(), |cursors| match cursors.0.get(&body) {
+            Some(Cursor::Grid(grid)) => grid.next_cull_offset(),
+            _ => 0.0,
+        })
+    })
+}
+
 /// The width a child placed under `env` takes alone in the `Row` body that places it: the room the row is offered,
 /// whatever its earlier children took, unbounded in a body that scrolls along x. `None` outside such a row.
 pub(crate) fn row_alone_room(env: &Env) -> Option<f32> {
