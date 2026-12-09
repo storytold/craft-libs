@@ -400,9 +400,19 @@ impl RawDevelopWorkspace {
         self.diagnostic = None;
     }
 
-    /// The filmstrip's tiles.
+    /// The filmstrip's tiles; their `settings` are the ones they came with ([`item_settings`](Self::item_settings) has
+    /// them as edits left them), their `demosaic` the one now.
     pub fn filmstrip(&self) -> &[RawFilmItem] {
         &self.filmstrip
+    }
+
+    /// The settings of filmstrip raw `index` now: the shown raw's session, another raw's as the edits made with it
+    /// selected left them. `None` past the filmstrip, or for a raw that came without settings and was not edited.
+    pub fn item_settings(&self, index: usize) -> Option<&RawDevelopSettings> {
+        if index == self.current && index < self.filmstrip.len() {
+            return Some(&self.settings);
+        }
+        self.items.get(index).and_then(Option::as_ref)
     }
 
     /// The filmstrip raws selected, in filmstrip order: the shown one and the ones selected beside it. Empty without a

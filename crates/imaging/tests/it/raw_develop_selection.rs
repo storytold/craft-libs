@@ -271,6 +271,8 @@ fn automation_selects_shows_and_edits_the_selection() {
     assert_eq!(fields["filmstrip"]["items"][3]["selected"], json!(true));
 
     harness.set("exposure", json!(1.0)).expect("exposure");
+    let held = harness.with(|hosted| hosted.workspace().item_settings(3).map(|s| s.exposure));
+    assert_eq!(held, Some(1.0), "the workspace hands out the changed settings at once");
     let events = harness.events();
     assert_eq!(reported(&events, 3).map(|s| s.exposure), Some(1.0), "a field set with several selected changes each");
     assert!(reported(&events, 1).is_none());
