@@ -71,6 +71,48 @@ fn focused_reader() -> (Frames, impl FnMut(&mut Ui), Rc<RefCell<Vec<Seen>>>) {
 }
 
 #[trial]
+fn take_where_reads_text_and_moves_in_arrival_order() {
+    for placed in [false, true] {
+        let stop = named_id("arrival_reader");
+        let log = RefCell::new(Vec::new());
+        let mut show = |ui: &mut Ui| {
+            widget(ui, stop);
+            register_stop(ui.ctx(), Stop::new(stop, KeyUse::of(Input::Text)));
+            let mut intents = intents_of(ui.ctx(), Some(stop), false);
+            let wanted = |intent: &Intent| matches!(intent, Intent::Text(_) | Intent::Move(..));
+            loop {
+                let next = if placed { intents.take_where_placed(wanted).map(|(intent, _)| intent) } else { intents.take_where(wanted) };
+                match next {
+                    Some(Intent::Text(text)) => log.borrow_mut().push(Seen::Text(text.to_string())),
+                    Some(Intent::Move(mv, _)) => log.borrow_mut().push(Seen::Move(mv)),
+                    _ => break,
+                }
+            }
+            assert!(intents.take_where(wanted).is_none(), "each intent is taken once");
+        };
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show);
+        craft_ui::runtime::focus::request(&frames.ctx, FocusTarget::Id(stop));
+        frames.idle(2, &mut show);
+        log.borrow_mut().clear();
+        frames.frame(
+            vec![
+                egui::Event::Text("a".to_owned()),
+                key_press(Key::ArrowRight, Modifiers::NONE),
+                egui::Event::Text("b".to_owned()),
+                key_press(Key::ArrowLeft, Modifiers::NONE),
+            ],
+            &mut show,
+        );
+        assert_eq!(
+            *log.borrow(),
+            vec![Seen::Text("a".to_owned()), Seen::Move(NavMove::Forward), Seen::Text("b".to_owned()), Seen::Move(NavMove::Back)],
+            "the predicate reader follows event order, placed: {placed}"
+        );
+    }
+}
+
+#[trial]
 fn a_release_arrives_once_in_order_with_the_presses_and_the_pointer_at_the_release() {
     let (mut frames, mut show, log) = focused_reader();
     let (start, at_release) = (Pos2::new(40.0, 40.0), Pos2::new(90.0, 60.0));

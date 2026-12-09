@@ -375,3 +375,323 @@ fn write_with_mtl_links_library_and_clearcoat_maps() {
     assert!(obj.contains("mtllib cube.mtl\n"));
     assert!(mtl.contains("map_Pc coat.png\n") && mtl.contains("map_Pcr coat.png\n"), "{mtl}");
 }
+
+/// A small deterministic generator, so the test needs no dependency.
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as usize % n
+    }
+
+    /// Entry `i` of a pool of `len` entries, written 1-based or counted back from the end.
+    fn reference(&mut self, i: usize, len: usize) -> String {
+        if self.below(2) == 0 { (i + 1).to_string() } else { (i as i64 - len as i64).to_string() }
+    }
+}
+
+#[test]
+fn each_object_keeps_the_pool_entries_it_uses_in_file_order() {
+    use std::fmt::Write as _;
+    // (objects, new pool entries before each object, faces per object, has vt, has vn, group and
+    // material changes): one object on a sparse part of a big pool, objects that share and
+    // interleave entries of one pool, corners that name fewer pools than exist, many small
+    // objects, and objects whose faces fall into several parts that share pool entries.
+    let cases = [
+        (1, 1000, 40, true, true, false),
+        (4, 30, 60, true, true, false),
+        (3, 20, 30, false, false, false),
+        (3, 20, 30, true, false, false),
+        (3, 20, 30, false, true, false),
+        (300, 10, 2, true, true, false),
+        (1, 1000, 80, true, true, true),
+        (4, 30, 60, true, true, true),
+        (50, 10, 6, true, false, true),
+    ];
+    for (case, (objects, fresh, faces, has_vt, has_vn, parted)) in cases.into_iter().enumerate() {
+        let mut rng = Lcg(case as u64 + 1);
+        let mut text = String::new();
+        // The parts each object writes, in the order they begin, as (group, material) and
+        // corners that are 0-based entries of the whole file's pools. A group and a material stay
+        // selected from one object to the next.
+        type Key = (Option<usize>, Option<usize>);
+        let mut written: Vec<Vec<(Key, Vec<Corner>)>> = Vec::new();
+        let mut key: Key = (None, None);
+        let (mut nv, mut nvt, mut nvn) = (0usize, 0usize, 0usize);
+        for o in 0..objects {
+            writeln!(text, "o object{o}").unwrap();
+            for _ in 0..fresh {
+                writeln!(text, "v {nv} {} {}", nv * 2, -(nv as i64)).unwrap();
+                nv += 1;
+                if has_vt {
+                    writeln!(text, "vt {nvt} 0.25").unwrap();
+                    nvt += 1;
+                }
+                if has_vn {
+                    writeln!(text, "vn {nvn} 0 1").unwrap();
+                    nvn += 1;
+                }
+            }
+            let mut parts: Vec<(Key, Vec<Corner>)> = Vec::new();
+            for _ in 0..faces {
+                if parted && rng.below(3) == 0 {
+                    key.1 = Some(rng.below(3));
+                    writeln!(text, "usemtl m{}", key.1.unwrap_or(0)).unwrap();
+                }
+                if parted && rng.below(4) == 0 {
+                    key.0 = Some(rng.below(2));
+                    writeln!(text, "g g{}", key.0.unwrap_or(0)).unwrap();
+                }
+                text.push('f');
+                let mut corners = Vec::new();
+                for _ in 0..3 + rng.below(2) {
+                    let position = rng.below(nv);
+                    let form = rng.below(4);
+                    let uv = (has_vt && form & 1 == 1).then(|| rng.below(nvt));
+                    let normal = (has_vn && form & 2 == 2).then(|| rng.below(nvn));
+                    let mut token = rng.reference(position, nv);
+                    if uv.is_some() || normal.is_some() {
+                        token.push('/');
+                        token.push_str(&uv.map(|i| rng.reference(i, nvt)).unwrap_or_default());
+                    }
+                    if let Some(i) = normal {
+                        token.push('/');
+                        token.push_str(&rng.reference(i, nvn));
+                    }
+                    write!(text, " {token}").unwrap();
+                    corners.push(Corner { position: position as u32, normal: normal.map_or(NONE, |i| i as u32), uv: uv.map_or(NONE, |i| i as u32) });
+                }
+                text.push('\n');
+                match parts.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, part)) => part.extend(corners),
+                    None => parts.push((key, corners)),
+                }
+            }
+            written.push(parts);
+        }
+        let scene = parse(text.as_bytes()).unwrap();
+        scene.validate().unwrap();
+        assert!(scene.warnings.is_empty(), "case {case}: {:?}", scene.warnings);
+        assert_eq!(scene.meshes.len(), objects, "case {case}");
+        for (k, (mesh, parts)) in scene.meshes.iter().zip(&written).enumerate() {
+            // The reference: sort the entries each pool uses over all parts of the object and
+            // number them by rank.
+            let all: Vec<Corner> = parts.iter().flat_map(|(_, c)| c.iter().copied()).collect();
+            let used = |of: fn(&Corner) -> u32| {
+                let mut u: Vec<u32> = all.iter().map(of).filter(|i| *i != NONE).collect();
+                u.sort_unstable();
+                u.dedup();
+                u
+            };
+            let (pu, nu, tu) = (used(|c| c.position), used(|c| c.normal), used(|c| c.uv));
+            let rank = |u: &[u32], i: u32| if i == NONE { NONE } else { u.binary_search(&i).unwrap() as u32 };
+            let at = format!("case {case}, object {k}");
+            assert_eq!(mesh.parts.len(), parts.len(), "{at}");
+            for (part, (_, corners)) in mesh.parts.iter().zip(parts) {
+                let expected: Vec<Corner> =
+                    corners.iter().map(|c| Corner { position: rank(&pu, c.position), normal: rank(&nu, c.normal), uv: rank(&tu, c.uv) }).collect();
+                assert_eq!(part.corners, expected, "{at}");
+            }
+            assert_eq!(mesh.positions, pu.iter().map(|&i| [i as f64, i as f64 * 2.0, -(i as f64)]).collect::<Vec<_>>(), "{at}");
+            assert_eq!(mesh.normals, nu.iter().map(|&i| [i as f64, 0.0, 1.0]).collect::<Vec<_>>(), "{at}");
+            let uvs: Vec<[f32; 2]> = tu.iter().map(|&i| [i as f32, 0.75]).collect();
+            assert_eq!(mesh.uv_sets.first().cloned().unwrap_or_default(), uvs, "{at}");
+        }
+    }
+}
+
+/// OBJ text that exercises the cut into stretches: a byte order mark, CRLF and LF, comments
+/// (one ending in `\`), continued lines, coloured vertices, material libraries (one missing),
+/// every face reference form with 1-based and negative references across the whole pools,
+/// object, group, material and smoothing lines between faces, and a last line without a line
+/// end. `bad_faces` adds face lines that cannot be read (a token that is no reference, too few
+/// corners, references out of range). `unusable` adds two vertices and a texture coordinate that
+/// cannot be used (`nan`, a missing number, too large for an `f32`), referenced from later
+/// objects. Six objects of 8 new entries per pool each.
+fn stretch_sample(bad_faces: bool, unusable: bool) -> String {
+    use std::fmt::Write as _;
+    let mut rng = Lcg(11);
+    let mut text = String::from("\u{feff}# stretches\r\nmtllib cube.mtl\nmtllib missing.mtl\n");
+    let (mut nv, mut nvt, mut nvn) = (0usize, 0usize, 0usize);
+    let mut unusable_at = None;
+    for o in 0..6 {
+        let end = |rng: &mut Lcg| if rng.below(3) == 0 { "\r\n" } else { "\n" };
+        write!(text, "o object{o}{}", end(&mut rng)).unwrap();
+        for k in 0..8 {
+            match k {
+                0 => write!(text, "v {nv} 1 \\{}  2{}", end(&mut rng), end(&mut rng)).unwrap(),
+                1 => write!(text, "v {nv} 1 2 0.5 0.25 1{}", end(&mut rng)).unwrap(),
+                _ => write!(text, "v {nv} {k} -1{}", end(&mut rng)).unwrap(),
+            }
+            write!(text, "vt 0.{k} {o}{}vn {k} 0 1{}", end(&mut rng), end(&mut rng)).unwrap();
+            (nv, nvt, nvn) = (nv + 1, nvt + 1, nvn + 1);
+        }
+        if unusable && o == 1 {
+            text.push_str("v nan 0 0\nvt 1e39 0\nv 1 2\n");
+            unusable_at = Some((nv, nvt));
+            (nv, nvt) = (nv + 2, nvt + 1);
+        }
+        if let Some((v, vt)) = unusable_at.filter(|_| o >= 3) {
+            write!(text, "f {} 1 2\nf 1/{} 2 3\n", v + 1, vt + 1).unwrap();
+        }
+        for _ in 0..12 {
+            match rng.below(9) {
+                0 => write!(text, "usemtl {}{}", ["Red", "Gold", "Blue", ""][rng.below(4)], end(&mut rng)).unwrap(),
+                1 => write!(text, "s {}{}", ["1", "off", "2"][rng.below(3)], end(&mut rng)).unwrap(),
+                2 => write!(text, "g {}{}", ["a", "b"][rng.below(2)], end(&mut rng)).unwrap(),
+                3 => write!(text, "# a comment \\{}{}", end(&mut rng), end(&mut rng)).unwrap(),
+                4 if bad_faces => write!(text, "f 1 2 x\nf 1 2\nf 1 2 {}\nf -{} 1 2{}", nv + 1, nv + 1, end(&mut rng)).unwrap(),
+                _ => {}
+            }
+            text.push('f');
+            for c in 0..3 + rng.below(3) {
+                let (v, vt, vn) = (rng.below(nv), rng.below(nvt), rng.below(nvn));
+                let v = rng.reference(v, nv);
+                let corner = match rng.below(4) {
+                    0 => v,
+                    1 => format!("{v}/{}", rng.reference(vt, nvt)),
+                    2 => format!("{v}//{}", rng.reference(vn, nvn)),
+                    _ => format!("{v}/{}/{}", rng.reference(vt, nvt), rng.reference(vn, nvn)),
+                };
+                // A face continued on the next line.
+                let gap = if c == 2 && rng.below(5) == 0 { " \\\r\n" } else { " " };
+                write!(text, "{gap}{corner}").unwrap();
+            }
+            text.push_str(end(&mut rng));
+        }
+    }
+    text.push_str("f 1 2 3");
+    text
+}
+
+/// Reading a file in stretches on several threads gives the same result (scene with warnings,
+/// or error) and asks for the same material libraries in the same order as reading it in one
+/// pass, wherever the stretches end. Stretches of one byte end at every line, so every object,
+/// group, material and smoothing line starts a stretch at some size. Limits trip in later
+/// stretches, both where a stretch sees them (pool sizes) and where only the joining does
+/// (objects), in both orders. An entry that cannot be used is also checked inside the last
+/// stretch, which reads it without falling back to one pass.
+#[test]
+fn a_file_read_in_stretches_matches_one_pass() {
+    use crate::obj::{ReadOptions, read_in_stretches};
+    use std::fmt::Write as _;
+    let read = |text: &str, limits: &Limits, options: &ReadOptions, size: Option<usize>| {
+        let mut asked = Vec::new();
+        let mut resolve = |name: &str| {
+            asked.push(name.to_string());
+            (name == "cube.mtl").then(|| CUBE_MTL.as_bytes().to_vec())
+        };
+        let result = read_in_stretches(text.as_bytes(), limits, &mut resolve, options, size);
+        (result, asked)
+    };
+    let texture_craft = ReadOptions { strict: true, preserve_runs: true, ignore_material_libraries: true, groups_as_objects: true };
+    let mut limits = vec![
+        Limits::default(),
+        Limits { max_vertices: 47, ..Limits::default() },
+        Limits { max_vertices: 24, ..Limits::default() },
+        Limits { max_face_corners: 4, ..Limits::default() },
+        Limits { max_parts: 9, ..Limits::default() },
+        // The third object is refused before the 33rd vertex, and the 17th vertex before the
+        // fifth object.
+        Limits { max_meshes: 2, max_vertices: 32, ..Limits::default() },
+        Limits { max_meshes: 4, max_vertices: 16, ..Limits::default() },
+    ];
+    let plain = stretch_sample(false, false);
+    let first = |l: &Limits| read(&plain, l, &ReadOptions::default(), None).0;
+    let triangles = first(&limits[0]).map(|s| s.meshes.iter().map(Mesh::triangle_count).sum::<usize>()).unwrap();
+    assert!(first(&limits[0]).is_ok_and(|s| s.meshes.len() == 6 && s.warnings.len() == 1));
+    assert!(matches!(first(&limits[5]), Err(Error::TooLarge(m)) if m.contains("objects")));
+    assert!(matches!(first(&limits[6]), Err(Error::TooLarge(m)) if m.contains("vertices")));
+    // Stretches of `plain.len() + 1` bytes put these lines alone in the last stretch.
+    let tail = format!("{plain}\nv nan 0 0\nvt 1e39 0\nf -1 1 2\nf 1/-1 2 3\n");
+    // Every triangle of `plain` in the first stretch, exactly at the limit, and none after it.
+    let exact = format!("{plain}\ng end\n");
+    limits.push(Limits { max_triangles: triangles, ..Limits::default() });
+    let texts = [plain.clone(), stretch_sample(true, false), stretch_sample(true, true), tail, exact];
+    // The samples are read in stretches, not in one pass.
+    assert!(texts.iter().all(|text| crate::obj::plan(text, 64, &Limits::default(), &ReadOptions::default()).is_some()));
+    for text in texts {
+        for options in [ReadOptions::default(), texture_craft] {
+            for l in &limits {
+                let whole = read(&text, l, &options, None);
+                for size in (1..=40).chain([64, 97, 256, 1024, plain.len() + 1]) {
+                    assert_eq!(read(&text, l, &options, Some(size)), whole, "size {size}, {options:?}, {l:?}");
+                }
+            }
+        }
+    }
+    // A file of a size that is read in stretches by default.
+    let mut rng = Lcg(3);
+    let (n, mut big) = (100, String::new());
+    for y in 0..=n {
+        for x in 0..=n {
+            writeln!(big, "v {x} {y} 0\nvt {} {}\nvn 0 0 1", x as f32 / n as f32, y as f32 / n as f32).unwrap();
+        }
+    }
+    let count = (n + 1) * (n + 1);
+    for y in 0..n {
+        if y % 8 == 0 {
+            writeln!(big, "o rows{y}\nusemtl m{}", y % 3).unwrap();
+        }
+        for x in 0..n {
+            let corners = [y * (n + 1) + x, y * (n + 1) + x + 1, (y + 1) * (n + 1) + x + 1, (y + 1) * (n + 1) + x];
+            big.push('f');
+            for i in corners {
+                let r = rng.reference(i, count);
+                write!(big, " {r}/{r}/{r}").unwrap();
+            }
+            big.push('\n');
+        }
+    }
+    assert!(big.len() > 256 * 1024);
+    for options in [ReadOptions::default(), texture_craft] {
+        let whole = read(&big, &Limits::default(), &options, None);
+        assert!(whole.0.is_ok());
+        assert_eq!(read(&big, &Limits::default(), &options, Some(64 * 1024)), whole);
+        assert_eq!(crate::obj::read_with_options(big.as_bytes(), &Limits::default(), &mut no_external, &options), whole.0);
+    }
+}
+
+/// Stretches keep their faces until they are joined, so a file whose faces may give more triangles
+/// than the limit is read in one pass, which stops where the limit trips. So is a file of objects
+/// of a face or two. Objects of a few faces each, and a material for every face, are read in
+/// stretches.
+#[test]
+fn files_over_the_triangle_limit_or_of_tiny_objects_read_in_one_pass() {
+    fn plan<'t>(text: &'t str, size: usize, limits: &Limits) -> Option<(Vec<&'t str>, Vec<crate::obj::Counts>)> {
+        crate::obj::plan(text, size, limits, &crate::obj::ReadOptions::default())
+    }
+    let head = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n";
+    // Eight quads, sixteen triangles.
+    let quads = format!("{head}{}", "f 1 2 3 4\n".repeat(8));
+    let at_most = |max_triangles| Limits { max_triangles, ..Limits::default() };
+    assert!(plan(&quads, 8, &at_most(16)).is_some());
+    assert!(plan(&quads, 8, &at_most(15)).is_none());
+    assert!(plan(&format!("{head}{}", "usemtl a\nf 1 2 3\n".repeat(8)), 8, &Limits::default()).is_some());
+    // An object and a material for every 2.6 faces.
+    let objects: String = [3, 3, 3, 2, 2].iter().map(|faces| format!("o part\nusemtl a\n{}", "f 1 2 3\n".repeat(*faces))).collect();
+    assert!(plan(&format!("{head}{objects}"), 8, &Limits::default()).is_some());
+    // Two object lines for every three faces.
+    assert!(plan(&format!("{head}{}", "o a\ng b\nf 1 2 3\nf 1 2 3\nf 1 2 3\n".repeat(4)), 8, &Limits::default()).is_none());
+}
+
+/// Each stretch keeps a copy of every material, library and smoothing line until the stretches
+/// are joined. A file with more of those lines than triangles is read in one pass, which keeps no
+/// copies, so lines that select materials without drawing anything cannot grow memory.
+#[test]
+fn files_of_more_material_lines_than_faces_read_in_one_pass() {
+    use crate::obj::{ReadOptions, plan};
+    let head = "v 0 0 0\nv 1 0 0\nv 1 1 0\nf 1 2 3\n";
+    for line in ["usemtl a\n", "mtllib a.mtl\n", "s 1\n"] {
+        assert!(plan(&format!("{head}{}", line.repeat(64)), 8, &Limits::default(), &ReadOptions::default()).is_none(), "{line}");
+        // Face lines of fewer than three corners give no triangles.
+        assert!(plan(&format!("{head}{}", format!("f 1 2\n{line}").repeat(64)), 8, &Limits::default(), &ReadOptions::default()).is_none(), "{line}");
+    }
+    // Lines the options skip are not kept, so they do not stop a read in stretches.
+    let skipped = ReadOptions { ignore_material_libraries: true, groups_as_objects: true, ..Default::default() };
+    let faces = "f 1 2 3\n".repeat(8);
+    for line in ["mtllib a.mtl\n", "s 1\n"] {
+        assert!(plan(&format!("{head}{faces}{}", line.repeat(64)), 8, &Limits::default(), &skipped).is_some(), "{line}");
+    }
+}
