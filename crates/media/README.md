@@ -674,7 +674,9 @@ let au: Vec<u8> = file.read_unit(&bytes, v, 0)?; // the first access unit
   counter errors, CRC errors and resyncs are reported as warnings.
 - **Program streams**: MPEG-2 and MPEG-1 packs, system headers, the program stream map (stream
   types for elementary stream ids), padding, private stream 2 (DVD navigation) skipped, private
-  stream 1 split by sub-stream id. Garbage resynchronises on the next pack or PES start code.
+  stream 1 split by sub-stream id. Garbage resynchronises on the next pack or PES start code,
+  and `read_unit` skips it the same way, so a unit whose packets lie on both sides of it reads
+  whole (ffmpeg's VCD writer ends some packs with 20 zero bytes).
 - **Streams**: MPEG-1/2 video, H.264, HEVC, MPEG-4 Part 2 (stream type 0x10), AV1 and Opus
   (stream type 0x06 with the `AV01` or `Opus` registration descriptor), MPEG audio, AAC (ADTS,
   LATM/LOAS), AC-3, E-AC-3, DTS, TrueHD, Blu-ray LPCM, DVD LPCM (format from the sub-stream
