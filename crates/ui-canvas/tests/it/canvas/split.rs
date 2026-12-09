@@ -1,14 +1,19 @@
 //! `SplitViews`: the panes of the arrangements in reading order, the divider lists that do not fit, the dividers'
 //! bounds and spans as the pointer drags them, and the document tabs dropped on the views.
 
-use craft_behavior::PartKey;
-use craft_ui::canvas::{PanePress, SplitAt, SplitLayout, SplitViews, TabDrop, TabDropTarget};
+use craft_behavior::kurbo::{Point, Size};
+use craft_behavior::{CancelReason, CanvasView, PartKey};
+use craft_ui::canvas::{
+    Canvas, CanvasTool, PanePress, SplitAt, SplitLayout, SplitViews, TabDrop, TabDropTarget, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer,
+    tool_pass,
+};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::primitives::Draw;
 use craft_ui::runtime::env::Direction;
 use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
 use egui::{Pos2, Rect, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The area the geometry rows lay out in, in points.
@@ -51,6 +56,62 @@ fn clicking_a_control_in_an_inactive_pane_activates_both() {
     let seen = seen.borrow();
     assert_eq!(seen.0, [1], "the inactive pane becomes active");
     assert_eq!(seen.1, 1, "the same click operates the control");
+}
+
+/// A tool that counts the presses it takes.
+struct Counter(Rc<Cell<usize>>);
+
+impl CanvasTool for Counter {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        self.0.set(self.0.get() + 1);
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the counter's form")
+    }
+}
+
+/// L-160d: the divider between two pane canvases, one with a view (its body on a layer of its own) and one without,
+/// takes a press on either side of the line between them: its drag moves the divider and no canvas tool takes it.
+#[trial]
+fn a_divider_between_pane_canvases_takes_the_press_over_both() {
+    let presses = Rc::new(Cell::new(0));
+    let seen = Rc::new(RefCell::new((SplitAt::default(), None::<egui::Id>)));
+    let (counted, held) = (Rc::clone(&presses), Rc::clone(&seen));
+    let mut at = SplitAt::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let views = SplitViews::new("Views", SplitLayout::TwoUpVertical, Bind::bound(&mut at))
+            .count(2)
+            .pane_press(PanePress::Interact)
+            .show_panes(ui, |ui, _, pane| {
+                let canvas = Canvas::new(if pane.index == 0 { "Scene" } else { "Flat" }).document(Size::new(600.0, 400.0));
+                let canvas = if pane.index == 1 { canvas.view(CanvasView::new(pane.rect, Point::new(300.0, 200.0), 1.0)) } else { canvas };
+                let _ = canvas.show_at(ui, pane.rect, |ui, body| {
+                    if let Some(pass) = tool_pass(&body.env) {
+                        let _ = ToolHost::new().run(ui, &pass, &mut Counter(Rc::clone(&counted)));
+                    }
+                });
+            });
+        *held.borrow_mut() = (at.clone(), Some(views.output.edit.response.id));
+    });
+    fixture.room(ROOM).settle();
+    let id = seen.borrow().1.unwrap_or_else(|| panic!("the split views were shown"));
+    for side in [-1.0, 1.0] {
+        let divider = fixture.part(id, DIVIDER.at(0)).unwrap_or_else(|| panic!("the divider is shown")).rect;
+        let before = seen.borrow().0.clone();
+        fixture.drag_at(divider.center() + Vec2::new(side, 0.0), Vec2::new(40.0, 0.0)).settle();
+        assert_ne!(seen.borrow().0, before, "a drag {side} pt off the divider's middle moves it");
+    }
+    assert_eq!(presses.get(), 0, "neither canvas's tool took a press on the divider");
 }
 
 /// Guards the no-edge option losing its meaning: two panes with `ActiveMark::None` paint less than the same panes with
