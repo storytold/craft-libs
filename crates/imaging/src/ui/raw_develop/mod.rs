@@ -1112,7 +1112,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         if marks_on || (show_strip && !vertical) {
                             body = body.footer(|ui, _| {
                                 if marks_on && let Some(item) = items.get(current.get()) {
-                                    Row::new().fill_width().show(ui, |ui, _| {
+                                    Row::new().fill_width().align(craft_ui::layout::RowAlign::Center).show(ui, |ui, _| {
                                         if let Some(mark) = grid::star_bar(ui, &words, item) {
                                             star_mark.set(Some(mark));
                                         }

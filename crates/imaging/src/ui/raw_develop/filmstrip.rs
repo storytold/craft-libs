@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selection};
+use craft_theme::variant::Tone;
 use craft_ui::contract::Pattern;
 use craft_ui::contract::{
     ActivateOn, Bind, CollectionEvent, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
@@ -14,7 +15,7 @@ use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::memory::Remember as _;
-use craft_ui::tile_grid::{CaptionPlace, ColumnRule, GridEvent, Tile, TileFlag, TileGrid, TileMark};
+use craft_ui::tile_grid::{BadgeKind, BadgeSlot, CaptionPlace, ColumnRule, GridEvent, Tile, TileBadge, TileFlag, TileGrid, TileMark};
 use egui::{Rect, Response, Ui, load::SizedTexture, pos2};
 
 use super::commands::RawDevelopCommands;
@@ -116,7 +117,7 @@ impl ItemSource<usize> for Order<'_> {}
 
 /// The tile of `item`: its name (read by a screen reader also when the caption is hidden), its picture, the edited dot, and with `show_marks` its stars and colour label (named in its
 /// tooltip and accessible name, not by colour alone). A rejected photo shows the reject flag under a veil; one marked
-/// for deletion is dimmed with a trash mark over it.
+/// for deletion is dimmed with a trash badge over it.
 pub(crate) fn tile_of(item: &RawFilmItem, words: &RawDevelopWords, show_marks: bool) -> Tile<'static> {
     let mut tile = Tile::new(item.name.clone());
     if let Some(picture) = item.picture {
@@ -141,7 +142,8 @@ pub(crate) fn tile_of(item: &RawFilmItem, words: &RawDevelopWords, show_marks: b
         tile = tile.flag(TileFlag::Rejected).rejected();
     }
     if item.delete {
-        tile = tile.dimmed().mark(TileMark::new(IconId::new("trash"), words.marked_delete.clone()));
+        let trash = TileBadge::new(BadgeSlot::StartTop, BadgeKind::Glyph(IconId::new("trash")), Tone::Neutral, Some(words.marked_delete.clone()));
+        tile = tile.dimmed().badge(trash);
     }
     tile
 }
@@ -239,7 +241,8 @@ impl<'a> RawFilmstrip<'a> {
             let grid = TileGrid::<usize>::new(words.filmstrip.clone())
                 .thumb_size(ThumbSize::Large)
                 .card_columns(columns)
-                .column_rule(ColumnRule::Exactly(columns))
+                // One column, however wide the bar under it makes the strip; a row takes its width from its tiles.
+                .column_rule(if horizontal { ColumnRule::Zoom } else { ColumnRule::Exactly(1) })
                 .sizing(Sizing::Content)
                 .caption(if show_names { CaptionPlace::Below } else { CaptionPlace::None })
                 .select(if multi { SelectMode::Multi } else { SelectMode::Single })
