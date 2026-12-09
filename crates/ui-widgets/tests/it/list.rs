@@ -2304,6 +2304,57 @@ fn a_secondary_click_on_a_trailing_part_opens_the_row_menu() {
     );
 }
 
+/// A right click on a component in a row that opens its own context menu (a swatch's) opens that menu and the row asks
+/// for none, while a right click elsewhere on a row still asks for the row's: the component's context opener makes it
+/// take the secondary press, as a part that senses `CONTEXT_CLICK` does.
+#[trial]
+fn a_right_click_on_a_component_with_its_own_menu_in_a_row_opens_that_menu_and_not_the_rows() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{Show as _, ShowContainer as _};
+    use craft_ui::menu::{Menu, MenuItem};
+    use craft_ui::testing::pointer;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+        let swatch = Rc::new(RefCell::new(None::<egui::Response>));
+        let shown = swatch.clone();
+        let out = List::new("Artboards").show_items(ui, &source, &mut |key, _| {
+            let row = ListRow::new(NAMES[*key]);
+            if *key != 1 {
+                return row;
+            }
+            let shown = shown.clone();
+            row.trailing_field(Button::new("Swatch"), move |out| *shown.borrow_mut() = Some(out.response))
+        });
+        held.borrow_mut().extend(out.events);
+        let swatch = swatch.borrow_mut().take();
+        if let Some(response) = swatch {
+            let _ = Menu::context("Swatch options", &response).show(ui, |ui, _| {
+                let _ = MenuItem::new("Invert").show(ui);
+            });
+        }
+    });
+    fixture.room(Vec2::new(320.0, 200.0));
+    fixture.settle();
+    let right_click = |fixture: &mut Fixture, at: egui::Pos2| {
+        fixture.frame(vec![pointer::moved(at), pointer::secondary(at, true)]);
+        fixture.frame(vec![pointer::secondary(at, false)]).settle();
+    };
+    let menus = |seen: &Events| {
+        seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::ContextMenu(_))).count()
+    };
+    let label = fixture.by_label(NAMES[0]).expect("the first row shows").rect.center();
+    right_click(&mut fixture, label);
+    assert!(menus(&seen) > 0, "a right click on a row asks for the row's menu: {:?}", seen.borrow());
+    seen.borrow_mut().clear();
+    let swatch = fixture.by_label("Swatch").expect("the second row hosts the swatch").center();
+    right_click(&mut fixture, swatch);
+    assert!(fixture.by_label("Invert").is_some(), "the swatch's own menu opens");
+    assert_eq!(menus(&seen), 0, "the row asks for no menu: {:?}", seen.borrow());
+}
+
 /// A status cell's tip is the cell's description, and its action is reached from the keyboard: into the list, onto
 /// the row's parts, and Enter reports the action with the cell's column.
 #[trial]

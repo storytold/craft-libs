@@ -331,30 +331,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             _ => {}
         }
         // A secondary release on a row asks for its menu (9.2 rule 3); the row joins the selection unless it is in it.
-        // Something over the collection, or a part of a row or of the collection that takes the secondary click itself
-        // (its own menu, L-198) and is under the pointer, keeps the request away; a part that picks its item (a thumbnail) is the row's, and the request names
-        // it.
+        // Something over the collection, or a part of a row or of the collection, or a component in a row, that takes
+        // the secondary click itself (its own menu: L-198, `pointer::takes_context_clicks`) and is under the pointer,
+        // keeps the request away; a part that picks its item (a thumbnail) is the row's, and the request names it.
         let released = crate::runtime::pointer::frame_raw(&ctx);
         let hover = crate::primitives::sensing::read_outcome(&ctx, ArenaId::new(cx.core.id)).hover;
-        if released.release == Some(craft_behavior::PointerButton::Secondary)
-            && std::thread::current().name().is_some_and(|name| name.contains("invert_toggle_changes_the_saved_template"))
-        {
-            let nested = hover.find(|hit| hit.owner != cx.core.id);
-            eprintln!(
-                "DIAG invert_toggle_changes_the_saved_template: list {:?} secondary release at {:?} hovered {} press-or-top hit {:?} nested hit {:?} nested offers a context menu yet {:?}",
-                cx.core.id,
-                released.pos,
-                cx.core.response.hovered(),
-                hover.find(|_| true),
-                nested,
-                nested.map(|hit| crate::runtime::egui::access::offers_context_menu(&ctx, hit.owner)),
-            );
-        }
         let menu_at = if released.release == Some(craft_behavior::PointerButton::Secondary)
             && cx.core.response.hovered()
             && hover
                 .find(|hit| {
-                    hit.part.is_some()
+                    (hit.part.is_some() || hit.owner != cx.core.id)
                         && hit.sense.contains(Sense::CONTEXT_CLICK)
                         && !hit.sense.contains(Sense::PICKS_ITEM)
                         && !(hit.owner == cx.core.id && hit.part.is_some_and(|part| part.key == SECTION))
