@@ -217,7 +217,17 @@ pub(crate) fn step(prev: PenState, message: u32, w_param: usize, frames: &[Frame
             // A mouse or a finger is the pointer now, but the pen's end and barrel button stay as they were.
             None => (prev, vec![None]),
             Some(_) if flags & POINTER_FLAG_INRANGE == 0 => (prev.left(), vec![None]),
-            Some(newest) => (prev.pen_message(message, pointer_id, flags, newest), frames.iter().rev().map(Frame::sample).collect()),
+            // Every frame, oldest first, so a barrel click the system coalesced into one message is still seen. The
+            // message's own flags are the newest frame's.
+            Some(_) => {
+                let newest = frames.len() - 1;
+                let next = frames
+                    .iter()
+                    .rev()
+                    .enumerate()
+                    .fold(prev, |s, (i, f)| s.pen_message(message, pointer_id, if i == newest { flags } else { 0 }, f));
+                (next, frames.iter().rev().map(Frame::sample).collect())
+            }
         },
         // A finger or a palm leaving while the pen stays in range (pen and touch screens).
         WM_POINTERLEAVE if prev.pen_id.is_some_and(|id| id != pointer_id) => (prev, vec![None]),
@@ -232,6 +242,9 @@ pub(crate) fn step(prev: PenState, message: u32, w_param: usize, frames: &[Frame
 /// id in the low word, pointer flags in the high word); `pen_flags` reads `GetPointerPenInfo`'s
 /// `penFlags` for a pointer id (`None`: not a pen), and only down, update, up and enter read it. The hooks read the
 /// whole pen info instead.
+///
+/// The pen flags carry no range and no time, so a pen's message counts as in range, and a barrel release is never a
+/// click ([`Barrel::clicked`] comes from the hooks only).
 pub fn next_state(prev: PenState, message: u32, w_param: usize, pen_flags: impl FnOnce(u32) -> Option<u32>) -> PenState {
     let reads = matches!(message, WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERENTER);
     let frames: Vec<Frame> = if reads {
@@ -239,7 +252,8 @@ pub fn next_state(prev: PenState, message: u32, w_param: usize, pen_flags: impl 
     } else {
         Vec::new()
     };
-    step(prev, message, w_param, &frames, false).0
+    let w_param = if frames.is_empty() { w_param } else { w_param | (POINTER_FLAG_INRANGE as usize) << 16 };
+    PenState { barrel_clicked: prev.barrel_clicked, ..step(prev, message, w_param, &frames, false).0 }
 }
 
 static STATE: Mutex<PenState> =
@@ -624,6 +638,23 @@ mod tests {
         assert!(step(s, WM_POINTERCAPTURECHANGED, other, &[], false).0.barrel, "another pointer's capture");
     }
 
+    /// A press and a release that Windows coalesced into one message are still a click (#7020 review).
+    #[test]
+    fn a_coalesced_barrel_click_is_seen() {
+        let at = |time: u32, pen_flags: u32| Frame { time, pen_flags, ..frame(0) };
+        let newest_first = [at(1100, 0), at(1000, PEN_FLAG_BARREL)];
+        let s = step(PenState::default(), WM_POINTERUPDATE, wp(0), &newest_first, false).0;
+        assert!(!s.barrel && s.barrel_clicked);
+    }
+
+    /// The pure path has no range in its pen flags: a pen message without the in-range bit is still the pen, as callers
+    /// (PhotoCraft's tests) pass it.
+    #[test]
+    fn the_pure_path_takes_a_pen_message_as_in_range() {
+        let s = next_state(PenState::default(), WM_POINTERUPDATE, 7, |_| Some(PEN_FLAG_INVERTED));
+        assert_eq!((s.end, s.pen_id), (Some(true), Some(7)));
+    }
+
     /// Serialises the tests that touch the global state the hooks write (tests run in parallel).
     static GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -634,8 +665,7 @@ mod tests {
         assert_eq!((pen_end(), is_barrel_button_down(), pen_pointer_id()), (Some(true), true, Some(7)));
         handle_pointer_message(WM_POINTERUP, wp(0), |_| Some(0));
         assert_eq!((pen_end(), is_barrel_button_down()), (Some(false), false));
-        assert_eq!(take_barrel(), Barrel { clicked: true, ..Barrel::default() });
-        assert_eq!(take_barrel(), Barrel::default(), "reported once");
+        assert_eq!(take_barrel(), Barrel::default(), "no frame times here, so a release is no click (#7020 review)");
         handle_pointer_message(WM_POINTERUPDATE, wp(0), |_| Some(0));
         assert_eq!(pen_end(), Some(false));
         handle_pointer_message(WM_POINTERLEAVE, 2, |_| None);

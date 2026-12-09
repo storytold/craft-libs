@@ -34,10 +34,12 @@ On macOS and Windows the windowing library drops some of the pen's fields, and t
 - macOS: `macos::Monitor` installs an AppKit local event monitor, on the main thread, that reads the tablet fields of
   each `NSEvent` before the windowing library handles it, and reports a `Sample` for pen events and `None` when a
   mouse moves. A panic in the callback is caught.
-- Windows Ink: `windows_ink::Monitor` installs message hooks on the UI thread that read `GetPointerPenInfo`'s pen
-  flags. `windows_ink::is_barrel_button_down`, `pen_end` and `take_pen_end` then report the barrel button and whether
-  the tip or the eraser end is in use (`PEN_FLAG_INVERTED`; `PEN_FLAG_ERASER` alone is an eraser button). This reader
-  reports no pressure or angles. A thread has one live monitor: a second `install` there returns an error and leaves
+- Windows Ink: `windows_ink::Monitor` installs message hooks on the UI thread that read each pen message's
+  `POINTER_PEN_INFO`, with every frame the system coalesced into it. `Monitor::install_with` reports a `Sample` per
+  frame (pressure, tilt and rotation where the pen reports them), oldest first, and `None` when another pointer or a
+  real mouse takes over or the pen leaves. `windows_ink::is_barrel_button_down`, `take_barrel`, `pen_end` and
+  `take_pen_end` report the barrel button, its quick clicks, and whether the tip or the eraser end is in use
+  (`PEN_FLAG_INVERTED`; `PEN_FLAG_ERASER` alone is an eraser button). A thread has one live monitor: a second `install` there returns an error and leaves
   the first one working.
 - WinTab, behind the `wintab` feature (`craft/tablet-wintab` in the facade): for tablets whose driver has Windows Ink
   turned off, `wintab::install` opens a WinTab context on the app's window and `wintab::poll`, called once per frame on
