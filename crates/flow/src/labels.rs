@@ -1,6 +1,7 @@
 //! List labels as a document's numbering shows them.
 
 use craft_wordmodel::numbering::{Counters, Numbering};
+use craft_wordmodel::symbol_fonts;
 
 use super::types::ListInfo;
 
@@ -28,7 +29,13 @@ impl<'a> ListLabels<'a> {
         if li.num == 0 {
             return None;
         }
-        self.counters.next_label(self.numbering, li.num, li.level).map(|(label, _)| label)
+        let (label, level) = self.counters.next_label(self.numbering, li.num, li.level)?;
+        // A bullet level's label is the character it shows, which may be a glyph of a symbol font
+        // (Word's own bullets are): the label is the character that glyph stands for.
+        Some(match level.chr.font.as_deref() {
+            Some(font) => symbol_fonts::map_text(font, &label),
+            None => label,
+        })
     }
 }
 
@@ -111,6 +118,31 @@ mod tests {
             })
             .collect();
         assert_eq!(shown, ["1.", "1.1.", "1.2.", "2.", "2.1.", "1.", "2.", "3.", "2.2.", "4.", "5."]);
+    }
+
+    /// A bullet level whose character is a glyph of a symbol font (Word's own bullets are)
+    /// shows the character that glyph stands for, not the private-use code Word stores.
+    #[test]
+    fn a_symbol_font_bullet_shows_its_character() {
+        let mut doc = Document::new();
+        doc.numbering = Arc::new(Numbering {
+            abstracts: vec![AbstractNum {
+                id: 0,
+                levels: vec![Level {
+                    format: NumFormat::Bullet,
+                    text: "\u{f0b7}".into(),
+                    chr: CharProps { font: Some("Symbol".into()), ..CharProps::default() },
+                    ..Level::default()
+                }],
+                ..Default::default()
+            }],
+            nums: vec![Num { id: 1, abstract_id: 0, ..Default::default() }],
+        });
+        let mut p = Paragraph::with_text("alpha", CharProps::default());
+        p.props.numbering = Some(NumRef { num: 1, level: 0 });
+        doc.body = vec![para_block(p)];
+        let mut labels = ListLabels::new(&doc.numbering);
+        assert_eq!(labels.label(&ListInfo { num: 1, level: 0, ..Default::default() }), Some("•".to_string()));
     }
 
     /// A list the source states no numbering instance for (ODT) gets no label here, so that
