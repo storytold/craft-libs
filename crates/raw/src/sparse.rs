@@ -277,9 +277,9 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     let Ok(tiff) = Tiff::parse(bytes) else { return HeaderPlan::Whole("TIFF structure") };
     // the image a NEF's header probe decodes the top rows of
     let nef_raw = if crate::probe(bytes) == Some(RawFormat::Nef) {
-        match crate::nef::raw_ifd(&tiff) {
-            Some(raw) => Some(raw),
-            None => return HeaderPlan::Whole("NEF without a CFA image"),
+        match nef_raw_ifd(&tiff) {
+            Ok(raw) => Some(raw),
+            Err(why) => return HeaderPlan::Whole(why),
         }
     } else {
         None
@@ -291,6 +291,10 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
             && std::ptr::eq(raw, ifd)
         {
             let Ok(info) = ifd.image() else { return HeaderPlan::Whole("NEF raw image") };
+            // (the probe reads the top rows of every tile across: one prefix budget fits strips only)
+            if matches!(info.layout, craft_tiff::image::Layout::Tiles { .. }) {
+                return HeaderPlan::Whole("a tiled NEF");
+            }
             let chunks = info.chunks(len);
             let total = chunks.iter().fold(0u64, |n, c| n.saturating_add(c.len));
             // the chunks hold the rows in order: keep their first `keep` bytes, skip the rest
@@ -350,11 +354,27 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
 /// included); data labelled Nikon-compressed (Huffman-coded, or packed without a table) also gets at
 /// least four bytes a sample, past what a Huffman-coded sample can take (a code of at most 12 bits
 /// and at most 16 bits of difference: `crate::huffman::diff`).
+#[cfg(feature = "nef")]
+fn nef_raw_ifd(tiff: &Tiff) -> Result<&craft_tiff::Ifd, &'static str> {
+    crate::nef::raw_ifd(tiff).ok_or("NEF without a CFA image")
+}
+
+/// Without the `nef` feature nothing decodes a NEF, so nothing plans part of one.
+#[cfg(not(feature = "nef"))]
+fn nef_raw_ifd(_: &Tiff) -> Result<&craft_tiff::Ifd, &'static str> {
+    Err("NEF without the nef feature")
+}
+
+#[cfg(feature = "nef")]
+const NEF_PROBE_ROWS: u64 = crate::nef::MASK_ROWS as u64;
+#[cfg(not(feature = "nef"))]
+const NEF_PROBE_ROWS: u64 = 0;
+
 fn nef_keep(info: &craft_tiff::image::ImageInfo, total: u64) -> u64 {
     let samples = u64::from(info.width).saturating_mul(u64::from(info.samples_per_pixel).max(1));
     let stride = total.div_ceil(u64::from(info.height).max(1));
     let row = if info.compression == t::compression::NIKON { samples.saturating_mul(4).max(stride) } else { stride };
-    row.saturating_mul(crate::nef::MASK_ROWS as u64 + 1).saturating_add(HEAD)
+    row.saturating_mul(NEF_PROBE_ROWS + 1).saturating_add(HEAD)
 }
 
 /// Walk the IFDs of the TIFF in `data` (which starts at `origin` in the file) as `craft_tiff`'s

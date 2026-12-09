@@ -761,6 +761,40 @@ mod tests {
         }
     }
 
+    /// The header probe reads the top rows of every tile across a tiled NEF, so the sparse plan
+    /// does not spend one prefix on the first tile and leave the next one a hole: what it calls
+    /// ready describes the file as the whole file does.
+    #[test]
+    fn a_tiled_nef_is_not_described_from_its_first_tile_alone() {
+        use crate::sparse::{HeaderPlan, tests::run};
+        use craft_tiff::tags::{self as t, photometric};
+        use craft_tiff::{IfdBuilder, ImageData, TiffWriter, Value};
+        let (w, h, tw) = (1600u32, 1024u32, 800u32);
+        let tile: Vec<u8> = std::iter::repeat_n(1000u16.to_be_bytes(), (tw * h) as usize).flatten().collect();
+        let mut raw = IfdBuilder::new();
+        raw.set(t::NEW_SUBFILE_TYPE, Value::Long(vec![0]));
+        raw.set(t::IMAGE_WIDTH, Value::Long(vec![w]));
+        raw.set(t::IMAGE_LENGTH, Value::Long(vec![h]));
+        raw.set(t::BITS_PER_SAMPLE, Value::Short(vec![16]));
+        raw.set(t::COMPRESSION, Value::Short(vec![t::compression::NONE]));
+        raw.set(t::PHOTOMETRIC, Value::Short(vec![photometric::CFA]));
+        raw.set(t::CFA_REPEAT_PATTERN_DIM, Value::Short(vec![2, 2]));
+        raw.set(t::CFA_PATTERN_EP, Value::Byte(vec![0, 1, 1, 2]));
+        raw.set_image(ImageData::Tiles { tile_width: tw, tile_height: h, tiles: vec![tile.clone(), tile] });
+        let mut ifd0 = IfdBuilder::new();
+        ifd0.set(t::MAKE, Value::Ascii("NIKON CORPORATION".into()));
+        ifd0.set(t::MODEL, Value::Ascii("NIKON TEST".into()));
+        ifd0.add_sub_ifd(raw);
+        let file = TiffWriter::new(ByteOrder::Big, false).write(&[ifd0]).unwrap();
+        let whole = crate::probe_info(&file).unwrap();
+        for fill in [0, 0xff] {
+            let (plan, buf, _) = run(&file, 4096, fill);
+            if plan == HeaderPlan::Ready {
+                assert_eq!(crate::probe_info(&buf).unwrap(), whole, "fill {fill:#x}");
+            }
+        }
+    }
+
     /// A long run of the largest difference drove a predictor past i32: a panic in builds with overflow checks,
     /// wrapped values otherwise (storytold/lightcraft#1515). Both the row and the column predictors now stop with an error.
     #[test]
