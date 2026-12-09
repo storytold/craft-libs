@@ -161,7 +161,9 @@ impl BodyHooks<'_> {
         if real
             && matches!(props.layout, crate::layout::BodyLayout::Row { wrap: false, .. })
             && (self.wanted_width(props).is_some_and(|wanted| (430.0..445.0).contains(&wanted)) || (400.0..445.0).contains(&room.x))
-            && std::thread::current().name().is_some_and(|name| name.ends_with("an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour"))
+            && std::thread::current()
+                .name()
+                .is_some_and(|name| name.ends_with("an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour"))
         {
             eprintln!(
                 "DIAG an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour: row body {id:?} given {:?} passes {} across {} held {} room {:?} offered {:?} wanted {:?}",
