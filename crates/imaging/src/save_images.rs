@@ -427,6 +427,13 @@ impl SaveImagesOptions {
         craft_naming::names_from_parts(&self.name_parts(), inputs, self.begin, &self.extension_text())
     }
 
+    /// The file name of the `index`th file (from 0) of a save: its serial number is Begin Numbering plus `index`. The
+    /// same as [`names`](Self::names) gives that file, for a writer that learns each file's date as it goes.
+    pub fn name_at(&self, input: &NameInput, index: usize) -> String {
+        let serial = self.begin.saturating_add(u32::try_from(index).unwrap_or(u32::MAX));
+        craft_naming::name_from_parts(&self.name_parts(), input, serial, index, &self.extension_text())
+    }
+
     /// The Example line: the name the first file gets.
     pub fn example(&self, first: &NameInput) -> String {
         craft_naming::example_name(&self.name_parts(), first, self.begin, &self.extension_text())

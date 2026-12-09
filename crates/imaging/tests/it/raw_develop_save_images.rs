@@ -51,6 +51,7 @@ fn save_writes_the_selected_raws_and_the_next_window_starts_after_the_last_numbe
     let names = saved[0].1.names(&NAMES.map(NameInput::new));
     assert_eq!(names.first().map(String::as_str), Some("IMG_0001_007.jpg"));
     assert_eq!(names.last().map(String::as_str), Some("IMG_0004_010.jpg"), "one counter across the four photos");
+    assert_eq!(saved[0].1.name_at(&NameInput::new(NAMES[3]), 3), names[3], "a writer naming one file at a time gets the same names");
     assert_eq!(harness.fields()["saveImages"]["windowOpen"], false, "the Save Options window closes; RAW Develop stays");
 
     harness.with(|hosted| hosted.workspace_mut().set_save_progress(None));
