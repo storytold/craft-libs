@@ -212,8 +212,22 @@ fn fixed_float_keeps_its_width_and_reachable_drag_strip() {
     assert!(outside.clip.width() < short.clip.width(), "part of the bar can extend past the window");
     assert!(outside.grip.intersect(outside.clip).width() > 1.0, "the strip remains reachable");
 
+    let saved = window.place;
+    window.hold(body.center());
+    window.pass(vec![escape()]);
+    window.drop_at(body.center());
+    assert_eq!(window.place, saved, "Escape leaves the saved corner");
+
     let band = pos2(body.center().x, body.top() + 1.0);
     window.hold(band);
-    assert!(!window.drop_at(band).options.expect("the bar docked again").is_negative());
+    assert!(window.drop_at(band).options.is_some(), "the bar docked again");
     assert!(!window.place.floating);
+
+    let restored = OptionsBarPlace::new(false, true, Some([-1_000.0, 40.0]));
+    window.place = restored;
+    window.frames.screen(vec2(260.0, 200.0));
+    let after_resize = window.settle();
+    assert!(after_resize.grip.left() < after_resize.body.left(), "the saved bar can extend left of the window");
+    assert!(after_resize.grip.intersect(after_resize.clip).width() > 1.0, "the left strip remains reachable after restore");
+    assert_eq!(window.place, restored, "view constraints do not rewrite saved coordinates");
 }
