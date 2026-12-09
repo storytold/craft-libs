@@ -191,6 +191,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// request a `Trigger::Context` opener reads (9.2 rule 3) is the row's rect. With no lead the intent stays
     /// untaken, so the collection's own context request covers it, as a secondary release on its empty area does.
     pub(super) fn context_key(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, at: Placement, lead_at: Option<usize>) {
+        // Focus on a part of a row the lead never reached (an access focus straight onto a row's thumbnail button) asks
+        // at that row: the row whose children's group holds the focused stop.
+        let lead_at = lead_at.or_else(|| {
+            if cx.core.intents.peek() != Some(&Intent::ContextMenu) {
+                return None;
+            }
+            let group = crate::runtime::focus::focused_rec(&cx.core.ctx).filter(|rec| rec.stop.part.is_some())?.stop.group?;
+            let id = cx.core.id;
+            (0..self.source.len()).find(|&row| super::rows::row_group(super::members::item_id(&cx.core.ctx, id, &self.source.key(row))) == group)
+        });
         if let Some(row) = lead_at
             && cx.core.intents.take(Intent::ContextMenu)
         {
