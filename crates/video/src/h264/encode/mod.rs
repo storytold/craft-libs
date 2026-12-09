@@ -1574,12 +1574,15 @@ impl<P: Pixel> Core<P> {
         (st, l0, l1)
     }
 
-    /// The frame's quantiser from rate control: (QP as planned, QPY, complexity). A P frame's complexity is measured
-    /// against the reference frame before it and a B-frame's against the two around it, the frames they are predicted
-    /// from: against the frame shown just before, a frame that repeats it (a 29.97 or 23.976 picture sequence shown at
-    /// 59.94) looked free while its P frame costs what three frames of motion cost, and the rate model, taught a P frame
-    /// a hundred times dearer than it expected, coded the clip at a quarter of its bit rate.
-    fn frame_rate(&mut self, st: SliceType, input: &Input<P>, queued: usize) -> (f64, i32, f64) {
+    /// The frame's quantiser from rate control: (QP as planned, QPY, the costs it was planned by). A P frame's
+    /// complexity is measured against the reference frame before it and a B-frame's against the two around it, the
+    /// frames they are predicted from: against the frame shown just before, a frame that repeats it (a 29.97 or 23.976
+    /// picture sequence shown at 59.94) looked free while its P frame costs what three frames of motion cost, and the
+    /// rate model, taught a P frame a hundred times dearer than it expected, coded the clip at a quarter of its bit rate.
+    ///
+    /// An I frame's content cost (see [`ratecontrol::RateControl::frame_qp`]) is the cost of the blocks of the P frame
+    /// after it, predicted from it, as the macroblock tree's lookahead found them (`None` without the tree).
+    fn frame_rate(&mut self, st: SliceType, input: &Input<P>, queued: usize) -> (f64, i32, ratecontrol::FrameCosts) {
         let refs: Vec<&LowRes> = match st {
             SliceType::I => Vec::new(),
             SliceType::P => self.ref_lowres.last().map(|r| r.as_ref()).into_iter().collect(),
@@ -1591,16 +1594,22 @@ impl<P: Pixel> Core<P> {
             let cur = &input.lowres;
             self.pool.install(|| lookahead::complexity(cur, &refs)).inter
         };
-        let cplx = match st {
-            SliceType::I => input.cplx.intra,
-            _ => inter,
-        } as f64;
+        let content = match st {
+            SliceType::I => self
+                .lookahead
+                .iter()
+                .find(|i| i.kind == Some(SliceType::P) && i.tree_refs[0] == Some(input.display))
+                .and_then(|i| i.motion.as_ref())
+                .map(|m| m.cost.iter().map(|&c| f64::from(c)).sum::<f64>()),
+            _ => None,
+        };
         let ahead = self.lookahead.iter().fold((0.0, 0.0), |(s, n), i| (s + ratecontrol::rate_term(i.cplx.inter as f64), n + 1.0));
         self.rc.set_lookahead((self.seen_terms.0 - ahead.0, self.seen_terms.1 - ahead.1), ahead);
-        let qpf = self.rc.frame_qp(st, input.bref, input.cplx.intra as f64, inter as f64, self.coded_count as usize + queued, input.boost);
+        let costs = ratecontrol::FrameCosts { intra: input.cplx.intra as f64, inter: inter as f64, content };
+        let qpf = self.rc.frame_qp(st, input.bref, costs, self.coded_count as usize + queued, input.boost);
         // Rate control works in QPY; the slice encoders in QP' = QPY + QpBdOffset (0..=51 + offset).
         let qpy = qpf.round().clamp(f64::from(-self.depth.qp_offset), 51.0) as i32;
-        (qpf, qpy, cplx)
+        (qpf, qpy, costs)
     }
 
     /// Plan one picture of a frame: its slice header, quantisers and reconstruction buffers. `st` is the slice
@@ -1741,7 +1750,7 @@ impl<P: Pixel> Core<P> {
             (true, false) => (self.pick_refs(st, None, 4 * d).0, 4 * d),
             (false, _) => (self.pick_refs(st, None, 2 * d).0, 2 * d),
         };
-        let (qpf, qpy, cplx) = self.frame_rate(st, input, queued);
+        let (qpf, qpy, costs) = self.frame_rate(st, input, queued);
         let reference = st != SliceType::B || input.bref;
         if reference {
             self.ref_frames = self.ref_frames.wrapping_add(1);
@@ -1754,7 +1763,7 @@ impl<P: Pixel> Core<P> {
         } else if input.bref {
             self.bref_lowres = Some(Arc::clone(&input.lowres));
         }
-        FrameJob { pts: input.pts, st, idr, qpf, qpy, cplx, reference, pair: self.ref_frames, poc, fields, boost: input.boost }
+        FrameJob { pts: input.pts, st, idr, qpf, qpy, costs, reference, pair: self.ref_frames, poc, fields, boost: input.boost }
     }
 
     /// Give every reference frame the pictures the next frame refers to: the two fields of a frame coded as a
@@ -2138,9 +2147,9 @@ impl<P: Pixel> Core<P> {
             data.extend_from_slice(n);
         }
         let total_bits = data.len() as u64 * 8;
-        self.rc.update(fj.st, fj.reference, fj.qpf, fj.cplx, total_bits, fj.boost);
+        self.rc.update(fj.st, fj.reference, fj.qpf, fj.costs, total_bits, fj.boost);
         if self.record_pass1 {
-            self.rc.record_pass1(fj.st, fj.qpf, fj.cplx, total_bits);
+            self.rc.record_pass1(fj.st, fj.qpf, fj.costs.of(fj.st), total_bits);
         }
         if let (Some(rv), Some(mut r)) = (self.recon.as_mut(), recon) {
             r.pts = fj.pts;
@@ -2222,7 +2231,8 @@ struct FrameJob {
     idr: bool,
     qpf: f64,
     qpy: i32,
-    cplx: f64,
+    /// What rate control planned it by.
+    costs: ratecontrol::FrameCosts,
     /// Not a B-frame: its pictures are references.
     reference: bool,
     /// The reference frame number of a reference frame.
