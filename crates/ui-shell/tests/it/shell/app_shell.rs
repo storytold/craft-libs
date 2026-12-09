@@ -18,7 +18,7 @@ use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::{CommandScope, Commands as _};
 use craft_ui::runtime::env::{PageBandRoom, RevealEdge, WindowKey};
 use craft_ui::runtime::windows::{WindowHit, WindowHost};
-use craft_ui::shell::{AppShell, Caption, CaptionFamily, Captions, Frame, MacInset, Slot, SlotSize, Title, TitleBar, slots};
+use craft_ui::shell::{AppShell, Caption, CaptionFamily, Captions, Frame, MacInset, PageKind, Slot, SlotSize, Title, TitleBar, slots};
 use craft_ui::testing::in_audit_run;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::windows::NoWindows;
@@ -823,6 +823,67 @@ enum PageKeys {
 
 const PAGE: CommandScope = <PageKeys as CommandSet>::SCOPE;
 
+/// The title owns its edge before a BelowTitle page runs, and the page shares exactly the remaining body room.
+#[trial]
+fn a_page_below_the_title_keeps_the_title_slot_above_it() {
+    for kind in [PageKind::Window, PageKind::BelowTitle] {
+        let windows = framed(Frame::Inset(MacInset::default()));
+        let title = Cell::new(None);
+        let mut page = None;
+        let mut band = None;
+        let mut body = Rect::NOTHING;
+        let mut title_ran_first = false;
+        for _ in 0..3 {
+            title.set(None);
+            windows.frame(vec![], vec![], |ui| {
+                let out = AppShell::new(WindowKey::main())
+                    .title_bar(
+                        |_| None,
+                        |ui, cx, _: &mut ()| {
+                            title.set(Some(cx.rect));
+                            Text::new("Title").show(ui);
+                        },
+                    )
+                    .start(
+                        Slot::new("tools"),
+                        |_| None,
+                        |ui, _, _| {
+                            Text::new("Tools").show(ui);
+                        },
+                    )
+                    .page(
+                        true,
+                        CommandScope::APP,
+                        |_| None,
+                        |ui, cx, _| {
+                            title_ran_first = title.get().is_some();
+                            page = Some(cx.rect);
+                            band = cx.shell().and_then(|shell| shell.page_band());
+                            Text::new("Page").show(ui);
+                        },
+                    )
+                    .page_kind(kind)
+                    .show(ui, &mut ());
+                body = out.regions.body;
+                if kind == PageKind::BelowTitle {
+                    assert_eq!(out.regions.slots.len(), 1, "only the title claims room");
+                }
+            });
+        }
+        let page = page.expect("the page runs");
+        assert_eq!(page, body, "the page fills the body's shared room");
+        if kind == PageKind::BelowTitle {
+            let title = title.get().expect("the title keeps its slot");
+            assert!(title_ran_first, "the page can read controls the title registered this pass");
+            assert!(title.bottom() <= page.top(), "the page lies below the title");
+            assert!(band.is_none(), "the title provides the move band");
+        } else {
+            assert!(title.get().is_none(), "a Window page covers the title");
+            assert!(band.is_some(), "a Window page provides its own band");
+        }
+    }
+}
+
 /// With nothing focused and a page shown, the page takes the window's keys as a modal's root does: Enter reaches the
 /// command scope on the page, once per press.
 #[trial]
@@ -1020,4 +1081,75 @@ fn a_memoized_options_bar_centres_its_button_in_the_slot() {
         assert!(button.max.y <= slot.max.y + 0.01 && button.min.y >= slot.min.y - 0.01, "{ppp}: the button {button:?} lies inside the slot {slot:?}");
         assert!((button.center().y - slot.center().y).abs() <= 1.0, "{ppp}: the button {button:?} sits on the slot's middle {slot:?}");
     }
+}
+
+/// One frame with `events` of a window shell with a status bar that holds a button and a counter, and a body. Returns
+/// the status slot's rect, the button's rect, whether the button was clicked and the commands sent to the root window.
+fn status_frame(windows: &Windows, events: Vec<Event>) -> (Rect, Rect, bool, Vec<egui::ViewportCommand>) {
+    let (mut slot, mut button, mut clicked) = (Rect::NOTHING, Rect::NOTHING, false);
+    let out = windows.frame(events, vec![], |ui| {
+        let out = AppShell::new(WindowKey::main())
+            .status(
+                true,
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    let shown = Button::new("Zoom").show(ui);
+                    (button, clicked) = (shown.rect, shown.clicked());
+                    Text::new("3 layers").show(ui);
+                },
+            )
+            .body(|ui, _, _| {
+                Text::new("Document").show(ui);
+            })
+            .show(ui, &mut ());
+        slot = out.regions.slots.iter().find(|(key, _)| *key == slots::STATUS).map_or(Rect::NOTHING, |(_, rect)| *rect);
+    });
+    let sent = out.commands.into_iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).map(|(_, command)| command).collect();
+    (slot, button, clicked, sent)
+}
+
+/// On macOS (an Inset frame) a drag on the status bar where it shows no control moves the window, as the title bar's
+/// band does, while its button keeps its click. Under an Integrated frame the status bar moves nothing.
+#[trial]
+fn on_macos_a_drag_of_the_free_status_bar_moves_the_window() {
+    let drag = |windows: &Windows, at: egui::Pos2| {
+        let to = at + egui::vec2(40.0, 0.0);
+        let mut sent = Vec::new();
+        let mut clicked = false;
+        for events in [vec![moved(at)], vec![press(at)], vec![moved(to)], vec![release(to)], vec![]] {
+            let (_, _, click, commands) = status_frame(windows, events);
+            clicked |= click;
+            sent.extend(commands);
+        }
+        (sent.contains(&egui::ViewportCommand::StartDrag), clicked)
+    };
+    let click = |windows: &Windows, at: egui::Pos2| {
+        let mut clicked = false;
+        let mut sent = Vec::new();
+        for events in [vec![moved(at)], vec![press(at)], vec![release(at)], vec![]] {
+            let (_, _, click, commands) = status_frame(windows, events);
+            clicked |= click;
+            sent.extend(commands);
+        }
+        (sent.contains(&egui::ViewportCommand::StartDrag), clicked)
+    };
+    let settle = |windows: &Windows| {
+        for _ in 0..3 {
+            status_frame(windows, vec![]);
+        }
+        let (slot, button, _, _) = status_frame(windows, vec![]);
+        assert!(slot.is_positive() && slot.contains_rect(button), "the status bar shows its button: {slot:?} {button:?}");
+        // The free part: past the button, toward the bar's far end.
+        (egui::pos2((button.right() + slot.right()) / 2.0, slot.center().y), button.center())
+    };
+
+    let mac = framed(Frame::Inset(MacInset::default()));
+    let (free, button) = settle(&mac);
+    assert_eq!(drag(&mac, free), (true, false), "a drag of the free status bar moves the window");
+    assert_eq!(click(&mac, button), (false, true), "a click on the bar's button is its click and moves nothing");
+
+    let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+    let windows = framed(Frame::Integrated(Captions { family: CaptionFamily::Windows, layout }));
+    let (free, _) = settle(&windows);
+    assert!(!drag(&windows, free).0, "under an Integrated frame the status bar moves nothing");
 }

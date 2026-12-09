@@ -1,5 +1,33 @@
 //! `craft_platform::open`.
 
+// A launcher started without waiting (`xdg-open`, `open`, an editor) is waited for on its own thread, so once it
+// ends it is reaped and leaves no zombie process behind.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_launched_process_is_reaped_once_it_ends() {
+    use crate::open::{spawn_reaped, start};
+    use std::process::Command;
+    let command = || {
+        if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "exit 0"]);
+            c
+        } else {
+            Command::new("true")
+        }
+    };
+    let status = spawn_reaped(command()).unwrap().join().unwrap();
+    assert!(status.is_some_and(|s| s.success()), "the launcher was not waited for: {status:?}");
+    // The path `open_external` and `open_with` take reaps outside Windows; on Windows the handle is just closed.
+    let reaper = start(command()).unwrap();
+    if cfg!(windows) {
+        assert!(reaper.is_none());
+    } else {
+        let status = reaper.expect("a reaper outside Windows").join().unwrap();
+        assert!(status.is_some_and(|s| s.success()), "open_external's launcher was not waited for: {status:?}");
+    }
+}
+
 // Requests heard on another thread (a second launch, an Apple Event) reach the UI once each, in
 // the order they arrived, an open for an action never merged with a plain open, and each wakes
 // the UI: a lost wake leaves a file unopened until the user moves the mouse.
@@ -85,21 +113,29 @@ fn a_request_pushed_while_its_source_is_borrowed_is_taken_on_the_next_take() {
     assert!(intake.take().is_empty(), "the source was emptied");
 }
 
-// The target is one argument after `--` (or the Windows handler), so no shell reads a `&` and no
-// tool reads a leading `-` as an option.
+// The target is one argument, so no shell reads a `&`. `open` takes it after `--`; `xdg-open`
+// rejects `--`, so there the target goes alone and one starting with `-` is refused.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn open_command_keeps_the_target_one_inert_argument() {
+    use crate::open::open_command;
     let target = "https://x.test/?a=1&calc";
-    let command = crate::open::open_command(target);
-    let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
-    assert_ne!(command.get_program(), "cmd");
-    assert_eq!(args.last().map(String::as_str), Some(target));
-    if !cfg!(windows) {
-        assert_eq!(args, ["--", target]);
+    let args = |platform: &str, target: &str| -> Vec<String> {
+        let command = open_command(platform, target).unwrap_or_else(|e| panic!("{platform}: {e}"));
+        assert_ne!(command.get_program(), "cmd", "{platform}");
+        command.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+    };
+    assert_eq!(args("macos", target), ["--", target]);
+    assert_eq!(args("windows", target).last().map(String::as_str), Some(target));
+    assert_eq!(args("linux", target), [target]);
+    assert_eq!(args("freebsd", target), [target]);
+
+    assert_eq!(args("macos", "-x"), ["--", "-x"]);
+    for platform in ["linux", "freebsd"] {
+        let refused = open_command(platform, "--version").err();
+        assert!(refused.is_some_and(|e| e.contains("--version")), "{platform} must refuse a target xdg-open reads as an option");
     }
 }
-
 /// Only an application counts, never a document, a folder or a missing path.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

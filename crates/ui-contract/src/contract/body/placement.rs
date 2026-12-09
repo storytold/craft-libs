@@ -173,7 +173,7 @@ pub(super) fn overlay_of(props: &ContainerProps) -> Option<&crate::contract::Ove
 pub(super) fn measure_layer(props: &ContainerProps, id: Id, ui: &Ui) -> areas::Layer {
     let area = sub(id, "area");
     match &props.mount {
-        Mount::Viewport { .. } if windows::mount_window(ui.ctx(), id) => ui.layer_id(),
+        Mount::Viewport { spec, .. } if windows::mount_window(ui.ctx(), id, spec.as_ref()) => ui.layer_id(),
         Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => areas::layer_of(overlay.tier(ui.ctx()), area),
         Mount::FullWindow => areas::layer_of(crate::contract::Overlay::full_window(props.focus).tier(ui.ctx()), area),
         _ => ui.layer_id(),

@@ -9,9 +9,45 @@ pub fn suggest(word: &str, max: usize) -> Vec<String> {
     suggest_in(&super::dictionary(), word, max)
 }
 
-/// [`suggest`] against a given dictionary.
+/// [`suggest`] against a given dictionary. A word with a nukta is corrected as written without
+/// it ([`super::without_nukta`]), the spelling dictionaries list, then as typed, for a
+/// dictionary that lists nukta spellings.
 pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
-    crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT)
+    if max == 0 {
+        return Vec::new();
+    }
+    // The shared search trims its input, so the typed word is left out as trimmed.
+    let word = word.trim();
+    let mut out = Vec::new();
+    if let Some(plain) = super::without_nukta(word) {
+        // The shared search leaves out its own input (`plain`), so the plain spelling itself
+        // comes first when the dictionary offers it, as shown (`OCONV`, as the shared search's
+        // results are); the word as typed is left out.
+        if d.can_suggest_cased(&plain, &plain) {
+            let shown = d.output(&plain).into_owned();
+            if shown != word {
+                out.push(shown);
+            }
+        }
+        for s in crate::affix_suggest::suggest_in(d, &plain, max.saturating_add(1), &Tuning::DEFAULT) {
+            if s != word && !out.contains(&s) {
+                out.push(s);
+            }
+        }
+        out.truncate(max);
+        if out.len() >= max {
+            return out;
+        }
+    }
+    for s in crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT) {
+        if out.len() >= max {
+            break;
+        }
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -83,6 +119,43 @@ mod tests {
             let s = suggest(word, 8);
             assert!(s.contains(&want.into()), "{word}: {s:?}");
         }
+    }
+
+    /// A misspelled word with a nukta gets the dictionary's spelling without it.
+    #[test]
+    fn nukta_misspellings_get_the_word_without_nukta() {
+        crate::gu::test_dict::install();
+        for (word, want) in [("ફ\u{0ABC}ળળ", "ફળ"), ("ઝ\u{0ABC}ાડડ", "ઝાડ")] {
+            let s = suggest(word, 8);
+            assert!(s.contains(&want.into()), "{word:?}: {s:?}");
+        }
+        // A dictionary that lists the nukta spelling still offers it.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nફ\u{0ABC}િઝ\u{0ABC}િક્સ\n", &[]).unwrap();
+        let s = suggest_in(&d, "ફ\u{0ABC}િઝ\u{0ABC}િક્સસ", 8);
+        assert!(s.contains(&"ફ\u{0ABC}િઝ\u{0ABC}િક્સ".into()), "{s:?}");
+        // The word as typed is never offered, though the plain form's search reaches it.
+        let d = AffixDict::from_hunspell("SET UTF-8\nREP 1\nREP ફ ફ\u{0ABC}\n", "2\nફળ\nફ\u{0ABC}ળ\n", &[]).unwrap();
+        for max in [1, 8] {
+            let s = suggest_in(&d, "ફ\u{0ABC}ળ", max);
+            assert!(s.len() <= max && !s.contains(&"ફ\u{0ABC}ળ".into()), "{max}: {s:?}");
+        }
+    }
+
+    #[test]
+    fn typed_nukta_word_does_not_consume_a_suggestion_slot() {
+        let aff = "SET UTF-8\nREP 2\nREP ફિઝિક્સ ફ\u{0ABC}િઝ\u{0ABC}િક્સ\nREP ફિઝિક્સ ફિઝિક્સસ\n";
+        let dic = "2\nફ\u{0ABC}િઝ\u{0ABC}િક્સ\nફિઝિક્સસ\n";
+        let d = AffixDict::from_hunspell(aff, dic, &[]).unwrap();
+
+        assert_eq!(suggest_in(&d, "ફ\u{0ABC}િઝ\u{0ABC}િક્સ", 1), ["ફિઝિક્સસ"]);
+        assert_eq!(suggest_in(&d, "  ફ\u{0ABC}િઝ\u{0ABC}િક્સ ", 1), ["ફિઝિક્સસ"]);
+        // A forbidden nukta spelling whose plain form is listed gets the plain form first, ahead
+        // of the plain form's own neighbours.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\nREP 1\nREP ળ ણ\n", "3\nફળ\nફણ\nફ\u{0ABC}ળ/F\n", &[]).unwrap();
+        assert_eq!(suggest_in(&d, "ફ\u{0ABC}ળ", 1), ["ફળ"]);
+        // It is shown as the dictionary's output conversion writes it.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\nOCONV 1\nOCONV ળ ણ\n", "2\nફળ\nફ\u{0ABC}ળ/F\n", &[]).unwrap();
+        assert_eq!(suggest_in(&d, "ફ\u{0ABC}ળ", 1), ["ફણ"]);
     }
 
     #[test]

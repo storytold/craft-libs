@@ -50,9 +50,18 @@ pub enum TypeRole {
     Mono,
     /// A brand title: the app's name on its start screen.
     Display,
+    /// The title of a start page of the app's own (FilmCraft's Import page): the heading's style unless the app sets
+    /// its own (`typography.page_title`).
+    PageTitle,
     /// Document tab titles in the semibold look: the label's size and line height, in the condensed face
     /// ([`FontSlot::UiCondensed`]).
     TabTitle,
+    /// A message box's title (`PromptLook::Message`): the heading's size in the regular face unless the app sets its own
+    /// (`typography.message_title`).
+    MessageTitle,
+    /// A message box's text (`PromptLook::Message`): the body's style unless the app sets its own
+    /// (`typography.message_body`).
+    MessageBody,
 }
 
 /// How a type role sets its letters.
@@ -96,6 +105,12 @@ pub struct TypeTokens {
     pub mono: TypeStyle,
     /// A brand title: the app's name on its start screen.
     pub display: TypeStyle,
+    /// A start page's own title; the heading's style unless the app sets its own.
+    pub page_title: TypeStyle,
+    /// A message box's title; the heading's size in the regular face unless the app sets its own.
+    pub message_title: TypeStyle,
+    /// A message box's text; the body's style unless the app sets its own.
+    pub message_body: TypeStyle,
 }
 
 impl TypeTokens {
@@ -111,7 +126,10 @@ impl TypeTokens {
             TypeRole::BodyLarge => self.body_large,
             TypeRole::Mono => self.mono,
             TypeRole::Display => self.display,
+            TypeRole::PageTitle => self.page_title,
             TypeRole::TabTitle => TypeStyle { font: FontSlot::UiCondensed, ..self.label },
+            TypeRole::MessageTitle => self.message_title,
+            TypeRole::MessageBody => self.message_body,
         }
     }
 
@@ -129,6 +147,9 @@ impl TypeTokens {
             body_large: s(self.body_large),
             mono: s(self.mono),
             display: s(self.display),
+            page_title: s(self.page_title),
+            message_title: s(self.message_title),
+            message_body: s(self.message_body),
         }
     }
 }
@@ -166,6 +187,8 @@ pub struct MotionTokens {
     pub caret: Motion,
     /// A selection outline gliding to its new cells (`motion.outline`).
     pub outline: Motion,
+    /// A canvas view stepping to its next zoom: a Zoom tool click, Zoom In, Zoom Out or 100% (`motion.zoom_step`).
+    pub zoom_step: Motion,
     /// How far content that a switch brings in (a ribbon's group row on a tab change) travels as it slides into place,
     /// in whole points (`motion.slide`). Whole points keep the group `Eq` and `Hash`; reduced motion zeroes the time,
     /// not the distance.
