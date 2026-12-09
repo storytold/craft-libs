@@ -1083,7 +1083,7 @@ mod tests {
         assert!(PointColors::new(&still, enc).is_empty() && still.is_identity());
         assert!(!p.is_identity());
         let mut px = vec![[red[0], red[1], red[2], 1.0]];
-        develop(&mut px, 1, 1, &p, &DevelopInputs::default(), false);
+        develop(&mut px, 1, 1, &p, false);
         assert!((px[0][0] - moved[0]).abs() < 1e-4 && (px[0][2] - moved[2]).abs() < 1e-4, "{:?} {moved:?}", px[0]);
     }
     use super::*;
