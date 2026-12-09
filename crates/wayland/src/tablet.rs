@@ -11,8 +11,9 @@
 //! [`TabletEvent::Motion`], its contact from [`TabletEvent::Down`] and [`TabletEvent::Up`], and its buttons from
 //! [`TabletEvent::Button`]. Compositors also leave the tool's cursor hidden until the client sets one; when the
 //! compositor offers `wp_cursor_shape_manager_v1`, the reader sets the default arrow at each proximity in, or over the
-//! window the [`Cursor`] that [`Tablet::set_cursor`] asked for. A compositor without it gets a small crosshair bitmap
-//! for every cursor but [`Cursor::Hidden`].
+//! window the [`Cursor`] that [`Tablet::set_cursor`] asked for. A compositor without it, but with `wl_compositor` and
+//! `wl_shm`, gets a small crosshair bitmap for every cursor but [`Cursor::Hidden`]; if neither is offered, or no shared
+//! memory can be made, the reader sets no cursor and the compositor decides what the pen shows.
 //!
 //! When a seat goes away, its tools end with [`TabletEvent::Removed`], so a pen held down at that moment is let go.
 //! [`compositor_offers_tablet`] tells before any window exists whether the compositor offers the tablet protocol.
@@ -250,7 +251,8 @@ impl ToolCursor {
     /// cursor but a hidden one.
     fn show(&self, serial: u32, cursor: Cursor) {
         match (cursor, &self.shape, &self.image) {
-            // A hidden cursor only where one can be shown again; otherwise the compositor keeps its own.
+            // A hidden cursor only where one can be shown again; with neither a shape nor a crosshair, the reader sets
+            // no cursor at all and the compositor decides what the tool shows.
             (Cursor::Hidden, None, None) => {}
             (Cursor::Hidden, ..) => self.tool.set_cursor(serial, None, 0, 0),
             (Cursor::Default, Some(device), _) => device.set_shape(serial, Shape::Default),
@@ -341,7 +343,8 @@ pub struct Tablet {
 impl Tablet {
     /// Shows `cursor` for the tools over the window, now and whenever a tool comes in over it; tools over the app's
     /// other surfaces keep the default arrow. [`Cursor::Default`] until this is called. Without the compositor's
-    /// `wp_cursor_shape_manager_v1` every cursor but [`Cursor::Hidden`] shows as a crosshair.
+    /// `wp_cursor_shape_manager_v1` every cursor but [`Cursor::Hidden`] shows as a crosshair, if the compositor offers
+    /// `wl_compositor` and `wl_shm` and the bitmap can be made; otherwise the cursor is left to the compositor.
     pub fn set_cursor(&self, cursor: Cursor) {
         let mut cursors = self.cursors.lock().unwrap_or_else(PoisonError::into_inner);
         if cursors.wanted == cursor {
@@ -487,11 +490,11 @@ pub fn surface_id(window: &impl HasWindowHandle) -> Option<u32> {
 /// `WAYLAND_SOCKET` is left for the app's own connection.
 pub fn compositor_offers_tablet() -> bool {
     let Some(name) = std::env::var_os("WAYLAND_DISPLAY") else { return false };
-    // As libwayland resolves it: an absolute path, or a name in `XDG_RUNTIME_DIR`.
+    // As the app's own connection resolves it: an absolute path, or a name in an absolute `XDG_RUNTIME_DIR`.
     let path = match std::env::var_os("XDG_RUNTIME_DIR") {
         _ if std::path::Path::new(&name).is_absolute() => std::path::PathBuf::from(name),
-        Some(dir) => std::path::Path::new(&dir).join(name),
-        None => return false,
+        Some(dir) if std::path::Path::new(&dir).is_absolute() => std::path::Path::new(&dir).join(name),
+        _ => return false,
     };
     std::os::unix::net::UnixStream::connect(path)
         .ok()
@@ -920,10 +923,13 @@ impl Dispatch<ZwpTabletToolV2, ()> for Reader {
             }
             Event::Frame { .. } => Some(TabletEvent::Frame { tool: id }),
             Event::Removed => {
-                if !state.remove_tool(id) {
+                if state.remove_tool(id) {
+                    Some(TabletEvent::Removed { tool: id })
+                } else {
+                    // Already ended with its seat (which reported it), or never tracked.
                     tool.destroy();
+                    None
                 }
-                Some(TabletEvent::Removed { tool: id })
             }
             _ => None,
         };

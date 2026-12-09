@@ -114,9 +114,17 @@ impl Feed {
     /// zero-pressure sample at a lift (an AppKit mouse-up, a pressureless tool's button) would otherwise leave the
     /// last contact's pressure in place.
     fn lift(&self) {
-        let now = self.pen.lock().unwrap_or_else(PoisonError::into_inner).now;
-        if let Some(s) = now.filter(|s| s.pressure != 0.0) {
-            self.set(Some(Sample { pressure: 0.0, ..s }));
+        // The check and the write are one lock hold, so a sample a reader thread sets in between is not overwritten.
+        let lifted = {
+            let mut pen = self.pen.lock().unwrap_or_else(PoisonError::into_inner);
+            pen.now.filter(|s| s.pressure != 0.0).map(|s| {
+                let lifted = Sample { pressure: 0.0, ..s };
+                pen.now = Some(lifted);
+                lifted
+            })
+        };
+        if let (Some(lifted), Some(sink)) = (lifted, &self.sink) {
+            sink(Some(lifted));
         }
     }
 
@@ -156,7 +164,7 @@ pub fn set_pen_force(ctx: &egui::Context, force: Option<f32>) {
 }
 
 /// The pen of an egui app's main window. Keep it until the event loop returns; dropping it stops the readers that
-/// can be stopped (the X11 reader runs until its connection closes). Start one per app: on Windows the pointer hooks
+/// can be stopped (the X11 reader runs until its connection closes, but no longer calls the sink or repaints). Start one per app: on Windows the pointer hooks
 /// are one per thread, so a second `Tablet` there reads no pen; drop the old one before starting another.
 pub struct Tablet {
     feed: Arc<Feed>,
@@ -206,11 +214,14 @@ impl Tablet {
         let display = window.display_handle().map(|d| d.as_raw());
         match display {
             Ok(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_)) => {
-                let feed = self.feed.clone();
+                // The reader cannot be stopped, so it holds the feed weakly: once the `Tablet` is dropped, it neither
+                // calls the sink nor repaints.
+                let feed = Arc::downgrade(&self.feed);
                 let ctx = ctx.clone();
                 let started = crate::spawn_pen(
                     &format!("{}-tablet-x11", options.name),
                     move |sample| {
+                        let Some(feed) = feed.upgrade() else { return };
                         feed.set(sample);
                         ctx.request_repaint();
                     },
