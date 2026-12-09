@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-media: Matroska integer elements over 8 bytes
+
+- The demuxer reads an integer element over 8 bytes, which EBML does not allow, as absent: the field keeps its default,
+  or what an earlier copy of the element set. It read the element's first 8 bytes before, so a damaged header limit,
+  version, timestamp, track number or other integer could take a value the file does not state.
+- Breaking: `matroska::ebml::uint` returns `Option<u64>` and `matroska::ebml::int` returns `Option<i64>`, `None` for
+  data over the new `matroska::ebml::MAX_INT_LEN` (8) bytes; 0 to 8 bytes read as before. No app used them at the time
+  of writing. Migrate by treating `None` as an absent element, for example `uint(data).unwrap_or(default)`.
+
 ### craft-ui: shared defaults restored after the FilmCraft UI port
 
 craft-libs#5715 changed some shared defaults for FilmCraft's look; they are back for every app, and FilmCraft's look is

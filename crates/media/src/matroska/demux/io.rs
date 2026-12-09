@@ -1,7 +1,7 @@
 //! Byte-window reader and element header parsing.
 
 use super::{RECOVERY_BUDGET, WIN};
-use crate::matroska::ebml::{Size, read_id, read_size};
+use crate::matroska::ebml::{MAX_INT_LEN, Size, read_id, read_size};
 use crate::matroska::error::{Error, Result};
 use crate::matroska::ids::{CLUSTER, CRC32, EBML, SEGMENT, TIMESTAMP, VOID, is_top_level};
 use crate::source::ByteSource;
@@ -61,6 +61,14 @@ impl<'a, S: ByteSource + ?Sized> Io<'a, S> {
     pub(super) fn new(src: &'a S, cache: &'a mut Cache) -> Self {
         let len = src.len();
         Self { src, len, avail: len, cache }
+    }
+
+    /// The data of the integer element from `start` to `end`, cut to one byte past the longest
+    /// integer: enough for `ebml::uint` and `ebml::int` to see that an over-long one is, and capped
+    /// while still a `u64`, so a 32-bit build reads an element over 4 GiB as over-long rather than
+    /// as the low bits of its length.
+    pub(super) fn peek_int(&mut self, start: u64, end: u64) -> Result<&[u8]> {
+        self.peek(start, end.saturating_sub(start).min(MAX_INT_LEN as u64 + 1) as usize)
     }
 
     /// Up to `n` (≤ WIN) bytes at `pos` (fewer at EOF).
