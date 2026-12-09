@@ -1149,6 +1149,8 @@ impl<'p> Pass<'p> {
                         let field = NumberField::length(line.name.clone(), bind, lengths);
                         match (set_step, self.units.length_scale(lengths)) {
                             (Some(step), Some(scale)) => field.step(step * scale).snap_typed(true),
+                            // A whole-only length row without a whole step of its own steps by one shown unit.
+                            _ if whole => field.step(1.0),
                             _ => field,
                         }
                     }

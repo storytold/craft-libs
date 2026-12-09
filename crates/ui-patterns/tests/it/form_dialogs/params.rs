@@ -1865,6 +1865,31 @@ fn a_length_range_row_steps_and_snaps_its_field_by_the_set_step() {
     }
 }
 
+/// A whole-only popup row with lengths and no step of its own steps its field by one shown unit, not the length's
+/// fine step; a row that is not whole-only keeps the fine step.
+#[trial]
+fn a_whole_only_length_popup_row_steps_by_whole_shown_units() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let up_from_two_inches = |whole: bool| {
+        let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 720.0, 144.0, SliderScale::Linear)).length(lengths).popup_slider();
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("depth", FieldValue::Number(144.0));
+        let mut fixture = rows(vec![if whole { depth.whole_only() } else { depth }], &values);
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        values.borrow().number("depth")
+    };
+    let whole = up_from_two_inches(true);
+    assert!(whole.is_some_and(|points| (points - 216.0).abs() < 1e-6), "2 in steps to 3 in, 216 pt: {whole:?}");
+    let fine = up_from_two_inches(false);
+    assert!(
+        fine.is_some_and(|points| (points - 144.0).abs() > 1e-6 && (points - 216.0).abs() > 1e-6),
+        "a row that is not whole-only steps finely: {fine:?}"
+    );
+}
+
 /// A row marked `beside_previous` stands on the line of the row before it, where an unmarked one stands below.
 #[trial]
 fn a_row_beside_the_previous_one_shares_its_line() {
