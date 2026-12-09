@@ -261,3 +261,23 @@ fn a_missing_date_expands_to_nothing() {
     assert_eq!(expand_tokens("{date}|{date:%Y-%m}", &p, 1, 1), "|");
     assert_eq!(expand("{date}_{name}", &p, 1), "_IMG_0042.CR3");
 }
+
+/// A Windows device name (`CON`, `nul`, `LPT1`, also before a dot) becomes an ordinary name, in a
+/// file name and in a folder level; names that only start like one stay as they are.
+#[test]
+fn windows_device_names_become_ordinary_names() {
+    let mut p = NameInput::new("IMG_0042.CR3");
+    for title in ["CON", "nul", "Aux", "LPT1", "com9", "CON.backup", "prn ", "COM\u{b9}"] {
+        p.title = title.into();
+        let name = expand("{title}", &p, 1);
+        let base = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+        assert_ne!(base, title.split('.').next().unwrap().trim_end().to_ascii_uppercase(), "{title:?} gave {name:?}");
+        assert!(name.to_ascii_uppercase().starts_with(&title.trim_end().split('.').next().unwrap().to_ascii_uppercase()), "{name:?} keeps the text");
+        let levels = expand_folder("{title}", &p, 1);
+        assert_ne!(levels[0].to_ascii_uppercase(), title.trim_end().to_ascii_uppercase(), "{title:?} gave {levels:?}");
+    }
+    for ordinary in ["CONTACT", "console", "COM10", "LPT", "Nullarbor", "auxiliary"] {
+        p.title = ordinary.into();
+        assert_eq!(expand("{title}", &p, 1), format!("{ordinary}.CR3"));
+    }
+}

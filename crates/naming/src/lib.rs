@@ -80,8 +80,30 @@ pub fn replace_reserved(s: &str) -> String {
     s.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '-' } else { c }).collect()
 }
 
+/// Whether Windows takes `base` (a name up to its first dot) for a device: `CON`, `PRN`, `AUX`,
+/// `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9` (also with a superscript 1, 2 or 3), in any case and with
+/// trailing spaces.
+fn is_device_name(base: &str) -> bool {
+    let b = base.trim_end().to_ascii_uppercase();
+    if matches!(b.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    match b.strip_prefix("COM").or_else(|| b.strip_prefix("LPT")) {
+        Some(n) => matches!(n, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}"),
+        None => false,
+    }
+}
+
+/// `s` made a safe name: reserved characters replaced, dots and whitespace trimmed at both ends,
+/// and a Windows device name (`CON`, `con.backup`, `LPT1`) given a `-` after its device part so it
+/// stays an ordinary file.
 fn sanitize(s: &str) -> String {
-    replace_reserved(s).trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string()
+    let mut out = replace_reserved(s).trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
+    let base_len = out.find('.').unwrap_or(out.len());
+    if is_device_name(&out[..base_len]) {
+        out.insert(out[..base_len].trim_end().len(), '-');
+    }
+    out
 }
 
 /// `%Y%m%d`-style formatting of an ISO local time. `%B` / `%b` are the English month name
