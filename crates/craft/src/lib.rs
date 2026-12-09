@@ -315,6 +315,10 @@ pub use craft_platform as platform;
 pub use craft_plist as plist;
 #[cfg(feature = "plotter")]
 pub use craft_plotter as plotter;
+#[cfg(feature = "plugin-abi")]
+pub use craft_plugin_abi as plugin_abi;
+#[cfg(feature = "plugin-host")]
+pub use craft_plugin_host as plugin_host;
 #[cfg(feature = "png")]
 pub use craft_png as png;
 #[cfg(feature = "ppt-binary")]

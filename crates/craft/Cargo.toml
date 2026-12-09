@@ -249,6 +249,8 @@ craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
+craft-plugin-abi = { workspace = true, optional = true }
+craft-plugin-host = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -815,6 +817,15 @@ plist = ["dep:craft-plist"]
 
 plotter = ["dep:craft-plotter"]
 plotter-serde = ["plotter", "craft-plotter/serde"]
+
+plugin-abi = ["dep:craft-plugin-abi"]
+
+plugin-host = ["dep:craft-plugin-host"]
+plugin-host-browser = ["plugin-host", "craft-plugin-host/browser"]
+plugin-host-deterministic = ["plugin-host", "craft-plugin-host/deterministic"]
+plugin-host-indirect-dispatch = ["plugin-host", "craft-plugin-host/indirect-dispatch"]
+plugin-host-wasmi = ["plugin-host", "craft-plugin-host/wasmi"]
+plugin-host-wasmtime = ["plugin-host", "craft-plugin-host/wasmtime"]
 
 png = ["dep:craft-png"]
 
