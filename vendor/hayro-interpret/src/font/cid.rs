@@ -253,8 +253,9 @@ impl Type0Font {
         };
 
         // Craft patch (named CID face): the named font's own glyph, which the text may not tell
-        // (a ligature, an alternate, a letter the `ToUnicode` map decomposes).
-        if self.named_face {
+        // (a ligature, an alternate, a letter the `ToUnicode` map decomposes). With an identity
+        // `ToUnicode`, the codes are text rather than glyph indexes.
+        if self.named_face && !self.identity_to_unicode {
             return self.cid_to_gid_map.map(cid as u16);
         }
 

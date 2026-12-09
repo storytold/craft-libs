@@ -162,6 +162,21 @@ fn a_named_true_type_cid_font_draws_its_glyph_index_in_the_named_font() {
     }
 }
 
+/// Under `/ToUnicode /Identity-H` the codes are text, so the named font draws its glyph for the
+/// character, not the one the code numbers.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn an_identity_to_unicode_draws_the_character_in_the_named_font() {
+    let arial = arial();
+    let code = u16::from(b'A');
+    assert_ne!(glyph('A'), code, "the character's glyph is not the one the code numbers");
+    for name in ["Identity-H", "Identity-V"] {
+        let page = String::from_utf8(pdf("Adobe", "Identity", code)).unwrap().replace("/ToUnicode 8 0 R", &format!("/ToUnicode /{name}"));
+        let drawn = drawn_in(page.as_bytes(), Some(&arial), &arial);
+        assert_eq!(drawn, [(u32::from(glyph('A')), true)], "{name}: the named font's glyph for the character");
+    }
+}
+
 /// A resolver without the named font, or one answering with a face of another name, leaves the
 /// standard stand-in as before.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

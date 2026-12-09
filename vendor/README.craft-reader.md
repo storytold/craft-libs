@@ -89,7 +89,8 @@ A craft-libs patch, labeled `Craft patch (named CID face)` in code comments, dra
 CIDFont (`CIDFontType2`) that the PDF doesn't embed, whose name a standard font stands in for
 (Arial, Times New Roman) and whose CIDs aren't of an Adobe character collection, with the font
 it names when the font resolver has it. Such CIDs are glyph indexes in the author's font, so the
-CID is that font's glyph index, ahead of the `ToUnicode` route. The resolver gets a
+CID is that font's glyph index, ahead of the `ToUnicode` route, except where `/ToUnicode` names an
+identity CMap, whose codes are text. The resolver gets a
 `FontQuery::Fallback` named by the descendant's `/BaseFont`, and its answer is kept only when one
 of the face's PostScript, full, family or typographic family names is that name, so a resolver
 that answers every query keeps the standard stand-in. Tests: `crates/pdf/tests/interpretation/named_cid_face.rs`,
