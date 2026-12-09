@@ -13,6 +13,7 @@ use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::popover::Popover;
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::drag::DragPreview;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Vec2};
@@ -96,7 +97,7 @@ impl CanvasTool for BoxTool {
 }
 
 /// Presses at the canvas's centre, moves halfway, presses Escape, moves on and releases.
-fn drag_around_escape(canvas: &mut ToolFixture<BoxTool>) {
+fn drag_around_escape<T: CanvasTool>(canvas: &mut ToolFixture<T>) {
     let from = canvas.canvas().center();
     canvas.press_at(from);
     canvas.move_to(from + BY * 0.25);
@@ -251,4 +252,53 @@ fn an_escape_in_the_same_frame_as_the_release_of_a_keeping_drag_reaches_nobody()
     let phases = canvas.gestures();
     assert_eq!(phases.iter().filter(|phase| **phase == GesturePhase::Commit).count(), 1, "one Commit: {phases:?}");
     assert_eq!(phases.iter().filter(|phase| **phase == GesturePhase::Cancel).count(), 0, "no Cancel phase: {phases:?}");
+}
+
+/// A keeping tool that hands a drag session to the canvas in its first drag, as a tool that drags content away does.
+struct SessionTool(BoxTool);
+
+impl CanvasTool for SessionTool {
+    fn keeps_press_on_escape(&self) -> bool {
+        self.0.keeps_press_on_escape()
+    }
+
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        self.0.press(pointer, cx)
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        cx.start_drag(7_u32, DragPreview::None);
+        self.0.drag(pointer, cx);
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.0.release(pointer, cx);
+    }
+
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.0.cancel(reason, cx);
+    }
+
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        self.0.key(key, cx)
+    }
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        self.0.paint(draw, cx);
+    }
+
+    fn command_form(&self) -> ToolPath {
+        self.0.command_form()
+    }
+}
+
+/// Once a gesture has started a drag session its Escape is not claimed: the session ends and the tool is cancelled as
+/// every tool is, so the claim cannot leave the session running.
+#[trial]
+fn the_escape_of_a_keeping_tools_drag_session_is_not_claimed_and_cancels_the_gesture() {
+    let mut canvas = ToolFixture::new("Document", SessionTool(BoxTool { keeps: true, takes: true, seen: Vec::new() }));
+    drag_around_escape(&mut canvas);
+    let seen = canvas.tool().0.seen();
+    assert_eq!(canvas.tool().0.count(|seen| matches!(seen, Seen::Key(_))), 0, "no key reaches the tool: {seen:?}");
+    assert_eq!(canvas.tool().0.count(|seen| matches!(seen, Seen::Cancelled(CancelReason::Escape))), 1, "Escape cancels once: {seen:?}");
 }

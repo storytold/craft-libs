@@ -860,8 +860,12 @@ impl<'m> ToolHost<'m> {
         // The Escape of a gesture whose tool keeps its press: held from the app as the Space of a drag is, so it
         // reaches no other taker, and the tool reads it as `Cancel` with its gesture still open. A layer that owns
         // keys over the app outranks the claim: with one open the host holds no Escape at all, and the Escape is the
-        // captured press's, as it is for every other tool.
-        state.keeps_escape = !disabled && state.gesture.is_some() && !overlay::any_open(&ctx, OpenFilter::Keys) && effective.keeps_press_on_escape();
+        // captured press's, as it is for every other tool. A gesture that has started a drag session has no press to keep:
+        // its Escape ends the session as it does for every other tool.
+        state.keeps_escape = !disabled
+            && state.gesture.is_some_and(|active| !active.started)
+            && !overlay::any_open(&ctx, OpenFilter::Keys)
+            && effective.keeps_press_on_escape();
         if state.keeps_escape {
             keys::claim(&ctx, pass.id, Chord::new(Mods::NONE, Key::Escape));
         }
