@@ -395,6 +395,30 @@ fn the_rename_field_accepts_a_name_longer_than_a_thousand_characters() {
     assert_eq!(committed, [LONG], "the whole name was committed, none of it cut");
 }
 
+/// A screen reader's value set on a row's open rename editor (AccessKit `SetValue` with text) renames the row, as a
+/// typed name and Enter do: the value arrives as one step, which the rename takes as its commit.
+#[trial]
+fn an_accessibility_value_set_on_the_rename_editor_renames_the_row() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, NodeId, TreeId};
+    const NAME: &str = "Renamed by a screen reader";
+    let (mut fixture, seen) = rig(|_| None);
+    request_rename(fixture.ctx(), list_id(), &0_usize);
+    fixture.settle();
+    let editor = fixture.tree().focused_key();
+    let set = ActionRequest {
+        action: Action::SetValue,
+        target_tree: TreeId::ROOT,
+        target_node: NodeId(editor.raw()),
+        data: Some(ActionData::Value(NAME.into())),
+    };
+    fixture.frame(vec![egui::Event::AccessKitActionRequest(set)]).settle();
+    let renamed = seen.borrow().iter().any(|event| {
+        matches!(event, CollectionEvent::Rename(EditEvent::Commit { before: Mixed::Same(before), after, .. })
+            if before.name == NAMES[0] && after.name == NAME)
+    });
+    assert!(renamed, "the value set renames the first row: {:?}", seen.borrow());
+}
+
 /// The shapes drawn wholly inside a small square around `at`: an icon's, not a row fill's.
 fn drawn_at(shapes: &[egui::Shape], at: egui::Pos2) -> usize {
     let square = egui::Rect::from_center_size(at, Vec2::splat(24.0));
