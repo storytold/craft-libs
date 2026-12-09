@@ -13,7 +13,7 @@ use craft_ui::style::{ComponentStyle, StyleCx};
 use craft_ui::text::NumberField;
 use egui::{Rect, Response, Vec2};
 
-use super::rows::{BlendRowsWords, LayerPropertyEdit, percent_events, percent_number};
+use super::rows::{BlendRowsWords, LayerPropertyEdit, PERCENT, percent_events, percent_number};
 
 craft_ui::words! {
     /// The words of the blend pair.
@@ -34,7 +34,8 @@ pub enum BlendArrangement {
     /// The select above the opacity field.
     #[default]
     Stacked,
-    /// The select and the opacity field on one line.
+    /// The select and the opacity field on one line, the field without its pop-up slider: a plain field a drag on it
+    /// scrubs, so the pair fits beside a row's name (an effect row's).
     Inline,
 }
 
@@ -54,8 +55,8 @@ pub struct BlendPairStyle {
 ///
 /// - **Select**: [`SelectLook::Quiet`], taking the width the field leaves. It proposes nothing on hover: a pick, an
 ///   arrow key or a wheel notch is a `Set`.
-/// - **Opacity**: the 0 to 100 % field [`BlendRows`](super::rows::BlendRows) uses, with its pop-up slider, without a
-///   visible caption; its name says what it belongs to.
+/// - **Opacity**: the 0 to 100 % field [`BlendRows`](super::rows::BlendRows) uses, without a visible caption; its name
+///   says what it belongs to. Stacked, it has its pop-up slider; inline, it is a plain field a drag on it scrubs.
 /// - **Modes**: the pair owns its entries, built each pass in the language shown (`tr(mode.label())`).
 /// - **Names**: with [`name`](Self::name), "Blend Mode of {owner}" and "Opacity of {owner}"; else "Blend Mode" and
 ///   "Opacity".
@@ -158,9 +159,14 @@ impl BlendPair {
         if self.off { select.tooltip(tip.disabled_text(reason.clone())).description(reason.as_str()) } else { select.tooltip(tip) }
     }
 
-    /// The opacity field; while off, `reason` is its disabled tooltip and its description.
+    /// The opacity field: stacked with its pop-up slider, inline a plain field a drag on it scrubs. While off, `reason`
+    /// is its disabled tooltip and its description.
     fn field(&self, name: &Label, reason: &Label) -> NumberField<'static> {
         let field = percent_number(name, self.opacity, !self.off, self.off.then_some(reason));
+        let field = match self.arrangement {
+            BlendArrangement::Stacked => field.popup_slider(PERCENT),
+            BlendArrangement::Inline => field,
+        };
         if self.off { field.description(reason.as_str()) } else { field }
     }
 }

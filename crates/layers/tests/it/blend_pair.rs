@@ -118,3 +118,51 @@ fn an_inline_pair_in_a_drops_first_cell_narrows_before_it_drops() {
     let (gone, _) = shown(160.0);
     assert!(gone.is_none(), "a panel too narrow for the pair at its least drops it");
 }
+
+/// An effect row no wider than a 294 pt panel keeps its inline pair whole beside its name, as the panel drops the
+/// pair first for the name: the inline field is a plain drag field and the effect row lets its name narrow first.
+#[trial]
+fn an_effect_row_of_a_narrow_panel_keeps_its_inline_pair() {
+    use craft_layers::ui::mock::sub_row;
+    use craft_layers::ui::panel::{LayersPanel, TrailingFit};
+    use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerRowKey, SubRow, SubRows};
+    use craft_ui::contract::{Role, Tracked};
+    const EFFECT: &str = "Effect A";
+    const PANEL: f32 = 294.0;
+
+    let mut tree = FakeLayers::default();
+    let mut info = LayerInfo::new(OWNER, LayerKind::Pixel);
+    info.has_effects = true;
+    let layer = tree.add(None, info, false);
+    tree.layer_mut(layer).effects_open = true;
+    tree.layer_mut(layer).effects = Some(SubRows::new(SubRow::new("Effects"), vec![sub_row(EFFECT)]));
+    let modes = tree.blend_modes(false, "normal");
+    let tree = Tracked::new(tree);
+    let mut fixture = Fixture::new(move |ui| {
+        let cell = |row: &LayerRowKey<u32>, _: &LayerInfo| {
+            matches!(row, LayerRowKey::Effects(_, Some(_)))
+                .then(|| BlendPair::new(modes.clone(), "normal", START).arrangement(BlendArrangement::Inline).name(EFFECT))
+        };
+        let _ = LayersPanel::new(&tree).trailing(cell, |_, _| {}).trailing_fit(TrailingFit::DropsFirst).show(ui);
+    });
+    fixture.room(egui::vec2(PANEL, 300.0)).settle();
+    let words = BlendPairWords::default();
+    let mode = fixture.by_label(&words.blend_mode_of.fill(&[("owner", EFFECT)]).to_string()).map(|mode| mode.rect);
+    let field = fixture.by_label(&words.opacity_of.fill(&[("owner", EFFECT)]).to_string()).map(|field| field.rect);
+    let (Some(mode), Some(field)) = (mode, field) else {
+        panic!("the effect row keeps its blend mode select and its opacity field: {mode:?}, {field:?}");
+    };
+    let row = fixture
+        .by_role(Role::TREE_ITEM)
+        .into_iter()
+        .map(|row| row.rect)
+        .find(|row| row.contains(mode.center()))
+        .expect("the pair sits in the effect's row");
+    assert!(row.width() <= PANEL + 0.5, "the effect row is no wider than the panel: {row:?}");
+    let span = mode.union(field);
+    assert!(span.min.x >= row.min.x - 0.5 && span.max.x <= row.max.x + 0.5, "the pair stays in its row: {span:?} in {row:?}");
+    assert!(mode.max.x <= field.min.x + 0.5, "the select sits before the field, apart from it: {mode:?}, {field:?}");
+    assert!(mode.min.x > row.min.x + 0.5, "the name keeps room before the pair: {mode:?} in {row:?}");
+    let name = fixture.by_label(EFFECT).expect("the effect row is named after the effect").rect;
+    assert!(name.intersects(row), "the effect's name shows in its row: {name:?} in {row:?}");
+}

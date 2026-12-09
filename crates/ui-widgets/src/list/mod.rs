@@ -21,7 +21,7 @@ pub use findings::{Finding, Findings, FindingsList, FindingsListStyle, FindingsS
 pub use predicate::{DropTest, RowTest, RowText};
 pub(crate) use row::RowThumb;
 pub use row::{
-    CellStatus, CommandHighlight, HueTarget, LabelUnderline, ListRow, ListRowStyle, RowDragSpot, RowEvent, RowInk, RowLines, RowOutput, RowRun,
+    CellStatus, CommandHighlight, HueTarget, LabelLeast, LabelUnderline, ListRow, ListRowStyle, RowDragSpot, RowEvent, RowInk, RowLines, RowOutput, RowRun,
     RowStyleCx, ThumbAspect, ThumbPaint, ThumbPoints, ThumbRows, ThumbSize, ThumbTarget, ThumbTargets, TrailingFace, TrailingPart, TreeIndent,
     TreeLeaves, label_color_label, tree_steps,
 };

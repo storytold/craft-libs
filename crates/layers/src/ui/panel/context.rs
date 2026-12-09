@@ -1,7 +1,7 @@
 //! What the panel's parts share in one pass: the tree, the settings, the thumbnails and the words.
 
 use craft_ui::contract::{DropAt, DropKind, DropPlace, Show};
-use craft_ui::list::{List, ListRow, ListWords};
+use craft_ui::list::{LabelLeast, List, ListRow, ListWords};
 use craft_ui::primitives::textures::{ThumbSource, Thumbnails};
 use egui::Id;
 
@@ -49,6 +49,9 @@ impl<Id: Clone + 'static, C: Show, B: Fn(&LayerRowKey<Id>, &LayerInfo) -> Option
 {
     fn add<'r>(&'r self, row: ListRow<'r>, key: &LayerRowKey<Id>, info: &LayerInfo, fit: TrailingFit) -> ListRow<'r> {
         let Some(cell) = (self.build)(key, info) else { return row };
+        // An item of a sub-row group (an effect) is there for its cell (an effect's inline blend mode and opacity): the
+        // cell stays whole and the name elides first.
+        let row = if key.sub_row().is_some_and(|(_, index)| index.is_some()) { row.label_least(LabelLeast::Short) } else { row };
         let key = key.clone();
         let output = move |shown: C::Output| (self.output.borrow_mut())(&key, shown);
         match fit {

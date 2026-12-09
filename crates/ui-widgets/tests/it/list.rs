@@ -812,6 +812,32 @@ fn hosted_items_take_their_own_width_and_an_optional_one_drops_first() {
     assert!(field.right() <= row_rect.right() + 0.5, "the row's items stay inside it: {field:?} in {row_rect:?}");
 }
 
+/// A row with the short label least keeps its optional item at list widths where the same row with the standard least
+/// drops it for its name, and never the other way round; the name still shows beside the kept item.
+#[trial]
+fn a_short_label_least_keeps_an_optional_item_where_the_standard_least_drops_it() {
+    use craft_ui::buttons::Button;
+    use craft_ui::list::LabelLeast;
+    const BUTTONS: [&str; 3] = ["Apply 1", "Apply 2", "Apply 3"];
+    // The first row has the standard least, the second the short one.
+    let row = |key: usize| {
+        let row = ListRow::new(NAMES[key]).optional_field(Button::new(BUTTONS[key]), |_| {});
+        if key == 1 { row.label_least(LabelLeast::Short) } else { row }
+    };
+    let mut kept_by_short_only = false;
+    for width in (6..=40).rev().map(|step| step as f32 * 10.0) {
+        let (fixture, _) = rows_rig(Vec2::new(width, 200.0), row);
+        let (standard, short) = (fixture.by_label(BUTTONS[0]).map(|node| node.rect), fixture.by_label(BUTTONS[1]).map(|node| node.rect));
+        assert!(short.is_some() || standard.is_none(), "at {width}: the standard row keeps its item while the short one drops it");
+        if let (Some(button), None) = (short, standard) {
+            let name = fixture.by_label(NAMES[1]).expect("the short row shows").rect;
+            assert!(button.left() > name.left() + 0.5, "at {width}: the name keeps room before the kept item: {button:?} in {name:?}");
+            kept_by_short_only = true;
+        }
+    }
+    assert!(kept_by_short_only, "some list width keeps the item only in the row with the short least");
+}
+
 /// A leaf that measures far taller than any row, to show the height a row gives its hosted fields.
 #[derive(craft_ui::contract::Component)]
 struct Tall {

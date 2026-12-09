@@ -123,6 +123,18 @@ pub enum RowInk {
     Tone,
 }
 
+/// How narrow a row lets its label get before its indent and its trailing items narrow, and an optional item drops.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum LabelLeast {
+    /// Three control heights: the name stays readable beside what the row carries.
+    #[default]
+    Standard,
+    /// One small control height: a row whose trailing controls are what it is for (an effect row's inline blend mode
+    /// and opacity) keeps them whole and lets its name elide first.
+    Short,
+}
+
 /// The part of a row that a colour from data inks.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -312,6 +324,9 @@ pub struct ListRow<'a> {
     #[style_key]
     pub(super) sub_row: bool,
     pub(super) sub_steps: usize,
+    /// How narrow the label may get (`label_least`).
+    #[style_key]
+    pub(super) label_least: LabelLeast,
     /// The divider under the row: off where the next row is a sub-row that continues it (`RowState::continued`) and
     /// under a collection's last row (`RowState::last`), since dividers fall between rows.
     pub(super) divider_below: bool,
@@ -538,6 +553,7 @@ impl<'a> ListRow<'a> {
             rows: RowHeight::Control,
             sub_row: false,
             sub_steps: 0,
+            label_least: LabelLeast::Standard,
             divider_below: true,
             italic: false,
             underline: LabelUnderline::None,
@@ -627,6 +643,14 @@ impl<'a> ListRow<'a> {
         let mut row = Self::new(Label::Empty);
         row.spacer = true;
         row
+    }
+
+    /// How narrow the label may get before the trailing items narrow and an optional one drops; three control heights
+    /// by default.
+    #[must_use]
+    pub fn label_least(mut self, least: LabelLeast) -> Self {
+        self.label_least = least;
+        self
     }
 
     /// The row is its thumbnails and their link glyphs, with no label band, and as wide and high as they are: it is
