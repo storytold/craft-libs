@@ -133,10 +133,11 @@ impl Lazy {
             // A later sibling's measure can bring an earlier, skipped view into reach on the
             // line it wraps to. The real run knows that line's height after the sizing sweep.
             let wrapping_line_visible = |measured: Option<Vec2>| {
-                real && in_wrapping_row(ui, &env) && wrap_line.and_then(|line| line.height).zip(measured).is_some_and(|(height, size)| {
-                    let rect = view_rect(ui, &env, available, size);
-                    down_by(ui, rect, (height - size.y) / 2.0).intersects(view.rect)
-                })
+                real && in_wrapping_row(ui, &env)
+                    && wrap_line.and_then(|line| line.height).zip(measured).is_some_and(|(height, size)| {
+                        let rect = view_rect(ui, &env, available, size);
+                        down_by(ui, rect, (height - size.y) / 2.0).intersects(view.rect)
+                    })
             };
             match lazy::decide(&ctx, id, &view, at, sizing, estimate, wrapping_line_visible) {
                 Decision::Run(planned) => planned_wrap = planned,
