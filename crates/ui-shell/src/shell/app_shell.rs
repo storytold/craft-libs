@@ -117,7 +117,7 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
     let SlotPlace { key, edge, extent, room, by_content, mirrored, floating, fixed_float, label, popups } = place.clone();
     if let Some((rect, strip_width)) = fixed_float {
         let overlay = Overlay::floating().modeless().placed(rect).body_scroll(false);
-        let layer = FloatingBar::new(overlay, label, BodyLayout::row()).id_salt(("slot", key)).show(ui, |ui, bcx| {
+        let layer = FloatingBar::new(overlay, label, BodyLayout::TopRow).id_salt(("slot", key)).show(ui, |ui, bcx| {
             let body = Rect::from_min_size(ui.max_rect().min, rect.size());
             let strip = FloatingBarGrip(Some((body, strip_width)));
             ui.set_clip_rect(ui.clip_rect().intersect(body));
