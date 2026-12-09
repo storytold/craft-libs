@@ -85,6 +85,9 @@ impl TabletMonitor {
     /// Installs a local monitor for the event types in `mask` (`NSEventMask` bits, `1 << type`). `on_event` gets the
     /// tablet fields of each such event, on the main thread, before the event is dispatched. Call on the main thread,
     /// before or after the event loop starts.
+    ///
+    /// Nothing catches a panic in `on_event`, and an unwind out of the Objective-C block aborts the process or silently
+    /// stops input: it must not panic. A caller that cannot promise that wraps its own work in `catch_unwind`.
     pub fn install(mask: u64, on_event: impl Fn(&TabletFields) + 'static) -> Result<Self, MonitorError> {
         if MainThreadMarker::new().is_none() {
             return Err(MonitorError::NotMainThread);

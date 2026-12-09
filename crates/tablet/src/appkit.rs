@@ -60,6 +60,7 @@ pub const TILT_DEGREES: f64 = 60.0;
 
 /// The tablet-related fields of one `NSEvent`, read as plain values.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct RawEvent {
     /// `NSEventType`.
     pub kind: usize,
@@ -104,6 +105,7 @@ pub fn event_mask() -> u64 {
 
 /// Pen state across events: which end is in proximity, and whether it has a finger wheel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct State {
     /// The tool in proximity is the eraser end.
     pub eraser: bool,

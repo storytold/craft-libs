@@ -118,9 +118,11 @@ impl Reader {
                 Event::XinputRawButtonRelease(_) => 2,
                 _ => 0,
             };
-            let time = match &event {
-                Event::XinputRawMotion(e) | Event::XinputRawButtonPress(e) | Event::XinputRawButtonRelease(e) => e.time,
-                _ => 0,
+            let (time, from_xwayland) = match &event {
+                Event::XinputRawMotion(e) | Event::XinputRawButtonPress(e) | Event::XinputRawButtonRelease(e) => {
+                    (e.time, self.state.is_xwayland(e.sourceid))
+                }
+                _ => (0, false),
             };
             let update = match event {
                 Event::XinputRawMotion(e) | Event::XinputRawButtonPress(e) | Event::XinputRawButtonRelease(e)
@@ -141,7 +143,7 @@ impl Reader {
                 }
                 _ => Update::Keep,
             };
-            if let Update::Set(sample) = companions.filter(time, kind, update) {
+            if let Update::Set(sample) = companions.filter(time, kind, from_xwayland, update) {
                 // A panic in the app's callback must not end the reader thread, which nothing joins: the pen would
                 // silently become a mouse. The next event calls it again.
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_update(sample)));

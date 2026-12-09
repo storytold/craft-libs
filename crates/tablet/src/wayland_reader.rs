@@ -38,7 +38,7 @@ where
         {
             let mut queued = pushed.lock().unwrap_or_else(PoisonError::into_inner);
             queued.extend(actions);
-            pointer::trim_by(&mut queued, MOST_QUEUED, |(_, action)| matches!(action, Action::Move { .. }));
+            pointer::trim_by(&mut queued, MOST_QUEUED, |&(tool, action)| (tool, matches!(action, Action::Move { .. })));
         }
         // A panic in `wake` would stop the reader (craft-wayland ends it on a callback panic); the queue keeps going.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&wake));

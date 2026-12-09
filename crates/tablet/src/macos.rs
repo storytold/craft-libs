@@ -20,9 +20,10 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    /// Installs the monitor. `callback` gets `Some(sample)` for pen events (hovering or touching) and `None` when a
-    /// mouse moves; it runs on the main thread, and a panic in it is contained. Call on the main thread, before or
-    /// after the event loop starts; elsewhere this returns [`Error::Unavailable`].
+    /// Installs the monitor. `callback` gets `Some(sample)` for pen events (hovering or touching) and `None` when the
+    /// pen is no longer the pointer: any mouse event (a move or a button), the pen leaving proximity, or a puck
+    /// entering. It runs on the main thread, and a panic in it is contained. Call on the main thread, before or after
+    /// the event loop starts; elsewhere this returns [`Error::Unavailable`].
     pub fn install(callback: impl Fn(Option<Sample>) + 'static) -> Result<Self, Error> {
         let state = RefCell::new(State::default());
         let monitor = TabletMonitor::install(event_mask(), move |fields| {

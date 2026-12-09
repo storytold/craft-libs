@@ -9,7 +9,7 @@ use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup, SwatchNote,
 use craft_color_ui::ui::{
     ColorPanel, ColorPanelLayout, ColorPanelMode, ColorPanelShown, ColorPanelState, HarmonyPanel, HarmonyPanelState, HarmonyPicked, HarmonyWheel,
     PaletteCell, PanelTarget, PickedColor, SwatchEdit, SwatchKey, SwatchLibrary, SwatchPalette, SwatchesCommand, SwatchesMenu, SwatchesPanel,
-    SwatchesState, SwatchesWords, swatch_rows,
+    SwatchesState, SwatchesWords, Well, swatch_rows,
 };
 use craft_host::target::Os;
 use craft_theme::{ColorModel as _, HsbModel, ModelValues, RgbModel, Srgba};
@@ -18,12 +18,12 @@ use craft_ui::choice::SwatchTable;
 use craft_ui::contract::Role;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
-use craft_ui::layout_components::Stack;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::{Label, Scale};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::moved;
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::{Fixture, Room, Target, trial};
 use egui::{Key, Modifiers, Vec2};
 
 const RED: Srgba = Srgba::rgb(1.0, 0.0, 0.0);
@@ -894,6 +894,73 @@ fn spectrum_rect(color: Srgba) -> egui::Rect {
     fixture.by_label("Color Ramp").expect("the spectrum").rect
 }
 
+/// After a click on the background well's uncovered corner makes it the edited one, which well is drawn in front and
+/// which one takes a click where the two overlap.
+fn front_well_after_activating_the_background(layout: ColorPanelLayout) -> (bool, bool, Well) {
+    let state = Rc::new(RefCell::new(ColorPanelState::default()));
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let (held, seen) = (Rc::clone(&state), Rc::clone(&clicks));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = *held.borrow();
+        let output = ColorPanel::new(Bind::bound(&mut current), [RED, BLUE]).layout(layout).show(ui);
+        if let Some(well) = output.pair.as_ref().and_then(|pair| pair.clicked) {
+            seen.borrow_mut().push(well);
+        }
+        *held.borrow_mut() = current;
+    });
+    fixture.room(COLOR_ROOM).settle();
+    let fore = fixture.by_label("Foreground color").expect("the foreground well").rect;
+    let back = fixture.by_label("Background color").expect("the background well").rect;
+    let corner = back.min + back.size() * 0.9;
+    assert!(!fore.contains(corner), "the corner clicked {corner:?} is outside the foreground well {fore:?}");
+    fixture.click_at(corner);
+    fixture.settle();
+    assert_eq!(clicks.borrow().as_slice(), &[Well::Secondary], "the corner click reports the background well in {layout:?}");
+    let activated = state.borrow().background;
+
+    let fill = |color: Srgba| egui::Color32::from_rgb((color.r * 255.0) as u8, (color.g * 255.0) as u8, (color.b * 255.0) as u8);
+    let last_fill = |shapes: &[egui::Shape], well: egui::Rect, color: Srgba| {
+        shapes
+            .iter()
+            .rposition(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.fill == fill(color) && well.expand(0.5).contains_rect(rect.rect)))
+    };
+    let shapes = flat(fixture.frame_shapes());
+    let (fore_at, back_at) = (last_fill(&shapes, fore, RED), last_fill(&shapes, back, BLUE));
+    assert!(fore_at.is_some() && back_at.is_some(), "both wells are filled: {fore_at:?} {back_at:?}");
+    let back_in_front = back_at > fore_at;
+
+    let overlap = fore.intersect(back);
+    assert!(overlap.is_positive(), "the wells overlap: {fore:?} {back:?}");
+    clicks.borrow_mut().clear();
+    fixture.click_at(overlap.center());
+    fixture.settle();
+    let clicks = clicks.borrow();
+    assert_eq!(clicks.len(), 1, "the overlap click reports exactly one well in {layout:?}: {clicks:?}");
+    let hit = clicks[0];
+    assert_eq!(state.borrow().background, hit == Well::Secondary, "the overlap click edits the reported well in {layout:?}");
+    (activated, back_in_front, hit)
+}
+
+/// A click on the FillStroke layout's second well brings it to the front, drawn over the first well and taking the
+/// pointer where they overlap; the ForegroundBackground layout keeps its framed chips with the foreground in front.
+#[trial]
+fn a_fill_stroke_panel_draws_the_edited_well_in_front() {
+    let (activated, back_in_front, hit) = front_well_after_activating_the_background(ColorPanelLayout::FillStroke);
+    assert!(activated, "the click on the second well edits it");
+    assert!(back_in_front, "the edited second well is drawn over the first well");
+    assert_eq!(hit, Well::Secondary, "the edited second well takes a click where the wells overlap");
+
+    let (activated, back_in_front, hit) = front_well_after_activating_the_background(ColorPanelLayout::ForegroundBackground);
+    assert!(activated, "the click on the background chip edits it");
+    assert!(!back_in_front, "the foreground chip stays in front");
+    assert_eq!(hit, Well::Primary, "the foreground chip takes a click where the chips overlap");
+}
+
+/// Every shape of the frame, groups opened.
+fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
+    shapes.into_iter().flat_map(|shape| if let egui::Shape::Vec(inner) = shape { flat(inner) } else { vec![shape] }).collect()
+}
+
 /// The warnings of the FillStroke layout keep their room: the spectrum is where it was whether the colour has no
 /// warning (black) or both (a printable-out, non-web teal), so a drag across white and black does not move it.
 #[trial]
@@ -1039,6 +1106,39 @@ fn a_fill_stroke_recent_pick_drops_the_rows_kept_hue() {
     let recent = fixture.by_label(&grey.to_hex()).expect("the recent chip is named by its hex");
     fixture.click(&recent).settle();
     assert_eq!(hue_value(&mut fixture), "0", "the pick drops the kept hue {stepped}");
+}
+
+/// The FillStroke panel in a host sized by its content (a floating Color panel) with `count` Recent Colors chips at
+/// `scale`: the right edge and height of the hex field, and the rects of the chips.
+fn recent_row(count: usize, scale: f32) -> (f32, f32, Vec<egui::Rect>) {
+    let recent: Vec<Srgba> = (0..count).map(|i| Srgba::rgb(i as f32 / count as f32, 0.3, 0.6)).collect();
+    let chips = recent.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = ColorPanelState::default();
+        let _ = Row::new().show(ui, |ui, _| {
+            let _ = Stack::new().show(ui, |ui, _| {
+                let _ = ColorPanel::new(Bind::bound(&mut state), [RED, BLUE]).layout(ColorPanelLayout::FillStroke).recent(&chips).show(ui);
+            });
+        });
+    });
+    fixture.scale(Scale::new(scale)).in_room(Room::Window).settle();
+    let hex = fixture.by_label("Hex color").expect("the hex field").rect;
+    let cells = recent.iter().map(|color| fixture.by_label(&color.to_hex()).expect("a recent chip is named by its hex").rect).collect();
+    (hex.right(), hex.height(), cells)
+}
+
+/// The FillStroke panel's Recent Colors are small swatch cells, shorter than the hex field's control height, and a
+/// long list wraps them in rows under the panel's other controls instead of widening a panel sized by its content.
+#[trial]
+fn a_fill_stroke_panels_recent_colors_are_small_cells_that_wrap_without_widening_the_panel() {
+    for scale in [1.0, 2.0] {
+        let (right, control, one) = recent_row(1, scale);
+        let (wide_right, _, many) = recent_row(30, scale);
+        assert!((wide_right - right).abs() <= 0.5, "x{scale}: 30 chips leave the panel as wide as one ({right} then {wide_right})");
+        assert!(one[0].height() < control - 0.5, "x{scale}: a chip ({:?}) is shorter than a control ({control})", one[0]);
+        assert!(many.iter().all(|cell| cell.right() <= right + 0.5), "x{scale}: every chip fits left of {right}: {many:?}");
+        assert!(many.last().is_some_and(|last| last.top() > many[0].bottom() - 0.5), "x{scale}: the chips wrap to a second row: {many:?}");
+    }
 }
 
 /// In a host sized by its content (a floating Color panel) the FillStroke spectrum is as tall as its end boxes stacked,
