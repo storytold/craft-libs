@@ -123,7 +123,8 @@ pub struct Track {
     pub handler_name: String,
     /// Media timescale (`mdhd`).
     pub timescale: u32,
-    /// Media duration in the media timescale (`mdhd`).
+    /// Media duration in the media timescale (`mdhd`; for fragmented files, at least that of the
+    /// samples, and for one cut short, that of the samples it holds).
     pub duration: u64,
     /// Track duration in the movie timescale (`tkhd`).
     pub tkhd_duration: u64,
@@ -308,7 +309,8 @@ pub struct Mp4File {
     pub is_quicktime: bool,
     /// Movie timescale (`mvhd`).
     pub timescale: u32,
-    /// Movie duration in the movie timescale (`mvhd`; for fragmented files, the longest track).
+    /// Movie duration in the movie timescale (`mvhd`; for fragmented files, at least the longest
+    /// track, and for one cut short, the longest track).
     pub duration: u64,
     /// Tracks in `trak` order. The track indices taken by other methods refer to this list.
     pub tracks: Vec<Track>,
@@ -411,6 +413,8 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
     let mut ftyp: Option<Vec<u8>> = None;
     let mut moov: Option<(u64, Vec<u8>)> = None;
     let mut moofs: Vec<(u64, Vec<u8>)> = Vec::new();
+    // The file ends inside a box or a box header, or lacks media data of its last fragment.
+    let mut cut_short = false;
     while offset + 8 <= len {
         let n = (len - offset).min(32) as usize;
         let mut hb = [0u8; 32];
@@ -418,12 +422,16 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
         let h = match BoxHeader::parse(&hb[..n]) {
             Ok(h) => h,
             // The file ends inside the header (a 64-bit size or a `uuid` type): it was cut here.
-            Err(Error::Truncated(_)) => break,
+            Err(Error::Truncated(_)) => {
+                cut_short = true;
+                break;
+            }
             Err(e) => return Err(e),
         };
         let size = h.size.unwrap_or(len - offset);
         let end = offset.saturating_add(size).min(len);
         let cut = end - offset < size;
+        cut_short |= cut;
         let body_len = end.saturating_sub(offset + h.header_len);
         let read_body = |max: u64| -> Result<Vec<u8>> {
             if body_len > max {
@@ -445,6 +453,8 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
         // A box that claims to run past the end of the file ends the scan.
         offset = end;
     }
+    // Fewer bytes after the last box than a box header holds: the file ends inside that header.
+    cut_short |= offset < len && len - offset < 8;
     let (moov_offset, moov) = moov.ok_or(Error::NoMoov)?;
     let mut file = Mp4File {
         major_brand: FourCc::default(),
@@ -538,12 +548,19 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
     for (t, from) in file.tracks.iter_mut().zip(before_last_moof) {
         let held = |s: &Sample| s.offset.checked_add(u64::from(s.size)).is_some_and(|end| end <= len);
         let keep = t.samples.get(from..).and_then(|run| run.iter().rposition(held)).map_or(from, |i| from + i + 1);
+        cut_short |= keep < t.samples.len();
         t.samples.truncate(keep);
     }
+    // The durations `moov` declares for a fragmented file may cover fragments a cut lost: a file
+    // cut short lasts as long as the samples it holds.
+    let held_only = file.fragmented && cut_short;
+    if held_only {
+        file.duration = 0;
+    }
     for t in &mut file.tracks {
-        if file.fragmented && !moofs.is_empty() {
+        if held_only || (file.fragmented && !moofs.is_empty()) {
             let d: u64 = t.samples.iter().map(|s| s.duration as u64).sum();
-            t.duration = t.duration.max(d);
+            t.duration = if held_only { d } else { t.duration.max(d) };
             if t.timescale > 0 && file.timescale > 0 {
                 let md = (t.duration as u128 * file.timescale as u128 / t.timescale as u128) as u64;
                 file.duration = file.duration.max(md);

@@ -35,6 +35,33 @@ fn moofs(file: &[u8]) -> Vec<(usize, usize)> {
     BoxIter::new(file).map(Result::unwrap).filter(|b| b.kind == b"moof").map(|b| (b.offset, b.end())).collect()
 }
 
+/// The samples of `whole` that `file[..len]` holds: those whose `moof` (the last one before their
+/// data) and bytes both are in it.
+fn held(whole: &Track, moofs: &[(usize, usize)], len: usize) -> Vec<Sample> {
+    whole
+        .samples
+        .iter()
+        .filter(|s| {
+            let moof_end = moofs.iter().rev().find(|&&(start, _)| (start as u64) < s.offset).map_or(usize::MAX, |&(_, end)| end);
+            moof_end <= len && s.offset + u64::from(s.size) <= len as u64
+        })
+        .copied()
+        .collect()
+}
+
+fn duration(samples: &[Sample]) -> u64 {
+    samples.iter().map(|s| u64::from(s.duration)).sum()
+}
+
+/// Sets the duration field of the `mvhd` or `mdhd` box whose type is at `at` in `file` to `value`.
+fn set_duration(file: &mut [u8], at: usize, value: u64) {
+    if file[at + 4] == 1 {
+        file[at + 28..at + 36].copy_from_slice(&value.to_be_bytes());
+    } else {
+        file[at + 20..at + 24].copy_from_slice(&u32::try_from(value).unwrap().to_be_bytes());
+    }
+}
+
 #[test]
 fn a_fragmented_file_cut_short_lists_the_samples_it_holds() {
     let file = fragmented_file();
@@ -44,20 +71,47 @@ fn a_fragmented_file_cut_short_lists_the_samples_it_holds() {
     for len in moov_end..=file.len() {
         let f = open(&file[..len]).unwrap_or_else(|e| panic!("cut at {len} of {}: {e}", file.len()));
         for (t, w) in f.tracks.iter().zip(&whole.tracks) {
-            // A sample is in the cut file when its `moof` (the last one before its data) and its
-            // bytes both are.
-            let held: Vec<Sample> = w
-                .samples
-                .iter()
-                .filter(|s| {
-                    let moof_end = moofs.iter().rev().find(|&&(start, _)| (start as u64) < s.offset).map_or(usize::MAX, |&(_, end)| end);
-                    moof_end <= len && s.offset + u64::from(s.size) <= len as u64
-                })
-                .copied()
-                .collect();
+            let held = held(w, &moofs, len);
             assert_eq!(t.samples, held, "track {} cut at {len} of {}", t.id, file.len());
-            assert_eq!(t.duration, held.iter().map(|s| u64::from(s.duration)).sum::<u64>(), "track {} cut at {len}", t.id);
+            assert_eq!(t.duration, duration(&held), "track {} cut at {len}", t.id);
         }
+    }
+}
+
+#[test]
+fn a_fragmented_file_cut_short_lasts_as_long_as_the_samples_it_holds() {
+    // `mvhd` and `mdhd` declare twice the durations of the samples, as for a recording whose
+    // later fragments are missing.
+    let mut file = fragmented_file();
+    let whole = open(file.as_slice()).unwrap();
+    let moov_end = BoxIter::new(&file).map(Result::unwrap).find(|b| b.kind == b"moov").unwrap().end();
+    let headers: Vec<usize> = (0..moov_end - 4).filter(|&i| &file[i..i + 4] == b"mvhd" || &file[i..i + 4] == b"mdhd").collect();
+    let rescaled = |d: u64, t: &Track| u64::try_from(u128::from(d) * u128::from(whole.timescale) / u128::from(t.timescale)).unwrap();
+    let declared: Vec<u64> = whole.tracks.iter().map(|t| 2 * duration(&t.samples)).collect();
+    let movie = whole.tracks.iter().zip(&declared).map(|(t, &d)| rescaled(d, t)).max().unwrap();
+    assert_eq!(headers.len(), 1 + declared.len());
+    set_duration(&mut file, headers[0], movie);
+    for (&at, &d) in headers[1..].iter().zip(&declared) {
+        set_duration(&mut file, at, d);
+    }
+    let f = open(file.as_slice()).unwrap();
+    assert_eq!(f.duration, movie);
+    assert_eq!(f.tracks.iter().map(|t| t.duration).collect::<Vec<_>>(), declared);
+
+    // A file that ends where a top-level box other than a `moof` ends reads as a whole file. One
+    // that ends inside a box, or before the media data of its last `moof`, lasts as long as the
+    // samples it holds.
+    let moofs = moofs(&file);
+    let box_ends: Vec<usize> = BoxIter::new(&file).map(Result::unwrap).filter(|b| b.kind != b"moof").map(|b| b.end()).collect();
+    for len in (moov_end + 1..file.len()).filter(|len| !box_ends.contains(len)) {
+        let f = open(&file[..len]).unwrap();
+        let mut longest = 0;
+        for (t, w) in f.tracks.iter().zip(&whole.tracks) {
+            let held = duration(&held(w, &moofs, len));
+            assert_eq!(t.duration, held, "track {} cut at {len} of {}", t.id, file.len());
+            longest = longest.max(rescaled(held, t));
+        }
+        assert_eq!(f.duration, longest, "cut at {len} of {}", file.len());
     }
 }
 
