@@ -1,0 +1,1311 @@
+//! Structural checks of written AAF files against the required properties and rules of the AAF
+//! Object Specification v1.1 and the Edit Protocol, read back through the compound file reader.
+
+use std::collections::HashSet;
+
+use craft_timeline::FrameRate;
+
+use super::ids::{self, cls, ddef, def, path, pid};
+use super::store::{self, Obj, Value};
+use super::*;
+use crate::model::{CItem, CKind};
+use crate::testdoc::{IDENTITY, clip, composition, picture_and_sound_cut, source, track};
+
+fn document() -> Document {
+    // two 48-frame clips from source frames 10 and 200, a 12-frame transition
+    picture_and_sound_cut(FrameRate::FPS_24, 48, 12, (10, 200))
+}
+
+fn written(doc: &Document, small_sectors: bool) -> Vec<u8> {
+    let mut report = Report::default();
+    let bytes = write(doc, &WriteOptions { identity: IDENTITY, small_sectors }, &mut report).unwrap();
+    assert!(!report.has_warnings(), "{report}");
+    bytes
+}
+
+fn read_clean(bytes: &[u8]) -> Document {
+    let mut report = Report::default();
+    let doc = read(bytes, &mut report).unwrap();
+    assert!(!report.has_warnings(), "{report}");
+    doc
+}
+
+fn walk<'a>(o: &'a Obj, out: &mut Vec<&'a Obj>) {
+    out.push(o);
+    for (_, v) in &o.props {
+        match v {
+            Value::Strong(c) => walk(c, out),
+            Value::StrongVec(v) | Value::StrongSet(v, _) => v.iter().for_each(|c| walk(c, out)),
+            _ => {}
+        }
+    }
+}
+
+fn keys(dict: &Obj, p: u16) -> HashSet<Vec<u8>> {
+    dict.objs(p).iter().filter_map(|d| d.data(pid::IDENTIFICATION).map(<[u8]>::to_vec)).collect()
+}
+
+/// filmcraft#323: readers that load the meta-dictionary (pyaaf2) need its ClassDefinitions and
+/// TypeDefinitions sets. They are empty: everything written uses the baseline classes and types
+/// those readers already know.
+#[test]
+fn the_meta_dictionary_has_its_class_and_type_definition_sets() {
+    for small in [false, true] {
+        let bytes = written(&document(), small);
+        let cf = craft_cfb::CompoundFile::open(&bytes).unwrap();
+        assert_eq!(cf.entries[cf.find("MetaDictionary-1").unwrap()].clsid, ids::META_DICTIONARY);
+        for name in ["ClassDefinitions-3", "TypeDefinitions-4"] {
+            // u32 count, u32 first free key, u32 last free key, u16 key pid, u8 key size
+            let index = cf.read_path(&format!("MetaDictionary-1/{name} index")).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(index.len(), 15, "{name}: an empty set");
+            assert_eq!(index[0..4], 0u32.to_le_bytes(), "{name}: no entries");
+            assert_eq!(u16::from_le_bytes([index[12], index[13]]), pid::META_IDENTIFICATION, "{name}: keyed by the definition's AUID");
+            assert_eq!(index[14], 16, "{name}: 16-byte keys");
+        }
+        let root = store::read(&bytes).unwrap();
+        let meta = root.strong(pid::ROOT_META_DICTIONARY).unwrap();
+        for set in [pid::META_CLASS_DEFINITIONS, pid::META_TYPE_DEFINITIONS] {
+            assert!(matches!(meta.get(set), Some(Value::StrongSet(items, k)) if items.is_empty() && *k == pid::META_IDENTIFICATION), "{set:#06x}");
+        }
+    }
+}
+
+#[test]
+fn written_files_have_the_required_structure() {
+    for small in [false, true] {
+        let bytes = written(&document(), small);
+        assert_written_file(&bytes, small);
+    }
+}
+
+/// The top-level composition is tagged `Usage_TopLevel`, which the SMPTE Labels register gives as
+/// urn:smpte:ul:060e2b34.04010101.0d010102.01010700, stored as the AUID
+/// {0d010102-0101-0700-060e-2b3404010101}. Readers that look for it (LibAAF) find no sequence
+/// without it.
+#[test]
+fn the_top_level_composition_has_the_registered_usage_code() {
+    let bytes = written(&document(), false);
+    let root = store::read(&bytes).unwrap();
+    let content = root.strong(pid::ROOT_HEADER).unwrap().strong(pid::CONTENT).unwrap();
+    let comp = content.objs(pid::MOBS).iter().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let usage = [0x02, 0x01, 0x01, 0x0D, 0x01, 0x01, 0x00, 0x07, 0x06, 0x0E, 0x2B, 0x34, 0x04, 0x01, 0x01, 0x01];
+    assert_eq!(comp.data(pid::USAGE_CODE), Some(&usage[..]));
+}
+
+/// Files from FilmCraft 0.16 and earlier tag the top-level composition with the unregistered label
+/// 060e2b34.04010105.0d011201.02030000. They still import: the composition no other one uses is
+/// the edit.
+#[test]
+fn files_with_the_old_usage_code_still_import() {
+    let bytes = written(&document(), false);
+    let mut root = store::read(&bytes).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    for mob in objs_mut(content, pid::MOBS).iter_mut().filter(|m| m.class == cls::COMPOSITION_MOB) {
+        mob.set(pid::USAGE_CODE, Value::Data(def::USAGE_TOP_LEVEL_OLD.to_vec()));
+    }
+    let old_file = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let got = read_clean(&old_file);
+    assert_eq!(got.compositions.len(), 1);
+    assert_eq!(got, read_clean(&bytes));
+}
+
+/// A file that holds one edit tagged with each label (a tool merged a composition from an older
+/// file into a newer one) imports both edits.
+#[test]
+fn edits_tagged_with_either_usage_code_both_import() {
+    let bytes = written(&document(), false);
+    let mut root = store::read(&bytes).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let mobs = objs_mut(content, pid::MOBS);
+    let mut old = mobs.iter().find(|m| m.class == cls::COMPOSITION_MOB).unwrap().clone();
+    let mut id = old.mob_id(pid::MOB_ID).unwrap();
+    id[31] ^= 0xFF;
+    old.set(pid::MOB_ID, Value::Data(id.to_vec()));
+    old.set(pid::MOB_NAME, Value::Data(store::utf16z("Old")));
+    old.set(pid::USAGE_CODE, Value::Data(def::USAGE_TOP_LEVEL_OLD.to_vec()));
+    mobs.push(old);
+    let mixed = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let document = read_clean(&mixed);
+    let mut ids: Vec<_> = document.compositions.iter().map(|c| c.aaf_mob_id.as_deref().unwrap()).collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.iter().all(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())));
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 2, "each composition keeps its own MobID");
+    let mut names: Vec<String> = document.compositions.into_iter().map(|c| c.name).collect();
+    names.sort();
+    assert_eq!(names, ["Old", "S"]);
+}
+
+fn assert_written_file(bytes: &[u8], small: bool) {
+    assert_compound_file(bytes, small);
+    let root = store::read(bytes).unwrap();
+    assert!(root.strong(pid::ROOT_META_DICTIONARY).is_some());
+    let header = root.strong(pid::ROOT_HEADER).unwrap();
+    let content = assert_header(header);
+    let dict = header.strong(pid::DICTIONARY).unwrap();
+    let definitions = Definitions {
+        data: keys(dict, pid::DATA_DEFINITIONS),
+        operations: keys(dict, pid::OPERATION_DEFINITIONS),
+        interpolation: keys(dict, pid::INTERPOLATION_DEFINITIONS),
+        containers: keys(dict, pid::CONTAINER_DEFINITIONS),
+        parameters: keys(dict, pid::PARAMETER_DEFINITIONS),
+    };
+    let mobs = content.objs(pid::MOBS);
+    let comp = assert_mob_set(content, mobs);
+    for mob in mobs {
+        assert_mob(mob, mobs, &definitions);
+    }
+    assert_composition(comp);
+}
+
+fn assert_compound_file(bytes: &[u8], small: bool) {
+    let cf = craft_cfb::CompoundFile::open(bytes).unwrap();
+    assert_eq!(cf.version, if small { 3 } else { 4 });
+    assert_eq!(cf.root().clsid, ids::ROOT);
+    let references = cf.read_path("referenced properties").unwrap();
+    let pids: Vec<u16> = references[7..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    assert!(pids.windows(3).any(|w| w == path::DATA_DEFS));
+    let header = cf.find("Header-2").unwrap();
+    assert_eq!(cf.entries[header].clsid, cls::HEADER);
+    assert!(cf.read_path("Header-2/properties").unwrap().starts_with(&[0x4C, 0x20]));
+}
+
+fn assert_header(header: &Obj) -> &Obj {
+    for req in [pid::BYTE_ORDER, pid::LAST_MODIFIED, pid::CONTENT, pid::DICTIONARY, pid::VERSION, pid::IDENTIFICATION_LIST, pid::OBJECT_MODEL_VERSION]
+    {
+        assert!(header.get(req).is_some(), "Header property {req:#06x}");
+    }
+    assert_eq!(header.auid(pid::OPERATIONAL_PATTERN), Some(def::OP_EDIT_PROTOCOL));
+    let ident = &header.objs(pid::IDENTIFICATION_LIST)[0];
+    for req in [pid::COMPANY_NAME, pid::PRODUCT_NAME, pid::PRODUCT_VERSION_STRING, pid::PRODUCT_ID, pid::DATE, pid::GENERATION_AUID] {
+        assert!(ident.get(req).is_some(), "Identification property {req:#06x}");
+    }
+    header.strong(pid::CONTENT).unwrap()
+}
+
+struct Definitions {
+    data: HashSet<Vec<u8>>,
+    operations: HashSet<Vec<u8>>,
+    interpolation: HashSet<Vec<u8>>,
+    containers: HashSet<Vec<u8>>,
+    parameters: HashSet<Vec<u8>>,
+}
+
+fn assert_mob_set<'a>(content: &Obj, mobs: &'a [Obj]) -> &'a Obj {
+    let mob_ids: Vec<[u8; 32]> = mobs.iter().map(|m| m.mob_id(pid::MOB_ID).unwrap()).collect();
+    assert_eq!(mob_ids.iter().collect::<HashSet<_>>().len(), mob_ids.len(), "unique mob ids");
+    assert!(matches!(content.get(pid::MOBS), Some(Value::StrongSet(_, k)) if *k == pid::MOB_ID));
+    let compositions: Vec<&Obj> = mobs.iter().filter(|m| m.class == cls::COMPOSITION_MOB).collect();
+    assert_eq!(compositions.len(), 1);
+    assert_eq!(compositions[0].auid(pid::USAGE_CODE), Some(def::USAGE_TOP_LEVEL));
+    assert_eq!(mobs.iter().filter(|m| m.class == cls::MASTER_MOB).count(), 1);
+    assert_eq!(mobs.iter().filter(|m| m.class == cls::SOURCE_MOB).count(), 3, "picture file, sound file, tape");
+    compositions[0]
+}
+
+fn assert_mob(mob: &Obj, mobs: &[Obj], definitions: &Definitions) {
+    for req in [pid::MOB_ID, pid::MOB_NAME, pid::SLOTS, pid::MOB_LAST_MODIFIED, pid::MOB_CREATION_TIME] {
+        assert!(mob.get(req).is_some(), "Mob property {req:#06x}");
+    }
+    assert_source_descriptor(mob, &definitions.containers);
+    for slot in mob.objs(pid::SLOTS) {
+        assert!(slot.get(pid::SLOT_ID).is_some() && slot.get(pid::SEGMENT).is_some());
+        if slot.class == cls::TIMELINE_MOB_SLOT {
+            assert!(slot.rational(pid::EDIT_RATE).is_some_and(|r| r.0 > 0 && r.1 > 0));
+            assert!(slot.get(pid::ORIGIN).is_some());
+        }
+    }
+    let mut all = Vec::new();
+    walk(mob, &mut all);
+    for component in all {
+        assert_component(component, mobs, definitions);
+    }
+}
+
+fn assert_source_descriptor(mob: &Obj, containers: &HashSet<Vec<u8>>) {
+    if mob.class != cls::SOURCE_MOB {
+        return;
+    }
+    let descriptor = mob.strong(pid::ESSENCE_DESCRIPTION).expect("SourceMob::EssenceDescription");
+    if descriptor.class != cls::TAPE_DESCRIPTOR {
+        for req in [pid::SAMPLE_RATE, pid::FILE_LENGTH, pid::CONTAINER_FORMAT] {
+            assert!(descriptor.get(req).is_some(), "FileDescriptor property {req:#06x}");
+        }
+        assert!(containers.contains(descriptor.weak_key(pid::CONTAINER_FORMAT).unwrap()));
+        let url = descriptor.objs(pid::LOCATOR)[0].string(pid::URL_STRING).unwrap();
+        assert_eq!(url, "file:///m/a.mov");
+    }
+    if descriptor.class == cls::PCM_DESCRIPTOR {
+        assert_eq!(descriptor.u32(pid::CHANNELS), Some(2));
+        assert_eq!(descriptor.u32(pid::QUANTIZATION_BITS), Some(24));
+        assert_eq!(descriptor.u16(pid::BLOCK_ALIGN), Some(6));
+    }
+}
+
+fn assert_component(o: &Obj, mobs: &[Obj], definitions: &Definitions) {
+    if is_component(o) {
+        let dd = o.weak_key(pid::DATA_DEFINITION).expect("Component::DataDefinition");
+        assert!(definitions.data.contains(dd), "data definition in the dictionary");
+        let event_seq = o.class == cls::SEQUENCE && dd == ddef::DESCRIPTIVE_METADATA;
+        assert!(event_seq || o.get(pid::LENGTH).is_some(), "Component::Length");
+    }
+    if o.class == cls::SOURCE_CLIP {
+        assert_source_clip(o, mobs);
+    } else if o.class == cls::OPERATION_GROUP {
+        assert_operation_group(o, definitions);
+    } else if o.class == cls::SEQUENCE && o.get(pid::LENGTH).is_some() {
+        assert_sequence_length(o);
+    }
+}
+
+fn is_component(o: &Obj) -> bool {
+    [cls::FILLER, cls::SOURCE_CLIP, cls::SEQUENCE, cls::TRANSITION, cls::OPERATION_GROUP, cls::TIMECODE, cls::COMMENT_MARKER].contains(&o.class)
+}
+
+fn assert_source_clip(clip: &Obj, mobs: &[Obj]) {
+    let id = clip.mob_id(pid::SOURCE_ID).unwrap();
+    let slot = clip.u32(pid::SOURCE_MOB_SLOT_ID).unwrap();
+    assert!(clip.get(pid::START_TIME).is_some());
+    if id != [0; 32] {
+        let target = mobs.iter().find(|m| m.mob_id(pid::MOB_ID) == Some(id)).expect("source clip target in the file");
+        assert!(target.objs(pid::SLOTS).iter().any(|s| s.u32(pid::SLOT_ID) == Some(slot)), "target slot exists");
+    }
+}
+
+fn assert_operation_group(group: &Obj, definitions: &Definitions) {
+    assert!(definitions.operations.contains(group.weak_key(pid::OPERATION).unwrap()));
+    for parameter in group.objs(pid::PARAMETERS) {
+        assert!(definitions.parameters.contains(parameter.auid(pid::PARAMETER_DEFINITION).unwrap().as_slice()));
+        if parameter.class == cls::VARYING_VALUE {
+            assert!(definitions.interpolation.contains(parameter.weak_key(pid::INTERPOLATION).unwrap()));
+            assert!(!parameter.objs(pid::POINT_LIST).is_empty());
+        }
+    }
+}
+
+fn assert_sequence_length(sequence: &Obj) {
+    let components = sequence.objs(pid::COMPONENTS);
+    let sum = components
+        .iter()
+        .enumerate()
+        .map(|(i, component)| {
+            let len = component.i64(pid::LENGTH).unwrap();
+            if component.class == cls::TRANSITION {
+                assert!(i > 0 && i + 1 < components.len(), "transition at a sequence end");
+                assert!(components[i - 1].class != cls::TRANSITION && components[i + 1].class != cls::TRANSITION);
+                assert!(components[i - 1].i64(pid::LENGTH).unwrap() >= len && components[i + 1].i64(pid::LENGTH).unwrap() >= len);
+                let cut = component.i64(pid::CUT_POINT).unwrap();
+                assert!((0..=len).contains(&cut));
+                assert!(component.strong(pid::OPERATION_GROUP).is_some());
+                -len
+            } else {
+                len
+            }
+        })
+        .sum::<i64>();
+    assert_eq!(sum, sequence.i64(pid::LENGTH).unwrap(), "sequence length = segments − transitions");
+}
+
+fn assert_composition(comp: &Obj) {
+    let slots = comp.objs(pid::SLOTS);
+    let tc = slots[0].strong(pid::SEGMENT).unwrap();
+    assert_eq!(tc.class, cls::TIMECODE);
+    assert_eq!(tc.u16(pid::TC_FPS), Some(24));
+    let video = slots[1].strong(pid::SEGMENT).unwrap().objs(pid::COMPONENTS);
+    assert_eq!(video.iter().map(|c| c.class).collect::<Vec<_>>(), vec![cls::SOURCE_CLIP, cls::TRANSITION, cls::SOURCE_CLIP]);
+    assert_eq!(video[0].i64(pid::LENGTH), Some(54), "outgoing clip extends to the transition end");
+    assert_eq!(video[2].i64(pid::LENGTH), Some(54), "incoming clip starts at the transition start");
+    assert_eq!(video[2].i64(pid::START_TIME), Some(194));
+    assert_eq!(video[1].i64(pid::CUT_POINT), Some(6));
+    assert_eq!(video[1].strong(pid::OPERATION_GROUP).unwrap().weak_key(pid::OPERATION), Some(&def::VIDEO_DISSOLVE[..]));
+    assert_audio_composition_slot(&slots[2]);
+}
+
+fn assert_audio_composition_slot(slot: &Obj) {
+    let audio = slot.strong(pid::SEGMENT).unwrap().objs(pid::COMPONENTS);
+    assert_eq!(slot.rational(pid::EDIT_RATE), Some((48_000, 1)));
+    assert_eq!(audio[2].class, cls::OPERATION_GROUP);
+    assert_eq!(audio[2].weak_key(pid::OPERATION), Some(&def::MONO_AUDIO_GAIN[..]));
+    let amplitude = audio[2].objs(pid::PARAMETERS)[0].data(pid::CONSTANT_VALUE).unwrap();
+    let (numerator, denominator) = store::rational_of(&amplitude[17..]).unwrap();
+    assert!((numerator as f64 / denominator as f64 - 10f64.powf(-3.0 / 20.0)).abs() < 1e-4);
+    assert_eq!(audio[1].strong(pid::OPERATION_GROUP).unwrap().weak_key(pid::OPERATION), Some(&def::MONO_AUDIO_DISSOLVE[..]));
+}
+
+#[test]
+fn store_round_trips_every_stored_form() {
+    let leaf = |n: u8| Obj::new([n; 16]).data_prop(0x1B01, vec![n; 16]);
+    let root = Obj::new(ids::ROOT)
+        .data_prop(0x0003, vec![1, 2, 3])
+        .with(0x0004, Value::Strong(Box::new(leaf(1).with(0x0005, Value::StrongVec(vec![leaf(2), leaf(3)])))))
+        .with(
+            0x0002,
+            Value::Strong(Box::new(
+                Obj::new([9; 16])
+                    .with(0x3B04, Value::Strong(Box::new(Obj::new([8; 16]).with(0x2605, Value::StrongSet(vec![leaf(4), leaf(5)], 0x1B01))))),
+            )),
+        )
+        .with(0x0006, Value::Weak(path::DATA_DEFS.to_vec(), 0x1B01, vec![5; 16]))
+        .with(0x0007, Value::WeakVec(path::DATA_DEFS.to_vec(), 0x1B01, vec![vec![4; 16], vec![5; 16]]))
+        .with(0x0008, Value::Stream((0..10_000u32).map(|i| i as u8).collect()));
+    for v in [craft_cfb::Version::V3, craft_cfb::Version::V4] {
+        let bytes = store::write(&root, v).unwrap();
+        assert_eq!(store::read(&bytes).unwrap(), root);
+    }
+    // a data value longer than a property can hold is an error, not a panic
+    assert!(store::write(&Obj::new(ids::ROOT).data_prop(1, vec![0; 70_000]), craft_cfb::Version::V4).is_err());
+}
+
+/// The property `p` of `o` as a list of objects, to change.
+fn objs_mut(o: &mut Obj, p: u16) -> &mut Vec<Obj> {
+    match o.props.iter_mut().find(|(k, _)| *k == p).map(|(_, v)| v) {
+        Some(Value::StrongVec(v)) | Some(Value::StrongSet(v, _)) => v,
+        _ => panic!("no object list {p:#06x}"),
+    }
+}
+
+fn strong_mut(o: &mut Obj, p: u16) -> &mut Obj {
+    match o.props.iter_mut().find(|(k, _)| *k == p).map(|(_, v)| v) {
+        Some(Value::Strong(v)) => v,
+        _ => panic!("no object {p:#06x}"),
+    }
+}
+
+fn is_picture(o: &Obj) -> bool {
+    o.weak_key(pid::DATA_DEFINITION) == Some(&ddef::PICTURE[..])
+}
+
+/// How Premiere Pro 26.5.2 lays a sequence with a nested sequence out in AAF (seen in a file it
+/// exported): every composition is tagged top-level, the nested one too; all video tracks of a
+/// composition are in ONE slot, a nested scope with a segment per track, lowest first; a clip of
+/// the nested sequence is a source clip that points at its composition. Our own file is rewritten
+/// into that layout and must read back as the same edit.
+#[test]
+fn premiere_style_layers_and_nested_compositions_are_read() {
+    let r = FrameRate::FPS_24;
+    // "Outer": media on V1 and V3, the sequence "S" nested on V2 with its sound on A1
+    let mut inner = document();
+    let nested_start = 37_000;
+    inner.compositions[0].start_tc = nested_start;
+    let mut sources = inner.sources.clone();
+    for kind in [CKind::Picture, CKind::Sound] {
+        let mut nest = source("seq:2", "S", kind, r, 16, None);
+        (nest.path, nest.nested, nest.length, nest.width, nest.height) = (None, Some(0), r.tick_of(96), 1920, 1080);
+        sources.push(nest);
+    }
+    let gap = |frames: i64| CItem::Filler(r.tick_of(frames));
+    let outer = composition(
+        "Outer",
+        r,
+        vec![
+            track(CKind::Picture, "V1", 1, vec![clip(r, 0, 5, 30, "a")]),
+            track(CKind::Picture, "V2", 2, vec![gap(10), clip(r, 2, 12, 40, "S")]),
+            track(CKind::Picture, "V3", 3, vec![gap(60), clip(r, 0, 100, 20, "a")]),
+            track(CKind::Sound, "A1", 1, vec![gap(10), clip(r, 3, 12, 40, "S")]),
+        ],
+    );
+    let ours = written(&Document { compositions: vec![outer], sources, nested: inner.compositions }, false);
+
+    let mut root = store::read(&ours).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let mut compositions = 0;
+    for mob in objs_mut(content, pid::MOBS).iter_mut().filter(|m| m.class == cls::COMPOSITION_MOB) {
+        compositions += 1;
+        mob.set(pid::USAGE_CODE, Value::Data(def::USAGE_TOP_LEVEL.to_vec()));
+        let nested = mob.string(pid::MOB_NAME).as_deref() == Some("S");
+        let slots = objs_mut(mob, pid::SLOTS);
+        if nested {
+            // Put the auxiliary clock first so choosing by slot order would return its time.
+            let aux = auxiliary_clock(slots);
+            slots.insert(0, aux);
+        }
+        let picture: Vec<usize> = slots.iter().enumerate().filter(|(_, s)| s.strong(pid::SEGMENT).is_some_and(is_picture)).map(|(i, _)| i).collect();
+        let layers: Vec<Obj> = picture.iter().map(|&i| slots[i].strong(pid::SEGMENT).unwrap().clone()).collect();
+        let length = layers.iter().filter_map(|l| l.i64(pid::LENGTH)).max().unwrap_or(0);
+        let scope = Obj::new(cls::NESTED_SCOPE)
+            .with(pid::DATA_DEFINITION, Value::Weak(path::DATA_DEFS.to_vec(), pid::IDENTIFICATION, ddef::PICTURE.to_vec()))
+            .data_prop(pid::LENGTH, length.to_le_bytes().to_vec())
+            .with(pid::NESTED_SLOTS, Value::StrongVec(layers));
+        // the first video slot keeps its id (clips of the nested sequence point at it) and holds
+        // every layer; the other video slots go
+        slots[picture[0]].set(pid::SEGMENT, Value::Strong(Box::new(scope)));
+        for &i in picture[1..].iter().rev() {
+            slots.remove(i);
+        }
+    }
+    assert_eq!(compositions, 2);
+    let theirs = store::write(&root, craft_cfb::Version::V4).unwrap();
+    assert_ne!(theirs, ours);
+
+    let preview = preview::Preview::open(std::io::Cursor::new(theirs.clone()), &Default::default(), &mut Report::default()).unwrap();
+    let doc = preview.document();
+    let sound = doc.compositions[0].tracks.iter().find(|t| t.kind == CKind::Sound).unwrap();
+    let nested = sound
+        .items
+        .iter()
+        .find_map(|item| match item {
+            CItem::Clip(c) => doc.sources[c.source].nested,
+            _ => None,
+        })
+        .unwrap();
+    let [addressed] = doc.nested[nested].tracks.as_slice() else { panic!("preview lost the addressed slot") };
+    assert_eq!(addressed.kind, CKind::Sound);
+    assert_eq!(doc.nested[nested].start_tc, nested_start);
+
+    let want = read_clean(&ours);
+    let got = read_clean(&theirs);
+    // one edit; the nested composition is one it uses, not a second edit
+    assert_eq!(got.compositions.len(), 1);
+    assert_eq!(got.nested.len(), 1);
+    // layers of one slot share its name and are all as long as the scope: the same edit apart
+    // from picture track names and gaps after the last clip
+    let edit = |mut doc: Document| {
+        for t in doc.compositions.iter_mut().chain(&mut doc.nested).flat_map(|c| &mut c.tracks).filter(|t| t.kind == CKind::Picture) {
+            t.name.clear();
+            while matches!(t.items.last(), Some(CItem::Filler(_))) {
+                t.items.pop();
+            }
+        }
+        doc
+    };
+    assert_eq!(edit(got.clone()), edit(want));
+    // and that edit is the one that was written: three video tracks, the nest on the second
+    let q = &got.compositions[0];
+    let picture: Vec<_> = q.tracks.iter().filter(|t| t.kind == CKind::Picture).collect();
+    assert_eq!(picture.iter().map(|t| t.items.iter().filter(|i| matches!(i, CItem::Clip(_))).count()).collect::<Vec<_>>(), [1, 1, 1]);
+    let nest_of = |kind: CKind| {
+        let t = q.tracks.iter().filter(|t| t.kind == kind).nth(if kind == CKind::Picture { 1 } else { 0 }).unwrap();
+        let [CItem::Filler(gap), CItem::Clip(c), ..] = &t.items[..] else { panic!("{:?}", t.items) };
+        (*gap, c.len, c.start, got.sources[c.source].nested, got.sources[c.source].name.clone())
+    };
+    assert_eq!(nest_of(CKind::Picture), (r.tick_of(10), r.tick_of(40), r.tick_of(12), Some(0), "S".to_string()));
+    assert_eq!(nest_of(CKind::Sound), nest_of(CKind::Picture));
+    assert_eq!(got.nested[0].name, "S");
+}
+
+/// A slot's name is the track's name, whatever it starts with; a track without one reads back
+/// without one.
+#[test]
+fn audio_tracks_keep_their_names() {
+    for name in ["Dialogue.Dialogue-1", "Dialogue.Dialogue-1 L", "", "é", "音声", "🎤 Dialogue", "Ä1"] {
+        let mut doc = document();
+        doc.compositions[0].tracks[1].name = name.into();
+        let back = read_clean(&written(&doc, false));
+        assert_eq!(back.compositions[0].tracks[1].name, name);
+    }
+}
+
+#[test]
+fn unnamed_source_clip_uses_the_referenced_master_name() {
+    let mut doc = crate::testdoc::sound_only(None);
+    let name = doc.sources[0].name.clone();
+    for item in &mut doc.compositions[0].tracks[0].items {
+        if let CItem::Clip(clip) = item {
+            clip.name = name.clone();
+        }
+    }
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let master = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::MASTER_MOB).unwrap();
+    master.set(pid::MOB_NAME, Value::Data(store::utf16z("Master edit")));
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let back = read_clean(&bytes);
+    let clip = back.compositions[0].tracks[0]
+        .items
+        .iter()
+        .find_map(|item| match item {
+            CItem::Clip(c) => Some(c),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(clip.name, "Master edit");
+}
+
+#[test]
+fn sound_source_offsets_use_audio_sample_rate_on_disk() {
+    let doc = crate::testdoc::sound_only(None);
+    let bytes = written(&doc, false);
+    let root = store::read(&bytes).unwrap();
+    let mut all = Vec::new();
+    walk(&root, &mut all);
+    let starts: Vec<i64> = all.iter().filter(|o| o.class == cls::SOURCE_CLIP).filter_map(|o| o.i64(pid::START_TIME)).collect();
+    assert!(starts.contains(&19_200), "expected 0.4 seconds at 48 kHz: {starts:?}");
+    let back = read_clean(&bytes);
+    let clip = back.compositions[0].tracks[0]
+        .items
+        .iter()
+        .find_map(|i| match i {
+            CItem::Clip(c) => Some(c),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(clip.start, craft_timeline::FrameRate::FPS_25.tick_of(10));
+}
+
+/// A sound-only edit of 44.1 kHz media whose sound slots are clocked at 25 fps and which carries
+/// no sample-rate tag, as editors other than FilmCraft write it.
+fn picture_clocked_sound(media_rate: u32) -> Obj {
+    let mut doc = crate::testdoc::sound_only(None);
+    doc.sources[0].sample_rate = media_rate;
+    doc.compositions[0].sample_rate = 25;
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    comp.props.retain(|(p, _)| *p != pid::MOB_USER_COMMENTS);
+    root
+}
+
+fn read_with_report(root: &Obj) -> (Document, Report) {
+    let mut report = Report::default();
+    let doc = read(&store::write(root, craft_cfb::Version::V4).unwrap(), &mut report).unwrap();
+    (doc, report)
+}
+
+#[test]
+fn sound_slots_at_the_picture_rate_take_the_sample_rate_of_their_media() {
+    let (doc, report) = read_with_report(&picture_clocked_sound(44_100));
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(doc.compositions[0].sample_rate, 44_100);
+}
+
+/// A WAVE descriptor has no AudioSamplingRate: its summary, the media file's own header, says the
+/// rate, even when its SampleRate is the picture rate.
+#[test]
+fn a_wave_summary_gives_the_media_sample_rate() {
+    let mut root = picture_clocked_sound(44_100);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.class = cls::WAVE_DESCRIPTOR;
+    d.props.retain(|(p, _)| {
+        ![pid::AUDIO_SAMPLING_RATE, pid::CHANNELS, pid::QUANTIZATION_BITS, pid::BLOCK_ALIGN, pid::AVERAGE_BPS, pid::LOCKED].contains(p)
+    });
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(25, 1)));
+    d.set(pid::FILE_LENGTH, Value::Data(2500i64.to_le_bytes().to_vec()));
+    d.set(pid::WAVE_SUMMARY, Value::Data(craft_audio::essence_pcm::wav_header(0, 2, 96_000, 24)));
+    let (doc, report) = read_with_report(&root);
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(doc.sources[0].sample_rate, 96_000);
+    assert_eq!(doc.compositions[0].sample_rate, 96_000);
+}
+
+/// A WAVE summary that ends after its format chunk, with no data chunk, still gives the rate.
+#[test]
+fn a_wave_summary_without_sample_data_gives_the_media_sample_rate() {
+    let mut root = picture_clocked_sound(44_100);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.class = cls::WAVE_DESCRIPTOR;
+    d.props.retain(|(p, _)| {
+        ![pid::AUDIO_SAMPLING_RATE, pid::CHANNELS, pid::QUANTIZATION_BITS, pid::BLOCK_ALIGN, pid::AVERAGE_BPS, pid::LOCKED].contains(p)
+    });
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(25, 1)));
+    d.set(pid::FILE_LENGTH, Value::Data(2500i64.to_le_bytes().to_vec()));
+    let mut summary = craft_audio::essence_pcm::wav_header(0, 2, 96_000, 24);
+    let data = summary.windows(4).position(|w| w == b"data").unwrap();
+    summary.truncate(data);
+    d.set(pid::WAVE_SUMMARY, Value::Data(summary));
+    let (doc, report) = read_with_report(&root);
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(doc.compositions[0].sample_rate, 96_000);
+}
+
+/// A SampleRate at a picture rate such as 30000/1001 is not taken for the media's sample rate.
+#[test]
+fn a_picture_rate_sample_rate_is_not_an_audio_rate() {
+    let mut root = picture_clocked_sound(44_100);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.props.retain(|(p, _)| *p != pid::AUDIO_SAMPLING_RATE);
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(30_000, 1001)));
+    let (doc, report) = read_with_report(&root);
+    assert_eq!(doc.compositions[0].sample_rate, 48_000);
+    assert!(report.to_string().contains("48 kHz assumed"), "{report}");
+}
+
+/// A whole SampleRate stored unreduced, such as 88200/2, is that many samples a second.
+#[test]
+fn an_unreduced_whole_sample_rate_is_an_audio_rate() {
+    let mut root = picture_clocked_sound(44_100);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.props.retain(|(p, _)| *p != pid::AUDIO_SAMPLING_RATE);
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(88_200, 2)));
+    let (doc, report) = read_with_report(&root);
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(doc.sources[0].sample_rate, 44_100);
+    assert_eq!(doc.compositions[0].sample_rate, 44_100);
+}
+
+/// An RF64 or BW64 WAVE summary gives the media's rate, as a RIFF one does.
+#[test]
+fn rf64_and_bw64_wave_summaries_give_the_media_sample_rate() {
+    for container in [b"RF64", b"BW64"] {
+        let mut root = picture_clocked_sound(44_100);
+        let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+        let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+        let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+        d.class = cls::WAVE_DESCRIPTOR;
+        d.props.retain(|(p, _)| {
+            ![pid::AUDIO_SAMPLING_RATE, pid::CHANNELS, pid::QUANTIZATION_BITS, pid::BLOCK_ALIGN, pid::AVERAGE_BPS, pid::LOCKED].contains(p)
+        });
+        d.set(pid::SAMPLE_RATE, Value::Data(store::rational(25, 1)));
+        d.set(pid::FILE_LENGTH, Value::Data(2500i64.to_le_bytes().to_vec()));
+        let mut summary = craft_audio::essence_pcm::wav_header(0, 2, 96_000, 24);
+        summary[..4].copy_from_slice(container);
+        d.set(pid::WAVE_SUMMARY, Value::Data(summary));
+        let (doc, _) = read_with_report(&root);
+        assert_eq!(doc.compositions[0].sample_rate, 96_000, "{}", String::from_utf8_lossy(container));
+    }
+}
+
+/// Embedded essence that is a whole 96 kHz WAVE file, behind a descriptor that only gives the
+/// picture rate, sets the edit's rate in the preview, which leaves the essence unread, as in a
+/// full read.
+#[test]
+fn the_preview_takes_the_rate_of_embedded_wave_essence() {
+    let pcm = crate::testdoc::pcm_ramp(9_600, 2, 3);
+    let mut doc = crate::testdoc::sound_only(Some(pcm.clone()));
+    doc.sources[0].sample_rate = 25;
+    doc.compositions[0].sample_rate = 25;
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    comp.props.retain(|(p, _)| *p != pid::MOB_USER_COMMENTS);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.props.retain(|(p, _)| *p != pid::AUDIO_SAMPLING_RATE);
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(25, 1)));
+    let mut wave = craft_audio::essence_pcm::wav_header(pcm.len() as u32, 2, 96_000, 16);
+    wave.extend_from_slice(&pcm);
+    let essence = objs_mut(content, pid::ESSENCE_DATA).first_mut().unwrap();
+    essence.set(pid::ESSENCE_STREAM, Value::Stream(wave));
+    let (full, _) = read_with_report(&root);
+    assert_eq!(full.compositions[0].sample_rate, 96_000, "a full read takes the essence's rate");
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let preview = preview::Preview::open(std::io::Cursor::new(bytes), &Default::default(), &mut Report::default()).unwrap();
+    assert_eq!(preview.document().compositions[0].sample_rate, 96_000);
+}
+
+/// A sound slot clocked at a whole rate stored unreduced, such as 88200/2, gives the edit that
+/// rate, as the same value on a descriptor does.
+#[test]
+fn a_sound_slot_at_an_unreduced_whole_rate_sets_the_edit_rate() {
+    let mut root = picture_clocked_sound(25);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    for slot in objs_mut(comp, pid::SLOTS) {
+        slot.set(pid::EDIT_RATE, Value::Data(store::rational(88_200, 2)));
+    }
+    let (doc, _) = read_with_report(&root);
+    assert_eq!(doc.compositions[0].sample_rate, 44_100);
+}
+
+/// With no rate anywhere the edit still reads at 48 kHz, and the report says it was assumed.
+#[test]
+fn an_assumed_sample_rate_is_reported() {
+    let (doc, report) = read_with_report(&picture_clocked_sound(25));
+    assert_eq!(doc.compositions[0].sample_rate, 48_000);
+    assert!(report.to_string().contains("48 kHz assumed"), "{report}");
+}
+
+/// A nested sequence with no known sample rate is read at an assumed 48 kHz, but that guess doesn't
+/// outvote the 44.1 kHz media its parent's own sound clips play.
+#[test]
+fn a_nested_sequence_with_an_assumed_rate_does_not_set_its_parents_rate() {
+    let r = FrameRate::FPS_25;
+    let mut media = source("item:1", "/m/a.wav", CKind::Sound, r, 16, None);
+    media.sample_rate = 44_100;
+    // "S" plays media whose only rate is the picture rate, so its own rate is assumed
+    let mut unknown = source("item:2", "/m/b.wav", CKind::Sound, r, 16, None);
+    unknown.sample_rate = 25;
+    let mut inner = composition("S", r, vec![track(CKind::Sound, "A1", 1, vec![clip(r, 1, 0, 40, "b")])]);
+    inner.sample_rate = 25;
+    let mut nest = source("seq:2", "S", CKind::Sound, r, 16, None);
+    (nest.path, nest.nested, nest.length) = (None, Some(0), r.tick_of(40));
+    // "Outer" plays the 44.1 kHz media once and the nested sequence twice
+    let items = vec![clip(r, 0, 0, 20, "a"), clip(r, 2, 0, 20, "S"), clip(r, 2, 20, 20, "S")];
+    let mut outer = composition("Outer", r, vec![track(CKind::Sound, "A1", 1, items)]);
+    outer.sample_rate = 25;
+    let doc = Document { compositions: vec![outer], sources: vec![media, unknown, nest], nested: vec![inner] };
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    for comp in objs_mut(content, pid::MOBS).iter_mut().filter(|m| m.class == cls::COMPOSITION_MOB) {
+        comp.props.retain(|(p, _)| *p != pid::MOB_USER_COMMENTS);
+    }
+    let (doc, report) = read_with_report(&root);
+    assert_eq!(doc.nested.len(), 1, "{report}");
+    assert!(report.to_string().contains("48 kHz assumed"), "the nested sequence's rate is assumed: {report}");
+    assert_eq!(doc.compositions[0].sample_rate, 44_100, "{report}");
+}
+
+#[test]
+fn flattened_selectors_and_nested_scopes_are_reported() {
+    for (class, property, message) in
+        [(cls::SELECTOR, pid::SELECTED, "selector was flattened"), (cls::NESTED_SCOPE, pid::NESTED_SLOTS, "nested scope was flattened")]
+    {
+        let mut root = store::read(&written(&document(), false)).unwrap();
+        let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+        let comp = objs_mut(content, pid::MOBS).iter_mut().find(|mob| mob.class == cls::COMPOSITION_MOB).unwrap();
+        let slot = objs_mut(comp, pid::SLOTS)
+            .iter_mut()
+            .find(|slot| {
+                slot.strong(pid::SEGMENT).is_some_and(|s| s.class == cls::SEQUENCE && s.weak_key(pid::DATA_DEFINITION) == Some(&ddef::SOUND[..]))
+            })
+            .unwrap();
+        let segment = strong_mut(slot, pid::SEGMENT);
+        let child = segment.clone();
+        let mut wrapper = Obj::new(class)
+            .with(pid::DATA_DEFINITION, child.get(pid::DATA_DEFINITION).unwrap().clone())
+            .with(pid::LENGTH, child.get(pid::LENGTH).unwrap().clone());
+        let value = if class == cls::SELECTOR { Value::Strong(Box::new(child)) } else { Value::StrongVec(vec![child]) };
+        wrapper.set(property, value);
+        *segment = wrapper;
+        let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+        let mut report = Report::default();
+        read(&bytes, &mut report).unwrap();
+        assert!(report.mentions(message), "{report}");
+    }
+}
+
+/// Generate the edit from our own sound fixture. Use the public AAF operation IDs
+/// independently of the writer, including the pan ID older Craft writers used for gain.
+#[test]
+fn mono_gain_and_pan_preserve_the_underlying_edit() {
+    let tail = [0x8a, 0x38, 0x00, 0x50, 0x04, 0x0e, 0xf7, 0xd2];
+    let gain_id = ids::guid(0x9d2ea894, 0x0968, 0x11d3, tail);
+    let pan_id = ids::guid(0x9d2ea893, 0x0968, 0x11d3, tail);
+    let pan_parameter = ids::guid(0xe4962322, 0x2267, 0x11d3, [0x8a, 0x4c, 0, 0x50, 4, 0x0e, 0xf7, 0xd2]);
+    let op = |id: store::Auid| Value::Weak(path::OPERATION_DEFS.to_vec(), pid::IDENTIFICATION, id.to_vec());
+    let doc = crate::testdoc::sound_only(None);
+    let bytes = written(&doc, false);
+    let expected = read_clean(&bytes);
+    for inner_id in [gain_id, pan_id] {
+        let mut root = store::read(&bytes).unwrap();
+        let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+        let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+        let slot = objs_mut(comp, pid::SLOTS).iter_mut().find(|s| s.string(pid::SLOT_NAME).as_deref() == Some("A1")).unwrap();
+        let inner = &mut objs_mut(strong_mut(slot, pid::SEGMENT), pid::COMPONENTS)[0];
+        assert_eq!(inner.weak_key(pid::OPERATION), Some(gain_id.as_slice()), "writer must emit MonoAudioGain");
+        inner.set(pid::OPERATION, op(inner_id));
+        let mut pan = inner.clone();
+        pan.set(pid::OPERATION, op(pan_id));
+        let balance = &mut objs_mut(&mut pan, pid::PARAMETERS)[0];
+        balance.set(pid::PARAMETER_DEFINITION, Value::Data(pan_parameter.to_vec()));
+        balance.set(pid::CONSTANT_VALUE, Value::Data(write::indirect(def::TYPE_RATIONAL, &store::rational(0, 1))));
+        pan.set(pid::INPUT_SEGMENTS, Value::StrongVec(vec![inner.clone()]));
+        *inner = pan;
+        let mut report = Report::default();
+        let result = read(&store::write(&root, craft_cfb::Version::V4).unwrap(), &mut report).unwrap();
+        assert_eq!(result.compositions, expected.compositions);
+        assert_eq!(result.sources, expected.sources);
+        assert!(report.has_warnings(), "pan is bypassed and must be reported");
+    }
+}
+
+/// Nest two writer-generated gain groups around the first clip, using the legacy
+/// operation ID for its inner gain. Both groups have the same edit length.
+#[test]
+fn nested_mono_gain_preserves_the_inner_edit() {
+    use crate::model::Gain;
+    let ramp = |end| Gain::Varying { linear: true, points: vec![(craft_timeline::Tick::ZERO, 0.0), (FrameRate::FPS_25.tick_of(55), end)] };
+    for (inner, outer, expected, warn) in [
+        (Gain::Constant(0.5), Gain::Constant(0.25), Gain::Constant(0.125), false),
+        (ramp(1.0), Gain::Constant(0.5), ramp(0.5), false),
+        (Gain::Constant(0.5), ramp(1.0), ramp(0.5), false),
+        (ramp(1.0), ramp(0.5), ramp(1.0), true),
+    ] {
+        let mut doc = crate::testdoc::sound_only(None);
+        let [CItem::Clip(first), _, CItem::Clip(last)] = doc.compositions[0].tracks[0].items.as_mut_slice() else { panic!("expected two clips") };
+        first.gain = Some(inner);
+        last.gain = Some(outer);
+        let mut root = store::read(&written(&doc, false)).unwrap();
+        let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+        let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+        let slot = objs_mut(comp, pid::SLOTS).iter_mut().find(|s| s.string(pid::SLOT_NAME).as_deref() == Some("A1")).unwrap();
+        let components = objs_mut(strong_mut(slot, pid::SEGMENT), pid::COMPONENTS);
+        let mut wrapper = components[2].clone();
+        components[0].set(pid::OPERATION, Value::Weak(path::OPERATION_DEFS.to_vec(), pid::IDENTIFICATION, def::MONO_AUDIO_PAN.to_vec()));
+        wrapper.set(pid::INPUT_SEGMENTS, Value::StrongVec(vec![components[0].clone()]));
+        components[0] = wrapper;
+
+        let mut report = Report::default();
+        let got = read(&store::write(&root, craft_cfb::Version::V4).unwrap(), &mut report).unwrap();
+        let CItem::Clip(first) = &got.compositions[0].tracks[0].items[0] else { panic!("expected the nested clip") };
+        assert_eq!(first.gain.as_ref(), Some(&expected));
+        assert_eq!(report.has_warnings(), warn, "{report}");
+    }
+}
+
+#[test]
+fn relative_media_locator_round_trips_escaped_characters() {
+    let mut doc = document();
+    doc.sources[0].path = Some("Audio Files/100%20 #1.wav".into());
+    let bytes = written(&doc, false);
+    let got = read_clean(&bytes);
+    assert!(got.sources.iter().any(|s| s.path.as_deref() == Some("Audio Files/100%20 #1.wav")));
+}
+
+#[test]
+fn compatibility_options_keep_relative_paths_and_parent_rate() {
+    let mut doc = crate::testdoc::sound_only(None);
+    doc.compositions[0].sample_rate = 44_100;
+    doc.sources[0].path = Some("Audio Files/100%20 #1.wav".into());
+    let mut report = Report::default();
+    let references = ReferenceOptions { source_slot_rate: false, encode_relative_locator: false };
+    let bytes = write_with_references(&doc, &WriteOptions { identity: IDENTITY, small_sectors: false }, &references, &mut report).unwrap();
+    let root = store::read(&bytes).unwrap();
+    let mut all = Vec::new();
+    walk(&root, &mut all);
+    assert!(
+        all.iter().filter(|o| o.class == cls::NETWORK_LOCATOR).any(|o| o.string(pid::URL_STRING).as_deref() == Some("Audio Files/100%20 #1.wav"))
+    );
+    let starts: Vec<i64> = all.iter().filter(|o| o.class == cls::SOURCE_CLIP).filter_map(|o| o.i64(pid::START_TIME)).collect();
+    assert!(starts.contains(&17_640), "parent rate start: {starts:?}");
+    let opts = ReadOptions {
+        source_slot_rate: false,
+        infer_clip_name: false,
+        decode_relative_locator: false,
+        report_flattening: false,
+        permissive_pcm: true,
+    };
+    let back = read_with_options(&bytes, &opts, &mut report).unwrap();
+    assert!(back.sources.iter().any(|s| s.path.as_deref() == Some("Audio Files/100%20 #1.wav")));
+    let clip = back.compositions[0].tracks[0].items.iter().find_map(|i| if let CItem::Clip(c) = i { Some(c) } else { None }).unwrap();
+    assert_eq!(clip.start, FrameRate::FPS_25.tick_of(10));
+}
+
+/// The fixture is generated entirely in memory from the crate's own PCM ramp. Check
+/// both normal and mini streams, including an edit spanning a sector boundary.
+#[test]
+fn preview_skips_essence_and_reads_only_the_selected_pcm_frames() {
+    use std::io::{self, Cursor, Read, Seek, SeekFrom};
+    use std::ops::Range;
+    use std::sync::{Arc, Mutex};
+
+    struct Observed {
+        file: Cursor<Vec<u8>>,
+        reads: Arc<Mutex<Vec<Range<usize>>>>,
+    }
+    impl Read for Observed {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let start = self.file.position() as usize;
+            let size = self.file.read(buf)?;
+            self.reads.lock().unwrap().push(start..start + size);
+            Ok(size)
+        }
+    }
+    impl Seek for Observed {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.file.seek(to)
+        }
+    }
+
+    for (frames, start, count) in [(400, 9, 100), (4000, 1011, 2111)] {
+        let pcm = crate::testdoc::pcm_ramp(frames, 2, 17);
+        let bytes = written(&crate::testdoc::sound_only(Some(pcm.clone())), false);
+        // The fixture writer lays each stream out contiguously.
+        let at = bytes.windows(pcm.len()).position(|w| w == pcm).unwrap();
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let mut expected = read_clean(&bytes);
+        let [source] = expected.sources.as_mut_slice() else { panic!("expected one source") };
+        assert_eq!(source.embedded.take().unwrap(), pcm);
+        let input = Observed { file: Cursor::new(bytes), reads: Arc::clone(&reads) };
+        let preview = preview::Preview::open(input, &ReadOptions::default(), &mut Report::default()).unwrap();
+        assert_eq!(preview.document(), &expected);
+        assert!(reads.lock().unwrap().drain(..).all(|r| r.end <= at || r.start >= at + pcm.len()));
+        assert!(preview.is_embedded(0));
+        assert_eq!(preview.pcm(0).unwrap().frames, frames as u64);
+        let mut audio = Vec::new();
+        assert!(preview.copy_pcm(0, u64::MAX, 1, &mut audio).is_err());
+        assert!(preview.copy_pcm(0, frames as u64, 1, &mut audio).is_err());
+        preview.copy_pcm(0, frames as u64, 0, &mut audio).unwrap();
+        assert!(audio.is_empty() && reads.lock().unwrap().is_empty());
+        preview.copy_pcm(0, start, count, &mut audio).unwrap();
+        let first = start as usize * 4;
+        let end = first + count as usize * 4;
+        assert_eq!(audio, pcm[first..end]);
+        let mut next = at + first;
+        for range in reads.lock().unwrap().drain(..) {
+            assert_eq!(range.start, next);
+            assert!(range.len() <= 4096);
+            next = range.end;
+        }
+        assert_eq!(next, at + end);
+    }
+}
+
+fn auxiliary_clock(slots: &mut [Obj]) -> Obj {
+    let clock = slots.iter_mut().find(|s| s.strong(pid::SEGMENT).is_some_and(|g| g.class == cls::TIMECODE)).unwrap();
+    clock.set(pid::PHYSICAL_TRACK_NUMBER, Value::Data(1u32.to_le_bytes().to_vec()));
+    let mut aux = clock.clone();
+    aux.set(pid::SLOT_ID, Value::Data(99u32.to_le_bytes().to_vec()));
+    aux.set(pid::PHYSICAL_TRACK_NUMBER, Value::Data(2u32.to_le_bytes().to_vec()));
+    strong_mut(&mut aux, pid::SEGMENT).set(pid::TC_START, Value::Data(123i64.to_le_bytes().to_vec()));
+    aux
+}
+
+#[test]
+fn preview_uses_the_primary_clock_when_auxiliary_clocks_follow() {
+    let doc = document();
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let mob = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let slots = objs_mut(mob, pid::SLOTS);
+    let aux = auxiliary_clock(slots);
+    slots.push(aux);
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let p = preview::Preview::open(std::io::Cursor::new(bytes), &Default::default(), &mut Report::default()).unwrap();
+    assert_eq!(p.document().compositions[0].start_tc, doc.compositions[0].start_tc);
+}
+
+#[test]
+fn preview_retains_embedded_source_with_incomplete_descriptor() {
+    let pcm = crate::testdoc::pcm_ramp(400, 2, 17);
+    let mut root = store::read(&written(&crate::testdoc::sound_only(Some(pcm)), false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let mob =
+        objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some_and(|d| d.class == cls::PCM_DESCRIPTOR)).unwrap();
+    strong_mut(mob, pid::ESSENCE_DESCRIPTION).props.retain(|(p, _)| !matches!(*p, pid::SAMPLE_RATE | pid::LOCATOR));
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let eager = read_clean(&bytes);
+    let preview = preview::Preview::open(std::io::Cursor::new(bytes), &Default::default(), &mut Report::default()).unwrap();
+    assert_eq!(preview.document().compositions, eager.compositions);
+    assert!(preview.is_embedded(0));
+    assert!(preview.pcm(0).is_none());
+}
+
+/// Independently specified AAF MobID fields and MXF ST 330 bytes, including
+/// nonzero instance bytes. The two mono files belong to the same editorial master.
+fn turnover_audio_id(channel: u8) -> ([u8; 32], [u8; 32]) {
+    let label = [6, 10, 43, 52, 1, 1, 1, 5, 1, 1, 15, 32, 19, 0, 1, channel];
+    let mut aaf = [0; 32];
+    aaf[..16].copy_from_slice(&label);
+    aaf[16..].copy_from_slice(&[4, 3, 2, 1, 6, 5, 8, 7, 9, 10, 11, 12, 13, 14, 15, 16]);
+    let mut mxf = [0; 32];
+    mxf[..16].copy_from_slice(&label);
+    mxf[16..].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    (aaf, mxf)
+}
+
+#[test]
+fn legacy_material_label_is_normalized_only_for_the_legacy_creation_method() {
+    let (mut aaf, mut canonical) = turnover_audio_id(1);
+    aaf[24..].copy_from_slice(&[6, 14, 43, 52, 0x7f, 0x7f, 42, 128]);
+    canonical[24..].copy_from_slice(&aaf[24..]);
+    assert_eq!(read::package_umid(aaf), canonical);
+    aaf[11] = 0;
+    canonical[11] = 0;
+    canonical[16..].rotate_left(8);
+    assert_eq!(read::package_umid(aaf), canonical);
+}
+
+fn audio_turnover() -> Vec<u8> {
+    audio_turnover_with(|i, name| vec![clip(FrameRate::FPS_24, i, 0, 1, name)], None)
+}
+
+/// Two mono OP-Atom references with the given track items. `file_samples` overrides the
+/// descriptors' declared file length (at 48 kHz), which may then be shorter than the master.
+fn audio_turnover_with(items: impl Fn(usize, &str) -> Vec<CItem>, file_samples: Option<i64>) -> Vec<u8> {
+    let rate = FrameRate::FPS_24;
+    let names = ["left.mxf", "right.mxf"];
+    let mut doc = Document::default();
+    let mut tracks = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let mut mono = source("dialogue", name, CKind::Sound, rate, 24, None);
+        mono.channels = 1;
+        mono.file_channels = 1;
+        doc.sources.push(mono);
+        tracks.push(track(CKind::Sound, name, i as u32 + 1, items(i, name)));
+    }
+    doc.compositions.push(composition("Turnover", rate, tracks));
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let mobs = objs_mut(content, pid::MOBS);
+    let mut replacements = std::collections::HashMap::new();
+    for mob in mobs.iter_mut().filter(|m| m.class == cls::SOURCE_MOB) {
+        let name = mob.string(pid::MOB_NAME).unwrap();
+        let i = names.iter().position(|n| *n == name).unwrap();
+        let (aaf, _) = turnover_audio_id(i as u8 + 1);
+        replacements.insert(mob.mob_id(pid::MOB_ID).unwrap(), aaf);
+        mob.set(pid::MOB_ID, Value::Data(aaf.to_vec()));
+        if let Some(samples) = file_samples {
+            strong_mut(mob, pid::ESSENCE_DESCRIPTION).set(pid::FILE_LENGTH, Value::Data(samples.to_le_bytes().to_vec()));
+        }
+    }
+    let master = mobs.iter_mut().find(|m| m.class == cls::MASTER_MOB).unwrap();
+    for slot in objs_mut(master, pid::SLOTS) {
+        let segment = strong_mut(slot, pid::SEGMENT);
+        let id = replacements[&segment.mob_id(pid::SOURCE_ID).unwrap()];
+        segment.set(pid::SOURCE_ID, Value::Data(id.to_vec()));
+    }
+    store::write(&root, craft_cfb::Version::V4).unwrap()
+}
+
+#[test]
+fn renamed_opatom_audio_matches_by_file_package_and_preserves_the_aaf_slot() {
+    use craft_media::mxf::{self, OpAtomPcm, OperationalPattern, PackageIds, TrackKind, Umid};
+
+    let dir = tempfile::tempdir().unwrap();
+    let aaf = audio_turnover();
+    let read = read_with_file_references(&aaf, &ReadOptions::default(), &mut Report::default()).unwrap();
+    assert_eq!(read.document, read_clean(&aaf));
+    assert_eq!(read.file_references.len(), 2);
+    let left = dir.path().join("left.mxf");
+    let right = dir.path().join("right.mxf");
+    let moved = dir.path().join("stage-rename.mxf");
+    let ids = PackageIds::from_seed("turnover", "dialogue");
+    for (i, path) in [&left, &right].into_iter().enumerate() {
+        let (_, uid) = turnover_audio_id(i as u8 + 1);
+        let opts = OpAtomPcm {
+            sample_rate: 48_000,
+            bits: 24,
+            channels: 1,
+            edit_rate: None,
+            ids: PackageIds { file: Umid(uid), ..ids.clone() },
+            timecode: None,
+        };
+        std::fs::write(path, mxf::write_opatom_pcm(&opts, &vec![i as i32; 2_000]).unwrap()).unwrap();
+    }
+    let matches = |path: &std::path::Path, reference: FileReference| {
+        let bytes = std::fs::read(path).unwrap();
+        let file = mxf::open(&bytes[..]).unwrap();
+        assert_eq!(file.operational_pattern, OperationalPattern::Atom);
+        assert_eq!(file.material_package_uid, Some(ids.material.0));
+        assert_eq!(reference.source_slot, 1);
+        assert_ne!(file.tracks[0].track_id, reference.source_slot);
+        assert!(file.op_atom_track_by_package(&ids.material.0, TrackKind::Sound).is_none());
+        assert!(file.op_atom_track_by_package(&reference.file_package_umid, TrackKind::Picture).is_none());
+        file.op_atom_track_by_package(&reference.file_package_umid, TrackKind::Sound).is_some()
+    };
+    let lookup = |suffix: &str| {
+        let i = read.document.sources.iter().position(|s| s.path.as_deref().is_some_and(|p| p.ends_with(suffix))).unwrap();
+        read.file_references[&i]
+    };
+    let first = lookup("left.mxf");
+    let second = lookup("right.mxf");
+    assert!(matches(&left, first) && matches(&right, second));
+    std::fs::rename(&left, &moved).unwrap();
+    std::fs::copy(&right, &left).unwrap();
+    assert!(matches(&moved, first));
+    assert!(!matches(&left, first));
+    assert!(matches(&left, second));
+}
+
+#[test]
+fn turnover_reader_retains_file_slots_and_accounts_for_aggregate_metadata() {
+    let bytes = audio_turnover();
+    let result = turnover::read(&bytes, None).unwrap();
+    let references = read_with_file_references(&bytes, &ReadOptions::default(), &mut Report::default()).unwrap();
+    assert_eq!(result.sources.len(), 2);
+    for (i, src) in result.sources.iter().enumerate() {
+        assert_eq!(src.reference, references.file_references[&i]);
+        assert_eq!(src.reference.file_package_umid, turnover_audio_id(i as u8 + 1).1);
+    }
+    assert!(store::read_limited(&bytes, craft_cfb::Limits::default(), 1).is_err());
+}
+
+#[test]
+fn turnover_marks_only_descriptors_in_the_mxf_container() {
+    let mut root = store::read(&audio_turnover()).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let left = objs_mut(content, pid::MOBS)
+        .iter_mut()
+        .find(|m| m.class == cls::SOURCE_MOB && m.get(pid::ESSENCE_DESCRIPTION).is_some() && m.string(pid::MOB_NAME).as_deref() == Some("left.mxf"))
+        .unwrap();
+    strong_mut(left, pid::ESSENCE_DESCRIPTION)
+        .set(pid::CONTAINER_FORMAT, Value::Weak(path::CONTAINER_DEFS.to_vec(), pid::IDENTIFICATION, def::CONTAINER_MXF.to_vec()));
+    let result = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+    let marked: Vec<_> = result.sources.iter().map(|s| (s.name.as_str(), s.mxf_container)).collect();
+    assert!(marked.contains(&("left.mxf", true)), "{marked:?}");
+    assert!(marked.contains(&("right.mxf", false)), "an external-container descriptor stays unmarked: {marked:?}");
+}
+
+#[test]
+fn a_turnover_clip_with_no_source_reads_as_silence() {
+    let bytes = audio_turnover();
+    let mut root = store::read(&bytes).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let clip = objs_mut(comp, pid::SLOTS)
+        .iter_mut()
+        .filter_map(|s| s.get(pid::SEGMENT).is_some().then(|| strong_mut(s, pid::SEGMENT)))
+        .filter(|seg| seg.class == cls::SEQUENCE)
+        .find_map(|seg| objs_mut(seg, pid::COMPONENTS).iter_mut().find(|c| c.class == cls::SOURCE_CLIP))
+        .unwrap();
+    clip.set(pid::SOURCE_ID, Value::Data(vec![0; 32]));
+    let before = turnover::read(&bytes, None).unwrap();
+    let after = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+    let cuts = |t: &turnover::Turnover| t.tracks.iter().map(|t| t.cuts.len()).sum::<usize>();
+    assert_eq!(cuts(&after), cuts(&before) - 1, "the sourceless clip is not a cut");
+    assert!(before.tracks.iter().zip(&after.tracks).all(|(b, a)| b.duration == a.duration), "track lengths are kept");
+    assert!(after.warnings.iter().any(|w| w.contains("as silence")), "{:?}", after.warnings);
+}
+
+#[test]
+fn a_turnover_composition_is_selected_by_its_urn_in_any_case() {
+    let bytes = audio_turnover();
+    let listed = turnover::read(&bytes, Some("urn:smpte:umid:none")).err().unwrap().to_string();
+    let start = listed.find("urn:smpte:umid:").unwrap();
+    let urn = &listed[start..start + listed[start..].find('"').unwrap()];
+    assert!(turnover::read(&bytes, Some(&urn.to_uppercase())).is_ok());
+}
+
+#[test]
+fn a_turnover_with_embedded_audio_is_refused_as_embedded_however_large() {
+    // Above the turnover profile's 32 MiB stream limit, so reading the essence would fail first.
+    let pcm = crate::testdoc::pcm_ramp((33 << 20) / 4, 2, 3);
+    let mut doc = crate::testdoc::sound_only(Some(pcm));
+    let items = &mut doc.compositions[0].tracks[0].items;
+    items.truncate(1);
+    if let Some(CItem::Clip(c)) = items.first_mut() {
+        c.gain = None;
+    }
+    let error = turnover::read(&written(&doc, false), None).err().unwrap().to_string();
+    assert!(error.contains("Embedded essence unsupported"), "{error}");
+}
+
+/// The audio turnover's object tree, to change before writing it back.
+fn turnover_root() -> Obj {
+    store::read(&audio_turnover()).unwrap()
+}
+
+fn turnover_mobs(root: &mut Obj) -> &mut Vec<Obj> {
+    objs_mut(strong_mut(strong_mut(root, pid::ROOT_HEADER), pid::CONTENT), pid::MOBS)
+}
+
+/// The first composition track's sequence of components.
+fn turnover_track(root: &mut Obj) -> &mut Obj {
+    let comp = turnover_mobs(root).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    objs_mut(comp, pid::SLOTS)
+        .iter_mut()
+        .filter_map(|s| s.get(pid::SEGMENT).is_some().then(|| strong_mut(s, pid::SEGMENT)))
+        .find(|seg| seg.class == cls::SEQUENCE && seg.objs(pid::COMPONENTS).iter().any(|c| c.class == cls::SOURCE_CLIP))
+        .unwrap()
+}
+
+fn turnover_error(root: &Obj) -> String {
+    turnover::read(&store::write(root, craft_cfb::Version::V4).unwrap(), None).err().map(|e| e.to_string()).unwrap_or_default()
+}
+
+#[test]
+fn damaged_turnovers_never_panic() {
+    let bytes = audio_turnover();
+    for cut in (0..bytes.len()).step_by(97) {
+        let _ = turnover::read(&bytes[..cut], None);
+    }
+    let mut seed = 0x5A5A_4321_8765_CBA9u64;
+    for _ in 0..400 {
+        let mut g = bytes.clone();
+        for _ in 0..8 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let at = (seed as usize) % g.len();
+            g[at] = (seed >> 40) as u8;
+        }
+        let _ = turnover::read(&g, None);
+    }
+}
+
+#[test]
+fn a_master_clip_that_points_back_to_itself_is_refused() {
+    let mut root = turnover_root();
+    let master = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::MASTER_MOB).unwrap();
+    let own = master.mob_id(pid::MOB_ID).unwrap();
+    let slot = &mut objs_mut(master, pid::SLOTS)[0];
+    let slot_id = slot.u32(pid::SLOT_ID).unwrap();
+    let segment = strong_mut(slot, pid::SEGMENT);
+    let clip = if segment.class == cls::SEQUENCE { &mut objs_mut(segment, pid::COMPONENTS)[0] } else { segment };
+    clip.set(pid::SOURCE_ID, Value::Data(own.to_vec())).set(pid::SOURCE_MOB_SLOT_ID, Value::Data(slot_id.to_le_bytes().to_vec()));
+    let error = turnover_error(&root);
+    assert!(error.contains("Cyclic"), "{error}");
+}
+
+#[test]
+fn audio_components_past_the_turnover_limit_are_refused() {
+    let mut root = turnover_root();
+    let track = turnover_track(&mut root);
+    let components = objs_mut(track, pid::COMPONENTS);
+    let filler = Obj::new(cls::FILLER)
+        .with(pid::DATA_DEFINITION, components[0].get(pid::DATA_DEFINITION).unwrap().clone())
+        .data_prop(pid::LENGTH, 1i64.to_le_bytes().to_vec());
+    components.resize(100_001, filler);
+    let error = turnover_error(&root);
+    assert!(error.contains("Too many audio components"), "{error}");
+}
+
+#[test]
+fn a_source_id_longer_than_a_mob_id_is_missing() {
+    let mut root = turnover_root();
+    let clip = objs_mut(turnover_track(&mut root), pid::COMPONENTS).iter_mut().find(|c| c.class == cls::SOURCE_CLIP).unwrap();
+    let mut id = clip.mob_id(pid::SOURCE_ID).unwrap().to_vec();
+    id.push(0);
+    clip.set(pid::SOURCE_ID, Value::Data(id));
+    let error = turnover_error(&root);
+    assert!(error.contains("Missing source mob ID"), "{error}");
+}
+
+#[test]
+fn the_turnover_profile_has_tighter_storage_limits_than_the_general_reader() {
+    // `objects` extra objects, each with `props` unknown properties of 60,000 bytes (the most one
+    // property holds), so each object's property stream is `props` × 60,000 bytes.
+    let padded = |objects: usize, props: u16| {
+        let mut root = turnover_root();
+        let mut pad = Obj::new(cls::FILLER);
+        for p in 0..props {
+            pad.set(0xF000 + p, Value::Data(vec![0x5a; 60_000]));
+        }
+        let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+        content.set(0xF000, Value::StrongVec(vec![pad; objects]));
+        store::write(&root, craft_cfb::Version::V4).unwrap()
+    };
+    let refused = |bytes: &[u8]| {
+        assert!(store::read(bytes).is_ok(), "the general reader accepts it");
+        turnover::read(bytes, None).err().map(|e| e.to_string()).unwrap_or_default()
+    };
+    // One 36 MB property stream: over the profile's 32 MiB stream limit.
+    let error = refused(&padded(1, 600));
+    assert!(error.contains("limit"), "{error}");
+    // Five 27 MB streams: each under that limit, together over the profile's 128 MiB budget.
+    // (the remaining budget caps the fifth read, so the stream reader reports it)
+    let error = refused(&padded(5, 450));
+    assert!(error.contains("limit"), "{error}");
+    // Over 400,000 directory entries: each object is a storage and a property stream.
+    let mut root = turnover_root();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    content.set(0xF000, Value::StrongVec(vec![Obj::new(cls::FILLER); 200_001]));
+    let error = refused(&store::write(&root, craft_cfb::Version::V4).unwrap());
+    assert!(error.contains("limit"), "{error}");
+}
+
+#[test]
+fn turnover_tracks_keep_trailing_filler_and_all_filler_length() {
+    let rate = FrameRate::FPS_24;
+    let bytes = audio_turnover_with(
+        |i, name| if i == 0 { vec![clip(rate, i, 0, 24, name), CItem::Filler(rate.tick_of(24))] } else { vec![CItem::Filler(rate.tick_of(48))] },
+        None,
+    );
+    let result = turnover::read(&bytes, None).unwrap();
+    assert_eq!(result.tracks.len(), 2);
+    assert_eq!(result.tracks[0].cuts.len(), 1);
+    assert_eq!(result.tracks[0].cuts[0].end, turnover::Ratio(1, 1), "the cut ends after one second");
+    assert_eq!(result.tracks[0].duration, turnover::Ratio(2, 1), "one second of cut and one of trailing filler");
+    assert!(result.tracks[1].cuts.is_empty());
+    assert_eq!(result.tracks[1].duration, turnover::Ratio(2, 1), "an all-filler track keeps its length");
+}
+
+#[test]
+fn a_turnover_cut_past_its_files_declared_length_is_refused() {
+    let rate = FrameRate::FPS_24;
+    // Each file declares one second (48,000 samples); the master slot is longer.
+    let inside = audio_turnover_with(|i, name| vec![clip(rate, i, 0, 24, name)], Some(48_000));
+    assert!(turnover::read(&inside, None).is_ok(), "a cut ending exactly at the file's end is inside");
+    let outside = audio_turnover_with(|i, name| vec![clip(rate, i, 48, 24, name)], Some(48_000));
+    let error = turnover::read(&outside, None).err().expect("a cut two seconds into a one-second file");
+    assert!(error.to_string().contains("exceeds file length"), "{error}");
+}
