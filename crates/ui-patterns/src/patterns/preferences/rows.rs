@@ -4,13 +4,8 @@
 use super::model::{PrefValue, PreferencesModel, RowKind, RowSpec};
 use super::page::PreferencesLayout;
 use crate::buttons::Button;
-<<<<<<< HEAD
-use crate::choice::{Checkbox, Segmented, Swatch};
-use crate::contract::{Bind, Entry, FieldLayout, Props, Show as _, ShowContainer as _, TooltipSpec, clicked};
-=======
 use crate::choice::{Checkbox, Segmented, Swatch, SwatchFace};
 use crate::contract::{Bind, Entry, FieldLayout, Props, Show as _, ShowContainer as _, Sizing, TooltipSpec, clicked};
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 use crate::display::{Shade, Text};
 use crate::form::{Field, Help};
 use crate::layout_components::{Row, Stack};
@@ -32,10 +27,7 @@ pub(super) struct ShownRow {
     pub key: String,
     pub label: Label,
     pub help: Option<Label>,
-<<<<<<< HEAD
-=======
     /// The row's hover text; it paints no line of its own.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     pub tooltip: Option<Label>,
     pub enabled: bool,
     pub pills: Option<bool>,
@@ -88,13 +80,8 @@ impl ShownRow {
             RowKind::Choice { value, options, unit, colors } => Kind::Choice {
                 unit: *unit,
                 value: (*value).to_owned(),
-<<<<<<< HEAD
-                // Each option keeps all it says: a disabled option's reason, its description, its icon.
-                options: options.iter().map(|option| option.clone().map(str::to_owned)).collect(),
-=======
                 options: owned_options(options),
                 colors: colors.iter().map(|(id, color)| ((*id).to_owned(), *color)).collect(),
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
             },
             RowKind::Color(color) => Kind::Color(*color),
             RowKind::Int { value, range, unit, unit_text } => {
@@ -138,15 +125,9 @@ pub(super) struct ShownUnits {
     pub options: Vec<Entry<String>>,
 }
 
-/// `options` with owned ids.
+/// `options` with owned ids. Each option keeps all it says: a disabled option's reason, its description, its icon.
 fn owned_options(options: &[Entry<&str>]) -> Vec<Entry<String>> {
-    options
-        .iter()
-        .map(|option| match option.value() {
-            Some(id) => Entry::new((*id).to_owned(), option.label().clone()).enabled(option.is_enabled()),
-            None => Entry::separator(),
-        })
-        .collect()
+    options.iter().map(|option| option.clone().map(str::to_owned)).collect()
 }
 
 /// What a pass of rows asks of the host: the values the rows edited, in order, and the colour row whose swatch was
@@ -209,35 +190,25 @@ fn help_line(ui: &mut Ui, help: &Option<Label>) {
     }
 }
 
-<<<<<<< HEAD
-/// `component` with the row's hover text as its tooltip, shown while the row is greyed too, and its description.
-fn with_tooltip<P: Props>(component: P, row: &ShownRow) -> P {
-    match &row.tooltip {
-        Some(tooltip) => component.tooltip(TooltipSpec::new(tooltip.clone()).disabled_text(tooltip.clone())).description(tooltip.as_str()),
-        None => component,
-    }
-}
-
-/// The field a row's control stands in: named by the row, with its help and its hover text.
-fn field_of(row: &ShownRow) -> Field<'_> {
-    let field = with_tooltip(Field::new(row.label.clone()).id_salt(row.key.as_str()).enabled(row.enabled), row);
-=======
-/// The field a row's control stands in: named by the row, with its help line.
+/// The field a row's control stands in: named by the row, with its help line, and described by its hover text.
 fn field_of(row: &ShownRow) -> Field<'static> {
     let field = Field::new(row.label.clone()).id_salt(row.key.as_str()).enabled(row.enabled);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    let field = match &row.tooltip {
+        Some(tooltip) => field.description(tooltip.as_str()),
+        None => field,
+    };
     match &row.help {
         Some(help) => field.help(Help::Text(help.clone())),
         None => field,
     }
 }
 
-/// The row's hover text, on a control the pointer can rest on. The field around it takes no pointer of its own
-/// (`Field::sense` is empty), so the sentence belongs on the control: that is what shows the tip and what the node's
-/// description carries.
+/// The row's hover text, on a control the pointer can rest on, shown while the row is greyed too. The field around it
+/// takes no pointer of its own (`Field::sense` is empty), so the sentence belongs on the control: that is what shows
+/// the tip and what the node's description carries.
 fn hinted<C: Props>(control: C, row: &ShownRow) -> C {
     match &row.tooltip {
-        Some(tooltip) => control.tooltip(TooltipSpec::new(tooltip.clone())),
+        Some(tooltip) => control.tooltip(TooltipSpec::new(tooltip.clone()).disabled_text(tooltip.clone())),
         None => control,
     }
 }
@@ -390,17 +361,11 @@ pub(super) fn show_row<H: PreferencesModel + ?Sized>(
             }
         }
         Kind::CustomRows => {
-<<<<<<< HEAD
-            // The host draws the rows and their labels; the rule's enabled state, help and hover text apply to them as
-            // to a field.
-            with_tooltip(Stack::new().id_salt(key).enabled(row.enabled), row).show(ui, |ui, _| {
-=======
             // The host draws the rows and their labels; the rule's enabled state and text apply to the row as they do
             // to a field. Neither the stack around a host's rows nor the field around its control takes a pointer of
             // its own, so a row the host draws keeps its sentence on the page: its hover text falls back to the line,
             // and the rule's words are lost nowhere.
             Stack::new().id_salt(key).enabled(row.enabled).show(ui, |ui, _| {
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
                 out.custom_changed |= host.custom_row(ui, key);
                 if let Some(text) = host_text(row) {
                     Help::Text(text).text().show(ui);
@@ -446,10 +411,10 @@ fn control(ui: &mut Ui, row: &ShownRow, cards: bool, body: impl FnOnce(&mut Ui))
 }
 
 /// One row on a line, as a card draws it: the label, then the control, then the help under both; the row's hover text
-/// shows over the whole line.
+/// shows on its control.
 fn inline(ui: &mut Ui, row: &ShownRow, control: impl FnOnce(&mut Ui)) {
     let mut control = Some(control);
-    with_tooltip(Stack::new().id_salt(row.key.as_str()).enabled(row.enabled), row).show(ui, |ui, _| {
+    Stack::new().id_salt(row.key.as_str()).enabled(row.enabled).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             Text::new(row.label.clone()).role(TypeRole::Body).show(ui);
             if let Some(control) = control.take() {

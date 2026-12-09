@@ -65,25 +65,19 @@ pub struct HistoryRow {
     pub icon: Option<IconId>,
     /// The state is one that was undone and can be redone.
     pub redo: bool,
-<<<<<<< HEAD
     /// The row reads dimmed, as an undone state does: a step the history starts from ("Project opened").
     pub dimmed: bool,
     /// The row's hover text: what a click on it does ("Return to this step").
     pub tip: Option<Label>,
-=======
     /// The name in italics, on top of whatever ink the row has.
     pub italic: bool,
     /// The row's script name, which the row's list row takes as its automation key; without one the row has no key.
     pub automation_key: Option<Arc<str>>,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl HistoryRow {
     fn new(key: HistoryKey, label: Label) -> Self {
-<<<<<<< HEAD
-        HistoryRow { key, label, icon: None, redo: false, dimmed: false, tip: None }
-=======
-        HistoryRow { key, label, icon: None, redo: false, italic: false, automation_key: None }
+        HistoryRow { key, label, icon: None, redo: false, dimmed: false, tip: None, italic: false, automation_key: None }
     }
 
     /// Sets the row's script name, which its list row takes as its automation key.
@@ -91,7 +85,6 @@ impl HistoryRow {
     pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.automation_key = Some(key.into());
         self
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// A row for the snapshot `id` named `label`.
@@ -118,7 +111,6 @@ impl HistoryRow {
         self
     }
 
-<<<<<<< HEAD
     /// Draws the row dimmed, as an undone state, without making it one: the step the history starts from.
     #[must_use]
     pub fn dimmed(mut self, dimmed: bool) -> Self {
@@ -130,12 +122,13 @@ impl HistoryRow {
     #[must_use]
     pub fn tip(mut self, tip: impl Into<Label>) -> Self {
         self.tip = Some(tip.into());
-=======
+        self
+    }
+
     /// Draws the name in italics; it composes with [`HistoryRow::redo`], which dims the row, and it changes no ink.
     #[must_use]
     pub fn italic(mut self, italic: bool) -> Self {
         self.italic = italic;
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         self
     }
 }
@@ -432,16 +425,12 @@ impl<'a> HistoryPanel<'a> {
                     // A step without an icon ('Open') keeps the icon column, so every step's name starts in one column.
                     item = item.lead_painter(|_, _| {});
                 }
-<<<<<<< HEAD
+                // A row drawn dimmed reads as an undone state does, in the redo steps' ink.
                 if row.redo || row.dimmed {
-                    item = item.ink(RowInk::Dimmed);
-=======
-                if row.redo {
                     item = item.ink(redo_ink);
                 }
                 if row.italic {
                     item = item.italic(true);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
                 }
                 if let Some(tip) = &row.tip {
                     item = item.tooltip(tip.clone());

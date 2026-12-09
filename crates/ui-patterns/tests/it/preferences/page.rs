@@ -428,7 +428,6 @@ fn the_search_shows_how_many_settings_match() {
     assert!(fixture.texts().iter().any(|t| t.text == "1 match"), "{:?}", fixture.texts().iter().map(|t| &t.text).collect::<Vec<_>>());
 }
 
-<<<<<<< HEAD
 /// The reason [`Blocking`] gives while the trial blocks it.
 const BLOCKED: &str = "Two settings clash.";
 /// The message of an Apply [`Blocking`] refuses.
@@ -452,26 +451,12 @@ impl PreferencesModel for Blocking {
             self.name = text;
         }
     }
-=======
-/// One page whose Reset Section presses are recorded.
-#[derive(Default)]
-struct Resets {
-    reset: Vec<String>,
-}
-
-impl PreferencesModel for Resets {
-    fn pages(&self) -> Vec<PageSpec<'_>> {
-        vec![PageSpec::new("general", "General", vec![RowSpec::new("general.snap", "Snap to grid", RowKind::Bool(true))])]
-    }
-    fn set(&mut self, _: &str, _: PrefValue) {}
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
         false
     }
     fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
         false
     }
-<<<<<<< HEAD
     fn reset_page(&mut self, _: &str) {}
 }
 
@@ -607,7 +592,25 @@ fn a_choice_rows_options_keep_their_reasons_and_descriptions() {
     assert!(tree.is_disabled_key(japanese), "the disabled option's row is disabled");
     assert_eq!(tree.description_of(japanese), Some(NO_FONT), "and says why");
     assert!(tree.description_of(english).is_some(), "an enabled option keeps its description");
-=======
+}
+
+/// One page whose Reset Section presses are recorded.
+#[derive(Default)]
+struct Resets {
+    reset: Vec<String>,
+}
+
+impl PreferencesModel for Resets {
+    fn pages(&self) -> Vec<PageSpec<'_>> {
+        vec![PageSpec::new("general", "General", vec![RowSpec::new("general.snap", "Snap to grid", RowKind::Bool(true))])]
+    }
+    fn set(&mut self, _: &str, _: PrefValue) {}
+    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
+    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+        false
+    }
     fn reset_page(&mut self, page: &str) {
         self.reset.push(page.to_owned());
     }
@@ -639,7 +642,6 @@ fn a_keyed_windows_reset_section_is_keyed_under_the_window() {
     let target = fixture.target(*node).expect("the Reset Section button is on screen");
     fixture.click(&target).settle();
     assert_eq!(model.borrow().reset, vec!["general".to_owned()], "the keyed button resets the shown page");
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// A text row with a placeholder shows it while the field is empty; one without shows none.
@@ -672,7 +674,6 @@ fn a_text_rows_placeholder_shows_while_empty() {
     assert!(!shown(false), "no placeholder, none painted");
 }
 
-<<<<<<< HEAD
 /// Guards `hide_apply` dropping more than Apply: a staged window without Apply still shows OK and Cancel, and OK
 /// applies the draft and closes.
 #[trial]
@@ -742,7 +743,8 @@ fn a_rows_tooltip_is_no_help_line_and_the_search_finds_it() {
     assert!(tree.with_role(Role::GROUP).into_iter().any(|node| tree.description_of(node) == Some(TIP)), "the row describes itself with it");
     let matcher = craft_i18n::matcher::Matcher::new(&craft_i18n::Folder::new("en"), "processor");
     assert!(craft_ui::patterns::preferences::row_matches(&matcher, &row()), "the search finds the row by its hover text");
-=======
+}
+
 /// A page of a tall group and two short ones, its groups in two columns.
 struct Columned;
 
@@ -854,5 +856,4 @@ fn a_two_column_page_keeps_both_columns_in_the_room_when_a_group_is_wider_than_h
     let stacked = (next.min.x - wide.min.x).abs() < 1.0 && next.min.y > last.max.y;
     assert!(stacked || last.max.x <= next.min.x, "the line runs into the next column: {wide:?} {last:?} {next:?}");
     assert!(last.max.x <= width, "the line's last button stays inside the room: {last:?}");
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }

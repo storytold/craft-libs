@@ -158,10 +158,8 @@ pub struct PresetRow<K> {
     /// The name the browser's Find also matches, beside the label: a library item's stored name beside its shown,
     /// translated name.
     pub search_name: Option<String>,
-<<<<<<< HEAD
     /// Corner badges on a grid tile; the list shows them as glyph or text trailing marks.
     pub badges: Vec<TileBadge>,
-=======
     /// Extra texts the browser's search matches, never shown.
     pub keywords: Vec<String>,
     /// List view: the row's state in the mark column; `None` when the row has no mark.
@@ -170,7 +168,6 @@ pub struct PresetRow<K> {
     pub tag: Option<String>,
     /// The row's script name: the browser writes it as the list row's automation key; a row without one has no key.
     pub automation_key: Option<Arc<str>>,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 /// What the row menu of a browser or picker shows.
@@ -187,7 +184,8 @@ pub enum PresetRowMenu {
 }
 
 /// By everything a row shows or is found by: its key, name, depth, kind, count, caption, icon, picture (by its key
-/// and aspect), faded look, tooltip, accessible name, search name, trailing icons and badges.
+/// and aspect), faded look, tooltip, accessible name, search name, keywords, mark, tag, automation key, trailing icons
+/// and badges.
 impl<K: MemoProps> MemoProps for PresetRow<K> {
     fn key(&self, key: &mut MemoKey) {
         self.key.key(key);
@@ -202,6 +200,10 @@ impl<K: MemoProps> MemoProps for PresetRow<K> {
         self.tooltip.key(key);
         self.accessible_name.key(key);
         self.search_name.key(key);
+        self.keywords.key(key);
+        self.mark.key(key);
+        self.tag.key(key);
+        self.automation_key.as_deref().key(key);
         self.trailing.len().key(key);
         for (icon, name) in &self.trailing {
             icon.key(key);
@@ -230,14 +232,11 @@ impl<K> PresetRow<K> {
             accessible_name: None,
             trailing: Vec::new(),
             search_name: None,
-<<<<<<< HEAD
             badges: Vec::new(),
-=======
             keywords: Vec::new(),
             mark: None,
             tag: None,
             automation_key: None,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
     }
 

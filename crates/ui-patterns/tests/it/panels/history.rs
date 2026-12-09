@@ -1,10 +1,6 @@
-<<<<<<< HEAD
-//! The history panel applies the host's delete rule on both paths a row can be deleted by, a press on a row's
-//! source cell sets the source without moving the document's history, and a click on the current row selects it.
-=======
 //! The history panel applies the host's delete rule on both paths a row can be deleted by, a press on a row's source
-//! cell sets the source without moving the document's history, and a row marked italic draws its label that way.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+//! cell sets the source without moving the document's history, a click on the current row selects it, and a row
+//! marked italic draws its label that way.
 
 use craft_ui::patterns::panels::{HistoryEvent, HistoryFooter, HistoryKey, HistoryPanel, HistoryRow, PanelWords};
 use craft_ui::runtime::env::WordTemplate;
@@ -103,7 +99,6 @@ fn history_source_cell_sets_the_source_without_selecting() {
     assert!(seen.borrow().contains(&HistoryEvent::Select(HistoryKey::State(3))), "{:?}", seen.borrow());
 }
 
-<<<<<<< HEAD
 /// Going to the current state is reported: the collection selects nothing new there, so only `Picked` carries the
 /// click.
 #[trial]
@@ -118,7 +113,8 @@ fn a_click_on_the_current_row_still_selects_it() {
     let fill = fixture.by_label("Fill").expect("the Fill row");
     fixture.click(&fill).settle();
     assert_eq!(selects(&seen), vec![HistoryEvent::Select(HistoryKey::State(3))], "a click on another row goes to it once");
-=======
+}
+
 /// The format the panel painted the label `label` in: the style of the one run its galley holds. A label that came
 /// back as more than one run is not the label this panel draws, so the trial stops rather than read the first style.
 fn painted_label(shapes: &[egui::Shape], label: &str) -> egui::TextFormat {
@@ -274,5 +270,4 @@ fn undone_steps_take_the_ink_the_app_chose() {
     assert_eq!(fill, faint, "by default an undone step is faint");
     let (fill, _, disabled) = ink_of(RedoStepInk::Disabled);
     assert_eq!(fill, disabled, "under RedoStepInk::Disabled it takes the disabled ink");
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }

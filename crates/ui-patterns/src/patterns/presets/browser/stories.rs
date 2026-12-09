@@ -126,10 +126,6 @@ fn preset_browser_rule_groups(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
         .into()
 }
 
-<<<<<<< HEAD
-/// A drop target on the presets (a preset dragged onto another), and a row menu of the host's own body: a checked
-/// row and a disabled row with its reason.
-=======
 /// The list of names alone, each group always open under a muted caption title: an export preset menu.
 #[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
 fn preset_browser_list_names(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -169,8 +165,8 @@ fn preset_browser_cards_marked_whole(ui: &mut Ui, data: &mut StoryData) -> Story
         .into()
 }
 
-/// A drop target on the presets (a preset dragged onto another), and a row menu of the host's own rows.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+/// A drop target on the presets (a preset dragged onto another), and a row menu of the host's own body: a checked
+/// row and a disabled row with its reason.
 // PLAN: the sheet's `DropAction` around the browser and `FooterBar` in a `Panel` footer are not shown: their builders are not in this set's bundle.
 #[story(PresetBrowser<'static, u32>, covers = [], drive = Drive::Never)]
 fn preset_browser_drops(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

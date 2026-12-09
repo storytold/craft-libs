@@ -95,15 +95,11 @@ pub struct PreferencesState {
 ///   nothing is saved before OK or Apply. Reset Section resets the shown page's rows in the draft.
 /// - **Buttons.** OK applies and closes, Apply applies and stays (enabled while the draft differs), Cancel drops the
 ///   draft. A failed apply keeps the window open and shows its message in the footer. Enter activates OK and Escape
-<<<<<<< HEAD
 ///   cancels, once the search text, a field's own gesture and a popup have had them. While
 ///   [`PreferencesDraft::ok_blocked`] gives a reason, OK, Enter and Apply are disabled and the footer shows the reason
-///   (a failed apply's message takes its place while it shows).
-=======
-///   cancels, once the search text, a field's own gesture and a popup have had them. With
-///   [`help`](PreferencesWindow::help) a Help button leads the footer: it opens its page and applies and closes
-///   nothing. The buttons are keyed `ok`, `cancel`, `apply` and `help` under the window's key.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+///   (a failed apply's message takes its place while it shows). With [`help`](PreferencesWindow::help) a Help button
+///   leads the footer: it opens its page and applies and closes nothing. The buttons are keyed `ok`, `cancel`, `apply`
+///   and `help` under the window's key.
 /// - **Layout.** [`layout`](PreferencesWindow::layout) passes a [`PreferencesLayout`] to the page:
 ///   [`PreferencesLayout::Cards`] shows one scrolling column of cards with the search's match count, and the window
 ///   opens narrower, as it needs no room for a page list. [`PreferencesLayout::ClassicFooter`] has no search field
@@ -278,15 +274,22 @@ impl<'a> PreferencesWindow<'a> {
 
     /// Shows the window for this pass over `host`. The output's `closed` tells the host to stop showing it.
     pub fn show<H: PreferencesDraft + ?Sized>(self, ui: &mut Ui, host: &mut H) -> PreferencesOutput {
-<<<<<<< HEAD
-        let PreferencesWindow { state, title, embedded, remember, mode, layout, size: asked, escape_keeps_typing, page_steps, hide_apply } = self;
-        let page_steps = page_steps && layout == PreferencesLayout::Paged;
-=======
-        let PreferencesWindow { state, title, embedded, remember, mode, layout, size: asked, escape_keeps_typing, help, automation_key, page_steps } =
-            self;
+        let PreferencesWindow {
+            state,
+            title,
+            embedded,
+            remember,
+            mode,
+            layout,
+            size: asked,
+            escape_keeps_typing,
+            help,
+            automation_key,
+            page_steps,
+            hide_apply,
+        } = self;
         // Cards scroll from page to page, and a classic window has its own Prev and Next.
         let page_steps = page_steps && !matches!(layout, PreferencesLayout::Cards | PreferencesLayout::Classic);
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
         let common = env.words::<CommonWords>();
@@ -297,15 +300,9 @@ impl<'a> PreferencesWindow<'a> {
         let can_ok = blocked.is_none() && !nested;
         let differs = host.differs() && blocked.is_none() && !nested;
         let title = title.unwrap_or_else(|| words.title.clone());
-<<<<<<< HEAD
-        let mut ok = FooterButton::new(common.ok.clone(), DialogRole::Accept).enabled(can_ok);
+        let mut ok = FooterButton::new(common.ok.clone(), DialogRole::Accept).enabled(can_ok).key(OK_PART);
         if let Some(reason) = blocked.clone().or_else(|| nested.then(|| words.cannot_ok.clone())) {
             ok = ok.disabled_reason(reason);
-=======
-        let mut ok = FooterButton::new(common.ok.clone(), DialogRole::Accept).enabled(can_ok).key(OK_PART);
-        if !can_ok {
-            ok = ok.disabled_reason(words.cannot_ok.clone());
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
         let classic = layout == PreferencesLayout::Classic;
         // ClassicFooter leads its footer with Help and Reset… as the footer's own controls.
@@ -319,36 +316,16 @@ impl<'a> PreferencesWindow<'a> {
             .collect();
         buttons.push(ok);
         if mode != PreferencesMode::Live {
-            if mode == PreferencesMode::Staged && !classic && !foot_leads {
+            if mode == PreferencesMode::Staged && !hide_apply && !classic && !foot_leads {
                 buttons.push(FooterButton::new(words.apply.clone(), DialogRole::Other).enabled(differs).stays_open(true).key(APPLY_PART));
             }
             buttons.push(FooterButton::new(common.cancel.clone(), DialogRole::Cancel).enabled(!nested).key(CANCEL_PART));
         }
         if classic {
             // A desktop preferences dialog steps through its pages instead of applying in place.
-<<<<<<< HEAD
-            let step = |label: &Label| FooterButton::new(label.clone(), DialogRole::Other).enabled(!nested).stays_open(true);
-            let mut buttons = vec![ok];
-            if mode != PreferencesMode::Live {
-                buttons.push(cancel);
-            }
-            buttons.extend([step(&words.prev), step(&words.next)]);
-            buttons
-        } else {
-            match mode {
-                PreferencesMode::Live => vec![ok],
-                PreferencesMode::LiveCancel => vec![ok, cancel],
-                PreferencesMode::Staged if hide_apply => vec![ok, cancel],
-                PreferencesMode::Staged => {
-                    vec![ok, FooterButton::new(words.apply.clone(), DialogRole::Other).enabled(differs).stays_open(true), cancel]
-                }
-            }
-        };
-=======
             let step = |label: &Label, part| FooterButton::new(label.clone(), DialogRole::Other).enabled(!nested).stays_open(true).key(part);
             buttons.extend([step(&words.prev, PREV_PART), step(&words.next, NEXT_PART)]);
         }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 
         let (size, least) = match layout {
             PreferencesLayout::Paged => (DEFAULT_SIZE, MIN_SIZE),

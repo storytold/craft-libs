@@ -46,10 +46,8 @@ pub struct PageSpec<'a> {
     pub custom: bool,
     /// Whether the page offers Reset Section.
     pub resettable: bool,
-<<<<<<< HEAD
     /// The icon the page list row draws before the title.
     pub icon: Option<IconId>,
-=======
     /// How the page lays out its groups.
     pub arrangement: PageArrangement,
 }
@@ -66,7 +64,6 @@ pub enum PageArrangement {
     /// in order, and two columns wider at their least than the room stand one under the other: a page of several framed groups that a wide preferences
     /// window shows side by side (FilmCraft's Labels page).
     Two,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl<'a> PageSpec<'a> {
@@ -93,9 +90,6 @@ impl<'a> PageSpec<'a> {
 
     /// A plain page of one untitled group.
     pub fn new(id: &'a str, title: &'a str, rows: Vec<RowSpec<'a>>) -> Self {
-<<<<<<< HEAD
-        Self { id, title, groups: vec![GroupSpec::new(None, rows)], footnote: None, keywords: "", custom: false, resettable: true, icon: None }
-=======
         Self {
             id,
             title,
@@ -104,19 +98,25 @@ impl<'a> PageSpec<'a> {
             keywords: "",
             custom: false,
             resettable: true,
+            icon: None,
             arrangement: PageArrangement::Stacked,
         }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
     }
 
     /// A page the host draws ([`PreferencesModel::custom_page`]). Its [`group`](PageSpec::group)s follow the host's
     /// part, drawn and searched as a plain page's groups are.
     pub fn custom(id: &'a str, title: &'a str) -> Self {
-<<<<<<< HEAD
-        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true, resettable: true, icon: None }
-=======
-        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true, resettable: true, arrangement: PageArrangement::Stacked }
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+        Self {
+            id,
+            title,
+            groups: Vec::new(),
+            footnote: None,
+            keywords: "",
+            custom: true,
+            resettable: true,
+            icon: None,
+            arrangement: PageArrangement::Stacked,
+        }
     }
 
     /// Adds `group` under a custom page's own part, where the search sees its rows.
@@ -177,13 +177,10 @@ pub struct RowSpec<'a> {
     pub keywords: &'a str,
     /// Help under the control: "Applies at next launch." A line break starts a new paragraph. The search matches it.
     pub help: Option<&'a str>,
-<<<<<<< HEAD
-    /// The control's hover text, shown while the row is greyed too, and its accessible description: a note the row
-    /// shows only on demand, where `help` stays under the control. The search matches it.
-=======
-    /// Hover text for the row's field, shown after the host's tooltip delay and not at all while the host has
-    /// tooltips off. It paints no line under the row; the control's accessible description carries it.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    /// Hover text for the row's control, shown after the host's tooltip delay, while the row is greyed too, and not at
+    /// all while the host has tooltips off: a note the row shows only on demand, where `help` stays under the control.
+    /// It paints no line under a row the window draws; the control's accessible description carries it. A row the host
+    /// draws ([`RowKind::Custom`], [`RowKind::CustomRows`]) writes it as its line. The search matches it.
     pub tooltip: Option<&'a str>,
     /// False for hidden rows and rows hidden by another value.
     pub visible: bool,
@@ -222,12 +219,8 @@ impl<'a> RowSpec<'a> {
         self
     }
 
-<<<<<<< HEAD
-    /// Sets the control's hover text, which a greyed row shows too.
-=======
-    /// Sets the hover text of the row's field; it shows after the host's tooltip delay, and not while the host has
-    /// tooltips off.
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
+    /// Sets the hover text of the row's control; it shows after the host's tooltip delay, while the row is greyed too,
+    /// and not while the host has tooltips off.
     #[must_use]
     pub fn tooltip(mut self, tooltip: &'a str) -> Self {
         self.tooltip = Some(tooltip);

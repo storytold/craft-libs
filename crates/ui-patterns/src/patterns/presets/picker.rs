@@ -172,15 +172,10 @@ impl<K: Value> Outcome for PresetPickerOutput<K> {
 /// - **Thumbnails.** Each row's `preview` paints its thumbnail, in the field and in the browser. When no preset has a
 ///   `preview` and the source paints no thumbnails, the browser lists the names with no thumbnail slots, whatever
 ///   `view` says.
-<<<<<<< HEAD
-/// - **Popover.** A `Popover` container: it hangs from the field, or from a point with [`at`](Self::at) and
-///   [`opened`](Self::opened). Each time it opens its search is empty and the current preset is scrolled into view,
-///   and with [`resizable`](Self::resizable) its edge grips resize it and the size is saved. It opens with the focus
-=======
 /// - **Popover.** A `Popover` container: it hangs from the field, as tall as its presets up to a dropdown's share of
-///   the window (a select's list), or from a point with [`open_at`](Self::open_at), and with
+///   the window (a select's list), or from a point with [`at`](Self::at) and [`opened`](Self::opened). Each time it
+///   opens its search is empty and the current preset is scrolled into view, and with
 ///   [`resizable`](Self::resizable) its edge grips resize it and the size is saved. It opens with the focus
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 ///   in the toolbar's search field, so typing filters the presets; without one, on its first stop.
 ///
 /// ```ignore
@@ -292,7 +287,6 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// Edge grips resize the popover, and the size the user leaves it at is saved under this key.
     #[prop]
     resizable: Option<SaveKey>,
-<<<<<<< HEAD
     /// The grid's caption place in the popover's browser; `None` keeps the browser's rule.
     #[prop]
     caption_place: Option<CaptionPlace>,
@@ -315,33 +309,24 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     clear_part: Option<Label>,
     /// A card's reset part: whether the value differs from its default, which enables it.
     reset_part: Option<bool>,
-}
-
-/// The picker's own memory: the popover's open state (without `opened`), and whether it was open after the last pass,
-/// which tells the pass that opens it.
-#[derive(Clone, Default)]
-struct Session {
-    open: bool,
-    was_open: bool,
-=======
     /// How the closed field takes its width, over the form's (a field that fills its cell where the form fills its
     /// selects): `Sizing::Content` keeps it as wide as its widest preset name, so the buttons after it in a narrow row
     /// keep their line (FilmCraft's Label Color Presets).
     #[prop]
     face_sizing: Option<crate::contract::Sizing>,
-    opened_at: Option<(Pos2, Bind<'a, bool>)>,
     /// Names the picker field for automation.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
 }
 
-/// The picker's state while its field is shown: the popover's open state (without `open_at`), and the least height
-/// of the field's dropdown (`Overlay::cap_floor`) that keeps a row of presets in view, from the last pass.
+/// The picker's own memory: the popover's open state (without `opened`), whether it was open after the last pass,
+/// which tells the pass that opens it, and the least height of the field's dropdown (`Overlay::cap_floor`) that keeps
+/// a row of presets in view, from the last pass.
 #[derive(Clone, Default)]
 struct Session {
     open: bool,
+    was_open: bool,
     floor: Option<f32>,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
 }
 
 impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
@@ -384,7 +369,6 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             value_face: self.value_face.clone(),
             columns: self.columns,
             resizable: self.resizable.clone(),
-<<<<<<< HEAD
             caption_place: self.caption_place,
             max_rows: self.max_rows,
             reveal_current: self.reveal_current,
@@ -394,11 +378,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             detail: self.detail.clone(),
             clear_part: self.clear_part.clone(),
             reset_part: self.reset_part,
-=======
             face_sizing: self.face_sizing,
-            opened_at: self.opened_at.as_mut().map(|(at, open)| (*at, open.reborrowed())),
             automation_key: self.automation_key.clone(),
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
     }
 
@@ -451,7 +432,6 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             value_face: None,
             columns: 6,
             resizable: None,
-<<<<<<< HEAD
             caption_place: None,
             max_rows: None,
             reveal_current: true,
@@ -461,11 +441,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             detail: None,
             clear_part: None,
             reset_part: None,
-=======
             face_sizing: None,
-            opened_at: None,
             automation_key: None,
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
         }
     }
 
@@ -560,7 +537,6 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             value_face,
             columns,
             resizable,
-<<<<<<< HEAD
             caption_place,
             max_rows,
             reveal_current,
@@ -570,10 +546,16 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             detail,
             clear_part,
             reset_part,
+            face_sizing,
+            automation_key,
         } = self;
         let name: Arc<str> = Arc::from(label.as_str());
         debug_assert!(at.is_none() || opened.is_some(), "a picker placed at a point opens only through its `opened` binding");
-        let shown = Stack::new().show(ui, |ui, cx| {
+        // The face is the picker's control: where a label's cell fills a select (an inspector's row, a form's under
+        // `FormControls::Fill`), the picker and its face fill it as a select does; the `Stack` ends that fill.
+        let fills = crate::layout::cell_fills(ui, Role::COMBO_BOX) && face_sizing != Some(crate::contract::Sizing::Content);
+        let stack = if fills { Stack::new().fill_width() } else { Stack::new() };
+        let shown = stack.show(ui, |ui, cx| {
             let mut session = cx.memory::<Session>().clone();
             let bound_open = opened.as_mut().map(|bind| matches!(bind.reborrow().read(cx), Some(Mixed::Same(true))));
             let mut open = bound_open.unwrap_or(session.open);
@@ -604,75 +586,17 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     edit_requested: false,
                     cleared: false,
                     reset_fired: false,
-=======
-            face_sizing,
-            mut opened_at,
-            automation_key,
-        } = self;
-        let name: Arc<str> = Arc::from(label.as_str());
-        // The face is the picker's control: where a label's cell fills a select (an inspector's row, a form's under
-        // `FormControls::Fill`), the picker and its face fill it as a select does; the `Stack` ends that fill.
-        let fills = crate::layout::cell_fills(ui, Role::COMBO_BOX) && face_sizing != Some(crate::contract::Sizing::Content);
-        let stack = if fills { Stack::new().fill_width() } else { Stack::new() };
-        let shown = stack.show(ui, |ui, cx| {
-            let mut session = cx.memory::<Session>().clone();
-            // Without the field (`open_at`) the face does not run, so no field shows in the tree; the popover hangs
-            // from the point instead of from the face.
-            let mut open = session.open;
-            let (popover, face_edit, edit_requested) = match opened_at.as_mut() {
-                Some((at, bind)) => (Popover::new(label.clone(), bind.reborrowed()).at_point(*at), None, false),
-                None => {
-                    let kept = source.rows(ui.ctx(), &Env::of(ui));
-                    let face = PickerFace {
-                        common: Common::new(),
-                        value: value.reborrowed(),
-                        rows: kept.as_slice(),
-                        field,
-                        cell_shape,
-                        placeholder: placeholder.clone(),
-                        display_name: display_name.clone(),
-                        caption: caption.clone(),
-                        caption_range: caption_range.clone(),
-                        face_thumb: face_thumb.clone(),
-                        edit_face,
-                        open,
-                        toggle: false,
-                        edit_requested: false,
-                    }
-                    .label(label.clone());
-                    let face = match face_sizing {
-                        Some(sizing) => face.sizing(sizing),
-                        None if fills => face.sizing(crate::contract::Sizing::FillWidth),
-                        None => face,
-                    };
-                    let face = match automation_key.clone() {
-                        Some(key) => face.automation_key(key),
-                        None => face,
-                    };
-                    let face = match tooltip.clone() {
-                        Some(tooltip) => face.tooltip(tooltip),
-                        None => face,
-                    };
-                    let FaceOutput { edit, toggle, edit_requested } = face.show(ui);
-                    if toggle {
-                        open = !open;
-                    }
-                    // Hanging from its field, the popover is the field's dropdown: as tall as its presets up to the
-                    // dropdown's share of the window, as a select's list, and it scrolls beyond. Where its fixed parts
-                    // (a head, the toolbar, a band, the footer) take that share, the share gives way to them and a row
-                    // of presets, so a rename or a reveal has its row to show and focus.
-                    let floor = session.floor;
-                    let popover = Popover::new(label.clone(), Bind::bound(&mut open)).opened_by(&edit.response).overlay(|overlay| {
-                        let overlay = overlay.fit(crate::contract::Overlay::dropdown().fit);
-                        match floor {
-                            Some(floor) => overlay.cap_floor(floor),
-                            None => overlay,
-                        }
-                    });
-                    (popover, Some(edit), edit_requested)
->>>>>>> 4d3914f57033140a345d0ff3d1090d32961e02fb
                 }
                 .label(label.clone());
+                let face = match face_sizing {
+                    Some(sizing) => face.sizing(sizing),
+                    None if fills => face.sizing(crate::contract::Sizing::FillWidth),
+                    None => face,
+                };
+                let face = match automation_key.clone() {
+                    Some(key) => face.automation_key(key),
+                    None => face,
+                };
                 let face = match tooltip.clone() {
                     Some(tooltip) => face.tooltip(tooltip),
                     None => face,
@@ -701,8 +625,19 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             }
             let reveal = current.clone().filter(|_| opening && reveal_current);
             let popover = Popover::new(label.clone(), Bind::bound(&mut open));
+            // Hanging from its field, the popover is the field's dropdown: as tall as its presets up to the dropdown's
+            // share of the window, as a select's list, and it scrolls beyond. Where its fixed parts (a head, the
+            // toolbar, a band, the footer) take that share, the share gives way to them and a row of presets, so a
+            // rename or a reveal has its row to show and focus.
+            let floor = session.floor;
             let popover = match (&face_edit, at) {
-                (Some(edit), _) => popover.opened_by(&edit.response),
+                (Some(edit), _) => popover.opened_by(&edit.response).overlay(|overlay| {
+                    let overlay = overlay.fit(crate::contract::Overlay::dropdown().fit);
+                    match floor {
+                        Some(floor) => overlay.cap_floor(floor),
+                        None => overlay,
+                    }
+                }),
                 (None, Some(point)) => popover.at_point(point),
                 (None, None) => popover,
             };
