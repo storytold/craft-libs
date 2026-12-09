@@ -370,6 +370,60 @@ fn four_grouped_quarter_turns_restore_the_exact_box_and_keep_the_redo_branch() {
 }
 
 #[trial]
+fn grouped_turns_restore_a_thin_translated_box_and_preserve_redo() {
+    use TransformPreset::{Rotate90Clockwise as Clockwise, Rotate90CounterClockwise as CounterClockwise};
+
+    let frame = Rect::new(0.0, 1e6, 0.001, 1_001_000.0);
+    for presets in [[Clockwise; 4], [Clockwise, Clockwise, CounterClockwise, CounterClockwise]] {
+        let mut s = TransformSession::<()>::new(frame);
+        let start = *s.state();
+        let moved = start.moved(doc(8.0, 0.0));
+        s.apply(TransformEdit::Box(set(moved)), 0.0);
+        s.settle(0.0, false);
+        assert!(s.undo() && s.can_redo());
+
+        let [first, second, third, last] = presets;
+        for (time, preset) in [(1.0, first), (2.0, second), (3.0, third)] {
+            s.apply_grouped_preset(preset);
+            s.settle(time, false);
+            assert_ne!(*s.state(), start);
+            assert!(s.can_undo() && !s.can_redo());
+        }
+        s.apply_grouped_preset(last);
+        s.settle(4.0, false);
+
+        assert_eq!(*s.state(), start, "{presets:?}");
+        assert!(!s.can_undo() && s.can_redo());
+        assert!(s.redo());
+        assert_eq!(*s.state(), moved);
+    }
+}
+
+#[trial]
+fn an_ordinary_edit_and_history_steps_reset_grouped_rotation() {
+    let mut s = TransformSession::<()>::new(Rect::new(0.0, 1e6, 0.001, 1_001_000.0));
+    let start = *s.state();
+    s.apply_grouped_preset(TransformPreset::Rotate90Clockwise);
+    let turned = *s.state();
+
+    s.apply(TransformEdit::Mode(TransformMode::Rotate), 1.0);
+    s.apply_grouped_preset(TransformPreset::Rotate90CounterClockwise);
+    assert_ne!(*s.state(), turned);
+    assert!(s.undo());
+    assert_eq!(*s.state(), turned);
+    assert!(s.undo());
+    assert_eq!(*s.state(), start);
+
+    s.apply_grouped_preset(TransformPreset::Rotate90Clockwise);
+    assert!(s.undo() && s.redo());
+    assert_eq!(*s.state(), turned);
+    s.apply_grouped_preset(TransformPreset::Rotate90CounterClockwise);
+    assert_ne!(*s.state(), turned);
+    assert!(s.undo());
+    assert_eq!(*s.state(), turned);
+}
+
+#[trial]
 fn grouped_quarter_turn_keeps_a_real_change_on_a_small_translated_box() {
     let x = 1e15;
     let mut s = TransformSession::<()>::new(Rect::new(x, 0.0, x + 0.5, 1.0));

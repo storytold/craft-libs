@@ -190,6 +190,25 @@ fn same_preset_box(state: &BoxState, rested: &BoxState) -> bool {
             .all(|(corner, rested)| (corner.x - rested.x).abs() <= tolerance && (corner.y - rested.y).abs() <= tolerance)
 }
 
+#[derive(Clone, Copy, Debug)]
+enum PresetRun {
+    Rotations(u8),
+    IncludesFlip,
+}
+
+impl PresetRun {
+    fn with(self, preset: TransformPreset) -> Self {
+        let Self::Rotations(turns) = self else { return self };
+        let quarter_turns = match preset {
+            TransformPreset::Rotate90Clockwise => 1,
+            TransformPreset::Rotate180 => 2,
+            TransformPreset::Rotate90CounterClockwise => 3,
+            TransformPreset::FlipHorizontal | TransformPreset::FlipVertical => return Self::IncludesFlip,
+        };
+        Self::Rotations((turns + quarter_turns) % 4)
+    }
+}
+
 /// The draft of one Free Transform: the source frame, the box and its V skew, the app's warp in
 /// the Warp phase, the mode and interpolation, and the session's undo steps.
 ///
@@ -223,7 +242,7 @@ pub struct TransformSession<W = ()> {
     /// When the latest arrow nudge was applied (the `now` of [`apply`](Self::apply)).
     last_nudge: Option<f64>,
     /// The pending rest is a run of opt-in presets, which can span quiet passes.
-    grouped_presets: bool,
+    grouped_presets: Option<PresetRun>,
     /// See [`revision`](Self::revision).
     revision: u64,
 }
@@ -251,7 +270,7 @@ impl<W: TransformWarp> TransformSession<W> {
             reference_point: false,
             nudge_pause: None,
             last_nudge: None,
-            grouped_presets: false,
+            grouped_presets: None,
             revision: 0,
         }
     }
@@ -416,7 +435,7 @@ impl<W: TransformWarp> TransformSession<W> {
     pub fn apply(&mut self, edit: TransformEdit<W>, now: f64) -> Option<TransformRequest<W>> {
         // pc: crates/ui-egui/src/tools/transform_tool/commit.rs:352 (`intercept`: presets, warp
         // refusal), :13 (`commit`); begin.rs:736 (`leave_warp`).
-        if std::mem::take(&mut self.grouped_presets) {
+        if self.grouped_presets.take().is_some() {
             self.record_rest();
         }
         let nudge = matches!(&edit, TransformEdit::Box(EditEvent::Set { .. }));
@@ -480,14 +499,19 @@ impl<W: TransformWarp> TransformSession<W> {
             return;
         }
         let Some(state) = self.preset_state(preset).filter(|state| *state != self.draft.state) else { return };
-        if !self.grouped_presets {
+        if self.grouped_presets.is_none() {
             self.last_nudge = None;
             self.record_rest();
-            self.grouped_presets = true;
         }
-        // Repeated presets can leave roundoff at the starting corners. Restore the original bits
-        // so a completed no-op leaves the existing Redo branch available.
-        self.draft.state = if same_preset_box(&state, &self.rested.state) { self.rested.state } else { state };
+        let run = self.grouped_presets.unwrap_or(PresetRun::Rotations(0)).with(preset);
+        self.grouped_presets = Some(run);
+        // A full turn restores the exact resting box without comparing rounded corners.
+        // Runs with a flip keep their existing roundoff allowance.
+        self.draft.state = match run {
+            PresetRun::Rotations(0) => self.rested.state,
+            PresetRun::IncludesFlip if same_preset_box(&state, &self.rested.state) => self.rested.state,
+            _ => state,
+        };
         self.changed = self.draft != self.rested;
         self.revision += 1;
     }
@@ -535,7 +559,7 @@ impl<W: TransformWarp> TransformSession<W> {
         if !nudging {
             self.last_nudge = None;
         }
-        if !(busy || self.dragging() || nudging || self.grouped_presets) {
+        if !(busy || self.dragging() || nudging || self.grouped_presets.is_some()) {
             self.record_rest();
         }
     }
@@ -565,12 +589,12 @@ impl<W: TransformWarp> TransformSession<W> {
 
     /// Whether [`undo`](Self::undo) has a step to take back.
     pub fn can_undo(&self) -> bool {
-        (self.grouped_presets && self.changed) || self.history.can_undo()
+        (self.grouped_presets.is_some() && self.changed) || self.history.can_undo()
     }
 
     /// Whether [`redo`](Self::redo) has a step to replay.
     pub fn can_redo(&self) -> bool {
-        !(self.grouped_presets && self.changed) && self.history.can_redo()
+        !(self.grouped_presets.is_some() && self.changed) && self.history.can_redo()
     }
 
     /// The box's right-click menu: Free Transform, Scale, Rotate, Skew, Distort, Perspective, Warp,
@@ -661,7 +685,7 @@ impl<W: TransformWarp> TransformSession<W> {
         if self.dragging() {
             return false;
         }
-        self.grouped_presets = false;
+        self.grouped_presets = None;
         self.last_nudge = None;
         self.record_rest();
         let moved = self.history.step(&mut self.draft, step);
