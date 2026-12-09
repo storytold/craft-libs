@@ -70,6 +70,30 @@ fn a_walk_past_its_limit_stops() {
     assert_eq!(with(31).unwrap_err(), "the rebuild needs more than the decoded-element allowance left");
 }
 
+/// A seed holds three vertices (9), one triangle (2), three edges (6) and three logged edges
+/// (3), 20 in all; the edge status 3 defers is two more and counts though no step follows.
+#[test]
+fn a_deferred_edge_counts_against_the_limit() {
+    let with = |status| {
+        let a = Arrays {
+            tolerance: 0.5,
+            origin: [0.0; 3],
+            points: &[0, 0, 0, 4, 0, 0, -2, 4, 0],
+            edge_status: &[],
+            triangles: 1,
+            is_reference: &[false; 3],
+            references: &[],
+            normals: None,
+            ortho_turned: false,
+            steps: unlimited(),
+            limit: 20,
+        };
+        Walk::new(1, 20, None).step(&a, status, false)
+    };
+    assert!(with(2).is_ok());
+    assert!(with(3).is_err());
+}
+
 /// The triangles reserved up front fit the limit too.
 #[test]
 fn the_walk_reserves_within_its_limit() {

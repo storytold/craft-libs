@@ -340,6 +340,17 @@ fn a_triangle_flat_along_its_face_is_a_sliver() {
     assert_eq!(mesh(&[0, 1023]), expected);
 }
 
+/// A seed whose three vertices coincide is a sliver: it has no winding, so it leaves its
+/// planar face's orientation for the first tall triangle to set.
+#[test]
+fn a_triangle_of_no_extent_does_not_orient_its_face() {
+    let a = face(&[0; 9], &[], &[false; 3], &[], &[0, 1023], &[0]);
+    let mut w = Walk::new(1, usize::MAX, None);
+    w.step(&a, 2, false).unwrap();
+    assert!(w.weak && w.thin);
+    assert_eq!(w.planes.oriented(0, 1), None);
+}
+
 /// A walk rewound past a planar face it started holds the planes and allowance of a fresh walk
 /// before it places anything else, and re-entering the face starts it afresh.
 #[test]

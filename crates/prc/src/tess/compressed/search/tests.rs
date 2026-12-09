@@ -18,7 +18,7 @@ fn fresh(a: &Arrays<'_>, n: &NormalArrays<'_>, flips: &[Choice]) -> Outcome {
         w.turn = flips.contains(&Choice::Turn(i));
         if w.step(a, a.edge_status[i], flips.contains(&Choice::Fold(i))).is_err() {
             let back = steps.iter().enumerate().rev();
-            return Outcome::Failed(if start { Vec::new() } else { window(back.take_while(|&(j, _)| j >= after)) });
+            return Outcome::Failed(if start { Vec::new() } else { window(back.take_while(|&(j, _)| j >= after), true) });
         }
         steps.push(Step::of(&w, start));
     }
@@ -52,7 +52,7 @@ fn fold_step(signalled: bool) -> Step {
 fn a_run_of_signalled_folds_does_not_push_an_unsignalled_one_out() {
     let mut steps = vec![fold_step(false)];
     steps.extend((0..PRIMARIES + SECONDARIES).map(|_| fold_step(true)));
-    let c = window(steps.iter().enumerate().rev());
+    let c = window(steps.iter().enumerate().rev(), true);
     let n = steps.len();
     assert_eq!(c.len(), SECONDARIES + 1);
     assert_eq!(c[0], Choice::Fold(0));
@@ -60,9 +60,32 @@ fn a_run_of_signalled_folds_does_not_push_an_unsignalled_one_out() {
     assert_eq!(c[SECONDARIES], Choice::Fold(n - 1));
     let mut steps = vec![fold_step(false); PRIMARIES + 1];
     steps[0].start = true;
-    assert_eq!(window(steps.iter().enumerate().rev()).len(), PRIMARIES);
+    assert_eq!(window(steps.iter().enumerate().rev(), true).len(), PRIMARIES);
     steps.truncate(3);
-    assert_eq!(window(steps.iter().enumerate().rev()).len(), 3);
+    assert_eq!(window(steps.iter().enumerate().rev(), true).len(), 3);
+}
+
+/// Turns a fold-only stage cannot try do not fill its window and hide an older fold.
+#[test]
+fn turns_not_offered_do_not_fill_the_window() {
+    let turn = Step { start: false, fold: false, signalled: false, turn: true };
+    let mut steps = vec![fold_step(false)];
+    steps.extend(vec![turn; PRIMARIES]);
+    assert_eq!(window(steps.iter().enumerate().rev(), false), [Choice::Fold(0)]);
+    assert_eq!(window(steps.iter().enumerate().rev(), true).len(), PRIMARIES);
+}
+
+/// A face of collinear triangles has no area to orient its plane, but its corners still must
+/// lie in one: three along three axes are refused, two along two axes and any number on one
+/// line are kept.
+#[test]
+fn collinear_triangles_of_a_planar_face_must_lie_in_one_plane() {
+    let pos = [[0.0; 3], [-128.0, 0.0, 0.0], [128.0, 0.0, 0.0], [0.0, -128.0, 0.0], [0.0, 128.0, 0.0], [0.0, 0.0, -128.0], [0.0, 0.0, 128.0]];
+    let axes = [[1, 0, 2], [3, 0, 4], [5, 0, 6]];
+    assert!(!face_is_flat(&pos, &axes, 0.5));
+    assert!(face_is_flat(&pos, &axes[..2], 0.5));
+    assert!(face_is_flat(&pos, &axes[..1], 0.5));
+    assert!(face_is_flat(&pos, &[[0, 0, 0]], 0.5));
 }
 
 /// Every set of at most two choices over `t` triangles, in an order that moves the first
@@ -113,7 +136,7 @@ fn a_resumed_attempt_matches_a_fresh_walk() {
             };
             let n = a.normals.as_ref().unwrap();
             for every in [1, SNAP_EVERY] {
-                let mut r = Resume::new(&a, n, every);
+                let mut r = Resume::new(&a, n, true, every);
                 let mut kinds = [0; 3];
                 for flips in flip_sets(t) {
                     let got = digest(r.attempt(&a, &flips));
@@ -160,7 +183,7 @@ fn a_resumed_attempt_matches_a_fresh_walk_on_arbitrary_arrays() {
             steps: &steps,
         };
         let n = a.normals.as_ref().unwrap();
-        let mut r = Resume::new(&a, n, 1);
+        let mut r = Resume::new(&a, n, true, 1);
         for flips in flip_sets(t) {
             let got = digest(r.attempt(&a, &flips));
             let want = digest(fresh(&a, n, &flips));
@@ -196,6 +219,9 @@ fn a_search_stops_when_the_stream_steps_run_out() {
     assert!(unique_fit_reading(&a).0.is_some());
     let spent = u64::MAX - steps.get();
     assert!(spent > 4);
+    steps.set(spent);
+    assert!(unique_fit_reading(&a).0.is_some(), "a fit may spend the last step");
+    assert_eq!(steps.get(), 0);
     steps.set(spent - 1);
     assert!(unique_fit_reading(&a).0.is_none());
     assert_eq!(steps.get(), 0);

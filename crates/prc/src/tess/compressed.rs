@@ -34,7 +34,7 @@
 //! that does not fit is walked again with the fold inverted at its second triangle, then at
 //! its last unoriented triangle before the failure. A planar face must rebuild flat
 //! ([`bend`], [`MAX_BEND`]). A mesh no retried walk fits is searched ([`search`]) and kept
-//! only when one geometry fits.
+//! only when one geometry fits among the combinations searched.
 //!
 //! Only the three-statuses-per-triangle `edge_status` form is reconstructed (the first `T`
 //! are read); the one-per-triangle form walks differently.

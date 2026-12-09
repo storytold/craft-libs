@@ -48,12 +48,21 @@ fn face_is_flat(pos: &[V], ts: &[[u32; 3]], tolerance: f64) -> bool {
         centre = add(centre, add(p, add(q, r)));
     }
     if dot(normal, normal) == 0.0 {
-        return true;
+        normal = corner_plane(&ts.iter().flatten().map(|&v| at(v)).collect::<Vec<_>>());
     }
     #[allow(clippy::cast_precision_loss)] // A face's triangle count.
     let centre = scale(centre, 1.0 / ts.len().saturating_mul(3) as f64);
     let normal = unit(normal);
     ts.iter().flatten().all(|&v| dot(sub(at(v), centre), normal).abs() <= MAX_BEND * tolerance)
+}
+
+/// A normal of the plane through the first corner, the corner farthest from it, and the corner
+/// farthest from the line through those two; zero when every corner lies on one line.
+fn corner_plane(corners: &[V]) -> V {
+    let Some(&p) = corners.first() else { return [0.0; 3] };
+    let farthest = |best: V, v: V| if dot(v, v) > dot(best, best) { v } else { best };
+    let along = corners.iter().map(|&q| sub(q, p)).fold([0.0; 3], farthest);
+    corners.iter().map(|&r| cross(along, sub(r, p))).fold([0.0; 3], farthest)
 }
 
 /// One inverted decision at a triangle: its fold, or the half-turn of its degenerate apex
@@ -128,7 +137,7 @@ fn searched_reading(a: &Arrays<'_>) -> (Search, bool) {
         let (found, reads) = search_reading(a, n, Plan { turns, depth, budget: STEP_BUDGET });
         reads_turned |= reads;
         match found {
-            Search::NoFit if a.steps.get() > 0 => {}
+            Search::NoFit => {}
             found => return (found, reads_turned),
         }
     }
@@ -176,7 +185,7 @@ impl Search {
 /// [`Arrays::ortho_turned`]. Each attempt resumes the last one's walk where their choices
 /// first differ, so the budget counts triangle steps actually taken.
 fn search_reading(a: &Arrays<'_>, n: &NormalArrays<'_>, plan: Plan) -> (Search, bool) {
-    let mut walker = Resume::new(a, n, SNAP_EVERY);
+    let mut walker = Resume::new(a, n, plan.turns, SNAP_EVERY);
     let mut stack = vec![Vec::new()];
     let mut found: Option<Rebuilt> = None;
     while walker.spent < plan.budget && a.steps.get() > 0 {
@@ -189,7 +198,7 @@ fn search_reading(a: &Arrays<'_>, n: &NormalArrays<'_>, plan: Plan) -> (Search, 
                 _ => found = Some(m),
             },
             Outcome::Failed(c) if flips.len() < plan.depth => {
-                for j in c.into_iter().filter(|j| plan.turns || matches!(j, Choice::Fold(_))) {
+                for j in c {
                     let mut g = flips.clone();
                     g.push(j);
                     stack.push(g);
@@ -198,7 +207,7 @@ fn search_reading(a: &Arrays<'_>, n: &NormalArrays<'_>, plan: Plan) -> (Search, 
             Outcome::Failed(_) | Outcome::Dead => {}
         }
     }
-    let complete = stack.is_empty() && a.steps.get() > 0;
+    let complete = stack.is_empty() && !walker.w.denied;
     let search = match found {
         Some(m) if complete => Search::Unique(Box::new(m)),
         Some(_) => Search::Refused,
@@ -230,13 +239,13 @@ impl Step {
 
 /// The candidates a search tries after a failure, from `back`: the steps before it, nearest
 /// first, within its component and after the last inversion. The last [`PRIMARIES`]
-/// unsignalled folds and turns, and at most [`SECONDARIES`] signalled folds among them,
+/// unsignalled folds and, if `turns` are offered, turns, and at most [`SECONDARIES`] signalled folds among them,
 /// nearest last.
-fn window<'s>(back: impl Iterator<Item = (usize, &'s Step)>) -> Vec<Choice> {
+fn window<'s>(back: impl Iterator<Item = (usize, &'s Step)>, turns: bool) -> Vec<Choice> {
     let (mut primaries, mut secondaries) = (0usize, 0usize);
     let mut c = Vec::new();
     for (i, s) in back {
-        if s.turn {
+        if turns && s.turn {
             c.push(Choice::Turn(i));
             primaries = primaries.saturating_add(1);
         }
@@ -276,6 +285,8 @@ struct Resume<'a> {
     steps: Vec<Step>,
     snaps: Vec<Snap>,
     snapped: usize,
+    /// Whether turn candidates are offered.
+    turns: bool,
     /// Triangles between snapshots.
     every: usize,
     /// Triangle steps taken so far.
@@ -283,10 +294,10 @@ struct Resume<'a> {
 }
 
 impl<'a> Resume<'a> {
-    fn new(a: &Arrays<'_>, n: &'a NormalArrays<'a>, every: usize) -> Self {
+    fn new(a: &Arrays<'_>, n: &'a NormalArrays<'a>, turns: bool, every: usize) -> Self {
         let w = Walk::new(a.triangles, a.limit, Some(NormalReader::new(n)));
         let snap = Snap { mark: w.mark(0), stack: Vec::new(), next: None, sliver: None, held: SNAP_ELEMENTS };
-        Resume { w, flips: Vec::new(), steps: Vec::new(), snaps: vec![snap], snapped: SNAP_ELEMENTS, every: every.max(1), spent: 0 }
+        Resume { w, flips: Vec::new(), steps: Vec::new(), snaps: vec![snap], snapped: SNAP_ELEMENTS, turns, every: every.max(1), spent: 0 }
     }
 
     /// Walks the whole mesh oriented, inverting each of `flips`, with no retries; the same
@@ -357,7 +368,7 @@ impl<'a> Resume<'a> {
     /// The [`window`] of candidates before a failure at `failed`, in its component and from
     /// `after` on.
     fn candidates(&self, failed: usize, after: usize) -> Vec<Choice> {
-        window((after..failed).rev().map_while(|i| self.steps.get(i).map(|s| (i, s))))
+        window((after..failed).rev().map_while(|i| self.steps.get(i).map(|s| (i, s))), self.turns)
     }
 }
 

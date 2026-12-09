@@ -41,6 +41,8 @@ pub(super) struct Walk<'a> {
     pub(super) reads_turned: bool,
     /// The running planes of the planar faces walked so far.
     pub(super) planes: Planes,
+    /// Whether any step, rewound or not, was refused because [`Arrays::steps`] ran out.
+    pub(super) denied: bool,
     limit: usize,
 }
 
@@ -79,6 +81,7 @@ impl<'a> Walk<'a> {
             degenerate: false,
             reads_turned: false,
             planes: Planes::default(),
+            denied: false,
             limit,
         }
     }
@@ -246,14 +249,18 @@ impl<'a> Walk<'a> {
         let long = [pq, sub(r, q), sub(p, r)].iter().map(|v| dot(*v, *v).sqrt()).fold(0.0, f64::max);
         let w = cross(pq, pr);
         let sine = (dot(w, w) / (dot(pq, pq) * dot(pr, pr))).sqrt();
-        self.weak = long > 0.0 && dot(w, w).sqrt() / long <= tolerance;
+        self.weak = long == 0.0 || dot(w, w).sqrt() / long <= tolerance;
         self.thin = self.weak && (sine.is_nan() || sine <= MIN_SINE);
         w
     }
 
     /// Adds one triangle; `flip` inverts its fold. Each step spends one of [`Arrays::steps`].
     pub(super) fn step(&mut self, a: &Arrays<'_>, status: i32, flip: bool) -> Result<(), &'static str> {
-        a.steps.set(a.steps.get().checked_sub(1).ok_or("the rebuild ran out of search steps")?);
+        let Some(steps) = a.steps.get().checked_sub(1) else {
+            self.denied = true;
+            return Err("the rebuild ran out of search steps");
+        };
+        a.steps.set(steps);
         let (tri, fold) = self.triangle(a)?;
         self.share(tri)?;
         self.signalled = false;
@@ -266,10 +273,10 @@ impl<'a> Walk<'a> {
             self.planes.place(n, self.tris.len(), corners, a.tolerance, oriented)?;
         }
         self.tris.push(tri);
+        self.continue_from(tri, status, fold);
         if self.held() > self.limit {
             return Err("the rebuild needs more than the decoded-element allowance left");
         }
-        self.continue_from(tri, status, fold);
         Ok(())
     }
 
