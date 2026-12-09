@@ -302,6 +302,22 @@ fn tile_grid_framed_pictures(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     .into()
 }
 
+/// A list of styles: one column of bare tiles, each row ended by a divider (`row_rules`), the second selected with the
+/// fill running between its two dividers.
+#[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn tile_grid_row_rules(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    const STYLES: [&str; 6] = ["Regular", "Italic", "Medium", "Bold", "Bold Italic", "Black"];
+    let selection = data.value("selection", Selection::single(1usize));
+    let grid = TileGrid::new("Styles")
+        .column_rule(ColumnRule::Exactly(1))
+        .caption(CaptionPlace::None)
+        .aspect(6.0)
+        .picture_edge(PictureEdge::Fill)
+        .row_rules()
+        .selection(Bind::bound(selection));
+    grid.show_items(ui, &Photos(STYLES.len()), &mut |key, _| Tile::new(STYLES[*key]).glyph("Aa")).into()
+}
+
 /// Sections of slides whose headers scroll away with their slides instead of pinning at the top.
 #[story(TileGrid<'static, usize>, covers = [], drive = Drive::Never)]
 fn tile_grid_headers_scroll_with_tiles(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

@@ -558,6 +558,11 @@ pub struct Tile<'a> {
     #[style_key]
     #[prop]
     picture_edge: PictureEdge,
+    /// The tile is in a row that dividers close (the grid's `row_rules`): its fill has square corners, so it meets the
+    /// dividers above and below it along its whole width.
+    #[style_key]
+    #[prop]
+    ruled_row: bool,
     /// Where a card shows that it is selected or current: the grid's, applied to its tiles.
     #[style_key]
     #[prop]
@@ -690,6 +695,7 @@ impl<'a> Tile<'a> {
             caption_type: CaptionType::Small,
             flat_thumbnail: false,
             picture_edge: PictureEdge::Open,
+            ruled_row: false,
             card_mark: CardMark::Picture,
             paper: None,
             icon_zoom: None,
@@ -1158,7 +1164,7 @@ impl Component for Tile<'_> {
         } else {
             Stateful::new(0.0).on(States::new(thin, thin, thin, thin)).when(Flags::CURRENT, thin)
         };
-        let radius = UiTokens::corner(tokens.shape.radius.control);
+        let radius = if key.ruled_row { CornerRadius::ZERO } else { UiTokens::corner(tokens.shape.radius.control) };
         let mut surface = SurfaceLook::new(fill).radius(radius);
         if whole {
             // A band tile, a page card or a whole-card mark: the selected tile is outlined as a whole.
