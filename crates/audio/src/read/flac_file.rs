@@ -125,7 +125,7 @@ struct Indexer<'s, 'a> {
     /// Bytes still to be stepped over: a file whose damage would make indexing take longer than a
     /// few passes over it is refused.
     budget: u64,
-    /// The stream's block strategy, from its first frame.
+    /// The stream's block strategy, from its first frame that decodes.
     variable: Option<bool>,
     /// Samples per frame of a fixed block size stream.
     nominal: u64,
@@ -235,14 +235,16 @@ impl<'s, 'a> Indexer<'s, 'a> {
         let (mut expected, mut timeline) = (0u64, 0u64);
         let mut cand = self.next_header(first)?;
         while let Some((s, h)) = cand {
-            if self.variable.is_none() {
-                self.variable = Some(h.variable);
-                if self.nominal == 0 {
-                    self.nominal = h.block_size as u64;
-                }
-            }
             cand = match self.frame_end(s, &h)? {
                 Some(e) => {
+                    // The first frame that decodes sets the block strategy, so a header that
+                    // only looked valid does not.
+                    if self.variable.is_none() {
+                        self.variable = Some(h.variable);
+                        if self.nominal == 0 {
+                            self.nominal = h.block_size as u64;
+                        }
+                    }
                     let coded = self.coded(&h);
                     let block = h.block_size as u64;
                     // Never past the declared length; without one, a jump longer than any loss
@@ -394,6 +396,25 @@ mod tests {
         let mut body = vec![0x10];
         body.extend(bits.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |b, (i, &x)| b | u8::from(x) << (7 - i))));
         body
+    }
+
+    /// A header of the other block strategy that passes its CRC-8 but does not decode, before
+    /// the first frame, does not set the stream's strategy.
+    #[test]
+    fn a_header_that_does_not_decode_does_not_set_the_block_strategy() {
+        let frames = ramps(3);
+        let mut bytes = file(&frames);
+        let mut fake = header(0);
+        fake[1] = 0xF9;
+        fake.pop();
+        let crc = crc8(&fake);
+        fake.push(crc);
+        // a subframe header whose padding bit is set
+        fake.extend_from_slice(&[0x80, 0, 0, 0]);
+        bytes.splice(42..42, fake);
+        let (info, buf) = crate::decode(&bytes, None).unwrap();
+        assert_eq!(info.damaged, 0);
+        assert_eq!(buf.channels, vec![samples(&frames)]);
     }
 
     /// A Rice-coded frame longer than its samples would be verbatim is not taken for damage.
