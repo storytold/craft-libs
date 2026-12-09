@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use craft_timeline::{FrameRate, Tick};
 
-use super::ids::{META_DICTIONARY, ROOT, cls, ddef, def, path, pid};
+use super::ids::{ROOT, cls, ddef, def, path, pid};
 use super::store::{self, Auid, Obj, Value, rational, utf16z};
 use crate::model::{CItem, CKind, CMarker, Composition, Document, Gain, Source, ticks_to_units};
 use crate::{Error, Identity, Report, Result};
@@ -475,13 +475,9 @@ pub(crate) fn write(
         .with(pid::CONTENT, Value::Strong(Box::new(content)))
         .with(pid::DICTIONARY, Value::Strong(Box::new(dict)))
         .with(pid::IDENTIFICATION_LIST, Value::StrongVec(vec![ident]));
-    // The meta-dictionary holds only extensions to the baseline object model, and everything written
-    // here is baseline, so its class and type definition sets are empty; readers that load them
-    // (pyaaf2) still need the sets to be there (filmcraft#323).
-    let meta = Obj::new(META_DICTIONARY)
-        .with(pid::META_CLASS_DEFINITIONS, Value::StrongSet(Vec::new(), pid::META_IDENTIFICATION))
-        .with(pid::META_TYPE_DEFINITIONS, Value::StrongSet(Vec::new(), pid::META_IDENTIFICATION));
-    let root = Obj::new(ROOT).with(pid::ROOT_META_DICTIONARY, Value::Strong(Box::new(meta))).with(pid::ROOT_HEADER, Value::Strong(Box::new(header)));
+    let root = Obj::new(ROOT)
+        .with(pid::ROOT_META_DICTIONARY, Value::Strong(Box::new(super::meta::dictionary())))
+        .with(pid::ROOT_HEADER, Value::Strong(Box::new(header)));
     store::write(&root, version).map_err(Error::Other)
 }
 
