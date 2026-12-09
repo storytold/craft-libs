@@ -41,7 +41,8 @@ impl Window {
             let mut clip = Rect::NOTHING;
             let shell = AppShell::new(WindowKey::main());
             let shell = if *fixed_float { shell.fixed_floating_options_bar(320.0, 14.0) } else { shell };
-            let out = shell.options_place(Bind::bound(&mut *place))
+            let out = shell
+                .options_place(Bind::bound(&mut *place))
                 .options_bottom_dock(bottom_dock)
                 .options_bar(
                     true,
@@ -49,7 +50,8 @@ impl Window {
                     |ui, _, _: &mut ()| {
                         grip = BarGrip::new().show(ui).rect;
                         clip = ui.clip_rect();
-                        let contents = if *wide_content { "Options with far more than one fixed bar's worth of controls ".repeat(10) } else { "Options".into() };
+                        let contents =
+                            if *wide_content { "Options with far more than one fixed bar's worth of controls ".repeat(10) } else { "Options".into() };
                         Text::new(contents).show(ui);
                     },
                 )

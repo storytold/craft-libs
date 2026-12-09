@@ -121,7 +121,13 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
             let body = Rect::from_min_size(ui.max_rect().min, rect.size());
             let strip = FloatingBarGrip(Some((body, strip_width)));
             ui.set_clip_rect(ui.clip_rect().intersect(body));
-            with_env(ui, |overrides| overrides.values.set(strip), |ui| add(ui, bcx, app));
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(strip);
+                },
+                |ui| add(ui, bcx, app),
+            );
         });
         return (layer.output.response.rect, !ui.is_sizing_pass());
     }
@@ -1124,7 +1130,8 @@ impl<'a, S> AppShell<'a, S> {
                         let key = placed.slot.key();
                         let extent = placed.extent(&tokens, &measured_before);
                         let corner = floats.then(|| held.corner(regions.body, tokens.space.gap.section));
-                        let fixed_float = corner.zip(floating_options).map(|(corner, geometry)| (geometry.rect(corner, extent, region), geometry.strip_width));
+                        let fixed_float =
+                            corner.zip(floating_options).map(|(corner, geometry)| (geometry.rect(corner, extent, region), geometry.strip_width));
                         let place = SlotPlace {
                             key,
                             edge: placed.edge,
