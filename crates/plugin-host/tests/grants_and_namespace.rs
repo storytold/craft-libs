@@ -22,7 +22,7 @@ use craft_plugin_host::dispatch::{DispatchConfig, HostDispatcher, PluginContext}
 use craft_plugin_host::engine::wasmi::WasmiEngine;
 use craft_plugin_host::engine::{EngineId, HostError, LoadError};
 use craft_plugin_host::lifecycle::{Decision, InstallOutcome, LifecycleError, PluginState, UpdateRisk};
-use craft_plugin_host::store::{DirStore, MemoryStore, PackageStore, Source, StoredGrant, StoredPlugin, package_sha256};
+use craft_plugin_host::store::{DirStore, MemoryStore, PackageStore, Source, StoreError, StoredGrant, StoredPlugin, package_sha256};
 use serde_json::{Value, json};
 
 // ---------------------------------------------------------------------------------------------
@@ -525,16 +525,21 @@ fn start_survives_a_squatter_already_on_disk_and_other_bad_entries() {
 }
 
 #[test]
-fn ids_that_differ_only_by_case_on_disk_load_one_and_fault_the_other() {
+fn an_id_that_differs_only_by_case_is_refused_and_the_first_plugin_survives() {
+    // On a case-insensitive file system both ids would name one directory, and the second save
+    // would replace the first plugin. The store refuses it on every file system, so this test
+    // gives the same result on Linux, macOS and Windows.
     let tmp = Tmp::new();
     let store = DirStore::new(&tmp.0);
     store.save(&stored("Org.Dup", echo_package("Org.Dup", "1.0.0", std_contribs()), Some("commands.run:app.*"))).unwrap();
-    store.save(&stored("org.dup", echo_package("org.dup", "1.0.0", std_contribs()), Some("commands.run:app.*"))).unwrap();
+    let refused = store.save(&stored("org.dup", echo_package("org.dup", "1.0.0", std_contribs()), Some("commands.run:app.*")));
+    assert!(matches!(&refused, Err(StoreError::IdClash { installed, .. }) if installed == "Org.Dup"), "{refused:?}");
+    // Saving the first plugin again is an update, not a clash.
+    store.save(&stored("Org.Dup", echo_package("Org.Dup", "1.0.1", std_contribs()), Some("commands.run:app.*"))).unwrap();
     let h = dir_harness(&tmp.0);
     let report = h.manager.restore().unwrap();
-    let active = report.iter().filter(|(_, s)| matches!(s, PluginState::Active { .. })).count();
-    let faulted = report.iter().filter(|(_, s)| matches!(s, PluginState::Faulted { .. })).count();
-    assert_eq!((active, faulted), (1, 1), "{report:?}");
+    assert_eq!(report.len(), 1, "{report:?}");
+    assert!(matches!(report[0].1, PluginState::Active { .. }), "{report:?}");
 }
 
 #[test]
