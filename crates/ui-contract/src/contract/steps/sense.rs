@@ -4,7 +4,7 @@ use crate::runtime::env::WheelScope;
 use crate::runtime::wheel;
 use crate::style::{Flags, StateSet};
 use craft_theme::{State, StateMix};
-use egui::{Context, Id};
+use egui::{Context, Id, Rect};
 
 /// Registers a wheel taker for next pass's split (8.6): `sensed`, the taker the wheel bits of the component's sense
 /// make (`WheelTaker::for_sense`). A component that senses no wheel bit takes no wheel, value control or not: the wheel
@@ -12,23 +12,34 @@ use egui::{Context, Id};
 /// part whose text overflows registers its own scroll taker (`text_adapter`), which passes the wheel on at its ends.
 /// Every value control that takes the wheel is a `WheelTaker::value` taker, in any scope: a wheel gesture it owns ends
 /// with a `WheelPhase::End` share. A value control with a text part that steps by the wheel (a number field) is a field
-/// (`WheelTaker::field`), which takes the plain wheel while focused wherever the pointer is. A value control takes the
+/// (`WheelTaker::field`), which takes the plain wheel while focused wherever the pointer is (in a `WheelScope::Bar`
+/// scope, only inside the scope's area). A value control takes the
 /// wheel only while focused or armed, on the axes it senses; inside a `WheelScope::Free` scope one that senses the
 /// wheel takes it without focus, unless it senses `Sense::WHEEL_Y_FOCUSED`, which no scope frees (a range whose wheel
 /// steps its focused thumb). Inside a `WheelScope::Gated` scope every taker waits for focus or arming. A zoom zone that
 /// takes no axis itself waits only for a gated scope: its wheel goes to the view around it. In a
 /// `WheelScope::Directional` scope, a value control that senses the wheel also takes horizontal intent, and takes
-/// vertical intent only while armed.
-pub(crate) fn register_wheel(ctx: &Context, sensed: Option<craft_behavior::WheelTaker<Id>>, value_control: bool, text: bool, scope: WheelScope) {
+/// vertical intent only while armed. In a `WheelScope::Bar` scope a value control without a text part is free as in
+/// `Free`, and a field waits for focus and then takes the wheel only with the pointer inside `area`, the scope's.
+pub(crate) fn register_wheel(
+    ctx: &Context,
+    sensed: Option<craft_behavior::WheelTaker<Id>>,
+    value_control: bool,
+    text: bool,
+    scope: WheelScope,
+    area: Option<Rect>,
+) {
     let Some(taker) = sensed else { return };
-    let free = !taker.gated && scope == WheelScope::Free;
+    let field = value_control && text;
+    let free = !taker.gated && (scope == WheelScope::Free || (scope == WheelScope::Bar && !field));
     let directional = value_control && scope == WheelScope::Directional;
     let zone = taker.zooms_view && !(taker.horizontal || taker.vertical || taker.zoom);
     wheel::register(
         ctx,
         taker
             .value(value_control)
-            .field(value_control && text)
+            .field(field)
+            .field_area(if field && scope == WheelScope::Bar { area } else { None })
             .gated(taker.gated || scope == WheelScope::Gated || (value_control && !free && !zone))
             .horizontal(taker.horizontal || directional)
             .directional(directional),
