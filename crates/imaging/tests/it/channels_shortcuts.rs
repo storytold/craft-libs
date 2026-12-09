@@ -14,7 +14,7 @@ fn the_host_can_label_channels_with_its_own_numbered_shortcuts() {
             ChannelRow::new(0, ChannelKind::Alpha(Default::default()), "Cyan"),
             ChannelRow::new(1, ChannelKind::QuickMask(Default::default()), "Quick Mask"),
         ];
-        ChannelsPanel::new(&rows).shortcut_numbers(vec![Some(3), Some(4)]).show(ui);
+        let _ = ChannelsPanel::new(&rows).shortcut_numbers(vec![Some(3), Some(4)]).show(ui);
     });
     fixture.room(egui::vec2(440.0, 320.0)).idle(4);
     let texts = fixture.texts();
