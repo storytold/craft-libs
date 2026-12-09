@@ -36,6 +36,23 @@ craft_ui::words! {
         clipping: "rawDevelop.clipping" = "Clipping";
         /// The accessible name of the color sampler marks and of the Color Sampler tool's readouts.
         samplers: "rawDevelop.samplers" = "Color samplers";
+        /// The White Balance tool's button in the Color section.
+        white_balance_tool: "rawDevelop.whiteBalanceTool" = "White Balance Tool";
+        /// The history step of a click of the White Balance tool.
+        white_balance: "rawDevelop.whiteBalance" = "White Balance";
+        /// The note after a click of the White Balance tool; `{temperature}` and `{tint}` the values it set.
+        white_balance_set: template "rawDevelop.whiteBalanceSet" = "White balance set: Temperature {temperature}, Tint {tint}";
+        /// The note when the cast is stronger than the controls can correct; `{temperature}` and `{tint}` the values set.
+        white_balance_partial: template "rawDevelop.whiteBalancePartial" =
+            "The cast is too strong to correct fully. Closest: Temperature {temperature}, Tint {tint}";
+        /// The note when the clicked spot is clipped.
+        white_balance_clipped: "rawDevelop.whiteBalanceClipped" = "That spot is overexposed. Click a neutral area that still shows detail.";
+        /// The note when the clicked spot is too dark.
+        white_balance_dark: "rawDevelop.whiteBalanceDark" = "That spot is too dark. Click a brighter neutral area.";
+        /// The note when the click is off the picture.
+        white_balance_outside: "rawDevelop.whiteBalanceOutside" = "Click inside the picture to set the white balance.";
+        /// The note when the picture's develop sets no white balance from a click.
+        white_balance_unsupported: "rawDevelop.whiteBalanceUnsupported" = "White balance from a click is not available for this picture.";
         /// The accessible name of the scope.
         scope: "rawDevelop.scope" = "Scope";
         /// The note under the canvas; `{n}` the milliseconds the develop took.

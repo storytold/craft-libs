@@ -13,6 +13,9 @@ pub enum RawDevelopCommands {
     /// The sampler tool.
     #[command(modal = "in_dialogs", label = "Color Sampler Tool", default = "S")]
     SamplerTool,
+    /// The white balance tool.
+    #[command(modal = "in_dialogs", label = "White Balance Tool", default = "I")]
+    WhiteBalanceTool,
     /// The hand tool.
     #[command(modal = "in_dialogs", label = "Hand Tool", default = "H")]
     Hand,
