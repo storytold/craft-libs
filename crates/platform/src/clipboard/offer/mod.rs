@@ -66,10 +66,13 @@ impl Offer {
         None
     }
 
-    pub(super) fn attach_wayland_client(&mut self, #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] client: WaylandClient) {
-        #[cfg(target_os = "linux")]
+    #[cfg(target_os = "linux")]
+    pub(super) fn attach_wayland_client(&mut self, client: WaylandClient) {
         self.state.attach_wayland_client(client);
     }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn attach_wayland_client(&mut self, _client: WaylandClient) {}
 }
 
 /// One text-like flavour a write offers, with its index in the caller's flavours.
