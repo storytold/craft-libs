@@ -78,3 +78,18 @@ fn feature_config_indic_breaks_between_aksharas_across_scripts() {
     let grapheme_breaks: Vec<_> = conjunct.grapheme_indices(true).skip(1).map(|(offset, _)| offset).collect();
     assert_eq!(offsets(conjunct, &Options::default()), grapheme_breaks);
 }
+
+/// Script ranges that are not Indic must not introduce breaks, especially inside dictionary
+/// controlled Myanmar runs.
+#[trial]
+fn feature_config_indic_does_not_segment_unrelated_alphabetic_scripts() {
+    for (script, text) in [
+        ("Myanmar", "\u{A9E0}\u{A9E1}"),
+        ("Cherokee", "\u{AB70}\u{AB71}"),
+        ("Latin Extended-E", "\u{AB30}\u{AB31}"),
+        ("Ethiopic Extended-A", "\u{AB01}\u{AB02}"),
+        ("Wancho", "\u{1E2C0}\u{1E2C1}"),
+    ] {
+        assert!(offsets(text, &Options::default()).is_empty(), "{script}");
+    }
+}
