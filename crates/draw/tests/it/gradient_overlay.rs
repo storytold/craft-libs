@@ -27,24 +27,45 @@ fn gradient() -> LineGradient {
 
 struct Shown {
     fixture: Fixture,
+    value: Rc<RefCell<LineGradient>>,
     selected: Rc<RefCell<Option<StopRef>>>,
+    /// How many color requests the overlay made.
+    requested: Rc<RefCell<usize>>,
 }
 
 fn shown() -> Shown {
-    let held = Rc::new(RefCell::new(gradient()));
+    let value = Rc::new(RefCell::new(gradient()));
     let selected = Rc::new(RefCell::new(None));
-    let chosen = Rc::clone(&selected);
+    let requested = Rc::new(RefCell::new(0));
+    let (held, chosen, asked) = (Rc::clone(&value), Rc::clone(&selected), Rc::clone(&requested));
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
         let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
         Canvas::new("Document").view(view).show(ui, |ui, body| {
             let mut value = held.borrow_mut();
             let mut selection = chosen.borrow_mut();
-            GradientOverlay::new("Gradient", Bind::bound(&mut *value)).shared_selection(Bind::bound(&mut *selection)).show_at(ui, body.rect)
+            let out =
+                GradientOverlay::new("Gradient", Bind::bound(&mut *value)).shared_selection(Bind::bound(&mut *selection)).show_at(ui, body.rect);
+            *asked.borrow_mut() += usize::from(out.color_requested.is_some());
+            out
         });
     });
     fixture.settle();
-    Shown { fixture, selected }
+    Shown { fixture, value, selected, requested }
+}
+
+/// The pointer drifting while the second press of a double click on a stop is held asks for its color and moves
+/// nothing; the next drag moves the stop again.
+#[trial]
+fn a_double_click_that_drifts_requests_the_color_and_leaves_the_gradient_as_it_was() {
+    let mut s = shown();
+    let stop = s.fixture.by_label("Color stop 2 of 3").expect("the overlay shows its stops as parts");
+    let before = s.value.borrow().clone();
+    s.fixture.click(&stop).drag(&stop, egui::vec2(30.0, 0.0)).settle();
+    assert_eq!(*s.requested.borrow(), 1, "the second press asks for the color");
+    assert_eq!(*s.value.borrow(), before, "the drift moves nothing");
+    s.fixture.advance(1.0).drag(&stop, egui::vec2(30.0, 0.0)).settle();
+    assert!(s.value.borrow().stops.color[1].location > before.stops.color[1].location, "a drag of its own moves the stop");
 }
 
 #[trial]

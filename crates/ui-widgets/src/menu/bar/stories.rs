@@ -1,6 +1,6 @@
 //! Stories of the menu bar, the edit menu and the panel menu.
 
-use super::{MenuBar, MenuHelp, MenuTitle, MenuTitlePad};
+use super::{MenuBar, MenuHelp, MenuTitle, MenuTitleLook, MenuTitlePad};
 use crate::buttons::{IconButton, PopupMark};
 use crate::contract::{Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use crate::display::Divider;
@@ -89,6 +89,15 @@ fn menu_bar_open(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     MenuBar::new("Main menu", titles()).show(ui).into()
 }
 
+/// A view's own menu bar (`in_view`): drawn in its window with its titles under every menu placement, also where the
+/// app menu lives in the OS bar at the top of the screen. It leaves F10 and Alt to the app menu.
+#[story(MenuBar<'static>, covers = [], drive = Drive::Custom(open_file))]
+fn menu_bar_in_view(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    // The story shows the running platform's placement; the trial
+    // `a_views_own_bar_shows_its_titles_where_the_app_menu_lives_in_the_os_bar` runs the bar under macOS's.
+    MenuBar::new("View menu", titles()).in_view(true).keyboard(false).show(ui).into()
+}
+
 /// Titles set closer (`MenuTitlePad::Control`), as an app sets it at its root for a bar whose menus share the line with
 /// many controls.
 #[story(MenuBar<'static>, covers = [], drive = Drive::Never)]
@@ -97,6 +106,21 @@ fn menu_bar_close_titles(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         ui,
         |overrides| {
             overrides.values.set(MenuTitlePad::Control);
+        },
+        |ui| MenuBar::new("Main menu", titles()).show(ui),
+    )
+    .into()
+}
+
+/// Titles that stand as bare push buttons (`MenuTitleLook::Button`), a push button high with its corners and the tight
+/// gap beside the text, as egui's menu bar draws them; the open File menu's title shows the hover tint.
+#[story(MenuBar<'static>, covers = [], drive = Drive::Custom(open_file))]
+fn menu_bar_button_titles(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(MenuTitleLook::Button);
+            overrides.values.set(CommandHighlight::Hover);
         },
         |ui| MenuBar::new("Main menu", titles()).show(ui),
     )
