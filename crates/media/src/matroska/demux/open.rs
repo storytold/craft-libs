@@ -51,6 +51,12 @@ pub(super) fn open_stored<S: ByteSource + ?Sized>(src: &S, opts: &OpenOptions, c
             return Ok(file);
         }
     }
+    // A scan whose tables are saved reads the file anew: the window an earlier pass over this source
+    // kept (a Demuxer opened without an index) may hold bytes of the file before an edit, of
+    // another content version than the one the key was made from.
+    if key.is_some() {
+        cache.forget_window();
+    }
     let (file, elements) = open_impl(src, opts, cache, None)?;
     // A file whose content version changed during the scan (written meanwhile) is not saved: its
     // tables may not be the ones of the bytes the key was made from.

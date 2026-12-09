@@ -635,6 +635,57 @@ fn a_file_edited_during_the_scan_is_not_saved() {
     drop(registered);
 }
 
+/// A file that is `before` with content version 1 until `edited` is set, then `after` with content
+/// version 2.
+struct EditedBetweenReads<'a> {
+    before: &'a [u8],
+    after: &'a [u8],
+    edited: std::sync::atomic::AtomicBool,
+}
+
+impl ByteSource for EditedBetweenReads<'_> {
+    fn len(&self) -> u64 {
+        self.before.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        let bytes = if self.edited.load(std::sync::atomic::Ordering::SeqCst) { self.after } else { self.before };
+        bytes.read_at(offset, buf)
+    }
+    fn content_version(&self) -> Option<Vec<u8>> {
+        Some(vec![if self.edited.load(std::sync::atomic::Ordering::SeqCst) { 2 } else { 1 }])
+    }
+}
+
+/// A small file (all of it in the read window) opened by a Demuxer without an index, then edited
+/// (one block's timestamp, a new content version) before the Demuxer builds its index: the index
+/// is the one of the edited file, not of the bytes the first open read, and so is what the store
+/// keeps under the edited file's key for the next open.
+#[test]
+fn an_index_built_after_an_edit_is_the_edited_files() {
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = spread_clusters(6, 2_000, 3, 0);
+    let after = spread_clusters(6, 2_000, 3, 7);
+    assert_eq!(before.len(), after.len());
+    assert!(before.len() < 64 * 1024);
+    let plain = OpenOptions::default();
+    let scan_before = scanned(&open_with(&before[..], &plain).unwrap());
+    let scan_after = scanned(&open_with(&after[..], &plain).unwrap());
+    assert_ne!(scan_before, scan_after);
+    let source = EditedBetweenReads { before: &before, after: &after, edited: Default::default() };
+    let unindexed = OpenOptions { index: false, verify_crc: false, index_limit: None };
+    let mut demuxer = Demuxer::with_options(&source, unindexed).unwrap();
+    assert!(!demuxer.file().indexed);
+    source.edited.store(true, std::sync::atomic::Ordering::SeqCst);
+    let store = std::sync::Arc::new(CountingStore::new(store_key(&source).unwrap()));
+    let registered = Registered::new(store.clone());
+    demuxer.build_index().unwrap();
+    assert_eq!(scanned(demuxer.file()), scan_after);
+    // The next open takes the tables from the store: those of the edited file.
+    assert_eq!(scanned(&open_with(&source, &plain).unwrap()), scan_after);
+    assert_eq!(store.counts(), (2, 1));
+    drop(registered);
+}
+
 /// A Cluster at timestamp `ts` with one keyframe of track 1.
 fn one_cluster_body(ts: u64) -> Vec<u8> {
     let mut c = Vec::new();
