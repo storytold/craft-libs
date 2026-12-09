@@ -70,8 +70,11 @@ impl Window {
                         clip = ui.clip_rect();
                         let mut show_grip = |ui: &mut egui::Ui| {
                             grip = BarGrip::new().show(ui).rect;
-                            let contents =
-                                if *wide_content { "Options with far more than one fixed bar's worth of controls ".repeat(10) } else { "Options".into() };
+                            let contents = if *wide_content {
+                                "Options with far more than one fixed bar's worth of controls ".repeat(10)
+                            } else {
+                                "Options".into()
+                            };
                             content = Text::new(contents).show(ui).rect;
                         };
                         if *padded_bar {
