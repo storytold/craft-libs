@@ -383,11 +383,11 @@ fn spot_sink(log: &Arc<Mutex<SpotLog>>) -> InkSinkFn {
     })
 }
 
-/// A text string entry of `dict`, without control or undefined (U+FFFD) characters and at most [`MAX_CONDITION`]
-/// characters long; `None` when missing or blank.
+/// A text string entry of `dict`, without control characters and at most [`MAX_CONDITION`]
+/// characters long; `None` when missing or blank. What doesn't decode stays as U+FFFD.
 fn text_entry(dict: &Dict<'_>, key: &[u8]) -> Option<String> {
     let s = dict.get::<PdfText<'_>>(key)?;
-    let text: String = pdf_text(s.as_bytes()).chars().filter(|c| !c.is_control() && *c != '\u{FFFD}').take(MAX_CONDITION).collect();
+    let text: String = pdf_text(s.as_bytes()).chars().filter(|c| !c.is_control()).take(MAX_CONDITION).collect();
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_string())
 }
@@ -700,5 +700,21 @@ endstream endobj
         assert_eq!(text, "Fogra \u{2022}\u{2014}\u{20AC}\u{FFFD}\u{02D8}\u{dc}");
         assert_eq!(pdf_text(b"A\x00\x17\t\r\n"), "A\u{FFFD}\u{FFFD}\t\r\n", "undefined below the accents but for whitespace");
         assert_eq!(pdf_text(b"\xFE\xFF\x00\x80"), "\u{80}", "UTF-16BE is not remapped");
+    }
+
+    #[test]
+    fn an_entry_keeps_a_replacement_character() {
+        // U+FFFD between FOGRA and 39, written in UTF-16BE, and as a byte PDFDocEncoding leaves
+        // undefined.
+        let raw = b"%PDF-1.4
+1 0 obj << /Type /Catalog /Pages 2 0 R /A <FEFF0046004F004700520041FFFD00330039> /B <464F475241AD3339> >> endobj
+2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+        let pdf = Pdf::new(raw.to_vec()).unwrap();
+        let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
+        for key in [b"A", b"B"] {
+            assert_eq!(text_entry(&catalog, key).as_deref(), Some("FOGRA\u{FFFD}39"));
+        }
     }
 }

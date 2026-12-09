@@ -2,7 +2,7 @@
 //! claim only: nothing here checks conformance (`pdfx1a::check_pdfx1a`, feature `flatten`,
 //! checks PDF/X-1a:2003).
 //!
-//! Carriers: the information dictionary's `GTS_PDFXVersion` (and, for the 2001 edition only,
+//! Carriers: the information dictionary's `GTS_PDFXVersion` (and, for PDF/X-1a,
 //! `GTS_PDFXConformance`) through PDF/X-3:2003; the XMP property `GTS_PDFXVersion` in the
 //! namespace `http://www.npes.org/pdfx/ns/id/` from PDF/X-4 on (ISO 15930-1 §5, 15930-4 §5,
 //! 15930-7 §6.10 and §6.11, 15930-9 §6.11.3). The header and the catalog's `/Version` are never
@@ -58,15 +58,15 @@ const KNOWN_LEVELS: &[&str] = &[
 #[non_exhaustive]
 pub struct PdfxClaim {
     /// The level claimed, verbatim: the XMP value when there is one, else the information
-    /// dictionary's. The one exception is `PDF/X-1:2001`, read as `PDF/X-1a:2001` when the
-    /// information dictionary states that version and its `GTS_PDFXConformance` says so. An
-    /// unregistered value is passed through, never mapped to the nearest known level.
+    /// dictionary's. The one exception is `PDF/X-1:2001` or `PDF/X-1:2003`, read as the same
+    /// year's `PDF/X-1a` when the information dictionary states that version and its
+    /// `GTS_PDFXConformance` says so. An unregistered value is passed through, never mapped to the nearest known level.
     pub level: String,
     /// XMP `pdfxid:GTS_PDFXVersion`.
     pub xmp_version: Option<String>,
     /// Information dictionary `/GTS_PDFXVersion`.
     pub info_version: Option<String>,
-    /// Information dictionary `/GTS_PDFXConformance` (the 2001 edition's X-1 and X-1a split).
+    /// Information dictionary `/GTS_PDFXConformance` (what makes an X-1 version X-1a).
     pub info_conformance: Option<String>,
     /// [`pdfx_output_intents`] of the file.
     pub output_intents: Vec<String>,
@@ -109,8 +109,10 @@ pub fn pdfx_claim(file: &Pdf) -> Option<PdfxClaim> {
     let info_version = info_text(b"GTS_PDFXVersion");
     let info_conformance = info_text(b"GTS_PDFXConformance");
     let version = xmp_version.clone().or_else(|| info_version.clone())?;
-    let level = match info_conformance.as_deref() {
-        Some(c @ "PDF/X-1a:2001") if version == "PDF/X-1:2001" && info_version.as_ref() == Some(&version) => c.to_owned(),
+    let level = match (version.as_str(), info_conformance.as_deref()) {
+        ("PDF/X-1:2001", Some(c @ "PDF/X-1a:2001")) | ("PDF/X-1:2003", Some(c @ "PDF/X-1a:2003")) if info_version.as_ref() == Some(&version) => {
+            c.to_owned()
+        }
         _ => version,
     };
     Some(PdfxClaim { level, xmp_version, info_version, info_conformance, output_intents: catalog.as_ref().map(output_intents).unwrap_or_default() })

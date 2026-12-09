@@ -99,6 +99,20 @@ fn the_2001_conformance_key_splits_x1_from_x1a() {
 }
 
 #[test]
+fn the_2003_conformance_key_splits_x1_from_x1a() {
+    let pair = |version: &str, conformance: &str| {
+        let info = format!("/GTS_PDFXVersion ({version}) /GTS_PDFXConformance ({conformance})");
+        pdfx_claim(&pdf("", &info, None)).unwrap()
+    };
+    let c = pair("PDF/X-1:2003", "PDF/X-1a:2003");
+    assert_eq!(c.level, "PDF/X-1a:2003");
+    assert!(c.is_recognised());
+    // Keys of different years don't pair.
+    assert_eq!(pair("PDF/X-1:2003", "PDF/X-1a:2001").level, "PDF/X-1:2003");
+    assert_eq!(pair("PDF/X-1:2001", "PDF/X-1a:2003").level, "PDF/X-1:2001");
+}
+
+#[test]
 fn a_utf16_info_value_decodes() {
     let c = pdfx_claim(&pdf("", "/GTS_PDFXVersion <FEFF005000440046002F0058002D0033003A0032003000300033>", None));
     assert_eq!(c.unwrap().level, "PDF/X-3:2003");
