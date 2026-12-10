@@ -449,11 +449,12 @@ fn a_modified_sweep_marks_its_own_range_and_a_click_reports_its_time() {
     assert!(ruler.playhead() > cut && ruler.playhead() < secs(14.0), "a plain press scrubs: {:?}", ruler.playhead());
     assert!(ruler.seen.borrow().work_area.is_empty(), "a plain press sweeps nothing");
 
-    // an Alt click reports its time and moves nothing
+    // an Alt click, on the ruler and away from every snap target, reports its time and moves nothing
     ruler.forget();
     ruler.fixture.advance(1.0);
     let scrubbed = ruler.playhead();
-    let clicked = secs(20.0);
+    let clicked = secs(7.0);
+    assert!(ruler.rect().contains(ruler.at(clicked, y)), "the click lands on the ruler");
     ruler.fixture.hold(Modifiers::ALT);
     ruler.fixture.click_at(ruler.at(clicked, y));
     ruler.fixture.hold(Modifiers::NONE);
