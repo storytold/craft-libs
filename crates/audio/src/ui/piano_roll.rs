@@ -16,7 +16,7 @@ use craft_timeline::ui::{CellMove, TimeAxis, TimeKeys, TimelineRuler, TimelineRu
 use craft_timeline::{ClipEdge, ClipId, EdgeZones, SnapTargets, Tick, TimeDivisions, TimeRange, edge_at, snap_floor, snap_time_except};
 use craft_ui::buttons::{Button, ButtonOutput};
 use craft_ui::contract::{
-    Access, Bind, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role,
+    Access, Bind, Common, Component, Cx, Focus as _, GridPlace, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role,
 };
 use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::commands::FireSource;
@@ -1455,6 +1455,18 @@ impl Component for PianoRoll<'_> {
 
     /// Each note in view is named by its key and its place; the pickable ghosts by their key; the lane by its name.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        // The grid's rows are its keys and its columns the cells the cell cursor steps over, from the start to the end of
+        // the content: none without a timeline's divisions.
+        let columns = time_axis(&cx.env).zip(time_divisions(&cx.env)).map_or(0, |(axis, divisions)| {
+            let (mut at, mut cells) = (Tick::ZERO, 0);
+            while at < axis.end {
+                let cell = divisions.cell_at(at);
+                at = (cell.start + cell.duration).max(at + Tick(1));
+                cells += 1;
+            }
+            cells
+        });
+        access.grid(GridPlace::grid(self.key_range().count(), columns));
         let Some(axis) = time_axis(&cx.env) else { return };
         let layout = self.layout(cx.rect, cx.style);
         for (index, note) in self.notes.iter().enumerate() {
