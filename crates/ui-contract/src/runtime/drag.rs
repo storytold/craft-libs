@@ -519,7 +519,7 @@ pub fn mark(ctx: &Context) -> Option<DropMark> {
 }
 
 /// Whether the running session carries files from the OS.
-fn carries_os_files(ctx: &Context) -> bool {
+pub(crate) fn carries_os_files(ctx: &Context) -> bool {
     board(ctx, |board| board.session.as_ref().is_some_and(|session| session.os))
 }
 

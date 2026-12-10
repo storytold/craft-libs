@@ -301,10 +301,10 @@ impl<'b> BodyHooks<'b> {
     /// The offset a drag held in an edge band of the view scrolls the body to from `from`, by the frame's time. The
     /// body takes the step only while no scroller inside it took one this pass (`reorder::edge_step_taken`), and marks
     /// it taken so a body around it does not step too. `None` when nothing moves, a rerun pass of a frame included: it
-    /// has no elapsed time.
+    /// has no elapsed time. Files dragged in from the OS scroll nothing: the OS holds that pointer, not the app.
     pub(super) fn edge_step_body(&self, scroll: Scroll, ctx: &Context, from: ScrollPos) -> Option<ScrollPos> {
         use crate::contract::reorder;
-        if !crate::runtime::drag::running(ctx) || reorder::edge_step_taken(ctx) {
+        if !crate::runtime::drag::running(ctx) || crate::runtime::drag::carries_os_files(ctx) || reorder::edge_step_taken(ctx) {
             return None;
         }
         let pos = crate::runtime::pointer::frame(ctx).pos?;

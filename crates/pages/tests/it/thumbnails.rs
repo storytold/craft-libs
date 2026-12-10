@@ -428,3 +428,39 @@ fn strip_picks_stay_beside_the_current_page() {
     assert_eq!(got(&picked), [1, 2, 3], "a Shift-click ranges from the page the plain click went to");
     assert_eq!(current.get(), 1, "a Shift-click does not go to the page");
 }
+
+/// Files from the OS hovering over a short Pages panel scroll nothing under a still pointer: the gap under the pointer
+/// stays before the page it was over, and the drop lands there.
+#[trial]
+fn os_files_hovering_a_short_panel_keep_the_gap_under_the_still_pointer() {
+    use craft_ui::testing::layout::in_region;
+    use craft_ui::testing::{Frames, pointer};
+    use egui::{Pos2, Rect, Vec2};
+
+    let pages = DemoPages::new(3);
+    let mut picked = Selection::default();
+    let gaps = RefCell::new(Vec::new());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut egui::Ui| {
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 400.0)), |ui| {
+            let out = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).show(ui);
+            gaps.borrow_mut().push(out.file_gap);
+        });
+    };
+    frames.idle(3, &mut show);
+    let tree = frames.tree();
+    let second = tree
+        .with_role(Role::LIST_ITEM)
+        .into_iter()
+        .find(|key| tree.name_of(*key) == Some("Page 2"))
+        .and_then(|key| tree.bounds_of(key))
+        .expect("page 2's thumbnail shows");
+    let at = second.center() - Vec2::new(0.0, second.height() * 0.25);
+    frames.hover_files(&["a.pdf"]);
+    frames.frame(vec![pointer::moved(at)], &mut show);
+    gaps.borrow_mut().clear();
+    frames.idle(20, &mut show);
+    let gaps = gaps.borrow();
+    assert_eq!(gaps.first().copied().flatten(), Some(1), "the files hover before page 2: {gaps:?}");
+    assert!(gaps.iter().all(|seen| *seen == gaps[0]), "the gap under the still pointer changes as the panel scrolls: {gaps:?}");
+}

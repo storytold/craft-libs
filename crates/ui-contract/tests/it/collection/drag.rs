@@ -1,13 +1,13 @@
 //! Drags in a collection: the marquee from empty space, the scroll at an edge while a drag is held, and which button
 //! drags rows.
 
-use super::kit::{Count, Dismissed, ROW_H, Row, Words};
+use super::kit::{Count, Dismissed, List, ROW_H, Row, Words};
 use super::review::PolicyList;
 use super::table::Table;
 use craft_behavior::{ItemSource, Selection, SelectionModel};
 use craft_ui::contract::{
-    Bind, CollectionEvent, CollectionProps, ContainerProps, DragScope, PendingDrop, Props as _, ReorderRule, Scroll, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _,
+    Bind, CollectionEvent, CollectionProps, ContainerProps, DragScope, DropAt, DropKind, DropPlace, OsFiles, PendingDrop, Props as _, ReorderRule,
+    Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
 };
 use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, pointer, trial};
@@ -179,6 +179,42 @@ fn a_drag_held_at_a_scroll_bodys_edge_scrolls_it_once_per_frame() {
     let moved = inner.scrolled() - before;
     assert!(held(moved), "the table scrolls its own rows {EDGE_STEP} a frame, not {moved} in {HELD} frames");
     assert!((lines[1].get() - rest.0).abs() < 0.5, "the panel around the table does not step too: {} -> {}", rest.0, lines[1].get());
+}
+
+/// Files from the OS hovering at a scroll body's edge scroll nothing under a still pointer: the OS holds that pointer,
+/// not the app, so the gap they hover stays where it is.
+#[trial]
+fn os_files_held_at_a_scroll_bodys_edge_scroll_nothing() {
+    let line = Cell::new(0.0f32);
+    let gaps = RefCell::new(Vec::new());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, PANEL), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("panel").show(ui, |ui, _| {
+                line.set(ui.next_widget_position().y);
+                for _ in 0..4 {
+                    Block::new(Vec2::new(PANEL.x, ROW_H)).show(ui);
+                }
+                let between = DropKind::new(DropPlace::Between, |_: &OsFiles, _: &DropAt<usize>| true);
+                let out = List::new(SelectMode::Single).rows(0, None).takes_drop(between).show_items(ui, &Count(40), &mut |_, _| Row::new());
+                gaps.borrow_mut().push(out.pending_drop);
+                for _ in 0..30 {
+                    Block::new(Vec2::new(PANEL.x, ROW_H)).show(ui);
+                }
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    let rest = line.get();
+    let at = Pos2::new(ORIGIN.x + PANEL.x / 2.0, ORIGIN.y + PANEL.y - 5.0);
+    frames.hover_files(&["a.png"]);
+    frames.frame(vec![pointer::moved(at)], &mut show);
+    gaps.borrow_mut().clear();
+    frames.idle(HELD, &mut show);
+    assert!((line.get() - rest).abs() < 0.5, "the body scrolls under files from the OS: {rest} -> {}", line.get());
+    let gaps = gaps.borrow();
+    assert!(gaps.first().is_some_and(Option::is_some), "the files hover a gap: {gaps:?}");
+    assert!(gaps.iter().all(|seen| *seen == gaps[0]), "the gap under the still pointer changes: {gaps:?}");
 }
 
 /// A press-drag with the secondary or the middle button on a row moves nothing; the primary one reorders.
