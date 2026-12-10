@@ -782,6 +782,19 @@ impl ColorPickerDialog {
         self.picked_swatch
     }
 
+    /// Restores a swatch selection while preserving the current and opening colors.
+    /// Returns `None` when the layout is not Full or the swatches view has no such swatch.
+    pub fn restore_swatch(&mut self, swatch: PickedSwatch) -> Option<()> {
+        if self.layout != ColorPickerDialogLayout::Full {
+            return None;
+        }
+        self.swatches.as_ref()?.libraries.get(swatch.library)?.swatches.get(swatch.index)?;
+        self.color_set = true;
+        self.memory.library = swatch.library;
+        self.picked_swatch = Some(swatch);
+        Some(())
+    }
+
     /// Picks `swatch` of the Color Swatches view as a click on it would, for automation and scripts: the colour becomes
     /// the swatch's and its library the one shown. `None` when the layout is not Full or the view has no such swatch.
     pub fn pick_swatch(&mut self, swatch: PickedSwatch) -> Option<()> {

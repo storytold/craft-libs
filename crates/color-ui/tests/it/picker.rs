@@ -1121,6 +1121,95 @@ fn opening_model_values_do_not_change_a_picked_swatch() {
     assert_eq!(result.swatch, Some(PickedSwatch::new(0, 0)));
 }
 
+#[trial]
+fn restoring_a_swatch_preserves_native_values_and_later_edits_clear_it() {
+    for values in [ModelValues::new("cmyk", &[0.0, 100.0, 0.0, 0.0]), ModelValues::new("lab", &[50.0, 150.0, -30.0])] {
+        for edit in [false, true] {
+            let libraries = vec![PickerLibrary::new("Inks", vec![(Label::from("Blue"), SWATCH_BLUE)])];
+            let mut dialog =
+                ColorPickerDialog::new("fill", "Fill", SWATCH_RED).kept(values).swatch_view(PickerSwatches::new(libraries, "No swatches"));
+            let opening = dialog.opening();
+            let current = dialog.current();
+            let swatch = PickedSwatch::new(0, 0);
+            assert_eq!(dialog.restore_swatch(swatch), Some(()));
+            assert_eq!(dialog.opening(), opening);
+            assert_eq!(dialog.current(), current);
+            assert_eq!(dialog.picked_swatch(), Some(swatch));
+            let before = dialog.json_fields();
+            for missing in [PickedSwatch::new(1, 0), PickedSwatch::new(0, 1), PickedSwatch::new(usize::MAX, usize::MAX)] {
+                assert_eq!(dialog.restore_swatch(missing), None);
+                assert_eq!(dialog.json_fields(), before);
+                assert_eq!(dialog.current(), current);
+                assert_eq!(dialog.opening(), opening);
+            }
+            let edited = PickedColor::rgb(SWATCH_BLUE);
+            if edit {
+                dialog.set_color(edited);
+            }
+            let result = dialog.confirm(&egui::Context::default()).unwrap();
+            assert_eq!(result.picked, if edit { edited } else { current.unwrap() });
+            assert_eq!(result.swatch, (!edit).then_some(swatch));
+        }
+    }
+}
+
+#[trial]
+fn restoring_a_swatch_rejects_unavailable_views_without_changing_color() {
+    let mut absent = ColorPickerDialog::new("fill", "Fill", SWATCH_RED);
+    let mut empty = ColorPickerDialog::new("fill", "Fill", SWATCH_RED).swatch_view(PickerSwatches::new(Vec::new(), "No swatches"));
+    let libraries = vec![PickerLibrary::new("Inks", vec![(Label::from("Blue"), SWATCH_BLUE)])];
+    let mut tabbed = ColorPickerDialog::new("fill", "Fill", SWATCH_RED)
+        .swatch_view(PickerSwatches::new(libraries, "No swatches"))
+        .layout(ColorPickerDialogLayout::Tabbed);
+    for dialog in [&mut absent, &mut empty, &mut tabbed] {
+        let before = dialog.json_fields();
+        assert_eq!(dialog.restore_swatch(PickedSwatch::new(0, 0)), None);
+        assert_eq!(dialog.json_fields(), before);
+        assert_eq!(dialog.current(), Some(PickedColor::rgb(SWATCH_RED)));
+    }
+}
+
+#[trial]
+fn restoring_a_swatch_before_startup_keeps_native_values_with_remembered_web_colors() {
+    for render in [false, true] {
+        for values in [ModelValues::new("cmyk", &[0.0, 100.0, 0.0, 0.0]), ModelValues::new("lab", &[50.0, 150.0, -30.0])] {
+            let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+            let shown = Rc::clone(&dialogs);
+            let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+            fixture.room(vec2(900.0, 700.0));
+            fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "restore-swatch-start-test", name: "Picker test", version: "0" }).build()));
+            fixture.idle(1);
+            let ctx = fixture.ctx().clone();
+            let id = dialog_id(("color-picker", "fill"));
+            dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", SWATCH_RED));
+            assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "webColors", serde_json::json!(true)), Ok(()));
+            assert_eq!(swatch_answer(&dialogs, &fixture), Some((SWATCH_RED.to_hex(), None)));
+
+            let ink = Srgba::from_hex("#123456").unwrap();
+            let libraries = vec![
+                PickerLibrary::new("Basic", vec![(Label::from("Red"), SWATCH_RED)]),
+                PickerLibrary::new("Inks", vec![(Label::from("Ink"), ink)]),
+            ];
+            let mut dialog = ColorPickerDialog::new("fill", "Fill", ink).kept(values).swatch_view(PickerSwatches::new(libraries, "No swatches"));
+            let current = dialog.current().unwrap();
+            let swatch = PickedSwatch::new(1, 0);
+            assert_eq!(dialog.restore_swatch(swatch), Some(()));
+            dialogs.borrow_mut().open(dialog);
+            if render {
+                fixture.idle(6);
+            }
+            assert!(dialogs.borrow_mut().confirm::<ColorPickerDialog>(&ctx));
+            let result = dialogs.borrow_mut().take::<ColorPickerDialog>().and_then(DialogResult::ok).unwrap();
+            assert_eq!(result.picked, current, "render={render}, model={}", values.model);
+            assert_eq!(result.swatch, Some(swatch));
+            dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", SWATCH_RED));
+            fixture.idle(6);
+            assert_eq!(dialog_field(&dialogs, "library"), Some(serde_json::json!(1)));
+            assert_eq!(dialog_field(&dialogs, "webColors"), Some(serde_json::json!(true)));
+        }
+    }
+}
+
 /// A swatch picked before the dialog first runs keeps its colour through the Only Web Colors snap, and OK remembers its
 /// library.
 #[trial]
