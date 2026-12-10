@@ -364,7 +364,10 @@ fn cluster_upgma(
     }
 
     // UPGMA is reducible and monotone, so sorting the recorded merges stably by distance yields
-    // the global-minimum merge sequence with every child merge preceding its parent.
+    // a minimum-distance-first merge sequence with every child merge preceding its parent. Equal
+    // distances keep the chain's order, which can differ from a scan for the smallest pair: when
+    // ties straddle the cutoff (the threshold, or the speaker cap), either tied partition is a
+    // valid result.
     merges.sort_by(|a, b| a.2.total_cmp(&b.2));
     let mut clusters: Vec<Vec<usize>> = (0..m).map(|i| vec![i]).collect();
     let mut count = m;
@@ -740,9 +743,10 @@ mod tests {
         (audio, Transcript { words, ..Default::default() })
     }
 
-    /// How many turns of a `dialogue` transcript carry the wrong speaker (voice A is speaker 0).
+    /// How many turns of a `dialogue` transcript have a word with the wrong speaker (voice A is
+    /// speaker 0), or none.
     fn wrong_turns(t: &Transcript, turns: &[bool]) -> usize {
-        turns.iter().enumerate().filter(|&(k, &is_a)| t.words[k * 3].speaker != Some(if is_a { 0 } else { 1 })).count()
+        turns.iter().enumerate().filter(|&(k, &is_a)| (k * 3..k * 3 + 3).any(|i| t.words[i].speaker != Some(if is_a { 0 } else { 1 }))).count()
     }
 
     #[test]
@@ -907,11 +911,18 @@ mod tests {
     }
 
     /// The speaker each voice of a `conversation` was given, read off the first word of its first
-    /// turn, and how many turns of the listed voices carry a different one.
+    /// turn, and how many turns of the listed voices have a word with a different one, or with
+    /// none.
     fn wrong_turns_of(t: &Transcript, turns: &[usize], words: usize, voices: &[usize]) -> usize {
-        let speaker = |k: usize| t.words[k * words].speaker;
-        let first = |v: usize| turns.iter().position(|&x| x == v).map(speaker);
-        turns.iter().enumerate().filter(|&(k, v)| voices.contains(v) && Some(speaker(k)) != first(*v)).count()
+        let first = |v: usize| turns.iter().position(|&x| x == v).map(|k| t.words[k * words].speaker);
+        turns
+            .iter()
+            .enumerate()
+            .filter(|&(k, v)| {
+                voices.contains(v)
+                    && (0..words).any(|w| t.words[k * words + w].speaker.is_none() || Some(t.words[k * words + w].speaker) != first(*v))
+            })
+            .count()
     }
 
     #[test]
