@@ -115,3 +115,50 @@ fn filter_slots_touch_and_release_outside_cancels_for_kind_and_smart_objects() {
         }
     }
 }
+
+fn glyph_bounds(shapes: &[Shape], rect: Rect) -> Option<Rect> {
+    fn walk(shape: &Shape, rect: Rect, best: &mut Option<Rect>) {
+        match shape {
+            Shape::Vec(list) => list.iter().for_each(|s| walk(s, rect, best)),
+            Shape::Rect(shape) if shape.fill_texture_id() != egui::TextureId::default() && rect.contains_rect(shape.rect) => {
+                if best.is_none_or(|b| shape.rect.width() > b.width()) {
+                    *best = Some(shape.rect);
+                }
+            }
+            Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                let bounds = mesh.calc_bounds();
+                if rect.contains_rect(bounds) && best.is_none_or(|b| bounds.width() > b.width()) {
+                    *best = Some(bounds);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut best = None;
+    for shape in shapes {
+        walk(shape, rect, &mut best);
+    }
+    best
+}
+
+#[trial]
+fn kind_filter_glyphs_use_tool_scale_and_fit_their_slots() {
+    for (by, names) in [
+        (
+            FilterBy::Kind,
+            vec![PIXEL, "Filter for adjustment layers", "Filter for type layers", "Filter for shape layers", "Filter for smart objects"],
+        ),
+        (FilterBy::SmartObject, vec![LINKED, "Filter for linked smart objects that are missing", "Filter for embedded smart objects"]),
+    ] {
+        let (mut fixture, _) = rig(Mode::Dark, by);
+        let env = Env::of_root(fixture.ctx());
+        let small_glyph = env.tokens.size.icon.glyph_sm;
+        let shapes = fixture.frame_shapes();
+        for name in names {
+            let slot = fixture.by_label(name).expect("filter slot").rect;
+            let glyph = glyph_bounds(&shapes, slot).unwrap_or_else(|| panic!("{name} painted a glyph inside {slot:?}"));
+            assert!(glyph.width() > small_glyph, "{name}: glyph width {} must exceed small control mark {small_glyph}", glyph.width());
+            assert!(slot.contains_rect(glyph), "{name}: glyph {glyph:?} must stay inside slot {slot:?}");
+        }
+    }
+}

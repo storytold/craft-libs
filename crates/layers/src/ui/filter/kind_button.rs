@@ -78,7 +78,9 @@ impl Component for KindButton<'_> {
             // These dense filter slots touch at their pitch; the surrounding bar keeps its usual spacing.
             metrics: Metrics::new().min_size(SLOT_SIZE),
             focus: cx.focus_look(),
-            icon: IconLook::new(cx.glyph(), Stateful::new(ink).off(States::new(ink, ink, ink, disabled))),
+            // Use the medium tool icon side (16 pt compact / 18 pt comfortable) inside the 24x23 slot so the
+            // filter glyphs match the Layers panel footer instead of shrinking to the 10 pt small control mark.
+            icon: IconLook::new(cx.tokens.size.icon.md, Stateful::new(ink).off(States::new(ink, ink, ink, disabled))),
         }
     }
 
