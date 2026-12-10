@@ -2,6 +2,8 @@
 //! every table is stored as-is and the concatenated table data is one Brotli
 //! stream. Single sfnt input only; font collections are rejected.
 
+use std::io::{self, Read};
+
 use brotli::enc::BrotliEncoderParams;
 use brotli::enc::backward_references::BrotliEncoderMode;
 
@@ -49,6 +51,28 @@ const NULL_TRANSFORM_GLYF_LOCA: u8 = 3;
 struct Table<'a> {
     tag: [u8; 4],
     data: &'a [u8],
+}
+
+/// Reads the unpadded table contents in directory order as one stream.
+struct TableData<'a> {
+    tables: &'a [Table<'a>],
+    remaining: &'a [u8],
+}
+
+impl Read for TableData<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut filled = 0;
+        while filled < buf.len() {
+            if self.remaining.is_empty() {
+                let Some((table, rest)) = self.tables.split_first() else { break };
+                self.remaining = table.data;
+                self.tables = rest;
+            } else {
+                filled += self.remaining.read(&mut buf[filled..])?;
+            }
+        }
+        Ok(filled)
+    }
 }
 
 fn be16(b: &[u8], at: usize) -> Result<u16, Woff2Error> {
@@ -114,21 +138,31 @@ fn padded(n: usize) -> usize {
 pub(crate) fn encode(sfnt: &[u8], quality: Quality) -> Result<Vec<u8>, Woff2Error> {
     let tables = parse_tables(sfnt)?;
 
-    let mut directory = Vec::new();
-    let mut raw = Vec::new();
+    let mut out = Vec::with_capacity(HEADER_LEN + tables.len());
+    out.extend_from_slice(b"wOF2");
+    out.extend_from_slice(&sfnt[..4]); // flavor
+    out.extend_from_slice(&[0; 4]); // final WOFF2 length
+    out.extend_from_slice(&(tables.len() as u16).to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes()); // reserved
+    out.extend_from_slice(&[0; 8]); // sfnt size and compressed length
+    out.extend_from_slice(&1u16.to_be_bytes()); // major version
+    out.extend_from_slice(&0u16.to_be_bytes()); // minor version
+    out.extend_from_slice(&[0; 20]); // meta and private block offsets and sizes
+
+    let mut raw_len = 0;
     let mut sfnt_size = 12 + 16 * tables.len();
     for t in &tables {
         let len = u32::try_from(t.data.len()).map_err(|_| Woff2Error::TooLarge)?;
         let null_version = if matches!(&t.tag, b"glyf" | b"loca") { NULL_TRANSFORM_GLYF_LOCA } else { 0 };
         match KNOWN_TAGS.iter().position(|k| **k == t.tag) {
-            Some(i) => directory.push(i as u8 | null_version << 6),
+            Some(i) => out.push(i as u8 | null_version << 6),
             None => {
-                directory.push(63 | null_version << 6);
-                directory.extend_from_slice(&t.tag);
+                out.push(63 | null_version << 6);
+                out.extend_from_slice(&t.tag);
             }
         }
-        push_base128(&mut directory, len);
-        raw.extend_from_slice(t.data);
+        push_base128(&mut out, len);
+        raw_len += t.data.len();
         sfnt_size += padded(t.data.len());
     }
     let total_sfnt_size = u32::try_from(sfnt_size).map_err(|_| Woff2Error::TooLarge)?;
@@ -140,28 +174,19 @@ pub(crate) fn encode(sfnt: &[u8], quality: Quality) -> Result<Vec<u8>, Woff2Erro
         },
         lgwin: 22,
         mode: BrotliEncoderMode::BROTLI_MODE_FONT,
-        size_hint: raw.len(),
+        size_hint: raw_len,
         ..Default::default()
     };
-    let mut compressed = Vec::new();
-    brotli::BrotliCompress(&mut raw.as_slice(), &mut compressed, &params)?;
-    let compressed_len = u32::try_from(compressed.len()).map_err(|_| Woff2Error::TooLarge)?;
+    let data_start = out.len();
+    brotli::BrotliCompress(&mut TableData { tables: &tables, remaining: &[] }, &mut out, &params)?;
+    let compressed_len = u32::try_from(out.len() - data_start).map_err(|_| Woff2Error::TooLarge)?;
 
-    let length = padded(HEADER_LEN + directory.len() + compressed.len());
-    let mut out = Vec::with_capacity(length);
-    out.extend_from_slice(b"wOF2");
-    out.extend_from_slice(&sfnt[..4]); // flavor
-    out.extend_from_slice(&u32::try_from(length).map_err(|_| Woff2Error::TooLarge)?.to_be_bytes());
-    out.extend_from_slice(&(tables.len() as u16).to_be_bytes());
-    out.extend_from_slice(&0u16.to_be_bytes()); // reserved
-    out.extend_from_slice(&total_sfnt_size.to_be_bytes());
-    out.extend_from_slice(&compressed_len.to_be_bytes());
-    out.extend_from_slice(&1u16.to_be_bytes()); // major version
-    out.extend_from_slice(&0u16.to_be_bytes()); // minor version
-    out.extend_from_slice(&[0; 20]); // meta and private block offsets and sizes
-    out.extend_from_slice(&directory);
-    out.extend_from_slice(&compressed);
+    let length = padded(out.len());
+    out[8..12].copy_from_slice(&u32::try_from(length).map_err(|_| Woff2Error::TooLarge)?.to_be_bytes());
+    out[16..20].copy_from_slice(&total_sfnt_size.to_be_bytes());
+    out[20..24].copy_from_slice(&compressed_len.to_be_bytes());
     out.resize(length, 0);
+    out.shrink_to_fit();
     Ok(out)
 }
 
@@ -181,6 +206,18 @@ mod tests {
 
     fn fixture(path: &str) -> Vec<u8> {
         std::fs::read(format!("{}/tests/data/{path}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    #[test]
+    fn table_stream_keeps_reading_across_empty_tables() {
+        let tables = [Table { tag: *b"cmap", data: b"abc" }, Table { tag: *b"cvt ", data: b"" }, Table { tag: *b"glyf", data: b"def" }];
+        let mut input = TableData { tables: &tables, remaining: &[] };
+        let mut buf = [0; 4];
+        assert_eq!(input.read(&mut buf).unwrap(), buf.len());
+        assert_eq!(&buf, b"abcd");
+        let mut tail = Vec::new();
+        input.read_to_end(&mut tail).unwrap();
+        assert_eq!(tail.as_slice(), b"ef");
     }
 
     #[test]
