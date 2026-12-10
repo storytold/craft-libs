@@ -816,6 +816,13 @@ pub struct LayerFilterOutput {
     pub edit: Option<EditEvent<LayerFilter>>,
 }
 
+impl LayerFilterOutput {
+    /// Whether the Name or Objects search field has keyboard focus on this pass.
+    pub fn search_focused(&self) -> bool {
+        self.search_focused
+    }
+}
+
 impl Outcome for LayerFilterOutput {
     type Value = NoValue;
 

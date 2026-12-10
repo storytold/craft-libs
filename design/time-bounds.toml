@@ -81,6 +81,3 @@ time-bound = 1
 
 ["crates/time/src/soundcraft/tempo.rs"]
 time-bound = 1
-
-["crates/wordmodel/src/tests.rs"]
-time-bound = 6
