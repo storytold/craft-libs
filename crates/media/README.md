@@ -1180,9 +1180,9 @@ container feature:
   `BaseLayer`: `None` (ID 0, as in profile 5, or no base layer), `Hdr10` (1), `Sdr` (2), `Hlg` (4),
   `UltraHdBlurayHdr` (6), `Reserved(id)` (3, 5, 7, 15) or `Unlisted(id)` (8 to 14).
 - `base_layer_compatible()` is true only for an HDR10, SDR, HLG or Ultra HD Blu-ray HDR base
-  layer. For a reserved or unlisted ID it is false because the ID's meaning isn't published, not
-  because the layer is known not to display. craft-media only reports it; refusing a stream, and
-  the words an app refuses it with, are the application's.
+  layer. For a reserved or unlisted base layer it is false because its ID's meaning isn't published,
+  not because the layer is known not to display. craft-media only reports it; refusing a stream,
+  and the words an app refuses it with, are the application's.
 - `BaseLayer::name()` is the base layer's English name ("HDR10 base layer", "SDR base layer",
   "HLG base layer", "Ultra HD Blu-ray HDR base layer", "no compatible base layer", "reserved base
   layer" or "unlisted base layer"), which an app uses as its translation key. Each kind has its own
