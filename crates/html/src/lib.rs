@@ -61,9 +61,46 @@ pub fn declared_charset(bytes: &[u8]) -> Option<String> {
     (!label.is_empty()).then(|| label.to_string())
 }
 
+/// The image URLs in a `srcset` attribute, following its candidate URL and descriptor syntax.
+///
+/// A candidate URL ends at ASCII whitespace, as that syntax says; any other space (such as
+/// a non-breaking space) stays part of the URL.
+pub fn srcset_urls(srcset: &str) -> impl Iterator<Item = &str> {
+    let mut rest = srcset;
+    std::iter::from_fn(move || {
+        loop {
+            if let Some(url) = srcset_step(&mut rest)? {
+                return Some(url);
+            }
+        }
+    })
+}
+
+/// One pass of [`srcset_urls`] over the unread part of a `srcset`: `None` when nothing is left,
+/// `Some(None)` when the pass found no URL, and `Some(Some(url))` for the next candidate URL.
+/// A pass that does not return `None` shortens `rest`.
+fn srcset_step<'a>(rest: &mut &'a str) -> Option<Option<&'a str>> {
+    *rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+    if rest.is_empty() {
+        return None;
+    }
+    let end = rest.find(|c: char| c.is_ascii_whitespace()).unwrap_or(rest.len());
+    let (raw_url, tail) = rest.split_at(end);
+    let url = raw_url.trim_end_matches(',');
+    *rest = tail;
+    if url.is_empty() {
+        return Some(None);
+    }
+    if !raw_url.ends_with(',') {
+        let descriptor_end = rest.find(',').unwrap_or(rest.len());
+        *rest = if descriptor_end < rest.len() { &rest[descriptor_end + 1..] } else { "" };
+    }
+    Some(Some(url))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::declared_charset;
+    use super::{declared_charset, srcset_step, srcset_urls};
 
     #[test]
     fn the_declared_charset_is_found_in_each_form() {
@@ -78,5 +115,39 @@ mod tests {
         let mut late = vec![b' '; super::CHARSET_SNIFF_BYTES];
         late.extend_from_slice(b"<meta charset=utf-8>");
         assert_eq!(declared_charset(&late), None);
+    }
+
+    #[test]
+    fn srcset_urls_parses_candidates_descriptors_and_commas() {
+        let urls = |s| srcset_urls(s).collect::<Vec<_>>();
+        assert_eq!(urls("a.png 1x, b.png 2x"), vec!["a.png", "b.png"]);
+        assert_eq!(urls("https://example.test/a,b.png 2x"), vec!["https://example.test/a,b.png"]);
+        assert_eq!(urls("a.png, b.png"), vec!["a.png", "b.png"]);
+        assert_eq!(urls(" , a.png 100w , , b.png , "), vec!["a.png", "b.png"]);
+        assert_eq!(urls("a.png,,b.png"), vec!["a.png,,b.png"]);
+        assert!(urls("").is_empty());
+        assert!(urls("  , , \t\n ").is_empty());
+    }
+
+    #[test]
+    fn srcset_urls_ends_candidates_at_ascii_whitespace() {
+        // Non-breaking space is not ASCII whitespace: a candidate starting with one must advance
+        // without spinning, and internal non-breaking spaces stay part of the URL. Each pass of the
+        // parser must shorten the unread part, so the passes end after at most one per byte.
+        let urls = |srcset: &'static str| {
+            let mut rest = srcset;
+            let mut found = Vec::new();
+            loop {
+                let before = rest.len();
+                let Some(step) = srcset_step(&mut rest) else { break };
+                assert!(rest.len() < before, "a pass over {srcset:?} left {rest:?} unread");
+                found.extend(step);
+            }
+            assert_eq!(found, srcset_urls(srcset).collect::<Vec<_>>());
+            found
+        };
+        assert_eq!(urls("a.png,\u{a0}b.png"), vec!["a.png,\u{a0}b.png"]);
+        assert_eq!(urls("https://ex.test/a\u{a0}b.png"), vec!["https://ex.test/a\u{a0}b.png"]);
+        assert_eq!(urls("a.png 1x,\u{a0}b.png 2x"), vec!["a.png", "\u{a0}b.png"]);
     }
 }
