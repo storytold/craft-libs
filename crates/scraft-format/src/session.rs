@@ -768,13 +768,20 @@ impl Session {
     // ---- persistence ---------------------------------------------------------------------
 
     pub fn to_json(&self) -> Result<String, SessionError> {
+        serde_json::to_string_pretty(&*self.as_saved()).map_err(|e| SessionError::Format(e.to_string()))
+    }
+
+    /// This session as it is written: borrowed when it already declares the version
+    /// [`Self::saved_format_version`] picks, otherwise a copy that declares it. Every writer
+    /// serializes this, so the version in the file is the one the content needs.
+    pub(crate) fn as_saved(&self) -> std::borrow::Cow<'_, Session> {
         let version = self.saved_format_version();
         if version == self.format_version {
-            serde_json::to_string_pretty(self).map_err(|e| SessionError::Format(e.to_string()))
+            std::borrow::Cow::Borrowed(self)
         } else {
             let mut session = self.clone();
             session.format_version = version;
-            serde_json::to_string_pretty(&session).map_err(|e| SessionError::Format(e.to_string()))
+            std::borrow::Cow::Owned(session)
         }
     }
 
