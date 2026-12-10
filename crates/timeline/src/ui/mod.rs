@@ -104,7 +104,8 @@ pub use transport::{
 pub use trim::{TrimButton, TrimMonitor, TrimMonitorOutput, TrimPicture, TrimSide, TrimWords};
 pub use value_line::{ValueLine, ValueLineEdit, ValueLineEvents, ValueLineLook, ValueTool, line_part_owner};
 pub use view::{
-    AltWheel, DivisionLook, Overlay, PressView, TimeAxis, TimeKeys, TimelineLook, TimelineView, TimelineWords, WheelScroll, time_axis, time_divisions,
+    AltWheel, DivisionLook, Overlay, PressView, TimeAxis, TimeKeys, TimelineLook, TimelineView, TimelineWords, WheelScroll, time_axis,
+    time_divisions, time_keys,
 };
 pub use waveform::{
     RegionLook, WaveContent, WaveData, WaveGrip, WaveRegion, WaveStroke, WaveTool, WaveformStrip, WaveformStripOutput, WaveformWords,

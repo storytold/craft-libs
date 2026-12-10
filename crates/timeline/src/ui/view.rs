@@ -464,6 +464,9 @@ pub struct TimelineView<'a> {
     /// What the time keys move.
     #[prop]
     time_keys: TimeKeys,
+    /// A one-shot request to show a range across the time area in this pass; the result is written to the bound view.
+    #[prop]
+    show_range: Option<TimeRange>,
 }
 
 /// How the time area draws its divisions.
@@ -530,6 +533,12 @@ impl EnvValue for InDivisions {
 /// The divisions of the `TimelineView` around the component, or `None` outside one or without any.
 pub fn time_divisions(env: &EnvView<'_>) -> Option<Arc<dyn TimeDivisions>> {
     env.get::<InDivisions>().0
+}
+
+/// What the time keys of the `TimelineView` around the component move: [`TimeKeys::Playhead`] outside one.
+pub fn time_keys(env: &EnvView<'_>) -> TimeKeys {
+    let _ = env;
+    todo!("ed.E48")
 }
 
 /// How the divisions of the `TimelineView` around the component are drawn.
@@ -612,6 +621,7 @@ impl<'a> TimelineView<'a> {
             division_look: DivisionLook::Lines,
             alt_wheel: AltWheel::Zoom,
             time_keys: TimeKeys::Playhead,
+            show_range: None,
         }
         .label(label)
     }

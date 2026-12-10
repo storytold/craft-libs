@@ -225,8 +225,9 @@ pub struct PianoRollOutput {
     pub ghost: Option<u64>,
     /// An edit of a note's level.
     pub level: Option<EditEvent<(u64, f32)>>,
-    /// The key to sound: the gutter's press or the key a note press sounds; `Some(None)` releases.
-    pub audition: Option<Option<u8>>,
+    /// The key to sound with the note whose press sounds it (`None` from the gutter), so the host sounds it at that
+    /// note's velocity; `Some(None)` releases.
+    pub audition: Option<Option<(u8, Option<u64>)>>,
     /// A context request: the note under it, and where.
     pub context: Option<(Option<u64>, Pos2)>,
     /// Enter or Insert on an empty cell: the time and key.

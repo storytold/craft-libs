@@ -223,6 +223,8 @@ pub struct ValueLineInfo<'a> {
     pub key: &'a str,
     /// A second line drawn beside the points, such as the signal the line controls; none by default.
     pub trace: Option<&'a [(Tick, f32)]>,
+    /// The part of `trace` the signal has actually reached; with it set, `trace` is drawn muted and this over it.
+    pub heard: Option<&'a [(Tick, f32)]>,
     /// The indices of the selected points of `points`.
     pub selected: &'a [usize],
     /// The bends of the segments between points.
@@ -232,12 +234,18 @@ pub struct ValueLineInfo<'a> {
 impl<'a> ValueLineInfo<'a> {
     /// A line through `points` with `keys`, automation key `key`.
     pub const fn new(points: &'a [(Tick, f32)], keys: &'a [ValueKey], key: &'a str) -> Self {
-        ValueLineInfo { points, keys, name: None, key, trace: None, selected: &[], bends: &[] }
+        ValueLineInfo { points, keys, name: None, key, trace: None, heard: None, selected: &[], bends: &[] }
     }
 
     /// The line drawn beside the points.
     pub const fn trace(mut self, trace: &'a [(Tick, f32)]) -> Self {
         self.trace = Some(trace);
+        self
+    }
+
+    /// The part of the trace drawn in the line ink over the muted trace.
+    pub const fn heard(mut self, heard: &'a [(Tick, f32)]) -> Self {
+        self.heard = Some(heard);
         self
     }
 

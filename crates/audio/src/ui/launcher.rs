@@ -4,10 +4,10 @@ use std::hash::Hash;
 
 use craft_behavior::{Metrics, Sense};
 use craft_theme::Srgba;
-use craft_ui::contract::{Common, Component, Cx, MeasureCx, NoValue, Outcome, PaintUi, Props, Role};
+use craft_ui::contract::{Common, Component, ContextMenuRequest, Cx, MeasureCx, NoValue, Outcome, PaintUi, Props, Role};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, StyleCx};
-use egui::{Pos2, Response, Vec2};
+use egui::{Response, Vec2};
 
 /// The style of a clip launcher.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -113,6 +113,9 @@ pub struct LauncherOutput<K> {
     pub response: Response,
     /// The events of this pass, in order.
     pub events: Vec<LauncherEvent<K>>,
+    /// This pass's menu request from a slot (a secondary click or the menu key), or else the last request while a menu
+    /// hung from `response` is open; scene keys, stop buttons and empty space ask for none.
+    pub menu: Option<ContextMenuRequest<K>>,
 }
 
 /// An event of a launcher.
@@ -127,13 +130,6 @@ pub enum LauncherEvent<K> {
     Scene(usize),
     /// A stop button stopped the track at this position.
     StopTrack(usize),
-    /// A slot asked for its menu: a secondary click or the menu key.
-    Menu {
-        /// The slot.
-        slot: K,
-        /// Where the menu opens.
-        at: Pos2,
-    },
 }
 
 impl<K> Outcome for LauncherOutput<K> {

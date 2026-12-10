@@ -283,6 +283,9 @@ pub struct MarkerStrip<'a> {
     /// Whether a drag makes a range or a point marker.
     #[prop]
     gestures: MarkerGestures,
+    /// The markers that take no drag in any gesture; their click, double click and context still report.
+    #[prop]
+    fixed: &'a [MarkerId],
     report: Report,
 }
 
@@ -307,6 +310,7 @@ impl<'a> MarkerStrip<'a> {
             bin: false,
             marker_keys: None,
             gestures: MarkerGestures::Range,
+            fixed: &[],
             report: Report::default(),
         }
         .label(label)

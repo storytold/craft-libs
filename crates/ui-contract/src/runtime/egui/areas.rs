@@ -110,6 +110,24 @@ pub(crate) fn layer_at_under_modal(ctx: &Context, point: Pos2, scrim: Option<Lay
     crate::runtime::sampler::layer_at(ctx, point).or_else(|| layers_under(ctx, point, scrim).first().copied())
 }
 
+/// A floating window the host can tell apart in [`floating_front_to_back`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FloatingWindow {
+    /// A dock floating group, by its shown panel's key id.
+    Group(Id),
+    /// An open modeless dialog, by its dialog id.
+    Dialog(Id),
+}
+
+/// Every floating window front to back: the dock area's floating groups and the open modeless dialogs, read once per
+/// pass from the framework's own layer list after every floating window of the pass is shown. In-window windows go by
+/// their layer, native ones after them by `ViewportInfo::focused`, since Wayland gives no z-order.
+pub fn floating_front_to_back(ctx: &Context) -> Vec<FloatingWindow> {
+    let _ = ctx;
+    todo!("sh.F19")
+}
+
 /// The shown, interactable layers with their screen rects, bottom first, without `skipped`.
 pub(crate) fn interactive_layers(ctx: &Context, skipped: Option<LayerId>) -> Vec<(LayerId, Rect)> {
     let stack: Vec<LayerId> =

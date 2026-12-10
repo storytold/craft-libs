@@ -489,6 +489,9 @@ pub struct AppShellOutput {
     /// Whether the drop-down slot ([`Slot::drops`]) shows after this pass. A host that binds `dropped` with
     /// `Bind::given` writes it back, so a press in the body or a mode change that cleared it holds.
     pub dropped: bool,
+    /// The OS files dropped on the window this pass that no other drop target took: the shell registers one whole-window
+    /// positional drop target below every other target. Empty on a pass with no drop.
+    pub dropped_files: Vec<crate::contract::OsFile>,
 }
 
 /// What a window hides, as the last pass of its shell left it.
@@ -1244,6 +1247,7 @@ impl<'a, S> AppShell<'a, S> {
                 panels_hidden: parts.panels_hidden,
                 screen_mode: parts.mode,
                 dropped: parts.dropped,
+                dropped_files: Vec::new(), // P3(shell-w3): sh.F20
             },
             None => AppShellOutput {
                 response,
@@ -1252,6 +1256,7 @@ impl<'a, S> AppShell<'a, S> {
                 panels_hidden: false,
                 screen_mode: ScreenMode::default(),
                 dropped: false,
+                dropped_files: Vec::new(),
             },
         }
     }

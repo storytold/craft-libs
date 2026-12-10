@@ -42,6 +42,9 @@ pub enum ValueLineEdit {
         to: Tick,
         /// Its new position.
         position: f32,
+        /// The moving key by the framework's own index: on a single move the held key's current index in time order;
+        /// under `Select`, the held key's place in the host's `selected` list.
+        index: usize,
     },
     /// A key was added.
     #[non_exhaustive]
@@ -471,7 +474,7 @@ impl<'a> ValueLine<'a> {
             if let PressPhase::DragStart { start, .. } = press.phase {
                 let (lo, hi) = self.key_limits(&keys, n, axis.frame());
                 let grab = Grab::Key { n, from: key.at, offset: start.origin - self.key_center(axis, key), lo, hi };
-                let rest = ValueLineEdit::MoveKey { from: key.at, to: key.at, position: key.position };
+                let rest = ValueLineEdit::MoveKey { from: key.at, to: key.at, position: key.position, index: n }; // P3(editors-w3): ed.E23
                 events.edit = Some(self.begin(cx, grab, rest, label.clone()));
             } else if let Some(edit) = self.follow(cx, press.phase, axis, |grab| matches!(grab, Grab::Key { n: held, .. } if held == n)) {
                 events.edit = Some(edit);
@@ -577,14 +580,14 @@ impl<'a> ValueLine<'a> {
                 let moved = (y - pos.y) / self.band.height();
                 ValueLineEdit::Level { between, position: (position + moved).clamp(0.0, 1.0) }
             }
-            Grab::Key { from, offset, lo, hi, .. } => {
+            Grab::Key { n, from, offset, lo, hi } => {
                 let at = pos - offset;
                 let wanted = axis.format.rate.snap_nearest(axis.tick_at(at.x, self.band.left()));
                 let to = match (lo, hi) {
                     (Some(lo), Some(hi)) if lo > hi => from,
                     (lo, hi) => wanted.max(lo.unwrap_or(wanted)).min(hi.unwrap_or(wanted)),
                 };
-                ValueLineEdit::MoveKey { from, to, position: self.position_of(at.y) }
+                ValueLineEdit::MoveKey { from, to, position: self.position_of(at.y), index: n } // P3(editors-w3): ed.E23
             }
         }
     }

@@ -22,6 +22,7 @@ use super::DragEvent;
 use super::markers::{MarkerPlacement, strip_height};
 use super::view::{TimeAxis, TimelineLook, time_axis};
 use crate::clips::SnapTargets;
+use crate::grid::{Division, TimeDivisions};
 use crate::time::{Tick, TimeRange};
 use crate::timecode::format_time;
 
@@ -101,6 +102,32 @@ pub struct TimeTick {
 /// The step ladder of a ruler whose labels are `line` points high, over `base` frames to the timecode second.
 pub fn ruler_ladder(base: i64, line: f32) -> StepLadder {
     spaced_ladder(base, line, LABEL_GAP_LINES)
+}
+
+/// The divisions of a ruler with none set: the timecode ticks of the axis's timecode base, whose labels are `line`
+/// points high and `gap` label heights apart.
+#[allow(dead_code)] // P3(editors-w1): ed.E9
+struct TimecodeDivisions {
+    base: i64,
+    line: f32,
+    gap: f32,
+}
+
+impl TimeDivisions for TimecodeDivisions {
+    fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32) -> Vec<Division> {
+        let _ = (range, points_per_second, min_gap);
+        todo!("ed.E9")
+    }
+
+    fn cell_at(&self, t: Tick) -> TimeRange {
+        let _ = t;
+        todo!("ed.E9")
+    }
+
+    fn major_at(&self, t: Tick) -> TimeRange {
+        let _ = t;
+        todo!("ed.E9")
+    }
 }
 
 /// The step ladder of a ruler whose labels are `line` points high and at least `gap` label heights apart.

@@ -420,6 +420,9 @@ pub struct WheelTaker<O> {
     /// A value control (a slider, a field, a closed select), in any wheel scope: when a gesture it owns ends by the
     /// gap or a press, the wheel service hands it one zero-scroll share with `WheelPhase::End`.
     pub value: bool,
+    /// A modifier-gated taker: with `Some`, it takes only the wheel shares whose modifiers are exactly these; every
+    /// other share goes on to the next taker as if this one were absent.
+    pub mods: Option<Mods>,
 }
 
 /// The vertical wheel a sideways zone (`WheelTaker::sideways`) takes ahead of the scroll regions inside it.
@@ -498,6 +501,7 @@ impl<O> WheelTaker<O> {
             sideways: None,
             field: false,
             value: false,
+            mods: None,
         }
     }
 
@@ -545,6 +549,14 @@ impl<O> WheelTaker<O> {
     pub const fn field(mut self, on: bool) -> Self {
         self.field = on;
         self
+    }
+
+    /// Gates the taker on modifiers (`WheelTaker::mods`): it takes only the wheel shares whose modifiers are exactly
+    /// `mods`.
+    #[must_use]
+    pub fn only_with(self, mods: Mods) -> Self {
+        let _ = mods;
+        todo!("ed.E55")
     }
 
     /// Whether it is a value control (`WheelTaker::value`).

@@ -72,9 +72,16 @@ pub struct ShortcutEdit {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BindingEdit {
-    /// The binding was recorded or chosen.
-    Set(Binding),
-    /// The binding was cleared.
+    /// The binding was recorded or chosen; `old` names the chip it replaces, `None` for a new one.
+    Set {
+        /// The chip the new binding replaces.
+        old: Option<Binding>,
+        /// The binding now set.
+        to: Binding,
+    },
+    /// A Delete on one chip removed that binding; the command's other chips stay.
+    Remove(Binding),
+    /// Every binding of the command was dropped.
     Clear,
     /// The binding was reset to its default.
     Default,

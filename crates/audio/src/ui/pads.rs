@@ -45,10 +45,6 @@ pub struct PadGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The selection the caller owns.
     #[prop]
     selection: Option<Bind<'a, Selection<K>>>,
-    /// The pads shown held: the pressed face.
-    #[prop]
-    #[allow(dead_code)] // P3(rack-mixer-w5): rm.R23
-    lit: &'a [K],
     drops: Vec<DropKind<'a, K>>,
 }
 
@@ -79,12 +75,14 @@ pub struct Pad {
     pub name: Option<Label>,
     /// The corner text.
     pub corner: Option<Label>,
+    #[allow(dead_code)] // P3(rack-mixer-w5): rm.R23
+    lit: bool,
 }
 
 // `Common` has no equality, so a pad compares by what the host gave it.
 impl PartialEq for Pad {
     fn eq(&self, other: &Self) -> bool {
-        self.number == other.number && self.name == other.name && self.corner == other.corner
+        self.number == other.number && self.name == other.name && self.corner == other.corner && self.lit == other.lit
     }
 }
 
@@ -105,6 +103,12 @@ impl Pad {
     pub fn corner(mut self, corner: impl Into<Label>) -> Self {
         self.corner = Some(corner.into());
         self
+    }
+
+    /// Shows the pad held: the pressed face. The host's item closure sets it from the pads it holds.
+    pub fn lit(self, lit: bool) -> Self {
+        let _ = lit;
+        todo!("rm.R23")
     }
 }
 
