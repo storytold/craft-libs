@@ -11,15 +11,16 @@ use craft_pdf::interpret::font::{FontData, FontQuery, Glyph};
 use craft_pdf::interpret::{
     BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask, TransformExt,
 };
-use kurbo::{Affine, BezPath, Rect};
+use kurbo::{Affine, BezPath, Rect, Shape as _};
 use std::sync::Arc;
 
 const TINY_GLYF: &[u8] = include_bytes!("../../../fonts-build/tests/fixture/subset/Tiny-glyf.ttf");
 
-/// Each glyph drawn: its index, and whether it came from `face`.
+/// Each glyph drawn: its index, and whether it came from `face`; and the width of its outline.
 struct Drawn<'f> {
     face: &'f [u8],
     glyphs: Vec<(u32, bool)>,
+    widths: Vec<f64>,
 }
 
 impl Device<'_> for Drawn<'_> {
@@ -32,6 +33,7 @@ impl Device<'_> for Drawn<'_> {
         if let Glyph::Outline(glyph) = glyph {
             let from_face = glyph.font_data().is_some_and(|f| (*f.data).as_ref() == self.face);
             self.glyphs.push((glyph.glyph_id().to_u32(), from_face));
+            self.widths.push(glyph.outline().bounding_box().width());
         }
     }
     fn draw_image(&mut self, _: Image<'_, '_>, _: Affine) {}
@@ -107,20 +109,32 @@ fn drawn(pdf: &[u8], named: Option<&[u8]>) -> Vec<(u32, bool)> {
 
 /// [`drawn`], telling whether each glyph came from `face`.
 fn drawn_in(pdf: &[u8], named: Option<&[u8]>, face: &[u8]) -> Vec<(u32, bool)> {
+    drawn_with(pdf, named, face, &InterpreterSettings::default()).glyphs
+}
+
+/// [`drawn_in`] with the other settings of `settings`, such as its CMap resolver.
+fn drawn_with<'f>(pdf: &[u8], named: Option<&[u8]>, face: &'f [u8], settings: &InterpreterSettings) -> Drawn<'f> {
     let named: Option<FontData> = named.map(|f| Arc::new(f.to_vec()) as FontData);
     let resolver = move |query: &FontQuery| match (query, &named) {
         (FontQuery::Fallback(_), Some(named)) => Some((named.clone(), 0)),
         (FontQuery::Fallback(query), None) => Some(query.pick_standard_font().get_font_data()),
         (FontQuery::Standard(standard), _) => Some(standard.get_font_data()),
     };
-    let settings = InterpreterSettings { font_resolver: Arc::new(resolver), ..InterpreterSettings::default() };
+    let settings = InterpreterSettings { font_resolver: Arc::new(resolver), ..settings.clone() };
     let pdf = craft_pdf::open_slice(pdf, None).unwrap();
     let page = &pdf.pages()[0];
     let cache = InterpreterCache::new();
     let mut context = Context::new(page.initial_transform(true).to_kurbo(), Rect::new(0.0, 0.0, 100.0, 100.0), &cache, page.xref(), settings);
-    let mut device = Drawn { face, glyphs: Vec::new() };
+    let mut device = Drawn { face, glyphs: Vec::new(), widths: Vec::new() };
     craft_pdf::interpret_page(page, &mut context, &mut device).unwrap();
-    device.glyphs
+    device
+}
+
+/// `page` with `from` in it replaced by `to`.
+fn changed(page: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let page = std::str::from_utf8(page).unwrap();
+    assert!(page.contains(from), "the page has {from:?}");
+    page.replace(from, to).into_bytes()
 }
 
 /// The fixture, named Arial.
@@ -171,9 +185,53 @@ fn an_identity_to_unicode_draws_the_character_in_the_named_font() {
     let code = u16::from(b'A');
     assert_ne!(glyph('A'), code, "the character's glyph is not the one the code numbers");
     for name in ["Identity-H", "Identity-V"] {
-        let page = String::from_utf8(pdf("Adobe", "Identity", code)).unwrap().replace("/ToUnicode 8 0 R", &format!("/ToUnicode /{name}"));
-        let drawn = drawn_in(page.as_bytes(), Some(&arial), &arial);
-        assert_eq!(drawn, [(u32::from(glyph('A')), true)], "{name}: the named font's glyph for the character");
+        let page = changed(&pdf("Adobe", "Identity", code), "/ToUnicode 8 0 R", &format!("/ToUnicode /{name}"));
+        for settings in [InterpreterSettings::default(), InterpreterSettings { cmap_resolver: Arc::new(|_| None), ..InterpreterSettings::default() }]
+        {
+            let drawn = drawn_with(&page, Some(&arial), &arial, &settings).glyphs;
+            assert_eq!(drawn, [(u32::from(glyph('A')), true)], "{name}: the named font's glyph for the character");
+        }
+    }
+}
+
+/// A character the named font lacks, under `/ToUnicode /Identity-H`, is its .notdef, not the
+/// glyph the code numbers.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn an_identity_to_unicode_draws_notdef_for_a_character_the_named_font_lacks() {
+    let arial = arial();
+    let code = 1;
+    let face = ttf_parser::Face::parse(TINY_GLYF, 0).unwrap();
+    assert!(face.number_of_glyphs() > code && face.glyph_index('\u{1}').is_none(), "the code numbers a glyph, and is no character");
+    let page = changed(&pdf("Adobe", "Identity", code), "/ToUnicode 8 0 R", "/ToUnicode /Identity-H");
+    assert_eq!(drawn_in(&page, Some(&arial), &arial), [(0, true)]);
+}
+
+/// A `/W` width of 0, a combining mark's, leaves the named font's glyph as wide as it is drawn
+/// without one.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_zero_width_does_not_squash_the_named_fonts_glyph() {
+    let arial = arial();
+    let cid = glyph('A');
+    let page = pdf("Adobe", "Identity", cid);
+    let zero = changed(&page, "/DW 1000", &format!("/DW 1000 /W [{cid} [0]]"));
+    let widths = |page: &[u8]| drawn_with(page, Some(&arial), &arial, &InterpreterSettings::default()).widths;
+    assert!(widths(&page).iter().all(|w| *w > 0.0));
+    assert_eq!(widths(&zero), widths(&page));
+}
+
+/// Only Arial and Times New Roman number their glyphs as this expects: a Helvetica keeps the
+/// standard stand-in even when the resolver has a face of that name.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn another_standard_font_keeps_the_standard_stand_in() {
+    let cid = glyph('A');
+    for (name, named_face) in [("Helvetica", false), ("Courier", false), ("Arial", true), ("TimesNewRoman", true)] {
+        let face = with_table(TINY_GLYF, b"name", Some(&name_table(name, name)));
+        let drawn = drawn_in(&pdf_named(name, "Adobe", "Identity", cid), Some(&face), &face);
+        let ok = !drawn.is_empty() && drawn.iter().all(|(_, from_face)| *from_face == named_face);
+        assert!(ok, "{name}: {drawn:?}");
     }
 }
 
@@ -219,5 +277,21 @@ fn a_styled_name_takes_only_a_face_of_that_style() {
         let ok = !drawn.is_empty() && drawn.iter().all(|(_, from_face)| *from_face == named_face);
         let expected = if named_face { "the named face" } else { "the standard font" };
         assert!(ok, "{name} with a {style} face: {expected} draws it: {drawn:?}");
+    }
+}
+
+/// A descriptor can ask for the bold or italic face a name doesn't tell.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_descriptor_takes_only_a_face_of_its_style() {
+    let (regular, bold, italic) = (arial(), arial_bold(), arial_italic());
+    let page = pdf_named("Arial", "Adobe", "Identity", glyph('A'));
+    for (descriptor, styled) in [("/Flags 32 /FontWeight 700", &bold), ("/Flags 96", &italic)] {
+        let page = changed(&page, "/Flags 32", descriptor);
+        for (which, face, named_face) in [("styled", styled, true), ("regular", &regular, false)] {
+            let drawn = drawn_in(&page, Some(face), face);
+            let ok = !drawn.is_empty() && drawn.iter().all(|(_, from_face)| *from_face == named_face);
+            assert!(ok, "{descriptor} with a {which} face: {drawn:?}");
+        }
     }
 }

@@ -90,10 +90,13 @@ CIDFont (`CIDFontType2`) that the PDF doesn't embed, whose name a standard font 
 (Arial, Times New Roman) and whose CIDs aren't of an Adobe character collection, with the font
 it names when the font resolver has it. Such CIDs are glyph indexes in the author's font, so the
 CID is that font's glyph index, ahead of the `ToUnicode` route, except where `/ToUnicode` names an
-identity CMap, whose codes are text. The resolver gets a
-`FontQuery::Fallback` named by the descendant's `/BaseFont`, and its answer is kept only when one
-of the face's PostScript, full, family or typographic family names is that name, so a resolver
-that answers every query keeps the standard stand-in. Tests: `crates/pdf/tests/interpretation/named_cid_face.rs`,
+identity CMap, whose codes are text: there the font's glyph for the character is drawn, or
+`.notdef`. A `/W` width of 0 doesn't squash that font's glyph. The resolver gets a
+`FontQuery::Fallback` named by the descendant's `/BaseFont`, for names beginning with Arial or
+Times only, and its answer is kept only when one of the face's PostScript, full, family or
+typographic family names is that name and the face is bold and italic as the name or the
+descriptor (`/FontWeight` of 600 or more, the italic flag) says, so a resolver that answers every
+query keeps the standard stand-in. Tests: `crates/pdf/tests/interpretation/named_cid_face.rs`,
 with the fonts-build fixture `Tiny-glyf.ttf` renamed in memory.
 
 A craft-libs patch, labeled `Craft patch (CMYK masks)` in code comments,
