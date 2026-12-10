@@ -1096,9 +1096,14 @@ fn run_pass(
     if let Some((key, previous)) = previous.filter(|(_, p)| !scale_settled(p.scale, geo.scale)).filter(|_| unmoved && state.go_to.is_none()) {
         let room = (key.viewport.width, key.viewport.height);
         let centred = centred_offset(&previous, &geo, state.offset, room, (vw, vh));
+        // A view top inside the page keeps the same share of the page above it, as the fit scales the page; a top in
+        // the gap above the page keeps its distance from the page.
         let top_kept = |(x, _): (f64, f64)| {
             let (before, after) = (previous.layout.rects.get(state.current)?, geo.layout.rects.get(state.current)?);
-            Some((x, after.y0 - (before.y0 - state.offset.1)))
+            let into = state.offset.1 - before.y0;
+            let ratio = after.height() / before.height();
+            let kept = if into > 0.0 && ratio.is_finite() && ratio > 0.0 { into * ratio } else { into };
+            Some((x, after.y0 + kept))
         };
         if let Some(offset) = if room == (vw, vh) { centred } else { centred.and_then(top_kept) } {
             state.offset = offset;

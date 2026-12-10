@@ -788,7 +788,7 @@ fn a_written_zoom_draws_the_anchored_page_on_its_first_frame() {
 }
 
 /// A written zoom keeps the point at the centre; a new room (a panel opened beside the view) refits and keeps the
-/// current page's top where it was, as production did.
+/// current page at the top of the view, with the same share of it above the view's top.
 #[trial]
 fn a_changed_zoom_keeps_the_point_at_the_centre_and_a_new_room_the_current_pages_top() {
     // The app's zoom.
@@ -812,8 +812,7 @@ fn a_changed_zoom_keeps_the_point_at_the_centre_and_a_new_room_the_current_pages
     let mut fitted = rig(5, state_with(|s| s.fit = Fit::Width));
     fitted.state.borrow_mut().go_to_fraction(2, 0.2);
     fitted.fixture.idle(3);
-    let below_top = |out: &Out, page: usize| out.rects[page].y0 - out.offset.1;
-    let (page, before) = (fitted.state.borrow().current, below_top(&fitted.out.borrow(), 2));
+    let (page, before) = (fitted.state.borrow().current, share_above_top(&fitted.out.borrow(), 2));
     assert_eq!(page, 2, "precondition: the third page is current");
     let scale = fitted.out.borrow().rects[2].height();
     fitted.fixture.room(vec2(700.0, 500.0));
@@ -821,8 +820,37 @@ fn a_changed_zoom_keeps_the_point_at_the_centre_and_a_new_room_the_current_pages
     let out = fitted.out.borrow();
     assert!(out.rects[2].height() < scale, "precondition: the fit shrank the pages");
     assert_eq!(fitted.state.borrow().current, 2, "the page stays current");
-    let after = below_top(&out, 2);
-    assert!((after - before).abs() < 1.0, "the current page's top stays put: {before} then {after}");
+    let after = share_above_top(&out, 2);
+    assert!((after - before).abs() * out.rects[2].height() < 1.0, "the same share of the page stays above the view's top: {before} then {after}");
+}
+
+/// The share of `page`'s height above the view's top.
+fn share_above_top(out: &Out, page: usize) -> f64 {
+    let r = out.rects[page];
+    (out.offset.1 - r.y0) / r.height()
+}
+
+/// Resizing a fit-width view whose top is far down a page keeps that page at the top, at the same place on it: the
+/// distance into the page scales with the fit, so a narrower room does not carry the top onto the next page.
+#[trial]
+fn resizing_a_fitted_view_keeps_the_place_far_down_the_current_page() {
+    for room in [vec2(700.0, 500.0), vec2(1200.0, 700.0)] {
+        let mut view = rig(5, state_with(|s| s.fit = Fit::Width));
+        view.state.borrow_mut().go_to_fraction(2, 0.9);
+        view.fixture.idle(3);
+        let before = share_above_top(&view.out.borrow(), 2);
+        assert!(before > 0.8, "precondition: the view's top is far down the third page: {before}");
+        let height = view.out.borrow().rects[2].height();
+        view.fixture.room(room);
+        view.fixture.idle(3);
+        let out = view.out.borrow();
+        assert!((out.rects[2].height() - height).abs() > 1.0, "precondition: the fit rescaled the pages in {room:?}");
+        let top = out.offset.1;
+        let on = out.rects.iter().position(|r| r.y0 <= top && top < r.y1);
+        assert_eq!(on, Some(2), "the third page stays at the view's top in {room:?}");
+        let after = share_above_top(&out, 2);
+        assert!((after - before).abs() * out.rects[2].height() < 1.0, "the place on the page stays in {room:?}: {before} then {after}");
+    }
 }
 
 #[trial]
