@@ -1852,11 +1852,15 @@ fn get_rgb_data_converted_once(
     }
 
     let mut output = vec![0; width as usize * height as usize * 3];
-    // At most this many colours are kept, so the memory stays bounded. When that many are, they
-    // are dropped and the next colours are kept instead, so a colour that repeats later in the
-    // image is still converted once per run of the cache, not once per pixel.
+    // At most this many colours are kept, so the memory stays bounded. When that many are, a new
+    // colour replaces one kept colour picked pseudo-randomly, not all of them, so a colour that
+    // repeats later in the image is still converted about once, and colours that recur in each
+    // row stay kept even when a row has more colours than the cache.
     const MAX_KEPT: usize = 4096;
     let mut converted: HashMap<Vec<u32>, [u8; 3]> = HashMap::new();
+    let mut kept: Vec<Vec<u32>> = Vec::new();
+    // xorshift64 with a fixed seed, so an image always draws with the same conversions.
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut key = Vec::with_capacity(n);
     for (pixel, rgb) in decoded.chunks_exact(n).zip(output.chunks_exact_mut(3)) {
         key.clear();
@@ -1868,8 +1872,17 @@ fn get_rgb_data_converted_once(
         // A failed conversion leaves black, as in `get_rgb_data`.
         let mut colour = [0_u8; 3];
         let _ = cs.convert_f32(pixel, &mut colour, false);
-        if converted.len() >= MAX_KEPT {
-            converted.clear();
+        if kept.len() < MAX_KEPT {
+            kept.push(key.clone());
+        } else {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let slot = (state % MAX_KEPT as u64) as usize;
+            if let Some(entry) = kept.get_mut(slot) {
+                let dropped = core::mem::replace(entry, key.clone());
+                converted.remove(&dropped);
+            }
         }
         converted.insert(key.clone(), colour);
         rgb.copy_from_slice(&colour);
@@ -2353,6 +2366,19 @@ mod tests {
             let _ = image(space, 16, width as u32, "", &samples, Some((255, "0")), &[]);
             let runs = crate::color::tint_transform_runs() - before;
             assert!(runs < (distinct + repeated / 2) as u64, "{runs} tint transform runs for {} colours", distinct + 1);
+        }
+
+        /// A matted spot-colour image whose rows each repeat one more colour than the
+        /// converted-once cache keeps still converts most colours once, not once per row.
+        #[test]
+        fn colours_recurring_in_rows_longer_than_the_cache_stay_kept() {
+            let (row, rows) = (4097_usize, 50_usize);
+            let space = "[/Separation /Spot /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>]";
+            let samples: Vec<u8> = (0..rows).flat_map(|_| (0..row as u16).flat_map(u16::to_be_bytes)).collect();
+            let before = crate::color::tint_transform_runs();
+            let _ = image(space, 16, (row * rows) as u32, "", &samples, Some((255, "0")), &[]);
+            let runs = crate::color::tint_transform_runs() - before;
+            assert!(runs < (2 * row) as u64, "{runs} tint transform runs for {rows} rows of {row} colours");
         }
 
         /// The RGB (film) object 1 of `objects` decodes to on the black plate.
