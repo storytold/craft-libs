@@ -116,6 +116,11 @@ sequences, or cyclic, is an error.
   -101606400000000000 (-400,000 seconds) in both for media that is not a subclip, whatever
   `BoundariesAreHard` says: that value is no boundary.
   Graphic canvases and caption sources are not panel items.
+- `CompoundProjectItem`: a group, not an item of its own. The clip project items it refers to
+  (`EditingProjectItem`, `MediaProjectItem`, `AdditionalProjectItemsVector`) are read after
+  everything the panel lists directly, so a member a bin lists keeps its bin, and a member nothing
+  else lists goes where the compound is. Only a compound that refers to no clip project item is
+  reported. Seen once, unnamed, in one project.
 
 A project with bins or panel items but no sequence is still a document; one with neither is
 `Error::Empty`.
@@ -143,6 +148,9 @@ component is identified by `MatchName` (else `FilterMatchName`); display names a
 Every component's display name is kept in `effects`; components not read below are counted and
 reported once per effect with their match name (a plugin can call itself "Gaussian Blur" while
 identifying as `AE.Impact_Blur_FX`).
+Some project versions save an audio effect with no display name and a GUID as its
+`FilterMatchName`; those are counted on one report line with the number of distinct effects, since
+the file does not name them.
 
 - **Motion** (`AE.ADBE Motion`, `ADBE Motion`): `ParameterID` 1 Position (`x:y`, normalised to the
   sequence frame), 2 Scale, 5 Rotation. Static values from `CurrentValue`, else the
