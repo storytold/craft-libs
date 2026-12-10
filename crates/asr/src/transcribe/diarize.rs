@@ -426,11 +426,8 @@ fn fold_rare_clusters(members: &mut Vec<Vec<usize>>, vecs: &[Vec<f32>], weight: 
 /// `t.speakers` and every word's speaker; returns the number of speakers found, and why every word
 /// got one speaker when the voices could not be compared.
 pub fn diarize(audio: &[f32], t: &mut Transcript, p: &Params) -> Labelling {
-    // the public entry point takes no cancellation input
-    match diarize_with_limit(audio, t, p, MAX_CHUNKS, &mut |_, _| true) {
-        Ok(l) => l,
-        Err(_) => Labelling { speakers: 1, degraded: None },
-    }
+    // this entry point takes no cancellation input, so its callback never stops the labelling
+    diarize_cancellable(audio, t, p, &mut |_, _| true).unwrap_or(Labelling { speakers: 1, degraded: None })
 }
 
 /// diarize with the caller's progress callback, polled between feature windows and between
