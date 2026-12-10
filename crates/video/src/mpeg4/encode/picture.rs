@@ -1017,7 +1017,7 @@ impl PictureCoder<'_> {
                 let mut dir_f = [(0, 0); 4];
                 let mut dir_b = [(0, 0); 4];
                 for b in 0..4 {
-                    (dir_f[b], dir_b[b]) = direct_motion_vectors(col_mvs[b], trb, trd);
+                    (dir_f[b], dir_b[b]) = direct_motion_vectors(col_mvs[b], (0, 0), trb, trd);
                 }
                 let dir_4mv = dir_f.iter().any(|&m| m != dir_f[0]) || dir_b.iter().any(|&m| m != dir_b[0]);
                 let mut dir_fp = MbPred::default();
@@ -1115,16 +1115,24 @@ impl PictureCoder<'_> {
     }
 }
 
-/// The plane and top-left sample of block `b` (0–3 luminance in raster order, 4 Cb, 5 Cr).
-fn direct_motion_vectors(co_located: (i32, i32), trb: i64, trd: i64) -> ((i32, i32), (i32, i32)) {
-    let forward = ((trb * i64::from(co_located.0) / trd) as i32, (trb * i64::from(co_located.1) / trd) as i32);
-    let backward = (
-        (i64::from(forward.0) - i64::from(co_located.0)).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
-        (i64::from(forward.1) - i64::from(co_located.1)).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
-    );
-    (forward, backward)
+/// Forward and backward direct-mode motion vectors from `co_located` and `delta` (ISO/IEC 14496-2 §7.7.2.2).
+fn direct_motion_vectors(co_located: (i32, i32), delta: (i32, i32), trb: i64, trd: i64) -> ((i32, i32), (i32, i32)) {
+    let fx = ((trb * i64::from(co_located.0)) / trd + i64::from(delta.0)) as i32;
+    let fy = ((trb * i64::from(co_located.1)) / trd + i64::from(delta.1)) as i32;
+    let bx = if delta.0 == 0 {
+        (((trb - trd) * i64::from(co_located.0)) / trd) as i32
+    } else {
+        (i64::from(fx) - i64::from(co_located.0)).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    };
+    let by = if delta.1 == 0 {
+        (((trb - trd) * i64::from(co_located.1)) / trd) as i32
+    } else {
+        (i64::from(fy) - i64::from(co_located.1)).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    };
+    ((fx, fy), (bx, by))
 }
 
+/// The plane and top-left sample of block `b` (0–3 luminance in raster order, 4 Cb, 5 Cr).
 fn block_origin(f: &Frame, b: usize, mx: usize, my: usize) -> (&Plane, usize, usize) {
     match b {
         0..=3 => (&f.y, mx * 16 + (b & 1) * 8, my * 16 + (b >> 1) * 8),
@@ -1548,8 +1556,10 @@ mod tests {
     }
 
     #[test]
-    fn direct_backward_vector_subtracts_colocated_from_truncated_forward() {
-        assert_eq!(direct_motion_vectors((5, -5), 2, 3), ((3, -3), (-2, 2)));
+    fn direct_backward_vector_follows_zero_and_nonzero_delta_rules() {
+        assert_eq!(direct_motion_vectors((5, -5), (0, 0), 2, 3), ((3, -3), (-1, 1)));
+        assert_eq!(direct_motion_vectors((5, -5), (1, -1), 2, 3), ((4, -4), (-1, 1)));
+        assert_eq!(direct_motion_vectors((5, -5), (2, -2), 2, 3), ((5, -5), (0, 0)));
     }
 
     #[test]
