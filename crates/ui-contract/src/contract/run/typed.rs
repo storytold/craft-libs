@@ -316,7 +316,7 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.comp.wheel_notch()
     }
 
-    fn wheel_gate(&self) -> Option<craft_keymap::Mods> {
+    fn wheel_gate(&self) -> Option<(craft_keymap::Mods, craft_behavior::Sense)> {
         self.comp.wheel_gate()
     }
 
