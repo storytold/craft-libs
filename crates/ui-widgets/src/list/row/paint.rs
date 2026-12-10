@@ -10,6 +10,7 @@ use crate::buttons::IconButton;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Cx, PaintUi, Pointer as _, Props as _, Role, Styled as _, item_part_open};
 use crate::controls::disclosure::Disclosure;
+use crate::display::lamp::lamp_face;
 use crate::list::toggle::{ToggleFace, ToggleState};
 use crate::notices::tone_icon;
 use crate::primitives::{DocText, Draw, IconSpec, PaintShape, RectSide, RuleKind, Span, StrokeWidth, TextRun, Wrap};
@@ -99,7 +100,7 @@ impl ListRow<'_> {
                     };
                     ui.face(part, Checkbox::new(Bind::given(value)).size(ControlSize::Sm));
                 }
-                ToggleFace::Lamp => todo!("cw.C18"),
+                ToggleFace::Lamp => toggle_lamp(&ui.draw(), cx, part, Rect::from_center_size(cell.center(), Vec2::splat(icon)), toggle.state),
                 ToggleFace::Icons { on, off } => {
                     if toggle.off_box && toggle.state == ToggleState::Off {
                         let r = PaintShape::Rect(Rect::from_center_size(cell.center(), Vec2::splat(icon)), CornerRadius::ZERO);
@@ -518,6 +519,18 @@ fn glyph_ink(cx: &Cx<'_, ListRow<'_>>, part: PartRef, on: bool) -> StyleColor {
     let (row, cell) = (cx.state(), cx.part_state(part));
     let look = if on { &cx.style.toggle } else { &cx.style.toggle_off };
     StateSet::new(cell.state, row.flags, StateMix::new(cell.t.hover, cell.t.press, row.t.on)).resolve(&look.color)
+}
+
+/// A lamp toggle cell's face in `face`: lit while on, half lit while mixed, unlit while off, in the accent, with the
+/// hover and press of its own part as the other faces have them.
+fn toggle_lamp(draw: &Draw<'_>, cx: &Cx<'_, ListRow<'_>>, part: PartRef, face: Rect, state: ToggleState) {
+    let level = match state {
+        ToggleState::On => 1.0,
+        ToggleState::Mixed => 0.5,
+        ToggleState::Off => 0.0,
+    };
+    let cell = cx.part_state(part);
+    lamp_face(draw, face, level, draw.role(|c| c.accent.solid), cell.t.hover, cell.state == State::Pressed);
 }
 
 /// The down-right clipping mark: a stem down from the top, then a leg toward the reading end with an arrowhead.

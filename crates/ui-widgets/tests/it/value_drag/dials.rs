@@ -20,6 +20,11 @@ fn quarter_end_wrapping(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     AngleDial::new(data.bind("angle", 90.0)).range(0.0..=90.0).wrap(true).label("Angle").show(ui).into()
 }
 
+/// A pointing dial over one turn, away from the value it resets to.
+fn pointing_with_reset(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    AngleDial::new(data.bind("angle", 120.0).reset(0.0)).label("Angle").show(ui).into()
+}
+
 fn shown(show: fn(&mut Ui, &mut StoryData) -> StoryOutput) -> Fixture {
     let mut fixture = Fixture::story(&Story::new("dials", show));
     fixture.settle();
@@ -54,6 +59,38 @@ fn a_dial_wraps_round_a_turn_and_stops_at_the_ends_of_a_narrower_range() {
     let mut wraps = focused(quarter_end_wrapping);
     key(&mut wraps, Key::ArrowRight, Modifiers::NONE);
     assert_eq!(angle(&wraps), 1.0, "a range that wraps by choice continues from its start");
+
+    key(&mut stops, Key::Home, Modifiers::NONE);
+    assert_eq!(angle(&stops), 0.0, "Home goes to the start of a range that does not wrap");
+    key(&mut stops, Key::End, Modifiers::NONE);
+    assert_eq!(angle(&stops), 90.0, "End goes to its end");
+
+    // The ends of a range that wraps are one place on the circle, so neither key has one end to go to.
+    for (mut dial, which) in [(wraps, "a range that wraps by choice"), (turn, "a one-turn dial")] {
+        let before = angle(&dial);
+        key(&mut dial, Key::Home, Modifiers::NONE);
+        assert_eq!(angle(&dial), before, "Home leaves {which} where it is");
+        key(&mut dial, Key::End, Modifiers::NONE);
+        assert_eq!(angle(&dial), before, "End leaves {which} where it is");
+    }
+}
+
+/// A double click away from the centre resets a pointing dial: the first click points the needle, and the second is
+/// the pipeline's reset, which that click's release must not overwrite with the pointed angle. The suite's reset case
+/// clicks the centre, the dial's dead zone, where a release points nowhere and so never reaches that rule.
+#[trial]
+fn a_double_click_off_centre_resets_a_point_dial_to_its_reset_value() {
+    let mut fixture = shown(pointing_with_reset);
+    let face = fixture.by_label("Angle").expect("the dial").rect;
+    let up = face.center() - Vec2::new(0.0, face.height() * 0.3);
+    edits(&mut fixture);
+    fixture.click_at(up);
+    assert_eq!(angle(&fixture), 90.0, "one click points the needle up");
+    edits(&mut fixture);
+    fixture.click_at(up);
+    let second = edits(&mut fixture);
+    assert_eq!(second.iter().filter(|kind| **kind == EditKind::Set).count(), 1, "the second click is one edit: {second:?}");
+    assert_eq!(angle(&fixture), 0.0, "the double click ends at the reset value, not the pointed one");
 }
 
 fn point(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

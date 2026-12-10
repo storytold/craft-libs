@@ -2,9 +2,10 @@
 
 use super::{
     CellStatus, HueTarget, LabelUnderline, LeadAlign, LeadColumn, ListRow, ProgressLayout, RowInk, RowProgress, RowRun, StripeLook, ThumbRows,
-    ThumbSize, TrailingFace, TrailingPart,
+    ThumbSize, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart,
 };
-use crate::contract::{SetPosition, Show as _, ShowContainer as _, show_item_in_flow};
+use crate::contract::{SetPosition, Show as _, ShowContainer as _, measure_item, show_item, show_item_in_flow};
+use craft_behavior::Proposal;
 use crate::layout_components::Stack;
 use crate::primitives::{ContentPainterCx, IconSpec, Span, StrokeWidth};
 use crate::runtime::env::{Env, with_env};
@@ -187,6 +188,42 @@ fn list_row_clamped_description_with_rail(ui: &mut Ui, _: &mut StoryData) -> Sto
         cx.painter.circle_filled(rect.center(), rect.width() / 4.0, cx.ink());
     });
     show_as_only_item(ui, row).into()
+}
+
+/// Lamp toggle cells (`ToggleFace::Lamp`) in a leading column, as a list of plugins marks the ones it offers: lit on
+/// the row that is on, unlit on the row that is off and half lit on the mixed row.
+#[story(ListRow<'static>, covers = [], drive = Drive::Never)]
+fn toggle_cell_lamp(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    const OFFERED: ColumnKey = ColumnKey::new("offered");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let (left, width, height) = (ui.cursor().min.x, ui.available_width(), ui.spacing().interact_size.y);
+    // The toggle column is a square as high as a row.
+    let split = left + height;
+    let mut cells = [
+        (OFFERED, Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(split, height))),
+        (NAME, Rect::from_min_max(Pos2::new(split, 0.0), Pos2::new(left + width, height))),
+    ];
+    // The columns are screen rects: under right-to-left the toggle column is at the right.
+    if Env::of(ui).view().direction().is_rtl() {
+        for (_, cell) in &mut cells {
+            *cell =
+                Rect::from_min_max(Pos2::new(2.0 * left + width - cell.max.x, cell.min.y), Pos2::new(2.0 * left + width - cell.min.x, cell.max.y));
+        }
+    }
+    let rows = [("Synth", ToggleState::On), ("Drums", ToggleState::Off), ("Bass", ToggleState::Mixed)];
+    let count = rows.len();
+    let mut shown = StoryOutput::default();
+    // Each row spans the columns, as a collection shows its rows, and is as high as it measures across them.
+    for (at, (label, state)) in rows.into_iter().enumerate() {
+        let position = SetPosition::new(at).of(count);
+        let mut row = ListRow::new(label).cells(&cells).toggle(ToggleCell::new(OFFERED, ToggleFace::Lamp, state, "Offer {row}"));
+        let tall = measure_item(ui, &mut row, position, Proposal::Width(width)).y;
+        let top = ui.cursor().min.y;
+        let rect = Rect::from_x_y_ranges(left..=left + width, top..=top + tall);
+        shown = show_item(ui, rect, row, position).into();
+        ui.advance_cursor_after_rect(rect);
+    }
+    shown
 }
 
 /// Shows the rows `rows` builds one under the other, as the items of one set, and reports the last one's output.

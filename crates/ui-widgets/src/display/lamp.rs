@@ -1,12 +1,25 @@
 //! `Lamp`: a passive indicator, a small rounded face in a rim that lights between its unlit tone and a tone by a level.
 
-use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role};
-use crate::primitives::Draw;
+use crate::contract::{
+    Access, Animate as _, Common, Component, Cx, DisabledLook, MeasureCx, Numeric, PaintUi, Props as _, Role, Styled as _, WordSetCx as _, spec,
+};
+use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, StyleColor, StyleCx};
 use craft_behavior::{Metrics, Sense};
+use craft_theme::Stateful;
 use craft_theme::variant::Tone;
-use egui::{Rect, Response, Vec2};
+use egui::{CornerRadius, Rect, Response, Vec2};
+
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
+
+/// The face's corner radius as a share of its side: a rounded square, not a disc.
+const CORNER_SHARE: f32 = 0.2;
+/// The bands the light at the top of a lit face is drawn in, each reaching a little further down.
+const SHEEN_BANDS: u8 = 4;
+/// How opaque one band of the light at the top is: the bands stack to a little under half at the very top.
+const SHEEN_BAND: f32 = 0.12;
 
 /// The style of a lamp.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -14,6 +27,10 @@ use egui::{Rect, Response, Vec2};
 pub struct LampStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The lit colour: the tone's ink.
+    lit: Stateful<StyleColor>,
+    /// The lamp's side.
+    side: f32,
 }
 
 /// A passive indicator: a small rounded face in a rim, lighter at the top, between the unlit tone and `tone` by
@@ -23,19 +40,22 @@ pub struct LampStyle {
 pub struct Lamp {
     #[common]
     common: Common,
-    #[allow(dead_code)] // P3(controls-w2): cw.C9
     level: f32,
     /// The tone the lamp lights in.
+    #[style_key]
     #[prop]
-    #[allow(dead_code)] // P3(controls-w2): cw.C9
     tone: Tone,
 }
 
 impl Lamp {
     /// A lamp named `label`, lit to `level` (0 to 1).
     pub fn new(label: impl Into<Label>, level: f32) -> Self {
-        let _ = (label.into(), level);
-        todo!("cw.C9")
+        Lamp { common: Common::new(), level, tone: Tone::Neutral }.label(label)
+    }
+
+    /// The level as shown and reported: clamped to 0 to 1, and 0 when it is not a number.
+    fn level(&self) -> f32 {
+        if self.level.is_nan() { 0.0 } else { self.level.clamp(0.0, 1.0) }
     }
 }
 
@@ -45,23 +65,34 @@ impl Component for Lamp {
     const INPUT: craft_behavior::Input = craft_behavior::Input::Display;
     const SHOWS_LABEL: bool = false;
     const OVERLAYS: bool = false;
+    const DISABLED: DisabledLook = DisabledLook::Faded;
     type Style = LampStyle;
     type Output = Response;
 
-    fn style(_cx: &StyleCx<'_>, _: LampStyleKey) -> LampStyle {
-        todo!("cw.C9")
+    fn style(cx: &StyleCx<'_>, key: LampStyleKey) -> LampStyle {
+        // A disabled lamp fades as a whole (`DisabledLook::Faded`), so the tone has no disabled shade of its own.
+        LampStyle { metrics: Metrics::new(), lit: Stateful::new(cx.tone(key.tone)), side: cx.tokens.size.icon.sm }
     }
 
-    fn measure(&mut self, _cx: &MeasureCx<'_, Self>) -> Vec2 {
-        todo!("cw.C9")
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::splat(cx.style.side)
     }
 
     fn sense(&self) -> Sense {
-        Sense::empty()
+        // The label paints nowhere, so it shows as the tooltip.
+        super::display_sense(&self.common, true)
     }
 
-    fn paint(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {
-        todo!("cw.C9")
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        let level = self.level();
+        let text = cx.format().percent(f64::from(level), 0);
+        access.numeric(Numeric::new(f64::from(level), 0.0..=1.0).text(text));
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let level = cx.anim("level", self.level(), spec::CHECK);
+        let face = Rect::from_center_size(cx.content_rect.center(), Vec2::splat(cx.style.side));
+        lamp_face(&ui.draw(), face, level, cx.resolve(&cx.style.lit), 0.0, false);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -69,10 +100,46 @@ impl Component for Lamp {
     }
 }
 
-/// The one lamp face shared by [`Lamp`], the lamp look of `Switch` and the lamp of an icon picker item: rim in
-/// `line.strong`, and a press contracts the face inside the unchanged hit area.
-#[allow(dead_code)] // P3(controls-w2): cw.C10
+/// The one lamp face shared by [`Lamp`], the lamp look of `Switch` and the lamp of an icon picker item: a rounded
+/// square in a rim in `rect`, a little inside it, filled between the unlit tone and `tone` by `level` (0 to 1) and
+/// lighter at the top as it lights. `near` (0 to 1) is how close the pointer is: the rim brightens toward the normal
+/// ink. While `pressed` the face contracts by a pixel each side inside the unchanged hit area.
+///
+/// Every colour is a theme role or `tone` painted at an opacity, so each theme's own colours apply.
 pub(crate) fn lamp_face(draw: &Draw<'_>, rect: Rect, level: f32, tone: StyleColor, near: f32, pressed: bool) {
-    let _ = (draw, rect, level, tone, near, pressed);
-    todo!("cw.C10")
+    let side = rect.width().min(rect.height());
+    // The rim is `line.control_edge`, the edge a control's boundary is drawn in, which holds the non-text contrast on
+    // the panel.
+    let inset = draw.width(StrokeWidth::Medium) + if pressed { draw.width(StrokeWidth::Hairline) } else { 0.0 };
+    let outer = Rect::from_center_size(rect.center(), Vec2::splat((side - 2.0 * inset).max(0.0)));
+    if outer.width() <= 0.0 {
+        return;
+    }
+    let rim = draw.width(StrokeWidth::Thin);
+    let inner = outer.shrink(rim);
+    let corner = |rect: Rect| CornerRadius::same((rect.width() * CORNER_SHARE).round() as u8);
+    let rim_shape = PaintShape::Rect(outer, corner(outer));
+    draw.fill(&rim_shape, draw.role(|c| c.line.control_edge));
+    if near > 0.0 {
+        draw.faded(near, |draw| draw.fill(&rim_shape, draw.role(|c| c.text.normal)));
+    }
+    let face = PaintShape::Rect(inner, corner(inner));
+    draw.fill(&face, draw.role(|c| c.surface.sunken));
+    let level = if level.is_nan() { 0.0 } else { level.clamp(0.0, 1.0) };
+    if level <= 0.0 {
+        return;
+    }
+    draw.faded(level, |draw| {
+        draw.fill(&face, tone);
+        // Each band reaches a little further down from the top, so the light stacks most at the top and fades out by
+        // the middle: the face is lighter at the top.
+        let radius = corner(inner);
+        let top = CornerRadius { nw: radius.nw, ne: radius.ne, sw: 0, se: 0 };
+        let light = draw.role(|c| c.text.on_strong);
+        for band in 1..=SHEEN_BANDS {
+            let height = inner.height() / 2.0 * f32::from(band) / f32::from(SHEEN_BANDS);
+            let shape = PaintShape::Rect(Rect::from_min_size(inner.min, Vec2::new(inner.width(), height)), top);
+            draw.faded(SHEEN_BAND, |draw| draw.fill(&shape, light));
+        }
+    });
 }

@@ -1,11 +1,12 @@
-//! `Switch`: an on/off setting that applies at once, a track with a thumb that slides to the on end. Its text is the
-//! label step's, as the check box's is.
+//! `Switch`: an on/off setting that applies at once, a track with a thumb that slides to the on end, or under
+//! `SwitchLook::Lamp` a lamp lit while on. Its text is the label step's, as the check box's is.
 
 use crate::contract::{
     Animate as _, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Role, Styled as _, spec,
 };
 
-use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle};
+use crate::display::lamp::lamp_face;
+use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle};
 use craft_behavior::{Flow, Metrics, Sense};
 use craft_theme::{Stateful, States};
 use egui::{CornerRadius, Rect, Stroke, Vec2};
@@ -31,6 +32,12 @@ pub struct SwitchStyle {
     height: f32,
     /// Between the track's edge and the thumb.
     inset: f32,
+    /// The side of the square the lamp look measures, its hit area.
+    lamp_square: f32,
+    /// The side of the lamp face inside that square.
+    lamp_face: f32,
+    /// The colour the lamp look lights in.
+    lamp_tone: Stateful<StyleColor>,
 }
 
 /// How a switch is drawn.
@@ -45,7 +52,8 @@ pub enum SwitchLook {
     Lamp,
 }
 
-/// A switch over a bool; a `Mixed` binding rests the thumb in the middle and a click turns it on.
+/// A switch over a bool; a `Mixed` binding rests the thumb in the middle (half lights the lamp) and a click turns it
+/// on.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Switch<'a> {
     #[common]
@@ -53,7 +61,6 @@ pub struct Switch<'a> {
     value: Bind<'a, bool>,
     /// How the switch is drawn: a track (the default) or a lamp.
     #[prop]
-    #[allow(dead_code)] // P3(controls-w2): cw.C11
     look: SwitchLook,
 }
 
@@ -98,11 +105,17 @@ impl Component for Switch<'_> {
             width: control.icon * LENGTH_IN_HEIGHTS,
             height: control.icon,
             inset: cx.tokens.space.gap.tight,
+            lamp_square: cx.tokens.size.control.sm,
+            lamp_face: cx.tokens.size.icon.sm,
+            lamp_tone: cx.track_fill(cx.color(colors.accent.solid)),
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.style.width, cx.style.height)
+        match self.look {
+            SwitchLook::Lamp => Vec2::splat(cx.style.lamp_square),
+            SwitchLook::Track => Vec2::new(cx.style.width, cx.style.height),
+        }
     }
 
     fn sense(&self) -> Sense {
@@ -124,6 +137,14 @@ impl Component for Switch<'_> {
         let style = cx.style;
         let on = cx.value().copied().unwrap_or(false);
         let at = if cx.mixed { MIXED_AT } else { cx.anim_bool("on", on, spec::CHECK) };
+        if self.look == SwitchLook::Lamp {
+            // The face sits in the middle of the square the switch measures, which stays its hit area.
+            let face = Rect::from_center_size(cx.rect.center(), Vec2::splat(style.lamp_face));
+            let state = cx.state();
+            let pressed = state.state == craft_theme::State::Pressed;
+            lamp_face(&ui.draw(), face, at, cx.resolve(&style.lamp_tone), state.t.hover, pressed);
+            return;
+        }
         let track = Rect::from_center_size(cx.rect.center(), Vec2::new(style.width, style.height));
         let draw = ui.draw();
         draw.surface_look(track, &style.track, cx.state());

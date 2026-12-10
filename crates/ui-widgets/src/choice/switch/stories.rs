@@ -41,6 +41,19 @@ fn switch_well(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     output
 }
 
+/// Switches in the lamp look (`SwitchLook::Lamp`), as a rack row's on lamp: lit while on, unlit while off, and a
+/// disabled one that is on.
+#[story(Switch<'static>, covers = [], group = "Looks", title = "Lamp")]
+fn switch_lamp(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut output = StoryOutput::default();
+    Stack::new().show(ui, |ui, _| {
+        output = Switch::new(data.bind("on", true)).look(super::SwitchLook::Lamp).label("Synth on").show(ui).into();
+        Switch::new(data.bind("off", false)).look(super::SwitchLook::Lamp).label("Drums on").show(ui);
+        Switch::new(data.bind("disabled", true)).look(super::SwitchLook::Lamp).label("Bass on").enabled(false).show(ui);
+    });
+    output
+}
+
 #[story(Switch<'static>, covers = [Default], group = "States", title = "Off")]
 fn switch(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     Switch::new(data.bind("on", false)).label("Show rulers").show(ui).into()

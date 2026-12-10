@@ -82,15 +82,15 @@ pub struct ToggleCell {
     /// A fill under the icon (a layer's label colour).
     pub fill: Option<DataColor>,
     /// The tone the on icon reads in: `Neutral` (the default) draws it in the row's glyph ink; a status tone marks an
-    /// on cell in that tone's ink (a favourite's star in `Warn`). No effect on a check face or a filled cell.
+    /// on cell in that tone's ink (a favourite's star in `Warn`). No effect on a check or lamp face or a filled cell.
     pub on_tone: Tone,
-    /// The off icon shows in every row, not only under the pointer. No effect on a check face.
+    /// The off icon shows in every row, not only under the pointer. No effect on a check or lamp face.
     pub always_visible: bool,
     /// The off icon never shows, also under the pointer: an off cell stays empty (a hidden layer's eye box). Wins
-    /// over `always_visible`. No effect on a check face.
+    /// over `always_visible`. No effect on a check or lamp face.
     pub empty_off: bool,
     /// An off cell draws an empty square box, also under the pointer, so it still reads as a control (a hidden
-    /// layer's eye box). Implies `empty_off`. No effect on a check face.
+    /// layer's eye box). Implies `empty_off`. No effect on a check or lamp face.
     pub off_box: bool,
     /// A screen reader announces a check box instead of a toggle button: for a setting the row carries rather than
     /// an action on the row.
