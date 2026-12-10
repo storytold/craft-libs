@@ -119,3 +119,25 @@ fn spaced_base_falls_back_to_serialized_url_after_literal_locations() {
     assert_eq!(attachment(&relative, "logo.png"), Some("relative"));
     assert_eq!(attachment(&relative, "other.png"), None);
 }
+
+#[test]
+fn spaced_archive_relative_base_escapes_the_path_without_a_validation_origin() {
+    let message = archive(&[
+        ("literal", "My Images/logo.png"),
+        ("encoded-shadow", "My%20Images/logo.png"),
+        ("encoded-only", "My%20Images/other.png"),
+        ("rooted-shadow", "/My%20Images/other.png"),
+        ("raw", "override.png"),
+        ("encoded-override", "My%20Images/override.png"),
+        ("placeholder", "https://mhtml.invalid/My%20Images/missing.png"),
+        ("query", "My%20Images/index.html?edition=First Draft"),
+    ]);
+    let resolver = AttachmentResolver::new(&message.root, r#"<base href="../My Images/">"#, "pages/index.html");
+    assert_eq!(attachment(&resolver, "logo.png"), Some("literal"));
+    assert_eq!(attachment(&resolver, "other.png"), Some("encoded-only"));
+    assert_eq!(attachment(&resolver, "override.png"), Some("raw"));
+    assert_eq!(attachment(&resolver, "cid:encoded-shadow"), Some("encoded-shadow"));
+    assert_eq!(attachment(&resolver, "missing.png"), None);
+    let query = AttachmentResolver::new(&message.root, r#"<base href="../My Images/index.html?edition=First Draft">"#, "pages/index.html");
+    assert_eq!(attachment(&query, ""), Some("query"));
+}

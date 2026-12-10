@@ -74,6 +74,18 @@ fn slash_separated_location(location: &str) -> Option<String> {
     path.contains('\\').then(|| path.replace('\\', "/") + suffix)
 }
 
+// Escape only path spaces in the archive's own relative spelling. URL serialization
+// against a synthetic origin could add an authority or turn a relative path into a rooted one.
+fn escaped_archive_base(location: &str) -> Option<String> {
+    let (head, suffix) = location.split_at(location.find(['?', '#']).unwrap_or(location.len()));
+    if head.split('/').next().is_some_and(|first| first.contains(':')) {
+        return None;
+    }
+    let path_start = head.strip_prefix("//").map_or(0, |rest| 2 + rest.find('/').unwrap_or(rest.len()));
+    let (prefix, path) = head.split_at(path_start);
+    path.contains(' ').then(|| format!("{prefix}{}{suffix}", path.replace(' ', "%20")))
+}
+
 fn html_base_location(html: &str, mime_location: &str) -> Option<BaseLocations> {
     let href = html_base_href(html)?;
     // HTML URL preprocessing removes internal ASCII tabs and line endings.
@@ -108,11 +120,10 @@ fn html_base_location(html: &str, mime_location: &str) -> Option<BaseLocations> 
     } else {
         (location, None)
     };
-    // Attachments can spell a space as %20. Preserve literal and slash-normalized
-    // locations first, and never use the validation placeholder as a lookup base.
-    let serialized =
-        (real_url && primary.contains(' ')).then(|| parsed.to_string()).filter(|base| base != &primary && slash_alternate.as_ref() != Some(base));
-    Some(BaseLocations { primary, alternates: [slash_alternate, serialized] })
+    // Keep literal and slash-normalized lookups ahead of the escaped spelling.
+    let escaped = if real_url { primary.contains(' ').then(|| parsed.to_string()) } else { escaped_archive_base(&primary) };
+    let escaped = escaped.filter(|base| base != &primary && slash_alternate.as_ref() != Some(base));
+    Some(BaseLocations { primary, alternates: [slash_alternate, escaped] })
 }
 
 #[cfg(test)]
