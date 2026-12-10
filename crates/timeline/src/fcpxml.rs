@@ -59,16 +59,18 @@ pub(crate) fn parse_time(s: &str) -> Option<Tick> {
         if b == 0 {
             return None;
         }
-        let n = a * TICKS_PER_SECOND as i128;
+        let n = a.checked_mul(TICKS_PER_SECOND as i128)?;
         // Exact for every broadcast rate; round to the nearest tick otherwise.
         let q = n.div_euclid(b);
         let r = n.rem_euclid(b);
-        return Some(Tick((if 2 * r >= b.abs() { q + 1 } else { q }) as i64));
+        let t = if 2 * r >= b.abs() { q.checked_add(1)? } else { q };
+        return i64::try_from(t).ok().map(Tick);
     }
     if let Ok(i) = s.parse::<i64>() {
-        return Some(Tick(i * TICKS_PER_SECOND));
+        // A time too large for ticks reads as absent, like any other bad attribute.
+        return i.checked_mul(TICKS_PER_SECOND).map(Tick);
     }
-    s.parse::<f64>().ok().map(Tick::from_seconds_f64)
+    s.parse::<f64>().ok().filter(|f| f.is_finite()).map(Tick::from_seconds_f64)
 }
 
 /// Format ticks as an FCPXML rational time, frame-based at `rate` when the value is on a frame.
@@ -2014,6 +2016,18 @@ pub(crate) mod tests {
         assert!(actual.link.is_some());
         assert_eq!(actual.link, seq.video_tracks[0].items[0].link);
         assert!(imp.audio_replay.get(&parent).unwrap().unplaced.is_empty());
+    }
+
+    /// #7291: a time that does not fit in ticks reads as absent. It used to overflow (a panic in
+    /// debug builds, a wrapped tick count in release), and `inf`/`NaN` became a clamped time.
+    #[trial]
+    fn times_too_large_for_ticks_read_as_absent() {
+        assert_eq!(parse_time("1000s"), Some(Tick(1000 * TICKS_PER_SECOND)));
+        assert_eq!(parse_time("40000000s"), None);
+        assert_eq!(parse_time("9223372036854775807s"), None);
+        assert_eq!(parse_time("99999999999999999999999999999/1s"), None);
+        assert_eq!(parse_time("inf"), None);
+        assert_eq!(parse_time("NaN"), None);
     }
 
     #[trial]
