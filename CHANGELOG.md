@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-scraft-format: recording identity on session sources (breaking)
+
+- `Source` gains three optional fields, absent in existing sessions and not written when empty: `media_identity`
+  (the new `MediaIdentity`: a managed WAV's Broadcast Wave UMID, or an MXF file package with its AAF slot, MXF track
+  and material package), `original_media_identity` (provenance kept when a new file is written: bundle export keeps
+  one that is already there, and otherwise copies `media_identity` to it), and `reference` (the new `SourceReference`:
+  linked in place, the content digest of the last verified file, and a resolved location that is never saved). Bundle
+  export clears `reference`, since the bundle's WAV is a new managed file.
+- `FileFormat` gains `Mxf`, set by hosts for audio read from an MXF file. A session holding one declares format
+  version 3 (`Session::FORMAT_VERSION` is now 3), so older readers refuse it by version. So does a session with a
+  source linked in place (`reference.external`), which an older build would otherwise save as managed media.
+- Breaking: code that builds a `Source` with a struct literal must add the three fields (SoundCraft, about eight places,
+  at its next pin). No exhaustive `match` on `FileFormat` breaks there. Part of storytold/soundcraft#1946.
+
 ### craft-avid-media-composer: import a bin's clips
 
 - New `import` and `import_with_checkpoint` map a bin's listed master clips and subclips onto craft-timeline's shared
@@ -231,12 +245,13 @@ Breaking (migrate as shown):
 
 ### macOS live resize of immediate viewports
 
-- Repinned egui at `c513119a5abbed243f90af7acc77c8df1fac43ff`, the head of egui's `next` branch and
+- Repinned egui at `43ad5b0fb1b7a1cbb0dd01e947b7ba4d4d63b161`, the head of egui's `next` branch and
   `craft::egui_fork::REV`, and winit at `af79913e39d1d2dba01352646c7b4780cc7e7f31`, the head of winit's
   `craft/0.30.13` branch and `craft::egui_fork::WINIT_REV`. On macOS, winit now delivers queued events while the
   user drags a window edge (storytold/winit#65), and eframe paints an immediate viewport at its new size during the
   drag (storytold/egui#111), so a floating panel no longer stays at its old size until the mouse button is released
   (storytold/vectorcraft#11571).
+- eframe skips redundant paints of unchanged immediate viewports (storytold/egui#112).
 - The egui pin also brings storytold/egui#104 (serde_json 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650), #105
   (a mesh whose GPU upload fails is skipped instead of panicking), #109 (opt-in native key tokens and a Windows
   clipboard publisher), and #110 (a failed Cut keeps the selected text). Apps that patch egui and winit set `rev`

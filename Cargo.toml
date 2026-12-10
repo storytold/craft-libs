@@ -337,16 +337,16 @@ vello_common = { path = "vendor/vello_common" }
 vello_cpu = { path = "vendor/vello_cpu" }
 skrifa = { path = "vendor/skrifa" }
 kurbo = { path = "vendor/kurbo" }
-ecolor = { git = "https://github.com/storytold/egui.git", rev = "c513119a5abbed243f90af7acc77c8df1fac43ff" }
-emath = { git = "https://github.com/storytold/egui.git", rev = "c513119a5abbed243f90af7acc77c8df1fac43ff" }
-epaint = { git = "https://github.com/storytold/egui.git", rev = "c513119a5abbed243f90af7acc77c8df1fac43ff" }
-epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "c513119a5abbed243f90af7acc77c8df1fac43ff" }
-egui = { git = "https://github.com/storytold/egui.git", rev = "c513119a5abbed243f90af7acc77c8df1fac43ff" }
-egui-winit = { git = "https://github.com/storytold/egui.git", rev = "c513119a5abbed243f90af7acc77c8df1fac43ff" }
-egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "c513119a5abbed243f90af7acc77c8df1fac43ff" }
-egui_glow = { git = "https://github.com/storytold/egui.git", rev = "c513119a5abbed243f90af7acc77c8df1fac43ff" }
-egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "c513119a5abbed243f90af7acc77c8df1fac43ff" }
-eframe = { git = "https://github.com/storytold/egui.git", rev = "c513119a5abbed243f90af7acc77c8df1fac43ff" }
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "43ad5b0fb1b7a1cbb0dd01e947b7ba4d4d63b161" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "43ad5b0fb1b7a1cbb0dd01e947b7ba4d4d63b161" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "43ad5b0fb1b7a1cbb0dd01e947b7ba4d4d63b161" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "43ad5b0fb1b7a1cbb0dd01e947b7ba4d4d63b161" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "43ad5b0fb1b7a1cbb0dd01e947b7ba4d4d63b161" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "43ad5b0fb1b7a1cbb0dd01e947b7ba4d4d63b161" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "43ad5b0fb1b7a1cbb0dd01e947b7ba4d4d63b161" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "43ad5b0fb1b7a1cbb0dd01e947b7ba4d4d63b161" }
+egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "43ad5b0fb1b7a1cbb0dd01e947b7ba4d4d63b161" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "43ad5b0fb1b7a1cbb0dd01e947b7ba4d4d63b161" }
 # egui-winit at the egui rev above calls `with_tool_window`, which this winit rev adds. Move the two
 # pins together; craft::egui_fork::{WINIT_GIT, WINIT_REV} must equal this entry.
 winit ={ git = "https://github.com/storytold/winit.git", rev = "af79913e39d1d2dba01352646c7b4780cc7e7f31" }
