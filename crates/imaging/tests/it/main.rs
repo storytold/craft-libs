@@ -1,5 +1,6 @@
 //! The screen tests of craft-imaging, folded into the lib's test target.
 
+pub(crate) mod adjust_black_white_on_image;
 pub(crate) mod adjust_editors;
 pub(crate) mod adjust_tone;
 pub(crate) mod adjustment_kinds;
