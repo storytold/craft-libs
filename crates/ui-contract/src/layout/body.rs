@@ -1510,10 +1510,7 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
         });
     }
     if leaves.iter().any(ranked_within) {
-        eprintln!(
-            "DIAG a_ranked_part_leaves_before_its_ranked_group: hand row={id:?} nested_in={nested_in:?} leaves={}",
-            leaves.len()
-        );
+        eprintln!("DIAG a_ranked_part_leaves_before_its_ranked_group: hand row={id:?} nested_in={nested_in:?} leaves={}", leaves.len());
     }
     if let Some(container) = labelled {
         scope::record_row_min(&ctx, container, fixed + fills + leaves.iter().map(|leaf| leaf.widths.least).sum::<f32>());
