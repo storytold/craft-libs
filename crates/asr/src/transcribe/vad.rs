@@ -311,7 +311,10 @@ fn trim_edges(voiced: &[bool], sound: &[bool], words: &mut [Word], frame_ticks: 
         }
         // The end is trimmed against the voice, as before a first consonant was kept, so keeping
         // one does not also move the word's end.
-        let start = lead_start(sound, a, s);
+        // The lookback is held to the first voiced frame, which the shortest-word guard can leave
+        // `s` short of.
+        let voice = voiced.get(s..b).and_then(|f| f.iter().position(|&v| v)).map_or(s, |p| s + p);
+        let start = lead_start(sound, a.max(voice.saturating_sub(LEAD_CONSONANT_FRAMES)), s);
         let mut e = b;
         while e > s + MIN_WORD_FRAMES && !voiced.get(e - 1).copied().unwrap_or(true) {
             e -= 1;
@@ -1085,6 +1088,21 @@ mod tests {
         let (with, without) = (end(true), end(false));
         assert!(with.0 < without.0, "the \"s\" is kept: {with:?} against {without:?}");
         assert_eq!(with.1, without.1);
+    }
+
+    #[test]
+    fn a_voice_inside_the_shortest_word_guard_still_bounds_the_consonant_lookback() {
+        // pass 2 alone, on a word over frames 0..85 whose only voiced frame is 84, past where the
+        // shortest-word guard stops the start trim, after hiss over 50..84: the start keeps some
+        // of the hiss but goes back no further than the most consonant ahead of the voice
+        let frame_ticks = TICKS_PER_SAMPLE * FRAME as i64;
+        let voiced: Vec<bool> = (0..85).map(|f| f == 84).collect();
+        let sound: Vec<bool> = (0..85).map(|f| f >= 50).collect();
+        let mut w = vec![word("so", 0.0, 0.85)];
+        trim_edges(&voiced, &sound, &mut w, frame_ticks);
+        let start = (w[0].start.0 / frame_ticks) as usize;
+        assert!(start + LEAD_CONSONANT_FRAMES >= 84, "the start {start} is further ahead of the voice at 84 than a consonant runs");
+        assert!(start < 84 - MIN_WORD_FRAMES, "the hiss ahead of the voice is kept: {start}");
     }
 
     #[test]
