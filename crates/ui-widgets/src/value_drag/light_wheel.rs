@@ -2,8 +2,8 @@
 
 use super::AngleOrientation;
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _, Role,
-    Styled as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx,
+    Pointer as _, Role, Styled as _,
 };
 use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
@@ -12,7 +12,7 @@ use craft_behavior::geometry::crop::snap_angle;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, snap_to_step, step_value};
 use craft_behavior::{HitShape, Metrics, MoveMods, NavMove, PartKey, Sense, wheel_step};
 use craft_theme::{Stateful, States};
-use egui::{Pos2, Rect, Vec2};
+use egui::{Rect, Vec2};
 
 const FACE: PartKey = PartKey::new("face");
 const MIN_ANGLE: f64 = -360.0;
