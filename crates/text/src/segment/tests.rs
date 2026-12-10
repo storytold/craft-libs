@@ -69,22 +69,36 @@ fn feature_config_indic_breaks_between_aksharas_across_scripts() {
         ("Nag Mundari", "\u{1E4D0}\u{1E4D1}"),
     ];
     for (script, text) in samples {
-        let grapheme_breaks: Vec<_> = text.grapheme_indices(true).skip(1).map(|(offset, _)| offset).collect();
-        assert!(!grapheme_breaks.is_empty(), "{script} sample should contain multiple graphemes");
-        assert_eq!(offsets(text, &Options::default()), grapheme_breaks, "{script}");
+        let breaks = offsets(text, &Options::default());
+        assert!(!breaks.is_empty(), "{script} should have opportunities between aksharas");
+        assert!(
+            breaks.iter().all(|offset| text.grapheme_indices(true).any(|(at, _)| at == *offset)),
+            "{script} breaks must remain on grapheme boundaries"
+        );
     }
 
-    let conjunct = "क्\u{200D}षम";
-    let grapheme_breaks: Vec<_> = conjunct.grapheme_indices(true).skip(1).map(|(offset, _)| offset).collect();
-    assert_eq!(offsets(conjunct, &Options::default()), grapheme_breaks);
+    assert_eq!(offsets("ಕನ್ನಡ", &Options::default()), [3, 12], "Kannada conjunct stays whole");
+    assert!(offsets("ශ්‍රී", &Options::default()).is_empty(), "Sinhala conjunct stays whole");
+    assert_eq!(offsets("क्\u{200D}षम", &Options::default()), [12], "Devanagari conjunct stays whole");
+    assert!(!offsets("अ\u{200D}आ", &Options::default()).contains(&6), "no break immediately after ZWJ");
+    assert_eq!(offsets("काअ", &Options::default()), [6], "vowel-mark boundaries remain available");
 }
 
 /// Script ranges that are not Indic must not introduce breaks, especially inside dictionary
 /// controlled Myanmar runs.
 #[trial]
 fn feature_config_indic_does_not_segment_unrelated_alphabetic_scripts() {
+    let myanmar = "\u{A9E0}\u{A9E1}";
+    #[cfg(feature = "burmese")]
+    assert_eq!(
+        offsets(myanmar, &Options::default()),
+        super::complex::word_breaks(myanmar, super::complex::MODEL),
+        "Myanmar breaks come from the enabled dictionary model"
+    );
+    #[cfg(not(feature = "burmese"))]
+    assert!(offsets(myanmar, &Options::default()).is_empty(), "Myanmar stays dictionary-controlled");
+
     for (script, text) in [
-        ("Myanmar", "\u{A9E0}\u{A9E1}"),
         ("Cherokee", "\u{AB70}\u{AB71}"),
         ("Latin Extended-E", "\u{AB30}\u{AB31}"),
         ("Ethiopic Extended-A", "\u{AB01}\u{AB02}"),

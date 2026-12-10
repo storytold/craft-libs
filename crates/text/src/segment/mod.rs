@@ -103,6 +103,7 @@ fn breaks_with_words(text: &str, options: &Options, words: Vec<usize>) -> Vec<Br
     let mut graphemes = text.grapheme_indices(true).peekable();
     let Some((_, first_grapheme)) = graphemes.next() else { return Vec::new() };
     let mut previous_indic = is_indic_akshara(first_grapheme);
+    let mut previous_conjunct_link = ends_indic_conjunct_link(first_grapheme);
     let mut out = Vec::new();
     // The last character before the boundary that isn't a combining mark: kinsoku looks at the
     // character a mark belongs to.
@@ -111,11 +112,13 @@ fn breaks_with_words(text: &str, options: &Options, words: Vec<usize>) -> Vec<Br
     for (i, c) in text.char_indices() {
         if i > 0 {
             let grapheme_boundary = graphemes.peek().is_some_and(|&(offset, _)| offset == i);
+            let linked_conjunct = grapheme_boundary && previous_conjunct_link;
             let indic_boundary = if grapheme_boundary {
                 let Some((_, grapheme)) = graphemes.next() else { continue };
                 let current_indic = is_indic_akshara(grapheme);
-                let boundary = previous_indic && current_indic;
+                let boundary = previous_indic && current_indic && !previous_conjunct_link;
                 previous_indic = current_indic;
+                previous_conjunct_link = ends_indic_conjunct_link(grapheme);
                 boundary
             } else {
                 false
@@ -126,7 +129,7 @@ fn breaks_with_words(text: &str, options: &Options, words: Vec<usize>) -> Vec<Br
             let allowed = uax_here.is_some() || word || indic_boundary;
             let brk = if grapheme_boundary && uax_here == Some(BreakOpportunity::Mandatory) {
                 Some(true)
-            } else if grapheme_boundary && adjust(allowed, base, after_mark, c, options) {
+            } else if grapheme_boundary && !linked_conjunct && adjust(allowed, base, after_mark, c, options) {
                 Some(false)
             } else {
                 None
@@ -147,6 +150,51 @@ fn breaks_with_words(text: &str, options: &Options, words: Vec<usize>) -> Vec<Br
 /// Whether a grapheme cluster is an Indic or related Brahmic orthographic syllable.
 fn is_indic_akshara(grapheme: &str) -> bool {
     grapheme.chars().any(|c| c.is_alphabetic() && is_indic_script(c))
+}
+
+/// Whether the grapheme ends in a virama or joiner that links it to the following consonant.
+fn ends_indic_conjunct_link(grapheme: &str) -> bool {
+    grapheme.chars().last().is_some_and(|c| {
+        c == '\u{200D}'
+            || matches!(
+                c as u32,
+                0x094D
+                    | 0x09CD
+                    | 0x0A4D
+                    | 0x0ACD
+                    | 0x0B4D
+                    | 0x0BCD
+                    | 0x0C4D
+                    | 0x0CCD
+                    | 0x0D3B..=0x0D3C
+                    | 0x0D4D
+                    | 0x0DCA
+                    | 0x1039..=0x103A
+                    | 0x11046
+                    | 0x11070
+                    | 0x11133..=0x11134
+                    | 0x111C0
+                    | 0x11235
+                    | 0x112EA
+                    | 0x1134D
+                    | 0x11442
+                    | 0x114C2
+                    | 0x115BF..=0x115C0
+                    | 0x1163F..=0x11640
+                    | 0x116B6
+                    | 0x1172B
+                    | 0x11839..=0x1183A
+                    | 0x1193D..=0x1193E
+                    | 0x119E0
+                    | 0x11A34
+                    | 0x11A47
+                    | 0x11A99
+                    | 0x11C3F
+                    | 0x11D44..=0x11D45
+                    | 0x11D97
+                    | 0x11F42
+            )
+    })
 }
 
 /// Indic and related Brahmic script blocks, including the supplementary-plane scripts.
