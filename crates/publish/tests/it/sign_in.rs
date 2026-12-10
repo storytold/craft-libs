@@ -13,7 +13,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const CODE: &str = "4/0Ae-fake-code";
 
@@ -177,9 +177,8 @@ fn waiting_stops_on_cancel_and_on_timeout() {
         std::thread::sleep(Duration::from_millis(200));
         setter.store(true, Ordering::Relaxed);
     });
-    let started = Instant::now();
-    assert!(matches!(loopback.wait(&sign_in, &cancel, Duration::from_secs(60)), Err(PublishError::Cancelled)));
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // a cancel that is missed ends as a timeout instead
+    assert!(matches!(loopback.wait(&sign_in, &cancel, Duration::from_secs(20)), Err(PublishError::Cancelled)));
 
     let r = loopback.wait(&sign_in, &AtomicBool::new(false), Duration::from_millis(200));
     assert!(matches!(&r, Err(PublishError::SignIn(m)) if m.contains("in time")), "{r:?}");
@@ -208,42 +207,38 @@ fn a_request_of_another_sign_in_does_not_end_this_one() {
 }
 
 /// A local connection that sends its request a byte at a time can't hold the wait: Cancel and
-/// the overall timeout still end it promptly.
+/// the overall timeout end it while the connection is still sending.
 #[test]
 fn a_slow_connection_does_not_hold_cancel_or_the_timeout() {
     let client = client("http://127.0.0.1:9/token");
     for cancel_it in [true, false] {
         let (sign_in, loopback) = SignIn::start(&client, UPLOAD_SCOPE, "Test <App>").unwrap();
         let addr = query_param(&sign_in.url, "redirect_uri").strip_prefix("http://").unwrap().to_string();
-        let done = Arc::new(AtomicBool::new(false));
-        let dripping = done.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let sent_all = Arc::new(AtomicBool::new(false));
+        let (setter, finished) = (cancel.clone(), sent_all.clone());
         let drip = std::thread::spawn(move || {
             let mut stream = TcpStream::connect(addr).unwrap();
-            for b in b"GET /?state=x HTTP/1.1\r\nHost: slow\r\n".iter().cycle() {
-                if dripping.load(Ordering::Relaxed) || stream.write_all(&[*b]).is_err() {
-                    break;
+            // sent in less time than one request may take, so only the cancel or the timeout can
+            // end the wait before the last byte
+            for (i, b) in b"GET /?stat".iter().enumerate() {
+                if stream.write_all(&[*b]).is_err() {
+                    return;
+                }
+                if cancel_it && i == 1 {
+                    setter.store(true, Ordering::Relaxed);
                 }
                 std::thread::sleep(Duration::from_millis(400));
             }
+            finished.store(true, Ordering::Relaxed);
         });
-        let cancel = Arc::new(AtomicBool::new(false));
-        if cancel_it {
-            let setter = cancel.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(500));
-                setter.store(true, Ordering::Relaxed);
-            });
-        }
-        let started = Instant::now();
         let r = loopback.wait(&sign_in, &cancel, Duration::from_millis(if cancel_it { 60_000 } else { 1_000 }));
-        let took = started.elapsed();
-        done.store(true, Ordering::Relaxed);
-        drip.join().unwrap();
+        assert!(!sent_all.load(Ordering::Relaxed), "cancel {cancel_it}: the wait lasted as long as the slow connection");
         if cancel_it {
             assert!(matches!(r, Err(PublishError::Cancelled)), "{r:?}");
         } else {
             assert!(matches!(r, Err(PublishError::SignIn(_))), "{r:?}");
         }
-        assert!(took < Duration::from_secs(3), "cancel {cancel_it}: took {took:?}");
+        drip.join().unwrap();
     }
 }

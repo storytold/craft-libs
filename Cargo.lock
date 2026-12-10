@@ -1903,6 +1903,7 @@ dependencies = [
  "craft-ps",
  "craft-psd",
  "craft-pst",
+ "craft-publish",
  "craft-quit",
  "craft-raster-codecs",
  "craft-raster3d",

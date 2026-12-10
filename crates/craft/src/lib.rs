@@ -345,6 +345,8 @@ pub use craft_ps as ps;
 pub use craft_psd as psd;
 #[cfg(feature = "pst")]
 pub use craft_pst as pst;
+#[cfg(feature = "publish")]
+pub use craft_publish as publish;
 #[cfg(feature = "quit")]
 pub use craft_quit as quit;
 #[cfg(feature = "raster-codecs")]
