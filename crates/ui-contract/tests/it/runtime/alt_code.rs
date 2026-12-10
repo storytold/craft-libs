@@ -305,6 +305,36 @@ fn an_alt_release_with_a_focus_loss_is_no_lone_alt() {
     }
 }
 
+/// Alt held while the wheel turns (Alt+wheel zooms a canvas) or a finger touches the window: that release is no lone
+/// Alt, whether the turn or touch shares a frame with Alt's press or release or has frames of its own, and the next
+/// lone Alt still is one.
+#[trial]
+fn an_alt_release_after_a_wheel_turn_or_a_touch_is_no_lone_alt() {
+    let wheel = || Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: ALT,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    let touch = |phase| Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase, pos: AT.center(), force: None };
+    for os in [Os::Windows, Os::Linux] {
+        let mut session = Session::new(os, AltCodePages::new(1252, 437));
+        for during in [
+            vec![vec![alt(true)], vec![wheel()], vec![alt(false)]],
+            vec![vec![alt(true), wheel()], vec![alt(false)]],
+            vec![vec![alt(true)], vec![wheel(), alt(false)]],
+            vec![vec![alt(true)], vec![touch(egui::TouchPhase::Move)], vec![alt(false)]],
+            vec![vec![alt(true)], vec![touch(egui::TouchPhase::End), alt(false)]],
+        ] {
+            let used = session.send(during.clone());
+            assert_eq!(used, typed(""), "{os:?}: Alt with {during:?} is no lone Alt and types nothing");
+            let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+            assert!(lone.lone_alt, "{os:?}: a lone Alt after {during:?} alerts");
+        }
+    }
+}
+
 /// Alt+Tab away and back with Alt still down: the platform reports Alt held again when the focus returns, before or
 /// after the focus event, or while the window is still away. That hold began in another window, so its release is no
 /// lone Alt, and the next lone Alt still is one.
