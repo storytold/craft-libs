@@ -31,6 +31,8 @@ const MAX_COMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_NODES: u32 = 16_000_000;
 const MAX_TRACKS: usize = 256;
 const MAX_SEQUENCES: usize = 256;
+/// The last `VideoComponentParam` version whose `CurrentValue` is not the parameter's value.
+const OLD_VIDEO_PARAM: u32 = 8;
 /// The widest or tallest sequence frame accepted, in pixels.
 pub const MAX_FRAME_SIDE: u32 = 32_768;
 /// The most pixels a sequence frame may have (16,384 × 16,384).
@@ -546,8 +548,18 @@ fn motion_parameter(n: Node<'_, '_>) -> Option<&'static str> {
 }
 
 /// A parameter's static value: `CurrentValue`, else the value in its `StartKeyframe` record.
+///
+/// Old projects also write a `CurrentValue` that is not the parameter's value: `0,0` for every
+/// point (a point's value is `x:y`), and often 0 for a Scale that is 100 %. Theirs is used only
+/// without a `StartKeyframe`, and a point's never.
 fn static_parameter_value<'a>(n: Node<'a, '_>) -> Option<Cow<'a, str>> {
-    child_text(n, "CurrentValue").or_else(|| Some(Cow::Owned(child_text(n, "StartKeyframe")?.split(',').nth(1)?.trim().to_owned())))
+    let current = child_text(n, "CurrentValue").filter(|v| !v.contains(','));
+    let start = || Some(Cow::Owned(child_text(n, "StartKeyframe")?.split(',').nth(1)?.trim().to_owned()));
+    if n.has_tag_name("VideoComponentParam") && n.attribute("Version").and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v <= OLD_VIDEO_PARAM) {
+        start().or(current)
+    } else {
+        current.or_else(start)
+    }
 }
 
 /// Premiere stores ticks per frame, not frames per second. Compare rational fps distances
@@ -1054,8 +1066,10 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
 
     /// The tracks a track group lists, appended to the sequence's `tracks`.
     fn track_group(&mut self, group: Node<'a, 'i>, kind: &'static str, name: &str, tracks: &mut Vec<Track>) -> Result<()> {
-        for (fallback, pointer) in group.descendants().filter(|n| n.has_tag_name("Track") && n.attribute("ObjectURef").is_some()).enumerate() {
-            let Some(track) = referred(Some(pointer), &self.objects.uids, "ObjectURef") else {
+        // Old projects key their tracks by ObjectID, newer ones by ObjectUID.
+        let points = |n: &Node<'_, '_>| n.has_tag_name("Track") && (n.attribute("ObjectRef").is_some() || n.attribute("ObjectURef").is_some());
+        for (fallback, pointer) in group.descendants().filter(points).enumerate() {
+            let Some(track) = reference(Some(pointer), &self.objects.ids, &self.objects.uids) else {
                 warning(self.report, format!("{name}: unresolved {kind} track"));
                 continue;
             };

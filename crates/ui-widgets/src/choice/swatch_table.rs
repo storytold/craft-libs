@@ -7,7 +7,7 @@ use crate::contract::{
     Outcome, Props, Remember as _, Role, SelectMode, ShowCollection as _, Sizing,
 };
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, StyleCx};
 use craft_behavior::{DisplayOrder, IconId, ItemLayout, ItemSource, Metrics, NavShape, Preview, ScrollPos, Selection, TileLayout};
 use craft_theme::Srgba;
 use egui::{Pos2, Rect, Response, Ui, Vec2};
@@ -575,12 +575,14 @@ impl<'a> SwatchTable<'a> {
     }
 }
 
-/// The style of a table: it has no look of its own; its cells are swatch faces.
+/// The style of a table: the focus ring around the whole table; its cells are swatch faces.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SwatchTableStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
 }
 
 impl Component for SwatchTable<'_> {
@@ -590,8 +592,8 @@ impl Component for SwatchTable<'_> {
     type Style = SwatchTableStyle;
     type Output = SwatchTableOutput;
 
-    fn style(_: &StyleCx<'_>, _: SwatchTableStyleKey) -> SwatchTableStyle {
-        SwatchTableStyle { metrics: Metrics::new() }
+    fn style(cx: &StyleCx<'_>, _: SwatchTableStyleKey) -> SwatchTableStyle {
+        SwatchTableStyle { metrics: Metrics::new(), focus: cx.focus_look() }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> SwatchTableOutput {

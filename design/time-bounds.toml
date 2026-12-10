@@ -10,9 +10,6 @@ time-bound = 1
 ["crates/audio/tests/audio/wav_empty_data.rs"]
 time-bound = 1
 
-["crates/automation/tests/it/control.rs"]
-time-bound = 1
-
 ["crates/cfb/tests/writer_scale.rs"]
 time-bound = 1
 
@@ -25,9 +22,6 @@ time-bound = 1
 ["crates/cloud-local/tests/it/save_path_regressions.rs"]
 time-bound = 1
 
-["crates/control-protocol/src/lib.rs"]
-time-bound = 2
-
 ["crates/crw/src/tests.rs"]
 time-bound = 1
 
@@ -35,12 +29,6 @@ time-bound = 1
 time-bound = 1
 
 ["crates/doc-binary/src/tests/drawing.rs"]
-time-bound = 1
-
-["crates/gpu/src/startup/probe_tests.rs"]
-time-bound = 1
-
-["crates/image-codecs/tests/it/orientation.rs"]
 time-bound = 1
 
 ["crates/ipc/src/client.rs"]
@@ -70,9 +58,6 @@ time-bound = 1
 ["crates/ipc/tests/it/provider_stall.rs"]
 time-bound = 1
 
-["crates/markdown/src/tests.rs"]
-time-bound = 3
-
 ["crates/media/src/mxf/write/tests.rs"]
 time-bound = 1
 
@@ -91,23 +76,8 @@ time-bound = 1
 ["crates/ppt-binary/src/tests.rs"]
 time-bound = 1
 
-["crates/raw/src/pef.rs"]
-time-bound = 1
-
-["crates/raw/tests/it/robust.rs"]
-time-bound = 1
-
 ["crates/testkit/src/process.rs"]
 time-bound = 1
 
 ["crates/time/src/soundcraft/tempo.rs"]
 time-bound = 1
-
-["crates/video/tests/it/vmd/main.rs"]
-time-bound = 1
-
-["crates/video/tests/it/vp9_decode/robustness.rs"]
-time-bound = 1
-
-["crates/wordmodel/src/tests.rs"]
-time-bound = 6

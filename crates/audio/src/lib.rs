@@ -88,6 +88,8 @@ mod packet;
 ))]
 mod pcm;
 #[cfg(feature = "peaks")]
+pub mod peak_file;
+#[cfg(feature = "peaks")]
 pub mod peaks;
 #[cfg(any(feature = "qoa-decode", feature = "qoa-encode"))]
 pub mod qoa;

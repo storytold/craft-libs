@@ -1305,6 +1305,89 @@ fn adding_fonts_does_not_wait_for_the_installed_fonts() {
     assert!(cat.versions(&bold[0]).is_empty());
 }
 
+#[test]
+fn notify_when_ready_fires_once_scan_completes_and_immediately_afterward() {
+    let root = temp("notify_ready");
+    drop(system(&root));
+    let (entered, scan_entered) = mpsc::channel();
+    let (release, scan_released) = mpsc::channel::<()>();
+    let scan_released = std::sync::Mutex::new(scan_released);
+    let lister: Lister = Arc::new(move || {
+        let _ = entered.send(());
+        let _ = scan_released.lock().unwrap().recv();
+        Vec::new()
+    });
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister));
+    let (woke_tx, woke_rx) = mpsc::channel();
+    cat.notify_when_ready(move || {
+        let _ = woke_tx.send(1u32);
+    });
+    let handle = cat.start_background_scan().expect("starts scan");
+    scan_entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(woke_rx.try_recv().is_err(), "callback waits until scan completes");
+
+    release.send(()).unwrap();
+    drop(release);
+    handle.join().unwrap();
+    assert_eq!(woke_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+
+    let immediate = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&immediate);
+    cat.notify_when_ready(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    assert_eq!(immediate.load(Ordering::Relaxed), 1, "ready catalog invokes callback immediately");
+}
+
+#[test]
+fn notify_when_ready_drains_on_sync_ensure_and_survives_panic_until_retry_succeeds() {
+    let root = temp("notify_ready_sync_and_panic");
+    drop(system(&root));
+    let sync_cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(Vec::new)));
+    let sync_ran = Arc::new(AtomicUsize::new(0));
+    let sync_flag = Arc::clone(&sync_ran);
+    sync_cat.notify_when_ready(move || {
+        sync_flag.fetch_add(1, Ordering::Relaxed);
+    });
+    assert_eq!(sync_ran.load(Ordering::Relaxed), 0);
+    sync_cat.rescan();
+    assert!(sync_cat.is_ready());
+    assert_eq!(sync_ran.load(Ordering::Relaxed), 1, "rescan completing initial scan drains queued waiter");
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let panic_lister: Lister = Arc::new(move || {
+        assert!(counted.fetch_add(1, Ordering::Relaxed) > 0, "first attempt panics");
+        Vec::new()
+    });
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(panic_lister));
+    let ready_calls = Arc::new(AtomicUsize::new(0));
+    let ready_seen_during_call = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let failed_calls = Arc::new(AtomicUsize::new(0));
+    let cat_for_cb = Arc::clone(&cat);
+    let r_calls = Arc::clone(&ready_calls);
+    let r_flag = Arc::clone(&ready_seen_during_call);
+    let f_calls = Arc::clone(&failed_calls);
+    cat.notify_when_ready(move || {
+        r_calls.fetch_add(1, Ordering::Relaxed);
+        r_flag.store(cat_for_cb.is_ready(), Ordering::Relaxed);
+    });
+    cat.notify_scan_failure(move || {
+        f_calls.fetch_add(1, Ordering::Relaxed);
+    });
+    let first = cat.start_background_scan().expect("starts panicking scan");
+    assert!(first.join().is_err());
+    assert!(!cat.is_ready());
+    assert_eq!(failed_calls.load(Ordering::Relaxed), 1, "failure wakeup notifies on panic");
+    assert_eq!(ready_calls.load(Ordering::Relaxed), 0, "readiness callback stays pending after panic");
+
+    let retry = cat.start_background_scan().expect("starts retry scan");
+    retry.join().unwrap();
+    assert!(cat.is_ready());
+    assert_eq!(ready_calls.load(Ordering::Relaxed), 1, "pending readiness callback fires after successful retry");
+    assert!(ready_seen_during_call.load(Ordering::Relaxed), "catalog is ready when readiness callback runs");
+}
+
 /// An app's own fonts are in its binary: the catalog lists them from those bytes without a copy, and reads their faces
 /// only when a lookup needs them.
 #[test]
