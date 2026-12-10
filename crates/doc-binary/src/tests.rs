@@ -3230,6 +3230,32 @@ fn formatting_runs_break_where_the_chpx_changes() {
 }
 
 #[test]
+fn tc80_vertical_merges_survive_import_and_explicit_overrides() {
+    use craft_wordmodel::props::VMerge;
+
+    let row = |flags: [u8; 5]| {
+        let edges = [0, 100, 200, 300, 400, 500];
+        let mut def = t_def_table(&edges);
+        let first_tc = 5 + edges.len() * 2;
+        for (tc, flag) in def[first_tc..].chunks_exact_mut(20).zip(flags) {
+            tc[0] = flag;
+        }
+        def
+    };
+    let first = row([0x60, 0x60, 0x60, 0, 0]);
+    let mut second = row([0x20, 0x20, 0x20, 0, 0]);
+    second.extend(sprm_cb(0xD62B, &[1, 0])); // explicitly unmerge cell 1
+    second.extend(sprm_cb(0xD62B, &[2, 3])); // start a new merge at cell 2
+    let doc = word_table_doc(first, second, vec![]);
+    let table = doc.body[0].as_table().expect("table");
+    assert_eq!(table.rows[0].cells[0].props.vmerge, VMerge::Restart);
+    let cells = &table.rows[1].cells;
+    assert_eq!(cells[0].props.vmerge, VMerge::Continue);
+    assert_eq!(cells[1].props.vmerge, VMerge::None);
+    assert_eq!(cells[2].props.vmerge, VMerge::Restart);
+}
+
+#[test]
 fn doc_cell_borders_survive_import_and_range_overrides() {
     let mut row = t_def_table(&[0, 100, 200, 300, 400, 500]);
     // Opcode, cb, cell count, six boundaries, then the first TC80's flags and width.

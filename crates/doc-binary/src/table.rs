@@ -173,7 +173,15 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
                 r.edges = def_table_edges(prl.operand);
                 let count = prl.operand.get(2).copied().unwrap_or(0) as usize;
                 let records = prl.operand.get(3 + (count + 1) * 2..).unwrap_or(&[]);
-                r.cell_borders = records.as_chunks::<20>().0.iter().take(count.min(MAX_COLS)).map(tc80_borders).collect();
+                let cells = records.as_chunks::<20>().0.iter().take(count.min(MAX_COLS));
+                r.cell_borders = cells.clone().map(tc80_borders).collect();
+                r.vmerge = cells
+                    .enumerate()
+                    .filter_map(|(i, tc)| {
+                        let merge = vertical_merge((tc[0] >> 5) & 3)?;
+                        (merge != VMerge::None).then_some((i as u8, merge))
+                    })
+                    .collect();
             }
             T_SET_BRC | T_SET_BRC_80 => set_cell_borders(&mut r.cell_borders, &prl),
             T_AUTOFIT => r.autofit = prl.operand.first().copied().unwrap_or(0) != 0,
@@ -210,17 +218,10 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
                 }
             }
             T_VERT_MERGE => {
-                // cb, itc, flag: 1 = continues the merge from above, 3 = restarts it.
-                if let [_, itc, flag, ..] = prl.operand {
-                    let m = match flag {
-                        3 => VMerge::Restart,
-                        1 => VMerge::Continue,
-                        _ => VMerge::None,
-                    };
-                    // The first override for a cell wins.
-                    if m != VMerge::None && !r.vmerge.iter().any(|(k, _)| k == itc) {
-                        r.vmerge.push((*itc, m));
-                    }
+                if let [_, itc, flag, ..] = prl.operand
+                    && let Some(merge) = vertical_merge(*flag)
+                {
+                    set(&mut r.vmerge, *itc, merge);
                 }
             }
             T_SET_SHD => {
@@ -650,6 +651,16 @@ fn set_cell_borders(cells: &mut Vec<Borders>, prl: &Prl<'_>) {
                 *side = Some(border);
             }
         }
+    }
+}
+
+/// The TCGRF vertMerge field and sprmTVertMerge use the same VerticalMergeFlag.
+fn vertical_merge(flag: u8) -> Option<VMerge> {
+    match flag {
+        0 => Some(VMerge::None),
+        1 => Some(VMerge::Continue),
+        3 => Some(VMerge::Restart),
+        _ => None,
     }
 }
 
