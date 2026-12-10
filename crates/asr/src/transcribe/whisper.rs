@@ -81,6 +81,9 @@ impl Whisper {
     /// engine checks them. A missing or mismatched file is [`SpeechError::NotInstalled`].
     pub fn load(dir: &Path, id: &str) -> Result<Self, SpeechError> {
         let info = super::models::find(id).ok_or_else(|| SpeechError::UnknownModel(id.into()))?;
+        if info.engine != super::models::Engine::Whisper {
+            return Err(SpeechError::Model(format!("`{id}` is not a Whisper model")));
+        }
         let mut files = crate::candle_backend::verified_assets(dir, &info.manifest()).map_err(|_| SpeechError::NotInstalled(id.into()))?;
         let mut read = |n: &str| crate::candle_backend::asset(&mut files, n).map_err(|e| SpeechError::Model(e.to_string()));
         let cfg: Config = serde_json::from_slice(&read("config.json")?).map_err(|e| SpeechError::Model(format!("config.json: {e}")))?;
@@ -471,6 +474,7 @@ mod tests {
         }
         assert!(matches!(Whisper::load(dir.path(), "whisper-tiny"), Err(SpeechError::NotInstalled(_))));
         assert!(matches!(Whisper::load(dir.path(), "no-such-model"), Err(SpeechError::UnknownModel(_))));
+        assert!(matches!(Whisper::load(dir.path(), crate::PARAKEET_TDT_V3_ID), Err(SpeechError::Model(_))));
     }
 
     #[test]

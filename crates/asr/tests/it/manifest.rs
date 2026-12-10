@@ -1,7 +1,8 @@
 //! Manifest validation and verification through the public API.
 
 use craft_asr::{
-    ModelFile, ModelManifest, ModelState, WHISPER_TINY_ID, WHISPER_TINY_REVISION, check_dir, sha256_hex, verify_file, whisper_tiny, write_sidecar,
+    ModelFile, ModelManifest, ModelState, PARAKEET_TDT_V3_ID, PARAKEET_TDT_V3_REVISION, WHISPER_TINY_ID, WHISPER_TINY_REVISION, check_dir,
+    parakeet_tdt_v3, sha256_hex, verify_file, whisper_tiny, write_sidecar,
 };
 
 fn manifest(body: &[u8]) -> ModelManifest {
@@ -30,6 +31,15 @@ fn the_shipped_manifest_validates_and_names_its_licence_and_source() {
     assert_eq!(manifest.license, "Apache-2.0");
     assert!(manifest.source_url.starts_with("https://huggingface.co/"));
     assert_eq!(manifest.files.len(), 3);
+
+    let parakeet = parakeet_tdt_v3();
+    assert_eq!(parakeet.validate(), Ok(()));
+    assert_eq!(parakeet.id, PARAKEET_TDT_V3_ID);
+    assert_eq!(parakeet.revision, PARAKEET_TDT_V3_REVISION);
+    assert_eq!(parakeet.license, "CC-BY-4.0");
+    assert!(parakeet.source_url.starts_with("https://huggingface.co/nvidia/"));
+    assert_eq!(parakeet.files.len(), 3);
+    assert_eq!(parakeet.total_bytes(), 2_509_472_233);
 }
 
 #[test]

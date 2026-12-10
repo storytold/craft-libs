@@ -1,13 +1,17 @@
 //! The speech model catalogue and the model store.
 //!
 //! An app downloads a model on first use, after the user confirms (size, source URL and licence),
-//! into `<models dir>/<id>/`. Models are never bundled or committed. Every file is pinned to a Hugging Face revision of
-//! OpenAI's own repositories and checked against its SHA-256 before it is used.
-//! [`ModelInfo::manifest`] hands an entry to craft-asr's consent and download path.
+//! into `<models dir>/<id>/`. Models are never bundled or committed. Every file is pinned to a
+//! Hugging Face revision of its publisher's own repository (OpenAI's or NVIDIA's) and checked
+//! against its SHA-256 and size before it is used. [`ModelInfo::manifest`] hands an entry to
+//! craft-asr's consent and download path.
 //!
 //! Licence: OpenAI released the Whisper code and model weights under the MIT licence
 //! (<https://github.com/openai/whisper/blob/main/LICENSE>); the safetensors conversions OpenAI
-//! publishes at `huggingface.co/openai/whisper-*` are labelled Apache-2.0. Both are permissive.
+//! publishes at `huggingface.co/openai/whisper-*` are labelled Apache-2.0. NVIDIA publishes
+//! Parakeet TDT 0.6B v3 at `huggingface.co/nvidia/parakeet-tdt-0.6b-v3` under CC-BY-4.0, which
+//! allows use and redistribution with attribution (the catalogue entry carries it). All are
+//! permissive.
 
 use std::path::{Path, PathBuf};
 
@@ -22,15 +26,26 @@ pub struct ModelFile {
     pub size: u64,
 }
 
+/// The recogniser that runs a model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    Whisper,
+    Parakeet,
+}
+
 /// A downloadable speech model.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct ModelInfo {
     pub id: &'static str,
+    pub engine: Engine,
     pub name: &'static str,
     /// Recognises languages other than English (and detects the language).
     pub multilingual: bool,
     pub description: &'static str,
     pub license: &'static str,
+    /// The SPDX licence identifier of the downloaded files, recorded in [`Self::manifest`].
+    pub spdx_license: &'static str,
     pub license_url: &'static str,
     pub author: &'static str,
     /// Human-readable source page.
@@ -49,17 +64,17 @@ impl ModelInfo {
 
     /// The entry as a [`crate::ModelManifest`], so [`crate::Consent`] and
     /// [`crate::download_with`] can install it. The manifest lists the same files, sizes, digests
-    /// and URLs. Its `license` is one SPDX identifier, the Apache-2.0 the downloaded Hugging Face
-    /// files carry; [`ModelInfo::license`] also names OpenAI's MIT licence for the original weights
-    /// (see the module docs). A consent dialog that shows only the manifest shows the licence of
-    /// the files it downloads.
+    /// and URLs. Its `license` is one SPDX identifier matching the downloaded Hugging Face files
+    /// ([`ModelInfo::spdx_license`], e.g. `Apache-2.0` for Whisper or `CC-BY-4.0` for Parakeet);
+    /// [`ModelInfo::license`] gives the fuller attribution text (see the module docs). A consent
+    /// dialog that shows only the manifest shows the licence of the files it downloads.
     pub fn manifest(&self) -> crate::ModelManifest {
         crate::ModelManifest {
             id: self.id.to_string(),
             name: self.name.to_string(),
             repo: self.repo.to_string(),
             revision: self.revision.to_string(),
-            license: SPDX_LICENSE.to_string(),
+            license: self.spdx_license.to_string(),
             source_url: self.source.to_string(),
             files: self
                 .files
@@ -73,12 +88,23 @@ impl ModelInfo {
 const LICENSE: &str = "MIT (OpenAI Whisper weights); Hugging Face conversion: Apache-2.0";
 const LICENSE_URL: &str = "https://github.com/openai/whisper/blob/main/LICENSE";
 const AUTHOR: &str = "OpenAI";
-/// The licence the Hugging Face conversions carry, as the SPDX identifier a manifest records.
-const SPDX_LICENSE: &str = "Apache-2.0";
+/// The licence the Hugging Face Whisper conversions carry, as the SPDX identifier a manifest records.
+const WHISPER_SPDX_LICENSE: &str = "Apache-2.0";
 
 macro_rules! hf {
     ($repo:literal, $rev:literal, $name:literal, $sha:literal, $size:expr) => {
         ModelFile { name: $name, url: concat!("https://huggingface.co/openai/", $repo, "/resolve/", $rev, "/", $name), sha256: $sha, size: $size }
+    };
+}
+
+macro_rules! nvidia {
+    ($name:literal, $sha:literal, $size:expr) => {
+        ModelFile {
+            name: $name,
+            url: concat!("https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3/resolve/", "541d1f99c6b0c3cd0b11a95167540bb8edefd82b", "/", $name),
+            sha256: $sha,
+            size: $size,
+        }
     };
 }
 
@@ -87,10 +113,12 @@ const TOKENIZER_MULTI: &str = "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec
 static CATALOGUE: &[ModelInfo] = &[
     ModelInfo {
         id: "whisper-tiny",
+        engine: Engine::Whisper,
         name: "Whisper tiny (multilingual)",
         multilingual: true,
         description: "39 M parameters. Fastest; fine for clear speech, rough on noisy audio.",
         license: LICENSE,
+        spdx_license: WHISPER_SPDX_LICENSE,
         license_url: LICENSE_URL,
         author: AUTHOR,
         source: "https://huggingface.co/openai/whisper-tiny",
@@ -129,10 +157,12 @@ static CATALOGUE: &[ModelInfo] = &[
     },
     ModelInfo {
         id: "whisper-base",
+        engine: Engine::Whisper,
         name: "Whisper base (multilingual)",
         multilingual: true,
         description: "74 M parameters. The default: a good balance of speed and accuracy.",
         license: LICENSE,
+        spdx_license: WHISPER_SPDX_LICENSE,
         license_url: LICENSE_URL,
         author: AUTHOR,
         source: "https://huggingface.co/openai/whisper-base",
@@ -171,10 +201,12 @@ static CATALOGUE: &[ModelInfo] = &[
     },
     ModelInfo {
         id: "whisper-small",
+        engine: Engine::Whisper,
         name: "Whisper small (multilingual)",
         multilingual: true,
         description: "244 M parameters. Most accurate here; about 4× slower than base.",
         license: LICENSE,
+        spdx_license: WHISPER_SPDX_LICENSE,
         license_url: LICENSE_URL,
         author: AUTHOR,
         source: "https://huggingface.co/openai/whisper-small",
@@ -209,6 +241,25 @@ static CATALOGUE: &[ModelInfo] = &[
                 "1d7734884874f1a1513ed9aa760a4f8e97aaa02fd6d93a3a85d27b2ae9ca596b",
                 966995080
             ),
+        ],
+    },
+    ModelInfo {
+        id: crate::manifest::PARAKEET_TDT_V3_ID,
+        engine: Engine::Parakeet,
+        name: "Parakeet TDT 0.6B v3 (25 European languages)",
+        multilingual: true,
+        description: "600 M parameters (NVIDIA). The most accurate here, with punctuation and precise per-word timing for word-by-word captions. English and 24 other European languages, detected automatically. Needs about 4 GB of memory.",
+        license: "CC-BY-4.0 (NVIDIA Parakeet TDT 0.6B v3)",
+        spdx_license: "CC-BY-4.0",
+        license_url: "https://creativecommons.org/licenses/by/4.0/",
+        author: "NVIDIA",
+        source: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
+        repo: "nvidia/parakeet-tdt-0.6b-v3",
+        revision: crate::manifest::PARAKEET_TDT_V3_REVISION,
+        files: &[
+            nvidia!("config.json", "e747b85e1bdfd300c8b8ac63bac8dd5221f8fe9bc275b48d06c735fcd6971b6e", 1_153),
+            nvidia!("tokenizer.json", "bd321b096832a3f270bd3b2a88823957920f1a5c5ada71114a26ea729d0cbe91", 1_159_960),
+            nvidia!("model.safetensors", "3a2026366188c8c68598edbbff92f8d11590a08e0ae2e6775544e7b07d6a5e11", 2_508_311_120),
         ],
     },
 ];
@@ -271,11 +322,20 @@ mod tests {
         for m in catalogue() {
             assert!(m.size() > 100_000_000, "{}", m.id);
             for f in m.files {
-                assert!(f.url.starts_with("https://huggingface.co/openai/whisper-"), "{}", f.url);
+                match m.engine {
+                    Engine::Whisper => assert!(f.url.starts_with("https://huggingface.co/openai/whisper-"), "{}", f.url),
+                    Engine::Parakeet => {
+                        assert!(
+                            f.url.starts_with("https://huggingface.co/nvidia/parakeet-") && f.url.contains(crate::PARAKEET_TDT_V3_REVISION),
+                            "{}",
+                            f.url
+                        )
+                    }
+                }
                 assert!(f.url.contains("/resolve/") && f.url.ends_with(f.name));
                 assert_eq!(f.sha256.len(), 64);
                 assert!(f.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
-                if f.name == "tokenizer.json" {
+                if f.name == "tokenizer.json" && m.engine == Engine::Whisper {
                     assert_eq!(f.sha256, shared_tokenizer_sha());
                 }
             }
@@ -300,6 +360,9 @@ mod tests {
         for file in &streaming.files {
             assert_eq!(catalogue.as_ref().and_then(|c| c.file(&file.name)), Some(file), "{}", file.name);
         }
+        // The shipped Parakeet manifest and the catalogue entry match identically, so consent
+        // accepted for either permits the other.
+        assert_eq!(find(crate::PARAKEET_TDT_V3_ID).map(ModelInfo::manifest), Some(crate::parakeet_tdt_v3()));
     }
 
     #[test]
@@ -329,10 +392,12 @@ mod tests {
         }];
         let model = ModelInfo {
             id: "integrity-test",
+            engine: Engine::Whisper,
             name: "integrity test",
             multilingual: false,
             description: "",
             license: "",
+            spdx_license: "MIT",
             license_url: "",
             author: "",
             source: "",
