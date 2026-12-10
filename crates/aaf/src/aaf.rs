@@ -1,7 +1,7 @@
 //! AAF (Advanced Authoring Format) import and export, following the AAF Edit Protocol.
 //!
 //! Written from the public AMWA specifications: *AAF Object Specification v1.1*, *AAF Low-Level
-//! Container Specification v1.0.1* (structured storage mapping, see [`store`]) and *AAF Edit
+//! Container Specification v1.0.1* (structured storage mapping) and *AAF Edit
 //! Protocol v1.0*; the container is Microsoft's Compound File Binary format ([`craft_cfb`]).
 //!
 //! A written file holds one top-level **CompositionMob** (Edit Protocol usage code
@@ -36,9 +36,14 @@
 //! and keep their names so that existing files read back: `FilmCraft Effect` (a transition's
 //! name), `FilmCraft Frame Size` and `FilmCraft Audio Sample Rate` (on the composition).
 
+mod classes;
 mod ids;
+pub mod linked_audio;
+pub mod preview;
+pub mod properties;
 mod read;
 pub(crate) mod store;
+pub mod turnover;
 mod write;
 
 use crate::model::Document;
@@ -47,6 +52,7 @@ use crate::{Identity, Report, Result};
 /// How to write an AAF file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteOptions<'a> {
+    /// Who the file says made it.
     pub identity: Identity<'a>,
     /// Write 512-byte sectors (compound file version 3) instead of 4096-byte sectors.
     pub small_sectors: bool,
@@ -79,9 +85,35 @@ impl Default for ReadOptions {
         Self { source_slot_rate: true, infer_clip_name: true, decode_relative_locator: true, report_flattening: true, permissive_pcm: false }
     }
 }
+/// File source referenced by an edit. The UMID is in SMPTE ST 330 wire order
+/// for comparison with an MXF file package. The slot addresses the source within the AAF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FileReference {
+    /// Full file-package UMID, including the instance bytes.
+    pub file_package_umid: [u8; 32],
+    /// Slot within the file SourceMob, distinct from the master slot and physical channel.
+    pub source_slot: u32,
+}
+
+/// A composition and its file references, keyed by index into `document.sources`.
+/// Nested compositions have no file reference. Reading never opens the locator.
+pub struct ReferencedDocument {
+    /// The same edit model returned by [`read_with_options`].
+    pub document: Document,
+    /// File identities supplied by the AAF for resolved file source mobs.
+    pub file_references: std::collections::BTreeMap<usize, FileReference>,
+}
+
+/// Read the composition together with identities for locating offline source files.
+pub fn read_with_file_references(bytes: &[u8], options: &ReadOptions, report: &mut Report) -> Result<ReferencedDocument> {
+    let mut file_references = std::collections::BTreeMap::new();
+    let document = read::read(bytes, options, report, Some(&mut file_references))?;
+    Ok(ReferencedDocument { document, file_references })
+}
+
 /// Read using explicitly selected interpretation choices.
 pub fn read_with_options(bytes: &[u8], options: &ReadOptions, report: &mut Report) -> Result<Document> {
-    read::read(bytes, options, report)
+    read::read(bytes, options, report, None)
 }
 
 /// Optional compatibility choices for writing source references and locators.
@@ -106,7 +138,7 @@ pub fn write_with_references(doc: &Document, opts: &WriteOptions<'_>, references
 /// Read an AAF file: its top-level compositions, the compositions nested in them and their
 /// sources. What cannot be represented is skipped and named in `report`.
 pub fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
-    read::read(bytes, &ReadOptions::default(), report)
+    read_with_options(bytes, &ReadOptions::default(), report)
 }
 
 /// Whether `bytes` look like an AAF file (a compound file whose root has the AAF root class or a

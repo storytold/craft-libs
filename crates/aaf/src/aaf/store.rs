@@ -140,7 +140,7 @@ impl Obj {
         self.data(pid).and_then(|d| d.get(..16)).and_then(|d| d.try_into().ok())
     }
     pub fn mob_id(&self, pid: u16) -> Option<[u8; 32]> {
-        self.data(pid).and_then(|d| d.get(..32)).and_then(|d| d.try_into().ok())
+        self.data(pid)?.try_into().ok()
     }
 }
 
@@ -355,8 +355,36 @@ impl W {
 // Reading
 // ---------------------------------------------------------------------------------------------
 
-struct R<'a> {
-    cf: CompoundFile<'a>,
+/// A stream left unread under the essence stream's property id: the object's class, the file it
+/// names, and the stream's entry. Whether it is essence waits until classes are resolved.
+pub(super) struct Deferred {
+    class: Auid,
+    mob: Option<[u8; 32]>,
+    stream: usize,
+}
+
+/// The essence streams among `found`, by the file each belongs to: those on EssenceData or a class
+/// derived from it (`built_in` gives a class's nearest built-in class). A stream on any other class
+/// that reuses the property id isn't essence; EssenceData without a file named is malformed.
+pub(super) fn essence_streams(found: Vec<Deferred>, built_in: impl Fn(&Auid) -> Auid) -> Result<std::collections::HashMap<[u8; 32], usize>, String> {
+    let mut streams = std::collections::HashMap::new();
+    for d in found {
+        if built_in(&d.class) != super::ids::cls::ESSENCE_DATA {
+            continue;
+        }
+        let id = d.mob.ok_or_else(|| bad("missing essence MobID"))?;
+        if streams.insert(id, d.stream).is_some() {
+            return Err(bad("duplicate embedded essence MobID"));
+        }
+    }
+    Ok(streams)
+}
+
+struct R<'a, 'b> {
+    /// Stream bytes the caller's profile allows to be materialized.
+    budget: usize,
+    cf: &'b CompoundFile<'a>,
+    deferred: Option<&'b mut Vec<Deferred>>,
     paths: Vec<Vec<u16>>,
     objects: usize,
     materialized_stream_bytes: usize,
@@ -376,10 +404,38 @@ const MAX_PATH_BYTES: usize = 64 << 20;
 
 /// Parse the object tree of an AAF compound file (the root object).
 pub(crate) fn read(bytes: &[u8]) -> Result<Obj, String> {
-    let cf = CompoundFile::open(bytes).map_err(|e| e.to_string())?;
+    read_limited(bytes, craft_cfb::Limits::default(), MAX_MATERIALIZED_STREAM_BYTES)
+}
+
+/// External-audio profile. It only needs descriptors and editorial metadata, so data streams
+/// stay unread; the result also holds the embedded essence MobIDs.
+pub(super) fn read_turnover(bytes: &[u8]) -> Result<(Obj, std::collections::HashMap<[u8; 32], usize>), String> {
+    let cf = CompoundFile::open_with(bytes, craft_cfb::Limits { max_dir_entries: 400_000, max_stream_size: 32 << 20 }).map_err(|e| e.to_string())?;
+    let mut found = Vec::new();
+    let root = read_tree_within(&cf, Some(&mut found), 128 << 20)?;
+    let ancestors = super::classes::built_in_ancestors(&root);
+    let essence = essence_streams(found, |c| ancestors.get(c).copied().unwrap_or(*c))?;
+    Ok((root, essence))
+}
+
+pub(super) fn read_limited(bytes: &[u8], limits: craft_cfb::Limits, budget: usize) -> Result<Obj, String> {
+    let cf = CompoundFile::open_with(bytes, limits).map_err(|e| e.to_string())?;
+    read_tree_within(&cf, None, budget)
+}
+
+pub(super) fn read_tree(cf: &CompoundFile<'_>, deferred: Option<&mut Vec<Deferred>>) -> Result<Obj, String> {
+    read_tree_within(cf, deferred, MAX_MATERIALIZED_STREAM_BYTES)
+}
+
+fn read_tree_within(cf: &CompoundFile<'_>, deferred: Option<&mut Vec<Deferred>>, budget: usize) -> Result<Obj, String> {
     cf.validate_root_chain().map_err(|e| e.to_string())?;
     let mut paths = Vec::new();
-    if let Ok(rp) = cf.read_path("referenced properties")
+    let references = if deferred.is_some() {
+        cf.child(0, "referenced properties").map(|id| cf.read_capped(id, MAX_PATH_BYTES as u64)).transpose().map_err(|e| e.to_string())?
+    } else {
+        cf.read_path("referenced properties").ok()
+    };
+    if let Some(rp) = references
         && rp.len() >= 7
     {
         let count = u16::from_le_bytes([rp[1], rp[2]]) as usize;
@@ -396,7 +452,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Obj, String> {
             }
         }
     }
-    let mut r = R { cf, paths, objects: 0, materialized_stream_bytes: 0, owned: Default::default(), path_bytes: 0 };
+    let mut r = R { budget, cf, deferred, paths, objects: 0, materialized_stream_bytes: 0, owned: Default::default(), path_bytes: 0 };
     r.obj(0, 0)
 }
 
@@ -407,18 +463,18 @@ fn rd_u32(b: &[u8], at: usize) -> Option<u32> {
     b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-impl R<'_> {
+impl R<'_, '_> {
     fn child(&self, parent: usize, name: &str) -> Result<usize, String> {
         self.cf.child(parent, name).ok_or_else(|| bad(format!("missing storage or stream \"{name}\"")))
     }
 
     fn stream(&mut self, parent: usize, name: &str) -> Result<Vec<u8>, String> {
         let id = self.child(parent, name)?;
-        let data = self.cf.read(id).map_err(|e| e.to_string())?;
+        let data = self.cf.read_capped(id, (self.budget - self.materialized_stream_bytes) as u64).map_err(|e| e.to_string())?;
         self.materialized_stream_bytes = self
             .materialized_stream_bytes
             .checked_add(data.len())
-            .filter(|&n| n <= MAX_MATERIALIZED_STREAM_BYTES)
+            .filter(|&n| n <= self.budget)
             .ok_or_else(|| bad("AAF materialized stream data exceeds the memory limit"))?;
         Ok(data)
     }
@@ -450,28 +506,22 @@ impl R<'_> {
         }
         let mut o = Obj::new(e.clsid);
         let props = self.stream(entry, "properties")?;
-        if props.len() < 4 {
-            return Err(bad("short properties stream"));
-        }
-        if props[0] != BYTE_ORDER_LE {
-            return Err(bad("big-endian AAF files are not supported"));
-        }
-        let n = rd_u16(&props, 2).unwrap_or(0) as usize;
-        let mut at = 4 + n * 6;
-        if at > props.len() {
-            return Err(bad("truncated property index"));
-        }
+        use super::properties::{Properties, Property, PropertyError};
+        let framing = |e| match e {
+            PropertyError::ShortHeader => bad("short properties stream"),
+            PropertyError::UnsupportedByteOrder => bad("big-endian AAF files are not supported"),
+            PropertyError::TruncatedIndex => bad("truncated property index"),
+            PropertyError::TruncatedValue => bad("truncated property value"),
+        };
+        let mut records = Properties::new(&props).map_err(framing)?;
         // A properties stream can name tens of thousands of ids: do not rescan all earlier ids.
-        let mut seen = std::collections::HashSet::with_capacity(n);
-        for i in 0..n {
-            let (Some(pid), Some(sf), Some(len)) = (rd_u16(&props, 4 + i * 6), rd_u16(&props, 6 + i * 6), rd_u16(&props, 8 + i * 6)) else {
-                return Err(bad("truncated property index"));
-            };
+        let mut seen = std::collections::HashSet::with_capacity(records.remaining_count());
+        let mut essence_stream = None;
+        while let Some(pid) = records.next_id() {
             if !seen.insert(pid) {
                 return Err(bad("duplicate property id"));
             }
-            let v = props.get(at..at + len as usize).ok_or_else(|| bad("truncated property value"))?;
-            at += len as usize;
+            let Property { form: sf, payload: v, .. } = records.next().ok_or_else(|| bad("truncated property index"))?.map_err(framing)?;
             let value = match sf {
                 SF_STRONG => {
                     let c = self.child(entry, &utf16_of(v))?;
@@ -496,6 +546,9 @@ impl R<'_> {
                         for k in 0..count {
                             let key = rd_u32(&idx, 15 + k * stride).ok_or_else(|| bad("short set index"))?;
                             let c = self.child(entry, &format!("{name}{{{key:x}}}"))?;
+                            if self.owned.contains(&c) {
+                                return Err(bad(format!("duplicate local reference in {}", name.split('-').next().unwrap_or(&name).to_lowercase())));
+                            }
                             items.push(self.obj(c, depth + 1)?);
                         }
                         Value::StrongSet(items, key_pid)
@@ -530,11 +583,27 @@ impl R<'_> {
                 }
                 SF_DATA_STREAM => {
                     let name = utf16_of(v.get(1..).unwrap_or(&[]));
+                    if self.deferred.is_some() {
+                        let id = self.child(entry, &name)?;
+                        if self.cf.entry(id).is_none_or(|e| e.kind != EntryKind::Stream) {
+                            return Err(bad("data stream property does not reference a stream"));
+                        }
+                        // EssenceData's stream property is static, so it marks the essence of
+                        // EssenceData and of any class a file derives from it; classes aren't
+                        // resolved until the whole tree is read.
+                        if pid == super::ids::pid::ESSENCE_STREAM {
+                            essence_stream = Some(id);
+                        }
+                        continue;
+                    }
                     Value::Stream(self.stream(entry, &name)?)
                 }
                 _ => Value::Data(v.to_vec()),
             };
             o.props.push((pid, value));
+        }
+        if let (Some(found), Some(stream)) = (self.deferred.as_mut(), essence_stream) {
+            found.push(Deferred { class: o.class, mob: o.mob_id(super::ids::pid::ESSENCE_MOB_ID), stream });
         }
         Ok(o)
     }

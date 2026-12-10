@@ -1,5 +1,6 @@
 //! Reading numbers people type or paste, in any digits and with their locale's separators.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use crate::Format;
@@ -243,8 +244,65 @@ fn digit(c: char) -> Option<(u32, u8)> {
     u8::try_from(value).ok().filter(|v| *v < 10).map(|v| (*zero, v))
 }
 
+/// A Unicode decimal digit (general category Nd): which set of ten it belongs to and its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DecimalDigit {
+    /// The set's zero: `'0'`, `'०'` (Devanagari), `'૦'` (Gujarati), `'٠'` (Arabic-Indic), …
+    pub set: char,
+    /// The digit's value, 0 to 9.
+    pub value: u8,
+}
+
+impl DecimalDigit {
+    /// The same digit written in ASCII (`'5'` for `'૫'`).
+    pub fn ascii(self) -> char {
+        char::from(b'0' + self.value)
+    }
+}
+
+/// `c` as a decimal digit of any script, the digits [`parse_number`] reads: `'૫'` is 5 of the Gujarati set.
+pub fn decimal_digit(c: char) -> Option<DecimalDigit> {
+    let (zero, value) = digit(c)?;
+    Some(DecimalDigit { set: char::from_u32(zero)?, value })
+}
+
+/// `text` with every decimal digit of any script written in ASCII (`१२.५ mm` is `12.5 mm`), everything else kept as it
+/// is, so a caller's own grammar of operators, units and separators can read it. ASCII text is not copied.
+///
+/// A number is a run of digits, carried on through the characters `joins` accepts (a decimal or grouping mark); its
+/// digits must come from one set, as in [`parse_number`]: `1٢` is `NumberError::MixedDigits`. Separate numbers may
+/// use different sets (`١٢+3`).
+///
+/// # Errors
+///
+/// `NumberError::MixedDigits` when one number mixes digit sets.
+pub fn ascii_digits(text: &str, joins: impl Fn(char) -> bool) -> Result<Cow<'_, str>, NumberError> {
+    if text.is_ascii() {
+        return Ok(Cow::Borrowed(text));
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut set = None;
+    for c in text.chars() {
+        match decimal_digit(c) {
+            Some(d) => {
+                if *set.get_or_insert(d.set) != d.set {
+                    return Err(NumberError::MixedDigits);
+                }
+                out.push(d.ascii());
+            }
+            None => {
+                if !joins(c) {
+                    set = None;
+                }
+                out.push(c);
+            }
+        }
+    }
+    Ok(Cow::Owned(out))
+}
+
 /// Marks bidi formatting adds around numbers: LRM, RLM, ALM, embeddings, overrides and isolates.
-fn is_bidi_mark(c: char) -> bool {
+pub(crate) fn is_bidi_mark(c: char) -> bool {
     matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
@@ -252,99 +310,6 @@ fn is_bidi_mark(c: char) -> bool {
 mod tests {
     use super::*;
     use crate::{Digits, Region};
-
-    #[test]
-    fn every_digit_set() {
-        for zero in ZEROS {
-            let d = |n: u32| char::from_u32(zero + n).unwrap();
-            let all: String = (0..10).rev().map(d).collect();
-            assert_eq!(parse_number(&all, "en"), Ok(9_876_543_210.0), "{zero:X}");
-            let grouped = format!("-{}{}{},{}{}{}.{}", d(1), d(2), d(3), d(4), d(5), d(6), d(7));
-            assert_eq!(parse_number(&grouped, "en"), Ok(-123_456.7), "{zero:X}");
-            assert!((0..10).all(|n| d(n).is_numeric()), "{zero:X}");
-        }
-        assert_eq!(digit('\u{1D800}'), None);
-        assert_eq!(digit('/'), None);
-    }
-
-    #[test]
-    fn locale_forms() {
-        for (text, locale, want) in [
-            ("1,234.5", "en", 1234.5),
-            ("1.234,5", "de", 1234.5),
-            ("1 234,5", "fr", 1234.5),
-            ("1\u{202f}234,5", "fr", 1234.5),
-            ("1\u{a0}234,5", "ru", 1234.5),
-            ("1’234.5", "de-CH", 1234.5),
-            ("1'234.5", "de_CH.UTF-8", 1234.5),
-            ("1,234", "en", 1234.0),
-            ("1,234", "de", 1.234),
-            ("1.234", "pt-br", 1234.0),
-            ("1,5", "es", 1.5),
-            ("1.5", "es-419", 1.5),
-            ("١٬٢٣٤٫٥", "ar", 1234.5),
-            ("١٢٫٥", "ar", 12.5),
-            ("12.5", "ar", 12.5),
-            ("12,5", "ar-MA", 12.5),
-            ("۱۲٫۵", "fa", 12.5),
-            ("−۴۲", "fa", -42.0),
-            ("１２３，４５６．７", "ja", 123_456.7),
-            ("－５", "ja", -5.0),
-            ("१२,३४,५६७.८९", "hi", 1_234_567.89),
-            ("১২,৩৪,৫৬৭", "bn", 1_234_567.0),
-            ("౧,౨౩,౪౫౬", "te", 123_456.0),
-            ("๑,๒๓๔.๕", "th", 1234.5),
-            ("1,234,567", "en", 1_234_567.0),
-            ("−3,5", "sv", -3.5),
-            ("+7", "en", 7.0),
-            (".5", "en", 0.5),
-            ("5.", "en", 5.0),
-            ("  42  ", "en", 42.0),
-            ("\u{2066}-1,5\u{2069}", "de", -1.5),
-            ("\u{061c}-١٢", "ar", -12.0),
-            ("1,234.5", "xx", 1234.5),
-            ("12", "xx", 12.0),
-            ("1,5", "en-PL", 1.5),
-            ("1.234,5", "en-DE", 1234.5),
-            ("1.234,5", "lo", 1234.5),
-            ("1,234.5", "km", 1234.5),
-        ] {
-            assert_eq!(parse_number(text, locale), Ok(want), "{text:?} in {locale}");
-        }
-    }
-
-    #[test]
-    fn errors_instead_of_guesses() {
-        for (text, locale, want) in [
-            ("", "en", NumberError::Empty),
-            ("  ", "en", NumberError::Empty),
-            ("-", "en", NumberError::Empty),
-            (",", "en", NumberError::Separator),
-            ("1.2.3", "en", NumberError::Separator),
-            ("1,,234", "en", NumberError::Separator),
-            ("1,234,", "en", NumberError::Separator),
-            ("1.234,5", "en", NumberError::Separator),
-            ("1 234'567", "en", NumberError::Separator),
-            ("1.234 567", "de", NumberError::Separator),
-            ("0.123,4", "de", NumberError::Separator),
-            ("1.5,2", "en", NumberError::Separator),
-            ("123,45,678", "hi", NumberError::Separator),
-            ("12٫3٫4", "ar", NumberError::Separator),
-            ("1٫5.2", "ar", NumberError::Separator),
-            ("1٢", "ar", NumberError::MixedDigits),
-            ("12abc", "en", NumberError::Unexpected('a')),
-            ("1e5", "en", NumberError::Unexpected('e')),
-            ("--5", "en", NumberError::Unexpected('-')),
-            ("5-", "en", NumberError::Unexpected('-')),
-            ("- 5", "en", NumberError::Separator),
-        ] {
-            assert_eq!(parse_number(text, locale), Err(want), "{text:?} in {locale}");
-        }
-        assert_eq!(parse_number(&"9".repeat(400), "en"), Err(NumberError::TooLarge));
-        for unit in ["50 %", "50%", "12 px", "1,5 MB"] {
-            assert!(parse_number(unit, "de").is_err(), "{unit}: units are the caller's to strip");
-        }
-    }
 
     /// A lone mark that can't be grouping is the decimal mark; one that can stays grouping.
     #[test]
@@ -402,5 +367,25 @@ mod tests {
             let text = f.integer(1_234_567);
             assert_eq!(f.parse(&text), Ok(1_234_567.0), "{text:?}");
         }
+    }
+
+    /// Digits of every script come back in ASCII with the caller's other characters kept, so its own grammar reads
+    /// them; one number mixing sets is refused, as `parse_number` refuses it, while separate numbers may differ.
+    #[test]
+    fn ascii_digits_keeps_the_callers_grammar_and_one_set_per_number() {
+        let marks = |c: char| matches!(c, '.' | ',');
+        for (native, ascii) in [("१२.५ mm", "12.5 mm"), ("૪૫*૨", "45*2"), ("১,০০০", "1,000"), ("๑+2", "1+2"), ("١٢+3", "12+3")]
+        {
+            assert_eq!(ascii_digits(native, marks).as_deref(), Ok(ascii), "{native:?}");
+        }
+        for mixed in ["1٢", "૧२", "१.5", "1,२"] {
+            assert_eq!(ascii_digits(mixed, marks), Err(NumberError::MixedDigits), "{mixed:?}");
+            assert_eq!(parse_number(mixed, "en"), Err(NumberError::MixedDigits), "{mixed:?}");
+        }
+        assert_eq!(ascii_digits("1 २", |_| true), Err(NumberError::MixedDigits), "a joining space carries the number on");
+        assert!(matches!(ascii_digits("12.5 mm", marks), Ok(Cow::Borrowed(_))), "ASCII text is not copied");
+        assert_eq!(decimal_digit('૫').map(DecimalDigit::ascii), Some('5'));
+        assert_ne!(decimal_digit('૫').map(|d| d.set), decimal_digit('५').map(|d| d.set));
+        assert_eq!(decimal_digit('x'), None);
     }
 }

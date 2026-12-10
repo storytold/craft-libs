@@ -1,0 +1,1348 @@
+//! `TimelineRuler`: the time ruler across the top of a timeline (N1.01), a leaf that reads the `TimeAxis` of the
+//! `TimelineView` around it.
+
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
+
+use craft_behavior::{Axis, CursorIcon, HitLevel, HitPriority, Metrics, NavMove, PartKey, PointerButton, PressPhase, RulerUnits, Sense, Ticks};
+use craft_ui::canvas::{Rulers, StepLadder, TickRule};
+use craft_ui::contract::Remember as _;
+use craft_ui::contract::{
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx,
+    Pointer as _, Props, Role, Styled as _, WordSetCx as _,
+};
+use craft_ui::primitives::{PaintShape, RulerFace, StrokeWidth, TextRun, Tick as TickMark, TickEdge, TickRank};
+use craft_ui::runtime::env::Label;
+use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
+use craft_ui::style::{ComponentStyle, FocusLook, Stateful, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
+use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use std::ops::Deref;
+
+use super::DragEvent;
+use super::markers::{MarkerPlacement, strip_height};
+use super::view::{TimeAxis, TimelineLook, time_axis};
+use crate::clips::SnapTargets;
+use crate::time::{Tick, TimeRange};
+use crate::timecode::format_time;
+
+/// Frames one arrow key steps, without and with Shift.
+pub(crate) const STEP_FRAMES: i64 = 1;
+pub(crate) const SHIFT_STEP_FRAMES: i64 = 5;
+
+/// The scrub strip: the whole ruler.
+pub const SCRUB: PartKey = PartKey::new("scrub");
+/// The work-area bar's middle, which moves the work area.
+pub const WORK_BAR: PartKey = PartKey::new("workBar");
+/// The work area's start end.
+pub const WORK_START: PartKey = PartKey::new("workStart");
+/// The work area's end end.
+pub const WORK_END: PartKey = PartKey::new("workEnd");
+/// A stretch of the render bar: `RENDER.at(i)` for the `i`-th span.
+pub const RENDER: PartKey = PartKey::new("render");
+/// A split-edit mark: `SPLIT.at(i)` counted video in, video out, audio in, audio out.
+const SPLIT: PartKey = PartKey::new("split");
+/// The In end of a [`RulerLook::Monitor`] ruler's In/Out band, declared only while In is set.
+pub const IN_END: PartKey = PartKey::new("inEnd");
+/// The Out end of a [`RulerLook::Monitor`] ruler's In/Out band, declared only while Out is set.
+pub const OUT_END: PartKey = PartKey::new("outEnd");
+/// The middle of a [`RulerLook::Monitor`] ruler's In/Out band, which moves both marks; declared only while both are
+/// set.
+pub const IN_OUT_BAND: PartKey = PartKey::new("inOutBand");
+/// The playhead's head and line, over the In/Out parts wherever they are declared: a press on it scrubs.
+const HEAD: PartKey = PartKey::new("head");
+
+/// The type role of the tick labels.
+const LABEL_ROLE: TypeRole = TypeRole::Caption;
+
+/// The arm of a split-edit bracket as a share of its height, pointing into the span.
+const SPLIT_ARM_SHARE: f32 = 0.6;
+/// Where a split-edit tag sits from its bracket, in arms.
+const SPLIT_TAG_ARMS: f32 = 2.0;
+/// Labelled ticks are at least this many label heights apart.
+const LABEL_GAP_LINES: f32 = 7.0;
+/// Under [`TimelineLook::Video`]: room for a timecode label and the gap that keeps it apart from the next, as video
+/// editors space their rulers.
+const VIDEO_LABEL_GAP_LINES: f32 = 8.0;
+/// Under [`TimelineLook::Video`]: a minor tick's length as a share of a major one's.
+const VIDEO_MINOR_SHARE: f32 = 0.4;
+/// Ticks are at least this many label heights apart.
+const TICK_GAP_LINES: f32 = 0.75;
+
+craft_ui::words! {
+    /// The ruler's parts, English by default.
+    pub struct TimelineRulerWords {
+        work_area: "timelineRuler.workArea" = "Work Area";
+        work_area_start: "timelineRuler.workAreaStart" = "Work Area Start";
+        work_area_end: "timelineRuler.workAreaEnd" = "Work Area End";
+        video_tag: "timelineRuler.videoTag" = "V";
+        audio_tag: "timelineRuler.audioTag" = "A";
+        split_video_in: "timelineRuler.splitVideoIn" = "Split V In";
+        split_video_out: "timelineRuler.splitVideoOut" = "Split V Out";
+        split_audio_in: "timelineRuler.splitAudioIn" = "Split A In";
+        split_audio_out: "timelineRuler.splitAudioOut" = "Split A Out";
+        in_point: "timelineRuler.inPoint" = "In Point";
+        out_point: "timelineRuler.outPoint" = "Out Point";
+        in_out_range: "timelineRuler.inOutRange" = "In to Out";
+    }
+}
+
+/// One ruler tick.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TimeTick {
+    /// The tick's time.
+    pub at: Tick,
+    /// The label of a major tick ("00:00:10:00"); minor ticks have none.
+    pub label: Option<String>,
+    /// The tick's rank: a major tick is the longest and may carry a label.
+    pub rank: TickRank,
+}
+
+/// The step ladder of a ruler whose labels are `line` points high, over `base` frames to the timecode second.
+pub fn ruler_ladder(base: i64, line: f32) -> StepLadder {
+    spaced_ladder(base, line, LABEL_GAP_LINES)
+}
+
+/// The step ladder of a ruler whose labels are `line` points high and at least `gap` label heights apart.
+fn spaced_ladder(base: i64, line: f32, gap: f32) -> StepLadder {
+    StepLadder::new(base, line * gap, line * TICK_GAP_LINES)
+}
+
+/// The ticks over a view `width` points wide: one every ladder stride from the first one at or before the left edge,
+/// labelled every label stride in the axis's format. The strides come from the one tick rule with the time ladder.
+pub fn ruler_ticks(axis: &TimeAxis, width: f32, ladder: StepLadder) -> Vec<TimeTick> {
+    // The frame width reads the same sane rate `frame_at` and `tick_of` count in, so a damaged rate keeps one stride.
+    let (rate, pps) = (axis.format.rate.sane(), axis.view.points_per_second);
+    if !(pps > 0.0 && pps.is_finite() && width.is_finite() && width > 0.0) {
+        return Vec::new();
+    }
+    let first = rate.frame_at(axis.view.start).max(0);
+    let last = rate.frame_at(axis.view.time_at(width, 0.0)).saturating_add(1);
+    let frames = RulerUnits::new(1.0, Ticks::decimal(false));
+    Rulers::ticks(&frames, TickRule::Steps(ladder), pps / rate.as_f64(), first as f64..=last as f64)
+        .into_iter()
+        .filter(|tick| tick.value >= 0.0)
+        .map(|tick| {
+            let at = rate.tick_of(tick.value as i64);
+            TimeTick { at, label: matches!(tick.rank, TickRank::Major).then(|| format_time(at, &axis.format)), rank: tick.rank }
+        })
+        .collect()
+}
+
+/// What a stretch of the render bar says about its frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RenderBarState {
+    /// A rendered preview (Premiere's green; After Effects' RAM cache).
+    Rendered,
+    /// Unrendered, but it should play in real time (yellow).
+    RealTime,
+    /// Unrendered, and it needs rendering to play in real time (red).
+    NeedsRender,
+    /// Frames on disk (After Effects' blue disk cache).
+    OnDisk,
+}
+
+/// One stretch of the render bar along the ruler's bottom edge.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RenderSpan {
+    /// The stretch of time.
+    pub range: TimeRange,
+    /// What the stretch says about its frames.
+    pub state: RenderBarState,
+    /// What hovering the stretch says ("Rendered preview"); no tooltip when empty.
+    pub tooltip: String,
+}
+
+impl RenderSpan {
+    /// A span over `range` with `tooltip` shown on hover.
+    pub fn new(range: TimeRange, state: RenderBarState, tooltip: impl Into<String>) -> Self {
+        Self { range, state, tooltip: tooltip.into() }
+    }
+}
+
+/// The split-edit points of a sequence (Premiere's L and J cuts): where the video and the audio of a clip start and
+/// end apart, drawn as brackets tagged V and A.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SplitMarks {
+    /// Where the video starts, if it starts apart from the audio.
+    pub video_in: Option<Tick>,
+    /// Where the video ends, if it ends apart from the audio.
+    pub video_out: Option<Tick>,
+    /// Where the audio starts, if it starts apart from the video.
+    pub audio_in: Option<Tick>,
+    /// Where the audio ends, if it ends apart from the video.
+    pub audio_out: Option<Tick>,
+}
+
+/// One split-edit bracket: its time, whether it starts a span, and whether it is the audio's.
+#[derive(Clone, Copy)]
+struct Bracket {
+    time: Tick,
+    is_in: bool,
+    audio: bool,
+}
+
+impl SplitMarks {
+    /// The marks in part order: video in, video out, audio in, audio out.
+    fn listed(&self) -> [Option<Bracket>; 4] {
+        let mark = |time: Option<Tick>, is_in: bool, audio: bool| time.map(|time| Bracket { time, is_in, audio });
+        [mark(self.video_in, true, false), mark(self.video_out, false, false), mark(self.audio_in, true, true), mark(self.audio_out, false, true)]
+    }
+}
+
+/// A range drag under way (the work area's or the In/Out band's; a press takes one part): which range, what was
+/// grabbed, the range then and where the pointer went down. It lasts from the drag's start to its release or cancel.
+#[derive(Clone, Copy, Debug)]
+struct RangeHold {
+    of: Moving,
+    grab: RangeGrab,
+    anchor: TimeRange,
+    press_x: f32,
+}
+
+impl Default for RangeHold {
+    fn default() -> Self {
+        RangeHold { of: Moving::WorkArea, grab: RangeGrab::Move, anchor: TimeRange::default(), press_x: 0.0 }
+    }
+}
+
+/// The range after dragging `grab` of it by `moved` from `anchor`; no end gets closer to the other than `frame`, and
+/// `settle` snaps a moving time. The one rule of the work area and the In/Out band.
+fn dragged_range(grab: RangeGrab, anchor: TimeRange, moved: Tick, frame: Tick, settle: impl Fn(Tick) -> Tick) -> TimeRange {
+    match grab {
+        RangeGrab::Move => TimeRange::new(settle((anchor.start + moved).max(Tick::ZERO)), anchor.duration),
+        RangeGrab::Start => {
+            let start = settle((anchor.start + moved).clamp(Tick::ZERO, (anchor.end() - frame).max(Tick::ZERO)));
+            TimeRange::from_bounds(start, anchor.end())
+        }
+        RangeGrab::End => TimeRange::from_bounds(anchor.start, settle((anchor.end() + moved).max(anchor.start + frame))),
+    }
+}
+
+/// `event` with its range read as an In/Out drag of `grab`.
+fn in_out_event(grab: RangeGrab, event: DragEvent<TimeRange>) -> DragEvent<InOutDrag> {
+    let drag = |range| InOutDrag { grab, range };
+    match event {
+        DragEvent::Begin(range) => DragEvent::Begin(drag(range)),
+        DragEvent::Update(range) => DragEvent::Update(drag(range)),
+        DragEvent::Commit(range) => DragEvent::Commit(drag(range)),
+        DragEvent::Set(range) => DragEvent::Set(drag(range)),
+        DragEvent::Cancel => DragEvent::Cancel,
+    }
+}
+
+/// What a drag moves, so its snap targets leave out its own times.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Moving {
+    Playhead,
+    WorkArea,
+    InOut,
+}
+
+/// The In/Out span as a range: from In (else the start) to the boundary after the Out frame (else the end); `None`
+/// with neither mark set.
+fn marked_range(in_out: (Option<Tick>, Option<Tick>), axis: &TimeAxis) -> Option<TimeRange> {
+    if in_out.0.is_none() && in_out.1.is_none() {
+        return None;
+    }
+    let from = in_out.0.unwrap_or(Tick::ZERO);
+    let to = in_out.1.map_or(axis.end, |out| out + axis.format.rate.frame_duration());
+    Some(TimeRange::from_bounds(from, to.max(from)))
+}
+
+/// The style of the ruler.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub struct TimelineRulerStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
+    fill: StyleColor,
+    shade: StyleColor,
+    bar: StyleColor,
+    cap: StyleColor,
+    bracket: StyleColor,
+    head: StyleColor,
+    rendered: StyleColor,
+    real_time: StyleColor,
+    needs_render: StyleColor,
+    on_disk: StyleColor,
+    label: TextLook,
+    /// The tick row: the label line over the split-mark row.
+    body: f32,
+    /// The work-area band above the body.
+    band: f32,
+    /// The render bar under the body.
+    render: f32,
+    /// The playhead head's width.
+    head_width: f32,
+    /// The playhead head's height, from its top edge to its point.
+    head_height: f32,
+    /// The side of the standard look's triangular head.
+    head_side: f32,
+    /// The width of a work-area cap.
+    cap_width: f32,
+    /// The width of an end's grab zone.
+    grab: f32,
+    /// Between a tick and its label.
+    pad: f32,
+    /// How far from a snap target a scrub still snaps to it.
+    reach: f32,
+    /// The label row's height.
+    line: f32,
+    /// The height of a split-edit bracket.
+    bracket_height: f32,
+    /// The marker row along the top under [`MarkerPlacement::InRuler`], as high as the marker strip; none beside.
+    markers: f32,
+    /// How far the markers' hit areas reach below their row, over the work-area bar's top edge.
+    marker_reach: f32,
+    /// How many label heights apart labelled ticks stand at least.
+    label_gap: f32,
+    /// Under [`TimelineLook::Video`]: the room over the marker row's flags (an empty row a marker strip high and a
+    /// small inset, as production's ruler stood under the timecode's room), and the major ticks' length and the gap
+    /// under them, over the render bar. The other looks use none of them.
+    marker_inset: f32,
+    tick_depth: f32,
+    tick_gap: f32,
+    /// The app's timeline look is [`TimelineLook::Video`]: the pentagon head on the tick row, In and Out shading the
+    /// ticks under the labels' line. Else the head is a triangle at the top over a line through the ruler, and In and
+    /// Out shade the whole tick row.
+    video: bool,
+}
+
+impl TimelineRulerStyle {
+    fn height(&self) -> f32 {
+        self.band + self.body + self.render
+    }
+}
+
+/// `rect` less the marker row `row` high along its top: where the ruler's own rows stand.
+fn under_markers(rect: Rect, row: f32) -> Rect {
+    Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + row).min(rect.bottom())), rect.max)
+}
+
+/// The tick body: the label line, as thick as its labels need and no thinner than a small icon, over the split-mark
+/// row, one label line so a tag fits in it.
+fn body_height(tokens: &UiTokens) -> f32 {
+    let line = tokens.typography.get(LABEL_ROLE).line_height;
+    tokens.size.icon.sm.max(line) + line
+}
+
+/// The split-mark row along the bottom of the tick body: video brackets hang from its top, audio brackets stand on its
+/// bottom, and their tags stay inside it, clear of the tick labels above.
+fn mark_row(body: Rect, style: &TimelineRulerStyle) -> Rect {
+    if style.video {
+        return tick_row(body, style);
+    }
+    Rect::from_min_max(Pos2::new(body.left(), body.bottom() - style.line), body.max)
+}
+
+/// Under [`TimelineLook::Video`]: the row the ticks stand in along the bottom of the tick body, a gap over the render
+/// bar, as deep as a major tick. The labels stand on its top, the In/Out shading and the split marks fill it, and the
+/// playhead's head stands on the render bar across it.
+fn tick_row(body: Rect, style: &TimelineRulerStyle) -> Rect {
+    let bottom = (body.bottom() - style.tick_gap).max(body.top());
+    Rect::from_min_max(Pos2::new(body.left(), (bottom - style.tick_depth).max(body.top())), Pos2::new(body.right(), bottom))
+}
+
+/// The rows of the ruler inside `rect`: the work-area band, the tick body and the render bar.
+fn rows(rect: Rect, style: &TimelineRulerStyle) -> (Rect, Rect, Rect) {
+    let band = Rect::from_min_size(rect.min, Vec2::new(rect.width(), style.band));
+    let body = Rect::from_min_size(band.left_bottom(), Vec2::new(rect.width(), style.body));
+    let render = Rect::from_min_size(body.left_bottom(), Vec2::new(rect.width(), style.render));
+    (band, body, render)
+}
+
+/// The ruler across the top of a timeline: ticks and labels, the playhead's head, In and Out shading (inside the
+/// span), the work-area bar, the render bar and split-edit marks.
+///
+/// - Press and drag scrubs the playhead (snapped to [`snap`](Self::snap) targets when given; Shift snaps when no
+///   targets are given, as After Effects), reported as the playhead's edit; Esc during a scrub cancels it back to
+///   where it began.
+/// - The work-area bar drags by its middle (moves) or an end (moves that end), Shift snaps, reported as a
+///   [`DragEvent<TimeRange>`] in [`TimelineRulerResponse::work_area`]; double-clicking it sets it to the visible span.
+///   The three zones are pointer-only: the Work Area In and Out point commands set it by keyboard. They show
+///   [`work_area_tooltip`](Self::work_area_tooltip), and a secondary click on the bar asks for the ruler's menu as one
+///   on the strip does.
+/// - [`RulerLook::Monitor`]: ticks without labels and the In/Out band with brace ends instead of the work, render and
+///   split rows. An end drags where its mark is set and the band drags with both set, by the work area's rule,
+///   reported in [`TimelineRulerResponse::in_out`]; Esc cancels. The playhead's head sits over them and scrubs. With
+///   [`in_out_fixed`](Self::in_out_fixed) the band is drawn but nothing grabs it: a press there scrubs.
+/// - [`RulerLook::Lane`]: the label line over the ticks, In and Out shading, no work, render or split rows: the header
+///   of an inspector's keyframe lanes.
+/// - Keyboard: one Tab stop. Left and Right step the playhead one frame (Shift: five), Home and End go to the start
+///   and the end; each a `Set`.
+/// - A secondary click reports the time under it in [`TimelineRulerResponse::context`]; the Menu key, Shift+F10 or
+///   AccessKit's `ShowContextMenu` on the ruler's node report the playhead there.
+/// - A vertical wheel over the ruler zooms the enclosing `TimelineView` about the pointer, focused or not.
+/// - AccessKit: a slider named by the label, value the playhead's text, numeric value the playhead in seconds over
+///   `0..=end`.
+/// - Under the app's [`MarkerPlacement::InRuler`] the timeline and monitor looks keep a marker row along the top, on the
+///   ruler's fill, which scrubs as the rest; [`RulerWithMarkers`](super::RulerWithMarkers) shows the
+///   strip over it.
+#[derive(Component, Props)]
+#[component(content_painter)]
+pub struct TimelineRuler<'a> {
+    #[common]
+    common: Common,
+    playhead: Bind<'a, Tick>,
+    /// The Mark In and Mark Out times: the span between them is shaded.
+    #[prop]
+    in_out: (Option<Tick>, Option<Tick>),
+    /// With [`RulerLook::Monitor`], the In/Out band and its braces are drawn but nothing grabs them: a press there scrubs
+    /// the playhead as anywhere else on the ruler (a subclip's fixed range).
+    #[prop]
+    in_out_fixed: bool,
+    /// The work area, drawn as a bar.
+    #[prop]
+    work_area: Option<TimeRange>,
+    /// The render bar along the bottom edge: Premiere's per-stretch green, yellow and red with a tooltip each; After
+    /// Effects' RAM and disk caches are `Rendered` and `OnDisk` stretches. Later stretches paint over earlier ones.
+    #[prop]
+    render_bar: &'a [RenderSpan],
+    /// The split-edit brackets.
+    #[prop]
+    split_marks: SplitMarks,
+    /// Scrubbing snaps to these targets (Premiere with Snap on).
+    #[prop]
+    snap: Option<&'a SnapTargets>,
+    /// The tooltip of the work-area parts.
+    #[prop(into)]
+    work_area_tooltip: Option<Label>,
+    /// The key of the work-area bar's node, as a whole (a host's `<panel>.workArea`); the bar's parts are keyed under the
+    /// ruler's own key otherwise.
+    /// The work-area bar's full automation key.
+    #[prop(into)]
+    work_area_key: Option<std::sync::Arc<str>>,
+    /// Names the playhead's head, the part a drag grabs, for automation with `key`, a whole key the host supplies (a
+    /// host's `source.playhead`).
+    #[prop(into)]
+    playhead_key: Option<std::sync::Arc<str>>,
+    /// The In and Out ends' whole automation keys (a host's `source.range.in` and `source.range.out`).
+    range_keys: Option<(std::sync::Arc<str>, std::sync::Arc<str>)>,
+    /// Names the body of the monitor look's marked range, the band between its In and Out ends that a drag moves
+    /// whole, for automation with `key`, a whole key the host supplies, in place of `<key>.inOutBand`.
+    #[prop(into)]
+    range_body_key: Option<std::sync::Arc<str>>,
+    /// How the ruler looks.
+    #[prop]
+    look: RulerLook,
+    work: Option<DragEvent<TimeRange>>,
+    in_out_drag: Option<DragEvent<InOutDrag>>,
+    snapped: Option<Tick>,
+    context: Option<Tick>,
+    /// The pentagon head as this pass painted it, where it reaches past the ruler's ends ([`RulerHead`]).
+    overhang: Option<RulerHead>,
+}
+
+/// The playhead's pentagon head where it reaches past an end of the ruler (the playhead at the sequence's start): the
+/// ruler draws only the part inside it, and the view around it draws the head whole over the headers
+/// ([`Overlay::head`](super::view::Overlay::head)), as a video editor's head stands whole at time zero.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RulerHead {
+    /// The head's outline, in screen points.
+    pub shape: Vec<Pos2>,
+    /// Its fill.
+    pub color: StyleColor,
+}
+
+impl<'a> TimelineRuler<'a> {
+    /// A ruler named `label` that edits `playhead`. The time axis comes from the `TimelineView` around it.
+    pub fn new(label: impl Into<Label>, playhead: Bind<'a, Tick>) -> Self {
+        TimelineRuler {
+            common: Common::new(),
+            playhead,
+            in_out: (None, None),
+            in_out_fixed: false,
+            work_area: None,
+            render_bar: &[],
+            split_marks: SplitMarks::default(),
+            snap: None,
+            work_area_tooltip: None,
+            work_area_key: None,
+            playhead_key: None,
+            range_keys: None,
+            range_body_key: None,
+            look: RulerLook::Timeline,
+            work: None,
+            in_out_drag: None,
+            snapped: None,
+            context: None,
+            overhang: None,
+        }
+        .label(label)
+        .ltr_axis()
+    }
+
+    /// Names the In and Out ends of the monitor look's marked range for automation with `start` and `end`, whole keys
+    /// the host supplies, in place of `<key>.inEnd` and `<key>.outEnd`.
+    #[must_use]
+    pub fn range_keys(mut self, start: impl Into<std::sync::Arc<str>>, end: impl Into<std::sync::Arc<str>>) -> Self {
+        self.range_keys = Some((start.into(), end.into()));
+        self
+    }
+
+    /// The times a drag of `moving` snaps to: the app's targets, else with Shift what the ruler itself shows, less
+    /// the dragged range's own times.
+    fn targets(&self, shift: bool, playhead: Tick, moving: Moving) -> Option<Vec<Tick>> {
+        if let Some(targets) = self.snap {
+            let mut times: Vec<Tick> = targets.times().collect();
+            // The playhead is one of the app's targets for everything else; dragging it, it would snap onto its own
+            // position, so it moves only in jumps. One entry goes: a cut at the same time is listed on its own.
+            if moving == Moving::Playhead
+                && let Some(at) = times.iter().position(|t| *t == playhead)
+            {
+                times.remove(at);
+            }
+            return Some(times);
+        }
+        shift.then(|| {
+            let mut times = Vec::new();
+            if moving != Moving::InOut {
+                times.extend([self.in_out.0, self.in_out.1].into_iter().flatten());
+            }
+            if moving != Moving::WorkArea {
+                times.extend(self.work_area.into_iter().flat_map(|area| [area.start, area.end()]));
+            }
+            times.push(playhead);
+            times
+        })
+    }
+
+    /// This pass's event of a drag of `grab` of `range` through `key`: the held range moved by the pointer since the
+    /// press, snapped as [`targets`](Self::targets) give. A click with no drag gives none (only `DragStart` begins), and
+    /// the second press of a double click drags nothing.
+    fn range_drag(
+        &self,
+        cx: &mut Cx<'_, Self>,
+        key: PartKey,
+        grab: RangeGrab,
+        range: TimeRange,
+        axis: &TimeAxis,
+        moving: Moving,
+    ) -> Option<(RangeGrab, DragEvent<TimeRange>)> {
+        let tolerance = snap_reach(cx.style, axis);
+        let press = cx.part(key).press;
+        let start = press.phase.start().filter(|start| start.button == PointerButton::Primary)?;
+        if start.clicks >= 2 {
+            return None;
+        }
+        let playhead = cx.value().copied().unwrap_or(Tick::ZERO);
+        // The hold begins with the drag: a press released within slop (`Release { click: false }` on an end, which
+        // senses no click) finds none and reports nothing.
+        let slot = cx.press_slot::<RangeHold>();
+        if matches!(press.phase, PressPhase::DragStart { .. }) {
+            *slot = Some(RangeHold { of: moving, grab, anchor: range, press_x: start.origin.x });
+        }
+        let held = (*slot)?;
+        // The hold ends with the press, so a later press never reads it.
+        if matches!(press.phase, PressPhase::Release { .. } | PressPhase::Cancel { .. }) {
+            *slot = None;
+        }
+        let targets = self.targets(press.mods.shift, playhead, moving);
+        let rate = axis.format.rate;
+        let next = |x: f32| {
+            let moved = Tick::from_seconds_f64(f64::from(x - held.press_x) / axis.view.points_per_second);
+            let settle = |t: Tick| nearest(targets.as_deref().unwrap_or(&[]), t, tolerance).unwrap_or_else(|| rate.snap_nearest(t));
+            dragged_range(held.grab, held.anchor, moved, rate.frame_duration(), settle)
+        };
+        let event = match press.phase {
+            PressPhase::DragStart { pos, .. } => DragEvent::Begin(next(pos.x)),
+            PressPhase::Drag { pos, .. } => DragEvent::Update(next(pos.x)),
+            PressPhase::Release { pos, click: false, .. } => DragEvent::Commit(next(pos.x)),
+            PressPhase::Cancel { .. } => DragEvent::Cancel,
+            _ => return None,
+        };
+        Some((held.grab, event))
+    }
+
+    /// The monitor look's In/Out parts: an end where its mark is set, the band between them with both set, and the
+    /// playhead's head over all of them, so a press on the head scrubs even where it covers an end.
+    fn in_out_parts(&self, rect: Rect, axis: &TimeAxis, cx: &mut PartsCx<'_, Self>) {
+        let Some(range) = marked_range(self.in_out, axis) else { return };
+        let (left, grab) = (rect.left(), cx.style.grab);
+        let (a, b) = (axis.x_of(range.start, left), axis.x_of(range.end(), left));
+        let mid = (a + b) / 2.0;
+        let both = self.in_out.0.is_some() && self.in_out.1.is_some();
+        // With both ends set they share the band's width at its middle, so a short band keeps a grab for each end.
+        let (in_inner, out_inner) = if both { ((a + grab / 2.0).min(mid), (b - grab / 2.0).max(mid)) } else { (a + grab / 2.0, b - grab / 2.0) };
+        let reason = "the Mark In and Mark Out commands set them";
+        let column = |x0: f32, x1: f32| Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.bottom())).intersect(rect);
+        if both {
+            let band = monitor_band(rect, cx.style);
+            let body = Rect::from_min_max(Pos2::new(in_inner, band.top()), Pos2::new(out_inner, band.bottom())).intersect(rect);
+            if body.width() > 0.0 {
+                cx.part(IN_OUT_BAND, body)
+                    .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
+                    .priority(HitPriority::new(HitLevel::Handle, 0))
+                    .cursor(CursorIcon::Grab)
+                    .pointer_only(reason);
+            }
+        }
+        let ends = [
+            (IN_END, self.in_out.0.is_some(), column(a - grab / 2.0, in_inner)),
+            (OUT_END, self.in_out.1.is_some(), column(out_inner, b + grab / 2.0)),
+        ];
+        for (key, set, zone) in ends {
+            if set && zone.width() > 0.0 {
+                cx.part(key, zone)
+                    .sense(Sense::DRAG | Sense::TAKE_FOCUS)
+                    .priority(HitPriority::new(HitLevel::Handle, 1))
+                    .cursor(CursorIcon::ResizeHorizontal)
+                    .pointer_only(reason);
+            }
+        }
+        let playhead = cx.value().copied().unwrap_or(Tick::ZERO);
+        let x = axis.x_of(playhead, left);
+        let half = cx.style.head_width / 2.0;
+        let head = column(x - half, x + half);
+        if head.width() > 0.0 {
+            cx.part(HEAD, head)
+                .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
+                .priority(HitPriority::new(HitLevel::Handle, 2))
+                .cursor(CursorIcon::ResizeHorizontal)
+                .pointer_only("the arrow keys step the playhead");
+        }
+    }
+}
+
+impl TimelineRuler<'_> {
+    /// The marker row's height: the style's, but none for the lane look, which carries no markers.
+    fn marker_row(&self, style: &TimelineRulerStyle) -> f32 {
+        if self.look == RulerLook::Lane { 0.0 } else { style.markers }
+    }
+
+    /// How far below the top the ruler's own rows start. The timeline look's work-area band and the monitor look's top
+    /// row share the bottom of the marker row, as production's bars ran under their flags, so the markers make the
+    /// ruler no taller than their row less the band: the monitor's In/Out band starts where the flags end.
+    ///
+    /// Under [`TimelineLook::Video`] the timeline look's flags stand a small inset below its top and the work-area band
+    /// starts under them, as production's: its flags were the marker row's whole height.
+    fn rows_top(&self, style: &TimelineRulerStyle) -> f32 {
+        let row = self.marker_row(style);
+        match self.look {
+            RulerLook::Timeline if style.video && row > 0.0 => row + style.marker_inset,
+            RulerLook::Timeline | RulerLook::Monitor => (row - style.band).max(0.0),
+            RulerLook::Lane => row,
+        }
+    }
+
+    /// The monitor look under the head: the In/Out band (as dragged, while a drag runs) with a brace at each set end,
+    /// and the ticks along the bottom edge without labels.
+    fn paint_monitor(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, axis: &TimeAxis, rect: Rect) {
+        let style = cx.style;
+        let left = rect.left();
+        let band = monitor_band(rect, style);
+        let dragged = self.in_out_drag.as_ref().and_then(DragEvent::value).map(|drag| drag.range);
+        if let Some(range) = dragged.or_else(|| marked_range(self.in_out, axis)) {
+            let draw = ui.draw();
+            let (a, b) = (axis.x_of(range.start, left), axis.x_of(range.end(), left));
+            let span = Rect::from_min_max(Pos2::new(a, band.top()), Pos2::new(b.max(a), band.bottom())).intersect(rect);
+            draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), style.shade);
+            let depth = style.head_width / 3.0;
+            for (set, x, inward) in [(self.in_out.0.is_some(), a, 1.0), (self.in_out.1.is_some(), b, -1.0)] {
+                if set {
+                    draw.stroke(&PaintShape::Path(brace(x, inward, band, depth)), StrokeWidth::Thin, style.head);
+                }
+            }
+        }
+        // A monitor's scrub bar has two short tick lengths and no labels: a major tick, which would carry a label and run
+        // the ruler's whole depth up through the marker lane, is the mid length here and the rest are minor, all
+        // standing in the In/Out band under the markers.
+        let ticks = ruler_ticks(axis, rect.width(), spaced_ladder(axis.format.rate.timecode_base(), style.line, style.label_gap));
+        let marks: Vec<TickMark> = ticks
+            .iter()
+            .map(|tick| {
+                let rank = if matches!(tick.rank, TickRank::Major) { TickRank::Mid } else { TickRank::Minor };
+                TickMark::new(axis.x_of(tick.at, left) - left, rank)
+            })
+            .collect();
+        ui.content_painter(cx).ticks(band, TickEdge::Bottom, RulerFace::Edge, &marks);
+    }
+
+    /// The ticks and labels under [`TimelineLook::Video`]: short ticks in the tick row, a major one its depth and the
+    /// rest a share of it, with no mid length, and each label centred over its major tick, standing on the row's top.
+    /// A label cut by the ruler's ends shows its part inside, as production's did.
+    fn paint_video_ticks(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, axis: &TimeAxis, ticks: &[TimeTick], rect: Rect, body: Rect) {
+        let style = cx.style;
+        let left = rect.left();
+        let row = tick_row(body, style);
+        let short = Rect::from_min_max(Pos2::new(row.left(), row.bottom() - row.height() * VIDEO_MINOR_SHARE), row.max);
+        // Each length paints as a major tick across its own rect, so the minor ones take the share, not the fixed
+        // minor length.
+        let (majors, minors): (Vec<&TimeTick>, Vec<&TimeTick>) = ticks.iter().partition(|tick| matches!(tick.rank, TickRank::Major));
+        let marks = |ticks: &[&TimeTick]| -> Vec<TickMark> {
+            ticks.iter().map(|tick| TickMark::new(axis.x_of(tick.at, left) - left, TickRank::Major)).collect()
+        };
+        let painter = ui.content_painter(cx);
+        painter.ticks(row, TickEdge::Bottom, RulerFace::Edge, &marks(&majors));
+        painter.ticks(short, TickEdge::Bottom, RulerFace::Edge, &marks(&minors));
+        let draw = ui.draw();
+        let color = cx.resolve(&style.label.color);
+        draw.clipped(rect, |draw| {
+            for (tick, text) in majors.iter().filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
+                let layout = draw.layout(&TextRun::new(text.as_str()).role(style.label.role).color(color), f32::INFINITY);
+                let size = layout.size();
+                let at = Pos2::new(axis.x_of(tick.at, left) - size.x / 2.0, row.top() - size.y);
+                if rect.intersects(Rect::from_min_size(at, size)) {
+                    draw.galley(at, &layout);
+                }
+            }
+        });
+    }
+}
+
+/// The playhead's head. With `pentagon` (the monitor look, and [`TimelineLook::Video`]) a pentagon, square above its point, that stands on the bottom edge
+/// of `rect`, on the tick row, so it leaves the markers and the tick labels clear; nothing rises above it, and the
+/// playhead's line runs down from its point, through the lanes the view draws below. Under the standard look a
+/// triangle hanging from the top edge over a line through the ruler.
+///
+/// Returns the pentagon head when it reaches past either end of `rect`, so the view draws it whole.
+fn paint_head(ui: &PaintUi<'_>, cx: &Cx<'_, TimelineRuler<'_>>, axis: &TimeAxis, shown: Tick, rect: Rect, pentagon: bool) -> Option<RulerHead> {
+    let style = cx.style;
+    let draw = ui.draw();
+    let x = axis.x_of(shown, rect.left());
+    if !pentagon {
+        // The standard head: a line through the ruler under a triangle hanging from its top edge.
+        draw.stroke(&PaintShape::Path(vec![Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())]), StrokeWidth::Thin, style.head);
+        let half = style.head_side / 2.0;
+        let point = rect.top() + style.head_side;
+        draw.fill(&PaintShape::Polygon(vec![Pos2::new(x - half, rect.top()), Pos2::new(x + half, rect.top()), Pos2::new(x, point)]), style.head);
+        return None;
+    }
+    let half = style.head_width / 2.0;
+    let tip = rect.bottom();
+    let top = (tip - style.head_height).max(rect.top());
+    // The point's sides run at 45 degrees, so the shoulders stand half the head's width above it.
+    let shoulder = (tip - half).max(top);
+    let head =
+        vec![Pos2::new(x - half, top), Pos2::new(x + half, top), Pos2::new(x + half, shoulder), Pos2::new(x, tip), Pos2::new(x - half, shoulder)];
+    let overhangs = x - half < rect.left() || x + half > rect.right();
+    draw.fill(&PaintShape::Polygon(head.clone()), style.head);
+    (overhangs && x >= rect.left() - half && x <= rect.right() + half).then_some(RulerHead { shape: head, color: style.head })
+}
+
+/// A curly brace over `band`'s height with its waist on `x`, its arms reaching `depth` toward `inward` (1 is right).
+fn brace(x: f32, inward: f32, band: Rect, depth: f32) -> Vec<Pos2> {
+    let (top, bottom, mid) = (band.top(), band.bottom(), band.center().y);
+    let bend = (depth / 2.0).min(band.height() / 4.0);
+    let at = |share: f32, y: f32| Pos2::new(x + inward * share * depth, y);
+    vec![at(1.0, top), at(0.5, top + bend), at(0.5, mid - bend), at(0.0, mid), at(0.5, mid + bend), at(0.5, bottom - bend), at(1.0, bottom)]
+}
+
+/// A monitor ruler's In/Out band: under a band-high top row, down to the ticks along the bottom edge.
+fn monitor_band(rect: Rect, style: &TimelineRulerStyle) -> Rect {
+    Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + style.band).min(rect.bottom())), rect.max)
+}
+
+/// How far from a target, in time, a dragged time still snaps to it.
+fn snap_reach(style: &TimelineRulerStyle, axis: &TimeAxis) -> Tick {
+    Tick::from_seconds_f64(f64::from(style.reach) / axis.view.points_per_second.max(f64::EPSILON))
+}
+
+/// The nearest of `targets` within `tolerance` of `t`.
+fn nearest(targets: &[Tick], t: Tick, tolerance: Tick) -> Option<Tick> {
+    targets.iter().copied().filter(|c| (*c - t).abs() <= tolerance).min_by_key(|c| (*c - t).abs())
+}
+
+/// The time of the horizontal position `x` in a ruler whose left edge is `left`, not before the start.
+fn time_at(axis: &TimeAxis, x: f32, left: f32) -> Tick {
+    axis.tick_at(x, left).max(Tick::ZERO)
+}
+
+/// The centre of a bracket's tag and the top of its stem.
+fn bracket_points(axis: &TimeAxis, rect: Rect, style: &TimelineRulerStyle, bracket: Bracket) -> (Pos2, Pos2) {
+    let at = if bracket.is_in { bracket.time } else { bracket.time + axis.frame() };
+    let x = axis.x_of(at, rect.left());
+    let (_, body, _) = rows(rect, style);
+    let marks = mark_row(body, style);
+    let top = if bracket.audio { marks.bottom() - style.bracket_height } else { marks.top() };
+    let arm = style.bracket_height * SPLIT_ARM_SHARE * if bracket.is_in { 1.0 } else { -1.0 };
+    (Pos2::new(x + SPLIT_TAG_ARMS * arm, top + style.bracket_height / 2.0), Pos2::new(x, top))
+}
+
+impl Component for TimelineRuler<'_> {
+    const ROLE: Role = Role::SLIDER;
+    const OVERLAYS: bool = false;
+    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_activate(ActivateKeys::Neither).with_moves();
+    type Style = TimelineRulerStyle;
+    type Output = TimelineRulerResponse;
+
+    fn style(cx: &StyleCx<'_>, _: TimelineRulerStyleKey) -> TimelineRulerStyle {
+        let c = &cx.tokens.color;
+        let handle = cx.tokens.size.handle.sm;
+        let video = cx.env::<TimelineLook>() == TimelineLook::Video;
+        TimelineRulerStyle {
+            metrics: Metrics::new(),
+            focus: cx.focus_look(),
+            fill: cx.color(c.surface.chrome),
+            shade: cx.color(c.state.selected),
+            // a video editor's work-area bar is a quiet grey with brighter ends (its dim text over its text)
+            bar: cx.color(if video { c.text.faint } else { c.text.muted }),
+            cap: cx.color(if video { c.text.normal } else { c.accent.solid }),
+            bracket: cx.color(c.text.muted),
+            head: cx.color(if video { c.line.focus } else { c.accent.solid }),
+            rendered: cx.color(c.data.green),
+            real_time: cx.color(c.data.yellow),
+            needs_render: cx.color(c.data.red),
+            on_disk: cx.color(c.data.blue),
+            label: TextLook::new(LABEL_ROLE, Stateful::new(cx.color(c.text.muted))),
+            // a video editor's tick body is the label line over the ticks, and its render bar thinner
+            body: if video { cx.tokens.typography.get(LABEL_ROLE).line_height + cx.tokens.size.handle.md } else { body_height(cx.tokens) },
+            band: handle,
+            render: if video { cx.tokens.stroke.thick } else { cx.tokens.stroke.heavy },
+            head_width: cx.tokens.size.icon.glyph_sm,
+            head_height: cx.tokens.size.icon.sm,
+            head_side: handle,
+            cap_width: cx.tokens.stroke.thick,
+            grab: cx.tokens.size.hit.target,
+            pad: cx.tokens.space.gap.tight,
+            // a video editor's scrub snaps within the clips' snap reach, as a click's slop is too short to find a cut
+            reach: if video { cx.tokens.size.hit.target } else { cx.tokens.size.hit.slop },
+            line: cx.tokens.typography.get(LABEL_ROLE).line_height,
+            bracket_height: handle,
+            markers: match cx.env::<MarkerPlacement>() {
+                MarkerPlacement::Beside => 0.0,
+                MarkerPlacement::InRuler => strip_height(cx),
+            },
+            // the bar's top edge: as thick as its caps
+            marker_reach: cx.tokens.stroke.thick,
+            label_gap: if video { VIDEO_LABEL_GAP_LINES } else { LABEL_GAP_LINES },
+            // a video editor's ruler stands on its lanes under the timecode's room: an empty row a marker strip high
+            // over its flags, and their small inset
+            marker_inset: cx.tokens.size.icon.sm + cx.tokens.stroke.thick,
+            tick_depth: cx.tokens.size.icon.glyph_sm,
+            tick_gap: cx.tokens.stroke.thin,
+            video,
+        }
+    }
+
+    fn fills(&self) -> Option<Axis> {
+        Some(Axis::X)
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let height = match self.look {
+            RulerLook::Timeline => cx.style.height(),
+            RulerLook::Monitor => cx.style.band + cx.style.line,
+            RulerLook::Lane => cx.style.line + cx.style.band,
+        } + self.rows_top(cx.style);
+        Vec2::new(0.0, height)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::FOCUS | Sense::WHEEL_ZOOMS_VIEW
+    }
+
+    fn bind(&mut self) -> Option<BindMut<'_, Tick>> {
+        Some(self.playhead.reborrow())
+    }
+
+    /// The scrub strip under the work-area, render and split parts, which sit above it at handle priority; with the
+    /// monitor look, under the In/Out parts and the playhead's head above them.
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let Some(axis) = time_axis(&cx.env) else { return };
+        // The whole ruler scrubs, the marker row too; the other parts stand in the rows under it.
+        let (whole, rect) = (rect, under_markers(rect, self.rows_top(cx.style)));
+        let (band, _, strip) = rows(rect, cx.style);
+        let handle = HitPriority::new(HitLevel::Handle, 0);
+        let (left, grab) = (rect.left(), cx.style.grab);
+        cx.part(SCRUB, whole)
+            .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS | Sense::CONTEXT_CLICK)
+            .value_part()
+            .pointer_only("the arrow keys step the playhead");
+        if self.look == RulerLook::Monitor {
+            if !self.in_out_fixed {
+                self.in_out_parts(rect, &axis, cx);
+            }
+            return;
+        }
+        if self.look == RulerLook::Lane {
+            return;
+        }
+        if let Some(area) = self.work_area.filter(|area| !area.is_empty()) {
+            let (x0, x1) = (axis.x_of(area.start, left), axis.x_of(area.end(), left));
+            let bar = Rect::from_min_max(Pos2::new(x0, band.top()), Pos2::new(x1, band.bottom())).intersect(rect);
+            let reason = "the Work Area In and Out point commands set it";
+            if bar.width() > 0.0 {
+                let part = cx
+                    .part(WORK_BAR, bar)
+                    .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS | Sense::CONTEXT_CLICK)
+                    .priority(handle)
+                    .cursor(CursorIcon::Grab)
+                    .pointer_only(reason);
+                if let Some(tooltip) = &self.work_area_tooltip {
+                    part.tooltip(tooltip.clone());
+                }
+            }
+            for (key, x) in [(WORK_START, x0), (WORK_END, x1)] {
+                let zone = Rect::from_min_max(Pos2::new(x - grab / 2.0, band.top()), Pos2::new(x + grab / 2.0, band.bottom())).intersect(rect);
+                if zone.width() > 0.0 {
+                    let part = cx
+                        .part(key, zone)
+                        .sense(Sense::DRAG | Sense::TAKE_FOCUS)
+                        .priority(HitPriority::new(HitLevel::Handle, 1))
+                        .cursor(CursorIcon::ResizeHorizontal)
+                        .pointer_only(reason);
+                    if let Some(tooltip) = &self.work_area_tooltip {
+                        part.tooltip(tooltip.clone());
+                    }
+                }
+            }
+        }
+        for (at, span) in self.render_bar.iter().enumerate().filter(|(_, span)| !span.range.is_empty() && !span.tooltip.is_empty()) {
+            let bar = Rect::from_min_max(
+                Pos2::new(axis.x_of(span.range.start, left), strip.top()),
+                Pos2::new(axis.x_of(span.range.end(), left), strip.bottom()),
+            )
+            .intersect(rect);
+            if bar.width() > 0.0 {
+                cx.part(RENDER.at(at as u64), bar).sense(Sense::HOVER).priority(handle).tooltip(Label::from(span.tooltip.clone()));
+            }
+        }
+        for (at, bracket) in self.split_marks.listed().into_iter().enumerate() {
+            let Some(bracket) = bracket else { continue };
+            let (centre, _) = bracket_points(&axis, rect, cx.style, bracket);
+            let spot = Rect::from_center_size(
+                centre,
+                Vec2::new(cx.style.bracket_height * SPLIT_ARM_SHARE * (SPLIT_TAG_ARMS + 1.0), cx.style.bracket_height),
+            )
+            .intersect(rect);
+            cx.part(SPLIT.at(at as u64), spot).sense(Sense::HOVER).priority(handle);
+        }
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some(axis) = time_axis(&cx.env) else { return };
+        let rect = cx.rect;
+        let left = rect.left();
+        let playhead = cx.value().copied().unwrap_or(Tick::ZERO);
+        let rate = axis.format.rate;
+        let tolerance = snap_reach(cx.style, &axis);
+
+        // The playhead: a press or drag on the strip or the head scrubs, a release commits. The head edits no marks.
+        for key in [SCRUB, HEAD] {
+            if cx.part_if_declared(key).is_none() {
+                continue;
+            }
+            let press = cx.part(key).press;
+            let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { continue };
+            let at = match press.phase {
+                PressPhase::Down { .. } => Some(start.origin.x),
+                PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } | PressPhase::Release { pos, .. } => Some(pos.x),
+                _ => None,
+            };
+            if let Some(x) = at {
+                let t = time_at(&axis, x, left);
+                let hit = self.targets(press.mods.shift, playhead, Moving::Playhead).and_then(|targets| nearest(&targets, t, tolerance));
+                self.snapped = hit;
+                cx.propose(hit.unwrap_or_else(|| rate.snap_nearest(t)));
+            }
+            if matches!(press.phase, PressPhase::Release { .. }) {
+                cx.commit();
+            }
+        }
+        // A context request on the strip or the work-area bar asks for the ruler's menu: at the time under a secondary
+        // click, else at the playhead.
+        for key in [SCRUB, WORK_BAR] {
+            if let Some((pos, pointer)) = cx.part_context_menu(key) {
+                self.context = Some(if pointer { time_at(&axis, pos.x, left) } else { playhead });
+            }
+        }
+
+        // The ranges are the app's edits beside the playhead: a read-only or disabled ruler reports none.
+        let live = cx.resolved.enabled && !cx.resolved.read_only;
+
+        // The work area: the bar moves, an end resizes.
+        if let Some(area) = self.work_area.filter(|_| live) {
+            for (grab, key) in [(RangeGrab::Move, WORK_BAR), (RangeGrab::Start, WORK_START), (RangeGrab::End, WORK_END)] {
+                if cx.part_if_declared(key).is_none() {
+                    continue;
+                }
+                // The second press of a double click sets the visible span; its drag does nothing.
+                let press = cx.part(key).press;
+                if grab == RangeGrab::Move
+                    && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)
+                    && press.double_pressed()
+                {
+                    self.work = Some(DragEvent::Set(TimeRange::from_bounds(axis.view.start, axis.tick_at(rect.right(), left))));
+                    continue;
+                }
+                if let Some((_, event)) = self.range_drag(cx, key, grab, area, &axis, Moving::WorkArea) {
+                    self.work = Some(event);
+                }
+            }
+        }
+
+        // The monitor's In/Out: an end moves its mark, the band moves both; a click on the band scrubs there.
+        let in_out_live = live && self.look == RulerLook::Monitor && marked_range(self.in_out, &axis).is_some();
+        if let Some(range) = marked_range(self.in_out, &axis).filter(|_| in_out_live) {
+            for (grab, key) in [(RangeGrab::Move, IN_OUT_BAND), (RangeGrab::Start, IN_END), (RangeGrab::End, OUT_END)] {
+                if cx.part_if_declared(key).is_none() {
+                    continue;
+                }
+                if let PressPhase::Release { start, pos, click: true, .. } = cx.part(key).press.phase
+                    && start.button == PointerButton::Primary
+                    && grab == RangeGrab::Move
+                {
+                    cx.set(rate.snap_nearest(time_at(&axis, pos.x, left)));
+                }
+                if let Some((held, event)) = self.range_drag(cx, key, grab, range, &axis, Moving::InOut) {
+                    self.in_out_drag = Some(in_out_event(held, event));
+                }
+            }
+        }
+        // A range drag whose ruler turned read-only or disabled, or whose range went, mid-drag ends as cancelled, so
+        // the host hears the close of the begin it was sent; a press on the ruler that runs on edits nothing more.
+        let held_on = cx.press_slot::<RangeHold>().map(|hold| (hold.of, hold.grab));
+        match held_on {
+            Some((Moving::WorkArea, _)) if !live || self.work_area.is_none() => {
+                *cx.press_slot::<RangeHold>() = None;
+                self.work = Some(DragEvent::Cancel);
+            }
+            Some((Moving::InOut, grab)) if !in_out_live => {
+                *cx.press_slot::<RangeHold>() = None;
+                self.in_out_drag = Some(in_out_event(grab, DragEvent::Cancel));
+            }
+            _ => {}
+        }
+
+        // The keys: a frame (Shift: five) either way, or the start or the end.
+        if cx.gesture().is_none() {
+            let rtl = cx.env.direction().is_rtl();
+            while let Some((mv, mods)) = cx.intents().take_move() {
+                let frames = if mods.extend { SHIFT_STEP_FRAMES } else { STEP_FRAMES };
+                let from = rate.frame_at(cx.value().copied().unwrap_or(Tick::ZERO));
+                let to = match mv {
+                    NavMove::Back | NavMove::Forward => {
+                        let later = (mv == NavMove::Forward) != rtl;
+                        Some(rate.tick_of(if later { from.saturating_add(frames) } else { from.saturating_sub(frames) }))
+                    }
+                    NavMove::Start => Some(Tick::ZERO),
+                    NavMove::End => Some(axis.end),
+                    _ => None,
+                };
+                if let Some(to) = to {
+                    cx.set(to.max(Tick::ZERO));
+                }
+            }
+        }
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let style = cx.style;
+        let whole = cx.rect;
+        let rect = under_markers(whole, self.rows_top(style));
+        let (band, body, strip) = rows(rect, style);
+        // A lane header is all tick body: it has no work band or render bar.
+        let (lane, body) = if self.look == RulerLook::Lane { (true, rect) } else { (false, body) };
+        let draw = ui.draw();
+        let shape = |rect: Rect| PaintShape::Rect(rect, CornerRadius::ZERO);
+        draw.fill(&shape(whole), style.fill);
+        let Some(axis) = time_axis(&cx.env) else { return };
+        if !(axis.view.points_per_second > 0.0 && axis.view.points_per_second.is_finite() && rect.width() > 0.0) {
+            return;
+        }
+        let left = rect.left();
+        let rate = axis.format.rate;
+        let shown = cx.value().copied().unwrap_or(Tick::ZERO);
+        // A video editor's timeline ruler stands its labels over a short tick row; an inspector's lane header keeps the
+        // labels beside their ticks over the whole tick body, as its small ruler always did.
+        let video_rows = style.video && self.look == RulerLook::Timeline;
+
+        if self.look == RulerLook::Monitor {
+            self.paint_monitor(ui, cx, &axis, rect);
+            // A monitor's head is the pentagon in every look: its scrub part is that shape.
+            let _ = paint_head(ui, cx, &axis, shown, rect, true);
+            return;
+        }
+        let color = cx.resolve(&style.label.color);
+        if self.in_out.0.is_some() || self.in_out.1.is_some() {
+            let from = self.in_out.0.unwrap_or(Tick::ZERO);
+            let to = self.in_out.1.map_or(axis.end, |out| out + rate.frame_duration());
+            // A video editor's range shades the tick row under the labels, not the labels; the standard one the whole
+            // tick body.
+            let shaded = if video_rows { tick_row(body, style) } else { body };
+            let span =
+                Rect::from_min_max(Pos2::new(axis.x_of(from, left), shaded.top()), Pos2::new(axis.x_of(to, left), shaded.bottom())).intersect(rect);
+            draw.fill(&shape(span), style.shade);
+        }
+        for span in self.render_bar.iter().filter(|span| !lane && !span.range.is_empty()) {
+            let fill = match span.state {
+                RenderBarState::Rendered => style.rendered,
+                RenderBarState::RealTime => style.real_time,
+                RenderBarState::NeedsRender => style.needs_render,
+                RenderBarState::OnDisk => style.on_disk,
+            };
+            let bar = Rect::from_min_max(
+                Pos2::new(axis.x_of(span.range.start, left), strip.top()),
+                Pos2::new(axis.x_of(span.range.end(), left), strip.bottom()),
+            )
+            .intersect(rect);
+            draw.fill(&shape(bar), fill);
+        }
+        let area = match self.work {
+            Some(DragEvent::Begin(range) | DragEvent::Update(range) | DragEvent::Commit(range) | DragEvent::Set(range)) => Some(range),
+            _ => self.work_area,
+        };
+        if let Some(area) = area.filter(|area| !lane && !area.is_empty()) {
+            let bar = Rect::from_min_max(Pos2::new(axis.x_of(area.start, left), band.top()), Pos2::new(axis.x_of(area.end(), left), band.bottom()));
+            draw.fill(&shape(bar.intersect(rect)), style.bar);
+            for x in [bar.left(), bar.right()] {
+                let cap = Rect::from_center_size(Pos2::new(x, bar.center().y), Vec2::new(style.cap_width, bar.height())).intersect(rect);
+                draw.fill(&shape(cap), style.cap);
+            }
+        }
+
+        let ticks = ruler_ticks(&axis, rect.width(), spaced_ladder(rate.timecode_base(), style.line, style.label_gap));
+        if video_rows {
+            self.paint_video_ticks(ui, cx, &axis, &ticks, rect, body);
+        } else {
+            let marks: Vec<TickMark> = ticks.iter().map(|tick| TickMark::new(axis.x_of(tick.at, left) - left, tick.rank)).collect();
+            ui.content_painter(cx).ticks(body, TickEdge::Bottom, RulerFace::Edge, &marks);
+        }
+        for (tick, text) in ticks.iter().filter(|_| !video_rows).filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
+            let layout = draw.layout(&TextRun::new(text.as_str()).role(style.label.role).color(color), f32::INFINITY);
+            let at = Pos2::new(axis.x_of(tick.at, left) + style.pad, body.top());
+            let text_rect = Rect::from_min_size(at, layout.size());
+            if body.intersects(text_rect) && rect.contains_rect(text_rect) {
+                draw.galley(at, &layout);
+            }
+        }
+
+        let words = cx.words::<TimelineRulerWords>();
+        let split_row = mark_row(body, style);
+        for bracket in self.split_marks.listed().into_iter().flatten().filter(|_| !lane) {
+            let (centre, top) = bracket_points(&axis, rect, style, bracket);
+            let arm = style.bracket_height * SPLIT_ARM_SHARE * if bracket.is_in { 1.0 } else { -1.0 };
+            draw.stroke(&PaintShape::Path(vec![top, Pos2::new(top.x, top.y + style.bracket_height)]), StrokeWidth::Medium, style.bracket);
+            draw.stroke(&PaintShape::Path(vec![top, Pos2::new(top.x + arm, top.y)]), StrokeWidth::Medium, style.bracket);
+            let tag = if bracket.audio { words.audio_tag.as_str() } else { words.video_tag.as_str() };
+            let layout = draw.layout(&TextRun::new(tag).role(style.label.role).color(color), f32::INFINITY);
+            // The tag sits beside its arm, kept inside the mark row: it is taller than the bracket.
+            let at = centre - layout.size() / 2.0;
+            let at = Pos2::new(at.x, at.y.min(split_row.bottom() - layout.size().y).max(split_row.top()));
+            draw.galley(at, &layout);
+        }
+
+        // The timeline's video look hands a head that reaches past the ruler's ends to the view, to draw whole.
+        self.overhang = paint_head(ui, cx, &axis, shown, rect, style.video).filter(|_| self.look == RulerLook::Timeline);
+    }
+
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        let Some(axis) = time_axis(&cx.env) else {
+            // No time axis around the ruler: it reads nothing, but its slider still has a range.
+            access.numeric(Numeric::empty(0.0..=0.0));
+            return;
+        };
+        let shown = cx.value().copied().unwrap_or(Tick::ZERO);
+        let playhead = Numeric::new(shown.seconds(), 0.0..=axis.end.max(Tick::ZERO).seconds()).text(format_time(shown, &axis.format));
+        // The head is a pointer target of the ruler's own slider: a node only when the host names it.
+        if let Some(key) = &self.playhead_key
+            && cx.part_if_declared(HEAD).is_some()
+        {
+            let node = access.node(HEAD, Role::SLIDER);
+            node.name = Name::Text(cx.resolved.label.to_owned());
+            node.numeric = Some(playhead.clone());
+            node.full_key(key.clone());
+        }
+        access.numeric(playhead);
+        let words = cx.words::<TimelineRulerWords>();
+        if let Some(area) = self.work_area.filter(|area| !area.is_empty() && self.look == RulerLook::Timeline) {
+            let at = |t: Tick| format_time(t, &axis.format);
+            let end = axis.end.max(Tick::ZERO).seconds();
+            let (start, stop) = (area.start.seconds(), area.end().seconds());
+            // The bar slides as a whole, so its position runs up to the latest start that keeps it inside the sequence.
+            let latest = (end - (stop - start)).max(start);
+            let parts = [
+                (WORK_BAR, &words.work_area, start, latest, format!("{} \u{2013} {}", at(area.start), at(area.end()))),
+                (WORK_START, &words.work_area_start, start, end.max(start), at(area.start)),
+                (WORK_END, &words.work_area_end, stop, end.max(stop), at(area.end())),
+            ];
+            for (part, name, value, highest, text) in parts {
+                let node = access.node(part, Role::SLIDER);
+                let suffix = if part == WORK_BAR {
+                    "workBar"
+                } else if part == WORK_START {
+                    "workStart"
+                } else {
+                    "workEnd"
+                };
+                node.automation_key(suffix);
+                if part == WORK_BAR
+                    && let Some(key) = &self.work_area_key
+                {
+                    node.full_key(key.clone());
+                }
+                node.name = Name::Text(name.as_str().to_owned());
+                node.numeric = Some(Numeric::new(value, 0.0..=highest).text(text));
+            }
+        }
+        // Fixed marks have no parts: the ruler's own slider is all a fixed range offers.
+        if self.look == RulerLook::Monitor
+            && !self.in_out_fixed
+            && let Some(range) = marked_range(self.in_out, &axis)
+        {
+            let at = |t: Tick| format_time(t, &axis.format);
+            let end = axis.end.max(Tick::ZERO).seconds();
+            let (start, stop) = (range.start.seconds(), range.end().seconds());
+            let latest = (end - (stop - start)).max(start);
+            let (mark_in, mark_out) = self.in_out;
+            // The Out mark names its own frame; the range ends after it.
+            let out_text = at(mark_out.unwrap_or(range.end()));
+            let parts = [
+                (
+                    IN_OUT_BAND,
+                    mark_in.is_some() && mark_out.is_some(),
+                    &words.in_out_range,
+                    start,
+                    latest,
+                    format!("{} \u{2013} {out_text}", at(range.start)),
+                ),
+                (IN_END, mark_in.is_some(), &words.in_point, start, end.max(start), at(range.start)),
+                (OUT_END, mark_out.is_some(), &words.out_point, stop, end.max(stop), out_text.clone()),
+            ];
+            for (part, _, name, value, highest, text) in parts.into_iter().filter(|part| part.1) {
+                let node = access.node(part, Role::SLIDER);
+                let suffix = if part == IN_OUT_BAND {
+                    "inOutBand"
+                } else if part == IN_END {
+                    "inEnd"
+                } else {
+                    "outEnd"
+                };
+                node.automation_key(suffix);
+                let whole = match &self.range_keys {
+                    Some((start, _)) if part == IN_END => Some(start),
+                    Some((_, end)) if part == OUT_END => Some(end),
+                    _ if part == IN_OUT_BAND => self.range_body_key.as_ref(),
+                    _ => None,
+                };
+                if let Some(key) = whole {
+                    node.full_key(key.clone());
+                }
+                node.name = Name::Text(name.as_str().to_owned());
+                node.numeric = Some(Numeric::new(value, 0.0..=highest).text(text));
+            }
+        }
+        let names = [&words.split_video_in, &words.split_video_out, &words.split_audio_in, &words.split_audio_out];
+        for (at, name) in names.into_iter().enumerate() {
+            if self.look == RulerLook::Timeline && self.split_marks.listed()[at].is_some() {
+                access.node(SPLIT.at(at as u64), Role::LABEL).name = Name::Text(name.as_str().to_owned());
+            }
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> TimelineRulerResponse {
+        let row = self.marker_row(cx.style);
+        let markers = (row > 0.0).then(|| {
+            let rect = cx.rect;
+            // The markers reach over the work-area bar's top edge and no further: under the timeline look the bar shares
+            // the bottom of their row, and the rest of it is the bar's.
+            // Under `TimelineLook::Video` the flags fill their row, under the inset, and end over the bar.
+            let (top, bottom) = if self.look == RulerLook::Timeline && cx.style.video {
+                (cx.style.marker_inset, self.rows_top(cx.style))
+            } else {
+                (0.0, self.rows_top(cx.style) + cx.style.marker_reach)
+            };
+            Rect::from_min_max(
+                Pos2::new(rect.left(), (rect.top() + top).min(rect.bottom())),
+                Pos2::new(rect.right(), (rect.top() + bottom).min(rect.bottom())),
+            )
+        });
+        TimelineRulerResponse {
+            markers,
+            playhead: cx.edit_response(),
+            work_area: self.work,
+            snapped_at: self.snapped,
+            context: self.context,
+            in_out: self.in_out_drag,
+            head: self.overhang,
+        }
+    }
+}
+
+/// What the ruler did this pass.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct TimelineRulerResponse {
+    /// The playhead: a scrub's gesture or a key's `Set`.
+    pub playhead: EditResponse<Tick>,
+    /// The work-area drag, one event per pass: its gesture, or the visible span a double click sets.
+    pub work_area: Option<DragEvent<TimeRange>>,
+    /// Where scrubbing snapped this pass (for a snap line across the tracks).
+    pub snapped_at: Option<Tick>,
+    /// The time under a secondary click, for a context menu.
+    pub context: Option<Tick>,
+    /// The drag of the In/Out band or one of its ends, with the [`RulerLook::Monitor`] look.
+    pub in_out: Option<DragEvent<InOutDrag>>,
+    /// Under [`MarkerPlacement::InRuler`], where the marker strip goes: the ruler's marker row, reaching over the top
+    /// edge of the rows under it; `None` beside, and for the lane look.
+    pub markers: Option<Rect>,
+    /// Under `TimelineLook::Video`, the playhead's head where it reaches past the ruler's ends, for the view to draw
+    /// whole ([`Overlay::head`](super::view::Overlay::head)).
+    pub head: Option<RulerHead>,
+}
+
+/// How a [`TimelineRuler`] looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RulerLook {
+    /// The timeline's ruler.
+    #[default]
+    Timeline,
+    /// A monitor's: ticks without labels, no work, render or split rows, the In/Out band with brace ends.
+    Monitor,
+    /// An inspector's lane header (over keyframe lanes): the label line over a tick row as tall as the work band, with
+    /// no work, render or split rows; In and Out shade it as the timeline's does.
+    Lane,
+}
+
+/// What an In/Out drag grabbed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RangeGrab {
+    /// The whole band.
+    Move,
+    /// The In end.
+    Start,
+    /// The Out end.
+    End,
+}
+
+/// An In/Out drag of a [`TimelineRuler`] with the [`RulerLook::Monitor`] look: what it grabbed and the range it gives.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct InOutDrag {
+    /// What the drag grabbed.
+    pub grab: RangeGrab,
+    /// The range the drag gives: it starts at In and ends after the Out frame, so Out is its end less one frame. An
+    /// end drag of one mark moves only that bound.
+    pub range: TimeRange,
+}
+
+impl Deref for TimelineRulerResponse {
+    type Target = EditResponse<Tick>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.playhead
+    }
+}
+
+impl Outcome for TimelineRulerResponse {
+    type Value = Tick;
+
+    fn response(&self) -> &Response {
+        &self.playhead.response
+    }
+
+    #[cfg(feature = "screen-testing")]
+    fn story_facts(&self) -> craft_ui::testing::StoryOutput {
+        self.playhead.story_facts()
+    }
+}

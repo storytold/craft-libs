@@ -5,13 +5,23 @@ composition model.
 
 | Module | What |
 |---|---|
-| `model` | `Document`: compositions (tracks of fillers, source clips and overlapping transitions; clip gain, constant or keyframed; markers; start timecode), nested compositions, and the media `Source`s they reference (file path or embedded PCM, picture size and rate, sound channels / rate / bits, start timecode, markers). Times are exact `craft_timeline::time::Tick`s. |
+| `model` | `Document`: compositions (tracks of fillers, source clips and overlapping transitions; clip gain, constant or keyframed; markers; start timecode), nested compositions, and the media `Source`s they reference (file path or embedded PCM, picture size and rate, sound channels / rate / bits, start timecode, markers). Times are exact `craft_timeline::Tick`s. |
 | `aaf` | `read`, `write`, `sniff`: AAF Edit Protocol in structured storage (`craft-cfb`). |
 | `omf` | `read`, `write`, `sniff`: OMF Interchange 2.0 in a Bento container. Sound only. |
 
-No file I/O: documents are bytes and media references are strings. An application maps its own
+The caller supplies the input bytes or a seekable AAF reader. Media references are strings. An application maps its own
 timeline onto `model` once and gets both formats. Embedded audio is PCM in the model; the WAVE and
 AIFF wrappers the formats use come from `craft-audio`.
+
+For large embedded AAFs, open `aaf::preview::Preview` with a seekable input and inspect
+`document()` for compositions, tracks and edits. Follow nested composition references to the
+file source. `is_embedded(source)` identifies deferred media and `pcm(source)` describes
+supported packed PCM. `copy_pcm(source, first_frame, frame_count, sink)` streams the selected
+interleaved file frames before editorial processing. Keep the input stable while using the preview.
+
+## External audio turnovers
+
+`aaf::turnover::read(bytes, composition_urn)` reads the selected composition without opening media. It uses the same structured-storage reader, data definitions and package-UMID conversion as the general composition reader. Its strict audio profile returns cuts and filler timing as rational seconds, follows master slots to physical files, and keeps the file-package UMID and source slot alongside the original locator. A clip that references no source reads as silence, with a warning. The composition URN matches in any letter case. Embedded audio is refused without reading its data. Unsupported audio structures produce a diagnostic. Hosts own folder permissions, media lookup, decoding and offline session behaviour.
 
 ## Specifications
 
@@ -65,3 +75,7 @@ cover them.
 
 Moved from FilmCraft's `filmcraft-interchange` (`aaf`, `omf`, the model types of `comp`). The
 mapping between the model and an application's project stays in the application.
+
+## Linked file identities
+
+`aaf::read_with_file_references` returns the edit document plus its referenced file-package UMIDs and AAF slots, keyed by source index. This metadata is available with the media offline. `Source::key` still groups sources editorially. For a mono OP-Atom reference, compare the full file-package UMID in SMPTE byte order and require one stored sound track. Preserve the AAF slot independently of the track ID observed in the MXF. Catalog verification of competing copies is a separate step.
