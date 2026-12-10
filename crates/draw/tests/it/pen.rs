@@ -266,6 +266,38 @@ fn space_during_a_close_drag_moves_the_out_handle_with_the_anchor() {
     }
 }
 
+#[trial]
+fn space_during_a_close_drag_uses_the_current_alt_state_on_release() {
+    for smooth in [false, true] {
+        for start_mods in [Modifiers::NONE, Modifiers::ALT] {
+            for end_mods in [Modifiers::NONE, Modifiers::ALT] {
+                let mut pen = handed_from(Knot::new(doc(60.0, 60.0), doc(20.0, 60.0), doc(100.0, 60.0), smooth));
+                let first = pen.at(60.0, 60.0);
+                pen.press(first, Modifiers::NONE);
+                pen.move_to(first + vec2(0.0, 30.0), start_mods);
+                let before = pen.draft().knots[0];
+                pen.space(true);
+                let end = first + vec2(10.0, 30.0);
+                pen.move_to(end, end_mods);
+                pen.release(end, end_mods);
+                let done = pen.filed().expect("close drag commits while Space is held");
+                assert!(done.closed);
+                let expected = Knot::new(
+                    before.anchor + craft_behavior::kurbo::Vec2::new(10.0, 0.0),
+                    before.in_ctrl + craft_behavior::kurbo::Vec2::new(10.0, 0.0),
+                    before.out_ctrl + craft_behavior::kurbo::Vec2::new(10.0, 0.0),
+                    smooth && !end_mods.alt,
+                );
+                assert_eq!(done.knots[0], expected, "{smooth} {start_mods:?} {end_mods:?}");
+                pen.space(false);
+                pen.click_doc(220.0, 200.0);
+                assert_eq!(pen.draft().knots.len(), 1);
+                assert!(!pen.draft().knots[0].smooth);
+            }
+        }
+    }
+}
+
 /// ⇧ during a close drag turns the closing segment's handle to the nearest 45° ray.
 #[trial]
 fn shift_during_a_close_drag_turns_the_closing_handle_to_45_degrees() {
