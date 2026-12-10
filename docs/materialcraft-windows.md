@@ -2,7 +2,27 @@
 
 The published draft was `7a3c7e5efbd698c90a26c8afe07d96c5b340d809`. The revised graph widget and filter examples were built from `c0225a3f830f614003c29210f1183a3dad5f27a3`. The tests ran on Windows 11 Home build 26300, Rust 1.100.0 MSVC, Xeon E5-2697 v4 with 8 visible cores and 16 logical processors, 32 GiB RAM, and an 8 GiB GTX 1080 with NVIDIA driver 582.78. Windows used the Balanced power plan. The graph workload ran on one UI thread. Other builds and material replays ran on the host during these samples.
 
-The remote draft head at the start of the resumed review was `2e3e68933eba59964fb75a6dd886c7d7df71ff2e`. The final local code tested here was `5d62215609bf3b4da83e6154cb95f99f14070788`. The comparison column marked “published” uses the pre-Windows handoff.
+The remote draft head at the start of the resumed review was `2e3e68933eba59964fb75a6dd886c7d7df71ff2e`. The earlier graph and filter checks used `5d62215609bf3b4da83e6154cb95f99f14070788`. The comparison column marked “published” uses the pre-Windows handoff.
+
+## Inspecting a settled editor window
+
+The overview fixture displayed 800 nodes with 24 ports each. Its ordinary window-host inspection API exposed 20,807 reported nodes. Each read requested the same settled frame and checked 64 names distributed across the tree. The observer sampled 31 batches after four warmups on a single calling thread. Other native builds were active during both inspection runs. The before source was `2fd088783c2ff7cceef80b9e5ae15361edfeac5b`, binary SHA-256 `eb517b374eaeb0978a6043786bb32e551fd44c6970c6f098a0a7e519741cdbda`. The revised source was `35a832ca23f0b954ebf14c5ec97bef1b26c118b0`, binary SHA-256 `297c98d5688ca8eff6b285110886cf2f8bde0e146004f203d16bd9b8ebade318`.
+
+| Reading the last completed frame | Before median / p95, µs | Revised median / p95, µs |
+| --- | ---: | ---: |
+| Acquire the window’s access tree | 18,669.400 / 27,802.400 | 0.200 / 0.300 |
+| Read 64 distributed node names | 2,331.900 / 4,271.100 | 3.700 / 15.200 |
+
+The accessibility suite passed 113 debug checks and 113 release checks at `95fe3542506bbec68993b4a5a1e92b96cb0b17fd`. Scoped Clippy and formatting also passed.
+
+The window now shares one immutable snapshot per viewport and frame. Readers build the row index and hidden-descendant set on demand. A reader can retain an older frame while the next frame publishes new labels. The platform continues receiving its clipped bounds. These timings measure automation and inspection on the last frame. The gesture tables below retain their own revisions, rendering work and frame times.
+
+```powershell
+cargo build --locked --release -p craft-ui-widgets --features testing --example graph_view
+& target/release/examples/graph_view.exe 800 24 0.06 wired inspect access
+cargo test --locked -p craft-ui-contract --features testing --test it 'access::' -- --test-threads=1
+cargo test --locked --release -p craft-ui-contract --features testing --test it 'access::' -- --test-threads=1
+```
 
 ## Graph interaction
 
