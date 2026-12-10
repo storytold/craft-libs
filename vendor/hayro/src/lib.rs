@@ -260,25 +260,21 @@ pub fn render_into<'a>(
     // coordinates, so `snap_hairline` keeps strokes on the page's outer edges visible without
     // treating a tile seam as a page edge.
     let (page_width, page_height) = page.render_dimensions();
-    let full_side = |pt: f32, scale: f32, pix: u16| {
+    // The page's last whole pixel, from the page and scale only, so a tile of any width shares
+    // the full render's edge. A fractional last pixel is left out: whole-page canvases are
+    // `floor` (`render_size`) or pdfcraft-render's `ceil` with a 0.01 px tolerance wide, and
+    // only a whole pixel exists in both, so an edge hairline snapped onto it stays visible.
+    let full_side = |pt: f32, scale: f32| {
         let scaled = f64::from(pt) * f64::from(scale);
-        if !scaled.is_finite() || scaled <= 0.0 {
-            0.0
-        } else if pix == ((pt * scale) as f64).floor() as u16 {
-            f64::from(pix)
-        } else {
-            // Matches pdfcraft-render's 0.01 px tolerance in `device_pixels`, while depending
-            // only on the page and scale so every tile shares the same outer edge.
-            scaled.min((scaled - 0.01).ceil().max(1.0))
-        }
+        if !scaled.is_finite() || scaled <= 0.0 { 0.0 } else { (scaled + 0.01).floor() }
     };
     let x0 = -f64::from(render_settings.x_offset);
     let y0 = -f64::from(render_settings.y_offset);
     let snap_bounds = Rect::new(
         x0,
         y0,
-        x0 + full_side(page_width, x_scale, pix_width),
-        y0 + full_side(page_height, y_scale, pix_height),
+        x0 + full_side(page_width, x_scale),
+        y0 + full_side(page_height, y_scale),
     );
 
     let mut device = Renderer::new(
@@ -1039,6 +1035,35 @@ mod hairline_viewport_tests {
         );
         assert_eq!(auto.data_as_u8_slice(), explicit.data_as_u8_slice());
         let px = explicit.sample(129, 20);
+        assert_ne!([px.r, px.g, px.b, px.a], [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a_tile_narrower_than_the_page_inks_the_page_edge_hairline_like_the_full_render() {
+        let pdf = Pdf::new(fractional_page_hairline_pdf()).unwrap();
+        let page = pdf.pages().get(0).expect("the fixture has one page");
+        let cache = RenderCache::new();
+        let interpreter = InterpreterSettings::default();
+        let full = render(page, &cache, &interpreter, &RenderSettings { bg_color: WHITE, ..RenderSettings::default() });
+        let tile = render(
+            page,
+            &cache,
+            &interpreter,
+            &RenderSettings {
+                width: Some(80),
+                height: Some(40),
+                x_offset: 50.0,
+                bg_color: WHITE,
+                ..RenderSettings::default()
+            },
+        );
+        for y in 0..40 {
+            for x in 0..80 {
+                let (a, b) = (full.sample(x + 50, y), tile.sample(x, y));
+                assert_eq!([a.r, a.g, a.b, a.a], [b.r, b.g, b.b, b.a], "tile pixel ({x}, {y})");
+            }
+        }
+        let px = tile.sample(79, 20);
         assert_ne!([px.r, px.g, px.b, px.a], [255, 255, 255, 255]);
     }
 }
