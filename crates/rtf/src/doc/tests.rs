@@ -1411,7 +1411,7 @@ fn old_formatting_in_a_code_paragraph_has_the_code_font() {
         sect_i: 0,
     };
     let mut out = String::new();
-    w.para(&p, false, None, "\\par", &mut out);
+    w.para(&p, 0, None, "\\par", &mut out);
     let mono = w.t.font(model::MONO_FONT);
     assert!(out.contains(&format!("{{\\*\\oldcprops \\f{mono}\\crauth1}}")), "{out}");
 }
@@ -1441,7 +1441,7 @@ fn many_distinct_fonts_colours_and_authors_take_constant_steps_each() {
         sect_i: 0,
     };
     let mut out = String::new();
-    let steps = crate::write::lookup_steps(|| w.para(&p, false, None, "\\par", &mut out));
+    let steps = crate::write::lookup_steps(|| w.para(&p, 0, None, "\\par", &mut out));
     // One lookup each for the font and the colour, and two for a new author: the borrowed
     // lookup, then the insert.
     assert!(steps <= 4 * n, "{steps} steps for {n} runs");
@@ -2434,4 +2434,78 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
             .unwrap();
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
+}
+
+#[test]
+fn nested_table_cells_survive_import_and_round_trip() {
+    // Original fixture based on Microsoft's RTF specification, Tables.
+    let rtf = br"{\rtf1\ansi
+\trowd\cellx4000\cellx6000
+\pard\intbl outer before\par
+\pard\intbl\itap2 inner left\nestcell
+\pard\intbl\itap2 inner right\nestcell
+{\*\nesttableprops\trowd\itap2\cellx1500\cellx3000\nestrow}
+\pard\intbl outer after\cell
+\pard\intbl outer right\cell\row
+\pard after table\par}";
+    let check = |flow: &Flow| {
+        let [FBlock::Table(outer), FBlock::Para(after)] = flow.blocks.as_slice() else {
+            panic!("expected an outer table followed by a paragraph");
+        };
+        assert_eq!(after.text(), "after table");
+        let [left, right] = outer.rows[0].as_slice() else { panic!("expected two outer cells") };
+        assert_eq!(right.text(), "outer right");
+        let [FBlock::Para(before), FBlock::Table(inner), FBlock::Para(after)] = left.blocks.as_slice() else {
+            panic!("expected the nested table between the outer cell paragraphs");
+        };
+        assert_eq!(before.text(), "outer before");
+        assert_eq!(after.text(), "outer after");
+        let [a, b] = inner.rows[0].as_slice() else { panic!("expected two nested cells") };
+        assert_eq!(a.text(), "inner left");
+        assert_eq!(b.text(), "inner right");
+    };
+    check(&parse(rtf).unwrap());
+    let doc = import(rtf).unwrap();
+    check(&parse(export(&doc).as_bytes()).unwrap());
+}
+
+#[test]
+fn adjacent_nested_tables_keep_their_boundary_after_export() {
+    use craft_wordmodel::{Block, Document, Table};
+    use std::sync::Arc;
+    let mut doc = Document::new();
+    let mut outer = Table::new(1, 1, 250.0);
+    for text in ["first table", "second table"] {
+        let mut table = Table::new(1, 1, 100.0);
+        table.rows[0].cells[0] = craft_wordmodel::Cell::with_text(text);
+        outer.rows[0].cells[0].blocks.push(Arc::new(Block::Table(table)));
+    }
+    doc.body = vec![Arc::new(Block::Table(outer))];
+    let flow = parse(export(&doc).as_bytes()).unwrap();
+    let FBlock::Table(outer) = &flow.blocks[0] else { panic!("outer table") };
+    let nested: Vec<_> = outer.rows[0][0]
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            FBlock::Table(table) => Some(table.rows[0][0].text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(nested, ["first table", "second table"]);
+}
+
+#[test]
+fn parent_row_definitions_are_read_at_the_explicit_table_depth() {
+    let rtf = br"{\rtf1\ansi
+\trowd\cellx2000\cellx4000 first\cell row\cell\row
+\pard\intbl\itap2 child\nestcell
+{\*\nesttableprops\trowd\itap2\cellx1000\nestrow}
+\pard\intbl\itap1\trowd\clmgf\cellx2000\clmrg\cellx4000
+ parent\cell \cell\row}";
+    let flow = parse(rtf).unwrap();
+    let FBlock::Table(outer) = &flow.blocks[0] else { panic!("outer table") };
+    assert_eq!(outer.rows.len(), 2);
+    let [merged] = outer.rows[1].as_slice() else { panic!("expected one merged cell") };
+    assert_eq!(merged.colspan, 2);
+    assert!(matches!(merged.blocks.first(), Some(FBlock::Table(_))));
 }

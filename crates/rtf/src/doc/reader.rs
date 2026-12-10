@@ -1,7 +1,7 @@
 use super::parse::column_grid;
 use super::state::{
-    CellDef, CommentData, Dest, HeaderFooter, ListLevel, MARK_CLOSE, MARK_OPEN, MAX_GROUPS, MAX_NOTE_BLOCKS, MAX_NOTES, MAX_REV_AUTHORS,
-    MAX_SECTIONS, NoteData, Output, PageGeom, SecFmt, St, Sub,
+    CommentData, Dest, HeaderFooter, ListLevel, MARK_CLOSE, MARK_OPEN, MAX_GROUPS, MAX_NOTE_BLOCKS, MAX_NOTES, MAX_REV_AUTHORS, MAX_SECTIONS,
+    NoteData, Output, PageGeom, SecFmt, St, Sub, TableRead,
 };
 use super::styles::{StyleDef, drop_style_formatting, style_fmt};
 use super::{Arc, Cell, FBlock, FTable, Fmt, HashMap, HashSet, Inline, Kind, Meta, Para, Rgb, model};
@@ -33,11 +33,6 @@ pub(super) struct Reader {
     pub(super) hf: Option<(usize, HeaderFooter, Box<Output>)>,
     /// The current section's headers and footers, in order.
     pub(super) hf_parts: Vec<(HeaderFooter, Vec<FBlock>)>,
-    /// The cell border side being described (`\clbrdrt`, `l`, `b`, `r`): its line style, width
-    /// and colour follow.
-    pub(super) cell_side: Option<char>,
-    /// Each table row's cell right edges (`\cellx`, twips), for the table's column grid.
-    table_rights: Vec<Vec<i32>>,
     pub(super) colors: Vec<Option<Rgb>>,
     pub(super) color_cur: (u8, u8, u8, bool),
     pub(super) styles: HashMap<i32, String>,
@@ -88,12 +83,8 @@ pub(super) struct Reader {
     pub(super) body: Vec<FBlock>,
     pub(super) para: Para,
     pub(super) para_has: bool,
-    table: Vec<Vec<Cell>>,
-    row: Vec<Cell>,
-    cell: Vec<FBlock>,
-    pub(super) defs: Vec<CellDef>,
-    pub(super) def_cur: CellDef,
-    pub(super) row_header: bool,
+    pub(super) tables: TableRead,
+    parents: Vec<TableRead>,
     pub(super) created: Option<(u32, u32, u32, u32, u32)>,
     pub(super) rule_pending: bool,
     // Notes and comments (only when the caller wants them).
@@ -136,21 +127,16 @@ impl Reader {
         std::mem::swap(&mut o.body, &mut self.body);
         std::mem::swap(&mut o.para, &mut self.para);
         std::mem::swap(&mut o.para_has, &mut self.para_has);
-        std::mem::swap(&mut o.table, &mut self.table);
-        std::mem::swap(&mut o.row, &mut self.row);
-        std::mem::swap(&mut o.cell, &mut self.cell);
-        std::mem::swap(&mut o.defs, &mut self.defs);
-        std::mem::swap(&mut o.def_cur, &mut self.def_cur);
-        std::mem::swap(&mut o.row_header, &mut self.row_header);
         std::mem::swap(&mut o.rule_pending, &mut self.rule_pending);
-        std::mem::swap(&mut o.table_rights, &mut self.table_rights);
+        std::mem::swap(&mut o.tables, &mut self.tables);
+        std::mem::swap(&mut o.parents, &mut self.parents);
         o
     }
 
     /// The border of the cell side being described, else of the paragraph side.
     pub(super) fn cell_border_slot(&mut self) -> Option<&mut Option<craft_wordmodel::props::Border>> {
-        let (b, side) = match self.cell_side {
-            Some(c) => (&mut self.def_cur.borders, c),
+        let (b, side) = match self.tables.cell_side {
+            Some(c) => (&mut self.tables.def_cur.borders, c),
             None => (&mut self.st.borders, self.st.border_side?),
         };
         match side {
@@ -167,6 +153,7 @@ impl Reader {
         let body = self.swap_output(Output::default());
         self.hf = Some((self.depth(), which, Box::new(body)));
         self.st.intbl = false;
+        self.st.itap = 0;
     }
 
     /// The header or footer group closed: keep what it held and go back to the body.
@@ -194,6 +181,7 @@ impl Reader {
         let saved = self.swap_output(Output::default());
         self.sub = Some(Sub { depth: self.depth(), comment, endnote: false, saved: Box::new(saved) });
         self.st.intbl = false;
+        self.st.itap = 0;
     }
 
     /// A place marker as text in the current paragraph.
@@ -446,6 +434,25 @@ impl Reader {
         self.end_para(false);
     }
 
+    /// The active table is one level deeper than the suspended parent tables.
+    pub(super) fn table_level(&self) -> usize {
+        self.parents.len() + 1
+    }
+
+    pub(super) fn set_table_level(&mut self, level: usize) {
+        let level = level.clamp(1, model::MAX_DEPTH);
+        while self.table_level() < level {
+            self.parents.push(std::mem::take(&mut self.tables));
+        }
+        while self.table_level() > level {
+            let child = self.take_table();
+            self.tables = self.parents.pop().unwrap_or_default();
+            if let Some(child) = child {
+                self.tables.cell.push(child);
+            }
+        }
+    }
+
     /// End the current paragraph (`\par`, `\cell`).
     pub(super) fn end_para(&mut self, in_cell: bool) {
         self.para_seq += 1;
@@ -473,8 +480,9 @@ impl Reader {
             }
         }
         self.para_has = false;
-        if self.st.intbl || in_cell {
-            self.cell.push(FBlock::Para(p));
+        if self.st.intbl || self.st.itap > 0 || in_cell {
+            self.set_table_level(self.st.itap.max(1));
+            self.tables.cell.push(FBlock::Para(p));
         } else {
             self.close_table();
             self.body.push(FBlock::Para(p));
@@ -483,9 +491,15 @@ impl Reader {
 
     pub(super) fn end_cell(&mut self) {
         self.end_para(true);
-        let blocks = std::mem::take(&mut self.cell);
-        if self.row.len() < 63 {
-            self.row.push(Cell { blocks, ..Default::default() });
+        let blocks = std::mem::take(&mut self.tables.cell);
+        if self.tables.row.len() < 63 {
+            self.tables.row.push(Cell { blocks, ..Default::default() });
+        }
+    }
+
+    pub(super) fn end_nested_row(&mut self) {
+        if self.table_level() > 1 {
+            self.end_row();
         }
     }
 
@@ -493,8 +507,12 @@ impl Reader {
         if self.para_has {
             self.end_cell();
         }
-        let mut cells = std::mem::take(&mut self.row);
-        let defs = self.defs.clone();
+        self.finish_row();
+    }
+
+    fn finish_row(&mut self) {
+        let mut cells = std::mem::take(&mut self.tables.row);
+        let defs = self.tables.defs.clone();
         let mut out: Vec<Cell> = Vec::new();
         let mut rights: Vec<i32> = Vec::new();
         for (i, mut c) in cells.drain(..).enumerate() {
@@ -509,7 +527,7 @@ impl Reader {
             }
             c.shading = d.shading;
             c.borders = d.borders.any_visible().then_some(d.borders);
-            c.header = self.row_header;
+            c.header = self.tables.row_header;
             c.valign = d.valign;
             match d.vmerge {
                 1 => c.rowspan = 2,
@@ -524,27 +542,35 @@ impl Reader {
             }
             out.push(c);
         }
-        if !out.is_empty() && self.table.len() < craft_wordmodel::table::MAX_ROWS {
+        if !out.is_empty() && self.tables.table.len() < craft_wordmodel::table::MAX_ROWS {
             rights.truncate(out.len());
-            self.table.push(out);
-            self.table_rights.push(rights);
+            self.tables.table.push(out);
+            self.tables.table_rights.push(rights);
         }
     }
 
     pub(super) fn close_table(&mut self) {
-        if !self.row.is_empty() || !self.cell.is_empty() {
-            if !self.cell.is_empty() {
-                let blocks = std::mem::take(&mut self.cell);
-                self.row.push(Cell { blocks, ..Default::default() });
-            }
-            self.end_row();
+        self.set_table_level(1);
+        if let Some(table) = self.take_table() {
+            self.body.push(table);
         }
-        if !self.table.is_empty() {
-            let mut rows = std::mem::take(&mut self.table);
-            let rights = std::mem::take(&mut self.table_rights);
+    }
+
+    fn take_table(&mut self) -> Option<FBlock> {
+        if !self.tables.row.is_empty() || !self.tables.cell.is_empty() {
+            if !self.tables.cell.is_empty() {
+                let blocks = std::mem::take(&mut self.tables.cell);
+                self.tables.row.push(Cell { blocks, ..Default::default() });
+            }
+            self.finish_row();
+        }
+        if !self.tables.table.is_empty() {
+            let mut rows = std::mem::take(&mut self.tables.table);
+            let rights = std::mem::take(&mut self.tables.table_rights);
             let widths = column_grid(&mut rows, &rights);
             // Word draws only the borders the cells name: no grid style, each cell its own.
-            self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra: None, kept: None, wrap: None }));
+            return Some(FBlock::Table(FTable { rows, widths, borderless: true, extra: None, kept: None, wrap: None }));
         }
+        None
     }
 }

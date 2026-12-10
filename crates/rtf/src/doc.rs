@@ -26,7 +26,9 @@
 //! such as `PAGE` or `NUMPAGES` whose result is plain text in one paragraph stays a field,
 //! `\fldlock` locking it, and `\chpgn` is a `PAGE` field; otherwise a field is its result's text),
 //! bookmarks, pictures and
-//! tables, footnotes, endnotes (`\footnote` with `\ftnalt`) and comments (author, initials, date,
+//! tables (including nested rows with `\itap`, `\nestcell` and `\nesttableprops` as described
+//! in the Tables section of Microsoft’s [RTF Specification v1.7](https://latex2rtf.sourceforge.net/RTF-Spec-1.7.pdf)),
+//! footnotes, endnotes (`\footnote` with `\ftnalt`) and comments (author, initials, date,
 //! text, the commented range), drawing shapes and text boxes (`\shp`: rectangles, ellipses,
 //! triangles, diamonds, block arrows and text boxes from `\shpinst`, with their place, wrapping,
 //! fill, outline and text; their `\shprslt` copy and the `\defshp` picture after them are

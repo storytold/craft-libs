@@ -597,9 +597,13 @@ impl Writer {
         }
     }
 
-    pub(super) fn para(&mut self, p: &Para, intbl: bool, ls: Option<(usize, String)>, end: &str, out: &mut String) {
+    pub(super) fn para(&mut self, p: &Para, depth: usize, ls: Option<(usize, String)>, end: &str, out: &mut String) {
+        let intbl = depth > 0;
         let ctl = self.para_ctl(p, intbl);
         out.push_str(&ctl);
+        if depth > 1 {
+            out.push_str(&format!("\\itap{depth}"));
+        }
         if let Some(c) = &p.fmt_change {
             // RTF 1.9.1: the paragraph formatting before the change, then who changed it and when.
             let old = self.old_para_ctl(&c.old, intbl);
@@ -775,25 +779,37 @@ impl Writer {
                             None
                         }
                     };
-                    self.para(p, intbl, ls, &end, out);
+                    self.para(p, depth, ls, &end, out);
                 }
                 FBlock::Table(t) => {
                     cur_list = None;
-                    if intbl || depth > 0 {
-                        // Nested table: its cells' paragraphs flow into this cell.
-                        let inner: Vec<FBlock> = t.rows.iter().flatten().flat_map(|c| c.blocks.clone()).collect();
-                        if depth < model::MAX_DEPTH {
-                            self.blocks(&inner, intbl, &end, out, depth + 1);
+                    if depth < model::MAX_DEPTH {
+                        // Return to the parent cell between consecutive child tables.
+                        if intbl && i > 0 && matches!(blocks[i - 1], FBlock::Table(_)) {
+                            self.empty_cell_end(depth, "\\par", out);
                         }
-                    } else {
-                        self.table(t, out, depth);
+                        self.table(t, out, depth + 1);
+                        if i + 1 == n && intbl && !last_end.is_empty() {
+                            self.empty_cell_end(depth, last_end, out);
+                        }
                     }
                 }
             }
         }
         if blocks.is_empty() && !last_end.is_empty() {
-            out.push_str(&format!("\\pard\\plain{} {last_end}\n", if intbl { "\\intbl" } else { "" }));
+            self.empty_cell_end(depth, last_end, out);
         }
+    }
+
+    fn empty_cell_end(&self, depth: usize, end: &str, out: &mut String) {
+        out.push_str("\\pard\\plain");
+        if depth != 0 {
+            out.push_str("\\intbl");
+        }
+        if depth > 1 {
+            out.push_str(&format!("\\itap{depth}"));
+        }
+        out.push_str(&format!(" {end}\n"));
     }
 
     fn table(&mut self, t: &FTable, out: &mut String, depth: usize) {
@@ -805,9 +821,9 @@ impl Writer {
             vec![total / cols as f32; cols]
         };
         for row in &t.rows {
-            out.push_str("\\trowd\\trgaph108\\trleft0");
+            let mut defs = String::from("\\trowd\\trgaph108\\trleft0");
             if !row.is_empty() && row.iter().all(|c| c.header) {
-                out.push_str("\\trhdr");
+                defs.push_str("\\trhdr");
             }
             let mut g = 0usize;
             let mut x = 0.0f32;
@@ -818,27 +834,33 @@ impl Writer {
                 }
                 g += span;
                 if c.covered {
-                    out.push_str("\\clvmrg");
+                    defs.push_str("\\clvmrg");
                 } else if c.rowspan > 1 {
-                    out.push_str("\\clvmgf");
+                    defs.push_str("\\clvmgf");
                 }
                 match c.valign {
-                    Some(VAlign::Top) => out.push_str("\\clvertalt"),
-                    Some(VAlign::Center) => out.push_str("\\clvertalc"),
-                    Some(VAlign::Bottom) => out.push_str("\\clvertalb"),
+                    Some(VAlign::Top) => defs.push_str("\\clvertalt"),
+                    Some(VAlign::Center) => defs.push_str("\\clvertalc"),
+                    Some(VAlign::Bottom) => defs.push_str("\\clvertalb"),
                     None => {}
                 }
-                self.cell_borders(c.borders.as_ref(), t.borderless, out);
+                self.cell_borders(c.borders.as_ref(), t.borderless, &mut defs);
                 if let Some(s) = c.shading {
                     let i = self.t.color(s);
-                    out.push_str(&format!("\\clcbpat{i}"));
+                    defs.push_str(&format!("\\clcbpat{i}"));
                 }
-                out.push_str(&format!("\\cellx{}", x.round() as i64));
+                defs.push_str(&format!("\\cellx{}", x.round() as i64));
             }
-            out.push('\n');
+
+            let nested = depth > 1;
+            if !nested {
+                out.push_str(&defs);
+                out.push('\n');
+            }
+            let end = if nested { "\\nestcell" } else { "\\cell" };
             for c in row {
                 if c.covered {
-                    out.push_str("\\pard\\plain\\intbl \\cell\n");
+                    self.empty_cell_end(depth, end, out);
                 } else {
                     let blocks: Vec<FBlock> = c
                         .blocks
@@ -856,10 +878,14 @@ impl Writer {
                             other => other,
                         })
                         .collect();
-                    self.blocks(&blocks, true, "\\cell", out, depth);
+                    self.blocks(&blocks, true, end, out, depth);
                 }
             }
-            out.push_str("\\row\n");
+            if nested {
+                out.push_str(&format!("{{\\*\\nesttableprops{defs}\\itap{depth}\\nestrow}}\n"));
+            } else {
+                out.push_str("\\row\n");
+            }
         }
     }
 }
