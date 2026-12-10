@@ -1789,9 +1789,18 @@ impl BodyHooks<'_> {
         let slot = Rect::from_min_size(Pos2::new(start, body.min.y), Vec2::new(side, height));
         let share = plan.share(false);
         let (comp, core) = pass.split();
-        let mut lead_cx =
-            BodyCx::new(plan.body_id, plan.line_env.view(), plan.resolved, slot, &mut *core.memory, &mut plan.open, plan.gate.as_mut(), Some(share))
-                .with_exiting(self.exiting);
+        let mut lead_cx = BodyCx::new(
+            plan.body_id,
+            plan.line_env.view(),
+            plan.resolved,
+            slot,
+            &mut *core.memory,
+            &mut plan.open,
+            plan.gate.as_mut(),
+            Some(share),
+            plan.id,
+        )
+        .with_exiting(self.exiting);
         let lead_env = plan.line_env.derive_local(|scoped| scoped.glyphs = crate::style::GlyphRole::Lead);
         let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: &lead_env, gap: plan.gap };
         let layout = egui::Layout::top_down(egui::Align::Center).with_main_align(egui::Align::Center).with_main_justify(true);

@@ -581,7 +581,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let aligns = self.header.aligns();
         // Where the body below the rows starts in an empty collection: under the empty state, as step 5 sized it.
         let empty_height = if self.source.is_empty() { (self.content.y - Self::tail_height(comp, &ctx, id)).max(0.0) } else { 0.0 };
-        let tail_area = self.clear_of_bar(rows_rect, scroll_bar_look(&env.tokens).thickness, rtl);
+        let tail_area = self.clear_of_bar(rows_rect, scroll_bar_look(&env.tokens, env.get::<crate::style::ScrollBarRest>()).thickness, rtl);
         // A sizing pass keeps nothing, so it leaves the body's reveals queued.
         let peek = cx.core.memory.is_peek();
         let mut tail_asked: Option<(f32, f32)> = None;
