@@ -2,6 +2,7 @@ pub(crate) mod access;
 pub(crate) mod alt_text;
 pub(crate) mod chips;
 pub(crate) mod colored;
+pub(crate) mod detail_text;
 pub(crate) mod edit_menu;
 pub(crate) mod edit_menu_states;
 pub(crate) mod edit_run;

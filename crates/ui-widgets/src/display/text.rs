@@ -86,7 +86,7 @@ pub struct TextStyle {
 
 /// Text in a type role (body by default) and a shade (normal by default), or in the colour of a tone. It wraps at the room's width unless
 /// `elide` keeps it on one line; a line that is cut shows whole in a tooltip. It takes no focus and cannot be
-/// selected; `SelectableText` is the focusable form.
+/// selected; `SelectableText` is the focusable form, and `DetailText` the Tab-stop readout whose tooltip holds details.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Text {
     #[common]
