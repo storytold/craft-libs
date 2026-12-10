@@ -524,9 +524,10 @@ impl Writer<'_> {
             if let Some(inset) = &inset {
                 tb.push(("inset", inset));
             }
-            // Text direction as the VML reader takes it (stacked letters have no VML form).
+            // Text direction as the VML reader takes it (stacked letters have no VML form, and
+            // left-to-right vertical text falls back to the plain vertical flow).
             let mut tb_style = match body.vert {
-                craft_wordmodel::props::TextVert::Vert => vec!["layout-flow:vertical"],
+                craft_wordmodel::props::TextVert::Vert | craft_wordmodel::props::TextVert::VertLeftToRight => vec!["layout-flow:vertical"],
                 craft_wordmodel::props::TextVert::Vert270 => vec!["layout-flow:vertical", "mso-layout-flow-alt:bottom-to-top"],
                 craft_wordmodel::props::TextVert::Horz | craft_wordmodel::props::TextVert::Stacked => Vec::new(),
             };
