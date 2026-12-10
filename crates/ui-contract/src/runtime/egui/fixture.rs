@@ -377,8 +377,7 @@ pub(crate) fn run_frame(
     }));
     let platform_tree = crate::runtime::egui::access::tree_of(&mut output);
     // A context without the runtime keeps no settled update, and its platform update carries the bounds as laid out.
-    let tree = crate::runtime::egui::access::kept_tree(ctx, viewport)
-        .or_else(|| platform_tree.as_ref().map(|tree| crate::runtime::egui::access::AccessTree::new(tree.update().clone())));
+    let tree = crate::runtime::egui::access::kept_tree(ctx, viewport).or_else(|| platform_tree.clone());
     FrameResult {
         closed,
         copied,

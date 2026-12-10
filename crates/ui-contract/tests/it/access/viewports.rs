@@ -25,6 +25,26 @@ fn child() -> ViewportId {
     ViewportId::from_hash_of(CHILD)
 }
 
+#[trial]
+fn a_reader_can_keep_a_settled_tree_while_the_next_frame_changes_the_same_node() {
+    let seen = RefCell::new(Seen::default());
+    let label = std::cell::Cell::new("First");
+    let mut fixture = craft_ui::testing::Fixture::new(|ui| {
+        Probe::new(&seen).id_salt("stable").label(label.get()).show(ui);
+    });
+    let host = craft_ui::runtime::windows::WindowHost::of(fixture.ctx());
+    host.keep_access_tree();
+    fixture.settle();
+    let first = host.access_tree(ViewportId::ROOT).expect("the first frame has a tree");
+    let id = seen.borrow().id.expect("shown");
+    assert_eq!(first.name(id), Some("First"));
+    label.set("Second");
+    fixture.frame(Vec::new());
+    let second = host.access_tree_view(ViewportId::ROOT).expect("the next frame has a tree");
+    assert_eq!(second.name(id), Some("Second"));
+    assert_eq!(first.name(id), Some("First"));
+}
+
 /// The nodes of three probes in show order below a container whose pass opens a second window between the second
 /// and the third probe: the second window's pass runs nested inside the main window's.
 #[trial]
