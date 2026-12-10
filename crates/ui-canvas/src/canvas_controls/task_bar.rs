@@ -5,7 +5,7 @@
 pub(crate) mod stories;
 
 use super::CanvasControlWords;
-use crate::bars::{Bar, BarKind};
+use crate::bars::{Bar, BarEdge, BarKind};
 use crate::buttons::IconButton;
 use crate::canvas::canvas_space;
 use crate::contract::overlay::{Anchor, Dismiss, Outside, Place, PlacementChange, PlacementKind};
@@ -126,6 +126,10 @@ pub struct TaskBar<'a> {
     /// How far from its anchor's bounds a bar hung from document points hangs: a section gap by default.
     #[prop]
     hang_gap: TaskBarHang,
+    /// The edge around the bar: the floating surface's own line border by default; `BarEdge::Accent` outlines it in
+    /// the accent (VectorCraft's).
+    #[prop]
+    edge: BarEdge,
 }
 
 /// What a bar hangs from: the screen bounds of document points, or the canvas view's top edge, aligned in reading
@@ -323,6 +327,7 @@ impl<'a> TaskBar<'a> {
             grip: TaskBarGrip::Icon,
             member_gap: None,
             hang_gap: TaskBarHang::Gap,
+            edge: BarEdge::Surface,
         }
     }
 
@@ -353,6 +358,7 @@ impl<'a> TaskBar<'a> {
             grip: TaskBarGrip::Icon,
             member_gap: None,
             hang_gap: TaskBarHang::Gap,
+            edge: BarEdge::Surface,
         }
     }
 
@@ -409,6 +415,7 @@ impl<'a> TaskBar<'a> {
             grip: grip_look,
             member_gap,
             hang_gap,
+            edge,
         } = self;
         let side = side.unwrap_or(match kind {
             TaskBarKind::Task | TaskBarKind::Fixed => Side::Below,
@@ -473,7 +480,8 @@ impl<'a> TaskBar<'a> {
             let bar = match member_gap {
                 Some(gap) => bar.gap(gap),
                 None => bar,
-            };
+            }
+            .edge(edge);
             bar.show(ui, |ui, _| {
                 match (&grip, grip_look) {
                     (Some(grip), TaskBarGrip::Bar) => {

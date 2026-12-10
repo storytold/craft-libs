@@ -132,7 +132,7 @@ fn parts_take_presses_in_their_hit_areas(subject: &Subject) -> Result<(), String
                 ));
             }
         }
-        if let (Plan::Drag(Grip { part, .. }), true) = (plan, probe.carries_value()) {
+        if let (Plan::Drag(Grip { part, toward }), true) = (plan, probe.carries_value()) {
             let Some(grip) = fixture.root_id().and_then(|id| fixture.part(id, part)).and_then(|grip| fixture.visible(&grip)) else { continue };
             let off_middle = Pos2::new(grip.rect.center().x + 0.25 * grip.rect.width(), grip.rect.center().y);
             let mut fixture = input_fixture(story);
@@ -141,7 +141,7 @@ fn parts_take_presses_in_their_hit_areas(subject: &Subject) -> Result<(), String
             // A refused value is moved while the pointer drags and put back at the release, so it is read before the release.
             let refused = story.covers.contains(&Required::Invalid);
             let moved_live = Cell::new(false);
-            fixture.drag_at_pausing(off_middle, Vec2::new(travel, 0.0), |fixture| {
+            fixture.drag_at_pausing(off_middle, toward * travel, |fixture| {
                 moved_live.set(!fixture.data().changed_since(&before).is_empty());
             });
             let moved = if refused { moved_live.get() } else { !fixture.data().changed_since(&before).is_empty() };
