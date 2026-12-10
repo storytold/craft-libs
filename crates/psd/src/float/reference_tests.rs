@@ -289,10 +289,12 @@ fn an_uncompressed_mask_reads_like_a_decoded_one() {
 
 /// A file opened from a source leaves the merged image and the layer channels there: they are
 /// read from it (an uncompressed plane or channel at a time) and decode like the reference. A
-/// PackBits merged image is read whole, so its stream is charged on top of the plane.
+/// PackBits merged image or layer channel is read whole, so its stream is charged on top of the
+/// plane and its row counts.
 #[test]
 fn a_file_left_in_its_source_matches_the_reference_and_is_charged_for_what_it_reads() {
     let n = 40 * 30u64;
+    let count = std::mem::size_of::<usize>() as u64;
     for compression in [Compression::Raw, Compression::Rle] {
         let lazy = PsdFile::from_source(Source::new(document_bytes(ColorMode::Rgb, 8, compression))).unwrap();
         assert!(lazy.image_data.stored.is_some());
@@ -302,51 +304,81 @@ fn a_file_left_in_its_source_matches_the_reference_and_is_charged_for_what_it_re
         for i in 0..lazy.layers().len() {
             assert_same(lazy.layer_f32(i, true), lazy.ref_layer_f32(i, true), &format!("layer {i} {what}"));
         }
-        let stream = if compression == Compression::Raw { 0 } else { lazy.image_data.encoded_len() };
-        let peak = 16 * n + n + stream;
+        let (stream, counts) = match compression {
+            Compression::Raw => (0, 0),
+            _ => (lazy.image_data.encoded_len(), u64::from(lazy.header.channels) * 30 * count),
+        };
+        let peak = 16 * n + n + counts + stream;
         assert!(lazy.composite_f32_within(peak).is_ok(), "{what}");
         assert!(matches!(lazy.composite_f32_within(peak - 1), Err(PsdError::LimitExceeded(_))), "{what}");
+        // The canvas-sized layer: the result, then one channel with its row counts and the
+        // largest stored stream of its channels.
+        let (stream, counts) = match compression {
+            Compression::Raw => (0, 0),
+            _ => (lazy.layers()[0].channels.iter().map(|c| c.encoded_len()).max().unwrap(), 30 * count),
+        };
+        let peak = 16 * n + n + counts + stream;
+        assert!(lazy.layer_f32_within(0, true, peak).is_ok(), "{what}");
+        assert!(matches!(lazy.layer_f32_within(0, true, peak - 1), Err(PsdError::LimitExceeded(_))), "{what}");
     }
 }
 
-/// The decode holds the result and one plane, so an uncompressed or PackBits image with several
-/// planes fits where decoding every plane at once did not.
+/// The decode holds the result and one plane (and the PackBits row counts of every plane), so an
+/// uncompressed or PackBits image with several planes fits where decoding every plane at once
+/// did not.
 #[test]
 fn a_composite_holds_one_plane_not_every_plane() {
     let n = 64 * 64u64;
+    let count = std::mem::size_of::<usize>() as u64;
     for compression in [Compression::Raw, Compression::Rle] {
         let mut b = PsdBuilder::new(64, 64).compression(compression);
         b.composite(pixels(ColorMode::Rgb, 8, 64, 64, 1));
         let file = PsdFile::from_bytes(&b.to_bytes().unwrap()).unwrap();
         assert!(file.header.channels > 1);
-        let peak = 16 * n + n;
+        let counts = if compression == Compression::Rle { u64::from(file.header.channels) * 64 * count } else { 0 };
+        let peak = 16 * n + n + counts;
         let img = file.composite_f32_within(peak).unwrap();
         assert!(matches!(file.composite_f32_within(peak - 1), Err(PsdError::LimitExceeded(_))), "{compression:?}");
         assert!(img == file.composite_f32().unwrap(), "{compression:?}");
     }
-    // CMYK adds the black plane (4 bytes a pixel).
+    // CMYK adds the black plane (4 bytes a pixel); the builder writes PackBits.
     let mut b = PsdBuilder::new(64, 64).color_mode(ColorMode::Cmyk);
     b.composite(pixels(ColorMode::Cmyk, 8, 64, 64, 1));
     let file = PsdFile::from_bytes(&b.to_bytes().unwrap()).unwrap();
-    let peak = 16 * n + 4 * n + n;
+    let peak = 16 * n + 4 * n + n + u64::from(file.header.channels) * 64 * count;
     assert!(file.composite_f32_within(peak).is_ok());
     assert!(matches!(file.composite_f32_within(peak - 1), Err(PsdError::LimitExceeded(_))));
 }
 
-/// A ZIP image is one compressed stream of all its planes, so it is inflated whole.
+/// A ZIP image is one compressed stream of all its planes, so it is inflated whole, before the
+/// result is allocated: its planes are held with either the inflater's buffer or the result,
+/// whichever is larger.
 #[test]
 fn a_zip_composite_is_charged_for_every_plane() {
-    let n = 64 * 64u64;
     for compression in [Compression::Zip, Compression::ZipPrediction] {
+        // 64×64: the result (16 bytes a pixel) is larger than the inflater's buffer.
+        let n = 64 * 64u64;
         let mut b = PsdBuilder::new(64, 64).compression(compression);
         b.composite(pixels(ColorMode::Rgb, 8, 64, 64, 1));
         let file = PsdFile::from_bytes(&b.to_bytes().unwrap()).unwrap();
+        assert!(crate::compression::inflate_buffer_len(u64::from(file.header.channels) * n) < 16 * n);
         let peak = 16 * n + u64::from(file.header.channels) * n;
         assert!(file.composite_f32_within(peak).is_ok(), "{compression:?}");
         assert!(matches!(file.composite_f32_within(peak - 1), Err(PsdError::LimitExceeded(_))), "{compression:?}");
+        // 4×4: the inflater's buffer (at least 8 KiB) is larger than the result.
+        let n = 4 * 4u64;
+        let mut b = PsdBuilder::new(4, 4).compression(compression);
+        b.composite(pixels(ColorMode::Rgb, 8, 4, 4, 1));
+        let file = PsdFile::from_bytes(&b.to_bytes().unwrap()).unwrap();
+        let peak = u64::from(file.header.channels) * n + 8192;
+        let img = file.composite_f32_within(peak).unwrap();
+        assert!(matches!(file.composite_f32_within(peak - 1), Err(PsdError::LimitExceeded(_))), "{compression:?}");
+        assert!(img == file.ref_composite_f32().unwrap(), "{compression:?}");
     }
 }
 
+/// The layer's channels are in memory: the decode holds the result and one channel, with its
+/// PackBits row counts (one a row) or the ZIP inflater's buffer (at least 8 KiB).
 #[test]
 fn a_layer_holds_the_result_and_one_channel() {
     let n = 64 * 64u64;
@@ -354,11 +386,32 @@ fn a_layer_holds_the_result_and_one_channel() {
         let mut b = PsdBuilder::new(64, 64).compression(compression);
         b.push_layer(LayerSpec::new("l", 0, 0, 64, 64, pixels(ColorMode::Rgb, 8, 64, 64, 1)));
         let file = PsdFile::from_bytes(&b.to_bytes().unwrap()).unwrap();
-        let peak = 16 * n + n;
+        let work = match compression {
+            Compression::Raw => 0,
+            Compression::Rle => 64 * std::mem::size_of::<usize>() as u64,
+            _ => 8192,
+        };
+        let peak = 16 * n + n + work;
         let img = file.layer_f32_within(0, true, peak).unwrap();
         assert!(matches!(file.layer_f32_within(0, true, peak - 1), Err(PsdError::LimitExceeded(_))), "{compression:?}");
         assert!(img == file.layer_f32(0, true).unwrap(), "{compression:?}");
     }
+}
+
+/// The mask's row of floats (4 bytes a sample) is held with the result after the mask is decoded,
+/// even when the mask's bytes are borrowed from the file data.
+#[test]
+fn a_mask_is_charged_for_its_row_of_floats() {
+    let mut b = PsdBuilder::new(64, 1).compression(Compression::Raw);
+    let mut l = LayerSpec::new("l", 0, 0, 64, 1, pixels(ColorMode::Rgb, 8, 64, 1, 1));
+    l.mask = Some(MaskSpec { rect: Rect::from_xywh(0, 0, 64, 1), data: (0..64).map(|i| i * 4).collect(), default_color: 255, disabled: false });
+    b.push_layer(l);
+    let file = PsdFile::from_bytes(&b.to_bytes().unwrap()).unwrap();
+    // The result (64 pixels), then the mask's 64 bytes and its 64 floats.
+    let peak = 16 * 64 + 64 + 4 * 64;
+    let img = file.layer_f32_within(0, false, peak).unwrap();
+    assert!(matches!(file.layer_f32_within(0, false, peak - 1), Err(PsdError::LimitExceeded(_))));
+    assert!(img == file.ref_layer_f32(0, false).unwrap());
 }
 
 /// Sizes in the header are untrusted: a huge image with a few bytes of data is refused for its
