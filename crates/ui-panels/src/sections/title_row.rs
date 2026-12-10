@@ -325,6 +325,9 @@ struct Placed {
     title: Rect,
     note: Option<Rect>,
     subtitle: Option<Rect>,
+    /// How far the texts stand below the row's centre line as `text_on_centre_line` places them: the middle of the
+    /// title's capitals, not of its lowercase letters, sits on that line, beside the glyphs centred on it.
+    drop: f32,
 }
 
 impl<'a> TitleRow<'a> {
@@ -443,14 +446,14 @@ impl<'a> TitleRow<'a> {
             let width = title.min(room.width());
             let x = (row.center().x - width / 2.0).clamp(room.left(), room.right() - width);
             let title = Rect::from_min_size(egui::pos2(x, room.top()), Vec2::new(width, room.height()));
-            return Placed { icon, handle, title, note: None, subtitle };
+            return Placed { icon, handle, title, note: None, subtitle, drop: 0.0 };
         }
         if self.note.is_some() && title + cx.gap() < band.rect().width() {
             let (title, rest) = band.take_start(title);
             let (_, rest) = rest.take_start(cx.gap());
-            return Placed { icon, handle, title, note: Some(rest.rect()), subtitle };
+            return Placed { icon, handle, title, note: Some(rest.rect()), subtitle, drop: 0.0 };
         }
-        Placed { icon, handle, title: band.rect(), note: None, subtitle }
+        Placed { icon, handle, title: band.rect(), note: None, subtitle, drop: 0.0 }
     }
 }
 
@@ -515,9 +518,9 @@ impl Component for TitleRow<'_> {
         let natural = text + (side + cx.gap()) * parts as f32 + (cx.style.icon.side + cx.gap()) * glyphs as f32 + lead;
         // A row takes the room it is offered, a filling row all of it, and never more: the title elides to what is left.
         let width = cx.room.map_or(natural, |room| if self.fill { room } else { natural.min(room) });
-        // The title's x-height sits on the row's centre line (`text_on_centre_line`), so a row no taller than its text
-        // (a text row, or a title bar under a large text size) holds it there.
-        let centre = cx.layout(&TextRun::new("x").role(role)).galley.mesh_bounds.center().y;
+        // The middle of the title's capitals sits on the row's centre line, so a row no taller than its text (a text row,
+        // or a title bar under a large text size) holds it there.
+        let centre = cx.layout(&TextRun::new("H").role(role)).galley.mesh_bounds.center().y;
         Vec2::new(width, title.y.max(2.0 * centre).max(2.0 * (title.y - centre)).max(cx.style.line))
     }
 
@@ -537,9 +540,6 @@ impl Component for TitleRow<'_> {
         // The last part sits at the end edge, so the group reads commands then actions in the order given; stops register
         // in that order.
         let commands = self.commands.len();
-        // The end parts' glyphs stand on the middle of the title's capitals, which lies above the middle of its
-        // lowercase letters that the title is centred on (`text_on_centre_line`). A row with no title stays centred.
-        let lift = if cx.resolved.label.is_empty() { 0.0 } else { capitals_lift(cx, cx.style.text.role) };
         let mut rects = Vec::new();
         for _ in 0..commands + self.actions.len() {
             let (part, rest) = flow.take_end(cx.style.action.min(side));
@@ -550,7 +550,7 @@ impl Component for TitleRow<'_> {
             } else {
                 part
             };
-            rects.push(part.translate(Vec2::new(0.0, -lift)));
+            rects.push(part);
             flow = rest;
         }
         self.menu_rect = None;
@@ -568,7 +568,8 @@ impl Component for TitleRow<'_> {
         }
         cx.roving(Roving::new(NavShape::Flat));
         let band = flow.rect();
-        let placed = self.place(rect, flow, cx);
+        let mut placed = self.place(rect, flow, cx);
+        placed.drop = capitals_drop(cx, cx.style.text.role);
         let title = TextRun::new(cx.resolved.label).role(cx.style.text.role).elide();
         let elided = cx.layout_at(&title, placed.title.width()).elided;
         let tooltip = cx.resolved.label.to_owned();
@@ -668,13 +669,14 @@ impl Component for TitleRow<'_> {
         if matches!(self.strength, HeaderStrength::Caption | HeaderStrength::Quiet | HeaderStrength::Overline | HeaderStrength::Band) {
             title = title.color(cx.resolve(&cx.style.text.color));
         }
-        ui.draw().text_on_centre_line(placed.title, &title);
+        let dropped = |rect: Rect| rect.translate(Vec2::new(0.0, placed.drop));
+        ui.draw().text_on_centre_line(dropped(placed.title), &title);
         if let (Some(rect), Some(note)) = (placed.note, &self.note) {
-            ui.draw().text_on_centre_line(rect, &note_run(note.as_str()).elide());
+            ui.draw().text_on_centre_line(dropped(rect), &note_run(note.as_str()).elide());
         }
         if let (Some(rect), Some(subtitle)) = (placed.subtitle, &self.subtitle) {
             let run = subtitle_run(subtitle.as_str(), cx.style.subtitle.role).color(cx.resolve(&cx.style.subtitle.color));
-            ui.draw().text_on_centre_line(rect, &run);
+            ui.draw().text_on_centre_line(dropped(rect), &run);
         }
     }
 
@@ -694,7 +696,7 @@ impl Component for TitleRow<'_> {
 }
 
 /// How far the middle of `role`'s capitals lies above the middle of its lowercase letters.
-fn capitals_lift(cx: &PartsCx<'_, TitleRow<'_>>, role: TypeRole) -> f32 {
+fn capitals_drop(cx: &PartsCx<'_, TitleRow<'_>>, role: TypeRole) -> f32 {
     let middle = |letter: &str| cx.layout_at(&TextRun::new(letter).role(role), f32::INFINITY).galley.mesh_bounds.center().y;
     (middle("x") - middle("H")).max(0.0)
 }

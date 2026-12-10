@@ -173,8 +173,8 @@ pub enum DialogHeaderLook {
     /// The title row on the dialog's surface, a rule under it inside the padding and the region gap before the body.
     #[default]
     Ruled,
-    /// A title bar: the title row on a band of the hover fill across the dialog's top, a rule under the band across the
-    /// dialog's whole width and the row gap before the body: FilmCraft's.
+    /// A title bar: the title row on a band of the chrome surface (`surface.chrome`) across the dialog's top, a rule
+    /// under the band across the dialog's whole width and the row gap before the body: FilmCraft's.
     Band,
 }
 
@@ -194,7 +194,7 @@ pub(crate) fn adapt_header(props: &mut ContainerProps, env: &crate::runtime::env
 }
 
 /// Paints the band of a dialog's title bar under [`DialogHeaderLook::Band`] behind the header region `ui` fills: the
-/// hover fill from the dialog's inner edge at the top and the sides, `pad` out from the region, down to the region's
+/// chrome surface from the dialog's inner edge at the top and the sides, `pad` out from the region, down to the region's
 /// bottom, with the divider rule along that bottom across the same width.
 fn title_band(ui: &Ui, pad: Pad) {
     let env = crate::runtime::env::Env::of(ui);
@@ -216,7 +216,7 @@ fn title_band(ui: &Ui, pad: Pad) {
     }
     let radius = tokens.shape.radius.surface;
     let corner = crate::style::UiTokens::corner(radius - edge);
-    let fill = crate::style::rgba_color(colors.state.hover);
+    let fill = crate::style::rgba_color(colors.surface.chrome);
     let rounding = egui::CornerRadius { sw: 0, se: 0, ..corner };
     let painter = ui.painter();
     painter.rect_filled(band, rounding, fill);
