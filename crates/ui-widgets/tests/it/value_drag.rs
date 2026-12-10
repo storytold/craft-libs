@@ -531,6 +531,71 @@ fn in_a_bar_scope_a_number_field_takes_the_wheel_only_focused_and_only_over_the_
     assert_ne!(*number.borrow(), stepped, "the field kept its focus: back over the bar, the wheel steps it again");
 }
 
+/// photocraft#19749: a focused number field in a `WheelScope::Bar` scope counts only whole wheel notches and steps
+/// under Alt as under no modifier when its step is whole, and not at all when its step is a fraction. Outside a bar the
+/// field keeps the general rule: a part notch counts one and Alt steps fine.
+#[trial]
+fn a_focused_bar_number_field_counts_whole_notches_and_reads_alt_by_its_step() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::in_region;
+    use craft_ui::text::NumberField;
+    use std::cell::Cell;
+
+    /// The field's value after one wheel gesture of `notches` (each a line event of its own frame) under `mods`, the
+    /// field focused, in a bar scope or not, stepping by `step` from `start`.
+    fn after(bar: bool, step: f64, start: f64, notches: &[f32], mods: Modifiers) -> f64 {
+        let value = RefCell::new(start);
+        let field = Cell::new(None);
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 40.0)), |ui| {
+                let body = |ui: &mut Ui| {
+                    let mut number = Some(*value.borrow());
+                    let response = NumberField::new("Field", Bind::bound(&mut number)).range(0.0..=100.0).step(step).show(ui).edit.response;
+                    *value.borrow_mut() = number.unwrap_or(start);
+                    field.set(Some((response.id, response.rect)));
+                };
+                if bar { with_env(ui, |set| set.wheel = Some(WheelScope::Bar), body) } else { body(ui) }
+            });
+        };
+        let mut frames = Frames::new();
+        frames.idle(3, &mut show);
+        let (id, rect) = field.get().expect("the field showed");
+        request(&frames.ctx, FocusTarget::Id(id));
+        frames.idle(2, &mut show);
+        frames.advance(1.0);
+        frames.frame(vec![pointer::moved(rect.center())], &mut show);
+        for notch in notches {
+            let event = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, *notch),
+                phase: egui::TouchPhase::Move,
+                modifiers: mods,
+                source: egui::MouseWheelSource::Wheel,
+            };
+            frames.frame(vec![event], &mut show);
+        }
+        frames.idle(2, &mut show);
+        value.take()
+    }
+    let third = [1.0 / 3.0; 3];
+    for bar in [true, false] {
+        let plain = after(bar, 1.0, 50.0, &[1.0], Modifiers::NONE);
+        assert!(plain > 50.0, "bar {bar}: a plain notch steps the focused field");
+        let alt = after(bar, 1.0, 50.0, &[1.0], Modifiers::ALT);
+        let parts = after(bar, 1.0, 50.0, &third, Modifiers::NONE);
+        if bar {
+            assert_eq!(alt, plain, "in a bar, Alt on a whole-step field steps like a plain notch");
+            assert_eq!(after(bar, 0.1, 0.5, &[1.0], Modifiers::ALT), 0.5, "in a bar, Alt on a fractional-step field steps nothing");
+            assert_eq!(parts, 50.0, "in a bar, three thirds of a notch step nothing");
+            assert!(after(bar, 1.0, 50.0, &[2.0], Modifiers::NONE) > plain, "in a bar, two notches step two");
+        } else {
+            assert!(alt > 50.0 && alt < plain, "outside a bar, Alt steps fine: {alt}");
+            assert!(parts > 50.0, "outside a bar, a part notch still counts: {parts}");
+        }
+    }
+}
+
 thread_local! {
     /// The id of the number field the bar view showed when it last ran.
     static BAR_FIELD: std::cell::Cell<egui::Id> = const { std::cell::Cell::new(egui::Id::NULL) };
