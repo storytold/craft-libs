@@ -22,15 +22,21 @@ pub use scalar::{ScalarKeyPolicy, ScalarKeyTrigger};
 #[doc(hidden)]
 pub use scalar::{ScalarRow, register_scalar};
 
+/// The access node for an item row, indexed by the hash of its key.
+pub(crate) const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
+
 #[doc(hidden)]
 pub use claims::capture;
 #[doc(hidden)]
-pub use claims::claim;
-#[doc(hidden)]
 pub use claims::take_claimed;
 #[doc(hidden)]
+pub use claims::take_first_claimed;
+pub use claims::take_first_claimed_placed;
+#[doc(hidden)]
+pub use claims::{claim, claim_primary_drag_escape};
+#[doc(hidden)]
 pub use claims::{claim_alt_tap, take_alt_tap};
-pub(crate) use claims::{fire_claimed, hold_escape, take_first_claimed};
+pub(crate) use claims::{fire_claimed, hold_escape};
 /// The types `Intents` reads and returns, for an app that reads the window's intents (`with_window_intents`).
 pub use craft_behavior::{AccessRequest, Intent, MoveMods, NavMove, PartRef};
 pub use input::held;
@@ -57,6 +63,54 @@ pub(crate) use route::{
     activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
 };
 pub use route::{escape_mods, focus_holds, leftover_events};
+
+/// A key release and the dismissal inputs that arrived before it in this pass.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct KeyRelease {
+    /// The pointer position when the key was released.
+    pub pointer: Option<egui::Pos2>,
+    /// A nonrepeating Escape press arrived before the release.
+    pub escape_before: bool,
+    /// The positions of pointer button presses that arrived before the release.
+    pub presses_before: Vec<egui::Pos2>,
+}
+
+/// Reads the first recorded release of `key` in this pass, regardless of its focus target.
+pub fn release(ctx: &Context, key: Key) -> Option<KeyRelease> {
+    current(ctx, |stage| stage.releases.iter().find(|(up, _)| *up == key).map(|(_, release)| release.clone()))
+}
+
+/// The key and pointer events applied in this pass, with their places shared by routed intents and claimed chords.
+#[doc(hidden)]
+pub fn pass_events(ctx: &Context) -> Vec<(usize, Event)> {
+    current(ctx, |stage| stage.events.clone())
+}
+
+/// Whether the key event at `place` among this pass's events went down without Alt, Ctrl or Command; `None` when no
+/// recorded key press has that place, which includes key events the pass applied without recording a press, such as a
+/// claimed Tab. A key step reads its own event's modifiers, so a modifier change later in the pass does
+/// not change it.
+pub fn key_without_command_mods(ctx: &Context, place: usize) -> Option<bool> {
+    current(ctx, |stage| stage.key_plain.iter().find(|(at, _)| *at == place).map(|(_, plain)| *plain))
+}
+
+/// Whether the key press at `place` among this pass's events is an auto-repeat of a held key; `None` when no key press
+/// has that place.
+pub fn key_repeat_at(ctx: &Context, place: usize) -> Option<bool> {
+    current(ctx, |stage| input::press_repeat_at(&stage.events, place))
+}
+
+/// Whether `key` is down now and its release will be routed, named as a [`release`] names it: by its physical key, or
+/// its typed key when the platform reports no physical key.
+pub fn key_down(ctx: &Context, key: Key) -> bool {
+    current(ctx, |stage| stage.pressed.iter().any(|(held, _)| *held == key))
+}
+
+/// The places among this pass's events of the Escape presses that are not repeats, in arrival order.
+pub fn escape_places(ctx: &Context) -> Vec<usize> {
+    current(ctx, |stage| stage.escape_places.clone())
+}
 
 /// A menu-bar key of an in-window bar (spec 9.7). F10 reaches the bar on every OS; Alt keys only off a Mac.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,7 +255,9 @@ struct LeftClip {
 /// What the input hook recorded for the next pass's begin hook.
 #[derive(Default)]
 struct Batch {
+    events: Vec<(usize, Event)>,
     presses: Vec<Press>,
+    pointer_presses: Vec<(usize, egui::Pos2)>,
     /// How many key presses the strip left in egui's input.
     egui_presses: usize,
     shortcuts: Vec<Shortcut>,
@@ -231,6 +287,8 @@ struct Batch {
     access: Vec<(Action, usize)>,
     escapes: Vec<EscapePress>,
     claimed: Vec<Chord>,
+    /// The place among the frame's events ([`Batch::place`]) of each of `claimed`.
+    claimed_places: Vec<usize>,
     nav: NavKeys,
     menu: Vec<MenuKey>,
     /// A lone Alt tap ended in this pass and a tool claimed it.
@@ -320,6 +378,7 @@ struct Source {
     place: usize,
     /// Shift was held at the press; never for a text.
     shift: bool,
+    mods: Mods,
 }
 
 #[derive(Clone, Default)]
@@ -351,6 +410,9 @@ struct Node {
     /// The part of the owner that opens the popup whose state the node reports, when that part has no node of its own:
     /// Expand and Collapse on the node go to the part instead of activating the owner.
     toggle: Option<PartRef>,
+    /// The collection item whose node `redirect_node` gave its collection: a click on the node is also that item's
+    /// own activation, as a pointer click on it is.
+    item: Option<Id>,
 }
 
 #[derive(Default)]
@@ -359,6 +421,8 @@ struct AltTrack {
     /// The modifiers of the last `Modifiers` event, `None` before the first.
     last: Option<Mods>,
     other_key: bool,
+    /// The window lost the focus and has not got it back: an Alt held now went down in another window.
+    away: bool,
     /// The right Alt key is down: text typed with it (AltGr) teaches the layout nothing.
     right: bool,
 }
@@ -366,9 +430,18 @@ struct AltTrack {
 #[derive(Default)]
 pub(crate) struct Stage {
     batch: Batch,
+    events: Vec<(usize, Event)>,
+    /// Each key press's place among the frame's events, and whether it went down without Alt, Ctrl or Command.
+    key_plain: Vec<(usize, bool)>,
+    /// The places of this pass's Escape presses that are not repeats.
+    escape_places: Vec<usize>,
+    releases: Vec<(Key, KeyRelease)>,
     routed: HashMap<Option<Id>, Routed>,
-    claimed: Vec<(Id, Chord)>,
+    /// Each claimed chord with its owner and its place among the frame's events; a fired command's claim has none.
+    claimed: Vec<(Id, Chord, Option<usize>)>,
     claims: Vec<(Id, Chord)>,
+    /// A component holding Escape only until its current primary press ends.
+    primary_drag_escape: Option<Id>,
     /// The tool hosts that claim the next lone Alt tap, from the pass that registered them.
     alt_claims: Vec<Id>,
     /// The claimer of the lone Alt tap that ended in this pass.
@@ -448,6 +521,9 @@ pub(crate) struct Stage {
     /// The keys that were down when a modal layer opened or closed: their repeats reach neither layer until a fresh
     /// press or the release.
     held_over: Vec<Key>,
+    /// The Space held down began as the canvas's, over the document canvas with a control focused elsewhere: its repeats
+    /// are the canvas's too, whether or not its press fired a command that holds the key.
+    canvas_space_down: bool,
     /// The modifiers of the last Escape of the pass that became a `Cancel`.
     escape_mods: Option<Mods>,
     /// The Escapes that windows opened from this one handed on (`intents::hand_on_cancel`), by their modifiers: the next

@@ -7,7 +7,7 @@ use crate::contract::{
     Outcome, Props, Remember as _, Role, SelectMode, ShowCollection as _, Sizing,
 };
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, StyleCx};
 use craft_behavior::{DisplayOrder, IconId, ItemLayout, ItemSource, Metrics, NavShape, Preview, ScrollPos, Selection, TileLayout};
 use craft_theme::Srgba;
 use egui::{Pos2, Rect, Response, Ui, Vec2};
@@ -99,6 +99,8 @@ pub struct SwatchTableOutput {
     pub chosen: Vec<usize>,
     /// The entry a double click or Enter asked to edit this pass.
     pub open: Option<usize>,
+    /// The item whose context menu is requested or open, keyed by its table index.
+    pub context: Option<usize>,
     /// The keys Delete or Backspace deleted this pass (`CollectionEvent::Delete`).
     pub delete: Vec<usize>,
     /// What this pass did to the preview of the cell under the pointer: `Shows` in the pass the pointer moves onto a
@@ -430,6 +432,12 @@ pub struct SwatchTable<'a> {
     /// Whether the cells are wells at the control height, as a palette's swatches are, instead of small touching cells.
     #[prop]
     wells: bool,
+    /// Whether the table asks for the width of one cell, not of every cell in one row, where it takes its width from
+    /// its content: in a host sized by its content (a floating panel) the host's other content sets the width and the
+    /// cells wrap to it, so a list that grows (recent colors) adds rows instead of widening the host. A count
+    /// `per_row` and a honeycomb ask for their own width.
+    #[prop]
+    follow_width: bool,
     /// How the cells sit: touching, or the theme's item gap apart.
     #[prop]
     spacing: SwatchSpacing,
@@ -472,6 +480,7 @@ impl<'a> SwatchTable<'a> {
             span: false,
             tips: false,
             wells: false,
+            follow_width: false,
             spacing: SwatchSpacing::Touching,
             marks: None,
             max_rows: None,
@@ -530,6 +539,13 @@ impl<'a> SwatchTable<'a> {
         self
     }
 
+    /// Only primary clicks pick cells. Secondary clicks still report a context request.
+    #[must_use]
+    pub fn primary_picks(mut self, on: bool) -> Self {
+        self.items = self.items.primary_picks(on);
+        self
+    }
+
     /// Shows the table.
     pub fn show_all(mut self, ui: &mut Ui) -> SwatchTableOutput {
         let (swatches, tips, wells) = (self.swatches, self.tips, self.wells);
@@ -559,12 +575,14 @@ impl<'a> SwatchTable<'a> {
     }
 }
 
-/// The style of a table: it has no look of its own; its cells are swatch faces.
+/// The style of a table: the focus ring around the whole table; its cells are swatch faces.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SwatchTableStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
 }
 
 impl Component for SwatchTable<'_> {
@@ -574,8 +592,8 @@ impl Component for SwatchTable<'_> {
     type Style = SwatchTableStyle;
     type Output = SwatchTableOutput;
 
-    fn style(_: &StyleCx<'_>, _: SwatchTableStyleKey) -> SwatchTableStyle {
-        SwatchTableStyle { metrics: Metrics::new() }
+    fn style(cx: &StyleCx<'_>, _: SwatchTableStyleKey) -> SwatchTableStyle {
+        SwatchTableStyle { metrics: Metrics::new(), focus: cx.focus_look() }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> SwatchTableOutput {
@@ -602,6 +620,7 @@ impl Component for SwatchTable<'_> {
             selected: selection.lead.filter(|_| changed),
             chosen: selection.items,
             open,
+            context: response.menu.map(|request| request.key),
             delete,
             preview,
         }
@@ -625,13 +644,15 @@ impl Collection for SwatchTable<'_> {
     }
 
     /// Where the table takes its width from its content it asks for every cell in one row, or its count per row: the
-    /// room it is offered then wraps the cells, as it does where it is given the width.
+    /// room it is offered then wraps the cells, as it does where it is given the width. With `follow_width` it asks
+    /// for one cell and wraps to the width the host's other content sets.
     fn ideal_width(&self, _item: Option<Vec2>, _line: f32, cx: &StyleCx<'_>) -> f32 {
         let cells = self.cells();
         if self.arrangement == SwatchArrangement::Honeycomb {
             return HoneycombLayout::new(cells, self.cell(cx)).columns() as f32 * self.cell(cx) + 0.5;
         }
-        let columns = self.per_row.map_or(cells, |columns| columns.max(1).min(cells));
+        let wrapped = if self.follow_width { cells.min(1) } else { cells };
+        let columns = self.per_row.map_or(wrapped, |columns| columns.max(1).min(cells));
         // Half a point over, so the division that counts the columns back never rounds below `columns`.
         columns as f32 * self.cell(cx) + columns.saturating_sub(1) as f32 * self.gap(cx) + 0.5
     }

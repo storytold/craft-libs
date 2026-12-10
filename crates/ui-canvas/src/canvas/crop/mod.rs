@@ -115,6 +115,8 @@ struct Report {
 #[derive(Clone, Default)]
 struct Live {
     drag: Option<Drag>,
+    /// The modifiers when the primary button went down, before crossing the drag threshold.
+    primary_down: Option<(f64, Mods)>,
 }
 
 /// The crop frame of a document, edited by dragging it as Photoshop's Classic crop does (or moving and turning the image
@@ -433,7 +435,16 @@ impl CropOverlay<'_> {
         if !matches!(kind, Kind::Line { .. }) {
             cx.begin();
         }
-        Some(Drag { kind, at_press: *frame, from, press_view: self.image_mode.then_some(view), last: *frame, changed: false, pointer: origin })
+        Some(Drag {
+            kind,
+            draw_start_lines: Vec::new(),
+            at_press: *frame,
+            from,
+            press_view: self.image_mode.then_some(view),
+            last: *frame,
+            changed: false,
+            pointer: origin,
+        })
     }
 
     /// One step of the drag with the pointer at screen point `pos`.
@@ -452,8 +463,7 @@ impl CropOverlay<'_> {
         // PLAN: pl.F1's `held` is typed `Vec<egui::Key>` at the stub; shortcuts-w2 must return `craft_keymap::Key` for this compare.
         let held_space = crate::runtime::keys::held(&cx.ctx).contains(&Key::Space);
         let to = drag.press_view.as_ref().unwrap_or(&view).to_doc(pos);
-        let (to, lines) = rules.snapped(drag, &view, to, mods, held_space);
-        self.report.snapped = lines;
+        let (to, mut lines) = rules.snapped(drag, &view, to, mods, held_space);
         if let Some(next) = rules.proposal(drag, to, mods, held_space) {
             drag.last = next;
             drag.changed |= next != drag.at_press;
@@ -466,6 +476,8 @@ impl CropOverlay<'_> {
                 }
             }
         }
+        drag.add_draw_start_lines(&mut lines);
+        self.report.snapped = lines;
         self.report.dragging = true;
         match drag.kind {
             Kind::Turn { .. } => self.report.turning = Some(drag.last.angle),
@@ -781,12 +793,18 @@ impl Component for CropOverlay<'_> {
             let mods = press.mods;
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
+                    live.primary_down = Some((start.time, mods));
                     if grab == Grab::Part(BoxPart::Inside) && press.double_pressed() && !self.draws() {
                         self.report.apply = Some(CropApply::DoubleClick);
                     }
                 }
                 PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
+                    let press_mods = live.primary_down.take().filter(|(time, _)| *time == start.time).map_or(mods, |(_, held)| held);
                     if let Some(mut drag) = self.begin(cx, &space, &frame, grab, start.origin, mods) {
+                        if let Kind::Draw { anchor, cur, .. } = &mut drag.kind {
+                            (*anchor, drag.draw_start_lines) = self.rules(&cx.env).snap_draw_start(*anchor, press_mods);
+                            *cur = *anchor;
+                        }
                         self.step(cx, &space, &mut drag, pos, mods);
                         live.drag = Some(drag);
                     }
@@ -800,6 +818,9 @@ impl Component for CropOverlay<'_> {
                 // The press phases reach only the pass that has the frame's input, so a second pass of the frame
                 // reports no Straighten end and finishes no drag a second time.
                 PressPhase::Release { start, click, .. } => {
+                    if start.button == PointerButton::Primary {
+                        live.primary_down = None;
+                    }
                     if let Some(at) = context_click(&press) {
                         self.report.context = Some((at, press.mods));
                     }
@@ -812,6 +833,7 @@ impl Component for CropOverlay<'_> {
                     }
                 }
                 PressPhase::Cancel { .. } => {
+                    live.primary_down = None;
                     self.report.straighten_ended |= grab == Grab::Line;
                     if let Some(drag) = live.drag.take() {
                         self.report.view = drag.press_view;
@@ -838,11 +860,21 @@ impl Component for CropOverlay<'_> {
             cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
         }
         self.report.scrolls_at = live.drag.as_ref().and_then(|drag| drag.scrolls_at(self.image_mode, self.auto_center));
+        // A gesture's view comes from the press: it shows in this pass's canvas rect, as the canvas settles it, so the
+        // frame painted through it and a host mapping through the reported view meet the same place.
+        if let Some(reported) = self.report.view.as_mut() {
+            reported.rect = view.rect;
+        }
         *cx.memory::<Live>() = live;
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let space = space_of(&cx.env, cx.rect);
+        let mut space = space_of(&cx.env, cx.rect);
+        // An image-mode gesture moves the view with the frame, and the host takes that view in the next pass: painted
+        // through this pass's view the frame would jump by the step for a pass and back, so it paints through the new one.
+        if let Some(view) = self.report.view {
+            space.view = view;
+        }
         let live = cx.recall::<Live>();
         let frame = self.shown(cx.value(), &space.view);
         let picked =
