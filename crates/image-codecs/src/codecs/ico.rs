@@ -66,6 +66,7 @@ const MAX_ICO_ICC_TOTAL: u64 = 64 << 20;
 fn check_iccp(payload: &[u8], max: u64, total: &mut u64) -> Result<(), CodecError> {
     use std::io::Read;
     let per_profile = max.min(MAX_ICO_ICC_BYTES);
+    let mut accepted = false;
     let mut at = PNG_SIGNATURE.len();
     loop {
         let Some(head) = payload.get(at..at.saturating_add(8)) else { return Ok(()) };
@@ -75,6 +76,7 @@ fn check_iccp(payload: &[u8], max: u64, total: &mut u64) -> Result<(), CodecErro
         let Some(end) = data.checked_add(length) else { return Ok(()) };
         let Some(chunk) = payload.get(data..end) else { return Ok(()) };
         if kind == b"iCCP"
+            && !accepted
             && payload.get(end..end.saturating_add(4)).is_some_and(|crc| {
                 u32::from_be_bytes([crc[0], crc[1], crc[2], crc[3]]) == crc32fast::hash(&payload[at + 4..end])
             })
@@ -92,7 +94,11 @@ fn check_iccp(payload: &[u8], max: u64, total: &mut u64) -> Result<(), CodecErro
                 Ok(got) if got as u64 > limit => {
                     return Err(CodecError::LimitExceeded(format!("an icon frame's embedded colour profile exceeds {limit} bytes")));
                 }
-                Ok(got) => *total = (*total).saturating_add(got as u64),
+                Ok(got) => {
+                    *total = (*total).saturating_add(got as u64);
+                    // The PNG decoder keeps one profile; later iCCP chunks are not its input.
+                    accepted = true;
+                }
                 // A profile the decoder will reject as malformed still spent what it inflated
                 // before failing, so later profiles stay under the aggregate budget.
                 Err(_) => *total = (*total).saturating_add(sink.len() as u64),
@@ -261,9 +267,13 @@ impl DibLayout {
 /// applies [`DibLayout::check`] once the frame is known to be a supported image of its entry.
 fn dib_layout(format: Format, payload: &[u8]) -> Result<DibLayout, CodecError> {
     let bad = || CodecError::malformed(format, "truncated icon DIB frame");
-    if payload.len() < 40 || le_u32(payload, 0).ok_or_else(bad)? != 40 {
+    let header_size = le_u32(payload, 0).ok_or_else(bad)?;
+    // BITMAPINFOHEADER, BITMAPV4HEADER and BITMAPV5HEADER share the fields read here; each
+    // starts its colour table and pixels after its own header, not at a fixed 40 bytes.
+    if !matches!(header_size, 40 | 108 | 124) || payload.len() < header_size as usize {
         return Err(bad());
     }
+    let header_size = header_size as usize;
     let top_down = le_i32(payload, 8).ok_or_else(bad)? < 0;
     let width = le_i32(payload, 4).ok_or_else(bad)?.unsigned_abs();
     let stored_height = le_i32(payload, 8).ok_or_else(bad)?.unsigned_abs();
@@ -299,7 +309,7 @@ fn dib_layout(format: Format, payload: &[u8]) -> Result<DibLayout, CodecError> {
         0
     };
     let palette_len = palette_count.checked_mul(4).ok_or_else(|| CodecError::InvalidImage("icon palette overflows usize".to_string()))?;
-    let xor_start = 40usize.checked_add(palette_len).ok_or_else(|| CodecError::InvalidImage("icon DIB overflows usize".to_string()))?;
+    let xor_start = header_size.checked_add(palette_len).ok_or_else(|| CodecError::InvalidImage("icon DIB overflows usize".to_string()))?;
     let xor_end = xor_start.checked_add(xor_len).ok_or_else(|| CodecError::InvalidImage("icon DIB overflows usize".to_string()))?;
     let end = xor_end.checked_add(and_len).ok_or_else(|| CodecError::InvalidImage("icon DIB overflows usize".to_string()))?;
     // Windows always writes the AND mask, but some 32-bit writers omit it and keep transparency
@@ -339,7 +349,7 @@ fn decode_dib(format: Format, payload: &[u8], limits: &Limits) -> Result<Image, 
                 let mask_value = (1usize << bits) - 1;
                 let index = (usize::from(payload[xor_at + bit_at / 8]) >> shift) & mask_value;
                 let colour = if index < palette_count {
-                    let at = 40usize + index * 4;
+                    let at = xor_start - palette_count * 4 + index * 4;
                     (payload[at + 2], payload[at + 1], payload[at], if transparent { 0 } else { 255 })
                 } else {
                     // An index past the palette has no stored colour; the AND mask still
@@ -458,6 +468,12 @@ fn decode_entry(format: Format, payload: &[u8], entry: &IconEntry, limits: &Limi
         return Err(CodecError::malformed(format, "an icon frame is neither PNG nor DIB"));
     };
     if format == Format::Cur {
+        let (width, height) = image.dimensions();
+        // A hotspot names a pixel of this frame. One outside it is malformed, so selection can
+        // fall through to a later frame rather than report a position the image does not have.
+        if u32::from(entry.hotspot.0) >= width || u32::from(entry.hotspot.1) >= height {
+            return Err(CodecError::malformed(format, "the cursor hotspot lies outside its frame"));
+        }
         image.set_cursor_hotspot(Some(entry.hotspot));
     }
     Ok(image)

@@ -168,6 +168,22 @@ fn png_with_exif_after_idat(png: &[u8], exif: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Corrupts the stored checksum of the first chunk of `kind`.
+fn corrupt_chunk_crc(png: &mut [u8], kind: &[u8; 4]) {
+    let at = png.windows(4).position(|w| w == kind).unwrap() - 4;
+    let length = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+    png[at + 8 + length] ^= 0xFF;
+}
+
+/// A 32-bit DIB frame built with a BITMAPV4HEADER (108) or BITMAPV5HEADER (124) instead of the
+/// 40-byte BITMAPINFOHEADER: the pixel and mask offsets move to the end of the bigger header.
+fn dib_with_extended_header(width: usize, height: usize, pixels: &[[u8; 4]], header: usize) -> Vec<u8> {
+    let mut dib = dib_32(width, height, pixels);
+    dib[0..4].copy_from_slice(&le32(header as u32));
+    dib.splice(40..40, vec![0u8; header - 40]);
+    dib
+}
+
 /// A PNG carrying an iCCP chunk inflating to `profile` zero bytes.
 fn png_with_profile(profile: usize) -> Vec<u8> {
     use std::io::Write;
@@ -294,10 +310,10 @@ fn cursor_dib_32bit_frame_decodes_bgra_and_keeps_stored_alpha() {
         [0, 0, 0, 255],   // bottom-right: the AND mask is ignored while alpha is present
     ];
     let dib = dib_32(2, 2, pixels);
-    let bytes = cur_container(2, 2, &dib, (7, 9));
+    let bytes = cur_container(2, 2, &dib, (1, 1));
     let back = decode_as_with(Format::Cur, &bytes, &DecodeOptions::default()).unwrap();
     assert_eq!(back.dimensions(), (2, 2));
-    assert_eq!(back.cursor_hotspot(), Some((7, 9)));
+    assert_eq!(back.cursor_hotspot(), Some((1, 1)));
     // The rows decode bottom-up XOR data to top-down RGBA, and BGRA to RGBA. The stored alpha,
     // 128 included, is authoritative: the AND mask only matters to frames without alpha.
     let want: Vec<u8> = [[255u8, 0, 0, 255], [0, 0, 255, 128], [0, 255, 0, 255], [0, 0, 0, 255]].concat();
@@ -559,6 +575,40 @@ fn probe_size_reads_a_png_icons_trailing_exif_orientation() {
     let back = decode_as_with(Format::Ico, &icon, &DecodeOptions::default()).unwrap();
     assert_eq!(back.dimensions(), (6, 8), "decode turns the frame upright");
     assert_eq!(probe_size(&icon).unwrap(), (6, 8), "the probe finds the same trailing EXIF");
+}
+
+#[test]
+fn probe_size_ignores_exif_after_a_broken_critical_chunk() {
+    // The decoder fails at an IDAT whose checksum does not match, so it never reaches a trailing
+    // eXIf; the probe must not accept that EXIF's orientation either.
+    let png = encode(&rgba_image(8, 6, &rgba_pixels(8, 6, 3)), Format::Png, &EncodeOptions::default()).unwrap();
+    let mut png = png_with_exif_after_idat(&png, &orientation_exif(6));
+    corrupt_chunk_crc(&mut png, b"IDAT");
+    let icon = container(1, 8, 6, &png, (0, 0));
+    assert_eq!(probe_size(&icon).unwrap(), (8, 6), "stored size, not the unreachable EXIF orientation");
+}
+
+#[test]
+fn a_v4_or_v5_dib_header_moves_the_pixel_data() {
+    let pixels = [[255u8, 0, 0, 255], [0, 0, 255, 128], [0, 255, 0, 255], [0, 0, 0, 255]];
+    for header in [108usize, 124] {
+        let dib = dib_with_extended_header(2, 2, &pixels, header);
+        let bytes = container(1, 2, 2, &dib, (0, 0));
+        let back = decode_as_with(Format::Ico, &bytes, &DecodeOptions::default()).unwrap();
+        assert_eq!(back.data(), rgba_bytes(&pixels).as_slice(), "header {header}");
+        assert_eq!(probe_size(&bytes).unwrap(), (2, 2), "header {header}");
+    }
+}
+
+#[test]
+fn a_cursor_frame_with_an_out_of_frame_hotspot_falls_through() {
+    let larger = encode(&rgba_image(4, 4, &rgba_pixels(4, 4, 9)), Format::Png, &EncodeOptions::default()).unwrap();
+    let smaller = encode(&rgba_image(2, 2, &rgba_pixels(2, 2, 7)), Format::Png, &EncodeOptions::default()).unwrap();
+    // The largest frame's hotspot has x == width, so it has no pixel; the 2x2 frame's is valid.
+    let bytes = multi_container(2, &[(4, 4, (4, 0), &larger), (2, 2, (1, 1), &smaller)]);
+    let back = decode_as_with(Format::Cur, &bytes, &DecodeOptions::default()).unwrap();
+    assert_eq!(back.dimensions(), (2, 2));
+    assert_eq!(back.cursor_hotspot(), Some((1, 1)));
 }
 
 #[test]
