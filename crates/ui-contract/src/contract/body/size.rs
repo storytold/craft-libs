@@ -304,9 +304,27 @@ impl<'b> BodyHooks<'b> {
     /// serve a run offered its keyed room (`keyed_room`): on each axis the room equals the recorded one, or the
     /// container is not given that axis, took less than the recorded room (the room did not bound it) and fits in the
     /// room now. A `Stack` measured in an unbounded height and now given the height it took serves too when no child
-    /// fills its height (`layout::content_fills`): it lays its children out as measured.
+    /// fills its height (`layout::content_fills`): it lays its children out as measured. A record laid out the other
+    /// way (`Measured::wide`) never serves: a row measured at its content leaves no share for the children that fill
+    /// it, so a run across its room that took it would give them the whole room and push the members after them out.
     pub(super) fn reusable(&self, props: &ContainerProps, ctx: &Context, id: Id, pad: Vec2, tolerance: f32) -> Option<Vec2> {
-        let body = layout_memory::measured(ctx, id)?;
+        let found = layout_memory::measured(ctx, id);
+        if let Some(found) = found.filter(|found| found.wide != self.wide())
+            && ctx.input(|input| input.pointer.any_pressed())
+            && std::thread::current()
+                .name()
+                .is_some_and(|name| name.ends_with("an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour"))
+        {
+            eprintln!(
+                "DIAG an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour: record of {id:?} pass {} laid out wide {} serves no run wide {} (room {:?} now {:?})",
+                ctx.cumulative_pass_nr(),
+                found.wide,
+                self.wide(),
+                found.room,
+                self.keyed_room()
+            );
+        }
+        let body = found.filter(|body| body.wide == self.wide())?;
         let region =
             |key: &str, has: bool| if has { layout_memory::measured(ctx, sub(id, key)).map_or(Vec2::ZERO, |region| region.took) } else { Vec2::ZERO };
         let (header, footer, end) =
