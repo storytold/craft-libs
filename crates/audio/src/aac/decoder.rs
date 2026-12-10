@@ -108,6 +108,9 @@ impl Decoder {
         if asc.object_type != 2 {
             return Err(Error::Unsupported("audio object type other than AAC LC"));
         }
+        if asc.frame_length_flag {
+            return Err(Error::Unsupported("960-sample frames"));
+        }
         if usize::from(asc.sf_index) >= crate::aac::SAMPLE_RATES.len() || asc.sample_rate == 0 {
             return Err(Error::InvalidConfig("a sampling frequency index with no rate"));
         }
