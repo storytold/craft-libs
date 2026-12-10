@@ -2,7 +2,7 @@
 //! specification, with tiny pictures generated in code. No file produced by Word is used.
 
 use craft_wordmodel::fill::Fill;
-use craft_wordmodel::para::{Anchor, InlineObject, ShapeKind, Wrap};
+use craft_wordmodel::para::{Anchor, InlineObject, ShapeKind, Wrap, WrapText};
 use craft_wordmodel::props::Rgb;
 use proptest::prelude::*;
 
@@ -145,6 +145,36 @@ fn floating_picture_from_the_blip_store_keeps_position_and_wrap() {
     assert_eq!((*w, *h), (144.0, 72.0));
     assert_eq!((float.wrap, float.h_rel, float.v_rel, float.x, float.y), (Wrap::Square, Anchor::Page, Anchor::Margin, 72.0, 36.0));
     assert_eq!(doc.media.get(media).map(|b| b.as_slice()), Some(png.as_slice()));
+}
+
+#[test]
+fn floating_picture_preserves_wrap_text_side() {
+    let png = tiny_png();
+    for (wr, wrk, below, expected_wrap, expected_side) in [
+        (2, 0, false, Wrap::Square, WrapText::BothSides),
+        (2, 1, false, Wrap::Square, WrapText::Left),
+        (2, 2, false, Wrap::Square, WrapText::Right),
+        (2, 3, false, Wrap::Square, WrapText::Largest),
+        (2, 4, false, Wrap::Square, WrapText::BothSides),
+        (4, 1, false, Wrap::Tight, WrapText::Left),
+        (4, 2, false, Wrap::Tight, WrapText::Right),
+        (5, 3, false, Wrap::Through, WrapText::Largest),
+        (1, 1, false, Wrap::TopAndBottom, WrapText::BothSides),
+        (3, 1, true, Wrap::BehindText, WrapText::BothSides),
+        (3, 2, false, Wrap::InFrontOfText, WrapText::BothSides),
+    ] {
+        let pic = sp(&[fsp(75, 1025, 0xA00), fopt(&[(0x0104, 1)], &[])]);
+        let art = art_content(&[fbse_png(&png)], &[pic]);
+        let flags = spa_flags(1, 0, wr, below) | (wrk << 9);
+        let spas = plc(&[1, 3], &spa(1025, [1440, 720, 4320, 2160], flags));
+        let text = "A\u{8}B\r";
+        let ccp = text.chars().count() as u32;
+        let spec = StructSpec { text, extra_pairs: vec![(40, spas), (50, art)], ..structured_spec(text, ccp) };
+        let doc = read(&struct_doc(&spec)).expect("opens");
+        let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
+        let Some(InlineObject::Image { float, .. }) = p0.objects.first() else { panic!("no image: {:?}", p0.objects) };
+        assert_eq!((float.wrap, float.wrap_text), (expected_wrap, expected_side), "wr={wr} wrk={wrk} below={below}");
+    }
 }
 
 /// Layout in table cell is `fLayoutInCell` (bit 15) of the Group Shape Boolean Properties
