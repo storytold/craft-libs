@@ -31,6 +31,11 @@ pub(crate) const ROOT: Auid = guid(0xB3B398A5, 0x1C90, 0x11D4, [0x80, 0x53, 0x08
 /// target set (AAF Object Specification v1.1 §27.19). No published register lists it; this is
 /// the label in files that other AAF writers produce.
 pub(crate) const ROOT_HEADER_PROPERTY: Auid = ul([0x06, 0x0E, 0x2B, 0x34, 0x01, 0x01, 0x01, 0x02, 0x0D, 0x01, 0x03, 0x01, 0x01, 0x02, 0x01, 0x00]);
+/// The root object's MetaDictionary property (`pid::ROOT_META_DICTIONARY`) as a label: the first
+/// step of a target path into the meta-dictionary. Like [`ROOT_HEADER_PROPERTY`], from files
+/// that other AAF writers produce.
+pub(crate) const ROOT_META_DICTIONARY_PROPERTY: Auid =
+    ul([0x06, 0x0E, 0x2B, 0x34, 0x01, 0x01, 0x01, 0x02, 0x0D, 0x01, 0x03, 0x01, 0x01, 0x01, 0x01, 0x00]);
 /// The meta-dictionary (class 0x25 of the meta-model, 06.0E.2B.34.02.06.01.01.0D.01.01.01.02.25.00.00).
 pub(crate) const META_DICTIONARY: Auid = meta_class(0x25);
 
@@ -44,6 +49,7 @@ pub(crate) mod meta {
     use super::meta_class;
     use crate::aaf::store::Auid;
     pub const CLASS_DEFINITION: Auid = meta_class(0x01);
+    pub const TYPE_DEFINITION: Auid = meta_class(0x03);
     pub const PROPERTY_DEFINITION: Auid = meta_class(0x02);
     pub const TYPE_INTEGER: Auid = meta_class(0x04);
     pub const TYPE_STRONG_REFERENCE: Auid = meta_class(0x05);
@@ -182,6 +188,7 @@ pub(crate) mod pid {
     pub const OPDEF_NUMBER_INPUTS: u16 = 0x1E07;
     pub const OPDEF_PARAMETERS_DEFINED: u16 = 0x1E09;
     // ParameterDefinition
+    pub const PARAMDEF_TYPE: u16 = 0x1F01;
     pub const PARAMDEF_DISPLAY_UNITS: u16 = 0x1F03;
     // Mob
     pub const MOB_ID: u16 = 0x4401;

@@ -41,6 +41,10 @@ fn walk<'a>(o: &'a Obj, out: &mut Vec<&'a Obj>) {
     }
 }
 
+fn keys_of(o: &Obj, p: u16, key: u16) -> HashSet<Vec<u8>> {
+    o.objs(p).iter().filter_map(|d| d.data(key).map(<[u8]>::to_vec)).collect()
+}
+
 fn keys(dict: &Obj, p: u16) -> HashSet<Vec<u8>> {
     dict.objs(p).iter().filter_map(|d| d.data(pid::IDENTIFICATION).map(<[u8]>::to_vec)).collect()
 }
@@ -94,8 +98,10 @@ fn the_meta_dictionary_holds_the_class_model_of_the_file() {
         let (classes, types) = (by_id(pid::META_CLASS_DEFINITIONS), by_id(pid::META_TYPE_DEFINITIONS));
         assert!(classes.values().all(|c| c.class == ids::meta::CLASS_DEFINITION));
 
-        // every class reaches InterchangeObject (its own parent); every property has a known type
+        // every class reaches InterchangeObject, or MetaDefinition for the meta-model (each its own
+        // parent); every property has a known type
         let interchange_object = ids::class(0x01).to_vec();
+        let roots = [interchange_object.clone(), ids::meta_class(0x24).to_vec()];
         // per class: local tag -> required
         let mut defined: HashMap<Vec<u8>, HashMap<u16, bool>> = HashMap::new();
         for (id, c) in &classes {
@@ -104,7 +110,7 @@ fn the_meta_dictionary_holds_the_class_model_of_the_file() {
                 at = weak_target(classes[&at].get(pid::CLASS_PARENT), path::META_CLASSES);
                 assert!(classes.contains_key(&at), "parent of {id:02x?}");
             }
-            assert_eq!(at, interchange_object);
+            assert!(roots.contains(&at), "{id:02x?} reaches {at:02x?}");
             for prop in c.objs(pid::CLASS_PROPERTIES) {
                 assert_eq!(prop.class, ids::meta::PROPERTY_DEFINITION);
                 assert!(types.contains_key(prop.data(pid::PROPERTY_TYPE).unwrap()), "type of {:?}", prop.string(pid::META_NAME));
@@ -165,7 +171,8 @@ fn the_meta_dictionary_holds_the_class_model_of_the_file() {
 /// StrongReferenceSet" of its targets. Walked from the root object through the property
 /// definitions in the meta-dictionary, each one reaches a set of objects of the referenced class,
 /// by the same local ids that the weak references of that type use in the referenced-properties
-/// table. Readers that resolve the path (pyaaf2) fail on a step that names no property.
+/// table, and every written weak reference of that type names an object in that set. Readers that
+/// resolve the path (pyaaf2) fail on a step that names no property.
 #[test]
 fn every_weak_reference_target_path_resolves_from_the_root() {
     let bytes = written(&rich_document(), false);
@@ -173,21 +180,33 @@ fn every_weak_reference_target_path_resolves_from_the_root() {
     let meta = root.strong(pid::ROOT_META_DICTIONARY).unwrap();
     let classes: HashMap<Vec<u8>, &Obj> =
         meta.objs(pid::META_CLASS_DEFINITIONS).iter().map(|c| (c.data(pid::META_IDENTIFICATION).unwrap().to_vec(), c)).collect();
-    let interchange_object = ids::class(0x01).to_vec();
     let ancestry = |class: &[u8]| -> Vec<&Obj> {
         let mut at = class.to_vec();
         let mut chain = Vec::new();
         loop {
             let c = classes.get(&at).unwrap_or_else(|| panic!("class {at:02x?}"));
             chain.push(*c);
-            if at == interchange_object {
+            let parent = weak_target(c.get(pid::CLASS_PARENT), path::META_CLASSES);
+            if parent == at {
                 return chain;
             }
-            at = weak_target(c.get(pid::CLASS_PARENT), path::META_CLASSES);
+            at = parent;
         }
     };
     // the definitions of the properties an object of `class` may have
     let properties = |class: &[u8]| -> Vec<&Obj> { ancestry(class).into_iter().flat_map(|c| c.objs(pid::CLASS_PROPERTIES)).collect() };
+    // The meta-dictionary's own properties belong to the meta-model, which the dictionary does not
+    // describe: their labels and local ids, from the Elements register.
+    let meta_model = [
+        (
+            super::ids::ul([0x06, 0x0E, 0x2B, 0x34, 0x01, 0x01, 0x01, 0x02, 0x06, 0x01, 0x01, 0x07, 0x07, 0x00, 0x00, 0x00]),
+            pid::META_CLASS_DEFINITIONS,
+        ),
+        (
+            super::ids::ul([0x06, 0x0E, 0x2B, 0x34, 0x01, 0x01, 0x01, 0x02, 0x06, 0x01, 0x01, 0x07, 0x08, 0x00, 0x00, 0x00]),
+            pid::META_TYPE_DEFINITIONS,
+        ),
+    ];
     let header = root.strong(pid::ROOT_HEADER).unwrap();
     let mut all = Vec::new();
     walk(header, &mut all);
@@ -198,21 +217,33 @@ fn every_weak_reference_target_path_resolves_from_the_root() {
     for t in weak_types {
         let name = t.string(pid::META_NAME).unwrap_or_default();
         let (first, steps) = t.data(pid::WEAK_TARGET_SET).unwrap().as_chunks::<16>().0.split_first().unwrap();
-        assert_eq!(first, &ids::ROOT_HEADER_PROPERTY, "{name}: the path starts at the root's Header property");
-        let (mut object, mut pids) = (header, vec![pid::ROOT_HEADER]);
+        let in_meta = *first == ids::ROOT_META_DICTIONARY_PROPERTY;
+        let (mut object, mut pids) = match *first {
+            ids::ROOT_HEADER_PROPERTY => (header, vec![pid::ROOT_HEADER]),
+            ids::ROOT_META_DICTIONARY_PROPERTY => (meta, vec![pid::ROOT_META_DICTIONARY]),
+            _ => panic!("{name}: the path starts at no property of the root"),
+        };
+        let mut targets: &[Obj] = &[];
         for (i, label) in steps.iter().enumerate() {
-            let definition = properties(&object.class)
-                .into_iter()
-                .find(|d| d.data(pid::META_IDENTIFICATION) == Some(&label[..]))
-                .unwrap_or_else(|| panic!("{name}: step {} is not a property of class {:02x?}", i + 1, object.class));
-            let p = definition.u16(pid::PROPERTY_LOCAL_ID).unwrap();
+            let p = if in_meta {
+                meta_model.iter().find(|(l, _)| l == label).map(|(_, p)| *p)
+            } else {
+                properties(&object.class)
+                    .into_iter()
+                    .find(|d| d.data(pid::META_IDENTIFICATION) == Some(&label[..]))
+                    .and_then(|d| d.u16(pid::PROPERTY_LOCAL_ID))
+            }
+            .unwrap_or_else(|| panic!("{name}: step {} is not a property of class {:02x?}", i + 1, object.class));
             pids.push(p);
             if i + 1 < steps.len() {
                 object = object.strong(p).unwrap_or_else(|| panic!("{name}: step {} is not a strong reference", i + 1));
             } else {
                 assert!(matches!(object.get(p), Some(Value::StrongSet(..))), "{name}: the path ends at a strong reference set");
+                targets = object.objs(p);
                 let target = weak_target(t.get(pid::WEAK_REFERENCED_TYPE), path::META_CLASSES);
-                for o in object.objs(p) {
+                assert!(classes.contains_key(&target), "{name}: refers to an undefined class");
+                // objects of the meta-model's own classes are not described in the dictionary
+                for o in targets.iter().filter(|o| !in_meta || classes.contains_key(&o.class[..])) {
                     assert!(
                         ancestry(&o.class).iter().any(|c| c.data(pid::META_IDENTIFICATION) == Some(&target[..])),
                         "{name}: a target of another class"
@@ -223,14 +254,39 @@ fn every_weak_reference_target_path_resolves_from_the_root() {
         let id = t.data(pid::META_IDENTIFICATION).unwrap();
         for o in &all {
             for d in properties(&o.class).into_iter().filter(|d| d.data(pid::PROPERTY_TYPE) == Some(id)) {
-                if let Some(Value::Weak(path, ..)) = o.get(d.u16(pid::PROPERTY_LOCAL_ID).unwrap()) {
+                if let Some(Value::Weak(path, key_pid, key)) = o.get(d.u16(pid::PROPERTY_LOCAL_ID).unwrap()) {
                     assert_eq!(path, &pids, "{name}: a weak reference stored with another path");
+                    assert!(targets.iter().any(|t| t.data(*key_pid) == Some(&key[..])), "{name}: a weak reference to no object of the set");
                     references += 1;
                 }
             }
         }
     }
     assert!(references > 0);
+}
+
+/// AAF Object Specification v1.1 §8.5: a ParameterDefinition's Type (required) names the type of
+/// the parameter's values. Each one written names the Rational type the values are written with,
+/// and that type is in the meta-dictionary.
+#[test]
+fn parameter_definitions_name_the_type_of_their_values() {
+    let bytes = written(&rich_document(), false);
+    let root = store::read(&bytes).unwrap();
+    let types = keys_of(root.strong(pid::ROOT_META_DICTIONARY).unwrap(), pid::META_TYPE_DEFINITIONS, pid::META_IDENTIFICATION);
+    let dict = root.strong(pid::ROOT_HEADER).unwrap().strong(pid::DICTIONARY).unwrap();
+    let definitions = dict.objs(pid::PARAMETER_DEFINITIONS);
+    assert!(!definitions.is_empty());
+    for d in definitions {
+        let ty = weak_target(d.get(pid::PARAMDEF_TYPE), path::META_TYPES);
+        assert_eq!(ty, def::TYPE_RATIONAL, "{:?}", d.string(pid::NAME));
+        assert!(types.contains(&ty));
+    }
+    // and the values use that type: an indirect value's type id follows its byte order
+    let mut all = Vec::new();
+    walk(&root, &mut all);
+    let values: Vec<&[u8]> = all.iter().filter_map(|o| o.data(pid::CONSTANT_VALUE).or(o.data(pid::CP_VALUE))).collect();
+    assert!(!values.is_empty());
+    assert!(values.iter().all(|v| v.get(1..17) == Some(&def::TYPE_RATIONAL[..])));
 }
 
 #[test]

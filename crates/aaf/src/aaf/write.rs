@@ -428,9 +428,16 @@ pub(crate) fn write(
         opdefs.push(o);
     }
     let pdefs = vec![
-        definition(cls::PARAMETER_DEFINITION, def::PARAM_LEVEL, "Level").data_prop(pid::PARAMDEF_DISPLAY_UNITS, utf16z("")),
-        definition(cls::PARAMETER_DEFINITION, def::PARAM_AMPLITUDE, "Amplitude").data_prop(pid::PARAMDEF_DISPLAY_UNITS, utf16z("")),
-    ];
+        definition(cls::PARAMETER_DEFINITION, def::PARAM_LEVEL, "Level"),
+        definition(cls::PARAMETER_DEFINITION, def::PARAM_AMPLITUDE, "Amplitude"),
+    ]
+    .into_iter()
+    // both values are written as indirect Rationals; Type names that type in the meta-dictionary
+    .map(|d| {
+        d.with(pid::PARAMDEF_TYPE, Value::Weak(path::META_TYPES.to_vec(), pid::META_IDENTIFICATION, def::TYPE_RATIONAL.to_vec()))
+            .data_prop(pid::PARAMDEF_DISPLAY_UNITS, utf16z(""))
+    })
+    .collect();
     let idefs = if uses_varying || !used_ops.is_empty() {
         vec![
             definition(cls::INTERPOLATION_DEFINITION, def::INTERP_LINEAR, "Linear"),

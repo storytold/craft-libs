@@ -4,18 +4,21 @@
 //! their object model from the file (LibAAF) refuse a file whose sets are empty.
 //!
 //! [`CLASSES`] holds every class the writer uses and its ancestors, each with the properties the
-//! writer sets on it; [`TYPES`] holds every type those properties use and the types those are
-//! made of. Labels, local tags, parents, optionality and type structure are copied from the SMPTE
+//! writer sets on it, and the meta-model class a TypeDefinitionWeakReference refers to; [`TYPES`]
+//! holds every type those properties use and the types those are made of. Labels, local tags, parents, optionality and type structure are copied from the SMPTE
 //! registers (Groups ST 395, Elements ST 335, Types ST 2003 and Labels ST 400, as published at
 //! registry.smpte-ra.org on 2026-11-02); names are the AAF names the registers give. One
-//! exception: the Types register starts a weak reference's target path with the Header class
-//! label, but the path is made of properties from the root object (§27.19), so it starts with the
-//! root's Header property ([`ROOT_HEADER_PROPERTY`]), as in the files other writers produce.
+//! Two exceptions, where the files other writers produce differ from the registers and readers
+//! follow the files. The Types register starts a weak reference's target path with the Header or
+//! MetaDictionary class label, but the path is made of properties from the root object (§27.19),
+//! so it starts with the root's Header or MetaDictionary property ([`ROOT_HEADER_PROPERTY`],
+//! [`ROOT_META_DICTIONARY_PROPERTY`]). DateStruct, TimeStruct and TimeStamp name their members in
+//! lowercase (see the table).
 //! `tests::the_meta_dictionary_holds_the_class_model_of_the_file` checks that every property
 //! written is defined and that every reference in the model resolves;
 //! `tests::every_weak_reference_target_path_resolves_from_the_root` walks the target paths.
 
-use super::ids::{META_DICTIONARY, ROOT_HEADER_PROPERTY, class, meta, path, pid, ul};
+use super::ids::{META_DICTIONARY, ROOT_HEADER_PROPERTY, ROOT_META_DICTIONARY_PROPERTY, class, meta, meta_class, path, pid, ul};
 use super::store::{Auid, Obj, Value, utf16z};
 
 /// A class definition: name, class id, parent class id, concrete, the properties it defines.
@@ -87,6 +90,11 @@ const fn c(name: &'static str, id: u8, parent: u8, concrete: bool, props: &'stat
     Class { name, id: class(id), parent: class(parent), concrete, props }
 }
 
+/// An abstract class of the meta-model (`meta_class(xx)`).
+const fn m(name: &'static str, id: u8, parent: u8, props: &'static [Prop]) -> Class {
+    Class { name, id: meta_class(id), parent: meta_class(parent), concrete: false, props }
+}
+
 const fn p(name: &'static str, pid: u16, id: u128, ty: Auid, usage: Use) -> Prop {
     Prop { name, pid, id: u(id), ty, usage }
 }
@@ -100,6 +108,14 @@ const fn t(name: &'static str, id: Auid, kind: Kind) -> Type {
 #[rustfmt::skip]
 pub(crate) const CLASSES: &[Class] = &[
     c("InterchangeObject", 0x01, 0x01, false, &[]),
+    // The meta-model's root, with the properties every definition in the meta-dictionary has, and
+    // the class a TypeDefinitionWeakReference refers to. A reader that finds MetaDefinition here
+    // takes its properties from here (pyaaf2 does).
+    m("MetaDefinition", 0x24, 0x24, &[
+        p("Identification", 0x0005, 0x060E2B34_01010102_06010107_13000000, T_AUID, Key),
+        p("Name", 0x0006, 0x060E2B34_01010102_03020401_02010000, T_STRING, Req),
+    ]),
+    m("TypeDefinition", 0x03, 0x24, &[]),
     c("EssenceDescriptor", 0x24, 0x01, false, &[
         p("Locator", 0x2F01, 0x060E2B34_01010102_06010104_06030000, T_LOCATOR_STRONG_REFERENCE_VECTOR, Opt),
     ]),
@@ -220,6 +236,7 @@ pub(crate) const CLASSES: &[Class] = &[
         p("Parameters", 0x0B03, 0x060E2B34_01010102_06010104_060A0000, T_PARAMETER_STRONG_REFERENCE_VECTOR, Opt),
     ]),
     c("ParameterDefinition", 0x1D, 0x1A, true, &[
+        p("Type", 0x1F01, 0x060E2B34_01010102_06010104_01060000, T_TYPE_DEFINITION_WEAK_REFERENCE, Req),
         p("DisplayUnits", 0x1F03, 0x060E2B34_01010102_0530050B_01000000, T_STRING, Opt),
     ]),
     c("SoundDescriptor", 0x42, 0x25, true, &[
@@ -287,6 +304,7 @@ const T_RATIONAL: Auid = u(0x060E2B34_01040101_03010100_00000000);
 const T_DATE_STRUCT: Auid = u(0x060E2B34_01040101_03010500_00000000);
 const T_TIME_STRUCT: Auid = u(0x060E2B34_01040101_03010600_00000000);
 const T_TIME_STAMP: Auid = u(0x060E2B34_01040101_03010700_00000000);
+const T_TYPE_DEFINITION_WEAK_REFERENCE: Auid = u(0x060E2B34_01040101_05010900_00000000);
 const T_VERSION_TYPE: Auid = u(0x060E2B34_01040101_03010300_00000000);
 const T_UINT8_ARRAY12: Auid = u(0x060E2B34_01040101_04010200_00000000);
 const T_UINT8_ARRAY8: Auid = u(0x060E2B34_01040101_04010800_00000000);
@@ -355,9 +373,13 @@ pub(crate) const TYPES: &[Type] = &[
     t("AUID", T_AUID, Record(&[("Data1", T_UINT32), ("Data2", T_UINT16), ("Data3", T_UINT16), ("Data4", T_UINT8_ARRAY8)])),
     t("MobIDType", T_MOB_ID_TYPE, Record(&[("SMPTELabel", T_UINT8_ARRAY12), ("Length", T_UINT8), ("InstanceHigh", T_UINT8), ("InstanceMid", T_UINT8), ("InstanceLow", T_UINT8), ("Material", T_AUID)])),
     t("Rational", T_RATIONAL, Record(&[("Numerator", T_INT32), ("Denominator", T_INT32)])),
-    t("DateStruct", T_DATE_STRUCT, Record(&[("Year", T_INT16), ("Month", T_UINT8), ("Day", T_UINT8)])),
-    t("TimeStruct", T_TIME_STRUCT, Record(&[("Hour", T_UINT8), ("Minute", T_UINT8), ("Second", T_UINT8), ("Fraction", T_UINT8)])),
-    t("TimeStamp", T_TIME_STAMP, Record(&[("Date", T_DATE_STRUCT), ("Time", T_TIME_STRUCT)])),
+    // The member names of these three are lowercase, not as in the spec (§21.1) and the Types
+    // register (Year, Hour, Date...): that is how files from other writers name them, and pyaaf2
+    // looks the members up by those names, so with the register's names it cannot write a
+    // timestamp (KeyError on "year"). The names do not change the stored bytes.
+    t("DateStruct", T_DATE_STRUCT, Record(&[("year", T_INT16), ("month", T_UINT8), ("day", T_UINT8)])),
+    t("TimeStruct", T_TIME_STRUCT, Record(&[("hour", T_UINT8), ("minute", T_UINT8), ("second", T_UINT8), ("fraction", T_UINT8)])),
+    t("TimeStamp", T_TIME_STAMP, Record(&[("date", T_DATE_STRUCT), ("time", T_TIME_STRUCT)])),
     t("VersionType", T_VERSION_TYPE, Record(&[("VersionMajor", T_INT8), ("VersionMinor", T_INT8)])),
     t("UInt8Array12", T_UINT8_ARRAY12, FixedArray(T_UINT8, 12)),
     t("UInt8Array8", T_UINT8_ARRAY8, FixedArray(T_UINT8, 8)),
@@ -393,6 +415,7 @@ pub(crate) const TYPES: &[Type] = &[
     t("TrackStrongReference", T_TRACK_STRONG_REFERENCE, StrongReference(class(0x38))),
     t("EssenceDescriptorStrongReference", T_ESSENCE_DESCRIPTOR_STRONG_REFERENCE, StrongReference(class(0x24))),
     t("ControlPointStrongReference", T_CONTROL_POINT_STRONG_REFERENCE, StrongReference(class(0x19))),
+    t("TypeDefinitionWeakReference", T_TYPE_DEFINITION_WEAK_REFERENCE, WeakReference(meta::TYPE_DEFINITION, &[ROOT_META_DICTIONARY_PROPERTY, u(0x060E2B34_01010102_06010107_08000000)])),
     t("DataDefinitionWeakReference", T_DATA_DEFINITION_WEAK_REFERENCE, WeakReference(class(0x1B), &[ROOT_HEADER_PROPERTY, u(0x060E2B34_01010102_06010104_02020000), u(0x060E2B34_01010102_06010104_05050000)])),
     t("OperationDefinitionWeakReference", T_OPERATION_DEFINITION_WEAK_REFERENCE, WeakReference(class(0x1C), &[ROOT_HEADER_PROPERTY, u(0x060E2B34_01010102_06010104_02020000), u(0x060E2B34_01010102_06010104_05030000)])),
     t("ParameterDefinitionWeakReference", T_PARAMETER_DEFINITION_WEAK_REFERENCE, WeakReference(class(0x1D), &[ROOT_HEADER_PROPERTY, u(0x060E2B34_01010102_06010104_02020000), u(0x060E2B34_01010102_06010104_05040000)])),
