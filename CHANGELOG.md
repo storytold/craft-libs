@@ -11,7 +11,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `BlockAddIDValue`, `BlockAddIDName` and `BlockAddIDExtraData`), goes in the track's `TrackEntry` in order.
   `TrackSpec::new` sets none, and a track without mappings is written byte for byte as before. `MkvWriter::new`
   refuses a mapping value under 2, a value with type 0 (whose `BlockAddID` is 1, under the value's range) or a
-  name that isn't printable ASCII, which RFC 9559 doesn't allow.
+  name that isn't printable ASCII, which RFC 9559 doesn't allow, and a track with more than one Dolby Vision
+  mapping, which would read back as no configuration.
 - `BlockAdditionMapping::dolby_vision` (with the `isobmff` feature) is the mapping for an
   `isobmff::DolbyVisionConfig`: its box type as a big-endian integer and its record. A Matroska file keeps a Dolby
   Vision source's configuration when the writer adds this mapping to the track's `block_addition_mappings`, which

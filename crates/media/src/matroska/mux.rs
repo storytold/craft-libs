@@ -4,6 +4,7 @@
 
 use std::io::{Seek, SeekFrom, Write};
 
+use crate::matroska::dolby_vision::is_dolby_vision_type;
 use crate::matroska::ebml::{write_id, write_size, write_unknown_size};
 use crate::matroska::error::{Error, Result};
 use crate::matroska::ids::{
@@ -61,8 +62,8 @@ pub struct TrackSpec {
     /// `SeekPreRoll` in nanoseconds.
     pub seek_pre_roll_ns: u64,
     /// The track's `BlockAdditionMapping`s, written in its `TrackEntry` in this order; none by
-    /// default. A Dolby Vision configuration is one: `BlockAdditionMapping::dolby_vision` builds it
-    /// (with the `isobmff` feature).
+    /// default. A Dolby Vision configuration is one, and a track has at most one:
+    /// `BlockAdditionMapping::dolby_vision` builds it (with the `isobmff` feature).
     pub block_addition_mappings: Vec<BlockAdditionMapping>,
 }
 
@@ -294,15 +295,20 @@ pub struct MkvWriter<W: Write + Seek> {
 impl<W: Write + Seek> MkvWriter<W> {
     /// Write the EBML header and Segment start to `w` and return a writer for `tracks`.
     ///
-    /// Fails when `tracks` is empty, `opts.timestamp_scale` is zero, or a block addition mapping
+    /// Fails when `tracks` is empty, `opts.timestamp_scale` is zero, a block addition mapping
     /// has a value under 2, a value with type 0 or a name that isn't printable ASCII, which RFC
-    /// 9559 doesn't allow.
+    /// 9559 doesn't allow, or a track has more than one Dolby Vision mapping (type `dvcC`, `dvvC`
+    /// or `dvwC`): which configuration applies would be unknown, so the track would read back
+    /// without one.
     pub fn new(mut w: W, tracks: Vec<TrackSpec>, mut opts: MuxOptions) -> Result<Self> {
         if tracks.is_empty() || opts.timestamp_scale == 0 {
             return Err(Error::Invalid("muxer needs at least one track and a non-zero timestamp scale".into()));
         }
         if !tracks.iter().flat_map(|t| &t.block_addition_mappings).all(BlockAdditionMapping::is_valid) {
             return Err(Error::Invalid("a block addition mapping's value is under 2 or set with type 0, or its name is not printable ASCII".into()));
+        }
+        if tracks.iter().any(|t| t.block_addition_mappings.iter().filter(|m| is_dolby_vision_type(m.id_type)).count() > 1) {
+            return Err(Error::Invalid("a track has more than one Dolby Vision block addition mapping, so which one applies is unknown".into()));
         }
         // A block stores its frame count minus one in a byte.
         opts.max_lace_frames = opts.max_lace_frames.clamp(1, 256);
@@ -673,6 +679,21 @@ mod tests {
         entries.map(|entry| Children::new(entry.data).filter(|e| e.id == BLOCK_ADDITION_MAPPING).map(|m| read(m.data)).collect()).collect()
     }
 
+    /// A VP9 video track with `mappings`.
+    fn video_with(mappings: Vec<BlockAdditionMapping>) -> TrackSpec {
+        let mut v = TrackSpec::new(TrackKind::Video, "V_VP9");
+        v.block_addition_mappings = mappings;
+        v
+    }
+
+    /// True when `MkvWriter::new` refuses `tracks`.
+    fn refused(tracks: Vec<TrackSpec>) -> bool {
+        MkvWriter::new(Cursor::new(Vec::new()), tracks, MuxOptions::default()).is_err()
+    }
+
+    /// The first five bytes of a profile 8.4 Dolby Vision record, the shortest record that reads.
+    const PROFILE_8_4_RECORD: [u8; 5] = [1, 0, 0x10, 0x25, 0x40];
+
     /// Laced frames get their timestamps from the block's and DefaultDuration, so a gap in the
     /// input must end the lace, and a track without DefaultDuration must not lace at all.
     #[test]
@@ -803,10 +824,10 @@ mod tests {
     /// even when it holds a Dolby Vision record.
     #[test]
     fn every_mapping_is_written_and_one_of_another_type_is_no_dolby_vision_configuration() {
-        // ITU-T T.35 metadata (type 4) in the block additions with ID 2, holding the first five
-        // bytes of a profile 8.4 record, which only its type keeps from reading as one; then a
-        // mapping that states only its type.
-        let mut t35 = BlockAdditionMapping::new(4, [1, 0, 0x10, 0x25, 0x40]);
+        // ITU-T T.35 metadata (type 4) in the block additions with ID 2, holding a profile 8.4
+        // record, which only its type keeps from reading as one; then a mapping that states only
+        // its type.
+        let mut t35 = BlockAdditionMapping::new(4, PROFILE_8_4_RECORD);
         t35.value = Some(2);
         t35.name = Some("ITU-T T.35 metadata".into());
         let mut v = TrackSpec::new(TrackKind::Video, "V_MPEGH/ISO/HEVC");
@@ -823,32 +844,48 @@ mod tests {
     /// in. A value of exactly 2 with a printable name is allowed.
     #[test]
     fn the_writer_refuses_a_block_addition_mapping_the_rfc_forbids() {
-        let video = |mappings: Vec<BlockAdditionMapping>| {
-            let mut v = TrackSpec::new(TrackKind::Video, "V_VP9");
-            v.block_addition_mappings = mappings;
-            v
-        };
-        let refused = |tracks: Vec<TrackSpec>| MkvWriter::new(Cursor::new(Vec::new()), tracks, MuxOptions::default()).is_err();
         for value in [0, 1] {
             let mut low = BlockAdditionMapping::new(4, Vec::new());
             low.value = Some(value);
-            assert!(refused(vec![video(vec![low])]), "a value of {value}");
+            assert!(refused(vec![video_with(vec![low])]), "a value of {value}");
         }
         let mut type_0 = BlockAdditionMapping::new(0, Vec::new());
         type_0.value = Some(2);
-        assert!(refused(vec![video(vec![type_0])]), "a value with type 0");
-        assert!(!refused(vec![video(vec![BlockAdditionMapping::new(0, Vec::new())])]), "type 0 with no value is allowed");
+        assert!(refused(vec![video_with(vec![type_0])]), "a value with type 0");
+        assert!(!refused(vec![video_with(vec![BlockAdditionMapping::new(0, Vec::new())])]), "type 0 with no value is allowed");
         let mut tabbed = BlockAdditionMapping::new(4, Vec::new());
         tabbed.name = Some("meta\tdata".into());
-        assert!(refused(vec![video(vec![tabbed])]), "a tab in the name");
+        assert!(refused(vec![video_with(vec![tabbed])]), "a tab in the name");
         let clean = BlockAdditionMapping::new(1, Vec::new());
         let mut low = BlockAdditionMapping::new(4, Vec::new());
         low.value = Some(1);
-        assert!(refused(vec![video(Vec::new()), video(vec![clean, low])]), "the last mapping of the last track");
+        assert!(refused(vec![video_with(Vec::new()), video_with(vec![clean, low])]), "the last mapping of the last track");
         let mut allowed = BlockAdditionMapping::new(4, Vec::new());
         allowed.value = Some(2);
         allowed.name = Some("ITU-T T.35 metadata".into());
-        assert!(!refused(vec![video(vec![allowed])]), "value 2 and a printable name are allowed");
+        assert!(!refused(vec![video_with(vec![allowed])]), "value 2 and a printable name are allowed");
+    }
+
+    /// A track carries at most one Dolby Vision mapping: with two, which configuration applies is
+    /// unknown and `Track::dolby_vision` reads none, so `MkvWriter::new` refuses the track rather
+    /// than write a configuration that is lost on reading. One Dolby Vision mapping beside mappings
+    /// of other types is written and reads back, on each track that has one.
+    #[test]
+    fn the_writer_refuses_a_second_dolby_vision_mapping_on_a_track() {
+        let dolby_vision = |code: &[u8; 4]| BlockAdditionMapping::new(u64::from(u32::from_be_bytes(*code)), PROFILE_8_4_RECORD);
+        let mut t35 = BlockAdditionMapping::new(4, Vec::new());
+        t35.value = Some(2);
+        for (first, second) in [(b"dvvC", b"dvvC"), (b"dvcC", b"dvwC")] {
+            let two = video_with(vec![dolby_vision(first), t35.clone(), dolby_vision(second)]);
+            let pair = format!("{} and {}", String::from_utf8_lossy(first), String::from_utf8_lossy(second));
+            assert!(refused(vec![video_with(Vec::new()), two]), "{pair} on the last track");
+        }
+        let one = |code: &[u8; 4]| video_with(vec![t35.clone(), dolby_vision(code)]);
+        let bytes = written(vec![one(b"dvcC"), one(b"dvwC")]);
+        let read: Vec<_> = open(&bytes[..]).unwrap().tracks.iter().map(|t| t.dolby_vision).collect();
+        let summary = crate::dolby_vision::DolbyVisionSummary::from_record(&PROFILE_8_4_RECORD);
+        assert!(summary.is_some());
+        assert_eq!(read, [summary, summary]);
     }
 
     /// A Dolby Vision configuration written as a track's mapping reads back as the same
