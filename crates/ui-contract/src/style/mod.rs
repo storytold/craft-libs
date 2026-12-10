@@ -35,7 +35,8 @@ pub use key::{EnvKey, Ink, StyleKey, TextInk};
 pub(crate) use look::StyleView;
 pub use look::{
     ColorSlot, ColorWalk, ComponentStyle, Corners, DataColor, DisabledSolidLook, FieldLook, FocusLook, HandleHover, IconLook, InlineHover,
-    ModalBackdrop, ScrollBarRest, SlotPath, SlotState, StyleColor, StyleColors, SurfaceKind, SurfaceLook, TextLook, TrackFill, TrackLook, ZoomEnds,
+    ModalBackdrop, ScrollBarRest, ScrollFades, SlotPath, SlotState, StyleColor, StyleColors, SurfaceKind, SurfaceLook, TextLook, TrackFill,
+    TrackLook, ZoomEnds,
 };
 pub use paint::{
     AutoScrollMarkLook, HandleLook, MarkerLook, ResetMarkLook, ResizeLineLook, RuleKind, RuleLook, RuleWidth, ScrollBarKind, ScrollBarLook,

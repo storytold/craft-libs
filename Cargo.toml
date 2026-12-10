@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["vendor/krilla", "vendor/hayro", "vendor/hayro-interpret", "vendor/hayro-syntax", "vendor/hayro-jbig2", "vendor/hayro-cmap", "vendor/hayro-postscript", "vendor/linesweeper", "vendor/vello_common", "vendor/vello_cpu", "vendor/kurbo", "vendor/skrifa"]
+exclude = ["vendor/bzip2-rs", "vendor/krilla", "vendor/hayro", "vendor/hayro-interpret", "vendor/hayro-syntax", "vendor/hayro-jbig2", "vendor/hayro-cmap", "vendor/hayro-postscript", "vendor/linesweeper", "vendor/vello_common", "vendor/vello_cpu", "vendor/kurbo", "vendor/skrifa"]
 
 [workspace.package]
 version = "0.1.0"
@@ -105,6 +105,7 @@ craft-sbs = { path = "crates/sbs" }
 craft-deckcraft-format = { path = "crates/deckcraft-format" }
 craft-designcraft-format = { path = "crates/designcraft-format" }
 craft-dxf = { path = "crates/dxf" }
+craft-embroidery = { path = "crates/embroidery" }
 craft-drawingml = { path = "crates/drawingml" }
 craft-ease = { path = "crates/ease" }
 craft-eps = { path = "crates/eps" }
@@ -142,6 +143,7 @@ craft-fig = { path = "crates/fig" }
 craft-fonts-build = { path = "crates/fonts-build" }
 craft-font-subset = { path = "crates/font-subset" }
 # The HarfBuzz subsetter from storytold's HarfBuzz fork (branch rust-subset-15.0.0: HarfBuzz 15.0.0 plus rust/harfbuzz-subset-sys).
+# If updating this pin changes cut_face output, bump CUT_FACE_VERSION in crates/font-subset/src/lib.rs.
 harfbuzz-subset-sys = { git = "https://github.com/storytold/harfbuzz.git", rev = "f32ed1e548eaa8852bff47e49a90629a013a2faa" }
 craft-host = { path = "crates/host" }
 craft-gpu = { path = "crates/gpu" }
@@ -184,6 +186,7 @@ craft-midi = { path = "crates/midi" }
 craft-sf2 = { path = "crates/sf2" }
 craft-mime = { path = "crates/mime" }
 craft-nest = { path = "crates/nest" }
+craft-naming = { path = "crates/naming" }
 craft-nightly = { path = "crates/nightly" }
 craft-odf = { path = "crates/odf" }
 craft-ods = { path = "crates/ods" }

@@ -1,10 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use craft_ui::testing::trial;
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 
 use craft_theme::{ContrastChoice, ModeChoice, SuiteChoice, TextSize, ThemeId, ThemePair};
 
@@ -12,6 +9,7 @@ use super::SuiteClient;
 use crate::{
     AppearanceDraft, Op, Scope, SelectionChange, StoreError, StoreOptions, SuiteDir, SuiteWatch, Target,
     testing::{SAMPLE_THEME_ID, SAMPLE_THEME_JSON},
+    watch::tests::{settle, waker},
 };
 
 fn options() -> StoreOptions {
@@ -32,16 +30,19 @@ fn choice(theme: &str, mode: ModeChoice) -> SuiteChoice {
     SuiteChoice { theme_light: Some(id(theme)), theme_dark: Some(id(theme)), mode: Some(mode), ..SuiteChoice::default() }
 }
 
-/// The limit only ends a hung test; the built-in themes are parsed before the clock starts (see
-/// `watch::tests::wait_for`).
-fn settle(client: &mut SuiteClient) {
-    let _ = craft_theme::builtins();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while client.is_pending() {
-        assert!(Instant::now() < deadline, "the change never settled");
-        client.sync();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+#[trial]
+fn inline_picks_settle_without_a_worker_wake() {
+    let mut client = SuiteClient::memory();
+    client.sync();
+    client.change(Scope::Suite, theme("craft.graphite"));
+    client.change(Scope::Suite, SelectionChange::mode(ModeChoice::Dark));
+    let (woken, wake) = waker();
+    drop(wake);
+
+    settle(&mut client, Some(&woken));
+
+    assert_eq!(client.accepted().suite, choice("craft.graphite", ModeChoice::Dark));
+    assert!(!client.is_pending());
 }
 
 #[trial]
@@ -52,7 +53,7 @@ fn quick_picks_never_conflict_with_each_other() {
     client.change(Scope::Suite, theme("craft.graphite"));
     client.change(Scope::Suite, SelectionChange::mode(ModeChoice::Dark));
     assert_eq!(client.shown(&Scope::Suite), choice("craft.graphite", ModeChoice::Dark));
-    settle(&mut client);
+    settle(&mut client, None);
     assert_eq!(client.accepted().suite, choice("craft.graphite", ModeChoice::Dark));
     assert!(client.conflict().is_none() && client.failure().is_none());
 
@@ -60,18 +61,19 @@ fn quick_picks_never_conflict_with_each_other() {
     client.change(Scope::Suite, theme("craft.studio"));
     client.change(Scope::Suite, theme("craft.artcraft"));
     client.change(Scope::Suite, theme("craft.graphite"));
-    settle(&mut client);
+    settle(&mut client, None);
     assert_eq!(client.accepted().suite, choice("craft.graphite", ModeChoice::Dark));
     assert_eq!(client.accepted().revision, 4);
     assert!(client.conflict().is_none() && client.failure().is_none());
 
     // The same with a worker thread.
     let tmp = tempfile::tempdir().unwrap();
-    let mut threaded = SuiteClient::new(SuiteWatch::open(&SuiteDir::at(tmp.path()), options(), || {}));
+    let (woken, wake) = waker();
+    let mut threaded = SuiteClient::new(SuiteWatch::open(&SuiteDir::at(tmp.path()), options(), wake));
     threaded.sync();
     threaded.change(Scope::Suite, theme("craft.graphite"));
     threaded.change(Scope::Suite, SelectionChange::mode(ModeChoice::Light));
-    settle(&mut threaded);
+    settle(&mut threaded, Some(&woken));
     assert_eq!(threaded.accepted().suite, choice("craft.graphite", ModeChoice::Light));
     assert!(threaded.conflict().is_none() && threaded.failure().is_none());
 
@@ -86,7 +88,7 @@ fn quick_picks_never_conflict_with_each_other() {
         ..choice("craft.graphite", ModeChoice::Dark)
     };
     assert_eq!(client.shown(&Scope::Suite), expected);
-    settle(&mut client);
+    settle(&mut client, None);
     assert_eq!((&client.accepted().suite, client.accepted().revision), (&expected, 6));
     assert!(client.conflict().is_none() && client.failure().is_none());
 }
@@ -97,7 +99,7 @@ fn a_library_theme_on_its_way_never_shows_the_app_default() {
     client.sync();
     client.watch().request(Op::Import { bytes: Arc::from(SAMPLE_THEME_JSON.as_bytes()), as_copy: false, show_in_apps: false });
     client.change(Scope::Suite, theme("craft.graphite"));
-    settle(&mut client);
+    settle(&mut client, None);
     let sample = id(SAMPLE_THEME_ID);
     // In the library, but nothing picked it, so the suite hasn't loaded it.
     assert!(client.in_library(&sample) && !client.has_theme(&sample) && !client.is_loading(&sample));
@@ -111,7 +113,7 @@ fn a_library_theme_on_its_way_never_shows_the_app_default() {
         (client.shown(&Scope::Suite).theme_light, client.shown(&Scope::Suite).theme_dark),
         (Some(id("craft.graphite")), Some(id("craft.graphite")))
     );
-    settle(&mut client);
+    settle(&mut client, None);
     assert_eq!((client.shown(&Scope::Suite).theme_light, client.shown(&Scope::Suite).theme_dark), (Some(id("craft.graphite")), Some(sample.clone())));
     assert!(client.theme(&sample).is_some() && client.has_theme(&sample));
     assert!(!client.is_loading(&sample));
@@ -141,19 +143,19 @@ fn an_app_with_no_entry_follows_the_suite_and_its_own_change_reaches_no_other() 
     client.sync();
     let (a, b) = (Scope::App(craft_theme::AppId::parse("photocraft").unwrap()), Scope::App(craft_theme::AppId::parse("wordcraft").unwrap()));
     client.change(Scope::Suite, theme("craft.graphite"));
-    settle(&mut client);
+    settle(&mut client, None);
     assert_eq!(client.shown(&a), client.shown(&Scope::Suite), "no entry: the suite's choice");
     client.change(a.clone(), SelectionChange::theme_dark(id("craft.studio")).then(SelectionChange::mode(ModeChoice::Dark)));
     // Shown at once, before the write returns.
     assert_eq!((client.shown(&a).theme_dark, client.shown(&a).mode), (Some(id("craft.studio")), Some(ModeChoice::Dark)));
-    settle(&mut client);
+    settle(&mut client, None);
     let shown = client.shown(&a);
     assert_eq!((shown.theme_light, shown.theme_dark, shown.mode), (Some(id("craft.graphite")), Some(id("craft.studio")), Some(ModeChoice::Dark)));
     assert_eq!(client.shown(&b), client.shown(&Scope::Suite), "the other app still follows the suite");
     assert_eq!(client.shown(&Scope::Suite).theme_dark, Some(id("craft.graphite")), "the suite is unchanged");
     // All apps: the suite's dark theme replaces the app's own, which keeps only its mode.
     client.change(Scope::Suite, SelectionChange::theme_dark(id("craft.artcraft")));
-    settle(&mut client);
+    settle(&mut client, None);
     assert_eq!((client.shown(&a).theme_dark, client.shown(&a).mode), (Some(id("craft.artcraft")), Some(ModeChoice::Dark)));
 }
 
@@ -177,7 +179,7 @@ fn app_themes_list_the_builtins_and_the_shown_library_themes() {
     client.sync();
     assert!(!listed(&client).contains(&sample));
     client.change(Scope::App(craft_theme::AppId::parse("photocraft").unwrap()), SelectionChange::theme_dark(sample.clone()));
-    settle(&mut client);
+    settle(&mut client, None);
     assert_eq!(listed(&client).last(), Some(&sample), "using it in an app shows it");
     let refused = client.show_in_apps(sample.clone(), false);
     client.sync();
@@ -224,7 +226,7 @@ fn following_the_suite_empties_the_app_entry_in_order() {
     client.sync();
     client.change(Scope::Suite, SelectionChange::mode(ModeChoice::Light));
     client.change(app.clone(), SelectionChange::mode(ModeChoice::Dark));
-    settle(&mut client);
+    settle(&mut client, None);
     assert_eq!(client.shown(&app).mode, Some(ModeChoice::Dark));
 
     // Everything queued behind the first change: the order Update, FollowSuite, Update holds.
@@ -234,11 +236,11 @@ fn following_the_suite_empties_the_app_entry_in_order() {
     client.change(app.clone(), SelectionChange::mode(ModeChoice::Dark));
     assert_eq!(client.shown(&app).mode, Some(ModeChoice::Dark));
     assert_eq!(client.shown(&app).contrast, None, "the entry was emptied between the two");
-    settle(&mut client);
+    settle(&mut client, None);
     assert_eq!(client.accepted().apps[&photocraft()], SuiteChoice { mode: Some(ModeChoice::Dark), ..SuiteChoice::default() });
 
     client.follow_suite(photocraft());
-    settle(&mut client);
+    settle(&mut client, None);
     assert!(client.accepted().apps.is_empty());
     assert_eq!(client.shown(&app), client.shown(&Scope::Suite));
     assert!(client.failure().is_none());
@@ -255,7 +257,7 @@ fn commit_writes_to_its_target() {
     let draft = |target, same_as_all_apps, change| AppearanceDraft { target, same_as_all_apps, change };
 
     client.commit(&app, draft(Target::ThisApp, false, SelectionChange::mode(ModeChoice::Dark)));
-    settle(&mut client);
+    settle(&mut client, None);
     assert!(client.accepted().suite.is_empty());
     assert_eq!(client.accepted().entry(&scope).mode, Some(ModeChoice::Dark));
 
@@ -268,7 +270,7 @@ fn commit_writes_to_its_target() {
     assert_eq!(previewed.text_size, Some(TextSize::Large));
     assert_eq!(client.app_view(&app).suite.mode, None);
     client.commit(&app, all_apps);
-    settle(&mut client);
+    settle(&mut client, None);
     assert_eq!(client.shown(&scope), previewed);
     assert_eq!(client.accepted().suite.mode, Some(ModeChoice::Light));
     assert_eq!(client.accepted().entry(&scope), SuiteChoice { text_size: Some(TextSize::Large), ..SuiteChoice::default() });
@@ -278,12 +280,12 @@ fn commit_writes_to_its_target() {
     assert_eq!(client.shown_with(&app, &same).text_size, None, "the entry's text size goes with Same as All Apps");
     client.commit(&app, same);
     assert_eq!(client.app_view(&app).own, SuiteChoice { contrast: Some(ContrastChoice::High), ..SuiteChoice::default() });
-    settle(&mut client);
+    settle(&mut client, None);
     assert_eq!(client.accepted().entry(&scope), SuiteChoice { contrast: Some(ContrastChoice::High), ..SuiteChoice::default() });
     assert_eq!(client.app_view(&app).suite.mode, Some(ModeChoice::Light));
 
     client.commit(&app, draft(Target::ThisApp, true, SelectionChange::default()));
-    settle(&mut client);
+    settle(&mut client, None);
     assert!(client.accepted().apps.is_empty());
 }
 
