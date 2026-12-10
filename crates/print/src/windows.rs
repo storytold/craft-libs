@@ -511,9 +511,10 @@ fn driver_ticket(
                 return None;
             }
             let ns = feature.name.namespace_ref().filter(|ns| *ns != NS_PSK)?;
-            let option = feature.options.iter().find(|option| {
-                option.name.as_ref().is_some_and(|name| name.local_name == "Printer" && name.namespace_ref() == Some(ns))
-            })?;
+            let option = feature
+                .options
+                .iter()
+                .find(|option| option.name.as_ref().is_some_and(|name| name.local_name == "Printer" && name.namespace_ref() == Some(ns)))?;
             Some((feature, option))
         })
     {
@@ -570,12 +571,7 @@ fn driver_ticket(
 
 /// Give the advertised standard custom form the exact dimensions. The HP V4 driver expects
 /// direct scored dimensions on this option, so avoid writing the equivalent dead initializers.
-fn sized_custom_media(
-    capabilities: &PrintCapabilities,
-    xml: &str,
-    printer: &str,
-    sheet: (f64, f64),
-) -> Result<(PageMediaSize, (u32, u32)), Error> {
+fn sized_custom_media(capabilities: &PrintCapabilities, xml: &str, printer: &str, sheet: (f64, f64)) -> Result<(PageMediaSize, (u32, u32)), Error> {
     let unusable = || spool_error("the PDF sheet size is not usable");
     let (width, height) = ticket::micrometres(sheet.0).zip(ticket::micrometres(sheet.1)).ok_or_else(unusable)?;
     let available = ticket::custom_media(xml).ok_or_else(|| {
@@ -590,7 +586,12 @@ fn sized_custom_media(
         let mm = |value| f64::from(value) / 1000.0;
         spool_error(format!(
             "{printer} takes custom paper from {:.2} × {:.2} mm to {:.2} × {:.2} mm; it does not take {:.2} × {:.2} mm",
-            mm(min_width), mm(min_height), mm(max_width), mm(max_height), mm(width), mm(height)
+            mm(min_width),
+            mm(min_height),
+            mm(max_width),
+            mm(max_height),
+            mm(width),
+            mm(height)
         ))
     })?;
     let mut custom = capabilities
@@ -599,18 +600,20 @@ fn sized_custom_media(
         .ok_or_else(|| spool_error("the printer did not provide its custom paper option; nothing was sent"))?;
     for (key, value) in [("MediaSizeWidth", size.0), ("MediaSizeHeight", size.1)] {
         let selected = &mut custom.option_mut().scored_properties;
-        let mut matches = selected.iter_mut().filter(|property| {
-            property.name.as_ref().is_some_and(|name| name.local_name == key && name.namespace_ref() == Some(NS_PSK))
-        });
-        let property = matches.next().filter(|_| matches.next().is_none()).ok_or_else(|| {
-            spool_error("the printer did not provide unambiguous custom paper dimensions; nothing was sent")
-        })?;
+        let mut matches = selected
+            .iter_mut()
+            .filter(|property| property.name.as_ref().is_some_and(|name| name.local_name == key && name.namespace_ref() == Some(NS_PSK)));
+        let property = matches
+            .next()
+            .filter(|_| matches.next().is_none())
+            .ok_or_else(|| spool_error("the printer did not provide unambiguous custom paper dimensions; nothing was sent"))?;
         property.parameter_ref = None;
         property.value = Some(PropertyValue::Integer(i32::try_from(value).map_err(|_| unusable())?));
     }
-    custom
-        .parameters_mut()
-        .retain(|p| !(p.name.namespace_ref() == Some(NS_PSK) && matches!(p.name.local_name.as_str(), "PageMediaSizeMediaSizeWidth" | "PageMediaSizeMediaSizeHeight")));
+    custom.parameters_mut().retain(|p| {
+        !(p.name.namespace_ref() == Some(NS_PSK)
+            && matches!(p.name.local_name.as_str(), "PageMediaSizeMediaSizeWidth" | "PageMediaSizeMediaSizeHeight"))
+    });
     Ok((custom, size))
 }
 

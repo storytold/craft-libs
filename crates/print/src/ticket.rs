@@ -531,9 +531,7 @@ pub(crate) fn verify_custom_ticket(xml: &str, size: (u32, u32), landscape: bool)
         .find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, "PageMediaSize"))
         .and_then(|n| n.children().find(|o| o.has_tag_name((NS_PSF, "Option")) && named(*o, "CustomMediaSize")))
         .is_some_and(|media| {
-            ["MediaSizeWidth", "MediaSizeHeight"]
-                .into_iter()
-                .all(|side| integer(&document, media, "ScoredProperty", side).is_some_and(|v| v > 0))
+            ["MediaSizeWidth", "MediaSizeHeight"].into_iter().all(|side| integer(&document, media, "ScoredProperty", side).is_some_and(|v| v > 0))
         });
     if !confirmed {
         return Err(spool_error("the printer's driver did not confirm both sides of the custom paper; nothing was sent"));
