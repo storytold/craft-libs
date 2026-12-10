@@ -27,6 +27,7 @@ mod latin_theme_slots;
 mod legacy_forms;
 mod ligatures;
 mod line_numbering;
+mod list_style_links;
 mod locked_canvas;
 mod malformed;
 mod math_normal_text;

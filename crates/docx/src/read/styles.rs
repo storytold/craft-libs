@@ -346,8 +346,10 @@ impl Reader<'_> {
                 levels[i] = self.level(l, i);
                 explicit_levels[i] = true;
             }
-            if let Some(link) = a.child_val("w:numStyleLink") {
-                links.push((id, link.to_string()));
+            let style_link = a.child_val("w:styleLink").map(|s| self.pc.style_id(s));
+            let num_style_link = a.child_val("w:numStyleLink").map(|s| self.pc.style_id(s));
+            if let Some(link) = &num_style_link {
+                links.push((id, link.clone()));
             }
             let hex = |v: &str| v.len() == 8 && v.bytes().all(|b| b.is_ascii_hexdigit());
             abstracts.push(AbstractNum {
@@ -362,6 +364,8 @@ impl Reader<'_> {
                     // `multilevel` is what the writer derives for the nine levels read here.
                     .filter(|v| matches!(*v, "singleLevel" | "hybridMultilevel"))
                     .map(str::to_string),
+                style_link,
+                num_style_link,
             });
         }
         let mut nums = Vec::new();
@@ -385,16 +389,31 @@ impl Reader<'_> {
             nums.push(Num { id, abstract_id: abs, start_overrides, level_overrides });
         }
         // Abstracts that only link to a numbering style take that style's list levels.
-        for (aid, style) in links {
-            let num = self.doc.styles.get(&self.pc.style_id(&style)).and_then(|s| s.para.numbering).map(|n| n.num);
-            let src = num.and_then(|n| nums.iter().find(|x: &&Num| x.id == n)).map(|x| x.abstract_id);
-            let source = src
-                .filter(|s| *s != aid)
-                .and_then(|s| abstracts.iter().find(|a: &&AbstractNum| a.id == s))
-                .map(|a| (a.levels.clone(), a.explicit_levels));
-            if let (Some((levels, explicit_levels)), Some(a)) = (source, abstracts.iter_mut().find(|a| a.id == aid)) {
-                a.levels = levels;
-                a.explicit_levels = explicit_levels;
+        if !links.is_empty() {
+            let mut style_def: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+            let mut abs_index: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+            for (i, a) in abstracts.iter().enumerate() {
+                abs_index.entry(a.id).or_insert(i);
+                if let Some(s) = &a.style_link {
+                    style_def.entry(s.clone()).or_insert(i);
+                }
+            }
+            let mut num_to_abs: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+            for n in &nums {
+                num_to_abs.entry(n.id).or_insert(n.abstract_id);
+            }
+            for (aid, style) in links {
+                let src = style_def.get(&style).copied().or_else(|| {
+                    let num = self.doc.styles.get(&style).and_then(|s| s.para.numbering).map(|n| n.num)?;
+                    let src_aid = *num_to_abs.get(&num)?;
+                    abs_index.get(&src_aid).copied()
+                });
+                let Some(&dst_idx) = abs_index.get(&aid) else { continue };
+                let Some(src_idx) = src.filter(|&i| abstracts[i].id != aid) else { continue };
+                let levels = abstracts[src_idx].levels.clone();
+                let explicit_levels = abstracts[src_idx].explicit_levels;
+                abstracts[dst_idx].levels = levels;
+                abstracts[dst_idx].explicit_levels = explicit_levels;
             }
         }
         Arc::make_mut(&mut self.doc.numbering).abstracts = abstracts;
