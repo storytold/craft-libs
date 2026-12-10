@@ -25,6 +25,21 @@ impl HasDisplayHandle for NoWindow {
 
 const NONE: Option<&NoWindow> = None;
 
+#[trial]
+fn camera_files_are_visible_in_every_capitalization() {
+    let extensions = ["mp4", "mov", "m2ts", "wav", "fcproj", "*", "mp4"].map(str::to_owned);
+    let patterns = crate::filter::patterns(&extensions, true);
+    for ext in &extensions[..5] {
+        let class: String =
+            ext.chars().map(|c| if c.is_ascii_alphabetic() { format!("[{c}{}]", c.to_ascii_uppercase()) } else { c.to_string() }).collect();
+        assert!(patterns.contains(ext));
+        assert!(patterns.contains(&ext.to_uppercase()));
+        assert!(patterns.contains(&class));
+    }
+    assert_eq!(patterns.iter().filter(|p| *p == "*").count(), 1);
+    assert_eq!(patterns.iter().filter(|p| *p == "mp4").count(), 1);
+}
+
 /// The requests shown so far, with the replies a test answers them through.
 type Shown = Rc<RefCell<Vec<(Request, Reply)>>>;
 

@@ -4,6 +4,24 @@
 
 use std::collections::BTreeSet;
 
+/// Resolve a print dialog's optional, one-based From and To page numbers into
+/// a zero-based slice of the whole job. Reversed bounds select the same pages
+/// in document order. An end past the job is clipped. If the selection starts
+/// outside the job, the error is the first page number that cannot be printed.
+/// Empty fields on an empty document give an empty selection.
+pub fn print_page_span(count: usize, from: Option<usize>, to: Option<usize>) -> Result<std::ops::Range<usize>, usize> {
+    if from.is_none() && to.is_none() {
+        return Ok(0..count);
+    }
+    let from = from.unwrap_or(1);
+    let to = to.unwrap_or(usize::MAX);
+    let first = from.min(to);
+    if first == 0 || first > count {
+        return Err(first);
+    }
+    Ok(first - 1..from.max(to).min(count))
+}
+
 /// The longest range text read, in bytes.
 pub const MAX_RANGE_TEXT: usize = 16_384;
 

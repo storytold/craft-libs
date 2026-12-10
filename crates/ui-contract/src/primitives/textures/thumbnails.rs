@@ -5,7 +5,7 @@ use super::limits::MAX_TEXTURE;
 use super::loader::{LoadFailure, LoadedPicture, LoaderOptions, Priority, TextureLoader};
 use super::store::{CachedTexture, Revision, TextureKey, TextureState, TextureStoreOptions};
 use super::words::TextureWords;
-use crate::primitives::{ContentPainterCx, HAlign, IconSpec, Surface, TextRun, Wrap};
+use crate::primitives::{Checker, ContentPainterCx, HAlign, IconSpec, Surface, TextRun, Wrap};
 use crate::runtime::egui::{memory, pass, repaint, textures};
 use crate::style::{Corners, DataColor, SurfaceKind, TypeRole, surface_style};
 use craft_behavior::{IconId, PixelSize};
@@ -21,7 +21,8 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ThumbRequest {
-    /// The longest side of the picture, in pixels: a multiple of 16.
+    /// The longest side of the picture, in pixels: a multiple of 16 ([`for_cell`](Self::for_cell)), or the exact
+    /// side of a picture shown texel for texel ([`exact`](Self::exact)).
     pub side: u32,
     /// Pixels per point of the screen it shows on.
     pub pixels_per_point: f32,
@@ -46,6 +47,16 @@ impl ThumbRequest {
         let pixels = points * pixels_per_point;
         let steps = if pixels.is_finite() { (pixels / SIZE_STEP as f32).ceil().max(1.0) as u32 } else { 1 };
         let side = steps.saturating_mul(SIZE_STEP).min(MAX_TEXTURE / SIZE_STEP * SIZE_STEP);
+        ThumbRequest { side, pixels_per_point, region: None }
+    }
+
+    /// The request for a picture shown texel for texel, `points` long on its longer side on a screen of
+    /// `pixels_per_point`: the side is that length in whole pixels, at least 1 and at most `MAX_TEXTURE`. A page view
+    /// asks this way, since a [`for_cell`](Self::for_cell) side up to 15 pixels longer would be scaled down onto the
+    /// page and blur its text; each pixel the length changes asks for a new picture.
+    pub fn exact(points: f32, pixels_per_point: f32) -> ThumbRequest {
+        let pixels = points * pixels_per_point;
+        let side = if pixels.is_finite() { pixels.round().clamp(1.0, MAX_TEXTURE as f32) as u32 } else { 1 };
         ThumbRequest { side, pixels_per_point, region: None }
     }
 
@@ -187,6 +198,8 @@ pub struct ThumbPaint {
     /// The transparency grid behind the picture (default on). Off for opaque pictures such as photos and pages.
     /// Ignored while `paper` is set.
     pub checker: bool,
+    /// The transparency grid's cells and colours (default the theme's checkerboard).
+    pub grid: Checker,
     /// The paper the picture sits on, when the document gives one: a fill under the picture's rect in place of the
     /// transparency grid (default none). It wins over `checker`; the two never paint together.
     pub paper: Option<DataColor>,
@@ -209,7 +222,14 @@ pub enum StateLook {
 
 impl Default for ThumbPaint {
     fn default() -> Self {
-        Self { fit: ThumbFit::Contain, checker: true, paper: None, tint: DataColor::new(super::UNTINTED), states: StateLook::Glyph }
+        Self {
+            fit: ThumbFit::Contain,
+            checker: true,
+            grid: Checker::new(),
+            paper: None,
+            tint: DataColor::new(super::UNTINTED),
+            states: StateLook::Glyph,
+        }
     }
 }
 
@@ -225,6 +245,13 @@ impl ThumbPaint {
     #[must_use]
     pub fn checker(mut self, checker: bool) -> Self {
         self.checker = checker;
+        self
+    }
+
+    /// Sets the transparency grid's cells and colours, where the grid shows (a Layers panel's own checkerboard).
+    #[must_use]
+    pub fn grid(mut self, grid: Checker) -> Self {
+        self.grid = grid;
         self
     }
 
@@ -341,15 +368,30 @@ impl<K: TextureKey> Thumbnails<K> {
     ///
     /// In order: the request's side is lowered to `max_side` (rounded down to 16); the revision is
     /// `source.revision(key, request)` combined with the side and the region; the loader is asked and its answer
-    /// returned when it has one. Otherwise, while [held](Self::hold) or past the pass's render budget, the key's
-    /// stand-in is returned as `Loading` (past the budget with a repaint request). Otherwise `source.render`:
+    /// returned when it has one. Otherwise, in a measuring run, while [held](Self::hold) or past the pass's render
+    /// budget, the key's stand-in is returned as `Loading` (past the budget with a repaint request). Otherwise
+    /// `source.render`:
     /// `Ready` is put in the store (counted against the budget), `Blank` is stored as `Empty`, and `Later` is
-    /// submitted at `priority`.
+    /// submitted at `priority` (counted against the budget when the loader's jobs run inline, on this thread).
     pub fn state(&self, ctx: &Context, source: &dyn ThumbSource<K>, key: &K, request: &ThumbRequest, priority: Priority) -> TextureState {
         match self.resolve(ctx, source, key, request, priority) {
             TextureState::Loading { stand_in, .. } => TextureState::Loading { stand_in, waited: self.loader.waited(ctx, key) },
             settled => settled,
         }
+    }
+
+    /// Requests, resolves and paints the thumbnail of `key` in `rect`: a [`ThumbRequest::for_cell`] at the rect's longer
+    /// side and the display scale, [`state`](Self::state) at `Priority::VISIBLE`, and [`paint`](Self::paint) with the
+    /// default [`ThumbPaint`], or with the checker off and `paper` under it when `paper` is set. Returns whether the
+    /// store painted; the caller draws its own fallback.
+    pub fn paint_cell(&self, cx: &ContentPainterCx<'_>, rect: Rect, source: &dyn ThumbSource<K>, key: &K, paper: Option<DataColor>) -> bool {
+        let request = ThumbRequest::for_cell(rect.width().max(rect.height()), cx.pixels_per_point());
+        let state = self.state(cx.painter.ctx(), source, key, &request, Priority::VISIBLE);
+        let paint = match paper {
+            Some(paper) => ThumbPaint::default().checker(false).paper(paper),
+            None => ThumbPaint::default(),
+        };
+        self.paint(cx, rect, &state, &paint)
     }
 
     fn resolve(&self, ctx: &Context, source: &dyn ThumbSource<K>, key: &K, request: &ThumbRequest, priority: Priority) -> TextureState {
@@ -361,6 +403,12 @@ impl<K: TextureKey> Thumbnails<K> {
             return state;
         }
         let stand_in = || TextureState::Loading { stand_in: self.loader.cache().state(ctx, key, revision).shown(), waited: None };
+        // A measuring run can ask at a size the real run never shows, and a `Ready` picture is rendered and uploaded
+        // by the asking: the real run makes it, once per revision. A component may ask in a measuring run, so this is
+        // not `measure::effect`, whose record the purity probe reports.
+        if crate::runtime::measure::active(ctx) {
+            return stand_in();
+        }
         {
             let mut inner = self.lock();
             let frame = pass::root_frame_nr(ctx);
@@ -388,7 +436,12 @@ impl<K: TextureKey> Thumbnails<K> {
                 self.loader.cache().put_empty_guarded(ctx, key.clone(), revision, guard);
                 TextureState::Empty
             }
-            ThumbRender::Later(job) => self.loader.submit_guarded(ctx, key.clone(), revision, priority, guard, job),
+            ThumbRender::Later(job) => {
+                if self.loader.runs_inline() {
+                    self.lock().renders += 1;
+                }
+                self.loader.submit_guarded(ctx, key.clone(), revision, priority, guard, job)
+            }
         }
     }
 
@@ -506,7 +559,7 @@ fn paint_picture(cx: &ContentPainterCx<'_>, cell: Rect, texture: &CachedTexture,
     if let Some(paper) = paint.paper {
         cx.painter.rect_filled(target, 0.0, paper.0);
     } else if paint.checker {
-        cx.checker(target);
+        cx.checker_with(&paint.grid, target, egui::CornerRadius::ZERO);
     }
     textures::paint(&cx.painter, texture.id, target, within(texture.uv(), fit), paint.tint.0, egui::CornerRadius::ZERO);
 }

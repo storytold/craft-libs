@@ -161,6 +161,7 @@ pub struct HostedLayerStyle {
     specs: Option<Vec<EffectSpec>>,
     blend_keys: Option<HashMap<String, String>>,
     blend_modes: Vec<Entry<String>>,
+    blending_options_modes: Option<Vec<Entry<String>>>,
     patterns: Option<PresetSource<'static, String>>,
     pattern_preset_creation: Option<Arc<CanCopyPattern>>,
     user_contours: Vec<Contour>,
@@ -191,6 +192,7 @@ impl HostedLayerStyle {
             specs: None,
             blend_keys: None,
             blend_modes: Vec::new(),
+            blending_options_modes: None,
             patterns: None,
             pattern_preset_creation: None,
             user_contours: Vec::new(),
@@ -224,6 +226,12 @@ impl HostedLayerStyle {
     #[must_use]
     pub fn blend_modes(mut self, modes: Vec<Entry<String>>) -> Self {
         self.blend_modes = modes;
+        self
+    }
+
+    /// Overrides the blend-mode entries on the Blending Options page only.
+    pub fn blending_options_modes(mut self, modes: Vec<Entry<String>>) -> Self {
+        self.blending_options_modes = Some(modes);
         self
     }
 
@@ -357,6 +365,7 @@ impl StackDialog for HostedLayerStyle {
             specs,
             blend_keys,
             blend_modes,
+            blending_options_modes,
             patterns,
             pattern_preset_creation,
             user_contours,
@@ -400,6 +409,9 @@ impl StackDialog for HostedLayerStyle {
                     .blend_modes(blend_modes.as_slice())
                     .user_contours(user_contours.as_slice())
                     .gradient_presets(gradient_presets.as_slice());
+                if let Some(modes) = blending_options_modes.as_deref() {
+                    body = body.blending_options_modes(modes);
+                }
                 if let Some(copyable) = pattern_preset_creation.as_deref() {
                     body = body.pattern_preset_creation(copyable);
                 }
