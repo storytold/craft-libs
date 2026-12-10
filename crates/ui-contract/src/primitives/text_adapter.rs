@@ -629,7 +629,7 @@ fn keep_focus_and_place_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, 
     if !shown.focused {
         return;
     }
-    crate::runtime::egui::focus::hold(ctx, widget);
+    crate::runtime::egui::focus::never_surrender(ctx, widget);
     if let Some(at) = input.press.filter(|at| !input.rect.contains(*at))
         && placing
     {
