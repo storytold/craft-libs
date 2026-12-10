@@ -70,7 +70,13 @@ pub(crate) fn parse_time(s: &str) -> Option<Tick> {
         // A time too large for ticks reads as absent, like any other bad attribute.
         return i.checked_mul(TICKS_PER_SECOND).map(Tick);
     }
-    s.parse::<f64>().ok().filter(|f| f.is_finite()).map(Tick::from_seconds_f64)
+    let f = s.parse::<f64>().ok()?;
+    let ticks = (f * TICKS_PER_SECOND as f64).round();
+    // NaN, infinities and times beyond the tick range read as absent, like the integer forms.
+    if !ticks.is_finite() || ticks < Tick::MIN.0 as f64 || ticks > Tick::MAX.0 as f64 {
+        return None;
+    }
+    Some(Tick::from_seconds_f64(f))
 }
 
 /// Format ticks as an FCPXML rational time, frame-based at `rate` when the value is on a frame.
@@ -2028,6 +2034,8 @@ pub(crate) mod tests {
         assert_eq!(parse_time("99999999999999999999999999999/1s"), None);
         assert_eq!(parse_time("inf"), None);
         assert_eq!(parse_time("NaN"), None);
+        assert_eq!(parse_time("40000000.0s"), None);
+        assert_eq!(parse_time("1000.0s"), Some(Tick(1000 * TICKS_PER_SECOND)));
     }
 
     #[trial]
