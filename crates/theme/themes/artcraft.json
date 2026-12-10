@@ -202,6 +202,14 @@
         "accent.text": "#c4d9ed",
         "text.on_accent": "#ffffff"
       }
+    },
+    "photocraft": {
+      "light": {
+        "overlay.cursor": "#ffffff"
+      },
+      "dark": {
+        "overlay.cursor": "#ffffff"
+      }
     }
   }
 }

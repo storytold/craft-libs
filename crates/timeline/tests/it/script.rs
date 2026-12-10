@@ -57,6 +57,8 @@ struct Doc {
     edit: Option<Edit>,
     /// The script takes no edits.
     read_only: bool,
+    /// The rows' scroll, when the caller binds it.
+    rows_scroll: Option<f32>,
 }
 
 impl Doc {
@@ -152,7 +154,12 @@ fn show(ui: &mut egui::Ui, doc: &mut Doc, seen: &Shared<Vec<ScriptEvent>>) {
             .collect();
         let selection = ScriptSelection::default().rows(doc.selected).take(doc.take);
         let editor = doc.edit.as_mut().map(|edit| ScriptEditor::new(edit.row, ScriptField::Text, Bind::bound(&mut edit.text)).focus(edit.focus));
+        let rows_scroll = match &mut doc.rows_scroll {
+            Some(scroll) => Bind::bound(scroll),
+            None => Bind::kept().reset(0.0),
+        };
         let out = LinedScript::new("Script", &rows, &setups, &selection, Bind::bound(&mut take_scroll))
+            .rows_scroll(rows_scroll)
             .view(doc.view)
             .editor(editor)
             .automation_key("script")
@@ -627,4 +634,189 @@ fn a_drag_held_while_the_script_turns_read_only_lets_go() {
     fixture.settle();
     assert!(same_rect(must(&fixture, "script.margin.right"), rest), "the caret is back where it was");
     assert!(!events.borrow().iter().any(|event| matches!(event, ScriptEvent::Margins(_))), "no margin moved: {:?}", events.borrow());
+}
+
+/// The rects of a row, a candle segment and a mark over one setup of two takes, in a view `view`.
+fn view_rects(view: ScriptView) -> [Rect; 6] {
+    let mut doc = Doc::of(&["One.", "", LONG, "Four."]).setup(1, 0, vec![take(1, 0, 3, &[(50, 0)]), take(2, 0, 3, &[(51, 0)])]);
+    doc.view = view;
+    let (fixture, _, _) = script(doc, vec2(900.0, 500.0));
+    [
+        must(&fixture, &format!("script.line.{}", row_id(0))),
+        must(&fixture, &format!("script.line.{}", row_id(1))),
+        must(&fixture, &format!("script.take.1.line.{}", row_id(0))),
+        must(&fixture, &format!("script.take.2.line.{}", row_id(0))),
+        must(&fixture, "script.mark.50"),
+        must(&fixture, "script.slate.1.thumbnail"),
+    ]
+}
+
+/// The view's row spacing, candle width, candle distance and pinned setups are off by default, and a view that sets
+/// each to its default lays the script out as the default view does.
+#[trial]
+fn the_default_view_leaves_rows_candles_and_setups_to_the_theme() {
+    let view = ScriptView::default();
+    assert_eq!((view.row_spacing, view.candle_width, view.candle_distance, view.pin_setups), (None, None, None, false));
+    let unset = view.row_spacing(None).candle_width(None).candle_distance(None).pin_setups(false);
+    let (default, explicit) = (view_rects(view), view_rects(unset));
+    for (a, b) in default.iter().zip(&explicit) {
+        assert!(same_rect(*a, *b), "{a:?} and {b:?} lie alike");
+    }
+    // A spacing that is no number is the theme's.
+    for (a, b) in default.iter().zip(&view_rects(view.row_spacing(Some(f32::NAN)).candle_width(Some(f32::NAN)).candle_distance(Some(f32::NAN)))) {
+        assert!(same_rect(*a, *b), "a view of NaNs lies as the default: {a:?} and {b:?}");
+    }
+}
+
+/// A row spacing pads every row by it: a one-line row and an empty row are each the spacing's difference taller, an
+/// empty row as tall as a one-line row, and the candles follow the rows.
+#[trial]
+fn row_spacing_pads_every_row_and_the_candles_follow() {
+    let [tight_line, tight_blank, tight_candle, ..] = view_rects(ScriptView::default().row_spacing(Some(0.0)));
+    let [loose_line, loose_blank, loose_candle, ..] = view_rects(ScriptView::default().row_spacing(Some(12.0)));
+    assert!(near(loose_line.height() - tight_line.height(), 12.0), "a one-line row grows by the spacing: {tight_line:?} {loose_line:?}");
+    assert!(near(loose_blank.height() - tight_blank.height(), 12.0), "an empty row grows by the spacing");
+    assert!(near(tight_blank.height(), tight_line.height()), "an empty row is one line tall");
+    assert!(near(tight_candle.height(), tight_line.height()) && near(loose_candle.height(), loose_line.height()), "the candle spans its row");
+    let [beyond, ..] = view_rects(ScriptView::default().row_spacing(Some(40.0)));
+    assert!(near(beyond.height(), loose_line.height()), "a spacing past the range is the most");
+}
+
+/// Leading blank rows give their room to the setups above the first text row by the height a row spacing gives them,
+/// so a setup anchored under them keeps the same gap above it at a tight and at a usual spacing, and stays whole
+/// inside the body at every spacing.
+#[trial]
+fn a_setup_under_leading_blank_rows_keeps_its_gap_at_any_row_spacing() {
+    let mut gaps = Vec::new();
+    for spacing in [None, Some(0.0), Some(4.0), Some(12.0)] {
+        let mut doc = Doc::of(&["", "", "", "", "INT. HOUSE - DAY", "She waits."]).setup(1, 4, vec![take(1, 4, 5, &[])]);
+        doc.view = ScriptView::default().row_spacing(spacing);
+        let (fixture, _, _) = script(doc, vec2(900.0, 500.0));
+        let body_top = must(&fixture, "script.margin.right").bottom();
+        let thumbnail = must(&fixture, "script.slate.1.thumbnail");
+        // The thumbnail's node is cut to the body, so a thumbnail pushed above it would start at the body's top.
+        assert!(thumbnail.top() > body_top + 0.5, "{spacing:?}: the thumbnail is whole inside the body: {thumbnail:?} under {body_top}");
+        let row = must(&fixture, &format!("script.line.{}", row_id(4)));
+        assert!(must(&fixture, "script.take.1.metadata").bottom() <= row.top() + 0.5, "{spacing:?}: the take number sits above its row");
+        gaps.push(thumbnail.top() - body_top);
+    }
+    assert!(near(gaps[1], gaps[2]), "the gap above the thumbnail is the same at 0 and 4 pt: {gaps:?}");
+}
+
+/// A candle width widens the candle and its column by as much, keeping the room between the marks; a candle distance
+/// sets the room between the marks of adjacent takes, so the columns move apart by its difference; marks stay centred
+/// on their candles and the rows keep their height.
+#[trial]
+fn candle_width_and_distance_set_the_take_columns() {
+    let [line, _, narrow, narrow_next, narrow_mark, thumbnail] = view_rects(ScriptView::default().candle_width(Some(2.0)).candle_distance(Some(4.0)));
+    let [wide_line, _, wide, wide_next, wide_mark, wide_thumbnail] =
+        view_rects(ScriptView::default().candle_width(Some(12.0)).candle_distance(Some(4.0)));
+    assert!(near(wide.width() - narrow.width(), 10.0), "the column grows with the candle: {narrow:?} {wide:?}");
+    assert!(near(wide_next.center().x - wide.center().x, wide.width()) && near(narrow_next.center().x - narrow.center().x, narrow.width()));
+    assert!(near(narrow_mark.center().x, narrow.center().x) && near(wide_mark.center().x, wide.center().x), "marks stay centred on their candles");
+    assert!(near(line.height(), wide_line.height()), "the rows keep their height");
+    assert!(near(thumbnail.width(), wide_thumbnail.width()), "the thumbnail keeps its size");
+    let mut doc = Doc::of(&["One.", "Two."]).setup(1, 0, vec![take(1, 0, 1, &[]), take(2, 0, 1, &[])]);
+    doc.view = ScriptView::default().candle_width(Some(2.0)).candle_distance(Some(2.0));
+    let (fixture, _, _) = script(doc, vec2(900.0, 500.0));
+    let (first, second) = (must(&fixture, "script.take.1.metadata"), must(&fixture, "script.take.2.metadata"));
+    assert!(first.right() <= second.left() + 0.5, "the narrowest columns keep their take numbers apart: {first:?} {second:?}");
+
+    let [_, _, close, close_next, ..] = view_rects(ScriptView::default().candle_distance(Some(2.0)));
+    let [_, _, far, far_next, ..] = view_rects(ScriptView::default().candle_distance(Some(10.0)));
+    assert!(near((far_next.center().x - far.center().x) - (close_next.center().x - close.center().x), 8.0), "the takes move apart by the distance");
+    let [_, _, themed, ..] = view_rects(ScriptView::default());
+    let [_, _, grown, ..] = view_rects(ScriptView::default().candle_width(Some(12.0)));
+    assert!(grown.width() > themed.width(), "a wider candle alone widens the theme's column");
+}
+
+/// Pinned setups keep a thumbnail and its take numbers at the top of the view while its candles are in view, a setup
+/// whose candles scrolled away goes with them, and at the end of its candles the thumbnail scrolls away with the last
+/// candle. Unpinned, the thumbnail scrolls with its anchor row.
+#[trial]
+fn pinned_setups_stay_in_view_while_their_candles_are() {
+    for pin in [false, true] {
+        let doc = long_take(1, ScriptView::default().pin_setups(pin)).setup(2, 2, vec![take(2, 2, 5, &[])]);
+        let (mut fixture, doc, _) = script(doc, vec2(900.0, 400.0));
+        let rest = must(&fixture, "script.slate.1.thumbnail");
+        let body_top = must(&fixture, "script.margin.right").bottom();
+        let third = must(&fixture, &format!("script.line.{}", row_id(3)));
+        let step = third.height();
+        doc.borrow_mut().rows_scroll = Some(12.0 * step);
+        fixture.settle();
+        if !pin {
+            assert!(rect(&fixture, "script.slate.1.thumbnail").is_none_or(|moved| moved.top() < rest.top() - 11.0 * step), "unpinned, it scrolls");
+            continue;
+        }
+        let pinned = must(&fixture, "script.slate.1.thumbnail");
+        assert!(near(pinned.top(), body_top), "pinned, the thumbnail stands at the top of the view: {pinned:?} under {body_top}");
+        assert!(near(pinned.height(), rest.height()) && near(pinned.center().x, rest.center().x), "whole, in its place across");
+        let number = must(&fixture, "script.take.1.metadata");
+        assert!(number.top() >= pinned.bottom() - 0.5, "its take number hangs under it");
+        assert!(!has(&fixture, "script.slate.2.thumbnail"), "a setup whose candles scrolled away goes with them");
+
+        // Scroll until half of the take's last row is left in view.
+        let end = third.top() - body_top + 28.0 * step;
+        doc.borrow_mut().rows_scroll = Some(end - step / 2.0);
+        fixture.settle();
+        let last = must(&fixture, &format!("script.line.{}", row_id(30)));
+        assert!(near(last.bottom(), body_top + step / 2.0), "premise: half the last row is in view");
+        let number = must(&fixture, "script.take.1.metadata");
+        assert!(number.bottom() <= last.bottom() + 0.5, "at the end of its candles the header goes with the last candle");
+        assert!(rect(&fixture, "script.slate.1.thumbnail").is_none_or(|thumbnail| thumbnail.top() < body_top), "the thumbnail scrolls away");
+    }
+}
+
+/// Sixty one-line rows with one setup anchored on row 2, its take `take` covering rows 2 to 30, the rows' scroll bound.
+fn long_take(take_id: u64, view: ScriptView) -> Doc {
+    let lines: Vec<&'static str> = (0..60).map(|at| &*Box::leak(format!("Line {at}.").into_boxed_str())).collect();
+    let mut doc = Doc::of(&lines).setup(1, 2, vec![take(take_id, 2, 30, &[])]);
+    doc.view = view;
+    doc.rows_scroll = Some(0.0);
+    doc
+}
+
+/// A take number hangs under its thumbnail, so it stays in the body a little after the thumbnail has scrolled out of
+/// it: it is still painted then, as its node says.
+#[trial]
+fn take_numbers_paint_after_their_thumbnail_scrolls_out() {
+    let (mut fixture, doc, _) = script(long_take(77, ScriptView::default()), vec2(900.0, 400.0));
+    let body_top = must(&fixture, "script.margin.right").bottom();
+    let third = must(&fixture, &format!("script.line.{}", row_id(3)));
+    let anchor_top = third.top() - third.height() - body_top;
+    doc.borrow_mut().rows_scroll = Some(anchor_top - 6.0);
+    fixture.settle();
+    assert!(!has(&fixture, "script.slate.1.thumbnail"), "premise: the thumbnail has left the body");
+    assert!(has(&fixture, "script.take.77.metadata"), "premise: the take number is still in it");
+    assert!(fixture.texts().iter().any(|text| text.text == "77"), "the take number is painted");
+}
+
+/// A drag of a pinned thumbnail keeps it under the pointer from its first pass: the pin the geometry held when the drag
+/// began is not added to the drag's shift.
+#[trial]
+fn a_pinned_thumbnail_follows_the_pointer_from_the_drags_first_pass() {
+    let doc = Rc::new(RefCell::new(long_take(1, ScriptView::default().pin_setups(true))));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown, seen) = (doc.clone(), events.clone());
+    // One pass a frame, as an app runs it, so the pass a drag begins in is the one painted.
+    let mut fixture = Fixture::new(move |ui| show(ui, &mut shown.borrow_mut(), &seen));
+    fixture.room(vec2(900.0, 400.0));
+    fixture.settle();
+    let step = must(&fixture, &format!("script.line.{}", row_id(3))).height();
+    doc.borrow_mut().rows_scroll = Some(12.0 * step);
+    fixture.settle();
+    let caption = |fixture: &Fixture| fixture.texts().iter().find(|text| text.text == "Setup 1").map(|text| text.rect.center().y);
+    let rest = caption(&fixture).unwrap_or_else(|| panic!("the pinned thumbnail's caption is painted"));
+    let from = must(&fixture, "script.slate.1.thumbnail").center();
+    let by = vec2(0.0, 2.0 * step);
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    for at in 1..=4 {
+        let moved = by.y * at as f32 / 4.0;
+        fixture.frame(vec![pointer::moved(from + vec2(0.0, moved))]);
+        let y = caption(&fixture).unwrap_or_else(|| panic!("step {at}: the dragged thumbnail's caption is painted"));
+        assert!((y - rest - moved).abs() <= step, "step {at}: the thumbnail stays under the pointer: {y} against {rest} + {moved}");
+    }
+    fixture.release_at(from + by).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, ScriptEvent::Setup { setup: 1, .. })), "the drag moved the setup");
 }

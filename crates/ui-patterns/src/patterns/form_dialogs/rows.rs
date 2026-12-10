@@ -653,7 +653,9 @@ impl Line<'_> {
 
     /// Shows `body` across the form, without a label.
     fn show_across(&self, ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
-        Row::new().id_salt(self.key).enabled(self.enabled).fill().show(ui, |ui, _| body(ui));
+        let row = Row::new().id_salt(self.key).enabled(self.enabled);
+        let row = if self.compact && self.param.nested_under().is_none() { row } else { row.fill() };
+        row.show(ui, |ui, _| body(ui));
     }
 }
 
@@ -1192,7 +1194,9 @@ impl<'p> Pass<'p> {
                     line.scalar_field(self.units, line.bind(Some(value), default), decimals, codec, written(ui, self.shaded, Some(step), line))
                 }
             }
-            .step(step);
+            .step(step)
+            .numeric_only(option.numeric_only())
+            .clamp_display(option.clamp_display());
             if let Some(key) = &line.automation_key {
                 field = field.automation_key(key.clone());
             }
@@ -1209,10 +1213,18 @@ impl<'p> Pass<'p> {
                 field = field.whole_only(true);
             }
             let shown = field.show(ui);
-            self.alert(shown.out_of_range);
+            let alert = shown.out_of_range.map(|mut alert| {
+                if let Some(places) = option.alert_decimals() {
+                    alert.decimals = places..=places;
+                }
+                alert
+            });
+            self.alert(alert);
             self.unparsed |= shown.edit.unparsed;
             self.note(&shown.edit.events, |v| v.map(FieldValue::Number));
-            if let Some(v) = shown.edit.value().cloned().flatten() {
+            // A display-clamped field can restore a stored value outside the shown range on cancel.
+            let value = if option.clamp_display() { shown.edit.events.landed() } else { shown.edit.value() };
+            if let Some(v) = value.copied().flatten() {
                 self.work.set(line.key, FieldValue::Number(v));
             }
         });

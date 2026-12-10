@@ -1999,6 +1999,32 @@ fn a_hosts_key_env_reaches_the_dialogs_of_that_key() {
     assert!(variants.contains(&craft_theme::Variant::PRIMARY), "the keyed dialog's Save is accented: {variants:?}");
 }
 
+/// The Data Recovery question answers no command: the control channel lists it with no key, as before apps could set
+/// its look apart. `key_env("recovery")` still reaches it through its look key, and without that call it keeps the
+/// root's look.
+#[trial]
+fn the_recovery_question_lists_no_key_and_takes_its_key_env() {
+    let accented = |keyed: bool| {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = running(&host);
+        fixture.root_value(craft_ui::sections::DialogFooterLook::Start);
+        fixture.os(Os::Linux);
+        if keyed {
+            host.borrow_mut().key_env("recovery", |values| {
+                values.set(craft_ui::sections::DialogFooterLook::End);
+            });
+        }
+        host.borrow_mut().open(RecoveryDialog::new(RecoveredDocument::new("poster", "poster.psd", Duration::from_secs(60))));
+        fixture.idle(6);
+        let listed: Vec<Option<String>> = host.borrow().open_dialogs().into_iter().map(|dialog| dialog.key).collect();
+        assert_eq!(listed, [None], "the question is listed with no key");
+        let styles = fixture.styles_of(std::any::type_name::<craft_ui::buttons::Button<'static>>());
+        styles.iter().any(|style| style.variant == craft_theme::Variant::PRIMARY)
+    };
+    assert!(!accented(false), "without its key env the question keeps the root's footer");
+    assert!(accented(true), "key_env(\"recovery\") reaches the question");
+}
+
 /// Under FilmCraft's footer (`DialogFooterLook::Start`) the unsaved question reads Cancel, Don't Save, Save from the
 /// start edge on every platform, as its old form dialog did, whatever places its buttons fix.
 #[trial]

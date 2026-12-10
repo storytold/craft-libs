@@ -8,6 +8,43 @@ use craft_ui::table::Table;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Shape};
 
+#[trial]
+fn collection_focus_is_above_its_background() {
+    use craft_ui::style::SurfaceKind;
+
+    for populated in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let names = if populated { vec!["A file"] } else { vec![] };
+            let source = keyed(&names, |name: &&str| *name);
+            List::new("Files").surface(SurfaceKind::Background).show_items(ui, &source, &mut |name, _| ListRow::new(*name));
+        });
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let list = fixture.by_label("Files").expect("the list");
+        assert_eq!(fixture.tree().focused_key(), list.node);
+        let shapes = fixture.frame_shapes();
+        let ring = shapes
+            .iter()
+            .position(|shape| matches!(shape, Shape::Rect(rect) if rect.stroke.width >= 2.0 && rect.rect.expand(1.0).contains_rect(list.rect)))
+            .expect("the focus ring");
+        let background = shapes
+            .iter()
+            .rposition(|shape| matches!(shape, Shape::Rect(rect) if rect.fill.a() == 255 && rect.rect.contains_rect(list.rect)))
+            .expect("the opaque collection background");
+        assert!(ring > background, "the ring must be painted after the background (populated: {populated})");
+    }
+}
+
+#[trial]
+fn event_list_style_default_keeps_the_empty_surface() {
+    use craft_ui::list::EventListStyle;
+    use craft_ui::style::ComponentStyle as _;
+
+    let style = EventListStyle::default();
+    assert!(style.surface().is_none());
+    assert!(style.focus().is_none());
+}
+
 /// The widest rectangle stroke in the latest frame.
 fn widest_stroke(fixture: &mut Fixture) -> f32 {
     fixture
@@ -57,8 +94,10 @@ fn a_focused_disclosure_shows_the_focus_ring_around_it() {
     assert!(ring.expand(1.0).contains_rect(target.rect), "the ring {ring:?} goes around the disclosure {:?}", target.rect);
 }
 
+/// Keyboard focus on a list or table rings the whole collection, its column header included, before and after the
+/// arrows move the lead; the lead row shows its fill and no ring of its own.
 #[trial]
-fn keyboard_focus_rings_the_lists_or_tables_current_target() {
+fn keyboard_focus_rings_the_whole_list_or_table() {
     for table in [false, true] {
         let names = ["First file", "Second file"];
         let mut fixture = Fixture::new(move |ui| {
@@ -80,36 +119,44 @@ fn keyboard_focus_rings_the_lists_or_tables_current_target() {
 
         fixture.key(Key::Tab, Modifiers::NONE).settle();
         assert_eq!(fixture.tree().focused_key(), collection.node, "Tab reaches the collection (table: {table})");
-        let viewport_ring = fixture
-            .frame_shapes()
-            .iter()
-            .find_map(|shape| match shape {
-                Shape::Rect(rect) if rect.stroke.width >= 2.0 && rect.rect.contains(first.center()) && rect.rect.contains(next.center()) => {
-                    Some(rect.rect)
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("the rows' viewport is ringed (table: {table})"));
+        assert!(whole_is_ringed(&mut fixture, collection.rect), "Tab rings the whole collection (table: {table})");
         if table {
             let header = fixture.by_label("Name").expect("the column header");
-            assert!(viewport_ring.top() >= header.rect.bottom() - 1.0, "the table ring starts below the column header");
+            assert!(rings(&mut fixture).iter().any(|ring| ring.contains_rect(header.rect)), "the table ring takes in the column header");
         }
-        assert!(!row_is_ringed(&mut fixture, first.rect), "Tab does not target the first row (table: {table})");
 
-        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
-        assert_eq!(fixture.tree().focused_key(), first.node, "Down reaches the first row (table: {table})");
-        assert!(row_is_ringed(&mut fixture, first.rect), "the first row is ringed (table: {table})");
-
-        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
-        assert_eq!(fixture.tree().focused_key(), next.node, "Down moves the row lead (table: {table})");
-        assert!(row_is_ringed(&mut fixture, next.rect), "the new lead is ringed (table: {table})");
-        assert!(!row_is_ringed(&mut fixture, first.rect), "the old lead is not ringed (table: {table})");
+        for (row, name) in [(first, names[0]), (next, names[1])] {
+            fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+            assert_eq!(fixture.tree().focused_key(), row.node, "Down moves the lead to {name} (table: {table})");
+            assert!(whole_is_ringed(&mut fixture, collection.rect), "the whole collection stays ringed with a lead (table: {table})");
+            assert!(has_fill(&mut fixture, row.rect), "the lead row {name} shows its fill (table: {table})");
+            let alone = rings(&mut fixture).into_iter().any(|ring| ring.contains(row.center()) && ring.height() < collection.rect.height() / 2.0);
+            assert!(!alone, "no ring goes around the lead row {name} alone (table: {table})");
+        }
     }
 }
 
-fn row_is_ringed(fixture: &mut Fixture, row: egui::Rect) -> bool {
+/// The rects of the focus rings in the latest frame: rectangle strokes at least two points wide.
+fn rings(fixture: &mut Fixture) -> Vec<egui::Rect> {
+    fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect) if rect.stroke.width >= 2.0 => Some(rect.rect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether a focus ring goes around all of `whole`.
+fn whole_is_ringed(fixture: &mut Fixture, whole: egui::Rect) -> bool {
+    rings(fixture).iter().any(|ring| ring.expand(1.0).contains_rect(whole))
+}
+
+/// Whether a filled rectangle covers the middle of `row`.
+fn has_fill(fixture: &mut Fixture, row: egui::Rect) -> bool {
     fixture.frame_shapes().iter().any(|shape| match shape {
-        Shape::Rect(rect) => rect.stroke.width >= 2.0 && (rect.rect.center().y - row.center().y).abs() < 1.0,
+        Shape::Rect(rect) => rect.fill.a() > 0 && rect.rect.contains(row.center()) && rect.rect.height() <= row.height() + 1.0,
         _ => false,
     })
 }
@@ -163,11 +210,12 @@ fn a_focused_list_shows_a_ring_when_rows_arrive() {
     fixture.settle();
     assert!(fixture.by_label("A file").is_some());
     assert_eq!(fixture.tree().focused_key(), list.node);
-    assert!(widest_stroke(&mut fixture) >= 2.0, "the loaded rows' viewport is ringed");
+    assert!(whole_is_ringed(&mut fixture, list.rect), "the list stays ringed once its rows arrive");
 }
 
+/// A focused list whose lead scrolled out of view stays ringed around the whole list.
 #[trial]
-fn a_lead_scrolled_out_of_view_marks_the_edge_it_passed() {
+fn a_list_whose_lead_scrolled_away_stays_ringed() {
     let mut fixture = Fixture::new(move |ui| {
         let keys: Vec<usize> = (0..48).collect();
         let source = keyed(&keys, |key: &usize| *key);
@@ -187,42 +235,7 @@ fn a_lead_scrolled_out_of_view_marks_the_edge_it_passed() {
         source: egui::MouseWheelSource::Wheel,
     }]);
     fixture.settle();
-    assert!(fixture.frame_shapes().iter().any(|shape| match shape {
-        Shape::Rect(rect) => {
-            rect.stroke.width >= 2.0
-                && (rect.rect.top() - list.rect.top()).abs() <= 1.0
-                && rect.rect.width() > list.rect.width() / 2.0
-                && rect.rect.height() < first.rect.height() / 2.0
-        }
-        _ => false,
-    }));
-}
-
-#[trial]
-fn a_focus_ring_contrasts_with_the_lead_rows_fill() {
-    use craft_theme::{Contrast, Mode, Rgba, ThemeId, contrast_ratio};
-
-    for (theme, mode, select) in [("craft.classic", Mode::Light, true), ("craft.adwaita", Mode::Dark, false)] {
-        let mut fixture = Fixture::new(move |ui| {
-            let source = keyed(&[0], |key: &usize| *key);
-            List::new("Files").arrows_select(select).show_items(ui, &source, &mut |_, _| ListRow::new("A file"));
-        });
-        fixture.theme_id(ThemeId::parse(theme).unwrap()).theme(mode, Contrast::Standard).settle();
-        let row = fixture.by_label("A file").expect("row");
-        fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowDown, Modifiers::NONE).settle();
-        assert_eq!(fixture.tree().focused_key(), row.node);
-
-        let shapes = fixture.frame_shapes();
-        let row_shapes: Vec<_> = shapes
-            .iter()
-            .filter_map(|shape| match shape {
-                Shape::Rect(rect) if (rect.rect.center().y - row.center().y).abs() < 1.0 => Some(rect),
-                _ => None,
-            })
-            .collect();
-        let fill = row_shapes.iter().rev().find(|shape| shape.fill.a() > 0).expect("the lead row fill").fill;
-        let stroke = row_shapes.iter().rev().find(|shape| !shape.stroke.is_empty()).expect("the focus stroke").stroke.color;
-        let ratio = contrast_ratio(Rgba(stroke.to_srgba_unmultiplied()), Rgba(fill.to_srgba_unmultiplied()));
-        assert!(ratio >= 3.0, "{theme}: the row focus ring contrast is {ratio}");
-    }
+    let gone = fixture.by_label("File 0").is_none_or(|row| !list.rect.contains(row.center()));
+    assert!(gone, "the lead scrolled out of view");
+    assert!(whole_is_ringed(&mut fixture, list.rect), "the whole list stays ringed");
 }
