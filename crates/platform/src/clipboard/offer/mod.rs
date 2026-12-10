@@ -49,6 +49,15 @@ impl Offer {
         Self { state: platform::State::new() }
     }
 
+    /// Marks this offer as running off the UI thread (for `try_read_later`), allowing longer
+    /// incremental X11 reads.
+    pub(super) fn set_deferred(&mut self, deferred: bool) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.state.set_deferred(deferred);
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        let _ = deferred;
+    }
+
     pub(super) fn attach_wayland_display<D>(&mut self, display: std::sync::Arc<D>)
     where
         D: raw_window_handle::HasDisplayHandle + Send + Sync + 'static,
