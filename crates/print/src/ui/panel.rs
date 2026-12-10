@@ -163,8 +163,44 @@ pub struct PrintPanel<'a> {
     /// only a pick does, and the open list is wide enough for long names (PRINTER_LIST_WIDTH, within the screen).
     #[prop]
     printer_search: bool,
-    /// The host's rows under the Printer row, with `PrintPanelLayout::Columns`.
+    /// With `PrintPanelLayout::Columns`, the host's own rows (a paper choice) under the Printer row.
+    #[prop]
     host_rows: Option<&'a mut dyn FnMut(&mut Ui)>,
+}
+
+/// Print Settings…, Portrait and Landscape and the page line of `DriverControls::Page`; the presses go into
+/// `settings_clicked` and `turned`.
+fn page_rows(
+    ui: &mut Ui,
+    words: &PrintWords,
+    page: Option<egui::Vec2>,
+    page_error: Option<&str>,
+    settings_clicked: &mut bool,
+    turned: &mut Option<bool>,
+) {
+    Field::new(words.print_settings.clone()).id_salt("driver").show(ui, |ui, _| {
+        let button = Button::new(words.print_settings.clone()).id_salt("print-settings").show(ui);
+        *settings_clicked |= clicked(&button);
+    });
+    Field::new(words.orientation.clone()).id_salt("orientation").show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            let wide = page.is_some_and(|paper| paper.x > paper.y);
+            for (landscape, word) in [(false, &words.portrait), (true, &words.landscape)] {
+                let button = Button::new(word.clone()).enabled(wide != landscape).id_salt(word.as_str()).show(ui);
+                if clicked(&button) {
+                    *turned = Some(landscape);
+                }
+            }
+        });
+        if let Some(paper) = page {
+            let mm = |points: f32| points / 72.0 * 25.4;
+            let line = format!("{:.0} × {:.0} mm · {}", mm(paper.x), mm(paper.y), words.page_in_driver.as_str());
+            Text::new(line).show(ui);
+        }
+        if let Some(error) = page_error {
+            Text::new(error.to_owned()).show(ui);
+        }
+    });
 }
 
 /// How wide a searchable printer list opens, in points: room for a long network queue's name.
@@ -188,12 +224,6 @@ impl<'a> PrintPanel<'a> {
             printer_search: false,
             host_rows: None,
         }
-    }
-
-    /// With `PrintPanelLayout::Columns`, `rows` draws the host's own rows (a paper choice) under the Printer row.
-    pub fn host_rows(mut self, rows: &'a mut dyn FnMut(&mut Ui)) -> Self {
-        self.host_rows = Some(rows);
-        self
     }
 
     /// Shows the panel.
@@ -266,10 +296,11 @@ impl<'a> PrintPanel<'a> {
             let before = held.read(cx)?;
             let mut now = before.clone();
             if layout == PrintPanelLayout::Columns {
-                let free = own_dialog(printers, &now.destination).is_none();
                 Row::new().show(ui, |ui, _| {
                     Stack::new().show(ui, |ui, _| {
                         Field::new(words.printer.clone()).id_salt("printer").show(ui, |ui, _| pick_printer(ui, &mut now, &mut printer_chosen));
+                        // After the pick, so the job controls and the note describe the same printer.
+                        let free = own_dialog(printers, &now.destination).is_none();
                         Row::new().show(ui, |ui, _| {
                             Stack::new().show(ui, |ui, _| {
                                 if let Some(rows) = host_rows.as_mut() {
@@ -311,8 +342,11 @@ impl<'a> PrintPanel<'a> {
                         }
                     });
                     Stack::new().least_width(LeastWidth::DialogSideButton).show(ui, |ui, _| {
-                        let button = Button::new(words.refresh.clone()).enabled(!discovering).sizing(Sizing::FillWidth).id_salt("refresh").show(ui);
-                        refresh |= clicked(&button);
+                        if !inline {
+                            let button =
+                                Button::new(words.refresh.clone()).enabled(!discovering).sizing(Sizing::FillWidth).id_salt("refresh").show(ui);
+                            refresh |= clicked(&button);
+                        }
                         if driver == DriverControls::Properties {
                             let queue = matches!(&now.destination, Destination::Printer(name) if !name.is_empty());
                             let button =
@@ -321,6 +355,9 @@ impl<'a> PrintPanel<'a> {
                         }
                     });
                 });
+                if driver == DriverControls::Page {
+                    page_rows(ui, &words, page, page_error.as_deref(), &mut settings_clicked, &mut turned);
+                }
                 return (now != before).then_some((before, now));
             }
             Field::new(words.printer.clone()).id_salt("printer").show(ui, |ui, _| {
@@ -383,29 +420,7 @@ impl<'a> PrintPanel<'a> {
                 Text::new(note).shade(Shade::Muted).show(ui);
             }
             if driver == DriverControls::Page {
-                Field::new(words.print_settings.clone()).id_salt("driver").show(ui, |ui, _| {
-                    let button = Button::new(words.print_settings.clone()).id_salt("print-settings").show(ui);
-                    settings_clicked |= clicked(&button);
-                });
-                Field::new(words.orientation.clone()).id_salt("orientation").show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
-                        let wide = page.is_some_and(|paper| paper.x > paper.y);
-                        for (landscape, word) in [(false, &words.portrait), (true, &words.landscape)] {
-                            let button = Button::new(word.clone()).enabled(wide != landscape).id_salt(word.as_str()).show(ui);
-                            if clicked(&button) {
-                                turned = Some(landscape);
-                            }
-                        }
-                    });
-                    if let Some(paper) = page {
-                        let mm = |points: f32| points / 72.0 * 25.4;
-                        let line = format!("{:.0} × {:.0} mm · {}", mm(paper.x), mm(paper.y), words.page_in_driver.as_str());
-                        Text::new(line).show(ui);
-                    }
-                    if let Some(error) = &page_error {
-                        Text::new(error.clone()).show(ui);
-                    }
-                });
+                page_rows(ui, &words, page, page_error.as_deref(), &mut settings_clicked, &mut turned);
             }
             (now != before).then_some((before, now))
         });

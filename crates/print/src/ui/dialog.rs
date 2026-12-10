@@ -77,6 +77,10 @@ const MESSAGE: PartKey = PartKey::new("message");
 const MARK_GAP: f32 = 4.0;
 const MARK_LEN: f32 = 10.0;
 
+/// The fewest control rows the folding region of `PrintLayout::Panes` scrolls in; with less height left beside the
+/// preview, the sections stand in full.
+const FOLDING_LEAST_ROWS: f32 = 3.0;
+
 /// Which marks the preview draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1265,49 +1269,62 @@ impl<'a> PrintDialog<'a> {
                         }
                         PrintLayout::Panes => {
                             Row::new().show(ui, |ui, _| {
-                                Stack::new().show(ui, |ui, _| {
-                                    if preview_pager.is_none() && sheet.is_some_and(|s| s.count > 1) {
-                                        preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, &mut moved, &mut stepped);
-                                    } else {
-                                        preview_step = sheet_column(ui, &mut moved);
+                                // The wide preview keeps its paper size, grayscale and notes with several sheets too; the
+                                // step row follows it.
+                                let preview = Stack::new().show(ui, |ui, _| {
+                                    preview_step = sheet_column(ui, &mut moved);
+                                    if let Some(sheet) = sheet.filter(|sheet| preview_pager.is_none() && sheet.count > 1) {
+                                        step_row(ui, &words, sheet.count, &mut index_bind, &mut stepped);
                                     }
                                 });
+                                let beside = preview.output.rect.height();
                                 Stack::new().show(ui, |ui, _| {
                                     let requests = form.requests();
-                                    Section::fixed(words.printer_setup.clone()).id_salt("printer").show(ui, |ui, _| {
-                                        let mut host_rows = |ui: &mut Ui| {
-                                            for section in sections.iter().filter(|section| section.in_setup) {
-                                                param_rows(ui, requests, &section.title, &section.params, values);
-                                            }
-                                        };
-                                        let panel = PrintPanel::new(settings.reborrowed(), printers)
-                                            .layout(PrintPanelLayout::Columns)
-                                            .host_rows(&mut host_rows)
-                                            .discovering(discovering)
-                                            .busy(busy)
-                                            .driver(driver)
-                                            .destinations(destinations)
-                                            .duplex_by_layout(duplex_by_layout)
-                                            .printer_search(printer_search)
-                                            .show(ui);
-                                        refresh |= panel.refresh;
-                                        settings_clicked |= panel.settings_clicked;
-                                        if panel.printer_chosen.is_some() {
-                                            printer_chosen = panel.printer_chosen;
-                                        }
-                                    });
                                     let (folding, fixed): (Vec<_>, Vec<_>) = sections
                                         .iter()
                                         .enumerate()
                                         .filter(|(_, section)| !section.in_setup)
                                         .partition(|(_, section)| section.folded.is_some());
-                                    for (at, section) in fixed {
-                                        section.show(ui, at, false, values, requests);
-                                    }
-                                    Stack::new().fill_width().scroll(Scroll::vertical()).show(ui, |ui, _| {
-                                        for &(at, section) in &folding {
+                                    let above = Stack::new().show(ui, |ui, _| {
+                                        Section::fixed(words.printer_setup.clone()).id_salt("printer").show(ui, |ui, _| {
+                                            let mut host_rows = |ui: &mut Ui| {
+                                                for section in sections.iter().filter(|section| section.in_setup) {
+                                                    param_rows(ui, requests, &section.title, &section.params, values);
+                                                }
+                                            };
+                                            let panel = PrintPanel::new(settings.reborrowed(), printers)
+                                                .layout(PrintPanelLayout::Columns)
+                                                .host_rows(&mut host_rows)
+                                                .discovering(discovering)
+                                                .busy(busy)
+                                                .driver(driver)
+                                                .destinations(destinations)
+                                                .duplex_by_layout(duplex_by_layout)
+                                                .printer_search(printer_search)
+                                                .show(ui);
+                                            refresh |= panel.refresh;
+                                            settings_clicked |= panel.settings_clicked;
+                                            if panel.printer_chosen.is_some() {
+                                                printer_chosen = panel.printer_chosen;
+                                            }
+                                        });
+                                        for &(at, section) in &fixed {
                                             section.show(ui, at, false, values, requests);
                                         }
+                                    });
+                                    // The folding sections scroll in the height left beside the preview, so Printer Setup
+                                    // and the fixed sections stay in view; with less than a few rows left there, they
+                                    // stand in full and the dialog's own scroll carries them.
+                                    let left = beside - above.output.rect.height();
+                                    let region = Stack::new().fill_width();
+                                    let region =
+                                        if left >= env.tokens.size.control.sm * FOLDING_LEAST_ROWS { region.room_height(left) } else { region };
+                                    region.show(ui, |ui, _| {
+                                        Stack::new().fill_width().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                                            for &(at, section) in &folding {
+                                                section.show(ui, at, false, values, requests);
+                                            }
+                                        });
                                     });
                                 });
                             });
