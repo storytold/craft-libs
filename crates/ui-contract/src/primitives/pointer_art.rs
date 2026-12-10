@@ -1,7 +1,7 @@
-//! The painted pointers (8.5): hand, magnifier, brush outline, tool icon, badges, the rotate, distort and skew
-//! pointers, the type pointers, the locator, the arrow, the path-text pointer and the crosshair with a tool icon. Their
-//! art is drawn in points around the hotspot, like an OS cursor bitmap, so its coordinates are data tables, not layout
-//! sizes.
+//! The painted pointers (8.5): hand, fist, move, resize, not-allowed, magnifier, brush outline, tool icon, badges, the
+//! rotate, distort and skew pointers, the type pointers, the locator, the arrow, the path-text pointer and the crosshair
+//! with a tool icon. Their art is drawn in points around the hotspot, like an OS cursor bitmap, so its coordinates are
+//! data tables, not layout sizes.
 
 mod art;
 
@@ -27,8 +27,11 @@ pub enum DrawingCursorLook {
     /// Draw the pointer in the theme's cursor and halo colours.
     #[default]
     Themed,
-    /// Black selection arrow, white direct-selection arrow and hand, a cross with an open centre, and the precise
-    /// painting crosshair in black on a white halo.
+    /// Every pointer in black and white, none in an accent: black selection arrow, white direct-selection arrow and
+    /// hand, a cross with an open centre, and the precise painting crosshair, tool icons, drawn strokes and the I-beam,
+    /// type and path-text pointers in black on a white halo; the other pointers in white on a black halo. Badges take
+    /// their pointer's colours; a brush ring toned by its backdrop keeps its tone, its badge in the ring's colour over an
+    /// opaque halo.
     Monochrome,
 }
 
@@ -43,20 +46,21 @@ pub fn painted_image(env: &Env, cursor: &PaintedCursor, scale: f32) -> Option<Cu
 pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool) -> Art {
     use craft_behavior::PointerGlyph;
     let overlay = &env.tokens.color.overlay;
-    let monochrome = env.values.get::<DrawingCursorLook>() == DrawingCursorLook::Monochrome
-        && matches!(
-            cursor,
-            PaintedCursor::Arrow { .. }
-                | PaintedCursor::Hand
-                | PaintedCursor::Crosshair
-                | PaintedCursor::PreciseCrosshair
-                | PaintedCursor::Tool { .. }
-                | PaintedCursor::PointerTool { .. }
-        );
+    let monochrome = env.values.get::<DrawingCursorLook>() == DrawingCursorLook::Monochrome;
     let cross = matches!(cursor, PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. });
-    let black = cross || matches!(cursor, PaintedCursor::Tool { .. } | PaintedCursor::PreciseCrosshair);
+    let black = cross
+        || matches!(
+            cursor,
+            PaintedCursor::Tool { .. }
+                | PaintedCursor::PreciseCrosshair
+                | PaintedCursor::FourDots
+                | PaintedCursor::Strokes { .. }
+                | PaintedCursor::IBeam
+                | PaintedCursor::TypeOn { .. }
+                | PaintedCursor::PathText { .. }
+        );
     let tone = match cursor {
-        PaintedCursor::Circle { tone, .. } | PaintedCursor::Outline { tone, .. } => *tone,
+        PaintedCursor::Circle { tone, .. } | PaintedCursor::Outline { tone, .. } | PaintedCursor::SmallTip { tone, .. } => *tone,
         _ => RingTone::Themed,
     };
     let themed = (crate::style::rgba_color(overlay.cursor), crate::style::rgba_color(overlay.halo));
@@ -65,12 +69,14 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         RingTone::Dark => (Color32::BLACK, Color32::from_white_alpha(TONED_HALO_ALPHA)),
         // design: allow[raw-colour/const](a brush ring toned by its backdrop is black or white for contrast over the artwork under it)
         RingTone::Light => (Color32::WHITE, Color32::from_black_alpha(TONED_HALO_ALPHA)),
-        _ if monochrome => {
+        _ if monochrome || matches!(cursor, PaintedCursor::BlackArrow) => {
             // design: allow[raw-colour/const](the monochrome drawing cursor uses fixed black and white for contrast over arbitrary artwork)
             if black { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) }
         }
         _ => themed,
     };
+    // Monochrome badges take the pointer's own black and white; on a toned ring, its core over its halo made opaque.
+    let themed = if monochrome { (fill, halo.to_opaque()) } else { themed };
     let mut pen = Pen {
         art: RefCell::new(Art::default()),
         fill,
@@ -80,7 +86,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         rtl: env.direction.is_rtl(),
     };
     // A toned ring draws its circle and centre mark in its own core colour.
-    let ink = if tone == RingTone::Themed { crate::style::ink_color(&env.tokens, Ink::OnDark) } else { fill };
+    let ink = if tone == RingTone::Themed && !monochrome { crate::style::ink_color(&env.tokens, Ink::OnDark) } else { fill };
     let edge = env.tokens.stroke.thin;
     match cursor {
         PaintedCursor::Outline { rings, weight, centre, badge, .. } => {
@@ -90,6 +96,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             tip_marks(&pen, *centre || marks_only, None, pen.thin, pen.fill);
             themed_badge(&mut pen, themed, *badge);
         }
+        PaintedCursor::Strokes { strokes, .. } => outline(&pen, strokes, OutlineWeight::ExtraBold),
         PaintedCursor::Circle { radius, weight, centre, badge, .. } => {
             if !marks_only {
                 tip_ring(&pen, *radius, *weight, ink);
@@ -97,14 +104,41 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             tip_marks(&pen, *centre || marks_only, None, edge, ink);
             themed_badge(&mut pen, themed, *badge);
         }
+        PaintedCursor::SmallTip { rings, extent, weight, badge, .. } => {
+            if !marks_only {
+                outline(&pen, rings, *weight);
+            }
+            small_tip_arms(&pen, *extent, edge, ink);
+            // Beside the pointer, off the arms: centred it would cover the tip. In the theme's colours, as on a ring.
+            if let Some(badge) = badge {
+                (pen.fill, pen.halo) = themed;
+                badge_beside(&pen, *badge);
+            }
+        }
         PaintedCursor::Crosshair => crosshair(&pen, env.tokens.size.icon.sm, edge, ink),
-        PaintedCursor::PreciseCrosshair => precise_crosshair(&pen, edge, if monochrome { pen.fill } else { ink }),
+        PaintedCursor::PreciseCrosshair => precise_crosshair(&pen, edge, ink),
+        PaintedCursor::FourDots => {
+            // At most a third of the arm, so a thick stroke token still leaves the hotspot and the gaps open.
+            let radius = pen.thin.min(PaintedCursor::CENTRE_ARM / 3.0);
+            for axis in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+                let centre = axis * PaintedCursor::CENTRE_ARM;
+                pen.disc(centre, radius, pen.halo);
+                pen.disc(centre, radius * 0.5, pen.fill);
+            }
+        }
         PaintedCursor::Hand => hand(&pen, closed),
+        PaintedCursor::RotateView => rotate_view(&pen),
+        PaintedCursor::Grabbing => hand(&pen, true),
+        PaintedCursor::Move => double_arrows(&pen, &[Vec2::X, Vec2::Y]),
+        PaintedCursor::Resize { dir, .. } => double_arrows(&pen, &[unit(*dir, Vec2::X)]),
+        PaintedCursor::NotAllowed => not_allowed(&pen),
         PaintedCursor::Zoom { out, .. } => zoom(&pen, *out),
         PaintedCursor::Tool { icon, hotspot, badge, .. } => {
             let side = if monochrome { ICON_UNITS } else { env.tokens.size.icon.md };
             let icon = SvgIcon::of(&env.tokens, env.direction, side, icon, Mirror::Auto);
-            tool(&pen, icon, *hotspot, *badge, side);
+            // The set's own drawing of the icon may put its working point elsewhere than the one the tool named.
+            let hotspot = icon.and_then(|icon| icon.tip()).unwrap_or(*hotspot);
+            tool(&pen, icon, hotspot, *badge, side);
         }
         PaintedCursor::Badged { badge, .. } => badge_beside(&pen, *badge),
         PaintedCursor::Turn { toward, .. } => turn(&pen, *toward),
@@ -114,9 +148,10 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
         PaintedCursor::IBeam => i_beam_pointer(&pen),
         PaintedCursor::Locator => locator(&pen),
         PaintedCursor::Arrow { hollow, toward, .. } => arrow(&pen, *hollow, *toward),
+        PaintedCursor::BlackArrow => arrow(&pen, false, None),
         PaintedCursor::PathText { start, end, .. } => path_text(&pen, *start, *end),
         PaintedCursor::PointerTool { pointer, icon, badge, .. } => {
-            // The arrow's icon sits under its body, so it takes the larger size to show past the arrow.
+            // The arrow's icon takes the larger size.
             let side = if *pointer == PointerGlyph::Arrow { env.tokens.size.icon.md } else { env.tokens.size.icon.sm };
             let icon = SvgIcon::of(&env.tokens, env.direction, side, icon, Mirror::Auto);
             pointer_tool(&pen, *pointer, icon, *badge, side, edge, ink);
@@ -131,7 +166,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
 /// ring visible over its own colour.
 const TONED_HALO_ALPHA: u8 = 64;
 /// The icon sets draw on a box this many units on a side; a tool pointer's hotspot is in these.
-const ICON_UNITS: f32 = 24.0;
+pub(crate) const ICON_UNITS: f32 = 24.0;
 /// Where a badge sits beside a system pointer arrow: toward its lower right.
 const BADGE_BESIDE: [f32; 2] = [12.0, 12.0];
 /// Half the side of a badge glyph.
@@ -153,9 +188,12 @@ const COUNT_FLAG: f32 = 0.5;
 const COUNT_GLYPH_AT: f32 = 0.6;
 const COUNT_GLYPH: f32 = 0.7;
 const CORNER_SEGMENTS: usize = 6;
-/// The I-beam: half its height and half the width of its serifs.
+/// The I-beam: half its height and half the width of its serifs; how far below the pointer its baseline tick lies, and
+/// half the tick's width.
 const BEAM_HALF: f32 = 8.0;
 const SERIF_HALF: f32 = 3.0;
+const BASELINE_DROP: f32 = 3.0;
+const BASELINE_HALF: f32 = 2.0;
 /// The area-type dots: their count on an ellipse of these radii. The path-type dots: their count on the wave
 /// `y = base + amplitude * sin(frequency * x)` from the first x in steps. A dot's side.
 const RING_DOTS: usize = 12;
@@ -184,8 +222,9 @@ const PRECISE_ARM: [f32; 2] = [3.5, 8.5];
 const PRECISE_DOT: f32 = 0.5;
 /// The top-left corner of the tool icon beside a crosshair.
 const CROSSHAIR_ICON: [f32; 2] = [10.0, 10.0];
-/// The top-left corner of the tool icon beside an arrow: under the arrow's body, which is drawn over it.
-const ARROW_ICON: [f32; 2] = [6.0, 6.0];
+/// The top-left corner of the tool icon beside an arrow: below right of the arrow, clear of its body, so the two read as
+/// separate shapes with the halo between them.
+const ARROW_ICON: [f32; 2] = [10.0, 12.0];
 /// The rotate pointer: radius of its arc, half its sweep in radians, and its segment count.
 const TURN_RADIUS: f32 = 12.0;
 const HALF_SWEEP: f32 = 0.75;
@@ -206,9 +245,19 @@ const SKEW_GAP: f32 = 4.0;
 const SKEW_HALF_LENGTH: f32 = 9.0;
 const SKEW_HEAD: f32 = 3.5;
 const SKEW_BACK: f32 = 2.5;
+/// The move and resize arrows: how far each arrowhead's tip lies from the pointer, its length and its half width.
+const DOUBLE_REACH: f32 = 10.0;
+const DOUBLE_HEAD: f32 = 4.0;
+const DOUBLE_HEAD_HALF: f32 = 3.5;
+/// The not-allowed pointer: the radius of its circle and the width of its line, in hairlines.
+const NOT_ALLOWED_RADIUS: f32 = 7.0;
+const NOT_ALLOWED_LINE: f32 = 2.0;
 /// The open hand: the offset of its box from the pointer, the palm's centre, half size and corner radius, the
 /// fingers' x and tip heights, where the fingers start, their radius, and the thumb's ends and radius.
 const HAND_SHIFT: [f32; 2] = [2.0, 0.5];
+/// The Rotate View arrow sits above the open hand, leaving its hotspot in the same part of the palm.
+const ROTATE_VIEW_ARROW_CENTER: [f32; 2] = [1.0, -11.0];
+const ROTATE_VIEW_ARROW_RADIUS: f32 = 9.0;
 const PALM_CENTER: [f32; 2] = [0.0, 4.5];
 const PALM_HALF: [f32; 2] = [6.8, 5.5];
 const PALM_ROUND: f32 = 3.0;
@@ -328,6 +377,15 @@ pub(crate) fn crosshair(pen: &Pen, arm: f32, width: f32, color: Color32) {
     pen.lines(width, color, &[Line::Segment(v([-arm, 0.0]), v([arm, 0.0])), Line::Segment(v([0.0, -arm]), v([0.0, arm]))]);
 }
 
+/// The four crosshair arms of a small tip whose farthest point lies `extent` points from the pointer: each starts
+/// `PaintedCursor::SMALL_TIP_GAP` beyond it and runs `PaintedCursor::SMALL_TIP_ARM`, leaving the tip clear.
+pub(crate) fn small_tip_arms(pen: &Pen, extent: f32, width: f32, color: Color32) {
+    let from = extent.max(0.0) + PaintedCursor::SMALL_TIP_GAP;
+    let to = from + PaintedCursor::SMALL_TIP_ARM;
+    let arms = [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]].map(|[x, y]| Line::Segment(v([x * from, y * from]), v([x * to, y * to])));
+    pen.lines(width, color, &arms);
+}
+
 /// The precise painting crosshair: a dot of `width` on the hotspot and four arms of `width` in `color` that stop short
 /// of it, each over a halo a hairline wider on every side, ends included, so the gap stays empty on any ground. Rules,
 /// so the one-pixel marks stay crisp at every scale.
@@ -359,8 +417,8 @@ pub(crate) fn tip_marks(pen: &Pen, centre: bool, badge: Option<CursorBadge>, wid
     }
 }
 
-/// A brush tip's `badge` centred on the pointer in the theme's cursor and halo colours (`themed`), also on a ring toned
-/// black or white: the pen draws in them from here on.
+/// A brush tip's `badge` centred on the pointer in the theme's cursor and halo colours, or the monochrome look's
+/// (`themed`), also on a ring toned black or white: the pen draws in them from here on.
 fn themed_badge(pen: &mut Pen, themed: (Color32, Color32), badge: Option<CursorBadge>) {
     (pen.fill, pen.halo) = themed;
     tip_marks(pen, false, badge, pen.thin, pen.fill);
@@ -389,8 +447,11 @@ pub(crate) fn outline(pen: &Pen, rings: &[Vec<Pos2>], weight: OutlineWeight) {
     let [halo, line] = ring_widths(pen, weight);
     for ring in rings.iter().filter(|ring| ring.len() >= 2) {
         let points: Vec<Vec2> = ring.iter().map(|p| p.to_vec2()).collect();
-        pen.push(Mark::Path(points.clone(), true, Stroke::new(halo, pen.halo)));
-        pen.push(Mark::Path(points, true, Stroke::new(line, pen.fill)));
+        // Two points are a stroke, not a ring: closed, egui's tessellator folds the line back onto itself and draws
+        // nothing where the pointer is painted (photocraft#21267).
+        let closed = points.len() > 2;
+        pen.push(Mark::Path(points.clone(), closed, Stroke::new(halo, pen.halo)));
+        pen.push(Mark::Path(points, closed, Stroke::new(line, pen.fill)));
     }
 }
 
@@ -429,6 +490,20 @@ pub(crate) fn hand(pen: &Pen, closed: bool) {
             crease([x, a.max(b) + 1.0], [x, CREASE_END]);
         }
     }
+}
+
+/// Rotate View keeps an open hand during the drag, with its own clockwise arrow above the fingertips.
+pub(crate) fn rotate_view(pen: &Pen) {
+    hand(pen, false);
+    let on_arc = |angle: f32| v(ROTATE_VIEW_ARROW_CENTER) + Vec2::new(angle.cos(), angle.sin()) * ROTATE_VIEW_ARROW_RADIUS;
+    let points = (0..=ARC_SEGMENTS).map(|step| on_arc(-5.0 * PI / 6.0 + 2.0 * PI / 3.0 * step as f32 / ARC_SEGMENTS as f32)).collect();
+    pen.marks(&[Line::Polyline(points)]);
+    let end = -PI / 6.0;
+    let tangent = Vec2::new(-end.sin(), end.cos());
+    let normal = Vec2::new(end.cos(), end.sin());
+    let tip = on_arc(end) + tangent * 1.5;
+    let base = on_arc(end) - tangent * 2.0;
+    pen.polygon(vec![tip, base + normal * 2.0, base - normal * 2.0]);
 }
 
 /// The magnifier with a plus, or a minus when `out`.
@@ -470,11 +545,16 @@ fn icon_on_halo(pen: &Pen, rect: Rect, icon: SvgIcon) {
     pen.push(Mark::Icon(rect, icon, pen.fill));
 }
 
-/// The I-beam centred on the pointer: its stem and two serifs, as rules so each lies on whole device pixels and the
-/// beam stays crisp at every scale.
-fn i_beam() -> [Line; 3] {
-    let (b, s) = (BEAM_HALF, SERIF_HALF);
-    [Line::Rule(v([0.0, -b]), v([0.0, b])), Line::Rule(v([-s, -b]), v([s, -b])), Line::Rule(v([-s, b]), v([s, b]))]
+/// The I-beam centred on the pointer: its stem, two serifs and the short tick across the stem that marks the baseline
+/// below the pointer, as rules so each lies on whole device pixels and the beam stays crisp at every scale.
+fn i_beam() -> [Line; 4] {
+    let (b, s, t) = (BEAM_HALF, SERIF_HALF, BASELINE_HALF);
+    [
+        Line::Rule(v([0.0, -b]), v([0.0, b])),
+        Line::Rule(v([-s, -b]), v([s, -b])),
+        Line::Rule(v([-s, b]), v([s, b])),
+        Line::Rule(v([-t, BASELINE_DROP]), v([t, BASELINE_DROP])),
+    ]
 }
 
 /// The plain I-beam pointer: the beam in the mark colour over its halo, visible on light and dark grounds alike.
@@ -554,7 +634,7 @@ pub(crate) fn path_text(pen: &Pen, start: bool, end: bool) {
 
 /// `pointer` with the tool's `icon` of `side` points below and right of it: a crosshair with arms of `side` points in a
 /// line of `width` in `color`, as the plain crosshair pointer, beside the icon; or the solid arrow, as the plain arrow
-/// pointer, over the icon's top-left corner; `badge` at the icon's lower right. An icon the catalog lacks leaves only the
+/// pointer, clear of the icon's top-left corner; `badge` at the icon's lower right. An icon the catalog lacks leaves only the
 /// pointer and the badge.
 pub(crate) fn pointer_tool(
     pen: &Pen,
@@ -622,6 +702,11 @@ pub(crate) fn badge(pen: &Pen, center: Vec2, badge: CursorBadge) {
         CursorBadge::Intersect => {
             let d = 0.8 * h;
             vec![Line::Segment(at(-d, -d), at(d, d)), Line::Segment(at(-d, d), at(d, -d))]
+        }
+        CursorBadge::IntersectStar => {
+            let d = h * std::f32::consts::FRAC_1_SQRT_2;
+            let [horizontal, vertical] = plus(center, h);
+            vec![horizontal, vertical, Line::Segment(at(-d, -d), at(d, d)), Line::Segment(at(-d, d), at(d, -d))]
         }
         CursorBadge::Copy => {
             // A sheet behind a sheet.
@@ -767,4 +852,26 @@ pub(crate) fn skew(pen: &Pen, dir: Vec2) {
             end - u * (sign * SKEW_BACK) - perp * SKEW_HEAD,
         ]);
     }
+}
+
+/// A double-headed arrow through the pointer along each unit direction of `axes`: the move pointer takes x and y, the
+/// resize pointer one direction. Every shaft's halo goes under every shaft, so where two cross neither cuts the other.
+pub(crate) fn double_arrows(pen: &Pen, axes: &[Vec2]) {
+    let shaft = DOUBLE_REACH - DOUBLE_HEAD;
+    let shafts: Vec<Line> = axes.iter().map(|&u| Line::Segment(-u * shaft, u * shaft)).collect();
+    pen.marks(&shafts);
+    for &u in axes {
+        for d in [u, -u] {
+            let (base, across) = (d * shaft, Vec2::new(-d.y, d.x) * DOUBLE_HEAD_HALF);
+            pen.polygon(vec![d * DOUBLE_REACH, base + across, base - across]);
+        }
+    }
+}
+
+/// The not-allowed pointer: a circle centered on the pointer with a slash from its lower left to its upper right, as the
+/// not-allowed badge draws it.
+pub(crate) fn not_allowed(pen: &Pen) {
+    let d = NOT_ALLOWED_RADIUS * std::f32::consts::FRAC_1_SQRT_2;
+    let lines = [Line::Circle(Vec2::ZERO, NOT_ALLOWED_RADIUS), Line::Segment(v([-d, d]), v([d, -d]))];
+    pen.lines(pen.thin * NOT_ALLOWED_LINE, pen.fill, &lines);
 }
