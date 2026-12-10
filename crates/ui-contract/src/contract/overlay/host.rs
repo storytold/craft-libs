@@ -248,9 +248,11 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         // Every layer is a focus scope, one without a policy (`FocusPolicy::NONE`) included: its stops are the layer's,
         // not those of the scope it was opened in, so a trap around it leaves them out (a menu's companion bar).
         if real {
-            // A layer at no opacity takes no focus yet: its first focus waits until it shows.
-            let entering = overlay.opacity > 0.0 && !std::mem::replace(&mut memory.scope_entered, true);
-            focus::push_scope_from(ctx, layer.id, overlay.focus, None, opener, layer.exiting, Some(entering));
+            // A layer at no opacity takes no focus yet and traps no Tab: its first focus and its trap wait until it shows.
+            let shown = overlay.opacity > 0.0;
+            let entering = shown && !std::mem::replace(&mut memory.scope_entered, true);
+            let policy = FocusPolicy { trap: overlay.focus.trap && shown, ..overlay.focus };
+            focus::push_scope_from(ctx, layer.id, policy, None, opener, layer.exiting, Some(entering));
             if let Some(adopted) = adopted {
                 focus::nest_scope(ctx, layer.id, adopted);
             }
@@ -459,9 +461,11 @@ fn show_in_popup(
         // The focused stop the scope returns to is in the opener's window; the opener's window takes the OS focus
         // back when the popup closes (`windows::close_popup`).
         if real {
-            // A layer at no opacity takes no focus yet: its first focus waits until it shows.
-            let entering = overlay.opacity > 0.0 && !std::mem::replace(&mut memory.scope_entered, true);
-            focus::push_scope_from(&ctx, layer.id, overlay.focus, None, None, layer.exiting, Some(entering));
+            // A layer at no opacity takes no focus yet and traps no Tab: its first focus and its trap wait until it shows.
+            let shown = overlay.opacity > 0.0;
+            let entering = shown && !std::mem::replace(&mut memory.scope_entered, true);
+            let policy = FocusPolicy { trap: overlay.focus.trap && shown, ..overlay.focus };
+            focus::push_scope_from(&ctx, layer.id, policy, None, None, layer.exiting, Some(entering));
             if let Some(adopted) = adopted {
                 focus::nest_scope(&ctx, layer.id, adopted);
             }

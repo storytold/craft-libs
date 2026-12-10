@@ -666,3 +666,30 @@ fn inspector_places_synthetic_focus_parts_after_each_owner() {
     stops.sort_unstable();
     assert_eq!(stops, [1, 2, 3, 4]);
 }
+
+/// A menu layer at no opacity traps no Tab: with nothing focused, Tab reaches the control below it, not the empty
+/// scope of the invisible menu. Shown, the menu traps Tab as before.
+#[trial]
+fn a_menu_at_no_opacity_traps_no_tab() {
+    use craft_ui::contract::{Mount, Overlay};
+    use craft_ui::testing::focus::is_focused;
+    use craft_ui::testing::input::key_press;
+
+    let reaches_below = |opacity: f32| {
+        let mut frames = Frames::new();
+        let log = Log::default();
+        let live = egui::Id::unique("control below");
+        let seen = RefCell::new(Seen::default());
+        let mut show = |ui: &mut egui::Ui| {
+            Probe::new(&seen).id(live).sense(Sense::FOCUS | Sense::CLICK).show(ui);
+            let mut menu = Hooked::new(&log).label("Fading menu");
+            menu.props = menu.props.mount(Mount::Layer(Overlay::menu().opacity(opacity)));
+            menu.show(ui, |_, _| {});
+        };
+        frames.idle(3, &mut show);
+        frames.frame(vec![key_press(egui::Key::Tab, egui::Modifiers::NONE)], &mut show);
+        is_focused(&frames.ctx, live)
+    };
+    assert!(!reaches_below(1.0), "a shown menu traps Tab inside it");
+    assert!(reaches_below(0.0), "Tab reaches the control below an invisible menu");
+}
