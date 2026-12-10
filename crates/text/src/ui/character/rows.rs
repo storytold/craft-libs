@@ -418,7 +418,10 @@ pub(crate) fn family_field_keyed(
                 .sets(source.sets)
                 .scripts(source.scripts)
                 .filter_layout(source.filter_layout)
-                .host(source.host);
+                .host(source.host)
+                // A mixed family reads "Mixed" here, as the panel's mixed size field does, on screen and to
+                // assistive technology; the plain select below does the same for its unset value.
+                .mixed_word(true);
             if let Some(key) = source.current_host.clone() {
                 field = field.current_host(key);
             }

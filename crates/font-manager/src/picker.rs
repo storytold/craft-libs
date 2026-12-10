@@ -21,8 +21,8 @@ use craft_font_catalog::Catalog;
 use craft_host::Section;
 use craft_ui::buttons::{ControlPlace, IconButton};
 use craft_ui::contract::{
-    Bind, Common, Component, Cx, Edit as _, EditResponse, Focus as _, InBar, Input, MeasureCx, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Pointer as _, Props as _, Remember as _, Role, Styled as _, WordSetCx as _, step_stop,
+    Access, Bind, Common, Component, Cx, Edit as _, EditResponse, Focus as _, InBar, Input, MeasureCx, Outcome, OverlayUi, Overlays as _, PaintUi,
+    PartsCx, Pointer as _, Props as _, Remember as _, Role, Styled as _, WordSetCx as _, step_stop,
 };
 use craft_ui::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use craft_ui::fonts::FontRef;
@@ -73,6 +73,9 @@ craft_ui::words! {
         filtering_favorites: "fontPicker.filteringFavorites" = "Favorites";
         filtering_similar: "fontPicker.filteringSimilar" = "Similar fonts";
         sample: "fontPicker.sample" = "Sample";
+        /// The family field's word when the selection has several families and the field reads it
+        /// ([`FontPicker::mixed_word`]).
+        mixed: "fontPicker.mixed" = "Mixed";
         /// The name of the preview banner, with `{family}` for the family it shows.
         preview_of: template "fontPicker.previewOf" = "Font preview: {family}";
         no_match: "fontPicker.noMatch" = "No matches found.";
@@ -1053,6 +1056,11 @@ pub struct FontPicker<'a> {
     #[style_key]
     #[prop]
     compact: bool,
+    /// A mixed family shows the word "Mixed" as the field's placeholder and accessible value, not an empty
+    /// field (the Character panels, whose other mixed fields read Mixed). Off, a mixed selection leaves the
+    /// field empty, as the reference applications show it.
+    #[prop]
+    mixed_word: bool,
 }
 
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
@@ -1104,6 +1112,7 @@ impl<'a> FontPicker<'a> {
             current_host: None,
             host_picked: None,
             compact: false,
+            mixed_word: false,
         }
         .label(label)
         .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
@@ -1463,8 +1472,12 @@ impl Component for FontPicker<'_> {
         }
         let mut options = TextOptions::new();
         options.select_on_focus = true;
-        // A selection of several families shows an empty field, as the reference applications do.
+        // A selection of several families shows an empty field, as the reference applications do, unless
+        // the field reads the mixed word.
         options.mixed = cx.value().is_none();
+        if options.mixed && self.mixed_word && self.catalog.is_ready() && self.host_name().is_none() {
+            options.placeholder = Some(cx.words::<FontPickerWords>().mixed.clone());
+        }
         options.holds_drafts = cx.recall::<ListOpen>().0;
         options.holds_as_typed = true;
         if !self.catalog.is_ready() {
@@ -1505,6 +1518,19 @@ impl Component for FontPicker<'_> {
 
     fn bind(&mut self) -> Option<craft_ui::contract::BindMut<'_, String>> {
         Some(self.family.reborrow())
+    }
+
+    /// A mixed family that reads the mixed word exposes it as the field's value while no draft stands in for
+    /// one (a typed query is the value then), so assistive technology does not hear the same empty value for
+    /// "several families" as for "no family".
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if self.mixed_word
+            && self.host_name().is_none()
+            && cx.value().is_none()
+            && cx.text(&text_key()).is_none_or(|text| text.draft.as_deref().is_none_or(str::is_empty))
+        {
+            access.value(cx.words::<FontPickerWords>().mixed.as_str());
+        }
     }
 
     /// A changed draft filters the list: it opens on the matches, and closes when the draft ended (committed,
