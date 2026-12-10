@@ -716,6 +716,32 @@ fn newtheorem_environments_get_their_heading_and_title() {
 }
 
 #[test]
+fn a_newtheorem_inside_another_ones_title_is_not_a_definition() {
+    let body = "\\begin{document}\\begin{inner} x\\end{inner}\\begin{outer} y\\end{outer}\\end{document}";
+    let nested = texts(&format!("\\newtheorem{{outer}}{{Outer \\newtheorem{{inner}}{{Inner}}}}{body}"));
+    let flat = texts(&format!("\\newtheorem{{outer}}{{Outer}}\\newtheorem{{inner}}{{Inner}}{body}"));
+    assert!(flat[0].starts_with("Inner. "), "{flat:?}");
+    assert!(!nested[0].starts_with("Inner. "), "{nested:?}");
+    assert!(nested[1].starts_with("Outer"), "{nested:?}");
+}
+
+#[test]
+fn many_nested_or_unclosed_newtheorems_stay_bounded() {
+    // Each definition sits in the title of the one before, and the last title never closes.
+    let n = 300;
+    let src = format!(
+        "{}x{}\\begin{{document}}\\begin{{t299}} y\\end{{t299}}\\end{{document}}",
+        (0..n).map(|i| format!("\\newtheorem{{t{i}}}{{T{i} ")).collect::<String>(),
+        "}".repeat(n / 2)
+    );
+    assert!(texts(&src).iter().any(|p| p.contains('y')));
+    // A title past the heading limit is cut, not rejected.
+    let long = format!("\\newtheorem{{big}}{{{}}}\\begin{{document}}\\begin{{big}} z\\end{{big}}\\end{{document}}", "w\\ ".repeat(10_000));
+    let ps = texts(&long);
+    assert!(ps[0].starts_with("w w") && ps[0].len() < 10_000, "{}", ps[0].len());
+}
+
+#[test]
 fn a_built_in_theorem_keeps_its_optional_title() {
     let ps = texts("\\begin{document}\\begin{theorem}[Univalence] Equivalent types are equal.\\end{theorem}\\end{document}");
     assert!(ps[0].starts_with("Theorem (Univalence). "), "{ps:?}");

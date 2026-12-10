@@ -1039,17 +1039,30 @@ fn shown_text(toks: &[Tok], depth: usize) -> String {
 /// The display names `\newtheorem{name}[counter]{Title}[within]` and `\newtheorem*{name}{Title}` give.
 fn theorem_names(toks: &[Tok]) -> std::collections::HashMap<String, String> {
     let mut names = std::collections::HashMap::new();
-    let defs = toks.iter().enumerate().filter_map(|(i, t)| match t {
-        Tok::Cmd(c) if c == "newtheorem" || c == "newtheorem*" => Some((i, c == "newtheorem*")),
-        _ => None,
-    });
-    for (i, starred) in defs.take(MAX_THEOREMS) {
-        let mut p = Parser::new(toks.get(i + 1..).unwrap_or_default(), 0);
+    // Definitions are read in order and the scan resumes after the arguments one consumed, so a
+    // `\newtheorem` inside another's title is not a definition and no token is read twice. An
+    // unclosed title runs to the end and ends the scan.
+    let (mut i, mut count) = (0, 0);
+    while let Some(tok) = toks.get(i) {
+        i += 1;
+        let starred = match tok {
+            Tok::Cmd(c) if c == "newtheorem" => false,
+            Tok::Cmd(c) if c == "newtheorem*" => true,
+            _ => continue,
+        };
+        if count == MAX_THEOREMS {
+            break;
+        }
+        count += 1;
+        let mut p = Parser::new(toks.get(i..).unwrap_or_default(), 0);
         let name = p.arg_raw();
         if !starred {
             let _ = p.opt_arg();
         }
-        let title = p.arg_text();
+        // A heading is short; the rest of a long title is dropped.
+        let title_toks = p.arg_tokens();
+        let title = shown_text(title_toks.get(..MAX_SPEC.min(title_toks.len())).unwrap_or_default(), 1);
+        i += p.pos;
         if !name.is_empty() && !title.is_empty() {
             names.insert(name, title);
         }
