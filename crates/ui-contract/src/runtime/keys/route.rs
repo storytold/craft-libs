@@ -71,6 +71,70 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         None
     };
     let canvas = if target.is_some() { None } else { unfocused_canvas(ctx) };
+    // Space over the window's document canvas is the canvas's (its momentary Hand), not the activation of a control
+    // focused elsewhere, such as the panel row clicked last: the reference application pans with Space wherever the
+    // keyboard is, short of a text field. A repeat of a Space that holds the Hand activates no control either: the key
+    // stays the command's it fired, so a menu opened while it is held (the Hand's right-click menu) keeps its rows.
+    let plain_stop = !modal
+        && !ctx.text_edit_focused()
+        && target.as_ref().is_some_and(|rec| !rec.stop.text && !matches!(rec.stop.keys.owner, OwnerClass::Text | OwnerClass::Recorder));
+    // A menu or popup, with the focus inside it, keeps its Space: its row's activation, wherever the pointer rests. A
+    // floating panel takes keys by its focus scope only, and its controls are no popup's rows.
+    let in_key_layer = || overlay::popup_layers(ctx).into_iter().any(|layer| focus::focus_in_layer(ctx, layer) == Some(true));
+    // Only the framework's canvas keeps Space as it does with the focus (its momentary keys); what Space does on an
+    // app's own canvas (`host_canvas`) the framework does not know, so there the focused control keeps it.
+    let over_canvas = plain_stop
+        && !in_key_layer()
+        && target.as_ref().is_some_and(|rec| !rec.stop.keys.chrome_key && !focus::is_canvas_member(ctx, rec))
+        && focus::document_canvas(ctx).filter(|canvas| !canvas.stop.host).is_some_and(|canvas| {
+            crate::runtime::pointer::with_hover(ctx, crate::runtime::egui::pass::current_viewport(ctx), |under, captured| {
+                let ours = |id: Id| id == canvas.stop.id || id == canvas.stop.root;
+                !captured
+                    && under
+                        .and_then(|under| under.press.click.or(under.press.drag).or(under.hover_top))
+                        .is_some_and(|(winner, root)| ours(winner.owner) || ours(root))
+            })
+        });
+    let fresh_space = |press: &Press| press.key == Key::Space && press.mods.is_none() && !press.repeat;
+    // Whether the Space held down from an earlier pass began as the canvas's, and whether the one held down at the end of
+    // this batch does: a fresh Space sets it by where it began, a release of the key ends it.
+    let earlier_canvas_space = current(ctx, |stage| {
+        let before = stage.canvas_space_down;
+        let mut events: Vec<(usize, bool)> = batch
+            .presses
+            .iter()
+            .filter(|press| fresh_space(press))
+            .map(|press| (press.place, over_canvas))
+            .chain(batch.releases.iter().filter(|up| up.key == Key::Space).map(|up| (up.place, false)))
+            .collect();
+        events.sort_by_key(|(place, _)| *place);
+        if let Some((_, now)) = events.last() {
+            stage.canvas_space_down = *now;
+        }
+        before
+    });
+    // Whether a repeat's hold fired a command, or began as the canvas's. Its press is the latest fresh press of its key
+    // before it in this batch: a fresh canvas Space fires its command only after the routing, so its repeats follow it as
+    // they would once the board holds the key, and any other fresh press fires none. With no such press the hold began
+    // earlier: the board's record answers, and so does the canvas's Space of an earlier pass that fired no command that
+    // holds the key (a plain command, a disabled one, a hold binding still waiting), unless a release of the key before
+    // the repeat in this batch ended that hold, which the board has not read yet either.
+    let holds_command = |press: &Press| {
+        press.repeat
+            && press.release.is_some_and(|key| {
+                let begun = batch.presses.iter().rev().find(|earlier| !earlier.repeat && earlier.release == Some(key) && earlier.place < press.place);
+                match begun {
+                    Some(earlier) => over_canvas && fresh_space(earlier),
+                    None => {
+                        !batch.releases.iter().any(|up| up.key == key && up.place < press.place)
+                            && (commands::board::holds_key(ctx, key) || (earlier_canvas_space && key == Key::Space))
+                    }
+                }
+            })
+    };
+    let canvas_space = |press: &Press| {
+        plain_stop && press.key == Key::Space && press.mods.is_none() && ((over_canvas && fresh_space(press)) || holds_command(press))
+    };
     // A key down when a modal layer opens or closes (the field's Enter that raised an alert, and its repeats) answers
     // nothing in either layer: it is held over until its release or a fresh press. `down` already holds this pass's
     // presses, so a key pressed fresh in this pass is not held over.
@@ -95,6 +159,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // Whether a component took each text of the pass, as typing, type-ahead or digits; and whether the framework took
     // it from egui's input, so no egui text widget reads it in this pass (`withdraw_taken`).
     let mut taken_texts = vec![false; batch.texts.len()];
+    // The canvas's Space types nothing, and its text is no component's: the press stays the shortcut's.
+    let canvas_texts: Vec<usize> = batch.presses.iter().filter(|press| canvas_space(press)).filter_map(|press| press.text).collect();
     // A held-over repeat's text is withdrawn as a claim's is: no field types it.
     let mut withdrawn_texts: Vec<usize> = batch
         .texts
@@ -103,6 +169,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         .filter(|(_, typed)| typed.claimed)
         .map(|(at, _)| at)
         .chain(batch.presses.iter().filter(|press| held_press(press)).filter_map(|press| press.text))
+        .chain(canvas_texts.iter().copied())
         .collect();
     if let Some(rec) = &target {
         for (press, taken) in batch.presses.iter().zip(&mut consumed).filter(|(press, taken)| !press.canvas && **taken == Taken::No) {
@@ -114,6 +181,9 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 Taken::Hover
             } else if held_press(press) {
                 Taken::Yes
+            } else if canvas_space(press) {
+                // Left to the shortcuts.
+                Taken::No
             } else {
                 let route = press_route(ctx, os, rec, press, driven.or(field_list));
                 apply_press(ctx, rec, press, route, &mut routed, &mut activated)
@@ -127,7 +197,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             // A claimed text (a claim's, or an Alt shortcut's that the keymap binds) is withdrawn and is no component's
             // typing: its press is not the focused stop's to hold, so the shortcut it comes with still reaches the
             // key stage from a text field or a list, as Alt+F7 or Alt+Q does from a word processor's page.
-            if typed.claimed {
+            if typed.claimed || canvas_texts.contains(&at) {
                 continue;
             }
             // A held-over repeat's text is withdrawn and taken with its press.

@@ -3,16 +3,17 @@
 use craft_behavior::{DropOperation, PartKey, PressCancel, PressPhase};
 use craft_host::target::ShellInfo;
 use craft_ui::contract::{
-    Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropTarget, MeasureCx, Mount, OsFiles, Overlay, PartsCx, Pointer as _,
-    Props as _, Role, Show as _, ShowContainer as _, WindowDropTarget,
+    Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropTarget, MeasureCx, MemoProps, MemoView, Mount, OsFiles, Overlay,
+    PartsCx, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, WindowDropTarget,
 };
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::drag;
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, StyleCx};
+use craft_ui::testing::layout::in_region;
 use craft_ui::testing::pointer::{gone, moved, press, release};
 use craft_ui::testing::windows::FakeSystem;
-use craft_ui::testing::{Frames, trial};
+use craft_ui::testing::{Frames, MemoRun, last_frame_memo_runs, trial};
 use craft_ui_test_kit::windows::{FilesOver, Windows};
 use egui::{Pos2, Rect, Response, Shape, Ui, Vec2, ViewportBuilder, ViewportId, ViewportInfo};
 use std::cell::{Cell, RefCell};
@@ -527,6 +528,75 @@ fn a_drag_crosses_windows_and_the_target_in_the_other_window_takes_the_drop() {
     let seen = seen.borrow();
     assert_eq!(seen.dropped, vec![(7, DropOperation::Move)], "the other window's target took the drop once");
     let ops: Vec<_> = seen.ended.iter().map(|(op, _)| *op).collect();
+    assert_eq!(ops, vec![Some(DropOperation::Move)], "the source saw the operation once");
+}
+
+thread_local! {
+    /// What the slot in a `SlotView` saw.
+    static IN_VIEW: RefCell<Seen> = RefCell::default();
+}
+
+/// A memoized view that shows one slot, laid out in the view.
+#[derive(MemoProps)]
+struct SlotView {}
+
+fn slot_view(_: &mut SlotView, ui: &mut Ui) {
+    IN_VIEW.with(|seen| Slot { common: Common::new(), seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show(ui));
+}
+
+/// A drag from another window reaches a target inside a memoized view that had settled: the other window gets no
+/// pointer input of its own while the source window holds the pointer, so the view runs for the desktop pointer over
+/// it, marks the drag and takes the drop.
+#[trial]
+fn a_drag_from_another_window_reaches_a_target_in_a_settled_memoized_view() {
+    IN_VIEW.with(|seen| *seen.borrow_mut() = Seen::default());
+    let seen = RefCell::new(Seen::default());
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+    windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+    let frame = |events: Vec<egui::Event>| {
+        windows.frame(events, vec![], |ui| {
+            Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                in_region(other_ui, SLOT, |ui| {
+                    let _ = MemoView::new("slot view", SlotView {}, slot_view).show(ui);
+                });
+            });
+        });
+    };
+    // The slot's centre in the other window is (250, 35); that window sits at (100, 100) on the desktop.
+    let over = Pos2::new(350.0, 135.0);
+    let from = CHIP.center();
+    // The view settles before the drag: it replays from here on until something reaches it.
+    for _ in 0..5 {
+        frame(vec![]);
+    }
+    frame(vec![moved(from)]);
+    frame(vec![press(from)]);
+    for to in [from + Vec2::new(30.0, 0.0), from + Vec2::new(100.0, 0.0), over] {
+        frame(vec![moved(to)]);
+    }
+    frame(vec![]);
+    assert!(drag::mark(&windows.ctx).is_some(), "the slot in the view marks the drag over it");
+    // Still in the other window, below the slot (250, 200 there).
+    let off = Pos2::new(350.0, 300.0);
+    frame(vec![moved(off)]);
+    let runs: Vec<MemoRun> =
+        last_frame_memo_runs(&windows.ctx).into_iter().filter(|(name, _, _)| name.contains("SlotView")).map(|(_, _, run)| run).collect();
+    assert!(runs.contains(&MemoRun::Ran), "the view runs again once the pointer leaves it, so what it shows for the drag goes: {runs:?}");
+    frame(vec![]);
+    assert!(drag::mark(&windows.ctx).is_none(), "the mark goes once the pointer leaves the slot");
+    frame(vec![moved(over)]);
+    frame(vec![]);
+    assert!(drag::mark(&windows.ctx).is_some(), "the slot marks the drag again when the pointer comes back");
+    frame(vec![release(over)]);
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    IN_VIEW.with(|in_view| assert_eq!(in_view.borrow().dropped, vec![(7, DropOperation::Move)], "the slot in the view took the drop once"));
+    let ops: Vec<_> = seen.borrow().ended.iter().map(|(op, _)| *op).collect();
     assert_eq!(ops, vec![Some(DropOperation::Move)], "the source saw the operation once");
 }
 

@@ -455,11 +455,16 @@ Cursor requests as plain data and the rule that picks the winner (8.5).
 - `craft_behavior::cursor::IconId`: `pub struct IconId`. An icon's egui-free key (5.2), so plain data such as [`PaintedCursor::Tool`] names icons without egui.
   - `pub const fn new(name: &'static str) -> Self`. The icon named `name`.
   - `pub fn name(&self) -> &str`. The name.
-- `craft_behavior::cursor::PaintedCursor`: `pub enum PaintedCursor { Crosshair, Circle { radius: f32, centre: bool, badge: Option<CursorBadge> }, Outline { rings: Vec<Vec<Pos2>>, centre: bool, badge: Option<CursorBadge> }, Strokes { strokes: Vec<Vec<Pos2>> }, Hand, Zoom { out: bool }, Tool { icon: IconId, hotspot: Vec2, badge: Option<CursorBadge> }, Badged { base: CursorIcon, badge: CursorBadge }, Turn { toward: Vec2 }, Distort { dir: Vec2 }, Skew { dir: Vec2 }, TypeOn { path: bool }, Locator, Arrow { hollow: bool, toward: Option<Vec2> }, PathText { start: bool, end: bool }, PointerTool { pointer: PointerGlyph, icon: IconId, badge: Option<CursorBadge> }, Hidden, IBeam }`. A cursor the overlay host paints.
+- `craft_behavior::cursor::PaintedCursor`: `pub enum PaintedCursor { Crosshair, Circle { radius: f32, centre: bool, badge: Option<CursorBadge> }, Outline { rings: Vec<Vec<Pos2>>, centre: bool, badge: Option<CursorBadge> }, SmallTip { rings: Vec<Vec<Pos2>>, extent: f32, badge: Option<CursorBadge> }, Strokes { strokes: Vec<Vec<Pos2>> }, Hand, Zoom { out: bool }, Tool { icon: IconId, hotspot: Vec2, badge: Option<CursorBadge> }, Badged { base: CursorIcon, badge: CursorBadge }, Turn { toward: Vec2 }, Distort { dir: Vec2 }, Skew { dir: Vec2 }, TypeOn { path: bool }, Locator, Arrow { hollow: bool, toward: Option<Vec2> }, PathText { start: bool, end: bool }, PointerTool { pointer: PointerGlyph, icon: IconId, badge: Option<CursorBadge> }, Hidden, IBeam }`. A cursor the overlay host paints.
   - `pub const CENTRE_ARM: f32`. The arm of the centre mark of a circle or an outline, in points.
+  - `pub const SMALL_TIP: f32`. A brush tip narrower than this many points across shows as a [`SmallTip`](PaintedCursor::SmallTip).
+  - `pub const SMALL_TIP_GAP: f32`. The clear gap between a small tip and its crosshair arms, in points.
+  - `pub const SMALL_TIP_ARM: f32`. The length of a small tip's crosshair arms, in points.
+  - `pub const SMALL_TIP_DOT: f32`. The least radius a small tip's ring is drawn at, in points: a smaller tip shows as a dot of this radius.
   - `pub const fn circle(radius: f32) -> Self`. A circle of `radius` points, with no centre mark and no badge.
   - `pub fn outline(rings: Vec<Vec<Pos2>>) -> Self`. App shapes as closed rings, with no centre mark and no badge.
-  - `pub fn marked(self, centre: bool, badge: Option<CursorBadge>) -> Self`. A circle or an outline with the centre mark when `centre` and `badge` centred on the pointer; any other cursor unchanged.
+  - `pub fn small_tip(rings: Vec<Vec<Pos2>>, extent: f32) -> Self`. A small tip of `rings` whose farthest point lies `extent` points from the pointer, with no badge.
+  - `pub fn marked(self, centre: bool, badge: Option<CursorBadge>) -> Self`. A circle or an outline with the centre mark when `centre` and `badge` centred on the pointer, a small tip with `badge` (its arms are its crosshair); any other cursor unchanged.
   - `pub const fn zoom(out: bool) -> Self`. A magnifier, zooming out when `out`.
   - `pub const fn tool(icon: IconId, hotspot: Vec2, badge: Option<CursorBadge>) -> Self`. A tool's icon with its hotspot and an optional badge.
   - `pub const fn turn(toward: Vec2) -> Self`. The rotate pointer bent toward screen direction `toward`.
@@ -566,6 +571,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn float(&mut self, document: &D, rect: Rect) -> Option<u64>`. Float `document` from its group into a new window at `rect`.
   - `pub fn float_all(&mut self, area: Rect, size: Vec2, step: f32)`. Every document into its own floating window, cascaded from `area`'s top left.
   - `pub fn consolidate(&mut self, active: Option<&D>)`. Every document back into one docked group, the active one shown.
+  - `pub fn consolidate_in_pane_order(&mut self, active: Option<&D>)`. Join whole panes with the active pane first.
   - `pub fn split_into(&mut self, n: usize)`. Split the docked documents into `n` groups for an n-up arrangement, in order.
   - `pub fn new_window_for(&mut self, document: &D, rect: Rect) -> u64`. A second view of `document`: the same document id in a new window; the app keeps one view state per (document, window).
   - `pub fn close_window(&mut self, id: u64) -> bool`. Closes floating window `id`.
@@ -1927,7 +1933,6 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `type ItemEvent`. Events an item reports.
   - `const MEMBERS: bool`. Whether the items are members of the collection's run instead of runs of their own.
   - `fn items(&self) -> &CollectionProps`. Plain data: selection mode, reorder, rename, columns.
-  - `fn shows_row_focus(&self) -> bool`. Whether keyboard focus shows a ring on the lead row, or on a populated rows viewport with no visible lead.
   - `fn selection(&mut self) -> Option<BindMut<'_, Self::Selection>>`. The selection binding; `None` keeps it in session memory.
   - `fn column_layout(&mut self) -> Option<BindMut<'_, ColumnLayout>>`. The column arrangement binding; `None` keeps it in the header's own memory.
   - `fn cell_space<'s>(&'s self, space: CellSpace<'s, Self::Key>) -> CellSpace<'s, Self::Key>`. The grid a model of cells selects in (17.7).
@@ -2375,6 +2380,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn register_menu_bar(&mut self)`. Registers that this component is a menu bar that takes the menu-bar keys of the next input hook (9.7).
   - `fn take_menu_keys(&mut self) -> Vec<MenuKey>`. The menu-bar keys of the pass: F10 or a lone Alt press focus the bar, Alt and a letter open a menu.
   - `fn register_menu_bar_by_claim(&mut self)`. Registers this component as a menu bar like [`register_menu_bar`](Focus::register_menu_bar) that has no mnemonic letters of its own (keytips): an Alt+letter reaches it only as a chord it claims, and any other stays the app's shortcut.
+  - `fn register_menu_bar_without_alt(&mut self)`. Registers this component as a menu bar like [`register_menu_bar`](Focus::register_menu_bar) that Alt does not reach: a lone Alt does not focus it and Alt with a letter is no mnemonic.
   - `fn take_first_claimed(&mut self, chords: &[Chord]) -> Option<Chord>`. The earliest of `chords` that arrived this pass for this component, consuming it, so a caller applies the claimed keys of a frame in the order they were pressed.
 - `craft_ui::contract::FooterPlace`: `pub enum FooterPlace { Across, EndBottom, EndTop, Body }`. Where a footer region sits.
   - `pub const fn in_end(self) -> bool`. Whether the footer sits in the end region.
@@ -2453,8 +2459,6 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn open_request(&self) -> Option<super::OpenChange<()>>`. The item asks to open or close its children, as a click on its disclosure does.
   - `fn menu_request(&self) -> Option<egui::Rect>`. The item asks for its menu from one of its parts (a row's "More" button): the part's rect, in the item's layer.
   - `fn label_rect(&self) -> Option<egui::Rect>`. The rect of the item's label, where a rename editor goes; `None` puts it over the whole row.
-  - `fn lead_fill(&self) -> Option<craft_theme::Rgba>`. The lead item's resolved fill, which the collection uses as the background of its focus ring.
-  - `fn lead_focus_bounds(&self) -> Option<egui::Rect>`. The lead item's focus ring bounds, in the item's layer.
 - `craft_ui::contract::Job`: re-export of `craft_ui::runtime::pending::Job`.
 - `craft_ui::contract::LabelKind`: `pub enum LabelKind { Text, Hidden, Glyph(GlyphLabel), Short(Label) }`. How a side label is shown.
 - `craft_ui::contract::LabelPress`: `pub enum LabelPress { Focus, Link }`. What a click on a control's side label does.
@@ -2494,6 +2498,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn layout_doc(&self, text: &crate::primitives::DocText<'_>) -> TextLayout`. Lays document `text` out `text.wrap` wide, as `ContentPainterCx::layout` will paint it: the galley a content painter's measure sizes its band by is the one its paint draws.
   - `pub fn child<D: Show>(&self, key: impl Hash + Debug, child: &mut D, proposal: Proposal) -> Vec2`. Measures a child under the composite's resolved `enabled` and `size`, as `PaintUi::child` will show it.
   - `pub fn labelled<D: Show>(&self, key: impl Hash + Debug, side: &crate::contract::SideLabel, child: &mut D, proposal: Proposal) -> Vec2`. Measures a child as `PaintUi::labelled` will show it with `side`: under the inside label `side` gives it (`FieldLayout::Inside`), and otherwise as `child` does.
+  - `pub fn label_column(&self, key: impl Hash + Debug, label: &Label, side: &crate::contract::SideLabel, lead: f32) -> f32`. The width the label `label` with `side` takes beside a child that `PaintUi::labelled_in_column` shows (`lead` 0) or `PaintUi::labelled_in_column_after` shows with `lead` points kept free before it: the label column of the group around the composite, which a measuring run reports the lead and the label to, or the lead and the label's own width where no column is shared.
   - `pub fn face<S: Show>(&self, mut face: S) -> Vec2`. The size `face` has when `PaintUi::face` shows it as the look of a part: steps 1, 2 and 4 of the face run under the composite's resolved `enabled`, `size` and sizing.
   - `pub fn icon(&self) -> f32`. The icon side of the component's size.
   - `pub fn gap(&self) -> f32`. The gap between the component's items.
@@ -2607,6 +2612,8 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn label_target(&mut self, key: impl Hash + Debug)`. Makes the child shown with `key` the one a click on the composite's label focuses, in place of the composite's first stop, such as the number field of a row whose slider comes first in Tab order.
   - `pub fn child_with_tip<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, child: C, tip: impl FnOnce(&mut Ui)) -> C::Output`. Shows a child with rich tooltip content.
   - `pub fn labelled<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C) -> C::Output`. Runs the label step (B2) for one leaf child at `rect`: the label's placement beside or above the child, the label scope, scrub and the reset dot.
+  - `pub fn labelled_in_column<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C) -> C::Output`. `labelled`, with a beside label that joins the label column of the group around the composite: in a field group, or any container whose labelled rows share a label column, the label takes that column's width, so the child starts at the group's control edge when `rect` starts at the row's start.
+  - `pub fn labelled_in_column_after<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, lead: f32, label: Label, side: SideLabel, child: C) -> C::Output`. `labelled_in_column`, with the first `lead` points of the label column kept free for a control the composite draws there (a link beside a pair of fields): the label sits against the child, and the column the group shares is at least `lead` and the label wide, so the child still starts at the group's control edge.
   - `pub fn container<C: ShowContainer, R>(&mut self, key: impl Hash + Debug, rect: Rect, container: C, body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,) -> Inner<C::Output, R>`. Shows a container component with its `body` at a physical rect, with id `cx.key(key)`: the container runs as [`ShowContainer::show_at`] runs it, so a body function written for an egui `Ui` (a field group of labelled fields) serves a composite that paints through `PaintUi` too.
   - `pub fn face<C: Show>(&mut self, part: impl Into<PartRef>, face: C)`. Paints `face` as the look of `part`: its style, surface and state fill from the part's state merged with the instance's `flags()` and the host's validity flags, then its own `paint`.
   - `pub fn face_in<C: Show>(&mut self, part: impl Into<PartRef>, face: C, ink: &Stateful<StyleColor>)`. `face`, for a face on a fill the composite draws for that part alone (a plate over a picture): the face reads `ink` through `StyleCx::host_ink` instead of the composite's text colour.

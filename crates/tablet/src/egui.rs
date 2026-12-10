@@ -1,0 +1,925 @@
+//! One pen for an egui app on every desktop platform (feature `egui`): starts the reader that fits the window and
+//! hands its samples to the app each frame from `eframe::App::raw_input_hook`.
+//!
+//! - **X11 and Xwayland:** the XInput2 reader ([`crate::spawn_pen`]).
+//! - **Native Wayland** (feature `wayland` as well): the tablet v2 pointer reader ([`crate::spawn_wayland_pointer`]).
+//!   The compositor then stops moving the pointer with the pen, so its moves and presses become the window's pointer
+//!   input here, and the pen shows the cursor the UI last asked for. The compositor stops moving the pointer with the
+//!   pen for every surface of the reader's connection, but only the main window's surface gets those actions: over
+//!   the app's other viewports and the window's client-side decorations (the title bar the windowing library draws)
+//!   the pen gives no pointer input at all.
+//! - **macOS:** the AppKit event monitor (`crate::macos::Monitor`).
+//! - **Windows:** the pointer hooks (`crate::windows_ink::Monitor`) read each Windows Ink pen message's samples
+//!   (pressure, tilt, rotation, eraser end, every coalesced frame) and add the barrel button and the eraser end, read
+//!   through [`crate::windows_ink::take_barrel`] and [`crate::windows_ink::take_pen_end`]. While
+//!   [`Options::frame_force`] is on, the touches winit makes from the pen are dropped from the frame's input
+//!   (egui-winit has already made them pointer events): their force gives every coalesced frame the newest pressure
+//!   and none to a pen in contact that reports no pressure, so the force apps read is this crate's [`pen_force`], as
+//!   on the other platforms, and egui does not take the pen for a touch screen. With [`Options::wintab`] (feature `wintab`), a WinTab context reads tablets
+//!   whose driver has Windows Ink off; the samples then come from it.
+//!
+//! Each sample goes to [`Options::sink`] when the app has its own pen state, and, unless [`Options::frame_force`] is
+//! off, the main window's frame gets the pen's pressure, read with [`pen_force`]. A press and release between two
+//! frames (a light tap) still gives the next frame its pressure. It is not an `egui::Event::Touch`, as a Windows Ink
+//! pen's pressure is: egui counts every touch device it sees as a touch screen for the rest of the session, which
+//! turns on drag-to-scroll and turns off drag-to-select text. A canvas reads both: the frame's touch force, then
+//! [`pen_force`].
+//!
+//! Adapted from PhotoCraft's `apps/photocraft/src/tablet.rs` (storytold/photocraft#21806 at `13cf97f`, MIT OR
+//! Apache-2.0); handing the pressure to the frame follows TextureCraft's (storytold/texturecraft#1015 by Alexander
+//! Kirilov).
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+
+use crate::Sample;
+
+/// Where samples go besides the frame's input: `None` when another pointer is in use or the pen left.
+pub type Sink = Arc<dyn Fn(Option<Sample>) + Send + Sync>;
+
+/// How [`Tablet::start`] reads the pen.
+#[non_exhaustive]
+#[derive(Clone)]
+pub struct Options {
+    /// Names the reader threads (`<name>-tablet-…`) and the WinTab context.
+    pub name: String,
+    /// Give each frame of the main window the pen's pressure, for [`pen_force`]. On by default.
+    pub frame_force: bool,
+    /// Read the pen through WinTab instead of Windows Ink (Windows only, feature `wintab`; without the feature the
+    /// request is logged and Windows Ink reads the pen). Off by default.
+    pub wintab: bool,
+    /// Called with every sample the pen reader reports, so it should return quickly. On X11 it runs on the reader's
+    /// own thread and on the UI thread (a lift from `raw_input_hook`), possibly at the same time; on the other
+    /// platforms, on the UI thread. It hears nothing under Windows Ink without WinTab: that reader reports no
+    /// sample (winit gives the pen's pressure as a touch force), so [`Tablet::sample`] stays `None` there as well.
+    pub sink: Option<Sink>,
+}
+
+impl Options {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into(), frame_force: true, wintab: false, sink: None }
+    }
+
+    #[must_use]
+    pub fn frame_force(mut self, on: bool) -> Self {
+        self.frame_force = on;
+        self
+    }
+
+    #[must_use]
+    pub fn wintab(mut self, on: bool) -> Self {
+        self.wintab = on;
+        self
+    }
+
+    #[must_use]
+    pub fn sink(mut self, sink: impl Fn(Option<Sample>) + Send + Sync + 'static) -> Self {
+        self.sink = Some(Arc::new(sink));
+        self
+    }
+}
+
+/// The pen as the readers last reported it.
+#[derive(Default)]
+struct Pen {
+    now: Option<Sample>,
+    /// The last pressure above 0 since a frame last took one, so a tap between two frames is not lost.
+    contact: Option<f32>,
+}
+
+#[derive(Default)]
+struct Feed {
+    pen: Mutex<Pen>,
+    sink: Option<Sink>,
+}
+
+impl Feed {
+    fn set(&self, sample: Option<Sample>) {
+        {
+            let mut pen = self.pen.lock().unwrap_or_else(PoisonError::into_inner);
+            Self::store(&mut pen, sample);
+        }
+        self.hear(sample);
+    }
+
+    fn store(pen: &mut Pen, sample: Option<Sample>) {
+        pen.now = sample;
+        if let Some(p) = sample.map(|s| s.pressure).filter(|p| p.is_finite() && *p > 0.0) {
+            pen.contact = Some(p);
+        }
+    }
+
+    fn hear(&self, sample: Option<Sample>) {
+        if let Some(sink) = &self.sink {
+            sink(sample);
+        }
+    }
+
+    /// The frame's pen pressure: the pen's while it touches, else that of a contact since the last frame, once.
+    fn take_force(&self) -> Option<f32> {
+        let mut pen = self.pen.lock().unwrap_or_else(PoisonError::into_inner);
+        let contact = pen.contact.take();
+        match pen.now {
+            Some(s) if s.pressure.is_finite() && s.pressure > 0.0 => Some(s.pressure),
+            _ => contact,
+        }
+        .map(|p| p.clamp(0.0, 1.0))
+    }
+
+    /// The tip left the surface: the pen hovers from now on, and the sink hears it. Readers that report no
+    /// zero-pressure sample at a lift (an AppKit mouse-up, a pressureless tool's button) would otherwise leave the
+    /// last contact's pressure in place.
+    fn lift(&self) {
+        // One lock section for the read and the write, so a newer sample stored meanwhile is not replaced.
+        let lifted = {
+            let mut pen = self.pen.lock().unwrap_or_else(PoisonError::into_inner);
+            let lifted = pen.now.filter(|s| s.pressure != 0.0).map(|s| Sample { pressure: 0.0, ..s });
+            if lifted.is_some() {
+                Self::store(&mut pen, lifted);
+            }
+            lifted
+        };
+        if lifted.is_some() {
+            self.hear(lifted);
+        }
+    }
+
+    /// Another pointer took over: the pen's sample ends, and so does a contact no frame has taken yet, so the mouse's
+    /// frame gets no pen pressure.
+    #[cfg(any(all(target_os = "linux", feature = "wayland"), test))]
+    fn mouse(&self) {
+        self.pen.lock().unwrap_or_else(PoisonError::into_inner).contact = None;
+        self.set(None);
+    }
+
+    fn now(&self) -> Option<Sample> {
+        self.pen.lock().unwrap_or_else(PoisonError::into_inner).now
+    }
+}
+
+/// The pressure [`pen_force`] reads, kept in the context's temporary data (keyed by this private type).
+#[derive(Clone, Copy, Default)]
+struct PenForce(Option<f32>);
+
+/// The pen's pressure (0..=1) for this frame of the main window: while the pen touches, or once for a tap between two
+/// frames. `None` for a mouse, a hovering pen, another viewport, or an app without a [`Tablet`]. A Windows Ink pen's
+/// pressure comes as the frame's touch force instead, so a canvas reads that first.
+pub fn pen_force(ctx: &egui::Context) -> Option<f32> {
+    if ctx.viewport_id() != egui::ViewportId::ROOT {
+        return None;
+    }
+    ctx.data(|d| d.get_temp::<PenForce>(egui::Id::NULL)).and_then(|f| f.0)
+}
+
+/// Sets what [`pen_force`] reads until the next call: [`Tablet::raw_input_hook`] calls it each frame of the main
+/// window. For an app's own pen source, and for tests. A value that is not finite reads as `None`; others are
+/// clamped to 0..=1.
+pub fn set_pen_force(ctx: &egui::Context, force: Option<f32>) {
+    let force = force.filter(|f| f.is_finite()).map(|f| f.clamp(0.0, 1.0));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, PenForce(force)));
+}
+
+/// The pen of an egui app's main window. Keep it until the event loop returns; dropping it stops the readers that
+/// can be stopped (the X11 reader thread runs until its connection closes, but stops calling the sink and waking
+/// the UI). Start one per app: on Windows the pointer hooks are one per thread, so a second `Tablet` there reads no pen; drop the old one before starting another.
+pub struct Tablet {
+    feed: Arc<Feed>,
+    ctx: egui::Context,
+    frame_force: bool,
+    #[cfg(target_os = "macos")]
+    _monitor: Option<crate::macos::Monitor>,
+    #[cfg(windows)]
+    _ink: Option<crate::windows_ink::Monitor>,
+    /// The Windows Ink pen's pointer id at the last frame.
+    #[cfg(windows)]
+    pen_id: Option<u32>,
+    #[cfg(all(windows, feature = "wintab"))]
+    wintab: bool,
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    wayland: Option<wayland::Input>,
+}
+
+impl Tablet {
+    /// Starts the pen reader for `window`, the app's main window (`cc.winit_window().cloned()`), on the main thread
+    /// once the window exists (from eframe's app creation). Without a window (headless) nothing starts. A reader that
+    /// cannot start logs why; the pen then works as a mouse.
+    pub fn start<W>(ctx: &egui::Context, window: Option<Arc<W>>, options: Options) -> Self
+    where
+        W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
+    {
+        let feed = Arc::new(Feed { pen: Mutex::default(), sink: options.sink.clone() });
+        let mut tablet = Self {
+            feed,
+            ctx: ctx.clone(),
+            frame_force: options.frame_force,
+            #[cfg(target_os = "macos")]
+            _monitor: None,
+            #[cfg(windows)]
+            _ink: None,
+            #[cfg(windows)]
+            pen_id: None,
+            #[cfg(all(windows, feature = "wintab"))]
+            wintab: false,
+            #[cfg(all(target_os = "linux", feature = "wayland"))]
+            wayland: None,
+        };
+        let Some(window) = window else { return tablet };
+        tablet.start_platform(ctx, window, &options);
+        tablet
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_platform<W>(&mut self, ctx: &egui::Context, window: Arc<W>, options: &Options)
+    where
+        W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
+    {
+        use raw_window_handle::RawDisplayHandle;
+        let display = window.display_handle().map(|d| d.as_raw());
+        match display {
+            Ok(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_)) => {
+                // The closure holds the feed weakly, so it stops hearing the pen once the `Tablet` is dropped.
+                let feed = Arc::downgrade(&self.feed);
+                let ctx = ctx.clone();
+                let started = crate::spawn_pen(
+                    &format!("{}-tablet-x11", options.name),
+                    move |sample| {
+                        // The reader hears every pointer on the desktop: a mouse again after a mouse changes nothing.
+                        let Some(feed) = feed.upgrade() else { return };
+                        if sample.is_none() && feed.now().is_none() {
+                            return;
+                        }
+                        feed.set(sample);
+                        // The reader hears the pen over every window on the desktop. The main window needs a frame only
+                        // while the pointer is over it (winit wakes it for the pen's motion there; this is for a
+                        // pressure change). Whichever viewport's pass is running on the UI thread, the main window's
+                        // input is the one asked.
+                        if ctx.input_for(egui::ViewportId::ROOT, |i| i.pointer.has_pointer()) {
+                            ctx.request_repaint_of(egui::ViewportId::ROOT);
+                        }
+                    },
+                    || log::info!("tablet: the XInput2 reader's X connection closed"),
+                );
+                match started {
+                    Ok(()) => log::info!("tablet: XInput2 reader started"),
+                    Err(e) => log::warn!("tablet: {e}"),
+                }
+            }
+            #[cfg(feature = "wayland")]
+            Ok(RawDisplayHandle::Wayland(_)) => self.wayland = wayland::Input::start(ctx, window, &options.name),
+            // A native Wayland window without the `wayland` feature, or no window system: the pen works as a mouse.
+            other => log::info!("tablet: no pen reader for this window ({other:?})"),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_platform<W>(&mut self, ctx: &egui::Context, _window: Arc<W>, _options: &Options)
+    where
+        W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
+    {
+        let feed = self.feed.clone();
+        let ctx = ctx.clone();
+        self._monitor = crate::macos::Monitor::install(move |sample| {
+            feed.set(sample);
+            ctx.request_repaint();
+        })
+        .map_err(|e| log::warn!("tablet: {e}"))
+        .ok();
+    }
+
+    #[cfg(windows)]
+    fn start_platform<W>(&mut self, ctx: &egui::Context, window: Arc<W>, options: &Options)
+    where
+        W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
+    {
+        // WinTab's messages reach it only through the Ink hooks (`windows_ink::posted`), so it needs them. While it
+        // reads the pen, the Ink samples stay out of the feed: the driver's mouse messages would end each of its own.
+        let wintab_on = std::rc::Rc::new(std::cell::Cell::new(false));
+        let feed = self.feed.clone();
+        let wake = ctx.clone();
+        let skip = wintab_on.clone();
+        let installed = crate::windows_ink::Monitor::install_with(move |sample| {
+            if !skip.get() {
+                feed.set(sample);
+                wake.request_repaint();
+            }
+        });
+        match installed {
+            Ok(monitor) => {
+                if !monitor.tracks_leave() {
+                    log::warn!(
+                        "tablet: the WH_CALLWNDPROC hook did not install, so the pen leaving the window, and WinTab's driver closing its context, may be missed"
+                    );
+                }
+                self._ink = Some(monitor);
+            }
+            Err(e) => log::warn!("tablet: {e}"),
+        }
+        #[cfg(feature = "wintab")]
+        if options.wintab && self._ink.is_none() {
+            log::warn!("tablet: WinTab needs the Windows Ink hooks, which did not install; the pen works as a mouse");
+        } else if options.wintab {
+            use raw_window_handle::RawWindowHandle;
+            let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|w| w.as_raw()) else {
+                log::warn!("tablet: WinTab needs a Win32 window");
+                return;
+            };
+            let ctx = ctx.clone();
+            let wintab_options = crate::wintab::Options::new(options.name.clone(), Box::new(move || ctx.request_repaint()));
+            match crate::wintab::install(handle.hwnd.get(), wintab_options) {
+                Ok(()) if crate::wintab::is_open() => {
+                    log::info!("tablet: WinTab reader active (system context)");
+                    self.wintab = true;
+                    wintab_on.set(true);
+                }
+                Ok(()) => {
+                    log::info!("tablet: WinTab reader started; its context opens once the driver allows it");
+                    self.wintab = true;
+                }
+                Err(e) => log::warn!("tablet: WinTab: {e}"),
+            }
+        }
+        #[cfg(not(feature = "wintab"))]
+        {
+            if options.wintab {
+                log::warn!("tablet: WinTab was asked for, but craft-tablet was built without its `wintab` feature; Windows Ink reads the pen");
+            }
+            let _ = (window, wintab_on);
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    fn start_platform<W>(&mut self, _ctx: &egui::Context, _window: Arc<W>, _options: &Options) {}
+
+    /// Adds the pen to the main window's input; call it first thing from `eframe::App::raw_input_hook`.
+    pub fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // The pen goes to the main window's frames only. The macOS monitor and the Windows hooks see the whole app,
+        // so a pen over another viewport still sets the sample, which the main window's next frame then reads.
+        if raw.viewport_id != egui::ViewportId::ROOT {
+            return;
+        }
+        #[cfg(all(target_os = "linux", feature = "wayland"))]
+        if let Some(wayland) = &mut self.wayland {
+            wayland.add_to(ctx, raw, &self.feed);
+        }
+        #[cfg(all(windows, feature = "wintab"))]
+        if self.wintab {
+            let feed = self.feed.clone();
+            crate::wintab::poll(raw.focused, &|sample| feed.set(sample));
+            if let Some(retry) = crate::wintab::retry_in() {
+                ctx.request_repaint_after(retry);
+            }
+        }
+        if self.frame_force {
+            #[cfg(windows)]
+            {
+                // A pen that left during the frame has no id any more; its touches carry the one it had.
+                let pen = crate::windows_ink::pen_pointer_id();
+                drop_pen_touches(raw, pen.or(self.pen_id));
+                self.pen_id = pen;
+            }
+            set_pen_force(ctx, self.feed.take_force());
+        }
+        // After this frame took the contact's pressure: a primary release ends the contact.
+        if lifts(raw) {
+            self.feed.lift();
+        }
+    }
+
+    /// The pen's last sample: `None` for a mouse, or once the pen left. For the frame's pressure, read [`pen_force`].
+    pub fn sample(&self) -> Option<Sample> {
+        self.feed.now()
+    }
+}
+
+impl Drop for Tablet {
+    fn drop(&mut self) {
+        // The last frame's pressure must not outlive the readers that set it.
+        if self.frame_force {
+            set_pen_force(&self.ctx, None);
+        }
+        #[cfg(all(windows, feature = "wintab"))]
+        if self.wintab {
+            crate::wintab::uninstall();
+        }
+    }
+}
+
+/// Whether the frame ends with the primary button released: its last primary event is a release.
+fn lifts(raw: &egui::RawInput) -> bool {
+    raw.events.iter().rev().find_map(|e| match e {
+        egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed, .. } => Some(*pressed),
+        _ => None,
+    }) == Some(false)
+}
+
+/// Removes the touches winit made from the Windows Ink pen `pen` (a touch's id is its pointer id). egui-winit has
+/// already turned them into pointer events, which stay; without the touches the frame's only pen force is
+/// [`pen_force`], and egui does not count the pen as a touch screen.
+#[cfg(any(windows, test))]
+fn drop_pen_touches(raw: &mut egui::RawInput, pen: Option<u32>) {
+    let Some(pen) = pen else { return };
+    raw.events.retain(|e| !matches!(e, egui::Event::Touch { id, .. } if *id == egui::TouchId(u64::from(pen))));
+}
+
+#[cfg(any(all(target_os = "linux", feature = "wayland"), test))]
+mod wayland {
+    //! Native Wayland: the pen's pointer actions as the window's egui input, and the UI's cursor for the pen.
+
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use super::Feed;
+    use crate::Sample;
+    use crate::wayland::pointer::{Action, Button};
+
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    pub(super) struct Input {
+        reader: crate::WaylandPointer,
+        last: Option<egui::Pos2>,
+        /// The tool that holds the pointer, see [`one_tool`].
+        active: Option<u32>,
+        cursor: RootCursor,
+        /// The buttons the pen's actions pressed and did not release yet.
+        held: Vec<egui::PointerButton>,
+        /// Set by the reader thread when it stops; the next frame then ends what the pen left pressed.
+        closed: Arc<std::sync::atomic::AtomicBool>,
+        ended: bool,
+    }
+
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    impl Input {
+        pub(super) fn start<W>(ctx: &egui::Context, window: Arc<W>, name: &str) -> Option<Self>
+        where
+            W: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle + Send + Sync + 'static,
+        {
+            let wake = ctx.clone();
+            let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (on_close, close_ctx) = (closed.clone(), ctx.clone());
+            let started = crate::spawn_wayland_pointer(
+                &format!("{name}-tablet-wayland"),
+                window,
+                move || wake.request_repaint_of(egui::ViewportId::ROOT),
+                move || {
+                    log::info!("tablet: the Wayland tablet-v2 reader stopped");
+                    on_close.store(true, std::sync::atomic::Ordering::Release);
+                    close_ctx.request_repaint_of(egui::ViewportId::ROOT);
+                },
+            );
+            let reader = started.map_err(|e| log::warn!("tablet: {e}")).ok()?;
+            log::info!("tablet: Wayland tablet-v2 reader started");
+            // Added after the app's own plugins, so it sees the cursor they settle on. egui keeps one plugin of a type,
+            // so a second reader on the context shares the first one's.
+            let cursor = ctx.with_plugin(|cursor: &mut RootCursor| cursor.clone()).unwrap_or_else(|| {
+                let cursor = RootCursor::default();
+                ctx.add_plugin(cursor.clone());
+                cursor
+            });
+            Some(Self { reader, last: None, active: None, cursor, held: Vec::new(), closed, ended: false })
+        }
+
+        pub(super) fn add_to(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput, feed: &Feed) {
+            self.reader.set_cursor(cursor_for(self.cursor.icon()));
+            if self.ended {
+                return;
+            }
+            // Read before the drain: the reader queues its last actions before it stops, so they are in this drain.
+            let closed = self.closed.load(std::sync::atomic::Ordering::Acquire);
+            let actions = one_tool(self.reader.drain(), &mut self.active);
+            let start = raw.events.len();
+            let modifiers = ctx.input(|i| i.modifiers);
+            // The scale egui gives this frame (as its `begin_pass` computes it), not the last pass's.
+            let ppp = ctx.zoom_factor() * raw.viewport().native_pixels_per_point.unwrap_or(1.0);
+            add_actions(actions, raw, &mut self.last, ppp, modifiers, feed);
+            track_held(&mut self.held, &raw.events[start..]);
+            // The reader stopped: it sends no more releases, so end what its pen left pressed, after its last actions.
+            if closed {
+                self.ended = true;
+                raw.events.extend(end_events(std::mem::take(&mut self.held), self.last.take(), modifiers));
+                feed.set(None);
+            }
+        }
+    }
+
+    /// One pen at a time, as the window has one pointer: the tool that acts first holds it until it leaves, and other
+    /// tools' actions meanwhile are dropped, so another tool's leave cannot take the position a held press releases at.
+    pub(super) fn one_tool(actions: Vec<(u32, Action)>, active: &mut Option<u32>) -> Vec<Action> {
+        actions
+            .into_iter()
+            .filter_map(|(tool, action)| {
+                if active.is_some_and(|a| a != tool) {
+                    return None;
+                }
+                *active = (action != Action::Leave).then_some(tool);
+                Some(action)
+            })
+            .collect()
+    }
+
+    /// Follows which buttons `events` leave pressed.
+    pub(super) fn track_held(held: &mut Vec<egui::PointerButton>, events: &[egui::Event]) {
+        for event in events {
+            match *event {
+                egui::Event::PointerButton { button, pressed: true, .. } if !held.contains(&button) => held.push(button),
+                egui::Event::PointerButton { button, pressed: false, .. } => held.retain(|b| *b != button),
+                egui::Event::PointerGone => held.clear(),
+                _ => {}
+            }
+        }
+    }
+
+    /// The releases of `held` where the pen last was, then the pointer leaving.
+    pub(super) fn end_events(held: Vec<egui::PointerButton>, last: Option<egui::Pos2>, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+        let releases =
+            last.into_iter().flat_map(|pos| held.iter().map(move |&button| egui::Event::PointerButton { pos, button, pressed: false, modifiers }));
+        releases.chain(std::iter::once(egui::Event::PointerGone)).collect()
+    }
+
+    /// The main window's cursor icon at the end of its last pass. The input hook runs between frames, where egui has
+    /// already reset its output, so it reads the icon from here.
+    #[derive(Clone, Default)]
+    pub(super) struct RootCursor(Arc<Mutex<egui::CursorIcon>>);
+
+    impl RootCursor {
+        pub(super) fn icon(&self) -> egui::CursorIcon {
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    }
+
+    impl egui::Plugin for RootCursor {
+        fn debug_name(&self) -> &'static str {
+            "craft_tablet.cursor"
+        }
+
+        fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+            if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+                let icon = ui.ctx().output(|o| o.cursor_icon);
+                *self.0.lock().unwrap_or_else(PoisonError::into_inner) = icon;
+            }
+        }
+    }
+
+    /// Adds the pen's actions to one frame's input. `before` is the modifiers of the last pass; the input's own events
+    /// say what they are now.
+    pub(super) fn add_actions(
+        actions: Vec<Action>,
+        raw: &mut egui::RawInput,
+        last: &mut Option<egui::Pos2>,
+        ppp: f32,
+        before: egui::Modifiers,
+        feed: &Feed,
+    ) {
+        // The compositor moves no pointer for the pen, so pointer events already here are a mouse's: it must not paint
+        // with the pen's reading or a contact no frame took yet.
+        if raw.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. })) {
+            feed.mouse();
+        }
+        let modifiers = raw
+            .events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                egui::Event::ModifiersChanged(modifiers) => Some(*modifiers),
+                egui::Event::WindowFocused(false) => Some(egui::Modifiers::NONE),
+                _ => None,
+            })
+            .unwrap_or(before);
+        let native = raw.viewport().native_pixels_per_point.unwrap_or(1.0);
+        for action in actions {
+            if let Some(event) = event(action, last, native, ppp, modifiers, &|sample| feed.set(sample)) {
+                raw.events.push(event);
+            }
+        }
+    }
+
+    /// One action as egui input, in points (surface-local logical pixels × the display scale ÷ egui's points scale).
+    /// `last` is the pen's last position, where its presses happen; each move's sample goes to `sink` before the move.
+    pub(super) fn event(
+        action: Action,
+        last: &mut Option<egui::Pos2>,
+        native_ppp: f32,
+        ppp: f32,
+        modifiers: egui::Modifiers,
+        sink: &dyn Fn(Option<Sample>),
+    ) -> Option<egui::Event> {
+        let scale = if native_ppp.is_finite() && ppp.is_finite() && native_ppp > 0.0 && ppp > 0.0 { native_ppp / ppp } else { 1.0 };
+        match action {
+            Action::Move { x, y, sample } => {
+                let pos = egui::pos2(x as f32 * scale, y as f32 * scale);
+                if !pos.x.is_finite() || !pos.y.is_finite() {
+                    return None;
+                }
+                sink(Some(sample));
+                *last = Some(pos);
+                Some(egui::Event::PointerMoved(pos))
+            }
+            Action::Button { button, pressed } => {
+                let button = match button {
+                    Button::Primary => egui::PointerButton::Primary,
+                    Button::Secondary => egui::PointerButton::Secondary,
+                    Button::Middle => egui::PointerButton::Middle,
+                };
+                Some(egui::Event::PointerButton { pos: (*last)?, button, pressed, modifiers })
+            }
+            Action::Leave => {
+                sink(None);
+                *last = None;
+                Some(egui::Event::PointerGone)
+            }
+        }
+    }
+
+    /// The pen's cursor for the UI's cursor icon (the compositor shows no window cursor for a pen).
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    fn cursor_for(icon: egui::CursorIcon) -> crate::WaylandCursor {
+        use crate::{CursorShape as S, WaylandCursor as Cursor};
+        use egui::CursorIcon as I;
+        Cursor::Shape(match icon {
+            I::None => return Cursor::Hidden,
+            I::Default => S::Default,
+            I::ContextMenu => S::ContextMenu,
+            I::Help => S::Help,
+            I::PointingHand => S::Pointer,
+            I::Progress => S::Progress,
+            I::Wait => S::Wait,
+            I::Cell => S::Cell,
+            I::Crosshair => S::Crosshair,
+            I::Text => S::Text,
+            I::VerticalText => S::VerticalText,
+            I::Alias => S::Alias,
+            I::Copy => S::Copy,
+            I::Move => S::Move,
+            I::NoDrop => S::NoDrop,
+            I::NotAllowed => S::NotAllowed,
+            I::Grab => S::Grab,
+            I::Grabbing => S::Grabbing,
+            I::AllScroll => S::AllScroll,
+            I::ResizeHorizontal => S::EwResize,
+            I::ResizeNeSw => S::NeswResize,
+            I::ResizeNwSe => S::NwseResize,
+            I::ResizeVertical => S::NsResize,
+            I::ResizeEast => S::EResize,
+            I::ResizeSouthEast => S::SeResize,
+            I::ResizeSouth => S::SResize,
+            I::ResizeSouthWest => S::SwResize,
+            I::ResizeWest => S::WResize,
+            I::ResizeNorthWest => S::NwResize,
+            I::ResizeNorth => S::NResize,
+            I::ResizeNorthEast => S::NeResize,
+            I::ResizeColumn => S::ColResize,
+            I::ResizeRow => S::RowResize,
+            I::ZoomIn => S::ZoomIn,
+            I::ZoomOut => S::ZoomOut,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wayland::pointer::{Action, Button};
+
+    fn pen(pressure: f32) -> Option<Sample> {
+        Some(Sample { pressure, ..Default::default() })
+    }
+
+    struct NoWindow;
+
+    impl HasWindowHandle for NoWindow {
+        fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+            Err(raw_window_handle::HandleError::NotSupported)
+        }
+    }
+
+    impl HasDisplayHandle for NoWindow {
+        fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+            Ok(raw_window_handle::DisplayHandle::web())
+        }
+    }
+
+    /// The force one frame reads.
+    fn frame(feed: &Feed) -> Option<f32> {
+        let ctx = egui::Context::default();
+        set_pen_force(&ctx, feed.take_force());
+        pen_force(&ctx)
+    }
+
+    #[test]
+    fn a_frame_gets_the_pens_pressure_while_it_touches_and_a_mouse_gets_none() {
+        let feed = Feed::default();
+        assert_eq!(frame(&feed), None, "no pen yet");
+        feed.set(pen(0.3));
+        feed.set(pen(0.6));
+        let held = frame(&feed);
+        assert!(held.is_some_and(|f| f > 0.3), "the latest pressure, not an earlier one: {held:?}");
+        assert_eq!(frame(&feed), held, "and every frame while it is held");
+        feed.set(pen(0.0));
+        assert_eq!(frame(&feed), None, "a hovering pen has no force");
+        feed.set(None);
+        assert_eq!(frame(&feed), None, "a mouse has none");
+    }
+
+    #[test]
+    fn a_tap_between_two_frames_reaches_the_next_one_once() {
+        let feed = Feed::default();
+        feed.set(pen(0.4));
+        feed.set(pen(0.0));
+        assert!(frame(&feed).is_some(), "the tap's pressure");
+        assert_eq!(frame(&feed), None, "only once");
+    }
+
+    /// The pen's pressure reaches the frame without egui taking the pen for a touch screen, which would turn on
+    /// drag-to-scroll and turn off drag-to-select text for the rest of the session.
+    #[test]
+    fn a_pens_contact_reaches_the_frame_and_makes_no_touch_screen() {
+        let ctx = egui::Context::default();
+        let mut tablet = Tablet::start(&ctx, None::<Arc<NoWindow>>, Options::new("test"));
+        tablet.feed.set(pen(0.5));
+        let mut raw = egui::RawInput { events: vec![egui::Event::PointerMoved(egui::pos2(30.0, 40.0))], ..Default::default() };
+        tablet.raw_input_hook(&ctx, &mut raw);
+        let mut seen = None;
+        ctx.run_ui(raw, |ui| seen = pen_force(ui.ctx())).textures_delta.clear();
+        assert!(seen.is_some_and(|f| f > 0.0), "{seen:?}");
+        assert!(!ctx.input(|i| i.has_touch_screen()));
+    }
+
+    /// A lift that brings no zero-pressure sample (an AppKit mouse-up, a pressureless tool's button) still ends the
+    /// contact: the release frame keeps its pressure, later frames of a still pen get none.
+    #[test]
+    fn a_release_without_a_zero_sample_ends_the_contact() {
+        let feed = Feed::default();
+        feed.set(pen(0.7));
+        let release = egui::Event::PointerButton {
+            pos: egui::pos2(3.0, 4.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let raw = egui::RawInput { events: vec![release], ..Default::default() };
+        assert!(frame(&feed).is_some(), "the release frame still has the contact's pressure");
+        assert!(lifts(&raw));
+        feed.lift();
+        assert_eq!(frame(&feed), None, "a pen held still after the lift does not press");
+        assert!(feed.now().is_some(), "it still hovers");
+    }
+
+    /// The sink hears a lift, and a frame that releases and presses again is no lift.
+    #[test]
+    fn a_lift_reaches_the_sink_and_a_press_after_a_release_is_none() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let feed = Feed { pen: Mutex::default(), sink: Options::new("test").sink(move |s| log.lock().unwrap().push(s.map(|s| s.pressure))).sink };
+        feed.set(pen(0.7));
+        feed.lift();
+        assert_eq!(seen.lock().unwrap().last(), Some(&Some(0.0)), "the sink no longer holds the contact's pressure");
+        let button = |pressed| egui::Event::PointerButton {
+            pos: egui::pos2(3.0, 4.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(!lifts(&egui::RawInput { events: vec![button(false), button(true)], ..Default::default() }));
+        assert!(lifts(&egui::RawInput { events: vec![button(true), button(false)], ..Default::default() }));
+    }
+
+    /// A Wayland reader that stops ends what its pen left pressed, after its last actions.
+    #[test]
+    fn a_stopped_wayland_reader_releases_what_the_pen_held() {
+        let at = egui::pos2(5.0, 6.0);
+        let press = |button, pressed| egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE };
+        let mut held = Vec::new();
+        wayland::track_held(
+            &mut held,
+            &[press(egui::PointerButton::Primary, true), press(egui::PointerButton::Secondary, true), press(egui::PointerButton::Secondary, false)],
+        );
+        assert_eq!(held, vec![egui::PointerButton::Primary]);
+        let end = wayland::end_events(held, Some(at), egui::Modifiers::NONE);
+        assert_eq!(end, vec![press(egui::PointerButton::Primary, false), egui::Event::PointerGone]);
+        assert_eq!(wayland::end_events(Vec::new(), None, egui::Modifiers::NONE), vec![egui::Event::PointerGone]);
+    }
+
+    #[test]
+    fn hostile_pressures_stay_in_range_or_are_dropped() {
+        let feed = Feed::default();
+        for p in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 7.0] {
+            feed.set(pen(p));
+            assert!(frame(&feed).into_iter().all(|f| (0.0..=1.0).contains(&f)), "{p}");
+        }
+        let ctx = egui::Context::default();
+        for f in [f32::NAN, f32::INFINITY, -1.0, 7.0] {
+            set_pen_force(&ctx, Some(f));
+            assert!(pen_force(&ctx).is_none_or(|f| (0.0..=1.0).contains(&f)), "{f}");
+        }
+    }
+
+    /// Windows: winit's touches for the pen leave the frame, so its pen force is the reader's alone and egui sees no
+    /// touch screen; a finger's touch and the pointer events stay.
+    #[test]
+    fn the_frames_pen_force_is_the_readers_alone() {
+        let touch = |id: u64, force: f32| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(id),
+            phase: egui::TouchPhase::Move,
+            pos: egui::pos2(3.0, 4.0),
+            force: Some(force),
+        };
+        let moved = egui::Event::PointerMoved(egui::pos2(3.0, 4.0));
+        let mut raw = egui::RawInput { events: vec![touch(7, 0.9), moved.clone(), touch(9, 0.5)], ..Default::default() };
+        drop_pen_touches(&mut raw, Some(7));
+        assert_eq!(raw.events, [moved.clone(), touch(9, 0.5)], "the finger's touch and the pointer stay");
+
+        let mut raw = egui::RawInput { events: vec![touch(7, 0.9), moved], ..Default::default() };
+        drop_pen_touches(&mut raw, Some(7));
+        let ctx = egui::Context::default();
+        ctx.run_ui(raw, |_| {}).textures_delta.clear();
+        assert!(!ctx.input(|i| i.has_touch_screen()), "the pen is not a touch screen");
+
+        let mut raw = egui::RawInput { events: vec![touch(7, 0.9)], ..Default::default() };
+        drop_pen_touches(&mut raw, None);
+        assert_eq!(raw.events.len(), 1, "no pen in range keeps every touch");
+    }
+
+    #[test]
+    fn options_call_the_sink_with_every_sample() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let options = Options::new("test").sink(move |s| log.lock().unwrap().push(s.map(|s| s.pressure)));
+        let feed = Feed { pen: Mutex::default(), sink: options.sink };
+        feed.set(pen(0.2));
+        feed.set(None);
+        assert_eq!(*seen.lock().unwrap(), vec![Some(0.2), None]);
+    }
+
+    /// Wayland: the reader's actions become the window's pointer input in points, each move after its sample went to
+    /// the sink; presses happen where the pen last was; leaving makes the next pointer a mouse.
+    #[test]
+    fn wayland_actions_become_pointer_input_with_their_samples() {
+        let feed = Feed::default();
+        let sink = |s: Option<Sample>| feed.set(s);
+        let mut last = None;
+        let mods = egui::Modifiers::SHIFT;
+        let sample = Sample { pressure: 0.25, ..Default::default() };
+        assert_eq!(
+            wayland::event(Action::Button { button: Button::Primary, pressed: true }, &mut last, 1.0, 1.0, mods, &sink),
+            None,
+            "a press before any move"
+        );
+        // Display scale 1.5, egui zoomed to 2 pixels per point: logical (100, 40) is (75, 30) points.
+        let e = wayland::event(Action::Move { x: 100.0, y: 40.0, sample }, &mut last, 1.5, 2.0, mods, &sink);
+        assert_eq!(e, Some(egui::Event::PointerMoved(egui::pos2(75.0, 30.0))));
+        assert_eq!(feed.now().map(|s| s.pressure), Some(0.25));
+        let e = wayland::event(Action::Button { button: Button::Secondary, pressed: true }, &mut last, 1.5, 2.0, mods, &sink);
+        assert_eq!(
+            e,
+            Some(egui::Event::PointerButton { pos: egui::pos2(75.0, 30.0), button: egui::PointerButton::Secondary, pressed: true, modifiers: mods })
+        );
+        let e = wayland::event(Action::Move { x: 3.0, y: 4.0, sample }, &mut last, f32::NAN, 0.0, mods, &sink);
+        assert_eq!(e, Some(egui::Event::PointerMoved(egui::pos2(3.0, 4.0))), "hostile scales fall back to 1");
+        assert_eq!(wayland::event(Action::Move { x: f64::INFINITY, y: 4.0, sample }, &mut last, 1.0, 1.0, mods, &sink), None);
+        assert_eq!(wayland::event(Action::Leave, &mut last, 1.0, 1.0, mods, &sink), Some(egui::Event::PointerGone));
+        assert_eq!(feed.now(), None, "after the pen leaves the pointer is a mouse");
+        assert_eq!(last, None);
+    }
+
+    /// A frame's mouse input ends a hovering pen's sample, and the pen's presses take the modifiers that changed in
+    /// this frame.
+    #[test]
+    fn wayland_input_follows_the_frames_mouse_and_modifiers() {
+        let feed = Feed::default();
+        let mut last = Some(egui::pos2(5.0, 5.0));
+        feed.set(pen(0.5));
+        let mut raw = egui::RawInput { events: vec![egui::Event::PointerMoved(egui::pos2(9.0, 9.0))], ..Default::default() };
+        wayland::add_actions(Vec::new(), &mut raw, &mut last, 1.0, egui::Modifiers::NONE, &feed);
+        assert_eq!(feed.now(), None, "the mouse is not the pen");
+        assert_eq!(frame(&feed), None, "and its frame gets none of the pen's pressure");
+
+        let mut raw = egui::RawInput { events: vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT)], ..Default::default() };
+        let press = Action::Button { button: Button::Primary, pressed: true };
+        wayland::add_actions(vec![press], &mut raw, &mut last, 1.0, egui::Modifiers::NONE, &feed);
+        assert!(matches!(raw.events.last(), Some(egui::Event::PointerButton { modifiers, .. }) if modifiers.shift), "{:?}", raw.events);
+    }
+
+    /// A second tool moving and leaving while the first holds its tip doesn't strand the first tool's release.
+    #[test]
+    fn another_tools_leave_does_not_strand_a_held_press() {
+        let at = |x: f64| Action::Move { x, y: 1.0, sample: Sample::default() };
+        let press = |pressed| Action::Button { button: Button::Primary, pressed };
+        let mut active = None;
+        let actions = wayland::one_tool(vec![(1, at(1.0)), (1, press(true)), (2, at(9.0)), (2, Action::Leave), (1, press(false))], &mut active);
+        let feed = Feed::default();
+        let mut raw = egui::RawInput::default();
+        wayland::add_actions(actions, &mut raw, &mut None, 1.0, egui::Modifiers::NONE, &feed);
+        let release = raw.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, .. }));
+        assert!(release, "{:?}", raw.events);
+        assert_eq!(active, Some(1));
+    }
+
+    /// The pen's cursor is the one the UI showed in its last frame, read between frames.
+    #[test]
+    fn the_cursor_outlasts_the_frame() {
+        let ctx = egui::Context::default();
+        let cursor = wayland::RootCursor::default();
+        ctx.add_plugin(cursor.clone());
+        ctx.run_ui(egui::RawInput::default(), |ui| ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair)).textures_delta.clear();
+        assert_eq!(cursor.icon(), egui::CursorIcon::Crosshair);
+    }
+}
