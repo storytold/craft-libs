@@ -1,13 +1,55 @@
 //! A piano roll: pitched rows on a time axis holding notes, ghosts and an optional level lane.
 
-use craft_behavior::{EditEvent, Metrics, SelectionChange, Sense};
-use craft_timeline::{SnapTargets, Tick, TimeRange};
-use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, NoValue, Outcome, PaintUi, Props, Role};
-use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, StyleCx};
-use egui::{Pos2, Response, Vec2};
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
-use super::piano_keys::PianoKeys;
+use std::ops::RangeInclusive;
+use std::sync::Arc;
+
+use craft_behavior::{
+    Axis, CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, Input, Intent, Metrics, Mixed, MoveMods, NavMove, PartKey,
+    PointerButton, PressCancel, PressPhase, PressState, Proposal, SelectionChange, Sense,
+};
+use craft_keymap::{Chord, Key, Mods};
+use craft_theme::Opacity;
+use craft_timeline::ui::{CellMove, TimeAxis, TimeKeys, cell_cursor, time_axis, time_divisions, time_keys};
+use craft_timeline::{ClipEdge, ClipId, EdgeZones, SnapTargets, Tick, TimeDivisions, TimeRange, edge_at, snap_floor, snap_time};
+use craft_ui::contract::{
+    Access, Bind, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role,
+};
+use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
+use craft_ui::runtime::commands::FireSource;
+use craft_ui::runtime::edit::next_gesture_id;
+use craft_ui::runtime::env::Label;
+use craft_ui::runtime::focus::KeyUse;
+use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
+use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2};
+
+use super::piano_keys::{PianoKeys, PitchRows, note_name};
+
+/// The most cells a Paint drag places in one pass, however far the pointer jumped.
+const PAINT_BURST: usize = 64;
+
+/// The grid under the notes: a press on it places, paints, sweeps or picks, by the tool.
+const GRID: PartKey = PartKey::new("grid");
+/// A note in view, at its index in `notes`.
+const NOTE: PartKey = PartKey::new("note");
+/// A pickable ghost, at its index in `ghosts`.
+const GHOST: PartKey = PartKey::new("ghost");
+/// The level lane under the grid.
+const LANE: PartKey = PartKey::new("lane");
+
+const ALT_LEFT: Chord = Chord::new(Mods::ALT, Key::Left);
+const ALT_RIGHT: Chord = Chord::new(Mods::ALT, Key::Right);
+const ALT_UP: Chord = Chord::new(Mods::ALT, Key::Up);
+const ALT_DOWN: Chord = Chord::new(Mods::ALT, Key::Down);
+const INSERT: Chord = Chord::new(Mods::NONE, Key::Insert);
+const PLUS: Chord = Chord::new(Mods::NONE, Key::Plus);
+const EQUALS: Chord = Chord::new(Mods::NONE, Key::Equals);
+const MINUS: Chord = Chord::new(Mods::NONE, Key::Minus);
+/// The chords the cell cursor takes while the roll has the focus: Alt+arrows move notes (the key table would make
+/// Alt+Up and Alt+Down an open and a close), Insert places like Enter, and + (or =, its unshifted key) and − lengthen.
+const CLAIMS: [Chord; 8] = [ALT_LEFT, ALT_RIGHT, ALT_UP, ALT_DOWN, INSERT, PLUS, EQUALS, MINUS];
 
 /// The style of a piano roll.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -15,6 +57,42 @@ use super::piano_keys::PianoKeys;
 pub struct PianoRollStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The end grab of a note, through craft-timeline's clip edge rule.
+    zones: EdgeZones,
+    /// How near a snap target a dragged time must be to snap, and a press to a stem to edit its note.
+    reach: f32,
+    /// The least row height.
+    row_least: f32,
+    /// The greatest row height.
+    row_most: f32,
+    /// The level lane's height.
+    lane: f32,
+    /// The least room of the grid.
+    room: Vec2,
+    /// The radius of a stem's head.
+    stem_radius: f32,
+    /// The share a muted note, and a note at level 0 under level shading, is faded to.
+    dim: f32,
+    /// A row of the roll: the plain keys.
+    row: StyleColor,
+    /// A shaded row (a black key, or a key outside the scale) and the level lane's floor.
+    sunken: StyleColor,
+    /// The line at each octave and the lane's lines.
+    divider: StyleColor,
+    /// The grid outside the roll's time range.
+    scrim: StyleColor,
+    /// A ghost note's fill.
+    ghost: StyleColor,
+    /// A note's fill and a stem's ink.
+    note: StyleColor,
+    /// The outline of a selected note, light against the note's fill.
+    selected: StyleColor,
+    /// The outline of a note that is not selected.
+    outline: StyleColor,
+    /// The Select tool's box.
+    marquee: StyleColor,
+    /// The cell cursor's ring.
+    cursor: StyleColor,
 }
 
 /// One note of a piano roll.
@@ -36,10 +114,9 @@ pub struct PianoNote {
 }
 
 impl PianoNote {
-    /// A note `id` of `len` at `start` on `key`.
+    /// A note `id` of `len` at `start` on `key`, at the full level and not muted.
     pub fn new(id: u64, start: Tick, len: Tick, key: u8) -> Self {
-        let _ = (id, start, len, key);
-        todo!("ed.E37")
+        Self { id, start, len, key, level: 1.0, muted: false }
     }
 
     /// Sets the note's lane value, 0 to 1.
@@ -52,6 +129,16 @@ impl PianoNote {
     pub fn muted(mut self, muted: bool) -> Self {
         self.muted = muted;
         self
+    }
+
+    /// The time the note covers.
+    fn span(&self) -> TimeRange {
+        TimeRange::new(self.start, self.len)
+    }
+
+    /// Whether the note sounds at `t` on `key`; a note of no length still holds its start.
+    fn holds(&self, t: Tick, key: u8) -> bool {
+        self.key == key && self.start <= t && t < self.start + self.len.max(Tick(1))
     }
 }
 
@@ -74,6 +161,19 @@ pub enum NoteTool {
     Slice,
 }
 
+impl NoteTool {
+    /// Whether a press with the tool picks, moves and sounds the note under it.
+    fn handles_notes(self) -> bool {
+        matches!(self, NoteTool::Draw | NoteTool::Paint | NoteTool::Select)
+    }
+
+    /// Whether the tool acts on what a drag crosses. Its press lands on the grid, so a note the host removes under the
+    /// pointer does not end the press.
+    fn sweeps(self) -> bool {
+        matches!(self, NoteTool::Delete | NoteTool::Mute)
+    }
+}
+
 /// The lower lane of a piano roll: a stem per note, editing the note's level.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -87,9 +187,202 @@ pub struct NoteLevels {
 impl NoteLevels {
     /// A lane named `name`, bipolar or not.
     pub fn new(name: impl Into<Label>, bipolar: bool) -> Self {
-        let _ = (name.into(), bipolar);
-        todo!("ed.E38")
+        Self { bipolar, name: name.into() }
     }
+}
+
+/// The roll's rows: where the top key's row starts and how high a row is. Notes, ghosts, the cursor and the gutter
+/// (through `PitchRows`) all place keys with it.
+#[derive(Clone, Copy, Debug)]
+struct Rows {
+    /// The y of the top edge of the top key's row.
+    top: f32,
+    /// The key at the top, in rows; fractional while scrolled between rows.
+    top_key: f32,
+    /// A row's height.
+    height: f32,
+    /// The lowest key.
+    lo: u8,
+    /// The highest key.
+    hi: u8,
+}
+
+impl Rows {
+    /// The y of the top edge of `key`'s row.
+    fn y_of(&self, key: u8) -> f32 {
+        self.top + (self.top_key - f32::from(key)) * self.height
+    }
+
+    /// The key whose row holds `y`: row `k` spans `y_of(k)..y_of(k) + height`, so the key is
+    /// `ceil(top_key - (y - top) / height)`, held to the keys the rows cover.
+    fn key_at(&self, y: f32) -> u8 {
+        let key = (self.top_key - (y - self.top) / self.height).ceil();
+        if key.is_finite() { key.clamp(f32::from(self.lo), f32::from(self.hi)) as u8 } else { self.hi }
+    }
+
+    /// How many rows `height` points show.
+    fn visible(&self, height: f32) -> f32 {
+        (height / self.height).floor().max(1.0)
+    }
+
+    /// `top_key` held so the rows fill the view: the top at most the highest key, and the lowest key no higher than
+    /// the bottom row.
+    fn clamp_top(&self, top_key: f32, view: f32) -> f32 {
+        let hi = f32::from(self.hi);
+        let least = (f32::from(self.lo) + self.visible(view) - 1.0).min(hi);
+        top_key.clamp(least, hi)
+    }
+}
+
+/// Where the roll's pieces stand in its rect.
+#[derive(Clone, Copy, Debug)]
+struct Layout {
+    /// The key gutter, at the leading edge.
+    gutter: Rect,
+    /// The note grid; its left edge is the time area's.
+    grid: Rect,
+    /// The level lane under the grid.
+    lane: Option<Rect>,
+    /// The rows of the grid and the gutter.
+    rows: Rows,
+}
+
+impl Layout {
+    /// The rect of `note` on the rows, unclipped.
+    fn note_rect(&self, note: &PianoNote, axis: &TimeAxis) -> Rect {
+        let left = self.grid.left();
+        let top = self.rows.y_of(note.key);
+        Rect::from_min_max(pos2(axis.x_of(note.start, left), top), pos2(axis.x_of(note.start + note.len, left), top + self.rows.height))
+    }
+
+    /// The part of `note` that shows in the grid; none for a note out of view.
+    fn shown(&self, note: &PianoNote, axis: &TimeAxis) -> Option<Rect> {
+        Some(self.note_rect(note, axis).intersect(self.grid)).filter(|rect| rect.is_positive())
+    }
+}
+
+/// What the pass's gesture code reads of the view and the style.
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    axis: TimeAxis,
+    layout: Layout,
+    /// How near a snap target a dragged time must be to snap, and a press to a stem to edit its note.
+    reach: f32,
+    /// The end grab of a note.
+    zones: EdgeZones,
+}
+
+/// A body drag: the notes that move with the pressed note, and where the pressed note stood.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Grab {
+    /// The notes that move.
+    notes: Vec<u64>,
+    /// The pressed note.
+    note: u64,
+    /// The pressed note's start before the drag.
+    start: Tick,
+    /// The pressed note's key before the drag.
+    key: u8,
+    /// Where the press began.
+    origin: Pos2,
+}
+
+impl Grab {
+    /// The edit before the drag moved anything.
+    fn before(&self) -> NoteEdit {
+        NoteEdit::Move { notes: self.notes.clone(), dt: Tick::ZERO, dkey: 0 }
+    }
+}
+
+/// The running press of the grid, the notes or the lane, kept in the press slot for the press's length.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Hold {
+    /// No gesture runs.
+    #[default]
+    Idle,
+    /// A body drag moving notes by the pressed note's move.
+    Move {
+        /// The gesture.
+        id: GestureId,
+        /// What the drag moves.
+        grab: Grab,
+        /// The key the drag sounds now.
+        sounding: u8,
+    },
+    /// An end drag resizing `note`.
+    Resize {
+        /// The gesture.
+        id: GestureId,
+        /// The note.
+        note: u64,
+        /// Its start.
+        start: Tick,
+        /// Its length before the drag.
+        len: Tick,
+    },
+    /// A Paint drag: the cells placed so far run from `lo` to `hi` steps of `step` from `origin`.
+    Paint {
+        /// The first note's start.
+        origin: Tick,
+        /// The distance between notes.
+        step: Tick,
+        /// The earliest step placed.
+        lo: i64,
+        /// The latest step placed.
+        hi: i64,
+    },
+    /// A Select, Delete or Mute drag: the box from `origin`, and the notes a Delete or Mute drag already took.
+    Sweep {
+        /// Where the press began.
+        origin: Pos2,
+        /// Where the pointer is.
+        now: Pos2,
+        /// The notes the drag already erased or muted.
+        crossed: Vec<u64>,
+    },
+    /// A lane press editing one note's level.
+    Level {
+        /// The gesture.
+        id: GestureId,
+        /// The note.
+        note: u64,
+        /// Its level before the press.
+        before: f32,
+    },
+}
+
+/// What part a press is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pressed {
+    /// The grid.
+    Grid,
+    /// The note at this index of `notes`.
+    Note(usize),
+}
+
+/// The pass's reports, gathered by `update` and `paint` for `finish`.
+#[derive(Default)]
+struct Events {
+    edit: Option<EditEvent<NoteEdit>>,
+    place: Vec<(Tick, u8, bool)>,
+    select: Option<SelectionChange<u64>>,
+    open: Option<u64>,
+    erase: Vec<u64>,
+    mute: Option<u64>,
+    slice: Option<(u64, Tick)>,
+    ghost: Option<u64>,
+    level: Option<EditEvent<(u64, f32)>>,
+    audition: Option<Option<(u8, Option<u64>)>>,
+    context: Option<(Option<u64>, Pos2)>,
+    activate: Option<(Tick, u8)>,
+    key_height: Option<f32>,
+}
+
+/// What the gutter leaves the roll once `paint` has shown it: the keys it covers and their names, which the access
+/// names and the rows still read.
+struct ShownKeys {
+    range: RangeInclusive<u8>,
+    names: Vec<(u8, String)>,
 }
 
 /// Pitched rows on the view's `TimeAxis` holding notes and ghosts, with the keys beside them, an optional level lane
@@ -99,77 +392,710 @@ impl NoteLevels {
 pub struct PianoRoll<'a> {
     #[common]
     common: Common,
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     notes: &'a [PianoNote],
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     top_key: Bind<'a, f32>,
     /// The notes of other clips, drawn behind the roll's own.
     #[prop]
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     ghosts: &'a [PianoNote],
     /// Whether a press on a ghost reports it.
     #[prop]
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     ghosts_pickable: bool,
     /// The ids of the selected notes.
     #[prop]
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     selection: &'a [u64],
     /// The tool a press on the grid uses.
     #[prop]
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     tool: NoteTool,
-    /// A row's height, clamped to the row tokens.
+    /// A row's height, clamped to the row tokens; the default takes the tallest.
     #[prop]
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     key_height: f32,
     /// The keys of the scale, from C, shaded in the rows.
     #[prop]
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     scale: Option<[bool; 12]>,
     /// The time range the roll covers.
     #[prop]
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     range: Option<TimeRange>,
     /// The targets a time snaps to.
     #[prop]
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     snap: Option<&'a SnapTargets>,
     /// The lower level lane.
     #[prop]
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     levels: Option<NoteLevels>,
     /// The keyboard cursor: a time and a key.
     #[prop]
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     cursor: Option<Bind<'a, (Tick, u8)>>,
     /// Where a Shift move of the cursor started.
     #[prop]
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     cursor_anchor: Option<Bind<'a, Option<(Tick, u8)>>>,
     /// Whether a note's fill runs from dim at level 0 to the full fill at 1.
     #[prop]
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     shade_by_level: bool,
     /// The key gutter beside the rows.
     #[prop]
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     keys: Option<PianoKeys<'a>>,
-    #[allow(dead_code)] // P3(editors-w6): ed.E38
     places: Option<&'a dyn Fn(Tick, Tick) -> String>,
+    /// The pass's reports.
+    out: Events,
+    /// The gutter's width this pass, from its own measure.
+    gutter_width: f32,
+    /// The gutter's range and names once `paint` has shown it.
+    shown_keys: Option<ShownKeys>,
+    /// The gutter's press this pass.
+    gutter_pressed: Option<Option<u8>>,
+    /// The top key as `update` read and wrote it this pass.
+    top: Option<f32>,
+    /// The Select tool's box this pass: where it began and where the pointer is.
+    band: Option<(Pos2, Pos2)>,
 }
 
 impl<'a> PianoRoll<'a> {
     /// A roll named `label` of `notes`, scrolled to `top_key`.
     pub fn new(label: impl Into<Label>, notes: &'a [PianoNote], top_key: Bind<'a, f32>) -> Self {
-        let _ = (label.into(), notes, top_key);
-        todo!("ed.E38")
+        Self {
+            common: Common::new(),
+            notes,
+            top_key,
+            ghosts: &[],
+            ghosts_pickable: false,
+            selection: &[],
+            tool: NoteTool::Draw,
+            key_height: f32::MAX,
+            scale: None,
+            range: None,
+            snap: None,
+            levels: None,
+            cursor: None,
+            cursor_anchor: None,
+            shade_by_level: false,
+            keys: None,
+            places: None,
+            out: Events::default(),
+            gutter_width: 0.0,
+            shown_keys: None,
+            gutter_pressed: None,
+            top: None,
+            band: None,
+        }
+        .label(label)
+        .ltr_axis()
     }
 
     /// Words a start and a length for a note's access name and the grid's value: the host's spoken place.
     pub fn places(mut self, place: &'a dyn Fn(Tick, Tick) -> String) -> Self {
         self.places = Some(place);
         self
+    }
+
+    /// Hands the gutter the rows this pass places keys with, so its keys stand level with the notes.
+    fn feed_gutter(&mut self, style: &PianoRollStyle) {
+        let rows = PitchRows { top_key: self.shown_top(), key_height: self.row_height(style), keys: self.key_range() };
+        self.keys = self.keys.take().map(|keys| keys.rows(rows));
+    }
+
+    /// The keys the rows cover: the gutter's, else every MIDI key.
+    fn key_range(&self) -> RangeInclusive<u8> {
+        let range = match (&self.keys, &self.shown_keys) {
+            (Some(keys), _) => keys.range(),
+            (None, Some(shown)) => shown.range.clone(),
+            (None, None) => 0..=127,
+        };
+        if range.is_empty() { 0..=127 } else { range }
+    }
+
+    /// `key`'s name as the gutter gives it, else its note name.
+    fn key_name(&self, key: u8) -> String {
+        if let Some(keys) = &self.keys {
+            return keys.name_of(key);
+        }
+        self.shown_keys
+            .as_ref()
+            .and_then(|shown| shown.names.iter().find(|(named, _)| *named == key).map(|(_, name)| name.clone()))
+            .unwrap_or_else(|| note_name(key))
+    }
+
+    /// `key`'s name, a comma and the host's place of `start` and `len`; the name alone without `places`.
+    fn spoken(&self, key: u8, start: Tick, len: Tick) -> String {
+        let name = self.key_name(key);
+        match self.places {
+            Some(place) => format!("{name}, {}", place(start, len)),
+            None => name,
+        }
+    }
+
+    /// The top key shown this pass.
+    fn shown_top(&self) -> f32 {
+        self.top.or_else(|| self.top_key.value().copied()).unwrap_or_else(|| f32::from(*self.key_range().end()))
+    }
+
+    /// A row's height: the prop held to the row tokens.
+    fn row_height(&self, style: &PianoRollStyle) -> f32 {
+        if self.key_height.is_nan() { style.row_most } else { self.key_height.clamp(style.row_least, style.row_most) }
+    }
+
+    fn layout(&self, rect: Rect, style: &PianoRollStyle) -> Layout {
+        let lane_height = if self.levels.is_some() { style.lane.min(rect.height()) } else { 0.0 };
+        let rows_bottom = rect.bottom() - lane_height;
+        let split = (rect.left() + self.gutter_width).min(rect.right());
+        let gutter = Rect::from_min_max(rect.min, pos2(split, rows_bottom));
+        let grid = Rect::from_min_max(pos2(split, rect.top()), pos2(rect.right(), rows_bottom));
+        let lane = self.levels.as_ref().map(|_| Rect::from_min_max(pos2(split, rows_bottom), pos2(rect.right(), rect.bottom())));
+        let range = self.key_range();
+        let rows = Rows { top: grid.top(), top_key: self.shown_top(), height: self.row_height(style), lo: *range.start(), hi: *range.end() };
+        Layout { gutter, grid, lane, rows }
+    }
+
+    /// The notes under the cursor at `at`.
+    fn under(&self, at: (Tick, u8)) -> Vec<u64> {
+        self.notes.iter().filter(|note| note.holds(at.0, at.1)).map(|note| note.id).collect()
+    }
+
+    /// The notes a key acts on: the selection, else the notes under the cursor.
+    fn group(&self, at: (Tick, u8)) -> Vec<u64> {
+        if self.selection.is_empty() { self.under(at) } else { self.selection.to_vec() }
+    }
+
+    /// The notes in the box from the cell at `from` to the cell at `to`: the keys between them, and the time from the
+    /// earlier start to the end of the later cell.
+    fn boxed(&self, from: (Tick, u8), to: (Tick, u8), divisions: &dyn TimeDivisions) -> Vec<u64> {
+        let keys = from.1.min(to.1)..=from.1.max(to.1);
+        let first = from.0.min(to.0);
+        let last = divisions.cell_at(from.0.max(to.0)).end();
+        self.notes.iter().filter(|note| keys.contains(&note.key) && note.start < last && note.start + note.len > first).map(|note| note.id).collect()
+    }
+
+    /// `t` snapped to the host's targets within reach, skipping the ends of the notes `except`.
+    fn snapped(&self, t: Tick, axis: &TimeAxis, reach: f32, except: &[ClipId]) -> Tick {
+        self.snap.map_or(t, |targets| snap_time(targets, t, &axis.view, reach, except).0)
+    }
+
+    /// `t` floored to its grid cell, for a placement.
+    fn floored(&self, t: Tick) -> Tick {
+        self.snap.map_or(t, |targets| snap_floor(targets, t))
+    }
+
+    /// Whether a press on `pressed` sounds a key: a note with the note tools, the grid with the tools that draw.
+    fn sounds(&self, pressed: Pressed) -> bool {
+        match pressed {
+            Pressed::Note(_) => self.tool.handles_notes(),
+            Pressed::Grid => matches!(self.tool, NoteTool::Draw | NoteTool::Paint),
+        }
+    }
+
+    /// The topmost note under `pos`.
+    fn note_at(&self, pos: Pos2, axis: &TimeAxis, layout: &Layout) -> Option<&PianoNote> {
+        self.notes.iter().rev().find(|note| layout.shown(note, axis).is_some_and(|rect| rect.contains(pos)))
+    }
+
+    /// Turns the pass's press on the grid or a note into the tool's reports. Press phases come once per press
+    /// (`PressPhase::Down` on the first pass that reports it), so a pass the frame runs again sees no second Down.
+    fn press(&mut self, cx: &mut Cx<'_, Self>, pressed: Pressed, press: PressState, seen: &Seen) {
+        let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { return };
+        let origin = start.origin;
+        let (axis, layout) = (&seen.axis, &seen.layout);
+        let left = layout.grid.left();
+        let note = match pressed {
+            Pressed::Note(index) => self.notes.get(index).cloned(),
+            Pressed::Grid => None,
+        };
+        match press.phase {
+            PressPhase::Down { .. } => {
+                let t = axis.tick_at(origin.x, left);
+                match (&note, self.tool) {
+                    (Some(note), tool) if tool.handles_notes() => {
+                        if press.mods.shift {
+                            self.out.select = Some(SelectionChange::Toggle(note.id));
+                        } else if !self.selection.contains(&note.id) {
+                            self.out.select = Some(SelectionChange::Set(vec![note.id]));
+                        }
+                    }
+                    (Some(note), NoteTool::Slice) => {
+                        // On the grid when that falls inside the note, where the pointer is otherwise.
+                        let snapped = self.snapped(t, axis, seen.reach, &[]);
+                        let at = if snapped > note.start && snapped < note.start + note.len { snapped } else { t };
+                        self.out.slice = Some((note.id, at));
+                    }
+                    (None, NoteTool::Draw | NoteTool::Paint) => {
+                        let key = layout.rows.key_at(origin.y);
+                        let at = self.floored(t);
+                        if self.range.is_none_or(|range| range.contains(at)) {
+                            self.out.place.push((at, key, false));
+                            if self.tool == NoteTool::Paint {
+                                let step = time_divisions(&cx.env).map_or(axis.frame(), |divisions| divisions.cell_at(at).duration).max(Tick(1));
+                                *cx.press_slot::<Hold>() = Some(Hold::Paint { origin: at, step, lo: 0, hi: 0 });
+                            }
+                        }
+                    }
+                    (None, tool @ (NoteTool::Delete | NoteTool::Mute)) => {
+                        let under = self.note_at(origin, axis, layout).map(|note| note.id);
+                        match (tool, under) {
+                            (NoteTool::Delete, Some(id)) => self.out.erase.push(id),
+                            (_, Some(id)) => self.out.mute = Some(id),
+                            _ => {}
+                        }
+                        *cx.press_slot::<Hold>() = Some(Hold::Sweep { origin, now: origin, crossed: under.into_iter().collect() });
+                    }
+                    _ => {}
+                }
+                if self.sounds(pressed) {
+                    let key = note.as_ref().map_or_else(|| layout.rows.key_at(origin.y), |note| note.key);
+                    self.out.audition = Some(Some((key, note.as_ref().map(|note| note.id))));
+                }
+            }
+            PressPhase::DragStart { pos, .. } => {
+                let running = cx.press_slot::<Hold>().clone().unwrap_or_default();
+                match (&note, running) {
+                    (Some(note), Hold::Idle) if self.tool.handles_notes() => self.grab(cx, note, origin, seen),
+                    (None, Hold::Idle) if self.tool == NoteTool::Select => {
+                        *cx.press_slot::<Hold>() = Some(Hold::Sweep { origin, now: pos, crossed: Vec::new() });
+                        self.dragged(cx, pos, seen);
+                    }
+                    _ => self.dragged(cx, pos, seen),
+                }
+            }
+            PressPhase::Drag { pos, .. } => self.dragged(cx, pos, seen),
+            PressPhase::Release { pos, click, .. } => {
+                let held = cx.press_slot::<Hold>().take().unwrap_or_default();
+                match held {
+                    Hold::Move { id, grab, .. } if !click => {
+                        let after = self.moved(&grab, pos, seen);
+                        self.out.edit = Some(EditEvent::commit(id, Mixed::Same(grab.before()), after));
+                    }
+                    Hold::Resize { id, note, start, len } if !click => {
+                        let least = least_len(cx, start);
+                        let before = NoteEdit::Resize { note, len };
+                        let after = NoteEdit::Resize { note, len: self.resized(note, start, least, pos, seen) };
+                        self.out.edit = Some(EditEvent::commit(id, Mixed::Same(before), after));
+                    }
+                    _ => {}
+                }
+                // A click moves nothing: only a drag reports an edit.
+                if click {
+                    match (&note, self.tool) {
+                        (Some(note), tool) if tool.handles_notes() && (press.mods.alt || press.double_pressed()) => self.out.open = Some(note.id),
+                        (None, NoteTool::Select) => self.out.select = Some(SelectionChange::Clear),
+                        _ => {}
+                    }
+                }
+                if self.sounds(pressed) {
+                    self.out.audition = Some(None);
+                }
+            }
+            PressPhase::Cancel { reason, .. } => {
+                self.cancel(cx, reason);
+                if self.sounds(pressed) {
+                    self.out.audition = Some(None);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Begins the drag of `note`: its end zone resizes it, its body moves it with the selection it is in.
+    fn grab(&mut self, cx: &mut Cx<'_, Self>, note: &PianoNote, origin: Pos2, seen: &Seen) {
+        let row: Vec<(ClipId, TimeRange)> = self.notes.iter().filter(|other| other.key == note.key).map(|other| (ClipId(other.id), other.span())).collect();
+        let id = next_gesture_id(&cx.response.ctx);
+        let label: Arc<str> = Arc::from(cx.resolved.label.to_owned());
+        let hit = edge_at(&row, &seen.axis.view, seen.layout.grid.left(), origin.x, &seen.zones);
+        if hit.is_some_and(|hit| hit.clip == ClipId(note.id) && hit.edge == ClipEdge::Out) {
+            *cx.press_slot::<Hold>() = Some(Hold::Resize { id, note: note.id, start: note.start, len: note.len });
+            self.out.edit = Some(EditEvent::begin(id, Mixed::Same(NoteEdit::Resize { note: note.id, len: note.len }), label, None));
+            return;
+        }
+        let notes = if self.selection.contains(&note.id) { self.selection.to_vec() } else { vec![note.id] };
+        let grab = Grab { notes, note: note.id, start: note.start, key: note.key, origin };
+        self.out.edit = Some(EditEvent::begin(id, Mixed::Same(grab.before()), label, None));
+        *cx.press_slot::<Hold>() = Some(Hold::Move { id, grab, sounding: note.key });
+    }
+
+    /// One pass of the running drag with the pointer at `pos`.
+    fn dragged(&mut self, cx: &mut Cx<'_, Self>, pos: Pos2, seen: &Seen) {
+        let Some(held) = cx.press_slot::<Hold>().clone() else { return };
+        let (axis, layout) = (&seen.axis, &seen.layout);
+        match held {
+            Hold::Move { id, grab, sounding } => {
+                let value = self.moved(&grab, pos, seen);
+                if let NoteEdit::Move { dkey, .. } = &value {
+                    let now = (i16::from(grab.key) + dkey).clamp(0, 127) as u8;
+                    if now != sounding {
+                        self.out.audition = Some(Some((now, Some(grab.note))));
+                        if let Some(Hold::Move { sounding, .. }) = cx.press_slot::<Hold>().as_mut() {
+                            *sounding = now;
+                        }
+                    }
+                }
+                self.out.edit = Some(EditEvent::update(id, value));
+            }
+            Hold::Resize { id, note, start, .. } => {
+                let len = self.resized(note, start, least_len(cx, start), pos, seen);
+                self.out.edit = Some(EditEvent::update(id, NoteEdit::Resize { note, len }));
+            }
+            Hold::Paint { origin, step, lo, hi } => {
+                // At most `PAINT_BURST` cells a pass, in sweep order; the next pass goes on from the last one placed.
+                let reached = (axis.tick_at(pos.x, layout.grid.left()) - origin).0.div_euclid(step.0);
+                let cells: Vec<i64> = if reached > hi {
+                    (hi + 1..=reached).take(PAINT_BURST).collect()
+                } else if reached < lo {
+                    (reached..lo).rev().take(PAINT_BURST).collect()
+                } else {
+                    return;
+                };
+                if let Some(Hold::Paint { lo, hi, .. }) = cx.press_slot::<Hold>().as_mut() {
+                    for at in &cells {
+                        (*lo, *hi) = ((*lo).min(*at), (*hi).max(*at));
+                    }
+                }
+                let key = layout.rows.key_at(pos.y);
+                let before = self.out.place.len();
+                for at in cells {
+                    let start = origin + step * at;
+                    if start >= Tick::ZERO && self.range.is_none_or(|range| range.contains(start)) {
+                        self.out.place.push((start, key, true));
+                    }
+                }
+                if self.out.place.len() > before {
+                    self.out.audition = Some(Some((key, None)));
+                }
+            }
+            Hold::Sweep { origin, crossed, .. } => {
+                if let Some(Hold::Sweep { now, .. }) = cx.press_slot::<Hold>().as_mut() {
+                    *now = pos;
+                }
+                match self.tool {
+                    NoteTool::Select => {
+                        self.band = Some((origin, pos));
+                        let band = Rect::from_two_pos(origin, pos);
+                        let picked = self
+                            .notes
+                            .iter()
+                            .filter(|note| layout.shown(note, axis).is_some_and(|rect| rect.intersects(band)))
+                            .map(|note| note.id)
+                            .collect();
+                        self.out.select = Some(SelectionChange::Set(picked));
+                    }
+                    NoteTool::Delete | NoteTool::Mute => {
+                        let Some(id) = self.note_at(pos, axis, layout).map(|note| note.id).filter(|id| !crossed.contains(id)) else { return };
+                        if self.tool == NoteTool::Delete {
+                            self.out.erase.push(id);
+                        } else {
+                            self.out.mute = Some(id);
+                        }
+                        if let Some(Hold::Sweep { crossed, .. }) = cx.press_slot::<Hold>().as_mut() {
+                            crossed.push(id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Hold::Idle | Hold::Level { .. } => {}
+        }
+    }
+
+    /// Ends the running gesture without a commit: Escape and the other cancels restore the notes as they were.
+    fn cancel(&mut self, cx: &mut Cx<'_, Self>, reason: PressCancel) {
+        match cx.press_slot::<Hold>().take() {
+            Some(Hold::Move { id, grab, .. }) => {
+                self.out.edit = Some(EditEvent::cancel(id, reason.into(), Some(Mixed::Same(grab.before()))));
+            }
+            Some(Hold::Resize { id, note, len, .. }) => {
+                self.out.edit = Some(EditEvent::cancel(id, reason.into(), Some(Mixed::Same(NoteEdit::Resize { note, len }))));
+            }
+            Some(Hold::Level { id, note, before }) => {
+                self.out.level = Some(EditEvent::cancel(id, reason.into(), Some(Mixed::Same((note, before)))));
+            }
+            _ => {}
+        }
+    }
+
+    /// The move of a body drag from `origin` to `pos`: the pressed note's start follows the pointer, snapped, and its
+    /// key is the row under the pointer.
+    fn moved(&self, grab: &Grab, pos: Pos2, seen: &Seen) -> NoteEdit {
+        let (axis, layout) = (&seen.axis, &seen.layout);
+        let left = layout.grid.left();
+        let shift = axis.tick_at(pos.x, left) - axis.tick_at(grab.origin.x, left);
+        let except: Vec<ClipId> = grab.notes.iter().chain([&grab.note]).map(|id| ClipId(*id)).collect();
+        let at = self.snapped(grab.start + shift, axis, seen.reach, &except);
+        NoteEdit::Move { notes: grab.notes.clone(), dt: at - grab.start, dkey: i16::from(layout.rows.key_at(pos.y)) - i16::from(grab.key) }
+    }
+
+    /// The length an end drag to `pos` gives the note at `start`: to the snapped time, at least `least`.
+    fn resized(&self, note: u64, start: Tick, least: Tick, pos: Pos2, seen: &Seen) -> Tick {
+        let end = self.snapped(seen.axis.tick_at(pos.x, seen.layout.grid.left()), &seen.axis, seen.reach, &[ClipId(note)]);
+        (end - start).max(least)
+    }
+
+    /// The lane's press: the stem nearest the press picks the note, and the press and its drag set that note's level.
+    fn press_lane(&mut self, cx: &mut Cx<'_, Self>, seen: &Seen) {
+        let (Some(lane), Some(_)) = (seen.layout.lane, self.levels.as_ref()) else { return };
+        let axis = &seen.axis;
+        let Some(result) = cx.part_if_declared(LANE) else { return };
+        let press = result.press;
+        if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
+            return;
+        }
+        let level = |y: f32| ((lane.bottom() - y) / lane.height()).clamp(0.0, 1.0);
+        match press.phase {
+            PressPhase::Down { start, .. } => {
+                // Of two stems at one start the first wins: one press edits one note.
+                let nearest = self
+                    .notes
+                    .iter()
+                    .map(|note| (note, (axis.x_of(note.start, lane.left()) - start.origin.x).abs()))
+                    .filter(|(_, distance)| *distance <= seen.reach)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(note, _)| (note.id, note.level));
+                let Some((note, before)) = nearest else { return };
+                let id = next_gesture_id(&cx.response.ctx);
+                *cx.press_slot::<Hold>() = Some(Hold::Level { id, note, before });
+                self.out.level = Some(EditEvent::begin(id, Mixed::Same((note, before)), Arc::from(cx.resolved.label.to_owned()), None));
+            }
+            PressPhase::Held { pos, .. } | PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
+                if let Some(Hold::Level { id, note, .. }) = cx.press_slot::<Hold>().clone() {
+                    self.out.level = Some(EditEvent::update(id, (note, level(pos.y))));
+                }
+            }
+            PressPhase::Release { pos, .. } => {
+                if let Some(Hold::Level { id, note, before }) = cx.press_slot::<Hold>().take() {
+                    self.out.level = Some(EditEvent::commit(id, Mixed::Same((note, before)), (note, level(pos.y))));
+                }
+            }
+            PressPhase::Cancel { reason, .. } => self.cancel(cx, reason),
+            _ => {}
+        }
+    }
+
+    /// The vertical wheel scrolls the rows; the zoom share, which `wheel_gate` admits only with the command modifier
+    /// and Alt, asks for another row height, which the host stores and passes back. The horizontal wheel and the plain
+    /// zoom stay the view's. `take_wheel` gives a pass's wheel once, so a pass the frame runs again scrolls nothing.
+    fn wheel(&mut self, cx: &mut Cx<'_, Self>, layout: &Layout, style: &PianoRollStyle) {
+        let Some(wheel) = cx.take_wheel() else { return };
+        let rows = layout.rows;
+        if wheel.zoom.is_finite() && wheel.zoom > 0.0 && wheel.zoom != 1.0 {
+            let next = (rows.height * wheel.zoom).clamp(style.row_least, style.row_most);
+            if next != rows.height {
+                self.out.key_height = Some(next);
+            }
+        }
+        if wheel.scroll.y != 0.0 {
+            let next = rows.clamp_top(rows.top_key + wheel.scroll.y / rows.height, layout.grid.height());
+            self.set_top(cx, next);
+        }
+    }
+
+    /// Writes `top` to the bound top key.
+    fn set_top(&mut self, cx: &mut Cx<'_, Self>, top: f32) {
+        let before = self.shown_top();
+        if top == before {
+            return;
+        }
+        let event = EditEvent::set(Mixed::Same(before), top, Arc::from(""), None);
+        let _ = self.top_key.reborrow().write(cx, &event);
+        self.top = Some(top);
+    }
+
+    /// The cell cursor's keys under the view's `TimeKeys::Cells`. Intents and claimed chords reach only the focus
+    /// owner and only the pass the frame's input enters, so a pass the frame runs again moves nothing. A roll that is
+    /// not `editable` still moves the cursor and selects, and reports no edit.
+    fn cell_keys(&mut self, cx: &mut Cx<'_, Self>, layout: &Layout, editable: bool) {
+        if time_keys(&cx.env) != TimeKeys::Cells {
+            return;
+        }
+        let Some(divisions) = time_divisions(&cx.env) else { return };
+        let Some(start) = self.cursor.as_mut().and_then(|cursor| cursor.reborrow().read(cx)).and_then(|held| held.same().copied()) else { return };
+        let held_anchor =
+            self.cursor_anchor.as_mut().and_then(|anchor| anchor.reborrow().read(cx)).and_then(|held| held.same().copied()).flatten();
+        let mut anchor = held_anchor;
+        let mut at = start;
+        // The whole key range, top key first: `Up` steps to the entry before, a higher key.
+        let rows: Vec<u8> = self.key_range().rev().collect();
+        let step = |from: (Tick, u8), mv: CellMove, times: usize| {
+            (0..times).fold(from, |at, _| cell_cursor::step(at.0, at.1, mv, &*divisions, &rows))
+        };
+        let label: Arc<str> = Arc::from(cx.resolved.label.to_owned());
+
+        while let Some((mv, mods)) = cx.intents().take_move_where(|mv, mods| cell_step(mv, mods).is_some()) {
+            let Some((cell, times)) = cell_step(mv, mods) else { continue };
+            let to = step(at, cell, times);
+            if mods.extend {
+                let from = *anchor.get_or_insert(at);
+                self.out.select = Some(SelectionChange::Set(self.boxed(from, to, &*divisions)));
+            } else if anchor.take().is_some() {
+                self.out.select = Some(SelectionChange::Clear);
+            }
+            at = to;
+        }
+        for (chord, cell) in [(ALT_LEFT, CellMove::Prev), (ALT_RIGHT, CellMove::Next), (ALT_UP, CellMove::Up), (ALT_DOWN, CellMove::Down)] {
+            if !cx.take_claimed(chord) {
+                continue;
+            }
+            let to = step(at, cell, 1);
+            let notes = self.group(at);
+            if editable && !notes.is_empty() && to != at {
+                let before = NoteEdit::Move { notes: notes.clone(), dt: Tick::ZERO, dkey: 0 };
+                let after = NoteEdit::Move { notes, dt: to.0 - at.0, dkey: i16::from(to.1) - i16::from(at.1) };
+                self.out.edit = Some(EditEvent::set(Mixed::Same(before), after, label.clone(), None));
+            }
+            at = to;
+        }
+        let entered = cx.intents().take(Intent::Activate);
+        let inserted = cx.take_claimed(INSERT);
+        if entered || inserted {
+            let under = self.under(at);
+            if under.is_empty() {
+                if editable {
+                    self.out.activate = Some(at);
+                }
+            } else {
+                self.out.select = Some(SelectionChange::Set(under));
+            }
+        }
+        let forward = cx.intents().take_exact(&Intent::delete(true, Granularity::Unit));
+        let back = cx.intents().take_exact(&Intent::delete(false, Granularity::Unit));
+        if editable && (forward || back) {
+            self.out.erase = self.group(at);
+        }
+        let plus = cx.take_claimed(PLUS);
+        let equals = cx.take_claimed(EQUALS);
+        let minus = cx.take_claimed(MINUS);
+        if editable && (plus || equals || minus) {
+            let cell = divisions.cell_at(at.0).duration;
+            let notes = self.group(at);
+            let by = if minus { -cell } else { cell };
+            let before = NoteEdit::Lengthen { notes: notes.clone(), by: Tick::ZERO };
+            self.out.edit = Some(EditEvent::set(Mixed::Same(before), NoteEdit::Lengthen { notes, by }, label, None));
+        }
+
+        if at != start {
+            if let Some(cursor) = self.cursor.as_mut() {
+                let _ = cursor.reborrow().write(cx, &EditEvent::set(Mixed::Same(start), at, Arc::from(""), None));
+            }
+            // The least scroll that keeps the cursor's row in view.
+            let rows = layout.rows;
+            let key = f32::from(at.1);
+            let top = rows.top_key.max(key).min(key + rows.visible(layout.grid.height()) - 1.0);
+            self.set_top(cx, top);
+        }
+        if anchor != held_anchor
+            && let Some(bind) = self.cursor_anchor.as_mut()
+        {
+            let _ = bind.reborrow().write(cx, &EditEvent::set(Mixed::Same(held_anchor), anchor, Arc::from(""), None));
+        }
+    }
+
+    fn paint_grid(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, axis: &TimeAxis, layout: &Layout) {
+        let grid = layout.grid;
+        let rows = layout.rows;
+        let square = CornerRadius::ZERO;
+        let style = cx.style;
+        for key in rows.key_at(grid.bottom())..=rows.key_at(grid.top()) {
+            let y = rows.y_of(key);
+            let row = Rect::from_min_max(pos2(grid.left(), y), pos2(grid.right(), y + rows.height)).intersect(grid);
+            if !row.is_positive() {
+                continue;
+            }
+            let shaded = match self.scale {
+                Some(scale) => !scale[usize::from(key % 12)],
+                None => matches!(key % 12, 1 | 3 | 6 | 8 | 10),
+            };
+            draw.fill(&PaintShape::Rect(row, square), if shaded { style.sunken } else { style.row });
+            if key % 12 == 0 {
+                draw.stroke(&PaintShape::Path(vec![row.left_bottom(), row.right_bottom()]), StrokeWidth::Hairline, style.divider);
+            }
+        }
+        if let Some(range) = self.range {
+            let (start, end) = (axis.x_of(range.start, grid.left()), axis.x_of(range.end(), grid.left()));
+            for outside in [Rect::from_min_max(grid.min, pos2(start.min(grid.right()), grid.bottom())), Rect::from_min_max(pos2(end.max(grid.left()), grid.top()), grid.max)] {
+                if outside.is_positive() {
+                    draw.fill(&PaintShape::Rect(outside, square), style.scrim);
+                }
+            }
+        }
+        for ghost in self.ghosts {
+            if let Some(rect) = layout.shown(ghost, axis) {
+                draw.fill(&PaintShape::Rect(rect, square), style.ghost);
+            }
+        }
+        for note in self.notes {
+            let Some(rect) = layout.shown(note, axis) else { continue };
+            let shape = PaintShape::Rect(rect, square);
+            let fill = style.note;
+            if note.muted {
+                draw.faded(style.dim, |draw| draw.fill(&shape, fill));
+            } else if self.shade_by_level {
+                let share = style.dim + (1.0 - style.dim) * note.level.clamp(0.0, 1.0);
+                draw.faded(share, |draw| draw.fill(&shape, fill));
+            } else {
+                draw.fill(&shape, fill);
+            }
+            if self.selection.contains(&note.id) {
+                draw.stroke(&shape, StrokeWidth::Medium, style.selected);
+            } else {
+                draw.stroke(&shape, StrokeWidth::Hairline, style.outline);
+            }
+        }
+        if let Some((origin, now)) = self.band {
+            let band = PaintShape::Rect(Rect::from_two_pos(origin, now).intersect(grid), square);
+            draw.faded(Opacity::TINT, |draw| draw.fill(&band, style.marquee));
+            draw.stroke(&band, StrokeWidth::Hairline, style.marquee);
+        }
+        if let Some((at, key)) = self.cursor.as_ref().and_then(|cursor| cursor.value().copied())
+            && cx.is_focused()
+            && time_keys(&cx.env) == TimeKeys::Cells
+            && let Some(divisions) = time_divisions(&cx.env)
+        {
+            let cell = divisions.cell_at(at);
+            let y = rows.y_of(key);
+            let ring = Rect::from_min_max(pos2(axis.x_of(cell.start, grid.left()), y), pos2(axis.x_of(cell.end(), grid.left()), y + rows.height));
+            let ring = ring.intersect(grid);
+            if ring.is_positive() {
+                draw.stroke(&PaintShape::Rect(ring, square), StrokeWidth::Medium, style.cursor);
+            }
+        }
+    }
+
+    fn paint_lane(&self, draw: &Draw<'_>, axis: &TimeAxis, lane: Rect, levels: &NoteLevels, style: &PianoRollStyle) {
+        draw.fill(&PaintShape::Rect(lane, CornerRadius::ZERO), style.sunken);
+        draw.stroke(&PaintShape::Path(vec![lane.left_top(), lane.right_top()]), StrokeWidth::Hairline, style.divider);
+        let y_of = |level: f32| lane.bottom() - lane.height() * level.clamp(0.0, 1.0);
+        let rest = y_of(if levels.bipolar { 0.5 } else { 0.0 });
+        if levels.bipolar {
+            draw.stroke(&PaintShape::Path(vec![pos2(lane.left(), rest), pos2(lane.right(), rest)]), StrokeWidth::Hairline, style.divider);
+        }
+        for note in self.notes {
+            // The stem stands at the note's start, where the note's rect begins.
+            let x = axis.x_of(note.start, lane.left());
+            if !(lane.left()..=lane.right()).contains(&x) {
+                continue;
+            }
+            let head = pos2(x, y_of(note.level));
+            let stem = |draw: &Draw<'_>| {
+                let ink = style.note;
+                draw.stroke(&PaintShape::Path(vec![pos2(x, rest), head]), StrokeWidth::Medium, ink);
+                draw.fill(&PaintShape::Circle(head, style.stem_radius), ink);
+            };
+            if note.muted { draw.faded(style.dim, stem) } else { stem(draw) }
+        }
+    }
+}
+
+/// The least length an end drag leaves a note at `start`: its grid cell, or one tick without divisions.
+fn least_len(cx: &Cx<'_, PianoRoll<'_>>, start: Tick) -> Tick {
+    time_divisions(&cx.env).map_or(Tick(1), |divisions| divisions.cell_at(start).duration).max(Tick(1))
+}
+
+/// The cursor move and its count an arrow intent asks for: a cell, or with the platform's command modifier (the
+/// intent's `lead`) a bar sideways and an octave up and down. On macOS Cmd+arrows arrive as line and document moves.
+fn cell_step(mv: NavMove, mods: MoveMods) -> Option<(CellMove, usize)> {
+    let octave = if mods.lead { 12 } else { 1 };
+    match mv {
+        NavMove::Back => Some((if mods.lead { CellMove::PrevMajor } else { CellMove::Prev }, 1)),
+        NavMove::Forward => Some((if mods.lead { CellMove::NextMajor } else { CellMove::Next }, 1)),
+        NavMove::Up => Some((CellMove::Up, octave)),
+        NavMove::Down => Some((CellMove::Down, octave)),
+        NavMove::Start if mods.lead && mods.by == Granularity::Line => Some((CellMove::PrevMajor, 1)),
+        NavMove::End if mods.lead && mods.by == Granularity::Line => Some((CellMove::NextMajor, 1)),
+        NavMove::Start if mods.lead && mods.by == Granularity::Document => Some((CellMove::Up, 12)),
+        NavMove::End if mods.lead && mods.by == Granularity::Document => Some((CellMove::Down, 12)),
+        _ => None,
     }
 }
 
@@ -209,8 +1135,9 @@ pub struct PianoRollOutput {
     pub response: Response,
     /// A drag's edit of notes.
     pub edit: Option<EditEvent<NoteEdit>>,
-    /// A press on the empty grid: the time, the key, and whether it continues a paint.
-    pub place: Option<(Tick, u8, bool)>,
+    /// The cells a press on the empty grid or a Paint drag placed this pass, in order, at most 64: the time, the key,
+    /// and whether it continues a paint.
+    pub place: Vec<(Tick, u8, bool)>,
     /// A change of the selection.
     pub select: Option<SelectionChange<u64>>,
     /// An Alt-click or double click on a note.
@@ -236,6 +1163,13 @@ pub struct PianoRollOutput {
     pub key_height: Option<f32>,
 }
 
+impl PianoRollOutput {
+    fn of(response: Response, events: Events) -> Self {
+        let Events { edit, place, select, open, erase, mute, slice, ghost, level, audition, context, activate, key_height } = events;
+        Self { response, edit, place, select, open, erase, mute, slice, ghost, level, audition, context, activate, key_height }
+    }
+}
+
 impl Outcome for PianoRollOutput {
     type Value = NoValue;
 
@@ -246,26 +1180,243 @@ impl Outcome for PianoRollOutput {
 
 impl Component for PianoRoll<'_> {
     const ROLE: Role = Role::GRID;
+    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_moves().with_deletes().with_claims(&CLAIMS);
     type Style = PianoRollStyle;
     type Output = PianoRollOutput;
 
-    fn style(_cx: &StyleCx<'_>, _: PianoRollStyleKey) -> PianoRollStyle {
-        todo!("ed.E38")
+    fn style(cx: &StyleCx<'_>, _: PianoRollStyleKey) -> PianoRollStyle {
+        let tokens = cx.tokens;
+        let row = tokens.size.row;
+        let heights = [row.text, row.menu, row.item, row.tree];
+        let row_least = heights.iter().copied().fold(f32::INFINITY, f32::min);
+        let row_most = heights.iter().copied().fold(row_least, f32::max);
+        let grab = tokens.size.hit.grab;
+        PianoRollStyle {
+            metrics: Metrics::new(),
+            zones: EdgeZones { edge: grab, roll: 0.0 },
+            reach: tokens.size.hit.target,
+            row_least,
+            row_most,
+            // The lane is a plot's height token: it has no content of its own to take a height from.
+            lane: tokens.size.plot.height,
+            room: Vec2::new(tokens.size.plot.width, tokens.size.plot.editor),
+            stem_radius: tokens.size.handle.sm / 2.0,
+            dim: Opacity::DISABLED,
+            row: cx.color(tokens.color.surface.lane),
+            sunken: cx.color(tokens.color.surface.sunken),
+            divider: cx.color(tokens.color.line.divider),
+            scrim: cx.color(tokens.color.surface.scrim),
+            ghost: cx.color(tokens.color.overlay.ghost),
+            note: cx.color(tokens.color.accent.solid),
+            selected: cx.color(tokens.color.text.on_strong),
+            outline: cx.color(tokens.color.line.outline),
+            marquee: cx.color(tokens.color.overlay.marquee),
+            cursor: cx.color(tokens.color.line.focus),
+        }
     }
 
-    fn measure(&mut self, _cx: &MeasureCx<'_, Self>) -> Vec2 {
-        todo!("ed.E38")
+    /// The cursor's keys only while a cursor is bound: without one the roll takes no arrows.
+    fn keys(&self) -> KeyUse {
+        if self.cursor.is_some() { Self::KEYS } else { KeyUse::of(Input::Pointer) }
+    }
+
+    fn fills(&self) -> Option<Axis> {
+        Some(Axis::X)
+    }
+
+    /// The gutter's own width beside a plot's room, and the lane under them; the rows scroll, so the gutter's height
+    /// asks for nothing.
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        self.feed_gutter(cx.style);
+        let gutter = match self.keys.as_mut() {
+            Some(keys) => cx.child("keys", keys, Proposal::Ideal),
+            None => Vec2::ZERO,
+        };
+        let lane = if self.levels.is_some() { cx.style.lane } else { 0.0 };
+        Vec2::new(gutter.x + cx.style.room.x, cx.style.room.y + lane)
     }
 
     fn sense(&self) -> Sense {
-        Sense::empty()
+        Sense::FOCUS | Sense::WHEEL_Y | Sense::WHEEL_ZOOM
     }
 
-    fn paint(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {
-        todo!("ed.E38")
+    /// The zoom share is the row height's, taken only with the command modifier and Alt; the plain zoom stays the
+    /// view's.
+    fn wheel_gate(&self) -> Option<(Mods, Sense)> {
+        Some((Mods { alt: true, ..Mods::CMD }, Sense::WHEEL_ZOOM))
     }
 
-    fn finish(self, _cx: Cx<'_, Self>) -> PianoRollOutput {
-        todo!("ed.E38")
+    /// The grid, the ghosts a press may pick, each note in view and the lane. A locked ghost declares no part, so a
+    /// press over it reaches the note or the grid under it; a note ranks above a ghost and a ghost above the grid.
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        self.feed_gutter(cx.style);
+        self.gutter_width = match self.keys.as_mut() {
+            Some(keys) => cx.child("keys", keys, Proposal::Ideal).x,
+            None => 0.0,
+        };
+        let Some(axis) = time_axis(&cx.env) else { return };
+        let layout = self.layout(rect, cx.style);
+        if layout.grid.is_positive() {
+            cx.part(GRID, layout.grid)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
+                .priority(HitPriority::BODY)
+                .cursor(CursorIcon::Crosshair)
+                .pointer_only("the cell cursor places and picks notes from the keyboard");
+        }
+        if self.ghosts_pickable {
+            for (index, ghost) in self.ghosts.iter().enumerate() {
+                let Some(area) = layout.shown(ghost, &axis) else { continue };
+                cx.part(GHOST.at(index as u64), area)
+                    .sense(Sense::CLICK)
+                    .priority(HitPriority::new(HitLevel::Body, 1))
+                    .cursor(CursorIcon::PointingHand)
+                    .pointer_only("a ghost is another clip's note, which that clip's roll edits");
+            }
+        }
+        for (index, note) in self.notes.iter().enumerate() {
+            let Some(area) = layout.shown(note, &axis) else { continue };
+            let part = cx
+                .part(NOTE.at(index as u64), area)
+                .sense(if self.tool.sweeps() { Sense::CONTEXT_CLICK } else { Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS })
+                .priority(HitPriority::new(HitLevel::Body, 2))
+                .cursor(if self.tool.sweeps() { CursorIcon::Crosshair } else { CursorIcon::Grab })
+                .pointer_only("the cell cursor moves, lengthens and erases notes");
+            if self.selection.contains(&note.id) {
+                let _ = part.selected();
+            }
+        }
+        if let Some(lane) = layout.lane.filter(|lane| lane.is_positive()) {
+            cx.part(LANE, lane)
+                .sense(Sense::DRAG | Sense::SETS_ON_PRESS)
+                .cursor(CursorIcon::ResizeVertical)
+                .pointer_only("a note's level is set from the host's note commands");
+        }
+    }
+
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        self.top = self.top_key.reborrow().read(cx).and_then(|held| held.same().copied());
+        let Some(axis) = time_axis(&cx.env) else { return };
+        let editable = !cx.resolved.read_only;
+        let style = cx.style.clone();
+        let layout = self.layout(cx.rect, &style);
+        let seen = Seen { axis, layout, reach: style.reach, zones: style.zones };
+
+        let mut pressed = None;
+        for (index, note) in self.notes.iter().enumerate() {
+            let part = NOTE.at(index as u64);
+            let Some(result) = cx.part_if_declared(part) else { continue };
+            let press = result.press;
+            if press.phase.is_press() {
+                pressed = Some((Pressed::Note(index), press));
+            }
+            // A key or an access click on a note picks it, as a plain click does.
+            if matches!(cx.part_activated(part), Some(FireSource::Key | FireSource::Access)) {
+                self.out.select = Some(SelectionChange::Set(vec![note.id]));
+            }
+            if let Some((point, _)) = cx.part_context_menu(part) {
+                self.out.context = Some((Some(note.id), point));
+            }
+        }
+        if let Some(result) = cx.part_if_declared(GRID) {
+            let press = result.press;
+            if pressed.is_none() && press.phase.is_press() {
+                pressed = Some((Pressed::Grid, press));
+            }
+            if let Some((point, _)) = cx.part_context_menu(GRID) {
+                self.out.context = Some((None, point));
+            }
+        }
+        if editable {
+            if let Some((part, press)) = pressed {
+                self.press(cx, part, press, &seen);
+            }
+            if self.ghosts_pickable {
+                for (index, ghost) in self.ghosts.iter().enumerate() {
+                    let Some(result) = cx.part_if_declared(GHOST.at(index as u64)) else { continue };
+                    if matches!(result.press.phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary) {
+                        self.out.ghost = Some(ghost.id);
+                    }
+                }
+            }
+            self.press_lane(cx, &seen);
+        }
+        self.wheel(cx, &layout, &style);
+        if self.cursor.is_some() {
+            self.cell_keys(cx, &layout, editable);
+        }
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let layout = self.layout(cx.rect, cx.style);
+        let axis = time_axis(&cx.env);
+        if let Some(axis) = &axis {
+            let draw = ui.draw();
+            self.paint_grid(&draw, cx, axis, &layout);
+            if let (Some(lane), Some(levels)) = (layout.lane, self.levels.as_ref()) {
+                self.paint_lane(&draw, axis, lane, levels, cx.style);
+            }
+        }
+        // The gutter is shown last, with this pass's rows; the names of the keys the access tree names stay.
+        self.feed_gutter(cx.style);
+        if let Some(keys) = self.keys.take() {
+            let range = keys.range();
+            let mut wanted: Vec<u8> = self.cursor.as_ref().and_then(|cursor| cursor.value().copied()).map(|(_, key)| key).into_iter().collect();
+            if let Some(axis) = &axis {
+                for note in self.notes.iter().chain(self.ghosts) {
+                    if layout.shown(note, axis).is_some() && !wanted.contains(&note.key) {
+                        wanted.push(note.key);
+                    }
+                }
+            }
+            let names = wanted.into_iter().map(|key| (key, keys.name_of(key))).collect();
+            self.shown_keys = Some(ShownKeys { range, names });
+            if layout.gutter.is_positive() {
+                self.gutter_pressed = ui.child("keys", layout.gutter, keys).pressed;
+            }
+        }
+    }
+
+    /// Each note in view is named by its key and its place; the pickable ghosts by their key; the lane by its name.
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        let Some(axis) = time_axis(&cx.env) else { return };
+        let layout = self.layout(cx.rect, cx.style);
+        for (index, note) in self.notes.iter().enumerate() {
+            if layout.shown(note, &axis).is_none() {
+                continue;
+            }
+            let node = access.node(NOTE.at(index as u64), Role::BUTTON);
+            node.name = Name::Text(self.spoken(note.key, note.start, note.len));
+            node.automation_key(&format!("note{index}"));
+        }
+        if self.ghosts_pickable {
+            for (index, ghost) in self.ghosts.iter().enumerate() {
+                if layout.shown(ghost, &axis).is_none() {
+                    continue;
+                }
+                let node = access.node(GHOST.at(index as u64), Role::BUTTON);
+                node.name = Name::Text(self.spoken(ghost.key, ghost.start, ghost.len));
+                node.automation_key(&format!("ghost{index}"));
+            }
+        }
+        if let (Some(levels), Some(_)) = (&self.levels, layout.lane) {
+            let node = access.node(LANE, Role::GROUP);
+            node.name = Name::Text(levels.name.as_str().to_owned());
+            node.automation_key("lane");
+        }
+    }
+
+    /// The cursor's key name and its place, as the grid's read-out.
+    fn value_text(&self, _cx: &Cx<'_, Self>) -> Option<String> {
+        let (at, key) = *self.cursor.as_ref()?.value()?;
+        Some(self.spoken(key, at, Tick::ZERO))
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> PianoRollOutput {
+        let mut events = self.out;
+        if let Some(pressed) = self.gutter_pressed {
+            events.audition = Some(pressed.map(|key| (key, None)));
+        }
+        PianoRollOutput::of(cx.response.clone(), events)
     }
 }

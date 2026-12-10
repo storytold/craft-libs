@@ -1,0 +1,381 @@
+//! Trials of the piano roll: its gestures on the pitch rows, ghost arbitration, the level lane and the keyboard box
+//! select, each through a `TimelineView` that publishes the axis and four-quarter divisions.
+
+use std::cell::RefCell;
+use std::ops::RangeInclusive;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use craft_audio::ui::piano_keys::PianoKeys;
+use craft_audio::ui::piano_roll::{NoteEdit, NoteLevels, PianoNote, PianoRoll};
+use craft_behavior::{EditEvent, GesturePhase, Mixed, PartKey, PartRef, SelectionChange};
+use craft_timeline::ui::{TimeKeys, TimelineView};
+use craft_timeline::{Division, FrameRate, SnapTargets, TICKS_PER_SECOND, Tick, TimeDivisions, TimeFormat, TimeRange, TimeView};
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::testing::{Fixture, focus, input, trial};
+use egui::{Event, Id, Key, Modifiers, Pos2, Rect, pos2, vec2};
+
+/// A quarter note at 120 beats a minute: the snapping cell.
+const BEAT: Tick = Tick(TICKS_PER_SECOND / 2);
+/// Four quarters: the bar.
+const BAR: Tick = Tick(TICKS_PER_SECOND * 2);
+/// Points per second of the view: a beat is 50 points.
+const POINTS_PER_SECOND: f64 = 100.0;
+
+/// A fixed four-quarter meter: bars at level 0, beats at level 1, a beat the cell.
+struct FourFour;
+
+impl TimeDivisions for FourFour {
+    fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32) -> Vec<Division> {
+        let step = if BEAT.seconds() * points_per_second >= f64::from(min_gap) { BEAT } else { BAR };
+        let (first, last) = (range.start.0.div_euclid(step.0), range.end().0.div_euclid(step.0));
+        (first..=last)
+            .map(|n| step * n)
+            .filter(|at| range.contains(*at))
+            .map(|at| Division::new(at, if at.0.rem_euclid(BAR.0) == 0 { 0 } else { 1 }))
+            .collect()
+    }
+
+    fn cell_at(&self, t: Tick) -> TimeRange {
+        TimeRange::new(BEAT * t.0.div_euclid(BEAT.0), BEAT)
+    }
+
+    fn major_at(&self, t: Tick) -> TimeRange {
+        TimeRange::new(BAR * t.0.div_euclid(BAR.0), BAR)
+    }
+}
+
+/// `n` beats.
+fn beats(n: i64) -> Tick {
+    BEAT * n
+}
+
+/// What the roll is shown with.
+#[derive(Clone, Default)]
+struct Setup {
+    notes: Vec<PianoNote>,
+    ghosts: Vec<PianoNote>,
+    ghosts_pickable: bool,
+    levels: bool,
+    /// The gutter's keys, when the roll shows one.
+    gutter: Option<RangeInclusive<u8>>,
+    /// Whether a cursor and its anchor are bound.
+    cursor: bool,
+    /// The top key.
+    top: f32,
+}
+
+/// What the host keeps and what the roll reported, pass by pass.
+#[derive(Default)]
+struct Host {
+    view: Option<TimeView>,
+    top: f32,
+    cursor: (Tick, u8),
+    anchor: Option<(Tick, u8)>,
+    selection: Vec<u64>,
+    roll: Option<Id>,
+    /// Asks for a second pass in the next frame's first pass.
+    rerun: bool,
+    edits: Vec<EditEvent<NoteEdit>>,
+    places: Vec<(Tick, u8, bool)>,
+    selects: Vec<SelectionChange<u64>>,
+    ghosts: Vec<u64>,
+    levels: Vec<EditEvent<(u64, f32)>>,
+}
+
+/// A roll in a time view of 100 points a second, its host applying selections and its cursor binds, as an app does.
+struct Roll {
+    fixture: Fixture,
+    host: Rc<RefCell<Host>>,
+}
+
+impl Roll {
+    fn new(setup: Setup) -> Self {
+        let host = Rc::new(RefCell::new(Host { top: setup.top, cursor: (Tick::ZERO, 60), ..Host::default() }));
+        let held = host.clone();
+        let divisions: Arc<dyn TimeDivisions> = Arc::new(FourFour);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut host = held.borrow_mut();
+            if std::mem::take(&mut host.rerun) {
+                ui.ctx().request_discard("the trial runs this pass again");
+            }
+            let mut targets = SnapTargets::new();
+            targets.grid(Arc::clone(&divisions));
+            for n in 0..64 {
+                targets.push(beats(n));
+            }
+            let selection = host.selection.clone();
+            let Host { view, top, cursor, anchor, .. } = &mut *host;
+            let view = view.get_or_insert_with(|| TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+            let mut shown = TimelineView::new("Time", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), BAR * 16)
+                .divisions(Arc::clone(&divisions))
+                .time_keys(TimeKeys::Cells)
+                .show(ui, |ui, _| {
+                    let roll = PianoRoll::new("Notes", &setup.notes[..], Bind::bound(&mut *top))
+                        .ghosts(&setup.ghosts[..])
+                        .ghosts_pickable(setup.ghosts_pickable)
+                        .selection(&selection[..])
+                        .snap(&targets)
+                        .key_height(0.0);
+                    let roll = match &setup.gutter {
+                        Some(keys) => roll.keys(PianoKeys::new("Keys", keys.clone())),
+                        None => roll,
+                    };
+                    let roll = if setup.levels { roll.levels(NoteLevels::new("Velocity", false)) } else { roll };
+                    let roll = if setup.cursor { roll.cursor(Bind::bound(&mut *cursor)).cursor_anchor(Bind::bound(&mut *anchor)) } else { roll };
+                    roll.show(ui)
+                });
+            let _ = shown.settle(|_, out| {
+                host.roll = Some(out.response.id);
+                host.edits.extend(out.edit.clone());
+                host.places.extend(out.place.iter().copied());
+                host.ghosts.extend(out.ghost);
+                host.levels.extend(out.level.clone());
+                if let Some(change) = out.select.clone() {
+                    match &change {
+                        SelectionChange::Set(ids) => host.selection = ids.clone(),
+                        SelectionChange::Clear => host.selection.clear(),
+                        SelectionChange::Toggle(id) => match host.selection.iter().position(|held| held == id) {
+                            Some(at) => {
+                                host.selection.remove(at);
+                            }
+                            None => host.selection.push(*id),
+                        },
+                        _ => {}
+                    }
+                    host.selects.push(change);
+                }
+            });
+        });
+        fixture.room(vec2(640.0, 520.0)).settle();
+        Roll { fixture, host }
+    }
+
+    /// The roll's id.
+    fn id(&self) -> Id {
+        self.host.borrow().roll.expect("the roll was shown")
+    }
+
+    /// The rect the pointer hits for the roll's part `part`.
+    fn part(&self, part: impl Into<PartRef>) -> Rect {
+        let part = part.into();
+        self.fixture.part_rect(self.id(), part).unwrap_or_else(|| panic!("the roll has the part {part:?}"))
+    }
+
+    /// The rect of the note at `index` of `notes`.
+    fn note(&self, index: u64) -> Rect {
+        self.part(PartKey::new("note").at(index))
+    }
+
+    /// The edits reported since the last call.
+    fn take_edits(&self) -> Vec<EditEvent<NoteEdit>> {
+        std::mem::take(&mut self.host.borrow_mut().edits)
+    }
+}
+
+/// The one gesture `edits` hold: every event carries one gesture id, it begins once and ends once, and the end is
+/// `phase`; returns the end.
+fn one_gesture(edits: &[EditEvent<NoteEdit>], phase: GesturePhase) -> EditEvent<NoteEdit> {
+    let ids: Vec<_> = edits.iter().map(EditEvent::id).collect();
+    assert!(ids.first().is_some_and(Option::is_some) && ids.windows(2).all(|pair| pair[0] == pair[1]), "one gesture: {edits:?}");
+    let count = |wanted: GesturePhase| edits.iter().filter(|edit| edit.phase() == Some(wanted)).count();
+    assert_eq!(count(GesturePhase::Begin), 1, "the gesture begins once: {edits:?}");
+    let ends = count(GesturePhase::Commit) + count(GesturePhase::Cancel);
+    assert_eq!(ends, 1, "the gesture ends once: {edits:?}");
+    let end = edits.last().cloned().expect("the gesture reported");
+    assert_eq!(end.phase(), Some(phase), "the gesture ends as {phase:?}: {edits:?}");
+    end
+}
+
+/// An end drag resizes the note to a snapped end and a body drag moves it to the row under the pointer, snapped, each
+/// one gesture, and Escape restores; the note's rect and the gutter's row for its key share one y range.
+#[trial]
+fn a_note_edge_resizes_and_its_body_moves_on_the_pitch_rows() {
+    let note = PianoNote::new(7, beats(2), beats(2), 60);
+    let mut roll = Roll::new(Setup { notes: vec![note.clone()], gutter: Some(55..=67), top: 63.0, ..Setup::default() });
+
+    // The PitchRows handshake: the note and its key stand level.
+    let rect = roll.note(0);
+    let key = roll.fixture.part_rect(roll.id().with("keys"), PartKey::new("key").at(60)).expect("the gutter has a row for C5");
+    assert!((rect.top() - key.top()).abs() < 0.5 && (rect.bottom() - key.bottom()).abs() < 0.5, "the note {rect:?} is level with its key {key:?}");
+    let beat = rect.width() / 2.0;
+    let row = rect.height();
+
+    // The end grab, dragged a beat and a bit to the right: the end snaps to the beat.
+    let end = pos2(rect.right() - 1.0, rect.center().y);
+    roll.fixture.drag_at(end, vec2(beat + beat / 8.0, 0.0));
+    let committed = one_gesture(&roll.take_edits(), GesturePhase::Commit);
+    match committed.value() {
+        Some(NoteEdit::Resize { note: id, len }) => {
+            assert_eq!(*id, note.id, "the resize names the dragged note");
+            assert!(*len > note.len, "the note grew: {len:?}");
+            assert_eq!((note.start + *len).0.rem_euclid(BEAT.0), 0, "the end snapped to a beat: {len:?}");
+        }
+        other => panic!("an end drag resizes: {other:?}"),
+    }
+    roll.fixture.idle(60);
+
+    // The body, dragged a beat and a bit right and two rows down: the start snaps and the key is the row's.
+    let body = rect.center();
+    roll.fixture.drag_at(body, vec2(beat + beat / 8.0, row * 2.0));
+    let committed = one_gesture(&roll.take_edits(), GesturePhase::Commit);
+    match committed.value() {
+        Some(NoteEdit::Move { notes, dt, dkey }) => {
+            assert_eq!(notes, &vec![note.id], "the move names the dragged note");
+            assert!(*dt > Tick::ZERO && (note.start + *dt).0.rem_euclid(BEAT.0) == 0, "the start moved right onto a beat: {dt:?}");
+            assert_eq!(*dkey, -2, "the key is the row under the pointer, two below");
+        }
+        other => panic!("a body drag moves: {other:?}"),
+    }
+    roll.fixture.idle(60);
+
+    // Escape mid-drag restores the note as it was.
+    roll.fixture.drag_hold_at(body, vec2(beat, row));
+    roll.fixture.key(Key::Escape, Modifiers::NONE);
+    roll.fixture.release_at(body + vec2(beat, row));
+    let cancelled = one_gesture(&roll.take_edits(), GesturePhase::Cancel);
+    match cancelled.landed() {
+        Some(NoteEdit::Move { dt, dkey, .. }) => assert!(*dt == Tick::ZERO && *dkey == 0, "Escape restores: {cancelled:?}"),
+        other => panic!("the cancel restores the move's start: {other:?}"),
+    }
+}
+
+/// With the ghosts locked a press over a ghost reaches the grid under it, and with them pickable it reports the
+/// ghost; in both a note over a ghost wins.
+#[trial]
+fn a_locked_ghost_is_drawn_through_and_an_unlocked_one_is_picked() {
+    // The ghost spans beats 1 to 4 on D5; the note covers beats 3 and 4 over it.
+    let ghost = PianoNote::new(90, beats(1), beats(3), 62);
+    let note = PianoNote::new(3, beats(3), beats(1), 62);
+    for pickable in [false, true] {
+        let mut roll =
+            Roll::new(Setup { notes: vec![note.clone()], ghosts: vec![ghost.clone()], ghosts_pickable: pickable, top: 63.0, ..Setup::default() });
+        let rect = roll.note(0);
+        let beat = rect.width();
+        // On the ghost alone, halfway through its second beat, before the note.
+        let on_ghost = pos2(rect.left() - beat * 1.5, rect.center().y);
+        roll.fixture.click_at(on_ghost);
+        roll.fixture.idle(60);
+        {
+            let host = roll.host.borrow();
+            if pickable {
+                assert_eq!(host.ghosts, [ghost.id], "a pickable ghost reports the press");
+                assert!(host.places.is_empty(), "the press on a pickable ghost places nothing: {:?}", host.places);
+            } else {
+                assert!(host.ghosts.is_empty(), "a locked ghost reports nothing: {:?}", host.ghosts);
+                assert!(host.places.iter().any(|(_, key, _)| *key == ghost.key), "the press reached the grid under the ghost: {:?}", host.places);
+            }
+        }
+        roll.host.borrow_mut().places.clear();
+        roll.host.borrow_mut().ghosts.clear();
+
+        // On the note over the ghost.
+        roll.fixture.click_at(rect.center());
+        roll.fixture.idle(60);
+        let host = roll.host.borrow();
+        assert!(host.ghosts.is_empty(), "pickable {pickable}: the note over the ghost wins: {:?}", host.ghosts);
+        assert!(host.places.is_empty(), "pickable {pickable}: the press on the note places nothing: {:?}", host.places);
+        assert_eq!(host.selection, [note.id], "pickable {pickable}: the press picked the note");
+    }
+}
+
+/// The note ids the level events name.
+fn level_notes(levels: &[EditEvent<(u64, f32)>]) -> Vec<u64> {
+    let mut ids: Vec<u64> = levels
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Begin { before: Mixed::Same((id, _)), .. } => Some(*id),
+            event => event.landed().map(|(id, _)| *id),
+        })
+        .collect();
+    ids.dedup();
+    ids
+}
+
+/// A press in the lane at a note's start edits that note's level, and of two notes at one start only one changes.
+#[trial]
+fn a_stem_edit_addresses_the_note_at_its_start() {
+    let first = PianoNote::new(1, beats(2), beats(1), 61).level(0.2);
+    let second = PianoNote::new(2, beats(2), beats(1), 63).level(0.8);
+    let long = PianoNote::new(3, beats(4), beats(3), 62).level(0.3);
+    let mut roll = Roll::new(Setup { notes: vec![first.clone(), second.clone(), long.clone()], levels: true, top: 64.0, ..Setup::default() });
+    let lane = roll.part(PartKey::new("lane"));
+
+    // The long note's start, where its rect begins and far from its middle: an upward drag raises its level.
+    let start = roll.note(2).left();
+    let from = pos2(start + 1.0, lane.center().y);
+    roll.fixture.drag_at(from, vec2(0.0, -lane.height() * 0.3));
+    let levels = std::mem::take(&mut roll.host.borrow_mut().levels);
+    assert_eq!(level_notes(&levels), [long.id], "the press at the long note's start edits it alone: {levels:?}");
+    match levels.last() {
+        Some(EditEvent::Commit { after: (_, level), .. }) => assert!(*level > long.level, "the drag up raised the level: {level}"),
+        other => panic!("the lane drag commits: {other:?}"),
+    }
+    roll.fixture.idle(60);
+
+    // Two notes at one start: the press edits one of them.
+    let start = roll.note(0).left();
+    assert!((start - roll.note(1).left()).abs() < 0.5, "the two notes start together");
+    roll.fixture.drag_at(pos2(start + 1.0, lane.center().y), vec2(0.0, lane.height() * 0.2));
+    let levels = std::mem::take(&mut roll.host.borrow_mut().levels);
+    let edited = level_notes(&levels);
+    assert!(edited.len() == 1 && [first.id, second.id].contains(&edited[0]), "one of the two notes changes: {levels:?}");
+}
+
+/// A key press and its release with `modifiers`, as two frames.
+fn key_frames(key: Key, modifiers: Modifiers) -> [Vec<Event>; 2] {
+    [vec![input::key_press(key, modifiers)], vec![focus::key_release(key, modifiers)]]
+}
+
+/// The first Shift move sets the anchor, each Shift move selects the notes in the box from the anchor to the cursor,
+/// and a plain move clears the anchor. A pass the frame runs again moves nothing more.
+#[trial]
+fn shift_arrows_select_the_notes_in_the_box_from_the_anchor_and_a_plain_move_clears_it() {
+    // C5 on beat 1, C#5 on beat 2, and C5 on beat 4, past the box.
+    let notes = vec![PianoNote::new(1, beats(0), beats(1), 60), PianoNote::new(2, beats(1), beats(1), 61), PianoNote::new(3, beats(3), beats(1), 60)];
+    let mut roll = Roll::new(Setup { notes, cursor: true, top: 62.0, ..Setup::default() });
+
+    // Focus the roll with a click on the empty grid, beats past the last note on its row.
+    let rect = roll.note(2);
+    let empty: Pos2 = pos2(rect.right() + rect.width() * 2.5, rect.center().y);
+    roll.fixture.click_at(empty);
+    roll.fixture.idle(60);
+    roll.host.borrow_mut().selects.clear();
+    assert_eq!(roll.host.borrow().cursor, (Tick::ZERO, 60), "the click leaves the cursor where it was");
+
+    // Shift+Right in a frame that runs twice: one cell, the anchor at the start.
+    roll.fixture.hold(Modifiers::SHIFT);
+    let [press, release] = key_frames(Key::ArrowRight, Modifiers::SHIFT);
+    roll.host.borrow_mut().rerun = true;
+    roll.fixture.frame(press);
+    assert!(roll.fixture.passes() > 1, "the key's frame ran again");
+    roll.fixture.frame(release);
+    {
+        let host = roll.host.borrow();
+        assert_eq!(host.cursor, (beats(1), 60), "the pass run again did not move the cursor a second cell");
+        assert_eq!(host.anchor, Some((Tick::ZERO, 60)), "the first Shift move anchors at the cell it left");
+        assert_eq!(host.selects.last(), Some(&SelectionChange::Set(vec![1])), "the box over C5 holds the first note");
+    }
+
+    // Shift+Up: the box grows to C#5 and takes the second note, not the one past it.
+    roll.fixture.key(Key::ArrowUp, Modifiers::NONE);
+    {
+        let host = roll.host.borrow();
+        assert_eq!(host.cursor, (beats(1), 61), "Up steps to the key above");
+        assert_eq!(host.anchor, Some((Tick::ZERO, 60)), "a further Shift move keeps the anchor");
+        match host.selects.last() {
+            Some(SelectionChange::Set(ids)) => {
+                assert!(ids.contains(&1) && ids.contains(&2) && !ids.contains(&3), "the box holds the notes from the anchor to the cursor: {ids:?}");
+            }
+            other => panic!("a Shift move selects the box: {other:?}"),
+        }
+    }
+
+    // A plain Right clears the anchor and the box.
+    roll.fixture.hold(Modifiers::NONE);
+    roll.fixture.key(Key::ArrowRight, Modifiers::NONE);
+    let host = roll.host.borrow();
+    assert_eq!(host.cursor, (beats(2), 61), "a plain move steps the cursor");
+    assert_eq!(host.anchor, None, "a plain move clears the anchor");
+    assert_eq!(host.selects.last(), Some(&SelectionChange::Clear), "a plain move clears the box");
+}
