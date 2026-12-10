@@ -384,7 +384,8 @@ fn float_wav_header_with_bwf_keeps_its_bext_as_the_file_grows() {
         .with_description("take 3")
         .with_originator("recorder")
         .with_origination("2026-11-20", "18:30:00")
-        .with_time_reference(48_000 * 66_600);
+        .with_time_reference(48_000 * 66_600)
+        .with_umid(craft_audio::BwfUmid::from_material_uuid([0x47; 16]));
     let mut file = wav_float_header_with_bwf(48_000, 2, 0, &bwf).unwrap();
     let len = file.len();
     assert!(len > wav_float_header(48_000, 2, 0).unwrap().len());
@@ -398,4 +399,23 @@ fn float_wav_header_with_bwf_keeps_its_bext_as_the_file_grows() {
     let big = wav_float_header_with_bwf(48_000, 2, 600_000_000, &bwf).unwrap();
     assert_eq!((&big[..4], big.len()), (&b"RF64"[..], len));
     assert!(wav_float_header_with_bwf(48_000, 0, 0, &bwf).is_err());
+}
+
+#[test]
+fn bext_version_controls_whether_the_umid_field_identifies_a_file() {
+    let mut umid = craft_audio::BwfUmid::from_material_uuid([0x2a; 16]);
+    umid.identifier[12] = 0x33;
+    umid.source_pack = [0x19; 32];
+    let buf = sine(48_000, 1, 32);
+    let opts = EncodeOptions::new(EncodeFormat::Wav).with_bwf(BwfInfo::default().with_umid(umid));
+    let mut bytes = encode(&buf, &opts).unwrap();
+    let offset = bytes.windows(4).position(|w| w == b"bext").unwrap() + 8;
+    assert_eq!(bytes[offset + 348..offset + 380], umid.identifier);
+    assert_eq!(bytes[offset + 380..offset + 412], umid.source_pack);
+    assert_eq!(decode(&bytes, None).unwrap().0.bwf.unwrap().umid.as_deref(), Some(&umid));
+    bytes[offset + 346..offset + 348].fill(0);
+    assert_eq!(decode(&bytes, None).unwrap().0.bwf.unwrap().umid, None);
+    bytes[offset + 346] = 1;
+    bytes[offset + 348..offset + 412].fill(0);
+    assert_eq!(decode(&bytes, None).unwrap().0.bwf.unwrap().umid, None);
 }

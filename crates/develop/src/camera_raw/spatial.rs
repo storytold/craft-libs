@@ -16,6 +16,12 @@
 //! - **Detail** works on BT.709 luminance and two chroma planes: a guided filter of the luminance
 //!   by itself for luminance noise, a Gaussian of the chroma for colour noise, then an unsharp
 //!   mask of the luminance, optionally weighted by its smoothed gradient.
+//!
+//! On a proxy (`pixel_scale` < 1) every radius is the full-size radius times the scale, so the
+//! preview looks like the full-size develop scaled down. A filter narrower than the smallest one
+//! the box passes make is that smallest filter with its strength faded by the ratio of their
+//! variances, which keeps how much it changes the finest detail the proxy holds (see
+//! `scaled_blur`).
 
 use super::{CameraRaw, DevelopInputs};
 
@@ -108,14 +114,23 @@ pub struct Clarity {
 }
 
 impl Clarity {
-    /// Clarity for `p` on a `w × h` frame; `None` when it is off.
-    pub fn new(p: &CameraRaw, w: usize, h: usize) -> Option<Self> {
+    /// Clarity for `p` on a `w × h` frame at the job's pixel scale; `None` when it is off. The
+    /// radius is 2 % of the full-size frame's long side (at least 3 px there), scaled to the frame.
+    pub fn new(p: &CameraRaw, inputs: &DevelopInputs, w: usize, h: usize) -> Option<Self> {
         if p.clarity == 0.0 {
             return None;
         }
-        let radius = ((w.max(h) as f32 * 0.02) as usize).max(3);
+        let ps = scale_of(inputs);
+        let full_long = (w.max(h) as f32 / ps).round();
+        let (radius, weight) = scaled_box_radius(((full_long * 0.02) as usize).max(3), ps);
         let (subsample, sub_radius) = fast_guided_steps(radius);
-        Some(Clarity { amount: p.clarity / 100.0 * 0.8, radius, subsample, sub_radius, sub_size: [w.div_ceil(subsample), h.div_ceil(subsample)] })
+        Some(Clarity {
+            amount: p.clarity / 100.0 * 0.8 * weight,
+            radius,
+            subsample,
+            sub_radius,
+            sub_size: [w.div_ceil(subsample), h.div_ceil(subsample)],
+        })
     }
 }
 
@@ -141,7 +156,7 @@ impl Texture {
         if p.texture == 0.0 {
             return None;
         }
-        let ps = inputs.pixel_scale.clamp(0.01, 1.0);
+        let ps = scale_of(inputs);
         let sigma = (w.max(h) as f32 * 0.002).max(1.5 * ps);
         Some(Texture { amount: p.texture / 100.0 * 0.9, radii: gauss_radii(sigma) })
     }
@@ -194,30 +209,98 @@ impl Detail {
     /// Detail for `p` at the job's pixel scale; `None` when sharpening and both noise reductions
     /// are off.
     pub fn new(p: &CameraRaw, inputs: &DevelopInputs) -> Option<Self> {
-        let ps = inputs.pixel_scale.clamp(0.01, 1.0);
+        let ps = scale_of(inputs);
         // The controls' documented 0..=100 range: raw values drive the filter radii below.
         let [nl, nld, nc, ncd] = [p.noise_luminance, p.noise_luminance_detail, p.noise_color, p.noise_color_detail].map(|v| v.clamp(0.0, 100.0));
-        let luminance = (nl > 0.0).then(|| {
-            let n = nl / 100.0;
-            LuminanceNoise { radius: ((1.0 + 3.0 * n) * ps).round().max(1.0) as usize, eps: (n * 0.06).powi(2) + 1e-6, keep: nld / 100.0 * 0.5 }
-        });
-        let color = (nc > 0.0).then(|| ColorNoise { radii: gauss_radii((nc / 100.0 * 6.0 * ps).max(0.3)), keep: ncd / 100.0 * 0.3 });
-        let sharpen = (p.sharpen_amount > 0.0).then(|| {
-            let det = super::sharpening_detail(p.sharpen_detail);
-            // Masking: an edge mask from the gradient of a smoothed luminance.
-            let mask = (p.sharpen_masking > 0.0).then(|| {
-                let t = p.sharpen_masking / 100.0 * 0.08;
-                (gauss_radii(1.0 * ps.max(0.5)), [t * 0.5, t + 1e-4])
-            });
-            Sharpen {
-                radii: gauss_radii((p.sharpen_radius.clamp(0.5, 3.0) * ps).max(0.3)),
-                amount: p.sharpen_amount / 100.0 * 1.2,
-                limit: 0.03 + det * 0.3,
-                scale: 0.5 + 0.5 * det,
-                mask,
-            }
-        });
+        // A filter faded to `weight` keeps `1 − weight × (1 − keep)` of the detail it smooths.
+        let fade = |keep: f32, weight: f32| 1.0 - weight * (1.0 - keep);
+        let luminance = (nl > 0.0)
+            .then(|| {
+                let n = nl / 100.0;
+                let (radius, weight) = scaled_box_radius(((1.0 + 3.0 * n).round() as usize).max(1), ps);
+                // `eps` stands for the noise's variance, which averaging `1/ps × 1/ps` pixels into
+                // one divides by that many.
+                (weight >= MIN_WEIGHT).then(|| LuminanceNoise {
+                    radius,
+                    eps: ((n * 0.06).powi(2) + 1e-6) * ps * ps,
+                    keep: fade(nld / 100.0 * 0.5, weight),
+                })
+            })
+            .flatten();
+        let color = (nc > 0.0)
+            .then(|| {
+                let (radii, weight) = scaled_blur((nc / 100.0 * 6.0).max(0.3), ps);
+                (weight >= MIN_WEIGHT).then(|| ColorNoise { radii, keep: fade(ncd / 100.0 * 0.3, weight) })
+            })
+            .flatten();
+        let sharpen = (p.sharpen_amount > 0.0)
+            .then(|| {
+                let det = super::sharpening_detail(p.sharpen_detail);
+                // Masking: an edge mask from the gradient of a smoothed luminance.
+                let mask = (p.sharpen_masking > 0.0).then(|| {
+                    let t = p.sharpen_masking / 100.0 * 0.08;
+                    (gauss_radii(ps), [t * 0.5, t + 1e-4])
+                });
+                let (radii, weight) = scaled_blur(p.sharpen_radius.clamp(0.5, 3.0), ps);
+                (weight >= MIN_WEIGHT).then(|| Sharpen {
+                    radii,
+                    amount: p.sharpen_amount / 100.0 * 1.2 * weight,
+                    limit: 0.03 + det * 0.3,
+                    scale: 0.5 + 0.5 * det,
+                    mask,
+                })
+            })
+            .flatten();
         (luminance.is_some() || color.is_some() || sharpen.is_some()).then_some(Detail { luminance, color, sharpen })
+    }
+}
+
+/// A filter faded below this share of its strength is left out.
+const MIN_WEIGHT: f32 = 0.01;
+
+/// The job's pixel scale (frame pixels per full-size pixel), in 0.01 … 1.
+fn scale_of(inputs: &DevelopInputs) -> f32 {
+    let ps = inputs.pixel_scale;
+    if ps.is_finite() { ps.clamp(0.01, 1.0) } else { 1.0 }
+}
+
+/// The variance (px²) of the filter that box passes of `radii` make.
+fn box_variance(radii: &[usize]) -> f32 {
+    // Widened: a huge frame at a small preview scale has a full-size radius near `usize::MAX`'s root.
+    radii.iter().map(|&r| (r as u128 * (r as u128 + 1)) as f32 / 3.0).sum()
+}
+
+/// The variance of the smallest blur the box passes make: one 3-px box.
+const SMALLEST_BOX_VARIANCE: f32 = 2.0 / 3.0;
+
+/// Develop's Gaussian of `sigma_full` (px at full size) on a frame at pixel scale `ps`, and the
+/// weight its effect is drawn with. Blurs commute with scaling down, so it is the full-size blur
+/// with its variance times `ps²`. Below the smallest blur the box passes make it is that blur at
+/// weight `variance / its variance`: a filter's effect on the finest detail grows with its
+/// variance, so this keeps the effect, where a minimum radius would draw a blur several full-size
+/// pixels wide. At `ps` 1 it is the full-size blur at weight 1.
+pub(crate) fn scaled_blur(sigma_full: f32, ps: f32) -> (Vec<usize>, f32) {
+    let full = gauss_radii(sigma_full);
+    if ps >= 1.0 || full.is_empty() {
+        return (full, 1.0);
+    }
+    let variance = box_variance(&full) * ps * ps;
+    if variance >= SMALLEST_BOX_VARIANCE { (gauss_radii(variance.sqrt()), 1.0) } else { (vec![1], variance / SMALLEST_BOX_VARIANCE) }
+}
+
+/// A box (guided filter) radius of `r_full` px at full size on a frame at pixel scale `ps`: the
+/// radius whose box has `ps²` times the variance, at least 1 with a weight as in [`scaled_blur`].
+/// At `ps` 1 it is `r_full` at weight 1.
+pub(crate) fn scaled_box_radius(r_full: usize, ps: f32) -> (usize, f32) {
+    if ps >= 1.0 {
+        return (r_full, 1.0);
+    }
+    let variance = box_variance(&[r_full]) * ps * ps;
+    if variance >= SMALLEST_BOX_VARIANCE {
+        // Solves r (r + 1) / 3 = variance.
+        (((((1.0 + 12.0 * variance).sqrt() - 1.0) / 2.0).round() as usize).max(1), 1.0)
+    } else {
+        (1, variance / SMALLEST_BOX_VARIANCE)
     }
 }
 
@@ -253,7 +336,7 @@ mod tests {
         let scale = |pixel_scale| DevelopInputs { pixel_scale, ..Default::default() };
         let d = Dehaze::new(&p, 858, 572).unwrap();
         assert_eq!((d.factor, d.size, d.radius, d.guide_radius, d.top), (2, [429, 286], 7, 14, 122));
-        let c = Clarity::new(&p, 858, 572).unwrap();
+        let c = Clarity::new(&p, &scale(1.0), 858, 572).unwrap();
         assert_eq!((c.radius, c.subsample, c.sub_radius, c.sub_size), (17, 2, 8, [429, 286]));
         assert!((c.amount + 0.4).abs() < 1e-6);
         assert_eq!(Texture::new(&p, &scale(0.143), 858, 572).unwrap().radii, [1, 1, 2]);
@@ -262,7 +345,9 @@ mod tests {
         assert!(Texture::new(&cr! { texture: 10.0}, &scale(0.1), 64, 48).unwrap().radii.is_empty());
         let off = CameraRaw::default();
         assert!(
-            Dehaze::new(&off, 858, 572).is_none() && Clarity::new(&off, 858, 572).is_none() && Texture::new(&off, &scale(1.0), 858, 572).is_none()
+            Dehaze::new(&off, 858, 572).is_none()
+                && Clarity::new(&off, &scale(1.0), 858, 572).is_none()
+                && Texture::new(&off, &scale(1.0), 858, 572).is_none()
         );
     }
 
