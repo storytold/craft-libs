@@ -89,6 +89,11 @@ impl Component for DetailText {
         Sense::HOVER | Sense::FOCUS
     }
 
+    /// Enter and Space on the focused readout act on nothing (as a loading button's focus stop).
+    fn activated(&self, _cx: &Cx<'_, Self>) -> bool {
+        false
+    }
+
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let color = cx.resolve(&cx.style.text.color);
         ui.draw().text(cx.content_rect, &Self::run(cx.style.text.role, cx.resolved.label).color(color));
