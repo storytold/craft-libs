@@ -80,9 +80,14 @@ fn a_fragmented_file_cut_short_lists_the_samples_it_holds() {
 
 #[test]
 fn a_fragmented_file_cut_short_lasts_as_long_as_the_samples_it_holds() {
-    // `mvhd` and `mdhd` declare twice the durations of the samples, as for a recording whose
-    // later fragments are missing.
-    let mut file = fragmented_file();
+    cuts_last_as_long_as_their_samples(fragmented_file());
+}
+
+/// With `mvhd` and `mdhd` declaring twice the durations of the samples of `file`, as for a
+/// recording whose later fragments are missing, the whole file keeps the declared durations, and
+/// `file` cut at every length after its `moov`, except where a top-level box other than a `moof`
+/// ends, lasts as long as the samples it holds. (They are shown in decode order.)
+fn cuts_last_as_long_as_their_samples(mut file: Vec<u8>) {
     let whole = open(file.as_slice()).unwrap();
     let moov_end = BoxIter::new(&file).map(Result::unwrap).find(|b| b.kind == b"moov").unwrap().end();
     let headers: Vec<usize> = (0..moov_end - 4).filter(|&i| &file[i..i + 4] == b"mvhd" || &file[i..i + 4] == b"mdhd").collect();
@@ -240,6 +245,12 @@ fn a_cut_last_fragment_of_default_size_samples_lists_the_samples_it_holds() {
             assert_eq!(t.duration, duration(&held), "track {} cut at {len}", t.id);
         }
     }
+}
+
+#[test]
+fn a_cut_last_fragment_of_default_size_samples_lasts_as_long_as_the_samples_it_holds() {
+    // Also when the file ends right after the last `moof`, which leaves out all its samples.
+    cuts_last_as_long_as_their_samples(default_size_last_fragment());
 }
 
 #[test]

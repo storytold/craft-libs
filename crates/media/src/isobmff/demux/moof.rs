@@ -13,6 +13,8 @@ pub(super) struct Moof<'a> {
     pub(super) file_end: Option<u64>,
 }
 
+/// Reads the samples of `moof` into `tracks`. True when it leaves out samples of the last `moof`
+/// whose bytes are not in the file.
 pub(super) fn parse_moof(
     moof: Moof<'_>,
     tracks: &mut [Track],
@@ -20,8 +22,9 @@ pub(super) fn parse_moof(
     trex: &HashMap<u32, Trex>,
     next_dts: &mut [i64],
     budget: &mut SampleBudget,
-) -> Result<()> {
+) -> Result<bool> {
     let Moof { offset: moof_off, body: moof, file_end } = moof;
+    let mut left_out_any = false;
     // End of data of the previous traf, for the base-offset default of subsequent trafs.
     let mut prev_end: Option<u64> = None;
     for b in boxes(moof) {
@@ -122,11 +125,12 @@ pub(super) fn parse_moof(
             }
             // The samples left out still take their place: later runs start after them.
             let left_out = n.saturating_sub(listed) as u64;
+            left_out_any |= left_out > 0;
             data_pos = data_pos.saturating_add(left_out.saturating_mul(u64::from(def_size)));
             let left_out_time = i64::try_from(left_out.saturating_mul(u64::from(def_dur))).unwrap_or(i64::MAX);
             next_dts[ti] = next_dts[ti].saturating_add(left_out_time);
         }
         prev_end = Some(data_pos);
     }
-    Ok(())
+    Ok(left_out_any)
 }

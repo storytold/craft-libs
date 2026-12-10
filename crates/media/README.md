@@ -275,7 +275,8 @@ follows it (`fragment_count` counts only the `moof`s read). When the cut falls i
 last `moof`, each track ends at the last of its samples in that `moof` whose bytes are in the file.
 A run there with no per-sample fields (all its samples of the default size) lists only the samples
 whose bytes are in the file, as a constant-size `stsz` count is clamped to what fits in the file; the
-samples it leaves out keep their place, so the runs after them start where they would.
+samples it leaves out keep their place, so the runs after them start where they would, and the file
+counts as cut short, also when it ends right after that `moof`.
 Each track of a fragmented file cut short lasts from the decode time of its first sample until the
 last of the samples it holds stops being shown, and at least as long as their summed durations: with
 B-frames, the cut can lose pictures shown before one it holds. The movie lasts as long as its longest
