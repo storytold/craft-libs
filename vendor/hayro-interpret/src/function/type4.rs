@@ -112,10 +112,7 @@ impl Type4 {
                     let value = n.as_f64();
                     // The evaluator stores literals as f32, then casts Roll operands. Admit
                     // only integers that survive both conversions exactly.
-                    if value.fract() != 0.0
-                        || !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value)
-                        || f64::from(value as f32) != value
-                    {
+                    if value.fract() != 0.0 || !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value) || f64::from(value as f32) != value {
                         return None;
                     }
                     stack.push(Value::Literal(value as i32));
@@ -701,8 +698,7 @@ mod tests {
     use hayro_syntax::object::{Dict, FromBytes, Number};
     use smallvec::smallvec;
 
-    const PROJECTION_DICT: &[u8] =
-        b"<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1] >>";
+    const PROJECTION_DICT: &[u8] = b"<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1] >>";
 
     #[test]
     fn calculator_projection_keeps_input_order_through_stack_operations() {
@@ -718,10 +714,7 @@ mod tests {
                 clamper: Clamper { domain: smallvec![unit; 2], range: Some(smallvec![unit; 4]) },
             };
             let input = [0.25, 0.75];
-            assert_eq!(
-                function.eval(Values::from_slice(&input)).unwrap().as_slice(),
-                expected.map(|i| i.map_or(0.0, |i| input[i]))
-            );
+            assert_eq!(function.eval(Values::from_slice(&input)).unwrap().as_slice(), expected.map(|i| i.map_or(0.0, |i| input[i])));
         }
     }
 
@@ -742,10 +735,7 @@ mod tests {
             ("{ {} dup 3 -1 roll 0 4 1 roll }", "nested procedure"),
             ("{ dup 3 -1 roll 0 4 1 roll } dup", "trailing operator"),
         ] {
-            assert!(
-                Function::unit_2_to_4_projection(&dict, program.as_bytes()).is_none(),
-                "{reason}: {program}"
-            );
+            assert!(Function::unit_2_to_4_projection(&dict, program.as_bytes()).is_none(), "{reason}: {program}");
         }
         let long = format!("{{ {} 0 0 }}", "exch ".repeat(34));
         assert!(Function::unit_2_to_4_projection(&dict, long.as_bytes()).is_none());

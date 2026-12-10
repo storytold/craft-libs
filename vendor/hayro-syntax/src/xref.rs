@@ -944,9 +944,7 @@ impl XRef {
 
 fn direct_object_in_span(span: &[u8], id: ObjectIdentifier) -> Option<Object<'_>> {
     let mut reader = Reader::new(span);
-    if reader.read_without_context::<ObjectIdentifier>()? != id
-        || reader.peek_byte().is_some_and(crate::trivia::is_regular_character)
-    {
+    if reader.read_without_context::<ObjectIdentifier>()? != id || reader.peek_byte().is_some_and(crate::trivia::is_regular_character) {
         return None;
     }
     reader.skip_white_spaces_and_comments();
