@@ -14,6 +14,7 @@ use craft_behavior::{HitShape, Metrics, MoveMods, NavMove, PartKey, Sense, wheel
 use craft_theme::{Stateful, States};
 use egui::{Rect, Vec2};
 
+#[cfg(feature = "suite")]
 pub(crate) mod stories;
 
 const FACE: PartKey = PartKey::new("face");
