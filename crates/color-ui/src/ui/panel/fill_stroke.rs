@@ -43,8 +43,9 @@ impl Body<'_> {
         }
     }
 
-    /// The proxy with its warnings beside it, then the rows. The warnings sit in the proxy's own height, so the
-    /// layout under them holds still when one appears.
+    /// The proxy with its warnings beside it, then the rows. The warnings sit in the proxy's own height, and their
+    /// column keeps a chip's width without one, so neither the layout under them nor the rows beside them move when
+    /// one appears.
     fn top(&mut self, ui: &mut Ui, hidden: bool) {
         let enabled = self.enabled();
         let shown = self.inputs.shown;

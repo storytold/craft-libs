@@ -29,13 +29,13 @@ pub(super) fn nearest_on_screen(view: &ObjectView, curve: CubicBez, at: Pos2) ->
 }
 
 impl BezierOverlay<'_> {
-    /// The part of `paths` under the screen point `at`, answered as the overlay's press would
-    /// take it (gap row 40): the nearest of the handles `handles` shows for `selection` and the
-    /// anchors, an anchor when it is no farther than the handle end, then segments; the nearest
-    /// within `reach` screen points (pass the hit), of equal distances within a kind the path
-    /// drawn last. Segments are measured on the screen, so a rotated or flipped view hits where
-    /// it draws. Above [`MAX_ANCHORS`](super::MAX_ANCHORS) anchors only handles and segments
-    /// count, as the overlay draws no anchors then.
+    /// The overlay returns the part of `paths` under the screen point `at`, as a press would
+    /// take it. The nearest handle that `handles` shows for `selection` or shown anchor within
+    /// `reach` screen points takes the hit; an anchor wins an equal distance. The helper checks
+    /// hidden anchors only when no shown anchor or handle is within reach, then checks segments.
+    /// Of equal distances within a kind, the path drawn last takes the hit. Segments are measured
+    /// on the screen, including rotated or flipped views. Above [`MAX_ANCHORS`](super::MAX_ANCHORS)
+    /// anchors, only handles and segments count.
     ///
     /// Hosts use it for a tool's hover cursor or for their own tool logic (PhotoCraft's Add and
     /// Delete Anchor targets) without showing an overlay.
@@ -52,7 +52,7 @@ impl BezierOverlay<'_> {
         let view = ObjectView::plain(*view);
         let shown = shown_handles(paths, selection, &SelectedAnchors::of(selection), handles, &view);
         let anchors = paths.iter().map(EditPath::anchor_count).sum::<usize>() <= MAX_ANCHORS;
-        hit_in(paths, &shown, anchors, false, &view, at, reach)
+        hit_in(paths, &shown, anchors.then_some(selection), false, &view, at, reach)
     }
 }
 
@@ -144,12 +144,11 @@ fn next_to_selected_anchor(path: &EditPath, has_anchor: &impl Fn(u64, KnotRef) -
     }
 }
 
-/// The hit among `shown` handles and (with `anchors`) anchors, an anchor when it is no farther than the handle end, then
-/// segments.
+/// This function checks `shown` handles and visible `anchors`, then hidden anchors, then segments.
 pub(super) fn hit_in(
     paths: &[EditPath],
     shown: &[Shown],
-    anchors: bool,
+    anchors: Option<&PathSelection>,
     fill: bool,
     view: &ObjectView,
     pointer: Pos2,
@@ -165,12 +164,16 @@ pub(super) fn hit_in(
         let path = paths[s.path].key;
         nearest(&mut best, BezierHit::Handle { path, knot: s.knot, side: s.side }, pointer.distance(s.at));
     }
-    // The anchors come after the handles: of equal distances the anchor, drawn over the handle end, wins.
-    if anchors {
-        for path in paths {
-            for k in path.knot_refs() {
-                if let Some(knot) = path.knot(k) {
-                    nearest(&mut best, BezierHit::Anchor { path: path.key, knot: k }, pointer.distance(view.to_screen(knot.anchor)));
+    if let Some(selection) = anchors {
+        for hidden in [false, true] {
+            if hidden && best.is_some() {
+                break;
+            }
+            for path in paths {
+                for k in path.knot_refs().filter(|k| selection.shows(path.key, k.subpath) != hidden) {
+                    if let Some(knot) = path.knot(k) {
+                        nearest(&mut best, BezierHit::Anchor { path: path.key, knot: k }, pointer.distance(view.to_screen(knot.anchor)));
+                    }
                 }
             }
         }
