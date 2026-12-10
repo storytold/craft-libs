@@ -30,11 +30,12 @@ impl NodeKind for Wide {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
     let [count, ports, scale, connections, options @ ..] = args.as_slice() else {
-        return Err("usage: graph_view <nodes> <ports> <zoom> <wired|unwired> [move|pan|zoom|select|delete] [access|no-access]".into());
+        return Err("usage: graph_view <nodes> <ports> <zoom> <wired|unwired> [move|pan|zoom|select|delete|inspect] [access|no-access]".into());
     };
     let motion = options.first().map_or("move", String::as_str);
     let access = options.get(1).map_or("access", String::as_str);
-    if options.len() > 2 || !matches!(motion, "move" | "pan" | "zoom" | "select" | "delete") || !matches!(access, "access" | "no-access") {
+    if options.len() > 2 || !matches!(motion, "move" | "pan" | "zoom" | "select" | "delete" | "inspect") || !matches!(access, "access" | "no-access")
+    {
         return Err("unknown frame workload or accessibility setting".into());
     }
     let detailed = !options.is_empty();
@@ -109,6 +110,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rig.record_paint();
     }
     rig.settle();
+    if motion == "inspect" {
+        let host = craft_ui_contract::runtime::windows::WindowHost::of(rig.ctx());
+        let read = || host.access_tree(egui::ViewportId::ROOT).ok_or("no settled accessibility tree");
+        let first = read()?;
+        let keys = first.keys();
+        let queries: Vec<_> =
+            keys.iter().step_by((keys.len() / 64).max(1)).take(64).map(|&key| (key, first.name_of(key).map(str::to_owned))).collect();
+        let mut snapshots = Vec::new();
+        let mut lookups = Vec::new();
+        for step in 0..35 {
+            let start = Instant::now();
+            let snapshot = read()?;
+            let fetch = start.elapsed();
+            let start = Instant::now();
+            for (key, name) in &queries {
+                assert_eq!(snapshot.name_of(*key), name.as_deref());
+            }
+            let inspect = start.elapsed();
+            if step >= 4 {
+                snapshots.push(fetch);
+                lookups.push(inspect);
+            }
+        }
+        for (label, mut samples) in [("snapshot", snapshots), ("names", lookups)] {
+            samples.sort();
+            println!(
+                "{label},nodes={},names={},median-us={:.3},p95-us={:.3}",
+                keys.len(),
+                queries.len(),
+                samples[15].as_secs_f64() * 1e6,
+                samples[29].as_secs_f64() * 1e6
+            );
+        }
+        return Ok(());
+    }
     let _ = rig.take_paint();
     let open = start.elapsed();
     counter.set(0);
