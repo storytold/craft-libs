@@ -650,6 +650,12 @@ impl CommandRow<'_> {
                 .label(name.clone())
                 .tooltip(name)
                 .enabled(line.changed);
+            let reset = match self.env.cells_key.as_deref() {
+                Some(cells) => {
+                    reset.automation_key(craft_ui::runtime::access::part_key(&craft_ui::runtime::access::part_key(cells, &line.key), "reset"))
+                }
+                None => reset,
+            };
             if clicked(&ui.child(("reset", line.key.as_str()), rect, reset)) {
                 act = Some(RowAct::Reset);
             }
@@ -663,8 +669,9 @@ impl CommandRow<'_> {
 /// The table for one pass.
 ///
 /// Rows come from `state.lines(env)`; a press on a chip or the add button starts a recording on that cell, Enter
-/// records into the selected row, Delete removes its current chip, and a group header opens and closes.
-pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
+/// records into the selected row, Delete removes its current chip, and a group header opens and closes. The dialog and
+/// the shortcuts page both draw it; in the page's report mode the state reports each edit instead of making it.
+pub(in crate::shortcuts) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     let built = state.lines(env).clone();
     let position = state.selected.as_ref().and_then(|command| built.position(command));

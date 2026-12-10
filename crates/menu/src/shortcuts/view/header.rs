@@ -1,7 +1,7 @@
 //! The header: Show (a select, or tabs with `Options::area_tabs`), Filter, Search with Search by key, the
 //! keyboard pane's toggle, and Hold Shortcuts when the app gives its hold setting.
 
-use craft_ui::buttons::{IconButton, ToggleButton};
+use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Checkbox, Switch};
 use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Shade, Text};
@@ -110,7 +110,7 @@ fn filter_select(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
 }
 
 /// Search, and Search by key: while it is on, the chord pressed becomes the query.
-fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
+pub(in crate::shortcuts) fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     let label = words.search.clone();
     let mut query = state.query.clone();
@@ -161,6 +161,20 @@ fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
         if on != state.match_case {
             state.set_match_case(on);
         }
+    }
+}
+
+/// Reset All in the shortcuts page's header band, keyed `<key>.resetAll`: it asks nothing first, since the page
+/// reports the reset and the host applies it. It can be pressed while an editable keymap has an override to reset.
+pub(in crate::shortcuts) fn reset_all(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState) {
+    let enabled = env.options.editable && !env.keymap.overrides().is_empty();
+    let button = Button::new(env.text.words().reset_all.clone()).id_salt("resetAll").enabled(enabled);
+    let button = match env.part_key("resetAll") {
+        Some(key) => button.automation_key(key),
+        None => button,
+    };
+    if clicked(&button.show(ui)) {
+        state.reset_all(env);
     }
 }
 

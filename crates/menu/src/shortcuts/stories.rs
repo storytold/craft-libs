@@ -11,7 +11,7 @@ use egui::Ui;
 
 use super::state::{DialogState, Env, Target};
 use super::words::Say;
-use super::{DialogTab, HoldSetting, KeyboardPlace, Layout, Options, ShortcutsDialog};
+use super::{DialogTab, HoldSetting, KeyboardPlace, Layout, Options, ShortcutsDialog, ShortcutsPage};
 
 #[allow(clippy::panic, reason = "the story's own fixed chords are valid")]
 fn binding(text: &str) -> Binding {
@@ -219,6 +219,21 @@ fn hold_recording(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     scene(ui, &Options::default(), Setup { holds: Some(true), ..Setup::default() }, |env, state| {
         state.record(env, Target::HoldCell { command: "file.save".into(), old: None });
     })
+}
+
+/// The shortcuts page with Save's shortcut cell recording. The state is built each pass: the story does not drive it.
+#[story(ShortcutsPage<'static>, covers = [], drive = Drive::Never)]
+fn shortcuts_page(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let mut keymap = keymap();
+    let options = Options::default();
+    let mut state = DialogState::new();
+    let say = Say::of(ui);
+    {
+        let mut env = Env { keymap: &mut keymap, sets: None, options: &options, tabs: None, text: &say, holds: None, key: None, under_sets: None };
+        state.begin(&mut env);
+        state.record(&mut env, Target::Cell { command: "file.save".into(), old: Some(binding("Cmd+S")) });
+    }
+    ShortcutsPage::new(&mut keymap).options(&options).show(ui, &mut state).into()
 }
 
 /// The width the explanation under the switch wraps at.

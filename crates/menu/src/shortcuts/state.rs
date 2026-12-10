@@ -13,6 +13,7 @@ use craft_keymap::{
 use craft_ui::primitives::ChordText;
 
 use super::keyboard::KeyboardState;
+use super::page::{BindingEdit, ShortcutEdit};
 use super::pages::TabSet;
 use super::rows::{self, AreaEntry, AreaId, Built, Filter, RowCache, View};
 use super::words::{Say, around_chord};
@@ -377,6 +378,13 @@ pub struct DialogState {
     /// A press still waiting in a shortcut cell was refused when the cell was left (focus moved away, another row was
     /// selected): the next OK stays open to show why. A new recording drops it.
     pub(crate) left_refused: bool,
+    // ---- Report mode ([`ShortcutsPage`](super::ShortcutsPage)) ----
+    /// The write functions report each edit instead of making it: the host owns the keymap and applies the edits.
+    reporting: bool,
+    /// The edits reported since the page last drained them, in the order they were made.
+    reported: Vec<ShortcutEdit>,
+    /// Reset All was pressed since the page last drained the reports.
+    reset_reported: bool,
 }
 
 impl Default for DialogState {
@@ -426,7 +434,33 @@ impl DialogState {
             set: None,
             holds_shown: false,
             left_refused: false,
+            reporting: false,
+            reported: Vec::new(),
+            reset_reported: false,
         }
+    }
+
+    /// Puts the state in report mode for good: no write function edits the keymap or the edit session any more, each
+    /// reports what it would do for [`take_reports`](Self::take_reports) instead.
+    pub(crate) fn report_edits(&mut self) {
+        self.reporting = true;
+    }
+
+    /// The edits reported since the last call, in order, and whether Reset All was pressed; nothing stays for the next
+    /// call, so a pass reports only what it did.
+    pub(crate) fn take_reports(&mut self) -> (Vec<ShortcutEdit>, bool) {
+        (std::mem::take(&mut self.reported), std::mem::take(&mut self.reset_reported))
+    }
+
+    /// Reports `to` for `command` in report mode.
+    fn report_edit(&mut self, command: &CommandRef, to: BindingEdit) {
+        self.reported.push(ShortcutEdit { command: command.clone(), to });
+    }
+
+    /// A chord pressed into a shortcut cell waits there for Accept. Report mode has no Accept, so its chords never
+    /// wait.
+    fn holds_pending(&self, env: &Env) -> bool {
+        !self.reporting && env.options.cell_edit == CellEdit::Pending
     }
 
     /// Opens on the app tab whose [`DialogTab`](super::DialogTab) id is `tab`; an id no tab has opens on Keyboard
@@ -690,9 +724,10 @@ impl DialogState {
     pub(crate) fn feed(&mut self, env: &mut Env, chords: &[Chord], now: f64) {
         for &chord in chords {
             self.tick(env, now);
+            let holds_pending = self.holds_pending(env);
             let Some(rec) = &mut self.recording else { return };
             // A cell with pending edits takes Enter and Escape, with or without modifiers, as commit and revert.
-            if env.options.cell_edit == CellEdit::Pending
+            if holds_pending
                 && matches!(rec.target, Target::Cell { .. })
                 && matches!(chord.key, Key::Enter | Key::Escape)
             {
@@ -736,7 +771,7 @@ impl DialogState {
                 self.query = env.chord_text(&trigger);
                 self.query_by_key = true;
             }
-            Target::Cell { command, old } if env.options.cell_edit == CellEdit::Pending => self.hold_pending(env, command, old, trigger),
+            Target::Cell { command, old } if self.holds_pending(env) => self.hold_pending(env, command, old, trigger),
             Target::Cell { command, old } => self.commit_cell(env, &command, old, trigger),
             // A double press held is the same hold: the cell takes the chord alone.
             Target::HoldCell { command, old } => self.commit_cell(env, &command, old, Trigger::hold(trigger.chord)),
@@ -810,7 +845,7 @@ impl DialogState {
     /// that press was refused (the refusal shows, and no chord waits any more).
     pub(crate) fn stop_pending_recording(&mut self, env: &mut Env) -> bool {
         let mut refused = false;
-        if env.options.cell_edit == CellEdit::Pending
+        if self.holds_pending(env)
             && let Some(rec) = self.recording.as_mut().filter(|r| matches!(r.target, Target::Cell { .. }))
             && let Some((trigger, _)) = rec.waiting.take()
         {
@@ -992,6 +1027,11 @@ impl DialogState {
             && let Err(text) = accept(b, &binding)
         {
             self.refuse(text);
+            return;
+        }
+        // The host owns the keymap and its conflicts: it takes the chord from its holders as it applies the edit.
+        if self.reporting {
+            self.report_edit(command, BindingEdit::Set { old, to: binding });
             return;
         }
         let holders = editor::holders(env.keymap, command, &binding);
@@ -1181,6 +1221,10 @@ impl DialogState {
     /// × on a chip, or Remove.
     pub(crate) fn remove(&mut self, env: &mut Env, command: &CommandRef, binding: &Binding) {
         self.message = None;
+        if self.reporting {
+            self.report_edit(command, BindingEdit::Remove(binding.clone()));
+            return;
+        }
         let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
         let result = of_command(env, command, |km| session.edit(km, |km| km.try_remove(command, binding)));
         match result {
@@ -1200,11 +1244,21 @@ impl DialogState {
 
     /// Clear: no shortcut.
     pub(crate) fn clear(&mut self, env: &mut Env, command: &CommandRef) {
+        if self.reporting {
+            self.message = None;
+            self.report_edit(command, BindingEdit::Clear);
+            return;
+        }
         self.edit_command(env, command, |s, km| s.clear(km, command));
     }
 
     /// Use Default, ↺.
     pub(crate) fn use_default(&mut self, env: &mut Env, command: &CommandRef) {
+        if self.reporting {
+            self.message = None;
+            self.report_edit(command, BindingEdit::Default);
+            return;
+        }
         self.edit_command(env, command, |s, km| s.reset(km, command));
     }
 
@@ -1218,7 +1272,13 @@ impl DialogState {
         self.prompt = Some(Prompt::ResetAll);
     }
 
-    fn reset_all(&mut self, env: &mut Env) {
+    /// Restores every default: the dialog's answer to Reset All…, and the page's Reset All, which reports at once.
+    pub(crate) fn reset_all(&mut self, env: &mut Env) {
+        if self.reporting {
+            self.message = None;
+            self.reset_reported = true;
+            return;
+        }
         self.edit(env, |s, km| {
             let before = km.overrides().clone();
             s.reset_all(km);
