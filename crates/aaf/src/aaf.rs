@@ -39,6 +39,7 @@
 //! and keep their names so that existing files read back: `FilmCraft Effect` (a transition's
 //! name), `FilmCraft Frame Size` and `FilmCraft Audio Sample Rate` (on the composition).
 
+mod classes;
 mod ids;
 pub mod linked_audio;
 mod meta;
