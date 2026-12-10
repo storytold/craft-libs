@@ -320,6 +320,34 @@ fn a_mismatched_alias_does_not_hide_the_correct_entry() {
 }
 
 #[test]
+fn an_oversized_unsupported_frame_falls_through_to_the_next_frame() {
+    // A 16x16 DIB frame in BI_BITFIELDS — an unsupported variant — over the caller's 8x8
+    // limits. The variant is checked before the limits, so the frame is skipped and the valid
+    // 2x2 frame decodes instead of the fallback aborting with LimitExceeded.
+    let mut dib = dib_32(16, 16, &[[7, 8, 9, 255]; 16 * 16]);
+    dib[16..20].copy_from_slice(&3u32.to_le_bytes()); // compression: BI_BITFIELDS
+    let good = encode(&rgba_image(2, 2, &rgba_pixels(2, 2, 7)), Format::Png, &EncodeOptions::default()).unwrap();
+    let bytes = multi_container(1, &[(16, 16, (0, 0), &dib), (2, 2, (0, 0), &good)]);
+    let opts = DecodeOptions { limits: Limits { max_width: 8, max_height: 8, ..Limits::default() }, ..DecodeOptions::default() };
+    let back = decode_as_with(Format::Ico, &bytes, &opts).unwrap();
+    assert_eq!(back.dimensions(), (2, 2));
+}
+
+#[test]
+fn an_oversized_frame_that_mismatches_its_entry_falls_through() {
+    // The entry declares 8x8 but its payload's header claims 16x16, over the caller's limits.
+    // The mismatch is refused as malformed before the limits are measured, so the fallback
+    // reaches the valid 2x2 frame instead of aborting with LimitExceeded.
+    let dib = dib_32(16, 16, &[[7, 8, 9, 255]; 16 * 16]); // the header claims 16x16
+    let good = encode(&rgba_image(2, 2, &rgba_pixels(2, 2, 7)), Format::Png, &EncodeOptions::default()).unwrap();
+    let bytes = multi_container(1, &[(8, 8, (0, 0), &dib), (2, 2, (0, 0), &good)]);
+    let opts = DecodeOptions { limits: Limits { max_width: 8, max_height: 8, ..Limits::default() }, ..DecodeOptions::default() };
+    let back = decode_as_with(Format::Ico, &bytes, &opts).unwrap();
+    assert_eq!(back.dimensions(), (2, 2));
+    assert_eq!(probe_size(&bytes).unwrap(), (2, 2), "probing falls through with decoding");
+}
+
+#[test]
 fn paletted_dib_frame_uses_its_palette_and_and_mask() {
     let palette = [[255u8, 0, 0], [0, 255, 0], [0, 0, 255]];
     let dib = dib_8(2, 2, &[0, 1, 2, 0], &palette);
@@ -331,6 +359,25 @@ fn paletted_dib_frame_uses_its_palette_and_and_mask() {
         [0, 255, 0, 255],   // top-right: green from index 1
         [0, 0, 255, 0],     // bottom-left: blue from index 2, transparent through the AND mask
         [255, 0, 0, 255],   // bottom-right: red from index 0
+    ]
+    .concat();
+    assert_eq!(back.data(), &want[..]);
+}
+
+#[test]
+fn an_index_past_the_palette_still_follows_the_and_mask() {
+    // A two-entry palette, but the bottom row's pixels index past it: the colour is undefined
+    // black, and the AND mask still decides transparency, as for every other paletted pixel.
+    let palette = [[255u8, 0, 0], [0, 255, 0]];
+    let dib = dib_8(2, 2, &[0, 1, 5, 3], &palette);
+    let bytes = container(1, 2, 2, &dib, (0, 0));
+    let back = decode_as_with(Format::Ico, &bytes, &DecodeOptions::default()).unwrap();
+    assert_eq!(back.dimensions(), (2, 2));
+    let want: Vec<u8> = [
+        [255u8, 0, 0, 255], // top-left: red from index 0
+        [0, 255, 0, 255],   // top-right: green from index 1
+        [0, 0, 0, 0],       // bottom-left: index 5 is past the palette, transparent via the mask
+        [0, 0, 0, 255],     // bottom-right: index 3 is past the palette, opaque
     ]
     .concat();
     assert_eq!(back.data(), &want[..]);

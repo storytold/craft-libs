@@ -135,11 +135,10 @@ fn try_frames<T>(
     for index in largest_first(entries) {
         let entry = entries[index];
         let payload = entry_payload(format, bytes, &entry)?;
-        match frame_dimensions(format, payload, limits) {
-            // The directory entry offers a frame of its declared size; a payload that reports
-            // another size is not that image, so fall through to the next candidate.
-            Ok(size) if size == declared_dimensions(&entry) => {}
-            Ok(_) => continue,
+        // frame_dimensions refuses a header that disagrees with the entry's declared size, so
+        // only the entry's own image can reach the limits: when it is over budget, refuse it.
+        match frame_dimensions(format, payload, declared_dimensions(&entry), limits) {
+            Ok(_) => {}
             // A frame the caller's limits exclude is not a reason to read a smaller one: the
             // declared image is over budget, so refuse it.
             Err(error @ CodecError::LimitExceeded(_)) => return Err(error),
@@ -191,7 +190,16 @@ struct DibLayout {
     palette_count: usize,
 }
 
-fn dib_layout(format: Format, payload: &[u8], limits: &Limits) -> Result<DibLayout, CodecError> {
+impl DibLayout {
+    /// The decoded frame is RGBA8: check its budget before the decoder allocates it.
+    fn check(&self, limits: &Limits) -> Result<(), CodecError> {
+        limits.check(self.width, self.height, ChannelLayout::Rgba, SampleType::U8)
+    }
+}
+
+/// The frame header's layout, validated without measuring it against the limits: the caller
+/// applies [`DibLayout::check`] once the frame is known to be a supported image of its entry.
+fn dib_layout(format: Format, payload: &[u8]) -> Result<DibLayout, CodecError> {
     let bad = || CodecError::malformed(format, "truncated icon DIB frame");
     if payload.len() < 40 || le_u32(payload, 0).ok_or_else(bad)? != 40 {
         return Err(bad());
@@ -203,7 +211,8 @@ fn dib_layout(format: Format, payload: &[u8], limits: &Limits) -> Result<DibLayo
     if width == 0 || width > MAX_ICON_DIMENSIONS || image_height == 0 || image_height > MAX_ICON_DIMENSIONS {
         return Err(bad());
     }
-    limits.check(width, image_height, ChannelLayout::Rgba, SampleType::U8)?;
+    // The variant is validated before any limit: an unsupported frame must fall through like
+    // any other malformed frame, and its size must not refuse the whole icon.
     let planes = le_u16(payload, 12).ok_or_else(bad)?;
     let bits = le_u16(payload, 14).ok_or_else(bad)?;
     let compression = le_u32(payload, 16).ok_or_else(bad)?;
@@ -239,7 +248,8 @@ fn dib_layout(format: Format, payload: &[u8], limits: &Limits) -> Result<DibLayo
 }
 
 fn decode_dib(format: Format, payload: &[u8], limits: &Limits) -> Result<Image, CodecError> {
-    let layout = dib_layout(format, payload, limits)?;
+    let layout = dib_layout(format, payload)?;
+    layout.check(limits)?;
     let DibLayout { width, height, bits, top_down, xor_start, xor_stride, xor_len, and_stride, has_mask, palette_count, .. } = layout;
     // A 32-bit DIB's alpha channel carries transparency. Some writers leave every alpha byte
     // zero and put the transparency in the AND mask instead, as the older depths do.
@@ -265,7 +275,9 @@ fn decode_dib(format: Format, payload: &[u8], limits: &Limits) -> Result<Image, 
                     let at = 40usize + index * 4;
                     (payload[at + 2], payload[at + 1], payload[at], if transparent { 0 } else { 255 })
                 } else {
-                    (0, 0, 0, 255)
+                    // An index past the palette has no stored colour; the AND mask still
+                    // decides whether the pixel is transparent.
+                    (0, 0, 0, if transparent { 0 } else { 255 })
                 };
                 out[destination + x * 4..destination + x * 4 + 4].copy_from_slice(&[colour.0, colour.1, colour.2, colour.3]);
             } else {
@@ -288,8 +300,9 @@ fn entry_payload<'a>(format: Format, bytes: &'a [u8], entry: &IconEntry) -> Resu
 }
 
 /// The width and height in a PNG frame's IHDR chunk, without parsing the rest of the file. Frame
-/// selection must not inflate an iCCP profile once for every alias in the directory.
-fn png_dimensions(format: Format, payload: &[u8], limits: &Limits) -> Result<(u32, u32), CodecError> {
+/// selection must not inflate an iCCP profile once for every alias in the directory. The size
+/// limits are applied by the caller, after the entry's declared size has been compared.
+fn png_dimensions(format: Format, payload: &[u8]) -> Result<(u32, u32), CodecError> {
     if payload.get(8..12) != Some(&[0, 0, 0, 13][..]) || payload.get(12..16) != Some(&b"IHDR"[..]) {
         return Err(CodecError::malformed(format, "an icon frame has no PNG IHDR"));
     }
@@ -298,20 +311,33 @@ fn png_dimensions(format: Format, payload: &[u8], limits: &Limits) -> Result<(u3
     if width == 0 || height == 0 || width > MAX_ICON_DIMENSIONS || height > MAX_ICON_DIMENSIONS {
         return Err(CodecError::InvalidImage(format!("icon frame is {width}x{height}, outside 1x1 to {MAX_ICON_DIMENSIONS}x{MAX_ICON_DIMENSIONS}")));
     }
-    limits.check_size(width, height)?;
     Ok((width, height))
 }
 
-/// The frame size of an icon payload, read from its header alone.
-fn frame_dimensions(format: Format, payload: &[u8], limits: &Limits) -> Result<(u32, u32), CodecError> {
+/// The frame size of an icon payload, read from its header alone. The header's variant support
+/// and its agreement with the directory entry's declared size are validated before the limits
+/// are applied, so an oversized malformed or unsupported frame falls through to the next frame
+/// instead of refusing the whole icon.
+fn frame_dimensions(format: Format, payload: &[u8], declared: (u32, u32), limits: &Limits) -> Result<(u32, u32), CodecError> {
+    let mismatch = || CodecError::malformed(format, "an icon frame header disagrees with its directory entry");
     if payload.len() >= PNG_SIGNATURE.len() && payload.get(..PNG_SIGNATURE.len()) == Some(&PNG_SIGNATURE[..]) {
-        png_dimensions(format, payload, limits)
-    } else if payload.len() >= 40 {
-        let layout = dib_layout(format, payload, limits)?;
-        Ok((layout.width, layout.height))
-    } else {
-        Err(CodecError::malformed(format, "an icon frame is neither PNG nor DIB"))
+        let size = png_dimensions(format, payload)?;
+        if size != declared {
+            return Err(mismatch());
+        }
+        limits.check_size(size.0, size.1)?;
+        return Ok(size);
     }
+    if payload.len() < 40 {
+        return Err(CodecError::malformed(format, "an icon frame is neither PNG nor DIB"));
+    }
+    let layout = dib_layout(format, payload)?;
+    let size = (layout.width, layout.height);
+    if size != declared {
+        return Err(mismatch());
+    }
+    layout.check(limits)?;
+    Ok(size)
 }
 
 fn decode_entry(format: Format, payload: &[u8], entry: &IconEntry, limits: &Limits) -> Result<Image, CodecError> {
@@ -355,7 +381,8 @@ fn probe_entry(format: Format, payload: &[u8], limits: &Limits) -> Result<FrameI
         }
         Ok((width, height, exif))
     } else {
-        let layout = dib_layout(format, payload, limits)?;
+        let layout = dib_layout(format, payload)?;
+        layout.check(limits)?;
         Ok((layout.width, layout.height, None))
     }
 }
