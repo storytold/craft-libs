@@ -286,3 +286,23 @@ fn references_past_1023_keep_counting() {
     let heads = lead.chain([(2, 1), (1023, 3), (0, 3), (1, 3)]).map(|(r, t)| order_head(None, r, t));
     assert_eq!(presentation_order(heads), Some((0..1023).chain([1026, 1023, 1024, 1025]).collect()));
 }
+
+#[test]
+fn two_gops_meeting_on_one_reference_are_not_a_field_pair() {
+    // whole field pairs of I(0) P(1) I(2) and I(2) B(0) B(1), no GOP headers, the second GOP
+    // bottom field first: a head that ends in the first field must give the order of a whole one
+    let heads = [(0, 1, 1), (1, 2, 1), (2, 1, 1), (2, 1, 2), (0, 3, 2), (1, 3, 2)].map(|(r, t, first)| {
+        let head = order_field_head(r, t, first);
+        let one_field = head.len();
+        ([head, order_field_head(r, t, 3 - first)].concat(), one_field)
+    });
+    let order = Some(vec![0, 1, 2, 5, 3, 4]);
+    assert_eq!(presentation_order(heads.iter().map(|(h, _)| h)), order);
+    assert_eq!(presentation_order(heads.iter().map(|(h, n)| &h[..*n])), order);
+}
+
+#[test]
+fn a_p_picture_presents_last_however_many_b_pictures_follow() {
+    let heads = [(0, 1), (600, 2)].into_iter().chain((100..600).map(|r| (r, 3))).map(|(r, t)| order_head(None, r, t));
+    assert_eq!(presentation_order(heads), Some([0, 501].into_iter().chain(1..501).collect()));
+}
