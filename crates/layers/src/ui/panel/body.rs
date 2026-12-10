@@ -79,6 +79,7 @@ pub(super) fn show_body<T: LayerTree>(
         .deletable(cx.deletable)
         .rename(true)
         .rename_column(NAME)
+        .rename_on_name_only(true)
         .columns(columns)
         .selection(Bind::bound(&mut selection))
         .can_rename(|key| matches!(key, LayerRowKey::Layer(id) if tree.info(id).renamable))
