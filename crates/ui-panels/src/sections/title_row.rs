@@ -758,7 +758,7 @@ impl Component for TitleRow<'_> {
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
         access.level(self.level);
-        if let (Lead::Disclosure(_), Some(key)) = (&self.lead, &self.lead_key) {
+        if let (Lead::Disclosure, Some(key)) = (self.lead(), &self.lead_key) {
             access.node(LEAD, Role::BUTTON).full_key(key.clone());
         }
         if let Some(note) = &self.note {
