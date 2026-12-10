@@ -194,13 +194,16 @@ struct ChunkVoice {
 /// negative infinity and carries no voice and no weight; a quiet frame, however quiet, is still
 /// sound). A chunk longer than one window is read twice: once for its energies and peak, once for
 /// the MFCCs of its voiced frames. An error when the memory for a window's features cannot be had.
-fn chunk_voice(audio: &[f32], a: usize, b: usize) -> Result<ChunkVoice, String> {
+fn chunk_voice(audio: &[f32], a: usize, b: usize, progress: &mut dyn FnMut() -> bool) -> Result<ChunkVoice, Stop> {
     let mut out = ChunkVoice { vector: vec![0f32; 2 * (N_MFCC - 1)], weight: 0.0, sum: [0.0; N_MFCC], sumsq: [0.0; N_MFCC] };
     let windows: Vec<(usize, usize)> = (a..b).step_by(MAX_CHUNK_FRAMES).map(|lo| (lo, lo.saturating_add(MAX_CHUNK_FRAMES).min(b))).collect();
     let mut single = None;
     let mut peak = f32::NEG_INFINITY;
     for &(lo, hi) in &windows {
-        let (_, energy, mfcc) = chunk_mfcc(audio, lo, hi)?;
+        if !progress() {
+            return Err(Stop::Cancelled);
+        }
+        let (_, energy, mfcc) = chunk_mfcc(audio, lo, hi).map_err(|_| Stop::Feature(()))?;
         peak = energy.iter().copied().fold(peak, f32::max);
         if windows.len() == 1 {
             single = Some((energy, mfcc));
@@ -223,7 +226,10 @@ fn chunk_voice(audio: &[f32], a: usize, b: usize) -> Result<ChunkVoice, String> 
         Some((energy, mfcc)) => add(&energy, &mfcc),
         None => {
             for &(lo, hi) in &windows {
-                let (_, energy, mfcc) = chunk_mfcc(audio, lo, hi)?;
+                if !progress() {
+                    return Err(Stop::Cancelled);
+                }
+                let (_, energy, mfcc) = chunk_mfcc(audio, lo, hi).map_err(|_| Stop::Feature(()))?;
                 add(&energy, &mfcc);
             }
         }
@@ -274,12 +280,18 @@ fn sample_chunks(n: usize, weight: &[f32]) -> Vec<usize> {
 /// nearest-neighbour chain algorithm with Lance-Williams distance updates. Replays the `m - 1`
 /// merges in non-decreasing distance order and stops once the next merge exceeds `threshold` and
 /// at most `max_speakers` clusters remain.
-fn cluster_upgma(dist: &mut [f32], m: usize, threshold: f32, max_speakers: usize) -> Vec<Vec<usize>> {
+fn cluster_upgma(
+    dist: &mut [f32],
+    m: usize,
+    threshold: f32,
+    max_speakers: usize,
+    progress: &mut dyn FnMut() -> bool,
+) -> Result<Vec<Vec<usize>>, Stop> {
     if m == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     if m == 1 {
-        return vec![vec![0]];
+        return Ok(vec![vec![0]]);
     }
     let mut active = vec![true; m];
     let mut size = vec![1.0f32; m];
@@ -289,6 +301,9 @@ fn cluster_upgma(dist: &mut [f32], m: usize, threshold: f32, max_speakers: usize
     let mut next_seed = 0usize;
 
     while remaining > 1 {
+        if !progress() {
+            return Err(Stop::Cancelled);
+        }
         if chain.is_empty() {
             while next_seed < m && !active[next_seed] {
                 next_seed += 1;
@@ -361,7 +376,7 @@ fn cluster_upgma(dist: &mut [f32], m: usize, threshold: f32, max_speakers: usize
         clusters[sa].extend(b);
         count -= 1;
     }
-    clusters.into_iter().filter(|c| !c.is_empty()).collect()
+    Ok(clusters.into_iter().filter(|c| !c.is_empty()).collect())
 }
 
 /// Fold clusters holding less than 5 % of the voiced frames into their nearest neighbour.
@@ -411,14 +426,47 @@ fn fold_rare_clusters(members: &mut Vec<Vec<usize>>, vecs: &[Vec<f32>], weight: 
 /// `t.speakers` and every word's speaker; returns the number of speakers found, and why every word
 /// got one speaker when the voices could not be compared.
 pub fn diarize(audio: &[f32], t: &mut Transcript, p: &Params) -> Labelling {
-    diarize_with_limit(audio, t, p, MAX_CHUNKS)
+    // the public entry point takes no cancellation input
+    match diarize_with_limit(audio, t, p, MAX_CHUNKS, &mut |_, _| true) {
+        Ok(l) => l,
+        Err(_) => Labelling { speakers: 1, degraded: None },
+    }
 }
 
-fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks: usize) -> Labelling {
+/// diarize with the caller's progress callback, polled between feature windows and between
+/// clustering passes: false from it stops the labelling with SpeechError::Cancelled, and t is
+/// left as it was. Long files label up to MAX_CHUNKS chunks here, so a cancel request is honoured
+/// during that work instead of after it.
+pub(crate) fn diarize_cancellable(
+    audio: &[f32],
+    t: &mut Transcript,
+    p: &Params,
+    progress: crate::transcribe::ProgressFn<'_>,
+) -> Result<Labelling, crate::transcribe::SpeechError> {
+    diarize_with_limit(audio, t, p, MAX_CHUNKS, progress).map_err(|stop| match stop {
+        Stop::Feature(()) => crate::transcribe::SpeechError::Model("speaker features".into()),
+        Stop::Cancelled => crate::transcribe::SpeechError::Cancelled,
+    })
+}
+
+/// Why labelling stopped early.
+#[derive(Debug)]
+enum Stop {
+    Cancelled,
+    Feature(()),
+}
+
+fn diarize_with_limit(
+    audio: &[f32],
+    t: &mut Transcript,
+    p: &Params,
+    max_chunks: usize,
+    progress: crate::transcribe::ProgressFn<'_>,
+) -> Result<Labelling, Stop> {
     let ch = chunks(t, p);
     if t.words.is_empty() {
         t.speakers.clear();
-        return Labelling { speakers: 0, degraded: None };
+        return Ok(Labelling { speakers: 0, degraded: None });
     }
     let one = |t: &mut Transcript, degraded: Option<Degraded>| {
         t.speakers = vec![Speaker { name: "Speaker 1".into() }];
@@ -428,10 +476,10 @@ fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks:
         Labelling { speakers: 1, degraded }
     };
     if ch.len() < 2 {
-        return one(t, None);
+        return Ok(one(t, None));
     }
     if ch.len() > max_chunks {
-        return one(t, Some(Degraded::TooManyTurns));
+        return Ok(one(t, Some(Degraded::TooManyTurns)));
     }
     let frames = audio.len() / crate::transcribe::mel::HOP;
     // chunk vectors: mean and std of MFCC 1..N over the chunk's voiced frames, computed chunk by
@@ -446,8 +494,11 @@ fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks:
         let a = ((t.words[c.start].start.0 / FRAME_TICKS).max(0) as usize).min(frames);
         let b = ((t.words[c.end - 1].end.0 / FRAME_TICKS).max(0) as usize).min(frames).max(a);
         // without the memory for a window's features, every word stays with one speaker
-        let Ok(cv) = chunk_voice(audio, a, b) else {
-            return one(t, Some(Degraded::OutOfMemory));
+        let cv = match chunk_voice(audio, a, b, &mut || progress(0.96, "Labelling speakers")) {
+            Ok(cv) => cv,
+            Err(Stop::Cancelled) => return Err(Stop::Cancelled),
+            // without the memory for a window's features, every word stays with one speaker
+            Err(Stop::Feature(())) => return Ok(one(t, Some(Degraded::OutOfMemory))),
         };
         for k in 1..N_MFCC {
             sum[k] += cv.sum[k];
@@ -475,7 +526,7 @@ fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks:
     let vec_of = |s: usize| vecs.get(sample.get(s).copied().unwrap_or(0)).map(Vec::as_slice).unwrap_or(&[]);
     // UPGMA average-linkage agglomerative clustering in O(m^2) via nearest-neighbour chain
     let Ok(mut dist) = crate::transcribe::mel::zeroed(m * m, "speaker distances") else {
-        return one(t, Some(Degraded::OutOfMemory));
+        return Ok(one(t, Some(Degraded::OutOfMemory)));
     };
     for i in 0..m {
         for j in i + 1..m {
@@ -485,7 +536,7 @@ fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks:
         }
     }
     let max_speakers = p.max_speakers.max(1);
-    let clusters = cluster_upgma(&mut dist, m, p.threshold, max_speakers);
+    let clusters = cluster_upgma(&mut dist, m, p.threshold, max_speakers, &mut || progress(0.96, "Labelling speakers"))?;
     // every chunk's cluster: a sampled chunk keeps its own, any other joins the cluster whose
     // sampled members it is closest to on average
     let mut label = vec![usize::MAX; n];
@@ -514,7 +565,7 @@ fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks:
     let mut members: Vec<Vec<usize>> = (0..clusters.len()).map(|ci| (0..n).filter(|&i| label[i] == ci).collect()).collect();
     fold_rare_clusters(&mut members, &vecs, &weight);
     if members.len() <= 1 {
-        return one(t, None);
+        return Ok(one(t, None));
     }
     // number speakers by first appearance
     for (ci, c) in members.iter().enumerate() {
@@ -537,7 +588,7 @@ fn diarize_with_limit(audio: &[f32], t: &mut Transcript, p: &Params, max_chunks:
         }
     }
     t.speakers = (0..order.len()).map(|i| Speaker { name: format!("Speaker {}", i + 1) }).collect();
-    Labelling { speakers: order.len(), degraded: None }
+    Ok(Labelling { speakers: order.len(), degraded: None })
 }
 
 #[cfg(test)]
@@ -732,10 +783,10 @@ mod tests {
         audio.extend(vec![0f32; 90 * 16_000]);
         audio.extend(voice(110.0, [(600.0, 90.0), (1100.0, 120.0)], 0.5, 2));
         let frames = audio.len() / crate::transcribe::mel::HOP;
-        let whole = chunk_voice(&audio, 0, frames).unwrap();
-        let first = chunk_voice(&audio, 0, 200).unwrap();
+        let whole = chunk_voice(&audio, 0, frames, &mut || true).unwrap();
+        let first = chunk_voice(&audio, 0, 200, &mut || true).unwrap();
         assert!(whole.weight > first.weight + 30.0, "later speech counts: {} voiced frames in all, {} in the first 2 s", whole.weight, first.weight);
-        assert_eq!(chunk_voice(&audio, 400, 1000).unwrap().weight, 0.0, "digital silence carries no weight");
+        assert_eq!(chunk_voice(&audio, 400, 1000, &mut || true).unwrap().weight, 0.0, "digital silence carries no weight");
     }
 
     #[test]
@@ -761,9 +812,41 @@ mod tests {
         let quiet: Vec<f32> = voice(110.0, [(600.0, 90.0), (1100.0, 120.0)], 1.0, 3).iter().map(|v| v * 1e-8).collect();
         assert!(quiet.iter().any(|&v| v != 0.0));
         let frames = quiet.len() / crate::transcribe::mel::HOP;
-        assert!(chunk_voice(&quiet, 0, frames).unwrap().weight > 50.0, "a quiet voice has voiced frames");
+        assert!(chunk_voice(&quiet, 0, frames, &mut || true).unwrap().weight > 50.0, "a quiet voice has voiced frames");
         let nothing = vec![0f32; quiet.len()];
-        assert_eq!(chunk_voice(&nothing, 0, frames).unwrap().weight, 0.0, "frames of nothing carry no weight");
+        assert_eq!(chunk_voice(&nothing, 0, frames, &mut || true).unwrap().weight, 0.0, "frames of nothing carry no weight");
+    }
+
+    #[test]
+    fn a_cancel_request_during_labelling_stops_it_and_leaves_the_transcript_alone() {
+        // several turns of two voices; the progress callback says stop on its third poll, after
+        // labelling has started
+        let p = Params::default();
+        let mut audio = Vec::new();
+        let mut words = Vec::new();
+        for k in 0..12usize {
+            let t0 = audio.len() as f64 / 16_000.0;
+            if k % 2 == 0 {
+                audio.extend(voice(110.0, [(600.0, 90.0), (1100.0, 120.0)], 0.8, k as u32));
+            } else {
+                audio.extend(voice(230.0, [(400.0, 80.0), (2600.0, 150.0)], 0.8, k as u32));
+            }
+            words.push(Word::new(format!("w{k}"), seconds_tick(t0), seconds_tick(t0 + 0.75)));
+            audio.extend(vec![0f32; 8_000]);
+        }
+        let mut t = Transcript { language: "en".into(), source: "test".into(), speakers: Vec::new(), words };
+        let before = t.clone();
+        let mut polls = 0;
+        let result = diarize_cancellable(&audio, &mut t, &p, &mut |_, _| {
+            polls += 1;
+            polls < 3
+        });
+        assert_eq!(result, Err(crate::transcribe::SpeechError::Cancelled));
+        assert!(polls >= 3, "labelling polled {polls} times");
+        assert_eq!(t, before, "a cancelled labelling leaves the transcript as it was");
+        // without a cancel it labels
+        let mut t2 = before.clone();
+        assert!(diarize_cancellable(&audio, &mut t2, &p, &mut |_, _| true).is_ok());
     }
 
     #[test]
@@ -846,12 +929,15 @@ mod tests {
         let (audio, mut over) = conversation(&[VOICE_A, VOICE_B], &turns, 0.12, 0.03, 1);
         let mut at = Transcript { words: over.words[..limit].to_vec(), ..Default::default() };
         assert_eq!(chunks(&at, &p).len(), limit);
-        assert_eq!(diarize_with_limit(&audio, &mut at, &p, limit), Labelling { speakers: 2, degraded: None });
+        assert_eq!(diarize_with_limit(&audio, &mut at, &p, limit, &mut |_, _| true).unwrap(), Labelling { speakers: 2, degraded: None });
         assert_eq!(wrong_turns_of(&at, &turns[..limit], 1, &[0, 1]), 0, "turns labelled with the wrong speaker");
         at.check().unwrap();
 
         assert_eq!(chunks(&over, &p).len(), limit + 1);
-        assert_eq!(diarize_with_limit(&audio, &mut over, &p, limit), Labelling { speakers: 1, degraded: Some(Degraded::TooManyTurns) });
+        assert_eq!(
+            diarize_with_limit(&audio, &mut over, &p, limit, &mut |_, _| true).unwrap(),
+            Labelling { speakers: 1, degraded: Some(Degraded::TooManyTurns) }
+        );
         assert_eq!(over.speakers.len(), 1);
         assert_eq!(over.speakers[0].name, "Speaker 1");
         assert!(over.words.iter().all(|word| word.speaker == Some(0)));
@@ -1044,8 +1130,8 @@ mod tests {
             cs
         };
 
-        assert_eq!(cluster_upgma(&mut [], 0, 0.4, 6), Vec::<Vec<usize>>::new());
-        assert_eq!(cluster_upgma(&mut [0.0], 1, 0.4, 6), vec![vec![0]]);
+        assert_eq!(cluster_upgma(&mut [], 0, 0.4, 6, &mut || true).unwrap(), Vec::<Vec<usize>>::new());
+        assert_eq!(cluster_upgma(&mut [0.0], 1, 0.4, 6, &mut || true).unwrap(), vec![vec![0]]);
 
         // Deterministic pseudo-random point sets (including exact duplicates / ties) across several
         // sizes, thresholds and speaker caps.
@@ -1071,7 +1157,7 @@ mod tests {
                 }
             }
             let want = canonical(naive_upgma(dist.clone(), m, threshold, max_speakers));
-            let got = canonical(cluster_upgma(&mut dist, m, threshold, max_speakers));
+            let got = canonical(cluster_upgma(&mut dist, m, threshold, max_speakers, &mut || true).unwrap());
             assert_eq!(got, want, "m={m} threshold={threshold} max_speakers={max_speakers}");
         }
     }
