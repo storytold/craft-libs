@@ -88,7 +88,7 @@ Grouped by gallery level, then shape, then name.
 | `Spinner` | Leaf | `craft_ui_widgets::display::spinner` | The busy mark |
 | `SplitButton` | Leaf | `craft_ui_widgets::buttons::split_button` | A button whose end opens a menu |
 | `Swatch` | Leaf | `craft_ui_widgets::choice::swatch` | A colour well that shows a colour from data and reports its activation; it edits nothing |
-| `Switch` | Leaf | `craft_ui_widgets::choice::switch` | A switch over a bool; a `Mixed` binding rests the thumb in the middle and a click turns it on |
+| `Switch` | Leaf | `craft_ui_widgets::choice::switch` | A switch over a bool; a `Mixed` binding rests the thumb in the middle (half lights the lamp) and a click turns it on |
 | `TextField` | Leaf | `craft_ui_widgets::text::text_field` | A text field over a codec: plain text by default |
 | `ThumbRow` | Leaf | `craft_ui_widgets::value_drag::thumb_row` | Thumbs on one row, tip up, each a value of its own |
 | `ToggleButton` | Leaf | `craft_ui_widgets::buttons::toggle_button` | A secondary-looking button that stays pressed while on: it takes the accent fill and edge, and its raised surface draws pressed in |
