@@ -156,8 +156,154 @@ fn a_press_on_the_first_anchor_closes_the_path_on_release_with_or_without_a_drag
     pen.drag(first, first + vec2(-30.0, 20.0), Modifiers::NONE);
     let done = pen.filed().expect("commit");
     assert!(done.closed);
-    assert_eq!(done.knots[0], Knot::smooth(doc(60.0, 60.0), doc(30.0, 80.0)));
+    // The in handle goes opposite the pointer; the corner's out handle stays retracted, so the first segment is
+    // still straight.
+    assert_eq!(done.knots[0], Knot::new(doc(60.0, 60.0), doc(90.0, 40.0), doc(60.0, 60.0), false));
+    assert!(done.is_straight(0), "the first segment keeps its shape");
     assert_eq!(done.knots.len(), 3, "no anchor added");
+}
+
+/// A pen holding the open draft `knots`, handed in by the host.
+fn handed(knots: Vec<Knot>) -> Pen {
+    let mut pen = pen();
+    let draft = EditSubpath::new(knots, false);
+    pen.fixture.tool_mut().draft(Some(PenDraft::Own(&draft)));
+    pen.fixture.fixture().settle();
+    pen.sync();
+    pen
+}
+
+/// Three anchors whose first, at (60, 60), is `first`.
+fn handed_from(first: Knot) -> Pen {
+    handed(vec![first, Knot::corner(doc(160.0, 60.0)), Knot::corner(doc(160.0, 160.0))])
+}
+
+/// A corner first anchor with its out handle pulled out: a close drag shapes the closing segment only.
+#[trial]
+fn a_close_drag_on_a_corner_first_anchor_keeps_the_first_segment() {
+    let start = Knot::new(doc(60.0, 60.0), doc(60.0, 60.0), doc(100.0, 40.0), false);
+    let mut pen = handed_from(start);
+    let before = EditSubpath::new(vec![start, Knot::corner(doc(160.0, 60.0))], false);
+    let first = pen.at(60.0, 60.0);
+    pen.drag(first, first + vec2(-30.0, 20.0), Modifiers::NONE);
+    let done = pen.filed().expect("commit");
+    assert!(done.closed);
+    assert_eq!(done.knots[0], Knot::new(doc(60.0, 60.0), doc(90.0, 40.0), doc(100.0, 40.0), false));
+    assert_eq!(done.segment(0), before.segment(0), "the first segment keeps its shape");
+}
+
+/// A smooth first anchor: the out handle turns to stay in line with the in handle and keeps its length.
+#[trial]
+fn a_close_drag_on_a_smooth_first_anchor_turns_its_out_handle_at_its_length() {
+    let mut pen = handed_from(Knot::smooth(doc(60.0, 60.0), doc(100.0, 60.0)));
+    let first = pen.at(60.0, 60.0);
+    pen.drag(first, first + vec2(0.0, 30.0), Modifiers::NONE);
+    let knot = pen.filed().expect("commit").knots[0];
+    assert_eq!(knot, Knot::new(doc(60.0, 60.0), doc(60.0, 30.0), doc(60.0, 100.0), true));
+}
+
+/// A close drag that comes back onto a smooth first anchor retracts the closing handle and leaves the out handle as
+/// it was.
+#[trial]
+fn a_close_drag_back_onto_a_smooth_first_anchor_leaves_its_out_handle() {
+    let mut pen = handed_from(Knot::smooth(doc(60.0, 60.0), doc(100.0, 60.0)));
+    let first = pen.at(60.0, 60.0);
+    pen.press(first, Modifiers::NONE);
+    pen.move_to(first + vec2(0.0, 30.0), Modifiers::NONE);
+    pen.move_to(first, Modifiers::NONE);
+    pen.release(first, Modifiers::NONE);
+    let knot = pen.filed().expect("commit").knots[0];
+    assert_eq!(knot, Knot::new(doc(60.0, 60.0), doc(60.0, 60.0), doc(100.0, 60.0), true));
+}
+
+/// ⌥ during a close drag makes the first anchor a corner: the in handle still follows, the out handle stays where the
+/// drag left it.
+#[trial]
+fn alt_during_a_close_drag_stops_the_out_handle() {
+    let mut pen = handed_from(Knot::smooth(doc(60.0, 60.0), doc(100.0, 60.0)));
+    let first = pen.at(60.0, 60.0);
+    pen.press(first, Modifiers::NONE);
+    pen.move_to(first + vec2(0.0, 30.0), Modifiers::NONE);
+    assert_eq!(pen.draft().knots[0].out_ctrl, doc(60.0, 100.0));
+    pen.move_to(first + vec2(30.0, 0.0), Modifiers::ALT);
+    pen.release(first + vec2(30.0, 0.0), Modifiers::ALT);
+    let knot = pen.filed().expect("commit").knots[0];
+    assert_eq!(knot, Knot::new(doc(60.0, 60.0), doc(30.0, 60.0), doc(60.0, 100.0), false));
+}
+
+/// A click on a smooth first anchor closes with the closing segment's handle retracted and the anchor a corner.
+#[trial]
+fn a_closing_click_on_a_smooth_first_anchor_retracts_the_closing_handle() {
+    let mut pen = handed_from(Knot::smooth(doc(60.0, 60.0), doc(100.0, 60.0)));
+    let first = pen.at(60.0, 60.0);
+    pen.click(first, Modifiers::NONE);
+    let done = pen.filed().expect("commit");
+    assert!(done.closed);
+    assert_eq!(done.knots[0], Knot::new(doc(60.0, 60.0), doc(60.0, 60.0), doc(100.0, 60.0), false));
+    assert!(done.is_straight(2), "the closing segment arrives straight");
+}
+
+/// Space during a close drag on a corner first anchor moves it with both handles; the drag that follows, with or
+/// without ⌥, keeps the out handle where Space moved it.
+#[trial]
+fn space_during_a_close_drag_moves_the_out_handle_with_the_anchor() {
+    for mods in [Modifiers::NONE, Modifiers::ALT] {
+        let mut pen = handed_from(Knot::new(doc(60.0, 60.0), doc(60.0, 60.0), doc(100.0, 40.0), false));
+        let first = pen.at(60.0, 60.0);
+        pen.press(first, Modifiers::NONE);
+        pen.move_to(first + vec2(-30.0, 20.0), Modifiers::NONE);
+        pen.space(true);
+        pen.move_to(first + vec2(-20.0, 20.0), mods);
+        let moved = Knot::new(doc(70.0, 60.0), doc(100.0, 40.0), doc(110.0, 40.0), false);
+        assert_eq!(pen.draft().knots[0], moved, "everything took the 10 points of travel");
+        pen.space(false);
+        pen.move_to(first + vec2(-20.0, 30.0), mods);
+        pen.release(first + vec2(-20.0, 30.0), mods);
+        let knot = pen.filed().expect("commit").knots[0];
+        assert_eq!(knot, Knot::new(doc(70.0, 60.0), doc(100.0, 30.0), doc(110.0, 40.0), false), "{mods:?}");
+    }
+}
+
+/// ⇧ during a close drag turns the closing segment's handle to the nearest 45° ray.
+#[trial]
+fn shift_during_a_close_drag_turns_the_closing_handle_to_45_degrees() {
+    let mut pen = handed_from(Knot::new(doc(60.0, 60.0), doc(60.0, 60.0), doc(100.0, 40.0), false));
+    let first = pen.at(60.0, 60.0);
+    pen.drag(first, first + vec2(-30.0, 4.0), Modifiers::SHIFT);
+    let knot = pen.filed().expect("commit").knots[0];
+    let v = knot.in_ctrl - knot.anchor;
+    assert!(v.x > 0.0 && v.y.abs() < 1e-9, "opposite the pointer, on the horizontal ray: {v:?}");
+    assert_eq!(knot.out_ctrl, doc(100.0, 40.0), "the corner's out handle stays");
+}
+
+/// In Corners mode a close press leaves a handed-in first anchor's handles as they were.
+#[trial]
+fn a_corners_pen_close_leaves_the_first_anchors_handles() {
+    let start = Knot::smooth(doc(60.0, 60.0), doc(100.0, 60.0));
+    let mut pen = handed_from(start);
+    pen.fixture.tool_mut().mode(PenMode::Corners);
+    let first = pen.at(60.0, 60.0);
+    pen.click(first, Modifiers::NONE);
+    let done = pen.filed().expect("commit");
+    assert!(done.closed);
+    assert_eq!(done.knots[0], start);
+}
+
+/// A closing click interrupted before its release (a tool switch) leaves the path open and its first anchor's handles
+/// as they were.
+#[trial]
+fn an_interrupted_closing_click_leaves_the_first_anchor() {
+    let start = Knot::smooth(doc(60.0, 60.0), doc(100.0, 60.0));
+    let mut pen = handed_from(start);
+    let first = pen.at(60.0, 60.0);
+    pen.press(first, Modifiers::NONE);
+    assert_eq!(pen.draft().knots[0].in_ctrl, doc(60.0, 60.0), "the press retracts the closing handle");
+    let (ctx, id) = (pen.fixture.fixture().ctx().clone(), pen.fixture.canvas_id());
+    assert!(craft_ui::canvas::ToolHost::new().switch_from(&ctx, id, &mut *pen.fixture.tool_mut()), "the canvas has run");
+    pen.sync();
+    let filed = pen.filed().expect("the switch files the draft");
+    assert!(!filed.closed);
+    assert_eq!(filed.knots[0], start);
 }
 
 #[trial]

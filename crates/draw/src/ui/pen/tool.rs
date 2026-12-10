@@ -123,7 +123,8 @@ impl PenStyle {
 pub(super) enum Kind {
     /// A new last anchor: a drag pulls out its handles, symmetric.
     Pull,
-    /// A press on the first anchor: the path closes on release; a drag pulls out that anchor's handles.
+    /// A press on the first anchor: the path closes on release. With the Pen ([`PenMode::Pen`]) a drag pulls out the
+    /// handle of the closing segment; in [`PenMode::Corners`] it pulls nothing.
     Close,
     /// A press on the last anchor, whose out handle it retracts: a drag sets that handle alone.
     Retract,
@@ -142,8 +143,11 @@ pub(super) struct Drag {
     pub(super) last: Pos2,
     /// Past the click slop.
     pub(super) moved: bool,
-    /// The in handle as the last pass left it: ⌥ keeps it there while the out handle follows.
+    /// The in handle as the last pass left it: ⌥ keeps it there while the out handle of a pulled anchor follows.
     pub(super) in_ctrl: Point,
+    /// A close with the Pen ([`PenMode::Pen`]), `None` for every other press: the first anchor as the press found it,
+    /// and its out handle as the last pass left it, which ⌥ keeps there. Space moves both with the anchor.
+    pub(super) first: Option<(Knot, Point)>,
 }
 
 /// The gesture of the draft: its id and the draft when it began.
@@ -159,8 +163,12 @@ struct Run {
 /// - Pointer, with the Pen ([`PenMode::Pen`]): a click adds a corner anchor (⇧ on the nearest 45° ray from the last
 ///   one); a drag pulls out symmetric handles (⇧ at 45°); ⌥ during the drag breaks the pair, so only the out handle
 ///   follows; Space moves the pulled anchor with its handles. A press on the last anchor retracts its out handle and a drag sets it alone; ⌥ on one of its handles
-///   grabs that handle alone. A press on the first anchor closes the path on release, a drag there pulling out that
-///   anchor's handles. With no draft, a press on an open path's end point ([`ends`](Self::ends)) reports
+///   grabs that handle alone. A press on the first anchor closes the path on release. A click there retracts that
+///   anchor's in handle, so the closing segment has no handle at it, and makes it a corner; a drag pulls the in handle
+///   out opposite the pointer while the out handle keeps its length and turns only on a smooth anchor (the first
+///   segment of a path that starts at a corner keeps its shape); while ⌥ is held the anchor is a corner and the out
+///   handle stays where it is; Space moves the anchor with its handles. A close press interrupted before the drag
+///   passes the click slop leaves the first anchor as it was. With no draft, a press on an open path's end point ([`ends`](Self::ends)) reports
 ///   [`PenEvent::Resumed`].
 /// - Keys while an open-shape draft is open: Enter and Escape end it open and keep it (a draft of one anchor is discarded, as no
 ///   path has fewer than two anchors); Backspace and Delete remove the last anchor, the only one discarding the
@@ -567,6 +575,7 @@ impl PenTool {
             Kind::Pull
         };
         let knot = if kind == Kind::Close { 0 } else { n.saturating_sub(1) };
+        let mut first = None;
         let in_ctrl = match kind {
             Kind::Pull => {
                 let mut p = at;
@@ -582,10 +591,19 @@ impl PenTool {
                 k.smooth = false;
                 k.in_ctrl
             }
+            Kind::Close if self.mode == PenMode::Pen => {
+                // A click closes with the closing segment's handle retracted and the anchor a corner, its out handle
+                // where it was; a drag pulls the handle out of the anchor as it was before the press.
+                let k = &mut draft.knots[knot];
+                first = Some((*k, k.out_ctrl));
+                k.in_ctrl = k.anchor;
+                k.smooth = false;
+                k.in_ctrl
+            }
             Kind::Close | Kind::Grab(_) | Kind::Move(_) => draft.knots[knot].in_ctrl,
         };
         self.change(draft);
-        self.drag = Some(Drag { origin: pos, kind, last: pos, moved: false, in_ctrl });
+        self.drag = Some(Drag { origin: pos, kind, last: pos, moved: false, in_ctrl, first });
         ToolAction::Claimed
     }
 
@@ -619,6 +637,14 @@ impl PenTool {
                             k.in_ctrl += by;
                             k.out_ctrl += by;
                             drag.in_ctrl += by;
+                            if let Some((start, out)) = &mut drag.first {
+                                start.anchor += by;
+                                start.in_ctrl += by;
+                                start.out_ctrl += by;
+                                *out += by;
+                            }
+                        } else if let Some(first) = &mut drag.first {
+                            close_pull(k, first, to, mods);
                         } else if self.mode != PenMode::Corners || matches!(kind, Kind::Grab(_)) {
                             // A Corners drag pulls no handle: not off a new anchor, the first one it closes on or the
                             // last one; only a grabbed handle moves.
@@ -668,14 +694,14 @@ fn shift_clicked_anchor(from: Point, at: Point) -> Point {
     Point::new(from.x + shorter.copysign(delta.x), from.y + shorter.copysign(delta.y))
 }
 
-/// A pulled knot: its handles follow `to`. A pull and a close drag put the out handle there and the in handle
-/// opposite it, unless ⌥ keeps the in handle where it was; a retracted anchor's handle and a grabbed handle move
-/// alone. ⇧ turns the handle to the nearest 45° ray.
+/// A pulled knot: its handles follow `to`. A pull puts the out handle there and the in handle opposite it, unless ⌥
+/// keeps the in handle where it was; a retracted anchor's handle and a grabbed handle move alone. ⇧ turns the handle
+/// to the nearest 45° ray. A close drag goes through [`close_pull`].
 fn pull(knot: &mut Knot, kind: Kind, to: Point, mods: Mods, in_ctrl: &mut Point) {
     let to = if mods.shift { turn_to_45(knot.anchor, to) } else { to };
     let v = to - knot.anchor;
     match kind {
-        Kind::Pull | Kind::Close => {
+        Kind::Pull => {
             knot.out_ctrl = knot.anchor + v;
             knot.in_ctrl = if mods.alt { *in_ctrl } else { knot.anchor - v };
             *in_ctrl = knot.in_ctrl;
@@ -689,8 +715,39 @@ fn pull(knot: &mut Knot, kind: Kind, to: Point, mods: Mods, in_ctrl: &mut Point)
             knot.in_ctrl = knot.anchor + v;
             knot.smooth = false;
         }
-        Kind::Move(_) => {}
+        Kind::Close | Kind::Move(_) => {}
     }
+}
+
+/// The first anchor `knot` during a close drag to `to`: the in handle, which shapes the closing segment, goes opposite
+/// `to` (⇧ turns it to the nearest 45° ray). `first` holds the anchor as the press found it and its out handle as the
+/// last pass left it. The out handle keeps its length and turns to stay in line only on an anchor that was smooth, so
+/// the first segment of a path that starts at a corner keeps its shape; ⌥ makes the anchor a corner and leaves the out
+/// handle where the last pass left it.
+fn close_pull(knot: &mut Knot, first: &mut (Knot, Point), to: Point, mods: Mods) {
+    let to = if mods.shift { turn_to_45(knot.anchor, to) } else { to };
+    let (start, out) = first;
+    knot.in_ctrl = knot.anchor - (to - knot.anchor);
+    if mods.alt {
+        knot.out_ctrl = *out;
+        knot.smooth = false;
+    } else {
+        knot.out_ctrl = if start.smooth { in_line(knot.anchor, knot.in_ctrl, start.out_ctrl) } else { start.out_ctrl };
+        knot.smooth = start.smooth;
+        *out = knot.out_ctrl;
+    }
+}
+
+/// The handle `other` of the anchor at `anchor` turned to lie opposite the handle at `toward`, at its own length.
+/// `other` itself when `toward` lies on the anchor or the turned end is not a finite point.
+fn in_line(anchor: Point, toward: Point, other: Point) -> Point {
+    let dir = anchor - toward;
+    let l = dir.hypot();
+    if !l.is_finite() || l <= 0.0 {
+        return other;
+    }
+    let turned = anchor + dir * ((other - anchor).hypot() / l);
+    if turned.is_finite() { turned } else { other }
 }
 
 impl CanvasTool for PenTool {
@@ -738,7 +795,16 @@ impl CanvasTool for PenTool {
     }
 
     fn cancel(&mut self, reason: CancelReason, _: &mut ToolContext<'_>) {
-        self.drag = None;
+        // A closing click that never closed gives the first anchor back the handles the press retracted.
+        if let Some(Drag { first: Some((start, _)), moved: false, .. }) = self.drag.take() {
+            let mut draft = self.shown.clone();
+            if let Some(knot) = draft.knots.first_mut()
+                && *knot != start
+            {
+                *knot = start;
+                self.change(draft);
+            }
+        }
         if !self.shown.knots.is_empty() {
             self.end(reason, PenEnd::Interrupted);
         }
