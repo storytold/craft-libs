@@ -3,7 +3,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, TooltipSpec};
+use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Styled as _, TooltipSpec};
 use crate::display::Shade;
 use crate::primitives::{TextRun, Wrap};
 use crate::runtime::env::Label;
