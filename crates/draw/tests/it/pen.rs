@@ -1,9 +1,11 @@
 //! The Pen and the Curvature Pen: anchors, handles, keys, Auto Add/Delete, the close cue and the tool's access
 //! node, driven through `ToolFixture`.
 
-use craft_behavior::kurbo::Point;
-use craft_behavior::{CanvasView, EditEvent};
+use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
+use craft_behavior::kurbo::{CubicBez, Line, ParamCurveNearest as _, Point};
+use craft_behavior::{Axis, CanvasView, EditEvent};
 use craft_draw::ui::pen::{EditSubpath, Knot, PathOptionsSettings, PenDraft, PenEnd, PenEvent, PenMode, PenShape, PenTool};
+use craft_ui::canvas::Snap;
 use craft_ui::testing::{ToolFixture, trial};
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, vec2};
 
@@ -616,6 +618,194 @@ fn a_drag_on_the_first_anchor_previews_the_closing_segment() {
     assert!(!two.is_empty(), "and still does as the drag moves");
     assert_ne!(one, two, "the closing segment follows the drag");
     assert!(!pen.draft().closed, "the path itself closes on release");
+}
+
+// ---- the rubber band: the segment the next click adds ----
+
+/// A pen with Path Options' Rubber Band on.
+fn banded() -> PenTool {
+    let options: PathOptionsSettings = serde_json::from_value(serde_json::json!({ "rubberBand": true })).expect("the Path Options read");
+    let mut tool = PenTool::new();
+    tool.path_options(options);
+    tool
+}
+
+/// The rubber band painted in the next frame: the end points of its dashes, as document points.
+fn band(pen: &mut Pen) -> Vec<Point> {
+    let shapes = pen.fixture.fixture().frame_shapes();
+    let view = (pen.view)(pen.fixture.canvas().rect);
+    shapes
+        .iter()
+        .filter_map(|shape| if let egui::Shape::LineSegment { points, .. } = shape { Some(*points) } else { None })
+        .flatten()
+        .map(|p| view.to_doc(p))
+        .collect()
+}
+
+/// `band` lies on the segment `segment` (within 0.6 units), starts at its start and reaches its end to within a dash
+/// and a gap.
+fn assert_band_is(band: &[Point], segment: CubicBez, what: &str) {
+    assert!(!band.is_empty(), "{what}: a rubber band is drawn");
+    for &p in band {
+        let off = segment.nearest(p, 1e-6).distance_sq.sqrt();
+        assert!(off < 0.6, "{what}: the dash point ({:.2}, {:.2}) is {off:.2} off the segment {segment:?}", p.x, p.y);
+    }
+    let near = |end: Point| band.iter().map(|p| p.distance(end)).fold(f64::INFINITY, f64::min);
+    assert!(near(segment.p0) < 0.6, "{what}: the band starts on the last anchor");
+    assert!(near(segment.p3) < 12.0, "{what}: the band reaches the end, within a dash and a gap ({:.2})", near(segment.p3));
+}
+
+/// The largest distance of a point of `band` from the straight line between the ends of `segment`.
+fn bend(band: &[Point], segment: CubicBez) -> f64 {
+    let chord = Line::new(segment.p0, segment.p3);
+    band.iter().map(|&p| chord.nearest(p, 1e-6).distance_sq.sqrt()).fold(0.0, f64::max)
+}
+
+/// After a dragged anchor the next click makes a curve that leaves along its out handle: the rubber band is that curve,
+/// not a straight line to the pointer, and the click adds exactly the segment it showed.
+#[trial]
+fn the_rubber_band_is_the_curve_the_next_click_makes() {
+    let mut pen = pen_with(banded(), view_of);
+    pen.click_doc(60.0, 60.0);
+    pen.drag(pen.at(160.0, 100.0), pen.at(200.0, 140.0), Modifiers::NONE);
+    pen.move_to(pen.at(300.0, 100.0), Modifiers::NONE);
+    let segment = CubicBez::new(doc(160.0, 100.0), doc(200.0, 140.0), doc(300.0, 100.0), doc(300.0, 100.0));
+    let shown = band(&mut pen);
+    assert_band_is(&shown, segment, "after a smooth anchor");
+    assert!(bend(&shown, segment) > 10.0, "the band bends away from the straight line ({:.2})", bend(&shown, segment));
+
+    pen.click_doc(300.0, 100.0);
+    let knots = pen.draft().knots;
+    assert_eq!((knots[1].out_ctrl, knots[2].in_ctrl, knots[2].anchor), (segment.p1, segment.p2, segment.p3), "the click adds that segment");
+}
+
+/// Guard test, passing before and after this change: with the last anchor a corner the rubber band stays the straight
+/// line to the pointer; with Rubber Band off there is none.
+#[trial]
+fn after_a_corner_the_rubber_band_is_straight_and_off_draws_nothing() {
+    let mut on = pen_with(banded(), view_of);
+    on.click_doc(60.0, 60.0);
+    on.move_to(on.at(260.0, 200.0), Modifiers::NONE);
+    let segment = CubicBez::new(doc(60.0, 60.0), doc(60.0, 60.0), doc(260.0, 200.0), doc(260.0, 200.0));
+    let shown = band(&mut on);
+    assert_band_is(&shown, segment, "after a corner");
+    assert!(bend(&shown, segment) < 0.6, "straight");
+
+    let mut off = pen();
+    off.click_doc(60.0, 60.0);
+    off.move_to(off.at(260.0, 200.0), Modifiers::NONE);
+    assert!(band(&mut off).is_empty(), "Rubber Band off: no band");
+}
+
+/// Over the first anchor the click closes the path, and with the Pen the closing segment arrives with the first
+/// anchor's in handle retracted: the rubber band is that segment, leaving the last anchor along its out handle, and the
+/// close files the segment it showed.
+#[trial]
+fn over_the_first_anchor_the_rubber_band_is_the_closing_segment() {
+    let mut pen = pen_with(banded(), view_of);
+    pen.drag(pen.at(60.0, 60.0), pen.at(100.0, 60.0), Modifiers::NONE);
+    pen.click_doc(160.0, 60.0);
+    pen.drag(pen.at(160.0, 160.0), pen.at(200.0, 160.0), Modifiers::NONE);
+    let first = pen.at(60.0, 60.0);
+    pen.move_to(first, Modifiers::NONE);
+    let segment = CubicBez::new(doc(160.0, 160.0), doc(200.0, 160.0), doc(60.0, 60.0), doc(60.0, 60.0));
+    let shown = band(&mut pen);
+    assert_band_is(&shown, segment, "over the first anchor");
+    assert!(bend(&shown, segment) > 10.0, "the band leaves along the last out handle ({:.2})", bend(&shown, segment));
+
+    pen.click(first, Modifiers::NONE);
+    let closed = pen.filed().expect("the close commits");
+    assert!(closed.closed);
+    assert_eq!((closed.knots[2].out_ctrl, closed.knots[0].in_ctrl), (segment.p1, segment.p2), "the close files that segment");
+}
+
+/// In Corners mode a close keeps the first anchor's in handle (a resumed path's smooth first anchor), so the band
+/// over the first anchor arrives along it.
+#[trial]
+fn in_corners_mode_the_closing_band_arrives_along_the_first_anchors_in_handle() {
+    let mut tool = banded();
+    tool.mode(PenMode::Corners);
+    let mut pen = pen_with(tool, view_of);
+    let kept = EditSubpath::new(
+        vec![Knot::smooth(doc(60.0, 60.0), doc(100.0, 60.0)), Knot::corner(doc(160.0, 60.0)), Knot::corner(doc(160.0, 160.0))],
+        false,
+    );
+    pen.fixture.tool_mut().draft(Some(PenDraft::Own(&kept)));
+    pen.fixture.fixture().settle();
+    let first = pen.at(60.0, 60.0);
+    pen.move_to(first, Modifiers::NONE);
+    let segment = CubicBez::new(doc(160.0, 160.0), doc(160.0, 160.0), doc(20.0, 60.0), doc(60.0, 60.0));
+    let shown = band(&mut pen);
+    assert_band_is(&shown, segment, "Corners over the first anchor");
+    assert!(bend(&shown, segment) > 3.0, "the band arrives along the in handle ({:.2})", bend(&shown, segment));
+
+    pen.click(first, Modifiers::NONE);
+    let closed = pen.filed().expect("the close commits");
+    assert!(closed.closed);
+    assert_eq!(closed.knots[0].in_ctrl, segment.p2, "the close keeps that handle");
+}
+
+/// ⇧ puts the band's end where a ⇧-click puts the anchor (#12893's rule: the shorter offset on a diagonal), not on
+/// the 45° ray at the pointer's distance, which reached (197.9, 397.9) here.
+#[trial]
+fn under_shift_the_rubber_band_ends_where_the_click_puts_the_anchor() {
+    let mut pen = pen_with(banded(), measured_view);
+    pen.click_doc(100.0, 300.0);
+    pen.move_to(pen.at(220.0, 369.0), Modifiers::SHIFT);
+    let segment = CubicBez::new(doc(100.0, 300.0), doc(100.0, 300.0), doc(169.0, 369.0), doc(169.0, 369.0));
+    assert_band_is(&band(&mut pen), segment, "⇧ on a 30 degree pointer");
+
+    pen.click(pen.at(220.0, 369.0), Modifiers::SHIFT);
+    assert_eq!(pen.draft().knots[1].anchor, segment.p3, "the ⇧-click puts the anchor at the band's end");
+}
+
+/// The band ends on the point the canvas snaps the pointer to, where the click puts the anchor.
+#[trial]
+fn the_rubber_band_ends_on_the_snapped_point() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::X, 60.0, SnapKind::Guide));
+    let snap = Snap::new(std::sync::Arc::new(targets), SnapOptions::default());
+    let mut pen = Pen { fixture: ToolFixture::with_snap("Pen", banded(), view_of, snap, |_, _| {}), view: view_of, log: Vec::new() };
+    pen.click_doc(100.0, 60.0);
+    pen.move_to(pen.at(300.0, 64.0), Modifiers::NONE);
+    let segment = CubicBez::new(doc(100.0, 60.0), doc(100.0, 60.0), doc(300.0, 60.0), doc(300.0, 60.0));
+    assert_band_is(&band(&mut pen), segment, "the pointer 4 units off a guide");
+
+    pen.click(pen.at(300.0, 64.0), Modifiers::NONE);
+    assert_eq!(pen.draft().knots[1].anchor, segment.p3, "the click puts the anchor on the guide");
+}
+
+/// No band where a click adds no segment: on the last anchor (the click retracts its out handle), with ⌥ on one of
+/// its handles (the press grabs it) and under ⌘ (the Pen takes no press). Elsewhere under ⌥ the band shows.
+#[trial]
+fn no_rubber_band_where_a_click_adds_no_segment() {
+    let mut pen = pen_with(banded(), view_of);
+    pen.click_doc(60.0, 60.0);
+    pen.drag(pen.at(160.0, 100.0), pen.at(200.0, 140.0), Modifiers::NONE);
+    pen.move_to(pen.at(162.0, 101.0), Modifiers::NONE);
+    assert!(band(&mut pen).is_empty(), "over the last anchor");
+    pen.move_to(pen.at(200.0, 140.0), Modifiers::ALT);
+    assert!(band(&mut pen).is_empty(), "⌥ over its out handle");
+    pen.move_to(pen.at(300.0, 100.0), Modifiers::COMMAND);
+    assert!(band(&mut pen).is_empty(), "⌘ away from the draft");
+    pen.move_to(pen.at(300.0, 100.0), Modifiers::ALT);
+    assert!(!band(&mut pen).is_empty(), "⌥ away from its handles");
+}
+
+/// With Auto Add/Delete on, a press on a segment of the draft inserts an anchor and adds no segment: no band there,
+/// the band again away from the draft.
+#[trial]
+fn no_rubber_band_where_auto_add_delete_takes_the_press() {
+    let mut tool = banded();
+    tool.auto_add_delete(true);
+    let mut pen = pen_with(tool, view_of);
+    pen.click_doc(60.0, 60.0);
+    pen.drag(pen.at(160.0, 100.0), pen.at(200.0, 140.0), Modifiers::NONE);
+    // The middle of the first segment, (60, 60) to (160, 100) with the second anchor's in handle at (120, 60).
+    pen.move_to(pen.at(95.0, 65.0), Modifiers::NONE);
+    assert!(band(&mut pen).is_empty(), "over a segment Auto Add/Delete inserts into");
+    pen.move_to(pen.at(300.0, 100.0), Modifiers::NONE);
+    assert!(!band(&mut pen).is_empty(), "away from the draft");
 }
 
 #[trial]

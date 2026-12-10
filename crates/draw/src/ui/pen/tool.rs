@@ -7,7 +7,7 @@ use super::auto::AutoEdit;
 use super::bezier::{EditSubpath, HandleSide, Knot, KnotRef};
 use super::{PathOptionsSettings, PenMode, PenWords};
 use craft_behavior::geometry::{Directions, round_to_direction, turn_to_45};
-use craft_behavior::kurbo::{Point, Rect as DocRect};
+use craft_behavior::kurbo::{BezPath, Point, Rect as DocRect};
 use craft_behavior::{CancelReason, CanvasView, Cursor, CursorBadge, EditEvent, GestureId, Mixed, PaintedCursor, PointerButton};
 use craft_keymap::{Key, Mods};
 use craft_theme::Rgba;
@@ -134,6 +134,15 @@ pub(super) enum Kind {
     Move(usize),
 }
 
+/// What a Pen press takes ([`PenTool::press_target`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PressTarget {
+    /// A part of the draft or a new anchor, dragged as this kind.
+    Kind(Kind),
+    /// With no draft, the end point of an open path: the press resumes that path ([`PenEvent::Resumed`]).
+    Resume(u64, KnotRef),
+}
+
 /// A press the tool owns.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Drag {
@@ -174,8 +183,10 @@ struct Run {
 ///   path has fewer than two anchors); Backspace and Delete remove the last anchor, the only one discarding the
 ///   draft, and the host's Undo does the same through [`remove_last`](Self::remove_last), except on a
 ///   [`PenDraft::Foreign`] draft, whose anchors both leave to the app. Each ending is [`PenEvent::Finished`].
-/// - Look: the path so far, a dashed rubber band from the last anchor to where a click would land (with Path
-///   Options' Rubber Band), the last anchor's handles, the anchors with the last one filled, and over the first
+/// - Look: the path so far, a dashed rubber band (with Path Options' Rubber Band) that is the segment a click would
+///   add: it leaves the last anchor along its out handle and ends where the click puts the anchor (snapped, ⇧ as the
+///   press), or on the first anchor with the closing segment, and none shows where a click adds no segment (the last
+///   anchor, its handles under ⌥, Auto Add/Delete); the last anchor's handles, the anchors with the last one filled, and over the first
 ///   anchor the close cue.
 /// - The draft gesture cannot be cancelled: Escape ends the path and keeps it. An interrupted draft (a cancel for
 ///   any reason, such as a tool switch) commits: anchors are the user's work. A path option or focus change leaves
@@ -552,36 +563,19 @@ impl PenTool {
             }
             return ToolAction::Done;
         }
-        let near = |p: Point| view.to_screen(p).distance(pos) <= reach;
         let n = draft.knots.len();
-        let handle = (n > 0 && mods.alt)
-            .then(|| {
-                let last = draft.knots[n - 1];
-                [HandleSide::Out, HandleSide::In].into_iter().find(|&side| !last.retracted(side) && near(last.handle(side)))
-            })
-            .flatten();
-        let kind = if let Some(side) = handle {
-            Kind::Grab(side)
-        } else if n >= self.close_count() && !draft.closed && near(draft.knots[0].anchor) {
-            Kind::Close
-        } else if n >= 1 && near(draft.knots[n - 1].anchor) {
-            Kind::Retract
-        } else if n == 0
-            && let Some(&(path, knot, _)) = self.ends.iter().find(|(_, _, p)| near(*p))
-        {
-            self.events.push(PenEvent::Resumed(path, knot));
-            return ToolAction::Done;
-        } else {
-            Kind::Pull
+        let kind = match self.press_target(&draft, pos, mods, view, reach) {
+            PressTarget::Kind(kind) => kind,
+            PressTarget::Resume(path, knot) => {
+                self.events.push(PenEvent::Resumed(path, knot));
+                return ToolAction::Done;
+            }
         };
         let knot = if kind == Kind::Close { 0 } else { n.saturating_sub(1) };
         let mut first = None;
         let in_ctrl = match kind {
             Kind::Pull => {
-                let mut p = at;
-                if mods.shift && n > 0 {
-                    p = shift_clicked_anchor(draft.knots[n - 1].anchor, p);
-                }
+                let p = added_anchor(&draft, at, mods);
                 draft.knots.push(Knot::corner(p));
                 p
             }
@@ -605,6 +599,58 @@ impl PenTool {
         self.change(draft);
         self.drag = Some(Drag { origin: pos, kind, last: pos, moved: false, in_ctrl, first });
         ToolAction::Claimed
+    }
+
+    /// What a Pen press at screen point `pos` on `draft` takes once Auto Add/Delete has left it, in this order: with ⌥
+    /// a shown handle of the last anchor, the first anchor of a draft that can close, the last anchor, with no draft an
+    /// end point of [`ends`](Self::ends), else a new anchor.
+    fn press_target(&self, draft: &EditSubpath, pos: Pos2, mods: Mods, view: &CanvasView, reach: f32) -> PressTarget {
+        let near = |p: Point| view.to_screen(p).distance(pos) <= reach;
+        let n = draft.knots.len();
+        let handle = (n > 0 && mods.alt)
+            .then(|| {
+                let last = draft.knots[n - 1];
+                [HandleSide::Out, HandleSide::In].into_iter().find(|&side| !last.retracted(side) && near(last.handle(side)))
+            })
+            .flatten();
+        if let Some(side) = handle {
+            PressTarget::Kind(Kind::Grab(side))
+        } else if n >= self.close_count() && !draft.closed && near(draft.knots[0].anchor) {
+            PressTarget::Kind(Kind::Close)
+        } else if n >= 1 && near(draft.knots[n - 1].anchor) {
+            PressTarget::Kind(Kind::Retract)
+        } else if n == 0
+            && let Some(&(path, knot, _)) = self.ends.iter().find(|(_, _, p)| near(*p))
+        {
+            PressTarget::Resume(path, knot)
+        } else {
+            PressTarget::Kind(Kind::Pull)
+        }
+    }
+
+    /// The segment a Pen click at screen point `pos` adds to `draft`, `at` its document point as the canvas snaps it:
+    /// the last anchor, its out handle, the in handle of the anchor the segment ends on, and that anchor. A new anchor
+    /// is a corner where the press puts it (⇧ included, [`added_anchor`]); on the first anchor the segment closes the
+    /// path, and with the Pen it arrives with that anchor's in handle retracted, as a click there leaves it. `None`
+    /// where the click adds no segment: no draft, ⌘ (the tool takes no press, [`takes`](CanvasTool::takes)), Auto
+    /// Add/Delete, the last anchor, or one of its handles under ⌥.
+    fn next_segment(&self, draft: &EditSubpath, pos: Pos2, at: Point, mods: Mods, view: &CanvasView, reach: f32) -> Option<[Point; 4]> {
+        let last = *draft.knots.last()?;
+        if !self.takes(PointerButton::Primary, mods) || self.auto_edit(draft, pos, mods, view, reach).is_some() {
+            return None;
+        }
+        match self.press_target(draft, pos, mods, view, reach) {
+            PressTarget::Kind(Kind::Close) => {
+                let first = draft.knots[0];
+                let arrive = if self.mode == PenMode::Pen { first.anchor } else { first.in_ctrl };
+                Some([last.anchor, last.out_ctrl, arrive, first.anchor])
+            }
+            PressTarget::Kind(Kind::Pull) => {
+                let end = added_anchor(draft, at, mods);
+                Some([last.anchor, last.out_ctrl, end, end])
+            }
+            PressTarget::Kind(_) | PressTarget::Resume(..) => None,
+        }
     }
 
     /// One sample of a press the tool owns at screen point `pos`, `to` its document point as the canvas snaps it: past
@@ -673,6 +719,15 @@ impl PenTool {
 /// How far from an anchor, a handle or an end point a press still takes it, in screen points.
 pub(super) fn reach(cx: &ToolContext<'_>) -> f32 {
     cx.slop
+}
+
+/// The anchor a Pen click at the snapped document point `at` adds after `draft`'s last anchor: `at`, or with ⇧ and a
+/// last anchor where [`shift_clicked_anchor`] puts it.
+fn added_anchor(draft: &EditSubpath, at: Point, mods: Mods) -> Point {
+    match draft.knots.last() {
+        Some(last) if mods.shift => shift_clicked_anchor(last.anchor, at),
+        _ => at,
+    }
 }
 
 /// Where ⇧ puts the anchor a press adds at `at`, following the last anchor `from` (#12893): on the nearest of the
@@ -918,14 +973,10 @@ impl PenTool {
         }
         if let Some(pointer) = pointer
             && !pressing
-            && auto.is_none()
             && self.rubber_band()
+            && let Some(segment) = self.next_segment(draft, pointer, cx.snap(view.to_doc(pointer)), cx.mods, view, reach(cx))
         {
-            let mut end = view.to_doc(pointer);
-            if cx.mods.shift {
-                end = turn_to_45(last.anchor, end);
-            }
-            draw.dashed(&[view.to_screen(last.anchor), view.to_screen(end)], Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
+            draw.dashed(&segment_line(view, segment), Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
         }
         for side in [HandleSide::In, HandleSide::Out] {
             if !last.retracted(side) {
@@ -959,6 +1010,19 @@ pub(super) fn paint_path(draw: &Draw<'_>, look: &PenStyle, view: &CanvasView, dr
         }
         draw.stroke(&PaintShape::Path(run), StrokeWidth::Medium, look.line);
     }
+}
+
+/// The screen line of a segment from [`PenTool::next_segment`]: a straight line when both its handles are retracted,
+/// else the cubic.
+fn segment_line(view: &CanvasView, [from, out, arrive, to]: [Point; 4]) -> Vec<Pos2> {
+    let mut path = BezPath::new();
+    path.move_to(from);
+    if out == from && arrive == to {
+        path.line_to(to);
+    } else {
+        path.curve_to(out, arrive, to);
+    }
+    path_runs(view, &path).into_iter().flat_map(|(run, _)| run).collect()
 }
 
 /// The anchors as squares, the last one filled.
