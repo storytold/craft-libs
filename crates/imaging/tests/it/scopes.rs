@@ -9,6 +9,7 @@ use craft_imaging::ui::{
 };
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::env::{Label, with_env};
+use craft_ui::style::DataChannel;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, Shape, pos2, vec2};
 use std::cell::RefCell;
@@ -212,9 +213,9 @@ fn histogram_cell_numbers(cells: ScopeCells) -> Vec<String> {
             |ui| {
                 let bins: Vec<u32> = (0..256).map(|level| level % 17 + 1).collect();
                 let channels = [
-                    ScopeChannel::new("red", "Red", ChannelColor::Red, &bins, true),
-                    ScopeChannel::new("green", "Green", ChannelColor::Green, &bins, true),
-                    ScopeChannel::new("blue", "Blue", ChannelColor::Blue, &bins, true),
+                    ScopeChannel::new("red", "Red", ChannelColor::Channel(DataChannel::Red), &bins, true),
+                    ScopeChannel::new("green", "Green", ChannelColor::Channel(DataChannel::Green), &bins, true),
+                    ScopeChannel::new("blue", "Blue", ChannelColor::Channel(DataChannel::Blue), &bins, true),
                 ];
                 let set = HistogramSet::new(&channels);
                 let frame = VideoScopeFrame::new(LevelScale::percent((0.0, 1.0), LevelCodes::Bits8)).histogram(&set);
