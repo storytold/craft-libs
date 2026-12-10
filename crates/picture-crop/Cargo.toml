@@ -1,0 +1,11 @@
+[package]
+name = "craft-picture-crop"
+description = "DrawingML picture crop state, aspect ratio presets, Fill/Fit math, shape mask outlines, and dual-handle crop/scale/pan interaction."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

@@ -392,6 +392,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-pcraft-format`](crates/pcraft-format/README.md): the envelope of PhotoCraft's `.pcraft`
   bundle: `Manifest<D>` with the document as a type parameter, `TileRef`, the entry paths, the
   manifest decode limits and the migration runner. The document model stays in PhotoCraft.
+- [`craft-picture-crop`](crates/picture-crop/README.md): DrawingML picture crop state (`a:srcRect`, negative-crop padding, Fill/Fit, aspect-ratio presets, preset shape outlines, and dual-handle frame/source/pan drag geometry) shared by WordCraft, DeckCraft and GridCraft.
 - [`craft-pkcs7`](crates/pkcs7/README.md): the formats of digital signatures, read, verified and
   written: ASN.1 DER, X.509 certificates and chains, CMS SignedData (PKCS #7), PKCS #12 identity
   files, RFC 3161 timestamps, and CRL / OCSP revocation evidence. What a signature means for a
