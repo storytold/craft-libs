@@ -318,6 +318,10 @@ pub struct Scoped {
     /// The shrink step of the unwrapped `Row` or `Stack` body that encloses the scope, as its direct children in flow
     /// take part in it.
     pub(crate) shrink: Option<Shrink>,
+    /// The shrinking `Row` body whose counting sweep (`Shrink::Count`) runs the container whose body the scope is, as
+    /// one of that row's units: a `Row` body here hands that row its ranked units (`layout::run_shrinking`). Each
+    /// container sets it for its body, `None` outside such a sweep; the row's own sweeps clear it for its children.
+    pub(crate) shrink_unit_of: Option<Id>,
     /// The sweep of the content-sized `Stack` column that encloses the scope, as its direct children in flow see it:
     /// a held fill-width child reports the width it measured at, and after the column's second sweep measures and
     /// shows at the width the column settled on (`ColumnSweep`).
@@ -666,6 +670,7 @@ impl Scoped {
         self.fill_view = None;
         self.content_fill_view = None;
         self.shrink = None;
+        self.shrink_unit_of = None;
         self.column = None;
         self.offered = None;
         self.shown_least = None;
@@ -691,6 +696,7 @@ impl Scoped {
             || self.fill_view.is_some()
             || self.content_fill_view.is_some()
             || self.shrink.is_some()
+            || self.shrink_unit_of.is_some()
             || self.column.is_some()
             || self.offered.is_some()
             || self.shown_least.is_some()
@@ -1020,6 +1026,7 @@ impl Env {
                 fill_view: None,
                 content_fill_view: None,
                 shrink: None,
+                shrink_unit_of: None,
                 column: None,
                 least: false,
                 offered: None,
