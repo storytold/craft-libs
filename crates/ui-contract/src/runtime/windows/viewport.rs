@@ -20,9 +20,8 @@ pub(crate) struct ViewportOpen<'a> {
     pub title: &'a str,
     /// The size to open with when nothing is saved.
     pub size: Option<Vec2>,
-    /// Whether the caller keeps the window at `size` once it opened: a placed window or one sized by its content does;
-    /// a resizable window's size is the user's.
-    pub follows_size: bool,
+    /// Who sizes the window once it opened.
+    pub size_owner: SizeOwner,
     /// The key the placement is saved under.
     pub save: Option<&'a str>,
     /// How the window opens.
@@ -37,14 +36,26 @@ pub(crate) struct ViewportOpen<'a> {
     pub moved_by_app: bool,
 }
 
+/// Who sizes a viewport mount's window once it opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SizeOwner {
+    /// The caller keeps the window at its size: a placed window, or one the user cannot resize.
+    Caller,
+    /// The caller keeps the window at its content's size while it stands at the size last given; once the user
+    /// resizes it, its size is the user's. Its content may be smaller than the least size a resize leaves.
+    CallerUntilResized,
+    /// The user: the caller sizes the window only to open it.
+    User,
+}
+
 /// Opens the OS viewport of a mount and runs `body` once for each pass it gets: with the saved placement, the OS
 /// close request turned into a request to the container, and the placement saved after the pass.
 ///
 /// The window opens at the caller's place (saved, placed or measured). From then on the window has two writers, the
 /// OS and the caller, and only one writes at a time: a caller's place goes out as a command only where it differs
 /// from the place the window is known at ([`keep_placed`]), and the OS's moves and resizes become the known place
-/// that the caller records. A caller that follows the window so never sends it its own place back a pass late. A
-/// resizable window's size goes out only to open it (`ViewportOpen::follows_size`).
+/// that the caller records. A caller that follows the window so never sends it its own place back a pass late.
+/// [`SizeOwner`] tells which sizes go out.
 pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: impl FnMut(&mut Ui)) {
     let viewport = viewports::viewport_id(open.id);
     shared(ctx, |shared| {
@@ -71,8 +82,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     };
     if opened {
         // A remembered position initializes a dialog once. Sending it back during an OS drag pins the window.
-        keep_placed(ctx, viewport, pos.filter(|_| !user_moves_dialog), size.filter(|_| open.follows_size));
+        keep_placed(ctx, viewport, pos.filter(|_| !user_moves_dialog), size.filter(|size| keeps_size(ctx, viewport, open.size_owner, *size)));
     }
+    let min_size = least_size(ctx, viewport, open);
     let cancel_to = spec.hands_on_cancel.then(|| crate::runtime::egui::pass::current_viewport(ctx));
     let state = shared(ctx, |shared| shared.app);
     let os = os_of(ctx);
@@ -93,7 +105,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         record.chrome = Some(chrome);
         record.captions = captions.clone();
         record.resizable = Some(open.resizable);
-        record.min_size = open.limits.0;
+        record.min_size = min_size;
         record.moved_by_app = open.moved_by_app;
         record.cancel_to = cancel_to;
         record.awaiting_first_paint |= spec.shown_after_first_paint && record.facts.is_none();
@@ -123,7 +135,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         chrome,
         // A tool window has no OS caption buttons; its panel's title row carries a close action.
         os_buttons: !(spec.kind == WindowKind::Tool && captions.is_none() && chrome != WindowChrome::Native),
-        min_size: open.limits.0,
+        min_size,
         // egui sends a limit only when it has one: an open window always carries its maximum, unbounded when the
         // caller has none, so a lifted maximum reaches the OS.
         max_size: open.limits.1.or(opened.then_some(Vec2::INFINITY)),
@@ -354,7 +366,7 @@ pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&
         id: open.id,
         title: "",
         size: open.rect.map(|rect| rect.size()),
-        follows_size: true,
+        size_owner: SizeOwner::Caller,
         save: None,
         spec: open.spec,
         limits: (None, None),
@@ -528,6 +540,31 @@ fn keep_placed(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Opt
     if let Some(size) = size.filter(|size| differs(ctx, viewport, *size - known.size())) {
         act(ctx, viewport, WindowAction::SetInnerSize(size));
     }
+}
+
+/// Whether the caller keeps the opened window at `size`, which then is the size the window was last given.
+fn keeps_size(ctx: &Context, viewport: ViewportId, owner: SizeOwner, size: Vec2) -> bool {
+    let (known, given) = PerViewport::<Record>::with(ctx, viewport, |record| (record.known, record.given_size));
+    let resized = known.zip(given).is_some_and(|(known, given)| differs(ctx, viewport, known.size() - given));
+    let keeps = match owner {
+        SizeOwner::Caller => true,
+        SizeOwner::CallerUntilResized => !resized,
+        SizeOwner::User => false,
+    };
+    if keeps {
+        PerViewport::<Record>::with(ctx, viewport, |record| record.given_size = Some(size));
+    }
+    keeps
+}
+
+/// The smallest inner size of the window: its least size, but for a window opened at its content's size no more than
+/// the size it was given, and none before it was given one, so the OS does not enlarge it.
+fn least_size(ctx: &Context, viewport: ViewportId, open: &ViewportOpen<'_>) -> Option<Vec2> {
+    if open.size_owner != SizeOwner::CallerUntilResized {
+        return open.limits.0;
+    }
+    let given = PerViewport::<Record>::with(ctx, viewport, |record| record.given_size);
+    open.limits.0.zip(given).map(|(least, given)| least.min(given))
 }
 
 /// `facts` with the window at its known place, where it has one: the place its caller records.

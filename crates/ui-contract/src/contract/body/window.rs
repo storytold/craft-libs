@@ -273,7 +273,7 @@ impl Limits {
         Limits { min, max: overlay.size_limits.max.unwrap_or(Vec2::INFINITY).max(min), bounds: overlay.bounds, room: None }
     }
 
-    /// The limits of a layer shown in `room` (`layer_room`): a resize stops at its edges.
+    /// The limits of a layer shown in `room` (`screen_for`): a resize stops at its edges.
     fn in_room(self, room: Rect) -> Limits {
         Limits { room: Some(room), ..self }
     }
@@ -453,7 +453,7 @@ impl BodyHooks<'_> {
         let mut limits = Limits::new(overlay, window_min(props, style_min));
         let own_window = matches!(&props.mount, Mount::Viewport { spec, .. } if windows::mount_window(&ctx, id, spec.as_ref()));
         if !own_window {
-            limits = limits.in_room(crate::contract::overlay::layer_room(&ctx));
+            limits = limits.in_room(crate::contract::overlay::screen_for(&ctx, &core.env, overlay));
         }
         let rect = core.rect;
         let rtl = core.env.direction().is_rtl();
@@ -538,7 +538,7 @@ impl BodyHooks<'_> {
         let id = core.id;
         let overlay = overlay.in_screen(crate::runtime::overlay::parent_space(&core.ctx, id));
         let overlay = &*overlay;
-        let room = crate::contract::overlay::layer_room(&core.ctx);
+        let room = crate::contract::overlay::screen_for(&core.ctx, &core.env, overlay);
         let limits = Limits::new(overlay, window_min(props, style_min)).in_room(room);
         let rect = core.rect;
         // A part the container did not declare this pass (no band, no grips) has no result.

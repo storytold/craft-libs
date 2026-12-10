@@ -1460,6 +1460,14 @@ impl Palette {
         Palette { common: Common::new(), props: ContainerProps::new().mount(mount) }.label(title).id_salt(title)
     }
 
+    /// A dialog window the user resizes, opened at its content's size; a resize leaves it at least `least`.
+    fn resizable(title: &'static str, least: Vec2) -> Self {
+        let overlay = Overlay::dialog().resizable(true).min_size(least);
+        let mount = Mount::viewport_with(overlay, WindowSpec::dialog());
+        let props = ContainerProps::new().mount(mount).sizing(craft_ui::contract::Sizing::Content);
+        Palette { common: Common::new(), props }.label(title).id_salt(title)
+    }
+
     /// A full-window container in a dialog window of its own, as a workspace that opens its own window mounts.
     fn full_window(title: &'static str) -> Self {
         let mount = Mount::viewport_with(Overlay::full_window(FocusPolicy::DIALOG), WindowSpec::dialog());
@@ -2088,6 +2096,79 @@ fn a_content_sized_window_takes_its_content_size_once_it_reported_its_place() {
         taken.x >= CONTENT.x && taken.y >= CONTENT.y && taken.x < GIVEN.x && taken.y < GIVEN.y,
         "the window takes its content's size, not the room the OS gave it: {taken:?}"
     );
+}
+
+/// The resizable dialog window of `least` over a body of `content`, and what it asks the OS for.
+struct SizedDialog {
+    windows: Windows,
+    content: Cell<Vec2>,
+    least: Vec2,
+}
+
+impl SizedDialog {
+    fn new(content: Vec2, least: Vec2) -> Self {
+        Self { windows: Windows::new(), content: Cell::new(content), least }
+    }
+
+    fn frame(&self) -> Out {
+        self.windows.frame(vec![], vec![], |ui| {
+            Palette::resizable("sized", self.least).show(ui, |ui, _| {
+                ui.allocate_exact_size(self.content.get(), egui::Sense::hover());
+            });
+        })
+    }
+
+    /// The window reports that it stands at `size`.
+    fn report(&self, size: Vec2) {
+        let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), size);
+        let info = ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() };
+        self.windows.child_info(info);
+    }
+
+    /// The last size the window is sent in a few frames.
+    fn sent(&self) -> Option<Vec2> {
+        let commands = (0..4).flat_map(|_| self.frame().commands);
+        let sizes = commands.filter_map(|(id, command)| match command {
+            ViewportCommand::InnerSize(size) if id != ViewportId::ROOT => Some(size),
+            _ => None,
+        });
+        sizes.last()
+    }
+}
+
+/// A dialog window the user can resize follows its content's size until the user resizes it, and then keeps the size
+/// the user gave it, also when its content changes.
+#[trial]
+fn a_resizable_dialog_window_keeps_the_size_the_user_gives_it() {
+    let dialog = SizedDialog::new(Vec2::new(300.0, 200.0), Vec2::new(240.0, 120.0));
+    dialog.frame();
+    dialog.report(Vec2::new(800.0, 600.0));
+    let opened = dialog.sent().expect("the window takes its content's size");
+    dialog.report(opened);
+    assert_eq!(dialog.sent(), None, "the window stands at its content's size");
+    dialog.content.set(Vec2::new(320.0, 200.0));
+    let grown = dialog.sent().expect("the window follows its content");
+    assert!(grown.x > opened.x, "it grows with its content: {opened:?} to {grown:?}");
+    dialog.report(grown);
+    dialog.sent();
+    dialog.report(grown + Vec2::splat(150.0));
+    assert_eq!(dialog.sent(), None, "the window keeps the user's size");
+    dialog.content.set(Vec2::new(340.0, 260.0));
+    assert_eq!(dialog.sent(), None, "it keeps it when its content changes");
+}
+
+/// A resizable dialog window with less content than the least size a resize leaves opens at its content's size: the
+/// OS is never told a least size above it.
+#[trial]
+fn a_resizable_dialog_window_opens_at_a_content_size_below_its_least_size() {
+    let dialog = SizedDialog::new(Vec2::new(150.0, 80.0), Vec2::new(500.0, 400.0));
+    let least = || builder_titled(&dialog.frame(), "sized").1.min_inner_size;
+    assert_eq!(least(), None, "no least size goes out before the content's size is known");
+    dialog.report(Vec2::new(800.0, 600.0));
+    let opened = dialog.sent().expect("the window takes its content's size");
+    assert!(opened.x < dialog.least.x && opened.y < dialog.least.y, "the content is smaller than the least size: {opened:?}");
+    let least = least().expect("a least size goes out");
+    assert!(least.x <= opened.x && least.y <= opened.y, "the least size {least:?} leaves the window at {opened:?}");
 }
 
 /// photocraft#16595: a full-window container in a window of its own keeps the size the window has. Its body takes

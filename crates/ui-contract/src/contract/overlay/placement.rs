@@ -5,7 +5,7 @@ use super::opener::{Opening, opener_anchor};
 use super::place::{Anchor, OverlayFit, Place, ViewportShare};
 use super::props::Overlay;
 use crate::runtime::egui::areas::{self};
-use crate::runtime::env::Env;
+use crate::runtime::env::{Env, EnvView, ShellEntry};
 use crate::runtime::memory::MemoryStage;
 use crate::runtime::overlay::{self};
 use craft_behavior::OwnerClass;
@@ -115,11 +115,11 @@ impl crate::runtime::env::EnvValue for PopupRegion {
 /// The region a layer opened in `env` is contained in: for a modal or floating window layer the region of the
 /// embedded shell it is opened in (`AppShell::embedded`), for a popup the env's [`PopupRegion`]; `None` for a window's
 /// own layers and for toasts and tooltips, which may reach past it.
-pub(crate) fn region_for(env: &Env, overlay: &Overlay) -> Option<Rect> {
+pub(crate) fn region_for(env: &EnvView<'_>, overlay: &Overlay) -> Option<Rect> {
     match overlay.rank {
         crate::runtime::overlay::Rank::Popup => env.get::<PopupRegion>().0,
         rank if rank.is_modal() || matches!(rank, crate::runtime::overlay::Rank::Window) => {
-            env.get::<crate::runtime::env::ShellEntry>().0.and_then(|shell| shell.region())
+            env.get::<ShellEntry>().0.and_then(|shell| shell.region())
         }
         _ => None,
     }
@@ -133,7 +133,7 @@ pub fn layer_room(ctx: &Context) -> Rect {
 
 /// The screen rect a layer of `overlay` opened in `env` keeps inside: the layer room ([`layer_room`]), or the part
 /// of it a contained layer's region leaves.
-pub(crate) fn screen_for(ctx: &Context, env: &Env, overlay: &Overlay) -> Rect {
+pub(crate) fn screen_for(ctx: &Context, env: &EnvView<'_>, overlay: &Overlay) -> Rect {
     let safe = layer_room(ctx);
     region_for(env, overlay).map_or(safe, |region| region.intersect(safe))
 }
@@ -144,7 +144,7 @@ impl Overlay {
     /// keeps its cap.
     pub(crate) fn opened_in(&self, env: &Env) -> Overlay {
         let shell = self.rank.is_modal() || matches!(self.rank, crate::runtime::overlay::Rank::Window);
-        let mut overlay = if shell && region_for(env, self).is_some() { self.in_region() } else { self.clone() };
+        let mut overlay = if shell && region_for(&env.view(), self).is_some() { self.in_region() } else { self.clone() };
         // design: allow[style/token-read](an overlay has no style: the layer runtime turns its most-width role into points in the theme the layer opens in)
         overlay.most_points = overlay.most_width.map(|role| role.points(env.tokens.tokens()));
         overlay
@@ -234,7 +234,7 @@ pub(crate) fn measuring_room(
     // The caller's bounds are in the owner's layer space, as an anchor rect is.
     let mapped = overlay.in_screen(own_to_screen);
     let overlay = &*mapped;
-    let bounds = screen_for(ctx, env, overlay);
+    let bounds = screen_for(ctx, &env.view(), overlay);
     let resolved = resolve_anchor(ctx, id, overlay, own, own_to_screen);
     let anchor = resolved_anchor(ctx, overlay, resolved, bounds, inset, &mut MemoryStage::peek::<LayerMemory>(ctx, memory_slot(id)).pointer_at);
     let kept = off_edge(overlay, kept_in(overlay, resolved, bounds, inset), anchor, inset);
