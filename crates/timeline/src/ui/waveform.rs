@@ -317,7 +317,10 @@ impl Outcome for WaveformStripOutput {
 
     #[cfg(feature = "screen-testing")]
     fn story_facts(&self) -> craft_ui::testing::StoryOutput {
-        self.playhead.story_facts()
+        // A grip's drag or reset writes the grips' binding, not the playhead: its edits are the strip's as well.
+        let mut facts = self.playhead.story_facts();
+        facts.edits.extend(self.grips.iter().filter_map(|(_, event)| craft_ui::testing::EditKind::of(event)));
+        facts
     }
 }
 
@@ -400,7 +403,8 @@ pub struct WaveformStrip<'a> {
     /// Marks drawn as lines at times, such as slice starts.
     #[prop]
     marks: &'a [Tick],
-    /// The envelope line drawn over the waveform.
+    /// The envelope line drawn over all lanes and edited under [`WaveTool::Envelope`].
+    #[prop]
     envelope: Option<ValueLineInfo<'a>>,
     /// Whether the waveform is drawn end to start.
     #[prop]
@@ -438,13 +442,6 @@ impl<'a> WaveformStrip<'a> {
         }
         .label(label)
         .ltr_axis()
-    }
-
-    /// The envelope line drawn over all lanes and edited under [`WaveTool::Envelope`].
-    #[must_use]
-    pub fn envelope(mut self, line: ValueLineInfo<'a>) -> Self {
-        self.envelope = Some(line);
-        self
     }
 
     /// The grips over the strip, with the `values` they edit: one fraction 0 to 1 of the data extent per grip. A grip

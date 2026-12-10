@@ -15,7 +15,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{PaintShape, ScrollBar, StrokeWidth};
 use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, DataColor, State, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, DataColor, Stateful, States, StyleColor, StyleCx};
 use egui::{Color32, CornerRadius, Rangef, Rect, Response, Vec2, pos2};
 
 use crate::time::{Tick, TimeRange, TimeView};
@@ -51,6 +51,7 @@ pub struct OverviewRun {
 
 /// A clip as the overview shows it: its range, its colour, and whether it is muted.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct OverviewClip {
     /// The clip's place on the timeline.
     pub range: TimeRange,
@@ -128,6 +129,9 @@ pub struct OverviewStyle {
     metrics: Metrics,
     /// The box that marks the visible window: its outline, and its fill at [`Opacity::WASH`].
     window: StyleColor,
+    /// The opacity of the window box's outline: [`Opacity::SECONDARY`] at rest, in full while the bar is hovered or
+    /// pressed.
+    outline: Stateful<f32>,
     /// The recessed well the runs sit in, the scroll part's track.
     track: StyleColor,
     /// The playhead's line.
@@ -242,6 +246,7 @@ impl Component for TimelineOverview<'_> {
         OverviewStyle {
             metrics: Metrics::new(),
             window: cx.color(tokens.color.overlay.line),
+            outline: Stateful::new(Opacity::SECONDARY).off(States::new(Opacity::SECONDARY, 1.0, 1.0, Opacity::SECONDARY)),
             track: cx.color(tokens.color.surface.sunken),
             // the playhead's colour of the app's timeline look
             playhead: cx.color(match cx.env::<super::view::TimelineLook>() {
@@ -348,12 +353,8 @@ impl Component for TimelineOverview<'_> {
         if let Some(span) = &span {
             let window = PaintShape::Rect(ScrollBar::thumb(style.min_thumb, rect, Axis::X, cx.flow.is_rtl(), span), style.radius);
             draw.faded(Opacity::WASH, |draw| draw.fill(&window, style.window));
-            let lit = matches!(cx.scroll_bar_state(OVERVIEW).state, State::Hover | State::Pressed);
-            if lit {
-                draw.stroke(&window, StrokeWidth::Medium, style.window);
-            } else {
-                draw.faded(Opacity::SECONDARY, |draw| draw.stroke(&window, StrokeWidth::Medium, style.window));
-            }
+            let outline = cx.scroll_bar_state(OVERVIEW).resolve(&style.outline);
+            draw.faded(outline, |draw| draw.stroke(&window, StrokeWidth::Medium, style.window));
         }
         if let Some(playhead) = self.playhead
             && end > 0.0

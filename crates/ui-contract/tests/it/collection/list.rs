@@ -391,6 +391,31 @@ fn a_list_with_one_tab_stop_moves_its_lead_and_selects() {
     assert!(seen.selections().len() >= 3);
 }
 
+/// A list whose arrows move a cursor of its own (`ItemKeys::Cursor`) gets each arrow, with a modifier too, as a move
+/// in its `update` and moves no lead with it; End and Home still move the lead.
+#[trial]
+fn a_list_whose_arrows_move_its_own_cursor_takes_them_and_keeps_its_lead() {
+    use craft_behavior::NavMove;
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let moves = RefCell::new(Vec::<NavMove>::new());
+    let mut frames = Frames::new();
+    craft_ui::testing::windows::set_os(&frames.ctx, craft_host::target::Os::Linux);
+    let mut show = |ui: &mut Ui| show_words(ui, List::new(SelectMode::Single).cursor(&moves), &words, &seen);
+    frames.idle(2, &mut show);
+    focus_list(&mut frames, &seen, &mut show);
+    press(&mut frames, Key::End, Modifiers::NONE, &mut show);
+    let end = *seen.leads().last().expect("End moves the lead");
+    let before = seen.leads().len();
+    for (key, mods) in [(Key::ArrowUp, Modifiers::NONE), (Key::ArrowUp, Modifiers::COMMAND), (Key::ArrowDown, Modifiers::SHIFT)] {
+        press(&mut frames, key, mods, &mut show);
+    }
+    assert_eq!(seen.leads().len(), before, "the arrows move no lead: {:?}", seen.leads());
+    assert_eq!(moves.borrow().as_slice(), &[NavMove::Up, NavMove::Up, NavMove::Down], "each arrow reaches the list's update once");
+    press(&mut frames, Key::Home, Modifiers::NONE, &mut show);
+    assert!(seen.leads().last().is_some_and(|lead| *lead < end), "Home still moves the lead: {:?}", seen.leads());
+}
+
 /// Where the arrows move the lead only, an arrow leaves the selection and Enter selects the lead and activates it.
 #[trial]
 fn enter_picks_the_lead_where_arrows_leave_the_selection() {

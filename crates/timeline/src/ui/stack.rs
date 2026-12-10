@@ -860,6 +860,12 @@ impl<'a> TrackStack<'a> {
             };
             (at, row) = cell_cursor::step(at, row, step, &*divisions, &self.rows);
         }
+        eprintln!(
+            "DIAG the_cell_cursor_steps_by_cell_and_by_bar_and_stays_inside_its_rows: pass {} cursor {start:?} -> {:?}, the stack's arrows: {:?}",
+            cx.response.ctx.current_pass_index(),
+            (at, row),
+            self.items.item_keys
+        );
         let entered = cx.activation().is_some_and(|activation| activation.by_key) || cx.intents().take(Intent::Activate);
         let inserted = cx.intents().take_release(Key::Insert).is_some();
         if (at, row) != start {
@@ -888,8 +894,13 @@ impl Component for TrackStack<'_> {
         self.scroll.as_mut().map(Bind::reborrow)
     }
 
+    /// The arrows are the cell cursor's while one is bound where it moves (a view with divisions under
+    /// `TimeKeys::Cells`), else the time area's around the stack (frame steps); the stops register after this step,
+    /// with the keys it settles.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         self.alt_wheel = alt_wheel(&cx.env);
+        let live = self.cursor.is_some() && time_keys(&cx.env) == TimeKeys::Cells && time_divisions(&cx.env).is_some();
+        self.items.item_keys = if live { ItemKeys::Cursor } else { ItemKeys::Owner };
         self.run_cursor(cx);
     }
 

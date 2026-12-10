@@ -8,7 +8,7 @@ use craft_behavior::{ColumnKey, GESTURE_GAP};
 use craft_timeline::ui::stack::{self, TrackEvent, TrackSizes, Tracks};
 use craft_timeline::ui::{AltWheel, ClipLane, DragEvent, HeaderColumns, HeaderLayout, TimelineView, TimelineWords, TrackRow, TrackStack};
 use craft_timeline::{ActionId, ClipInfo, FrameRate, Tick, TimeFormat, TimeView, TrackAction, TrackId, TrackInfo, TrackKind};
-use craft_ui::contract::{Bind, CollectionEvent, ShowCollection as _, ShowContainer as _};
+use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _, ShowContainer as _};
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::pointer::{moved, secondary, wheel};
 use craft_ui::testing::{Fixture, Target, trial};
@@ -105,7 +105,9 @@ fn rows(alt_wheel: AltWheel) -> Rig {
                 let none: [ClipInfo<'_>; 0] = [];
                 TrackStack::new("Tracks", &header, &words).tracks(&tracks).show_items(ui, &source, &mut |key, icx| {
                     let at = tracks.iter().position(|track| track.id == *key).unwrap_or(0);
+                    // Keyed as the panel keys its rows, so the row's parts carry `<track key>.<part>` keys.
                     TrackRow::new(&tracks[at], icx.cells().to_vec(), ClipLane::new(&none), false, false)
+                        .automation_key(format!("track.{}", tracks[at].name))
                 })
             });
         if let Some(out) = held.inner {

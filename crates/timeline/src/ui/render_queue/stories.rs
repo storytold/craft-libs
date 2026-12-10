@@ -88,11 +88,11 @@ fn render_queue_strip(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
     RenderQueueList::new("Jobs", &items, Bind::kept()).style(RenderQueueStyle::Strip).show(ui).into()
 }
 
-/// The strip over a body, laid out as a toast at the body's end-bottom corner.
+/// The strip over a body, the story's whole room, laid out as a toast at the body's end-bottom corner.
 #[story(RenderQueueList<'static>, drive = Drive::Never)]
 fn render_queue_strip_corner(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
     let items = strip_items();
-    let body = ui.group(|ui| ui.allocate_space(egui::vec2(520.0, 320.0)).1).inner;
+    let body = ui.available_rect_before_wrap();
     RenderQueueList::new("Jobs", &items, Bind::kept()).style(RenderQueueStyle::Strip).corner(body).show(ui).into()
 }
 

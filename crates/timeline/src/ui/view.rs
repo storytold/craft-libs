@@ -741,7 +741,8 @@ impl<'a> TimelineView<'a> {
     }
 
     /// A view that fills its room with no time area and no bar, for one lane as tall as the area it is given, on the
-    /// surface it stands on (a monitor's waveform over its picture area).
+    /// surface it stands on (a monitor's waveform over its picture area). A lane that is a control high by default (a
+    /// `ClipLane`) takes the height with `Sizing::Fill`.
     #[must_use]
     pub fn plain(mut self) -> Self {
         self.chrome = Chrome::Strip;

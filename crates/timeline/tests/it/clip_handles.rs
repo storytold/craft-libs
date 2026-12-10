@@ -6,7 +6,7 @@ use std::rc::Rc;
 use craft_behavior::{EditEvent, Mixed};
 use craft_timeline::ui::{ClipHandleEdit, ClipLane, ClipMenu, ContextTarget, TimelineView};
 use craft_timeline::{ClipEdge, ClipHandles, ClipId, ClipInfo, FrameRate, SnapTargets, Tick, TimeFormat, TimeRange, TimeView, TrackId};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, Pos2, Rect, vec2};
 
@@ -42,11 +42,11 @@ fn lane(clips: Vec<ClipInfo<'static>>, snap: Option<Tick>, menu: bool) -> (Fixtu
         targets.extend(snap);
         let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
         let timeline = TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0));
-        // The menu arrow lives in a name band, which a lane the room's whole height has.
+        // The menu arrow lives in a name band, which a lane that fills the plain view, the room's whole height, has.
         let timeline = if menu { timeline.plain() } else { timeline.strip() };
         let shown = timeline.show(ui, |ui, _| {
             let lane = ClipLane::new(&clips).panel_key(Some("timeline")).snap(Some(&targets));
-            let lane = if menu { lane.clip_menu(ClipMenu::NameBand) } else { lane };
+            let lane = if menu { lane.clip_menu(ClipMenu::NameBand).sizing(Sizing::Fill) } else { lane };
             lane.show(ui)
         });
         if let Some(out) = shown.inner {
