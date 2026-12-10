@@ -290,6 +290,8 @@ mod aac_tests {
 
     #[test]
     fn a_pce_decode_of_fewer_channels_takes_the_first_of_the_layout() {
-        assert_eq!(decoded_gains(2, &order(PCE_FILMCRAFT_61)), normalised(&[FC, FL]));
+        let g = decoded_gains(2, &order(PCE_FILMCRAFT_61));
+        assert_eq!(g, normalised(&[FC, FL]));
+        assert!(g[0][0] + g[1][0] <= 1.0001);
     }
 }
