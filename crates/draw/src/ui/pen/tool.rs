@@ -421,7 +421,7 @@ impl PenTool {
         self.sensing
             && self.mode != PenMode::Curvature
             && self.drag.is_none()
-            && grabbed_handle(&self.shown, pointer.pos, cx.mods, &space.view, reach(cx)).is_some()
+            && grabbed_handle(&self.shown, pointer.pos, cx.mods, &space.view, handle_reach(cx)).is_some()
     }
 
     /// Whether a press at the pointer would continue an open path: sensing, no draft, no button down and the pointer
@@ -542,7 +542,8 @@ impl PenTool {
 
     /// The press at `pos` with the Pen: Auto Add/Delete, the draft's own parts, a resumed path or a new anchor.
     /// A press at screen point `pos`; `at` is its document point as the canvas snaps it, where a new anchor goes.
-    fn press_pen(&mut self, pos: Pos2, at: Point, mods: Mods, view: &CanvasView, reach: f32) -> ToolAction {
+    /// `reach` is how far from an anchor or end point the press takes it, `handle_reach` how far from a handle's end.
+    fn press_pen(&mut self, pos: Pos2, at: Point, mods: Mods, view: &CanvasView, reach: f32, handle_reach: f32) -> ToolAction {
         let mut draft = self.shown.clone();
         // Auto Add/Delete takes the press whole: one Update, no drag, nothing added.
         if let Some(edit) = self.auto_edit(&draft, pos, mods, view, reach) {
@@ -557,7 +558,7 @@ impl PenTool {
         }
         let near = |p: Point| view.to_screen(p).distance(pos) <= reach;
         let n = draft.knots.len();
-        let kind = if let Some((knot, side)) = grabbed_handle(&draft, pos, mods, view, reach) {
+        let kind = if let Some((knot, side)) = grabbed_handle(&draft, pos, mods, view, handle_reach) {
             Kind::Grab { knot, side, grip: draft.knots[knot].handle(side) - at }
         } else if n >= self.close_count() && !draft.closed && near(draft.knots[0].anchor) {
             Kind::Close
@@ -649,9 +650,15 @@ impl PenTool {
     }
 }
 
-/// How far from an anchor, a handle or an end point a press still takes it, in screen points: the theme's hit target
-/// ([`ToolContext::reach`]), as the path overlay takes its parts, and never less than the click slop.
+/// How far from an anchor or an end point a press still takes it, in screen points.
 pub(super) fn reach(cx: &ToolContext<'_>) -> f32 {
+    cx.slop
+}
+
+/// How far from a shown handle's end an ⌥ press still takes it, in screen points: the theme's hit target
+/// ([`ToolContext::reach`]), as the path overlay takes handles, and never less than the click slop. The handle ends are
+/// small dots, which the click slop alone made hard to hit.
+fn handle_reach(cx: &ToolContext<'_>) -> f32 {
     cx.reach().max(cx.slop)
 }
 
@@ -735,7 +742,7 @@ impl CanvasTool for PenTool {
         // A new anchor goes where the canvas snaps the pointer (View > Snap To and the pixel grid).
         let at = cx.snap(space.view.to_doc(pointer.pos));
         match self.mode {
-            PenMode::Pen | PenMode::Corners => self.press_pen(pointer.pos, at, pointer.mods, &space.view, reach),
+            PenMode::Pen | PenMode::Corners => self.press_pen(pointer.pos, at, pointer.mods, &space.view, reach, handle_reach(cx)),
             PenMode::Curvature => self.press_curve(pointer, at, &space.view, reach),
         }
     }
