@@ -2259,3 +2259,199 @@ fn large_text_tabs_have_bigger_labels_and_a_wider_gap() {
     assert!(large_gap > gap, "the large tabs stand further apart: {large_gap} against {gap}");
     assert!(large_width > width, "the large labels are set larger or stronger: {large_width} against {width}");
 }
+
+/// A PhotoCraft title: a document's name, then its view.
+fn view_title(document: usize) -> String {
+    format!("IMG_{document:04}.psd @ 55% (Curves 1, RGB/8)")
+}
+
+/// How a fitted strip of `count` documents titled by `view_title` lies: each shown tab by document, the overflow
+/// button, the strip, and the painted runs.
+struct Fitted {
+    tabs: Vec<(usize, Rect)>,
+    more: Option<Rect>,
+    strip: Rect,
+    texts: Vec<Run>,
+}
+
+/// A painted run: its text, where it lies, whether the layout cut it, and the clip it was painted under.
+#[derive(Clone, Debug)]
+struct Run {
+    text: String,
+    rect: Rect,
+    elided: bool,
+    clip: Rect,
+}
+
+impl Fitted {
+    fn tab(&self, document: usize) -> Option<Rect> {
+        self.tabs.iter().find(|(at, _)| *at == document).map(|(_, rect)| *rect)
+    }
+
+    fn painted(&self, text: &str) -> Option<&Run> {
+        self.texts.iter().find(|run| run.text == text)
+    }
+}
+
+/// A strip of `count` documents titled by `view_title` under `DocumentTabLook::Fitting`, `strip` points wide, showing
+/// `shown`, with the documents in `modified` unsaved (the first, `IMG_0000`-long part of each title its name); the
+/// documents picked on it go to `picked`.
+fn fitting_rig(count: usize, shown: usize, strip: f32, modified: &'static [usize], picked: Rc<RefCell<Vec<usize>>>) -> Fixture {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_max_width(strip);
+        let tabs: Vec<_> = (0..count)
+            .map(|at| {
+                let tab = DocumentTab::new(at, view_title(at));
+                if modified.contains(&at) { tab.modified(true).name_len("IMG_0000".len()) } else { tab }
+            })
+            .collect();
+        let out = DocumentTabs::new("Documents", &tabs).selected(shown).show(ui);
+        picked.borrow_mut().extend(out.events.into_iter().filter_map(|event| match event {
+            DocumentTabsEvent::Picked(document) => Some(document),
+            _ => None,
+        }));
+    });
+    fixture.root_value(DocumentTabLook::Fitting);
+    fixture.room(egui::vec2(strip + 200.0, 100.0)).settle();
+    fixture
+}
+
+fn fitted(fixture: &Fixture, count: usize, modified: &[usize]) -> Fitted {
+    let tree = fixture.tree();
+    let tabs = (0..count)
+        .filter_map(|at| {
+            let name = if modified.contains(&at) { format!("{}, modified", view_title(at)) } else { view_title(at) };
+            tab_rects(tree, &name).first().map(|rect| (at, *rect))
+        })
+        .collect();
+    Fitted {
+        tabs,
+        more: fixture.by_label("More tabs").map(|node| node.rect),
+        strip: fixture.by_label("Documents").expect("the strip").rect,
+        texts: fixture.texts().iter().map(|run| Run { text: run.text.clone(), rect: run.rect, elided: run.elided, clip: run.clip }).collect(),
+    }
+}
+
+/// Each tab's whole width in a strip with room for every title, by document.
+fn natural_widths(count: usize) -> Vec<f32> {
+    let fixture = fitting_rig(count, 0, 6000.0, &[], Rc::default());
+    let wide = fitted(&fixture, count, &[]);
+    assert_eq!(wide.tabs.len(), count, "every tab fits a wide strip");
+    wide.tabs.iter().map(|(_, rect)| rect.width()).collect()
+}
+
+/// The width of a tab whose whole title is a view title's first ten letters and the ellipsis: the narrowest a tab
+/// shrinks to.
+fn readable_width() -> f32 {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    let mut fixture = Fixture::new(|ui| {
+        let tabs = [DocumentTab::new(0_usize, "IMG_0000.p…")];
+        let _ = DocumentTabs::new("Reference", &tabs).selected(0).show(ui);
+    });
+    fixture.root_value(DocumentTabLook::Fitting);
+    fixture.room(egui::vec2(800.0, 100.0)).settle();
+    fixture.by_label("IMG_0000.p…").expect("the reference tab").rect.width()
+}
+
+/// Under `DocumentTabLook::Fitting` titles stay whole while they fit: no tab is cut and no overflow button shows.
+#[trial]
+fn fitting_document_tabs_keep_whole_titles_while_they_fit() {
+    let natural = natural_widths(3);
+    let room = natural.iter().sum::<f32>() + 8.0;
+    let strip = fitted(&fitting_rig(3, 0, room, &[], Rc::default()), 3, &[]);
+    assert!(strip.more.is_none(), "every tab fits: {:?}", strip.tabs);
+    for (at, whole) in natural.iter().enumerate() {
+        let width = strip.tab(at).map_or(0.0, |tab| tab.width());
+        assert!((width - whole).abs() < 0.5, "tab {at} keeps its whole width: {width} against {whole}");
+        assert!(strip.painted(&view_title(at)).is_some_and(|run| !run.elided), "tab {at}'s title is painted whole");
+    }
+}
+
+/// Short of room the tabs shrink before any overflows: the shown tab keeps its whole title, the others are cut with an
+/// ellipsis, and every tab stays in the strip.
+#[trial]
+fn fitting_document_tabs_shrink_with_an_ellipsis_before_any_overflows() {
+    let natural = natural_widths(6);
+    let room = natural.iter().sum::<f32>() * 0.6;
+    let strip = fitted(&fitting_rig(6, 1, room, &[], Rc::default()), 6, &[]);
+    assert!(strip.more.is_none(), "no tab overflows while the tabs can shrink: {:?}", strip.tabs);
+    assert_eq!(strip.tabs.len(), 6, "every tab shows: {:?}", strip.tabs);
+    assert!(strip.tabs.iter().all(|(_, tab)| strip.strip.contains_rect(*tab)), "inside the strip: {:?} in {:?}", strip.tabs, strip.strip);
+    let shown = strip.tab(1).expect("the shown tab");
+    assert!((shown.width() - natural[1]).abs() < 0.5, "the shown tab keeps its width: {shown:?} against {}", natural[1]);
+    for at in [0, 2, 3, 4, 5] {
+        let width = strip.tab(at).map_or(f32::INFINITY, |tab| tab.width());
+        assert!(width < natural[at] - 1.0, "tab {at} shrinks: {width} against {}", natural[at]);
+        assert!(strip.painted(&view_title(at)).is_some_and(|run| run.elided), "tab {at}'s title ends in an ellipsis");
+    }
+}
+
+/// Tabs go to the overflow menu only once they cannot shrink further: with room for the shown tab and every other at
+/// its first letters all tabs show, and an overflowing strip shrinks no shown tab below them.
+#[trial]
+fn fitting_document_tabs_overflow_only_once_shrunk_to_their_first_letters() {
+    let natural = natural_widths(8);
+    let least = readable_width();
+    let room = natural[0] + 7.0 * least + 2.0;
+    let roomy = fitted(&fitting_rig(8, 0, room, &[], Rc::default()), 8, &[]);
+    assert!(roomy.more.is_none() && roomy.tabs.len() == 8, "the tabs shrink to their least before any overflows: {:?}", roomy.tabs);
+    let crowded = fitted(&fitting_rig(8, 0, room - least, &[], Rc::default()), 8, &[]);
+    assert!(crowded.more.is_some() && crowded.tabs.len() < 8, "below that some tabs overflow: {:?}", crowded.tabs);
+    for (at, tab) in &crowded.tabs {
+        assert!(tab.width() + 0.5 >= least, "tab {at} keeps its first letters: {tab:?}, least {least}");
+    }
+}
+
+/// An overflowing strip shows the first hidden tab peeking out between the shown tabs and the overflow button, cut off
+/// by the button, and a click on it shows that tab as a pick from the overflow menu does.
+#[trial]
+fn the_first_hidden_fitting_tab_peeks_out_before_the_overflow_button() {
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let mut fixture = fitting_rig(12, 0, 900.0, &[], picked.clone());
+    let strip = fitted(&fixture, 12, &[]);
+    let more = strip.more.expect("the tabs overflow");
+    let last = strip.tabs.iter().map(|(at, _)| *at).max().expect("some tabs show");
+    let hidden = last + 1;
+    assert!(strip.tab(hidden).is_none(), "the tab after the shown ones is hidden: {:?}", strip.tabs);
+    let peek = fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .find(|node| fixture.tree().name_of(node.node) == Some(view_title(hidden).as_str()))
+        .expect("the hidden tab peeks out as a button named by it");
+    let end = strip.tabs.iter().map(|(_, tab)| tab.right()).fold(f32::MIN, f32::max);
+    assert!(peek.rect.left() >= end - 0.5 && peek.rect.right() <= more.left() + 0.5, "it lies between the tabs and the button: {peek:?}");
+    assert!(peek.rect.width() > 4.0, "a part of it is in sight: {peek:?}");
+    let run = strip.painted(&view_title(hidden)).expect("its title is painted");
+    assert!(run.clip.right() <= more.left() + 0.5, "cut off at the overflow button: {run:?} {more:?}");
+    fixture.click(&peek).settle();
+    assert_eq!(picked.borrow().clone(), vec![hidden], "a click on it picks it");
+}
+
+/// A modified tab cut short keeps its `*` after the cut title, also with a name part, which a whole title carries the
+/// mark after.
+#[trial]
+fn a_cut_fitting_tab_keeps_its_modified_mark() {
+    let natural = natural_widths(6);
+    let room = natural.iter().sum::<f32>() * 0.6;
+    let strip = fitted(&fitting_rig(6, 0, room, &[2], Rc::default()), 6, &[2]);
+    let tab = strip.tab(2).expect("the modified tab shows");
+    assert!(strip.painted(&view_title(2)).is_some_and(|run| run.elided), "its title is cut");
+    let marks: Vec<Rect> = strip.texts.iter().filter(|run| run.text == "*").map(|run| run.rect).collect();
+    assert!(marks.iter().any(|mark| tab.contains_rect(*mark)), "the mark is painted in the tab: {marks:?} in {tab:?}");
+    assert!(!strip.texts.iter().any(|run| run.text.contains("IMG_0002*")), "and not inside the cut title");
+}
+
+/// The shown tab is always whole and inside the strip: the last of many when the tabs before it overflow, and in a strip
+/// with no more room than it and the overflow button take, where the tab that would peek out gives way to it.
+#[trial]
+fn an_overflowing_fitting_strip_shows_the_shown_tab_whole() {
+    let natural = natural_widths(12);
+    for room in [900.0, natural[11] + 40.0] {
+        let strip = fitted(&fitting_rig(12, 11, room, &[], Rc::default()), 12, &[]);
+        let more = strip.more.expect("the tabs overflow");
+        let shown = strip.tab(11).expect("the shown tab stays in the strip");
+        assert!((shown.width() - natural[11]).abs() < 0.5, "at its whole width in {room}: {shown:?} against {}", natural[11]);
+        assert!(strip.strip.contains_rect(shown) && shown.right() <= more.left() + 0.5, "before the overflow button: {shown:?} {more:?}");
+    }
+}
