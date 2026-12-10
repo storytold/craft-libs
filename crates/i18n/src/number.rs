@@ -337,10 +337,13 @@ mod tests {
     /// included.
     #[test]
     fn reads_what_format_writes() {
-        let mut formats: Vec<Format> = ["en", "de", "de-CH", "fr", "hi", "ar-EG", "fa", "bn-BD", "ar-MA", "en-PL", "nb", "pt-PT", "sv"]
-            .iter()
-            .flat_map(|t| [Format::from_tag(t), Format::new(&Region::from_tag(t), Digits::Latin)])
-            .collect();
+        let mut formats: Vec<Format> = [
+            "en", "de", "de-CH", "fr", "hi-IN", "gu-IN", "bn-IN", "ta-IN", "te-IN", "kn-IN", "ml-IN", "ar-EG", "fa", "bn-BD", "ar-MA", "en-PL", "nb",
+            "pt-PT", "sv",
+        ]
+        .iter()
+        .flat_map(|t| [Format::from_tag(t), Format::new(&Region::from_tag(t), Digits::Latin)])
+        .collect();
         for (tag, decimal, grouping) in [
             ("en-US", Some(','), None),
             ("en-US", Some('.'), Some(Some('\u{a0}'))),
@@ -367,6 +370,7 @@ mod tests {
             let text = f.integer(1_234_567);
             assert_eq!(f.parse(&text), Ok(1_234_567.0), "{text:?}");
         }
+        assert_eq!(Format::from_tag("hi-IN").integer(1_234_567), "12,34,567");
     }
 
     /// Digits of every script come back in ASCII with the caller's other characters kept, so its own grammar reads
@@ -374,8 +378,17 @@ mod tests {
     #[test]
     fn ascii_digits_keeps_the_callers_grammar_and_one_set_per_number() {
         let marks = |c: char| matches!(c, '.' | ',');
-        for (native, ascii) in [("१२.५ mm", "12.5 mm"), ("૪૫*૨", "45*2"), ("১,০০০", "1,000"), ("๑+2", "1+2"), ("١٢+3", "12+3")]
-        {
+        for (native, ascii) in [
+            ("१२.५ mm", "12.5 mm"),
+            ("૪૫*૨", "45*2"),
+            ("১,০০০", "1,000"),
+            ("௧௨.௫", "12.5"),
+            ("౧౨.౫", "12.5"),
+            ("೧೨.೫", "12.5"),
+            ("൧൨.൫", "12.5"),
+            ("๑+2", "1+2"),
+            ("١٢+3", "12+3"),
+        ] {
             assert_eq!(ascii_digits(native, marks).as_deref(), Ok(ascii), "{native:?}");
         }
         for mixed in ["1٢", "૧२", "१.5", "1,२"] {

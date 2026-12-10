@@ -154,7 +154,7 @@ fn all_viewports() -> egui::ViewportIdMap<ViewportInfo> {
     CHILDREN.with(|children| {
         for id in children.borrow().iter() {
             let listed = LISTED.with(|listed| listed.borrow().clone());
-            all.insert(*id, listed.unwrap_or_else(|| with_facts(*id, |info| info.clone())));
+            all.insert(*id, listed.unwrap_or_else(|| facts_of(*id)));
         }
     });
     all

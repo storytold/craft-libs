@@ -129,12 +129,19 @@ fn row_at(rows: &[SnapLine], y: f64) -> Option<SnapLine> {
     rows.iter().find(|line| (line.position - y).abs() < 1e-6).copied()
 }
 
+/// A board filled with content, so a press on its body moves it (a press off its content goes to the app's move tool).
+fn filled(name: &str, rect: Rect) -> ArtboardItem {
+    let mut item = ArtboardItem::new(name, rect);
+    item.content = vec![rect];
+    item
+}
+
 fn the_first_board() -> Vec<ArtboardItem> {
-    vec![ArtboardItem::new("Artboard 1", BOARD_1)]
+    vec![filled("Artboard 1", BOARD_1)]
 }
 
 fn both_boards() -> Vec<ArtboardItem> {
-    vec![ArtboardItem::new("Artboard 1", BOARD_1), ArtboardItem::new("Artboard 2", BOARD_2)]
+    vec![filled("Artboard 1", BOARD_1), filled("Artboard 2", BOARD_2)]
 }
 
 fn committed_draw(events: &[ArtboardEvent]) -> Option<Rect> {
@@ -190,7 +197,7 @@ fn a_board_that_lines_up_with_nothing_or_with_snapping_off_reports_no_line() {
     rig.release((799.0, 400.0));
 }
 
-/// The issue's move: Artboard 2 dragged down by its body and back to 4 px below where it was. It snaps back, the host
+/// The issue's move: Artboard 2 dragged down by its content and back to 4 px below where it was. It snaps back, the host
 /// reports the shared top, bottom and centre lines, and the overlay outlines the moved board and Artboard 1.
 #[trial]
 fn moving_a_board_reports_its_lines_and_outlines_both_boards() {
@@ -240,7 +247,7 @@ fn a_board_no_guide_reaches_is_not_outlined() {
     // Its top is on the shared top edge, whose guide runs from Artboard 1 to the moved board only.
     let far = Rect::new(900.0, BOARD_1.y0, 980.0, BOARD_1.y0 + 80.0);
     let mut items = both_boards();
-    items.push(ArtboardItem::new("Artboard 3", far));
+    items.push(filled("Artboard 3", far));
     let mut rig = Rig::new(items, vec![1], SnapOptions::default());
     let grab = (BOARD_2.center().x, BOARD_2.center().y);
     rig.hold_drag(grab, &[(grab.0, grab.1 + 30.0), (grab.0, grab.1 + 4.0)]);
