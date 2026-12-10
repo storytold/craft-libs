@@ -179,6 +179,13 @@ Breaking (migrate as shown):
   generation (a rescan reads it again). Both are documented on `Typing::steps` and `read_shape`; the panic wrapper around
   a read now says why it stays.
 
+### craft-font-manager: a mixed family can read "Mixed"
+
+- `FontPicker::mixed_word` (off by default): a mixed family shows and exposes the word "Mixed"
+  (`fontPicker.mixed`) instead of an empty field. The Character panels' family field sets it, as their mixed
+  size field already reads Mixed; a picker that does not set it still leaves a mixed selection empty
+  (storytold/craft-libs#7546).
+
 ### craft-prproj (new)
 
 - `read` turns a Premiere project (`.prproj`, gzip or plain XML) into an app-free `Document`: bins and project items,

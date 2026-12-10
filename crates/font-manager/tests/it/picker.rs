@@ -149,6 +149,22 @@ fn a_mixed_family_shows_an_empty_field() {
     assert!(words.is_empty(), "the field paints no text: {words:?}");
 }
 
+/// A mixed family in a field that reads the mixed word (`mixed_word`, as the Character panels set it) shows
+/// and exposes that word, so it does not read as no family at all.
+#[trial]
+fn a_mixed_family_that_reads_the_word_shows_and_exposes_it() {
+    let catalog = catalog_of(&[INTER_REGULAR]);
+    let mut family = craft_behavior::Mixed::<String>::Mixed;
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound_mixed(&mut family), &catalog).mixed_word(true).show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    let field = fx.by_role(craft_ui::runtime::access::Role::COMBO_BOX).into_iter().next().expect("the family field");
+    assert_eq!(fx.tree().value_of(field.node), Some("Mixed"), "the mixed family has the mixed word as its accessible value");
+    assert!(present(&fx, "Mixed"), "the mixed word is also visible");
+}
+
 #[trial]
 fn a_style_row_under_an_expanded_family_picks_family_and_style_once() {
     let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]), vec![]);
