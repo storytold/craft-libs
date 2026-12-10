@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-audio: waveform overviews saved to disk
+
+- `peak_file` (feature `peaks`): a versioned file of a source's waveform overview at several zoom levels (min, max
+  and mean square per bucket), tied to the source by its length, modification time, a fingerprint of both ends,
+  sample rate, channels and frames. `PeakFile::open` checks the header, layout, length and chunk table, and refuses a stale,
+  truncated, damaged or oversized file; `PeakFile::read` reads any run of buckets of a level and
+  checks the bucket data of only the chunks it touches, returning `Corrupt` for a damaged one
+  (storytold/soundcraft#2229).
+
 ### craft-naming: file-name templates (new crate)
 
 - LightCraft's file-name template engine, moved here unchanged and no longer tied to its catalog: tokens
