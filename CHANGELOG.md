@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform: how the desktop draws text
+
+- `appearance::Watcher::text_rendering` and `SystemReader::text_rendering`: the desktop's antialiasing (off, greyscale
+  or subpixel), hinting and subpixel order, from KDE Plasma's and GNOME's font settings through the settings portal,
+  followed while the app runs. Every field is `None` where the desktop doesn't say.
+
 ### craft-audio: waveform overviews saved to disk
 
 - `peak_file` (feature `peaks`): a versioned file of a source's waveform overview at several zoom levels (min, max
