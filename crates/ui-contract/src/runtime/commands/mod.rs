@@ -597,9 +597,12 @@ impl CommandInput {
         self
     }
 
-    /// Limits keyboard repeats to the given command ids in this viewport for the coming frame.
-    /// The winning command must be on the list. An empty list disables all shortcut repeats in this
-    /// viewport. Other viewports keep the root environment's repeat setting.
+    /// Overrides the root shortcut-repeat setting for one viewport for the coming frame.
+    ///
+    /// A non-empty list enables repeats of the winning command when its id is listed, even when
+    /// the root setting is off. An empty list disables repeats in that viewport. A viewport with
+    /// no override uses the root setting. Calling this method again replaces the prior viewport
+    /// and list on this input.
     #[must_use]
     pub fn shortcut_repeats(mut self, viewport: ViewportId, command_ids: Arc<[String]>) -> Self {
         self.shortcut_repeats = Some((viewport, command_ids));
