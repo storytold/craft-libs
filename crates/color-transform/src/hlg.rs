@@ -41,7 +41,9 @@ const MAX_PEAK_NITS: f64 = 10_000.0;
 /// and reads as [`REFERENCE_PEAK_NITS`]. The gamma is always finite and above 0.
 pub fn hlg_system_gamma(display_peak_nits: f64) -> f64 {
     let peak = if display_peak_nits > 0.0 { display_peak_nits.min(MAX_PEAK_NITS) } else { REFERENCE_PEAK_NITS };
-    REFERENCE_GAMMA * 1.111f64.powf((peak / REFERENCE_PEAK_NITS).log2())
+    // A difference of logarithms, not the logarithm of peak / 1000: that quotient underflows to 0
+    // for a subnormal peak, and its logarithm, −∞, would make the gamma 0.
+    REFERENCE_GAMMA * 1.111f64.powf(peak.log2() - REFERENCE_PEAK_NITS.log2())
 }
 
 /// `v` with NaN read as 0 and ±∞ as the largest finite value of its sign.
@@ -217,7 +219,19 @@ mod tests {
     const HOSTILE_VALUES: [f32; 11] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, -f32::MAX, f32::MIN_POSITIVE, -0.5, 0.0, 0.5, 1.5, 1e30];
 
     /// Display peaks that name no display, or one at the ends of what the gamma takes.
-    const HOSTILE_PEAKS: [f64; 9] = [f64::NAN, f64::NEG_INFINITY, -100.0, 0.0, 1e-300, SDR_PEAK_NITS, REFERENCE_PEAK_NITS, 1e300, f64::INFINITY];
+    const HOSTILE_PEAKS: [f64; 11] = [
+        f64::NAN,
+        f64::NEG_INFINITY,
+        -100.0,
+        0.0,
+        f64::from_bits(1),
+        f64::MIN_POSITIVE,
+        1e-300,
+        SDR_PEAK_NITS,
+        REFERENCE_PEAK_NITS,
+        1e300,
+        f64::INFINITY,
+    ];
 
     /// The SDR display, BT.2100's reference display, the ends of BT.2100's gamma formula and the
     /// top of the PQ range.
@@ -230,6 +244,17 @@ mod tests {
         for peak in (400..=2000).step_by(50).map(f64::from) {
             let bt2100 = 1.2 + 0.42 * (peak / 1000.0).log10();
             assert!((hlg_system_gamma(peak) - bt2100).abs() < 0.012, "{peak}: {} vs {bt2100}", hlg_system_gamma(peak));
+        }
+    }
+
+    /// Every peak above 0 names a display, a subnormal one too, so the gamma follows the formula
+    /// down to the smallest peak: it falls with the peak and stays above 0.
+    #[test]
+    fn the_system_gamma_falls_with_the_peak_and_stays_above_0_down_to_the_smallest_peak() {
+        let peaks = [MAX_PEAK_NITS, REFERENCE_PEAK_NITS, SDR_PEAK_NITS, f64::MIN_POSITIVE, f64::from_bits(1)];
+        for pair in peaks.windows(2) {
+            let (brighter, dimmer) = (hlg_system_gamma(pair[0]), hlg_system_gamma(pair[1]));
+            assert!(dimmer.is_finite() && 0.0 < dimmer && dimmer < brighter, "{:e}: {dimmer:e} after {:e}: {brighter:e}", pair[1], pair[0]);
         }
     }
 
