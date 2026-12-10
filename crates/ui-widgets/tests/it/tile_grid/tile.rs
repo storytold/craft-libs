@@ -284,6 +284,32 @@ fn a_selected_band_tile_is_outlined() {
     assert!(edges(true) > edges(false), "selected {} against unselected {}", edges(true), edges(false));
 }
 
+/// A band tile whose picture cell holds no page (no area, or not finite) frames nothing, so no ring or halo is stroked
+/// as a stray outline at a corner of the window; a cell with an area frames its fitted page.
+#[trial]
+fn a_band_tile_with_no_page_area_frames_nothing() {
+    use craft_ui::list::ThumbAspect;
+    let tile = Tile::new("Page 1").thumb(ThumbAspect::from_ratio(0.75), |_, _| {}).action_place(craft_ui::tile_grid::TileActionPlace::Band);
+    let nan = f32::NAN;
+    let none = [
+        Rect::EVERYTHING,
+        Rect::from_min_max(egui::pos2(nan, 1.0), egui::pos2(5.0, nan)),
+        Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(0.0, 100.0)),
+        Rect::from_min_max(egui::pos2(50.0, 60.0), egui::pos2(10.0, 20.0)),
+        Rect::from_min_max(egui::pos2(0.0, nan), egui::pos2(10.0, 20.0)),
+        Rect::NOTHING,
+        Rect::from_min_max(egui::pos2(10.0, f32::INFINITY), egui::pos2(210.0, f32::NEG_INFINITY)),
+        Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(210.0, f32::NEG_INFINITY)),
+    ];
+    for cell in none {
+        assert_eq!(tile.framed_page(cell), None, "{cell:?}: no page, no frame");
+    }
+    let cell = Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(200.0, 100.0));
+    let page = tile.framed_page(cell).expect("a cell with an area frames its page");
+    assert!(cell.expand(1e-3).contains_rect(page) && page.width() > 0.0, "the page lies inside the cell: {page:?}");
+    assert!((page.width() / page.height() - 0.75).abs() < 1e-3 && page.width() < cell.width(), "the page is fitted at its aspect: {page:?}");
+}
+
 /// A framed picture shows its edge at rest, where an open one shows none, and its selection ring has rounded corners,
 /// where an open one's is square.
 #[trial]
@@ -351,6 +377,51 @@ fn picture_and_rings(tile: impl Fn() -> Tile<'static>) -> (Rect, Vec<egui::epain
     let mut rings: Vec<_> = rects.into_iter().filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0).collect();
     rings.sort_by(|a, b| a.rect.area().total_cmp(&b.rect.area()));
     (picture, rings)
+}
+
+/// A framed band tile (the Organize grid's) shows the frame line round its picture at rest, as a framed tile with its
+/// action beside the picture does; an open band tile shows none.
+#[trial]
+fn a_framed_band_tile_has_an_edge_at_rest() {
+    use craft_ui::tile_grid::{PictureEdge, TileActionPlace};
+    let lines = |edge: PictureEdge| {
+        tile_shapes(|| Tile::new("1").picture_edge(edge).action_place(TileActionPlace::Band))
+            .into_iter()
+            .filter(|shape| matches!(shape, Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0))
+            .count()
+    };
+    assert!(
+        lines(PictureEdge::Framed) > lines(PictureEdge::Open),
+        "{} lines against an open band tile's {}",
+        lines(PictureEdge::Framed),
+        lines(PictureEdge::Open)
+    );
+}
+
+/// The caption under a framed picture starts below its selection ring, which stands off the picture and has a width,
+/// so the ring does not run into the name.
+#[trial]
+fn a_framed_selection_ring_clears_the_caption() {
+    use craft_ui::tile_grid::PictureEdge;
+    let mut fixture = craft_ui::testing::Fixture::new(|ui| {
+        Tile::new("Caption").picture_edge(PictureEdge::Framed).selected(true).show(ui);
+    });
+    fixture.room(vec2(300.0, 300.0)).settle();
+    let shapes = fixture.frame_shapes();
+    let ring = shapes
+        .iter()
+        .filter_map(|shape| if let Shape::Rect(rect) = shape { Some(rect) } else { None })
+        .filter(|rect| rect.stroke.width > 0.0 && rect.stroke.color.a() > 0)
+        .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+        .expect("the selection ring");
+    let name = fixture.texts().iter().find(|text| text.text == "Caption").expect("the name").rect;
+    let outer = ring.rect.bottom()
+        + match ring.stroke_kind {
+            egui::StrokeKind::Outside => ring.stroke.width,
+            egui::StrokeKind::Middle => ring.stroke.width / 2.0,
+            egui::StrokeKind::Inside => 0.0,
+        };
+    assert!(outer <= name.top(), "the ring's outer edge {outer} lies above the name {name:?}");
 }
 
 /// A framed picture's selection ring stands off the picture, so the pane shows between them, and needs no halo; an

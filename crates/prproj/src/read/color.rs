@@ -65,17 +65,17 @@ pub(super) fn read<'a, 'i>(
     work: &mut usize,
     report: &mut Report,
 ) -> Result<ColorComponent> {
-    let mut effect = ColorComponent { enabled: !matches!(value(component, "Bypass"), Some("true" | "1")), params: BTreeMap::new() };
+    let mut effect = ColorComponent { enabled: !matches!(value(component, "Bypass").as_deref(), Some("true" | "1")), params: BTreeMap::new() };
     let mut seen = BTreeSet::new();
     for pointer in component.descendants().filter(|n| n.has_tag_name("Param")) {
         let Some(p) = referred(Some(pointer), ids, "ObjectRef") else { continue };
         spend(work, p)?;
-        let Some(key) = child_text(p, "ParameterID").and_then(mapped) else { continue };
+        let Some(key) = child_text(p, "ParameterID").as_deref().and_then(mapped) else { continue };
         if !seen.insert(key) {
             return Err(error("duplicate mapped color parameter"));
         }
         let Some(raw) = static_parameter_value(p) else { continue };
-        let mut param = Param::new(convert(raw, key)?);
+        let mut param = Param::new(convert(&raw, key)?);
         if let Some(keys) = child_text(p, "Keyframes") {
             if key.ends_with("_on") {
                 warning(report, "animated Lumetri section switches unsupported; static value used");

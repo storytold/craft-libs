@@ -1,7 +1,7 @@
 //! Original synthetic format fixtures, not private project data. MIT OR Apache-2.0.
 use super::*;
 
-fn fixture() -> String {
+pub(super) fn fixture() -> String {
     let t = TICKS_PER_SECOND;
     format!(
         r#"<PremiereData>

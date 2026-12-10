@@ -38,6 +38,8 @@ struct Tally {
     widths: Arc<Mutex<Vec<f32>>>,
     /// The width of the Hebrew letter laid out in the face "hebrew".
     hebrew: Arc<Mutex<Option<f32>>>,
+    /// The widths of the same run in the default face without and with the `smcp` feature.
+    features: Arc<Mutex<Vec<f32>>>,
 }
 
 impl Tally {
@@ -165,6 +167,13 @@ impl Component for Owner {
                 if key == "hebrew" {
                     *self.tally.hebrew.lock().expect("the Hebrew width") = Some(laid.size().x);
                 }
+                if key == "features" {
+                    let width = |features: &[([u8; 4], u32)]| {
+                        let runs = [DocRun::new("Hamburg", font.clone(), 100.0, DataColor::new(Color32::BLACK)).features(features)];
+                        cx.layout_doc(&DocText::new(&runs)).size().x
+                    };
+                    *self.tally.features.lock().expect("the widths") = vec![width(&[]), width(&[(*b"smcp", 1)])];
+                }
                 if key == "variable" {
                     let at = [vec![], vec![(*b"wght", 400.0)], vec![(*b"wght", 900.0)]];
                     let width = |coords: &Vec<([u8; 4], f32)>| {
@@ -232,6 +241,15 @@ fn a_run_is_laid_out_at_its_variation_coordinates() {
     let [plain, regular, black] = widths[..] else { panic!("{widths:?}") };
     assert_ne!(black, regular, "the run is laid out at its coordinates");
     assert_eq!(plain, regular, "the face's default weight");
+}
+
+#[trial]
+fn a_run_is_shaped_with_its_opentype_features() {
+    let (mut frames, jobs, tally) = rig();
+    shown(&mut frames, &jobs, &tally, &["features".to_owned()]);
+    let widths = tally.features.lock().expect("the widths").clone();
+    let [plain, small_caps] = widths[..] else { panic!("{widths:?}") };
+    assert_ne!(small_caps, plain, "small capitals are narrower than the lowercase letters they replace");
 }
 
 /// A document face is drawn hinted, and a face without hinting instructions goes through the automatic hinter, whose
