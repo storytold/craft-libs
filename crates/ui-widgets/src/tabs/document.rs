@@ -250,6 +250,7 @@ pub struct DocumentTabs<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug
     large: bool,
     takes_files: bool,
     wheel_selects: bool,
+    keeps_focus: bool,
     key: Option<std::sync::Arc<str>>,
     leading: Option<Area<'a>>,
     trailing: Option<Area<'a>>,
@@ -270,6 +271,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             large: false,
             takes_files: false,
             wheel_selects: false,
+            keeps_focus: false,
             key: None,
             leading: None,
             trailing: None,
@@ -346,6 +348,14 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         self
     }
 
+    /// With `on`, a pointer press on a tab leaves key focus where it is, so the shown document's keys (an arrow nudge,
+    /// the tool keys) keep working after a click on its tab: passed to `TabStrip::keeps_focus`. The keyboard still
+    /// reaches the strip by Tab.
+    pub fn keeps_focus(mut self, on: bool) -> Self {
+        self.keeps_focus = on;
+        self
+    }
+
     /// The strip's automation key, which goes to the `TabStrip` the pattern builds; its overflow button is
     /// `<key>.more`, the overflow list's entries `<key>.list.<list key>` (`DocumentTab::list_key`), and a tab without
     /// a key of its own `<key>.<index>`.
@@ -367,6 +377,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             large,
             takes_files,
             wheel_selects,
+            keeps_focus,
             key: strip_key,
             sizing,
             closes,
@@ -387,6 +398,9 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             }
             if wheel_selects {
                 strip = strip.wheel_selects();
+            }
+            if keeps_focus {
+                strip = strip.keeps_focus();
             }
             if takes_files {
                 strip = strip.takes_drop(DropKind::new(DropPlace::Between, |_: &OsFiles, _| true));
