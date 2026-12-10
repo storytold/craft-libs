@@ -420,6 +420,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
                     memory.held = true;
                     memory.press_origin = Some(*pos);
                     if *button == PointerButton::Primary {
+                        // H0 ends this pass's input at its first press, so no later button can replace this down's modifiers.
                         memory.primary_press_mods = Some(press_mods);
                         *clicks = counted;
                     }
@@ -1454,6 +1455,7 @@ fn press_winners_with(ctx: &Context, at: Pos2, targets: PressTargets, button: Po
 /// Focus, body presses and wheel ownership share the captured down modifiers; a hover query uses held modifiers.
 pub(crate) fn press_winner(ctx: &Context, at: Pos2, targets: PressTargets) -> Option<(Winner<Id>, Id)> {
     let frame = frame_raw(ctx);
+    // H0 admits at most one button press per pass: a primary down cannot be hidden by a later secondary down.
     let winners = if frame.press.is_some_and(|press| press.button == PointerButton::Primary) {
         press_winners(ctx, at, targets, PointerButton::Primary)
     } else {
