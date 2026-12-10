@@ -294,25 +294,8 @@ impl<'a> Package<'a> {
         let bytes = self.required(&part)?;
         let rels = self.opc.rels(&part)?;
         let options = self.xml_options();
-        let (root, err, rows) = match crate::fast_rows::read(&bytes, self.limits.xml) {
-            // The rows were read straight from the bytes; the rest of the part is read as a tree.
-            Some(fast) => {
-                drop(bytes);
-                let (root, err) = options.parse_streaming_partial(&fast.tree, &["row"], |_| Ok::<(), Stop>(()));
-                for row in fast.rows {
-                    each(row)?;
-                }
-                (root, err, fast.reader)
-            }
-            None => {
-                let mut rows = RowReader::default();
-                let (root, err) = options.parse_streaming_partial(&bytes, &["row"], |e| match rows.row(&e) {
-                    Some(row) => each(row).map_err(Stop::Caller),
-                    None => Ok(()),
-                });
-                (root, err, rows)
-            }
-        };
+        let (root, err, rows) = sheet_rows(&bytes, &options, &mut each);
+        drop(bytes);
         let damaged = match err {
             Some(Stop::Caller(e)) => return Err(e),
             Some(Stop::Xml(e)) => {
@@ -607,8 +590,55 @@ pub(crate) fn part_options(limits: craft_xml::Limits) -> Options<'static> {
     Options { unknown_entity: UnknownEntity::Literal, ..Options::canonical(&crate::ns::CANONICAL) }.with_limits(limits)
 }
 
+/// Streams the rows of worksheet XML `bytes` to `each` in file order: the root (its
+/// `sheetData` without rows), why the read stopped, and the row reader's counts. The fast path
+/// is tried first; whatever it can't vouch for is read the slow way, with the same result.
+pub(crate) fn sheet_rows(
+    bytes: &[u8],
+    options: &Options<'static>,
+    each: &mut impl FnMut(Row) -> Result<(), Error>,
+) -> (Option<El>, Option<Stop>, RowReader) {
+    let mut skip = 0;
+    if let Some(fast) = crate::fast_rows::prepare(bytes, options) {
+        // The rest of the part first: rows are handed out only once it has read cleanly with
+        // no row of its own, so a damaged part or a second `sheetData` goes the slow way.
+        let mut more_rows = false;
+        let (root, err) = options.parse_streaming_partial(&fast.tree(), &["row"], |_| {
+            more_rows = true;
+            Ok::<(), Stop>(())
+        });
+        if err.is_none() && !more_rows {
+            match fast.rows(each) {
+                Err(e) => return (root, Some(Stop::Caller(e)), RowReader::default()),
+                Ok(crate::fast_rows::Outcome::Done(rows)) => return (root, None, rows),
+                Ok(crate::fast_rows::Outcome::Fallback { delivered }) => skip = delivered,
+            }
+        }
+    }
+    slow_rows(bytes, options, each, skip)
+}
+
+/// [`sheet_rows`] with the tree reader alone, leaving out the first `skip` rows.
+pub(crate) fn slow_rows(
+    bytes: &[u8],
+    options: &Options<'_>,
+    each: &mut impl FnMut(Row) -> Result<(), Error>,
+    skip: usize,
+) -> (Option<El>, Option<Stop>, RowReader) {
+    let mut rows = RowReader::default();
+    let mut seen = 0usize;
+    let (root, err) = options.parse_streaming_partial(bytes, &["row"], |e| match rows.row(&e) {
+        Some(row) => {
+            seen += 1;
+            if seen <= skip { Ok(()) } else { each(row).map_err(Stop::Caller) }
+        }
+        None => Ok(()),
+    });
+    (root, err, rows)
+}
+
 /// Why a streamed worksheet stopped: the XML, or the caller.
-enum Stop {
+pub(crate) enum Stop {
     Xml(craft_xml::Error),
     Caller(Error),
 }

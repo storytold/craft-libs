@@ -5,13 +5,15 @@
 //! This module reads that subset straight from the bytes, with no tree and no owned strings for
 //! names and attributes. Anything outside the subset is not guessed at:
 //!
-//! - a row with other markup (an inline string, a reference, a comment, a namespace
-//!   declaration...) is read by the tree reader, alone, exactly as [`crate::Package::sheet`] reads
-//!   it on the slow path;
+//! - a row with other markup (an inline string, a reference, a comment, an attribute with a
+//!   prefix the root doesn't declare...) is read by the tree reader, with the rows around it
+//!   that are outside the subset too, inside the root's start tag;
 //! - anything else (markup between rows, a namespace setup other than the canonical one, a
-//!   malformed tag) gives `None`, and the caller reads the whole part the slow way.
+//!   malformed tag, a row the tree reader's limits might refuse) sends the part to the slow
+//!   path, which leaves out the rows already handed out.
 //!
-//! Both paths hand every row to the same [`RowReader::read`], so they give the same [`Row`]s.
+//! Both paths hand every row to the same [`RowReader::read`], so they give the same [`Row`]s,
+//! and rows are handed out as they are read.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -20,75 +22,201 @@ use craft_xml::{El, Options};
 
 use crate::sheet::{CellFormula, CellSource, ROW_ATTRS, Row, RowReader, RowSource, formula_from};
 
-/// The rows of a worksheet part read on the fast path, and the rest of the part.
-pub(crate) struct FastSheet {
-    pub rows: Vec<Row>,
-    pub reader: RowReader,
-    /// The part with an empty `sheetData`: what the tree reader still has to read.
-    pub tree: Vec<u8>,
+/// A worksheet part the fast path can read.
+pub(crate) struct Prepared<'a> {
+    text: &'a str,
+    layout: Layout,
+    opts: Options<'static>,
+    /// Upper bounds of what the tree reader keeps before the first row: the root, the
+    /// elements before `sheetData` and `sheetData` itself.
+    head: Counts,
 }
 
-/// Reads `bytes` (a worksheet part) on the fast path; `None` to read it the slow way.
-pub(crate) fn read(bytes: &[u8], limits: craft_xml::Limits) -> Option<FastSheet> {
-    let opts = &crate::package::part_options(limits);
-    // UTF-16 parts and byte-order marks are left to the tree reader.
-    if bytes.len() > opts.limits.max_input || bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+/// Upper bounds of what a tree read keeps, against [`craft_xml::Limits`].
+#[derive(Clone, Copy, Default)]
+struct Counts {
+    nodes: usize,
+    elements: usize,
+    attrs: usize,
+}
+
+impl Counts {
+    /// Upper bounds for the markup in `s`: every element starts with a `<`, every attribute
+    /// has a `=`, and text lies between tags.
+    fn of(s: &str) -> Counts {
+        let tags = memchr::memchr_iter(b'<', s.as_bytes()).count();
+        Counts { nodes: tags.saturating_mul(2).saturating_add(1), elements: tags, attrs: memchr::memchr_iter(b'=', s.as_bytes()).count() }
+    }
+
+    fn plus(self, o: Counts) -> Counts {
+        Counts {
+            nodes: self.nodes.saturating_add(o.nodes),
+            elements: self.elements.saturating_add(o.elements),
+            attrs: self.attrs.saturating_add(o.attrs),
+        }
+    }
+
+    fn within(self, limits: &craft_xml::Limits) -> bool {
+        self.nodes <= limits.max_nodes && self.elements <= limits.max_elements && self.attrs <= limits.max_attrs_total
+    }
+}
+
+/// How [`Prepared::rows`] ended.
+pub(crate) enum Outcome {
+    /// Every row was handed out.
+    Done(RowReader),
+    /// The rest of the part is not in the subset, or the tree reader might refuse a row the
+    /// fast path can't check: the slow path has to read the part again, without handing out
+    /// the first `delivered` rows a second time.
+    Fallback { delivered: usize },
+}
+
+/// Checks that `bytes` (a worksheet part) can go through the fast path; `None` to read it the
+/// slow way. No row is read yet.
+pub(crate) fn prepare<'a>(bytes: &'a [u8], opts: &Options<'static>) -> Option<Prepared<'a>> {
+    // UTF-16 parts and byte-order marks are left to the tree reader; so are limits so tight
+    // that the cells' nesting (worksheet, sheetData, row, c, v) could pass them.
+    if bytes.len() > opts.limits.max_input || bytes.starts_with(&[0xEF, 0xBB, 0xBF]) || opts.limits.max_depth < 5 {
         return None;
     }
     let text = std::str::from_utf8(bytes).ok()?;
     let layout = Layout::find(text)?;
-    let mut fast = FastSheet { rows: Vec::new(), reader: RowReader::default(), tree: Vec::new() };
-    let (rows, reader) = scan(text, &layout, opts)?;
-    fast.rows = rows;
-    fast.reader = reader;
-    let mut tree = Vec::with_capacity(layout.data.start + text.len() - layout.data.end);
-    tree.extend_from_slice(text.get(..layout.data.start)?.as_bytes());
-    tree.extend_from_slice(text.get(layout.data.end..)?.as_bytes());
-    fast.tree = tree;
-    Some(fast)
+    let head = Counts::of(text.get(layout.root.start..layout.data.start)?);
+    Some(Prepared { text, layout, opts: *opts, head })
 }
 
-/// Reads the rows of `sheetData`'s content.
-fn scan(text: &str, layout: &Layout, opts: &Options<'_>) -> Option<(Vec<Row>, RowReader)> {
-    let mut rows = Vec::new();
-    let mut reader = RowReader::default();
-    let mut scanner = Scanner { text, at: layout.data.start, end: layout.data.end, attrs: Vec::new(), cells: Vec::new() };
-    let max_cells = (opts.limits.max_nodes / 4).min(opts.limits.max_attrs_total / 8).max(1);
-    loop {
-        scanner.skip_space();
-        if scanner.at >= scanner.end {
-            break;
-        }
-        let start = scanner.at;
-        match scanner.row(opts.limits.max_attrs, max_cells) {
-            Some(raw) => {
-                if let Some(row) = reader.read(&raw) {
-                    rows.push(row);
-                }
-            }
-            None => {
-                // Outside the subset: find where the row ends and read it with the tree reader.
-                let end = row_end(text, start, scanner.end)?;
-                let el = tree_row(text.get(layout.root.clone())?, text.get(start..end)?, opts)?;
-                if let Some(row) = reader.row(&el) {
-                    rows.push(row);
-                }
-                scanner.at = end;
-            }
-        }
+impl Prepared<'_> {
+    /// The part with an empty `sheetData`: what the tree reader still has to read.
+    pub(crate) fn tree(&self) -> Vec<u8> {
+        let (text, data) = (self.text, &self.layout.data);
+        let mut tree = Vec::with_capacity(data.start + text.len() - data.end);
+        tree.extend_from_slice(text.as_bytes().get(..data.start).unwrap_or_default());
+        tree.extend_from_slice(text.as_bytes().get(data.end..).unwrap_or_default());
+        tree
     }
-    Some((rows, reader))
+
+    /// Hands the rows of `sheetData` to `each` in file order, as they are read.
+    pub(crate) fn rows<E>(&self, each: &mut impl FnMut(Row) -> Result<(), E>) -> Result<Outcome, E> {
+        let text = self.text;
+        let limits = &self.opts.limits;
+        let mut reader = RowReader::default();
+        let mut scanner = Scanner::new(text, self.layout.data.clone(), &self.layout.prefixes);
+        let mut delivered = 0usize;
+        // Rows met so far: the tree reader keeps the text between them inside `sheetData`.
+        let mut seen = 0usize;
+        // Rows outside the subset waiting to be read by the tree reader, in one piece.
+        let mut pending: Option<Range<usize>> = None;
+        // Bytes of the root's start tag copied for the tree reader: bounded by twice the part's
+        // size and a mebibyte, so a large root can't make the work grow with the rows squared.
+        let mut copied = 0usize;
+        loop {
+            scanner.skip_space();
+            if scanner.at >= scanner.end {
+                break;
+            }
+            let start = scanner.at;
+            let raw = scanner.row(limits.max_attrs);
+            let fits =
+                raw.as_ref().is_some_and(|raw| self.head.plus(Counts { nodes: seen + 1, ..Counts::default() }).plus(raw.counts()).within(limits));
+            if let (Some(raw), true) = (raw, fits) {
+                if let Some(run) = pending.take() {
+                    let Some(n) = self.tree_rows(run, &mut copied, &mut reader, &mut delivered, each)? else {
+                        return Ok(Outcome::Fallback { delivered });
+                    };
+                    seen += n;
+                }
+                seen += 1;
+                if let Some(row) = reader.read(&raw) {
+                    each(row)?;
+                    delivered += 1;
+                }
+                continue;
+            }
+            // Outside the subset: find where the row ends; the tree reader reads it.
+            let Some(end) = row_end(text, start, scanner.end) else { return Ok(Outcome::Fallback { delivered }) };
+            scanner.at = end;
+            let joined = pending.as_ref().map_or(start..end, |p| p.start..end);
+            if self.run_fits(&joined, seen) {
+                pending = Some(joined);
+                continue;
+            }
+            // Too much for one read: read what is waiting first, then this row on its own.
+            if let Some(run) = pending.take() {
+                let Some(n) = self.tree_rows(run, &mut copied, &mut reader, &mut delivered, each)? else {
+                    return Ok(Outcome::Fallback { delivered });
+                };
+                seen += n;
+            }
+            if !self.run_fits(&(start..end), seen) {
+                return Ok(Outcome::Fallback { delivered });
+            }
+            pending = Some(start..end);
+        }
+        if let Some(run) = pending.take()
+            && self.tree_rows(run, &mut copied, &mut reader, &mut delivered, each)?.is_none()
+        {
+            return Ok(Outcome::Fallback { delivered });
+        }
+        Ok(Outcome::Done(reader))
+    }
+
+    /// Whether the tree reader keeps no more than the limits allow while it reads `run`.
+    fn run_fits(&self, run: &Range<usize>, seen: usize) -> bool {
+        let Some(s) = self.text.get(run.clone()) else { return false };
+        self.head.plus(Counts { nodes: seen + 1, ..Counts::default() }).plus(Counts::of(s)).within(&self.opts.limits)
+    }
+
+    /// Reads the rows in `run` with the tree reader, inside the root's start tag so that their
+    /// names resolve as they do in the part, and hands them out: the number of rows it held,
+    /// or `None` (nothing handed out) when the slow path has to decide.
+    fn tree_rows<E>(
+        &self,
+        run: Range<usize>,
+        copied: &mut usize,
+        reader: &mut RowReader,
+        delivered: &mut usize,
+        each: &mut impl FnMut(Row) -> Result<(), E>,
+    ) -> Result<Option<usize>, E> {
+        let (Some(root), Some(rows)) = (self.text.get(self.layout.root.clone()), self.text.get(run)) else { return Ok(None) };
+        *copied = copied.saturating_add(root.len());
+        if *copied > self.text.len().saturating_mul(2).saturating_add(1 << 20) {
+            return Ok(None);
+        }
+        let mut wrapped = String::with_capacity(root.len() + rows.len() + 40);
+        wrapped.push_str(root);
+        wrapped.push_str("<sheetData>");
+        wrapped.push_str(rows);
+        wrapped.push_str("</sheetData></worksheet>");
+        let mut els = Vec::new();
+        let (_, err) = self.opts.parse_streaming_partial(wrapped.as_bytes(), &["row"], |el| {
+            els.push(el);
+            Ok::<(), craft_xml::Error>(())
+        });
+        if err.is_some() {
+            return Ok(None);
+        }
+        let n = els.len();
+        for el in els {
+            if let Some(row) = reader.row(&el) {
+                each(row)?;
+                *delivered += 1;
+            }
+        }
+        Ok(Some(n))
+    }
 }
 
 /// Where the root start tag and `sheetData`'s content are, once the namespace setup is the
 /// canonical one: the main namespace as the default, and every other prefix the one
-/// [`crate::ns::NAMESPACES`] gives its URI. Then the names in the part are the names a
+/// [`crate::ns::CANONICAL`] gives its URI. Then the names in the part are the names a
 /// canonical read gives them.
 struct Layout {
     /// The root's start tag, as written.
     root: Range<usize>,
     /// Between `<sheetData>` and `</sheetData>`.
     data: Range<usize>,
+    /// The prefixes the root declares: an attribute with another prefix reads differently.
+    prefixes: Vec<String>,
 }
 
 impl Layout {
@@ -98,6 +226,7 @@ impl Layout {
         reader.config_mut().check_end_names = true;
         let mut depth = 0usize;
         let mut root = None;
+        let mut prefixes = Vec::new();
         loop {
             let from = usize::try_from(reader.buffer_position()).ok()?;
             match reader.read_event().ok()? {
@@ -105,9 +234,10 @@ impl Layout {
                     depth += 1;
                     let to = usize::try_from(reader.buffer_position()).ok()?;
                     if depth == 1 {
-                        if e.name().as_ref() != b"worksheet" || !canonical_decls(&e) {
+                        if e.name().as_ref() != b"worksheet" {
                             return None;
                         }
+                        prefixes = canonical_decls(&e)?;
                         root = Some(from..to);
                     } else if depth == 2 && e.name().as_ref() == b"sheetData" {
                         // No attributes, so no namespace declarations either.
@@ -115,7 +245,7 @@ impl Layout {
                             return None;
                         }
                         let close = text.get(to..)?.find("</sheetData>")? + to;
-                        return Some(Layout { root: root?, data: to..close });
+                        return Some(Layout { root: root?, data: to..close, prefixes });
                     }
                 }
                 Event::End(_) => depth = depth.checked_sub(1)?,
@@ -127,26 +257,28 @@ impl Layout {
     }
 }
 
-/// Whether the root's namespace declarations are the canonical ones.
-fn canonical_decls(e: &quick_xml::events::BytesStart<'_>) -> bool {
+/// The prefixes the root declares, when its namespace declarations are the canonical ones.
+fn canonical_decls(e: &quick_xml::events::BytesStart<'_>) -> Option<Vec<String>> {
     let mut default = false;
+    let mut prefixes = Vec::new();
     for a in e.attributes().with_checks(false) {
-        let Ok(a) = a else { return false };
+        let a = a.ok()?;
         let key = a.key.as_ref();
-        let Ok(value) = std::str::from_utf8(&a.value) else { return false };
+        let value = std::str::from_utf8(&a.value).ok()?;
         if key == b"xmlns" {
             if value != crate::ns::MAIN && value != crate::ns::MAIN_STRICT {
-                return false;
+                return None;
             }
             default = true;
         } else if let Some(prefix) = key.strip_prefix(b"xmlns:") {
-            let Ok(prefix) = std::str::from_utf8(prefix) else { return false };
-            if !crate::ns::NAMESPACES.iter().any(|(p, uri)| *p == prefix && *uri == value) {
-                return false;
+            let prefix = std::str::from_utf8(prefix).ok()?;
+            if prefix.is_empty() || crate::ns::CANONICAL.prefix(value) != prefix {
+                return None;
             }
+            prefixes.push(prefix.to_string());
         }
     }
-    default
+    default.then_some(prefixes)
 }
 
 /// Where the row that starts at `start` ends, by a full XML read of it.
@@ -181,25 +313,6 @@ fn row_end(text: &str, start: usize, limit: usize) -> Option<usize> {
     }
 }
 
-/// One row read by the tree reader, inside the root's start tag so that its names resolve as
-/// they do in the part.
-fn tree_row(root: &str, row: &str, opts: &Options<'_>) -> Option<El> {
-    let mut wrapped = String::with_capacity(root.len() + row.len() + 40);
-    wrapped.push_str(root);
-    wrapped.push_str("<sheetData>");
-    wrapped.push_str(row);
-    wrapped.push_str("</sheetData></worksheet>");
-    let mut out = None;
-    let (_, err) = opts.parse_streaming_partial(wrapped.as_bytes(), &["row"], |el| {
-        out = Some(el);
-        Ok::<(), craft_xml::Error>(())
-    });
-    if err.is_some() {
-        return None;
-    }
-    out
-}
-
 /// A borrowed `<c>`.
 struct RawCell<'a> {
     attrs: Range<usize>,
@@ -214,6 +327,14 @@ struct RawRow<'s, 'a> {
     attrs: &'s [Attr<'a>],
     own: Range<usize>,
     cells: &'s [RawCell<'a>],
+    /// What the tree reader would keep for this row, at most.
+    counts: Counts,
+}
+
+impl RawRow<'_, '_> {
+    fn counts(&self) -> Counts {
+        self.counts
+    }
 }
 
 struct RawCellRef<'s, 'a> {
@@ -266,9 +387,18 @@ struct Scanner<'a> {
     end: usize,
     attrs: Vec<Attr<'a>>,
     cells: Vec<RawCell<'a>>,
+    /// The prefixes the root declares.
+    prefixes: &'a [String],
+    /// The current row's `<v>`s and `<f>`s, and all its attributes, those not kept included.
+    leaves: usize,
+    attr_total: usize,
 }
 
 impl<'a> Scanner<'a> {
+    fn new(text: &'a str, data: Range<usize>, prefixes: &'a [String]) -> Scanner<'a> {
+        Scanner { text, at: data.start, end: data.end, attrs: Vec::new(), cells: Vec::new(), prefixes, leaves: 0, attr_total: 0 }
+    }
+
     fn bytes(&self) -> &'a [u8] {
         self.text.as_bytes()
     }
@@ -321,6 +451,7 @@ impl<'a> Scanner<'a> {
                 _ => {}
             }
             count += 1;
+            self.attr_total += 1;
             if count > max_attrs {
                 return None;
             }
@@ -339,6 +470,12 @@ impl<'a> Scanner<'a> {
                 return None;
             }
             if name.starts_with("xmlns") || name.starts_with("mc:") || name.starts_with("xml:") {
+                return None;
+            }
+            // A prefix the root doesn't declare reads as no prefix in the tree reader.
+            if let Some((prefix, _)) = name.split_once(':')
+                && !self.prefixes.iter().any(|p| p == prefix)
+            {
                 return None;
             }
             self.skip_space();
@@ -395,9 +532,11 @@ impl<'a> Scanner<'a> {
 
     /// A row in the subset; `None` when it is not one (the scanner's position is then
     /// meaningless).
-    fn row(&mut self, max_attrs: usize, max_cells: usize) -> Option<RawRow<'_, 'a>> {
+    fn row(&mut self, max_attrs: usize) -> Option<RawRow<'_, 'a>> {
         self.attrs.clear();
         self.cells.clear();
+        self.leaves = 0;
+        self.attr_total = 0;
         if !self.open("row") {
             return None;
         }
@@ -414,9 +553,6 @@ impl<'a> Scanner<'a> {
                     break;
                 }
                 if !self.open("c") {
-                    return None;
-                }
-                if self.cells.len() >= max_cells {
                     return None;
                 }
                 let first = self.attrs.len();
@@ -437,6 +573,7 @@ impl<'a> Scanner<'a> {
                             if cell.v.is_some() {
                                 return None;
                             }
+                            self.leaves += 1;
                             let mark = self.attrs.len();
                             let v = self.leaf("v", max_attrs)?;
                             // `<v>`'s own attributes are not read.
@@ -446,6 +583,7 @@ impl<'a> Scanner<'a> {
                             if cell.f.is_some() {
                                 return None;
                             }
+                            self.leaves += 1;
                             let first = self.attrs.len();
                             let text = self.leaf("f", max_attrs)?;
                             cell.f = Some((text, first..self.attrs.len()));
@@ -457,7 +595,10 @@ impl<'a> Scanner<'a> {
                 self.cells.push(cell);
             }
         }
-        Some(RawRow { attrs: &self.attrs, own, cells: &self.cells })
+        // Every element of the row and the text around and inside them: three nodes each at most.
+        let elements = 1 + self.cells.len() + self.leaves;
+        let counts = Counts { nodes: elements.saturating_mul(3), elements, attrs: self.attr_total };
+        Some(RawRow { attrs: &self.attrs, own, cells: &self.cells, counts })
     }
 }
 
@@ -512,15 +653,64 @@ mod tests {
         root
     }
 
-    /// The fast path reads `xml` as the tree reader does.
+    /// The fast path alone: its rows, counts and the rest of the part, or `None` when it
+    /// leaves any of the part to the slow path.
+    fn fast(xml: &str, limits: Limits) -> Option<(Vec<Row>, RowReader, Vec<u8>)> {
+        let opts = crate::package::part_options(limits);
+        let prepared = prepare(xml.as_bytes(), &opts)?;
+        let mut rows = Vec::new();
+        let outcome = prepared.rows(&mut |row| {
+            rows.push(row);
+            Ok::<(), ()>(())
+        });
+        match outcome {
+            Ok(Outcome::Done(reader)) => Some((rows, reader, prepared.tree())),
+            _ => None,
+        }
+    }
+
+    /// The fast path reads all of `xml`, as the tree reader does.
     fn same(xml: &str) {
-        let fast = read(xml.as_bytes(), Limits::default()).expect("the fast path reads this part");
+        let (fast_rows, reader, rest) = fast(xml, Limits::default()).expect("the fast path reads this part");
         let (rows, counts, root) = tree(xml);
-        assert_eq!(fast.rows, rows);
-        assert_eq!((fast.reader.rows, fast.reader.dropped, fast.reader.dropped_cells), counts);
-        let (rest, _) =
-            crate::package::part_options(Limits::default()).parse_streaming_partial(&fast.tree, &["row"], |_| Ok::<(), craft_xml::Error>(()));
+        assert_eq!(fast_rows, rows);
+        assert_eq!((reader.rows, reader.dropped, reader.dropped_cells), counts);
+        let (rest, _) = crate::package::part_options(Limits::default()).parse_streaming_partial(&rest, &["row"], |_| Ok::<(), craft_xml::Error>(()));
         assert_eq!(rest.map(empty_data), root);
+    }
+
+    /// What a worksheet read hands out, as text: rows, counts, how it stopped and the rest.
+    fn outcome(xml: &str, limits: Limits, stop_at: usize, fast: bool) -> String {
+        let opts = crate::package::part_options(limits);
+        let mut rows = Vec::new();
+        let mut each = |row: Row| {
+            if rows.len() == stop_at {
+                return Err(crate::Error::Invalid("stop".into()));
+            }
+            rows.push(row);
+            Ok(())
+        };
+        let (root, err, reader) = if fast {
+            crate::package::sheet_rows(xml.as_bytes(), &opts, &mut each)
+        } else {
+            crate::package::slow_rows(xml.as_bytes(), &opts, &mut each, 0)
+        };
+        let err = match err {
+            None => "-".to_string(),
+            Some(crate::package::Stop::Caller(e)) => format!("caller {e}"),
+            Some(crate::package::Stop::Xml(e)) => format!("xml {e}"),
+        };
+        // A caller's error ends the read: the counts and the rest of the part are not used.
+        if err.starts_with("caller") {
+            return format!("{rows:?}\n{err}");
+        }
+        let counts = (reader.rows, reader.dropped, reader.dropped_cells);
+        format!("{rows:?}\n{counts:?}\n{err}\n{:?}", root.map(empty_data))
+    }
+
+    /// A worksheet read with the fast path tried first gives what the tree reader alone gives.
+    fn same_read(xml: &str, limits: Limits, stop_at: usize) {
+        assert_eq!(outcome(xml, limits, stop_at, true), outcome(xml, limits, stop_at, false), "{xml}");
     }
 
     fn sheet(decls: &str, data: &str) -> String {
@@ -576,10 +766,85 @@ mod tests {
             sheet("", "").replace("<sheetData></sheetData>", "<sheetData/>"),
             sheet("", r#"<row r="1"><c r="A1"><v>1</v></c>"#),
         ] {
-            assert!(read(xml.as_bytes(), Limits::default()).is_none(), "{xml}");
+            assert!(fast(&xml, Limits::default()).is_none(), "{xml}");
+            same_read(&xml, Limits::default(), usize::MAX);
         }
         let mut utf16 = vec![0xFF, 0xFE];
         utf16.extend(sheet("", data).encode_utf16().flat_map(u16::to_le_bytes));
-        assert!(read(&utf16, Limits::default()).is_none());
+        let opts = crate::package::part_options(Limits::default());
+        assert!(prepare(&utf16, &opts).is_none());
+    }
+
+    /// A sheet the fast path can't read to the end, or whose rest is damaged, is read by the
+    /// tree reader with the same rows, handed out once each.
+    #[test]
+    fn a_read_the_fast_path_gives_up_on_gives_the_tree_readers_rows() {
+        let data = r#"<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>a</t></is></c></row>"#;
+        let tail = r#"<row r="3"><c r="A3"><v>3</v></c></row>"#;
+        for xml in [
+            // A second sheetData, rows after markup the scan can't place, a damaged rest.
+            sheet("", data).replace("</sheetData>", &format!("</sheetData><sheetData>{tail}</sheetData>")),
+            sheet("", &format!("{data}<!-- c -->{tail}")),
+            {
+                // Cut short in the middle of a tag after the cells.
+                let x = sheet("", data);
+                x[..x.find("<pageMargins").unwrap_or(0) + 15].to_string()
+            },
+            // Attributes with a prefix the root doesn't declare.
+            sheet("", r#"<row r="1" z:a="1"><c r="A1" z:b="2"><v>1</v></c></row>"#),
+            sheet(EXCEL_DECLS, r#"<row r="1" x14ac:dyDescent="0.25" q:x="1"><c r="A1"><v>1</v></c></row>"#),
+        ] {
+            same_read(&xml, Limits::default(), usize::MAX);
+            same_read(&xml, Limits::default(), 1);
+        }
+    }
+
+    /// Tight limits refuse the same rows on both paths.
+    #[test]
+    fn limits_refuse_the_same_rows_on_both_paths() {
+        let mut data = String::new();
+        for r in 1..=12 {
+            if r % 3 == 0 {
+                data.push_str(&format!(r#"<row r="{r}"><c r="A{r}" t="inlineStr"><is><t>t{r}</t></is></c></row>"#));
+            } else {
+                data.push_str(&format!(r#"<row r="{r}" spans="1:2"><c r="A{r}" s="1"><f>B{r}+1</f><v>{r}</v></c><c r="B{r}"><v>2</v></c></row>"#));
+            }
+            data.push('\n');
+        }
+        let xml = sheet(EXCEL_DECLS, &data);
+        let mut cases = Vec::new();
+        for n in [8, 12, 16, 20, 24, 28, 32, 40, 60, 200] {
+            cases.push(Limits { max_nodes: n, ..Limits::default() });
+        }
+        for n in [6, 8, 10, 12, 14, 20, 40] {
+            cases.push(Limits { max_elements: n, ..Limits::default() });
+        }
+        for n in [3, 5, 8, 10, 12, 16, 30] {
+            cases.push(Limits { max_attrs_total: n, ..Limits::default() });
+        }
+        for n in [2, 3, 4, 5, 6] {
+            cases.push(Limits { max_depth: n, ..Limits::default() });
+        }
+        for n in [0, 1, 2] {
+            cases.push(Limits { max_attrs: n, ..Limits::default() });
+        }
+        for limits in cases {
+            same_read(&xml, limits, usize::MAX);
+        }
+    }
+
+    /// Rows outside the subset between rows in it, many times over.
+    #[test]
+    fn mixed_rows_read_as_the_tree_reads_them() {
+        let mut data = String::new();
+        for r in 1..=200 {
+            if r % 2 == 0 {
+                data.push_str(&format!(r#"<row r="{r}"><c r="A{r}" t="inlineStr"><is><t>t{r}</t></is></c></row>"#));
+            } else {
+                data.push_str(&format!(r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c></row>"#));
+            }
+        }
+        same(&sheet(EXCEL_DECLS, &data));
+        same_read(&sheet(EXCEL_DECLS, &data), Limits::default(), 57);
     }
 }
