@@ -9,9 +9,55 @@ pub fn suggest(word: &str, max: usize) -> Vec<String> {
     suggest_in(&super::dictionary(), word, max)
 }
 
-/// [`suggest`] against a given dictionary.
+/// [`suggest`] against a given dictionary. A word with a vowel letter typed in parts (`અ` + `ા`
+/// for `આ`) is corrected as it should be typed ([`crate::vowel_letters`]), since the dictionary
+/// spells its words so; that spelling comes first (as the dictionary shows its words) when the
+/// dictionary has it and the word is one the ranking takes (one word, not too long). A word with
+/// a nukta is then corrected as written without it ([`super::without_nukta`]), the spelling
+/// dictionaries list, then as typed, for a dictionary that lists nukta spellings. The word as
+/// typed is never offered.
 pub fn suggest_in(d: &AffixDict, word: &str, max: usize) -> Vec<String> {
-    crate::affix_suggest::suggest_in(d, word, max, &Tuning::DEFAULT)
+    if max == 0 {
+        return Vec::new();
+    }
+    // The shared search trims its input, so the typed word is left out as trimmed.
+    let word = word.trim();
+    let mut out: Vec<String> = Vec::new();
+    let fixed = crate::vowel_letters::compose(word, crate::vowel_letters::GUJARATI);
+    if let Some(fixed) = fixed.as_deref().map(str::trim) {
+        let one_word = !fixed.is_empty() && fixed.chars().count() <= crate::affix_suggest::MAX_LETTERS && !fixed.contains(char::is_whitespace);
+        if one_word && d.check(fixed) && d.can_suggest(fixed) {
+            let shown = d.output(fixed).into_owned();
+            if shown != word {
+                out.push(shown);
+            }
+        }
+    }
+    // The spelling corrected from here on: the shared search leaves out its own input, not the
+    // word as typed, which OCONV can give back, so each search asks for one more.
+    let target = fixed.as_deref().unwrap_or(word);
+    let add = |out: &mut Vec<String>, s: String| {
+        if out.len() < max && s != word && !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    if let Some(plain) = super::without_nukta(target) {
+        // The plain spelling itself comes first when the dictionary offers it, as shown (`OCONV`,
+        // as the shared search's results are).
+        if d.can_suggest_cased(&plain, &plain) {
+            add(&mut out, d.output(&plain).into_owned());
+        }
+        for s in crate::affix_suggest::suggest_in(d, &plain, max.saturating_add(1), &Tuning::DEFAULT) {
+            add(&mut out, s);
+        }
+        if out.len() >= max {
+            return out;
+        }
+    }
+    for s in crate::affix_suggest::suggest_in(d, target, max.saturating_add(1), &Tuning::DEFAULT) {
+        add(&mut out, s);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -83,6 +129,77 @@ mod tests {
             let s = suggest(word, 8);
             assert!(s.contains(&want.into()), "{word}: {s:?}");
         }
+    }
+
+    /// A word with a vowel letter typed in parts (`ઓ` as `અ` + `ો`) and another slip is ranked
+    /// as it should be typed, so the dictionary's word is found.
+    #[test]
+    fn vowel_letters_typed_in_parts_are_ranked_as_typed_right() {
+        crate::gu::test_dict::install();
+        let s = suggest("ગામઅોમા", 8);
+        assert!(s.contains(&"ગામઓમાં".into()), "{s:?}");
+        // With no other slip, the word typed right is the first suggestion.
+        assert_eq!(suggest("ઘરઅો", 8).first().map(String::as_str), Some("ઘરઓ"));
+        assert!(suggest("ઘરઅો", 0).is_empty());
+        // That word is shown as the dictionary shows its words (OCONV), and only for one word.
+        let d = AffixDict::from_hunspell("SET UTF-8\nOCONV 1\nOCONV ઓ X\n", "1\nઘરઓ\n", &[]).unwrap();
+        let first = suggest_in(&d, "ઘરઅો", 8).into_iter().next();
+        assert_eq!(first.as_deref(), Some(&*d.output("ઘરઓ")));
+        assert_ne!(first.as_deref(), Some("ઘરઓ"));
+        // Never the input itself, even when the dictionary shows the word typed in parts.
+        let d = AffixDict::from_hunspell("SET UTF-8\nOCONV 1\nOCONV ઓ અો\n", "1\nઘરઓ\n", &[]).unwrap();
+        assert!(!suggest_in(&d, "ઘરઅો", 1).contains(&"ઘરઅો".into()));
+        // Then it takes no slot: another word is still offered when one is asked for.
+        let d = AffixDict::from_hunspell("SET UTF-8\nREP 1\nREP ઘરઓ ઘરઔ\nOCONV 1\nOCONV ઓ અો\n", "2\nઘરઓ\nઘરઔ\n", &[]).unwrap();
+        assert_eq!(suggest_in(&d, "ઘરઅો", 1), ["ઘરઔ"]);
+        let d = AffixDict::from_hunspell("SET UTF-8\nREP 1\nREP ઘરઓ ઘરઔ\nOCONV 1\nOCONV ઔ અો\n", "1\nઘરઔ\n", &[]).unwrap();
+        assert!(!suggest_in(&d, "ઘરઅો", 8).contains(&"ઘરઅો".into()));
+        // A ranked word shown as the typed one takes no slot either: two asked for, two given.
+        let d = AffixDict::from_hunspell("SET UTF-8\nREP 2\nREP ઘરઓ ઘરઔ\nREP ઘરઓ ઘરએ\nOCONV 1\nOCONV ઔ અો\n", "3\nઘરઓ\nઘરઔ\nઘરએ\n", &[]).unwrap();
+        let s = suggest_in(&d, "ઘરઅો", 2);
+        assert_eq!(s.len(), 2, "{s:?}");
+        assert_eq!(s.first().map(String::as_str), Some("ઘરઓ"), "{s:?}");
+        assert!(!s.contains(&"ઘરઅો".into()), "{s:?}");
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nઘરઓ ગામ\n", &[]).unwrap();
+        assert!(d.check("ઘરઓ ગામ"));
+        assert!(suggest_in(&d, "ઘરઅો ગામ", 8).is_empty());
+    }
+
+    /// A misspelled word with a nukta gets the dictionary's spelling without it.
+    #[test]
+    fn nukta_misspellings_get_the_word_without_nukta() {
+        crate::gu::test_dict::install();
+        for (word, want) in [("ફ\u{0ABC}ળળ", "ફળ"), ("ઝ\u{0ABC}ાડડ", "ઝાડ")] {
+            let s = suggest(word, 8);
+            assert!(s.contains(&want.into()), "{word:?}: {s:?}");
+        }
+        // A dictionary that lists the nukta spelling still offers it.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nફ\u{0ABC}િઝ\u{0ABC}િક્સ\n", &[]).unwrap();
+        let s = suggest_in(&d, "ફ\u{0ABC}િઝ\u{0ABC}િક્સસ", 8);
+        assert!(s.contains(&"ફ\u{0ABC}િઝ\u{0ABC}િક્સ".into()), "{s:?}");
+        // The word as typed is never offered, though the plain form's search reaches it.
+        let d = AffixDict::from_hunspell("SET UTF-8\nREP 1\nREP ફ ફ\u{0ABC}\n", "2\nફળ\nફ\u{0ABC}ળ\n", &[]).unwrap();
+        for max in [1, 8] {
+            let s = suggest_in(&d, "ફ\u{0ABC}ળ", max);
+            assert!(s.len() <= max && !s.contains(&"ફ\u{0ABC}ળ".into()), "{max}: {s:?}");
+        }
+    }
+
+    #[test]
+    fn typed_nukta_word_does_not_consume_a_suggestion_slot() {
+        let aff = "SET UTF-8\nREP 2\nREP ફિઝિક્સ ફ\u{0ABC}િઝ\u{0ABC}િક્સ\nREP ફિઝિક્સ ફિઝિક્સસ\n";
+        let dic = "2\nફ\u{0ABC}િઝ\u{0ABC}િક્સ\nફિઝિક્સસ\n";
+        let d = AffixDict::from_hunspell(aff, dic, &[]).unwrap();
+
+        assert_eq!(suggest_in(&d, "ફ\u{0ABC}િઝ\u{0ABC}િક્સ", 1), ["ફિઝિક્સસ"]);
+        assert_eq!(suggest_in(&d, "  ફ\u{0ABC}િઝ\u{0ABC}િક્સ ", 1), ["ફિઝિક્સસ"]);
+        // A forbidden nukta spelling whose plain form is listed gets the plain form first, ahead
+        // of the plain form's own neighbours.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\nREP 1\nREP ળ ણ\n", "3\nફળ\nફણ\nફ\u{0ABC}ળ/F\n", &[]).unwrap();
+        assert_eq!(suggest_in(&d, "ફ\u{0ABC}ળ", 1), ["ફળ"]);
+        // It is shown as the dictionary's output conversion writes it.
+        let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\nOCONV 1\nOCONV ળ ણ\n", "2\nફળ\nફ\u{0ABC}ળ/F\n", &[]).unwrap();
+        assert_eq!(suggest_in(&d, "ફ\u{0ABC}ળ", 1), ["ફણ"]);
     }
 
     #[test]
