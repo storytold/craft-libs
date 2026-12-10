@@ -38,6 +38,9 @@ struct Strip<'a> {
     /// The registered bar takes only the Alt+letter chords it claims (`FocusedRecord::menu_bar_by_claim`): every other
     /// Alt+letter is an ordinary press.
     menu_bar_by_claim: bool,
+    /// Alt does not reach the registered bar (`FocusedRecord::menu_bar_without_alt`): a lone Alt neither focuses it nor
+    /// alerts in a field that holds drafts, and an Alt+letter is an ordinary press.
+    menu_bar_without_alt: bool,
     /// The registered bar holds the focus (F10 or a lone Alt gave it a title) with no menu open.
     bar_focused: bool,
     /// The focused stop holds drafts (`KeyUse::holds_drafts`): a lone Alt alerts instead of focusing the menu bar.
@@ -190,9 +193,14 @@ impl Strip<'_> {
                 // The canvas's Space is a momentary chord: its release ends the command, so it stays readable.
                 let held_by_canvas = key == Key::Space && self.canvas_space;
                 if let Some(held) = input.physical.or(input.typed) {
-                    consumed.retain(|k| *k != held);
-                    if !kept && !held_by_canvas {
-                        consumed.push(held);
+                    // A withheld repeat of a key already down here (a canvas tool's claimed Space during its drag) leaves
+                    // the release with the press it repeats: a momentary command that press holds ends at the key-up.
+                    let repeats_seen_press = down.contains(&held);
+                    if kept || !repeats_seen_press {
+                        consumed.retain(|k| *k != held);
+                        if !kept && !held_by_canvas {
+                            consumed.push(held);
+                        }
                     }
                 }
                 kept
@@ -284,7 +292,7 @@ impl Strip<'_> {
                 // on top of the command.
                 false
             }
-            KeyEvent::PointerPress => {
+            KeyEvent::PointerPress | KeyEvent::PointerUse => {
                 alt.other_key = true;
                 true
             }
@@ -353,7 +361,8 @@ impl Strip<'_> {
     /// between, goes to the tool that claims it on every OS, else focuses the menu bar off a Mac (9.7). In a field that
     /// holds drafts it only alerts, so the draft keeps its focus (L-52). A release that ended an Alt+numpad code is no
     /// lone Alt: the code's digits were the keys between. Nor is one the window loses the focus with, before or after it
-    /// in the frame: Alt+Tab switched windows, and its Tab never came.
+    /// in the frame: Alt+Tab switched windows, and its Tab never came. A bar registered without Alt
+    /// (`menu_bar_without_alt`) is not focused, and a field that holds drafts does not alert.
     fn alt_change(&self, batch: &mut Batch, alt: &mut AltTrack, held: Mods, arrival: Arrival) {
         // An Alt reported held while the window is away, or in the frame the focus comes back, is a hold that began in
         // another window (Alt+Tab and back with Alt still down), not a press here: its release is no lone Alt.
@@ -367,10 +376,10 @@ impl Strip<'_> {
         let lone = !alt.other_key && !self.alt_code_ended && !arrival.focus_lost_next;
         if !held.alt && alt.down && lone && (self.alt_claimed || self.os != Os::Mac) {
             if self.holds_drafts {
-                batch.refused = true;
+                batch.refused = !self.menu_bar_without_alt;
             } else if self.alt_claimed {
                 batch.alt_tap = true;
-            } else if self.menu_bar {
+            } else if self.menu_bar && !self.menu_bar_without_alt {
                 batch.menu.push(MenuKey::Focus);
             }
         }
@@ -398,6 +407,8 @@ impl Strip<'_> {
         let on_bar = self.bar_focused && !mods.alt && !mods.ctrl && !mods.cmd;
         let mnemonic = self.menu_bar
             && !self.menu_bar_by_claim
+            // A bar registered without Alt takes only the letters of the focused bar.
+            && (!self.menu_bar_without_alt || on_bar)
             && self.os != Os::Mac
             && key.is_letter()
             && ((mods == Mods::ALT && !self.shortcut_text(input)) || on_bar);
@@ -809,6 +820,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             window_shortcuts: &window_shortcuts,
             menu_bar,
             menu_bar_by_claim: record.menu_bar_by_claim,
+            menu_bar_without_alt: record.menu_bar_without_alt,
             bar_focused: record.menu_bar.is_some() && record.focused == record.menu_bar,
             holds_drafts: keys.is_some_and(|keys| keys.holds_drafts),
             canvas_space: hole.as_ref().is_some_and(|hole| hole.space || hole.space_pressed),

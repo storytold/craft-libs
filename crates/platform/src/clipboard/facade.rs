@@ -3,7 +3,7 @@
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
-use super::backend::{ClipboardBackend, LaterRead, TryLaterRead, Written};
+use super::backend::{ClipboardBackend, LaterRead, TryLaterRead, TryLaterReadWithText, Written};
 use super::types::{ClipboardError, ClipboardImage, ClipboardLimits, Flavor, SVG, TEXT};
 
 /// The app's clipboard: one per window, on the UI thread.
@@ -121,6 +121,22 @@ impl Clipboard {
                 return Err(ClipboardError::TooLarge { limit: cap });
             }
             Ok(Some(flavor))
+        })))
+    }
+
+    /// As [`try_read_later`](Self::try_read_later), with optional text observed alongside the requested flavor.
+    /// An observation larger than [`ClipboardLimits::text_bytes`] is unavailable.
+    pub fn try_read_later_with_text(&mut self, mimes: &[&str]) -> Result<Option<TryLaterReadWithText>, ClipboardError> {
+        let limits = self.limits;
+        let Some(make) = self.backend.try_read_later_with_text(mimes, read_limit(&limits, mimes), limits.text_bytes)? else { return Ok(None) };
+        Ok(Some(Box::new(move || {
+            let Some(mut read) = make()? else { return Ok(None) };
+            let cap = read_limit(&limits, &[&*read.flavor.mime]);
+            if read.flavor.data.len() as u64 > cap {
+                return Err(ClipboardError::TooLarge { limit: cap });
+            }
+            read.text = read.text.filter(|text| text.len() as u64 <= limits.text_bytes);
+            Ok(Some(read))
         })))
     }
 

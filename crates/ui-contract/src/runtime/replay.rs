@@ -207,6 +207,9 @@ pub(crate) struct Facts {
     pub(crate) holes: Vec<Hole>,
     /// The wheel takers the run registered (`wheel::register`): a share of the wheel for one runs it.
     pub(crate) takers: Vec<egui::Id>,
+    /// The run opened a `WheelScope::Bar` scope (`note_bar`): its fields' wheel takers hold the area the scope showed,
+    /// in screen space (`WheelTaker::field_area`), which a move of the record would leave behind, so it is pinned.
+    pub(crate) opens_bar: bool,
 }
 
 /// An overlay layer a run showed: its egui layer and its rect in screen space.
@@ -262,9 +265,10 @@ impl Record {
     }
 
     /// Whether the record replays only where it ran, at the offset and clip of its run: it shows an overlay, which a
-    /// host places in screen space by its anchor, so a move of the record is no move of the layer.
+    /// host places in screen space by its anchor, so a move of the record is no move of the layer; or it opens a bar
+    /// scope, whose area its fields' wheel takers hold as the scope showed it (`Facts::opens_bar`).
     pub(crate) fn pinned(&self) -> bool {
-        !self.facts.overlays.is_empty()
+        !self.facts.overlays.is_empty() || self.facts.opens_bar
     }
 }
 
@@ -344,6 +348,7 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             // A hole is the outer record's too while that record also closes before the content shown in it runs.
             outer.facts.holes.extend(open.facts.holes.iter().filter_map(Hole::outward_one));
             outer.facts.takers.extend(open.facts.takers.iter().copied());
+            outer.facts.opens_bar |= open.facts.opens_bar;
         } else {
             recorder.journal.clear();
         }
@@ -509,6 +514,7 @@ pub(crate) fn replay(ctx: &Context, record: &Record, shift: &RecordShift) {
         facts.reads.extend(record.facts.reads.iter().copied());
         facts.inputs.extend(record.facts.inputs);
         facts.wake = min_wake(facts.wake, record.facts.wake);
+        facts.opens_bar |= record.facts.opens_bar;
         // The replayed record's holes reach the record around the replay as a close of its run would have passed them.
         facts.holes.extend(record.facts.holes.iter().filter_map(Hole::outward_one).map(|hole| Hole { rect: shift.rect(hole.rect), ..hole }));
     });
@@ -705,6 +711,11 @@ pub(crate) fn note_taker(ctx: &Context, owner: egui::Id) {
 /// Notes that the running code recorded the layer stack entry `id`, by a run or a replay.
 pub(crate) fn note_layer(ctx: &Context, id: egui::Id) {
     with_open(ctx, |facts| facts.layers.push(id));
+}
+
+/// Notes that the running code opened a `WheelScope::Bar` scope (`Facts::opens_bar`).
+pub(crate) fn note_bar(ctx: &Context) {
+    with_open(ctx, |facts| facts.opens_bar = true);
 }
 
 /// Notes that the running code did something a replay cannot repeat.

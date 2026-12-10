@@ -56,6 +56,8 @@ mod session_tests;
 pub mod temp;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod temp_tests;
+#[cfg(feature = "trash")]
+pub mod trash;
 #[cfg(feature = "usage")]
 pub mod usage;
 pub mod watch;
