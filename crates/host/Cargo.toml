@@ -1,0 +1,31 @@
+[package]
+name = "craft-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "The shared services of a Craft app (identity, language, settings sections, commands, jobs), installed once and read by every library feature"
+
+[lints]
+workspace = true
+
+[dependencies]
+bitflags = { workspace = true }
+craft-i18n = { workspace = true }
+egui = { workspace = true, optional = true }
+serde = { workspace = true }
+web-time = "1.1"
+toml = { version = "1.1", default-features = false, features = ["std", "parse", "serde"] }
+
+[features]
+# `Host::install` and `Host::of`: the Host as an egui context plugin. Never craft-ui.
+ui = ["dep:egui"]
+# Native event-loop platform configuration for UI shells.
+winit-adapter = ["dep:winit"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+winit = { version = "0.30", default-features = false, optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["x11"], optional = true }

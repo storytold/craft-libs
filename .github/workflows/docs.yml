@@ -1,0 +1,68 @@
+name: Docs
+
+# Builds the documentation of every workspace crate with warnings as errors, so a public item
+# without a doc comment or a broken doc link fails, including crates no other workflow covers.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
+  pull_request:
+    paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
+
+concurrency:
+  # A pull request and main each have one group, so a newer push cancels the queued or running run
+  # it supersedes; manual runs get a group of their own and always finish.
+  group: docs-${{ (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  docs:
+    timeout-minutes: 45
+    name: Workspace docs
+    runs-on: ubuntu-latest
+    # craft-proof's build embeds the Language data from craft-i18n, at the commit in craft-i18n.rev.
+    env:
+      CRAFT_I18N_DIR: ${{ github.workspace }}/craft-i18n
+      CRAFT_I18N_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          # The token isn't needed after checkout; cargo runs build scripts and proc macros from
+          # dependencies, so don't leave it in .git/config for that third-party code to read.
+          persist-credentials: false
+      - name: Read craft-i18n.rev
+        id: i18n
+        run: echo "rev=$(tr -d '[:space:]' < craft-i18n.rev)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: storytold/craft-i18n
+          ref: ${{ steps.i18n.outputs.rev }}
+          path: craft-i18n
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
+          components: clippy
+      # Pull requests restore the cache but never save one (a 1.1 GB entry per open PR otherwise).
+      - uses: step-security/rust-cache@v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # A lib build selects no dev-dependency, so craft-ui's `testing` stays off as in an app's
+      # build: warnings that show only without it fail here.
+      - name: Facade as an app builds it
+        run: cargo clippy -p craft --lib --locked --features ui,layers,color,draw,imaging -- -D warnings
+      - name: Docs (links and missing docs)
+        run: cargo doc --workspace --no-deps --locked --keep-going
+        env:
+          RUSTDOCFLAGS: -D warnings
+      # The crates whose features add public items document with every feature too; the
+      # per-crate workflows document the media, audio and video crates.
+      - name: Docs with all features
+        run: cargo doc -p craft-ui -p craft-ui-contract -p craft-ui-widgets -p craft-ui-panels -p craft-ui-canvas -p craft-ui-patterns -p craft-ui-shell -p craft-doc -p craft-pdf --all-features --no-deps --locked --keep-going
+        env:
+          RUSTDOCFLAGS: -D warnings

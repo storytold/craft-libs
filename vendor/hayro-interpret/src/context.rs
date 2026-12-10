@@ -5,7 +5,7 @@ use crate::font::{Font, StandardFont};
 use crate::interpret::state::{ClipType, State, TextStateFont};
 use crate::ocg::OcgState;
 use crate::util::{BezPathExt, Float64Ext};
-use crate::{ClipPath, Device, FillRule, InterpreterSettings, InterpreterWarning, StrokeProps};
+use crate::{ClipPath, Device, FillRule, InterpreterSettings, StrokeProps};
 use hayro_syntax::content::ops::Transform;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
@@ -38,9 +38,11 @@ std::thread_local! {
     // `InterpreterWarning::ContentTruncated`.
     static CONTENT_TRUNCATED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     // PdfCraft patch (89): the form XObjects being drawn on this page, outermost first, across
-    // the contexts of the tiling patterns, Type 3 glyphs, soft masks and groups painted while
-    // they draw. A form already on it draws itself and is skipped. Its length is bounded by the
-    // nesting limits: every form on it is nested in the ones before it.
+    // the contexts of the groups painted while they draw; a soft mask's group, a tiling pattern's
+    // cell and a Type 3 glyph's procedure draw within the forms where the mask or pattern was set
+    // or the glyph was shown (`drawing_within`). A form already on it draws itself and is
+    // skipped. Its length is bounded by the nesting limits: every form on it is nested in the
+    // ones before it.
     static FORMS_DRAWING: RefCell<Vec<hayro_syntax::object::ObjectIdentifier>> =
         const { RefCell::new(Vec::new()) };
 }
@@ -136,6 +138,41 @@ pub(crate) fn hold_content(len: usize) -> Option<HeldContent> {
 /// PdfCraft patch: count `len` bytes held for the rest of the page (its own contents).
 pub(crate) fn charge_content(len: usize) {
     CONTENT_LEFT.with(|c| c.set(c.get().saturating_sub(len)));
+}
+
+/// PdfCraft patch (89): the forms being drawn now, outermost first.
+pub(crate) fn forms_drawing() -> Vec<hayro_syntax::object::ObjectIdentifier> {
+    FORMS_DRAWING.with(|forms| forms.try_borrow().map(|f| f.clone()).unwrap_or_default())
+}
+
+/// PdfCraft patch (89): runs `draw` with `forms` as the forms being drawn, then puts back the
+/// ones it replaced. A soft mask draws its group where the masked content paints, inside forms
+/// that only use the mask; it is nested in the forms drawing where it was set. A tiling pattern's
+/// cell and a Type 3 glyph's procedure are likewise nested in the forms drawing where the pattern
+/// was set or the glyph was shown, wherever the device interprets them.
+pub(crate) fn drawing_within<R>(
+    forms: &[hayro_syntax::object::ObjectIdentifier],
+    draw: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Vec<hayro_syntax::object::ObjectIdentifier>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = std::mem::take(&mut self.0);
+            FORMS_DRAWING.with(|forms| {
+                if let Ok(mut forms) = forms.try_borrow_mut() {
+                    *forms = outer;
+                }
+            });
+        }
+    }
+    let outer = FORMS_DRAWING.with(|current| {
+        current
+            .try_borrow_mut()
+            .map(|mut current| std::mem::replace(&mut *current, forms.to_vec()))
+    });
+    // Restored on unwind too, so a caught panic leaves the stack of the forms still drawing.
+    let _restore = outer.ok().map(Restore);
+    draw()
 }
 
 /// PdfCraft patch (18): whether content was skipped because the page's budget ran out.
@@ -239,9 +276,24 @@ impl<'a> InterpreterCache<'a> {
     }
 }
 
+/// The clip contributed by the current text object, pending until `ET`.
+#[derive(Default)]
+pub(crate) struct TextClip {
+    /// Glyph outlines in device space, using the transform at each text show.
+    pub(crate) path: BezPath,
+}
+
+/// The stream-local state to restore when interpretation returns to the caller.
+pub(crate) struct StreamState {
+    floor: usize,
+    text_clip: TextClip,
+}
+
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
 pub struct Context<'a> {
     states: Vec<State<'a>>,
+    /// Pending glyph outlines belong to a text object and are outside the `q/Q` state stack.
+    pub(crate) text_clip: TextClip,
     path: BezPath,
     sub_path_start: Point,
     last_point: Point,
@@ -257,9 +309,8 @@ pub struct Context<'a> {
     /// a limit was reached, the clip count to return to at its `Q`.
     saved_bytes: usize,
     skipped_saves: Vec<usize>,
-    /// PdfCraft patch (68): the `num_states` at which the nested content stream (a form, an
-    /// appearance, a glyph or pattern cell) being interpreted started, or 0 in page content. A
-    /// `Q` there has no `q` of its own stream to match (see `stream_floor_reached`).
+    /// The graphics-state depth at entry to page or nested content. A `Q` at this depth has
+    /// no matching `q` in the current content.
     stream_floor: usize,
     // PdfCraft patch (63).
     /// This is the content of a luminosity soft mask whose group colour space is `/DeviceCMYK`,
@@ -286,7 +337,6 @@ fn state_bytes(state: &State<'_>) -> usize {
                 .saturating_mul(size_of::<f32>()),
         )
         .saturating_add(state.clips.len().saturating_mul(size_of::<ClipType>()))
-        .saturating_add(state.text_state.clip_paths.elements().len().saturating_mul(size_of::<PathEl>()))
 }
 
 impl<'a> Context<'a> {
@@ -343,6 +393,7 @@ impl<'a> Context<'a> {
             sub_path_start: Point::default(),
             clip: None,
             bbox: vec![bbox],
+            text_clip: TextClip::default(),
             path: BezPath::new(),
             interpreter_cache: cache.clone(),
             ocg_state,
@@ -357,13 +408,19 @@ impl<'a> Context<'a> {
     /// PdfCraft patch (89): begins drawing the form `id`; `false` when that form is already
     /// being drawn, so drawing it again would never end (ISO 32000-2 §8.10.1: a form is a
     /// self-contained description; one that contains itself describes nothing finite). The
-    /// skip is reported as `InterpreterWarning::ContentTruncated`. A form without an object
-    /// number can't be told apart and is only bounded by the nesting limits.
+    /// inner drawing is skipped; that is not reported as `InterpreterWarning::ContentTruncated`,
+    /// because the page was not cut short by a size budget: a cycle was skipped as the
+    /// specification requires. A soft mask (or a knockout mask built from one) may legally
+    /// paint a form already on the stack; reporting that skip as truncation made VectorCraft
+    /// reject a 200-shape knockout-mask PDF that otherwise imported completely
+    /// (storytold/craft-libs#778). A form without an object number can't be told apart and is
+    /// only bounded by the nesting limits.
     ///
     /// The forms being drawn are those of this page's context and of every context painting
     /// inside it (a tiling pattern, a Type 3 glyph, a soft mask or a group), so a form that
     /// reaches itself through one of those is skipped too, while a form drawn again after it
-    /// has finished draws as usual.
+    /// has finished draws as usual. A soft mask, tiling pattern or Type 3 glyph draws inside
+    /// the forms it was set in, wherever the device interprets it ([`drawing_within`]).
     pub(crate) fn enter_form(
         &mut self,
         id: Option<hayro_syntax::object::ObjectIdentifier>,
@@ -385,7 +442,6 @@ impl<'a> Context<'a> {
         });
         if entered == Some(false) {
             warn!("form XObject draws itself; the inner drawing is skipped");
-            CONTENT_TRUNCATED.with(|truncated| truncated.set(true));
             return false;
         }
         true
@@ -605,16 +661,19 @@ impl<'a> Context<'a> {
         self.get().graphics_state.stroke_props.clone()
     }
 
-    /// PdfCraft patch (68): starts a nested content stream at the current depth and returns the
-    /// floor of the stream it runs inside, for `leave_stream`.
-    pub(crate) fn enter_stream(&mut self) -> usize {
+    /// Start page or nested content with its own pending text clip and graphics-state floor.
+    pub(crate) fn enter_stream(&mut self) -> StreamState {
         let depth = self.num_states();
-        std::mem::replace(&mut self.stream_floor, depth)
+        StreamState {
+            floor: std::mem::replace(&mut self.stream_floor, depth),
+            text_clip: std::mem::take(&mut self.text_clip),
+        }
     }
 
-    /// PdfCraft patch (68): ends a content stream begun with `enter_stream`.
-    pub(crate) fn leave_stream(&mut self, outer_floor: usize) {
-        self.stream_floor = outer_floor;
+    /// Discard unfinished text clipping before returning to the enclosing content.
+    pub(crate) fn leave_stream(&mut self, outer: StreamState) {
+        self.stream_floor = outer.floor;
+        self.text_clip = outer.text_clip;
     }
 
     /// PdfCraft patch (68): every `q` of the current content stream has been matched, so a `Q`
@@ -846,5 +905,94 @@ mod saved_state_tests {
         ctx.pre_concat_affine(Affine::scale(2.0));
         ctx.restore_state(&mut device);
         assert_eq!(ctx.get().ctm, Affine::IDENTITY);
+    }
+}
+
+/// A form that paints itself is skipped so interpretation ends; that skip is not
+/// reported as [`crate::interpret::InterpreterWarning::ContentTruncated`] (craft-libs#778).
+#[cfg(test)]
+mod form_cycle_tests {
+    use super::*;
+    use crate::device::DummyDevice;
+    use crate::interpret::{InterpreterSettings, InterpreterWarning, interpret_page};
+    use hayro_syntax::Pdf;
+    use std::sync::{Arc, Mutex};
+
+    fn pdf_from_objects(bodies: &[String]) -> Pdf {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in bodies.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", bodies.len() + 1).as_bytes());
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", bodies.len() + 1).as_bytes());
+        Pdf::new(out).expect("synthetic pdf")
+    }
+
+    fn stream(dict: &str, data: &str) -> String {
+        format!("<< {dict} /Length {} >>\nstream\n{data}endstream", data.len())
+    }
+
+    fn warnings_from(pdf: &Pdf) -> Vec<InterpreterWarning> {
+        let warnings = Arc::new(Mutex::new(Vec::new()));
+        let settings = InterpreterSettings {
+            warning_sink: {
+                let warnings = warnings.clone();
+                Arc::new(move |warning| warnings.lock().expect("warnings").push(warning))
+            },
+            ..InterpreterSettings::default()
+        };
+        let cache = InterpreterCache::new();
+        let mut context = Context::new(Affine::IDENTITY, Rect::new(0.0, 0.0, 100.0, 100.0), &cache, pdf.xref(), settings);
+        interpret_page(&pdf.pages()[0], &mut context, &mut DummyDevice);
+        warnings.lock().expect("warnings").clone()
+    }
+
+    fn is_truncated(warnings: &[InterpreterWarning]) -> bool {
+        warnings.iter().any(|w| matches!(w, InterpreterWarning::ContentTruncated))
+    }
+
+    /// A form whose content draws itself: the recursive `Do` is skipped, the fill still
+    /// paints, and the page is not reported as truncated.
+    #[test]
+    fn a_form_that_draws_itself_is_skipped_and_is_not_content_truncated() {
+        let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /F 5 0 R >> >>", "0 0 100 100 re f\n/F Do\n");
+        let contents = stream("", "/F Do\n");
+        let pdf = pdf_from_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /F 5 0 R >> >> >>".into(),
+            contents,
+            form,
+        ]);
+        let warnings = warnings_from(&pdf);
+        assert!(!content_was_truncated());
+        assert!(!is_truncated(&warnings), "{warnings:?}");
+    }
+
+    /// Form A draws form B, which draws form A: the cycle is skipped the same way, and
+    /// is not reported as a content-size truncation.
+    #[test]
+    fn a_pair_of_forms_that_draw_each_other_is_not_content_truncated() {
+        let form_a = stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /B 6 0 R >> >>", "0 0 50 50 re f\n/B Do\n");
+        let form_b =
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /A 5 0 R >> >>", "50 50 50 50 re f\n/A Do\n");
+        let contents = stream("", "/A Do\n");
+        let pdf = pdf_from_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /A 5 0 R >> >> >>".into(),
+            contents,
+            form_a,
+            form_b,
+        ]);
+        let warnings = warnings_from(&pdf);
+        assert!(!content_was_truncated());
+        assert!(!is_truncated(&warnings), "{warnings:?}");
     }
 }
