@@ -665,10 +665,14 @@ fn handle_reach(cx: &ToolContext<'_>) -> f32 {
 /// The direction handles the Pen shows on its draft, as anchor index and side: both of the last anchor's and the out
 /// handle of the anchor before it, which shapes the last segment; retracted ones are left out.
 pub(super) fn shown_handles(draft: &EditSubpath) -> Vec<(usize, HandleSide)> {
-    let n = draft.knots.len();
-    let last = n.checked_sub(1).into_iter().flat_map(|i| [(i, HandleSide::In), (i, HandleSide::Out)]);
-    let before = n.checked_sub(2).map(|i| (i, HandleSide::Out));
-    last.chain(before).filter(|&(i, side)| !draft.knots[i].retracted(side)).collect()
+    let last = draft.knots.len().checked_sub(1).into_iter().flat_map(|i| [(i, HandleSide::In), (i, HandleSide::Out)]);
+    let before = previous_out(draft).map(|i| (i, HandleSide::Out));
+    last.filter(|&(i, side)| !draft.knots[i].retracted(side)).chain(before).collect()
+}
+
+/// The index of the anchor before the last when its out handle shows: it shapes the last segment.
+fn previous_out(draft: &EditSubpath) -> Option<usize> {
+    draft.knots.len().checked_sub(2).filter(|&i| !draft.knots[i].retracted(HandleSide::Out))
 }
 
 /// The shown handle an ⌥ press at screen point `pos` takes: the nearest within `reach`, which then moves alone.
@@ -888,15 +892,31 @@ impl PenTool {
             }
             draw.dashed(&[view.to_screen(last.anchor), view.to_screen(end)], Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
         }
-        let handles = shown_handles(draft);
-        for &(i, side) in &handles {
-            let knot = draft.knots[i];
-            let line = PaintShape::Path(vec![view.to_screen(knot.anchor), view.to_screen(knot.handle(side))]);
+        for side in [HandleSide::In, HandleSide::Out] {
+            if !last.retracted(side) {
+                let line = PaintShape::Path(vec![view.to_screen(last.anchor), view.to_screen(last.handle(side))]);
+                draw.stroke(&line, StrokeWidth::Thin, look.line);
+            }
+        }
+        // The out handle of the anchor before the last shapes the last segment: it shows, and ⌥ takes it. A close drag
+        // shows the handles it pulls instead.
+        let before = previous_out(draft).filter(|_| !self.drag.is_some_and(|drag| drag.kind == Kind::Close)).map(|i| draft.knots[i]);
+        if let Some(knot) = before {
+            let line = PaintShape::Path(vec![view.to_screen(knot.anchor), view.to_screen(knot.out_ctrl)]);
             draw.stroke(&line, StrokeWidth::Thin, look.line);
         }
+
         paint_anchors(draw, look, view, draft);
-        for &(i, side) in &handles {
-            let end = PaintShape::Circle(view.to_screen(draft.knots[i].handle(side)), look.handle.side / 2.0);
+        for side in [HandleSide::In, HandleSide::Out] {
+            if !last.retracted(side) {
+                let end = PaintShape::Circle(view.to_screen(last.handle(side)), look.handle.side / 2.0);
+                draw.fill(&end, look.handle.fill.off.rest);
+                draw.stroke(&end, StrokeWidth::Thin, look.handle.stroke);
+            }
+        }
+
+        if let Some(knot) = before {
+            let end = PaintShape::Circle(view.to_screen(knot.out_ctrl), look.handle.side / 2.0);
             draw.fill(&end, look.handle.fill.off.rest);
             draw.stroke(&end, StrokeWidth::Thin, look.handle.stroke);
         }
