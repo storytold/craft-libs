@@ -529,8 +529,9 @@ fn run_at(offsets: [f64; 2], end: f64, angle: f64) -> Op {
 fn the_header_bounds_reach_a_character_past_the_runs_end() {
     // The second character starts at 100 pt though the run ends at 10.
     let back = write_emf(&[run_at([0.0, 100.0], 10.0, 0.0)], 200.0, 100.0);
-    let ahead = write_emf(&[run_at([0.0, 50.0], 100.0, 0.0)], 200.0, 100.0);
-    assert_eq!(i32_at(&back, 16), i32_at(&ahead, 16), "both runs reach 100 pt along the baseline");
+    // The run starts 20 pt in, and the second character is a 12 pt em wide at most.
+    let em_end = ((20.0 + 100.0 + 12.0) * emf::UNITS_PER_PT).round() as i32;
+    assert_eq!(i32_at(&back, 16), em_end, "the bounds hold the second character's cell");
 }
 
 #[test]

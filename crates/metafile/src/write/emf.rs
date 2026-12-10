@@ -479,8 +479,9 @@ impl Writer {
         let starts = run.chars.iter().map(|c| units(c.1));
         let dx: Vec<i32> = starts.zip(&ends).map(|(a, b)| i32::try_from(b.saturating_sub(a)).unwrap_or(0)).collect();
         // The cells from the em above the baseline to a quarter em below it, from the nearest
-        // character origin or end to the farthest: offsets need not grow along the run.
-        let offsets = run.chars.iter().map(|c| c.1).chain([run.end]);
+        // character origin or end to the farthest: offsets need not grow along the run. The
+        // reader's face is unknown, so each character is taken to reach an em past its origin.
+        let offsets = run.chars.iter().flat_map(|c| [c.1, c.1 + run.size]).chain([run.end]);
         let (lo, hi) = offsets.fold((first, first), |(lo, hi), d| (lo.min(d), hi.max(d)));
         let corners =
             [along(lo) - below * run.size, along(lo) + below * (run.size / 4.0), along(hi) - below * run.size, along(hi) + below * (run.size / 4.0)];
