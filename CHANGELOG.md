@@ -13,6 +13,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   checks the bucket data of only the chunks it touches, returning `Corrupt` for a damaged one
   (storytold/soundcraft#2229).
 
+### craft-publish: YouTube uploads and Google sign-in (new crate)
+
+- FilmCraft's publishing crate, moved here: `youtube` (`videos.insert` over the resumable upload
+  protocol, with YouTube's metadata limits, retries and mapped errors), `oauth` (sign-in for
+  installed apps with PKCE and a loopback redirect, token exchange and refresh) and `http` (the
+  `Transport` trait, with an HTTPS client behind the `net` feature). The app passes its name for the
+  sign-in page and its `User-Agent` (storytold/filmcraft#3819).
+
 ### craft-naming: file-name templates (new crate)
 
 - LightCraft's file-name template engine, moved here unchanged and no longer tied to its catalog: tokens
