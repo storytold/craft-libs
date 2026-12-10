@@ -9,8 +9,8 @@
 //!   prefix the root doesn't declare...) is read by the tree reader, with the rows around it
 //!   that are outside the subset too, inside the root's start tag;
 //! - anything else (markup between rows, a namespace setup other than the canonical one, a
-//!   malformed tag, a row the tree reader's limits might refuse) sends the part to the slow
-//!   path, which leaves out the rows already handed out.
+//!   malformed tag, a row the tree reader's limits might refuse, most rows needing the tree
+//!   reader) sends the part to the slow path, which leaves out the rows already handed out.
 //!
 //! Both paths hand every row to the same [`RowReader::read`], so they give the same [`Row`]s,
 //! and rows are handed out as they are read.
@@ -56,10 +56,17 @@ impl Counts {
         }
     }
 
+    fn le(self, o: Counts) -> bool {
+        self.nodes <= o.nodes && self.elements <= o.elements && self.attrs <= o.attrs
+    }
+
     fn within(self, limits: &craft_xml::Limits) -> bool {
         self.nodes <= limits.max_nodes && self.elements <= limits.max_elements && self.attrs <= limits.max_attrs_total
     }
 }
+
+/// After this many rows, a part where most rows need the tree reader is left to the slow path.
+const MOSTLY_SLOW_AFTER: usize = 256;
 
 /// How [`Prepared::rows`] ended.
 pub(crate) enum Outcome {
@@ -104,22 +111,26 @@ impl Prepared<'_> {
         let mut delivered = 0usize;
         // Rows met so far: the tree reader keeps the text between them inside `sheetData`.
         let mut seen = 0usize;
-        // Rows outside the subset waiting to be read by the tree reader, in one piece.
-        let mut pending: Option<Range<usize>> = None;
+        // Rows outside the subset waiting to be read by the tree reader, in one piece, with
+        // upper bounds of what the tree reader keeps for them (counted row by row).
+        let mut pending: Option<(Range<usize>, Counts)> = None;
         // Bytes of the root's start tag copied for the tree reader: bounded by twice the part's
         // size and a mebibyte, so a large root can't make the work grow with the rows squared.
         let mut copied = 0usize;
+        // Rows met, and those the tree reader had to read: when most need it, the fast path
+        // only adds work, and the slow path takes over.
+        let (mut met, mut slow) = (0usize, 0usize);
         loop {
             scanner.skip_space();
             if scanner.at >= scanner.end {
                 break;
             }
             let start = scanner.at;
-            let raw = scanner.row(limits.max_attrs);
-            let fits =
-                raw.as_ref().is_some_and(|raw| self.head.plus(Counts { nodes: seen + 1, ..Counts::default() }).plus(raw.counts()).within(limits));
+            met += 1;
+            let raw = scanner.row(limits.max_attrs, self.room(seen));
+            let fits = raw.as_ref().is_some_and(|raw| self.fits(raw.counts(), seen));
             if let (Some(raw), true) = (raw, fits) {
-                if let Some(run) = pending.take() {
+                if let Some((run, _)) = pending.take() {
                     let Some(n) = self.tree_rows(run, &mut copied, &mut reader, &mut delivered, each)? else {
                         return Ok(Outcome::Fallback { delivered });
                     };
@@ -133,26 +144,31 @@ impl Prepared<'_> {
                 continue;
             }
             // Outside the subset: find where the row ends; the tree reader reads it.
+            slow += 1;
+            if met >= MOSTLY_SLOW_AFTER && slow * 2 > met {
+                return Ok(Outcome::Fallback { delivered });
+            }
             let Some(end) = row_end(text, start, scanner.end) else { return Ok(Outcome::Fallback { delivered }) };
             scanner.at = end;
-            let joined = pending.as_ref().map_or(start..end, |p| p.start..end);
-            if self.run_fits(&joined, seen) {
+            let counts = Counts::of(text.get(start..end).unwrap_or_default());
+            let joined = pending.as_ref().map_or((start..end, counts), |(run, c)| (run.start..end, c.plus(counts)));
+            if self.fits(joined.1, seen) {
                 pending = Some(joined);
                 continue;
             }
             // Too much for one read: read what is waiting first, then this row on its own.
-            if let Some(run) = pending.take() {
+            if let Some((run, _)) = pending.take() {
                 let Some(n) = self.tree_rows(run, &mut copied, &mut reader, &mut delivered, each)? else {
                     return Ok(Outcome::Fallback { delivered });
                 };
                 seen += n;
             }
-            if !self.run_fits(&(start..end), seen) {
+            if !self.fits(counts, seen) {
                 return Ok(Outcome::Fallback { delivered });
             }
-            pending = Some(start..end);
+            pending = Some((start..end, counts));
         }
-        if let Some(run) = pending.take()
+        if let Some((run, _)) = pending.take()
             && self.tree_rows(run, &mut copied, &mut reader, &mut delivered, each)?.is_none()
         {
             return Ok(Outcome::Fallback { delivered });
@@ -160,10 +176,23 @@ impl Prepared<'_> {
         Ok(Outcome::Done(reader))
     }
 
-    /// Whether the tree reader keeps no more than the limits allow while it reads `run`.
-    fn run_fits(&self, run: &Range<usize>, seen: usize) -> bool {
-        let Some(s) = self.text.get(run.clone()) else { return false };
-        self.head.plus(Counts { nodes: seen + 1, ..Counts::default() }).plus(Counts::of(s)).within(&self.opts.limits)
+    /// What the limits leave for rows read after `seen` others: the tree reader also keeps
+    /// what comes before the first row, and the text between the rows already read.
+    fn room(&self, seen: usize) -> Counts {
+        let limits = &self.opts.limits;
+        Counts {
+            nodes: limits.max_nodes.saturating_sub(self.head.nodes.saturating_add(seen).saturating_add(1)),
+            elements: limits.max_elements.saturating_sub(self.head.elements),
+            attrs: limits.max_attrs_total.saturating_sub(self.head.attrs),
+        }
+    }
+
+    /// Whether the tree reader keeps no more than the limits allow for rows of `counts`.
+    fn fits(&self, counts: Counts, seen: usize) -> bool {
+        let room = self.room(seen);
+        let limits = &self.opts.limits;
+        // `room` is empty when what comes before is already at a limit.
+        self.head.plus(Counts { nodes: seen + 1, ..Counts::default() }).within(limits) && counts.le(room)
     }
 
     /// Reads the rows in `run` with the tree reader, inside the root's start tag so that their
@@ -532,7 +561,8 @@ impl<'a> Scanner<'a> {
 
     /// A row in the subset; `None` when it is not one (the scanner's position is then
     /// meaningless).
-    fn row(&mut self, max_attrs: usize) -> Option<RawRow<'_, 'a>> {
+    /// A row past `room` is not one either: it stops as soon as it is, before reading more cells.
+    fn row(&mut self, max_attrs: usize, room: Counts) -> Option<RawRow<'_, 'a>> {
         self.attrs.clear();
         self.cells.clear();
         self.leaves = 0;
@@ -544,6 +574,9 @@ impl<'a> Scanner<'a> {
         let own = 0..self.attrs.len();
         if !empty {
             loop {
+                if !self.counts().le(room) {
+                    return None;
+                }
                 self.skip_space();
                 if self.eat("</row") {
                     self.skip_space();
@@ -595,10 +628,15 @@ impl<'a> Scanner<'a> {
                 self.cells.push(cell);
             }
         }
-        // Every element of the row and the text around and inside them: three nodes each at most.
-        let elements = 1 + self.cells.len() + self.leaves;
-        let counts = Counts { nodes: elements.saturating_mul(3), elements, attrs: self.attr_total };
+        let counts = self.counts();
         Some(RawRow { attrs: &self.attrs, own, cells: &self.cells, counts })
+    }
+
+    /// Upper bounds of what the tree reader keeps for the row read so far: every element of
+    /// the row and the text around and inside them, three nodes each at most.
+    fn counts(&self) -> Counts {
+        let elements = 1 + self.cells.len() + self.leaves;
+        Counts { nodes: elements.saturating_mul(3), elements, attrs: self.attr_total }
     }
 }
 
@@ -846,5 +884,23 @@ mod tests {
         }
         same(&sheet(EXCEL_DECLS, &data));
         same_read(&sheet(EXCEL_DECLS, &data), Limits::default(), 57);
+    }
+
+    /// A part where most rows need the tree reader is left to the slow path after a while,
+    /// with the rows already handed out left out there.
+    #[test]
+    fn mostly_inline_rows_go_to_the_slow_path() {
+        let mut data = String::new();
+        for r in 1..=MOSTLY_SLOW_AFTER * 2 {
+            if r % 5 == 0 {
+                data.push_str(&format!(r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c></row>"#));
+            } else {
+                data.push_str(&format!(r#"<row r="{r}"><c r="A{r}" t="inlineStr"><is><t>t{r}</t></is></c></row>"#));
+            }
+        }
+        let xml = sheet("", &data);
+        assert!(fast(&xml, Limits::default()).is_none());
+        same_read(&xml, Limits::default(), usize::MAX);
+        same_read(&xml, Limits::default(), MOSTLY_SLOW_AFTER / 3);
     }
 }
