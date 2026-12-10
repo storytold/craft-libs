@@ -19,6 +19,19 @@ const MAX_SIDE_LINUX: u16 = 255;
 /// The largest side elsewhere: winit's limit; AppKit sets none on an `NSCursor` image.
 pub(crate) const MAX_SIDE: u16 = 2048;
 
+/// How a native Windows window sizes painted tool cursor bitmaps. Set this in `RootEnv::values`.
+/// Brush-tip geometry keeps the canvas scale.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum WindowsToolCursorScale {
+    /// Rasterise at the window's exact scale.
+    #[default]
+    Continuous,
+    /// At default interface zoom, snap display scales from 100% through 175% to 1x below 150%
+    /// and 2x at or above 150%.
+    OneOrTwo,
+}
+
 /// A cursor image in straight (not premultiplied) RGBA, row by row, its hotspot on the centre pixel.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -111,7 +124,7 @@ fn push(ctx: &Context, cursor: Cursor, priority: CursorPriority, region: Option<
 }
 
 /// The end hook: records the pass's winner, which in a window an app-modal layer in another window blocks is the
-/// blocked cursor. A system cursor goes out through the viewport's output; a painted cursor hides the system one and
+/// blocked cursor (the crosshair while a window pick is armed, `sampler::arm_window_pick`). A system cursor goes out through the viewport's output; a painted cursor hides the system one and
 /// is left for the overlay host, which paints it or hands it back as an image ([`show_image`]), except a badged
 /// system cursor, which keeps its base and has only the badge painted. The window's image from the last pass is
 /// cleared: egui keeps it until it is replaced. Over the resize areas of a window the OS resizes from its own frame
@@ -124,6 +137,7 @@ pub(crate) fn end_pass(ctx: &Context) {
     let hides = paints(ctx);
     let won = PerViewport::<State>::with(ctx, viewport, |state| {
         let (won, region) = match pick_index(&state.requests) {
+            _ if blocked && crate::runtime::sampler::window_pick_armed(ctx) => (Some(Cursor::System(CursorIcon::Crosshair)), None),
             _ if blocked => (Some(Cursor::System(CursorIcon::NotAllowed)), None),
             _ if to_os => (Some(Cursor::System(CursorIcon::Default)), None),
             Some(at) => (state.requests.get(at).map(|(cursor, _)| cursor.clone()), state.regions.get(at).copied().flatten()),
@@ -181,7 +195,7 @@ pub(crate) fn current_region(ctx: &Context) -> Option<CursorRegion> {
 /// framework's other windows are egui's immediate viewports, which hand no image to the OS), and only where the shell
 /// shows images at the window's scale. The image is in points on macOS, where AppKit sizes an `NSCursor` in points,
 /// so it scales with the interface zoom only; in device pixels elsewhere.
-pub(crate) fn image_target(ctx: &Context) -> Option<ImageTarget> {
+pub(crate) fn image_target(ctx: &Context, tool_scale: WindowsToolCursorScale) -> Option<ImageTarget> {
     if pass::current_viewport(ctx) != ViewportId::ROOT {
         return None;
     }
@@ -192,7 +206,17 @@ pub(crate) fn image_target(ctx: &Context) -> Option<ImageTarget> {
     if !shell.cursor_images(native) {
         return None;
     }
-    let scale = if shell.os == Os::Mac { zoom } else { pixels_per_point };
+    let scale = match shell.os {
+        Os::Mac => zoom,
+        Os::Windows if tool_scale == WindowsToolCursorScale::OneOrTwo && zoom == 1.0 && (1.0..=1.75).contains(&native) => {
+            if native < 1.5 {
+                1.0
+            } else {
+                2.0
+            }
+        }
+        _ => pixels_per_point,
+    };
     Some(ImageTarget { scale, max_side: if shell.os == Os::Linux { MAX_SIDE_LINUX } else { MAX_SIDE } })
 }
 
