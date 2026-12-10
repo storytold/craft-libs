@@ -1021,3 +1021,38 @@ fn a_subjectless_past_tense_before_og_is_the_noun() {
 fn a_relative_clause_before_a_doubled_auxiliary_is_left_alone() {
     quiet("De som allerede har den har fått beskjed.", nb());
 }
+
+#[test]
+fn day_and_month_names_in_paths_and_addresses_keep_their_case() {
+    for text in [
+        "Se https://no.wikipedia.org/wiki/Mandag for mer.",
+        "Se https://example.com/Januar/rapport.pdf",
+        "Mail til Mandag@firma.no i dag.",
+        "Se Rapport_Januar og Rapport_Februar.",
+    ] {
+        quiet(text, nb());
+    }
+    assert!(fixes("Vi møtes i Mandag.", nb(), "Mandag", "mandag"));
+}
+
+#[test]
+fn english_possessive_brand_names_keep_their_apostrophe() {
+    for text in ["Moody's har senket ratingen.", "Han forsikret seg hos Lloyd's i London."] {
+        quiet(text, nb());
+    }
+}
+
+#[test]
+fn an_adjective_plural_that_is_also_an_infinitive_stays_before_a_noun() {
+    assert!(aa_og("Vi trenger åpne dører.", nb()).is_empty());
+}
+
+#[test]
+fn emphasis_repeats_and_a_clause_opener_keep_the_repeated_word() {
+    for text in
+        ["Tusen tusen takk for hjelpen!", "Det var en lang lang tid siden.", "Når han kommer kommer vi sammen.", "Hvis du vil vil jeg hjelpe deg."]
+    {
+        quiet(text, nb());
+    }
+    assert!(fixes("Han kom kom hjem.", nb(), "kom kom", "kom"));
+}

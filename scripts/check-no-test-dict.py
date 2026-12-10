@@ -44,6 +44,9 @@ def lookup(word):
 
 def main():
     dic = re.search(r'const DIC: &str = "\d+\n(.*?)";', (ROOT / "test_dict.rs").read_text(), re.S)
+    if not dic:
+        print("cannot find `const DIC` in test_dict.rs: has the fixture's layout changed?", file=sys.stderr)
+        return 2
     agreement = (ROOT / "agreement.rs").read_text()
     pairs = re.search(r"const\s+ADJECTIVE_PAIRS\s*:\s*&\[\s*\(\s*&str\s*,\s*&str\s*\)\s*\]\s*=\s*&\[(.*?)\];", agreement, re.S)
     nouns = []

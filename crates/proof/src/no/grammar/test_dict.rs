@@ -35,7 +35,7 @@ SFX E 0 ene .
 SFX E 0 er .
 ";
 
-const DIC: &str = "180
+const DIC: &str = "181
 fot/AZ
 ball/AZ
 fotball/A
@@ -146,6 +146,7 @@ drikke
 drikker
 drakk
 vann/BZ
+dør/A
 drikkevann/B
 kjent
 kjente

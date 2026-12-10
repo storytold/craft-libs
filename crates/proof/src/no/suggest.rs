@@ -149,5 +149,8 @@ mod tests {
         // The feminine article too, not only `en`/`et`.
         let d = dict(&["ei", "bok"]);
         assert!(suggest_in(&d, "eibok", 4).contains(&"ei bok".to_string()));
+        // A split after a short word outside the lists is not offered (the default tuning would).
+        let d = dict(&["ik", "bok"]);
+        assert!(!suggest_in(&d, "ikbok", 4).contains(&"ik bok".to_string()));
     }
 }

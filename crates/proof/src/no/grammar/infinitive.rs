@@ -251,6 +251,9 @@ fn looks_infinitive(w: &str, v: Variety, d: &AffixDict) -> bool {
     form && (d.is_empty() || d.check(w))
 }
 
+/// Adjective plurals that are also verb infinitives and have no regular comparative to show it.
+const ADJECTIVE_PLURALS_LIKE_INFINITIVES: &[&str] = &["åpne", "nære", "lette", "stille", "tette", "tørre", "rene"];
+
 /// `liker og danse` → `liker å danse`; `for og se` → `for å se`.
 fn aa_before_infinitive(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &AffixDict, out: &mut Vec<Issue>) {
     for (k, t) in ws.windows(3).enumerate() {
@@ -465,7 +468,9 @@ fn missing_aa(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d:
         }
         // `trenger klare regler`, `liker lyse farger`: before a noun an adjective's `-e` form (one
         // with a comparative, `klarere`; `lese` has none) is the noun's, not an infinitive.
-        let comparative = w1.strip_suffix('e').is_some_and(|b| d.check(&format!("{b}ere")));
+        // A few have none or an irregular one (`åpne`, `nære`) but are adjective plurals as often as
+        // infinitives (`trenger åpne dører`), so a noun after them is the same case.
+        let comparative = w1.strip_suffix('e').is_some_and(|b| d.check(&format!("{b}ere"))) || ADJECTIVE_PLURALS_LIKE_INFINITIVES.contains(&w1);
         if comparative && super::agreement::adjective_position(text, ws, k + 1, d) {
             continue;
         }

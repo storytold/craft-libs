@@ -141,6 +141,11 @@ fn lower_case_names(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
         if gap.is_empty() || gap.trim() == "-" || (!after_number && may_start_sentence(gap)) {
             continue;
         }
+        // `/wiki/Mandag`, `Rapport_Januar`, `C:\Januar\ark`: joined to the word before it by a
+        // separator, so part of a path or a file name.
+        if !gap.contains(char::is_whitespace) {
+            continue;
+        }
         let lower = w.to_lowercase();
         let flag = if is_weekday(&lower) {
             true
@@ -149,7 +154,8 @@ fn lower_case_names(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLa
         } else {
             CURRENCIES.contains(&lower.as_str()) && after_number && !gap.contains('.')
         };
-        if flag {
+        // `Mandag@firma.no`: a word inside an address is part of it.
+        if flag && !crate::enclosing_token(text, *a, *b).2 {
             let message = say(v, "Liten forbokstav i navn på dager, måneder og valutaer", "Liten forbokstav i namn på dagar, månader og valutaer");
             out.push(issue(*a, *b, message, vec![lower], lang));
         }
@@ -236,6 +242,8 @@ fn fixed_expressions(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
         Variety::Bokmal => WRITE_APART_NB,
         Variety::Nynorsk => WRITE_APART_NN,
     };
+    // The enclosing token's range and address classification, shared by the words inside it.
+    let mut token = (0, 0, false);
     for (a, b) in ws {
         let Some(w) = text.get(*a..*b) else { continue };
         let lower = w.to_lowercase();
@@ -244,7 +252,10 @@ fn fixed_expressions(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
         }
         if let Some((_, fixed)) = WRITE_APART.iter().chain(own).find(|(wrong, _)| *wrong == lower) {
             // `https://idag.no`, `idag@example.no`: a word inside an address is part of it.
-            if crate::enclosing_token(text, *a, *b).2 {
+            if *a < token.0 || *a >= token.1 {
+                token = crate::enclosing_token(text, *a, *b);
+            }
+            if token.2 {
                 continue;
             }
             let fixed = same_case(w, fixed);
@@ -260,7 +271,10 @@ fn fixed_expressions(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
         }
         let lower0 = w0.to_lowercase();
         if let Some((_, _, fixed)) = WRITE_TOGETHER.iter().find(|(x, y, _)| *x == lower0 && *y == w1) {
-            if crate::enclosing_token(text, *a0, *b1).2 {
+            if *a0 < token.0 || *a0 >= token.1 {
+                token = crate::enclosing_token(text, *a0, *b1);
+            }
+            if token.2 {
                 continue;
             }
             let fixed = same_case(w0, fixed);
@@ -336,8 +350,10 @@ const CONTRACTIONS: &[&str] = &["it", "let", "that", "what", "he", "she", "there
 
 /// `Ola's` → `Olas`; `Hans's` → `Hans'`.
 /// English-style names that keep the apostrophe (`Wendy's`).
-const ENGLISH_BRANDS: &[&str] =
-    &["wendy", "domino", "levi", "kellogg", "women", "men", "children", "people", "mcdonald", "denny", "hardee", "arby", "carl", "sbarro", "trader"];
+const ENGLISH_BRANDS: &[&str] = &[
+    "wendy", "domino", "levi", "kellogg", "women", "men", "children", "people", "mcdonald", "denny", "hardee", "arby", "carl", "sbarro", "trader",
+    "moody", "poor", "lloyd", "sotheby", "jerry", "macy", "dunkin",
+];
 
 fn genitive_apostrophes(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
     for (i, (a, b)) in ws.iter().enumerate() {
@@ -1019,8 +1035,13 @@ fn spaces(text: &str, v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
 const ALLOWED_REPEATS: &[&str] = &[
     "ja", "nei", "jo", "så", "nå", "no", "ha", "he", "hei", "hå", "tja", "vel", "fort", "mer", "meir", "langt", "det", "den", "de", "dei", "der",
     "da", "bla", "stopp", "hallo", "hurra", "veldig", "mange", "lenge", "han", "hun", "vi", "du", "jeg", "eg", "me", "hipp", "takk", "ok", "okei",
-    "oi", "bra", "greit", "men", "fy", "hopp", "joda", "bye", "som",
+    "oi", "bra", "greit", "men", "fy", "hopp", "joda", "bye", "som", "tusen", "lang", "sakte", "stor", "små",
 ];
+
+/// A subordinating word that opens a clause: with one a few words back, a repeated verb is the end
+/// of that clause and the start of the main one (`Når han kommer kommer vi`), a missing comma
+/// rather than a typed repeat.
+const CLAUSE_OPENERS: &[&str] = &["når", "hvis", "dersom", "mens", "der", "fordi", "nå", "da", "etter", "før", "siden"];
 
 fn repeated_words(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
     for pair in ws.windows(2) {
@@ -1042,6 +1063,8 @@ fn repeated_words(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang
                 p1.as_deref() == Some("som")
                     || p2.as_deref().is_some_and(|p| matches!(p, "det" | "den" | "alt" | "alle" | "hva" | "slik" | "noe" | "noko" | "som"))
             })
+            // `Når han kommer kommer vi sammen`: a clause opener a few words back.
+            && !text.get(..*a0).is_some_and(|t| t.split_whitespace().rev().take(4).any(|p| CLAUSE_OPENERS.contains(&p.to_lowercase().as_str())))
             // `Bora Bora`: a capitalized second word is a name.
             && !w1.chars().next().is_some_and(char::is_uppercase)
         {

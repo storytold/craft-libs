@@ -1,8 +1,8 @@
 //! Word order in Norwegian: full verb-second checking and indirect-question order need a part of
 //! speech tagger this crate doesn't have, so this module covers one narrow, high-confidence slip
 //! instead: an auxiliary or modal verb typed twice around its subject pronoun, left behind when a
-//! sentence was reworded (`I dag har jeg har vært der` → `I dag har jeg vært der`, `Han sa han
-//! skulle han komme` → `Han sa han skulle komme`). A real second use of the same auxiliary right
+//! sentence was reworded (`I dag har jeg har vært der` → `I dag har jeg vært der`, `Da skulle han
+//! skulle komme` → `Da skulle han komme`). A real second use of the same auxiliary right
 //! after its subject pronoun (`vil du vil det?`, "do you really want that") doesn't happen in
 //! Norwegian. A cleft (`hva det er du er redd for`) does keep both, so `er`/`var` right after
 //! `det` or `den` stays quiet; other auxiliaries there are still the slip (`det har jeg har gjort`).
