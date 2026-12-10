@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-audio: surround to stereo downmix
+
+- New `craft_audio::downmix`, moved over unchanged from EffectCraft (`crates/media/src/downmix.rs`) with its tests.
+  `stereo_gains(count)` gives the per-channel `[left, right]` gains for 0 to 8 channels in WAVE order at the BS.775
+  levels (centre, surrounds and back at -3 dB, back centre at -6 dB, LFE left out), scaled by the reciprocal of the
+  larger row sum so 5.1 never exceeds full scale. `downmix_into` mixes planar channels into interleaved stereo.
+  `Order` and `decoded_gains` also cover AAC, and `aac_order` (feature `aac-decode` or `aac-encode`) reads the order from
+  an `AudioSpecificConfig`, including ffmpeg's program config layouts. It differs from `craft_audio_dsp::channels`, whose
+  5.1 matrix is not normalised and which knows 1, 2 and 6 channels (storytold/craft-libs#7492).
+
 ### craft-scraft-format: recording identity on session sources (breaking)
 
 - `Source` gains three optional fields, absent in existing sessions and not written when empty: `media_identity`
