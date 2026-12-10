@@ -241,15 +241,13 @@ pub fn find_installed<'a>(profiles: &'a [InstalledProfile], name: &str) -> Optio
     let fold = |text: &str| text.to_lowercase().to_uppercase().to_lowercase();
     let name = name.trim();
     let folded = fold(name);
-    let names = |p: &InstalledProfile, same: &dyn Fn(&str) -> bool| same(&p.name);
-    let files = |p: &InstalledProfile, same: &dyn Fn(&str) -> bool| {
+    let exactly = |text: &str| text == name;
+    let alike = |text: &str| fold(text) == folded;
+    let file = |p: &InstalledProfile, same: &dyn Fn(&str) -> bool| {
         [p.path.file_name(), p.path.file_stem()].into_iter().flatten().any(|part| same(&part.to_string_lossy()))
     };
-    let find = |part: &dyn Fn(&InstalledProfile, &dyn Fn(&str) -> bool) -> bool| {
-        let exact = profiles.iter().find(|p| part(p, &|text| text == name));
-        exact.or_else(|| profiles.iter().find(|p| part(p, &|text| fold(text) == folded)))
-    };
-    find(&names).or_else(|| find(&files))
+    let find = |wanted: &dyn Fn(&InstalledProfile) -> bool| profiles.iter().find(|p| wanted(p));
+    find(&|p| exactly(&p.name)).or_else(|| find(&|p| alike(&p.name))).or_else(|| find(&|p| file(p, &exactly))).or_else(|| find(&|p| file(p, &alike)))
 }
 
 #[cfg(test)]
