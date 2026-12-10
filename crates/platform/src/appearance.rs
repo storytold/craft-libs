@@ -1,5 +1,5 @@
-//! Desktop colour, contrast, motion and text-scale preferences and GNOME's window-button layout
-//! through the XDG Settings portal, the system's animation setting on Windows and macOS, plus the
+//! Desktop colour, contrast, motion, text-scale and text-rendering preferences and GNOME's window-button
+//! layout through the XDG Settings portal, the system's animation setting on Windows and macOS, plus the
 //! browser's contrast and motion media queries on the web.
 //!
 //! Derived from PdfCraft's activation-safe subscription and GNOME schema fallback,
@@ -33,6 +33,56 @@ pub enum Contrast {
     High,
 }
 
+/// How the desktop smooths the edges of text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Antialiasing {
+    /// Not at all.
+    Off,
+    /// The same coverage for a pixel's red, green and blue.
+    Grayscale,
+    /// Each of a pixel's colour stripes on its own (LCD text), in [`TextRendering::subpixel_order`].
+    Subpixel,
+}
+
+/// How far the desktop fits glyph outlines to the pixel grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Hinting {
+    /// Not at all.
+    Off,
+    /// Up and down only, as a rule.
+    Slight,
+    /// Between slight and full.
+    Medium,
+    /// As far as the font asks for.
+    Full,
+}
+
+/// The order of a screen's colour stripes: left to right, or top to bottom for the vertical ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SubpixelOrder {
+    /// Red, green, blue from left to right.
+    Rgb,
+    /// Blue, green, red from left to right.
+    Bgr,
+    /// Red, green, blue from top to bottom.
+    VerticalRgb,
+    /// Blue, green, red from top to bottom.
+    VerticalBgr,
+}
+
+/// How the desktop asks apps to draw text. A field is `None` where the desktop doesn't say, and
+/// the host then draws text its own way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct TextRendering {
+    /// How the edges of text are smoothed.
+    pub antialiasing: Option<Antialiasing>,
+    /// How far glyph outlines are fitted to the pixel grid.
+    pub hinting: Option<Hinting>,
+    /// The screen's stripe order, kept also when `antialiasing` isn't [`Antialiasing::Subpixel`].
+    pub subpixel_order: Option<SubpixelOrder>,
+}
+
 struct Shared {
     value: AtomicU8,
     /// 0 unknown, 1 standard, 2 high.
@@ -41,8 +91,10 @@ struct Shared {
     motion: AtomicU8,
     /// The text scale's `f32` bits; 0 unknown (no usable scale is 0.0).
     text_scale: AtomicU32,
-    /// Raised each time the theme, contrast, reduced motion or text scale changes; layout and icon
-    /// changes leave it.
+    /// How the desktop draws text; empty until an answer arrives.
+    text_rendering: Mutex<TextRendering>,
+    /// Raised each time the theme, contrast, reduced motion, text scale or text rendering changes;
+    /// layout and icon changes leave it.
     generation: AtomicU64,
     active: AtomicBool,
     /// True once the source has answered, found no answer, or been cancelled.
@@ -66,6 +118,7 @@ impl Shared {
             contrast: AtomicU8::new(0),
             motion: AtomicU8::new(0),
             text_scale: AtomicU32::new(0),
+            text_rendering: Mutex::new(TextRendering::default()),
             generation: AtomicU64::new(0),
             active: AtomicBool::new(active),
             settled: Mutex::new(false),
@@ -138,6 +191,13 @@ impl Shared {
     fn publish_text_scale(&self, scale: Option<f32>) {
         let bits = scale.map_or(0, f32::to_bits);
         if self.text_scale.swap(bits, Ordering::AcqRel) != bits {
+            self.changed();
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+    fn publish_text_rendering(&self, text: TextRendering) {
+        let before = std::mem::replace(&mut *self.text_rendering.lock().unwrap_or_else(PoisonError::into_inner), text);
+        if before != text {
             self.changed();
         }
     }
@@ -220,10 +280,10 @@ impl Watcher {
     pub fn current(&self) -> Option<Theme> {
         self.shared.get()
     }
-    /// Rises each time the theme, [`Watcher::contrast`], [`Watcher::reduced_motion`] or
-    /// [`Watcher::text_scale`] changes, before the wake callback runs; a layout or icon theme
-    /// change leaves it. Read the preferences again when it moved, after reading this: a value is
-    /// stored before the generation rises.
+    /// Rises each time the theme, [`Watcher::contrast`], [`Watcher::reduced_motion`],
+    /// [`Watcher::text_scale`] or [`Watcher::text_rendering`] changes, before the wake callback
+    /// runs; a layout or icon theme change leaves it. Read the preferences again when it moved,
+    /// after reading this: a value is stored before the generation rises.
     pub fn generation(&self) -> u64 {
         self.shared.generation.load(Ordering::Acquire)
     }
@@ -298,6 +358,21 @@ impl Watcher {
     pub fn text_scale(&self) -> Option<f32> {
         let bits = self.shared.text_scale.load(Ordering::Acquire);
         (bits != 0).then(|| f32::from_bits(bits))
+    }
+    /// How the desktop asks apps to draw text: antialiasing, hinting and the screen's stripe order.
+    ///
+    /// - KDE Plasma: `XftAntialias`, `XftHintStyle` and `XftSubPixel` of the portal's
+    ///   `org.kde.kdeglobals.General`, which Plasma has once its font settings were changed.
+    /// - GNOME-like desktops: `font-antialiasing`, `font-hinting` and `font-rgba-order` of
+    ///   `org.gnome.desktop.interface`. Other desktops' portals answer these with the schema's
+    ///   defaults, not the user's choice, so they are read on GNOME only.
+    ///
+    /// Every field is `None` until the portal answers, on other desktops, without a portal, and on
+    /// Windows, macOS and the web. [`Watcher::wait_first`] does not wait for it. A change raises
+    /// the generation and wakes; a desktop whose portal doesn't announce one is read again when
+    /// the portal restarts or the app does.
+    pub fn text_rendering(&self) -> TextRendering {
+        *self.shared.text_rendering.lock().unwrap_or_else(PoisonError::into_inner)
     }
     /// Block until the first answer is known, then return it; at most `timeout`.
     ///

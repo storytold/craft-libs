@@ -1,10 +1,10 @@
-//! The XDG Settings portal: reading colour scheme, contrast, motion, text scale, button layout and icons, and
-//! watching for changes.
+//! The XDG Settings portal: reading colour scheme, contrast, motion, text scale, text rendering, button layout
+//! and icons, and watching for changes.
 
 use super::files::{kde_factor_reduces, reduced_motion_from_files};
-use super::{Contrast, Shared, Theme};
+use super::{Antialiasing, Contrast, Hinting, Shared, SubpixelOrder, TextRendering, Theme};
 use futures_lite::{StreamExt, future::zip};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use zbus::zvariant::{OwnedValue, Value};
 const DEST: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -25,6 +25,10 @@ const KDE_MOTION_KEY: &str = "AnimationDurationFactor";
 const TEXT_SCALE_KEY: &str = "text-scaling-factor";
 /// The text scales applied; outside them a desktop's factor is no scaling, never clamped.
 const TEXT_SCALES: std::ops::RangeInclusive<f64> = 0.5..=3.0;
+const FONT_ANTIALIASING_KEY: &str = "font-antialiasing";
+const FONT_HINTING_KEY: &str = "font-hinting";
+const FONT_ORDER_KEY: &str = "font-rgba-order";
+const KDE_GENERAL: &str = "org.kde.kdeglobals.General";
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 // Outer None means unknown/malformed; Some(None) is an explicit no-preference answer.
@@ -114,6 +118,60 @@ fn text_scale_reply(value: &Value<'_>, legacy: bool) -> Option<Option<f32>> {
 fn gsettings_text_scale(text: &str) -> Option<Option<f32>> {
     decode_text_scale(&Value::F64(text.trim().parse().ok()?))
 }
+/// GNOME's three font keys; a value the schema doesn't have says nothing.
+fn gnome_text(antialiasing: Option<&str>, hinting: Option<&str>, order: Option<&str>) -> TextRendering {
+    TextRendering {
+        antialiasing: match antialiasing {
+            Some("none") => Some(Antialiasing::Off),
+            Some("grayscale") => Some(Antialiasing::Grayscale),
+            Some("rgba") => Some(Antialiasing::Subpixel),
+            _ => None,
+        },
+        hinting: match hinting {
+            Some("none") => Some(Hinting::Off),
+            Some("slight") => Some(Hinting::Slight),
+            Some("medium") => Some(Hinting::Medium),
+            Some("full") => Some(Hinting::Full),
+            _ => None,
+        },
+        // The schema's `rgba` is its name for the usual order.
+        subpixel_order: order.and_then(|order| subpixel_order(if order == "rgba" { "rgb" } else { order })),
+    }
+}
+/// Plasma's three font keys. `XftSubPixel` holds both the order and, as `none`, greyscale.
+fn kde_text(antialias: Option<&str>, hint_style: Option<&str>, subpixel: Option<&str>) -> TextRendering {
+    let order = subpixel.and_then(subpixel_order);
+    TextRendering {
+        antialiasing: if antialias.is_some_and(|on| ["false", "0", "off", "no"].contains(&on.to_ascii_lowercase().as_str())) {
+            Some(Antialiasing::Off)
+        } else if order.is_some() {
+            Some(Antialiasing::Subpixel)
+        } else {
+            (subpixel == Some("none")).then_some(Antialiasing::Grayscale)
+        },
+        hinting: match hint_style {
+            Some("hintnone") => Some(Hinting::Off),
+            Some("hintslight") => Some(Hinting::Slight),
+            Some("hintmedium") => Some(Hinting::Medium),
+            Some("hintfull") => Some(Hinting::Full),
+            _ => None,
+        },
+        subpixel_order: order,
+    }
+}
+/// A fontconfig `rgba` name.
+fn subpixel_order(name: &str) -> Option<SubpixelOrder> {
+    match name {
+        "rgb" => Some(SubpixelOrder::Rgb),
+        "bgr" => Some(SubpixelOrder::Bgr),
+        "vrgb" => Some(SubpixelOrder::VerticalRgb),
+        "vbgr" => Some(SubpixelOrder::VerticalBgr),
+        _ => None,
+    }
+}
+fn text_reply(value: &Value<'_>, legacy: bool) -> Option<String> {
+    unwrap_legacy(value, legacy)?.downcast_ref::<&str>().ok().map(str::to_owned)
+}
 fn combined(standard: Option<Option<Theme>>, gnome: Option<Option<Theme>>) -> Option<Option<Theme>> {
     if standard.is_none() && gnome.is_none() { None } else { Some(standard.flatten().or(gnome.flatten())) }
 }
@@ -146,6 +204,17 @@ fn rule(key: &'static str) -> zbus::Result<zbus::MatchRule<'static>> {
         .interface(IFACE)?
         .member("SettingChanged")?
         .arg(1, key)?
+        .build())
+}
+/// Changes to any key of `namespace`.
+fn namespace_rule(namespace: &'static str) -> zbus::Result<zbus::MatchRule<'static>> {
+    Ok(zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(DEST)?
+        .path(PATH)?
+        .interface(IFACE)?
+        .member("SettingChanged")?
+        .arg(0, namespace)?
         .build())
 }
 fn owner_rule() -> zbus::Result<zbus::MatchRule<'static>> {
@@ -371,6 +440,34 @@ async fn read_motion(connection: &zbus::Connection) -> MotionReads {
 fn is_motion_key(namespace: &str, key: &str) -> bool {
     matches!((namespace, key), (STANDARD, MOTION_KEY) | (GNOME, ANIMATIONS_KEY) | (KDE, KDE_MOTION_KEY))
 }
+fn is_text_rendering_key(namespace: &str, key: &str) -> bool {
+    match namespace {
+        GNOME => [FONT_ANTIALIASING_KEY, FONT_HINTING_KEY, FONT_ORDER_KEY].contains(&key),
+        KDE_GENERAL => key.starts_with("Xft"),
+        _ => false,
+    }
+}
+/// How the desktop draws text: GNOME's font keys on GNOME-like sessions, Plasma's elsewhere (no
+/// other portal has them). `None` when the portal doesn't answer, so the last answer stands.
+async fn read_text_rendering(connection: &zbus::Connection, gnome: bool) -> Option<TextRendering> {
+    if gnome {
+        let (antialiasing, (hinting, order)) = zip(
+            read_with(connection, GNOME, FONT_ANTIALIASING_KEY, text_reply),
+            zip(read_with(connection, GNOME, FONT_HINTING_KEY, text_reply), read_with(connection, GNOME, FONT_ORDER_KEY, text_reply)),
+        )
+        .await;
+        if antialiasing.is_none() && hinting.is_none() && order.is_none() {
+            return None;
+        }
+        return Some(gnome_text(antialiasing.as_deref(), hinting.as_deref(), order.as_deref()));
+    }
+    // Plasma's portal (6.7) lists these keys in `ReadAll` but answers "not found" to `ReadOne` and
+    // `Read` for each of them.
+    let message = bounded(connection.call_method(Some(DEST), PATH, Some(IFACE), "ReadAll", &(&[KDE_GENERAL][..],))).await?.ok()?;
+    let all = message.body().deserialize::<HashMap<String, HashMap<String, OwnedValue>>>().ok()?;
+    let get = |key: &str| all.get(KDE_GENERAL)?.get(key)?.downcast_ref::<&str>().ok();
+    Some(kde_text(get("XftAntialias"), get("XftHintStyle"), get("XftSubPixel")))
+}
 async fn subscribe(connection: &zbus::Connection, rule: zbus::Result<zbus::MatchRule<'static>>, capacity: usize) -> Option<zbus::MessageStream> {
     bounded(zbus::MessageStream::for_match_rule(rule.ok()?, connection, Some(capacity))).await?.ok()
 }
@@ -403,6 +500,25 @@ fn publish_first_reads(shared: &Shared, fallbacks: &mut Fallbacks, contrast: Opt
         shared.publish_text_scale(scale);
     }
 }
+/// The layout, icons and text rendering: read after the theme is published, so `wait_first` never
+/// waits for them.
+async fn publish_later_reads(shared: &Shared, fallbacks: &mut Fallbacks, connection: &zbus::Connection, no_text_scale: bool) {
+    match read_with(connection, WM, LAYOUT_KEY, layout_reply).await {
+        Some(layout) => shared.publish_layout(layout),
+        None => fallbacks.layout(shared).await,
+    }
+    match read_with(connection, GNOME, ICONS_KEY, icons_reply).await {
+        Some(icons) => shared.publish_icons(icons),
+        None => fallbacks.icons(shared).await,
+    }
+    if let Some(text) = read_text_rendering(connection, shared.gnome).await {
+        shared.publish_text_rendering(text);
+    }
+    // A portal without GNOME's keys answered nothing for the text scale either.
+    if no_text_scale {
+        fallbacks.text_scale(shared).await;
+    }
+}
 async fn watch_connection(shared: &Shared, fallbacks: &mut Fallbacks, connected: &mut bool, connection: zbus::Connection) -> Option<()> {
     // MatchRule installs before activation: unlike a proxy subscription it needs no current owner.
     let mut settings = [
@@ -414,6 +530,10 @@ async fn watch_connection(shared: &Shared, fallbacks: &mut Fallbacks, connected:
         subscribe(&connection, rule(ANIMATIONS_KEY), 8).await?,
         subscribe(&connection, rule(KDE_MOTION_KEY), 8).await?,
         subscribe(&connection, rule(TEXT_SCALE_KEY), 8).await?,
+        subscribe(&connection, rule(FONT_ANTIALIASING_KEY), 8).await?,
+        subscribe(&connection, rule(FONT_HINTING_KEY), 8).await?,
+        subscribe(&connection, rule(FONT_ORDER_KEY), 8).await?,
+        subscribe(&connection, namespace_rule(KDE_GENERAL), 8).await?,
     ];
     let mut owners = subscribe(&connection, owner_rule(), 8).await?;
     // Concurrent reads, so contrast, motion and text scale are known by the time the theme
@@ -441,19 +561,7 @@ async fn watch_connection(shared: &Shared, fallbacks: &mut Fallbacks, connected:
             return None;
         }
     }
-    // Read after the theme is published so `wait_first` never waits for the layout.
-    match read_with(&connection, WM, LAYOUT_KEY, layout_reply).await {
-        Some(layout) => shared.publish_layout(layout),
-        None => fallbacks.layout(shared).await,
-    }
-    match read_with(&connection, GNOME, ICONS_KEY, icons_reply).await {
-        Some(icons) => shared.publish_icons(icons),
-        None => fallbacks.icons(shared).await,
-    }
-    // A portal without GNOME's keys answered nothing for the text scale either.
-    if text_scale.is_none() {
-        fallbacks.text_scale(shared).await;
-    }
+    publish_later_reads(shared, fallbacks, &connection, text_scale.is_none()).await;
     follow(shared, &connection, &mut settings, &mut owners, &mut answers).await
 }
 /// Follows the settings after the first read until the portal's owner goes away or a stream ends.
@@ -483,6 +591,11 @@ async fn follow(
                 // no value while the speed is at its default, so all three keys are read again
                 // rather than kept at what they last said; one answer is published per change.
                 answers.reread_motion(shared, read_motion(connection).await);
+            } else if is_text_rendering_key(&namespace, &key) {
+                // Antialiasing and order are two keys that mean something only together.
+                if let Some(text) = read_text_rendering(connection, shared.gnome).await {
+                    shared.publish_text_rendering(text);
+                }
             } else {
                 answers.apply(shared, &namespace, &key, &value);
             }
@@ -602,9 +715,33 @@ mod tests {
         assert_eq!(text_scale_reply(&Value::Value(Box::new(Value::F64(1.5))), true), Some(Some(1.5)));
         assert_eq!(text_scale_reply(&Value::F64(1.5), true), None);
     }
+    // Each desktop's font keys read as the three settings they hold: the screen's order is kept when
+    // text is greyscale or unsmoothed, and keys that are missing or malformed say nothing.
+    #[test]
+    fn the_desktops_font_keys_read_as_its_text_rendering() {
+        use super::{gnome_text, kde_text};
+        use crate::appearance::{Antialiasing, Hinting, SubpixelOrder, TextRendering};
+        let text = |antialiasing, hinting, subpixel_order| TextRendering { antialiasing, hinting, subpixel_order };
+        let (rgb, bgr) = (Some(SubpixelOrder::Rgb), Some(SubpixelOrder::Bgr));
+        let (off, grey, lcd) = (Some(Antialiasing::Off), Some(Antialiasing::Grayscale), Some(Antialiasing::Subpixel));
+
+        assert_eq!(kde_text(Some("true"), Some("hintslight"), Some("rgb")), text(lcd, Some(Hinting::Slight), rgb));
+        assert_eq!(kde_text(None, None, Some("bgr")), text(lcd, None, bgr));
+        assert_eq!(kde_text(Some("true"), Some("hintnone"), Some("none")), text(grey, Some(Hinting::Off), None));
+        assert_eq!(kde_text(Some("false"), None, Some("rgb")), text(off, None, rgb), "off, whatever the order");
+
+        assert_eq!(gnome_text(Some("rgba"), Some("full"), Some("bgr")), text(lcd, Some(Hinting::Full), bgr));
+        assert_eq!(gnome_text(Some("grayscale"), Some("slight"), Some("rgba")), text(grey, Some(Hinting::Slight), rgb));
+        assert_eq!(gnome_text(Some("rgba"), None, Some("vrgb")), text(lcd, None, Some(SubpixelOrder::VerticalRgb)));
+
+        for nothing in [None, Some(""), Some("sideways")] {
+            assert_eq!(kde_text(nothing, nothing, nothing), TextRendering::default(), "{nothing:?}");
+            assert_eq!(gnome_text(nothing, nothing, nothing), TextRendering::default(), "{nothing:?}");
+        }
+    }
     #[test]
     fn the_generation_rises_once_per_appearance_change_and_never_for_the_layout() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::appearance::{Contrast, SystemReader};
+        use crate::appearance::{Antialiasing, Contrast, SystemReader, TextRendering};
         let (done, finished) = std::sync::mpsc::channel();
         let watcher = Watcher::spawn(
             false,
@@ -617,13 +754,16 @@ mod tests {
                 shared.publish_motion(true);
                 shared.publish_text_scale(Some(1.25));
                 shared.publish_text_scale(Some(1.25));
+                let lcd = TextRendering { antialiasing: Some(Antialiasing::Subpixel), ..TextRendering::default() };
+                shared.publish_text_rendering(lcd);
+                shared.publish_text_rendering(lcd);
                 shared.publish_layout("appmenu:close".to_owned());
                 let _ = done.send(());
             },
         )
         .ok_or("worker creation failed")?;
         with_deadline(HANG_GUARD, "the source's publishing", move || finished.recv())?;
-        assert_eq!(watcher.generation(), 4, "theme, contrast, motion and text scale each changed once");
+        assert_eq!(watcher.generation(), 5, "theme, contrast, motion, text scale and text rendering each changed once");
         assert_eq!((watcher.current(), watcher.contrast()), (Some(Theme::Dark), Some(Contrast::High)));
         assert_eq!(watcher.text_scale(), Some(1.25));
 
