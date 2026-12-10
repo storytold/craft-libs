@@ -216,6 +216,10 @@ pub struct ToolRail<'a, T: Value + MemoProps + PlainData + 'static> {
     /// It selects nothing.
     #[prop]
     reveal: Option<&'a T>,
+    /// An ordinary double-click on a tool slot's button opens its flyout, a one-row one for a one-tool slot, as in the
+    /// reference application; the rail still reports the double click. The Extra Tools slot does not take part.
+    #[prop(flag)]
+    double_click_flyouts: bool,
     /// The tips the tools' buttons and flyout rows show in place of the command tooltip, where a tool has one.
     #[prop]
     tips: Option<&'a dyn ToolTips<T>>,
@@ -266,6 +270,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             captions: false,
             mark: None,
             reveal: None,
+            double_click_flyouts: false,
             tips: None,
             density: RailDensity::Regular,
             active_look: ActiveLook::Accent,
@@ -343,6 +348,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             tips: self.tips,
             mark: self.mark,
             reveal: self.reveal,
+            double_click_flyouts: self.double_click_flyouts,
             key: self.automation_key_ref().map(Arc::from),
             footer: scrolled,
         }
@@ -374,6 +380,7 @@ struct GridProps<'a, T: PlainData> {
     tips: Option<&'a HostTips<'a, T>>,
     mark: Option<&'a T>,
     reveal: Option<&'a T>,
+    double_click_flyouts: bool,
     /// The rail's automation key, which its slots and flyout rows are keyed under: a new key reruns the grid.
     key: Option<Arc<str>>,
     sent: Outbox<'a, RailEvent<T>>,
@@ -422,6 +429,7 @@ struct Draw<'a, T: PlainData> {
     tips: Option<&'a dyn ToolTips<T>>,
     mark: Option<&'a T>,
     reveal: Option<&'a T>,
+    double_click_flyouts: bool,
     key: Option<Arc<str>>,
     /// The host's footer when it scrolls with the slots ([`ToolRail::footer_scrolls`]).
     footer: Option<FooterFn<'a>>,
@@ -465,6 +473,7 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
             tips: tips.as_ref(),
             mark: self.mark,
             reveal: self.reveal,
+            double_click_flyouts: self.double_click_flyouts,
             key: self.key.clone(),
             sent: Outbox::new(events),
         };
@@ -477,7 +486,22 @@ impl<T: Value + MemoProps + PlainData> Draw<'_, T> {
 /// each slot button, around which the rail takes drops.
 fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut Ui) -> (Option<Id>, Vec<(usize, Rect)>) {
     let GridProps {
-        slots, current, last_used, hidden, extras, editing, edit_current, columns, opens, captions, tear_off, tips, mark, reveal, ..
+        slots,
+        current,
+        last_used,
+        hidden,
+        extras,
+        editing,
+        edit_current,
+        columns,
+        opens,
+        captions,
+        tear_off,
+        tips,
+        mark,
+        reveal,
+        double_click_flyouts,
+        ..
     } = *props;
     let tips = tips.map(|tips| tips.tips);
     let visible = visible_slots(slots, hidden_in(hidden));
@@ -527,6 +551,7 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                             tips: tips.as_ref(),
                                             marked: row_of(mark),
                                             reveal: row_of(reveal),
+                                            double_click_flyouts,
                                             key: rail_key.clone(),
                                             row_keys: row_keys.clone(),
                                             sent: Outbox::new(&mut events),
@@ -690,6 +715,7 @@ struct SlotProps<'a, T: PlainData> {
     tips: Option<&'a HostTips<'a, T>>,
     marked: Option<usize>,
     reveal: Option<usize>,
+    double_click_flyouts: bool,
     /// The rail's automation key, which the slot is keyed under by the tool it shows.
     key: Option<Arc<str>>,
     /// The key the slot's flyout rows are keyed under.
@@ -700,7 +726,8 @@ struct SlotProps<'a, T: PlainData> {
 /// One slot's button, with the mark beside it while the slot wears it. The result is the button's rect, `None` for a
 /// slot whose tools are all hidden.
 fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, ui: &mut Ui) -> Option<Rect> {
-    let SlotProps { slots, index, current, last_used, hidden, editing, opens, columns, tear_off, tips, marked, reveal, .. } = *props;
+    let SlotProps { slots, index, current, last_used, hidden, editing, opens, columns, tear_off, tips, marked, reveal, double_click_flyouts, .. } =
+        *props;
     let tips = tips.map(|tips| tips.tips);
     let slot = slots.get(index)?;
     let hidden = hidden_in(hidden);
@@ -721,6 +748,7 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
     let shown = shown_tool(current, slot.id, &tools, last_used, enabled)?;
     let selected = tools.iter().any(|tool| tool.id == *current);
     let mut button = FlyoutButton::new(&owned, &shown.id)
+        .double_click_opens(double_click_flyouts)
         .id_salt(("slot", slot.id))
         .selected(selected)
         .enabled((0..tools.len()).any(on))
