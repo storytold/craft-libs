@@ -345,8 +345,9 @@ pub fn preset_color_spec(index: u32, full_range: bool) -> Option<ColorSpec> {
         1 => Some(ColorSpec { primaries: 6, transfer: 1, matrix: 5, full_range }),
         // 2 = SDTV 625 (BT.470BG primaries, BT.601 matrix, BT.709 transfer)
         2 => Some(ColorSpec { primaries: 5, transfer: 1, matrix: 5, full_range }),
-        // 4 = D-Cinema (RGB/XYZ matrix, SMPTE ST 428-1 transfer)
-        4 => Some(ColorSpec { primaries: 1, transfer: 17, matrix: 0, full_range }),
+        // 4 = D-Cinema (D-Cinema primaries, reversible matrix, D-Cinema transfer: ST 428-1 XYZ primaries,
+        // YCgCo, ST 428-1 transfer)
+        4 => Some(ColorSpec { primaries: 10, transfer: 17, matrix: 8, full_range }),
         _ => None,
     }
 }
@@ -354,11 +355,11 @@ pub fn preset_color_spec(index: u32, full_range: bool) -> Option<ColorSpec> {
 /// Map VC-2 `color_primaries_index` (Table 11.7) to ITU-T H.273 `ColourPrimaries`.
 pub fn primaries_to_h273(index: u32) -> Option<u8> {
     match index {
-        0 => Some(1), // HDTV (ITU-R BT.709)
-        1 => Some(6), // SDTV 525 (SMPTE 170M)
-        2 => Some(5), // SDTV 625 (ITU-R BT.470 System B, G)
-        3 => Some(1), // D-Cinema
-        4 => Some(9), // UHDTV (ITU-R BT.2020)
+        0 => Some(1),  // HDTV (ITU-R BT.709)
+        1 => Some(6),  // SDTV 525 (SMPTE 170M)
+        2 => Some(5),  // SDTV 625 (ITU-R BT.470 System B, G)
+        3 => Some(10), // D-Cinema (SMPTE ST 428-1 CIE 1931 XYZ)
+        4 => Some(9),  // UHDTV (ITU-R BT.2020)
         _ => None,
     }
 }
@@ -370,6 +371,7 @@ pub fn primaries_from_h273(code: u8) -> Option<u32> {
         6 => Some(1),
         5 => Some(2),
         9 => Some(4),
+        10 => Some(3),
         _ => None,
     }
 }
@@ -603,12 +605,23 @@ pub(super) fn dc_predict(grid: &[i32], stride: usize, x: usize, y: usize) -> i32
 
 #[cfg(test)]
 mod tests {
-    use super::{dequantize, matrix_from_h273, matrix_to_h273, transfer_from_h273, transfer_to_h273};
+    use super::{
+        ColorSpec, dequantize, matrix_from_h273, matrix_to_h273, preset_color_spec, primaries_from_h273, primaries_to_h273, transfer_from_h273,
+        transfer_to_h273,
+    };
 
     #[test]
     fn reversible_matrix_uses_ycgco_code() {
         assert_eq!(matrix_to_h273(2), Some(8));
         assert_eq!(matrix_from_h273(8), Some(2));
+        assert_eq!(matrix_from_h273(10), None);
+    }
+
+    #[test]
+    fn dcinema_preset_uses_xyz_primaries_and_reversible_matrix() {
+        assert_eq!(primaries_to_h273(3), Some(10));
+        assert_eq!(primaries_from_h273(10), Some(3));
+        assert_eq!(preset_color_spec(4, false), Some(ColorSpec { primaries: 10, transfer: 17, matrix: 8, full_range: false }));
     }
 
     #[test]

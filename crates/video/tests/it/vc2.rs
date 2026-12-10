@@ -118,6 +118,21 @@ fn lossless_roundtrip_all_reversible_wavelets_and_profiles() {
 }
 
 #[test]
+fn the_dcinema_preset_carries_dcinema_primaries_and_a_reversible_matrix() {
+    // Preset 4 of ST 2042-1 Table 11.6 is D-Cinema primaries, the reversible matrix and the D-Cinema transfer, and
+    // the same primaries with the identity matrix is not that preset, so it is spelled out and read back as it was.
+    let dcinema = ColorSpec { primaries: 10, transfer: 17, matrix: 8, full_range: false };
+    let rgb_look_alike = ColorSpec { primaries: 1, transfer: 17, matrix: 0, full_range: false };
+    for color in [dcinema, rgb_look_alike] {
+        let mut cfg = EncoderConfig::new(64, 32, ChromaFormat::Yuv422, 10);
+        cfg.color = color;
+        let mut enc = Encoder::new(cfg).expect("encoder");
+        let packet = enc.encode(&synth_frame(64, 32, ChromaFormat::Yuv422, 10, 0)).expect("encode");
+        assert_eq!(probe(&packet).expect("probe").color, color);
+    }
+}
+
+#[test]
 fn encoder_preserves_custom_colour_specification() {
     let custom_color = ColorSpec { primaries: 9, transfer: 16, matrix: 8, full_range: false };
     for profile in [Profile::HighQuality, Profile::LowDelay] {
