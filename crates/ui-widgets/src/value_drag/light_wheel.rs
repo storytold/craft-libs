@@ -2,8 +2,8 @@
 
 use super::AngleOrientation;
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx,
-    Pointer as _, Role, Styled as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
+    Role, Styled as _,
 };
 use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
