@@ -36,9 +36,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   configuration a source read from the video track it decodes. `None` says only that none was read, not that the
   track has none (the field's documentation lists why), so a caller that must know reads the track again.
   `DolbyVisionSummary::base_layer` says what its base layer shows as without the Dolby Vision metadata, and
-  `base_layer_compatible` is true only for a base layer known to display without it: false for a reserved or
-  unlisted compatibility ID means unknown. Saved stream information leaves the key out when it is `None` and reads
-  a missing key as `None`, so information saved earlier loads unchanged, its configuration unknown.
+  `base_layer_compatible` is true only for a base layer known to display without it. False means unknown only for
+  a base layer whose compatibility ID is reserved or unlisted; for ID 0 (as in profile 5) or a stream with no base
+  layer, it means none displays without the metadata. Saved stream information leaves the key out when it is
+  `None` and reads a missing key as `None`, so information saved earlier loads unchanged, its configuration unknown.
   craft-media-source turns on craft-media's `serde` feature (storytold/craft-libs#7109).
 - **Breaking:** a `VideoStreamInfo` written as a struct literal adds `dolby_vision`: the configuration the source
   reads from the track it decodes, or `None` when it reads none, as craft-libs' Y4M and offline test sources do
