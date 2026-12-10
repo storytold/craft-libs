@@ -359,7 +359,7 @@ impl<'a> AboutDialog<'a> {
         };
         // OK or Close is the first button given, the app's button the second (`DialogOutput::picked` counts in this order).
         let buttons = std::iter::once(FooterButton::new(button, DialogRole::Accept)).chain(action);
-        let mut dialog = Dialog::new(title.clone()).collection_body().close_on_enter(true).buttons(buttons);
+        let mut dialog = Dialog::new(title.clone()).automation_key("about").collection_body().close_on_enter(true).buttons(buttons);
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
