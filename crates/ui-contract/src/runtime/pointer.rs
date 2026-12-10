@@ -1204,6 +1204,23 @@ pub(crate) fn sensing_parts(ctx: &Context, root: Id, sense: craft_behavior::Sens
     })
 }
 
+/// The bounds of every component and part in last pass's shape record, keyed as focus stops are, by owner and part
+/// (`None` for the component's own shapes): the union of each one's shapes, each cut to its clip. A spatial roving move
+/// measures its members by them.
+pub(crate) fn stop_bounds(ctx: &Context) -> std::collections::HashMap<(Id, Option<PartRef>), Rect> {
+    let viewport = pass::current_viewport(ctx);
+    PerViewport::<Shapes>::with(ctx, viewport, |record| {
+        let mut bounds = std::collections::HashMap::new();
+        for root in record.last.values().flat_map(|roots| roots.values()) {
+            for (shape, placed) in root.shapes.iter().zip(&root.placed) {
+                let rect = shape.shape.bounds().intersect(placed.clip);
+                bounds.entry((shape.owner, shape.part)).and_modify(|all: &mut Rect| *all = all.union(rect)).or_insert(rect);
+            }
+        }
+        bounds
+    })
+}
+
 /// The bounds of the part `part` of `owner` (the arena root or a member) in last pass's shape record: pointer-only
 /// parts have no access node, so this record is where their place is read.
 pub(crate) fn part_bounds(ctx: &Context, owner: Id, part: craft_behavior::PartRef) -> Option<egui::Rect> {
