@@ -1,0 +1,1433 @@
+//! `NumberField`: a text part over [`NumberCodec`] with a range, a step, a unit, presets and a popup slider.
+//!
+//! Typing, expressions, unit spellings and locale digits are the codec's (`quantity::Reader`); the field adds the
+//! range every written value stays in and the step that arrows, the wheel and a scrub move by. A drag on a field that
+//! is not in edit scrubs it; a click enters edit, where a drag selects text.
+
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
+
+use super::adorn::{Adornment, Placed, place, reserve};
+use super::words::TextWords;
+use super::{FieldStyle, text_part};
+use crate::buttons::IconButton;
+use crate::contract::{
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, MeasureCx, Numeric, OverlayUi, Overlays as _, PaintUi,
+    PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, WordSetCx as _,
+};
+use crate::primitives::{TextOptions, TextRun};
+use crate::runtime::env::WheelScope;
+use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
+use crate::runtime::frame;
+use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
+use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_step_by};
+use craft_behavior::{
+    Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
+    PressPhase, Sense, ValueDrag, decimals_for_step,
+};
+use craft_theme::{Flags, Rgba, Stateful, States};
+use egui::{CornerRadius, Rect, Vec2};
+use std::marker::PhantomData;
+use std::ops::RangeInclusive;
+
+mod popups;
+mod rule;
+mod value;
+
+pub use rule::NumberStepper;
+use rule::{Rule, Ruled, in_f32_range, key_scale, round_to};
+pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
+
+/// The step of an arrow press, the wheel and a scrub when the field sets none.
+const DEFAULT_STEP: f64 = 1.0;
+
+/// The columns content-sized fields share in a column group (a `FieldGroup`): the widest value and the widest unit,
+/// so their values and units line up across the group's fields.
+const VALUES: ColumnKey = ColumnKey::new("number_values");
+const UNITS: ColumnKey = ColumnKey::new("number_units");
+
+/// Where a number field shows its unit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnitPlacement {
+    /// Inside the field, after the number.
+    #[default]
+    Inside,
+    /// After the field, outside its box: the field draws no unit and keeps the unit's spellings for typed text and its
+    /// decimals, and the host draws the unit text beside it (a column of units in a grid of fields).
+    After,
+}
+
+/// Where a number field shows its step arrows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StepArrows {
+    /// No arrows.
+    #[default]
+    Hidden,
+    /// Up and down halves at the start edge. A press steps once as ArrowUp or ArrowDown, one edit step each; a held
+    /// press repeats after the hold delay at the hold interval; disabled or read-only arrows take no press.
+    Leading,
+    /// Up and down halves at the end edge, flush with the box after the unit and chevrons. Press, repeat and disabled
+    /// behaviour are the same as for [`Leading`](Self::Leading); the end edge mirrors with the reading direction.
+    Trailing,
+}
+
+/// What a click on the text of a number field with presets does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PresetClick {
+    /// Places the caret, as in any text field; the chevron and Alt+Down open the list.
+    #[default]
+    Caret,
+    /// A click while the list is closed opens it and selects the number, so typing replaces it: a font size box.
+    OpensList,
+}
+
+/// What Escape and the other closes of a number field's popup slider do to the value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PopupSliderEscape {
+    /// Each slider change is its own edit, so Escape closes the slider and keeps the last one; Enter does not close it.
+    #[default]
+    KeepLast,
+    /// The open slider is one edit: each change is a proposal, Escape closes it and puts back the value from before it
+    /// opened, and Enter, a press outside and the focus leaving close it and keep the value.
+    Restore,
+}
+
+/// How a number field sets its value and unit. An app sets it once at its root (`RootEnv::values`); the default is
+/// the centred number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum NumberLook {
+    /// The number centred in the mono face, the unit apart at the end of the value area in caption text, so a column
+    /// of fields lines its units up; a percentage stands against its sign at the end.
+    #[default]
+    Centred,
+    /// The number and its unit as one run ("720 pt", "0°", "100%") at the field's start, in the interface face and
+    /// the value's colour: editing shows the same text, and the caret and the selection go through the whole run.
+    Inline,
+    /// The run of [`Inline`](NumberLook::Inline) at the field's end with no box at rest: the frame and fill show only
+    /// while the field has focus, as a value read beside a slider.
+    Plain,
+}
+
+/// What a number field's width holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum NumberFit {
+    /// The widest value the range holds, so the field keeps one width as its value changes.
+    #[default]
+    Range,
+    /// The value it shows, as a run of text in a row of values does: the field grows and shrinks with its value, so a
+    /// pair of fields ("960.0 540.0") takes the room of its numbers, not of its range's ends. Sizes only a field whose
+    /// width is its content (`Sizing::Content` or the inline field look).
+    Value,
+}
+
+/// How many decimals a number field without a codec, fixed or maximum decimals of its own shows. An app sets it once
+/// at its root (`RootEnv::values`); the default is the standard precision.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum NumberPrecision {
+    /// A percentage reads one decimal, written in full ("100.0%"); other numbers their unit kind's decimals.
+    #[default]
+    Standard,
+    /// A percentage reads whole ("60%"), and a length field to a thousandth of points, pixels, picas, Q and Ha and a
+    /// ten-thousandth of the larger units, without trailing zeros ("357.114 pt", "8.2677 in"): a drawing app's
+    /// positions and sizes.
+    Measured,
+    /// A percentage reads whole ("60%"), and a number of any other unit kind to at most two decimals, without
+    /// trailing zeros ("1.39 in", "0.75 pt"): a presentation app's sizes and line widths.
+    Hundredths,
+    /// A field with a step writes every decimal its step has, zeros included ("0.0" by tenths, "1.00" by hundredths,
+    /// "100.0%"), and a field with a codec of its own every decimal the codec has, or from the fewest it sets
+    /// (`NumberCodec::at_least`) to its most; a field without either reads as at the standard precision: a media app's
+    /// parameter values, which show how finely they move.
+    Stepped,
+}
+
+/// The placeholder of a mixed field.
+const BLANK: &str = "\u{2014}";
+
+/// The decimals a field writes when neither a codec nor a unit kind says.
+const DEFAULT_DECIMALS: usize = 3;
+/// How far a value may sit off a multiple of the step and still count as on it, in steps, at the least: the stepper
+/// also allows an f32 rounding of the value.
+const ON_GRID: f64 = 1e-9;
+
+/// Whether the value is a number that is not finite; the field shows the dash for it, as for a mixed value.
+fn non_finite<V: NumberValue>(value: Option<&V>) -> bool {
+    value.is_some_and(|v| v.named().is_none() && v.number().is_some_and(|number| !number.is_finite()))
+}
+
+/// Whether the host sized the field to its content (`Sizing::Content`).
+fn content_sized<C: Component>(cx: &MeasureCx<'_, C>) -> bool {
+    cx.resolved.sizing() == Some(Sizing::Content)
+}
+
+/// The chevron that opens the presets list.
+const PRESETS: PartKey = PartKey::new("presets");
+/// The chevron that opens the popup slider.
+const SLIDER: PartKey = PartKey::new("slider");
+
+/// The step halves, whose press applies a typed draft first on a field that commits typed text (`commit_typed`).
+const STEP_HALVES: &[PartKey] = &[NumberField::STEP_UP, NumberField::STEP_DOWN];
+
+/// The style of a number field: the field look, which the chevrons are laid out by, and the unit's text.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub struct NumberStyle {
+    #[style(surface)]
+    surface: SurfaceLook,
+    #[style(metrics)]
+    metrics: Metrics,
+    /// The unit shown after the number.
+    #[style(text)]
+    unit: TextLook,
+    /// The field look the adornments are placed by; `surface` and `metrics` are its own.
+    field: FieldStyle,
+    /// The colour of the inside label's glyph, a scrub handle.
+    handle: Stateful<StyleColor>,
+    /// The width of one number cell at the control's size (`size.length.number`), padding included.
+    cell: f32,
+}
+
+/// What Enter does in a focused number field. An app sets it once at its root (`RootEnv::values`); the default goes
+/// on to the scope's default action. A field built with [`NumberField::submits`] keeps Enter whatever this says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum NumberEnter {
+    /// Enter commits the typed value and goes on to the scope's default action: it presses a dialog's OK.
+    #[default]
+    DefaultAction,
+    /// Enter commits the typed value and is the field's alone: a dialog around it stays open.
+    Commits,
+}
+
+/// A number field: a text part over [`NumberCodec`]; empty text is `None`.
+#[derive(crate::contract::Component, crate::contract::Props)]
+#[component(overlay, probe(NumberField<'static, Option<f64>>))]
+pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
+    #[common]
+    common: Common,
+    value: Bind<'a, V>,
+    /// The codec, to read another locale's separators or units, or to read words such as "Auto" (`or_parse`).
+    /// Without one the field reads and writes with the env's locale and the spellings of `unit_kind`.
+    #[prop]
+    codec: Option<NumberCodec>,
+    /// What the number counts: typed text may carry this kind's unit spellings ("12 mm") in the user's language or
+    /// English, and the field shows at most the kind's decimals.
+    #[prop]
+    unit_kind: Option<UnitKind>,
+    /// The range typed, stepped and scrubbed values stay in.
+    #[prop]
+    range: Option<RangeInclusive<f64>>,
+    /// What one arrow press, one wheel notch and one point of scrub change unless overridden. The default is 1.
+    #[prop(quantity = "step")]
+    step: Option<f64>,
+    /// The change per point of scrub, in shown units. An omitted, non-positive or non-finite rate uses the field step.
+    #[prop(quantity = "step")]
+    scrub_step: Option<f64>,
+    /// Where an arrow press, a Page key and a wheel notch go from the current value, for values on a ladder (the zoom
+    /// ladder); the step is ignored for them. The range still holds the result.
+    #[prop(func = "Fn(f64, i32, f64) -> f64")]
+    stepper: Option<NumberStepper<'a>>,
+    /// A composite may route AX increment/decrement in separate model units; editing/typing/wheel still use step.
+    /// Zero (or a non-finite amount) leaves the rule's step.
+    #[prop(quantity = "step", vis = "pub(crate)")]
+    scalar_access_step: f64,
+    /// Pointer-only fine/coarse bindings for the field, label and popup-slider scrubs.
+    #[prop]
+    pointer_modifiers: craft_behavior::DragModifiers,
+    /// A unit shown after the number.
+    #[prop(into)]
+    unit: Option<Label>,
+    /// Text shown at the low end of the range while the field is not being edited.
+    #[prop(into)]
+    floor_text: Option<Label>,
+    /// Whether the unit is drawn inside the field or left to the host to draw after it.
+    #[prop]
+    unit_placement: UnitPlacement,
+    /// Up and down step halves at the chosen edge: a press steps once, a held press repeats; no Tab stop.
+    #[prop]
+    step_arrows: StepArrows,
+    #[style_key]
+    status_zoom: bool,
+    /// `Inline` sets the field's content width, role `Label`, not mono, tabular, accent ink, `inline`, arrows from the
+    /// end and an Enter that leaves the edit (as a hot number does); `Framed` is the field as before. Named `field_look` because `look` holds the scope's `NumberLook`.
+    #[style_key]
+    #[prop(name = "look")]
+    field_look: super::FieldLook,
+    /// What a content-sized field's width holds: the range's widest value (the default) or the value it shows.
+    #[prop]
+    fit: NumberFit,
+    /// The rows of the list a chevron after the field opens; Alt+Down opens it too.
+    #[prop]
+    presets: Option<&'a [Entry<NumberPick>]>,
+    /// What a click on the text of a field with presets does: place the caret (the default), or open the list.
+    #[prop]
+    preset_click: PresetClick,
+    /// A chevron after the field opens a slider over `range` below it; pressing the chevron and dragging moves the
+    /// value at once, as far as the slider would, and the release closes the slider.
+    #[prop]
+    popup_slider: Option<RangeInclusive<f64>>,
+    /// Whether the popup slider snaps to the configured step; defaults to true.
+    #[prop]
+    snap_popup_slider: bool,
+    /// What Escape does in the open popup slider: keep the last value (the default, each change its own edit) or put
+    /// back the value from before it opened ([`PopupSliderEscape::Restore`]).
+    #[prop]
+    popup_slider_escape: PopupSliderEscape,
+    /// A typed value goes to the nearest multiple of the step when it commits.
+    #[prop]
+    snap_typed: bool,
+    /// Keep typed numbers in the draft until the field commits. Scrubbing, sliders and steps still edit as they move.
+    #[prop]
+    commit_typed: bool,
+    /// Retain finite f32 values through typed edits, steps and scrubs, independent of display decimals.
+    /// The field keeps the normal number-cell width even with content sizing; long exact text scrolls while editing.
+    #[prop]
+    round_trip_f32: bool,
+    /// A typed value is cut toward zero to the commit decimals instead of rounded: with `commit_decimals(0)`, 2.5 is 2
+    /// and -2.5 is -2. The range alert still reports the number as typed.
+    #[prop(flag)]
+    truncate_typed: bool,
+    /// An arrow key, a Page key, a step button or an assistive step adds or takes away the step from the value as it
+    /// is, keeping its decimals (2.5 up by 1 is 3.5), instead of first going to the next multiple of the step. The
+    /// range still holds: a step past an end stops there. A custom stepper takes precedence over this flag. The sum is
+    /// not rounded to `commit_decimals` or `whole_only`: a whole-only field holding 2.5 steps to 3.5, although typing
+    /// 2.5 commits 3.
+    #[prop(flag)]
+    step_keeps_decimals: bool,
+    /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
+    /// decimals of its own shows none when this is 0 ("10%").
+    #[prop]
+    commit_decimals: Option<usize>,
+    /// The field takes whole numbers only, as `commit_decimals(0)` does, and a typed number with a fraction is
+    /// reported like one past the range ([`NumberOutput::out_of_range`]): it commits rounded to the nearest whole
+    /// number, half away from zero, then held to the range. The Enter that commits a reported value stays with the
+    /// field, so an enclosing dialog's default button waits until the host has shown its alert.
+    #[prop]
+    whole_only: bool,
+    /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
+    #[prop]
+    numeric_only: bool,
+    /// Show, step and scrub from the bounded number without changing the binding or the gesture's original stored value.
+    /// Relative text input still starts from that stored value, before display clamping.
+    #[prop]
+    clamp_display: bool,
+    /// An empty field means automatic: it shows the "Auto" word as its placeholder.
+    #[prop]
+    automatic: bool,
+    /// A mixed field shows the word "Mixed" as its placeholder, not the dash (a size field over a selection of
+    /// several sizes).
+    #[prop]
+    mixed_word: bool,
+    /// The value is derived, not chosen (an automatic leading that follows the font size). While the field is not in
+    /// edit it shows the value in parentheses, with its unit inside them ("(87.6 pt)"), and that text is its
+    /// accessible value; the field draws no separate unit then, as the unit is in the text. Focus starts an edit from
+    /// the plain number, without parentheses or unit. A committed edit reports the value as usual: it is the host's
+    /// job to turn this off, as the value is no longer derived. Steppers, presets and the popup slider work as usual.
+    /// A blank, mixed or named value is shown as it would be without this.
+    #[prop]
+    derived: bool,
+    /// The field writes exactly this many decimals, zeros included ("1.00"), when it has no codec of its own.
+    #[prop]
+    fixed_decimals: Option<usize>,
+    /// A positive value is written with its `+` and a value that rounds to zero unsigned (`NumberCodec::explicit_plus`),
+    /// whichever codec the field reads with: a rotation angle or an offset from a neutral value.
+    #[prop(flag)]
+    explicit_plus: bool,
+    /// A leading `+` sets an absolute number without changing the displayed sign. Off by default.
+    #[prop]
+    leading_plus_absolute: bool,
+    /// Typing takes only digits, `-` and `%` (`NumberCodec::whole_percent_typing`), whichever codec the field reads
+    /// with: a letter or a decimal separator typed into a whole-percent field never reaches its text, so it neither
+    /// replaces the selection nor moves the caret (`TextOptions::refuse_keys`).
+    #[prop]
+    whole_percent_typing: bool,
+    /// The number the held name stands for: while the value is a name, the field shows this number in parentheses in
+    /// place of the name's label; the presets row keeps the label.
+    #[prop(quantity = "field value")]
+    #[allow(dead_code)]
+    // PLAN: `Ruled::format`'s named arm (rule.rs, appearance-w3) must show this number; the field passes it on once `Ruled` carries it
+    name_number: Option<f64>,
+    /// The most decimals shown without trailing zeroes when the field has no codec or fixed precision, capped at 12.
+    #[prop]
+    max_decimals: Option<usize>,
+    /// The lengths a length field keeps and shows (`NumberField::length`).
+    lengths: Option<LengthUnits>,
+    /// How many shown units make one stored unit, read from the env in measure and parts; 1 for a plain field.
+    scale: f64,
+    /// The scope's look, read from the env in measure and parts.
+    look: NumberLook,
+    /// The scope's precision, read from the env in measure and parts.
+    precision: NumberPrecision,
+    options: TextOptions,
+    positive_only: bool,
+    /// A typed number outside the range stays a draft until it is committed (`zero_and_negative_clamp`).
+    outside_waits: bool,
+    scrub: bool,
+    /// The popup slider's track length, read from the tokens in parts: a drag on its chevron moves the value as far
+    /// as a drag on the slider would.
+    track: f32,
+    picked: Option<NumberPick>,
+    /// An arrow, the wheel or an AccessKit step or set proposed this pass's value, not the text: a draft the field
+    /// still holds open is no keystroke of this pass, so it reports no live range alert.
+    stepped: bool,
+    /// The inside label's glyph before the text (`EnvView::inside_label`), measured in measure and parts for paint.
+    leading: Vec<Adornment>,
+    /// The unit, chevrons and any trailing step strip, measured in measure and parts for paint.
+    trailing: Vec<Adornment>,
+    /// Width of the current value in this pass, including its caret.
+    value_width: f32,
+}
+
+impl<'a> NumberField<'a, Option<f64>> {
+    /// The up half of the step arrows ([`step_arrows`](Self::step_arrows)): a press steps the value up once.
+    pub const STEP_UP: PartKey = PartKey::new("step_up");
+    /// The down half of the step arrows: a press steps the value down once.
+    pub const STEP_DOWN: PartKey = PartKey::new("step_down");
+
+    /// A number field named `label`; empty text is `None`.
+    pub fn new(label: impl Into<Label>, value: Bind<'a, Option<f64>>) -> Self {
+        Self::of(label, value)
+    }
+
+    /// A number field over a length the binding keeps in `lengths.stored` (the document's unit) and shows in
+    /// `lengths.shown` (the user's unit), after the shown unit's symbol. Typed text reads any pixel or length unit
+    /// spelling ("10 mm" in a field that shows inches) and a bare number in the shown unit; the binding, its check
+    /// and its edit events are in the stored unit. `range` is in the stored unit and `popup_slider` and presets
+    /// numbers too; the step is in the shown unit and defaults to the shown unit's own.
+    pub fn length(label: impl Into<Label>, value: Bind<'a, Option<f64>>, lengths: LengthUnits) -> Self {
+        Self::of(label, value).lengths(lengths)
+    }
+}
+
+impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
+    /// A number field named `label` over a value of another type, such as [`NamedOr`].
+    pub fn named(label: impl Into<Label>, value: Bind<'a, V>) -> Self {
+        Self::of(label, value)
+    }
+
+    /// The lengths the field keeps and shows, as [`NumberField::length`] gives them: a named-number field reads and
+    /// shows lengths through the one units path.
+    #[must_use]
+    pub fn lengths(mut self, lengths: LengthUnits) -> Self {
+        self.lengths = Some(lengths);
+        self.unit_kind = Some(lengths.shown);
+        self.step = Some(lengths.shown.step());
+        self
+    }
+
+    fn of(label: impl Into<Label>, value: Bind<'a, V>) -> Self {
+        NumberField {
+            common: Common::new(),
+            value,
+            codec: None,
+            unit_kind: None,
+            range: None,
+            step: None,
+            scrub_step: None,
+            stepper: None,
+            scalar_access_step: 0.0,
+            pointer_modifiers: craft_behavior::DragModifiers::default(),
+            unit: None,
+            floor_text: None,
+            unit_placement: UnitPlacement::Inside,
+            step_arrows: StepArrows::Hidden,
+            status_zoom: false,
+            field_look: super::FieldLook::default(),
+            presets: None,
+            preset_click: PresetClick::Caret,
+            popup_slider: None,
+            snap_popup_slider: true,
+            popup_slider_escape: PopupSliderEscape::KeepLast,
+            snap_typed: false,
+            commit_typed: false,
+            round_trip_f32: false,
+            truncate_typed: false,
+            step_keeps_decimals: false,
+            automatic: false,
+            mixed_word: false,
+            derived: false,
+            commit_decimals: None,
+            whole_only: false,
+            numeric_only: false,
+            clamp_display: false,
+            fixed_decimals: None,
+            explicit_plus: false,
+            leading_plus_absolute: false,
+            whole_percent_typing: false,
+            name_number: None,
+            max_decimals: None,
+            lengths: None,
+            scale: 1.0,
+            look: NumberLook::Centred,
+            fit: NumberFit::Range,
+            precision: NumberPrecision::Standard,
+            options: TextOptions::default(),
+            positive_only: false,
+            outside_waits: false,
+            scrub: false,
+            track: 0.0,
+            picked: None,
+            stepped: false,
+            leading: Vec::new(),
+            trailing: Vec::new(),
+            value_width: 0.0,
+        }
+        .label(label)
+    }
+
+    /// The caller hangs a context menu of its own on the field (`Menu::context` over its response, a unit menu): a
+    /// right click opens that menu instead of the field's edit menu.
+    #[must_use]
+    pub fn own_context_menu(mut self) -> Self {
+        self.options.own_menu = true;
+        self
+    }
+
+    /// Enter acts in the field itself (it runs a search): the field takes it, and an enclosing dialog's default button
+    /// does not. `EditResponse::submitted` and `submit_mods` tell the submitting Enter, as for
+    /// [`TextField::submits`](crate::text::TextField::submits).
+    #[must_use]
+    pub fn submits(mut self) -> Self {
+        self.options.submits = true;
+        self
+    }
+
+    /// Enter in text that is no number ends the edit as leaving the field does: the edit is cancelled
+    /// (`CancelReason::Refused`) and the field shows its value again, so the host can say the entry was refused.
+    #[must_use]
+    pub fn cancel_rejected_submit(mut self) -> Self {
+        self.options.cancel_rejected_submit = true;
+        self
+    }
+
+    /// The whole value is selected when the field takes focus, so typing replaces it, as a value field in a photo
+    /// editor's sliders behaves. Focus by key or request selects it at once; a pointer press keeps the caret or range
+    /// it makes, and a plain click selects the whole value once it is released, as an address bar does.
+    #[must_use]
+    pub fn select_on_focus(mut self) -> Self {
+        self.options.select_on_focus = true;
+        self
+    }
+
+    /// A pointer click places the caret in the number, and a double-click anywhere in the field selects the whole
+    /// value. Keyboard focus keeps the codec's normal selection rule.
+    #[must_use]
+    pub fn pointer_caret_on_focus(mut self, enabled: bool) -> Self {
+        self.options.pointer_caret_on_focus = enabled;
+        self.options.double_click_selects_all = enabled;
+        self
+    }
+
+    /// Identifies the target of this field's edit, for a control reused across drawings or selections.
+    /// Changing the key discards the previous draft, editor Undo/Redo and input-method composition even when the
+    /// two bound values are equal. Late composition commits cannot enter the new target's draft.
+    /// The field keeps its identity and focus.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.options.edit_target = Some(egui::IdSalt::new(key));
+        self
+    }
+
+    /// Zoom typing: a Tab rewrites the draft (with no draft it moves focus) and a press on the field's other parts
+    /// keeps it unapplied.
+    #[must_use]
+    pub(super) fn zoom_typing(mut self) -> Self {
+        self.options.tab = crate::primitives::TabKey::Rewrites;
+        self.options.holds_drafts = true;
+        self.positive_only = true;
+        self
+    }
+
+    /// Zoom typing that holds a zero or negative entry to the range's low end, as any other entry outside it, instead
+    /// of rejecting it. An entry outside the range applies on commit only, so the `0` of `0.25` does not zoom.
+    #[must_use]
+    pub(super) fn zero_and_negative_clamp(mut self) -> Self {
+        self.positive_only = false;
+        self.outside_waits = true;
+        self
+    }
+
+    /// Keeps the entire zoom percentage together in an unframed well in the status bar.
+    #[must_use]
+    pub(super) fn status_zoom(mut self) -> Self {
+        self.status_zoom = true;
+        self.sizing(Sizing::Content)
+    }
+
+    /// A drag on the field's side label scrubs the value too, with or without the focus in the field.
+    #[must_use]
+    pub fn scrub_by_label(mut self) -> Self {
+        self.scrub = true;
+        self
+    }
+
+    /// The range and step in the shown unit.
+    fn rule(&self) -> Rule {
+        let range = self.range.as_ref().map(|range| range.start() * self.scale..=range.end() * self.scale);
+        let mut rule = Rule::new(range.as_ref(), self.step);
+        if self.round_trip_f32 {
+            rule.low = rule.low.clamp(f64::from(f32::MIN), f64::from(f32::MAX));
+            rule.high = rule.high.clamp(f64::from(f32::MIN), f64::from(f32::MAX));
+        }
+        rule
+    }
+
+    /// Reads the scope's look and precision and a length field's scale from stored to shown from the env. The status bar's zoom
+    /// well keeps its own look.
+    fn settle(&mut self, env: &EnvView<'_>) {
+        self.look = if self.status_zoom {
+            NumberLook::Centred
+        } else if self.field_look == super::FieldLook::Inline {
+            NumberLook::Inline
+        } else {
+            env.get()
+        };
+        // A percentage reads "100.0%": the number stands against its sign, not in the middle of the room. The inline
+        // run starts at the field's start, the plain run ends at its end.
+        let centred = self.look == NumberLook::Centred;
+        self.options.centred = centred && !self.is_percent();
+        self.options.end_aligned = (centred && self.is_percent()) || self.look == NumberLook::Plain;
+        self.options.mono = centred;
+        if !centred {
+            self.options.role = self.value_role();
+        }
+        let inline = self.field_look == super::FieldLook::Inline;
+        self.options.tabular = inline;
+        self.options.ink = inline.then_some(Ink::Accent);
+        self.options.inline = inline;
+        self.options.arrows_from_end = inline;
+        self.options.select_on_focus |= inline;
+        self.options.enter_leaves |= inline;
+        self.precision = env.get();
+        if let Some(lengths) = self.lengths {
+            self.scale = env.units().length_scale(lengths).unwrap_or(1.0);
+        }
+    }
+
+    /// Whether the field draws its unit inside the box, not the host after the field.
+    fn unit_inside(&self) -> bool {
+        !self.status_zoom && self.unit_placement == UnitPlacement::Inside
+    }
+
+    /// The unit the field shows with its number: the field's own, else the symbol of its unit kind; none when the host
+    /// draws it after the field.
+    fn unit_label(&self, units: &Units) -> Option<Label> {
+        if !self.unit_inside() {
+            return None;
+        }
+        self.unit.clone().or_else(|| self.unit_kind.map(|kind| units.symbol(kind).into()))
+    }
+
+    /// The unit drawn apart inside the field after the number: [`Self::unit_label`], except where the number's run holds
+    /// it (the inline look) and for a derived value, whose unit is in its parenthesised text.
+    fn shown_unit(&self, units: &Units, value: Option<&V>) -> Option<Label> {
+        if self.look != NumberLook::Centred || self.derives(value) { None } else { self.unit_label(units) }
+    }
+
+    fn floor_value_text(&self, value: Option<&V>, env: &EnvView<'_>) -> Option<String> {
+        let value = value?.number()?;
+        let range = self.range.as_ref()?;
+        if !value.is_finite() || value > (*range.start()).min(*range.end()) {
+            return None;
+        }
+        let label = env.resolve(self.floor_text.as_ref()?).as_str().to_owned();
+        Some(match self.affixes(env) {
+            Some((before, after)) => format!("{before}{label}{after}"),
+            None => label,
+        })
+    }
+
+    /// Whether `value` is shown as a derived value: the field is `derived` and the value is a number it shows, not a
+    /// blank, a mixed value or a name.
+    fn derives(&self, value: Option<&V>) -> bool {
+        self.derived && !self.shows_blank(value) && value.is_some_and(|value| value.named().is_none() && value.number().is_some())
+    }
+
+    /// `number`, as the field writes it, as a derived value: in parentheses with its unit. The inline look's number
+    /// already carries its unit.
+    fn derived_text(&self, number: &str, units: &Units) -> String {
+        match self.unit_label(units).filter(|_| self.look == NumberLook::Centred) {
+            Some(unit) => format!("({number} {})", unit.as_str()),
+            None => format!("({number})"),
+        }
+    }
+
+    /// The text the number's run holds around the number: the status zoom's sign; in the inline look the unit kind's
+    /// unit word, else the field's own unit, against the number when it is one sign ("%", "°") and after a space
+    /// otherwise, or always after a space where the app spaces its signs ([`SignSpacing::Spaced`](crate::runtime::env::SignSpacing)).
+    fn affixes(&self, env: &EnvView<'_>) -> Option<(String, String)> {
+        if self.status_zoom {
+            return Some((String::new(), env.units().symbol(UnitKind::Percent)));
+        }
+        if !self.unit_inside() || self.look == NumberLook::Centred {
+            return None;
+        }
+        match (&self.unit, self.unit_kind) {
+            (Some(unit), _) => {
+                let unit = env.resolve(unit);
+                Some((String::new(), env.get::<crate::runtime::env::SignSpacing>().suffix(unit.as_str())))
+            }
+            (None, Some(kind)) => Some(env.units().affixes(kind)),
+            (None, None) => None,
+        }
+    }
+
+    /// The face the number is set in: the mono face, or the interface's label face in the inline and plain looks.
+    fn value_role(&self) -> TypeRole {
+        match self.look {
+            NumberLook::Centred => TypeRole::Mono,
+            NumberLook::Inline | NumberLook::Plain => TypeRole::Label,
+        }
+    }
+
+    /// The unit drawn this pass. A mixed value shows the dash alone: a unit beside it would claim a measure the
+    /// selection does not have.
+    fn painted_unit(&self, cx: &Cx<'_, Self>) -> Option<Label> {
+        self.shown_unit(&cx.env.units(), cx.value()).filter(|_| cx.value().is_some_and(|value| !non_finite(Some(value))))
+    }
+
+    /// `stored` in the shown unit.
+    fn to_shown(&self, stored: f64) -> f64 {
+        stored * self.scale
+    }
+
+    /// `shown` in the stored unit.
+    fn to_stored(&self, shown: f64) -> f64 {
+        shown / self.scale
+    }
+
+    /// `stored` kept in the range.
+    fn settle_stored(&self, stored: f64) -> f64 {
+        self.to_stored(self.rule().settle(self.to_shown(stored)))
+    }
+
+    /// The stored number to write, with exact mode's f32 cast kept inside the stored range.
+    fn write_number(&self, stored: f64) -> Option<f64> {
+        if self.round_trip_f32 { in_f32_range(stored, self.range.as_ref()) } else { Some(stored) }
+    }
+
+    /// The number the field holds, in the shown unit.
+    fn shown_number(&self, value: Option<&V>) -> Option<f64> {
+        value.and_then(NumberValue::number).map(|stored| self.rule().displayed(self.to_shown(stored), self.clamp_display))
+    }
+
+    /// The decimals a committed value is rounded to: none for a field that takes whole numbers only.
+    fn commit_places(&self) -> Option<usize> {
+        if self.whole_only { Some(0) } else { self.commit_decimals }
+    }
+
+    /// Whether the field counts percent: it shows its sign right after the number.
+    fn is_percent(&self) -> bool {
+        self.codec.is_none() && self.unit_kind == Some(UnitKind::Percent)
+    }
+
+    /// The decimals a percent field writes in full when the caller sets none of its own: one at the standard precision
+    /// ("100.0%"), none at the measured and hundredths precisions ("100%") or for a field whose committed values carry
+    /// none (`commit_decimals(0)`).
+    fn percent_decimals(&self) -> Option<usize> {
+        (self.is_percent() && self.fixed_decimals.is_none() && self.max_decimals.is_none()).then(|| match self.precision {
+            NumberPrecision::Standard | NumberPrecision::Stepped => self.commit_places().unwrap_or(1).min(1),
+            NumberPrecision::Measured | NumberPrecision::Hundredths => 0,
+        })
+    }
+
+    /// The decimals a field writes in full at the stepped precision: its step's, when it has a step and no codec, fixed
+    /// or maximum decimals of its own.
+    fn step_decimals(&self) -> Option<usize> {
+        let own = self.codec.is_some() || self.fixed_decimals.is_some() || self.max_decimals.is_some();
+        match (self.precision, self.step) {
+            (NumberPrecision::Stepped, Some(step)) if !own => Some(decimals_for_step(step).min(12)),
+            _ => None,
+        }
+    }
+
+    /// Whether the field uses the dash for a missing or invalid value.
+    fn shows_blank(&self, shown: Option<&V>) -> bool {
+        shown.is_none() || non_finite(shown) || (self.status_zoom && shown.and_then(NumberValue::number).is_none())
+    }
+
+    /// The field's codec: the one set, else the env's locale and the spellings of the unit kind (a length field
+    /// reads every length spelling).
+    fn number_codec(&self, units: &Units) -> NumberCodec {
+        let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
+        let codec = if self.numeric_only { codec.numeric_only() } else { codec };
+        let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
+        let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
+        if self.explicit_plus { codec.explicit_plus() } else { codec }
+    }
+
+    /// [`number_codec`](Self::number_codec) before the field's sign rule.
+    fn own_codec(&self, units: &Units) -> NumberCodec {
+        // At the stepped precision a caller's codec writes each of its decimals in full, as a stepped field does, unless it
+        // sets the fewest it writes itself (a drag number's, `NumberCodec::at_least`).
+        if let Some(codec) = self.codec.clone().filter(|_| self.precision == NumberPrecision::Stepped) {
+            return if codec.least().is_some() { codec } else { codec.fixed() };
+        }
+        self.codec.clone().unwrap_or_else(|| {
+            let reader = match self.lengths {
+                Some(lengths) => units.length_reader(lengths),
+                None => units.reader(self.unit_kind),
+            };
+            let codec = NumberCodec::new(reader, self.decimals());
+            if self.fixed_decimals.is_some() || self.step_decimals().is_some() || self.percent_decimals().is_some() { codec.fixed() } else { codec }
+        })
+    }
+
+    /// The decimals the field shows: its codec's (all of them at the stepped precision), fixed or maximum precision,
+    /// its step's at the stepped precision, a percent field's own, else its unit kind's.
+    fn shown_decimals(&self) -> RangeInclusive<usize> {
+        if let Some(step) = self.step_decimals() {
+            return step..=step;
+        }
+        if let Some(percent) = self.percent_decimals() {
+            return percent..=percent;
+        }
+        match (&self.codec, self.fixed_decimals, self.max_decimals, self.unit_kind) {
+            (Some(codec), _, _, _) if self.precision == NumberPrecision::Stepped => codec.least().unwrap_or(codec.decimals())..=codec.decimals(),
+            (Some(codec), _, _, _) => 0..=codec.decimals(),
+            (None, Some(fixed), _, _) => fixed..=fixed,
+            (None, None, Some(max), _) => 0..=max.min(12),
+            (None, None, None, Some(kind)) => match (self.precision, self.lengths) {
+                (NumberPrecision::Measured, Some(_)) => {
+                    0..=if matches!(kind, UnitKind::Points | UnitKind::Pixels | UnitKind::Picas | UnitKind::Q | UnitKind::Ha) { 3 } else { 4 }
+                }
+                (NumberPrecision::Hundredths, _) => 0..=2,
+                _ => kind.decimals(),
+            },
+            (None, None, None, None) => 0..=DEFAULT_DECIMALS,
+        }
+    }
+
+    /// The most decimals the field writes.
+    fn decimals(&self) -> usize {
+        *self.shown_decimals().end()
+    }
+
+    /// The names the presets list holds that a value of this type can be: the labels of its `Choice` rows.
+    fn names(&self, label: impl Fn(&Entry<NumberPick>) -> Label) -> Vec<(u32, String)> {
+        let rows = self.presets.unwrap_or_default();
+        rows.iter()
+            .filter_map(|row| match row.value() {
+                Some(NumberPick::Choice(id)) if V::from_name(*id).is_some() => Some((*id, label(row).as_str().to_owned())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn ruled(&self, env: &EnvView<'_>, mixed: bool, names: Vec<(u32, String)>) -> Ruled<V> {
+        let inner = self.number_codec(&env.units());
+        let numeric_only = inner.is_numeric_only();
+        Ruled {
+            inner,
+            rule: self.rule(),
+            snap: self.snap_typed && !self.round_trip_f32,
+            commit_typed: self.commit_typed,
+            defer_plain: self.field_look == super::FieldLook::Inline,
+            round_trip_f32: self.round_trip_f32,
+            stored_range: self.range.clone(),
+            truncate: self.truncate_typed,
+            decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
+            whole_only: self.whole_only,
+            clamp_display: self.clamp_display,
+            numeric_only,
+            mixed,
+            positive_only: self.positive_only,
+            outside_waits: self.outside_waits,
+            names,
+            affixes: self.affixes(env),
+            scale: self.scale,
+            value: PhantomData,
+        }
+    }
+
+    /// The alert for a keystroke whose draft the range held while the field is still being edited: a pass that types
+    /// a plain number applying as typed and lying outside the range, or a fraction in a field that takes whole
+    /// numbers only. `None` when the pass proposes no value of its own (a rerun pass with the same draft, a step, a
+    /// scrub), when the draft does not apply as typed (a snap, an expression or a mixed field waits for the commit,
+    /// where [`NumberOutput::out_of_range`] reports it), when the draft is inside the range, and when it does not
+    /// parse.
+    fn live_alert(&self, cx: &Cx<'_, Self>) -> Option<RangeAlert> {
+        let current = cx.value()?;
+        let draft = cx.text(&text_part::<V>())?.draft.clone()?;
+        let names = self.names(|row| cx.env.resolve(&row.label().clone()));
+        let ruled = self.ruled(&cx.env, false, names);
+        if !ruled.applies_as_typed(&draft) {
+            return None;
+        }
+        ruled.parse_tagged(&draft, current).ok()?.1.held.map(|typed| self.range_alert(typed, self.shown_number(cx.value())))
+    }
+
+    /// The chevrons after the text, in order, with their parts and accessible names.
+    fn chevrons(&self, words: &TextWords) -> Vec<(PartKey, Label)> {
+        let mut chevrons = Vec::new();
+        if self.presets.is_some() {
+            chevrons.push((PRESETS, words.presets.clone()));
+        }
+        if self.popup_slider.is_some() {
+            chevrons.push((SLIDER, words.slider.clone()));
+        }
+        chevrons
+    }
+
+    /// The unit, measured, then the chevrons: what sits after the text. The unit stands apart at the end of the value
+    /// area, so units line up in a column of fields and the number centres in the room before its unit. A
+    /// content-sized field's unit is as wide as the widest of its column group's. A trailing step strip stays last
+    /// so the shared adornment placement puts it flush against the end edge.
+    fn after_text(&self, cx: &MeasureCx<'_, Self>, chevrons: &[(PartKey, Label)]) -> Vec<Adornment> {
+        let shared = content_sized(cx);
+        // A mixed field that reads "Mixed" has no number for a unit to follow: the word takes the room.
+        let worded = self.mixed_word && cx.value().is_none();
+        let unit = self.shown_unit(&cx.env.units(), cx.value()).filter(|_| !worded).map(|unit| {
+            let unit = Adornment::text(unit, cx.style.unit.role).apart().measured(cx);
+            if shared { unit.in_column(cx.ui.ctx(), &UNITS) } else { unit }
+        });
+        let arrow = crate::controls::disclosure::DisclosureGlyph::dropdown_of(cx.env.get());
+        let chevrons = chevrons.iter().map(|(key, name)| Adornment::button(*key, arrow.clone(), name.clone()));
+        let mut after: Vec<_> = unit.into_iter().chain(chevrons).collect();
+        if self.step_arrows == StepArrows::Trailing {
+            after.push(Adornment::steps(NumberField::STEP_UP, NumberField::STEP_DOWN));
+        }
+        after
+    }
+
+    /// The step strip, then the inside label's glyph, measured: what sits before the text. The glyph stays last, next
+    /// to the text.
+    fn before_text(cx: &MeasureCx<'_, Self>, arrows: StepArrows) -> Vec<Adornment> {
+        let mut before = Vec::new();
+        if arrows == StepArrows::Leading {
+            before.push(Adornment::steps(NumberField::STEP_UP, NumberField::STEP_DOWN));
+        }
+        if let Some(inside) = cx.env.inside_label() {
+            match (inside.icon(), inside.text()) {
+                (Some(icon), _) => before.push(Adornment::glyph(icon.clone())),
+                (None, Some(text)) => before.push(Adornment::text(text.clone(), TypeRole::Body).apart().measured(cx)),
+                (None, None) => {}
+            }
+        }
+        before
+    }
+
+    /// The step strip at either reading edge, paired with the rect from the same placement.
+    fn steps_at(&self, placed: &Placed) -> Option<(&Adornment, Rect)> {
+        self.leading
+            .iter()
+            .zip(&placed.leading)
+            .chain(self.trailing.iter().zip(&placed.trailing))
+            .find(|(adornment, _)| adornment.is_steps())
+            .map(|(adornment, at)| (adornment, *at))
+    }
+
+    /// The chevrons follow the optional unit and precede an outer step strip, in adornment and placement order alike.
+    fn chevron_range(&self, count: usize) -> std::ops::Range<usize> {
+        let end = self.trailing.len() - usize::from(self.trailing.last().is_some_and(Adornment::is_steps));
+        end - count..end
+    }
+
+    /// The leading adornment that is the step strip (`steps`) or the inside label's glyph, with its rect.
+    fn leading_at(&self, placed: &Placed, steps: bool) -> Option<(&Adornment, Rect)> {
+        self.leading.iter().zip(&placed.leading).find(|(adornment, _)| adornment.is_steps() == steps).map(|(adornment, at)| (adornment, *at))
+    }
+
+    /// One step of `notches` (up positive) scaled by `scale`, from the applied value or from blank, by the stepper when
+    /// the field has one and by the rule otherwise. A wheel run commits first and the step starts from the value it
+    /// showed.
+    fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64) {
+        self.stepped = true;
+        if cx.in_wheel_run() {
+            cx.commit();
+        }
+        let rule = self.rule();
+        let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
+        let next = match &self.stepper {
+            Some(stepper) => rule.settle(stepper.next(from, notches, scale)),
+            None if self.round_trip_f32 => rule.settle(from + f64::from(notches) * rule.step * scale),
+            None if self.step_keeps_decimals => rule.offset(from, notches, scale),
+            None => rule.stepped(from, notches, scale),
+        };
+        if let Some(next) = self.write_number(self.to_stored(next)) {
+            cx.set(V::of_number(next));
+        }
+    }
+
+    /// The rect of the inside label's glyph, the text, the unit and the chevrons inside `rect`.
+    fn laid_out(&self, style: &NumberStyle, rect: Rect, rtl: bool) -> Placed {
+        let mut field = style.field.clone();
+        let mut content = rect;
+        let mut placed = place(content, &field, &self.leading, &self.trailing, rtl);
+        if placed.text.width() < self.value_width {
+            field.metrics.gap = 0.0;
+            placed = place(content, &field, &self.leading, &self.trailing, rtl);
+            let missing = (self.value_width - placed.text.width()).max(0.0);
+            let padding = field.metrics.padding;
+            let available = padding.start + padding.end;
+            if available > 0.0 {
+                let fraction = (missing / available).min(1.0);
+                let start = padding.start * fraction;
+                let end = padding.end * fraction;
+                field.metrics.padding.start -= start;
+                field.metrics.padding.end -= end;
+                let (left, right) = if rtl { (end, start) } else { (start, end) };
+                content.min.x -= left;
+                content.max.x += right;
+                placed = place(content, &field, &self.leading, &self.trailing, rtl);
+            }
+        }
+        placed
+    }
+
+    /// The alert for `typed`, a typed number the rule held to its range, in shown units; `kept` is the committed
+    /// value, in shown units too.
+    fn range_alert(&self, typed: f64, kept: Option<f64>) -> RangeAlert {
+        let rule = self.rule();
+        RangeAlert {
+            typed,
+            kept: kept.unwrap_or_else(|| rule.settle(typed)),
+            range: rule.bounds(),
+            whole: self.commit_places() == Some(0) || self.decimals() == 0,
+            unit: self.unit.clone(),
+            unit_kind: self.unit_kind,
+            decimals: self.shown_decimals(),
+        }
+    }
+}
+impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
+    const ROLE: Role = Role::SPIN_BUTTON;
+    const INPUT: Input = Input::Text;
+    const KEYS: crate::runtime::focus::KeyUse = crate::runtime::focus::KeyUse::of(crate::contract::Input::Text).with_moves();
+    type Style = NumberStyle;
+    type Output = NumberOutput<V>;
+
+    fn style(cx: &StyleCx<'_>, key: NumberFieldStyleKey<V>) -> NumberStyle {
+        let field = FieldStyle::at(cx).look(cx, key.field_look);
+        let mut surface = field.surface.clone();
+        if key.status_zoom {
+            surface.kind = None;
+            surface.radius = CornerRadius::ZERO;
+            // Use the theme's recessed field color; focus and invalid states still use the usual borders.
+            surface.fill = Stateful::new(cx.color(cx.tokens.color.surface.sunken));
+            let clear = cx.color(Rgba::TRANSPARENT);
+            if let Some(border) = &mut surface.border {
+                border.off = States::new(clear, clear, clear, clear);
+            }
+        } else if cx.env::<NumberLook>() == NumberLook::Plain {
+            // The box shows while the field has focus, in an edit; at rest the value is text on the panel.
+            let clear = cx.color(Rgba::TRANSPARENT);
+            surface.kind = None;
+            surface.fill = Stateful::new(clear).when(Flags::FOCUSED, surface.fill.off.rest);
+            if let Some(border) = &mut surface.border {
+                border.off = States::new(clear, clear, clear, clear);
+            }
+        }
+        let faint = cx.color(cx.tokens.color.text.faint);
+        let muted = cx.color(cx.tokens.color.text.muted);
+        NumberStyle {
+            surface,
+            // The width is the value area, at most a number cell, and the adornments beside it, at least a cell
+            // (`measure`); the style's minimum is only the height.
+            metrics: field.clone().sized_by_content().metrics,
+            unit: TextLook::new(
+                TypeRole::Caption,
+                Stateful::new(faint).off(States::new(faint, faint, faint, cx.color(cx.tokens.color.text.disabled))),
+            ),
+            handle: Stateful::new(muted).off(States::new(muted, muted, muted, cx.color(cx.tokens.color.text.disabled))),
+            cell: cx.control().number,
+            field,
+        }
+    }
+
+    /// A drag on the body scrubs a field that is not in edit; the wheel steps the value.
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::DRAG | Sense::FOCUS | Sense::TAKE_FOCUS | Sense::WHEEL_Y
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        self.settle(&cx.env);
+        let codec = self.ruled(&cx.env, false, self.names(|row| cx.env.resolve(&row.label().clone())));
+        // The value area holds the widest value the field shows, shaped in the face it paints (the range's ends at the
+        // codec's precision, or at the places it commits when it rounds what it commits, or the value when the range is
+        // open) with the caret and the unit, at most one number cell; a longer value scrolls inside it. The inside
+        // label and the chevrons take their own room beside it, each as `place` gives it. The field is never narrower
+        // than a cell, so a column of short fields ends at one edge. A content-sized field (and an inline one) takes
+        // its whole value and has no floor; in a column group its value area is the group's widest.
+        // Exact f32 endpoints and subnormals have long plain-decimal spellings. Keep the normal number cell,
+        // including in content-sized color rows, and let the existing text editor scroll the complete value.
+        let content = (content_sized(cx) || self.field_look == super::FieldLook::Inline) && !self.round_trip_f32;
+        // A mixed field is sized as it is with a value, so it keeps its width when the selection changes.
+        let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
+        let shown = cx.value();
+        let no_zoom_value = self.status_zoom && self.shows_blank(shown);
+        let mut text = if no_zoom_value {
+            // Text editors draw their hint in the proportional face.
+            cx.field_text(&TextRun::new(BLANK).role(self.options.role))
+        } else {
+            // Every value the field is sized for, shaped in the face it paints: a proportional face sets a shorter
+            // value wider than a longer one ("100" beside "111"), so the widest of them takes the value area. A derived
+            // value is sized as it shows at rest, in parentheses with its unit.
+            let derived = self.derives(shown);
+            let role = self.value_role();
+            let units = cx.env.units();
+            codec
+                .samples(shown.unwrap_or(&blank), if content { self.fit } else { NumberFit::Range })
+                .map(|sample| if derived { self.derived_text(sample.as_str(), &units) } else { sample })
+                .map(|sample| {
+                    let span = Span::new(sample.as_str());
+                    let span = if self.options.tabular { span.tabular() } else { span };
+                    cx.field_text(&TextRun::spans(vec![span]).role(role))
+                })
+                .fold(Vec2::ZERO, Vec2::max)
+        };
+        // A floor text (`-inf` at the range's floor) is a value the field shows too.
+        // A field fitted to its value sizes for the floor text only while it shows it.
+        let floor = self.range.as_ref().map(|range| V::of_number((*range.start()).min(*range.end())));
+        let floor = if content && self.fit == NumberFit::Value { shown.cloned() } else { floor };
+        if let Some(floor) = floor
+            && let Some(word) = self.floor_value_text(Some(&floor), &cx.env)
+        {
+            let span = Span::new(word.as_str());
+            let span = if self.options.tabular { span.tabular() } else { span };
+            text = text.max(cx.field_text(&TextRun::spans(vec![span]).role(self.value_role())));
+        }
+        if content {
+            text.x = crate::layout::ambient_width(cx.ui.ctx(), &VALUES, text.x).map_or(text.x, |width| width.max(text.x));
+        }
+        let chevrons = self.chevrons(&cx.words::<TextWords>());
+        self.leading = Self::before_text(cx, self.step_arrows);
+        self.trailing = self.after_text(cx, &chevrons);
+        let unit = &self.trailing[..self.chevron_range(chevrons.len()).start];
+        let value = text.x + reserve(&cx.style.field, &[], unit);
+        let beside = reserve(&cx.style.field, &self.leading, &self.trailing) - reserve(&cx.style.field, &[], unit);
+        if content {
+            return Vec2::new(value + beside, text.y);
+        }
+        let field = cx.style.field.metrics();
+        let cell = cx.style.cell - field.padding.start - field.padding.end;
+        Vec2::new((value.min(cell) + beside).max(cell), text.y)
+    }
+
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        self.settle(&cx.env);
+        self.track = cx.tokens.size.length.track;
+        let rtl = cx.flow.is_rtl();
+        let chevrons = self.chevrons(&cx.words::<TextWords>());
+        self.leading = Self::before_text(cx, self.step_arrows);
+        self.trailing = self.after_text(cx, &chevrons);
+        let names = self.names(|row| cx.env.resolve(&row.label().clone()));
+        // A derived value is measured as it shows at rest, in parentheses with its unit, so its reading takes the
+        // padding it needs as a longer number does.
+        self.value_width = cx.value().map_or(0.0, |value| {
+            let text = self.floor_value_text(Some(value), &cx.env).unwrap_or_else(|| {
+                let text = self.ruled(&cx.env, false, names).format(value);
+                if self.derives(Some(value)) { self.derived_text(&text, &cx.env.units()) } else { text }
+            });
+            // Measured in the role and face the text part paints it in.
+            let span = Span::new(text.as_str());
+            let span = if self.options.tabular { span.tabular() } else { span };
+            let span = if self.options.mono { span.mono() } else { span };
+            cx.field_text(&TextRun::spans(vec![span]).role(self.options.role)).x
+        });
+        let placed = self.laid_out(cx.style, cx.content_rect, rtl);
+        if let Some((_, slot)) = self.leading_at(&placed, false) {
+            cx.label_part(slot);
+        }
+        // The halves take a press without the focus: ArrowUp and ArrowDown in the field step the same way.
+        let halves = self.steps_at(&placed).and_then(|(strip, at)| strip.halves(at));
+        for (key, half) in halves.into_iter().flatten() {
+            cx.part(key, half).sense(Sense::CLICK | Sense::KEEP_FOCUS).pointer_only("ArrowUp and ArrowDown step the value");
+        }
+        let text = placed.text;
+        // The look's alignment, face and role were set by `settle`.
+        self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
+        self.options.commit_before_step = self.commit_typed;
+        self.options.step_parts = STEP_HALVES;
+        self.options.refuse_keys = self.whole_percent_typing;
+        self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
+        let shown = cx.value();
+        let names = self.names(|row| cx.env.resolve(&row.label().clone()));
+        let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
+        let ruled = self.ruled(&cx.env, shown.is_none(), names);
+        // A derived value shows in parentheses until the field is edited; the text part keeps the plain number for the
+        // edit to start from.
+        self.options.resting = self
+            .floor_value_text(shown, &cx.env)
+            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), &cx.env.units())));
+        let mut options = self.options.clone();
+        if options.placeholder.is_none() {
+            if self.mixed_word && shown.is_none() {
+                options.placeholder = Some(cx.words::<TextWords>().mixed.clone());
+            } else if self.shows_blank(shown) {
+                options.placeholder = Some(BLANK.into());
+            } else if self.automatic {
+                options.placeholder = Some(cx.words::<TextWords>().automatic.clone());
+            }
+        }
+        cx.text(text_part::<V>(), text, &ruled, shown.unwrap_or(&blank), &options);
+        let slider_reason =
+            if self.presets.is_some() { "Alt+Down opens the presets list; the slider opens by pointer" } else { "Alt+Down opens the slider" };
+        let chevron_rects = &placed.trailing[self.chevron_range(chevrons.len())];
+        for ((key, _), at) in chevrons.iter().zip(chevron_rects) {
+            let reason = if *key == PRESETS { "Alt+Down opens the list" } else { slider_reason };
+            let popup = if *key == PRESETS { "presets" } else { "slider" };
+            cx.part(*key, *at)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::KEEP_FOCUS)
+                .priority(HitPriority::new(HitLevel::Handle, 0))
+                .pointer_only(reason)
+                .toggles(popup);
+        }
+    }
+
+    fn bind(&mut self) -> Option<BindMut<'_, V>> {
+        Some(self.value.reborrow())
+    }
+
+    /// A write-back equal to the proposal at the field's decimals is the gesture's own write.
+    fn same_value(&self, proposed: &V, host: &V) -> bool {
+        if self.round_trip_f32 {
+            return proposed.named() == host.named() && proposed.number().map(|v| v as f32) == host.number().map(|v| v as f32);
+        }
+        let decimals = self.decimals();
+        let at_precision = |value: &V| value.number().map(|number| round_to(number * self.scale, decimals));
+        proposed == host || (proposed.named() == host.named() && at_precision(proposed) == at_precision(host))
+    }
+
+    /// A drag on the body of a field not in edit, or on its side label with `scrub_by_label`, moves by the scrub step per point;
+    /// a drag on the popup slider's chevron moves the value as far as the same drag on the slider.
+    fn scrub(&self) -> Option<Scrub<V>> {
+        let rule = self.rule();
+        let step = self.scrub_step.filter(|step| step.is_finite() && *step > 0.0).unwrap_or(rule.step);
+        let drag = ValueDrag::relative(step, rule.bounds())
+            .warp(true)
+            .hide_cursor(true)
+            .coarse(LARGE_STEPS)
+            .fine(1.0 / LARGE_STEPS)
+            .modifiers(self.pointer_modifiers);
+        // Rounded to the field's decimals, and to the step's where the step needs more, so a scrubbed value carries no
+        // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
+        // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
+        // moves by a share of it.
+        let decimals = self.decimals().max(decimals_for_step(rule.step));
+        let scale = self.scale;
+        let shown_rule = rule.clone();
+        let clamp_display = self.clamp_display;
+        let exact = self.round_trip_f32;
+        let range = self.range.clone();
+        let fallback = if exact { in_f32_range(0.0, range.as_ref())? } else { 0.0 };
+        let mut scrub = Scrub::new(
+            drag,
+            move |value: &V| shown_rule.displayed(value.number().unwrap_or(0.0) * scale, clamp_display),
+            move |number| {
+                V::of_number(if exact {
+                    in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
+                } else {
+                    rule.settle(round_to(number, decimals)) / scale
+                })
+            },
+        )
+        .on_field();
+        if self.scrub {
+            scrub = scrub.by_label();
+        }
+        if let Some(range) = self.popup_slider.as_ref().filter(|_| self.track > 0.0) {
+            let shown = range.start() * scale..=range.end() * scale;
+            let rate = (shown.end() - shown.start()) / f64::from(self.track);
+            scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown).modifiers(self.pointer_modifiers));
+        }
+        Some(scrub)
+    }
+
+    /// Arrows, Page keys, the wheel and AccessKit Increment and Decrement step the value, AccessKit sets it, and the
+    /// chevrons open the popups. Up and Down step by the step, with Shift by `LARGE_STEPS` steps and, on a field
+    /// without a dropdown, with Alt by a tenth where the decimals show it (else by the step); on a field with presets
+    /// or a popup slider Alt+Down opens the dropdown instead, so it has no fine key step, and the wheel keeps its Alt
+    /// fine step. A step starts from the applied value (the text part applies a typed draft first), or from 0 kept in
+    /// the range while the field is blank. A wheel run is one edit gesture that the wheel gesture's end commits; a key
+    /// or an AccessKit set during the run commits it first and steps from the value it showed.
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // A drag from the slider's chevron is one gesture with the slider it opened: its release closes the slider.
+        if cx.part_if_declared(SLIDER).is_some_and(|part| matches!(part.press.phase, PressPhase::Release { click: false, .. })) {
+            cx.popup("slider").close(cx);
+        }
+        if self.presets.is_some() && self.preset_click == PresetClick::OpensList {
+            // A click on a field not in edit reaches the field (its scrub takes the press), an access Click the field's
+            // node; a click inside the text in edit reaches the text part.
+            let list = cx.popup("presets");
+            let clicked =
+                cx.activation().is_some_and(|activation| !activation.by_key) || cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.clicked);
+            if !list.is_open(cx) && clicked {
+                cx.select_all_text();
+                list.open(cx);
+            }
+        }
+        let rule = self.rule();
+        let fine_shows =
+            if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { self.decimals() >= decimals_for_step(rule.step / LARGE_STEPS) };
+        // A field that commits typed text applies its draft before any step (the text part does it in this pass); a
+        // draft that does not parse stays, and no step source changes the value under it, as the keys do not.
+        let refused = self.commit_typed && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
+        // A press on a half steps in the pass it goes down; while it is held the steps due since the last pass
+        // repeat, from the press's own start time and the pass's time, so a rerun pass (no time elapsed) steps none.
+        for (key, notches) in [(NumberField::STEP_UP, 1), (NumberField::STEP_DOWN, -1)] {
+            let Some(press) = cx.part_if_declared(key).map(|part| part.press) else { continue };
+            let (start, first) = match press.phase {
+                PressPhase::Down { start, .. } => (start, true),
+                PressPhase::Held { start, .. } => (start, false),
+                _ => continue,
+            };
+            if refused || cx.resolved.read_only || !cx.resolved.enabled || crate::contract::edit_target_press_blocked(cx, press) {
+                continue;
+            }
+            let ctx = cx.response.ctx.clone();
+            let hold = HoldRepeat::new(start.time);
+            let (now, elapsed) = frame::running(&ctx).map_or((start.time, 0.0), |facts| (facts.now, facts.elapsed));
+            let scale = key_scale(MoveMods::new(press.mods.shift, false, Granularity::Unit).fine(press.mods.alt), fine_shows);
+            for _ in 0..if first { 1 } else { hold.due(now, elapsed) } {
+                self.step_by(cx, notches, scale);
+            }
+            frame::request_repaint_after(&ctx, hold.next_repeat(now) - now);
+        }
+        while let Some((mv, mods, keyed)) = cx.intents().take_keyed_move() {
+            if cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid) {
+                continue;
+            }
+            let (notches, scale) = match mv {
+                NavMove::Up => (1, key_scale(mods, fine_shows)),
+                NavMove::Down => (-1, key_scale(mods, fine_shows)),
+                NavMove::PageUp => (1, LARGE_STEPS),
+                NavMove::PageDown => (-1, LARGE_STEPS),
+                // Left and Right move the text's caret (the inline look's from the end of its selected value), so only
+                // AccessKit Increment and Decrement step here.
+                NavMove::Forward if !keyed => (1, 1.0),
+                NavMove::Back if !keyed => (-1, 1.0),
+                _ => continue,
+            };
+            self.step_by(cx, notches, scale);
+        }
+        if let Some(wheel) = cx.take_wheel() {
+            let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
+            let origin = if self.round_trip_f32 { from } else { 0.0 };
+            let steps = ValueSteps::new(from - origin, rule.low - origin, rule.high - origin, rule.step, rule.step * LARGE_STEPS)
+                .fine(rule.step / LARGE_STEPS);
+            // A notch that changes the value proposes it; the runtime's zero-scroll end share changes none and ends
+            // the run.
+            // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
+            let wheel_rule = if cx.env.wheel() == WheelScope::Bar { WheelRule::Bar } else { WheelRule::Scaled };
+            let next = match wheel_step_by(&steps, ValueAxes::Both, &wheel, cx.env.direction().is_rtl(), wheel_rule) {
+                StepResult::Set(next) if !refused => {
+                    let next = next + origin;
+                    let next = match &self.stepper {
+                        Some(stepper) if next != from => stepper.next(from, if next > from { 1 } else { -1 }, 1.0),
+                        _ if self.round_trip_f32 => next,
+                        _ => round_to(next, decimals_for_step(rule.step / LARGE_STEPS)),
+                    };
+                    let next = rule.settle(next);
+                    self.write_number(self.to_stored(next)).filter(|next| *next != self.to_stored(from)).map(V::of_number)
+                }
+                _ => None,
+            };
+            self.stepped |= next.is_some();
+            cx.wheel_run(wheel.phase, next);
+        }
+        if let Some(next) = cx.intents().take_set_value().filter(|v| !self.round_trip_f32 || (v.is_finite() && (*v as f32).is_finite())) {
+            self.stepped = true;
+            if cx.in_wheel_run() {
+                cx.commit();
+            }
+            let next = self.to_stored(rule.settle(next));
+            if let Some(next) = self.write_number(next) {
+                cx.set(V::of_number(next));
+            }
+        }
+        // The Enter that committed a value the host reports is the alert's: the enclosing dialog does not take it as
+        // its default button.
+        if self.whole_only && cx.text(&text_part::<V>()).and_then(|outcome| outcome.committed).is_some_and(|note| note.held.is_some()) {
+            cx.intents().take(Intent::Submit);
+        }
+    }
+
+    /// The edit menu, the presets list and the popup slider.
+    fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
+        crate::menu::text_menu(ui, cx, &self.options);
+        if let Some(rows) = self.presets {
+            self.show_presets(ui, cx, rows);
+        }
+        if let Some(range) = self.popup_slider.clone() {
+            self.show_slider(ui, cx, &range);
+        }
+    }
+
+    /// The numeric value, the painted unit, and a button node per chevron named by its word (the painted face). The
+    /// text part adds the text value, read with the unit, the selection and the text actions to the same node.
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        let rule = self.rule();
+        // A value that is not finite shows the dash, as a mixed one does, and has no number to read.
+        let numeric = match self.shown_number(cx.value()).filter(|value| value.is_finite()) {
+            Some(value) => Numeric::new(value, rule.bounds()),
+            None => Numeric::empty(rule.bounds()),
+        };
+        let access_step = self.scalar_access_step;
+        access.numeric(numeric.step(if access_step.is_finite() && access_step > 0.0 { access_step } else { rule.step }));
+        if let Some(unit) = self.painted_unit(cx) {
+            access.unit(cx.env.resolve(&unit).as_str());
+        }
+        for (key, shown) in [(PRESETS, self.presets.is_some()), (SLIDER, self.popup_slider.is_some())] {
+            if shown {
+                access.node(key, Role::BUTTON);
+            }
+        }
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let rtl = cx.flow.is_rtl();
+        let chevrons = self.chevrons(&cx.words::<TextWords>());
+        let placed = self.laid_out(cx.style, cx.content_rect, rtl);
+        if self.painted_unit(cx).is_some()
+            && let (Some(unit), Some(at)) = (self.trailing.first(), placed.trailing.first())
+        {
+            unit.paint(ui, *at, cx.resolve(&cx.style.unit.color), self.options.role);
+        }
+        for (adornment, at) in [self.steps_at(&placed), self.leading_at(&placed, false)].into_iter().flatten() {
+            adornment.paint(ui, at, cx.resolve(&cx.style.handle), self.options.role);
+        }
+        for (key, name) in chevrons {
+            ui.face(key, IconButton::new(crate::controls::disclosure::DisclosureGlyph::dropdown_of(cx.env.get())).label(name));
+        }
+    }
+
+    /// The value as the field shows it: its ruled codec's text, in the shown unit, a name as its presets row's label.
+    fn word_value(&self, value: &V, cx: &Cx<'_, Self>) -> Option<String> {
+        let names = self.names(|row| cx.env.resolve(&row.label().clone()));
+        Some(self.floor_value_text(Some(value), &cx.env).unwrap_or_else(|| self.ruled(&cx.env, false, names).format(value)))
+    }
+
+    /// The edit, the preset picked, and what the committed text's parse learned: its unit, whether the range held it
+    /// (only a typed commit carries a note, so steps, the wheel and a scrub never report out of range) and whether
+    /// the text was cut. Besides the commit's note, what a keystroke that applies as typed left outside the range,
+    /// in the pass it was typed and where no commit followed it.
+    fn finish(self, cx: Cx<'_, Self>) -> NumberOutput<V> {
+        let text = cx.text(&text_part::<V>());
+        let rejected = text.is_some_and(|outcome| outcome.rejected);
+        let committed = text.and_then(|outcome| outcome.committed);
+        let out_of_range = committed.and_then(|note| note.held).map(|typed| self.range_alert(typed, self.shown_number(cx.value())));
+        let edit = cx.edit_response();
+        let proposed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
+        let live_out_of_range = (committed.is_none() && proposed && !self.stepped).then(|| self.live_alert(&cx)).flatten();
+        NumberOutput {
+            edit,
+            preset: self.picked,
+            typed_unit: committed.and_then(|note| note.unit).and_then(UnitKind::from_tag),
+            out_of_range,
+            live_out_of_range,
+            cut: committed.is_some_and(|note| note.cut),
+            rejected,
+            link: cx.link_activated(),
+        }
+    }
+}

@@ -243,13 +243,14 @@ fn show_glyph<'a>(
 }
 
 pub(crate) fn clip_glyph(context: &mut Context<'_>, glyph: &Glyph<'_>, transform: Affine) {
+    // Only actual glyph outlines contribute to the accumulated text clip.
     match glyph {
         Glyph::Outline(o) => {
-            let outline = transform * o.outline();
+            let outline = (context.get().ctm * transform) * o.outline();
             let has_outline = outline.segments().next().is_some();
 
             if has_outline {
-                context.get_mut().text_state.clip_paths.extend(outline);
+                context.text_clip.path.extend(outline);
             }
         }
         Glyph::Type3(_) => {

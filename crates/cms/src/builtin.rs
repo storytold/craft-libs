@@ -34,12 +34,18 @@ pub enum Builtin {
     ProPhotoCompat,
     /// sRGB primaries with a linear transfer function.
     LinearSrgb,
+    /// ACEScg: AP1 primaries, the ACES white point (~D60), linear transfer. The ACES working space for CG renders.
+    AcesCg,
     /// Rec. 2020 primaries, D65, Rec. 709 transfer function.
     Rec2020,
     /// Gray, gamma 2.2.
     GrayGamma22,
     /// Gray with the sRGB transfer function (sGray): gray `v` looks like RGB `(v, v, v)` in sRGB.
     SGray,
+    /// Gray matching Photoshop's default working gray (Dot Gain 20 %) with our own curve: a pure
+    /// gamma of 1.732, fitted on Photoshop 27.11's RGB → Grayscale (sRGB 64 / 128 / 192 and pure red
+    /// become 46 / 105 / 177 / 107, all within 1 level). Not Adobe's profile.
+    DotGain20Compat,
     /// CIE L*a*b* D50 identity (device Lab = PCS Lab, ICC v4 encoding).
     LabD50,
     /// Synthetic coated-offset CMYK (300 % total ink, medium GCR); see [`crate::synth`].
@@ -48,21 +54,51 @@ pub enum Builtin {
     /// Amd 1, paper type 1/2): 330 % total ink, medium GCR. The colours of documents whose
     /// CMYK profile is Coated FOGRA39 or ISO Coated v2 (see [`Builtin::stand_in_for`]).
     CoatedFogra39,
+    /// Gray, gamma 1.8.
+    GrayGamma18,
+    /// Our synthetic Dot Gain 10% approximation; not a measured press curve or another vendor's profile.
+    DotGain10Approx,
+    /// Our synthetic Dot Gain 15% approximation.
+    DotGain15Approx,
+    /// Our synthetic Dot Gain 25% approximation.
+    DotGain25Approx,
+    /// Our synthetic Dot Gain 30% approximation.
+    DotGain30Approx,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 11] = [
+    /// Every built-in profile, in a fixed order for building a profile picker.
+    pub const ALL: [Builtin; 18] = [
         Builtin::Srgb,
         Builtin::DisplayP3,
         Builtin::AdobeRgbCompat,
         Builtin::ProPhotoCompat,
         Builtin::LinearSrgb,
+        Builtin::AcesCg,
         Builtin::Rec2020,
         Builtin::GrayGamma22,
         Builtin::SGray,
+        Builtin::DotGain20Compat,
         Builtin::LabD50,
         Builtin::CoatedCmyk,
         Builtin::CoatedFogra39,
+        Builtin::GrayGamma18,
+        Builtin::DotGain10Approx,
+        Builtin::DotGain15Approx,
+        Builtin::DotGain25Approx,
+        Builtin::DotGain30Approx,
+    ];
+
+    /// Gray working spaces in picker order. Existing IDs and profiles are retained, including the fitted 20% curve.
+    pub const GRAY_WORKING_SPACES: [Builtin; 8] = [
+        Builtin::DotGain10Approx,
+        Builtin::DotGain15Approx,
+        Builtin::DotGain20Compat,
+        Builtin::DotGain25Approx,
+        Builtin::DotGain30Approx,
+        Builtin::GrayGamma18,
+        Builtin::GrayGamma22,
+        Builtin::SGray,
     ];
 
     /// Stable identifier used by commands and settings.
@@ -73,12 +109,19 @@ impl Builtin {
             Builtin::AdobeRgbCompat => "adobe-rgb-compat",
             Builtin::ProPhotoCompat => "prophoto-compat",
             Builtin::LinearSrgb => "linear-srgb",
+            Builtin::AcesCg => "aces-cg",
             Builtin::Rec2020 => "rec2020",
             Builtin::GrayGamma22 => "gray-gamma-2.2",
             Builtin::SGray => "sgray",
+            Builtin::DotGain20Compat => "dot-gain-20-compat",
             Builtin::LabD50 => "lab-d50",
             Builtin::CoatedCmyk => "coated-cmyk",
             Builtin::CoatedFogra39 => "coated-fogra39",
+            Builtin::GrayGamma18 => "gray-gamma-1.8",
+            Builtin::DotGain10Approx => "dot-gain-10-approx",
+            Builtin::DotGain15Approx => "dot-gain-15-approx",
+            Builtin::DotGain25Approx => "dot-gain-25-approx",
+            Builtin::DotGain30Approx => "dot-gain-30-approx",
         }
     }
 
@@ -87,15 +130,22 @@ impl Builtin {
         match self {
             Builtin::Srgb => "sRGB IEC61966-2.1",
             Builtin::DisplayP3 => "Display P3",
-            Builtin::AdobeRgbCompat => "Adobe RGB (1998)-compatible (Photocraft)",
-            Builtin::ProPhotoCompat => "ProPhoto RGB-compatible (ROMM primaries, Photocraft)",
-            Builtin::LinearSrgb => "Linear sRGB (Photocraft)",
-            Builtin::Rec2020 => "Rec. ITU-R BT.2020 (Photocraft)",
-            Builtin::GrayGamma22 => "Gray Gamma 2.2 (Photocraft)",
-            Builtin::SGray => "sGray (sRGB tone curve, Photocraft)",
-            Builtin::LabD50 => "Lab D50 identity (Photocraft)",
+            Builtin::AdobeRgbCompat => "Adobe RGB (1998)-compatible (PhotoCraft)",
+            Builtin::ProPhotoCompat => "ProPhoto RGB-compatible (ROMM primaries, PhotoCraft)",
+            Builtin::LinearSrgb => "Linear sRGB (PhotoCraft)",
+            Builtin::AcesCg => "ACEScg (AP1, linear, PhotoCraft)",
+            Builtin::Rec2020 => "Rec. ITU-R BT.2020 (PhotoCraft)",
+            Builtin::GrayGamma22 => "Gray Gamma 2.2 (PhotoCraft)",
+            Builtin::SGray => "sGray (sRGB tone curve, PhotoCraft)",
+            Builtin::DotGain20Compat => "Dot Gain 20%-compatible (gamma 1.732, PhotoCraft)",
+            Builtin::LabD50 => "Lab D50 identity (PhotoCraft)",
             Builtin::CoatedCmyk => crate::synth::DESCRIPTION,
             Builtin::CoatedFogra39 => COATED_FOGRA39_DESCRIPTION,
+            Builtin::GrayGamma18 => "Gray Gamma 1.8 (PhotoCraft)",
+            Builtin::DotGain10Approx => "Dot Gain 10% (synthetic approximation, PhotoCraft)",
+            Builtin::DotGain15Approx => "Dot Gain 15% (synthetic approximation, PhotoCraft)",
+            Builtin::DotGain25Approx => "Dot Gain 25% (synthetic approximation, PhotoCraft)",
+            Builtin::DotGain30Approx => "Dot Gain 30% (synthetic approximation, PhotoCraft)",
         }
     }
 
@@ -110,7 +160,14 @@ impl Builtin {
             "linearsrgb" | "srgblinear" | "linear" => Some(Builtin::LinearSrgb),
             "rec2020" | "bt2020" => Some(Builtin::Rec2020),
             "gray" | "graygamma22" | "gamma22" => Some(Builtin::GrayGamma22),
+            "graygamma18" | "gamma18" => Some(Builtin::GrayGamma18),
+            "dotgain10" | "dotgain10approx" => Some(Builtin::DotGain10Approx),
+            "dotgain15" | "dotgain15approx" => Some(Builtin::DotGain15Approx),
+            "dotgain25" | "dotgain25approx" => Some(Builtin::DotGain25Approx),
+            "dotgain30" | "dotgain30approx" => Some(Builtin::DotGain30Approx),
             "sgray" | "graysrgb" => Some(Builtin::SGray),
+            "dotgain20" | "dotgain20compat" | "dotgain" => Some(Builtin::DotGain20Compat),
+            "aces-cg" | "acescg" => Some(Builtin::AcesCg),
             "lab" | "labd50" | "cielab" => Some(Builtin::LabD50),
             "cmyk" | "coatedcmyk" | "defaultcmyk" | "photocraftcoatedcmyk" => Some(Builtin::CoatedCmyk),
             "fogra39" | "coatedfogra39" => Some(Builtin::CoatedFogra39),
@@ -151,7 +208,7 @@ impl Builtin {
 
     /// The profile (built once per process).
     pub fn profile(self) -> &'static Profile {
-        static CELLS: [OnceLock<Profile>; 11] = [const { OnceLock::new() }; 11];
+        static CELLS: [OnceLock<Profile>; 18] = [const { OnceLock::new() }; 18];
         // `ALL` lists the variants in declaration order (checked by `all_in_declaration_order`),
         // so the discriminant is the cell index.
         CELLS[self as usize].get_or_init(|| build(self))
@@ -163,17 +220,19 @@ fn profile_name_key(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }
 
-/// The default profile for a colour space: sRGB, sGray, the coated CMYK profile, Lab D50.
+/// The default profile for a colour space: sRGB, Dot Gain 20 %-compatible gray (Photoshop's default
+/// working gray), the coated CMYK profile, Lab D50.
 pub fn default_for(cs: ColorSpace) -> Option<&'static Profile> {
     Some(match cs {
         ColorSpace::Rgb => Builtin::Srgb.profile(),
-        ColorSpace::Gray => Builtin::SGray.profile(),
+        ColorSpace::Gray => Builtin::DotGain20Compat.profile(),
         ColorSpace::Cmyk => Builtin::CoatedCmyk.profile(),
         ColorSpace::Lab => Builtin::LabD50.profile(),
         _ => return None,
     })
 }
 
+/// The built-in sRGB profile (same as `Builtin::Srgb.profile()`).
 pub fn srgb() -> &'static Profile {
     Builtin::Srgb.profile()
 }
@@ -182,7 +241,7 @@ pub fn srgb() -> &'static Profile {
 /// only assigned to such files, never offered as a working space.
 pub fn linear_gray() -> &'static Profile {
     static PROFILE: OnceLock<Profile> = OnceLock::new();
-    PROFILE.get_or_init(|| gray("Linear Gray (Photocraft)", Curve::Gamma(1.0)))
+    PROFILE.get_or_init(|| gray("Linear Gray (PhotoCraft)", Curve::Gamma(1.0)))
 }
 
 /// The ICC D65 used for the RGB spaces (chromaticity 0.3127, 0.3290).
@@ -211,6 +270,8 @@ const P3_SPACE: RgbSpace = rgb_space!([[0.680, 0.320], [0.265, 0.690], [0.150, 0
 const ADOBE_SPACE: RgbSpace = rgb_space!([[0.64, 0.33], [0.21, 0.71], [0.15, 0.06]], D65);
 const ROMM_SPACE: RgbSpace = rgb_space!([[0.7347, 0.2653], [0.1596, 0.8404], [0.0366, 0.0001]], math::D50);
 const BT2020_SPACE: RgbSpace = rgb_space!([[0.708, 0.292], [0.170, 0.797], [0.131, 0.046]], D65);
+/// ACEScg: the AP1 primaries with the ACES white point (~D60, xy 0.32168/0.33767, the ACES 2065-1 neutral).
+const AP1_SPACE: RgbSpace = rgb_space!([[0.713, 0.293], [0.165, 0.830], [0.128, 0.044]], math::xy_to_xyz([0.32168, 0.33767]));
 
 /// Colorant matrix adapted to D50 and quantized to s15Fixed16, with each row nudged so that
 /// RGB (1, 1, 1) maps exactly to the stored D50 white (keeps neutrals neutral).
@@ -260,6 +321,7 @@ fn rgb(desc: &str, space: RgbSpace, trc: Curve) -> Profile {
         gray_trc: None,
         a2b: [None, None, None],
         b2a: [None, None, None],
+        gamut: None,
         bytes: None,
         hash: Default::default(),
     }
@@ -283,6 +345,7 @@ fn gray(desc: &str, trc: Curve) -> Profile {
         gray_trc: Some(trc),
         a2b: [None, None, None],
         b2a: [None, None, None],
+        gamut: None,
         bytes: None,
         hash: Default::default(),
     }
@@ -307,6 +370,7 @@ fn lab() -> Profile {
         gray_trc: None,
         a2b: [Some(ident()), None, None],
         b2a: [Some(ident()), None, None],
+        gamut: None,
         bytes: None,
         hash: Default::default(),
     }
@@ -314,12 +378,52 @@ fn lab() -> Profile {
 }
 
 /// The shipped FOGRA39 profile (generated by `tests/fogra39.rs`; regenerate with
-/// `CRAFT_CMS_REGEN_PROFILES=1 cargo test -p craft-cms --release --test fogra39`).
+/// `CRAFT_CMS_REGEN_PROFILES=1 cargo test -p craft-cms --release -- integration::fogra39`).
 pub const COATED_FOGRA39_ICC: &[u8] = include_bytes!("../profiles/craft-coated-fogra39.icc");
 
 /// The shipped synthetic CMYK profile (generated by [`crate::synth::coated_cmyk`]; regenerate
 /// with `CRAFT_CMS_REGEN_PROFILES=1 cargo test -p craft-cms --release regen`).
 pub const COATED_CMYK_ICC: &[u8] = include_bytes!("../profiles/photocraft-coated-cmyk.icc");
+
+/// Rec. 709 OETF inverse: V = 1.099 L^0.45 − 0.099 (L ≥ 0.018), 4.5 L below.
+fn rec709_trc() -> Curve {
+    let a = 1.099;
+    Curve::Parametric { kind: 3, p: [1.0 / 0.45, 1.0 / a, (a - 1.0) / a, 1.0 / 4.5, 0.081, 0.0, 0.0] }
+}
+
+/// The RGB profile for an ITU-T H.273 (CICP) colour description, as a HEIF `nclx` or a video
+/// stream declares it: BT.709, BT.2020 or P3-D65 primaries (codes 1, 9, 12) with the sRGB,
+/// BT.709, linear or gamma 2.2/2.8 transfer (13; 1, 6, 14, 15; 8; 4; 5). `linear` means the
+/// samples were already decoded to linear light, which is how PQ and HLG (16, 18) images are
+/// held, since no ICC curve represents those transfers. `None` for anything else.
+pub fn cicp_rgb(primaries: u16, transfer: u16, linear: bool) -> Option<Profile> {
+    let (prim, name) = match primaries {
+        1 => (SRGB_SPACE, "BT.709"),
+        9 => (BT2020_SPACE, "Rec. ITU-R BT.2020"),
+        12 => (P3_SPACE, "Display P3"),
+        _ => return None,
+    };
+    let transfer = if linear { 8 } else { transfer };
+    let builtin = match (primaries, transfer) {
+        (1, 13) => Some(Builtin::Srgb),
+        (1, 8) => Some(Builtin::LinearSrgb),
+        (12, 13) => Some(Builtin::DisplayP3),
+        (9, 1 | 6 | 14 | 15) => Some(Builtin::Rec2020),
+        _ => None,
+    };
+    if let Some(b) = builtin {
+        return Some(b.profile().clone());
+    }
+    let (trc, curve) = match transfer {
+        8 => (Curve::Gamma(1.0), "linear"),
+        13 => (srgb_trc(), "sRGB curve"),
+        1 | 6 | 14 | 15 => (rec709_trc(), "BT.709 curve"),
+        4 => (Curve::Gamma(2.2), "gamma 2.2"),
+        5 => (Curve::Gamma(2.8), "gamma 2.8"),
+        _ => return None,
+    };
+    Some(rgb(&format!("{name} {curve} (PhotoCraft)"), prim, trc))
+}
 
 fn build(b: Builtin) -> Profile {
     match b {
@@ -328,14 +432,18 @@ fn build(b: Builtin) -> Profile {
         Builtin::AdobeRgbCompat => rgb(b.description(), ADOBE_SPACE, Curve::Gamma(563.0 / 256.0)),
         Builtin::ProPhotoCompat => rgb(b.description(), ROMM_SPACE, Curve::Gamma(1.8)),
         Builtin::LinearSrgb => rgb(b.description(), SRGB_SPACE, Curve::Gamma(1.0)),
-        Builtin::Rec2020 => {
-            // Rec. 709 OETF inverse: V = 1.099 L^0.45 − 0.099 (L ≥ 0.018), 4.5 L below.
-            let a = 1.099;
-            let trc = Curve::Parametric { kind: 3, p: [1.0 / 0.45, 1.0 / a, (a - 1.0) / a, 1.0 / 4.5, 0.081, 0.0, 0.0] };
-            rgb(b.description(), BT2020_SPACE, trc)
-        }
+        Builtin::AcesCg => rgb(b.description(), AP1_SPACE, Curve::Gamma(1.0)),
+        Builtin::Rec2020 => rgb(b.description(), BT2020_SPACE, rec709_trc()),
         Builtin::GrayGamma22 => gray(b.description(), Curve::Gamma(2.2)),
         Builtin::SGray => gray(b.description(), srgb_trc()),
+        Builtin::DotGain20Compat => gray(b.description(), Curve::Gamma(1.732)),
+        Builtin::GrayGamma18 => gray(b.description(), Curve::Gamma(1.8)),
+        // Our one-parameter approximations set the 50% device-gray reflectance to 0.5 - gain/100:
+        // gamma = ln(reflectance) / ln(0.5). No other measured curve is implied; the fitted 20% stays exact above.
+        Builtin::DotGain10Approx => gray(b.description(), Curve::Gamma(0.4f64.ln() / 0.5f64.ln())),
+        Builtin::DotGain15Approx => gray(b.description(), Curve::Gamma(0.35f64.ln() / 0.5f64.ln())),
+        Builtin::DotGain25Approx => gray(b.description(), Curve::Gamma(0.25f64.ln() / 0.5f64.ln())),
+        Builtin::DotGain30Approx => gray(b.description(), Curve::Gamma(0.2f64.ln() / 0.5f64.ln())),
         Builtin::LabD50 => lab(),
         // The shipped bytes are `synth::coated_cmyk()` (checked by the `regen` test).
         Builtin::CoatedCmyk => shipped_cmyk(COATED_CMYK_ICC, b),
@@ -365,7 +473,97 @@ fn shipped_cmyk(bytes: &[u8], b: Builtin) -> Profile {
         gray_trc: None,
         a2b: [None, None, None],
         b2a: [None, None, None],
+        gamut: None,
         bytes: None,
         hash: Default::default(),
     })
+}
+
+/// Generates the compact ICC v2.1 sRGB matrix/TRC profile used by PDFCraft.
+///
+/// Unlike [`Builtin::Srgb`]'s v4 profile, this uses a 1024-sample tone curve and
+/// v2 `desc`/`text` tags for consumers that require a v2 output intent. The legacy
+/// description `sRGB (PdfCraft)` is retained to preserve existing document bytes.
+/// The generated profile contains no external assets; callers choose where it is
+/// appropriate (including their own PDF/A conformance policy).
+/// All sizes are fixed; no input-controlled allocation or recursion is involved.
+pub fn srgb_v2() -> Vec<u8> {
+    crate::builtin_v2::srgb()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cicp_maps_onto_the_builtins_and_linear_bt2020() {
+        let desc = |p: Option<Profile>| p.map(|p| p.description);
+        assert_eq!(desc(cicp_rgb(1, 13, false)), Some(Builtin::Srgb.description().to_string()));
+        assert_eq!(desc(cicp_rgb(12, 13, false)), Some(Builtin::DisplayP3.description().to_string()));
+        assert_eq!(desc(cicp_rgb(9, 14, false)), Some(Builtin::Rec2020.description().to_string()));
+        assert_eq!(desc(cicp_rgb(1, 18, true)), Some(Builtin::LinearSrgb.description().to_string()));
+
+        // An HLG BT.2020 image decoded to linear light: BT.2020's colorants, a linear curve.
+        let hlg = cicp_rgb(9, 18, true).unwrap();
+        assert_eq!(hlg.trc, Some([Curve::Gamma(1.0), Curve::Gamma(1.0), Curve::Gamma(1.0)]));
+        assert_eq!(hlg.matrix, Builtin::Rec2020.profile().matrix);
+        assert!(hlg.description.contains("BT.2020") && hlg.description.contains("linear"), "{}", hlg.description);
+        assert!(Profile::parse(&hlg.to_bytes()).is_ok(), "encodes as a valid ICC profile");
+
+        // HLG and PQ have no ICC curve; unknown primaries have no profile.
+        assert!(cicp_rgb(9, 18, false).is_none());
+        assert!(cicp_rgb(9, 16, false).is_none());
+        assert!(cicp_rgb(2, 13, false).is_none());
+        assert!(cicp_rgb(u16::MAX, u16::MAX, true).is_none());
+    }
+}
+
+#[cfg(test)]
+mod gray_working_tests {
+    use super::*;
+
+    #[test]
+    fn gray_picker_order_keeps_the_existing_identifiers_and_fitted_curve() {
+        assert_eq!(
+            Builtin::GRAY_WORKING_SPACES.map(Builtin::id),
+            [
+                "dot-gain-10-approx",
+                "dot-gain-15-approx",
+                "dot-gain-20-compat",
+                "dot-gain-25-approx",
+                "dot-gain-30-approx",
+                "gray-gamma-1.8",
+                "gray-gamma-2.2",
+                "sgray"
+            ]
+        );
+        assert_eq!(Builtin::DotGain20Compat.profile().gray_trc, Some(Curve::Gamma(1.732)));
+        assert_eq!(Builtin::GrayGamma18.profile().gray_trc, Some(Curve::Gamma(1.8)));
+        assert_eq!(Builtin::GrayGamma22.profile().gray_trc, Some(Curve::Gamma(2.2)));
+        for (index, builtin) in Builtin::ALL.into_iter().enumerate() {
+            assert_eq!(builtin as usize, index);
+        }
+    }
+
+    #[test]
+    fn synthetic_dot_gain_profiles_are_monotone_and_encode_the_declared_midpoint_model() {
+        for (builtin, target) in
+            [(Builtin::DotGain10Approx, 0.4), (Builtin::DotGain15Approx, 0.35), (Builtin::DotGain25Approx, 0.25), (Builtin::DotGain30Approx, 0.2)]
+        {
+            let profile = builtin.profile();
+            assert!(profile.description.contains("synthetic approximation"));
+            let curve = profile.gray_trc.as_ref().unwrap();
+            assert_eq!((curve.eval64(0.0), curve.eval64(1.0)), (0.0, 1.0));
+            assert!((curve.eval64(0.5) - target).abs() < 1e-10);
+            for sample in 1..=256 {
+                assert!(curve.eval64(f64::from(sample) / 256.0) >= curve.eval64(f64::from(sample - 1) / 256.0));
+            }
+            let parsed = Profile::parse(&profile.to_bytes()).unwrap();
+            assert_eq!(parsed.color_space, ColorSpace::Gray);
+            assert_eq!(parsed.description, profile.description);
+            assert!((parsed.gray_trc.as_ref().unwrap().eval64(0.5) - target).abs() < 0.002);
+            assert_eq!(Builtin::from_id(builtin.id()), Some(builtin));
+            assert_eq!(Builtin::from_profile_name(builtin.description()), Some(builtin));
+        }
+    }
 }

@@ -1,0 +1,115 @@
+//! Page keys: Photoshop's keyboard scrolling of a canvas, read from the intents a focused canvas takes.
+
+use super::{document_bounds, pan};
+use crate::canvas::scrollbars::KEPT_IN_VIEW;
+use craft_behavior::kurbo::{Point, Size, Vec2 as DocVec};
+use craft_behavior::{CanvasView, MoveMods, NavMove};
+use egui::Vec2;
+
+/// What a page key does to the view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum PageKey {
+    /// Scroll by this many screen points (positive: show what is below or to the right).
+    Scroll(Vec2),
+    /// Show the document's top-left corner (Home).
+    Start,
+    /// Show the document's bottom-right corner (End).
+    End,
+    /// Show the top-left overscroll limit (Ctrl/Cmd + Home).
+    StartLimit,
+    /// Show the bottom-right overscroll limit (Ctrl/Cmd + End).
+    EndLimit,
+}
+
+impl PageKey {
+    /// Points a Shift + page key scrolls.
+    pub const SMALL_STEP: f32 = 10.0;
+
+    /// Photoshop's page keys for the move a focused canvas took: Page Up and Page Down scroll a canvas height minus
+    /// 16 screen points up or down, Cmd/Ctrl turns them sideways (Page Up left, Page Down right), Shift makes the step
+    /// [`SMALL_STEP`](Self::SMALL_STEP); Home and End show the corners, Ctrl/Cmd takes them to the overscroll limits.
+    /// `None` for other moves, with Alt, or with Shift on Home and End. `canvas` is the canvas size in points.
+    pub fn of(step: NavMove, mods: MoveMods, canvas: Vec2) -> Option<PageKey> {
+        if mods.fine {
+            return None;
+        }
+        let sign = match step {
+            NavMove::PageUp => -1.0,
+            NavMove::PageDown => 1.0,
+            NavMove::Start if !mods.extend => return Some(if mods.lead { PageKey::StartLimit } else { PageKey::Start }),
+            NavMove::End if !mods.extend => return Some(if mods.lead { PageKey::EndLimit } else { PageKey::End }),
+            _ => return None,
+        };
+        let sideways = mods.lead;
+        let length = match (mods.extend, sideways) {
+            (true, _) => Self::SMALL_STEP,
+            (false, true) => (canvas.x - 16.0).max(0.0),
+            (false, false) => (canvas.y - 16.0).max(0.0),
+        };
+        Some(PageKey::Scroll(if sideways { Vec2::new(sign * length, 0.0) } else { Vec2::new(0.0, sign * length) }))
+    }
+
+    /// Applies the key to `view` for a document of `size`: a scroll, or the corner at the canvas corner the document
+    /// runs on from, or the opposite corner with 100 screen points of the image kept for a Ctrl/Cmd jump. The zoom
+    /// stays. End leaves an already-visible corner in place. With Overscroll off the caller keeps an explicit limit
+    /// jump and clamps other moves with the canvas's scroll limits. Returns whether the view changed.
+    pub fn apply(self, view: &mut CanvasView, size: Size) -> bool {
+        let before = *view;
+        match self {
+            PageKey::Scroll(delta) => pan(view, -delta),
+            PageKey::Start | PageKey::End | PageKey::StartLimit | PageKey::EndLimit => {
+                let end = matches!(self, PageKey::End | PageKey::EndLimit);
+                let limit = matches!(self, PageKey::StartLimit | PageKey::EndLimit);
+                // The document corner goes to the canvas corner the document runs on from: the top-left one in an
+                // upright view, another when it is turned or mirrored.
+                let toward = if end { -1.0 } else { 1.0 };
+                let corner = if end { Point::new(size.width, size.height) } else { Point::ORIGIN };
+                if self == PageKey::End && view.rect.contains(view.to_screen(corner)) {
+                    return false;
+                }
+                let dir = view.map_vec(DocVec::new(toward, toward));
+                let canvas = view.rect.size();
+                let at = if limit {
+                    // Keep the same 100-point strip as the scroll bars, or the whole image if it is smaller.
+                    let Some(bounds) = document_bounds(view, size) else { return false };
+                    let extent = bounds.size();
+                    let kept = extent.min(canvas).min(Vec2::splat(KEPT_IN_VIEW as f32));
+                    let mut at = Vec2::new(dir.x.signum() * (canvas.x / 2.0 - kept.x), dir.y.signum() * (canvas.y / 2.0 - kept.y));
+                    // A corner of the document can lie inside its projected bounding box. Keep a wholly retained
+                    // axis in view by including that corner's offset from the bounding-box edge.
+                    if !view.axis_aligned() {
+                        let offset = view.to_screen(corner) - bounds.center();
+                        if kept.x == extent.x {
+                            at.x += offset.x + dir.x.signum() * extent.x / 2.0;
+                        }
+                        if kept.y == extent.y {
+                            at.y += offset.y + dir.y.signum() * extent.y / 2.0;
+                        }
+                    }
+                    at
+                } else {
+                    Vec2::new(-dir.x.signum() * canvas.x / 2.0, -dir.y.signum() * canvas.y / 2.0)
+                };
+                let center = corner - view.unmap_vec(at);
+                if center.x.is_finite() && center.y.is_finite() {
+                    view.center = center;
+                }
+            }
+        }
+        *view != before
+    }
+
+    /// An explicit Ctrl/Cmd corner placement survives the ordinary Overscroll-off clamp on subsequent passes.
+    /// The host may align a whole zoom to device pixels, so allow one screen point of settling.
+    pub(crate) fn at_limit(view: &CanvasView, size: Size) -> bool {
+        if !(size.is_finite() && size.width > 0.0 && size.height > 0.0 && view.zoom.is_finite() && view.zoom > 0.0 && view.rect.is_finite()) {
+            return false;
+        }
+        [PageKey::StartLimit, PageKey::EndLimit].into_iter().any(|key| {
+            let mut target = *view;
+            key.apply(&mut target, size);
+            view.map_vec(target.center - view.center).length_sq() <= 1.0
+        })
+    }
+}
