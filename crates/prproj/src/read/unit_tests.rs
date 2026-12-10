@@ -377,6 +377,7 @@ fn nesting_depth_is_checked_even_with_shortcuts_to_shared_sequences() {
         graphic: false,
         disabled: false,
         label: name.clone(),
+        color_label: None,
         start: Tick::ZERO,
         end: Tick(TPS),
         source_in: Tick::ZERO,
@@ -907,7 +908,7 @@ fn subclips_are_read_as_project_items() {
 }
 // Hand-written project panel: nested bins, a timeline clip's media filed in a sub-bin, the
 // sequence at the root, bin-only black video, and a search bin.
-fn bins_fixture() -> String {
+pub(super) fn bins_fixture() -> String {
     let black = u32::from_be_bytes(*b"BLAK");
     let ten_seconds = 10 * TPS;
     fixture().replace(

@@ -133,6 +133,17 @@ Breaking (migrate as shown):
   generation (a rescan reads it again). Both are documented on `Typing::steps` and `read_shape`; the panic wrapper around
   a read now says why it stays.
 
+### craft-prproj: panel colour labels and the media path order (part of storytold/craft-libs#6756)
+
+- `ProjectEntry::color_label` holds a project panel item's colour label index (0 to 15) and `import` sets the
+  matching `Label` on panel items (media, generated media, adjustment layers, subclips and sequences), so each
+  keeps the label Premiere shows instead of the importer's default. `Item::color_label` does the same for a
+  timeline clip, which keeps the label it had when placed. `ProjectEntry` and `Item` gain a field: code that
+  builds one by hand adds `color_label: None`.
+- A media path is `FilePath`, else `ActualMediaFilePath` (it was the other way round). Premiere opens the
+  `FilePath` copy when that file exists; when it is missing its choice follows its own media cache, so the
+  reader keeps a static `FilePath`-first order.
+
 ### craft-prproj (new)
 
 - `read` turns a Premiere project (`.prproj`, gzip or plain XML) into an app-free `Document`: bins and project items,
