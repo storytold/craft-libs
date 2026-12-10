@@ -292,12 +292,11 @@ mod tests {
                 assert!(f.url.contains(&format!("/{}/resolve/{}/", m.repo, m.revision)), "{} is not pinned to {}", f.url, m.revision);
             }
         }
-        // craft-asr's streaming manifest and the catalogue name the same tiny model with the same
-        // files, so one directory serves both and a check against either agrees.
+        // craft-asr's streaming manifest and the catalogue name the same tiny model: every file
+        // the streaming manifest lists must be the catalogue's, so one directory serves both.
         let streaming = crate::whisper_tiny();
         let catalogue = find(&streaming.id).map(ModelInfo::manifest);
         assert_eq!(catalogue.as_ref().map(|c| c.revision.as_str()), Some(streaming.revision.as_str()));
-        assert_eq!(catalogue.as_ref().map(|c| c.files.len()), Some(streaming.files.len()), "the catalogue lists a file the streaming manifest lacks");
         for file in &streaming.files {
             assert_eq!(catalogue.as_ref().and_then(|c| c.file(&file.name)), Some(file), "{}", file.name);
         }

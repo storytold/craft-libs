@@ -29,7 +29,7 @@ fn the_shipped_manifest_validates_and_names_its_licence_and_source() {
     assert_eq!(manifest.revision, WHISPER_TINY_REVISION);
     assert_eq!(manifest.license, "Apache-2.0");
     assert!(manifest.source_url.starts_with("https://huggingface.co/"));
-    assert_eq!(manifest.files.len(), 4);
+    assert_eq!(manifest.files.len(), 3);
 }
 
 #[test]

@@ -35,8 +35,7 @@ recognizer.finish()?;
   are one safe, portable (ASCII, no trailing period or space) path component, and URLs must be
   `https://` on `huggingface.co` / `hf.co`.
   `verify_file` checks the size first and the digest second. `whisper_tiny()` is
-  `openai/whisper-tiny` at a pinned revision, with the same four files as the transcription
-  catalogue's `whisper-tiny`.
+  `openai/whisper-tiny` at a pinned revision, with the three files streaming reads.
 - `Consent` is a three-state machine: `Pending` → `Accepted(manifest fingerprint)` or `Declined`.
   `permits` is true only for the exact manifest that was accepted — changing one digest, size,
   URL, revision or licence invalidates it. `download` refuses with `ConsentRequired` before it
@@ -122,7 +121,7 @@ installed model and reports the word error rate against a `.txt` reference besid
 
 ## Model evidence
 
-The `whisper_tiny` manifest records four files from
+The `whisper_tiny` manifest records three files from
 `openai/whisper-tiny@169d4a4341b33bc18d8881c4b69c2e104e1cc0af`:
 
 | file | bytes | SHA-256 |
@@ -130,13 +129,11 @@ The `whisper_tiny` manifest records four files from
 | `model.safetensors` | 151,061,672 | `7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395` |
 | `config.json` | 1,983 | `ffdccec4f3211f4c63310f2b7098f309fe70f3952cedc5e4d11e43f5b2379b98` |
 | `tokenizer.json` | 2,480,466 | `27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566` |
-| `generation_config.json` | 3,747 | `a5d5325911f16e74001a72fa13d6e208eee51548f994646de1f4b4cc8b35b512` |
 
 The licence is Apache-2.0; the source page is <https://huggingface.co/openai/whisper-tiny>.
-`generation_config.json` was added when streaming moved onto the shared engine. A directory that
-holds only the first three files reads as incomplete, and `download_with` then fetches just this
-one, because it skips files that already verify. Consent covers the exact manifest, so a user who
-accepted the three-file manifest is asked again.
+Whole-file transcription also needs `generation_config.json`, for word timings, so the catalogue's
+`whisper-tiny` lists four files. One directory serves both: `download_with` skips the files that
+already verify.
 
 The `transcribe::models` catalogue pins these revisions, each with `config.json`,
 `generation_config.json`, `tokenizer.json` and `model.safetensors`:
