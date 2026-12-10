@@ -198,6 +198,8 @@ pub(super) struct Output {
     pub(super) defs: Vec<CellDef>,
     pub(super) def_cur: CellDef,
     pub(super) row_header: bool,
+    pub(super) row_rtl: bool,
+    pub(super) table_rtl: bool,
     pub(super) rule_pending: bool,
     pub(super) table_rights: Vec<Vec<i32>>,
 }

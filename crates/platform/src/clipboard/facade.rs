@@ -90,6 +90,10 @@ impl Clipboard {
 
     /// The first of `mimes` the clipboard holds, within [`ClipboardLimits::text_bytes`] for text
     /// types and [`ClipboardLimits::image_bytes`] for the rest.
+    ///
+    /// Runs synchronously on the calling thread; prefer [`try_read_later`](Self::try_read_later)
+    /// on the UI thread for large or encoded formats (on X11 an incremental transfer is capped at a
+    /// short synchronous wait and returns `Ok(None)` if it does not finish in time).
     pub fn read(&mut self, mimes: &[&str]) -> Result<Option<Flavor>, ClipboardError> {
         let Some(flavor) = self.backend.read(mimes, read_limit(&self.limits, mimes))? else { return Ok(None) };
         let cap = read_limit(&self.limits, &[&*flavor.mime]);
@@ -186,6 +190,9 @@ impl Clipboard {
     /// another app)? Reads the clipboard's flavour of the type the backend wrote last and compares
     /// it with what was written (an image by [`image_signature`]); for a pasted image the app
     /// already read, [`is_ours`](Self::is_ours) answers without another read.
+    ///
+    /// When ownership cannot be told from a marker, the fallback content read is synchronous (on
+    /// X11, capped at the same short wait for incremental transfers as [`read`](Self::read)).
     // vectorcraft: crates/ui-egui/src/sysclip.rs:25 SystemClipboard::holds_ours
     pub fn holds_ours(&mut self) -> bool {
         if self.ours.is_none() {

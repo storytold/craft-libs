@@ -530,6 +530,7 @@ impl ClipboardBackend for SystemClipboard {
             },
             move || {
                 let mut clipboard = SystemClipboard::new();
+                clipboard.offer.set_deferred(true);
                 if let Some(client) = wayland_client {
                     clipboard.offer.attach_wayland_client(client);
                 }
