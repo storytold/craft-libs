@@ -133,11 +133,25 @@ pub(super) fn footer_rule_under(props: &ContainerProps) -> bool {
     props.footer.is_some_and(|footer| footer.place == FooterPlace::EndTop) && footer_in_end(props)
 }
 
-/// The room between `props`' stacked header and the rule under it: the container's padding, which stands above the
-/// header, so the header is centred between the top edge and the rule; none for a header with no rule or with a fill
-/// band, which starts at the top edge.
-pub(super) fn header_room_of(props: &ContainerProps, tokens: &UiTokens) -> f32 {
-    props.header.filter(|header| header.rule && !header.inline && header.fill.is_none()).map_or(0.0, |_| pad_of(tokens, props.pad))
+/// Where `props`' ruled stacked header stands, so its row is centred between the top edge and the rule with its
+/// `HeaderRoom` share of the padding above and under it: the room the header takes under its row, and how far it rises
+/// into the padding above it. None for a header with no rule or with a fill band, which starts at the top edge.
+pub(super) fn header_room_of(props: &ContainerProps, tokens: &UiTokens) -> HeaderPlace {
+    let Some(header) = props.header.filter(|header| header.rule && !header.inline && header.fill.is_none()) else {
+        return HeaderPlace::default();
+    };
+    let pad = pad_of(tokens, props.pad);
+    let kept = pad * header.room.share();
+    HeaderPlace { under: kept, rise: pad - kept }
+}
+
+/// Where a ruled stacked header stands against the container's padding (`header_room_of`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct HeaderPlace {
+    /// The room the header takes under its row, before the rule.
+    pub(super) under: f32,
+    /// How far the header rises into the padding above it.
+    pub(super) rise: f32,
 }
 
 /// The space `props`' stacked header leaves before the body: its `HeaderRegion::gap`, none without one.
@@ -371,7 +385,7 @@ impl<'b> BodyHooks<'b> {
         let mut took = self.region_size(&header_ui);
         // A ruled header takes the room under its children as its own, so its rule ends below it.
         if took.y > 0.0 {
-            took.y += self.header_room;
+            took.y += self.header_room.under;
         }
         if controls.x > 0.0 {
             took.x += controls.x + self.region_gap;
@@ -437,10 +451,11 @@ impl<'b> BodyHooks<'b> {
         bcx.close_requested()
     }
 
-    /// The space under a stacked header `header_h` high: the band of the rule under it, then `HeaderRegion::gap` while
-    /// the body shows, scaled by its presence.
+    /// The space a stacked header `header_h` high adds under it: the band of the rule under it, then
+    /// `HeaderRegion::gap` while the body shows, scaled by its presence, less what the header rose into the padding
+    /// above it (`HeaderPlace::rise`), which the body rises by too.
     pub(super) fn header_space(&self, header_h: f32) -> f32 {
-        self.rules.under + if header_h > 0.0 { self.header_gap * self.presence.t } else { 0.0 }
+        self.rules.under + if header_h > 0.0 { self.header_gap * self.presence.t - self.header_room.rise } else { 0.0 }
     }
 
     /// The regions inside `inner` (the rect minus padding and the padding tier), placed from `sizes`, in a real run when
@@ -514,7 +529,10 @@ impl<'b> BodyHooks<'b> {
         let width = if rtl && !width.is_finite() { crate::contract::MAX_EXTENT } else { width };
         let (left, right) = if rtl { (inner.max.x - width, inner.max.x) } else { (inner.min.x, inner.min.x + width) };
         let band = |top: f32, bottom: f32| Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom.max(top)));
-        let header_top = inner.min.y + self.rules.above_band();
+        // A ruled header rises into the padding above it by what its room leaves of it (`header_space` takes the body up
+        // with it).
+        let rise = if header_h > 0.0 && !inline { self.header_room.rise } else { 0.0 };
+        let header_top = inner.min.y + self.rules.above_band() - rise;
         let header = band(header_top, if props.header.is_some() { header_top + header_h.max(0.0) } else { header_top });
         let mut body = band(top, bottom);
         let header = if inline {

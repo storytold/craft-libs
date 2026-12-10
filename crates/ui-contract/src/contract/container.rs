@@ -471,6 +471,34 @@ pub enum MoveBandCursor {
     Arrow,
 }
 
+/// How much of the container's padding a ruled stacked header keeps above its row, and as much again between the row
+/// and the rule, so the row stands centred between the top edge and the rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HeaderRoom {
+    /// Half the padding above the row and half under it: the header is as high as one padding and its row, so a dense
+    /// panel or pane keeps its height.
+    #[default]
+    Half,
+    /// The whole padding above the row and again under it: a dialog's title row, whose close x then stands as far from
+    /// the top edge as from the end edge.
+    Full,
+}
+
+impl HeaderRoom {
+    /// The share of the container's padding the header keeps above its row and under it.
+    pub(crate) fn share(self) -> f32 {
+        match self {
+            HeaderRoom::Half => HALF_ROOM,
+            HeaderRoom::Full => 1.0,
+        }
+    }
+}
+
+/// The share of the padding a [`HeaderRoom::Half`] header keeps above and under its row: half, so the two together are
+/// the one padding a header had above it.
+const HALF_ROOM: f32 = 0.5;
+
 /// A header region, filled by `Container::header`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -480,9 +508,11 @@ pub struct HeaderRegion {
     /// moves the window or layer.
     pub band: DragBand,
     /// Whether a rule separates the header from the body, in a band of its own between them. An inline header has no
-    /// rule. A stacked header with a rule and no fill stands centred between the container's top edge and the rule: the
-    /// padding above it repeats under it.
+    /// rule. A stacked header with a rule and no fill stands centred between the container's top edge and the rule, with
+    /// the room [`room`](Self::room) gives above and under its row.
     pub rule: bool,
+    /// The room above and under a ruled stacked header's row, as a share of the container's padding.
+    pub room: HeaderRoom,
     /// Whether the header is a title that heads the body as a rule would where the app asks for it
     /// ([`QuietHeader::Heads`]), though it draws none.
     pub heads: bool,
@@ -519,6 +549,7 @@ impl HeaderRegion {
             fill: None,
             inset: Pad::None,
             gap: None,
+            room: HeaderRoom::Half,
             os_title: false,
         }
     }
@@ -545,6 +576,12 @@ impl HeaderRegion {
     /// The space between a stacked header and the body.
     pub const fn gap(mut self, gap: Gap) -> Self {
         self.gap = Some(gap);
+        self
+    }
+
+    /// The room above and under a ruled stacked header's row.
+    pub const fn room(mut self, room: HeaderRoom) -> Self {
+        self.room = room;
         self
     }
 

@@ -162,14 +162,16 @@ fn the_first_section_under_a_heading_quiet_title_draws_no_rule() {
     assert!(rules(&["Transform", "Appearance"], QuietHeader::Heads) > one, "a section after another still stands under its rule");
 }
 
-/// A titled panel's header row stands centred between the panel's top edge and the rule under it: the padding above
-/// the row repeats under it.
+/// A titled panel's header row stands centred between the panel's top edge and the rule under it, and the header keeps
+/// the height one padding and its row give it: the padding splits evenly above and under the row.
 #[trial]
 fn a_ruled_panel_header_stands_centred_between_the_top_edge_and_its_rule() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::display::Text;
     use craft_ui::sections::HeaderAction;
     let mut fixture = Fixture::new(|ui| {
         Panel::new("Layers").titled().actions([HeaderAction::Close]).show(ui, |ui, _| {
-            ui.label("body");
+            Text::new("body").show(ui);
         });
     });
     fixture.settle().record_paint();
@@ -189,6 +191,10 @@ fn a_ruled_panel_header_stands_centred_between_the_top_edge_and_its_rule() {
     let rule = thin.into_iter().min_by(|a, b| a.top().total_cmp(&b.top())).expect("the rule under the header");
     let (above, below) = (row.top() - panel.top(), rule.top() - row.bottom());
     assert!((above - below).abs() <= 0.5, "the row stands centred between the top edge and the rule: {above} above, {below} below");
+    // The panel's padding, as its body text stands in from its start edge.
+    let pad = fixture.texts().iter().find(|run| run.text == "body").expect("the body text").rect.left() - panel.left();
+    let header = rule.top() - panel.top();
+    assert!((header - (pad + row.height())).abs() <= 0.5, "the header is one padding and its row high: {header} against {pad} + {row:?}");
 }
 
 /// The thin shapes as wide as half of `row` or more that lie under it: the rules.

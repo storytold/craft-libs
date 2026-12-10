@@ -3,8 +3,8 @@
 
 use super::host::DialogResult;
 use crate::contract::{
-    BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, FooterRegion, Gap, HeaderRegion, LeastWidth, Pad, Props as _, Role, Scroll,
-    Show as _, ShowContainer as _, WordSetCx as _, WrapWidth,
+    BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, FooterRegion, Gap, HeaderRegion, HeaderRoom, LeastWidth, Pad, Props as _,
+    Role, Scroll, Show as _, ShowContainer as _, WordSetCx as _, WrapWidth,
 };
 use crate::contract::{NoValue, Outcome};
 use crate::primitives::IconSpec;
@@ -392,10 +392,11 @@ pub fn close_action(closable: bool) -> &'static [HeaderAction] {
 /// The space between a dialog's regions: under the header's rule, above the footer and beside a column of buttons.
 pub(super) const REGION_GAP: Gap = Gap::Section;
 
-/// The header region of a dialog shell: the title row centred between the dialog's top edge and the rule under it,
-/// and the region gap before the body.
+/// The header region of a dialog shell: the title row centred between the dialog's top edge and the rule under it, the
+/// whole padding above and under it (`HeaderRoom::Full`), so the close x stands as far from the top edge as from the end
+/// edge, and the region gap before the body.
 #[doc(hidden)]
-pub const HEADER: HeaderRegion = HeaderRegion::new().rule(true).gap(REGION_GAP);
+pub const HEADER: HeaderRegion = HeaderRegion::new().rule(true).room(HeaderRoom::Full).gap(REGION_GAP);
 
 /// The footer region of a shell that has footer content: the region gap above it, and no rule.
 #[doc(hidden)]
