@@ -329,7 +329,7 @@ impl Component for LutPicker<'_> {
         let mut adopted = EditEvents::new();
         for event in &out.events {
             match event.value() {
-                Some(Row::Load) => self.load_asked |= matches!(event, EditEvent::Commit { .. }),
+                Some(Row::Load) => self.load_asked |= matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }),
                 Some(Row::Choice(_)) => adopted.push(event.clone()),
                 None => {}
             }

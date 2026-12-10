@@ -8,12 +8,12 @@ use std::sync::Arc;
 
 use craft_behavior::{IconId, MotionMode};
 use craft_keymap::CommandRef;
-use craft_menu::ribbon::{GroupWords, RibbonFit, RibbonLook, RibbonWords};
+use craft_menu::ribbon::{GroupWords, RibbonBody, RibbonFit, RibbonLook, RibbonWords};
 use craft_menu::{
     Gallery, GalleryFace, GalleryItem, GalleryMore, GroupLevel, GroupWidths, Ribbon, RibbonGroup, RibbonMenuRequest, RibbonRow, RibbonTab, plan,
 };
 use craft_ui::buttons::{Arrangement, Button, SplitButton};
-use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, BodyCx, Entry, MemoProps, MemoView, Outbox, Props as _, Role, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::MenuItem;
 use craft_ui::primitives::ContentPainterCx;
@@ -21,7 +21,7 @@ use craft_ui::runtime::env::{Direction, Env, Label};
 use craft_ui::runtime::inspect::{Element, Recorded};
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::{Fixture, is_measuring, last_pass_measuring_runs, trial};
+use craft_ui::testing::{Fixture, MemoRun, is_measuring, last_frame_memo_runs, last_pass_measuring_runs, trial};
 use craft_ui::text::NumberField;
 use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Ui, vec2};
 
@@ -151,10 +151,10 @@ fn the_scrolling_fit_keeps_every_group_whole_and_scrolls() {
     assert!(fixture.by_label("Scroll ribbon right").is_some(), "the end chevron reaches the groups past the room");
 }
 
-/// A scrolling row that overflows ends on a whole group: no label shows under the end chevron or cut by the row's
-/// edge, and the groups before it still show.
+/// A scrolling row that overflows cuts the group at its end short of the end chevron: that group shows in part, no
+/// label shows under the chevron, and the groups before it still show.
 #[trial]
-fn an_overflowing_scrolling_row_ends_on_a_whole_group_clear_of_the_chevron() {
+fn an_overflowing_scrolling_row_cuts_its_last_group_clear_of_the_chevron() {
     const GROUPS: [(&str, [&str; 3]); 5] = [
         ("one", ["One1", "One2", "One3"]),
         ("two", ["Two1", "Two2", "Two3"]),
@@ -184,9 +184,9 @@ fn an_overflowing_scrolling_row_ends_on_a_whole_group_clear_of_the_chevron() {
         .collect();
     assert!(shown.iter().any(|run| run.text == "One1"), "the first group shows");
     for run in &shown {
-        assert!(run.rect.right() <= chevron.left() + 0.5, "{} shows clear of the end chevron", run.text);
-        assert!(run.rect.right() <= run.clip.right() + 0.5, "{} shows whole, not cut by the row's edge", run.text);
+        assert!(run.rect.intersect(run.clip).right() <= chevron.left() + 0.5, "{} shows clear of the end chevron", run.text);
     }
+    assert!(shown.iter().any(|run| run.rect.right() > run.clip.right() + 0.5), "the group at the row's end shows in part, cut");
 }
 
 /// Five three-button groups in a scrolling row.
@@ -403,7 +403,10 @@ fn slide(direction: Direction, motion: MotionMode, from: usize, to: usize) -> (f
     fixture.click(&tab);
     assert_eq!(shown.get(), to, "the click on the tab showed it");
     let title = ["Alpha", "Beta", "Gamma"][to];
+    // At rest `Region::slide` stays inline with no transform layer; the frame that spawns the transform `Area` discards
+    // its first pass, so the row shows on that very frame.
     let first = group_x(&controls, title);
+    assert!(!first.is_nan(), "the row is shown on the first frame of the slide");
     // The slide is a tween on the frame clock: two seconds of clock bring it to rest in the frames a settle runs.
     fixture.advance(2.0).settle();
     let rest = group_x(&controls, title);
@@ -830,6 +833,29 @@ fn a_ribbon_control_with_a_command_offers_its_context_menu() {
     assert!(fixture.tree().declares(bound, Declared::ContextMenu), "the settled row keeps the offer");
 }
 
+/// A right click on the empty background of the ribbon's row opens the ribbon's menu with no command.
+#[trial]
+fn a_right_click_on_the_row_background_opens_the_menu_with_no_command() {
+    let menus: Rc<RefCell<Vec<Option<CommandRef>>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen = menus.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let mut body = |ui: &mut Ui, request: &RibbonMenuRequest, _: &mut BodyCx<'_>| {
+            seen.borrow_mut().push(request.command.clone());
+            MenuItem::new(MENU_ROW).show(ui);
+        };
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).context_menu(&mut body).show(ui, |row, _| {
+            group(row, "clip", "Clipboard", &["Paste"]);
+        });
+    });
+    fixture.room(vec2(600.0, 300.0));
+    fixture.settle();
+    let paste = fixture.by_label("Paste").expect("the control");
+    right_click(&mut fixture, Pos2::new(500.0, paste.rect.center().y));
+    assert!(fixture.by_label(MENU_ROW).is_some(), "a right click on empty row space opens the menu");
+    assert!(menus.borrow().iter().all(Option::is_none) && !menus.borrow().is_empty(), "the row background carries no command: {:?}", menus.borrow());
+}
+
 /// What a ribbon of a one-button group, a group of three rows and a group of one stacked button shows in its first
 /// frame and once settled: the ribbon's rect, and each group's rect, whose foot its title sits at, from the first frame
 /// that shows the groups (the slide's layer shows nothing in its first frame).
@@ -908,4 +934,294 @@ fn group_titles_sit_at_the_foot_in_the_first_frame() {
         );
         assert!((settled.bottom() - foot).abs() < 0.5, "once settled the group {title} {settled:?} ends on the row's foot ({foot})");
     }
+}
+
+/// Props for the memoized ribbon replay test.
+#[derive(MemoProps)]
+struct MemoRibbon;
+
+fn show_memo_ribbon(_props: &mut MemoRibbon, ui: &mut Ui) {
+    let tabs = [RibbonTab::new(0_usize, "One"), RibbonTab::new(1, "Two")];
+    let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).show(ui, |row, tab| match tab {
+        0 => group(row, "a", "Alpha", &["First"]),
+        _ => group(row, "b", "Beta", &["Second"]),
+    });
+}
+
+/// A ribbon at rest (`lead == 0.0`) keeps its row on the enclosing layer instead of spawning an extra transform area, so
+/// a `MemoView` hosting it replays across idle frames rather than blocking replay.
+#[trial]
+fn settled_ribbon_replays_inside_a_memo_view() {
+    let ctx_slot = Rc::new(RefCell::new(None));
+    let capture = ctx_slot.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        *capture.borrow_mut() = Some(ui.ctx().clone());
+        let _ = MemoView::new("ribbon", MemoRibbon, show_memo_ribbon).show(ui);
+    });
+    fixture.room(vec2(600.0, 300.0));
+    fixture.settle();
+    fixture.idle(2);
+
+    let ctx = ctx_slot.borrow().clone().expect("the fixture recorded its egui context");
+    let runs: Vec<MemoRun> =
+        last_frame_memo_runs(&ctx).into_iter().filter(|(name, _, _)| name.contains("MemoRibbon")).map(|(_, _, run)| run).collect();
+    assert_eq!(runs, vec![MemoRun::Replayed], "an idle settled ribbon should replay inside its MemoView: {runs:?}");
+}
+
+/// Props for the memoized ribbon context-menu replay test.
+#[derive(MemoProps)]
+struct MemoRibbonWithMenu<'a> {
+    picked: Outbox<'a, bool>,
+}
+
+fn show_memo_ribbon_with_menu(props: &mut MemoRibbonWithMenu<'_>, ui: &mut Ui) {
+    let tabs = [RibbonTab::new(0_usize, "Home")];
+    let mut body = |ui: &mut Ui, _request: &RibbonMenuRequest, _: &mut BodyCx<'_>| {
+        if MenuItem::new(MENU_ROW).show(ui).ran {
+            props.picked.send(true);
+        }
+    };
+    let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).context_menu(&mut body).show(ui, |row, _| {
+        row.group(RibbonGroup::new("clip", "Clipboard", IconId::new("list").into()), |ui| {
+            Button::new("Paste").command(CommandRef::new("edit.paste")).arrangement(Arrangement::Stacked).show(ui);
+        });
+    });
+}
+
+/// A ribbon context menu opened inside a `MemoView` stays open while the pointer moves off the ribbon and the
+/// `MemoView` replays for multiple frames, then remains open and clickable when the pointer returns to the menu.
+#[trial]
+fn ribbon_context_menu_stays_open_across_memo_view_replays() {
+    let ctx_slot = Rc::new(RefCell::new(None));
+    let capture = ctx_slot.clone();
+    let picked = Rc::new(Cell::new(false));
+    let seen = picked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        *capture.borrow_mut() = Some(ui.ctx().clone());
+        let mut out = Vec::new();
+        let _ = MemoView::new("ribbon", MemoRibbonWithMenu { picked: Outbox::new(&mut out) }, show_memo_ribbon_with_menu).show(ui);
+        if !out.is_empty() {
+            seen.set(true);
+        }
+    });
+    fixture.room(vec2(600.0, 400.0));
+    fixture.settle();
+
+    let paste = fixture.by_label("Paste").expect("the control");
+    right_click(&mut fixture, paste.rect.center());
+    assert!(fixture.by_label(MENU_ROW).is_some(), "right-click opens the ribbon's context menu");
+
+    // Move the pointer onto empty document space below the ribbon/menu and let the menu's opening fade settle so
+    // MemoView replays across idle frames.
+    fixture.frame(vec![Event::PointerMoved(Pos2::new(10.0, 380.0))]).advance(2.0).settle();
+    fixture.idle(3);
+    let ctx = ctx_slot.borrow().clone().expect("egui context");
+    let runs: Vec<MemoRun> =
+        last_frame_memo_runs(&ctx).into_iter().filter(|(name, _, _)| name.contains("MemoRibbonWithMenu")).map(|(_, _, run)| run).collect();
+    assert_eq!(runs, vec![MemoRun::Replayed], "the ribbon with an open menu replays while pointer is away: {runs:?}");
+
+    let row = fixture.by_label(MENU_ROW).expect("the menu must stay open across replayed frames");
+    fixture.click(&row);
+    assert!(picked.get(), "clicking the menu item after replayed frames must still succeed");
+}
+
+/// When a `MemoView` hosting a ribbon with an open context menu is absent for one frame while another `MemoView`
+/// keeps memo room open, showing the ribbon again must clear the stale menu without replaying its open overlay.
+#[trial]
+fn ribbon_context_menu_closes_after_absent_memo_view_frame() {
+    let ctx_slot = Rc::new(RefCell::new(None));
+    let capture = ctx_slot.clone();
+    let show_ribbon = Rc::new(Cell::new(true));
+    let show_flag = show_ribbon.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        *capture.borrow_mut() = Some(ui.ctx().clone());
+        // Keep a second MemoView shown every frame so `absent_past_room` retains the absent ribbon entry.
+        let _ = MemoView::new("keeper", MemoRibbon, show_memo_ribbon).show(ui);
+        if show_flag.get() {
+            let mut out = Vec::new();
+            let _ = MemoView::new("ribbon_with_menu", MemoRibbonWithMenu { picked: Outbox::new(&mut out) }, show_memo_ribbon_with_menu).show(ui);
+        }
+    });
+    fixture.room(vec2(600.0, 500.0));
+    fixture.settle();
+
+    let paste = fixture.by_label("Paste").expect("the control");
+    right_click(&mut fixture, paste.rect.center());
+    assert!(fixture.by_label(MENU_ROW).is_some(), "right-click opens the ribbon's context menu");
+
+    // Settle into MemoView replay while the menu is open.
+    fixture.frame(vec![Event::PointerMoved(Pos2::new(10.0, 480.0))]).advance(2.0).settle();
+    fixture.idle(2);
+    let ctx = ctx_slot.borrow().clone().expect("egui context");
+    let runs: Vec<MemoRun> =
+        last_frame_memo_runs(&ctx).into_iter().filter(|(name, _, _)| name.contains("MemoRibbonWithMenu")).map(|(_, _, run)| run).collect();
+    assert_eq!(runs, vec![MemoRun::Replayed], "precondition: settled ribbon with open menu replays: {runs:?}");
+    assert!(fixture.by_label(MENU_ROW).is_some(), "precondition: menu is open before absence");
+
+    // Hide the ribbon MemoView for one frame while the keeper MemoView stays shown.
+    show_ribbon.set(false);
+    fixture.idle(1);
+    assert!(fixture.by_label(MENU_ROW).is_none(), "menu disappears while the ribbon is absent");
+
+    // Re-show the ribbon MemoView: the stale menu overlay must not replay or paint.
+    show_ribbon.set(true);
+    fixture.frame(Vec::new());
+    let return_runs: Vec<MemoRun> =
+        last_frame_memo_runs(&ctx).into_iter().filter(|(name, _, _)| name.contains("MemoRibbonWithMenu")).map(|(_, _, run)| run).collect();
+    assert_eq!(return_runs, vec![MemoRun::Ran], "absent view with an open menu must re-run rather than replay stale overlay");
+    assert!(fixture.by_label(MENU_ROW).is_none(), "stale context menu must remain closed immediately after returning");
+
+    fixture.idle(2);
+    assert!(fixture.by_label(MENU_ROW).is_none(), "stale context menu must stay closed across subsequent frames");
+}
+
+/// Under `RibbonBody::Card`, right-clicking both the outer padding margin and the empty row background opens the
+/// context menu with no command, anchored at the same outer region rect.
+#[trial]
+fn card_ribbon_context_menu_opens_from_margin_and_row_with_consistent_anchor() {
+    let seen: Rc<RefCell<Vec<RibbonMenuRequest>>> = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let mut look = RibbonLook::default();
+    look.body = RibbonBody::Card;
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let mut body = |ui: &mut Ui, request: &RibbonMenuRequest, _: &mut BodyCx<'_>| {
+            log.borrow_mut().push(request.clone());
+            MenuItem::new(MENU_ROW).show(ui);
+        };
+        let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).context_menu(&mut body).show(ui, |row, _| {
+            group(row, "clip", "Clipboard", &["Paste"]);
+        });
+    });
+    fixture.room(vec2(600.0, 300.0));
+    fixture.settle();
+
+    let paste = fixture.by_label("Paste").expect("the control");
+    // Right-click in the outer left margin of the Card region (`x = 2.0`, inside the padding inset).
+    right_click(&mut fixture, Pos2::new(2.0, paste.rect.center().y));
+    assert!(fixture.by_label(MENU_ROW).is_some(), "right-click in the Card margin opens the menu");
+    let margin_at = seen.borrow().last().expect("margin request").at;
+    assert!(seen.borrow().iter().all(|req| req.command.is_none()), "margin click carries no command");
+
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    seen.borrow_mut().clear();
+
+    // Right-click on the empty row background inside the Card (`x = 500.0`).
+    right_click(&mut fixture, Pos2::new(500.0, paste.rect.center().y));
+    assert!(fixture.by_label(MENU_ROW).is_some(), "right-click on the Card row background opens the menu");
+    let row_at = seen.borrow().last().expect("row request").at;
+    assert!(seen.borrow().iter().all(|req| req.command.is_none()), "row background click carries no command");
+    assert!(
+        (margin_at.x - row_at.x).abs() < 0.5 && (margin_at.y - row_at.y).abs() < 0.5,
+        "both anchor on the outer Region rect: {margin_at:?} vs {row_at:?}"
+    );
+}
+
+/// The ribbon's own record locates commands that show in its
+/// scrolling row, without substituting a holder for a hidden control.
+/// Multiple settled layouts and real scroll steps are needed to check
+/// geometry throughout the ribbon's transition, rather than one frame.
+#[trial]
+fn ribbon_command_hit_rects_follow_scrolling_and_resizing() {
+    fn command(label: &str) -> CommandRef {
+        if matches!(label, "One1" | "One2") { CommandRef::new("trial.shared") } else { CommandRef::new(format!("trial.{label}")) }
+    }
+
+    let controls: Controls = Rc::new(RefCell::new(None));
+    let out = controls.clone();
+
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().fit(RibbonFit::Scroll);
+
+        let shown = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            for (key, labels) in &FIVE {
+                row.group(RibbonGroup::new(*key, *key, IconId::new("list").into()), |ui| {
+                    for label in labels {
+                        Button::new(*label).command(command(label)).arrangement(Arrangement::Stacked).show(ui);
+                    }
+                });
+            }
+        });
+
+        if let Some(recorded) = shown.controls {
+            *out.borrow_mut() = Some(recorded);
+        }
+    });
+
+    let query = |fixture: &Fixture, label: &str| {
+        controls.borrow().as_ref().expect("the ribbon records its controls").command_hit_rects(fixture.ctx(), &command(label))
+    };
+
+    // The full row exposes both instances of the shared command.
+    fixture.room(vec2(2000.0, 300.0));
+    fixture.settle();
+
+    let shared = query(&fixture, "One1");
+
+    assert_eq!(shared.len(), 2, "COMMAND_QUERY: both controls bound to the command are returned",);
+
+    assert_ne!(shared[0], shared[1], "distinct controls keep separate geometry",);
+
+    assert!(shared.iter().all(|rect| rect.is_positive()));
+
+    let last = query(&fixture, "Five3");
+
+    assert_eq!(last.len(), 1);
+    assert!(last[0].is_positive());
+
+    assert!(query(&fixture, "missing").is_empty(), "COMMAND_QUERY: an unrecorded command has no geometry",);
+
+    // Narrow the window until the last group is outside the clip.
+    fixture.room(vec2(420.0, 300.0));
+    fixture.settle();
+
+    assert!(fixture.by_label("Scroll ribbon right").is_some(), "the ribbon genuinely overflows",);
+
+    assert!(painted(&fixture, "One1"));
+    assert!(!query(&fixture, "One1").is_empty());
+
+    assert!(!painted(&fixture, "Five3"));
+    assert!(query(&fixture, "Five3").is_empty(), "COMMAND_QUERY: a hidden command is not a click target",);
+
+    // Use the real ribbon scroll controls to reach the last group.
+    scroll_to_end(&mut fixture);
+
+    assert!(fixture.by_label("Scroll ribbon right").is_none(), "the ribbon has reached its end",);
+
+    assert!(painted(&fixture, "Five3"));
+
+    let last = query(&fixture, "Five3");
+
+    assert_eq!(last.len(), 1, "the newly revealed command has a hit rectangle",);
+
+    assert!(last[0].is_positive());
+
+    assert!(last[0].left() >= 0.0 && last[0].right() <= 420.0, "the returned rectangle is inside the window: {:?}", last[0],);
+
+    // Command-bound controls dispatch their command instead
+    // of reporting an ordinary clicked response.
+    use craft_ui::runtime::commands::FireSource;
+    use craft_ui::runtime::frame::take_output;
+
+    let _ = take_output(fixture.ctx());
+
+    let at = last[0].center();
+
+    println!("COMMAND_CLICK | rect={:?} at={at:?}", last[0]);
+
+    fixture.click_at(at).settle();
+
+    let fired: Vec<_> = take_output(fixture.ctx()).fired.into_iter().map(|fired| (fired.command, fired.source)).collect();
+
+    println!("COMMAND_DISPATCH | {fired:?}");
+
+    assert_eq!(fired, vec![(command("Five3"), FireSource::Pointer)], "COMMAND_DISPATCH: the reported rectangle fires its own command once",);
+
+    // Enlarging the room restores the commands' geometry.
+    fixture.room(vec2(2000.0, 300.0));
+    fixture.settle();
+
+    assert_eq!(query(&fixture, "One1").len(), 2);
+    assert_eq!(query(&fixture, "Five3").len(), 1);
 }

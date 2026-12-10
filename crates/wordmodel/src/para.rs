@@ -323,6 +323,7 @@ impl Paragraph {
 
     /// Extend the last run by `len` when it has `props`, or start a new one.
     fn push_run(&mut self, len: usize, props: &CharProps) {
+        crate::work::steps(1);
         match self.runs.last_mut() {
             Some(last) if last.props == *props => last.len += len,
             _ => self.runs.push(Run { len, props: props.clone() }),
@@ -334,6 +335,7 @@ impl Paragraph {
         let mut start = 0;
         let mut idx = self.runs.len();
         for (i, r) in self.runs.iter().enumerate() {
+            crate::work::steps(1);
             if off <= start {
                 idx = i;
                 break;
