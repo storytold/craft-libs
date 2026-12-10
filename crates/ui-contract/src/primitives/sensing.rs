@@ -538,6 +538,27 @@ fn cancel_open_press_in(ctx: &Context, viewport: ViewportId, owner: Id, reason: 
 /// of the pass that asks again takes nothing. Call it before the owner's step 8 (in its parts step) for the press to
 /// show in the same pass.
 pub fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: Pos2) {
+    hand_over(ctx, owner, part, origin, Handover::Ends);
+}
+
+/// Gives the held primary press to the part `part` of the root `owner` as [`hand_over_press`] does, for an owner that
+/// carries on the gesture the target that held the press began (a timeline's clip move, which its lane begins and the
+/// panel runs to the release): that target hears nothing more of the press, so it ends nothing, and the owner's
+/// `DragStart` comes at its next lifecycle run in either arena.
+pub(crate) fn carry_press_on(ctx: &Context, owner: Id, part: PartRef, origin: Pos2) {
+    hand_over(ctx, owner, part, origin, Handover::Carried);
+}
+
+/// What the target a press is handed away from hears of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Handover {
+    /// Its press ends as a release that is no click: the owner begins a gesture of its own.
+    Ends,
+    /// Nothing: the owner carries on the target's gesture.
+    Carried,
+}
+
+fn hand_over(ctx: &Context, owner: Id, part: PartRef, origin: Pos2, handover: Handover) {
     let read = PassRead::of(ctx);
     let target = Hit { owner, part: Some(part), sense: Sense::DRAG, local: false };
     let held = PerViewport::<Arenas>::with(ctx, read.viewport, |arenas| {
@@ -553,7 +574,10 @@ pub fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: Pos2) {
             return Held::Elsewhere;
         }
         let Some(start) = state.machine.start() else { return Held::Elsewhere };
-        state.machine.let_go(origin);
+        match handover {
+            Handover::Ends => state.machine.let_go(origin),
+            Handover::Carried => state.machine = PressMachine::default(),
+        }
         state.host_cancel = None;
         Held::Taken(start.time)
     });
