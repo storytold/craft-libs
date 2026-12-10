@@ -566,7 +566,10 @@ fn a_fixed_strip_stays_while_the_rest_scroll_and_a_revealed_strip_comes_into_vie
     );
 
     reveal.set(Some(1));
-    fixture.frame(Vec::new()).settle();
+    // The reveal glides (the fixture runs motion at full speed and `settle` stops after a few frames of a running
+    // animation): two seconds of 60 Hz frames let the glide arrive, as the body trials let theirs.
+    const GLIDE_FRAMES: usize = 120;
+    fixture.frame(Vec::new()).idle(GLIDE_FRAMES).settle();
     let revealed = rects.borrow().clone();
     assert!(scroll.get() < offset, "revealing an earlier strip scrolls back: {} against {offset}", scroll.get());
     assert!(
