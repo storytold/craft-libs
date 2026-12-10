@@ -129,8 +129,12 @@ fn a_read_only_unoffered_curve_keeps_its_button_without_editing() {
     fixture.settle();
     let toggle = fixture.by_label("Response curve").expect("the read-only row still shows its toggle");
     assert_eq!(toggle.rect, before);
-    fixture.click(&toggle).access(AccessActionKind::Click, &toggle).settle();
-    assert!(!host.borrow().open);
+    fixture.click(&toggle).settle();
+    assert!(!host.borrow().open, "pointer input cannot open the read-only curve");
+    assert_eq!(fixture.tree().toggled_of(toggle.node), Some(Mixed::Same(false)));
+
+    fixture.access(AccessActionKind::Click, &toggle).settle();
+    assert!(!host.borrow().open, "the accessibility action cannot open the read-only curve");
     assert_eq!(host.borrow().held, Mixed::Same(ROTATION));
     assert_eq!(fixture.tree().toggled_of(toggle.node), Some(Mixed::Same(false)));
 }
