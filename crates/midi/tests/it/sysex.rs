@@ -60,7 +60,7 @@ fn same_tick_setup_packets_precede_program_changes_and_notes() {
     let mut sequence = Sequence::default();
     sequence.sysex.push(SysExEvent { tick: 0, status: 0xF0, data: vec![0x43, 0xF7] });
     sequence.ctrls.push(craft_midi::CtrlEvent { tick: 0, channel: 0, kind: craft_midi::CtrlKind::Program, value: 5 });
-    sequence.notes.push(craft_midi::Note { start: 0, length: 960, channel: 0, pitch: 60, velocity: 100, release_velocity: 64 });
+    sequence.notes.push(craft_midi::Note { start: 0, length: 960, channel: 0, pitch: 60, velocity: 100, release_velocity: 64, muted: false });
     smf.tracks.push(craft_midi::SmfTrack { name: String::new(), sequence });
     let bytes = write_smf(&smf).unwrap();
     let packet = bytes.windows(4).position(|w| w == [0xF0, 2, 0x43, 0xF7]).unwrap();
@@ -76,8 +76,8 @@ fn format_zero_cross_track_note_off_precedes_sysex_at_the_same_tick() {
         packets.sysex.push(SysExEvent { tick: 960, status: 0xF0, data: vec![0x43, 0xF7] });
         packets.sysex.push(SysExEvent { tick: 960, status: 0xF7, data: vec![0xF8] });
         let mut notes = Sequence::default();
-        notes.notes.push(craft_midi::Note { start: 0, length: 960, channel: 0, pitch: 60, velocity: 100, release_velocity: 64 });
-        notes.notes.push(craft_midi::Note { start: 960, length: 960, channel: 0, pitch: 64, velocity: 100, release_velocity: 64 });
+        notes.notes.push(craft_midi::Note { start: 0, length: 960, channel: 0, pitch: 60, velocity: 100, release_velocity: 64, muted: false });
+        notes.notes.push(craft_midi::Note { start: 960, length: 960, channel: 0, pitch: 64, velocity: 100, release_velocity: 64, muted: false });
         notes.ctrls.push(craft_midi::CtrlEvent { tick: 960, channel: 0, kind: craft_midi::CtrlKind::Program, value: 5 });
         let mut tracks =
             vec![craft_midi::SmfTrack { name: String::new(), sequence: packets }, craft_midi::SmfTrack { name: String::new(), sequence: notes }];

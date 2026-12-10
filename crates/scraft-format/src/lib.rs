@@ -95,7 +95,7 @@ pub fn write_session_named(session: &Session, name: &str, limit: u64) -> Result<
     }
     let capacity = usize::try_from(limit).unwrap_or(usize::MAX);
     let mut output = Bounded(Vec::with_capacity(capacity.min(1024 * 1024)), limit, false);
-    let serialized = serde_json::to_writer_pretty(&mut output, session);
+    let serialized = serde_json::to_writer_pretty(&mut output, session.as_saved().as_ref());
     if output.2 {
         check_session_size(name, limit.saturating_add(1), limit, true)?;
     }

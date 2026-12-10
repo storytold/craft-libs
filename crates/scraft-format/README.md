@@ -14,9 +14,10 @@ MIDI sequence values use `craft-midi`'s serde representation.
 ## Format versions
 
 A session file declares the lowest `format_version` able to read it back, not the writer's own
-version: `Session::to_json` writes 1 unless the document holds a `Route::Instrument` (an
-instrument's auxiliary output bus, used as a track input), which serializes an enum tag v1 cannot
-parse — those files declare 2. A reader refuses anything above `Session::FORMAT_VERSION` with
+version: `Session::to_json` writes 1 unless the document needs more. A `Route::Instrument` (an
+instrument's auxiliary output bus, used as a track input) serializes an enum tag v1 cannot parse,
+so those files declare 2. A muted MIDI note would be played, and lost on the next save, by a
+reader that does not know the flag, so those files declare 3. A reader refuses anything above `Session::FORMAT_VERSION` with
 `SessionError::Version`, so an older build fails such files with the newer-version message rather
 than a generic parse error.
 
