@@ -8,7 +8,7 @@ use super::auto::AutoEdit;
 use super::bezier::{EditSubpath, HandleSide, Knot, KnotRef};
 use super::{PathOptionsSettings, PenMode, PenWords};
 use craft_behavior::geometry::{Directions, round_to_direction, turn_to_45};
-use craft_behavior::kurbo::{Point, Rect as DocRect};
+use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{CancelReason, CanvasView, Cursor, CursorBadge, EditEvent, GestureId, Mixed, PaintedCursor, PointerButton};
 use craft_keymap::{Key, Mods};
 use craft_theme::Rgba;
@@ -115,10 +115,23 @@ pub(super) enum Kind {
     Close,
     /// A press on the last anchor, whose out handle it retracts: a drag sets that handle alone.
     Retract,
-    /// ⌥ on one of the last anchor's handles: a drag moves it alone.
-    Grab(HandleSide),
+    /// ⌥ on a shown handle ([`shown_handles`]): a drag moves the handle of `side` of the anchor at `knot` alone, by the
+    /// pointer's travel: `grip` is the handle's end less the press point, so the handle does not jump to the pointer.
+    Grab { knot: usize, side: HandleSide, grip: DocVec },
     /// Curvature mode: a drag moves the anchor at this index.
     Move(usize),
+}
+
+impl Kind {
+    /// The index of the anchor a press of this kind holds in a draft of `n` anchors: the first for a close, the
+    /// grabbed handle's anchor, else the last.
+    fn knot(self, n: usize) -> usize {
+        match self {
+            Kind::Close => 0,
+            Kind::Grab { knot, .. } | Kind::Move(knot) => knot,
+            Kind::Pull | Kind::Retract => n.saturating_sub(1),
+        }
+    }
 }
 
 /// A press the tool owns.
@@ -401,8 +414,8 @@ impl PenTool {
         self.sensing && self.drag.is_none() && self.closes_at(&self.shown, pointer.pos, &space.view, reach(cx))
     }
 
-    /// Whether a press at the pointer would grab a handle of the last anchor: sensing, the Pen, ⌥ held, no button down
-    /// and the pointer over a shown handle end. The pointer then shows Convert Point's caret.
+    /// Whether a press at the pointer would grab a handle: sensing, the Pen, ⌥ held, no button down and the pointer over
+    /// a shown handle end ([`shown_handles`]). The pointer then shows Convert Point's caret.
     fn grabs(&self, cx: &ToolContext<'_>) -> bool {
         let (Some(space), Some(pointer)) = (cx.space(), cx.pointer) else { return false };
         self.sensing
@@ -544,8 +557,8 @@ impl PenTool {
         }
         let near = |p: Point| view.to_screen(p).distance(pos) <= reach;
         let n = draft.knots.len();
-        let kind = if let Some(side) = grabbed_handle(&draft, pos, mods, view, reach) {
-            Kind::Grab(side)
+        let kind = if let Some((knot, side)) = grabbed_handle(&draft, pos, mods, view, reach) {
+            Kind::Grab { knot, side, grip: draft.knots[knot].handle(side) - at }
         } else if n >= self.close_count() && !draft.closed && near(draft.knots[0].anchor) {
             Kind::Close
         } else if n >= 1 && near(draft.knots[n - 1].anchor) {
@@ -558,7 +571,7 @@ impl PenTool {
         } else {
             Kind::Pull
         };
-        let knot = if kind == Kind::Close { 0 } else { n.saturating_sub(1) };
+        let knot = kind.knot(n);
         let in_ctrl = match kind {
             Kind::Pull => {
                 let mut p = at;
@@ -574,7 +587,7 @@ impl PenTool {
                 k.smooth = false;
                 k.in_ctrl
             }
-            Kind::Close | Kind::Grab(_) | Kind::Move(_) => draft.knots[knot].in_ctrl,
+            Kind::Close | Kind::Grab { .. } | Kind::Move(_) => draft.knots[knot].in_ctrl,
         };
         self.change(draft);
         self.drag = Some(Drag { origin: pos, kind, last: pos, moved: false, in_ctrl });
@@ -603,7 +616,7 @@ impl PenTool {
                     }
                 }
                 kind => {
-                    let at = if kind == Kind::Close { 0 } else { draft.knots.len().saturating_sub(1) };
+                    let at = kind.knot(draft.knots.len());
                     if let Some(k) = draft.knots.get_mut(at) {
                         if space && was_moved {
                             let by = view.to_doc(pos) - view.to_doc(drag.last);
@@ -611,7 +624,7 @@ impl PenTool {
                             k.in_ctrl += by;
                             k.out_ctrl += by;
                             drag.in_ctrl += by;
-                        } else if self.mode != PenMode::Corners || matches!(kind, Kind::Grab(_)) {
+                        } else if self.mode != PenMode::Corners || matches!(kind, Kind::Grab { .. }) {
                             // A Corners drag pulls no handle: not off a new anchor, the first one it closes on or the
                             // last one; only a grabbed handle moves.
                             pull(k, kind, to, mods, &mut drag.in_ctrl);
@@ -642,15 +655,22 @@ pub(super) fn reach(cx: &ToolContext<'_>) -> f32 {
     cx.reach().max(cx.slop)
 }
 
-/// The handle of the draft's last anchor that an ⌥ press at screen point `pos` takes: the nearer of the shown ones
-/// within `reach`, which then moves alone.
-fn grabbed_handle(draft: &EditSubpath, pos: Pos2, mods: Mods, view: &CanvasView, reach: f32) -> Option<HandleSide> {
-    let last = draft.knots.last().filter(|_| mods.alt)?;
-    let distance = |side: HandleSide| view.to_screen(last.handle(side)).distance(pos);
-    [HandleSide::Out, HandleSide::In]
-        .into_iter()
-        .filter(|&side| !last.retracted(side) && distance(side) <= reach)
-        .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+/// The direction handles the Pen shows on its draft, as anchor index and side: both of the last anchor's and the out
+/// handle of the anchor before it, which shapes the last segment; retracted ones are left out.
+pub(super) fn shown_handles(draft: &EditSubpath) -> Vec<(usize, HandleSide)> {
+    let n = draft.knots.len();
+    let last = n.checked_sub(1).into_iter().flat_map(|i| [(i, HandleSide::In), (i, HandleSide::Out)]);
+    let before = n.checked_sub(2).map(|i| (i, HandleSide::Out));
+    last.chain(before).filter(|&(i, side)| !draft.knots[i].retracted(side)).collect()
+}
+
+/// The shown handle an ⌥ press at screen point `pos` takes: the nearest within `reach`, which then moves alone.
+fn grabbed_handle(draft: &EditSubpath, pos: Pos2, mods: Mods, view: &CanvasView, reach: f32) -> Option<(usize, HandleSide)> {
+    if !mods.alt {
+        return None;
+    }
+    let distance = |(i, side): (usize, HandleSide)| view.to_screen(draft.knots[i].handle(side)).distance(pos);
+    shown_handles(draft).into_iter().filter(|&h| distance(h) <= reach).min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
 }
 
 /// Where ⇧ puts the anchor a press adds at `at`, following the last anchor `from` (#12893): on the nearest of the
@@ -676,6 +696,7 @@ fn shift_clicked_anchor(from: Point, at: Point) -> Point {
 /// opposite it, unless ⌥ keeps the in handle where it was; a retracted anchor's handle and a grabbed handle move
 /// alone. ⇧ turns the handle to the nearest 45° ray.
 fn pull(knot: &mut Knot, kind: Kind, to: Point, mods: Mods, in_ctrl: &mut Point) {
+    let to = if let Kind::Grab { grip, .. } = kind { to + grip } else { to };
     let to = if mods.shift { turn_to_45(knot.anchor, to) } else { to };
     let v = to - knot.anchor;
     match kind {
@@ -685,11 +706,11 @@ fn pull(knot: &mut Knot, kind: Kind, to: Point, mods: Mods, in_ctrl: &mut Point)
             *in_ctrl = knot.in_ctrl;
             knot.smooth = !mods.alt;
         }
-        Kind::Retract | Kind::Grab(HandleSide::Out) => {
+        Kind::Retract | Kind::Grab { side: HandleSide::Out, .. } => {
             knot.out_ctrl = knot.anchor + v;
             knot.smooth = false;
         }
-        Kind::Grab(HandleSide::In) => {
+        Kind::Grab { side: HandleSide::In, .. } => {
             knot.in_ctrl = knot.anchor + v;
             knot.smooth = false;
         }
@@ -860,19 +881,17 @@ impl PenTool {
             }
             draw.dashed(&[view.to_screen(last.anchor), view.to_screen(end)], Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
         }
-        for side in [HandleSide::In, HandleSide::Out] {
-            if !last.retracted(side) {
-                let line = PaintShape::Path(vec![view.to_screen(last.anchor), view.to_screen(last.handle(side))]);
-                draw.stroke(&line, StrokeWidth::Thin, look.line);
-            }
+        let handles = shown_handles(draft);
+        for &(i, side) in &handles {
+            let knot = draft.knots[i];
+            let line = PaintShape::Path(vec![view.to_screen(knot.anchor), view.to_screen(knot.handle(side))]);
+            draw.stroke(&line, StrokeWidth::Thin, look.line);
         }
         paint_anchors(draw, look, view, draft);
-        for side in [HandleSide::In, HandleSide::Out] {
-            if !last.retracted(side) {
-                let end = PaintShape::Circle(view.to_screen(last.handle(side)), look.handle.side / 2.0);
-                draw.fill(&end, look.handle.fill.off.rest);
-                draw.stroke(&end, StrokeWidth::Thin, look.handle.stroke);
-            }
+        for &(i, side) in &handles {
+            let end = PaintShape::Circle(view.to_screen(draft.knots[i].handle(side)), look.handle.side / 2.0);
+            draw.fill(&end, look.handle.fill.off.rest);
+            draw.stroke(&end, StrokeWidth::Thin, look.handle.stroke);
         }
         if let Some(pointer) = pointer
             && self.closes_at(draft, pointer, view, reach(cx))

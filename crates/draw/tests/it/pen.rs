@@ -1004,7 +1004,28 @@ fn an_alt_press_beside_a_handle_end_grabs_that_handle() {
     let (was, now) = (&before.knots[1], &after.knots[1]);
     assert_eq!(now.anchor, was.anchor, "the anchor stays");
     assert_eq!(now.in_ctrl, was.in_ctrl, "the other handle stays");
-    assert!(now.out_ctrl.y < was.out_ctrl.y - 30.0, "the out handle follows the drag up: {:?}", now.out_ctrl);
+    // The handle moves by the pointer's travel, (0, -50), without first jumping onto the press point.
+    assert!(near(now.out_ctrl, was.out_ctrl + (doc(260.0, 106.0) - doc(260.0, 156.0)), 0.01), "the out handle: {:?}", now.out_ctrl);
+}
+
+// While drawing, the out handle of the anchor before the last shapes the last segment: it shows and an ⌥ drag moves it
+// alone, the drawing going on from the last anchor.
+#[trial]
+fn an_alt_drag_moves_the_out_handle_of_the_anchor_before_the_last() {
+    let mut pen = smooth_last();
+    let (from, to) = (pen.at(300.0, 100.0), pen.at(340.0, 60.0));
+    pen.drag(from, to, Modifiers::NONE);
+    let before = pen.draft();
+    assert_eq!(before.knots.len(), 3);
+    let (from, to) = (pen.at(260.0, 150.0), pen.at(260.0, 200.0));
+    pen.drag(from, to, Modifiers::ALT);
+    let after = pen.draft();
+    assert_eq!(after.knots.len(), 3, "no anchor is added");
+    assert_eq!(after.knots[2], before.knots[2], "the last anchor keeps its handles");
+    assert_eq!(after.knots[1].in_ctrl, before.knots[1].in_ctrl, "the other handle stays");
+    assert!(near(after.knots[1].out_ctrl, doc(260.0, 200.0), 0.01), "the out handle follows: {:?}", after.knots[1].out_ctrl);
+    pen.click_doc(380.0, 250.0);
+    assert_eq!(pen.draft().knots.len(), 4, "the next click goes on from the last anchor");
 }
 
 #[trial]
