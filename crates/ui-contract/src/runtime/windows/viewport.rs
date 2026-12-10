@@ -511,7 +511,9 @@ fn place_of(facts: &viewports::Facts) -> Option<Rect> {
 fn note_seen(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
     let positionless = || (!base_shell(ctx).window_positions()).then(|| content_room(ctx)).flatten();
     let Some(place) = place_of(facts).or_else(|| positionless().map(|room| Rect::from_min_size(Pos2::ZERO, room.size()))) else { return };
+    let scale = super::host::scale_of(ctx, facts);
     PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.seen_scale = scale;
         record.known_held = facts.minimized || facts.maximized || facts.fullscreen;
         if record.seen != Some(place) {
             record.seen = Some(place);
@@ -548,21 +550,38 @@ fn is_held(record: &Record) -> bool {
 /// Whether the caller keeps the opened window at `size`, which then is the size the window was last given unless the
 /// window is held. A window the user once resized stays the user's, also back at the size it was given.
 fn keeps_size(ctx: &Context, viewport: ViewportId, owner: SizeOwner, size: Vec2) -> bool {
+    let user_sized = note_user_size(ctx, viewport);
     let (known, given, held) = PerViewport::<Record>::with(ctx, viewport, |record| (record.known, record.given_size, is_held(record)));
     let resized = known.zip(given).is_some_and(|(known, given)| differs(ctx, viewport, known.size() - given));
-    let user_sized = PerViewport::<Record>::with(ctx, viewport, |record| {
-        record.user_sized |= resized && !held && owner == SizeOwner::CallerUntilResized;
-        record.user_sized
-    });
     let keeps = match owner {
         SizeOwner::Caller => true,
         SizeOwner::CallerUntilResized => !resized && !user_sized,
         SizeOwner::User => false,
     };
     if keeps && !held {
-        PerViewport::<Record>::with(ctx, viewport, |record| record.given_size = Some(size));
+        PerViewport::<Record>::with(ctx, viewport, |record| {
+            if record.given_size != Some(size) {
+                record.settled = None;
+            }
+            record.given_size = Some(size);
+        });
     }
     keeps
+}
+
+/// Whether the user resized the window: it stood at the size it was given and then, at the same scale, at another.
+fn note_user_size(ctx: &Context, viewport: ViewportId) -> bool {
+    let (seen, given) = PerViewport::<Record>::with(ctx, viewport, |record| (record.seen, record.given_size));
+    let resized = seen.zip(given).map(|(seen, given)| differs(ctx, viewport, seen.size() - given));
+    PerViewport::<Record>::with(ctx, viewport, |record| {
+        match resized {
+            _ if is_held(record) => record.settled = None,
+            Some(true) => record.user_sized |= record.settled.is_some() && record.settled == record.seen_scale,
+            Some(false) => record.settled = record.seen_scale,
+            None => {}
+        }
+        record.user_sized
+    })
 }
 
 /// The smallest inner size of the window: its least size, but for a window opened at its content's size no more than

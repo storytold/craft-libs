@@ -2120,21 +2120,31 @@ impl SizedDialog {
 
     /// The window reports that it stands at `size`.
     fn report(&self, size: Vec2) {
-        self.report_as(size, false);
+        self.report_as(size, 1.0, false);
     }
 
-    /// The window reports that it stands at `size`, and whether it is maximized.
-    fn report_as(&self, size: Vec2, maximized: bool) {
+    /// The window reports that it stands at `size` on a display of `scale`, and whether it is maximized.
+    fn report_as(&self, size: Vec2, scale: f32, maximized: bool) {
         let rect = Some(Rect::from_min_size(Pos2::new(100.0, 100.0), size));
-        let (scale, maximized) = (Some(1.0), Some(maximized));
+        let (scale, maximized) = (Some(scale), Some(maximized));
         let info = ViewportInfo { inner_rect: rect, outer_rect: rect, native_pixels_per_point: scale, maximized, ..ViewportInfo::default() };
         self.windows.child_info(info);
     }
 
+    /// The window reports that, and runs a few frames.
+    fn seen_at(&self, size: Vec2, scale: f32, maximized: bool) {
+        self.report_as(size, scale, maximized);
+        self.sent();
+    }
+
     /// The last size the window is sent in a few frames.
     fn sent(&self) -> Option<Vec2> {
-        let commands = (0..4).flat_map(|_| self.frame().commands);
-        let sizes = commands.filter_map(|(id, command)| match command {
+        (0..4).fold(None, |last, _| self.sent_in_a_frame().or(last))
+    }
+
+    /// The size the window is sent in one frame.
+    fn sent_in_a_frame(&self) -> Option<Vec2> {
+        let mut sizes = self.frame().commands.into_iter().filter_map(|(id, command)| match command {
             ViewportCommand::InnerSize(size) if id != ViewportId::ROOT => Some(size),
             _ => None,
         });
@@ -2174,12 +2184,46 @@ fn a_resizable_dialog_window_takes_a_content_size_that_had_to_wait() {
     let opened = dialog.sent().expect("the window takes its content's size");
     dialog.report(opened);
     dialog.sent();
-    dialog.report_as(opened, true);
+    dialog.report_as(opened, 1.0, true);
     dialog.content.set(Vec2::new(340.0, 240.0));
     assert_eq!(dialog.sent(), None, "nothing is sent to a maximized window");
     dialog.report(opened);
     let grown = dialog.sent().expect("the waiting size goes out");
     assert!(grown.x > opened.x, "it is the new content's size: {opened:?} to {grown:?}");
+}
+
+/// A size that is not the user's does not make a resizable dialog window the user's: the one the OS gives in place of
+/// the size sent, the old one of a window that moves to a display of another scale, and the maximized one a restored
+/// window still reports.
+#[trial]
+fn a_resizable_dialog_window_still_follows_its_content_after_a_size_not_the_users() {
+    let follows_after = |reports: fn(&SizedDialog, Vec2), what: &str| {
+        let dialog = SizedDialog::new(Vec2::new(300.0, 200.0), Vec2::new(240.0, 120.0));
+        dialog.frame();
+        dialog.report(Vec2::new(800.0, 600.0));
+        let opened = (0..4).find_map(|_| dialog.sent_in_a_frame()).expect("the window takes its content's size");
+        reports(&dialog, opened);
+        dialog.report(opened);
+        dialog.sent();
+        dialog.content.set(Vec2::new(340.0, 240.0));
+        assert!(dialog.sent().is_some_and(|grown| grown.x > opened.x), "{what}");
+    };
+    follows_after(|dialog, opened| dialog.seen_at(opened * 1.5, 1.0, false), "a size the OS gives in place of the one sent");
+    follows_after(
+        |dialog, opened| {
+            dialog.seen_at(opened, 1.0, false);
+            dialog.seen_at(opened * 2.0, 2.0, false);
+        },
+        "the old size on a display of another scale",
+    );
+    follows_after(
+        |dialog, opened| {
+            dialog.seen_at(opened, 1.0, false);
+            dialog.seen_at(opened * 3.0, 1.0, true);
+            dialog.seen_at(opened * 3.0, 1.0, false);
+        },
+        "the maximized size of a restored window",
+    );
 }
 
 /// A resizable dialog window with less content than the least size a resize leaves opens at its content's size: the
