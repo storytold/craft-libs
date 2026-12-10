@@ -1732,9 +1732,9 @@ fn a_closed_off_toggle_draws_its_box_in_disabled_ink() {
         let [r, g, b, a] = Env::of(ui).tokens.tokens().color.text.disabled.0;
         ink.set(Color32::from_rgba_unmultiplied(r, g, b, a));
         let columns = vec![ColumnSpec::toggle(EYE, "", ToggleColumn::sweepable()), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
-        let _ = List::new("Layers").columns(columns).show_items(ui, &LockedFirst, &mut |key, cx| {
-            ListRow::new(NAMES[*key]).cells(cx.cells()).toggle(ToggleCell::eye(EYE, false).off_box())
-        });
+        let _ = List::new("Layers")
+            .columns(columns)
+            .show_items(ui, &LockedFirst, &mut |key, cx| ListRow::new(NAMES[*key]).cells(cx.cells()).toggle(ToggleCell::eye(EYE, false).off_box()));
     });
     fixture.room(Vec2::new(300.0, 200.0)).settle();
     let closed = fixture.by_label("Visibility Artboard 1").expect("closed visibility cell");
