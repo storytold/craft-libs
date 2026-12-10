@@ -178,7 +178,8 @@ impl<'a> MenuBarUi<'a> {
     /// The body closure may run more than once in one frame or pass. Reusing a plain egui widget ID there (an
     /// `egui::TextEdit` with an explicit `.id(..)`, or `MenuItem::command` rows with no salt) triggers egui's
     /// "Second use of widget ID" debug warning. Use craft-ui components, such as craft-ui's `TextField`, and give
-    /// repeated rows an `id_salt`, as the menu's own command rows do (`MenuItem::command(..).id_salt(command.key())`).
+    /// repeated rows a stable `id_salt` that is unique to each row. The command key (`.id_salt(command.key())`,
+    /// as the menu's own command rows use) works as that salt only when each row has a distinct command.
     pub fn custom_content(mut self, draw: &'a dyn Fn(&str, &mut Ui)) -> MenuBarUi<'a> {
         self.custom = Some(draw);
         self
