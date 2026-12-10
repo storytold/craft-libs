@@ -199,6 +199,9 @@ pub(crate) mod pid {
     pub const CHANNELS: u16 = 0x3D07;
     pub const AVERAGE_BPS: u16 = 0x3D09;
     pub const BLOCK_ALIGN: u16 = 0x3D0A;
+    // AIFCDescriptor / WAVEDescriptor: the media file's own header
+    pub const AIFC_SUMMARY: u16 = 0x3101;
+    pub const WAVE_SUMMARY: u16 = 0x3801;
     // NetworkLocator
     pub const URL_STRING: u16 = 0x4001;
     // EssenceData

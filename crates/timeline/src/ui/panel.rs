@@ -1508,7 +1508,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
         // The Zoom tool's click zooms about the time it was at, within the one zoom range every path takes.
         if let Some((at, out)) = zoom {
             let factor = if out { 1.0 / ZOOM_TOOL_FACTOR } else { ZOOM_TOOL_FACTOR };
-            model.view().zoom_about(factor, at, width, duration);
+            model.view().zoom_about_within(factor, at, width, duration);
         }
         // The rows' horizontal pan goes through the one scroll rule of the value; the view read `start` earlier in the
         // frame, so the recorded-read rerun redraws it.
