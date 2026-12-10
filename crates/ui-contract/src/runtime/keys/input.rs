@@ -446,7 +446,10 @@ impl Strip<'_> {
             PressUse::Tab
         } else if ctrl_tab {
             PressUse::CtrlTab
-        } else if let Some(WindowShortcut::Pane { forward }) = window_shortcut {
+        } else if let Some(WindowShortcut::Pane { forward }) = window_shortcut
+            && !self.records
+        {
+            // A focused recorder takes the pane keys as chords to record, as it takes a modified Escape.
             PressUse::Pane(forward)
         } else if escape {
             PressUse::Escape
