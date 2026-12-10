@@ -1,6 +1,6 @@
 //! Stories of the appearance page and the theme chip.
 
-use super::{AppearancePage, ThemeChip};
+use super::{AppearancePage, ThemeChip, ThemeChipLook};
 use crate::{SelectionChange, SuiteClient};
 use craft_theme::{ThemeId, builtins};
 use craft_ui::choice::RadioGroup;
@@ -50,6 +50,37 @@ fn theme_chips_without_favorites(ui: &mut Ui, data: &mut StoryData) -> StoryOutp
             Row::new().show(ui, |ui, _| {
                 for theme in themes.iter().take(4) {
                     ThemeChip::new(theme, false).can_favorite(false).id_salt(theme.id.as_str()).show(ui);
+                }
+            });
+        })
+        .into()
+}
+
+/// A row of chips in the Sequencer look, each theme in its dark variant, for an app's theme settings.
+#[story(ThemeChip<'static>, covers = [], drive = Drive::Never)]
+fn theme_chips_sequencer(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let themes = builtins();
+    RadioGroup::new("Theme", data.bind("sequencer", Some(themes[0].id.clone())))
+        .show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                for theme in themes.iter().take(3) {
+                    ThemeChip::new(theme, true).look(ThemeChipLook::Sequencer).can_favorite(false).id_salt(theme.id.as_str()).show(ui);
+                }
+            });
+        })
+        .into()
+}
+
+/// The Dark and the Light chip of one theme, members of a group over the mode rather than over theme ids.
+#[story(ThemeChip<'static>, covers = [], drive = Drive::Never)]
+fn theme_chips_members(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let themes = builtins();
+    let theme = &themes[0];
+    RadioGroup::new("Theme", data.bind("dark", true))
+        .show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                for (dark, name) in [(true, "Dark"), (false, "Light")] {
+                    ThemeChip::new(theme, dark).member(dark).label(name).look(ThemeChipLook::Sequencer).can_favorite(false).id_salt(name).show(ui);
                 }
             });
         })
