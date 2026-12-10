@@ -87,8 +87,9 @@ pub enum BrowseLook {
 /// shows the label. Typing edits the bound path; the binding's check shows under the field (a file that is not there).
 /// A press on Browse is reported, and the host files its pick request: a `PathRequest` in a form dialog. With
 /// [`pick`](Self::pick) the row files the pick through the host's file service itself, keeps the ticket while it is shown
-/// and reports the answer in [`PathRowOutput::picked`] (rows match tickets, so several can browse in turn). Tab order:
-/// the field, then Browse.
+/// and reports the answer in [`PathRowOutput::picked`] (rows match tickets, so several can browse in turn). With
+/// [`PathRowLook::Location`] the path is a read-only readout and Browse shows only with a pick. Tab order: the field,
+/// the [`actions`](Self::actions) in order, then Browse.
 #[must_use = "show the row with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 pub struct PathRow<'a> {
@@ -156,13 +157,19 @@ impl<'a> PathRow<'a> {
     pub fn show(self, ui: &mut Ui) -> PathRowOutput {
         let PathRow { name, mut value, button, placeholder, pick, browse_reason, automation_key, browse_key, sizing, browse_look, look, actions } =
             self;
-        let _ = (look, actions); // P3(browser-w2): br.F9, br.F10
         let browse_key = browse_key.or_else(|| automation_key.as_deref().map(|key| crate::runtime::access::part_key(key, "browse")));
-        let button = button.unwrap_or_else(|| Env::of(ui).words::<PathRowWords>().browse.clone());
+        let words = Env::of(ui).words::<PathRowWords>();
+        let button = button.unwrap_or_else(|| words.browse.clone());
+        let location = look == PathRowLook::Location;
+        // A location row with no pick of its own offers no Browse: its actions are the row's whole set of buttons.
+        let shows_browse = !location || pick.is_some();
+        // The full path, which the readout may clip at its end, is the readout's tooltip.
+        let full_path = value.value().filter(|path| location && !path.is_empty()).cloned();
         let mut edit = EditEvents::new();
         let mut browse = false;
         let mut browsing = None;
         let mut picked = None;
+        let mut action = None;
         let shown = Row::new().sizing(sizing).show(ui, |ui, cx| {
             if pick.is_some()
                 && let Some(ticket) = cx.memory::<Ticket>().0
@@ -182,7 +189,29 @@ impl<'a> PathRow<'a> {
             if let Some(placeholder) = placeholder.clone() {
                 field = field.placeholder(placeholder);
             }
+            if location {
+                field = field.read_only(true);
+                if let Some(path) = full_path.clone() {
+                    field = field.tooltip(path);
+                }
+            }
             edit = field.show(ui).events;
+            for &shown_action in &actions {
+                let (label, part) = match shown_action {
+                    PathAction::Open => (words.open.clone(), "open"),
+                    PathAction::Reset => (words.reset.clone(), "default"),
+                };
+                let mut shown = Button::new(label).id_salt(part);
+                if let Some(key) = &automation_key {
+                    shown = shown.automation_key(crate::runtime::access::part_key(key, part));
+                }
+                if clicked(&shown.show(ui)) {
+                    action = Some(shown_action);
+                }
+            }
+            if !shows_browse {
+                return;
+            }
             // A disabled button with a reason stays focusable, so the reason is reachable without a pointer. An icon
             // button tells its words in a tooltip.
             let tooltip = match &browse_reason {
@@ -221,6 +250,6 @@ impl<'a> PathRow<'a> {
                 browsing = Some(id);
             }
         });
-        PathRowOutput { response: shown.output, edit, browse, browsing, picked, action: None } // P3(browser-w2): br.F10
+        PathRowOutput { response: shown.output, edit, browse, browsing, picked, action }
     }
 }

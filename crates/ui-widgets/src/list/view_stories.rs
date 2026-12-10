@@ -7,18 +7,20 @@ use super::{
 };
 use crate::buttons::{Button, ControlPlace};
 use crate::contract::{
-    Bind, CollectionEvent, ColumnSpec, DragScope, DragSelection, Entry, LeastWidth, Props as _, ReorderRule, ScrollAnchor, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, ToggleEdit, WordSetCx as _, request_rename,
+    Bind, CollectionEvent, ColumnSpec, DragScope, DragSelection, Entry, LeastWidth, ListDrag, Pad, Props as _, ReorderRule, ScrollAnchor, SelectMode,
+    Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, ToggleEdit, WordSetCx as _, request_rename,
 };
+use crate::display::Text;
 use crate::layout_components::Stack;
 use crate::menu::Menu;
 use crate::popover::Popover;
 use crate::primitives::{ContentPainterCx, IconSpec, Span};
+use crate::runtime::drag::{self, DragBadgeLook, DropMark, DropTarget, DropZone};
 use crate::runtime::env::{Env, Label, with_env};
 use crate::style::{Corners, SurfaceKind};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, ValueAt, story};
 use crate::tile_grid::GroupHeads;
-use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Selection};
+use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, DropOperation, EditEvent, IconId, ItemSource, Selection};
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Rect, Ui};
 use std::borrow::Cow;
@@ -627,6 +629,76 @@ fn list_one(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(List<'static, usize>, covers = [Empty], drive = Drive::Never)]
 fn list_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     list(ui, 0)
+}
+
+/// The rows a row drag of the badge story carries.
+struct DraggedRows(Vec<usize>);
+
+/// The area of the badge story that takes the dragged rows, marking the whole area.
+struct TakesRows(Rect);
+
+impl DropTarget<DraggedRows> for TakesRows {
+    type Drop = ();
+
+    fn accept(&self, _: &DraggedRows, _: egui::Pos2, _: DropOperation) -> Option<()> {
+        Some(())
+    }
+
+    fn mark(&self, _: &()) -> DropMark {
+        DropMark::Into(self.0)
+    }
+}
+
+/// The area of the badge story that refuses the dragged rows.
+struct RefusesRows;
+
+impl DropTarget<DraggedRows> for RefusesRows {
+    type Drop = ();
+
+    fn accept(&self, _: &DraggedRows, _: egui::Pos2, _: DropOperation) -> Option<()> {
+        None
+    }
+
+    fn mark(&self, _: &()) -> DropMark {
+        DropMark::None
+    }
+}
+
+/// Shows a well with `text` and registers `target` over it under `owner`.
+fn drop_area<T: DropTarget<DraggedRows>>(ui: &mut Ui, owner: egui::Id, text: &'static str, target: impl FnOnce(Rect) -> T) {
+    let shown = Stack::new().surface(SurfaceKind::Well).pad(Pad::Control).fill_width().show(ui, |ui, _| {
+        let _ = Text::new(text).show(ui);
+    });
+    let area = shown.output.rect;
+    let _ = drag::zone_target(ui, owner, DropZone::new(ui.layer_id(), area), &target(area));
+}
+
+/// Rows dragged with the status badge (`DragBadgeLook::Status`, an app-wide choice set here in the story's env): the
+/// badge's edge takes the accent over the area that takes the rows and keeps the popup's own edge over the one that
+/// refuses them.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never)]
+fn list_drag_badge_status(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(DragBadgeLook::Status);
+        },
+        |ui| {
+            let names = names(3);
+            let mut shown = StoryOutput::default();
+            Stack::new().fill_width().show(ui, |ui, _| {
+                shown = List::<usize>::new("Layers")
+                    .natural_height(true)
+                    .drag_payload(|drag: &ListDrag<usize>| Some(DraggedRows(drag.keys.clone())))
+                    .show_items(ui, &Names(&names), &mut |key, _| ListRow::new(names[*key].clone()))
+                    .into();
+                let (takes, refuses) = (ui.id().with("takes rows"), ui.id().with("refuses rows"));
+                drop_area(ui, takes, "Drop rows here", TakesRows);
+                drop_area(ui, refuses, "Rows cannot go here", |_| RefusesRows);
+            });
+            shown
+        },
+    )
 }
 
 fn findings(count: usize) -> Vec<Finding> {
