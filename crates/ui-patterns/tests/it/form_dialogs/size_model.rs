@@ -175,8 +175,18 @@ fn a_paper_size_shows_exactly_while_its_pixels_stand() {
     assert!(close(size.width(), 297.0) && close(size.height(), 420.0), "at 150 ppi: {} x {} mm", size.width(), size.height());
     size.set_width(250.0);
     assert!(close(size.height(), 420.0), "the untouched side keeps its paper");
-    assert_eq!(size.paper_size(), None, "the size no longer rounds from the paper");
+    assert_eq!(size.paper_size(), Some(a3), "the height still rounds from the paper");
+    size.set_resolution(300.0);
+    assert!(close(size.height(), 420.0), "the untouched side keeps its paper at another resolution");
+    size.set_height(400.0);
+    assert_eq!(size.paper_size(), None, "neither side rounds from the paper");
 
-    let stray = LinkedSize::new(PixelSize::new(3000, 4961)).opening_resolution(300.0).paper(Some(a3));
+    // At 20000 ppi 420 mm is over the greatest side: the capped height is shorter than the paper.
+    let mut capped = LinkedSize::new(PixelSize::new(3508, 4961)).opening_resolution(300.0).chain(false).paper(Some(a3));
+    capped.set_unit(UnitKind::Millimetres);
+    capped.set_resolution(20_000.0);
+    assert!(capped.height() < 420.0, "a capped side shows its pixels: {} mm", capped.height());
+
+    let stray = LinkedSize::new(PixelSize::new(3000, 4000)).opening_resolution(300.0).paper(Some(a3));
     assert_eq!(stray.paper_size(), None, "pixels that do not round from the paper ignore it");
 }

@@ -1061,6 +1061,17 @@ fn iso_presets_show_their_paper_exactly_in_millimetres() {
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
     assert!(shows(&fixture, "297 × 420 mm @ 300 ppi"), "the A3 card reads its paper in millimetres");
     assert!(shows(&fixture, "210 × 297 mm @ 300 ppi"), "so does A4");
+
+    let mut options = DocumentOptions::default();
+    options.unit = UnitKind::Millimetres;
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    pick(&mut fixture, "Print", "A3");
+    fixture.idle(10);
+    assert!(shows(&fixture, "297") && shows(&fixture, "420"), "picking the A3 card fills the fields with its paper");
+    assert!(!shows(&fixture, "297.01"), "not its pixels converted");
 }
 
 #[trial]

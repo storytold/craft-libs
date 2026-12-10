@@ -218,9 +218,9 @@ impl LinkedSize {
         self
     }
 
-    /// The paper the pixel size was rounded from, while both sides still round from it at the current resolution.
+    /// The paper the pixel size was rounded from, while a side still rounds from it at the current resolution.
     pub fn paper_size(&self) -> Option<[f64; 2]> {
-        self.paper.filter(|_| self.paper_side(Side::Width).is_some() && self.paper_side(Side::Height).is_some())
+        self.paper.filter(|_| self.paper_side(Side::Width).is_some() || self.paper_side(Side::Height).is_some())
     }
 
     /// The paper's length along `side` in inches, when the pixels along it are that length rounded.
@@ -230,7 +230,7 @@ impl LinkedSize {
             Side::Width => width,
             Side::Height => height,
         };
-        (f64::from(clamp_pixels(inches * self.ppi, 0)) == pixels_along(self.current, side)).then_some(inches)
+        ((inches * self.ppi).round() == pixels_along(self.current, side)).then_some(inches)
     }
 
     /// The resolution the document opens with, in pixels per inch, limited to `PPI_RANGE`. A value that is not a
@@ -429,8 +429,8 @@ impl LinkedSize {
     }
 
     /// Sets the resolution as typing `value` in its field does, in the current resolution unit. With Resample on and
-    /// a physical unit the print size stays and the pixels follow the resolution (rounded from the paper while there is
-    /// one); otherwise the pixel count stays.
+    /// a physical unit the print size stays and the pixels follow the resolution (a side still on its paper is rounded
+    /// from the paper); otherwise the pixel count stays.
     pub fn set_resolution(&mut self, value: f64) {
         if !value.is_finite() {
             return;
@@ -438,8 +438,8 @@ impl LinkedSize {
         let ppi = (value * self.resolution_factor()).clamp(*PPI_RANGE.start(), *PPI_RANGE.end());
         let old = self.ppi;
         if self.resampling && !is_pixel_unit(self.unit) && old > 0.0 {
-            let (width, height) = (f64::from(self.current.width), f64::from(self.current.height));
-            let [width, height] = self.paper_size().map_or([width * ppi / old, height * ppi / old], |[width, height]| [width * ppi, height * ppi]);
+            let pixels = |side: Side| self.paper_side(side).map_or(pixels_along(self.current, side) * ppi / old, |inches| inches * ppi);
+            let (width, height) = (pixels(Side::Width), pixels(Side::Height));
             self.current.width = clamp_pixels(width, self.current.width);
             self.current.height = clamp_pixels(height, self.current.height);
         }
