@@ -1,1 +1,84 @@
-// Owed by settings-performance-w4: its trials go here (the mod line in main.rs is editors-w7's).
+//! Trials of the clip launcher: a sparse grid is one Tab stop whose arrows cross its holes.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use craft_audio::ui::launcher::{ClipLauncher, LauncherScene, LauncherSlot, LauncherTrack, SlotState};
+use craft_behavior::{PartKey, PartRef};
+use craft_theme::Srgba;
+use craft_ui::contract::Show as _;
+use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Id, Key, Modifiers, vec2};
+
+/// The launcher's slot parts: `SLOT.at(position × scenes + column)`.
+const SLOT: PartKey = PartKey::new("slot");
+
+fn clip(key: u8, name: &'static str) -> Option<LauncherSlot<u8>> {
+    Some(LauncherSlot {
+        key,
+        name: name.into(),
+        mode: "Loop".into(),
+        color: Srgba::rgb(0.10, 0.62, 0.58),
+        muted: false,
+        state: SlotState::Stopped,
+        state_word: "stopped".into(),
+        hint: "Launch".into(),
+    })
+}
+
+/// Production's grid: track 0 holds clips A and B in scenes 0 and 1, track 2 holds A in scene 0 and a hole in scene 1;
+/// track 1 holds no clips and has no row. The launcher's id is kept for the part reads.
+fn rig() -> (Fixture, Rc<Cell<Id>>) {
+    let id = Rc::new(Cell::new(Id::NULL));
+    let owner = id.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let scenes = [LauncherScene { name: "Bar 1".into(), hint: "Scene 1".into() }, LauncherScene { name: "Bar 5".into(), hint: "Scene 2".into() }];
+        let first = [clip(0, "A"), clip(1, "B")];
+        let third = [clip(2, "A"), None];
+        let tracks = [
+            LauncherTrack { id: 0, name: "Track 1".into(), playing: false, stop_hint: "Stop Track 1".into(), slots: &first },
+            LauncherTrack { id: 2, name: "Track 3".into(), playing: false, stop_hint: "Stop Track 3".into(), slots: &third },
+        ];
+        let out = ClipLauncher::new("Clips", &scenes, &tracks).show(ui);
+        owner.set(out.response.id);
+    });
+    fixture.room(vec2(640.0, 320.0)).settle();
+    (fixture, id)
+}
+
+/// The launcher part that holds focus, `None` when focus is elsewhere.
+fn focused_part(fixture: &Fixture, launcher: Id) -> Option<PartRef> {
+    fixture.focused_stop().filter(|(owner, _)| *owner == launcher).and_then(|(_, part)| part)
+}
+
+/// The slots are one Tab stop: Right goes to the next clip of the row, Down crosses the hole under it to the clip of
+/// the next row, Up goes back to the first row's clip that lines up, and one Tab leaves the grid. The hole builds no
+/// part, so nothing in the walk can stop on it.
+#[trial]
+fn a_sparse_launcher_is_one_tab_stop_whose_arrows_skip_holes() {
+    let (mut fixture, id) = rig();
+    let launcher = id.get();
+    // Track 0 (position 0) holds parts 0 and 1, track 2 (position 1) part 2; its hole would be part 3.
+    let [first_a, first_b, third_a, hole] = [0, 1, 2, 3].map(|n| SLOT.at(n));
+    assert!(fixture.part(launcher, hole).is_none(), "a hole builds no part");
+
+    let start = fixture.part(launcher, first_a).expect("track 0's first clip has a part");
+    fixture.access(AccessActionKind::Focus, &start);
+    fixture.idle(2);
+    assert_eq!(focused_part(&fixture, launcher), Some(first_a), "focus starts on track 0's first clip");
+
+    for (key, to, what) in [
+        (Key::ArrowRight, first_b, "Right goes to the next clip of the row"),
+        (Key::ArrowDown, third_a, "Down crosses the hole under track 0's second clip to track 2's first"),
+        (Key::ArrowUp, first_a, "Up goes back to the clip of track 0 that lines up"),
+    ] {
+        fixture.key(key, Modifiers::NONE);
+        fixture.idle(2);
+        assert_eq!(focused_part(&fixture, launcher), Some(to), "{what}");
+    }
+
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(focused_part(&fixture, launcher), None, "one Tab leaves the grid: {:?}", fixture.focused_stop());
+}

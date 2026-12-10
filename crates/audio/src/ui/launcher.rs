@@ -2,12 +2,41 @@
 
 use std::hash::Hash;
 
-use craft_behavior::{Metrics, Sense};
-use craft_theme::Srgba;
-use craft_ui::contract::{Common, Component, ContextMenuRequest, Cx, MeasureCx, NoValue, Outcome, PaintUi, Props, Role};
+use craft_behavior::nav::NavShape;
+use craft_behavior::{Flow, IconId, Metrics, PartKey, PartRef, PressPhase, PressState, Roving, Sense};
+use craft_theme::{Opacity, Srgba};
+use craft_ui::buttons::IconButton;
+use craft_ui::contract::{
+    Access, Animate as _, Common, Component, ContextMenuRequest, Cx, Focus as _, Input, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx,
+    Pointer as _, Props, Remember as _, Role,
+};
+use craft_ui::display::Lamp;
+use craft_ui::primitives::{IconSpec, PaintShape, StrokeWidth, TextRun, Wrap};
+use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, StyleCx};
-use egui::{Response, Vec2};
+use craft_ui::runtime::focus::KeyUse;
+use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx, SurfaceKind, TypeRole};
+use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
+
+use super::pads::momentary::{Momentary, MomentaryEvent};
+
+/// A scene key: `SCENE.at(c)`, `c` the scene's column, so its automation key is `<key>.scene<c>`.
+const SCENE: PartKey = PartKey::new("scene");
+/// A clip slot: `SLOT.at(position × scenes + c)` ([`slot_part`]), so its automation key is `<key>.<track>.slot<c>`.
+const SLOT: PartKey = PartKey::new("slot");
+
+/// How long one on-and-off of a queued slot's edge takes, in seconds: three blinks a second, as production's.
+const BLINK: f64 = 1.0 / 3.0;
+
+/// How many straight pieces draw a full progress ring.
+const RING_STEPS: usize = 24;
+
+/// The part of the slot at `column` of the track at `position` in `tracks`, over `scenes` columns: the one index
+/// scheme of the slots, which parts, access, hit tests and the lead read. Track 0 of two scenes holds 0 and 1, the
+/// track after it 2 and 3, whatever the tracks' ids.
+fn slot_part(position: usize, column: usize, scenes: usize) -> PartRef {
+    SLOT.at((position * scenes + column) as u64)
+}
 
 /// The style of a clip launcher.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -15,6 +44,39 @@ use egui::{Response, Vec2};
 pub struct ClipLauncherStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
+    /// The gap between slots, rows and the header.
+    gap: f32,
+    /// A slot's width: its inset, a number field's room for the name, the ring and the inset at its end.
+    pad_width: f32,
+    /// A slot's height: the name's line and the mode's line between the insets.
+    pad_height: f32,
+    /// The header's width before the first column: a field's width.
+    head: f32,
+    /// The scene row's height and the stop button's side: a control's height.
+    control: f32,
+    /// The lamp's side and the scene key's glyph.
+    glyph: f32,
+    /// How far a slot's text and ring stand in from its edges.
+    inset: f32,
+    /// The progress ring's radius: half a control's icon.
+    ring: f32,
+    /// The line of a slot's name and of its mode caption.
+    name_line: f32,
+    caption_line: f32,
+    radius: CornerRadius,
+    /// A hole's fill: the sunken surface.
+    hole: StyleColor,
+    /// A scene key's fill and its edge.
+    key_fill: StyleColor,
+    edge: StyleColor,
+    /// The panel's ink, for the scene keys and the track names.
+    ink: StyleColor,
+    /// A playing slot's edge and ring.
+    playing: StyleColor,
+    /// A queued slot's edge.
+    queued: StyleColor,
 }
 
 /// A composite of parts: a scene row of launch keys, a header per track (a stop button, a playing lamp, the name) and a
@@ -27,17 +89,103 @@ pub struct ClipLauncherStyle {
 pub struct ClipLauncher<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     #[common]
     common: Common,
-    #[allow(dead_code)] // P3(settings-performance-w4): sp.S12
     scenes: &'a [LauncherScene],
-    #[allow(dead_code)] // P3(settings-performance-w4): sp.S12
     tracks: &'a [LauncherTrack<'a, K>],
+    /// The events of this pass, in order.
+    events: Vec<LauncherEvent<K>>,
+    /// The menu request this pass reports.
+    menu: Option<ContextMenuRequest<K>>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> ClipLauncher<'a, K> {
     /// A launcher named `label` of `scenes` and `tracks`.
     pub fn new(label: impl Into<Label>, scenes: &'a [LauncherScene], tracks: &'a [LauncherTrack<'a, K>]) -> Self {
-        let _ = (label.into(), scenes, tracks);
-        todo!("sp.S12")
+        ClipLauncher { common: Common::new(), scenes, tracks, events: Vec::new(), menu: None }.label(label)
+    }
+
+    /// The scenes, one column each.
+    fn columns(&self) -> usize {
+        self.scenes.len()
+    }
+
+    /// The launcher laid out in `rect`, its start edge at the right under right-to-left.
+    fn laid(&self, rect: Rect, rtl: bool, style: &ClipLauncherStyle) -> Laid<'_, K> {
+        let flow = Flow::new(rect, rtl);
+        let columns = self.columns();
+        let column_start = |column: usize| style.head + style.gap + column as f32 * (style.pad_width + style.gap);
+        let across = |start: f32, width: f32, top: f32, height: f32| {
+            let span = flow.span(start, width);
+            Rect::from_min_max(pos2(span.left(), top), pos2(span.right(), top + height))
+        };
+        let scene_top = rect.top();
+        let scenes = (0..columns).map(|column| across(column_start(column), style.pad_width, scene_top, style.control)).collect();
+        let mut heads = Vec::with_capacity(self.tracks.len());
+        let mut slots = Vec::new();
+        for (position, track) in self.tracks.iter().enumerate() {
+            let top = scene_top + style.control + style.gap + position as f32 * (style.pad_height + style.gap);
+            let middle = top + style.pad_height / 2.0;
+            let stop = across(0.0, style.control, middle - style.control / 2.0, style.control);
+            let lamp_start = style.control + style.gap;
+            let lamp = across(lamp_start, style.glyph, middle - style.glyph / 2.0, style.glyph);
+            let name_start = lamp_start + style.glyph + style.gap;
+            let name = across(name_start, (style.head - name_start).max(0.0), top, style.pad_height);
+            heads.push(Head { stop, lamp, name });
+            for (column, slot) in track.slots.iter().take(columns).enumerate() {
+                let face = across(column_start(column), style.pad_width, top, style.pad_height);
+                slots.push(LaidSlot { part: slot_part(position, column, columns), position, column, rect: face, slot: slot.as_ref() });
+            }
+        }
+        Laid { scenes, heads, slots }
+    }
+}
+
+/// The launcher's places in one pass.
+struct Laid<'s, K> {
+    /// The scene keys by column.
+    scenes: Vec<Rect>,
+    /// The headers by track position.
+    heads: Vec<Head>,
+    /// Every slot, holes included, row by row.
+    slots: Vec<LaidSlot<'s, K>>,
+}
+
+impl<K: Clone> Laid<'_, K> {
+    /// The clip under `pos` and its slot's rect: a hole has none.
+    fn clip_at(&self, pos: Pos2) -> Option<(K, Rect)> {
+        self.slots.iter().find(|laid| laid.rect.contains(pos)).and_then(|laid| laid.slot.map(|slot| (slot.key.clone(), laid.rect)))
+    }
+
+    /// The clips, without the holes.
+    fn clips(&self) -> impl Iterator<Item = (&LaidSlot<'_, K>, &LauncherSlot<K>)> {
+        self.slots.iter().filter_map(|laid| laid.slot.map(|slot| (laid, slot)))
+    }
+}
+
+/// A track's header.
+struct Head {
+    stop: Rect,
+    lamp: Rect,
+    name: Rect,
+}
+
+/// One slot as laid out in a pass.
+struct LaidSlot<'s, K> {
+    part: PartRef,
+    position: usize,
+    column: usize,
+    rect: Rect,
+    /// The clip; `None` for a hole, which builds no part.
+    slot: Option<&'s LauncherSlot<K>>,
+}
+
+/// The menu request a launcher keeps while the menu hung from it is open.
+#[derive(Clone)]
+struct KeptMenu<K>(Option<ContextMenuRequest<K>>);
+
+// A derived `Default` would ask `K: Default`, which no key needs.
+impl<K> Default for KeptMenu<K> {
+    fn default() -> Self {
+        KeptMenu(None)
     }
 }
 
@@ -128,7 +276,7 @@ pub enum LauncherEvent<K> {
     Release(K),
     /// A scene key launched the scene at this index.
     Scene(usize),
-    /// A stop button stopped the track at this position.
+    /// A stop button stopped the track with this `LauncherTrack::id`.
     StopTrack(usize),
 }
 
@@ -142,26 +290,240 @@ impl<K> Outcome for LauncherOutput<K> {
 
 impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for ClipLauncher<'_, K> {
     const ROLE: Role = Role::GROUP;
+    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_moves();
     type Style = ClipLauncherStyle;
     type Output = LauncherOutput<K>;
 
-    fn style(_cx: &StyleCx<'_>, _: ClipLauncherStyleKey<K>) -> ClipLauncherStyle {
-        todo!("sp.S12")
+    fn style(cx: &StyleCx<'_>, _: ClipLauncherStyleKey<K>) -> ClipLauncherStyle {
+        let colors = &cx.tokens.color;
+        let control = cx.control();
+        let typography = &cx.tokens.typography;
+        let inset = cx.tokens.space.pad.control;
+        let name_line = typography.get(TypeRole::Body).line_height;
+        let caption_line = typography.get(TypeRole::Caption).line_height;
+        let ring = control.icon / 2.0;
+        ClipLauncherStyle {
+            metrics: Metrics::new(),
+            focus: cx.focus_look(),
+            gap: cx.tokens.space.gap.tight,
+            pad_width: inset + control.number + 2.0 * ring + inset,
+            pad_height: inset + name_line + caption_line + inset,
+            head: control.field,
+            control: control.height,
+            glyph: cx.tokens.size.icon.glyph_sm,
+            inset,
+            ring,
+            name_line,
+            caption_line,
+            radius: cx.surface(SurfaceKind::Raised).radius,
+            hole: StyleColor(cx.surface(SurfaceKind::Sunken).fill),
+            key_fill: StyleColor(cx.surface(SurfaceKind::Raised).fill),
+            edge: cx.color(colors.line.control_edge),
+            ink: cx.ink(craft_ui::style::Ink::OnPanel),
+            playing: cx.tone(craft_theme::variant::Tone::Good),
+            queued: cx.color(colors.accent.solid),
+        }
     }
 
-    fn measure(&mut self, _cx: &MeasureCx<'_, Self>) -> Vec2 {
-        todo!("sp.S12")
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let style = cx.style;
+        let columns = self.columns() as f32;
+        let rows = self.tracks.len() as f32;
+        vec2(style.head + columns * (style.gap + style.pad_width), style.control + rows * (style.gap + style.pad_height))
     }
 
     fn sense(&self) -> Sense {
-        Sense::empty()
+        Sense::HOVER
     }
 
-    fn paint(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {
-        todo!("sp.S12")
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let laid = self.laid(rect, cx.flow.is_rtl(), cx.style);
+        for (column, (scene, key)) in self.scenes.iter().zip(&laid.scenes).enumerate() {
+            cx.part(SCENE.at(column as u64), *key).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(scene.hint.clone());
+        }
+        // A hole builds no part, so the spatial walk crosses it to the nearest clip beyond.
+        for (laid, slot) in laid.clips() {
+            cx.part(laid.part, laid.rect)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::FOCUS | Sense::CONTEXT_CLICK)
+                .focusable()
+                // Enter and Space hold the focused slot until they come up; an AccessKit click has no release.
+                .access_click(false)
+                .tooltip(slot.hint.clone());
+        }
+        cx.roving(Roving::new(NavShape::Spatial));
     }
 
-    fn finish(self, _cx: Cx<'_, Self>) -> LauncherOutput<K> {
-        todo!("sp.S13")
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let laid = self.laid(cx.rect, cx.flow.is_rtl(), cx.style);
+        let mut events = Vec::new();
+        for column in 0..laid.scenes.len() {
+            if cx.part_activated(SCENE.at(column as u64)).is_some() {
+                events.push(LauncherEvent::Scene(column));
+            }
+        }
+        // The press is the one open on a slot: the slot it began on holds it however far the pointer goes.
+        let press = laid
+            .clips()
+            .filter_map(|(laid, _)| cx.part_if_declared(laid.part).map(|result| result.press))
+            .find(|press| press.phase.is_press())
+            .unwrap_or(PressState::IDLE);
+        // The pass's own movement: a pass that runs again within a frame reads no new Down or Release, so it presses
+        // and releases nothing twice.
+        let delta = match press.phase {
+            PressPhase::Drag { delta, .. } => delta,
+            _ => Vec2::ZERO,
+        };
+        let lead = cx
+            .active_part()
+            .filter(|part| part.key == SLOT)
+            .and_then(|part| laid.clips().find(|(laid, _)| laid.part == part))
+            .map(|(laid, slot)| (slot.key.clone(), laid.rect));
+        let activated = cx.activation().is_some_and(|activation| activation.by_key);
+        for event in Momentary::new().read(&cx.ctx, &press, delta, |pos| laid.clip_at(pos), lead, activated) {
+            events.push(match event {
+                MomentaryEvent::Strike { key, .. } => LauncherEvent::Press(key),
+                MomentaryEvent::Release(key) => LauncherEvent::Release(key),
+            });
+        }
+        // Each slot answers its own menu request; asked every pass the slot shows, as `part_context_menu` needs.
+        let mut asked = None;
+        let parts: Vec<(PartRef, K)> = laid.clips().map(|(laid, slot)| (laid.part, slot.key.clone())).collect();
+        drop(laid);
+        for (part, key) in parts {
+            if let Some((at, by_pointer)) = cx.part_context_menu(part) {
+                let mut request = ContextMenuRequest::new(key, at);
+                request.pointer = by_pointer.then_some(at);
+                asked = Some(request);
+            }
+        }
+        let open = craft_ui::contract::overlay::opened_from(&cx.ctx, cx.response.id);
+        let kept = cx.keep::<KeptMenu<K>>();
+        match asked {
+            Some(request) => kept.0 = Some(request),
+            None if !open => kept.0 = None,
+            None => {}
+        }
+        self.menu = kept.0.clone();
+        self.events.extend(events);
+    }
+
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        for (column, scene) in self.scenes.iter().enumerate() {
+            let node = access.node(SCENE.at(column as u64), Role::BUTTON);
+            node.name = Name::Text(scene.name.as_str().to_owned());
+            node.description = Some(scene.hint.as_str().to_owned());
+            node.automation_key(&format!("scene{column}"));
+        }
+        let laid = self.laid(cx.rect, cx.flow.is_rtl(), cx.style);
+        for (laid, slot) in laid.clips() {
+            let Some(track) = self.tracks.get(laid.position) else { continue };
+            let node = access.node(laid.part, Role::BUTTON);
+            node.name = Name::Text(slot.name.as_str().to_owned());
+            node.description = Some(slot.hint.as_str().to_owned());
+            node.value(slot.state_word.as_str());
+
+            node.automation_key(&format!("{}.slot{}", track.id, laid.column));
+        }
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let style = cx.style;
+        // The header's controls are children: the stop button a focus stop of its own, the lamp a status.
+        let owner = self.automation_key_ref().map(str::to_owned);
+        let mut stopped = Vec::new();
+        {
+            let laid = self.laid(cx.rect, cx.flow.is_rtl(), style);
+            for (track, head) in self.tracks.iter().zip(&laid.heads) {
+                // An icon-only button: the host's hint is its name and its tooltip.
+                let mut stop = IconButton::new(IconId::new("square")).label(track.stop_hint.clone()).tooltip(track.stop_hint.clone());
+                if let Some(owner) = &owner {
+                    stop = stop.automation_key(part_key(owner, &format!("{}.stop", track.id)));
+                }
+                if ui.child(("stop", track.id), head.stop, stop).clicked() {
+                    stopped.push(track.id);
+                }
+                ui.child(("lamp", track.id), head.lamp, Lamp::new(track.name.clone(), if track.playing { 1.0 } else { 0.0 }));
+            }
+        }
+        self.events.extend(stopped.into_iter().map(LauncherEvent::StopTrack));
+
+        let laid = self.laid(cx.rect, cx.flow.is_rtl(), style);
+        let draw = ui.draw();
+        for (track, head) in self.tracks.iter().zip(&laid.heads) {
+            let run = TextRun::new(track.name.as_str()).role(TypeRole::Body).color(style.ink).wrap(Wrap::Elide);
+            draw.text_on_centre_line(head.name, &run);
+        }
+        for (scene, key) in self.scenes.iter().zip(&laid.scenes) {
+            let shape = PaintShape::Rect(*key, style.radius);
+            draw.fill(&shape, style.key_fill);
+            draw.stroke(&shape, StrokeWidth::Thin, style.edge);
+            let flow = Flow::new(key.shrink2(vec2(style.inset, 0.0)), cx.flow.is_rtl());
+            let glyph = flow.span(0.0, style.glyph);
+            let glyph = Rect::from_center_size(glyph.center(), Vec2::splat(style.glyph));
+            draw.icon(glyph, &IconSpec::from(IconId::new("play")));
+            let caption = flow.span(style.glyph + style.gap, (flow.rect().width() - style.glyph - style.gap).max(0.0));
+            draw.text_on_centre_line(caption, &TextRun::new(scene.name.as_str()).role(TypeRole::Caption).color(style.ink).wrap(Wrap::Elide));
+        }
+        // A queued slot's edge blinks on the framework clock and stands steady where motion is reduced.
+        let queued_lit = cx.phase(BLINK, Some(BLINK / 2.0)).is_none_or(|phase| phase < 0.5);
+        for laid in &laid.slots {
+            let shape = PaintShape::Rect(laid.rect, style.radius);
+            let Some(slot) = laid.slot else {
+                draw.fill(&shape, style.hole);
+                continue;
+            };
+            let color = Color32::from(slot.color);
+            let ink = ui.with_style(cx.resolved.variant, |scope| scope.ink_on(DataColor::new(color)));
+            if slot.muted {
+                draw.faded(Opacity::DISABLED, |draw| draw.data_fill(&shape, DataColor::new(color)));
+            } else {
+                draw.data_fill(&shape, DataColor::new(color));
+            }
+            let hovered = cx.part_if_declared(laid.part).is_some_and(|result| result.hovered);
+            draw.stroke(&shape, if hovered { StrokeWidth::Medium } else { StrokeWidth::Thin }, if hovered { ink } else { style.edge });
+            // The text stands between the start inset and the ring at the end.
+            let ring_room = 2.0 * style.ring + style.inset;
+            let flow = Flow::new(laid.rect.shrink2(vec2(style.inset, 0.0)), cx.flow.is_rtl());
+            let text = flow.span(0.0, (flow.rect().width() - ring_room).max(0.0));
+            let name = Rect::from_min_max(pos2(text.left(), laid.rect.top() + style.inset), pos2(text.right(), laid.rect.top() + style.inset + style.name_line));
+            let mode =
+                Rect::from_min_max(pos2(text.left(), laid.rect.bottom() - style.inset - style.caption_line), pos2(text.right(), laid.rect.bottom() - style.inset));
+            draw.text(name, &TextRun::new(slot.name.as_str()).role(TypeRole::Body).color(ink).wrap(Wrap::Elide));
+            draw.text(mode, &TextRun::new(slot.mode.as_str()).role(TypeRole::Caption).color(ink).wrap(Wrap::Elide));
+            let ring_box = flow.span((flow.rect().width() - 2.0 * style.ring).max(0.0), 2.0 * style.ring);
+            let centre = pos2(ring_box.center().x, laid.rect.center().y);
+            let track_ring = PaintShape::Circle(centre, style.ring);
+            match slot.state {
+                SlotState::Playing { along } | SlotState::Stopping { along } => {
+                    draw.stroke(&track_ring, StrokeWidth::Thin, ink);
+                    draw.stroke(&PaintShape::Path(ring_path(centre, style.ring, along)), StrokeWidth::Thick, style.playing);
+                    draw.stroke(&shape, StrokeWidth::Thick, style.playing);
+                }
+                SlotState::Queued | SlotState::Stopped => draw.stroke(&track_ring, StrokeWidth::Thin, ink),
+            }
+            // Stopping waits for the next line as a launch does, so it blinks too.
+            let waiting = matches!(slot.state, SlotState::Queued | SlotState::Stopping { .. });
+            if waiting && queued_lit {
+                draw.stroke(&shape, StrokeWidth::Thick, style.queued);
+            }
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> LauncherOutput<K> {
+        LauncherOutput { response: cx.response.clone(), events: self.events, menu: self.menu }
     }
 }
+
+/// The ring round `centre` filled `along` of the way, clockwise from the top.
+fn ring_path(centre: Pos2, radius: f32, along: f32) -> Vec<Pos2> {
+    let along = along.clamp(0.0, 1.0);
+    (0..=RING_STEPS)
+        .map(|step| {
+            let turn = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * along * step as f32 / RING_STEPS as f32;
+            centre + vec2(turn.cos(), turn.sin()) * radius
+        })
+        .collect()
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
