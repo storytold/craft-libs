@@ -410,6 +410,14 @@ impl<'a> Dialog<'a> {
 }
 
 impl Dialog<'_> {
+    /// Whether the dialog is a modeless window, on a layer or in an OS window of its own.
+    fn is_modeless(&self) -> bool {
+        match &self.props.mount {
+            Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => !overlay.rank.is_modal(),
+            _ => false,
+        }
+    }
+
     /// Whether the outer gesture runs: it was asked for and the dialog is not a modeless layer, whose open time would
     /// fold edits made elsewhere into the step.
     fn holds_outer_gesture(&self) -> bool {
@@ -578,6 +586,14 @@ impl Component for Dialog<'_> {
 
     fn finish(self, mut cx: Cx<'_, Self>) -> DialogOutput {
         let output = DialogOutput { response: cx.response.clone(), closed: self.closed, picked: self.picked };
+        // A modeless dialog stands among the floating windows, so the front-to-back report names it: a host's dialog
+        // by the host's id, a tool window by its own. A dialog opened inside another layer's body (a tool window shown
+        // from a host dialog) is not the host's own dialog, so it keeps its own name.
+        if self.is_modeless() && self.closed.is_none() {
+            let core = &cx.core;
+            let name = if overlay::drawing_parent(&core.ctx).is_none() { overlay::running_dialog(&core.ctx).unwrap_or(core.id) } else { core.id };
+            crate::runtime::egui::areas::note_floating_dialog(&core.ctx, name, core.id);
+        }
         if self.holds_outer_gesture() {
             // The dialog's answer decides the end: an OK commits, every other close cancels.
             let end = output.result(|| OuterEnd::Commit).map(|answer| answer.ok().unwrap_or(OuterEnd::Cancel));

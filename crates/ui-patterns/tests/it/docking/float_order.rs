@@ -119,9 +119,14 @@ impl StackDialog for ToolDialog {
     }
 }
 
+/// The app's tool window, shown by the app itself rather than by a dialog host.
+const TOOL_WINDOW: &str = "Tool window";
+const TOOL_WINDOW_AT: Pos2 = Pos2::new(420.0, 300.0);
+
 /// The front-to-back report follows the stacking the user and the host make, not the order the windows were shown in:
 /// a raise of the floating window puts it before the modeless dialog opened after it, in the raise's own pass and in a
-/// second pass of that frame, and a press on the dialog puts the dialog first again.
+/// second pass of that frame, and a press on the dialog puts the dialog first again. A tool window the app shows
+/// without a host is in the report too, first when it opened last.
 #[trial]
 fn the_dock_area_reports_its_floating_windows_front_to_back() {
     let layout = Layout::new(Some(Node::tabs(vec![1], 0)), vec![Floating::single(100, vec![2], 0, WINDOW_AT)]);
@@ -129,9 +134,11 @@ fn the_dock_area_reports_its_floating_windows_front_to_back() {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let raise = Rc::new(Cell::new(None));
     let rerun = Rc::new(Cell::new(false));
+    let tool = Rc::new(Cell::new(false));
     // Each pass's report, in pass order.
     let reports: Rc<RefCell<Vec<Vec<FloatingWindow>>>> = Rc::new(RefCell::new(Vec::new()));
     let (dialogs, asked, again, reported) = (Rc::clone(&host), Rc::clone(&raise), Rc::clone(&rerun), Rc::clone(&reports));
+    let shows_tool = Rc::clone(&tool);
     let specs = Tracked::new(Numbered);
     let mut fixture = Fixture::new(move |ui| {
         let mut panels = Panels;
@@ -141,6 +148,11 @@ fn the_dock_area_reports_its_floating_windows_front_to_back() {
         }
         area.show(ui);
         dialogs.borrow_mut().run(ui);
+        if shows_tool.get() {
+            let _ = Dialog::new(TOOL_WINDOW).modeless().first_place(TOOL_WINDOW_AT, Align2::LEFT_TOP).show(ui, |ui, _| {
+                Text::new(TOOL_WINDOW).show(ui);
+            });
+        }
         reported.borrow_mut().push(floating_front_to_back(ui.ctx()));
         if again.take() {
             ui.ctx().request_discard("the raise's frame runs a second pass");
@@ -172,4 +184,11 @@ fn the_dock_area_reports_its_floating_windows_front_to_back() {
     let body = fixture.by_label(TOOL_BODY).expect("the tool dialog shows");
     fixture.click(&body).settle();
     assert_eq!(latest(&reports), vec![dialog, group], "a press on the dialog brings it in front of the window");
+
+    tool.set(true);
+    fixture.settle();
+    let report = latest(&reports);
+    assert_eq!(report.len(), 3, "the tool window joins the report: {report:?}");
+    assert!(matches!(report[0], FloatingWindow::Dialog(_)) && report[0] != dialog, "the tool window opened last is first: {report:?}");
+    assert_eq!(&report[1..], &[dialog, group][..], "the windows under it keep their order");
 }

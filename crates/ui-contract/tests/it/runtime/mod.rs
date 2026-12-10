@@ -15,6 +15,7 @@ pub(crate) mod focus;
 pub(crate) mod fork;
 pub(crate) mod frame;
 pub(crate) mod key_releases;
+pub(crate) mod keymap_cache;
 pub(crate) mod latch;
 pub(crate) mod layout_memory;
 pub(crate) mod leftover_events;

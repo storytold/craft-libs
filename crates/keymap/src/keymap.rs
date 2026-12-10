@@ -358,10 +358,15 @@ impl Keymap {
         self
     }
 
-    /// Replaces the user's overrides and rebuilds the bindings.
+    /// Replaces the user's overrides and rebuilds the bindings. Overrides equal to the held ones (the same entries)
+    /// leave the bindings as they are, so an app may hand its overrides on every frame; their load notes are still
+    /// the new ones.
     pub fn set_overrides(&mut self, overrides: Overrides) {
+        let same = overrides == self.overrides;
         self.overrides = overrides;
-        self.reload();
+        if !same {
+            self.reload();
+        }
     }
 
     /// The user's overrides.

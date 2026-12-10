@@ -617,12 +617,7 @@ impl DialogHost {
             // The child is taken after every show, so a request is never left for a later pass; a dialog that just
             // finished would close its child with it, so its request is dropped.
             let child = dialog.take_child_erased();
-            let modeless = dialog.modeless();
             let Some(result) = shown else {
-                // A modeless dialog stands among the floating windows, so the front-to-back report names it.
-                if modeless {
-                    crate::runtime::egui::areas::note_floating_dialog(&ctx, id);
-                }
                 if let Some(child) = child {
                     // The child is not on this run's `ids`, so it shows from the next pass, as any open during the run.
                     self.open_with_parent(child, Some(id));

@@ -1232,7 +1232,8 @@ pub(crate) fn set_input(ctx: &Context, input: &CommandInput) {
                 || cache.generation != generation
                 || cache.holds != holds
                 || match (&cache.overrides, &input.overrides) {
-                    (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+                    // An app may hand its overrides anew on every frame: only a change of entries builds a keymap.
+                    (Some(a), Some(b)) => !Arc::ptr_eq(a, b) && **a != **b,
                     (None, None) => false,
                     _ => true,
                 }

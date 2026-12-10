@@ -117,7 +117,8 @@ pub(crate) fn layer_at_under_modal(ctx: &Context, point: Pos2, scrim: Option<Lay
 pub enum FloatingWindow {
     /// A dock floating group, by its shown panel's key id.
     Group(Id),
-    /// An open modeless dialog, by its dialog id.
+    /// An open modeless dialog: by its dialog id when a dialog host shows it, else (a tool window) by its own
+    /// component id.
     Dialog(Id),
 }
 
@@ -180,12 +181,12 @@ pub fn note_floating_group(ctx: &Context, window: FloatingWindow, container: Id,
     }
 }
 
-/// Registers the open modeless dialog `dialog` of a dialog host, shown in this pass (`overlay::stack_place`), for
-/// [`floating_front_to_back`]. Call it after the dialog showed.
-pub fn note_floating_dialog(ctx: &Context, dialog: Id) {
-    if let Some(container) = crate::runtime::overlay::dialog_container(ctx, dialog)
-        && let Some(at) = floating_at(ctx, container)
-    {
+/// Registers the open modeless dialog named `dialog`, shown in this pass as the container `container` (the dialog's
+/// own component id), for [`floating_front_to_back`]. A modeless `Dialog` registers itself where it shows: by its
+/// dialog host's id when a host shows it (`overlay::running_dialog`), else by its own id. Call it after the dialog
+/// showed.
+pub fn note_floating_dialog(ctx: &Context, dialog: Id, container: Id) {
+    if let Some(at) = floating_at(ctx, container) {
         note_shown_floating(ctx, FloatingShown { window: FloatingWindow::Dialog(dialog), at, raised: false });
     }
 }

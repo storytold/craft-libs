@@ -604,19 +604,6 @@ pub(crate) fn current_egui_layer(ctx: &Context, id: Id) -> Option<Layer> {
     with_pass(ctx, |pass| pass.current.iter().find(|entry| entry.id == id && !entry.exiting && !entry.window).map(|entry| entry.layer))
 }
 
-/// The layer a dialog host's dialog `dialog` shows as in this pass (`stack_place`): the first of its layers that was
-/// not opened from inside another of them, by its id; an OS-window entry counts. `None` when the dialog showed none.
-pub(crate) fn dialog_container(ctx: &Context, dialog: Id) -> Option<Id> {
-    with_pass(ctx, |pass| {
-        let current = &pass.current;
-        let own = |id: Id| current.iter().any(|entry| entry.id == id && entry.dialog == Some(dialog));
-        current
-            .iter()
-            .find(|entry| entry.dialog == Some(dialog) && !entry.exiting && entry.parent.is_none_or(|parent| !own(parent)))
-            .map(|entry| entry.id)
-    })
-}
-
 /// The side of its anchor the layer `id` was placed on in this pass, once its host placed it by a known size.
 pub(crate) fn placed_side(ctx: &Context, id: Id) -> Option<Side> {
     with_pass(ctx, |pass| pass.sides.iter().rev().find(|(layer, _)| *layer == id).map(|(_, side)| *side))
