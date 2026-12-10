@@ -1363,6 +1363,38 @@ fn a_box_moved_from_inside_snaps_its_edges() {
     assert!((moved - 10.0).abs() < 1e-6, "the box moved {moved}, its right edge onto 310");
 }
 
+/// With linked proportions, snapping one coordinate must put the corner itself on the target.
+#[trial]
+fn a_linked_corner_snaps_back_to_the_canvas_after_scaling_down() {
+    let canvas = Rect::new(30.0, 30.0, 222.0, 158.0);
+    let start = BoxState::from_rect(canvas);
+    let small_corner = Point::new(174.0, 126.0);
+    let targets = [
+        SnapTarget::new(craft_behavior::Axis::Y, canvas.x1, SnapKind::Bounds),
+        SnapTarget::new(craft_behavior::Axis::X, canvas.y1, SnapKind::Bounds),
+    ];
+    for (endpoint, lines) in [(Point::new(221.0, 150.0), 1), (Point::new(214.5, 157.5), 1), (Point::new(216.0, 152.0), 2)] {
+        let mut h = harness(start, |config| {
+            config.snap = true;
+            config.targets = targets.to_vec();
+        });
+        let full_corner = start.quad[2];
+        drag(&mut h, full_corner, small_corner);
+        assert!(h.state().quad[2].distance(small_corner) < 1e-6);
+
+        let from = h.screen(small_corner);
+        let to = h.screen(endpoint);
+        frame(&mut h, vec![pointer::moved(from)]);
+        frame(&mut h, vec![pointer::press(from)]);
+        frame(&mut h, vec![pointer::moved(from + (to - from) * 0.5)]);
+        frame(&mut h, vec![pointer::moved(to)]);
+        assert!(h.state().quad[2].distance(full_corner) < 1e-6, "{endpoint:?}: {:?}", h.state().quad);
+        assert_eq!(h.host.borrow().snapped, lines);
+        frame(&mut h, vec![pointer::release(to)]);
+        assert!(h.state().quad[2].distance(full_corner) < 1e-6);
+    }
+}
+
 /// Free Transform's corner snaps to a layer edge and a guide alike; an explicit Distort corner snaps to guides only,
 /// and a corner the folding rule stops short of a guide crossing claims no line.
 #[trial]
