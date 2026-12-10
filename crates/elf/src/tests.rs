@@ -171,6 +171,31 @@ fn names() {
     assert!(tags.iter().all(|t| !t.is_empty()));
 }
 
+#[test]
+fn dynamic_tags_cover_standard_readelf_names() {
+    // Tags that readelf prints as (RELACOUNT), (VERDEF), ... must not fall through
+    // to the hex fallback.
+    assert_eq!(dynamic_tag_name(0x6fff_fff9), "RELACOUNT");
+    assert_eq!(dynamic_tag_name(0x6fff_fffa), "RELCOUNT");
+    assert_eq!(dynamic_tag_name(0x6fff_fffc), "VERDEF");
+    assert_eq!(dynamic_tag_name(0x6fff_fffd), "VERDEFNUM");
+    assert_eq!(dynamic_tag_name(35), "RELRSZ");
+    assert_eq!(dynamic_tag_name(36), "RELR");
+    assert_eq!(dynamic_tag_name(37), "RELRENT");
+    assert_eq!(dynamic_tag_name(32), "PREINIT_ARRAY");
+    assert_eq!(dynamic_tag_name(0x6fff_fef8), "GNU_CONFLICT");
+    assert_eq!(dynamic_tag_name(0x6fff_fdfc), "FEATURE");
+    assert_eq!(dynamic_tag_name(0x7fff_fffd), "AUXILIARY");
+    assert_eq!(dynamic_tag_name(0x7fff_ffff), "FILTER");
+    // Unknown tags keep the hex rendering.
+    assert_eq!(dynamic_tag_name(0x7000_0000), "0x70000000");
+}
+#[test]
+fn dynamic_tag_used_is_named_like_readelf() {
+    // DT_USED (0x7ffffffe) sits between DT_AUXILIARY and DT_FILTER; readelf prints it as (USED).
+    assert_eq!(dynamic_tag_name(0x7fff_fffe), "USED");
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn program_headers_serialize_with_hex_addresses() {

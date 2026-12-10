@@ -7,11 +7,11 @@ use crate::contract::{
 };
 use crate::display::{ChordWrite, DisplayWords, Kbd, Picture, Spinner};
 use crate::list::ThumbAspect;
-use crate::primitives::{HAlign, IconSpec, PaintShape};
+use crate::primitives::{HAlign, IconSpec, PaintShape, Wrap};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
-use craft_behavior::{Insets, Metrics, PartKey, PointerButton, PressPhase, Sense};
+use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
+use craft_behavior::{Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
 use craft_theme::{
@@ -37,7 +37,7 @@ const SIDE_MENU_DISABLED_ALPHA: u8 = 110;
 
 /// The style of a push button.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-#[style(variants = [Variant::SECONDARY, Variant::PRIMARY, Variant::GHOST, Variant::DANGER, Variant::look(Emphasis::Outline, Tone::Accent), super::FILLED])]
+#[style(variants = [Variant::SECONDARY, Variant::PRIMARY, Variant::GHOST, Variant::DANGER, Variant::look(Emphasis::Outline, Tone::Accent), Variant::look(Emphasis::Ghost, Tone::Accent), super::FILLED])]
 #[non_exhaustive]
 pub struct ButtonStyle {
     #[style(surface)]
@@ -192,15 +192,20 @@ pub struct Button<'a> {
     /// that names an item at the reading start).
     #[prop]
     align: HAlign,
-    /// A muted caption-role second line, wrapped under the icon and label. The face grows to fit it. It is the
-    /// accessible description unless `description` is set.
+    /// A muted caption under the icon and label of an inline button. It is the accessible description unless
+    /// `description` is set.
     #[prop(into)]
     detail: Option<Label>,
+    /// Whether the detail wraps in layouts that measure the button at its assigned width. By default the detail
+    /// uses its natural width.
+    #[prop]
+    wrap_detail: bool,
     /// Whether a command button shows its command's chord after the label.
     #[prop]
     chord: ButtonChord,
-    /// The kind of popup the button opens: AccessKit reports it.
+    /// The kind of popup the button opens: AccessKit reports it, and, while selected, it shows the on look.
     #[prop(into)]
+    #[style_key]
     popup: Option<PopupKind>,
     /// Whether the popup the button opens is open, as the host knows it.
     #[prop(into)]
@@ -209,6 +214,21 @@ pub struct Button<'a> {
     #[style_key]
     #[prop]
     arrangement: Arrangement,
+    /// How strongly the label reads while the button is enabled: `Muted` for an item that stays on and usable but
+    /// is set aside (a bypassed effect's slot). Disabled still reads as disabled; `Normal` keeps the variant's ink.
+    #[style_key]
+    #[prop]
+    ink: TextInk,
+    /// The frame the button draws: the variant's face, or the closed box of a dropdown for a slot that opens the menu
+    /// that changes what it holds.
+    #[style_key]
+    #[prop]
+    frame: super::ButtonFrame,
+    /// The face pads its label by the tight gap at each side and is at least as wide as it is high: a bar's short
+    /// painted label ("F1", "+") packs as its icon buttons do.
+    #[style_key]
+    #[prop(flag)]
+    tight: bool,
 }
 
 impl<'a> Button<'a> {
@@ -226,10 +246,14 @@ impl<'a> Button<'a> {
             least_width: None,
             align: HAlign::Center,
             detail: None,
+            wrap_detail: false,
             chord: ButtonChord::Hidden,
             popup: None,
             expanded: None,
             arrangement: Arrangement::default(),
+            ink: TextInk::Normal,
+            frame: super::ButtonFrame::Face,
+            tight: false,
         }
         .label(label)
     }
@@ -264,6 +288,7 @@ impl<'a> Button<'a> {
     /// The face showing `label` as it is, with `chord` after it: in the label role, unless `style` names another (a
     /// side menu's row).
     fn face_of<'s>(&'s self, label: &'s str, style: &ButtonStyle, chord: Option<&'s str>) -> FaceSpec<'s> {
+        let detail_wrap = if self.wrap_detail { Wrap::Wrap } else { Wrap::Line };
         FaceSpec {
             arrangement: self.arrangement,
             label,
@@ -275,7 +300,7 @@ impl<'a> Button<'a> {
             mnemonic: None,
             align: self.align,
             chord,
-            detail: self.detail.as_ref().map(Label::as_str),
+            detail: self.detail.as_ref().map(|detail| (detail.as_str(), detail_wrap)),
         }
     }
 
@@ -287,6 +312,27 @@ impl<'a> Button<'a> {
         let (os, words) = keys();
         Some(Kbd::text(&Trigger::from(chord), os, &words, ChordWrite::default()))
     }
+}
+
+/// A side menu's names and icons read in the ink of the surface it stands on, a disabled page's dimmed, and its bands
+/// are that ink laid thinly over the surface (hover lighter than the page shown), not the panel's state fills;
+/// translucent bands keep the rail's surface visible in every state. The row of the page shown (`on`) keeps its band,
+/// so the menu marks where the page is. Returns the ink and the band fill, for every control of the place (`Button`,
+/// `IconButton`).
+pub(super) fn side_menu_ink(cx: &StyleCx<'_>) -> (craft_theme::Stateful<StyleColor>, craft_theme::Stateful<StyleColor>) {
+    let ink = match cx.surface_ink {
+        Ink::OnDark => cx.tokens.color.text.on_strong,
+        Ink::Accent => cx.tokens.color.accent.text,
+        _ => cx.tokens.color.text.normal,
+    };
+    let (rest, dim) = (cx.color(ink), cx.color(ink.with_alpha(SIDE_MENU_DISABLED_ALPHA)));
+    let text = craft_theme::Stateful::new(rest).off(craft_theme::States::new(rest, rest, rest, dim));
+    let (clear, hover, shown) =
+        (cx.color(Rgba::TRANSPARENT), cx.color(ink.with_alpha(SIDE_MENU_HOVER_ALPHA)), cx.color(ink.with_alpha(SIDE_MENU_SHOWN_ALPHA)));
+    let fill = craft_theme::Stateful::new(clear)
+        .off(craft_theme::States::new(clear, hover, shown, clear))
+        .on(craft_theme::States::new(shown, shown, shown, shown));
+    (text, fill)
 }
 
 impl Component for Button<'_> {
@@ -305,24 +351,69 @@ impl Component for Button<'_> {
             Some(tint) => ButtonStyle::tinted(cx, tint),
             None => ButtonStyle::of(cx),
         };
+        // A button that opens a popup shows the on look while selected, as a toggle does: a menu that picks a channel
+        // other than its default marks that it is set. A tinted face keeps its tint.
+        if key.popup.is_some() && key.tint.is_none() {
+            let (off, on) = (cx.variant_look(), face::on_parts(cx));
+            style.surface = face::on_surface(cx, &off, &on);
+            style.icon.color = style.icon.color.on(on.text.off);
+            style.text.color = style.text.color.on(on.text.off);
+        }
         if key.arrangement == Arrangement::Stacked {
-            style.metrics = face::stacked_metrics(cx, &cx.variant_look());
+            let parts = face::arranged_look(cx, key.arrangement);
+            style.surface = face::surface(cx, &parts);
+            style.metrics = face::stacked_metrics(cx, &parts);
+        }
+        if key.tight {
+            let gap = cx.tokens.space.gap.tight;
+            (style.metrics.padding.start, style.metrics.padding.end) = (gap, gap);
+            style.metrics.min_size.x = style.metrics.min_size.x.max(style.metrics.min_size.y);
         }
         if let Some(least) = key.least_width {
             style.metrics.min_size.x = style.metrics.min_size.x.max(least.points(cx.tokens));
+            // A dialog's footer button stands a dialog button high.
+            if matches!(least, LeastWidth::DialogButton | LeastWidth::DialogSideButton) && key.arrangement == Arrangement::Inline {
+                style.metrics.min_size.y = cx.dialog_button_height();
+                // A scope's own footer button size ([`DialogButtonSize`]) over the size set's.
+                let asked = cx.env::<super::DialogButtonSize>();
+                if asked.width() > 0.0 {
+                    style.metrics.min_size.x = style.metrics.min_size.x.max(asked.width());
+                }
+                if asked.height() > 0.0 {
+                    style.metrics.min_size.y = asked.height();
+                }
+            }
+        }
+        if cx.env::<super::ControlPlace>() == super::ControlPlace::CallToAction {
+            style.metrics.min_size.y = style.metrics.min_size.y.max(cx.tokens.size.page.action);
+            style.text.role = TypeRole::BodyStrong;
+        }
+        if cx.env::<super::ControlPlace>() == super::ControlPlace::PageAction {
+            let page = &cx.tokens.size.page;
+            let padding = &mut style.metrics.padding;
+            style.metrics.min_size.y = style.metrics.min_size.y.max(page.button);
+            (padding.start, padding.end) = (padding.start.max(page.button_side), padding.end.max(page.button_side));
+        }
+        if cx.env::<super::ControlPlace>() == super::ControlPlace::PageCommit && key.arrangement == Arrangement::Inline {
+            let (pad, padding) = (&cx.tokens.space.pad, &mut style.metrics.padding);
+            style.metrics.min_size.y = style.metrics.min_size.y.max(cx.tokens.size.control.md + pad.control);
+            (padding.start, padding.end) = (padding.start.max(pad.roomy), padding.end.max(pad.roomy));
+            style.text.role = TypeRole::BodyStrong;
+        }
+        // A rack's row: the caption text, a caption line and the tight gap high, its glyphs no taller than its text.
+        if cx.env::<super::ControlPlace>() == super::ControlPlace::Rack && key.arrangement == Arrangement::Inline {
+            let line = cx.tokens.typography.get(TypeRole::Caption).line_height;
+            style.text.role = TypeRole::Caption;
+            style.metrics.min_size.y = line + cx.tokens.space.gap.tight;
+            (style.metrics.padding.top, style.metrics.padding.bottom) = (0.0, 0.0);
+            style.icon.side = style.icon.side.min(line);
         }
         // A side menu's row: the large body text, padded as a list row of places, not as a control.
         if cx.env::<super::ControlPlace>() == super::ControlPlace::SideMenu && key.arrangement == Arrangement::Inline {
             let pad = &cx.tokens.space.pad;
             style.text.role = TypeRole::BodyLarge;
             style.metrics.padding = Insets::new(pad.roomy, pad.roomy, pad.segment, pad.segment);
-            // A side menu stands on the brand surface: its names and icons read in the ink of strong fills, a disabled
-            // page's dimmed, and its bands are that ink laid thinly over the brand colour (hover lighter than the page
-            // shown), not the panel's state fills, which painted a light band with dark text over the rail. The row of
-            // the page shown (`selected`) keeps its band, so the menu marks where the page is.
-            let ink = cx.tokens.color.text.on_strong;
-            let (rest, dim) = (cx.color(ink), cx.color(ink.with_alpha(SIDE_MENU_DISABLED_ALPHA)));
-            let text = craft_theme::Stateful::new(rest).off(craft_theme::States::new(rest, rest, rest, dim));
+            let (text, fill) = side_menu_ink(cx);
             style.text.color = text.clone();
             // A place's icon is the large icon, not a control's standard one, set off from its name by a section gap: a
             // list of places reads by its icons (WordCraft's File rail: 18 pt icons, nearest token 20 pt, 12 pt before 14 pt names).
@@ -330,22 +421,80 @@ impl Component for Button<'_> {
             // The face paints by its gap and the measure by the metrics', so the two stay one.
             style.face.gap = style.face.gap.max(cx.tokens.space.gap.section);
             style.metrics.gap = style.face.gap;
-            let (clear, hover, shown) =
-                (cx.color(Rgba::TRANSPARENT), cx.color(ink.with_alpha(SIDE_MENU_HOVER_ALPHA)), cx.color(ink.with_alpha(SIDE_MENU_SHOWN_ALPHA)));
-            style.surface.fill = craft_theme::Stateful::new(clear)
-                .off(craft_theme::States::new(clear, hover, shown, clear))
-                .on(craft_theme::States::new(shown, shown, shown, shown));
+            style.surface.fill = fill;
+        }
+        // A dropdown's closed box in place of the neutral push face, read as a select reads: the field's well and the
+        // panel ink, the disabled ink off. A button that asks for another variant keeps it, as under `PushButtonLook`.
+        // A button carries no value, so the field's invalid and recording edges do not apply.
+        let neutral = match cx.env::<super::PushButtonLook>() {
+            super::PushButtonLook::Filled => super::FILLED,
+            _ => Variant::SECONDARY,
+        };
+        let dropdown = key.frame == super::ButtonFrame::Dropdown && cx.variant == neutral;
+        if dropdown {
+            let mut surface = cx.dropdown();
+            if let Some(edge) = &mut surface.border {
+                edge.when.clear();
+            }
+            surface.inner = None;
+            style.surface = surface;
+            let (ink, off) = (cx.ink(Ink::OnPanel), cx.color(cx.tokens.color.text.disabled));
+            let look = Stateful::new(ink).off(craft_theme::States::new(ink, ink, ink, off));
+            style.text.color = look.clone();
+            style.icon.color = look;
+        }
+        // A set-aside item's label (and its icons, which read with it) in the shared text ink, in every enabled state;
+        // disabled keeps the variant's disabled ink.
+        // The muted ink is the variant's own (`VariantLook::muted`): muted on a neutral face without fill, the label's
+        // colour where muted ink would not read (a solid fill), so a set-aside label always reads; in a dropdown's box
+        // it is the field's `text.muted`. Dimmed is the faint text where the muted ink reads.
+        if key.ink != TextInk::Normal {
+            let muted = if dropdown {
+                let muted = cx.color(cx.tokens.color.text.muted);
+                craft_theme::States::new(muted, muted, muted, muted)
+            } else {
+                cx.variant_look().muted.off
+            };
+            let label = style.text.color.off.rest;
+            let reads = muted.rest != label;
+            let faint = cx.color(cx.tokens.color.text.faint);
+            let disabled = cx.color(cx.tokens.color.text.disabled);
+            let ink = |muted: StyleColor| match key.ink {
+                TextInk::Dimmed if reads => faint,
+                TextInk::Disabled if reads => disabled,
+                _ => muted,
+            };
+            let set_aside = |look: &Stateful<StyleColor>| {
+                let mut look = look.clone();
+                (look.off.rest, look.off.hover, look.off.pressed) = (ink(muted.rest), ink(muted.hover), ink(muted.pressed));
+                look.when.clear();
+                look
+            };
+            style.text.color = set_aside(&style.text.color);
+            style.icon.color = set_aside(&style.icon.color);
         }
         style
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let chord = self.chord_text(cx.command(), || (cx.env.shell().os, cx.words::<DisplayWords>()));
-        let shown = face::measure(cx, &self.spec(cx.resolved.label, cx.style, chord.as_deref()));
-        match &self.room_for {
+        let spec = self.spec(cx.resolved.label, cx.style, chord.as_deref());
+        let shown = face::measure(cx, &spec);
+        let mut size = match &self.room_for {
             Some(room) => shown.max(face::measure(cx, &self.face_of(room.as_str(), cx.style, chord.as_deref()))),
             None => shown,
+        };
+        if cx.proposal == Proposal::Min
+            && self.arrangement == Arrangement::Inline
+            && let Some(detail) = spec.detail_run().filter(|run| run.wrap == Wrap::Wrap)
+        {
+            // The title reservation and style floor can widen the face before its caption wraps.
+            let metrics = cx.style.metrics;
+            let floor = metrics.least_width.unwrap_or(metrics.min_size.x) - metrics.padding.start - metrics.padding.end;
+            let width = cx.room.filter(|room| room.is_finite()).unwrap_or_else(|| size.x.max(floor));
+            size.y += cx.layout_at(&detail, width).size().y - cx.least(&detail).size().y;
         }
+        size
     }
 
     fn sense(&self) -> Sense {
