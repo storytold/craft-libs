@@ -1,9 +1,12 @@
 //! The Pen and the Curvature Pen: anchors, handles, keys, Auto Add/Delete, the close cue and the tool's access
 //! node, driven through `ToolFixture`.
 
+use craft_behavior::Axis;
+use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::Point;
 use craft_behavior::{CanvasView, EditEvent};
 use craft_draw::ui::pen::{EditSubpath, Knot, PathOptionsSettings, PenDraft, PenEnd, PenEvent, PenMode, PenShape, PenTool};
+use craft_ui::canvas::Snap;
 use craft_ui::testing::{ToolFixture, trial};
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, vec2};
 
@@ -1028,6 +1031,24 @@ fn an_alt_drag_moves_the_out_handle_of_the_anchor_before_the_last() {
     assert_eq!(pen.draft().knots.len(), 4, "the next click goes on from the last anchor");
 }
 
+// A grabbed handle keeps the press's offset from its end, and its end, not the pointer, snaps: an ⌥ press 2 points left
+// of the out handle's end at (260, 150), dragged to 1 point right of a guide at x = 300, puts the end on the guide.
+#[trial]
+fn an_alt_dragged_handle_end_snaps_to_a_guide() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 300.0, SnapKind::Guide));
+    let snap = Snap::new(std::sync::Arc::new(targets), SnapOptions::default());
+    let fixture = ToolFixture::with_snap("Pen", PenTool::new(), view_of, snap, |_, _| {});
+    let mut pen = Pen { fixture, view: view_of, log: Vec::new() };
+    pen.click_doc(60.0, 150.0);
+    let (from, to) = (pen.at(200.0, 150.0), pen.at(260.0, 150.0));
+    pen.drag(from, to, Modifiers::NONE);
+    let (from, to) = (pen.at(258.0, 150.0), pen.at(301.0, 150.0));
+    pen.drag(from, to, Modifiers::ALT);
+    let out = pen.draft().knots[1].out_ctrl;
+    assert!(near(out, doc(300.0, 150.0), 0.01), "the out handle's end is on the guide: {out:?}");
+}
+
 #[trial]
 fn alt_over_a_handle_end_shows_the_convert_point_cursor() {
     use craft_behavior::{Cursor, PaintedCursor};
@@ -1046,5 +1067,6 @@ fn alt_over_a_handle_end_shows_the_convert_point_cursor() {
     assert_eq!(icon_at(140.0, 152.0, Modifiers::ALT), convert, "⌥ over the in handle's end");
     assert_eq!(icon_at(260.0, 150.0, Modifiers::ALT), convert, "⌥ over the out handle's end");
     assert_ne!(icon_at(260.0, 150.0, Modifiers::NONE), convert, "no ⌥: the pen");
+    assert_ne!(icon_at(260.0, 150.0, Modifiers::ALT | Modifiers::COMMAND), convert, "⌥⌘: the Pen takes no ⌘ press");
     assert_ne!(icon_at(320.0, 250.0, Modifiers::ALT), convert, "⌥ over empty canvas: the pen");
 }

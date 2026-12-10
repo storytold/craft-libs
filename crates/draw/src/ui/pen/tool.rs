@@ -414,11 +414,13 @@ impl PenTool {
         self.sensing && self.drag.is_none() && self.closes_at(&self.shown, pointer.pos, &space.view, reach(cx))
     }
 
-    /// Whether a press at the pointer would grab a handle: sensing, the Pen, ⌥ held, no button down and the pointer over
-    /// a shown handle end ([`shown_handles`]). The pointer then shows Convert Point's caret.
+    /// Whether a press at the pointer would grab a handle: sensing, the Pen, ⌥ held without ⌘ (the Pen does not take a ⌘
+    /// press), no button down and the pointer over a shown handle end ([`shown_handles`]). The pointer then shows
+    /// Convert Point's caret.
     fn grabs(&self, cx: &ToolContext<'_>) -> bool {
         let (Some(space), Some(pointer)) = (cx.space(), cx.pointer) else { return false };
         self.sensing
+            && !cx.mods.cmd
             && self.mode != PenMode::Curvature
             && self.drag.is_none()
             && grabbed_handle(&self.shown, pointer.pos, cx.mods, &space.view, handle_reach(cx)).is_some()
@@ -559,7 +561,7 @@ impl PenTool {
         let near = |p: Point| view.to_screen(p).distance(pos) <= reach;
         let n = draft.knots.len();
         let kind = if let Some((knot, side)) = grabbed_handle(&draft, pos, mods, view, handle_reach) {
-            Kind::Grab { knot, side, grip: draft.knots[knot].handle(side) - at }
+            Kind::Grab { knot, side, grip: draft.knots[knot].handle(side) - view.to_doc(pos) }
         } else if n >= self.close_count() && !draft.closed && near(draft.knots[0].anchor) {
             Kind::Close
         } else if n >= 1 && near(draft.knots[n - 1].anchor) {
@@ -595,8 +597,8 @@ impl PenTool {
         ToolAction::Claimed
     }
 
-    /// One sample of a press the tool owns at screen point `pos`, `to` its document point as the canvas snaps it: past
-    /// the click slop the held part follows `to`. With `space`
+    /// One sample of a press the tool owns at screen point `pos`, `to` where the held part goes ([`target`](Self::target)):
+    /// past the click slop the held part follows `to`. With `space`
     /// held past the slop the pulled anchor and its handles move by the pointer's travel since the last sample
     /// instead, so a sample that repeats a position (a second pass of a frame) moves nothing.
     fn track(&mut self, pos: Pos2, to: Point, mods: Mods, view: &CanvasView, slop: f32, space: bool) {
@@ -637,6 +639,16 @@ impl PenTool {
         }
         drag.last = pos;
         self.drag = Some(drag);
+    }
+
+    /// Where the held part goes for the pointer at screen point `pos`: the document point as the canvas snaps it; for a
+    /// grabbed handle its end (the point plus the grip) as the canvas snaps it, so the end lands on a snap target.
+    fn target(&self, pos: Pos2, view: &CanvasView, cx: &ToolContext<'_>) -> Point {
+        let at = view.to_doc(pos);
+        match self.drag {
+            Some(Drag { kind: Kind::Grab { grip, .. }, .. }) => cx.snap(at + grip),
+            _ => cx.snap(at),
+        }
     }
 
     // ---- reading the draft ----
@@ -707,7 +719,6 @@ fn shift_clicked_anchor(from: Point, at: Point) -> Point {
 /// opposite it, unless ⌥ keeps the in handle where it was; a retracted anchor's handle and a grabbed handle move
 /// alone. ⇧ turns the handle to the nearest 45° ray.
 fn pull(knot: &mut Knot, kind: Kind, to: Point, mods: Mods, in_ctrl: &mut Point) {
-    let to = if let Kind::Grab { grip, .. } = kind { to + grip } else { to };
     let to = if mods.shift { turn_to_45(knot.anchor, to) } else { to };
     let v = to - knot.anchor;
     match kind {
@@ -753,14 +764,14 @@ impl CanvasTool for PenTool {
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         if let Some(space) = cx.space() {
-            let to = cx.snap(space.view.to_doc(pointer.pos));
+            let to = self.target(pointer.pos, &space.view, cx);
             self.track(pointer.pos, to, pointer.mods, &space.view, cx.slop, cx.held(Key::Space));
         }
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         if let Some(space) = cx.space() {
-            let to = cx.snap(space.view.to_doc(pointer.pos));
+            let to = self.target(pointer.pos, &space.view, cx);
             self.track(pointer.pos, to, pointer.mods, &space.view, cx.slop, cx.held(Key::Space));
         }
         let Some(drag) = self.drag.take() else { return };
