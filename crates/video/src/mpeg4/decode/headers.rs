@@ -42,7 +42,7 @@ pub struct ColorDescription {
 /// Global Motion Compensation (GMC) configuration from `VideoObjectLayer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GmcConfig {
-    pub warping_points_minus_one: u8,
+    pub warping_points: u8,
     /// `0` = 1/2 pel, `1` = 1/4 pel, `2` = 1/8 pel, `3` = 1/16 pel.
     pub warping_accuracy: u8,
 }
@@ -282,16 +282,16 @@ pub(super) fn parse_vol(payload: &[u8]) -> Result<VolConfig, DecodeError> {
     let gmc = match sprite_enable {
         0 => None,
         2 => {
-            let warping_points_minus_one = r.read_bits(6)? as u8;
-            if warping_points_minus_one > 2 {
-                return Err(DecodeError::Invalid(format!("invalid GMC sprite warping points minus one {warping_points_minus_one}")));
+            let warping_points = r.read_bits(6)? as u8;
+            if warping_points > 3 {
+                return Err(DecodeError::Invalid(format!("invalid GMC warping points {warping_points}")));
             }
             let warping_accuracy = r.read_bits(2)? as u8;
             let brightness_change = r.read_bit()?;
             if brightness_change {
                 return Err(DecodeError::Unsupported("GMC sprite brightness change".into()));
             }
-            Some(GmcConfig { warping_points_minus_one, warping_accuracy })
+            Some(GmcConfig { warping_points, warping_accuracy })
         }
         other => return Err(DecodeError::Unsupported(format!("sprite mode {other}"))),
     };
@@ -504,23 +504,19 @@ pub(super) fn read_gmc_trajectory(r: &mut BitReader<'_>, vol: &VolConfig) -> Res
     let Some(gmc) = vol.gmc else {
         return Err(DecodeError::Invalid("S-VOP without GMC enabled in VOL".into()));
     };
-    let mut translation = (0, 0);
-    let point_count = usize::from(gmc.warping_points_minus_one) + 1;
-    for point in 0..point_count {
-        let dx = read_gmc_duv(r)?;
-        let dy = read_gmc_duv(r)?;
-        if point == 0 {
-            translation = (dx, dy);
+    match gmc.warping_points {
+        0 => Ok((0, 0)),
+        1 => {
+            let dx = read_gmc_duv(r)?;
+            let dy = read_gmc_duv(r)?;
+            // Convert from accuracy (0 = 1/2, 1 = 1/4, 2 = 1/8, 3 = 1/16) to half-pel (or qpel if quarter_sample).
+            let target_shift = if vol.quarter_sample { 1u8 } else { 0u8 };
+            let shift = gmc.warping_accuracy.saturating_sub(target_shift);
+            let up = target_shift.saturating_sub(gmc.warping_accuracy);
+            Ok(((dx << up) >> shift, (dy << up) >> shift))
         }
+        n => Err(DecodeError::Unsupported(format!("S(GMC) VOP with {n} warping points"))),
     }
-    if point_count != 1 {
-        return Err(DecodeError::Unsupported(format!("S(GMC) VOP with {point_count} warping points")));
-    }
-    // Convert from accuracy (0 = 1/2, 1 = 1/4, 2 = 1/8, 3 = 1/16) to half-pel (or qpel if quarter_sample).
-    let target_shift = if vol.quarter_sample { 1u8 } else { 0u8 };
-    let shift = gmc.warping_accuracy.saturating_sub(target_shift);
-    let up = target_shift.saturating_sub(gmc.warping_accuracy);
-    Ok(((translation.0 << up) >> shift, (translation.1 << up) >> shift))
 }
 
 /// Check if the bitstream begins with an ITU-T H.263 short video header (`0000 0000 0000 0000 1000 00`, §6.2.5.2)

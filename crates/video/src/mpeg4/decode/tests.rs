@@ -266,7 +266,7 @@ fn intra_dc_threshold_precedes_the_interlace_flags() {
 #[test]
 fn gmc_duv_components_each_consume_their_marker_bit() {
     let mut vol = plain_vol(false);
-    vol.gmc = Some(GmcConfig { warping_points_minus_one: 0, warping_accuracy: 0 });
+    vol.gmc = Some(GmcConfig { warping_points: 1, warping_accuracy: 0 });
     let mut w = BitWriter::new();
     w.write_bits(3, 2); // S(GMC)-VOP
     w.write_bit(false); // modulo_time_base
@@ -294,7 +294,7 @@ fn gmc_duv_components_each_consume_their_marker_bit() {
     assert_eq!(vop.quant, 5);
 }
 
-fn gmc_vol_bytes(points_minus_one: u8) -> Vec<u8> {
+fn gmc_vol_bytes(warping_points: u8) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.write_bit(false); // random_accessible_vol
     w.write_bits(1, 8); // video_object_type_indication
@@ -316,7 +316,7 @@ fn gmc_vol_bytes(points_minus_one: u8) -> Vec<u8> {
     w.write_bit(false); // progressive
     w.write_bit(true); // obmc_disable
     w.write_bits(2, 2); // sprite_enable = GMC
-    w.write_bits(u32::from(points_minus_one), 6);
+    w.write_bits(u32::from(warping_points), 6);
     w.write_bits(0, 2); // 1/2-pel warping accuracy
     w.write_bit(false); // brightness_change
     w.write_bit(false); // quant_precision absent
@@ -332,20 +332,28 @@ fn gmc_vol_bytes(points_minus_one: u8) -> Vec<u8> {
 }
 
 #[test]
-fn gmc_vol_field_is_sprite_warping_points_minus_one() {
-    for encoded in 0..=2 {
-        let vol = parse_vol(&gmc_vol_bytes(encoded)).expect("parse GMC VOL");
-        assert_eq!(vol.gmc.expect("GMC config").warping_points_minus_one, encoded);
+fn gmc_vol_field_is_literal_sprite_warping_points_count() {
+    for points in 0..=3 {
+        let vol = parse_vol(&gmc_vol_bytes(points)).expect("parse GMC VOL");
+        assert_eq!(vol.gmc.expect("GMC config").warping_points, points);
         assert!(!vol.quarter_sample, "later fields remain aligned");
     }
-    let err = parse_vol(&gmc_vol_bytes(3)).expect_err("four-point GMC is not representable");
-    assert!(err.to_string().contains("minus one"), "{err}");
+    let err = parse_vol(&gmc_vol_bytes(4)).expect_err("four-point GMC is invalid");
+    assert!(err.to_string().contains("warping points"), "{err}");
 }
 
 #[test]
-fn gmc_trajectory_consumes_one_or_two_duv_pairs_exactly() {
+fn gmc_trajectory_handles_zero_one_and_unsupported_counts() {
     let mut vol = plain_vol(false);
-    vol.gmc = Some(GmcConfig { warping_points_minus_one: 0, warping_accuracy: 0 });
+    vol.gmc = Some(GmcConfig { warping_points: 0, warping_accuracy: 0 });
+    let mut zero_pairs = BitWriter::new();
+    zero_pairs.write_bits(0b10100, 5);
+    let zero_pairs = zero_pairs.finish();
+    let mut r = BitReader::new(&zero_pairs);
+    assert_eq!(read_gmc_trajectory(&mut r, &vol).expect("zero duv pairs"), (0, 0));
+    assert_eq!(r.read_bits(5).expect("aligned sentinel"), 0b10100);
+
+    vol.gmc = Some(GmcConfig { warping_points: 1, warping_accuracy: 0 });
     let mut one_pair = BitWriter::new();
     one_pair.write_bits(0, 2); // dx = 0
     one_pair.write_bits(0, 2); // dy = 0
@@ -355,23 +363,18 @@ fn gmc_trajectory_consumes_one_or_two_duv_pairs_exactly() {
     assert_eq!(read_gmc_trajectory(&mut r, &vol).expect("one duv pair"), (0, 0));
     assert_eq!(r.read_bits(5).expect("aligned sentinel"), 0b10100);
 
-    vol.gmc = Some(GmcConfig { warping_points_minus_one: 1, warping_accuracy: 0 });
-    let mut two_pairs = BitWriter::new();
-    for _ in 0..4 {
-        two_pairs.write_bits(0, 2);
+    for points in [2u8, 3u8] {
+        vol.gmc = Some(GmcConfig { warping_points: points, warping_accuracy: 0 });
+        let mut r = BitReader::new(&one_pair);
+        let err = read_gmc_trajectory(&mut r, &vol).expect_err("multi-point GMC is unsupported");
+        assert!(err.to_string().contains(&format!("{points} warping points")), "{err}");
     }
-    two_pairs.write_bits(0b10100, 5);
-    let two_pairs = two_pairs.finish();
-    let mut r = BitReader::new(&two_pairs);
-    let err = read_gmc_trajectory(&mut r, &vol).expect_err("two points are unsupported");
-    assert!(err.to_string().contains("2 warping points"), "{err}");
-    assert_eq!(r.read_bits(5).expect("both pairs consumed"), 0b10100);
 }
 
 #[test]
 fn malformed_and_truncated_gmc_trajectories_are_errors() {
     let mut vol = plain_vol(false);
-    vol.gmc = Some(GmcConfig { warping_points_minus_one: 0, warping_accuracy: 0 });
+    vol.gmc = Some(GmcConfig { warping_points: 1, warping_accuracy: 0 });
 
     // A two-bit component followed by a false marker is invalid.
     let mut malformed = BitWriter::new();
@@ -389,19 +392,19 @@ fn malformed_and_truncated_gmc_trajectories_are_errors() {
     let truncated = truncated.finish();
     assert!(read_gmc_trajectory(&mut BitReader::new(&truncated), &vol).is_err());
 
-    let vol_bytes = gmc_vol_bytes(0);
+    let vol_bytes = gmc_vol_bytes(1);
     for len in 0..vol_bytes.len() {
         assert!(parse_vol(&vol_bytes[..len]).is_err(), "truncated GMC VOL at {len} bytes");
     }
 }
 
 #[test]
-fn b_macroblock_mode_reads_cbpb_before_mb_type() {
+fn b_macroblock_mode_reads_mb_type_before_cbpb() {
     let mut w = BitWriter::new();
     w.write_bit(false); // modb_1
     w.write_bit(false); // modb_2: cbpb is present
-    w.write_bits(0b101001, 6);
-    w.write_bits(0b01, 2); // interpolate
+    w.write_bits(0b01, 2); // mb_type: interpolate
+    w.write_bits(0b101001, 6); // cbpb
     w.write_bits(0b101, 3); // alignment sentinel
     let bytes = w.finish();
     let mut r = BitReader::new(&bytes);
