@@ -220,7 +220,7 @@ impl Ctx<'_, '_> {
         Ok(None)
     }
 
-    /// `SceneDisplayParameters` (741) [WD 7.5.19]: its lights, whether it is active and
+    /// `SceneDisplayParameters` (741) [WD 7.5.19]: its lights ([`Ctx::lit`] only), whether it is active and
     /// whether they are absolute; the camera, clipping planes and styles read past.
     // prc-rs: the scene's field order, and `is_absolute` from version 8137.
     pub(super) fn scene_display_parameters(&mut self) -> Result<SceneLights, PrcError> {
@@ -229,7 +229,10 @@ impl Ctx<'_, '_> {
         let mut out = SceneLights { active: self.r.bit()?, ..SceneLights::default() };
         let n = self.count(1, "scene lights")?;
         for _ in 0..n {
-            out.lights.push(self.light()?);
+            let light = self.light()?;
+            if self.lit {
+                out.lights.push(light);
+            }
         }
         if self.r.bit()? {
             self.camera()?;
@@ -343,7 +346,7 @@ impl Ctx<'_, '_> {
     fn part_definition(&mut self) -> Result<PartRead, PrcError> {
         self.expect_type(PART_DEFINITION)?;
         let (hidden, own) = self.base_with_graphics()?;
-        let name = self.name.clone();
+        let name = self.name.as_deref().map(str::to_owned);
         self.vector3()?; // bounding box
         self.vector3()?;
         let n = self.count(1, "representation items")?;
@@ -371,7 +374,8 @@ impl Ctx<'_, '_> {
     fn product_occurrence(&mut self) -> Result<Product, PrcError> {
         self.expect_type(PRODUCT_OCCURRENCE)?;
         let (hidden, graphics) = self.base_with_graphics()?;
-        let mut p = Product { hidden, graphics, name: self.name.clone(), part: self.r.unsigned_integer()?, ..Product::default() };
+        let mut p =
+            Product { hidden, graphics, name: self.name.as_deref().map(str::to_owned), part: self.r.unsigned_integer()?, ..Product::default() };
         p.prototype = self.r.unsigned_integer()?;
         if p.prototype != 0 {
             p.prototype_fs = self.file_identifier()?;

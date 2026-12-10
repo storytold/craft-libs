@@ -1,6 +1,8 @@
 //! A model's own lights: the lights (731-734) a product occurrence's or a view's scene display
 //! parameters (741) carry [WD 7.5.15-7.5.19], placed in model space.
 
+use std::sync::Arc;
+
 use super::style::Globals;
 use super::{Matrix, Rgba};
 
@@ -30,8 +32,8 @@ pub struct ModelLight {
     /// [`Self::colour`]; `None` for the same colour. A specular index equal to the ambient
     /// index is read as unused.
     pub specular: Option<Rgba>,
-    /// The light's name, if the file gives one.
-    pub name: Option<String>,
+    /// The light's name, if the file gives one; lights that reuse one name share it.
+    pub name: Option<Arc<str>>,
     /// The assembly-tree node that carries it: an index into
     /// [`PrcFile::model_tree`](crate::PrcFile::model_tree), the occurrence holding its scene
     /// or view, or whose part holds the view. The node may be hidden or suppressed
@@ -89,10 +91,13 @@ impl LightKind {
 
     /// This kind moved by `m`: its position mapped, its direction turned and renormalised.
     fn transformed(self, m: &Matrix) -> LightKind {
+        // Only the 3x3 block turns a direction: the difference of two mapped points loses it
+        // to rounding under a far move. A negative homogeneous scale reverses it.
+        let sign = if m.at(3, 3) < 0.0 { -1.0 } else { 1.0 };
         let turn = |d: [f64; 3]| {
-            let o = m.transform_point([0.0; 3]);
-            let t = m.transform_point(d);
-            unit([t[0] - o[0], t[1] - o[1], t[2] - o[2]]).unwrap_or(d)
+            let [x, y, z] = d;
+            let row = |i: usize| sign * (m.at(i, 0) * x + m.at(i, 1) * y + m.at(i, 2) * z);
+            unit([row(0), row(1), row(2)]).unwrap_or(d)
         };
         match self {
             LightKind::Ambient => self,
@@ -111,7 +116,7 @@ impl LightKind {
 #[non_exhaustive]
 pub struct ViewLights {
     /// The view's name, if the file gives one.
-    pub view: Option<String>,
+    pub view: Option<Arc<str>>,
     /// `is_default_view`: the view the model opens on (authoring version 8137 on; false
     /// before).
     pub default: bool,
@@ -143,7 +148,7 @@ pub(super) struct StoredLight {
     pub(super) kind: LightKind,
     pub(super) colours: [u32; 3],
     pub(super) intensity: f64,
-    pub(super) name: Option<String>,
+    pub(super) name: Option<Arc<str>>,
 }
 
 /// One scene display parameters entity's lights.
@@ -166,7 +171,7 @@ impl SceneLights {
 /// A view that carries scene display parameters: its name, default flag and scene.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(super) struct StoredView {
-    pub(super) name: Option<String>,
+    pub(super) name: Option<Arc<str>>,
     pub(super) default: bool,
     pub(super) scene: SceneLights,
 }

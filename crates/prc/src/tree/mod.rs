@@ -360,6 +360,7 @@ impl PrcFile {
             let schema = Schema::read(&mut globals_reader)?;
             left = globals_reader.budget();
             let mut ctx = Ctx::new(BitReader::with_budget(fs.section(SectionKind::Tree), left), &schema, fs.authoring_version);
+            ctx.lit = lit;
             let tree = ctx.file_structure_tree()?;
             left = ctx.r.budget();
             // The globals carry the coordinate systems and the colours; colours alone are not

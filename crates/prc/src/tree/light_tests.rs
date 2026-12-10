@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::sync::Arc;
+
 use super::markup_tests::plane;
 use super::tests::{Fs, Occ, PLAIN, graphics, model, palette, part_with, plate, prc, ref_base, single, translate};
 use crate::bits::BitReader;
@@ -135,6 +137,62 @@ fn a_scene_moves_with_its_occurrence_unless_absolute_and_inactive_ones_are_left_
     assert!(close(placed[0], [10., 1., 0.]), "moved and turned: {:?}", placed[0]);
     assert!(close(placed[1], [0., 1., 0.]), "turned, not moved: {:?}", placed[1]);
     assert_eq!(placed[2..], [[1., 0., 0.]; 2], "absolute");
+}
+
+/// A far move does not swallow the turn: at 1e16 a unit step is below the rounding.
+#[test]
+fn a_direction_turns_however_far_its_occurrence_moves() {
+    let occs = [Occ {
+        location: Some(quarter_turn([1e16; 3])),
+        scenes: vec![scene(&[light(733, None, [0, C_GREEN, 0], &[1., 0., 0., 1.])], true, false)],
+        ..Occ::default()
+    }];
+    let lights = single(&[], &occs).lights().unwrap();
+    assert_eq!(lights[0].kind, LightKind::Directional { direction: [0., 1., 0.] });
+}
+
+/// A homogeneous scale of -1 negates every point, so it reverses a direction too.
+#[test]
+fn a_negative_homogeneous_scale_reverses_a_direction() {
+    let mut location = W::default();
+    location.uint(202).put(0x40, 8);
+    for v in [0., 0., 0., -1.] {
+        location.double(v);
+    }
+    let sun = light(733, None, [0, C_GREEN, 0], &[1., 0., 0., 1.]);
+    let occs = [Occ { location: Some(location), scenes: vec![scene(&[sun], true, false)], ..Occ::default() }];
+    let lights = single(&[], &occs).lights().unwrap();
+    assert_eq!(lights[0].kind, LightKind::Directional { direction: [-1., 0., 0.] });
+}
+
+/// An ambient light that reuses the current name (`same_name`).
+fn same_name_light() -> W {
+    let mut w = W::default();
+    w.uint(731).uint(0).bit(true).uint(0).uint(0).uint(5).uint(0).uint(0).uint(0);
+    w
+}
+
+/// Any number of lights can reuse one long name, so each listed light shares it.
+#[test]
+fn lights_that_reuse_a_name_share_it() {
+    let lit = scene(&[light(731, Some("Fill"), [0; 3], &[]), same_name_light(), same_name_light()], true, false);
+    let occs = [Occ { scenes: vec![lit], ..Occ::default() }];
+    let lights = single(&[], &occs).lights().unwrap();
+    let names: Vec<_> = lights.iter().map(|l| l.name.as_ref().unwrap()).collect();
+    assert_eq!(names.len(), 3);
+    assert!(names.iter().all(|n| &***n == "Fill" && Arc::ptr_eq(n, names[0])));
+}
+
+#[test]
+fn a_reader_keeps_lights_only_when_asked() {
+    let bytes = scene(&four_lights(), true, false).bytes();
+    let schema = Schema::default();
+    let kept = |lit| {
+        let mut c = Ctx::new(BitReader::new(&bytes), &schema, 8137);
+        c.lit = lit;
+        c.scene_display_parameters().unwrap().lights.len()
+    };
+    assert_eq!((kept(true), kept(false)), (4, 0));
 }
 
 /// A suppressed occurrence's lights are listed with the drawn ones, and each names the tree
