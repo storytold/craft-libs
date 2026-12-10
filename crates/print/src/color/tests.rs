@@ -152,4 +152,5 @@ fn a_profile_is_found_ignoring_the_case_of_accented_letters() {
     assert_eq!(found("GRÖßE ä.ICC"), Some("Other"), "by file name");
     assert_eq!(found("größe ä"), Some("Other"), "by file stem");
     assert_eq!(found("GRÖSSE Ä.ICC"), Some("Other"), "in upper case, which writes ß as SS");
+    assert_eq!(found("GRÖẞE Ä.ICC"), Some("Other"), "with a capital ß");
 }
