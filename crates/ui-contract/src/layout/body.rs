@@ -1585,7 +1585,9 @@ fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::
         let fixed = along(rect.size());
         if axis == Axis::X
             && ctx.input(|input| input.pointer.any_pressed())
-            && std::thread::current().name().is_some_and(|name| name.ends_with("an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour"))
+            && std::thread::current()
+                .name()
+                .is_some_and(|name| name.ends_with("an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour"))
         {
             eprintln!(
                 "DIAG an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour: row share measure {id:?} pass {} room {room} fixed {fixed} fills {fills}",
