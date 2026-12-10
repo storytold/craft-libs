@@ -33,6 +33,7 @@ pub trait SheetPainter: Send {
     fn paint(&mut self, sheet: &DrawnSheet, document: &mut rgb::Document) -> Result<(), Error>;
 }
 
+#[cfg(windows)]
 pub(crate) fn gdi_error(e: rgb::PrintError) -> Error {
     Error::Spool(e.to_string())
 }
@@ -42,6 +43,7 @@ pub(crate) fn gdi_error(e: rgb::PrintError) -> Error {
 /// copies; collated copies of an odd two-sided document get a blank back between them, and so
 /// do uncollated copies of the odd last sheet. `None` when there are no sheets or more than
 /// [`MAX_DRAWN_PAGES`] pages.
+#[cfg(any(windows, test))]
 pub(crate) fn page_order(count: usize, copies: u32, collate: bool, two_sided: bool) -> Option<Vec<Option<usize>>> {
     let copies = copies.clamp(1, 999) as usize;
     let per_unit = if two_sided { 2 } else { 1 };
