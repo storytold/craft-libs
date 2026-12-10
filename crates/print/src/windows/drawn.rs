@@ -5,7 +5,9 @@
 use winprint::printer::PrinterDevice;
 use winprint::ticket::PrintTicket;
 
-use super::{default_printer, driver_offers, driver_ticket, imageable_margin, print_ticket_provider, select_device, spool_error};
+use super::{
+    default_printer, driver_offers, driver_ticket, imageable_margin, job_with_queue_default, print_ticket_provider, select_device, spool_error,
+};
 use crate::drawn::{DrawnSheet, SheetPainter, gdi_error, page_order};
 use crate::sheets::{self, Fit, SAME};
 use crate::ticket;
@@ -22,7 +24,7 @@ struct Validated {
 /// The job's ticket for one copy: the application draws the copies, so the driver is asked for
 /// one and never collates.
 fn validate(device: &PrinterDevice, job: &Job, count: usize, first: (f64, f64), landscape: bool) -> Result<Validated, Error> {
-    let single = Job { copies: 1, collate: false, ..job.clone() };
+    let single = Job { copies: 1, collate: false, ..job_with_queue_default(device, job).into_owned() };
     let (ticket, paper, _) = driver_ticket(device, &single, None, first, landscape)?;
     let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
     if ticket::verify_job_options(xml, &single, count, ticket::Offered::default()).is_err() {
