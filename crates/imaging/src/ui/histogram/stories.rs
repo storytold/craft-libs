@@ -65,19 +65,19 @@ fn rgb(ui: &mut Ui, story: &mut StoryData) -> StoryOutput {
 
 #[story(Histogram<'static>, covers = [], drive = Drive::Never)]
 fn histogram_levels_up(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let data = HistogramData::tone(&humps(), ChannelColor::Red);
+    let data = HistogramData::tone(&humps(), ChannelColor::Channel(DataChannel::Red));
     Histogram::new("Histogram", &data).axis(HistogramAxis::LevelsUp).show(ui).into()
 }
 
 #[story(Histogram<'static>, covers = [], drive = Drive::Never)]
 fn histogram_sqrt(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let data = HistogramData::tone(&humps(), ChannelColor::Red).scale(HistogramScale::Sqrt);
+    let data = HistogramData::tone(&humps(), ChannelColor::Channel(DataChannel::Red)).scale(HistogramScale::Sqrt);
     Histogram::new("Histogram", &data).show(ui).into()
 }
 
 #[story(Histogram<'static>, covers = [], drive = Drive::Never)]
 fn histogram_gain(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let data = HistogramData::tone(&humps(), ChannelColor::Red);
+    let data = HistogramData::tone(&humps(), ChannelColor::Channel(DataChannel::Red));
     Histogram::new("Histogram", &data).gain(0.5).show(ui).into()
 }
 

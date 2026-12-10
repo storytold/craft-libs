@@ -90,7 +90,7 @@ fn channels_outline_and_ribbon_both_keep_the_peak_scale_with_clip_spikes() {
     let mut counts = vec![100_u32; 256];
     counts[128] = 100_000;
     let bins: Vec<f32> = counts.iter().map(|&count| count as f32).collect();
-    let channels = [(&counts[..], ChannelColor::Red)];
+    let channels = [(&counts[..], ChannelColor::Channel(DataChannel::Red))];
     let peak = HistogramData::channels(&channels).scale(HistogramScale::Peak);
     let clipped = HistogramData::channels(&channels).scale(HistogramScale::ClipSpikes);
     assert_ne!(tone_heights(&bins, HistogramScale::Peak), tone_heights(&bins, HistogramScale::ClipSpikes));
@@ -100,8 +100,8 @@ fn channels_outline_and_ribbon_both_keep_the_peak_scale_with_clip_spikes() {
         let env = Env::of(ui);
         let inks = HistogramInks::new(&StyleCx::of_env(ui.ctx(), &env));
         assert_eq!(
-            outline_shapes(rect, &clipped, &bins, ChannelColor::Red, &inks, HistogramAxis::LevelsAcross),
-            outline_shapes(rect, &peak, &bins, ChannelColor::Red, &inks, HistogramAxis::LevelsAcross),
+            outline_shapes(rect, &clipped, &bins, ChannelColor::Channel(DataChannel::Red), &inks, HistogramAxis::LevelsAcross),
+            outline_shapes(rect, &peak, &bins, ChannelColor::Channel(DataChannel::Red), &inks, HistogramAxis::LevelsAcross),
         );
         assert_eq!(
             plot_shapes(rect, &clipped, HistogramLook::Rgb, &inks, PlotOrientation::default()),
@@ -125,7 +125,7 @@ fn crossing_channels_keep_the_overlap_colour_under_both() {
 fn levels_up_runs_the_bins_bottom_to_top_with_counts_to_the_right() {
     for axis in [HistogramAxis::LevelsAcross, HistogramAxis::LevelsUp] {
         let mut fixture = Fixture::new(move |ui| {
-            let data = HistogramData::tone(&[1_u32, 1, 10, 10], ChannelColor::Red);
+            let data = HistogramData::tone(&[1_u32, 1, 10, 10], ChannelColor::Channel(DataChannel::Red));
             Histogram::new("Histogram", &data).axis(axis).show(ui);
         });
         fixture.settle();
