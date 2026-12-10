@@ -34,11 +34,12 @@ use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::geometry::quad::Homography;
 use craft_behavior::kurbo::{Point as Point64, Rect as Rect64};
 use craft_behavior::{CanvasView, Metrics, PixelSize};
-use detail::{texel_extent, texel_origin};
+use detail::{outside, shares_texels, texel_extent, texel_origin};
 use egui::epaint::{Mesh, Vertex};
 use egui::{Color32, ColorImage, Context, Id, Pos2, Response, Shape, TextureFilter, TextureOptions, TextureWrapMode, Vec2, pos2};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 /// The style of a raster display: it has no look of its own.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
@@ -235,7 +236,24 @@ struct Shown {
 /// The revision each texture of a display shows, which is what the source is asked about: what changed since then.
 /// It lives as long as the display does, so a pass the display skipped loses no damage.
 #[derive(Clone, Default)]
-struct Held(HashMap<Level, Revision>);
+struct Held {
+    revisions: HashMap<Level, Revision>,
+    /// The texels of the detail textures shown, so a new detail region reads only what they do not hold
+    /// ([`RasterDisplay::detail_image`]).
+    details: Vec<KeptDetail>,
+    /// Counts the display's updates: a detail gives its texels only to the regions of a later update.
+    update: u64,
+}
+
+/// The texels of a detail texture at the revision they show.
+#[derive(Clone)]
+struct KeptDetail {
+    plan: DetailPlan,
+    revision: Revision,
+    image: Arc<ColorImage>,
+    /// The update that put it.
+    update: u64,
+}
 
 /// What a display did in a pass.
 #[derive(Debug)]
@@ -472,26 +490,75 @@ impl<'a> RasterDisplay<'a> {
         let current = state.shown().filter(|texture| [texture.size.width as usize, texture.size.height as usize] == expected);
         if let Some(texture) = current {
             if matches!(state, TextureState::Ready(_)) {
-                held.0.insert(level, revision);
+                held.revisions.insert(level, revision);
                 return (texture, PixelRect::default());
             }
-            if let Some(damage) = held.0.get(&level).and_then(|since| source.damage(*since)) {
+            if let Some((since, damage)) = held.revisions.get(&level).and_then(|since| Some((*since, source.damage(*since)?))) {
                 let dirty = snap_to_texels(damage.intersect(&region), origin, factor).intersect(&region);
-                let updated = if dirty.is_empty() {
+                let at = texel_origin(dirty, origin, factor);
+                let image = (!dirty.is_empty()).then(|| Self::read_region(source, dirty, factor));
+                let updated = match &image {
                     // The pixels changed elsewhere: no texel of this texture is new, and the entry takes the revision.
-                    store.put_region(ctx, &level, revision, [0, 0], ColorImage::new([0, 0], Vec::new())).map(|texture| (texture, dirty))
-                } else {
-                    let image = Self::read_region(source, dirty, factor);
-                    store.put_region(ctx, &level, revision, texel_origin(dirty, origin, factor), image).map(|texture| (texture, dirty))
+                    None => store.put_region(ctx, &level, revision, [0, 0], ColorImage::new([0, 0], Vec::new())),
+                    Some(image) => store.put_region(ctx, &level, revision, at, image.clone()),
                 };
-                if let Some(updated) = updated {
-                    held.0.insert(level, revision);
-                    return updated;
+                if let Some(texture) = updated {
+                    held.revisions.insert(level, revision);
+                    if let Level::Detail(plan) = level
+                        && let Some(kept) = held.details.iter_mut().find(|kept| kept.plan == plan && kept.revision == since)
+                    {
+                        if let Some(image) = &image {
+                            let size = [image.width(), image.height()];
+                            blit(Arc::make_mut(&mut kept.image), [at[0] as usize, at[1] as usize], image, [0, 0], size);
+                        }
+                        kept.revision = revision;
+                    }
+                    return (texture, dirty);
                 }
             }
         }
-        held.0.insert(level, revision);
-        (store.put(ctx, level, revision, Self::read_region(source, region, factor)), region)
+        held.revisions.insert(level, revision);
+        let (image, read) = match level {
+            Level::Detail(plan) => Self::detail_image(source, held, plan, revision),
+            Level::Base(_) => (Self::read_region(source, region, factor), region),
+        };
+        (store.put(ctx, level, revision, image), read)
+    }
+
+    /// The texels of detail `plan` at the source's `revision`, and the part of its region read for them. A detail kept
+    /// from an earlier update, of the same revision and factor, that overlaps it on the same texel grid gives the texels
+    /// the two share, and only the rest is read: a pan that moves the region by a step reads that step's strip, not the
+    /// whole view again (photocraft#21699). The details of one update (a wrapping display's copies) read on their own.
+    /// The texels are kept for the next region.
+    fn detail_image(source: &dyn RasterSource, held: &mut Held, plan: DetailPlan, revision: Revision) -> (ColorImage, PixelRect) {
+        let (region, factor) = (plan.region, plan.factor);
+        let origin = [region.x0, region.y0];
+        let shared = held
+            .details
+            .iter()
+            .filter(|kept| kept.update < held.update && kept.revision == revision && kept.plan.factor == factor)
+            .find_map(|kept| shares_texels(kept.plan.region, region, factor).map(|shared| (Arc::clone(&kept.image), kept.plan.region, shared)));
+        let (image, read) = match shared {
+            None => (Self::read_region(source, region, factor), region),
+            Some((kept, from, shared)) => {
+                let mut image = ColorImage::filled(texel_extent(region, factor), Color32::TRANSPARENT);
+                let [x, y] = texel_origin(shared, origin, factor);
+                let [kx, ky] = texel_origin(shared, [from.x0, from.y0], factor);
+                blit(&mut image, [x as usize, y as usize], &kept, [kx as usize, ky as usize], texel_extent(shared, factor));
+                let mut read = PixelRect::default();
+                for strip in outside(region, shared) {
+                    let part = Self::read_region(source, strip, factor);
+                    let [x, y] = texel_origin(strip, origin, factor);
+                    let size = [part.width(), part.height()];
+                    blit(&mut image, [x as usize, y as usize], &part, [0, 0], size);
+                    read = read.union(&strip);
+                }
+                (image, read)
+            }
+        };
+        held.details.retain(|kept| kept.plan != plan);
+        held.details.push(KeptDetail { plan, revision, image: Arc::new(image.clone()), update: held.update });
+        (image, read)
     }
 
     /// Drops every texture of this display.
@@ -510,7 +577,20 @@ impl<'a> RasterDisplay<'a> {
         for (sharp, wrap) in Self::samplings() {
             Self::store(ctx, id, sharp, wrap).retain(ctx, kept);
         }
-        held.0.retain(|level, _| kept(level));
+        held.revisions.retain(|level, _| kept(level));
+        held.details.retain(|detail| plans.contains(&detail.plan));
+    }
+}
+
+/// Copies the `size` texels of `src` at `from` into `dst` at `at`, cut to both images.
+fn blit(dst: &mut ColorImage, at: [usize; 2], src: &ColorImage, from: [usize; 2], size: [usize; 2]) {
+    let width = size[0].min(src.width().saturating_sub(from[0])).min(dst.width().saturating_sub(at[0]));
+    let height = size[1].min(src.height().saturating_sub(from[1])).min(dst.height().saturating_sub(at[1]));
+    let (dst_width, src_width) = (dst.width(), src.width());
+    for row in 0..height {
+        let d = (at[1] + row) * dst_width + at[0];
+        let s = (from[1] + row) * src_width + from[0];
+        dst.pixels[d..d + width].copy_from_slice(&src.pixels[s..s + width]);
     }
 }
 
@@ -575,6 +655,7 @@ impl Component for RasterDisplay<'_> {
             (None, Extent::Tiled) => (document, Tiles::covering(space.view.visible(), whole)),
         };
         let mut held = std::mem::take(cx.keep::<Held>());
+        held.update = held.update.wrapping_add(1);
         let source = match &self.picture {
             Picture::Source(source) if !document.is_empty() => *source,
             // An empty document, or a picture the app paints: the display holds no textures.

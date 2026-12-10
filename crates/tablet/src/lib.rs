@@ -1,6 +1,26 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-//! Pen tablet input on X11 and Xwayland, which winit reports as a plain mouse, and on native Wayland, where winit
-//! binds no tablet protocol.
+//! Pen tablet input that the windowing layer (winit 0.30) drops: on X11 and Xwayland, which winit reports as a plain
+//! mouse, on native Wayland, where winit binds no tablet protocol, and on macOS and Windows, where winit drops the pen's
+//! pressure, tilt, rotation, barrel button or eraser end.
+//!
+//! - **macOS** (`macos::Monitor`): an AppKit local event monitor reads the tablet fields of each `NSEvent` before
+//!   winit sees the event, so every pointer event the UI handles already has its pen sample ([`appkit`] maps them).
+//! - **Windows Ink** (`windows_ink::Monitor`): thread-local message hooks read each pen message's samples (pressure,
+//!   tilt, rotation, eraser end, every coalesced frame), the barrel button and the eraser end from
+//!   `GetPointerPenInfo` and `GetPointerPenInfoHistory` ([`windows_ink`] maps and keeps them).
+//! - **WinTab** (`wintab`, feature `wintab`): with Windows Ink disabled for the tablet, a WinTab 1.4 system context on
+//!   the app's window supplies pressure, tilt, rotation, an airbrush's finger wheel, the eraser end and the pen's
+//!   buttons, polled once per frame.
+//!
+//! - **Browsers** (`web`, feature `web`): a pen's pressure from the page's `PointerEvent.pressure`, which eframe's
+//!   egui events leave out.
+//!
+//! - **egui apps** (`egui::Tablet`, feature `egui`): one call starts the reader that fits the window, and each frame
+//!   gets the pen's pressure (`egui::pen_force`), the pen's moves and presses on native Wayland (with feature `wayland`
+//!   as well), and a sample callback.
+//!
+//! The `unsafe` platform calls those need live in `craft-appkit` (macOS), in `craft-win32` (the Windows Ink hooks) and in
+//! the `wintab` crate (WinTab); this crate has none.
 //!
 //! [`spawn_pen`] opens a second, pure-Rust X connection (x11rb's `RustConnection`, no libxcb),
 //! selects XInput2 raw events on the root window and reports the pen's pressure, tilt, barrel
@@ -16,21 +36,43 @@
 //! sample, since the compositor then stops moving the window's pointer with the pen.
 //!
 //! [`pen`] is the pure mapping from XInput2 valuators to samples, [`xi`] the one to pressure
-//! alone, and [`wayland`] the one from tablet v2 tool events to pen events; all three build everywhere. The readers
-//! are Linux only: elsewhere [`spawn`], [`spawn_pen`] and [`spawn_wayland_pen`] return [`Error::Unsupported`].
+//! alone, [`wayland`] the one from tablet v2 tool events to pen events, [`appkit`] the one from `NSEvent` fields and
+//! [`windows_ink`] the one from pointer messages; all of them build everywhere. [`spawn`], [`spawn_pen`],
+//! [`spawn_wayland_pen`] and [`spawn_wayland_pointer`] are Linux only: elsewhere they return [`Error::Unsupported`].
+//!
+//! [`spawn_wayland_pointer`] reads the same Wayland tablet v2 events as ordered pointer actions (moves, presses,
+//! releases and leaves, see [`wayland::pointer`]) instead of [`spawn_wayland_pen`]'s per-frame state, and lets the app
+//! choose the pen's cursor with `WaylandPointer::set_cursor` (with the `wayland` feature, on Linux).
 
 use std::sync::Arc;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
+pub mod appkit;
+#[cfg(feature = "egui")]
+pub mod egui;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod pen;
+mod w3c;
 pub mod wayland;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 mod wayland_reader;
+pub mod web;
+pub mod windows_ink;
+#[cfg(all(windows, feature = "wintab"))]
+pub mod wintab;
+#[cfg(any(all(windows, feature = "wintab"), test))]
+mod wintab_feed;
 #[cfg(target_os = "linux")]
 mod x11;
 pub mod xi;
 
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub use craft_wayland::compositor_offers_tablet;
+/// The cursor a pen shows over the window, for [`WaylandPointer::set_cursor`].
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub use craft_wayland::{Cursor as WaylandCursor, CursorShape};
 pub use pen::Sample;
 pub use wayland::PenEvent;
 
@@ -38,7 +80,8 @@ pub use wayland::PenEvent;
 #[doc = include_str!("../README.md")]
 struct ReadmeExamples;
 
-/// The name of the input interface the reader uses, for an app's About box or diagnostics.
+/// The name of the input interface the X11 reader ([`spawn`], [`spawn_pen`]) uses, for an app's About box or
+/// diagnostics. The Wayland, macOS, Windows Ink and WinTab readers use other interfaces.
 pub const INTERFACE: &str = "XInput2";
 
 /// Why the reader did not start.
@@ -47,7 +90,9 @@ pub enum Error {
     /// Not Linux: there is no X server or Wayland compositor to read.
     Unsupported,
     /// No X server, no XInput 2.1, not a Wayland window, no tablet protocol from the compositor, or the reader thread
-    /// could not start.
+    /// could not start. On macOS, not the main thread or AppKit did not install the monitor. On Windows, the
+    /// `WH_GETMESSAGE` hook did not install or the thread already has a live `windows_ink::Monitor`, or for WinTab: no window handle, wintab32.dll or one of its functions did not load, no digitizer,
+    /// no pressure axis, or the context did not open.
     Unavailable(String),
 }
 
@@ -147,6 +192,79 @@ where
     }
 }
 
+/// A running native Wayland pointer reader. Dropping it stops the reader thread and waits for it to end.
+#[derive(Debug)]
+pub struct WaylandPointer {
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    tablet: craft_wayland::Tablet,
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    queue: wayland_reader::Queue,
+}
+
+impl WaylandPointer {
+    /// The actions since the last drain, in order, each with the protocol id of its tool.
+    pub fn drain(&self) -> Vec<(u32, wayland::pointer::Action)> {
+        #[cfg(all(target_os = "linux", feature = "wayland"))]
+        {
+            std::mem::take(&mut *self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+        }
+        #[cfg(not(all(target_os = "linux", feature = "wayland")))]
+        {
+            Vec::new()
+        }
+    }
+
+    /// Shows `cursor` for the tools over the window, now and whenever one comes in over it (the default arrow until
+    /// this is called). Without the compositor's `wp_cursor_shape_manager_v1` every cursor but
+    /// [`WaylandCursor::Hidden`] shows as a crosshair, if the compositor offers `wl_compositor` and `wl_shm` and the
+    /// bitmap can be made; otherwise the cursor is left to the compositor.
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    pub fn set_cursor(&self, cursor: WaylandCursor) {
+        self.tablet.set_cursor(cursor);
+    }
+}
+
+/// Starts reading the pen of the native Wayland `window` as pointer actions, in a thread named `thread_name`, through
+/// the tablet v2 protocol on the window's own connection.
+///
+/// Each tool's events go through a [`wayland::pointer::Tool`], which turns them into the moves (each with its
+/// [`Sample`]), button presses and releases, and leaves the app's pointer needs, in order: unlike [`PenEvent`]'s
+/// per-frame state, a press and release within one frame both arrive. The reader queues them, at most a few thousand
+/// with the oldest moves giving way first, for [`WaylandPointer::drain`], and calls `wake` from the reader thread when
+/// it queued some. Only the window's own surface gets actions; the app's other surfaces get none.
+///
+/// Like [`spawn_wayland_pen`], the compositor stops moving the app's pointer with the pen while the reader runs, the
+/// reader keeps `window` alive until it stops, `on_closed` runs once when it ends, and it returns an error and starts
+/// nothing for a window that is not a native Wayland window or a compositor without the tablet protocol. Without the
+/// `wayland` feature it returns [`Error::Unavailable`] on Linux, and [`Error::Unsupported`] elsewhere.
+///
+/// `wake` and `on_closed` must not wait on the thread that drops the [`WaylandPointer`]: dropping it joins the reader
+/// thread, and `wake` runs on that thread.
+pub fn spawn_wayland_pointer<W>(
+    thread_name: &str,
+    window: Arc<W>,
+    wake: impl Fn() + Send + 'static,
+    on_closed: impl FnOnce() + Send + 'static,
+) -> Result<WaylandPointer, Error>
+where
+    W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
+{
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    {
+        wayland_reader::spawn_pointer(thread_name, window, wake, on_closed).map(|(tablet, queue)| WaylandPointer { tablet, queue })
+    }
+    #[cfg(all(target_os = "linux", not(feature = "wayland")))]
+    {
+        let _ = (thread_name, window, wake, on_closed);
+        Err(Error::Unavailable("craft-tablet was built without its `wayland` feature".to_owned()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (thread_name, window, wake, on_closed);
+        Err(Error::Unsupported)
+    }
+}
+
 #[cfg(all(test, any(not(target_os = "linux"), not(feature = "wayland"))))]
 mod tests {
     use raw_window_handle::{DisplayHandle, HandleError, WindowHandle};
@@ -177,6 +295,13 @@ mod tests {
     #[test]
     fn the_wayland_reader_needs_its_feature() {
         let started = spawn_wayland_pen("test-tablet", Arc::new(NoWindow), |_, _| {}, || {});
+        assert!(matches!(&started, Err(Error::Unavailable(reason)) if reason.contains("`wayland` feature")), "{started:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_wayland_pointer_needs_its_feature() {
+        let started = spawn_wayland_pointer("test-tablet", Arc::new(NoWindow), || {}, || {});
         assert!(matches!(&started, Err(Error::Unavailable(reason)) if reason.contains("`wayland` feature")), "{started:?}");
     }
 }

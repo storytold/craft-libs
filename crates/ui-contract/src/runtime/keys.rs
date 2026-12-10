@@ -521,6 +521,9 @@ pub(crate) struct Stage {
     /// The keys that were down when a modal layer opened or closed: their repeats reach neither layer until a fresh
     /// press or the release.
     held_over: Vec<Key>,
+    /// The Space held down began as the canvas's, over the document canvas with a control focused elsewhere: its repeats
+    /// are the canvas's too, whether or not its press fired a command that holds the key.
+    canvas_space_down: bool,
     /// The modifiers of the last Escape of the pass that became a `Cancel`.
     escape_mods: Option<Mods>,
     /// The Escapes that windows opened from this one handed on (`intents::hand_on_cancel`), by their modifiers: the next

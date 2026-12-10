@@ -462,6 +462,9 @@ pub struct ParamDialog<'a> {
     /// The pager row under the preview pane; its step comes back as `ParamDialogOutput::preview_step`.
     #[prop]
     preview_pager: Option<PanePager>,
+    /// Optional document thumbnail width in points, bounded by the window; other layouts ignore it.
+    #[prop(quantity = "points, from the host's document thumbnail preference")]
+    document_preview_width: Option<f32>,
     /// The host's drawing over the picture of a `Ready` preview.
     #[prop(func = "FnOnce(&ContentPainterCx, CanvasTransform, Rect)")]
     preview_overlay: Option<PaneOverlay<'a>>,
@@ -601,6 +604,7 @@ impl<'a> ParamDialog<'a> {
             preview_on: None,
             preview: None,
             preview_pager: None,
+            document_preview_width: None,
             preview_overlay: None,
             preview_tint: None,
             click_centres: true,
@@ -754,6 +758,7 @@ impl<'a> ParamDialog<'a> {
             preview_on,
             preview,
             preview_pager,
+            document_preview_width,
             mut preview_overlay,
             preview_tint,
             click_centres,
@@ -966,7 +971,7 @@ impl<'a> ParamDialog<'a> {
                     Stack::new().show(ui, |ui, _| {
                         show_rows(ui, values);
                         let notes = (host_notes.as_slice(), host_note_keys.as_slice());
-                        shown_preview = show_thumbnail_preview(ui, &preview_label, state, &mut extras, click_centres, notes);
+                        shown_preview = show_thumbnail_preview(ui, &preview_label, state, &mut extras, click_centres, notes, document_preview_width);
                     });
                 }
                 (Some(state), layout) => {
@@ -1549,6 +1554,7 @@ fn show_thumbnail_preview(
     extras: &mut PaneExtras<'_>,
     click_centres: bool,
     (notes, note_keys): (&[Label], &[(usize, Arc<str>)]),
+    width: Option<f32>,
 ) -> ShownPreview {
     let picture = match state {
         PreviewState::Ready(texture) => Some(texture.size),
@@ -1557,6 +1563,9 @@ fn show_thumbnail_preview(
     let mut shown = ShownPreview::default();
     Row::new().show(ui, |ui, _| {
         let mut pane = PreviewPane::state(label.clone(), state.clone(), &PreviewView::fixed()).click_centres(click_centres).thumbnail(true);
+        if let Some(width) = width {
+            pane = pane.thumbnail_width(width);
+        }
         if let Some(tint) = extras.tint {
             pane = pane.tint(tint);
         }
@@ -1666,6 +1675,7 @@ pub struct HostedParamDialog {
     preview_on: bool,
     /// An opt-in observer of the final live values, before they are discarded.
     close_values: Option<CloseValues>,
+    preview_changed: Option<Box<dyn FnMut(bool) + Send>>,
     /// The preview picture the host last gave (`set_preview`).
     picture: Option<PreviewState>,
     /// The pager row under the preview pane the host last gave (`set_preview_pager`).
@@ -1815,6 +1825,7 @@ impl HostedParamDialog {
             previews,
             preview_on: true,
             close_values: None,
+            preview_changed: None,
             picture: None,
             pager: None,
             overlay: None,
@@ -2018,6 +2029,21 @@ impl HostedParamDialog {
     pub fn on_close_values(mut self, observer: impl FnOnce(&Context, &DialogFields, bool) + Send + 'static) -> Self {
         self.close_values = Some(Box::new(observer));
         self
+    }
+
+    /// Reports changes to the Preview check box so the host can remember its last choice across OK and Cancel.
+    #[must_use]
+    pub fn on_preview_changed(mut self, report: impl FnMut(bool) + Send + 'static) -> Self {
+        self.preview_changed = Some(Box::new(report));
+        self
+    }
+
+    fn report_preview_change(&mut self, previous: bool) {
+        if previous != self.preview_on
+            && let Some(report) = self.preview_changed.as_mut()
+        {
+            report(self.preview_on);
+        }
     }
 
     /// The ids of the actions the custom rows requested since the last call (`CustomContext::request_action`).
@@ -2393,6 +2419,7 @@ impl StackDialog for HostedParamDialog {
             dialog.holds_edits(true)
         });
         self.previews = dialog.previews;
+        let preview_before = self.preview_on;
         dialog = dialog
             .preview_on(Bind::bound(&mut self.preview_on))
             .values_opened(self.opening.clone())
@@ -2467,6 +2494,9 @@ impl StackDialog for HostedParamDialog {
         if !measuring && shown.closed.is_some() {
             self.retire_drafts(ui.ctx());
         }
+        if !measuring {
+            self.report_preview_change(preview_before);
+        }
         match (shown.result, shown.closed) {
             (Some(mut result), _) => {
                 result.id = self.id;
@@ -2533,7 +2563,8 @@ impl StackDialog for HostedParamDialog {
         self.retire_rows.extend(edited_rows(&params, &self.fields, &staged));
         self.retire_rows.extend(fields.iter().map(|(key, _)| key.clone()));
         self.fields = staged;
-        self.preview_on = preview;
+        let previous = std::mem::replace(&mut self.preview_on, preview);
+        self.report_preview_change(previous);
         self.reconcile_drafts(ctx);
         Ok(())
     }
