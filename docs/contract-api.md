@@ -571,6 +571,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn float(&mut self, document: &D, rect: Rect) -> Option<u64>`. Float `document` from its group into a new window at `rect`.
   - `pub fn float_all(&mut self, area: Rect, size: Vec2, step: f32)`. Every document into its own floating window, cascaded from `area`'s top left.
   - `pub fn consolidate(&mut self, active: Option<&D>)`. Every document back into one docked group, the active one shown.
+  - `pub fn consolidate_in_pane_order(&mut self, active: Option<&D>)`. Join whole panes with the active pane first.
   - `pub fn split_into(&mut self, n: usize)`. Split the docked documents into `n` groups for an n-up arrangement, in order.
   - `pub fn new_window_for(&mut self, document: &D, rect: Rect) -> u64`. A second view of `document`: the same document id in a new window; the app keeps one view state per (document, window).
   - `pub fn close_window(&mut self, id: u64) -> bool`. Closes floating window `id`.
@@ -3756,6 +3757,7 @@ The command board: the registry and typed sets, per-frame state, the queue, firi
   - `pub fn states(mut self, states: &Tracked<CommandStates>) -> Self`. The app-scope command states the app holds.
   - `pub fn overrides(mut self, overrides: Arc<Overrides>) -> Self`. The user's binding overrides; the keymap is rebuilt when the `Arc` changes.
   - `pub fn holds(mut self, delay: Option<f64>) -> Self`. Turns hold bindings on with the app's hold delay in seconds, `Some(delay)`; `None`, the default, turns them off.
+  - `pub fn shortcut_repeats(mut self, viewport: ViewportId, command_ids: Arc<[String]>) -> Self`. Overrides the root shortcut-repeat setting for one viewport for the coming frame.
   - `pub fn catalog(mut self, catalog: AppCatalog) -> Self`. The frame's app catalog; the keymap is rebuilt when the platform, the overrides or the catalog's generation change.
   - `pub fn gate(mut self, gate: CommandGate) -> Self`. The one gate over commands.
   - `pub fn paste_reads_clipboard(mut self, on: bool) -> Self`. Whether the library's Paste ([`EditCommands::Paste`]), fired at the app by a menu row, a toolbar button or the palette, first asks the platform for the clipboard in the pass that fires it and reaches the app with the clipboard's content, as ⌘V does.

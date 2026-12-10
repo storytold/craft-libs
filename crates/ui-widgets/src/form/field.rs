@@ -35,7 +35,19 @@ impl Help {
     }
 }
 
-/// The style of a field: no look of its own, the label step and the help line carry it; a readout's row is a control high.
+/// The height of a read-only `Field::value` row. An app can set this in `RootEnv::values`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ReadoutHeight {
+    /// Fit the row to its text and other content.
+    #[default]
+    Content,
+    /// Match at least the height of an editable control in a mixed form.
+    Control,
+}
+
+/// The style of a field: the label and the help line carry its look.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FieldRowStyle {
@@ -61,8 +73,7 @@ pub struct Field<'a> {
     layout: Option<FieldLayout>,
     /// The static text a readout field reports as its node's value (`Field::value`).
     value: Option<String>,
-    /// The field is a readout (`Field::value`): its row is a control high, so readouts and editable fields in one
-    /// form keep one row pitch.
+    /// Whether the field is a readout (`Field::value`) and follows the app's `ReadoutHeight`.
     #[style_key]
     readout: bool,
     /// The controls at the row's end edge (`Field::trailing`).
@@ -92,8 +103,7 @@ impl<'a> Field<'a> {
     }
 
     /// A readout field: its body shows the static `text` (a `Text` in the body closure), which the field reports as its
-    /// node's value, read by assistive technology and by tests; it is not editable. The row is a control high, as an
-    /// editable field's, so a form's readouts and fields keep one row pitch.
+    /// node's value for assistive technology. Its height follows the app's [`ReadoutHeight`].
     #[must_use]
     pub fn value(mut self, text: impl Into<String>) -> Self {
         self.value = Some(text.into());
@@ -154,7 +164,11 @@ impl Component for Field<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, key: FieldStyleKey) -> FieldRowStyle {
-        let metrics = if key.readout { Metrics::new().min_size(Vec2::new(0.0, cx.control().height)) } else { Metrics::new() };
+        let metrics = if key.readout && cx.env::<ReadoutHeight>() == ReadoutHeight::Control {
+            Metrics::new().min_size(Vec2::new(0.0, cx.control().height))
+        } else {
+            Metrics::new()
+        };
         FieldRowStyle { metrics }
     }
 

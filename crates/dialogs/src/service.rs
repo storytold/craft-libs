@@ -1423,6 +1423,42 @@ pub(crate) mod service_tests {
         assert!(service.take_answer(id).is_none());
     }
 
+    // An Open or Folder panel that never answers cannot be closed from outside: once its pick is
+    // forgotten, a new pick for the same purpose still shows, its answer reaches its own ticket,
+    // nothing stays queued, and the stale panel's late answer is dropped (photocraft#22246).
+    #[trial]
+    fn a_pick_after_a_forgotten_open_or_folder_panel_still_shows() {
+        for request in [PickRequest::open("image"), PickRequest::folder("export")] {
+            let (service, mut panels) = FileService::new(Wake::none());
+            panels.backend_problem = || None;
+            let replies: Rc<RefCell<Vec<crate::Reply>>> = Rc::default();
+            let kept = replies.clone();
+            panels.dialogs.set_custom(move |_, reply| {
+                kept.borrow_mut().push(reply);
+                crate::native::Shown::default()
+            });
+
+            let stale = service.pick(request.clone());
+            panels.pump(NONE);
+            assert_eq!(replies.borrow().len(), 1, "the first panel shows");
+            service.forget(stale);
+            let again = service.pick(request.clone());
+            panels.pump(NONE);
+            assert_eq!(replies.borrow().len(), 2, "the new pick shows beside the stale panel");
+            assert_eq!(panels.dialogs.queued(), 0, "no request is left waiting");
+
+            let chosen = PathBuf::from("/x/chosen");
+            replies.borrow_mut().remove(1).send(Answer::Paths(vec![chosen.clone()]));
+            panels.pump(NONE);
+            assert_eq!(answered(&service, again), Picked::Paths(vec![chosen]), "the answer reaches the new pick");
+
+            replies.borrow_mut().remove(0).send(Answer::Paths(vec![PathBuf::from("/x/late")]));
+            panels.pump(NONE);
+            assert!(service.take_answer(stale).is_none(), "the stale panel's late answer is dropped");
+            assert!(service.pending_pick().is_none(), "nothing is left pending");
+        }
+    }
+
     // Saving over an existing `PHOTO.PNG` with Lowercase Extension on writes `PHOTO.PNG`, the
     // file the panel asked about, not a new `PHOTO.png` beside it (on a file system that tells
     // letter case apart) or a renamed one (on one that does not). A new name is still lowercased.

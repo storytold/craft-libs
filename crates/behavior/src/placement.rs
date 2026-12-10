@@ -223,7 +223,10 @@ fn make(size: [f32; 2], pos_px: Option<[i32; 2]>, scale: f32, zoom: f32, monitor
 /// - `normal` is kept as saved while `maximized`; only the flag says it was maximized.
 /// - Off screen: when less than 64×64 pt of the window's top strip lies on any one monitor, the
 ///   window moves to its saved monitor, else the one [`monitor_of`] finds for it, else the primary.
-/// - The size is clamped to the usable area of the monitor it lands on and to `min`.
+/// - The size is clamped to the usable area of the monitor it lands on and to `min`. A window laid across two or
+///   more monitors that cover all of it between them (a few pixels of slack aside) keeps its saved place instead,
+///   with its size raised to `min` and, on each axis it lies inside a monitor on, clamped to that monitor's usable
+///   size.
 /// - A different `scale` than saved is taken from the monitor; the size stays in points.
 /// - [`Defaults::no_position`]: no position in, none out.
 /// - Full screen comes back only with [`Defaults::restore_fullscreen`].
@@ -276,17 +279,79 @@ fn restore(s: &Placement, monitors: &[Monitor], home: &Monitor, primary: &Monito
         None => by_key().unwrap_or(home),
     };
 
-    let fitted = fit(size, target.usable(d.screen_room), d.min);
-    let kept = visible && fitted == size;
+    // A window laid across two or more monitors that cover it between them keeps its place, and its size within the
+    // room of each monitor it lies inside on an axis. It is measured at its size raised to `min` and at the scale it
+    // opens at.
+    let on_saved = s.monitor.as_ref() == Some(&target.key);
+    let raised = fit(size, [MAX_POINTS; 2], d.min);
+    let opens_at = if on_saved { s.scale } else { target.safe_scale() };
+    let across = saved_pos.filter(|_| visible).and_then(|p| room_across(monitors, p, raised, opens_at, d.screen_room));
+    let fitted = match across {
+        Some(room) => fit(raised, room, d.min),
+        None => fit(size, target.usable(d.screen_room), d.min),
+    };
+    let kept = visible && (across.is_some() || fitted == size);
     let pos = saved_pos.map(|p| if kept { p } else { target.keep_on(p, fitted) });
     // A kept position on the saved monitor keeps its saved scale: the pixel ranges of mixed-DPI
     // monitors overlap, and the position was measured at that scale.
-    let scale = if kept && s.monitor.as_ref() == Some(&target.key) { s.scale } else { target.safe_scale() };
+    let scale = if kept && on_saved { s.scale } else { target.safe_scale() };
     Placement {
         maximized: s.maximized,
         fullscreen: s.fullscreen && d.restore_fullscreen,
         ..make(fitted, pos, scale, s.zoom, Some(target.key.clone()))
     }
+}
+
+/// The room in points at `scale` of the window at `pos` (desktop pixels) of `size` points at `scale`, when it lies on
+/// two or more monitors that cover all of it between them, up to 8 px of slack on each side aside (Windows' snapped offset);
+/// `None` otherwise. On each axis the room is the least usable size (the work area, else the monitor less `room`) of
+/// the monitors the window lies inside on that axis, and unbounded where it crosses every one. Mirrored displays,
+/// which list the same area twice, count as one.
+fn room_across(monitors: &[Monitor], pos: [i32; 2], size: [f32; 2], scale: f32, room: [f32; 2]) -> Option<[f32; 2]> {
+    const SLACK_PX: f32 = 8.0;
+    let window = Rect::from_min_size(pos2(pos[0] as f32, pos[1] as f32), vec2(size[0], size[1]) * scale);
+    let inset = |extent: f32| SLACK_PX.min((extent - 1.0).max(0.0) * 0.5);
+    let slack = vec2(inset(window.width()), inset(window.height()));
+    let window = Rect::from_min_max(window.min + slack, window.max - slack);
+    if !window.is_positive() {
+        return None;
+    }
+    let mut areas: Vec<Rect> = Vec::new();
+    let mut fits = [MAX_POINTS; 2];
+    for monitor in monitors.iter().filter(|monitor| monitor.size_px.iter().all(|v| *v > 0)) {
+        let area = monitor.rect_px();
+        if !area.intersect(window).is_positive() || areas.contains(&area) {
+            continue;
+        }
+        let usable = monitor.usable(room);
+        for (i, (low, high)) in [(area.min.x, area.max.x), (area.min.y, area.max.y)].into_iter().enumerate() {
+            let (start, end) = if i == 0 { (window.min.x, window.max.x) } else { (window.min.y, window.max.y) };
+            if low <= start && end <= high {
+                fits[i] = fits[i].min(usable[i] * monitor.safe_scale() / scale);
+            }
+        }
+        areas.push(area);
+    }
+    if areas.len() < 2 {
+        return None;
+    }
+    // The cells between every edge of the window and of the areas inside it: each is wholly on an area or wholly off
+    // every one, so its center tells.
+    let edges = |low: f32, high: f32, of: fn(&Rect) -> [f32; 2]| {
+        let mut edges: Vec<f32> = areas.iter().flat_map(of).map(|v| v.clamp(low, high)).chain([low, high]).collect();
+        edges.sort_by(f32::total_cmp);
+        edges.dedup();
+        edges
+    };
+    let xs = edges(window.min.x, window.max.x, |area| [area.min.x, area.max.x]);
+    let ys = edges(window.min.y, window.max.y, |area| [area.min.y, area.max.y]);
+    let covered = xs.windows(2).all(|x| {
+        ys.windows(2).all(|y| {
+            let center = pos2((x[0] + x[1]) / 2.0, (y[0] + y[1]) / 2.0);
+            areas.iter().any(|area| area.contains(center))
+        })
+    });
+    covered.then_some(fits)
 }
 
 /// The monitor the window at `window_px` (desktop pixels) is on: the one showing most of it or, when none shows it,
@@ -394,6 +459,126 @@ mod tests {
         let s = saved([2000, 100], [800.0, 600.0], 2.0, &mac);
         let p = place(Some(&s), &[mac.clone(), ext], Some(0), &defaults());
         assert_eq!((p.monitor, p.scale, p.position_px), (Some(mac.key), 2.0, Some([2000, 100])));
+    }
+
+    /// A 2048×1152 primary with a 1920×1200 display on its right, as a desktop of one Space across both.
+    fn side_by_side() -> [Monitor; 2] {
+        [mon("Main", [0, 0], [2048, 1152], 1.0), mon("Side", [2048, 0], [1920, 1200], 1.0)]
+    }
+
+    #[test]
+    fn a_window_laid_across_two_monitors_keeps_its_place_and_size() {
+        let [main, side] = side_by_side();
+        let s = saved([0, 25], [3968.0, 1100.0], 1.0, &main);
+        let p = place(Some(&s), &[main.clone(), side], Some(0), &defaults());
+        assert_eq!((p.position_px, p.normal.size, p.monitor), (Some([0, 25]), [3968.0, 1100.0], Some(main.key)));
+        // The second display on the left, at negative pixels, and a few pixels of a snapped frame past the edges.
+        let left = mon("Left", [-1920, 0], [1920, 1200], 1.0);
+        let primary = mon("Main", [0, 0], [2048, 1152], 1.0).with_work_px([0, 0], [2048, 1112]);
+        let s = saved([-1925, -5], [3970.0, 1110.0], 1.0, &primary);
+        let p = place(Some(&s), &[primary, left], None, &defaults());
+        assert_eq!((p.position_px, p.normal.size), (Some([-1925, -5]), [3970.0, 1110.0]));
+    }
+
+    #[test]
+    fn thin_windows_across_monitors_keep_both_axes_and_restore_again() {
+        for vertical in [false, true] {
+            for scale in [0.5, 1.0, 2.0] {
+                for thin in [1.0, 8.0, 16.0, 17.0, 32.0] {
+                    let mut monitors = side_by_side();
+                    let (pos, size) = if vertical {
+                        for monitor in &mut monitors {
+                            monitor.pos_px.swap(0, 1);
+                            monitor.size_px.swap(0, 1);
+                            monitor.key.size_px.swap(0, 1);
+                        }
+                        ([25, 0], [thin, 3968.0 / scale])
+                    } else {
+                        ([0, 25], [3968.0 / scale, thin])
+                    };
+                    let mut d = defaults();
+                    d.min = [1.0; 2];
+                    let s = saved(pos, size, scale, &monitors[0]);
+                    let p = place(Some(&s), &monitors, Some(0), &d);
+                    assert_eq!((p.position_px, p.normal.size, p.scale), (Some(pos), size, scale), "vertical={vertical}, thin={thin}, scale={scale}");
+                    let again: Placement = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+                    let restored = place(Some(&again), &monitors, Some(0), &d);
+                    assert_eq!((restored.position_px, restored.normal.size, restored.scale), (Some(pos), size, scale));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_across_two_monitors_that_runs_off_both_is_fitted_to_one() {
+        let [main, side] = side_by_side();
+        // Below the primary's 1152 pixels the left part of the window is on no display.
+        let s = saved([100, 0], [3800.0, 1190.0], 1.0, &main);
+        let p = place(Some(&s), &[main.clone(), side.clone()], Some(0), &defaults());
+        assert!(in_work_area(&p, &main), "{p:?}");
+        // The display on the right is gone.
+        let s = saved([0, 25], [3968.0, 1100.0], 1.0, &main);
+        let p = place(Some(&s), std::slice::from_ref(&main), Some(0), &defaults());
+        assert!(in_work_area(&p, &main), "{p:?}");
+        // A mirrored display lists the primary's area again; together they cover no more of the window.
+        let mirror = mon("Mirror", [0, 0], [2048, 1152], 1.0);
+        let s = saved([0, 0], [3000.0, 1000.0], 1.0, &main);
+        let p = place(Some(&s), &[main.clone(), mirror.clone()], Some(0), &defaults());
+        assert!(in_work_area(&p, &main), "{p:?}");
+        // On one display and its mirror, a window taller than the usable height (the display less 48 pt) is fitted as
+        // it is on one display.
+        let s = saved([0, 0], [1600.0, 1150.0], 1.0, &main);
+        let p = place(Some(&s), &[main.clone(), mirror], Some(0), &defaults());
+        assert_eq!(p.normal.size, [1600.0, 1104.0]);
+    }
+
+    #[test]
+    fn a_window_across_two_monitors_is_measured_at_the_size_and_scale_it_opens_at() {
+        let [main, side] = side_by_side();
+        // 40 pt tall across the seam near the foot: raised to the 300 pt minimum it would run below both displays.
+        let s = saved([1800, 1100], [600.0, 40.0], 1.0, &main);
+        let p = place(Some(&s), &[main.clone(), side], Some(0), &defaults());
+        assert_eq!(p.normal.size, [600.0, 300.0]);
+        assert!(in_work_area(&p, &main), "{p:?}");
+        // Saved at scale 1 on a display that is gone; the displays there now are at scale 2, where the window is
+        // twice as many pixels as the two of them.
+        let dense = [mon("Dense", [0, 0], [2048, 1152], 2.0), mon("Dense side", [2048, 0], [1920, 1200], 2.0)];
+        let gone = mon("Gone", [0, 0], [4096, 1200], 1.0);
+        let s = saved([0, 25], [3968.0, 1100.0], 1.0, &gone);
+        let p = place(Some(&s), &dense, Some(0), &defaults());
+        assert_eq!(p.scale, 2.0);
+        assert!(in_work_area(&p, &dense[0]), "{p:?}");
+    }
+
+    #[test]
+    fn a_window_across_two_monitors_keeps_within_the_room_each_leaves_on_the_axis_it_lies_inside_it() {
+        let [main, side] = side_by_side();
+        // Neither display tells a work area: each loses 48 pt of height, the primary's leaving 1104.
+        let s = saved([0, 0], [3968.0, 1150.0], 1.0, &main);
+        let p = place(Some(&s), &[main.clone(), side.clone()], Some(0), &defaults());
+        assert_eq!((p.position_px, p.normal.size), (Some([0, 0]), [3968.0, 1104.0]));
+        // With work areas, the smaller one of the two bounds the height.
+        let main = main.with_work_px([0, 0], [2048, 1112]);
+        let side = side.with_work_px([2048, 0], [1920, 1120]);
+        let s = saved([0, 0], [3968.0, 1150.0], 1.0, &main);
+        let p = place(Some(&s), &[main.clone(), side], Some(0), &defaults());
+        assert_eq!((p.position_px, p.normal.size), (Some([0, 0]), [3968.0, 1112.0]));
+        // A mirror whose work area differs is still the same display.
+        let mirror = mon("Mirror", [0, 0], [2048, 1152], 1.0);
+        let s = saved([0, 0], [1600.0, 1150.0], 1.0, &main);
+        let p = place(Some(&s), &[main, mirror], Some(0), &defaults());
+        assert_eq!(p.normal.size, [1600.0, 1112.0]);
+    }
+
+    #[test]
+    fn a_window_on_the_second_monitor_opens_there_and_one_whose_monitor_is_gone_opens_on_the_primary() {
+        let [main, side] = side_by_side();
+        let s = saved([2400, 300], [400.0, 600.0], 1.0, &side);
+        let p = place(Some(&s), &[main.clone(), side.clone()], Some(0), &defaults());
+        assert_eq!((p.position_px, p.normal.size, p.monitor), (Some([2400, 300]), [400.0, 600.0], Some(side.key)));
+        let p = place(Some(&s), std::slice::from_ref(&main), Some(0), &defaults());
+        assert_eq!(p.monitor, Some(main.key.clone()));
+        assert!(in_work_area(&p, &main), "{p:?}");
     }
 
     #[test]
