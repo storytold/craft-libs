@@ -312,11 +312,11 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 // (`KeyUse::claims`).
                 let held = |owner: Option<Id>| held_claims.iter().find(|(id, held)| Some(*id) == owner && held == chord).map(|(id, _)| *id);
                 let owner = captures.iter().find(|(_, held)| held == chord).map(|(owner, _)| *owner);
-                // An unfocused canvas's Delete claim is its automatic fallback: one it holds, or one a framework
+                // An unfocused canvas's delete-key claim is its automatic fallback: one it holds, or one a framework
                 // canvas declares (`KeyUse::claims`). An app's own canvas (`Stop::host`) reads a declared chord from
-                // egui, so it keeps it. A collection taking bare Delete under the pointer keeps it when no explicit
+                // egui, so it keeps it. A collection taking bare Delete or Backspace under the pointer keeps it when no explicit
                 // owner has it.
-                if chord.key == Key::Delete
+                if matches!(chord.key, Key::Delete | Key::Backspace)
                     && chord.mods.is_none()
                     && !press_captured
                     && owner.is_none()
@@ -329,7 +329,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                     && let Some((id, target)) = hover
                     && target.delete
                 {
-                    let intent = Intent::delete(true, craft_behavior::Granularity::Unit);
+                    let intent = Intent::delete(chord.key == Key::Delete, craft_behavior::Granularity::Unit);
                     let source = place.map(|place| Source { place, shift: false, mods: chord.mods });
                     routed.entry(Some(id)).or_default().items.push(Item { intent, horizontal: false, source, reported: None });
                     continue;
