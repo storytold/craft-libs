@@ -175,7 +175,8 @@ fn children_of_choice(ac: &El) -> Option<&El> {
 /// selected alternate-content branch; each with the content controls that open before it and how
 /// many close after it. `pending` holds controls opened but not yet given to an element.
 fn collect<'a>(e: &'a El, name: &str, out: &mut Vec<(&'a El, ControlWrap)>, pending: &mut Vec<ContentControl>, depth: usize) {
-    if depth > 8 {
+    // The parser's own bound: a lower one loses rows (a repeating section takes two levels).
+    if depth > crate::xml::MAX_DEPTH {
         return;
     }
     for k in e.els() {
