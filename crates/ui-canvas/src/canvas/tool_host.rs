@@ -438,8 +438,8 @@ struct HostState {
     detached_session: Option<u64>,
     /// How many eases the canvas's tools asked for: the next one's number, which tells it from every earlier one.
     eases: u64,
-    /// The pass number in which `ToolHost::run` last ran for this canvas.
-    last_pass: Option<u64>,
+    /// The viewport and pass number in which `ToolHost::run` last ran for this canvas (pass numbers count per viewport).
+    last_pass: Option<(ViewportId, u64)>,
 }
 
 /// The rows a gesture's press or drag asked to show beside the pointer, and the snap lines and measures it marked.
@@ -486,7 +486,7 @@ fn state_id(canvas: Id) -> Id {
 /// Whether [`ToolHost::run`] ran for `canvas` in the current pass.
 pub(super) fn ran_in_pass(ctx: &Context, canvas: Id) -> bool {
     let Some(pass) = frame::running(ctx) else { return false };
-    with_session(ctx, state_id(canvas), |slot: &mut HostState| slot.last_pass == Some(pass.pass_nr))
+    with_session(ctx, state_id(canvas), |slot: &mut HostState| slot.last_pass == Some((pass.viewport, pass.pass_nr)))
 }
 
 /// Whether the key of a stand-in is held in `mods`.
@@ -862,7 +862,7 @@ impl<'m> ToolHost<'m> {
         state.rect = Some(rect);
         state.space = space;
         state.viewport = viewport;
-        state.last_pass = frame::running(&ctx).map(|pass| pass.pass_nr);
+        state.last_pass = frame::running(&ctx).map(|pass| (pass.viewport, pass.pass_nr));
         with_session(&ctx, key, |slot: &mut HostState| *slot = state);
         response
     }
