@@ -16,7 +16,7 @@ use craft_ui::patterns::presets::{PresetPicker, PresetSource, PresetState};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
 use craft_ui::runtime::requests::ColorRequest;
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, RangeAlert};
 use craft_ui::value_drag::AngleDial;
 use egui::Ui;
 
@@ -105,6 +105,8 @@ pub(super) struct PageOutput {
     pub fill_default: Option<(String, StyleValue)>,
     /// A real copy-button activation, keyed by the shown pattern; not a style edit.
     pub new_pattern: Option<String>,
+    /// A clamped numeric input and the editing stop to restore after the alert.
+    pub range_alert: Option<(RangeAlert, egui::Id)>,
 }
 
 /// Draws the page body: each field of `input.spec` in order, showing the spec's defaults under the instance's values
@@ -201,6 +203,10 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             });
             if let Some(slider) = slider.inner {
                 push_edit(&mut out.edit, style_edit(&slider, input.style, |v| param(StyleValue::Number(v.round()))));
+                if let Some(alert) = slider.out_of_range {
+                    // In the inline SliderField, the number editor is the `field` child, after the track.
+                    out.range_alert = Some((alert, slider.edit.response.id.with("field")));
+                }
             }
         }
         FieldKind::Angle => {
@@ -216,8 +222,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                                 .unit_kind(UnitKind::Degrees)
                                 .range(ANGLE_RANGE)
                                 .id_salt("field")
-                                .show(ui)
-                                .edit;
+                                .show(ui);
                             (dial, number)
                         })
                         .inner
@@ -226,7 +231,10 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 .flatten();
             if let Some((dial, number)) = edits {
                 push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
-                push_edit(&mut out.edit, style_edit(&number.map(|v| v.unwrap_or(value)), input.style, |v| param(StyleValue::Number(*v))));
+                if let Some(alert) = number.out_of_range {
+                    out.range_alert = Some((alert, number.edit.response.id));
+                }
+                push_edit(&mut out.edit, style_edit(&number.edit.map(|v| v.unwrap_or(value)), input.style, |v| param(StyleValue::Number(*v))));
             }
         }
         FieldKind::Color => {

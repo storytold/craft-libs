@@ -11,6 +11,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{PresetFns, PresetSource};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
+use craft_ui::text::RangeAlert;
 use egui::{Response, Ui};
 
 use super::blending::{BlendingInput, blending_page};
@@ -65,6 +66,8 @@ pub struct LayerStyleOutput {
     pub fill_default: Option<(EffectId, String, StyleValue)>,
     /// Copy the shown Pattern Overlay pattern to the host library; no style or draft edit.
     pub new_pattern: Option<String>,
+    /// A typed Bevel & Emboss value was clamped, with the editing stop the alert should return to.
+    pub range_alert: Option<(RangeAlert, egui::Id)>,
 }
 
 impl Outcome for LayerStyleOutput {
@@ -319,6 +322,7 @@ impl<'a> LayerStyleDialog<'a> {
             edit_contour: extras.edit_contour,
             fill_default: extras.fill_default,
             new_pattern: extras.new_pattern,
+            range_alert: extras.range_alert,
         }
     }
 
@@ -401,6 +405,7 @@ struct Extras {
     edit_contour: Option<ContourRequest>,
     fill_default: Option<(EffectId, String, StyleValue)>,
     new_pattern: Option<String>,
+    range_alert: Option<(RangeAlert, egui::Id)>,
 }
 
 /// The pass's working copy of the draft, for the view state the pass changes, and what the pass reported.
@@ -502,6 +507,9 @@ impl Work {
                 self.extras.reset_to_default = out.reset_to_default.then_some(id);
                 self.extras.fill_default = out.fill_default.map(|(key, value)| (id, key, value));
                 self.extras.new_pattern = out.new_pattern;
+                if instance.kind == EffectKind::BevelEmboss {
+                    self.extras.range_alert = out.range_alert;
+                }
             }
             (LayerStylePage::Effect(_), None) => {}
             (LayerStylePage::Styles, _) => {
