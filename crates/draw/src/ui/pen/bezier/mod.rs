@@ -554,6 +554,12 @@ pub struct BezierOverlay<'a> {
     /// What the pointer does.
     #[prop]
     tool: BezierTool,
+    /// The selected tool before modifier resolution, when it differs from `tool`. With Delete Anchor selected
+    /// and command held, `PathMode::resolve` selects Direct for editing; this retains Delete Anchor's black arrow
+    /// (or the precise crosshair) over Direct's parts. It changes no presses, selection or edits. Unset by default;
+    /// all other source/effective-tool combinations keep their existing cursors.
+    #[prop]
+    cursor_tool: Option<PathTool>,
     /// Whose direction handles show.
     #[prop]
     handles: HandlesShown,
@@ -618,6 +624,7 @@ impl<'a> BezierOverlay<'a> {
             paths,
             selection,
             tool,
+            cursor_tool: None,
             handles: HandlesShown::default(),
             anchors: AnchorsShown::default(),
             segment_mark: SegmentMark::default(),
@@ -1247,6 +1254,9 @@ impl<'a> BezierOverlay<'a> {
             && let Some(result) = cx.part_if_declared(MARQUEE)
         {
             let press = result.press;
+            if tools::cursor_tool(self.tool, self.cursor_tool, press.mods) == BezierTool::DeleteAnchor && cx.hover_pos(MARQUEE).is_some() {
+                cx.cursor(Cursor::Painted(cursor_of(PathTool::DeleteAnchor, press.mods, space.precise(), !paths.is_empty())), CursorPriority::Part);
+            }
             pressed |= press.phase.is_press();
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
@@ -1273,7 +1283,9 @@ impl<'a> BezierOverlay<'a> {
         if let Some((_, hit, mods)) = hovered {
             self.report.hover = Some(hit);
             self.hover_mark = tools::hover_mark(self.tool, hit, mods, self.selection);
-            if let Some(cursor) = tools::hover_cursor(self.tool, hit, mods, space.precise(), self.selection) {
+            if let Some(cursor) =
+                tools::hover_cursor(tools::cursor_tool(self.tool, self.cursor_tool, mods), hit, mods, space.precise(), self.selection)
+            {
                 cx.cursor(cursor, CursorPriority::Part);
             }
         }
