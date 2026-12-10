@@ -10,9 +10,9 @@ use craft_ui::canvas::{
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::TickRank;
 use craft_ui::primitives::{Draw, PaintShape};
-use craft_ui::runtime::env::UnitKind;
+use craft_ui::runtime::env::{Env, UnitKind};
 use craft_ui::style::StyleColor;
-use craft_ui::testing::{Fixture, ToolFixture, trial};
+use craft_ui::testing::{Fixture, Frames, ToolFixture, trial};
 use egui::{Color32, CornerRadius, Pos2, Rect, Shape, Vec2};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -404,6 +404,26 @@ fn with_rulers_on_the_tool_and_a_canvas_control_paint_inside_the_view_and_the_ru
         bounds.is_finite() && bounds.width() > 0.0 && strip.expand(1.0).contains_rect(bounds) && clip.contains_rect(strip)
     });
     assert!(strips_keep_the_canvas, "the rulers paint inside the top strip under the canvas's rect: {strip:?} in {shapes:?}");
+}
+
+/// The digits a value shows in a unit follow the host's `value_decimals` when it sets them, and the unit's own when it
+/// does not: millimetres at one decimal read finer or coarser than the default, and the default is unchanged.
+#[trial]
+fn a_value_shows_the_hosts_decimals_and_the_units_own_without() {
+    let mut frames = Frames::new();
+    let mut numbers = None;
+    frames.frame(vec![], |ui| numbers = Some(Env::of(ui).units()));
+    let numbers = numbers.expect("the frame ran");
+    let mm = RulerText::new(RulerUnits::new(25.4 / 72.0, Ticks::decimal(false)), UnitKind::Millimetres);
+    let digits = |text: RulerText| {
+        text.format_value(&numbers, 100.0, 0.0).split_once('.').map_or(0, |(_, rest)| rest.chars().take_while(char::is_ascii_digit).count())
+    };
+    let own = digits(mm);
+    assert_eq!(digits(mm.with_value_decimals(own + 2)), own + 2, "the host's finer digits show");
+    assert_eq!(digits(mm.with_value_decimals(1)), 1, "the host's one digit shows");
+    assert_eq!(digits(mm.with_value_decimals(own)), own, "the same digits as the unit's own read the same");
+    assert_eq!(mm.format_value(&numbers, 100.0, 0.0), mm.with_value_decimals(own).format_value(&numbers, 100.0, 0.0));
+    assert_ne!(mm, mm.with_value_decimals(1), "texts that write a value differently are not equal");
 }
 
 /// The units menu names each unit as a list of units does ("Points", "Millimetres"), not by the symbol a number
