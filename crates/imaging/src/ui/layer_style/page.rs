@@ -336,7 +336,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                                     .id_salt("newPatternPreset")
                                     .enabled(source.is_some())
                                     .show(ui);
-                                if copy.clicked() {
+                                if clicked(&copy) {
                                     out.new_pattern = source.cloned();
                                 }
                                 picker.edit
