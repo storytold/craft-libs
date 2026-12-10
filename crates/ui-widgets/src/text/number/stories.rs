@@ -465,10 +465,13 @@ fn number_field_split_fraction(ui: &mut Ui, data: &mut StoryData) -> StoryOutput
         .into()
 }
 
+/// How far the readout drive drags: a few points straight up, which scrubs the value up.
+const SCRUB_UP: egui::Vec2 = egui::Vec2::new(0.0, -24.0);
+
 /// Drags the readout up by a few points, scrubbing its value up.
 fn scrub_readout(fixture: &mut Fixture) {
     if let Some(field) = fixture.by_label("Buffer") {
-        fixture.drag_at(field.center(), egui::vec2(0.0, -24.0));
+        fixture.drag_at(field.center(), SCRUB_UP);
     }
     fixture.idle(2);
 }

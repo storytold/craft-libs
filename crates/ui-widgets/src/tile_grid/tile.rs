@@ -30,7 +30,7 @@ use craft_behavior::{
 };
 use craft_keymap::Mods;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Opacity, Rgba, Srgba, State, Stateful, States, TypeRole, Variant, over};
+use craft_theme::{Opacity, Rgba, Srgba, Stateful, States, TypeRole, Variant, over};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 
 /// Stars a rating has.
@@ -1534,7 +1534,7 @@ impl Component for Tile<'_> {
                     (Some((lamp, rest)), Some(tone)) => {
                         let color = Tone::ALL.iter().position(|each| *each == tone).map_or(face_ink, |at| style.tone_glyphs[at]);
                         let state = cx.state();
-                        lamp_face(&draw, lamp, 1.0, color, state.t.hover, f32::from(u8::from(state.state == State::Pressed)));
+                        lamp_face(&draw, lamp, 1.0, color, state.t.hover, state.t.press);
                         rest
                     }
                     _ => picture,
