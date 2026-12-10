@@ -657,21 +657,13 @@ impl PenTool {
     /// path, and with the Pen it arrives with that anchor's in handle retracted, as a click there leaves it. `None`
     /// where the click adds no segment: no draft, ⌘ (the tool takes no press, [`takes`](CanvasTool::takes)), Auto
     /// Add/Delete, the last anchor, or a shown handle under ⌥.
-    fn next_segment(
-        &self,
-        draft: &EditSubpath,
-        pos: Pos2,
-        at: Point,
-        mods: Mods,
-        view: &CanvasView,
-        reach: f32,
-        handle_reach: f32,
-    ) -> Option<[Point; 4]> {
+    fn next_segment(&self, draft: &EditSubpath, pos: Pos2, at: Point, mods: Mods, view: &CanvasView, cx: &ToolContext<'_>) -> Option<[Point; 4]> {
         let last = *draft.knots.last()?;
+        let reach = reach(cx);
         if !self.takes(PointerButton::Primary, mods) || self.auto_edit(draft, pos, mods, view, reach).is_some() {
             return None;
         }
-        match self.press_target(draft, pos, mods, view, reach, handle_reach) {
+        match self.press_target(draft, pos, mods, view, reach, handle_reach(cx)) {
             PressTarget::Kind(Kind::Close) => {
                 let first = draft.knots[0];
                 let arrive = if self.mode == PenMode::Pen { first.anchor } else { first.in_ctrl };
@@ -1048,7 +1040,7 @@ impl PenTool {
         if let Some(pointer) = pointer
             && !pressing
             && self.rubber_band()
-            && let Some(segment) = self.next_segment(draft, pointer, cx.snap(view.to_doc(pointer)), cx.mods, view, reach(cx), handle_reach(cx))
+            && let Some(segment) = self.next_segment(draft, pointer, cx.snap(view.to_doc(pointer)), cx.mods, view, cx)
         {
             draw.dashed(&segment_line(view, segment), Dashes::new(look.dash, look.gap), StrokeWidth::Thin, look.line);
         }
