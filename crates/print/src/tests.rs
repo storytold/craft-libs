@@ -51,6 +51,20 @@ fn stand_in_lp(record: &std::ffi::OsStr) -> std::process::Command {
     c
 }
 
+/// What a command will set in the child's environment, by variable.
+fn set_env(c: &std::process::Command) -> std::collections::BTreeMap<String, String> {
+    c.get_envs().filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned()))).collect()
+}
+
+#[trial]
+fn lp_runs_untranslated_like_lpstat() {
+    // lp's reply is read in English (`job_message`, the receipt's job id): a translated reply,
+    // as on a non-English Mac, is not.
+    let lp = set_env(&spool::lp_command());
+    assert!(!lp.is_empty(), "lp inherits the user's language");
+    assert_eq!(lp, set_env(&spool::lpstat_command()));
+}
+
 #[trial]
 fn lp_failure_after_acceptance_preserves_the_request_id_and_exit() {
     use crate::submission::{Failure, JobId, NativeStatus, Receipt};
