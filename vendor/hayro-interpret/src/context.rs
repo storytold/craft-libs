@@ -58,8 +58,10 @@ std::thread_local! {
 pub(crate) struct GlyphProcs(Rc<[GlyphProc]>);
 
 /// A glyph procedure: its stream and the font it draws for. Fonts sharing a stream may give the
-/// names it uses different meanings, so it is a different procedure in each.
-pub(crate) type GlyphProc = (hayro_syntax::object::ObjectIdentifier, Option<hayro_syntax::object::ObjectIdentifier>);
+/// names it uses different meanings, so it is a different procedure in each. The font is its
+/// cache key, as the font cache knows it: a font written directly into another object has
+/// that object's number, which it shares with every other font written there.
+pub(crate) type GlyphProc = (hayro_syntax::object::ObjectIdentifier, u128);
 
 impl GlyphProcs {
     /// Whether the procedure `id` is among these: whether it is drawing itself.
@@ -1210,6 +1212,37 @@ mod glyph_proc_cycle_tests {
         let (drawn, truncated) = page(9);
         assert_eq!(drawn.fills, copied.fills);
         assert!(left_to_right(&drawn.fills), "{:?}", drawn.fills);
+        assert!(!truncated);
+    }
+
+    /// The same, with `F1` and `F2` written directly into the form that shows `F1`'s `a`, so
+    /// both are inside one object: `F2` is still a different font from `F1`.
+    #[test]
+    fn a_procedure_two_direct_fonts_share_is_drawn_under_each() {
+        let shared = "0 0 d0 0 0 10 10 re f BT /N 1 Tf 20 0 Td (a) Tj ET";
+        let font = |proc: usize, resources: &str| {
+            format!(
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 10] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a {proc} 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [10] {resources} >>"
+            )
+        };
+        // Objects 6 to 10: the form, with `F1` and `F2` in it (`F2`'s `a` drawn by object
+        // `f2_proc`), the shared procedure, `F3`, `F3`'s procedure and a copy of the shared one.
+        let page = |f2_proc: usize| {
+            let f2 = font(f2_proc, "/Resources << /Font << /N 8 0 R >> >>");
+            let f1 = font(7, &format!("/Resources << /Font << /N {f2} >> >>"));
+            let objects = [
+                stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /Font << /N {f1} >> >>"), "BT /N 1 Tf (a) Tj ET"),
+                stream("", shared),
+                font(9, ""),
+                stream("", "0 0 d0 0 0 10 10 re f"),
+                stream("", shared),
+            ];
+            draw(&pdf("/X Do", &[], "/XObject << /X 6 0 R >>", &objects))
+        };
+        let (copied, _) = page(10);
+        assert_eq!(copied.fills.len(), 3, "F1's, F2's and F3's squares: {:?}", copied.fills);
+        let (drawn, truncated) = page(7);
+        assert_eq!(drawn.fills, copied.fills);
         assert!(!truncated);
     }
 

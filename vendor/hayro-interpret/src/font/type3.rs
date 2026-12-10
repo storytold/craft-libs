@@ -262,7 +262,7 @@ impl<'a> Type3<'a> {
         // PdfCraft patch (#7380): a procedure is not drawn inside itself. It is refused before
         // the glyph is charged to the page's nested-paint budget, so its refused drawings of
         // itself don't spend what the glyphs after it need.
-        let proc_id = (program.obj_id(), self.dict.obj_id());
+        let proc_id = (program.obj_id(), self.cache_key());
         if glyph.glyph_procs.contains(proc_id) {
             warn!("Type 3 glyph procedure shows itself; the inner drawing is skipped");
             return None;
