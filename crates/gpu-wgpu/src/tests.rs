@@ -335,16 +335,19 @@ fn device_status_surfaces_loss_even_with_nothing_pending() {
     assert!(matches!(ctx.device_status(), Err(GpuFault::DeviceLost(_))), "device.destroy() must surface through device_status() alone");
 }
 
-/// Every context and probe requests its adapter from one process-wide instance, so opening
-/// contexts on several threads does not load and unload the Vulkan drivers once per context. No
-/// adapter is needed: an instance exists even on a host with no usable backend.
+/// Primary drivers stay loaded across threads. A headless EGL context belongs to one worker.
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 #[test]
-fn every_context_and_probe_shares_one_wgpu_instance() {
-    let first = crate::native::instance().expect("the noop backend is compiled");
-    let again = std::thread::spawn(crate::native::instance).join().expect("instance() on another thread").expect("the noop backend is compiled");
-    assert_eq!(first, again, "a second call, from another thread, must return the same instance");
-    assert_eq!(Some(first), crate::native::instance(), "a later call must return the same instance");
+fn native_workers_share_primary_drivers_and_own_separate_gl_contexts() {
+    let enabled = wgpu::Instance::enabled_backend_features();
+    let primary = crate::native::selected_backends() - wgpu::Backends::GL;
+    let primary = if primary.is_empty() { enabled & wgpu::Backends::NOOP } else { primary };
+    for backends in [primary, enabled & wgpu::Backends::GL].into_iter().filter(|mask| !mask.is_empty()) {
+        let first = crate::native::instance_with_backends(backends).unwrap();
+        let again = std::thread::spawn(move || crate::native::instance_with_backends(backends)).join().unwrap().unwrap();
+        assert_eq!(first == again, backends != wgpu::Backends::GL);
+        assert_eq!(Some(first) == crate::native::instance_with_backends(backends), backends != wgpu::Backends::GL);
+    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]

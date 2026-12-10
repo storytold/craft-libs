@@ -201,6 +201,7 @@ impl Mirror {
             self.tree_root = Some(info.root);
             topology = true;
         }
+        let focused_before = self.doc.active_element().filter(|e| self.root.contains(Some(e)));
         for (id, node) in &update.nodes {
             if self.nodes.get(id).is_some_and(|(old, _)| old == node) {
                 continue;
@@ -230,14 +231,15 @@ impl Mirror {
         if topology {
             self.reconcile();
         }
-        if self.focus != Some(update.focus) {
-            self.focus = Some(update.focus);
-            if self.doc.active_element().is_some_and(|e| self.root.contains(Some(&e)))
-                && let Some((_, el)) = self.nodes.get(&update.focus)
-                && let Some(html) = el.dyn_ref::<HtmlElement>()
-            {
-                let _ = html.focus();
-            }
+        let focus_changed = self.focus.replace(update.focus) != Some(update.focus);
+        let active = self.doc.active_element();
+        if focused_before.is_some()
+            && (focus_changed || active != focused_before)
+            && let Some((_, el)) = self.nodes.get(&update.focus)
+            && active.as_ref() != Some(el)
+            && let Some(html) = el.dyn_ref::<HtmlElement>()
+        {
+            let _ = html.focus();
         }
     }
     fn dom_id(&self, id: NodeId) -> String {
@@ -293,7 +295,11 @@ impl Mirror {
             for (name, value) in [("min", n.min_numeric_value()), ("max", n.max_numeric_value()), ("step", n.numeric_value_step())] {
                 attr(e, name, value.map(|v| v.to_string()).as_deref());
             }
-            let value = n.value().map(str::to_owned).or_else(|| n.numeric_value().map(|v| v.to_string())).unwrap_or_default();
+            let value = if matches!(input, "range" | "number") {
+                n.numeric_value().map(|value| value.to_string()).unwrap_or_default()
+            } else {
+                n.value().unwrap_or_default().to_owned()
+            };
             if el.value() != value {
                 el.set_value(&value);
             }

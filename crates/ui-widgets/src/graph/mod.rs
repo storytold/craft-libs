@@ -218,7 +218,13 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     positions: &'a [Rect],
     geometry: GeometryStore,
     geometry_changes: Option<(u64, &'a [NodeId])>,
+    /// Reuse a spatial layout in collection source order. The host can update individual rows between frames.
+    #[prop]
     row_layout: Option<SpatialLayout>,
+    /// Collect frame phase durations in the fixture that owns this graph.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    #[prop]
+    frame_timings: Option<&'a Cell<timings::FrameWork>>,
     declared_wires: Vec<usize>,
     /// The selection, owned by the app.
     #[prop]
@@ -353,6 +359,8 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             geometry: Default::default(),
             geometry_changes: None,
             row_layout: None,
+            #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+            frame_timings: None,
             declared_wires: Vec::new(),
             selection: None,
             wire_selection: None,
@@ -378,13 +386,6 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
     #[must_use]
     pub fn geometry_changes(mut self, topology_revision: u64, dirty_nodes: &'a [NodeId]) -> Self {
         self.geometry_changes = Some((topology_revision, dirty_nodes));
-        self
-    }
-
-    /// Reuse a spatial layout in collection source order. The host can update individual rows between frames.
-    #[must_use]
-    pub fn row_layout(mut self, layout: SpatialLayout) -> Self {
-        self.row_layout = Some(layout);
         self
     }
 
@@ -560,10 +561,10 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
         let origin = rect.min;
         self.geometry = cx.recall::<GeometryStore>();
         #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
-        let geometry = timings::start();
+        let geometry = timings::span(self.frame_timings, |work| &mut work.geometry);
         self.geometry.get().sync(self);
         #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
-        timings::record(geometry, |t| &mut t.geometry);
+        drop(geometry);
         let kept = cx.recall::<Held>();
         self.held = Held {
             active_wire: kept.active_wire,
@@ -581,7 +582,7 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
             .collect();
         let selected = self.held.wires.as_ref();
         #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
-        let wires = timings::start();
+        let wires = timings::span(self.frame_timings, |work| &mut work.wire_hits);
         let cache = self.geometry.get();
         self.declared_wires = cache.wires_in(self.local_clip(origin, cx.clip));
         if let Some(i) = self.held.active_wire.and_then(|id| cache.by_id.get(&id)).copied()
@@ -601,7 +602,7 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
                 .pointer_only("the graph's wire commands act on the selected wire: Insert reroute dot, Swap, Delete links");
         }
         #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
-        timings::record(wires, |t| &mut t.wire_hits);
+        drop(wires);
     }
 
     /// Reads each wire's press, which reads in the rows' space: document units from the graph's top left. It selects
@@ -728,7 +729,7 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
     fn paint_body_under(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         self.layers().paint_under(cx.rect.min, ui, cx);
         #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
-        let _wire_paint = timings::span(|t| &mut t.wire_paint);
+        let _wire_paint = timings::span(self.frame_timings, |work| &mut work.wire_paint);
         let detached = cx.dragging::<WireDrag>().and_then(|(drag, _)| drag.detached);
         let selected = self.held.wires.as_ref();
         let nodes = self.selection.as_ref().and_then(Bind::value);

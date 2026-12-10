@@ -1,11 +1,9 @@
 //! Native fixture measurements on the graph's UI thread.
-use std::{
-    cell::Cell,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, time::Duration};
 
 /// Time spent inside graph component callbacks during a fixture frame.
 #[derive(Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct FrameWork {
     /// Synchronizing the graph's spatial indices and cached curves.
     pub geometry: Duration,
@@ -19,37 +17,20 @@ pub struct FrameWork {
     pub port_access: Duration,
 }
 
-thread_local! {
-    static FRAME: Cell<Option<FrameWork>> = const { Cell::new(None) };
+pub(super) struct Span<'a> {
+    frame: &'a Cell<FrameWork>,
+    start: crate::runtime::motion::Instant,
+    field: fn(&mut FrameWork) -> &mut Duration,
 }
 
-/// Run a single native fixture frame with callback timing enabled.
-pub fn measure(frame: impl FnOnce()) -> FrameWork {
-    FRAME.set(Some(FrameWork::default()));
-    frame();
-    FRAME.take().unwrap_or_default()
+pub(super) fn span(frame: Option<&Cell<FrameWork>>, field: fn(&mut FrameWork) -> &mut Duration) -> Option<Span<'_>> {
+    frame.map(|frame| Span { frame, start: crate::runtime::motion::now(), field })
 }
 
-pub(super) fn start() -> Option<Instant> {
-    FRAME.get().map(|_| Instant::now())
-}
-
-pub(super) fn record(start: Option<Instant>, field: fn(&mut FrameWork) -> &mut Duration) {
-    if let (Some(start), Some(mut work)) = (start, FRAME.get()) {
-        let elapsed = start.elapsed();
-        *field(&mut work) += elapsed;
-        FRAME.set(Some(work));
-    }
-}
-
-pub(super) struct Span(Option<Instant>, fn(&mut FrameWork) -> &mut Duration);
-
-pub(super) fn span(field: fn(&mut FrameWork) -> &mut Duration) -> Span {
-    Span(start(), field)
-}
-
-impl Drop for Span {
+impl Drop for Span<'_> {
     fn drop(&mut self) {
-        record(self.0, self.1);
+        let mut work = self.frame.get();
+        *(self.field)(&mut work) += self.start.elapsed();
+        self.frame.set(work);
     }
 }

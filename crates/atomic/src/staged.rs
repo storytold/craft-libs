@@ -17,7 +17,8 @@ pub enum PublishMode {
 }
 
 /// The private sibling and its directory stay open until commit or drop. Publish encoded dependencies
-/// first and their referring document last. Each individual publication is atomic.
+/// first and their referring document last. Replacement is atomic. Exclusive creation on a volume
+/// without no-replace rename or hard links reserves the new name before copying into it.
 pub struct StagedFile {
     dir: Dir,
     name: OsString,
@@ -55,7 +56,7 @@ impl StagedFile {
     }
     /// Publish the prepared bytes and flush the directory where supported.
     pub fn commit(mut self) -> io::Result<()> {
-        if !self.owns_stage()? {
+        if !self.owns(&self.temp, &self.file)? {
             return Err(io::Error::other("the staged file changed before publication"));
         }
         let exists = target_exists(&self.dir, &self.name, self.mode)?;
@@ -73,11 +74,15 @@ impl StagedFile {
                 self.file.set_permissions(self.dir.open(&self.name)?.into_std().metadata()?.permissions())?;
             }
             super::sync_file(&self.file)?;
+            #[cfg(windows)]
+            {
+                let parent = windows_directory_path(&self.dir)?;
+                std::fs::rename(parent.join(&self.temp), parent.join(&self.name))?;
+            }
+            #[cfg(not(windows))]
             self.dir.rename(&self.temp, &self.dir, &self.name)?;
         } else {
-            // The link creates the name exclusively, including when another writer wins the race.
-            self.dir.hard_link(&self.temp, &self.dir, &self.name)?;
-            self.dir.remove_file(&self.temp).map_err(|e| super::written_error(e, Path::new(&self.name)))?;
+            self.publish_new()?;
         }
         self.cleanup = false;
         #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
@@ -88,8 +93,70 @@ impl StagedFile {
         Ok(())
     }
 
-    fn owns_stage(&self) -> io::Result<bool> {
-        let at = self.dir.symlink_metadata(&self.temp)?;
+    #[cfg(windows)]
+    fn publish_new(&self) -> io::Result<()> {
+        let parent = windows_directory_path(&self.dir)?;
+        renamore::rename_exclusive(parent.join(&self.temp), parent.join(&self.name))
+    }
+
+    #[cfg(not(windows))]
+    fn publish_new(&self) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+        {
+            use rustix::{
+                fs::{RenameFlags, renameat_with},
+                io::Errno,
+            };
+            match renameat_with(&self.dir, &self.temp, &self.dir, &self.name, RenameFlags::NOREPLACE) {
+                Ok(()) => return Ok(()),
+                Err(Errno::NOSYS | Errno::OPNOTSUPP | Errno::INVAL) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+
+        match self.dir.hard_link(&self.temp, &self.dir, &self.name) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
+            Err(_) => self.copy_new()?,
+        }
+        self.remove(&self.temp).map_err(|error| super::written_error(error, Path::new(&self.name)))
+    }
+
+    #[cfg(any(not(windows), test))]
+    pub(super) fn copy_new(&self) -> io::Result<()> {
+        let mut source = self.dir.open(&self.temp)?.into_std();
+        if !same_file(&source, &self.file)? {
+            return Err(io::Error::other("the staged file changed before publication"));
+        }
+
+        let permissions = self.file.metadata()?.permissions();
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            use std::os::unix::fs::PermissionsExt;
+            options.mode(permissions.mode());
+        }
+        let mut destination = self.dir.open_with(&self.name, &options)?.into_std();
+        let result = io::copy(&mut source, &mut destination)
+            .and_then(|_| destination.set_permissions(permissions))
+            .and_then(|()| super::sync_file(&destination));
+        if result.is_err() && self.owns(&self.name, &destination)? {
+            self.remove(&self.name)?;
+        }
+        result
+    }
+
+    fn remove(&self, name: &OsStr) -> io::Result<()> {
+        #[cfg(windows)]
+        return std::fs::remove_file(windows_directory_path(&self.dir)?.join(name));
+        #[cfg(not(windows))]
+        self.dir.remove_file(name)
+    }
+
+    fn owns(&self, name: &OsStr, file: &File) -> io::Result<bool> {
+        let at = self.dir.symlink_metadata(name)?;
         if !at.is_file() {
             return Ok(false);
         }
@@ -97,18 +164,37 @@ impl StagedFile {
         {
             use cap_std::fs::MetadataExt;
             use std::os::unix::fs::MetadataExt as StdExt;
-            let file = self.file.metadata()?;
+            let file = file.metadata()?;
             Ok(at.dev() == file.dev() && at.ino() == file.ino())
         }
         #[cfg(windows)]
         {
-            let at = self.dir.open(&self.temp)?.into_std();
-            let id =
-                |f: &File| winapi_util::file::information(winapi_util::HandleRef::from_file(f)).map(|v| (v.volume_serial_number(), v.file_index()));
-            Ok(id(&at)? == id(&self.file)?)
+            same_file(&self.dir.open(name)?.into_std(), file)
         }
     }
 }
+#[cfg(windows)]
+fn windows_directory_path(dir: &Dir) -> io::Result<std::path::PathBuf> {
+    // cap-std 4 strips the verbatim UNC prefix when it builds paths for rename and unlink
+    winx::file::get_file_path(&dir.try_clone()?.into_std_file())
+}
+
+fn same_file(left: &File, right: &File) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (left, right) = (left.metadata()?, right.metadata()?);
+        Ok((left.dev(), left.ino()) == (right.dev(), right.ino()))
+    }
+    #[cfg(windows)]
+    {
+        let id = |file: &File| {
+            winapi_util::file::information(winapi_util::HandleRef::from_file(file)).map(|info| (info.volume_serial_number(), info.file_index()))
+        };
+        Ok(super::same_file_id(id(left)?, id(right)?))
+    }
+}
+
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "expected a single file name")
 }
@@ -142,8 +228,8 @@ fn create(dir: &Dir, name: &OsStr, _exists: bool) -> io::Result<(OsString, File)
 }
 impl Drop for StagedFile {
     fn drop(&mut self) {
-        if self.cleanup && self.owns_stage().unwrap_or(false) {
-            let _ = self.dir.remove_file(&self.temp);
+        if self.cleanup && self.owns(&self.temp, &self.file).unwrap_or(false) {
+            let _ = self.remove(&self.temp);
         }
     }
 }

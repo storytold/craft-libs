@@ -6,7 +6,10 @@ use craft_ui_widgets::{
     testing::Fixture,
 };
 use egui::{Pos2, Rect, Vec2};
-use std::{cell::Cell, env, rc::Rc, time::Instant};
+use std::{cell::Cell, env, rc::Rc, time::Duration};
+
+/// Document-space extent of each synthetic node in the profiling workload.
+const NODE_SIZE: Vec2 = Vec2::new(110.0, 72.0);
 
 struct Wide {
     calls: Rc<Cell<usize>>,
@@ -46,8 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("use positive node count, two or more ports, and positive finite zoom".into());
     }
     let ids: Vec<_> = (0..count).map(NodeId::new).collect();
-    let mut rects: Vec<_> =
-        (0..count).map(|i| Rect::from_min_size(Pos2::new((i % 40) as f32 * 145.0, (i / 40) as f32 * 100.0), Vec2::new(110.0, 72.0))).collect();
+    let mut rects: Vec<_> = (0..count).map(|i| Rect::from_min_size(Pos2::new((i % 40) as f32 * 145.0, (i / 40) as f32 * 100.0), NODE_SIZE)).collect();
     let wired = match connections.as_str() {
         "wired" => true,
         "unwired" => false,
@@ -63,15 +65,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let moves = travel.clone();
     let counter = Rc::new(Cell::new(0));
     let kind = Wide { calls: counter.clone(), ports };
-    let layout_time = Rc::new(Cell::new(std::time::Duration::ZERO));
+    let layout_time = Rc::new(Cell::new(Duration::ZERO));
     let measure_layout = layout_time.clone();
     let workload = motion.to_owned();
-    let start = Instant::now();
+    #[cfg(not(target_arch = "wasm32"))]
+    let phases = Rc::new(Cell::new(craft_ui_widgets::graph::timings::FrameWork::default()));
+    #[cfg(not(target_arch = "wasm32"))]
+    let frame_timings = phases.clone();
+    let start = craft_ui_widgets::runtime::motion::now();
     let mut rig = Fixture::new(move |ui| {
         let motion = workload.as_str();
         let frame = moves.get();
         let distance = (frame % 12) as f32;
-        let t = Instant::now();
+        let t = craft_ui_widgets::runtime::motion::now();
         let mut transform = CanvasTransform::new(zoom, Vec2::ZERO);
         let mut len = ids.len();
         let mut links = wires.len();
@@ -101,7 +107,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let dirty = [NodeId::new(0)];
         let revision = if motion == "delete" { len as u64 } else { 1 };
         let graph = graph.geometry_changes(revision, if motion == "move" { &dirty } else { &[] }).row_layout(layout.clone());
-        let _ = graph.show_items(ui, &source, &mut |id, _| Node::new(*id, &kind));
+        #[cfg(not(target_arch = "wasm32"))]
+        let graph = if detailed { graph.frame_timings(&frame_timings) } else { graph };
+        let _ = graph.show_items(ui, &source, &mut |id, _| {
+            let node = Node::new(*id, &kind);
+            #[cfg(not(target_arch = "wasm32"))]
+            let node = if detailed { node.frame_timings(&frame_timings) } else { node };
+            node
+        });
     });
     if access == "no-access" {
         rig.ctx().disable_accesskit();
@@ -120,10 +133,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut snapshots = Vec::new();
         let mut lookups = Vec::new();
         for step in 0..35 {
-            let start = Instant::now();
+            let start = craft_ui_widgets::runtime::motion::now();
             let snapshot = read()?;
             let fetch = start.elapsed();
-            let start = Instant::now();
+            let start = craft_ui_widgets::runtime::motion::now();
             for (key, name) in &queries {
                 assert_eq!(snapshot.name_of(*key), name.as_deref());
             }
@@ -152,22 +165,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut tessellation = Vec::new();
     let mut layout_samples = Vec::new();
     #[cfg(not(target_arch = "wasm32"))]
-    let mut phases = Vec::new();
+    let mut frame_samples = Vec::new();
     for i in 1..=24 {
         travel.set(i);
-        layout_time.set(std::time::Duration::ZERO);
-        let t = Instant::now();
+        layout_time.set(Duration::ZERO);
+        let t = craft_ui_widgets::runtime::motion::now();
+        #[cfg(not(target_arch = "wasm32"))]
+        phases.take();
+        rig.frame(vec![]);
         #[cfg(not(target_arch = "wasm32"))]
         if detailed {
-            phases.push(craft_ui_widgets::graph::timings::measure(|| {
-                rig.frame(vec![]);
-            }));
-        } else {
-            rig.frame(vec![]);
+            frame_samples.push(phases.take());
         }
-        #[cfg(target_arch = "wasm32")]
-        rig.frame(vec![]);
-        let paint = Instant::now();
+        let paint = craft_ui_widgets::runtime::motion::now();
         if let Some(output) = rig.take_paint() {
             let _mesh = rig.ctx().tessellate(output.shapes, output.pixels_per_point);
         }
@@ -198,11 +208,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         #[cfg(not(target_arch = "wasm32"))]
         for (label, mut values) in [
-            ("geometry sync", phases.iter().map(|p| p.geometry).collect::<Vec<_>>()),
-            ("wire hit geometry", phases.iter().map(|p| p.wire_hits).collect()),
-            ("wire paint", phases.iter().map(|p| p.wire_paint).collect()),
-            ("node paint", phases.iter().map(|p| p.node_paint).collect()),
-            ("port accessibility declarations", phases.iter().map(|p| p.port_access).collect()),
+            ("geometry sync", frame_samples.iter().map(|p| p.geometry).collect::<Vec<_>>()),
+            ("wire hit geometry", frame_samples.iter().map(|p| p.wire_hits).collect()),
+            ("wire paint", frame_samples.iter().map(|p| p.wire_paint).collect()),
+            ("node paint", frame_samples.iter().map(|p| p.node_paint).collect()),
+            ("port accessibility declarations", frame_samples.iter().map(|p| p.port_access).collect()),
         ] {
             values.sort();
             println!("{label} median/p95 {:.3}/{:.3} ms", values[12].as_secs_f64() * 1e3, values[22].as_secs_f64() * 1e3);

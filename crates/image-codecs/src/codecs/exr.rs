@@ -4,7 +4,9 @@
 //! naming how many parts exist; [`info`] lists every part and [`decode_part`]
 //! decodes a chosen one. Pixel data is taken from the data window.
 
-use std::io::Cursor;
+mod image_stream;
+
+use std::io::{Cursor, Seek, SeekFrom};
 
 use exr::meta::MetaData;
 use exr::prelude::{
@@ -493,7 +495,10 @@ pub(crate) fn encode_to(out: impl std::io::Write + std::io::Seek, src: &Image, p
     let writer = image.write();
     #[cfg(target_arch = "wasm32")]
     let writer = writer.non_parallel();
-    writer.to_buffered(out).map_err(|e| CodecError::encode(F, e))
+    let mut stream = image_stream::ImageStream::new(out).map_err(|e| CodecError::encode(F, e))?;
+    writer.to_buffered(&mut stream).map_err(|e| CodecError::encode(F, e))?;
+    stream.seek(SeekFrom::End(0)).map_err(|e| CodecError::encode(F, e))?;
+    Ok(())
 }
 
 #[cfg(test)]

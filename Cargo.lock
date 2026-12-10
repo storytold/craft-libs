@@ -2073,8 +2073,10 @@ name = "craft-atomic"
 version = "0.1.0"
 dependencies = [
  "cap-std",
+ "renamore",
  "rustix 1.1.6",
  "winapi-util",
+ "winx",
 ]
 
 [[package]]
@@ -11278,6 +11280,16 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
+name = "renamore"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f5bced8a18df26d088a61a8f314d853ad18705b0aee59b43ccc088ca4bc3670"
+dependencies = [
+ "cc",
+ "tempfile",
+]
 
 [[package]]
 name = "renderdoc-sys"

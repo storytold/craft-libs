@@ -28,3 +28,6 @@ cap-std = "4.0.3"
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1.11"
+# Preserve the full drive or UNC path of the pinned directory, including the verbatim prefix.
+winx = "0.36.4"
+renamore = "0.3.2"

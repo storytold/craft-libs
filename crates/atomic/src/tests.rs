@@ -3022,3 +3022,20 @@ fn a_reader_that_denies_delete_sharing_preserves_the_old_file_until_retry() {
     assert_eq!(std::fs::read(&path).unwrap(), b"new");
     assert_no_temp(&dir.0);
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn exclusive_copy_preserves_a_winner_and_can_retry_after_a_collision() {
+    let directory = TempDir::new("exclusive-copy");
+    let name = directory.0.join("map");
+    let stage = StagedFile::prepare(&name, PublishMode::CreateNew, |file| file.write_all(b"encoded")).unwrap();
+    std::fs::write(&name, b"winner").unwrap();
+    assert_eq!(stage.copy_new().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&name).unwrap(), b"winner");
+
+    std::fs::remove_file(&name).unwrap();
+    stage.copy_new().unwrap();
+    drop(stage);
+    assert_eq!(std::fs::read(&name).unwrap(), b"encoded");
+    assert_eq!(directory.0.read_dir().unwrap().count(), 1);
+}

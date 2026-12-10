@@ -80,6 +80,10 @@ impl<E> ItemOutput<NodeEvent<E>> for NodeOutput<E> {
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(probe(Node<'static, ()>))]
 pub struct Node<'r, E: 'static = ()> {
+    /// Collect node painting and accessibility durations in the owning fixture.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    #[prop]
+    frame_timings: Option<&'r std::cell::Cell<super::timings::FrameWork>>,
     #[common]
     common: Common,
     id: NodeId,
@@ -110,6 +114,8 @@ impl<'r, E: 'static> Node<'r, E> {
     /// The node `id` of `kind`; its title names it, and the kind's tooltip shows over it.
     pub fn new(id: NodeId, kind: &'r dyn NodeKind<E>) -> Self {
         let node = Node {
+            #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+            frame_timings: None,
             common: Common::new(),
             id,
             kind,
@@ -387,7 +393,7 @@ impl<E: 'static> Component for Node<'_, E> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
-        let _paint = super::timings::span(|t| &mut t.node_paint);
+        let _paint = super::timings::span(self.frame_timings, |t| &mut t.node_paint);
         let (rect, style) = (cx.rect, cx.style);
         let variant = cx.resolved.variant;
         let inner = rect.shrink(style.pad);
@@ -535,7 +541,7 @@ impl<E: 'static> Component for Node<'_, E> {
     /// The ports are buttons named by the kind; the footer's caption is the node's description.
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
         #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
-        let _access = super::timings::span(|t| &mut t.port_access);
+        let _access = super::timings::span(self.frame_timings, |t| &mut t.port_access);
         for port in 0..self.kind.port_count() {
             access.node(PORT.at(port as u64), Role::BUTTON).name = Name::Text(self.kind.port_name(port));
         }

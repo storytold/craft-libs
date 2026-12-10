@@ -7,7 +7,7 @@ use craft_texture::{
     filters::{FilterPlan, GrayFilter, NormalOutput},
 };
 use std::{collections::VecDeque, sync::mpsc, time::Duration};
-use wgpu::{Buffer, BufferUsages as Usage, util::DeviceExt};
+use wgpu::{Buffer, BufferUsages as Usage};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 /// Measured operations and bytes for one successfully delivered device result.
@@ -58,6 +58,7 @@ pub struct GrayFilters {
     resident_budget: u64,
     working_budget: u64,
     kernels: Option<Kernels>,
+    fused_math: bool,
     draining: Option<wgpu::SubmissionIndex>,
 }
 
@@ -109,7 +110,10 @@ impl GrayFilters {
         {
             return None;
         }
+        // GLSL ES 3.10 lowers fma to separately rounded multiply and add
+        let fused_math = device.adapter_info().backend != wgpu::Backend::Gl;
         Some(Self {
+            fused_math,
             device,
             queue,
             health,
@@ -190,6 +194,10 @@ impl GrayFilters {
         limits: &Limits,
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Option<(Image, Transfers)> {
+        if !self.fused_math && plan.passes().iter().any(|pass| needs_fused_math(pass.filter)) {
+            return None;
+        }
+
         if !self.ready(cancelled) {
             return None;
         }
@@ -200,6 +208,7 @@ impl GrayFilters {
         let output = self.dispatch(plan, inputs, normal, limits, cancelled);
         let errors = [pollster::block_on(allocation.pop()), pollster::block_on(validation.pop()), pollster::block_on(internal.pop())];
         if errors.iter().any(Option::is_some) {
+            self.kernels = None;
             self.clear();
             return None;
         }
@@ -226,6 +235,17 @@ impl GrayFilters {
         }
         true
     }
+    fn working_bytes(&self, plan: &FilterPlan, plane: u64, delivery: u64, normal: bool) -> Option<(u64, u64)> {
+        let scratch = plane.checked_mul(plan.working_planes() as u64)?;
+        let working = scratch
+            .checked_add(if normal { delivery.checked_mul(2)? } else { delivery })?
+            .checked_add((plan.passes().len() as u64).checked_mul(32)?)?;
+        if working > self.working_budget {
+            return None;
+        }
+        Some((working, scratch))
+    }
+
     fn dispatch(
         &mut self,
         plan: &FilterPlan,
@@ -254,15 +274,12 @@ impl GrayFilters {
         {
             return None;
         }
-        let scratch = plane.checked_mul(plan.working_planes() as u64)?;
-        let working = scratch
-            .checked_add(if normal.is_some() { delivery.checked_mul(2)? } else { delivery })?
-            .checked_add((plan.passes().len() as u64).checked_mul(32)?)?;
-        if working > self.working_budget {
-            return None;
-        }
+        let (working, scratch) = self.working_bytes(plan, plane, delivery, normal.is_some())?;
         let device = &self.device;
-        let kernels = self.kernels.get_or_insert_with(|| Kernels::new(device));
+        if self.kernels.is_none() {
+            self.kernels = Some(Kernels::new(device)?);
+        }
+        let kernels = self.kernels.as_ref()?;
         let mut stats = Transfers { scratch_bytes: scratch, ..Default::default() };
         let mut buffers: Vec<Buffer> = Vec::with_capacity(inputs.len() + plan.working_planes());
         let mut unique: Vec<(&Image, usize)> = Vec::new();
@@ -282,27 +299,7 @@ impl GrayFilters {
                 if working.checked_add(stats.uploaded_bytes)?.checked_add(plane)? > self.working_budget {
                     return None;
                 }
-                // Map the upload allocation directly. Packed host storage stays packed even after upload.
-                if !image.is_portable_unorm() {
-                    return None;
-                }
-                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Gray filter source"),
-                    size: plane,
-                    usage: Usage::STORAGE | Usage::COPY_SRC,
-                    mapped_at_creation: true,
-                });
-                {
-                    let mut mapped = buffer.slice(..).get_mapped_range_mut().ok()?;
-                    let mut offset = 0usize;
-                    image.visit_float_samples(|samples| {
-                        let bytes = bytemuck::cast_slice(samples);
-                        let end = offset + bytes.len();
-                        mapped.slice(offset..end).copy_from_slice(bytes);
-                        offset = end;
-                    });
-                }
-                buffer.unmap();
+                let buffer = upload_image(device, image, plane)?;
                 stats.uploaded_bytes += plane;
                 buffer
             };
@@ -326,11 +323,7 @@ impl GrayFilters {
                 GrayFilter::Blend { opacity, .. } => (kernels.pipeline(device, &kernels.blend, "blend_switch"), [opacity, 0.0], 0),
             };
             let settings = [w, h, w, h, step[0].to_bits(), step[1].to_bits(), tile, pass.filter.precision().maximum()];
-            let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Gray filter settings"),
-                usage: Usage::UNIFORM,
-                contents: bytemuck::cast_slice(&settings),
-            });
+            let uniform = initialized_buffer(device, "Gray filter settings", Usage::UNIFORM, bytemuck::cast_slice(&settings))?;
             let [a, b] = pass.sources;
             let bound = [&uniform, &buffers[a], &buffers[b], &buffers[pass.destination], &kernels.normalized];
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -350,11 +343,7 @@ impl GrayFilters {
             normal_buffer = buffer("Terminal normal", delivery, Usage::STORAGE | Usage::COPY_SRC);
             let flags = u32::from(n.repeat[0]) | u32::from(n.repeat[1]) << 1 | u32::from(n.green_down) << 2 | u32::from(n.height_in_alpha) << 3;
             let settings = [w, h, w, h, n.strength.to_bits(), 0, flags, n.precision.maximum()];
-            let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Normal settings"),
-                usage: Usage::UNIFORM,
-                contents: bytemuck::cast_slice(&settings),
-            });
+            let uniform = initialized_buffer(device, "Normal settings", Usage::UNIFORM, bytemuck::cast_slice(&settings))?;
             let normal_pipeline = kernels.pipeline(device, &kernels.normal, "height_normal");
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Terminal normal"),
@@ -430,20 +419,56 @@ impl GrayFilters {
     }
 }
 
+// GLSL ES 3.10 may round the multiply before the add. Zero and binary scale factors need no fusion
+fn needs_fused_math(filter: GrayFilter) -> bool {
+    match filter {
+        GrayFilter::Blend { opacity, .. } => opacity > 0.0 && opacity < 1.0,
+        GrayFilter::Warp { uv_step, .. } => uv_step.iter().any(|step| {
+            const FRACTION_BITS: u32 = (1 << (f32::MANTISSA_DIGITS - 1)) - 1;
+            *step != 0.0 && (!step.is_normal() || step.abs() > 1.0 || step.to_bits() & FRACTION_BITS != 0)
+        }),
+    }
+}
+
+fn upload_image(device: &wgpu::Device, image: &Image, size: u64) -> Option<Buffer> {
+    if !image.is_portable_unorm() {
+        return None;
+    }
+
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Gray filter source"), size, usage: Usage::STORAGE | Usage::COPY_SRC, mapped_at_creation: true,
+    });
+    {
+        let mut mapped = buffer.slice(..).get_mapped_range_mut().ok()?;
+        let mut offset = 0;
+        image.visit_float_samples(|samples| {
+            let bytes = bytemuck::cast_slice(samples);
+            let end = offset + bytes.len();
+            mapped.slice(offset..end).copy_from_slice(bytes);
+            offset = end;
+        });
+    }
+    buffer.unmap();
+    Some(buffer)
+}
+
+fn initialized_buffer(device: &wgpu::Device, label: &str, usage: Usage, bytes: &[u8]) -> Option<Buffer> {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes.len() as u64, usage, mapped_at_creation: true });
+    buffer.slice(..).get_mapped_range_mut().ok()?.copy_from_slice(bytes);
+    buffer.unmap();
+    Some(buffer)
+}
+
 impl Kernels {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device) -> Option<Self> {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Normalized grayscale filters"),
             source: wgpu::ShaderSource::Wgsl(concat!(include_str!("warp.wgsl"), include_str!("normalized.wgsl"), include_str!("normal.wgsl")).into()),
         });
         // Correctly rounded division lives in one shared lookup table across devices and passes.
         let values: Vec<_> = (0..=u16::MAX).map(|n| f32::from(n) / 65535.0).collect();
-        let normalized = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("UNORM16 values"),
-            usage: Usage::STORAGE,
-            contents: bytemuck::cast_slice(&values),
-        });
-        Self { module, warp: Default::default(), blend: Default::default(), normal: Default::default(), normalized }
+        let normalized = initialized_buffer(device, "UNORM16 values", Usage::STORAGE, bytemuck::cast_slice(&values))?;
+        Some(Self { module, warp: Default::default(), blend: Default::default(), normal: Default::default(), normalized })
     }
     fn pipeline<'a>(&self, device: &wgpu::Device, slot: &'a std::sync::OnceLock<wgpu::ComputePipeline>, name: &str) -> &'a wgpu::ComputePipeline {
         slot.get_or_init(|| {
@@ -481,10 +506,82 @@ mod tests {
             let plan = FilterPlan::new(2, &[step], 2).unwrap();
             let cpu = plan.evaluate(&inputs, &limits).unwrap().unwrap();
             let (gpu, route) = worker.evaluate(&plan, &inputs, &limits, &|| false).unwrap().unwrap();
-            assert!(matches!(route, Route::Device(work) if work.dispatches == 1 && work.readbacks == 1));
+            if worker.device.adapter_info().backend == wgpu::Backend::Gl {
+                assert_eq!(route, Route::Cpu);
+            } else {
+                assert!(matches!(route, Route::Device(work) if work.dispatches == 1 && work.readbacks == 1));
+            }
             let different = gpu.data().iter().zip(cpu.data()).position(|(a, b)| a.to_bits() != b.to_bits());
             assert_eq!(different, None, "stored result with opacity {opacity}");
         }
+    }
+
+    #[test]
+    fn fractional_blends_fall_back_on_gles_and_endpoint_blends_still_dispatch() {
+        let ctx = WgpuContext::new(WorkerKind::Main);
+        let Some(mut worker) = ctx.gray_filters(8 << 20, 16 << 20) else {
+            assert!(std::env::var_os("CRAFT_REQUIRE_FILTER_GPU").is_none());
+            return;
+        };
+        let limits = Limits::default();
+        let plane = |code| Image::from_unorm16(8, 8, Kind::Gray, vec![code; 64], &limits).unwrap();
+        let (foreground, background) = (plane(34755), plane(23345));
+        let inputs = [&foreground, &background];
+        worker.fused_math = false;
+        for opacity in [0.2713, 0.0, 1.0] {
+            let pass = GrayFilter::Blend { foreground: 0, background: 1, opacity, precision: Precision::U16 };
+            let plan = FilterPlan::new(2, &[pass], 2).unwrap();
+            let (image, route) = worker.evaluate(&plan, &inputs, &limits, &|| false).unwrap().unwrap();
+            assert_eq!(image.data(), plan.evaluate(&inputs, &limits).unwrap().unwrap().data());
+            if opacity == 0.2713 {
+                assert_eq!(route, Route::Cpu);
+                assert_eq!(image.data()[0], 26440.0 / 65535.0);
+            } else {
+                assert!(matches!(route, Route::Device(stats) if stats.dispatches == 1));
+            }
+        }
+        for (step, expected_device) in [(0.2713, false), (0.125, true)] {
+            let pass = GrayFilter::Warp { source: 0, map: 1, uv_step: [step, 0.0], repeat: [true; 2], precision: Precision::U16 };
+            let plan = FilterPlan::new(2, &[pass], 2).unwrap();
+            let (image, route) = worker.evaluate(&plan, &inputs, &limits, &|| false).unwrap().unwrap();
+            assert_eq!(matches!(route, Route::Device(_)), expected_device);
+            assert_eq!(image.data(), plan.evaluate(&inputs, &limits).unwrap().unwrap().data());
+        }
+
+    }
+
+    #[test]
+    fn rejected_mapped_upload_returns_control_to_the_filter_caller() {
+        let ctx = WgpuContext::new(WorkerKind::Main);
+        let Some(worker) = ctx.gray_filters(8 << 20, 16 << 20) else {
+            assert!(std::env::var_os("CRAFT_REQUIRE_FILTER_GPU").is_none());
+            return;
+        };
+        let device = &worker.device;
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let failed = initialized_buffer(device, "Rejected filter settings", Usage::empty(), &[0; 16]);
+        assert!(pollster::block_on(scope.pop()).is_some());
+        assert!(failed.is_none());
+        assert!(initialized_buffer(device, "Filter settings", Usage::UNIFORM, &[0; 16]).is_some());
+    }
+
+    fn fanout(fused_math: bool) -> (Vec<GrayFilter>, usize) {
+        let mut ops = Vec::new();
+        let y_step = if fused_math { -0.09375 } else { -0.0625 };
+        for (i, uv_step) in [[0.125, y_step], [-0.125, 0.03125], [0.0, 0.25], [0.25, 0.0]].into_iter().enumerate() {
+            ops.push(GrayFilter::Warp { source: 0, map: 1, uv_step, repeat: [i % 2 == 0, i % 3 == 0], precision: Precision::U16 });
+        }
+        let mut last = 1;
+        for fg in 2..6 {
+            ops.push(GrayFilter::Blend {
+                foreground: fg,
+                background: last,
+                opacity: if !fused_math { 1.0 } else { 0.25 },
+                precision: Precision::U8,
+            });
+            last = ops.len() + 1;
+        }
+        (ops, last)
     }
 
     #[test]
@@ -499,15 +596,7 @@ mod tests {
             Image::from_unorm16(w, 32, Kind::Gray, (0..w * 32).map(|i| i.wrapping_mul(16771 + seed) as u16).collect(), &l).unwrap()
         };
         let (a, b) = (image(64, 7), image(64, 31));
-        let mut ops = Vec::new();
-        for (i, uv_step) in [[0.125, -0.09375], [-0.125, 0.03125], [0.0, 0.25], [0.25, 0.0]].into_iter().enumerate() {
-            ops.push(GrayFilter::Warp { source: 0, map: 1, uv_step, repeat: [i % 2 == 0, i % 3 == 0], precision: Precision::U16 });
-        }
-        let mut last = 1;
-        for fg in 2..6 {
-            ops.push(GrayFilter::Blend { foreground: fg, background: last, opacity: 0.25, precision: Precision::U8 });
-            last = ops.len() + 1;
-        }
+        let (ops, last) = fanout(device.fused_math);
         let plan = FilterPlan::new(2, &ops, last).unwrap();
         let expected = plan.evaluate(&[&a, &b], &l).unwrap().unwrap();
         let packed_bytes = a.storage_bytes() + b.storage_bytes();

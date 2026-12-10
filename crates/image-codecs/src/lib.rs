@@ -744,10 +744,17 @@ mod writer_tests {
         )
         .unwrap();
         let opts = EncodeOptions { exr_chromaticities: Some([[0.64, 0.33], [0.30, 0.60], [0.15, 0.06], [0.3127, 0.3290]]), ..Default::default() };
+        let reference = encode(&image, Format::OpenExr, &opts).unwrap();
         let mut out = Cursor::new(Vec::new());
+        out.write_all(b"prefix").unwrap();
         encode_to_seekable(&mut out, &image, Format::OpenExr, &opts).unwrap();
-        assert_eq!(decode(out.get_ref()).unwrap(), decode(&encode(&image, Format::OpenExr, &opts).unwrap()).unwrap());
-        assert_eq!(&out.get_ref()[..8], &encode(&image, Format::OpenExr, &opts).unwrap()[..8]);
-        assert!(out.get_ref().windows(b"chromaticities".len()).any(|v| v == b"chromaticities"));
+        let end = out.position() as usize;
+        out.write_all(b"suffix").unwrap();
+        let bytes = out.into_inner();
+        assert!(bytes.starts_with(b"prefix"));
+        assert_eq!(&bytes[end..], b"suffix");
+        assert_eq!(decode(&bytes[6..end]).unwrap(), decode(&reference).unwrap());
+        assert_eq!(&bytes[6..14], &reference[..8]);
+        assert!(bytes[6..end].windows(b"chromaticities".len()).any(|v| v == b"chromaticities"));
     }
 }

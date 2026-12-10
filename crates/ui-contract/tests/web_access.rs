@@ -34,3 +34,91 @@ fn a_browser_accessibility_activation_updates_the_same_egui_control_and_closes_c
     assert!(!root.is_connected());
     canvas.remove();
 }
+
+fn mirror() -> (web_sys::HtmlCanvasElement, Frames) {
+    let doc = web_sys::window().unwrap().document().unwrap();
+    let canvas = doc.create_element("canvas").unwrap().dyn_into::<web_sys::HtmlCanvasElement>().unwrap();
+    doc.body().unwrap().append_child(&canvas).unwrap();
+    let frames = Frames::new();
+    assert!(craft_ui_contract::runtime::egui::plugin::attach_accessibility_canvas(&frames.ctx, &canvas));
+    (canvas, frames)
+}
+
+#[wasm_bindgen_test]
+fn numeric_inputs_step_from_the_endpoint_while_retaining_its_spoken_range() {
+    use accesskit::{Action, ActionData, Role};
+    let (canvas, mut frames) = mirror();
+    let mut endpoint = 20.0;
+    for role in [Role::Slider, Role::SpinButton] {
+        let render = |frames: &mut Frames, endpoint: &mut f64| {
+            frames.frame(vec![], |ui| {
+                let control = ui.allocate_response(egui::vec2(100.0, 24.0), egui::Sense::click());
+                ui.input(|input| {
+                    for request in input.accesskit_action_requests(control.id, Action::SetValue) {
+                        if let Some(ActionData::NumericValue(value)) = request.data {
+                            *endpoint = value;
+                        }
+                    }
+                });
+                ui.ctx().accesskit_node_builder(control.id, |node| {
+                    node.set_role(role);
+                    node.set_label("Lower endpoint");
+                    node.set_value("20 to 70");
+                    node.set_numeric_value(*endpoint);
+                    node.set_min_numeric_value(0.0);
+                    node.set_max_numeric_value(100.0);
+                    node.set_numeric_value_step(1.0);
+                    node.add_action(Action::SetValue);
+                });
+            });
+        };
+        render(&mut frames, &mut endpoint);
+        let root = canvas.next_element_sibling().unwrap();
+        let input = root.query_selector("input[aria-label='Lower endpoint']").unwrap().unwrap().dyn_into::<web_sys::HtmlInputElement>().unwrap();
+        assert_eq!(input.get_attribute("aria-valuetext").as_deref(), Some("20 to 70"));
+        assert_eq!(input.value_as_number(), endpoint);
+
+        let next = endpoint + 1.0;
+        input.set_value_as_number(input.value_as_number() + 1.0);
+        let event = web_sys::Event::new("input").unwrap();
+        event.init_event_with_bubbles("input", true);
+        input.dispatch_event(&event).unwrap();
+        render(&mut frames, &mut endpoint);
+        assert_eq!(endpoint, next);
+    }
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+fn reordering_a_retained_row_preserves_browser_focus_without_taking_external_focus() {
+    let (canvas, mut frames) = mirror();
+    let render = |frames: &mut Frames, order: [&str; 2]| {
+        frames.frame(vec![], |ui| {
+            for row in order {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(120.0, 24.0), egui::Sense::hover());
+                let response = ui.interact(rect, ui.make_persistent_id(row), egui::Sense::click());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, row));
+                if row == "Selected row" {
+                    response.request_focus();
+                }
+            }
+        });
+    };
+    render(&mut frames, ["Other row", "Selected row"]);
+    let doc = canvas.owner_document().unwrap();
+    let root = canvas.next_element_sibling().unwrap();
+    let selected = root.query_selector("[aria-label='Selected row']").unwrap().unwrap();
+    selected.dyn_ref::<web_sys::HtmlElement>().unwrap().focus().unwrap();
+
+    render(&mut frames, ["Selected row", "Other row"]);
+    assert_eq!(doc.active_element().as_ref(), Some(&selected));
+    assert_eq!(selected.next_element_sibling().unwrap().get_attribute("aria-label").as_deref(), Some("Other row"));
+
+    canvas.set_tab_index(0);
+    canvas.focus().unwrap();
+    render(&mut frames, ["Other row", "Selected row"]);
+    assert_eq!(doc.active_element().as_ref(), Some(canvas.as_ref()));
+    frames.ctx.on_exit();
+    canvas.remove();
+}
