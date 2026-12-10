@@ -18,8 +18,8 @@ use crate::affix_suggest::{Split, Tuning};
 /// Short words often run into the next one (`tilstede` for `til stede`, an article or
 /// preposition before the next word).
 const LEADING_WORDS: &[&str] = &[
-    "i", "på", "til", "fra", "med", "av", "om", "for", "og", "som", "så", "er", "var", "har", "en", "et", "den", "det", "å", "ikke", "bare", "helt",
-    "mye", "veldig",
+    "i", "på", "til", "fra", "med", "av", "om", "for", "og", "som", "så", "er", "var", "har", "en", "ei", "et", "den", "det", "å", "ikke", "bare",
+    "helt", "mye", "veldig",
 ];
 /// Short words often run into the one before (`komdeg` for `kom deg`).
 const TRAILING_WORDS: &[&str] = &["deg", "meg", "seg", "oss", "dem", "det", "den", "igjen", "også", "enn", "selv", "opp", "ned", "ut", "inn"];
@@ -146,5 +146,8 @@ mod tests {
     fn a_missing_space_after_a_short_word_is_offered() {
         let d = dict(&["til", "stede"]);
         assert!(suggest_in(&d, "tilstede", 4).contains(&"til stede".to_string()));
+        // The feminine article too, not only `en`/`et`.
+        let d = dict(&["ei", "bok"]);
+        assert!(suggest_in(&d, "eibok", 4).contains(&"ei bok".to_string()));
     }
 }

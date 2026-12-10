@@ -7,7 +7,8 @@ adjectives in ADJECTIVE_PAIRS are listed as adjectives.
 
 Needs the network, so it is not part of CI: run it by hand after editing the fixture.
 Only single Norwegian words are sent; nothing from the API is stored in the repository.
-Exit status: 0 when everything matches, 1 on a mismatch, 2 when the API cannot be reached.
+Exit status: 0 when everything matches, 1 on a mismatch, 2 when the API cannot be used (unreachable
+or answering with an error) or the fixture's layout cannot be read.
 
 Flags in the fixture: A and C are common gender, B, D and E neuter.
 """
@@ -25,26 +26,36 @@ QUERY = "query($w:String!){suggestions(word:$w){exact{word articles{dictionary w
 COMMON = {"Hankjoenn", "Hokjoenn", "HankjoennHokjoenn"}
 
 
+class ApiError(Exception):
+    """The API answered, but with an error instead of data."""
+
+
 def lookup(word):
     """(wordClass, gender) pairs Bokmålsordboka lists for `word` as a lemma."""
     body = json.dumps({"query": QUERY, "variables": {"w": word}}).encode()
     request = urllib.request.Request(API, body, {"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=30) as response:
-        data = json.load(response)["data"]["suggestions"]["exact"]
+        body = json.load(response)
+    if body.get("errors") or not body.get("data"):
+        raise ApiError(f"the API answered with an error for {word!r}: {body.get('errors')}")
+    data = body["data"]["suggestions"]["exact"]
     return {(a["wordClass"], a["gender"] or "") for e in data for a in e["articles"] if a["dictionary"].startswith("Bokm")}
 
 
 def main():
     dic = re.search(r'const DIC: &str = "\d+\n(.*?)";', (ROOT / "test_dict.rs").read_text(), re.S)
     agreement = (ROOT / "agreement.rs").read_text()
-    pairs = re.search(r"const ADJECTIVE_PAIRS: &\[\(&str, &str\)\] = &\[(.*?)\];", agreement, re.S)
+    pairs = re.search(r"const\s+ADJECTIVE_PAIRS\s*:\s*&\[\s*\(\s*&str\s*,\s*&str\s*\)\s*\]\s*=\s*&\[(.*?)\];", agreement, re.S)
     nouns = []
     for entry in dic.group(1).splitlines():
         word, _, flags = entry.partition("/")
         gender = {"common" if f in "AC" else "neuter" for f in flags if f in "ABCDE"}
         if len(gender) == 1:
             nouns.append((word, gender.pop()))
-    adjectives = re.findall(r'\("(\w+)", "\w+"\)', pairs.group(1)) if pairs else []
+    adjectives = re.findall(r'\(\s*"(\w+)"\s*,\s*"\w+"\s*\)', pairs.group(1)) if pairs else []
+    if not nouns or not adjectives:
+        print("cannot read the nouns or the ADJECTIVE_PAIRS table: has the fixture's layout changed?", file=sys.stderr)
+        return 2
     bad = 0
     try:
         for word, gender in nouns:
@@ -59,8 +70,8 @@ def main():
                 print(f"adjective {word}: not listed as an adjective")
                 bad += 1
             time.sleep(0.15)
-    except OSError as error:
-        print(f"cannot reach {API}: {error}", file=sys.stderr)
+    except (OSError, ApiError) as error:
+        print(f"cannot use {API}: {error}", file=sys.stderr)
         return 2
     print(f"checked {len(nouns)} nouns and {len(adjectives)} adjectives: {bad} mismatch(es)")
     return 1 if bad else 0

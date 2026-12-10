@@ -267,6 +267,12 @@ fn aa_before_infinitive(text: &str, ws: &[(usize, usize)], v: Variety, lang: Pro
         let takes = TAKES_INFINITIVE.contains(&lower0.as_str())
             || ADJECTIVES_BEFORE_INFINITIVE.contains(&lower0.as_str())
             || matches!(lower0.as_str(), "for" | "uten" | "utan");
+        // `Hatet og sinne preger debatten`: a past tense in `-et` that opens its clause is the noun.
+        let clause_start =
+            k.checked_sub(1).and_then(|p| ws.get(p)).is_none_or(|(_, e)| text.get(*e..*a0).is_some_and(|g| g.contains(['.', '!', '?'])));
+        if takes && lower0.ends_with("et") && clause_start {
+            continue;
+        }
         // `og så gikk vi`, `og nå er det`: adverbs, not infinitives.
         if !takes || !looks_infinitive(w2, v, d) || w2.ends_with("ende") || matches!(w2, "så" | "nå") {
             continue;

@@ -18,7 +18,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   with a function word or a common adjective (`en stor mann`), an infinitive after `å` or a modal verb and names stay
   quiet. `no::grammar::check_in_with` takes the dictionary to use.
 - Norwegian `å` and `og`: `og` before an infinitive after a verb that takes one, an adjective, `for` or `uten` is flagged
-  as `å` (`liker og danse`, `for og se`; after an adjective, `lett og lage`, only with a dictionary that lists the word as a verb); a finite verb after `å` gets its infinitive when the
+  as `å` (`liker og danse`, `for og se`; after an adjective, `lett og lage`, only with a dictionary that lists the word as a verb; a short infinitive such as `gå` in `lett og gå` needs no dictionary); a finite verb after `å` gets its infinitive when the
   dictionary knows both (`begynte å leser` → `å lese`, `å tenkte` → `å tenke`); `å` between two names is `og`; and a
   missing `å` is added after a verb that takes one when the dictionary shows the next word is a verb
   (`foretrekker lese` → `foretrekker å lese`; `liker kaffe` stays quiet).
@@ -47,7 +47,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Nynorsk's own `utan`/`frå` recognized as prepositions; `han`, `det` and `dei` are the same pronoun both ways.
 - Norwegian comma before `men` (`Han kom men ble ikke lenge` → `Han kom, men ble ikke lenge`), both varieties, except
   where `men` starts the sentence or the word before it makes it the noun (a lasting injury: `et varig men`).
-- Norwegian word order (`no::grammar::word_order`): one narrow slip, an auxiliary or modal verb typed twice around its
+- Norwegian word order (part of `no::grammar::check_in`): one narrow slip, an auxiliary or modal verb typed twice around its
   subject pronoun, left behind when a sentence was reworded (`I dag har jeg har vært der` → `... har jeg vært der`).
   Full verb-second checking and indirect-question word order need a part-of-speech tagger this crate doesn't have, so
   they aren't covered; neither is a comma for clauses joined by `og`/`eller` (needs the same).
@@ -55,7 +55,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `check_text`/`check_text_with`/`check_grammar_in` never return, so a check under it is optional and off by default
   without a feature flag of its own — a caller opts in by calling `check_style_in` itself.
   Breaking for callers: `IssueKind` has a new `Style` variant and is now `#[non_exhaustive]`, so a `match` over it
-  needs a `Style` arm and a wildcard (and later kinds won't break it), even if the caller never calls `check_style_in`.
+  needs a wildcard arm, even if the caller never calls `check_style_in`; add a `Style` arm only to handle it separately (later kinds won't break the match).
 - Norwegian style refinements (`no::style`, both varieties, through `check_style_in`): a handful of English
   loanwords with one clear, invariant Norwegian alternative (`email`/`e-mail` → `e-post`, `deadline` → `frist`,
   `feedback` → `tilbakemelding`, `password` → `passord`). Loanwords that inflect in use (`laste ned`) or that

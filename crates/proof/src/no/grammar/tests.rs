@@ -992,7 +992,7 @@ fn a_doubled_auxiliary_is_told_across_a_sentence_end_and_deleted() {
 #[test]
 fn stor_agrees_with_the_article() {
     let found = agreement("Hun kjøpte et stor hus.", nb());
-    assert!(found.is_empty() || found.iter().any(|(c, _)| c.contains("stor")), "{found:?}");
+    assert!(found.iter().any(|(c, f)| c.contains("stor") && f.first().map(String::as_str) == Some("et stort hus")), "{found:?}");
     assert!(agreement("Hun kjøpte et stort hus.", nb()).is_empty());
 }
 
@@ -1003,4 +1003,21 @@ fn a_cleft_keeps_its_clause_across_extra_spaces() {
     // No deletion removes the second `er` (a separate fix for the double space is fine).
     let second = text.find("er du er").unwrap() + "er du ".len();
     assert!(issues.iter().all(|i| !(i.start <= second && i.end >= second + 2 && i.suggestions.first().is_some_and(String::is_empty))), "{issues:?}");
+}
+
+#[test]
+fn a_fixed_expression_inside_an_address_is_left_alone() {
+    quiet("Se https://idag.no eller idag@example.no.", nb());
+    assert!(fixes("Vi drar idag.", nb(), "idag", "i dag"));
+}
+
+#[test]
+fn a_subjectless_past_tense_before_og_is_the_noun() {
+    assert!(aa_og("Hatet og sinne preger debatten.", nb()).is_empty());
+    assert!(!aa_og("Han hatet og danse.", nb()).is_empty());
+}
+
+#[test]
+fn a_relative_clause_before_a_doubled_auxiliary_is_left_alone() {
+    quiet("De som allerede har den har fått beskjed.", nb());
 }

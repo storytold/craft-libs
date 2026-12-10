@@ -40,13 +40,18 @@ const ANGLICISMS: &[(&str, &str)] =
 
 /// `email` → `e-post`: an English loanword with a Norwegian alternative.
 fn anglicisms(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, out: &mut Vec<Issue>) {
+    // The enclosing token's range and address classification, shared by every word inside it, so a
+    // long address of many matching words is scanned once.
+    let mut token = (0, 0, false);
     for (a, b) in ws {
         let Some(w) = text.get(*a..*b) else { continue };
         let lower = w.to_lowercase();
         let Some((_, fixed)) = ANGLICISMS.iter().find(|(wrong, _)| *wrong == lower) else { continue };
-        // `email@example.org`: a word inside an address is part of it. Looked up only for a
-        // match, so a long address of many words is not rescanned per word.
-        if crate::enclosing_token(text, *a, *b).2 {
+        // `email@example.org`: a word inside an address is part of it.
+        if *a < token.0 || *a >= token.1 {
+            token = crate::enclosing_token(text, *a, *b);
+        }
+        if token.2 {
             continue;
         }
         let fixed = same_case(w, fixed);

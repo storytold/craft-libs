@@ -68,6 +68,13 @@ fn doubled_auxiliary(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
         {
             continue;
         }
+        // `De som allerede har den har fått beskjed`: a relative clause a few words back has its own
+        // verb here, and the comma that ends it is missing.
+        if (2..=4).any(|back| {
+            k.checked_sub(back).and_then(|p| ws.get(p)).and_then(|(s, e)| text.get(*s..*e)).is_some_and(|b| b.eq_ignore_ascii_case("som"))
+        }) {
+            continue;
+        }
         let message = say(v, &format!("«{w0}» gjentatt: «{w0} {w1}»"), &format!("«{w0}» gjenteke: «{w0} {w1}»"));
         // Delete the gap before the repeat along with it (`har jeg|_har| vært` → `har jeg vært`).
         out.push(issue(*b1, *b2, message, vec![String::new()], lang));

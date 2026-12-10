@@ -348,7 +348,11 @@ fn definiteness(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, 
         // after `en` as "one" (`en kastet ballen`); before punctuation or a function word it can
         // only be the noun (`et kastet.`, `et huset i går`).
         let next = ws.get(k + 2).and_then(|(s, e)| Some((text.get(*b1..*s)?, text.get(*s..*e)?)));
-        if past_tense && next.is_some_and(|(g, n)| g == " " && !FUNCTION_WORDS.contains(&n.to_lowercase().as_str())) {
+        // An object pronoun after it (`Hvis en kastet den`) shows the verb too.
+        let object_follows = next.is_some_and(|(g, n)| {
+            g == " " && matches!(n.to_lowercase().as_str(), "den" | "det" | "ham" | "henne" | "dem" | "meg" | "deg" | "oss" | "seg")
+        });
+        if past_tense && (object_follows || next.is_some_and(|(g, n)| g == " " && !FUNCTION_WORDS.contains(&n.to_lowercase().as_str()))) {
             continue;
         }
         // Before a noun, or `og` and another adjective, `w1` is an adjective (`en liten gutt`,

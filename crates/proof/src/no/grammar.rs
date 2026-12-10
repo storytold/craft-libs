@@ -243,6 +243,10 @@ fn fixed_expressions(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
             continue;
         }
         if let Some((_, fixed)) = WRITE_APART.iter().chain(own).find(|(wrong, _)| *wrong == lower) {
+            // `https://idag.no`, `idag@example.no`: a word inside an address is part of it.
+            if crate::enclosing_token(text, *a, *b).2 {
+                continue;
+            }
             let fixed = same_case(w, fixed);
             let message = say(v, &format!("Skrives atskilt: «{fixed}»"), &format!("Skrivast åtskilt: «{fixed}»"));
             out.push(issue(*a, *b, message, vec![fixed], lang));
@@ -256,6 +260,9 @@ fn fixed_expressions(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofL
         }
         let lower0 = w0.to_lowercase();
         if let Some((_, _, fixed)) = WRITE_TOGETHER.iter().find(|(x, y, _)| *x == lower0 && *y == w1) {
+            if crate::enclosing_token(text, *a0, *b1).2 {
+                continue;
+            }
             let fixed = same_case(w0, fixed);
             let message = say(v, &format!("Skrives i ett ord: «{fixed}»"), &format!("Skrivast i eitt ord: «{fixed}»"));
             out.push(issue(*a0, *b1, message, vec![fixed], lang));
