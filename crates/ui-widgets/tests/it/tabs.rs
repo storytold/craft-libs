@@ -58,6 +58,23 @@ fn overflowing_document_tabs_remain_readable_and_list_every_document() {
     }
 }
 
+/// The strip's layout of the last pass stays in the context's memory, so it holds no handle to the context: a context
+/// that showed document tabs is freed when the app drops it.
+#[trial]
+fn a_context_that_showed_document_tabs_is_freed_when_dropped() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    let mut frames = Frames::new();
+    let mark = std::sync::Arc::new(());
+    let watch = std::sync::Arc::downgrade(&mark);
+    frames.ctx.data_mut(|data| data.insert_temp(egui::Id::unique("freed watch"), mark));
+    let tabs = [DocumentTab::new(0_usize, "One"), DocumentTab::new(1, "Two")];
+    frames.idle(3, |ui| {
+        let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+    });
+    drop(frames);
+    assert!(watch.upgrade().is_none(), "the context is freed");
+}
+
 /// The tabs' rects and the overflow button's in a 600-point room, aligned to `align`, with `count` tabs named `name`.
 fn aligned_tabs(align: craft_ui::tabs::TabAlign, count: usize, name: &'static str, shown: usize) -> (Vec<(usize, Rect)>, Option<Rect>, Rect) {
     use craft_ui::tabs::{DocumentTab, DocumentTabs};
@@ -253,6 +270,35 @@ fn an_arrow_moves_the_focus_and_enter_shows_the_tab() {
     fixture.key(Key::Enter, Modifiers::NONE);
     fixture.idle(2);
     assert_eq!(shown.get(), 1, "Enter shows the focused tab");
+}
+
+/// An AccessKit Focus on a tab moves the focus lead to that tab without picking it, and an AccessKit Click on a tab
+/// picks that tab.
+#[trial]
+fn an_access_focus_moves_the_lead_and_click_picks_a_tab() {
+    let shown = Rc::new(Cell::new(0_usize));
+    let now = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let out = TabStrip::new("Documents").shown(now.get()).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+        for event in &out.response.events {
+            if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+                && let Some(key) = keys.last()
+            {
+                now.set(*key);
+            }
+        }
+    });
+    fixture.settle();
+    let two = fixture.by_label("Two").expect("second tab");
+    fixture.access(AccessActionKind::Focus, &two).settle();
+    assert_eq!(shown.get(), 0, "AccessKit Focus moves the lead without picking the tab");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(shown.get(), 1, "Enter after AccessKit Focus shows the focused tab");
+    let three = fixture.by_label("Three").expect("third tab");
+    fixture.access(AccessActionKind::Click, &three).settle();
+    assert_eq!(shown.get(), 2, "AccessKit Click picks the clicked tab");
 }
 
 /// The rects of the focus rings in `shapes`: rect strokes and closed outlines at least two points wide.
@@ -456,6 +502,70 @@ fn the_close_button_and_its_node_close_a_tab() {
     assert_eq!(closed.borrow().clone(), vec![1, 0], "an AccessKit Click on the close node closes its tab");
 }
 
+/// Scrolling the strip exposes hidden tabs while its selection and the collection's source order stay put.
+#[trial]
+fn vertical_and_horizontal_wheels_browse_overflow_without_selecting_a_document() {
+    use craft_ui::testing::pointer;
+    let visible = Rc::new(RefCell::new(Vec::new()));
+    let seen = visible.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..20).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let id = ui.scope_id().with("tab viewport");
+        let out = TabStrip::new("Documents")
+            .shown(0)
+            .wheel_browse(id)
+            .show_items(ui, &source, &mut |key, _| Tab::new(format!("Document number {key}.pdf")));
+        assert!(!out.response.events.iter().any(|e| matches!(e, CollectionEvent::Selection { .. } | CollectionEvent::Activate(_))));
+        *seen.borrow_mut() = out.tab_rects.iter().map(|(key, _)| *key).collect();
+    });
+    fixture.root_value(DocumentTabLook::Shrinking);
+    fixture.room(egui::vec2(520.0, 100.0)).settle();
+    let before = visible.borrow().clone();
+    assert!(before.len() > 1 && before.len() < 20);
+    assert_eq!(before[0], 0);
+    let at = fixture.by_label("Document number 0.pdf").unwrap().center();
+    fixture.frame(vec![pointer::moved(at)]).idle(1);
+    fixture.frame(vec![pointer::wheel_lines(-1.0)]).idle(2);
+    assert_eq!(visible.borrow()[0], 1);
+    let mut horizontal = pointer::wheel_lines(1.0);
+    if let egui::Event::MouseWheel { delta, .. } = &mut horizontal {
+        *delta = egui::vec2(1.0, 0.0);
+    }
+    fixture.frame(vec![horizontal]).idle(2);
+    assert_eq!(*visible.borrow(), before);
+}
+
+/// With just one slot, the active last tab is the initial visible anchor and browsing can reach index zero.
+#[trial]
+fn a_backward_wheel_from_the_only_visible_last_tab_reaches_the_first() {
+    use craft_ui::testing::pointer;
+    let visible = Rc::new(RefCell::new(Vec::new()));
+    let seen = visible.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let id = ui.scope_id().with("narrow tab viewport");
+        let out = TabStrip::new("Documents")
+            .shown(2)
+            .wheel_browse(id)
+            .show_items(ui, &source, &mut |key, _| Tab::new(format!("Office document number {key}.pdf")));
+        assert!(!out.response.events.iter().any(|e| matches!(e, CollectionEvent::Selection { .. })));
+        *seen.borrow_mut() = out.tab_rects.iter().map(|(key, _)| *key).collect();
+    });
+    fixture.root_value(DocumentTabLook::Shrinking);
+    fixture.room(egui::vec2(125.0, 100.0)).settle();
+    assert_eq!(visible.borrow().as_slice(), &[2]);
+    let at = fixture.by_label("Office document number 2.pdf").unwrap().center();
+    fixture.frame(vec![pointer::moved(at)]).idle(1);
+    for expected in [1, 0, 0] {
+        fixture.frame(vec![pointer::wheel_lines(1.0)]).idle(2);
+        assert_eq!(visible.borrow().as_slice(), &[expected]);
+    }
+    fixture.frame(vec![pointer::wheel_lines(-1.0)]).idle(2);
+    assert_eq!(visible.borrow().as_slice(), &[1]);
+}
+
 /// A tab is a member of the strip's run, reported as a sub-node of the strip's node: that node offers the context menu,
 /// and AccessKit's `ShowContextMenu` on it asks for the menu of that tab, not of the shown one.
 #[trial]
@@ -609,6 +719,37 @@ fn a_modified_tab_shows_its_mark_after_the_name_part() {
     let (named_tab, whole_tab) = (named_tab.expect("the named tab's node"), whole_tab.expect("the whole tab's node"));
     let apart = (named_tab.width() - whole_tab.width()).abs();
     assert!(apart < star.width() / 2.0, "the mark takes its room once: {named_tab:?} against {whole_tab:?}, the mark {star:?}");
+}
+
+/// A document tab with the spaced mark sets its `*` off from the title by a space, as `Title (RGB/8) *`, and takes the
+/// space's room; an unmodified tab shows no mark and no trailing space, and a tab without the option keeps `Title*`.
+#[trial]
+fn a_spaced_mark_sits_one_space_after_the_title() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    const LABEL: &str = "Hello.psd @ 100% (Hello, RGB/8)";
+    let shown = |modified: bool, spaced: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let tabs = [DocumentTab::new(0_usize, LABEL).modified(modified).spaced_mark(spaced)];
+            let _ = DocumentTabs::new("Documents", &tabs).show(ui);
+        });
+        fixture.room(egui::Vec2::new(640.0, 120.0)).settle();
+        let label = fixture.texts().iter().find(|run| run.text == LABEL).map(|run| run.rect).expect("the title is drawn whole");
+        let mark = fixture.texts().iter().find(|run| run.text.contains('*')).map(|run| (run.text.clone(), run.rect));
+        let tab = fixture.by_role(Role::TAB).first().map(|tab| tab.rect).expect("the tab");
+        (label, mark, tab)
+    };
+    let (_, spaced_mark, spaced_tab) = shown(true, true);
+    let (_, tight_mark, tight_tab) = shown(true, false);
+    let (spaced_mark, tight_mark) = (spaced_mark.expect("the spaced mark is drawn"), tight_mark.expect("the plain mark is drawn"));
+    let before_star = |text: &str| text.split('*').next().map(str::to_owned).unwrap_or_default();
+    assert!(before_star(&spaced_mark.0).ends_with(' '), "a space comes before the spaced `*`: {:?}", spaced_mark.0);
+    assert!(!before_star(&tight_mark.0).ends_with(' '), "without the option the `*` follows the title directly: {:?}", tight_mark.0);
+    assert!(spaced_mark.1.width() > tight_mark.1.width(), "the space takes room: {:?} against {:?}", spaced_mark.1, tight_mark.1);
+    assert!(spaced_tab.width() > tight_tab.width(), "the spaced tab is wider: {spaced_tab:?} against {tight_tab:?}");
+    let (_, clean_mark, clean_tab) = shown(false, true);
+    let (_, _, plain_tab) = shown(false, false);
+    assert!(clean_mark.is_none(), "an unmodified tab shows no mark: {clean_mark:?}");
+    assert!((clean_tab.width() - plain_tab.width()).abs() < 0.5, "and no trailing space: {clean_tab:?} against {plain_tab:?}");
 }
 
 /// A middle click on a document tab asks to close it, unless the tab cannot close; it does not show the tab.

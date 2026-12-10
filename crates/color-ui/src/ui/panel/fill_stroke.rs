@@ -170,7 +170,11 @@ impl Body<'_> {
         }
         let swatches: Vec<(Label, Srgba)> = recent.iter().map(|color| (Label::from(color.to_hex()), *color)).collect();
         let mut current = self.color();
-        let mut palette = SwatchPalette::new(self.words.recent_colors.clone(), Bind::bound(&mut current), &swatches).spacing(SwatchSpacing::Spaced);
+        // Small cells that wrap under the panel's controls: each applied color adds a cell, not panel width.
+        let mut palette = SwatchPalette::new(self.words.recent_colors.clone(), Bind::bound(&mut current), &swatches)
+            .spacing(SwatchSpacing::Spaced)
+            .wells(false)
+            .follow_width(true);
         if let Some(setup) = self.inputs.recent_setup {
             palette = setup(palette);
         }

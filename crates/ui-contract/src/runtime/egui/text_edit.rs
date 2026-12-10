@@ -2,7 +2,7 @@
 
 use crate::primitives::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
 use crate::runtime::env::Env;
-use craft_behavior::{Cursor, CursorIcon, CursorPriority};
+use craft_behavior::CursorPriority;
 use craft_theme::TypeRole;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::text_edit::TextEditState;
@@ -313,9 +313,10 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         ui.painter().line_segment([egui::pos2(bounds.left(), y), egui::pos2(bounds.right(), y)], egui::Stroke::new(tokens.stroke.thin, ink));
     }
     // egui's own text cursor lives in this pass's output only, which a settled view's replay does not repeat: ask for it
-    // through the cursor service too, whose requests a replay makes again, so a replayed field keeps its I-beam.
+    // through the cursor service too, whose requests a replay makes again, so a replayed field keeps its I-beam. The
+    // service's winner replaces egui's, so a painted I-beam (`WindowsTextCursor`) hides the system one.
     if focusable && pointer && output.response.hovered() {
-        crate::runtime::cursor::request(ui.ctx(), Cursor::System(CursorIcon::Text), CursorPriority::Hover);
+        crate::runtime::cursor::request(ui.ctx(), crate::runtime::cursor::text_field_cursor(env), CursorPriority::Hover);
     }
     // A multi-line text taller than its part scrolls inside it: the part is the view, and the text, which the clip
     // above cuts to the view, the content (S-L186: the text adapter owns the offset).
@@ -619,28 +620,72 @@ pub(crate) fn clear_history(ctx: &Context, id: Id) {
     }
 }
 
+/// Starts the widget's undo history afresh with one step: `text` and the widget's caret. An edit after it is a step
+/// that Undo takes back to `text`, and with no edit the field has nothing to undo. A caret past the end of `text` (the
+/// app put a shorter value in) moves to its end, so the caret an Undo in this pass compares with is the one recorded.
+pub(crate) fn seed_history(ctx: &Context, id: Id, text: &str) {
+    let Some(mut state) = TextEditState::load(ctx, id) else { return };
+    let len = text.chars().count();
+    let clamp = |cursor: CCursor| if cursor.index.0 > len { CCursor::new(len) } else { cursor };
+    let held = state.cursor.char_range();
+    let range = match held {
+        Some(range) => CCursorRange { primary: clamp(range.primary), secondary: clamp(range.secondary), h_pos: range.h_pos },
+        None => CCursorRange::one(CCursor::new(len)),
+    };
+    if held != Some(range) {
+        state.cursor.set_char_range(Some(range));
+    }
+    state.set_undoer(Default::default());
+    let mut undoer = state.undoer();
+    undoer.add_undo(&(range, text.to_owned()));
+    state.set_undoer(undoer);
+    state.store(ctx, id);
+}
+
 /// Whether the widget's field has an undo step and a redo step, as `(undo, redo)`, against its current text `text`
-/// (egui's undoer compares its steps with the text, which the widget's state does not hold). It reads the undoer and
-/// steps nothing, so it agrees with what [`undo`] would do now.
+/// (egui's undoer compares its steps with the text, which the widget's state does not hold). It steps the widget's copy
+/// of the undoer, so it agrees with what [`undo`] would do now: a step that only moves the caret is not counted. The
+/// copy is copied again only when the field has both an undo and a redo step to check.
 pub(crate) fn history(ctx: &Context, id: Id, text: &str) -> (bool, bool) {
     read_state(ctx, id, |state| {
         let now = (state.cursor.char_range().unwrap_or_default(), text.to_owned());
-        let undoer = state.undoer();
-        (undoer.has_undo(&now), undoer.has_redo(&now))
+        let mut undoer = state.undoer();
+        let (undo, redo) = (undoer.has_undo(&now), undoer.has_redo(&now));
+        let undo = undo && if redo { text_step(&mut undoer.clone(), &now, false).is_some() } else { text_step(&mut undoer, &now, false).is_some() };
+        let redo = redo && text_step(&mut undoer, &now, true).is_some();
+        (undo, redo)
     })
     .unwrap_or((false, false))
 }
 
-/// The undo steps of the widget: `Some(text)` when `step` changed it.
+/// The undo steps of the widget: `Some(text)` when `step` changed it. A step that would put back the same text with
+/// another caret is not a step of the field's: the undoer and caret stay as they are, and the call returns `None`.
 pub(crate) fn undo(ctx: &Context, id: Id, current: &str, redo: bool) -> Option<String> {
     let mut state = TextEditState::load(ctx, id)?;
     let range = state.cursor.char_range().unwrap_or_default();
     let now = (range, current.to_owned());
     let mut undoer = state.undoer();
-    let step = if redo { undoer.redo(&now).cloned() } else { undoer.undo(&now).cloned() };
+    let (range, text) = text_step(&mut undoer, &now, redo)?;
     state.set_undoer(undoer);
-    let (range, text) = step?;
     state.cursor.set_char_range(Some(range));
     state.store(ctx, id);
     Some(text)
+}
+
+/// Steps `undoer` back (or forward, with `redo`) from `now` past the steps that hold the same text, to the first step
+/// whose text differs from `now`'s. It returns that step, or `None` when no step changes the text; the caller then
+/// drops `undoer`, so the steps it went through are not kept.
+fn text_step(
+    undoer: &mut egui::util::undoer::Undoer<(CCursorRange, String)>,
+    now: &(CCursorRange, String),
+    redo: bool,
+) -> Option<(CCursorRange, String)> {
+    let mut at = now.clone();
+    loop {
+        let step = if redo { undoer.redo(&at) } else { undoer.undo(&at) }.cloned()?;
+        if step.1 != now.1 {
+            return Some(step);
+        }
+        at = step;
+    }
 }

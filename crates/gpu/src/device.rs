@@ -28,6 +28,14 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
     let _ = setup;
 }
 
+/// Sets the DirectX 12 shader compiler the default mode uses on Windows; other platforms have no DirectX 12.
+pub(crate) fn configure_dx12_compiler(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
+    #[cfg(any(windows, test))]
+    windows::configure_compiler(setup);
+    #[cfg(not(any(windows, test)))]
+    let _ = setup;
+}
+
 /// Asks wgpu for small GPU memory blocks on `setup`'s device, which keeps idle memory lower. Opt-in: call it
 /// after `configure`, which may replace the descriptor, and only for apps that want it.
 pub fn small_memory_blocks(setup: &mut egui_wgpu::WgpuSetupCreateNew) {

@@ -359,6 +359,8 @@ pub(crate) struct Entries {
     /// The bodies whose records a kept transcript gave in this pass, with that transcript.
     served: IdMap<Arc<Transcript>>,
     measuring: Vec<Open>,
+    /// How many open runs require exact inputs for reusing a measurement from this pass (`measuring_afresh`).
+    afresh: usize,
     scopes: Vec<Scope>,
     /// What the real runs of each body's content read in a frame (`note_measured_read`, `note_sensed` outside a
     /// measuring run), by body, with the frame: a later pass of that frame checks it as well as the transcript's.
@@ -1655,6 +1657,52 @@ pub(crate) fn run_found(ctx: &Context, id: Id) -> bool {
     with(ctx, &moment, |memory| !memory.probing() && memory.measured.get(&id).is_some_and(|found| found.pass == pass && found.kept.is_none()))
 }
 
+/// Runs `f` without reusing kept transcripts (`kept_serves`). A measurement from this pass serves a body inside
+/// `f` only when the inputs match exactly. A row uses this when its counting sweep measured a content-sized column
+/// without a width constraint. Its next sweep gives the column an assigned width for its held children.
+pub(crate) fn measuring_afresh<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
+    struct Afresh<'a> {
+        ctx: &'a Context,
+        moment: &'a Moment,
+        before: usize,
+    }
+
+    impl Drop for Afresh<'_> {
+        fn drop(&mut self) {
+            with(self.ctx, self.moment, |memory| memory.afresh = self.before);
+        }
+    }
+
+    let moment = Moment::of(ctx);
+    let before = with(ctx, &moment, |memory| {
+        let before = memory.afresh;
+        memory.afresh += 1;
+        before
+    });
+    let _afresh = Afresh { ctx, moment: &moment, before };
+    f()
+}
+
+pub(crate) fn measures_afresh(ctx: &Context) -> bool {
+    with(ctx, &Moment::of(ctx), |memory| memory.afresh > 0)
+}
+
+#[cfg(test)]
+#[test]
+fn measuring_afresh_restores_the_outer_scope_after_unwinding() {
+    let ctx = Context::default();
+    let depth = || with(&ctx, &Moment::of(&ctx), |memory| memory.afresh);
+    measuring_afresh(&ctx, || {
+        assert_eq!(depth(), 1);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            measuring_afresh(&ctx, || panic!("measurement interrupted"));
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(depth(), 1);
+    });
+    assert_eq!(depth(), 0);
+}
+
 /// Whether the transcript kept for `id` was measured under a key of type `K` that `matches` accepts.
 pub(crate) fn run_key_matches<K: Send + Sync + 'static>(ctx: &Context, id: Id, matches: impl FnOnce(&K) -> bool) -> bool {
     with(ctx, &Moment::of(ctx), |memory| memory.kept.get(&id).and_then(|kept| kept.transcript.key.downcast_ref::<K>()).is_some_and(matches))
@@ -1870,7 +1918,7 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
         return false;
     }
     crate::runtime::replay::note_layout_keep(ctx, body);
-    if with(ctx, &moment, |memory| memory.probing()) {
+    if with(ctx, &moment, |memory| memory.probing() || memory.afresh > 0) {
         return false;
     }
     let pass = ctx.cumulative_pass_nr();
@@ -2216,6 +2264,7 @@ pub(crate) mod guard {
             "layout::body::LineBreaks",
             "lines broken at the line length: frames the column's first sweep opens and closes; reports go through contribute",
         ),
+        ("layout::body::CountedRows", "columns in no room: frames the row's counting sweep opens and closes; reports go through contribute"),
         (
             "layout::body::RowsExtents",
             "the rows' label extent: opened by the column's own first sweep, reported by its own body's label group, closed before its second",

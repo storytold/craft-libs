@@ -376,9 +376,11 @@ pub fn close_action(closable: bool) -> &'static [HeaderAction] {
 /// The space between a dialog's regions: under the header's rule, above the footer and beside a column of buttons.
 pub(super) const REGION_GAP: Gap = Gap::Section;
 
-/// The header region of a dialog shell: the title row, a rule under it and the region gap before the body.
+/// The header region of a dialog shell: the title row, a rule under it and the region gap before the body. The rule
+/// stands `space.gap.stack` off the title row, so the close box has about the dialog's padding on both sides rather
+/// than sitting on the rule (photocraft#22763).
 #[doc(hidden)]
-pub const HEADER: HeaderRegion = HeaderRegion::new().rule(true).gap(REGION_GAP);
+pub const HEADER: HeaderRegion = HeaderRegion::new().rule(true).rule_gap(Gap::Stack).gap(REGION_GAP);
 
 /// The footer region of a shell that has footer content: the region gap above it, and no rule.
 #[doc(hidden)]

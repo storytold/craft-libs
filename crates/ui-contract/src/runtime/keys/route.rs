@@ -71,6 +71,70 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         None
     };
     let canvas = if target.is_some() { None } else { unfocused_canvas(ctx) };
+    // Space over the window's document canvas is the canvas's (its momentary Hand), not the activation of a control
+    // focused elsewhere, such as the panel row clicked last: the reference application pans with Space wherever the
+    // keyboard is, short of a text field. A repeat of a Space that holds the Hand activates no control either: the key
+    // stays the command's it fired, so a menu opened while it is held (the Hand's right-click menu) keeps its rows.
+    let plain_stop = !modal
+        && !ctx.text_edit_focused()
+        && target.as_ref().is_some_and(|rec| !rec.stop.text && !matches!(rec.stop.keys.owner, OwnerClass::Text | OwnerClass::Recorder));
+    // A menu or popup, with the focus inside it, keeps its Space: its row's activation, wherever the pointer rests. A
+    // floating panel takes keys by its focus scope only, and its controls are no popup's rows.
+    let in_key_layer = || overlay::popup_layers(ctx).into_iter().any(|layer| focus::focus_in_layer(ctx, layer) == Some(true));
+    // Only the framework's canvas keeps Space as it does with the focus (its momentary keys); what Space does on an
+    // app's own canvas (`host_canvas`) the framework does not know, so there the focused control keeps it.
+    let over_canvas = plain_stop
+        && !in_key_layer()
+        && target.as_ref().is_some_and(|rec| !rec.stop.keys.chrome_key && !focus::is_canvas_member(ctx, rec))
+        && focus::document_canvas(ctx).filter(|canvas| !canvas.stop.host).is_some_and(|canvas| {
+            crate::runtime::pointer::with_hover(ctx, crate::runtime::egui::pass::current_viewport(ctx), |under, captured| {
+                let ours = |id: Id| id == canvas.stop.id || id == canvas.stop.root;
+                !captured
+                    && under
+                        .and_then(|under| under.press.click.or(under.press.drag).or(under.hover_top))
+                        .is_some_and(|(winner, root)| ours(winner.owner) || ours(root))
+            })
+        });
+    let fresh_space = |press: &Press| press.key == Key::Space && press.mods.is_none() && !press.repeat;
+    // Whether the Space held down from an earlier pass began as the canvas's, and whether the one held down at the end of
+    // this batch does: a fresh Space sets it by where it began, a release of the key ends it.
+    let earlier_canvas_space = current(ctx, |stage| {
+        let before = stage.canvas_space_down;
+        let mut events: Vec<(usize, bool)> = batch
+            .presses
+            .iter()
+            .filter(|press| fresh_space(press))
+            .map(|press| (press.place, over_canvas))
+            .chain(batch.releases.iter().filter(|up| up.key == Key::Space).map(|up| (up.place, false)))
+            .collect();
+        events.sort_by_key(|(place, _)| *place);
+        if let Some((_, now)) = events.last() {
+            stage.canvas_space_down = *now;
+        }
+        before
+    });
+    // Whether a repeat's hold fired a command, or began as the canvas's. Its press is the latest fresh press of its key
+    // before it in this batch: a fresh canvas Space fires its command only after the routing, so its repeats follow it as
+    // they would once the board holds the key, and any other fresh press fires none. With no such press the hold began
+    // earlier: the board's record answers, and so does the canvas's Space of an earlier pass that fired no command that
+    // holds the key (a plain command, a disabled one, a hold binding still waiting), unless a release of the key before
+    // the repeat in this batch ended that hold, which the board has not read yet either.
+    let holds_command = |press: &Press| {
+        press.repeat
+            && press.release.is_some_and(|key| {
+                let begun = batch.presses.iter().rev().find(|earlier| !earlier.repeat && earlier.release == Some(key) && earlier.place < press.place);
+                match begun {
+                    Some(earlier) => over_canvas && fresh_space(earlier),
+                    None => {
+                        !batch.releases.iter().any(|up| up.key == key && up.place < press.place)
+                            && (commands::board::holds_key(ctx, key) || (earlier_canvas_space && key == Key::Space))
+                    }
+                }
+            })
+    };
+    let canvas_space = |press: &Press| {
+        plain_stop && press.key == Key::Space && press.mods.is_none() && ((over_canvas && fresh_space(press)) || holds_command(press))
+    };
     // A key down when a modal layer opens or closes (the field's Enter that raised an alert, and its repeats) answers
     // nothing in either layer: it is held over until its release or a fresh press. `down` already holds this pass's
     // presses, so a key pressed fresh in this pass is not held over.
@@ -95,6 +159,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // Whether a component took each text of the pass, as typing, type-ahead or digits; and whether the framework took
     // it from egui's input, so no egui text widget reads it in this pass (`withdraw_taken`).
     let mut taken_texts = vec![false; batch.texts.len()];
+    // The canvas's Space types nothing, and its text is no component's: the press stays the shortcut's.
+    let canvas_texts: Vec<usize> = batch.presses.iter().filter(|press| canvas_space(press)).filter_map(|press| press.text).collect();
     // A held-over repeat's text is withdrawn as a claim's is: no field types it.
     let mut withdrawn_texts: Vec<usize> = batch
         .texts
@@ -103,6 +169,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         .filter(|(_, typed)| typed.claimed)
         .map(|(at, _)| at)
         .chain(batch.presses.iter().filter(|press| held_press(press)).filter_map(|press| press.text))
+        .chain(canvas_texts.iter().copied())
         .collect();
     if let Some(rec) = &target {
         for (press, taken) in batch.presses.iter().zip(&mut consumed).filter(|(press, taken)| !press.canvas && **taken == Taken::No) {
@@ -114,6 +181,9 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 Taken::Hover
             } else if held_press(press) {
                 Taken::Yes
+            } else if canvas_space(press) {
+                // Left to the shortcuts.
+                Taken::No
             } else {
                 let route = press_route(ctx, os, rec, press, driven.or(field_list));
                 apply_press(ctx, rec, press, route, &mut routed, &mut activated)
@@ -127,7 +197,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             // A claimed text (a claim's, or an Alt shortcut's that the keymap binds) is withdrawn and is no component's
             // typing: its press is not the focused stop's to hold, so the shortcut it comes with still reaches the
             // key stage from a text field or a list, as Alt+F7 or Alt+Q does from a word processor's page.
-            if typed.claimed {
+            if typed.claimed || canvas_texts.contains(&at) {
                 continue;
             }
             // A held-over repeat's text is withdrawn and taken with its press.
@@ -242,6 +312,24 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 // (`KeyUse::claims`).
                 let held = |owner: Option<Id>| held_claims.iter().find(|(id, held)| Some(*id) == owner && held == chord).map(|(id, _)| *id);
                 let owner = captures.iter().find(|(_, held)| held == chord).map(|(owner, _)| *owner);
+                // An unfocused canvas's delete-key claim is its automatic fallback: one it holds, or one a framework
+                // canvas declares (`KeyUse::claims`). An app's own canvas (`Stop::host`) reads a declared chord from
+                // egui, so it keeps it. A collection taking bare Delete or Backspace under the pointer keeps it when no explicit
+                // owner has it.
+                if !press_captured
+                    && owner.is_none()
+                    && focused.is_none()
+                    && menu.is_none()
+                    && held(root).is_none()
+                    && held(menu_bar).is_none()
+                    && (held(record.canvas).is_some()
+                        || canvas.as_ref().is_some_and(|canvas| !canvas.stop.host && canvas.stop.keys.claims.contains(chord)))
+                    && let Some((id, intent)) = claimed_hover_delete(chord, hover)
+                {
+                    let source = place.map(|place| Source { place, shift: false, mods: chord.mods });
+                    routed.entry(Some(id)).or_default().items.push(Item { intent, horizontal: false, source, reported: None });
+                    continue;
+                }
                 claimed.extend(
                     owner
                         .or_else(|| held(focused))
@@ -325,6 +413,18 @@ fn hover_intent(os: Os, held: super::HoverKeys, press: &Press) -> Option<Intent>
         Key::Delete | Key::Backspace if held.delete => Some(Intent::delete(press.key == Key::Delete, craft_behavior::Granularity::Unit)),
         Key::Enter if held.activate && !press.repeat => Some(Intent::Activate),
         _ if held.rename && rename() => Some(Intent::Rename),
+        _ => None,
+    }
+}
+
+/// Give a hovered collection a bare delete key, preserving its forward/backward meaning.
+fn claimed_hover_delete(chord: &Chord, hover: Option<(Id, super::HoverKeys)>) -> Option<(Id, Intent)> {
+    let (id, target) = hover?;
+    if !target.delete || !chord.mods.is_none() {
+        return None;
+    }
+    match chord.key {
+        Key::Delete | Key::Backspace => Some((id, Intent::delete(chord.key == Key::Delete, craft_behavior::Granularity::Unit))),
         _ => None,
     }
 }
@@ -696,7 +796,7 @@ fn bare_tab(input: &KeyInput) -> bool {
 /// Records that the shortcut dispatcher fired a command for the press `input` in the running pass, or holds it for a
 /// hold binding's wait, so [`leftover_events`] leaves the press, its auto-repeats until its release, the release and the
 /// clipboard event that stood for it to the command. With `repeat`, the command fired for an auto-repeat of a press
-/// the dispatcher left (`RootEnv::shortcuts_repeat`): that repeat alone is the command's, and the press's release goes
+/// the dispatcher left (the viewport's `CommandInput::shortcut_repeats` list, else `RootEnv::shortcuts_repeat`): that repeat alone is the command's, and the press's release goes
 /// the way of the press.
 pub(crate) fn note_fired(ctx: &Context, input: &KeyInput, repeat: bool) {
     let held = input.physical.or(input.typed).filter(|_| !repeat);
@@ -719,7 +819,8 @@ pub(crate) fn note_fired(ctx: &Context, input: &KeyInput, repeat: bool) {
 /// widget), the key stage neither took it for itself (Escape, Tab and focus moves, claimed and edit chords, the menu
 /// bar's keys) nor handed it to a component (typing, a list's keys), no widget has read it from egui's input since,
 /// and the shortcut dispatcher fired no command for it. A press a command fired for holds its key: the key's
-/// auto-repeats are the command's too, whether or not they fire it again (`RootEnv::shortcuts_repeat`), and so is its
+/// auto-repeats are the command's too, whether or not they fire it again (the viewport's
+/// `CommandInput::shortcut_repeats` list decides first, `RootEnv::shortcuts_repeat` is the fallback), and so is its
 /// release. The hold ends at any release of the key, wherever it lands, so the next press and release of the key are
 /// left over; a press of it that is no repeat ends it too, at that press, whose own place in the pass keeps the events
 /// before it the command's. A press is no repeat as the platform sends it, even where egui reads it as one because the
@@ -809,7 +910,7 @@ pub fn leftover_events(ctx: &Context) -> Vec<Event> {
                     continue;
                 }
                 // A later pass's repeat of a key a command took at its press is the command's whether or not the repeat
-                // fires it again (`RootEnv::shortcuts_repeat`): it is known by the key staying down since that press.
+                // fires it again (the viewport's `CommandInput::shortcut_repeats` list, else `RootEnv::shortcuts_repeat`): it is known by the key staying down since that press.
                 if pressed && repeat && key_of(&input).is_some_and(|key| down.contains(&key)) {
                     continue;
                 }
@@ -1192,6 +1293,7 @@ fn route_access(
         return;
     }
     let owner = Some(node.owner);
+    let stopless = stopless_part(ctx, &node);
     // A request that only scrolls (a screen reader's Scroll Into View) shows the node and leaves focus where it is.
     if node.focusable && nodes.contains_key(&request.node()) && !request.scrolls() {
         let target = node.part.map_or(focus::FocusTarget::Id(node.owner), |part| focus::FocusTarget::Part(node.owner, part));
@@ -1211,10 +1313,19 @@ fn route_access(
         return;
     }
     match request.kind() {
+        // A focusable row of a collection reaches the collection as a request for that row too: Focus moves the lead,
+        // Click picks the row it names (and activates the item as a pointer click on the row does), and ShowContextMenu
+        // opens the row's menu.
+        ActionKind::Focus | ActionKind::Click | ActionKind::ShowContextMenu if node.part.is_some_and(|part| part.key == super::ITEM_NODE) => {
+            push(routed, owner, Intent::Access(request.request(node.part)), false);
+            if let (ActionKind::Click, Some(item)) = (request.kind(), node.item) {
+                push(routed, Some(item), Intent::Activate, false);
+            }
+        }
         // In any component, a focusable sub-node with no focus stop of its own (a pointer-only part, such as a radial
         // menu item) reaches its owner as `Intent::Access(Focus)` naming the part: the component decides what focusing
         // it means. A sub-node with a stop, and the component's own node, take the focus above and send no intent.
-        ActionKind::Focus if node.focusable && !stopless_part(ctx, &node) => {}
+        ActionKind::Focus if node.focusable && !stopless => {}
         ActionKind::Expand | ActionKind::Collapse if node.expanded.is_some() => {
             if node.expanded == Some(matches!(request.kind(), ActionKind::Collapse)) {
                 // A sub-node with no stop of its own (a chevron) names its part: the component decides what it opens.
@@ -1233,15 +1344,7 @@ fn route_access(
                 }
             }
         }
-        // A focusable row of a collection reaches the collection as a request for that row too: its click picks the row it
-        // names, not the collection's lead. Its click is also the item's own activation, as a pointer click on the row is.
-        ActionKind::Click | ActionKind::ShowContextMenu if node.part.is_some_and(|part| part.key == super::ITEM_NODE) => {
-            push(routed, owner, Intent::Access(request.request(node.part)), false);
-            if let (ActionKind::Click, Some(item)) = (request.kind(), node.item) {
-                push(routed, Some(item), Intent::Activate, false);
-            }
-        }
-        ActionKind::Click if node.part.is_some() && (!node.focusable || stopless_part(ctx, &node)) => {
+        ActionKind::Click if node.part.is_some() && (!node.focusable || stopless) => {
             push(routed, owner, Intent::Access(request.request(node.part)), false);
         }
         // A part's context menu is that part's, whether it holds a stop or not (`Cx::part_context_menu`).

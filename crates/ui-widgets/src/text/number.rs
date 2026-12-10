@@ -16,13 +16,14 @@ use crate::contract::{
     PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{TextOptions, TextRun};
+use crate::runtime::env::WheelScope;
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
-use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps};
+use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_step_by};
 use craft_behavior::{
     Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
-    PressPhase, Sense, ValueDrag, decimals_for_step, wheel_step,
+    PressPhase, Sense, ValueDrag, decimals_for_step,
 };
 use craft_theme::{Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
@@ -81,6 +82,18 @@ pub enum PresetClick {
     Caret,
     /// A click while the list is closed opens it and selects the number, so typing replaces it: a font size box.
     OpensList,
+}
+
+/// What Escape and the other closes of a number field's popup slider do to the value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PopupSliderEscape {
+    /// Each slider change is its own edit, so Escape closes the slider and keeps the last one; Enter does not close it.
+    #[default]
+    KeepLast,
+    /// The open slider is one edit: each change is a proposal, Escape closes it and puts back the value from before it
+    /// opened, and Enter, a press outside and the focus leaving close it and keep the value.
+    Restore,
 }
 
 /// How a number field sets its value and unit. An app sets it once at its root (`RootEnv::values`); the default is
@@ -160,6 +173,9 @@ fn content_sized<C: Component>(cx: &MeasureCx<'_, C>) -> bool {
 const PRESETS: PartKey = PartKey::new("presets");
 /// The chevron that opens the popup slider.
 const SLIDER: PartKey = PartKey::new("slider");
+
+/// The step halves, whose press applies a typed draft first on a field that commits typed text (`commit_typed`).
+const STEP_HALVES: &[PartKey] = &[NumberField::STEP_UP, NumberField::STEP_DOWN];
 
 /// The style of a number field: the field look, which the chevrons are laid out by, and the unit's text.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -262,9 +278,16 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Whether the popup slider snaps to the configured step; defaults to true.
     #[prop]
     snap_popup_slider: bool,
+    /// What Escape does in the open popup slider: keep the last value (the default, each change its own edit) or put
+    /// back the value from before it opened ([`PopupSliderEscape::Restore`]).
+    #[prop]
+    popup_slider_escape: PopupSliderEscape,
     /// A typed value goes to the nearest multiple of the step when it commits.
     #[prop]
     snap_typed: bool,
+    /// Keep typed numbers in the draft until the field commits. Scrubbing, sliders and steps still edit as they move.
+    #[prop]
+    commit_typed: bool,
     /// Retain finite f32 values through typed edits, steps and scrubs, independent of display decimals.
     /// The field keeps the normal number-cell width even with content sizing; long exact text scrolls while editing.
     #[prop]
@@ -273,6 +296,13 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// and -2.5 is -2. The range alert still reports the number as typed.
     #[prop(flag)]
     truncate_typed: bool,
+    /// An arrow key, a Page key, a step button or an assistive step adds or takes away the step from the value as it
+    /// is, keeping its decimals (2.5 up by 1 is 3.5), instead of first going to the next multiple of the step. The
+    /// range still holds: a step past an end stops there. A custom stepper takes precedence over this flag. The sum is
+    /// not rounded to `commit_decimals` or `whole_only`: a whole-only field holding 2.5 steps to 3.5, although typing
+    /// 2.5 commits 3.
+    #[prop(flag)]
+    step_keeps_decimals: bool,
     /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
     /// decimals of its own shows none when this is 0 ("10%").
     #[prop]
@@ -283,6 +313,13 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// field, so an enclosing dialog's default button waits until the host has shown its alert.
     #[prop]
     whole_only: bool,
+    /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
+    #[prop]
+    numeric_only: bool,
+    /// Show, step and scrub from the bounded number without changing the binding or the gesture's original stored value.
+    /// Relative text input still starts from that stored value, before display clamping.
+    #[prop]
+    clamp_display: bool,
     /// An empty field means automatic: it shows the "Auto" word as its placeholder.
     #[prop]
     automatic: bool,
@@ -308,7 +345,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A leading `+` sets an absolute number without changing the displayed sign. Off by default.
     #[prop]
     leading_plus_absolute: bool,
-    /// Typing takes only digits, `-` and `%` (`NumberCodec::whole_percent_typing`), whichever codec the field reads
+    /// Typing takes digits, `-` and `%` (`NumberCodec::whole_percent_typing`), plus `+` when `leading_plus_absolute`
+    /// is enabled, whichever codec the field reads
     /// with: a letter or a decimal separator typed into a whole-percent field never reaches its text, so it neither
     /// replaces the selection nor moves the caret (`TextOptions::refuse_keys`).
     #[prop]
@@ -332,6 +370,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     precision: NumberPrecision,
     options: TextOptions,
     positive_only: bool,
+    /// A typed number outside the range stays a draft until it is committed (`zero_and_negative_clamp`).
+    outside_waits: bool,
     scrub: bool,
     /// The popup slider's track length, read from the tokens in parts: a drag on its chevron moves the value as far
     /// as a drag on the slider would.
@@ -407,14 +447,19 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             preset_click: PresetClick::Caret,
             popup_slider: None,
             snap_popup_slider: true,
+            popup_slider_escape: PopupSliderEscape::KeepLast,
             snap_typed: false,
+            commit_typed: false,
             round_trip_f32: false,
             truncate_typed: false,
+            step_keeps_decimals: false,
             automatic: false,
             mixed_word: false,
             derived: false,
             commit_decimals: None,
             whole_only: false,
+            numeric_only: false,
+            clamp_display: false,
             fixed_decimals: None,
             explicit_plus: false,
             leading_plus_absolute: false,
@@ -428,6 +473,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             precision: NumberPrecision::Standard,
             options: TextOptions::default(),
             positive_only: false,
+            outside_waits: false,
             scrub: false,
             track: 0.0,
             picked: None,
@@ -473,6 +519,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
+    /// A pointer click places the caret in the number, and a double-click anywhere in the field selects the whole
+    /// value. Keyboard focus keeps the codec's normal selection rule.
+    #[must_use]
+    pub fn pointer_caret_on_focus(mut self, enabled: bool) -> Self {
+        self.options.pointer_caret_on_focus = enabled;
+        self.options.double_click_selects_all = enabled;
+        self
+    }
+
     /// Identifies the target of this field's edit, for a control reused across drawings or selections.
     /// Changing the key discards the previous draft, editor Undo/Redo and input-method composition even when the
     /// two bound values are equal. Late composition commits cannot enter the new target's draft.
@@ -494,10 +549,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// Zoom typing that holds a zero or negative entry to the range's low end, as any other entry outside it, instead
-    /// of rejecting it.
+    /// of rejecting it. An entry outside the range applies on commit only, so the `0` of `0.25` does not zoom.
     #[must_use]
     pub(super) fn zero_and_negative_clamp(mut self) -> Self {
         self.positive_only = false;
+        self.outside_waits = true;
         self
     }
 
@@ -662,7 +718,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The number the field holds, in the shown unit.
     fn shown_number(&self, value: Option<&V>) -> Option<f64> {
-        value.and_then(NumberValue::number).map(|stored| self.to_shown(stored))
+        value.and_then(NumberValue::number).map(|stored| self.rule().displayed(self.to_shown(stored), self.clamp_display))
     }
 
     /// The decimals a committed value is rounded to: none for a field that takes whole numbers only.
@@ -704,6 +760,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// reads every length spelling).
     fn number_codec(&self, units: &Units) -> NumberCodec {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
+        let codec = if self.numeric_only { codec.numeric_only() } else { codec };
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
         if self.explicit_plus { codec.explicit_plus() } else { codec }
@@ -768,18 +825,24 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     fn ruled(&self, env: &EnvView<'_>, mixed: bool, names: Vec<(u32, String)>) -> Ruled<V> {
+        let inner = self.number_codec(&env.units());
+        let numeric_only = inner.is_numeric_only();
         Ruled {
-            inner: self.number_codec(&env.units()),
+            inner,
             rule: self.rule(),
             snap: self.snap_typed && !self.round_trip_f32,
+            commit_typed: self.commit_typed,
             defer_plain: self.field_look == super::FieldLook::Inline,
             round_trip_f32: self.round_trip_f32,
             stored_range: self.range.clone(),
             truncate: self.truncate_typed,
             decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
+            clamp_display: self.clamp_display,
+            numeric_only,
             mixed,
             positive_only: self.positive_only,
+            outside_waits: self.outside_waits,
             names,
             affixes: self.affixes(env),
             scale: self.scale,
@@ -888,6 +951,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let next = match &self.stepper {
             Some(stepper) => rule.settle(stepper.next(from, notches, scale)),
             None if self.round_trip_f32 => rule.settle(from + f64::from(notches) * rule.step * scale),
+            None if self.step_keeps_decimals => rule.offset(from, notches, scale),
             None => rule.stepped(from, notches, scale),
         };
         if let Some(next) = self.write_number(self.to_stored(next)) {
@@ -1083,6 +1147,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let text = placed.text;
         // The look's alignment, face and role were set by `settle`.
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
+        self.options.commit_before_step = self.commit_typed;
+        self.options.step_parts = STEP_HALVES;
         self.options.refuse_keys = self.whole_percent_typing;
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();
@@ -1150,12 +1216,14 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // moves by a share of it.
         let decimals = self.decimals().max(decimals_for_step(rule.step));
         let scale = self.scale;
+        let shown_rule = rule.clone();
+        let clamp_display = self.clamp_display;
         let exact = self.round_trip_f32;
         let range = self.range.clone();
         let fallback = if exact { in_f32_range(0.0, range.as_ref())? } else { 0.0 };
         let mut scrub = Scrub::new(
             drag,
-            move |value: &V| value.number().unwrap_or(0.0) * scale,
+            move |value: &V| shown_rule.displayed(value.number().unwrap_or(0.0) * scale, clamp_display),
             move |number| {
                 V::of_number(if exact {
                     in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
@@ -1202,6 +1270,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let rule = self.rule();
         let fine_shows =
             if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { self.decimals() >= decimals_for_step(rule.step / LARGE_STEPS) };
+        // A field that commits typed text applies its draft before any step (the text part does it in this pass); a
+        // draft that does not parse stays, and no step source changes the value under it, as the keys do not.
+        let refused = self.commit_typed && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
         // A press on a half steps in the pass it goes down; while it is held the steps due since the last pass
         // repeat, from the press's own start time and the pass's time, so a rerun pass (no time elapsed) steps none.
         for (key, notches) in [(NumberField::STEP_UP, 1), (NumberField::STEP_DOWN, -1)] {
@@ -1211,7 +1282,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 PressPhase::Held { start, .. } => (start, false),
                 _ => continue,
             };
-            if cx.resolved.read_only || !cx.resolved.enabled || crate::contract::edit_target_press_blocked(cx, press) {
+            if refused || cx.resolved.read_only || !cx.resolved.enabled || crate::contract::edit_target_press_blocked(cx, press) {
                 continue;
             }
             let ctx = cx.response.ctx.clone();
@@ -1247,8 +1318,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 .fine(rule.step / LARGE_STEPS);
             // A notch that changes the value proposes it; the runtime's zero-scroll end share changes none and ends
             // the run.
-            let next = match wheel_step(&steps, ValueAxes::Both, &wheel, cx.env.direction().is_rtl()) {
-                StepResult::Set(next) => {
+            // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
+            let wheel_rule = if cx.env.wheel() == WheelScope::Bar { WheelRule::Bar } else { WheelRule::Scaled };
+            let next = match wheel_step_by(&steps, ValueAxes::Both, &wheel, cx.env.direction().is_rtl(), wheel_rule) {
+                StepResult::Set(next) if !refused => {
                     let next = next + origin;
                     let next = match &self.stepper {
                         Some(stepper) if next != from => stepper.next(from, if next > from { 1 } else { -1 }, 1.0),
@@ -1340,7 +1413,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// the text was cut. Besides the commit's note, what a keystroke that applies as typed left outside the range,
     /// in the pass it was typed and where no commit followed it.
     fn finish(self, cx: Cx<'_, Self>) -> NumberOutput<V> {
-        let committed = cx.text(&text_part::<V>()).and_then(|outcome| outcome.committed);
+        let text = cx.text(&text_part::<V>());
+        let rejected = text.is_some_and(|outcome| outcome.rejected);
+        let committed = text.and_then(|outcome| outcome.committed);
         let out_of_range = committed.and_then(|note| note.held).map(|typed| self.range_alert(typed, self.shown_number(cx.value())));
         let edit = cx.edit_response();
         let proposed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
@@ -1352,6 +1427,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             out_of_range,
             live_out_of_range,
             cut: committed.is_some_and(|note| note.cut),
+            rejected,
             link: cx.link_activated(),
         }
     }
