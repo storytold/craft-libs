@@ -76,4 +76,50 @@ fn a_page_fit_two_up_row_fits_the_spread_with_and_without_a_cover() {
     }
 }
 
+#[trial]
+fn two_up_rtl_puts_the_earlier_page_on_the_right() {
+    // Widths differ between the pages of a pair, so the right slot is not a swap of origins.
+    let sizes = [Size::new(500.0, 700.0), Size::new(300.0, 700.0), LETTER, LETTER, LETTER];
+    let ltr = LayoutOptions { display: PageDisplay::TwoUp, continuous: false, ..LayoutOptions::ACROBAT };
+    let rtl = LayoutOptions { rtl: true, ..ltr };
+    let left_to_right = place_pages(&sizes, 1.0, viewport(), &ltr, &SPACING);
+    let right_to_left = place_pages(&sizes, 1.0, viewport(), &rtl, &SPACING);
+
+    // The spread's outer edges are the same in both orders; only the slots' occupants change.
+    for row in [0usize..2, 2..4] {
+        let ltr_row = row.clone().map(|p| left_to_right.rects[p]).reduce(|a, b| a.union(b));
+        let rtl_row = row.clone().map(|p| right_to_left.rects[p]).reduce(|a, b| a.union(b));
+        assert_eq!(ltr_row, rtl_row, "row {row:?} keeps its edges");
+    }
+    // Page 0 sits right of page 1, page 2 right of page 3.
+    assert!(right_to_left.rects[0].x0 > right_to_left.rects[1].x0, "page 0 right of page 1");
+    assert!(right_to_left.rects[2].x0 > right_to_left.rects[3].x0, "page 2 right of page 3");
+    // The right page's left edge starts the gap after the left page's right edge.
+    assert_eq!(right_to_left.rects[0].x0, right_to_left.rects[1].x1 + SPACING.gap, "one gap between the pair");
+    // A shorter page is still centred vertically on the taller one.
+    assert_eq!(right_to_left.rects[0].y0, right_to_left.rects[1].y0, "same height, same top");
+    // The last page, alone, keeps the right slot in right-to-left order.
+    assert!(right_to_left.rects[4].x0 > left_to_right.rects[4].x0, "the lone page moves right");
+    assert!(right_to_left.rects[4].x1 <= left_to_right.rects[3].x1 + 1e-6, "and stays inside the spread's room");
+
+    // Left-to-right is untouched: page 0 left of page 1, the lone page centred.
+    assert!(left_to_right.rects[0].x0 < left_to_right.rects[1].x0, "page 0 left of page 1");
+    assert!(left_to_right.rects[4].x0 < right_to_left.rects[4].x0, "the lone page is centred left-to-right");
+}
+
+#[trial]
+fn two_up_rtl_keeps_the_cover_on_its_own() {
+    let options = LayoutOptions { display: PageDisplay::TwoUp, cover: true, rtl: true, continuous: false, ..LayoutOptions::ACROBAT };
+    let laid = place_pages(&[LETTER; 5], 0.5, viewport(), &options, &SPACING);
+    // The cover sits alone right of the centre line, as left-to-right does.
+    assert!(laid.rects[0].x0 >= 500.0, "cover right of the centre line");
+    // The first spread is (1, 2) with page 1 on the right, on one row.
+    assert_eq!(laid.rects[1].y0, laid.rects[2].y0, "the first spread shares a row");
+    assert!(laid.rects[1].x0 > laid.rects[2].x0, "page 1 right of page 2");
+    assert_eq!(laid.rects[1].x0, laid.rects[2].x1 + SPACING.gap, "one gap between the pair");
+    // Rows group as left-to-right does: the right-to-left order changes slots, not spreads.
+    assert_eq!(shown_row(5, 1, &options), 1..3);
+    assert_eq!(shown_row(5, 3, &options), 3..5);
+}
+
 // Every zoom the view offers lays out as shown: 6400 % is not cut to a smaller scale.
