@@ -90,6 +90,9 @@ pub struct PageViewState {
     pub continuous: bool,
     /// Two-page spreads start with the first page alone.
     pub cover: bool,
+    /// Two-page spreads place the earlier page of each pair on the right (right-to-left reading
+    /// order, PdfCraft's #2339). A page left alone keeps the right slot, as the cover does.
+    pub rtl: bool,
     /// Separate pages with a gap and shadow; off joins adjacent page edges.
     pub page_gaps: bool,
     /// [`Fit::Width`] or [`Fit::Page`] refit as the view resizes; [`Fit::None`] keeps `zoom`.
@@ -103,7 +106,7 @@ pub struct PageViewState {
     /// The view's rotation in degrees clockwise (0, 90, 180 or 270). The app applies it in [`PageSource::page_size`]
     /// and its renders; the view keeps it so views that follow each other ([`SyncedViews`](super::SyncedViews))
     /// agree on it. Each pass turns any other value into one of the four (`450` is `90`), so a caller may add `90`
-    /// to the value it reads. A pass that finds the rotation, `display`, `continuous`, `cover` or `fit` other than
+    /// to the value it reads. A pass that finds the rotation, `display`, `continuous`, `cover`, `rtl` or `fit` other than
     /// the layout it placed last keeps the current page in view, as a go-to to its top.
     pub rotation: u16,
     /// Where the next pass takes the view. A pass with no pointer zoom takes it and clears it; while a pointer zoom
@@ -206,6 +209,7 @@ impl PageViewState {
             display: defaults.display,
             continuous: defaults.continuous,
             cover: false,
+            rtl: false,
             page_gaps: defaults.page_gaps,
             fit: defaults.fit,
             zoom: defaults.zoom,
@@ -1076,7 +1080,7 @@ fn run_pass(
     let (vw, vh) = (build.viewport.width, build.viewport.height);
     let count = build.sizes.len();
 
-    // A display, continuous, cover, fit or rotation other than the layout placed last keeps the current page in
+    // A display, continuous, cover, rtl order, fit or rotation other than the layout placed last keeps the current page in
     // view. Writing a field to the value it has changes nothing, and the first pass has no layout to differ from.
     let previous = mem.layout.take();
     let reposition = state.go_to.is_none() && previous.as_ref().is_some_and(|(key, _)| key.display_differs(&state));
@@ -1912,7 +1916,7 @@ struct LayoutKey {
 }
 
 impl LayoutKey {
-    /// Whether `state` shows the pages otherwise than this layout: its display, continuous, cover, fit or rotation
+    /// Whether `state` shows the pages otherwise than this layout: its display, continuous, cover, rtl order, fit or rotation
     /// differ. The zoom and the page gaps are not among them: a new zoom keeps the point at the centre instead.
     fn display_differs(&self, state: &PageViewState) -> bool {
         self.options.display != state.display
@@ -1940,7 +1944,14 @@ struct Geometry<'a> {
 
 impl Geometry<'_> {
     fn layout_options(&self, state: &PageViewState) -> LayoutOptions {
-        LayoutOptions { display: state.display, cover: state.cover, continuous: state.continuous, page_gaps: state.page_gaps, ..self.options }
+        LayoutOptions {
+            display: state.display,
+            cover: state.cover,
+            rtl: state.rtl,
+            continuous: state.continuous,
+            page_gaps: state.page_gaps,
+            ..self.options
+        }
     }
 
     fn key(&self, state: &PageViewState) -> LayoutKey {
