@@ -2396,7 +2396,9 @@ impl BodyHooks<'_> {
         // content-sized.
         let reused = ((self.reuse || at.ui.is_sizing_pass()) && !(self.across && at.ui.is_sizing_pass()))
             .then(|| {
-                let found = layout_memory::run_found(&ctx, id) && layout_memory::run_key_matches(&ctx, id, |was| key.same_layout(was));
+                let afresh = layout_memory::measures_afresh(&ctx);
+                let found = layout_memory::run_found(&ctx, id)
+                    && layout_memory::run_key_matches(&ctx, id, |was| if afresh { &key == was } else { key.same_layout(was) });
                 let serves = found || layout_memory::kept_serves(&ctx, id, &key);
                 serves.then(|| self.reusable(&props, &ctx, id, pad, tolerance)).flatten().map(|took| (took, found))
             })

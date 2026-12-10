@@ -10,8 +10,8 @@ mod slot;
 
 pub use arrange::{Placed, arrange};
 pub use body::{
-    BodyLayout, CellAlign, GridFit, ParagraphSpan, RowAlign, ShrinkOrder, ShrinkUnit, empty_cell, fits_one_line, levelled_unit, plan_levels,
-    shrink_widths,
+    BodyLayout, CellAlign, GridFit, ParagraphSpan, RowAlign, RowUnitCount, ShrinkOrder, ShrinkUnit, empty_cell, fits_one_line, levelled_unit,
+    plan_levels, shrink_widths,
 };
 pub use column_group::ColumnGroup;
 #[doc(hidden)]
