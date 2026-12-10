@@ -491,6 +491,7 @@ fn a_16bit_dib_frame_decodes_its_rgb555_samples() {
     let bytes = container(1, 2, 2, &dib, (0, 0));
     let back = decode_as_with(Format::Ico, &bytes, &DecodeOptions::default()).unwrap();
     assert_eq!(back.dimensions(), (2, 2));
+    assert_eq!(probe_size(&bytes).unwrap(), (2, 2), "a single 16-bit frame is probed without decoding");
     let want: Vec<u8> = [
         [255u8, 255, 255, 255], // top-left: white 0x7FFF
         [255, 0, 0, 255],       // top-right: red 0x7C00
