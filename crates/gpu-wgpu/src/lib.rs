@@ -39,7 +39,7 @@ fn probe_fallback(backend_name: &str, device_name: &str) -> DeviceCaps {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 fn probe_caps_native() -> DeviceCaps {
-    native::with_instance(native::probe_adapter).unwrap_or_else(|| probe_fallback("wgpu", "no-adapter"))
+    native::probe_caps_on(&native::instances())
 }
 
 /// Adapter-advertised limits, when an adapter is available; otherwise conservative defaults. This
@@ -98,10 +98,9 @@ mod native {
         })
     }
 
-    pub(crate) fn with_instance<T>(open: impl Fn(&wgpu::Instance) -> Option<T>) -> Option<T> {
+    pub(super) fn instances() -> Vec<wgpu::Instance> {
         let selected = selected_backends();
-        let primary = selected - wgpu::Backends::GL;
-        [primary, selected & wgpu::Backends::GL].into_iter().find_map(|backends| open(&instance_with_backends(backends)?))
+        [selected - wgpu::Backends::GL, selected & wgpu::Backends::GL].into_iter().filter_map(instance_with_backends).collect()
     }
 
     pub(crate) fn instance_with_backends(backends: wgpu::Backends) -> Option<wgpu::Instance> {
@@ -115,6 +114,9 @@ mod native {
             wgpu::Instance::new(descriptor)
         };
         if backends == wgpu::Backends::GL {
+            // Keep EGL initialized while workers come and go. NVIDIA shares driver state with Vulkan.
+            static EGL_DRIVER: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
+            EGL_DRIVER.get_or_init(create);
             return Some(create());
         }
 
@@ -130,14 +132,14 @@ mod native {
     /// [`DESIRED_FEATURES`] the adapter has, and for the adapter's own limits (never more), so
     /// `request_device`'s documented panics ("features/limits not supported by this adapter")
     /// cannot trigger here.
-    pub(crate) fn create_device_on(instance: &wgpu::Instance) -> Option<(DeviceCaps, Backing)> {
+    pub(crate) fn create_device_on(instances: &[wgpu::Instance]) -> Option<(DeviceCaps, Backing)> {
         let request = Request { label: Some("craft-gpu-wgpu"), optional_features: DESIRED_FEATURES, ..Default::default() };
-        let opened = craft_gpu_device::open(instance, None, &Preference::Auto, &request).ok()?;
+        let opened = craft_gpu_device::open_headless_instances(instances, &Preference::Auto, &request).ok()?;
         Some(backing_of(&opened))
     }
 
     pub(crate) fn create_device() -> Option<(DeviceCaps, Backing)> {
-        with_instance(create_device_on)
+        create_device_on(&instances())
     }
 
     pub(crate) fn backing_of(opened: &Opened) -> (DeviceCaps, Backing) {
@@ -152,15 +154,12 @@ mod native {
 
     /// The adapter `craft-gpu-device` would open for `Preference::Auto`, with its advertised
     /// limits and no features (no device was opened to grant any).
-    #[cfg(test)]
-    pub(crate) fn probe_caps_on(instance: &wgpu::Instance) -> DeviceCaps {
-        probe_adapter(instance).unwrap_or_else(|| crate::probe_fallback("wgpu", "no-adapter"))
-    }
-
-    pub(crate) fn probe_adapter(instance: &wgpu::Instance) -> Option<DeviceCaps> {
-        let (adapters, _) = craft_gpu_device::list(instance, None);
-        let (adapter, _) = craft_gpu_device::pick(&adapters, None, &Preference::Auto).ok()?;
-        Some(DeviceCaps { features: Vec::new(), ..Capabilities::of_adapter(&adapter).into_device_caps() })
+    pub(crate) fn probe_caps_on(instances: &[wgpu::Instance]) -> DeviceCaps {
+        let adapters: Vec<_> = instances.iter().flat_map(|instance| craft_gpu_device::list(instance, None).0).collect();
+        match craft_gpu_device::pick(&adapters, None, &Preference::Auto) {
+            Ok((adapter, _)) => DeviceCaps { features: Vec::new(), ..Capabilities::of_adapter(&adapter).into_device_caps() },
+            Err(_) => crate::probe_fallback("wgpu", "no-adapter"),
+        }
     }
 }
 

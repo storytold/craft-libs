@@ -436,7 +436,10 @@ fn upload_image(device: &wgpu::Device, image: &Image, size: u64) -> Option<Buffe
     }
 
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Gray filter source"), size, usage: Usage::STORAGE | Usage::COPY_SRC, mapped_at_creation: true,
+        label: Some("Gray filter source"),
+        size,
+        usage: Usage::STORAGE | Usage::COPY_SRC,
+        mapped_at_creation: true,
     });
     {
         let mut mapped = buffer.slice(..).get_mapped_range_mut().ok()?;
@@ -547,7 +550,6 @@ mod tests {
             assert_eq!(matches!(route, Route::Device(_)), expected_device);
             assert_eq!(image.data(), plan.evaluate(&inputs, &limits).unwrap().unwrap().data());
         }
-
     }
 
     #[test]
@@ -573,12 +575,7 @@ mod tests {
         }
         let mut last = 1;
         for fg in 2..6 {
-            ops.push(GrayFilter::Blend {
-                foreground: fg,
-                background: last,
-                opacity: if !fused_math { 1.0 } else { 0.25 },
-                precision: Precision::U8,
-            });
+            ops.push(GrayFilter::Blend { foreground: fg, background: last, opacity: if !fused_math { 1.0 } else { 0.25 }, precision: Precision::U8 });
             last = ops.len() + 1;
         }
         (ops, last)

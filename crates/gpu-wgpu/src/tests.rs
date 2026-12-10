@@ -468,26 +468,27 @@ mod device_from_craft_gpu_device {
 
     #[test]
     fn the_default_device_is_the_one_craft_gpu_device_opens() {
-        let (caps, backing) = native::create_device_on(&noop()).expect("the noop adapter opens");
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::NOOP;
+        let empty = wgpu::Instance::new(desc);
+        let (caps, backing) = native::create_device_on(&[empty.clone(), noop()]).expect("the second instance has an adapter");
         let Backing::Device(d) = &backing else { panic!("a device backing") };
         assert_eq!(caps, craft_gpu_device::device_caps(&d.device));
         assert!(caps.software, "{caps:?}");
         assert!(d.health.is_ok() && d.health.device_status().is_ok());
         // no adapter at all: the staging path
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::NOOP;
-        assert!(native::create_device_on(&wgpu::Instance::new(desc)).is_none());
+        assert!(native::create_device_on(&[empty]).is_none());
     }
 
     #[test]
     fn the_probe_reports_the_adapter_craft_gpu_device_picks() {
         let opened = opened();
-        let caps = native::probe_caps_on(&noop());
+        let caps = native::probe_caps_on(&[noop()]);
         assert_eq!(caps.device_name, opened.candidate.name);
         assert!(caps.software && caps.features.is_empty(), "{caps:?}");
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::NOOP;
-        assert_eq!(native::probe_caps_on(&wgpu::Instance::new(desc)).device_name, "no-adapter");
+        assert_eq!(native::probe_caps_on(&[wgpu::Instance::new(desc)]).device_name, "no-adapter");
     }
 
     #[test]
