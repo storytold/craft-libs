@@ -721,6 +721,37 @@ fn a_modified_tab_shows_its_mark_after_the_name_part() {
     assert!(apart < star.width() / 2.0, "the mark takes its room once: {named_tab:?} against {whole_tab:?}, the mark {star:?}");
 }
 
+/// A document tab with the spaced mark sets its `*` off from the title by a space, as `Title (RGB/8) *`, and takes the
+/// space's room; an unmodified tab shows no mark and no trailing space, and a tab without the option keeps `Title*`.
+#[trial]
+fn a_spaced_mark_sits_one_space_after_the_title() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    const LABEL: &str = "Hello.psd @ 100% (Hello, RGB/8)";
+    let shown = |modified: bool, spaced: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let tabs = [DocumentTab::new(0_usize, LABEL).modified(modified).spaced_mark(spaced)];
+            let _ = DocumentTabs::new("Documents", &tabs).show(ui);
+        });
+        fixture.room(egui::Vec2::new(640.0, 120.0)).settle();
+        let label = fixture.texts().iter().find(|run| run.text == LABEL).map(|run| run.rect).expect("the title is drawn whole");
+        let mark = fixture.texts().iter().find(|run| run.text.contains('*')).map(|run| (run.text.clone(), run.rect));
+        let tab = fixture.by_role(Role::TAB).first().map(|tab| tab.rect).expect("the tab");
+        (label, mark, tab)
+    };
+    let (_, spaced_mark, spaced_tab) = shown(true, true);
+    let (_, tight_mark, tight_tab) = shown(true, false);
+    let (spaced_mark, tight_mark) = (spaced_mark.expect("the spaced mark is drawn"), tight_mark.expect("the plain mark is drawn"));
+    let before_star = |text: &str| text.split('*').next().map(str::to_owned).unwrap_or_default();
+    assert!(before_star(&spaced_mark.0).ends_with(' '), "a space comes before the spaced `*`: {:?}", spaced_mark.0);
+    assert!(!before_star(&tight_mark.0).ends_with(' '), "without the option the `*` follows the title directly: {:?}", tight_mark.0);
+    assert!(spaced_mark.1.width() > tight_mark.1.width(), "the space takes room: {:?} against {:?}", spaced_mark.1, tight_mark.1);
+    assert!(spaced_tab.width() > tight_tab.width(), "the spaced tab is wider: {spaced_tab:?} against {tight_tab:?}");
+    let (_, clean_mark, clean_tab) = shown(false, true);
+    let (_, _, plain_tab) = shown(false, false);
+    assert!(clean_mark.is_none(), "an unmodified tab shows no mark: {clean_mark:?}");
+    assert!((clean_tab.width() - plain_tab.width()).abs() < 0.5, "and no trailing space: {clean_tab:?} against {plain_tab:?}");
+}
+
 /// A middle click on a document tab asks to close it, unless the tab cannot close; it does not show the tab.
 #[trial]
 fn a_middle_click_closes_a_closable_document_tab() {
