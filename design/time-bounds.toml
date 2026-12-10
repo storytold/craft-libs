@@ -40,9 +40,6 @@ time-bound = 1
 ["crates/gpu/src/startup/probe_tests.rs"]
 time-bound = 1
 
-["crates/image-codecs/tests/it/orientation.rs"]
-time-bound = 1
-
 ["crates/ipc/src/client.rs"]
 time-bound = 1
 
@@ -68,15 +65,6 @@ time-bound = 3
 time-bound = 1
 
 ["crates/ipc/tests/it/provider_stall.rs"]
-time-bound = 1
-
-["crates/ipp/src/tests.rs"]
-time-bound = 1
-
-["crates/markdown/src/tests.rs"]
-time-bound = 3
-
-["crates/material-graph/tests/it/nodes.rs"]
 time-bound = 1
 
 ["crates/media/src/mxf/write/tests.rs"]
@@ -107,12 +95,6 @@ time-bound = 1
 time-bound = 1
 
 ["crates/time/src/soundcraft/tempo.rs"]
-time-bound = 1
-
-["crates/trace/src/tests.rs"]
-time-bound = 1
-
-["crates/update/src/install/tests.rs"]
 time-bound = 1
 
 ["crates/video/tests/it/vmd/main.rs"]

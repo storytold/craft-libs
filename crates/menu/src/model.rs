@@ -171,6 +171,11 @@ pub enum Node {
         /// Keep this nonempty submenu reachable when its children are disabled. Off by default;
         /// does not enable any child or override this submenu's own `enabled` flag.
         open_with_disabled_children: bool,
+        /// The key of content the app draws as the submenu's body in the in-window bar, in place of `children`
+        /// ([`Node::custom_content`], [`MenuBarUi::custom_content`](crate::MenuBarUi::custom_content)). `children` stay the
+        /// fallback: the native macOS menu, context menus and a bar given no drawer show them, and a native submenu
+        /// with none shows as a disabled row.
+        custom: Option<String>,
     },
     /// A caption over the rows that follow it. Never a command.
     Heading(String),
@@ -514,6 +519,7 @@ impl Node {
             enabled: true,
             open_with_disabled_children: false,
             key: None,
+            custom: None,
         }
     }
 
@@ -549,6 +555,17 @@ impl Node {
             Node::Item(it) => it.enabled = on,
             Node::Submenu { enabled, .. } => *enabled = on,
             Node::Separator | Node::Heading(_) | Node::Standard { .. } => {}
+        }
+        self
+    }
+
+    /// Let the app draw a submenu's body in the in-window bar: `key` names the content for the bar's drawer
+    /// ([`MenuBarUi::custom_content`](crate::MenuBarUi::custom_content)), which runs every frame the submenu is open, so
+    /// its content can change each frame (a search field over a list). The submenu's children are the fallback where no
+    /// drawer draws it. Other node kinds are unchanged.
+    pub fn custom_content(mut self, key: impl Into<String>) -> Node {
+        if let Node::Submenu { custom, .. } = &mut self {
+            *custom = Some(key.into());
         }
         self
     }
@@ -857,7 +874,7 @@ pub fn from_items(tops: &[&str], rows: &[Row]) -> MenuBar {
 }
 
 /// Drop separators at the start or end of a level and collapse runs of them, drop empty
-/// submenus, and drop a heading with no item or submenu after it before the next separator or the
+/// submenus (but not one the app draws, [`Node::custom_content`]), and drop a heading with no item or submenu after it before the next separator or the
 /// end of its level, at every depth, in place. A submenu holding only a disabled placeholder (`No Recent
 /// Files`) stays.
 pub fn tidy(nodes: &mut Vec<Node>) {
@@ -865,10 +882,11 @@ pub fn tidy(nodes: &mut Vec<Node>) {
     nodes.reverse();
     let mut item_after = false;
     nodes.retain_mut(|node| match node {
-        Node::Submenu { children, .. } => {
+        Node::Submenu { children, custom, .. } => {
             tidy(children);
-            item_after |= !children.is_empty();
-            !children.is_empty()
+            let keep = !children.is_empty() || custom.is_some();
+            item_after |= keep;
+            keep
         }
         Node::Item(_) => {
             item_after = true;
