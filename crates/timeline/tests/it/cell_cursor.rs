@@ -1,1 +1,221 @@
-// Owed by editors-w5: its trials go here (the mod line in main.rs is editors-w1's).
+//! The cell cursor of a track stack (`TrackStack::cursor`): the arrows step it by cell, by bar and by row under
+//! `TimeKeys::Cells`, and Enter reports it on its row.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use craft_host::target::Os;
+use craft_timeline::ui::stack::Tracks;
+use craft_timeline::ui::{ClipLane, HeaderColumns, TimeKeys, TimelineView, TimelineWords, TrackRow, TrackStack};
+use craft_timeline::{ClipInfo, Division, FrameRate, Tick, TimeDivisions, TimeFormat, TimeRange, TimeView, TrackId, TrackInfo, TrackKind};
+use craft_ui::contract::{Bind, CollectionEvent, ShowCollection as _, ShowContainer as _};
+use craft_ui::runtime::env::{Direction, Env};
+use craft_ui::testing::{Fixture, trial};
+use egui::{Id, Key, Modifiers, vec2};
+
+const ROOM: egui::Vec2 = vec2(800.0, 300.0);
+const POINTS_PER_SECOND: f64 = 60.0;
+const END_SECONDS: f64 = 30.0;
+const BEATS_PER_BAR: i64 = 4;
+/// The most Tabs the trial presses to bring focus to the stack.
+const MOST_TABS: usize = 8;
+
+const BASS: TrackId = TrackId(1);
+const DRUMS: TrackId = TrackId(2);
+const KEYS: TrackId = TrackId(3);
+
+/// The trial's grid: one-second beats, four to the bar. It draws no lines: the trial only steps through its cells.
+struct Meter;
+
+impl Meter {
+    fn beat() -> Tick {
+        Tick::from_seconds_f64(1.0)
+    }
+
+    fn bar() -> Tick {
+        Tick(Self::beat().0 * BEATS_PER_BAR)
+    }
+
+    fn cell(t: Tick, step: Tick) -> TimeRange {
+        TimeRange::new(Tick(t.0.div_euclid(step.0) * step.0), step)
+    }
+}
+
+impl TimeDivisions for Meter {
+    fn lines(&self, _: TimeRange, _: f64, _: f32) -> Vec<Division> {
+        Vec::new()
+    }
+
+    fn cell_at(&self, t: Tick) -> TimeRange {
+        Self::cell(t, Self::beat())
+    }
+
+    fn major_at(&self, t: Tick) -> TimeRange {
+        Self::cell(t, Self::bar())
+    }
+}
+
+fn track(id: TrackId, name: &'static str) -> TrackInfo<'static> {
+    TrackInfo {
+        id,
+        kind: TrackKind::Audio,
+        name,
+        height: None,
+        depth: 0,
+        label: None,
+        locked: None,
+        targeted: None,
+        sync_lock: None,
+        enabled: None,
+        muted: Some(false),
+        solo: None,
+        source_patch: None,
+        actions: &[],
+        detail: None,
+        custom: None,
+    }
+}
+
+struct Rig {
+    fixture: Fixture,
+    cursor: Rc<RefCell<(Tick, TrackId)>>,
+    /// Each Enter the stack reported: the row and the time.
+    activated: Rc<RefCell<Vec<(TrackId, Tick)>>>,
+    stack: Rc<Cell<Option<Id>>>,
+    /// While set, every frame runs its first pass again.
+    rerun: Rc<Cell<bool>>,
+}
+
+/// Three tracks in a time area over [`Meter`] under `TimeKeys::Cells`, the stack's cursor bound, the stack focused.
+fn cursor_rig(rtl: bool) -> Rig {
+    let cursor = Rc::new(RefCell::new((Tick::ZERO, DRUMS)));
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let stack = Rc::new(Cell::new(None));
+    let rerun = Rc::new(Cell::new(false));
+    let view = RefCell::new(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+    let (shown_cursor, shown_activated, shown_stack, again) = (cursor.clone(), activated.clone(), stack.clone(), rerun.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let tracks = [track(BASS, "Bass"), track(DRUMS, "Drums"), track(KEYS, "Keys")];
+        let header = HeaderColumns::measure(ui, &tracks, None, 0.0);
+        let words = Env::of(ui).words::<TimelineWords>();
+        let divisions: Arc<dyn TimeDivisions> = Arc::new(Meter);
+        let (mut view, mut cursor) = (view.borrow_mut(), shown_cursor.borrow_mut());
+        let shown = TimelineView::new("Time", Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_24), Tick::from_seconds_f64(END_SECONDS))
+            .header_extent(header.extent())
+            .divisions(divisions)
+            .time_keys(TimeKeys::Cells)
+            .show(ui, |ui, _| {
+                let source = Tracks::new(&tracks);
+                let none: [ClipInfo<'_>; 0] = [];
+                TrackStack::new("Tracks", &header, &words).tracks(&tracks).cursor(Bind::bound(&mut *cursor)).show_items(ui, &source, &mut |key, icx| {
+                    let at = tracks.iter().position(|track| track.id == *key).unwrap_or(0);
+                    TrackRow::new(&tracks[at], icx.cells().to_vec(), ClipLane::new(&none), false, false)
+                })
+            });
+        if let Some(out) = shown.inner {
+            shown_stack.set(Some(out.response.id));
+            for event in &out.events {
+                if let CollectionEvent::Item(track, row) = event
+                    && let Some(at) = row.activate_at
+                {
+                    shown_activated.borrow_mut().push((*track, at));
+                }
+            }
+        }
+        if again.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial runs the input pass again");
+        }
+    });
+    // Linux's word step is Ctrl with the arrow, the coarser move the cursor takes for a bar.
+    fixture.os(Os::Linux).room(ROOM);
+    if rtl {
+        fixture.direction(Direction::Rtl);
+    }
+    fixture.settle();
+    let mut rig = Rig { fixture, cursor, activated, stack, rerun };
+    rig.focus();
+    rig
+}
+
+impl Rig {
+    /// Tabs until the stack holds focus.
+    fn focus(&mut self) {
+        for _ in 0..MOST_TABS {
+            if self.fixture.focused_stop().is_some_and(|(id, _)| Some(id) == self.stack.get()) {
+                return;
+            }
+            self.fixture.key(Key::Tab, Modifiers::NONE);
+        }
+        assert!(self.fixture.focused_stop().is_some_and(|(id, _)| Some(id) == self.stack.get()), "Tab reaches the stack");
+    }
+
+    fn at(&self) -> (Tick, TrackId) {
+        *self.cursor.borrow()
+    }
+
+    fn put(&mut self, at: Tick, row: TrackId) {
+        *self.cursor.borrow_mut() = (at, row);
+        self.fixture.idle(1);
+    }
+
+    fn press(&mut self, key: Key, modifiers: Modifiers) -> (Tick, TrackId) {
+        self.fixture.key(key, modifiers);
+        self.at()
+    }
+}
+
+/// A step at the exact start of a cell goes to the cell before, not the same one; the word step goes by bar; Up and
+/// Down stay inside the rows; Enter reports the cursor on its row; Left and Right swap under right to left; a frame of
+/// two passes steps once.
+#[trial]
+fn the_cell_cursor_steps_by_cell_and_by_bar_and_stays_inside_its_rows() {
+    let beat = Meter::beat();
+    let inside = Tick(beat.0 + beat.0 / 2);
+    let cell = Meter.cell_at(inside);
+    let mut rig = cursor_rig(false);
+    rig.put(inside, DRUMS);
+
+    let (at, row) = rig.press(Key::ArrowLeft, Modifiers::NONE);
+    assert_eq!((at, row), (cell.start, DRUMS), "inside a cell, Left goes to its start");
+    let (at, _) = rig.press(Key::ArrowLeft, Modifiers::NONE);
+    assert!(at < cell.start, "at a cell's start, Left goes to the cell before, not the same one: {at:?}");
+    assert_eq!(at, Meter.cell_at(Tick(cell.start.0 - 1)).start, "to the start of the cell before");
+    let (first, _) = rig.press(Key::ArrowLeft, Modifiers::NONE);
+    assert_eq!(first, Tick::ZERO, "the first cell stays at zero");
+
+    let (at, _) = rig.press(Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(at, Meter.cell_at(first).end(), "Right goes to the next cell");
+    let bar = Meter.major_at(at);
+    let (at, _) = rig.press(Key::ArrowRight, Modifiers::CTRL);
+    assert_eq!(at, bar.end(), "the word step goes to the next bar");
+    let (at, _) = rig.press(Key::ArrowLeft, Modifiers::CTRL);
+    assert_eq!(at, bar.start, "from a bar's start, the word step back goes to the bar before");
+
+    assert_eq!(rig.press(Key::ArrowUp, Modifiers::NONE).1, BASS, "Up goes to the row above");
+    assert_eq!(rig.press(Key::ArrowUp, Modifiers::NONE).1, BASS, "Up stops at the first row");
+    for _ in 0..3 {
+        rig.press(Key::ArrowDown, Modifiers::NONE);
+    }
+    assert_eq!(rig.at().1, KEYS, "Down stops at the last row");
+
+    let (at, row) = rig.at();
+    rig.activated.borrow_mut().clear();
+    rig.fixture.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(rig.activated.borrow().as_slice(), &[(row, at)], "Enter reports the cursor's time on its row");
+
+    rig.rerun.set(true);
+    let (before, _) = rig.at();
+    let (after, _) = rig.press(Key::ArrowRight, Modifiers::NONE);
+    let passes = rig.fixture.passes();
+    rig.rerun.set(false);
+    assert!(passes > 1, "the key's frames ran two passes");
+    assert_eq!(after, Meter.cell_at(before).end(), "a frame of two passes steps once");
+
+    let mut rtl = cursor_rig(true);
+    rtl.put(inside, DRUMS);
+    let (at, _) = rtl.press(Key::ArrowLeft, Modifiers::NONE);
+    assert_eq!(at, cell.end(), "under right to left, Left steps forward in time");
+    let (at, _) = rtl.press(Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(at, cell.start, "under right to left, Right steps back");
+}

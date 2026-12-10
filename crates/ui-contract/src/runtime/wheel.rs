@@ -480,6 +480,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         // A wheel a modal held in the pass before that press arrived during the gesture too.
         let modal_before = state.modal || (closing_press && wheel_before_press && (blocked || modal_family.is_some()));
         let claim_before = state.claim;
+        let gathered_before = (state.gathered, state.zoom_gathered);
         let ended = state.close_gesture(pressed_on.is_some(), now);
         let ended = ended.filter(|owner| state.last.iter().any(|taker| taker.owner == *owner && taker.value));
         // A key tapped between the running gesture's wheel events counts as held for the rest of it, and one tapped
@@ -496,9 +497,10 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         }
         if let Some(owner) = ended {
             let mods = frame.as_ref().map_or(Mods::NONE, |frame| frame.mods);
-            // The end carries the metadata of the gesture it ends.
+            // The end carries the metadata and the gathered total of the gesture it ends.
             let mut end = Wheel::new(Vec2::ZERO, mods, WheelUnit::Point, WheelPhase::End);
             (end.held, end.modal) = (held_before, modal_before);
+            (end.gathered, end.zoom_gathered) = gathered_before;
             claim_before.give(&mut end);
             state.shares.push((owner, end));
         }
@@ -540,6 +542,8 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                 // pointer is, as the split has it.
                 let layer_of = |taker: &WheelTaker<Id>| state.last_layers.get(&taker.owner).copied().flatten();
                 let running_owner = state.gesture.owner.filter(|_| state.gesture.runs(now));
+                // A modifier-gated taker (`WheelTaker::mods`) takes part only with its modifiers held: otherwise it, or
+                // its gated axes, are left out, and the wheel goes on as if it were absent.
                 let eligible: Vec<_> = state
                     .last
                     .iter()
@@ -550,6 +554,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                             under.holds(layer_of(taker)) || running_owner == Some(taker.owner) || (taker.field && focused == Some(taker.owner))
                         })
                     })
+                    .filter_map(|taker| taker.for_mods(mods))
                     .collect();
                 // An open sideways zone under the pointer (a timeline) gives the wheel under the zoom modifier its own
                 // meaning: that wheel scrolls, and the split routes it by its modifiers (`SidewaysWheel::Command`). The

@@ -1,1 +1,346 @@
-// Owed by editors-w5: its trials go here (the mod line in main.rs is editors-w1's).
+//! The name-above track headers (`HeaderLayout::NameAbove`): the rows' two-line and one-line layouts, the rename on
+//! the name, and the Alt wheel's height turn.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use craft_behavior::{ColumnKey, GESTURE_GAP};
+use craft_timeline::ui::stack::{self, TrackEvent, TrackSizes, Tracks};
+use craft_timeline::ui::{AltWheel, ClipLane, DragEvent, HeaderColumns, HeaderLayout, TimelineView, TimelineWords, TrackRow, TrackStack};
+use craft_timeline::{ActionId, ClipInfo, FrameRate, Tick, TimeFormat, TimeView, TrackAction, TrackId, TrackInfo, TrackKind};
+use craft_ui::contract::{Bind, CollectionEvent, ShowCollection as _, ShowContainer as _};
+use craft_ui::runtime::env::Env;
+use craft_ui::testing::pointer::{moved, secondary, wheel};
+use craft_ui::testing::{Fixture, Target, trial};
+use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2, vec2};
+
+const ROOM: Vec2 = vec2(700.0, 400.0);
+/// The headers' least width: it widens the name column, so a tall row's header has room under its name that is not
+/// the name.
+const HEADER_LEAST: f32 = 360.0;
+/// A tall row is this many header lines high: past two, the line the layout splits at.
+const TALL_LINES: f32 = 2.5;
+/// Rounding slack between rects, in points.
+const SLACK: f32 = 0.5;
+/// The frames that pass the wheel gesture's gap (`GESTURE_GAP`), at the fixture's 60 frames a second.
+const GAP_FRAMES: usize = (GESTURE_GAP * 60.0) as usize + 4;
+/// The notches of one turn.
+const NOTCHES: usize = 3;
+/// A pause long enough that the next click is no double click.
+const APART: f64 = 1.0;
+/// The time area's scale and length.
+const POINTS_PER_SECOND: f64 = 40.0;
+const END_SECONDS: f64 = 60.0;
+
+const BASS: TrackId = TrackId(1);
+const DRUMS: TrackId = TrackId(2);
+const KEYS: TrackId = TrackId(3);
+
+const MORE: ActionId = ActionId::new("more");
+const ARM: ActionId = ActionId::new("arm");
+const MORE_LABEL: &str = "More";
+const ARM_LABEL: &str = "Arm";
+const MUTE_LABEL: &str = "Mute Track";
+static ACTIONS: [TrackAction<'static>; 2] =
+    [TrackAction::new(MORE, "more_horizontal", MORE_LABEL), TrackAction::new(ARM, "circle_filled", ARM_LABEL).on(false)];
+
+/// A musical track: a lock and Mute, the host's two buttons, no other switch.
+fn musical(id: TrackId, name: &'static str, height: f32, locked: bool) -> TrackInfo<'static> {
+    TrackInfo {
+        id,
+        kind: TrackKind::Audio,
+        name,
+        height: Some(height),
+        depth: 0,
+        label: None,
+        locked: Some(locked),
+        targeted: None,
+        sync_lock: None,
+        enabled: None,
+        muted: Some(false),
+        solo: None,
+        source_patch: None,
+        actions: &ACTIONS,
+        detail: None,
+        custom: None,
+    }
+}
+
+/// What the stack reported and where it showed its rows.
+#[derive(Default)]
+struct Seen {
+    events: Vec<(TrackId, TrackEvent)>,
+    menus: Vec<TrackId>,
+    rows: Vec<(TrackId, Rect, Vec<(ColumnKey, Rect)>)>,
+    /// Where the stack sits inside the view.
+    stack: Option<Rect>,
+}
+
+struct Rig {
+    fixture: Fixture,
+    seen: Rc<RefCell<Seen>>,
+    /// While set, every frame runs its first pass again.
+    rerun: Rc<Cell<bool>>,
+}
+
+/// Two tall rows, the open Bass and the locked Drums, over the short, locked Keys, under `HeaderLayout::NameAbove`,
+/// in a `TimelineView` whose Alt wheel is `alt_wheel`.
+fn rows(alt_wheel: AltWheel) -> Rig {
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let rerun = Rc::new(Cell::new(false));
+    let view = RefCell::new(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+    let (shown, again) = (seen.clone(), rerun.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let sizes = TrackSizes::of(&Env::of(ui).tokens);
+        let tall = sizes.least * TALL_LINES;
+        let tracks = [musical(BASS, "Bass", tall, false), musical(DRUMS, "Drums", tall, true), musical(KEYS, "Keys", sizes.least, true)];
+        let header = HeaderColumns::measure(ui, &tracks, None, HEADER_LEAST).for_tracks(&tracks);
+        let words = Env::of(ui).words::<TimelineWords>();
+        let mut view = view.borrow_mut();
+        let held = TimelineView::new("Time", Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_24), Tick::from_seconds_f64(END_SECONDS))
+            .header_extent(header.extent())
+            .alt_wheel(alt_wheel)
+            .show(ui, |ui, _| {
+                let source = Tracks::new(&tracks);
+                let none: [ClipInfo<'_>; 0] = [];
+                TrackStack::new("Tracks", &header, &words).tracks(&tracks).show_items(ui, &source, &mut |key, icx| {
+                    let at = tracks.iter().position(|track| track.id == *key).unwrap_or(0);
+                    TrackRow::new(&tracks[at], icx.cells().to_vec(), ClipLane::new(&none), false, false)
+                })
+            });
+        if let Some(out) = held.inner {
+            let mut seen = shown.borrow_mut();
+            seen.rows = out.shown.iter().map(|row| (row.key, row.rect, row.cells.clone())).collect();
+            seen.stack = Some(out.response.rect);
+            for event in out.events {
+                match event {
+                    CollectionEvent::Item(track, row) => seen.events.push((track, row)),
+                    CollectionEvent::ContextMenu(request) => seen.menus.push(request.key),
+                    _ => {}
+                }
+            }
+        }
+        if again.get() && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial runs the input pass again");
+        }
+    });
+    fixture.root_value(HeaderLayout::NameAbove).room(ROOM).settle();
+    Rig { fixture, seen, rerun }
+}
+
+impl Rig {
+    fn clear(&self) {
+        let mut seen = self.seen.borrow_mut();
+        seen.events.clear();
+        seen.menus.clear();
+    }
+
+    fn stack(&self) -> Rect {
+        self.seen.borrow().stack.expect("the view shows the stack")
+    }
+
+    fn row(&self, track: TrackId) -> Rect {
+        self.seen.borrow().rows.iter().find(|(key, ..)| *key == track).map(|(_, rect, _)| *rect).unwrap_or_else(|| panic!("{track:?} is shown"))
+    }
+
+    fn cell(&self, track: TrackId, column: &ColumnKey) -> Rect {
+        let seen = self.seen.borrow();
+        let (_, _, cells) = seen.rows.iter().find(|(key, ..)| *key == track).unwrap_or_else(|| panic!("{track:?} is shown"));
+        cells.iter().find(|(key, _)| key == column).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{track:?} has a {column:?} cell"))
+    }
+
+    /// The node whose name contains `name` and whose middle lies in `row`.
+    fn in_row(&self, name: &str, row: Rect) -> Option<Target> {
+        let tree = self.fixture.tree();
+        tree.keys()
+            .into_iter()
+            .filter(|key| tree.name_of(*key).is_some_and(|label| label.contains(name)))
+            .filter_map(|key| self.fixture.target(key))
+            .find(|target| row.contains(target.center()))
+    }
+
+    /// The name part of the track named `track`: the button keyed `<track key>.name`.
+    fn name(&self, track: &str) -> Target {
+        let tree = self.fixture.tree();
+        tree.keys()
+            .into_iter()
+            .filter(|node| tree.name_of(*node) == Some(track) && tree.key_of(*node).is_some_and(|key| key.ends_with(".name")))
+            .find_map(|node| self.fixture.target(node))
+            .unwrap_or_else(|| panic!("{track}'s name is a node keyed <track key>.name"))
+    }
+
+    /// Whether the latest frame painted a shape that lies inside `area`.
+    fn paints_in(&self, area: Rect) -> bool {
+        self.fixture.shape_bounds().iter().any(|bounds| bounds.is_positive() && area.expand(SLACK).contains_rect(*bounds))
+    }
+
+    fn renamed(&self, track: TrackId) -> bool {
+        self.seen.borrow().events.iter().any(|(key, event)| *key == track && event.name_activated)
+    }
+
+    fn heights(&self, track: TrackId) -> Vec<DragEvent<f32>> {
+        self.seen.borrow().events.iter().filter(|(key, _)| *key == track).filter_map(|(_, event)| event.height.clone()).collect()
+    }
+
+    fn height_steps(&self) -> Vec<(TrackId, DragEvent<(f32, bool)>)> {
+        self.seen.borrow().events.iter().filter_map(|(key, event)| event.height_steps.clone().map(|steps| (*key, steps))).collect()
+    }
+
+    fn secondary_click(&mut self, at: Pos2) {
+        self.fixture.frame(vec![moved(at)]);
+        self.fixture.frame(vec![secondary(at, true)]);
+        self.fixture.frame(vec![secondary(at, false)]);
+        self.fixture.frame(Vec::new());
+    }
+
+    /// One wheel turn of `NOTCHES` line notches up at `at` with `mods` held, one notch a frame, then the pause that
+    /// ends the framework's wheel gesture.
+    fn turn(&mut self, at: Pos2, mods: Modifiers) {
+        let notch = Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: Vec2::Y,
+            phase: TouchPhase::Move,
+            modifiers: mods,
+            source: MouseWheelSource::Wheel,
+        };
+        self.fixture.hold(mods);
+        self.fixture.frame(vec![moved(at)]);
+        for _ in 0..NOTCHES {
+            self.fixture.frame(vec![notch.clone()]);
+        }
+        self.fixture.idle(GAP_FRAMES);
+        self.fixture.hold(Modifiers::NONE);
+        self.fixture.idle(1);
+    }
+}
+
+/// A row two lines tall shows its name above its buttons, the lock only while locked, before the buttons, and Mute
+/// last; a row shorter than that keeps its name and Mute alone, and its secondary click still asks for the row's menu,
+/// where the host offers the rest.
+#[trial]
+fn a_row_below_two_lines_keeps_its_name_and_mute_only() {
+    let mut rig = rows(AltWheel::Zoom);
+    let (more_column, arm_column) = (ColumnKey::new(MORE.0), ColumnKey::new(ARM.0));
+    for (track, name) in [(BASS, "Bass"), (DRUMS, "Drums")] {
+        let row = rig.row(track);
+        let title = rig.name(name).rect;
+        let more = rig.in_row(MORE_LABEL, row).unwrap_or_else(|| panic!("{name} shows its More button")).rect;
+        let arm = rig.in_row(ARM_LABEL, row).unwrap_or_else(|| panic!("{name} shows its Arm button")).rect;
+        assert!(rig.in_row(MUTE_LABEL, row).is_some(), "{name} shows Mute");
+        assert!(title.bottom() <= more.top().min(arm.top()) + SLACK, "{name}'s name {title:?} stands above its buttons {more:?} {arm:?}");
+        let (more, arm, mute) = (rig.cell(track, &more_column), rig.cell(track, &arm_column), rig.cell(track, &stack::MUTE));
+        assert!(more.right() <= arm.left() + SLACK && arm.right() <= mute.left() + SLACK, "{name}: the buttons, then Mute last");
+    }
+    assert!(rig.cell(DRUMS, &stack::LOCK).right() <= rig.cell(DRUMS, &more_column).left() + SLACK, "the lock stands before the buttons");
+    let second_line = |cell: Rect| Rect::from_x_y_ranges(cell.x_range(), cell.center().y..=cell.bottom());
+    assert!(rig.paints_in(second_line(rig.cell(DRUMS, &stack::LOCK))), "the locked row shows its lock");
+    assert!(!rig.paints_in(second_line(rig.cell(BASS, &stack::LOCK))), "an open lock does not show");
+
+    let row = rig.row(KEYS);
+    assert!(row.height() < rig.row(BASS).height(), "Keys is the short row: {row:?}");
+    assert!(rig.in_row(MORE_LABEL, row).is_none() && rig.in_row(ARM_LABEL, row).is_none(), "the short row shows no button");
+    assert!(!rig.paints_in(rig.cell(KEYS, &stack::LOCK)), "the short row hides its lock, locked as it is");
+    let title = rig.name("Keys").rect;
+    let mute = rig.in_row(MUTE_LABEL, row).expect("the short row keeps Mute").rect;
+    assert!(row.expand(SLACK).contains_rect(title), "the short row keeps its name {title:?} in {row:?}");
+    assert!(title.right() <= mute.left() + SLACK, "the name {title:?} comes before Mute {mute:?}");
+
+    rig.clear();
+    rig.secondary_click(title.center());
+    assert_eq!(rig.seen.borrow().menus, vec![KEYS], "a secondary click on the short row's header asks for its menu");
+}
+
+/// A double click or Enter on the name asks for a rename and leaves the height; a single click asks for neither; a
+/// double click on the header outside the name still toggles the height.
+#[trial]
+fn a_double_click_on_the_name_renames_and_leaves_the_height() {
+    let mut rig = rows(AltWheel::Zoom);
+    let title = rig.name("Bass");
+
+    rig.clear();
+    rig.fixture.click(&title);
+    assert!(!rig.renamed(BASS), "a single click on the name asks for no rename");
+    assert!(rig.heights(BASS).is_empty(), "a single click on the name leaves the height");
+
+    rig.fixture.advance(APART);
+    rig.clear();
+    rig.fixture.key(Key::Enter, Modifiers::NONE);
+    assert!(rig.renamed(BASS), "Enter on the focused name asks for a rename");
+    assert!(rig.heights(BASS).is_empty(), "Enter on the name leaves the height");
+
+    rig.fixture.advance(APART);
+    rig.clear();
+    rig.fixture.click(&title).click(&title);
+    assert!(rig.renamed(BASS), "a double click on the name asks for a rename");
+    assert!(rig.heights(BASS).is_empty(), "a double click on the name leaves the height: {:?}", rig.heights(BASS));
+
+    // Under the name, in the name column: the header's own place, above the bottom edge's grab.
+    let column = rig.cell(BASS, &stack::NAME);
+    let rest = Pos2::new(column.center().x, column.center().y + (column.bottom() - column.center().y) * 0.4);
+    assert!(!title.rect.contains(rest), "{rest:?} lies off the name {:?}", title.rect);
+    rig.fixture.advance(APART);
+    rig.clear();
+    rig.fixture.click_at(rest).click_at(rest);
+    assert!(!rig.renamed(BASS), "a double click off the name asks for no rename");
+    assert!(
+        rig.heights(BASS).iter().any(|event| matches!(event, DragEvent::Set(_))),
+        "a double click on the rest of the header toggles the height: {:?}",
+        rig.heights(BASS)
+    );
+}
+
+/// Under `AltWheel::Pane` one Alt+wheel turn over a row is one height gesture, `Begin`, `Update`s with the turn's
+/// total so far and one `Commit` when the framework's wheel gesture ends, also when its frames run two passes; under
+/// `AltWheel::Zoom` the rows report nothing.
+#[trial]
+fn one_alt_wheel_turn_is_one_height_gesture() {
+    let mut rig = rows(AltWheel::Pane);
+    let at = rig.cell(BASS, &stack::NAME).center();
+    rig.clear();
+    rig.rerun.set(true);
+    rig.turn(at, Modifiers::ALT);
+    rig.rerun.set(false);
+    let steps = rig.height_steps();
+    assert!(steps.iter().all(|(track, _)| *track == BASS), "only the row under the pointer turns: {steps:?}");
+    let steps: Vec<DragEvent<(f32, bool)>> = steps.into_iter().map(|(_, step)| step).collect();
+    let begins = steps.iter().filter(|step| matches!(step, DragEvent::Begin(_))).count();
+    let commits = steps.iter().filter(|step| matches!(step, DragEvent::Commit(_))).count();
+    assert_eq!((begins, commits), (1, 1), "one turn is one gesture: {steps:?}");
+    let (Some(DragEvent::Begin(first)), Some(DragEvent::Commit(total))) = (steps.first(), steps.last()) else {
+        panic!("the turn begins first and commits last: {steps:?}")
+    };
+    let updates: Vec<f32> = steps.iter().filter_map(|step| if let DragEvent::Update((n, _)) = step { Some(*n) } else { None }).collect();
+    assert!(!updates.is_empty(), "the later notches update the turn: {steps:?}");
+    assert!(first.0 > 0.0, "a turn up counts up: {first:?}");
+    assert!(
+        updates.windows(2).all(|pair| pair[1] > pair[0]) && updates[0] > first.0,
+        "each update carries the turn so far, growing: {first:?} {updates:?}"
+    );
+    assert_eq!(updates.last().copied(), Some(total.0), "the commit carries the whole turn");
+    assert!(!total.1, "a turn without Shift is for its own row");
+
+    let mut rig = rows(AltWheel::Zoom);
+    let at = rig.cell(BASS, &stack::NAME).center();
+    rig.clear();
+    rig.turn(at, Modifiers::ALT);
+    assert!(rig.height_steps().is_empty(), "under Zoom the rows leave the Alt wheel: {:?}", rig.height_steps());
+}
+
+/// Under `AltWheel::Pane` a row takes only the Alt wheel: the plain wheel over it still scrolls the stack.
+#[trial]
+fn a_plain_wheel_over_a_pane_row_still_scrolls_the_stack() {
+    let mut rig = rows(AltWheel::Pane);
+    // The view's own bands keep their room; the stack keeps one row's.
+    let chrome = ROOM.y - rig.stack().height();
+    let short = vec2(ROOM.x, chrome + rig.row(BASS).height());
+    rig.fixture.room(short).settle();
+    let before = rig.row(BASS);
+    let over = before.intersect(rig.stack()).center();
+    rig.clear();
+    rig.fixture.frame(vec![moved(over)]);
+    rig.fixture.frame(vec![wheel(-before.height())]);
+    rig.fixture.idle(GAP_FRAMES);
+    assert!(rig.height_steps().is_empty(), "the plain wheel is no height turn: {:?}", rig.height_steps());
+    let after = rig.seen.borrow().rows.iter().find(|(key, ..)| *key == BASS).map(|(_, rect, _)| *rect);
+    assert!(after.is_none_or(|after| after.top() < before.top()), "the stack scrolled down: {before:?} to {after:?}");
+}

@@ -9,32 +9,38 @@
 //! run. Switches reach the app as the collection's `Toggle` events, the width of the header as its `Column` events;
 //! everything else a row reports, a host button's click included, is its [`TrackEvent`].
 
-use super::clips::{ClipLane, ClipLaneEvents, ClipLook, ContextTarget, LaneStep, LineOwner, context_menu};
+use super::cell_cursor::{self, CellMove};
+use super::clips::{ClipHandleEdit, ClipLane, ClipLaneEvents, ClipLook, ContextTarget, LaneStep, LineOwner, context_menu};
 use super::transition::TransitionSpanEvents;
 use super::value_line::ValueLineEdit;
-use super::view::{TimelineLook, TimelineWords, time_axis};
+use super::view::{AltWheel, TimeKeys, TimelineLook, TimelineWords, alt_wheel, time_axis, time_divisions, time_keys};
 use super::{DragEvent, LabelPalette, label_palette};
 use crate::clips::ClipEdit;
+use crate::markers::Srgb8;
 use crate::model::{ActionId, ActionKind, ClipId, EditPointInfo, TrackAction, TrackId, TrackInfo, TrackKind};
 use crate::time::Tick;
 use craft_behavior::{
-    ColumnKey, ColumnWidth, CursorIcon, DisplayOrder, EditEvent, EditEvents, HitLevel, HitPriority, IconId, ItemSource, MarqueeSelect, Metrics,
-    Mixed, PartKey, PressPhase, Proposal, ScrollPos, Selection, SelectionChange, Sense, SizeHint, SpanLayout,
+    ColumnKey, ColumnWidth, CursorIcon, DisplayOrder, EditEvent, EditEvents, Granularity, HitLevel, HitPriority, IconId, Intent, ItemSource,
+    MarqueeSelect, Metrics, Mixed, NavMove, PartKey, PressPhase, Proposal, ScrollPos, Selection, SelectionChange, Sense, SizeHint, SpanLayout, Wheel,
+    WheelNotch, WheelPhase,
 };
+use craft_keymap::{Key, Mods};
 use craft_theme::{ControlSize, Opacity, Variant};
 use craft_ui::buttons::{ActiveLook, IconButton, SwitchMeaning, ToggleButton};
 use craft_ui::contract::{
-    Access, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component, ContainerProps, ContentAlign,
-    Cx, Edit as _, ItemKeys, ItemOutput, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role, Scroll, ScrollAnchor,
-    SelectMode, Show as _, Sizing, ToggleColumn, WordSetCx as _,
+    Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
+    ContainerProps, ContentAlign, Cx, Edit as _, Focus as _, ItemKeys, ItemOutput, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props,
+    Remember as _, Role, Scroll, ScrollAnchor, SelectMode, Show as _, Sizing, ToggleColumn, WordSetCx as _,
 };
 use craft_ui::display::Text;
 use craft_ui::primitives::{IconSpec, PaintShape, RectSide, RuleKind, TextRun};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, DataColor, Flags, GlyphRole, Stateful, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
-use egui::{CornerRadius, Pos2, Rect, Response, Ui, Vec2};
+use craft_ui::style::{
+    ComponentStyle, DataColor, Flags, FocusLook, GlyphRole, Stateful, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens,
+};
+use egui::{Color32, CornerRadius, Pos2, Rect, Response, Ui, Vec2};
 use std::sync::Arc;
 
 /// The colour strip: a click on it opens the label menu.
@@ -62,6 +68,9 @@ pub const LANE: ColumnKey = ColumnKey::new("lane");
 
 const LABEL: PartKey = PartKey::new("label");
 const HEADER: PartKey = PartKey::new("header");
+/// The track's name on its own line under `HeaderLayout::NameAbove`: a double click or Enter on it asks for a rename.
+/// Its node is keyed `<track key>.name`; that layout has no column whose toggle cell would take the same key.
+const NAME_PART: PartKey = PartKey::new("name");
 const EDGE_BOTTOM: PartKey = PartKey::new("heightBottom");
 const EDGE_TOP: PartKey = PartKey::new("heightTop");
 /// A switch's face, at its place in `SWITCHES`. The collection's toggle cell beneath takes the presses.
@@ -109,8 +118,22 @@ pub enum HeaderLayout {
     /// detail line the room the switches leave it. A track without a targeting switch shows its name in that column as
     /// plain text.
     LabelTarget,
-    /// The track's name above its switches, on a line of its own.
+    /// The track's name on a line of its own across the header, a part that a double click or Enter renames
+    /// (`TrackEvent::name_activated`); the second line holds the lock (only while locked), the other switches, the
+    /// host's buttons and, last, Mute. A row shorter than two lines keeps the name and Mute only; the host offers the
+    /// rest in the row's menu. A muted track's name is dimmed.
     NameAbove,
+}
+
+/// The switch columns under `HeaderLayout::NameAbove`, split around the host's buttons: those before them (the lock
+/// first, the order of a musical track's second line) and those after them (Mute, last). The cells stand in this
+/// order, so a short row's hidden cells lie between the name and Mute, all under the name.
+fn name_above_switches(switches: &[ColumnKey]) -> (Vec<ColumnKey>, Vec<ColumnKey>) {
+    let lock = switches.iter().filter(|key| **key == LOCK);
+    let rest = switches.iter().filter(|key| **key != LOCK && **key != MUTE);
+    let before = lock.chain(rest).cloned().collect();
+    let after = switches.iter().filter(|key| **key == MUTE).cloned().collect();
+    (before, after)
 }
 
 /// The switch columns in header order, each with its face.
@@ -350,14 +373,20 @@ impl HeaderColumns {
                     Some(text + 2.0 * pad - under)
                 })
                 .fold(0.0, f32::max),
-            None => tracks
-                .iter()
-                .enumerate()
-                .map(|(at, track)| {
-                    let text = Text::new(track.name.to_owned()).role(NAME_ROLE).id_salt(("header.name", at)).measure_in(ui, Proposal::Ideal).x;
-                    text + 2.0 * name_inset(pad, track)
-                })
-                .fold(0.0, f32::max),
+            None => {
+                let widest = tracks
+                    .iter()
+                    .enumerate()
+                    .map(|(at, track)| {
+                        let text = Text::new(track.name.to_owned()).role(NAME_ROLE).id_salt(("header.name", at)).measure_in(ui, Proposal::Ideal).x;
+                        text + 2.0 * name_inset(pad, track)
+                    })
+                    .fold(0.0, f32::max);
+                // Above its line of switches and buttons the name spans them too, so its column adds only what that
+                // line leaves short of the widest name.
+                let line_two = header.extent() - header.strip();
+                if layout == HeaderLayout::NameAbove { (widest - line_two).max(0.0) } else { widest }
+            }
         };
         header.name += (least - header.extent()).max(0.0);
         header
@@ -537,6 +566,13 @@ fn switch_meaning(column: &ColumnKey) -> Option<SwitchMeaning> {
     }
 }
 
+/// The colour of `track`'s strip and header fill: its own colour (`TrackInfo::custom`) before its label's entry in
+/// `palette`; `None` with neither.
+fn track_tint(track: &TrackInfo<'_>, palette: &LabelPalette) -> Option<Color32> {
+    let own = |[r, g, b]: Srgb8| Color32::from_rgb(r, g, b);
+    track.custom.map(own).or_else(|| track.label.map(|label| palette.0[usize::from(label.0) % palette.0.len()]))
+}
+
 /// Whether `track`'s switch in `column` is on; `None` when the track has no such switch.
 fn switch_of(track: &TrackInfo<'_>, column: &ColumnKey) -> Option<bool> {
     if *column == SOURCE_PATCH {
@@ -638,11 +674,18 @@ pub struct TrackEvent {
     pub line: Option<(LineOwner, EditEvent<ValueLineEdit>)>,
     /// A change of the selected points of a value line, with the owner of the line.
     pub line_select: Option<(LineOwner, SelectionChange<usize>)>,
-    /// The name was activated (a double click or Enter on it).
+    /// A drag of a clip's gain or fade handle, with the clip.
+    pub handle: Option<(ClipId, EditEvent<ClipHandleEdit>)>,
+    /// Under `HeaderLayout::NameAbove`, a double click or Enter on the name: the host renames the track. That double
+    /// click leaves the height alone; a single click reports nothing.
     pub name_activated: bool,
-    /// A drag of the row's edge by steps: the height change and whether it applies to the whole pane.
+    /// Under the view's `AltWheel::Pane`, one Alt+wheel turn over the row as one gesture: `Begin` on its first notch,
+    /// `Update` on later ones and `Commit` when the framework's wheel gesture ends (`Cancel` when it is cancelled),
+    /// each with the signed notches of the turn so far (positive turned up, the wheel's own sign) and whether Shift
+    /// was held during it, which applies the turn to every row. The host applies `Commit` as one step.
     pub height_steps: Option<DragEvent<(f32, bool)>>,
-    /// The cell the row was activated at.
+    /// Enter or Insert on the stack's cell cursor (`TrackStack::cursor`): the time of the cursor's cell, reported on the
+    /// cursor's row.
     pub activate_at: Option<Tick>,
     /// A press the lock or the host's `allows` refused.
     pub refused: bool,
@@ -695,9 +738,22 @@ pub struct TrackStack<'a> {
     /// The vertical scroll the host binds.
     #[prop]
     scroll: Option<Bind<'a, ScrollPos>>,
-    /// The cell cursor: the time and the track the keyboard cursor stands at.
+    /// The cell cursor: the time and the track the keyboard cursor stands at. It moves and paints only inside a
+    /// `TimelineView` with divisions under `TimeKeys::Cells`, where the stack, holding focus, takes the arrows: Left
+    /// and Right step one cell (by bar with the coarser step, Ctrl or Option), Up and Down one row; Enter or Insert
+    /// reports `TrackEvent::activate_at` on the cursor's row.
     #[prop]
     cursor: Option<Bind<'a, (Tick, TrackId)>>,
+    /// What Alt+wheel over a row does, read this pass from the `TimelineView` around the stack (`alt_wheel`): under
+    /// `AltWheel::Pane` each row takes the Alt wheel as its height steps (`TrackEvent::height_steps`); under
+    /// `AltWheel::Zoom`, also outside a view, the rows leave it to the view's zoom.
+    alt_wheel: AltWheel,
+    /// The tracks' ids, top to bottom: the rows the cursor steps through.
+    rows: Vec<TrackId>,
+    /// Where the cursor stands after this pass's keys, for the rows to paint; `None` while it is off.
+    shown: Option<(Tick, TrackId)>,
+    /// Where Enter or Insert activated the cursor this pass.
+    activated: Option<(Tick, TrackId)>,
 }
 
 impl<'a> TrackStack<'a> {
@@ -711,19 +767,26 @@ impl<'a> TrackStack<'a> {
         if !labelled {
             columns.extend(name.take());
         }
-        for key in &header.switches {
+        let switch = |key: &ColumnKey| {
             let name = switch_name(words, key);
             let width = ColumnWidth::Fixed(header.switch_width(key));
             let toggle = match header.switch_parts.iter().find(|(column, _)| column == key) {
                 Some((_, part)) => ToggleColumn::sweepable().automation_part(part),
                 None => ToggleColumn::sweepable(),
             };
-            columns.push(ColumnSpec::new(key.clone(), name, width).kind(ColumnKind::Toggle(toggle)));
-        }
+            ColumnSpec::new(key.clone(), name, width).kind(ColumnKind::Toggle(toggle))
+        };
+        // Under the name-above layout Mute stands after the host's buttons; elsewhere every switch comes first.
+        let (before, after) = match header.layout {
+            HeaderLayout::NameAbove => name_above_switches(&header.switches),
+            _ => (header.switches.clone(), Vec::new()),
+        };
+        columns.extend(before.iter().map(switch));
         // The action cells are plain cells: each row's button part in them takes its presses.
         for column in header.actions.iter().filter_map(|id| action_column(*id)) {
             columns.push(ColumnSpec::new(column, "", ColumnWidth::Fixed(header.action_width())));
         }
+        columns.extend(after.iter().map(switch));
         columns.extend(name);
         columns.push(ColumnSpec::new(LANE, "", ColumnWidth::fill(1.0)));
         TrackStack {
@@ -733,6 +796,10 @@ impl<'a> TrackStack<'a> {
             heights: Vec::new(),
             scroll: None,
             cursor: None,
+            alt_wheel: AltWheel::Zoom,
+            rows: Vec::new(),
+            shown: None,
+            activated: None,
         }
         .label(label)
     }
@@ -765,7 +832,45 @@ impl<'a> TrackStack<'a> {
     #[must_use]
     pub fn tracks(mut self, tracks: &[TrackInfo<'_>]) -> Self {
         self.heights = tracks.iter().map(|track| (track.kind, track.height)).collect();
+        self.rows = tracks.iter().map(|track| track.id).collect();
         self
+    }
+
+    /// Moves the cell cursor by this pass's keys and notes an Enter or Insert on it. Only this pass's intents are read,
+    /// so a second pass of one frame, which gets no key input, moves nothing.
+    fn run_cursor(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some(cursor) = self.cursor.as_mut() else { return };
+        let Some(divisions) = time_divisions(&cx.env).filter(|_| time_keys(&cx.env) == TimeKeys::Cells) else { return };
+        let Some(Mixed::Same(start)) = cursor.reborrow().read(cx) else { return };
+        let (mut at, mut row) = start;
+        // Alt with an arrow is the host's clip nudge, so the fine moves stay for it.
+        let arrow =
+            |mv: NavMove, mods: craft_behavior::MoveMods| matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down) && !mods.fine;
+        while let Some((mv, mods)) = cx.intents().take_move_where(arrow) {
+            // The coarser step is the platform's word step (Ctrl, Option on macOS), read from the move, not a key.
+            let major = mods.by != Granularity::Unit || mods.lead;
+            // The router gives Back and Forward in reading order, so Left and Right swap under right to left.
+            let step = match (mv, major) {
+                (NavMove::Back, false) => CellMove::Prev,
+                (NavMove::Back, true) => CellMove::PrevMajor,
+                (NavMove::Forward, false) => CellMove::Next,
+                (NavMove::Forward, true) => CellMove::NextMajor,
+                (NavMove::Up, _) => CellMove::Up,
+                _ => CellMove::Down,
+            };
+            (at, row) = cell_cursor::step(at, row, step, &*divisions, &self.rows);
+        }
+        let entered = cx.activation().is_some_and(|activation| activation.by_key) || cx.intents().take(Intent::Activate);
+        let inserted = cx.intents().take_release(Key::Insert).is_some();
+        if (at, row) != start {
+            // A cursor move is no edit of the document: it names no undo step.
+            let event = EditEvent::set(Mixed::Same(start), (at, row), Arc::from(""), None);
+            let _ = cursor.reborrow().write(cx, &event);
+        }
+        self.shown = Some((at, row));
+        if entered || inserted {
+            self.activated = Some((at, row));
+        }
     }
 }
 
@@ -783,8 +888,26 @@ impl Component for TrackStack<'_> {
         self.scroll.as_mut().map(Bind::reborrow)
     }
 
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        self.alt_wheel = alt_wheel(&cx.env);
+        self.run_cursor(cx);
+    }
+
+    /// Enter or Insert on the cell cursor is reported on the cursor's row, in that row's event when it has one this
+    /// pass: the row may be scrolled out of view and built no item.
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
-        cx.collection_response()
+        let mut out = cx.collection_response();
+        if let Some((at, row)) = self.activated {
+            let found = out.events.iter_mut().find_map(|event| match event {
+                CollectionEvent::Item(key, event) if *key == row => Some(event),
+                _ => None,
+            });
+            match found {
+                Some(event) => event.activate_at = Some(at),
+                None => out.events.push(CollectionEvent::Item(row, TrackEvent { activate_at: Some(at), ..TrackEvent::default() })),
+            }
+        }
+        out
     }
 }
 
@@ -826,6 +949,13 @@ impl Collection for TrackStack<'_> {
         let sizes = TrackSizes::of(cx.tokens);
         let heights = self.heights.iter().map(|(kind, own)| sizes.height(*kind, *own)).collect();
         SpanLayout::sized(&Heights { source, heights }, width, cx.control().height)
+    }
+
+    /// Each row learns what the stack decides for it: whether it takes the Alt wheel, and where the cell cursor stands
+    /// when it is the cursor's row.
+    fn dress<'r>(&self, row: TrackRow<'r>, _: &craft_ui::contract::RowState) -> TrackRow<'r> {
+        let cursor = self.shown.filter(|(_, track)| *track == row.track.id).map(|(at, _)| at);
+        TrackRow { alt_pane: self.alt_wheel == AltWheel::Pane, cursor, ..row }
     }
 }
 
@@ -872,6 +1002,8 @@ pub struct TrackRowStyle {
     sizes: TrackSizes,
     /// The clips' fills and strokes.
     clip: ClipLook,
+    /// The cell cursor's outline: the focus ring every component draws.
+    focus: FocusLook,
 }
 
 /// One track: its header in the header cells, its clips as parts of the lane cell.
@@ -892,6 +1024,13 @@ pub struct TrackRow<'r> {
     /// The name cell holds two lines of the name's role this pass, so the detail line shows under the name; `parts`
     /// works it out before `access` and `paint` read it.
     two_lines: bool,
+    /// Under `HeaderLayout::NameAbove`, whether the row holds two header lines (the name above its switches and
+    /// buttons) rather than the name and Mute alone; `None` under the other layouts. `parts` works it out.
+    name_above: Option<bool>,
+    /// The stack's rows take the Alt wheel as height steps (`AltWheel::Pane`); the stack sets it (`dress`).
+    alt_pane: bool,
+    /// The time of the cell cursor when it stands on this row; the stack sets it (`dress`).
+    cursor: Option<Tick>,
     event: TrackEvent,
 }
 
@@ -908,6 +1047,9 @@ impl<'r> TrackRow<'r> {
             beside_divider: false,
             top_edge,
             two_lines: false,
+            name_above: None,
+            alt_pane: false,
+            cursor: None,
             event: TrackEvent::default(),
         }
         .label(track.name.to_owned())
@@ -935,8 +1077,12 @@ impl<'r> TrackRow<'r> {
     }
 
     /// The track's host buttons that have a cell in this row, each with its part index (its place in the track's
-    /// `actions`) and its cell. The one numbering of the action parts.
+    /// `actions`) and its cell. The one numbering of the action parts. A `HeaderLayout::NameAbove` row shorter than two
+    /// lines shows none: the host offers them in the row's menu.
     fn action_cells(&self) -> Vec<(u64, TrackAction<'r>, Rect)> {
+        if self.name_above == Some(false) {
+            return Vec::new();
+        }
         let track: &'r TrackInfo<'r> = self.track;
         track
             .actions
@@ -968,11 +1114,47 @@ impl<'r> TrackRow<'r> {
     /// The band of the header cell `cell` that the first line takes: with the detail line, the upper of two lines
     /// `line` high, centred in the row as one block; else the whole cell.
     fn first_line(&self, cell: Rect, line: f32) -> Rect {
-        if !self.two_lines {
+        if !self.two_lines && self.name_above != Some(true) {
             return cell;
         }
         let top = cell.center().y - line;
         Rect::from_x_y_ranges(cell.x_range(), top..=top + line)
+    }
+
+    /// The band of the header cell `cell` that the second line takes under `HeaderLayout::NameAbove`: the lower of two
+    /// lines `line` high, centred in the row as one block, right under [`first_line`](Self::first_line)'s.
+    fn second_line(cell: Rect, line: f32) -> Rect {
+        let top = cell.center().y;
+        Rect::from_x_y_ranges(cell.x_range(), top..=top + line)
+    }
+
+    /// The band a switch or button face in `cell` stands in when its column does not stand the row's height: the
+    /// second line under a two-line `HeaderLayout::NameAbove` row, else the first line.
+    fn button_line(&self, cell: Rect, line: f32) -> Rect {
+        if self.name_above == Some(true) { Self::second_line(cell, line) } else { self.first_line(cell, line) }
+    }
+
+    /// Whether the switch in `column` shows its face: under `HeaderLayout::NameAbove`, on a row of two lines every
+    /// switch but an open lock, and on a shorter row Mute alone; under the other layouts every switch.
+    fn shows_switch(&self, column: &ColumnKey) -> bool {
+        match self.name_above {
+            None => true,
+            Some(true) => !(*column == LOCK && self.switch(column) == Some(false)),
+            Some(false) => *column == MUTE,
+        }
+    }
+
+    /// The name's band under `HeaderLayout::NameAbove` (the `NAME_PART`): on a row of two lines the first line across
+    /// every header cell but the colour strip; on a shorter row the whole height of those cells short of Mute, the
+    /// last of them (`name_above_switches`). `None` under the other layouts.
+    fn name_band(&self, line: f32) -> Option<Rect> {
+        let tall = self.name_above?;
+        let band = self
+            .cells
+            .iter()
+            .filter(|(key, _)| *key != LANE && *key != STRIP && (tall || *key != MUTE))
+            .fold(Rect::NOTHING, |all, (_, rect)| all.union(*rect));
+        band.is_positive().then(|| if tall { self.first_line(band, line) } else { band })
     }
 
     /// The detail line of `HeaderLayout::LabelTarget` when the row holds two lines: under the first line, from a pad
@@ -1033,13 +1215,21 @@ impl Component for TrackRow<'_> {
             divider_reach: divider_reach(cx),
             clip: ClipLook::of(cx),
             sizes: TrackSizes::of(cx.tokens),
+            focus: cx.focus_look(),
         }
     }
 
     /// The row has no shape of its own: the collection's takes a press on the row and gives the row the lead and the
-    /// focus, and the lane's backdrop part takes the presses on empty lane space.
+    /// focus, and the lane's backdrop part takes the presses on empty lane space. Under `AltWheel::Pane` it takes the
+    /// wheel for its height steps, both axes because macOS sends Shift+wheel sideways; `wheel_gate` lets only the Alt
+    /// wheel reach it.
     fn sense(&self) -> Sense {
-        Sense::empty()
+        if self.alt_pane { Sense::WHEEL_Y | Sense::WHEEL_X } else { Sense::empty() }
+    }
+
+    /// The whole wheel taker is gated on Alt, so the plain wheel goes on to the stack's scroll as if the row were absent.
+    fn wheel_gate(&self) -> Option<(Mods, Sense)> {
+        self.alt_pane.then_some((Mods::ALT, Sense::empty()))
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
@@ -1058,13 +1248,22 @@ impl Component for TrackRow<'_> {
         // name alone, centred. The name, the switches and the buttons share the first line; under the labelled layout
         // the switches up to the targeting one stand the row's height instead.
         let line = cx.style.sizes.least;
-        self.two_lines = self.track.detail.is_some() && self.cell(&NAME).is_some_and(|name| name.height() >= 2.0 * line);
-        let labelled = cx.env.get::<HeaderLayout>() == HeaderLayout::LabelTarget;
+        let layout = cx.env.get::<HeaderLayout>();
+        // Under the name-above layout the name takes a line of its own and shows no detail; a row of two lines holds
+        // the switches and buttons on the second.
+        self.name_above = (layout == HeaderLayout::NameAbove).then(|| self.row().height() >= 2.0 * line);
+        self.two_lines = self.name_above.is_none() && self.track.detail.is_some() && self.cell(&NAME).is_some_and(|name| name.height() >= 2.0 * line);
+        let labelled = layout == HeaderLayout::LabelTarget;
         if let Some(name) = self.cell(&NAME) {
             // Under the labelled layout the detail line under the switches is the header's too.
             let detail = self.label_detail(line, cx.style.pad, cx.flow.is_rtl()).filter(|_| labelled);
             let header = detail.map_or(name, |detail| name.union(detail));
             cx.part(HEADER, header).sense(Sense::CLICK).pointer_only("the host's track height command");
+        }
+        // The name above the switches is a part of its own over the header, ranked above it: a double click on the name
+        // renames and never reaches the header's height toggle, which keeps the rest of the name column.
+        if let Some(band) = self.name_band(line) {
+            cx.part(NAME_PART, band).sense(Sense::CLICK | Sense::TAKE_FOCUS).focusable().priority(HitPriority::new(HitLevel::Body, 1));
         }
         let faces = HeaderFaces::of(cx.tokens, cx.env.get::<TimelineLook>());
         let side = faces.side;
@@ -1072,7 +1271,10 @@ impl Component for TrackRow<'_> {
         let target_at = SWITCHES.iter().position(|(column, _)| *column == TARGET);
         for (at, (key, look)) in SWITCHES.iter().enumerate() {
             let (Some(cell), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
-            let cell = if labelled && Some(at) <= target_at { cell } else { self.first_line(cell, line) };
+            if !self.shows_switch(key) {
+                continue;
+            }
+            let cell = if labelled && Some(at) <= target_at { cell } else { self.button_line(cell, line) };
             let text = matches!(look, SwitchFace::Text) || (lettered && switch_meaning(key).is_some());
             // The source's name and a lettered switch need the cell's width (measured for them); an icon sits in a
             // square. The labelled targeting switch and source patch are tiles the row's height, clear of the row's rule.
@@ -1093,7 +1295,7 @@ impl Component for TrackRow<'_> {
         }
         for (at, action, cell) in self.action_cells() {
             let flags = if action.on == Some(true) { Flags::CHECKED } else { Flags::empty() };
-            cx.part(ACTION.at(at), Self::face_in(self.first_line(cell, line), side))
+            cx.part(ACTION.at(at), Self::face_in(self.button_line(cell, line), side))
                 .sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                 .focusable()
                 .flags(flags)
@@ -1143,9 +1345,16 @@ impl Component for TrackRow<'_> {
                 node.value(detail);
             }
         }
+        // The name above the switches is the rename button, keyed `<track key>.name`; that layout has no name column
+        // whose toggle cell could take the same key.
+        if self.name_band(cx.style.sizes.least).is_some() {
+            let node = access.node(NAME_PART, Role::BUTTON);
+            node.name = Name::Text(self.track.name.to_owned());
+            node.automation_key("name");
+        }
         // The collection reports each toggle cell; its painted face is not a second control.
         for (at, (key, _)) in SWITCHES.iter().enumerate() {
-            if self.cell(key).is_some() && self.switch(key).is_some() {
+            if self.cell(key).is_some() && self.switch(key).is_some() && self.shows_switch(key) {
                 access.node(SWITCH.at(at as u64), Role::None);
             }
         }
@@ -1212,6 +1421,19 @@ impl Component for TrackRow<'_> {
             self.event.height = Some(DragEvent::Set(sizes.toggled(height)));
             self.event.height_from = height;
         }
+        // A double click on the name above the switches, or Enter or AccessKit's click on it, asks for a rename. A single
+        // click is a plain `Pointer` activation and asks for nothing.
+        if let Some(result) = cx.part_if_declared(NAME_PART) {
+            let double = matches!(result.press.phase, PressPhase::Release { start, click: true, .. } if start.clicks == 2);
+            if double || matches!(cx.part_activated(NAME_PART), Some(FireSource::Key | FireSource::Access)) {
+                self.event.name_activated = true;
+            }
+        }
+        if self.alt_pane
+            && let Some(wheel) = cx.take_wheel()
+        {
+            self.event.height_steps = height_turn(&wheel);
+        }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
             let look = cx.style.clip.clone();
             let mut events: ClipLaneEvents = self.lane.lane_update(lane, &axis, &look, cx);
@@ -1234,6 +1456,8 @@ impl Component for TrackRow<'_> {
             self.event.pan = events.pan;
             self.event.transitions = events.transitions;
             self.event.line = events.line;
+            self.event.line_select = events.line_select;
+            self.event.handle = events.handle;
             self.event.refused = events.refused;
             self.event.snapped_at = events.snapped_at;
             self.event.marquee = events.marquee;
@@ -1248,9 +1472,7 @@ impl Component for TrackRow<'_> {
         let style = cx.style;
         let draw = ui.draw();
         let headers = self.headers();
-        if let Some(label) = self.track.label {
-            let palette: LabelPalette = label_palette(&cx.env);
-            let tint = palette.0[usize::from(label.0) % palette.0.len()];
+        if let Some(tint) = track_tint(self.track, &label_palette(&cx.env)) {
             draw.data_fill(&PaintShape::Rect(headers, CornerRadius::ZERO), DataColor::new(tint.gamma_multiply(Opacity::TINT)));
             if let Some(strip) = self.colour_strip(cx) {
                 draw.data_fill(&PaintShape::Rect(strip, CornerRadius::ZERO), DataColor::new(tint));
@@ -1285,6 +1507,13 @@ impl Component for TrackRow<'_> {
             if let (Some(detail), Some(lower)) = (self.track.detail, self.label_detail(style.sizes.least, style.pad, rtl)) {
                 draw.text(lower, &TextRun::new(detail).role(DETAIL_ROLE).color(style.detail).elide());
             }
+        } else if let Some(band) = self.name_band(style.sizes.least) {
+            // The name on its own line; a muted track's in the muted ink, as its detail would be.
+            let flow = craft_behavior::Flow::new(band, rtl);
+            let text = flow.inset(craft_behavior::Insets::horizontal(name_inset(style.pad, self.track)));
+            let run = TextRun::new(self.track.name).role(NAME_ROLE).elide();
+            let run = if self.track.muted == Some(true) { run.color(style.detail) } else { run };
+            draw.text(text, &run);
         } else if let Some(cell) = self.cell(&NAME) {
             let flow = craft_behavior::Flow::new(cell, rtl);
             let text = flow.inset(craft_behavior::Insets::horizontal(name_inset(style.pad, self.track)));
@@ -1316,6 +1545,9 @@ impl Component for TrackRow<'_> {
             };
             let look = &look;
             let (Some(_), Some(on)) = (self.cell(key), self.switch(key)) else { continue };
+            if !self.shows_switch(key) {
+                continue;
+            }
             let face = match *look {
                 SwitchFace::Text => {
                     let layout = if labelled { HeaderLayout::LabelTarget } else { HeaderLayout::Columns };
@@ -1393,6 +1625,13 @@ impl Component for TrackRow<'_> {
         }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
             self.lane.lane_paint(ui, lane, &axis, &style.clip, cx);
+            // The cell cursor rings its cell over the clips, in the focus ring every component draws.
+            if let (Some(at), Some(divisions)) = (self.cursor, time_divisions(&cx.env))
+                && let Some(cell) = cell_cursor::outline(&*divisions, &axis, at, lane)
+            {
+                let painter = ui.content_painter(cx);
+                painter.painter.extend(cell_cursor::outline_shapes(&style.focus, cell, painter.pixels_per_point()));
+            }
         }
     }
 
@@ -1408,6 +1647,34 @@ impl TrackRow<'_> {
     /// Whether the track's switch in `column` is on; `None` when the track has no such switch.
     fn switch(&self, column: &ColumnKey) -> Option<bool> {
         switch_of(self.track, column)
+    }
+}
+
+/// The wheel notches in `scroll`, a share's scroll in the row's points: the service gives a line the row's notch (the
+/// default, as the row states none), and a point share's points count over the same notch, as egui's line speed
+/// counts them. With Shift a turn with no vertical motion counts the horizontal, as macOS sends Shift+wheel sideways.
+fn notches(scroll: Vec2, shift: bool) -> f32 {
+    let along = if scroll.y == 0.0 && shift { scroll.x } else { scroll.y };
+    along / WheelNotch::DEFAULT.points(0.0)
+}
+
+/// What one share of an Alt wheel turn over a row reports (`TrackEvent::height_steps`). The turn is the wheel
+/// service's gesture: its first share begins it (`Start`, or a share that is all the gesture has gathered), later ones
+/// update it with the notches gathered so far, and the gesture's end (`WheelPhase::End`, the zero-scroll share the
+/// service hands a value control when the gap or a press ends its gesture, ui-contract `runtime/wheel.rs`) commits the
+/// gesture's total, which that share carries. The gap and the total are the service's, not the row's.
+fn height_turn(wheel: &Wheel) -> Option<DragEvent<(f32, bool)>> {
+    let shift = wheel.held.shift || wheel.mods.shift;
+    let turn = (notches(wheel.gathered, shift), shift);
+    match wheel.phase {
+        _ if wheel.gathered == Vec2::ZERO => None,
+        WheelPhase::End => Some(DragEvent::Commit(turn)),
+        WheelPhase::Cancel => Some(DragEvent::Cancel),
+        _ if wheel.scroll == Vec2::ZERO => None,
+        phase => {
+            let first = phase == WheelPhase::Start || wheel.gathered == wheel.scroll;
+            Some(if first { DragEvent::Begin(turn) } else { DragEvent::Update(turn) })
+        }
     }
 }
 
