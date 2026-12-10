@@ -51,7 +51,9 @@ pub trait Pointer {
     fn part(&self, part: impl Into<PartRef>) -> &PartResult;
     /// The result of `part` this pass, `None` when `parts` did not declare it: for parts that exist only under a
     /// condition. A part an open press is on reads that press until it ends, declared or not, so a drag whose part
-    /// scrolls out of view or stops being declared still sees its release or cancel.
+    /// scrolls out of view or stops being declared still sees its release or cancel. A scroll bar's parts answer it
+    /// too: the track `key`, the thumb `key.at(THUMB)` and, when the span resizes its ends, `key.at(THUMB_START)` and
+    /// `key.at(THUMB_END)` (`PartsCx::scroll`).
     fn part_if_declared(&self, part: impl Into<PartRef>) -> Option<&PartResult>;
     /// Where the pointer is over `part` this pass, in the component's layer space; `None` when `part` is not hovered.
     /// The read marks the part as following the pointer (`pointer::follows_pointer`): a memoized view around the

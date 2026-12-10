@@ -1,4 +1,4 @@
-//! The overview rows and key snapping in the keyframe lane.
+//! The overview's rows and its window, and key snapping in the keyframe lane.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -11,7 +11,7 @@ use craft_timeline::ui::{
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeRange, TimeView, format_time};
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, Target, trial};
-use egui::{Modifiers, Rect, vec2};
+use egui::{Key, Modifiers, Rect, pos2, vec2};
 
 const ROOM: egui::Vec2 = vec2(600.0, 60.0);
 const POINTS_PER_SECOND: f64 = 50.0;
@@ -29,24 +29,107 @@ fn format() -> TimeFormat {
 fn every_track_has_a_row_inside_the_overview() {
     const TRACKS: usize = 8;
     let palette = LabelPalette::default().0;
-    let tracks: Vec<_> = (0..TRACKS)
-        .map(|track| vec![OverviewClip { range: TimeRange::new(seconds(0.0), seconds(20.0)), color: palette[track], muted: false }])
-        .collect();
+    let tracks: Vec<_> = (0..TRACKS).map(|track| vec![OverviewClip::new(TimeRange::new(seconds(0.0), seconds(20.0)), palette[track])]).collect();
     let mut fixture = Fixture::new(move |ui| {
         let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
         let runs = overview_runs(&tracks, seconds(40.0), ui.available_width());
-        TimelineOverview::new("Overview", &runs, Bind::bound(&mut view)).show(ui);
+        TimelineOverview::new("Overview", &runs, Bind::bound(&mut view), seconds(20.0)).show(ui);
     });
     fixture.room(vec2(ROOM.x, ROOM.y * 10.0));
     fixture.settle();
-    let overview = fixture.by_role(Role::IMAGE).into_iter().next().expect("the overview is an image").rect;
-    let rows: Vec<Rect> =
-        fixture.shape_bounds().iter().copied().filter(|b| b.height() < overview.height() / 2.0 && b.width() > overview.width() / 4.0).collect();
+    let overview = overview_rect(&fixture);
+    let rows = run_rows(&fixture, overview, 4.0);
     assert_eq!(rows.len(), TRACKS, "one run per track: {rows:?}");
     assert!(rows.iter().all(|row| overview.contains_rect(*row)), "every row lies inside {overview:?}: {rows:?}");
     assert!(
         rows.windows(2).all(|pair| pair[0].center().y < pair[1].top() && pair[0].bottom() < pair[1].center().y),
         "rows stack top to bottom: {rows:?}"
+    );
+}
+
+/// The overview's rect: the one scroll bar the fixture shows.
+fn overview_rect(fixture: &Fixture) -> Rect {
+    fixture.by_role(Role::SCROLL_BAR).into_iter().next().expect("the overview is a scroll bar").rect
+}
+
+/// The runs the latest frame painted on `overview`: shapes under half its height (the well and the window box are
+/// full height) and wider than `1 / share` of it.
+fn run_rows(fixture: &Fixture, overview: Rect, share: f32) -> Vec<Rect> {
+    fixture.shape_bounds().iter().copied().filter(|b| b.height() < overview.height() / 2.0 && b.width() > overview.width() / share).collect()
+}
+
+/// The span the window trial's runs are laid out over, in seconds, and the width of the time area it shows.
+const OVERVIEW_SPAN: f64 = 40.0;
+const SHOWN_WIDTH: f32 = 600.0;
+
+/// An overview of two tracks of one clip each over the first half of [`OVERVIEW_SPAN`], its window `shown` seconds
+/// from `start`, and the view it edits.
+fn overview_rig(start: f64, shown: f64) -> (Fixture, Rc<RefCell<TimeView>>) {
+    let palette = LabelPalette::default().0;
+    let clip = |track: usize| OverviewClip::new(TimeRange::new(seconds(0.0), seconds(OVERVIEW_SPAN / 2.0)), palette[track]);
+    let tracks = vec![vec![clip(0)], vec![clip(1).muted(true)]];
+    let view = Rc::new(RefCell::new(TimeView::new(seconds(start), f64::from(SHOWN_WIDTH) / shown)));
+    let bound = view.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let runs = overview_runs(&tracks, seconds(OVERVIEW_SPAN), ui.available_width());
+        let mut view = bound.borrow_mut();
+        TimelineOverview::new("Overview", &runs, Bind::bound(&mut *view), seconds(OVERVIEW_SPAN / 2.0)).shown_width(SHOWN_WIDTH).show(ui);
+    });
+    fixture.room(ROOM);
+    fixture.settle();
+    (fixture, view)
+}
+
+/// A press inside the window that does not move leaves the view alone; a drag moves the start forward by no more
+/// than the dragged share of the span (the window keeps its grab rather than jumping to the pointer). An end drag on
+/// a window that reaches past the runs' span zooms about the start while the strip stays put under the pointer, and
+/// Escape gives back the view held at the press.
+#[trial]
+fn the_overview_window_keeps_its_grab_and_its_strip_while_an_end_zooms() {
+    // A 10 s window from 5 s, inside the 40 s span.
+    let (mut fixture, view) = overview_rig(5.0, 10.0);
+    let overview = overview_rect(&fixture);
+    let x = |at: f64| overview.left() + (at / OVERVIEW_SPAN) as f32 * overview.width();
+    let window = x(5.0)..x(15.0);
+    let inside = |share: f32| pos2(window.start + (window.end - window.start) * share, overview.center().y);
+    let before = *view.borrow();
+
+    fixture.drag_hold_at(inside(0.4), vec2(0.0, 0.0));
+    assert_eq!(*view.borrow(), before, "a press inside the window does not move it");
+    fixture.release_at(inside(0.4));
+    assert_eq!(*view.borrow(), before, "a click inside the window does not move it");
+
+    let by = overview.width() / 10.0;
+    fixture.drag_at(inside(0.6), vec2(by, 0.0));
+    let dragged = *view.borrow();
+    let moved = (dragged.start - before.start).seconds();
+    let share = OVERVIEW_SPAN * f64::from(by / overview.width());
+    assert!(moved > share / 2.0 && moved <= share * 1.01, "the start moves by the dragged share of the span, {share} s: {moved} s");
+    assert!((dragged.points_per_second / before.points_per_second - 1.0).abs() < 1e-6, "a window drag keeps the zoom: {before:?} to {dragged:?}");
+
+    // A 60 s window from zero reaches past the 40 s the runs span: its end drags in.
+    let (mut fixture, view) = overview_rig(0.0, 60.0);
+    let overview = overview_rect(&fixture);
+    let held = *view.borrow();
+    let strip = run_rows(&fixture, overview, 8.0);
+    assert!(!strip.is_empty(), "the runs show: {:?}", fixture.shape_bounds());
+    let end = pos2(overview.right() - 2.0, overview.center().y);
+    fixture.drag_hold_at(end, vec2(-overview.width() / 4.0, 0.0));
+    let zooming = *view.borrow();
+    assert!(zooming.points_per_second > held.points_per_second, "dragging the end in zooms in: {held:?} to {zooming:?}");
+    assert_eq!(zooming.start, held.start, "the start end stays");
+    let during = run_rows(&fixture, overview, 8.0);
+    assert!(
+        strip.len() == during.len() && strip.iter().zip(&during).all(|(was, is)| (was.right() - is.right()).abs() < 1.0),
+        "the runs stay put while the end drags: {strip:?} then {during:?}"
+    );
+
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.release_at(end - vec2(overview.width() / 4.0, 0.0));
+    let restored = *view.borrow();
+    assert!(
+        restored.start == held.start && (restored.points_per_second / held.points_per_second - 1.0).abs() < 1e-9,
+        "Escape restores {held:?}: {restored:?}"
     );
 }
 

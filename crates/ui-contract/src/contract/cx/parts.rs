@@ -469,9 +469,11 @@ impl<C: Component> PartsCx<'_, C> {
 
     /// Declares one axis's scroll bar: the track as part `key` and the thumb as part `key.at(THUMB)`, inside
     /// `rect`. The pipeline runs thumb drag, end drag when the span resizes its ends, and page press on the
-    /// track; `Pointer::scroll_moved(key)` reads the range the part moved to. All parts take a secondary press
-    /// (`Sense::CONTEXT_CLICK`), which pages nothing: a right-click on a bar is its component's, not the content's
-    /// beneath it.
+    /// track; `Pointer::scroll_moved(key)` reads the range the part moved to. With `span.resize_ends` the thumb's
+    /// ends are the parts `key.at(THUMB_START)` and `key.at(THUMB_END)`. A component reads the press on the track,
+    /// the thumb or an end through `Pointer::part_if_declared` with these refs, as for any part it declares. All
+    /// parts take a secondary press (`Sense::CONTEXT_CLICK`), which pages nothing: a right-click on a bar is its
+    /// component's, not the content's beneath it.
     pub fn scroll(&mut self, key: PartKey, rect: Rect, axis: Axis, span: ScrollSpan) {
         let rtl = self.flow.is_rtl();
         let min_thumb = crate::style::min_thumb(self.measure.tokens);

@@ -12,8 +12,8 @@ pub(super) fn thumb_covers_centre(track: Rect, thumb: Rect, axis: Axis) -> bool 
     if axis == Axis::X { thumb.x_range().contains(middle.x) } else { thumb.y_range().contains(middle.y) }
 }
 
-/// The index of a scroll bar's thumb part.
-#[doc(hidden)]
+/// The index of a scroll bar's thumb part: the part `key.at(THUMB)` of a bar declared with `PartsCx::scroll`, whose
+/// press a component reads with `Pointer::part_if_declared`.
 pub const THUMB: u64 = 0;
 
 /// The index of a scroll bar's start arrow part (ui-canvas).
@@ -24,11 +24,15 @@ pub const START_ARROW: u64 = 1;
 #[doc(hidden)]
 pub const END_ARROW: u64 = 2;
 
-/// The index of the resize part at the start of the thumb (`ScrollSpan::resize_ends`).
-pub(crate) const THUMB_START: u64 = 3;
+/// The index of the resize part at the start of the thumb, declared when the span resizes its ends
+/// (`ScrollSpan::resize_ends`): the part `key.at(THUMB_START)` of a bar declared with `PartsCx::scroll`, whose press a
+/// component reads with `Pointer::part_if_declared`.
+pub const THUMB_START: u64 = 3;
 
-/// The index of the resize part at the end of the thumb (`ScrollSpan::resize_ends`).
-pub(crate) const THUMB_END: u64 = 4;
+/// The index of the resize part at the end of the thumb, declared when the span resizes its ends
+/// (`ScrollSpan::resize_ends`): the part `key.at(THUMB_END)` of a bar declared with `PartsCx::scroll`, whose press a
+/// component reads with `Pointer::part_if_declared`.
+pub const THUMB_END: u64 = 4;
 
 /// One axis's scroll bar, declared by `PartsCx::scroll`.
 pub(crate) struct ScrollDecl {

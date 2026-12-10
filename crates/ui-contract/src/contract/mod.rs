@@ -84,7 +84,8 @@ pub use cx::{
     Accessible, Activation, BodyCx, Cx, CxCore, DragEnd, Edit, Focus, ItemCx, ItemOpener, MeasureCx, PartBuilder, PartsCx, Pointer, Styled, WordSetCx,
 };
 #[doc(hidden)]
-pub use cx::{END_ARROW, START_ARROW, THUMB};
+pub use cx::{END_ARROW, START_ARROW};
+pub use cx::{THUMB, THUMB_END, THUMB_START};
 pub use entry::{Entry, step_stop, step_stops};
 #[doc(hidden)]
 pub use footer_slot::FooterSlot;
