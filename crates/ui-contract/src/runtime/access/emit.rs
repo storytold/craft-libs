@@ -361,6 +361,11 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     declare_scroll_actions(&mut spec, (own.scrolls.0 || access.pans.0, own.scrolls.1 || access.pans.1));
     custom_actions(&mut spec, &access.custom_actions);
     write_node(ctx, own.id, &spec);
+    // The flag rides beside the node, not in it: the description merges the tip with other texts and hides whether
+    // one was there.
+    if [own.tooltip, own.hint].iter().flatten().any(|text| !text.is_empty()) {
+        crate::runtime::egui::access::note_hinted(ctx, own.id);
+    }
     if inspect::recording(ctx) {
         inspect::node_facts(ctx, own.id, None, rect, facts_of(&spec));
     }

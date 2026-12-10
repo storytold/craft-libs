@@ -1111,6 +1111,7 @@ pub(crate) fn run<C: Component>(
         submit_mods: resolved.end.submit_mods,
         left_by_tab: done.left_by_tab,
         tab: done.tab,
+        up_down: done.up_down,
         caret: done.caret,
         text_lost_focus: done.text_lost_focus,
         line_break: done.line_break,
@@ -1233,6 +1234,7 @@ struct AfterResolve {
     clicked: bool,
     left_by_tab: Option<bool>,
     tab: Option<bool>,
+    up_down: Option<bool>,
     caret: Option<usize>,
     text_lost_focus: bool,
     /// A line break a host's line part left to its host this pass (`RecordedText::line_break`).
@@ -1314,6 +1316,7 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
         clicked,
         left_by_tab,
         tab: out.tab,
+        up_down: out.up_down,
         caret,
         text_lost_focus,
         line_break: out.line_break,

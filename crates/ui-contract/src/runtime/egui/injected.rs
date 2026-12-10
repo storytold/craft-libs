@@ -829,16 +829,17 @@ fn give_files(input: &mut egui::RawInput, files: &InjectedFiles) {
     }
 }
 
-/// Queues one AccessKit action request on `node` as one step, behind earlier injected input: a click, a focus or a
-/// context menu request, the actions that carry no data. Any other action queues nothing. The step addresses its node:
-/// a target change drops it only when the node is gone, named by its number and its name in the kept tree.
+/// Queues one AccessKit action request on `node` as one step, behind earlier injected input: a click, a focus, a
+/// context menu or a scroll into view request, the actions that carry no data. Any other action queues nothing. The
+/// step addresses its node: a target change drops it only when the node is gone, named by its number and its name in
+/// the kept tree.
 ///
 /// A click is followed by a step with no event. The click acts in its pass after the widgets drawn above its node, so
 /// they show what it changed only in the next frame's first pass, which the empty step waits for: the request is
 /// processed once everything drawn shows the click, as a pointer click's trailing steps (its release, its modifiers
 /// let go) gave.
 pub(crate) fn inject_access(ctx: &Context, viewport: ViewportId, node: NodeKey, action: Declared) {
-    if !matches!(action, Declared::Click | Declared::Focus | Declared::ContextMenu) {
+    if !matches!(action, Declared::Click | Declared::Focus | Declared::ContextMenu | Declared::ScrollIntoView) {
         return;
     }
     let named = match super::access::kept_tree(ctx, viewport).as_ref().and_then(|tree| super::access::name(tree, node)) {
@@ -854,7 +855,8 @@ pub(crate) fn inject_access(ctx: &Context, viewport: ViewportId, node: NodeKey, 
     queue(ctx, viewport, move |writing| {
         let mods = writing.held.mods;
         writing.step(mods, [Event::AccessKitActionRequest(request)]).node = Some((node, named));
-        if matches!(action, Declared::Click) {
+        // A reveal moves the view at the scroll owner's next pass, so a step queued behind it waits for that pass.
+        if matches!(action, Declared::Click | Declared::ScrollIntoView) {
             writing.step(mods, []);
         }
     });

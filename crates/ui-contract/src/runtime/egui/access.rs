@@ -11,7 +11,7 @@ mod tree;
 
 use crate::runtime::pass_state;
 use egui::{Context, FullOutput, Id, IdMap, IdSet, ViewportId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{memory, pass};
 
@@ -82,9 +82,27 @@ struct Settled {
     /// recorded. A nested viewport's pass ends, hook included, inside its parent's, which keeps the order a stack.
     ending: Vec<ViewportId>,
     /// One update per viewport, replaced by each of its passes, with each node's bounds as the runtime laid it out.
-    trees: HashMap<ViewportId, accesskit::TreeUpdate>,
+    trees: HashMap<ViewportId, SettledTree>,
     /// The clip each node of a viewport's last pass shows under ([`note_clip`]), taken when the pass settles.
     clips: HashMap<ViewportId, HashMap<accesskit::NodeId, egui::Rect>>,
+    /// The hinted nodes of a viewport's last pass ([`note_hinted`]), taken when the pass settles.
+    hinted: HashMap<ViewportId, HashSet<accesskit::NodeId>>,
+}
+
+/// A viewport's settled update and the nodes of the same pass that have a tooltip or a command hint: kept together,
+/// so the set never outlives the update it describes.
+struct SettledTree {
+    update: accesskit::TreeUpdate,
+    hinted: HashSet<accesskit::NodeId>,
+    /// The clips of the same pass ([`note_clip`]), which the update itself no longer shows once its bounds are cut.
+    clips: HashMap<accesskit::NodeId, egui::Rect>,
+}
+
+/// Records that the node of `id` has a tooltip or a command hint in the running pass. A replay of the run that wrote
+/// the node records it again.
+pub(crate) fn note_hinted(ctx: &Context, id: Id) {
+    crate::runtime::replay::journal(ctx, || id, |ctx, &id| note_hinted(ctx, id));
+    with_emitted(ctx, |emitted| emitted.hinted.insert(id.accesskit_id()));
 }
 
 /// Records that the running viewport's pass is ending, for the output hook that follows it ([`settle_output`]).
@@ -113,15 +131,17 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
     let update = output.platform_output.accesskit_update.clone();
     let clips = memory::with::<Settled, _>(ctx, |settled| {
         let viewport = settled.ending.pop()?;
+        let hinted = settled.hinted.remove(&viewport).unwrap_or_default();
+        let clips = settled.clips.remove(&viewport);
         match update {
             Some(update) => {
-                settled.trees.insert(viewport, update);
+                settled.trees.insert(viewport, SettledTree { update, hinted, clips: clips.clone().unwrap_or_default() });
             }
             None => {
                 settled.trees.remove(&viewport);
             }
         }
-        settled.clips.remove(&viewport)
+        clips
     });
     if let (Some(clips), Some(update)) = (clips, output.platform_output.accesskit_update.as_mut()) {
         clip_bounds(update, &clips);
@@ -171,12 +191,8 @@ fn prune_settled(ctx: &Context, live: &[ViewportId]) {
     memory::with::<Settled, _>(ctx, |settled| {
         settled.trees.retain(|viewport, _| live.contains(viewport));
         settled.clips.retain(|viewport, _| live.contains(viewport));
+        settled.hinted.retain(|viewport, _| live.contains(viewport));
     });
-}
-
-/// The settled update of `viewport`'s last pass; `None` while AccessKit is off or before the viewport has run.
-pub(crate) fn settled_tree(ctx: &Context, viewport: ViewportId) -> Option<accesskit::TreeUpdate> {
-    memory::with::<Settled, _>(ctx, |settled| settled.trees.get(&viewport).cloned())
 }
 
 /// The AccessKit id of the node of `id`.
@@ -288,6 +304,8 @@ struct Emitted {
     clips: HashMap<accesskit::NodeId, egui::Rect>,
     /// The sub-nodes of each component whose parts take context requests: they offer the component's context menu.
     context_parts: IdMap<Vec<Id>>,
+    /// The nodes with a tooltip or a command hint this pass ([`note_hinted`]).
+    hinted: HashSet<accesskit::NodeId>,
 }
 
 impl Emitted {
@@ -384,7 +402,10 @@ pub(crate) fn order_children(ctx: &Context) -> IdSet {
     })
     .unwrap_or_default();
     // The pass's clips replace an earlier pass's of the same run: the update the run settles holds this pass's nodes.
-    memory::with::<Settled, _>(ctx, |settled| settled.clips.insert(viewport, emitted.clips));
+    memory::with::<Settled, _>(ctx, |settled| {
+        settled.clips.insert(viewport, emitted.clips);
+        settled.hinted.insert(viewport, emitted.hinted);
+    });
     let widget = ctx.memory(|memory| memory.focused());
     let folded = widget.and_then(|widget| emitted.folded.get(&widget).copied());
     if emitted.focus.is_none()
@@ -485,15 +506,17 @@ pub(crate) fn keep_trees(ctx: &Context) {
 /// The settled update of `viewport`'s last pass as a tree to walk; `None` before its first pass or while AccessKit is
 /// off.
 pub(crate) fn kept_tree(ctx: &Context, viewport: ViewportId) -> Option<AccessTree> {
-    // P3(shell-w1): sh.F16
-    settled_tree(ctx, viewport).map(|update| AccessTree::new(update, std::collections::HashSet::new()))
+    let (update, hinted, clips) = memory::with::<Settled, _>(ctx, |settled| {
+        settled.trees.get(&viewport).map(|tree| (tree.update.clone(), tree.hinted.clone(), tree.clips.clone()))
+    })?;
+    Some(AccessTree::new(update, hinted).with_clips(clips))
 }
 
-/// The tree update of a finished frame.
+/// The tree update of a finished frame. A frame's output carries no hinted set (only the runtime's settled tree
+/// does, [`kept_tree`]), so this tree reports no node hinted.
 #[cfg(feature = "testing")]
 pub(crate) fn tree_of(output: &mut FullOutput) -> Option<AccessTree> {
-    // P3(shell-w1): sh.F16
-    output.platform_output.accesskit_update.take().map(|update| AccessTree::new(update, std::collections::HashSet::new()))
+    output.platform_output.accesskit_update.take().map(|update| AccessTree::new(update, HashSet::new()))
 }
 
 /// Drops relations that name a node this update does not carry.

@@ -80,6 +80,8 @@ pub enum Declared {
     ScrollLeft,
     /// Scroll right by a page.
     ScrollRight,
+    /// Scroll the node's scroll owners until the node shows.
+    ScrollIntoView,
 }
 
 impl Declared {
@@ -99,6 +101,7 @@ impl Declared {
             Declared::ScrollDown => Action::ScrollDown,
             Declared::ScrollLeft => Action::ScrollLeft,
             Declared::ScrollRight => Action::ScrollRight,
+            Declared::ScrollIntoView => Action::ScrollIntoView,
         }
     }
 }
@@ -127,19 +130,37 @@ pub struct AccessTree {
     below_hidden: HashSet<NodeId>,
     /// The nodes that have a tooltip or a command hint.
     hinted: HashSet<NodeId>,
+    /// The clip each node showed under in the pass that made the update, as the platform's bounds are cut to it.
+    clips: HashMap<NodeId, egui::Rect>,
 }
 
 impl AccessTree {
     pub(crate) fn new(update: TreeUpdate, hinted: HashSet<NodeId>) -> Self {
         let below_hidden = nodes_below_hidden(&update);
-        AccessTree { update, below_hidden, hinted }
+        AccessTree { update, below_hidden, hinted, clips: HashMap::new() }
+    }
+
+    /// The tree with the clips its nodes showed under ([`AccessTree::clipped`]).
+    pub(crate) fn with_clips(mut self, clips: HashMap<NodeId, egui::Rect>) -> Self {
+        self.clips = clips;
+        self
+    }
+
+    /// Whether the clip the node showed under cuts its laid-out bounds: a scrolling body hides part of it. A node
+    /// the tree has no clip for, or none finds, answers false.
+    pub fn clipped(&self, key: NodeKey) -> bool {
+        let id = NodeId(key.0);
+        let Some(bounds) = self.lookup(id).and_then(Node::bounds) else { return false };
+        self.clips.get(&id).is_some_and(|clip| super::node::clipped(bounds, *clip) != bounds)
     }
 
     /// Whether the node has a tooltip or a command hint, read apart from the merged description.
+    /// A node no lookup finds (below a hidden node, or not in this update) answers false.
     pub fn hinted(&self, key: NodeKey) -> bool {
-        let _ = (&self.hinted, key);
-        todo!("sh.F16")
+        let id = NodeId(key.0);
+        self.hinted.contains(&id) && self.lookup(id).is_some()
     }
+
 
     /// The AccessKit update the tree reads, hidden nodes included.
     pub fn update(&self) -> &TreeUpdate {

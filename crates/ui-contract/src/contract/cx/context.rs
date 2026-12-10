@@ -41,6 +41,8 @@ pub(crate) trait TextResult {
     fn left_by_tab(&self) -> Option<bool>;
     /// Whether a `TabKey::Reports` part kept focus on Tab (`Some(true)`) or Shift+Tab (`Some(false)`) this pass.
     fn tab(&self) -> Option<bool>;
+    /// Whether an `up_down_reports` part took a plain Up (`Some(true)`) or Down (`Some(false)`) this pass.
+    fn up_down(&self) -> Option<bool>;
     /// The part's caret as a byte offset into its text after the pass; `None` while its widget has no caret.
     fn caret(&self) -> Option<usize>;
     /// Whether the part lost key focus this pass, edited or not.
@@ -55,6 +57,7 @@ pub(crate) struct RecordedText<V> {
     pub(crate) submit_mods: craft_keymap::Mods,
     pub(crate) left_by_tab: Option<bool>,
     pub(crate) tab: Option<bool>,
+    pub(crate) up_down: Option<bool>,
     pub(crate) caret: Option<usize>,
     pub(crate) text_lost_focus: bool,
     pub(crate) line_break: Option<crate::primitives::LineBreak>,
@@ -71,6 +74,10 @@ impl<V: 'static> TextResult for RecordedText<V> {
 
     fn tab(&self) -> Option<bool> {
         self.tab
+    }
+
+    fn up_down(&self) -> Option<bool> {
+        self.up_down
     }
 
     fn caret(&self) -> Option<usize> {

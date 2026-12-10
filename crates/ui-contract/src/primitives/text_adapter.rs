@@ -144,12 +144,13 @@ pub(crate) fn keys_of(base: KeyUse, options: &TextOptions, drafting: bool) -> Ke
         TabKey::Rewrites => drafting,
         TabKey::Inserts | TabKey::Reports => true,
     };
-    let keys = if keeps_tab {
-        base.with_keep(KeepKeys::Tab)
-    } else if options.multiline() {
-        base.with_keep(KeepKeys::BlockArrows)
-    } else {
-        base
+    // A single-line part that reports Up and Down keeps them, so no roving group or focus move takes them first.
+    let keys = match (keeps_tab, reports_up_down(options)) {
+        (true, true) => base.with_keep(KeepKeys::TabAndBlockArrows),
+        (true, false) => base.with_keep(KeepKeys::Tab),
+        (false, true) => base.with_keep(KeepKeys::BlockArrows),
+        (false, false) if options.multiline() => base.with_keep(KeepKeys::BlockArrows),
+        (false, false) => base,
     };
     let keys = keys.with_value(base.value || options.steps_value);
     let keys = if options.holds_drafts { keys.with_holds_drafts() } else { keys };
@@ -244,6 +245,8 @@ pub(crate) struct AdapterOut {
     pub focused: bool,
     /// A `TabKey::Reports` part took Tab (`Some(true)`) or Shift+Tab (`Some(false)`) this pass.
     pub tab: Option<bool>,
+    /// An `up_down_reports` part took a plain Up (`Some(true)`) or Down (`Some(false)`) this pass.
+    pub up_down: Option<bool>,
     /// A primary click on the text ended this pass.
     pub clicked: bool,
     /// The screen y of the first row's baseline; `None` while the text is empty.
@@ -252,6 +255,12 @@ pub(crate) struct AdapterOut {
     pub line_break: Option<LineBreak>,
     /// Where the laid-out text's origin sits on screen, after the multi-line scroll.
     pub origin: Pos2,
+}
+
+/// The part hands plain Up and Down back (`TextOptions::up_down_reports`): single-line parts only, as a multi-line
+/// part's Up and Down move its caret between lines. The keys it keeps and the key step both read this.
+fn reports_up_down(options: &TextOptions) -> bool {
+    options.up_down_reports && !options.multiline()
 }
 
 /// The part edits one line of its host's document (`LineBreaks::Host` on a single-line part).
@@ -733,6 +742,21 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         state.seed_history = false;
         text_edit::seed_history(ctx, widget, &base);
     }
+    // A part that reports Up and Down keeps them (`keys_of`) and takes the plain one from the pass's key intents before
+    // `apply` hands kept moves to the editor, so the caret stays where it was. The intents are this pass's own input:
+    // a second pass of the frame has none to take.
+    let up_down = (input.focused && reports_up_down(input.options) && state.preedit.is_none() && !input.read_only)
+        .then(|| {
+            input.intents.take_move_where(|mv, mods| {
+                matches!(mv, NavMove::Up | NavMove::Down)
+                    && !mods.extend
+                    && !mods.lead
+                    && !mods.fine
+                    && matches!(mods.by, craft_behavior::Granularity::Unit)
+            })
+        })
+        .flatten()
+        .map(|(mv, _)| mv == NavMove::Up);
     let mut line_break = None;
     let mut edited = apply(&mut input, state, &mut base, widget, &mut line_break);
     if let Some((range, insert)) = state.completions.take(&base) {
@@ -950,7 +974,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let full = display;
     let layout = TextLayout::new(shown.galley, false, full);
     let baseline = (!layout.full().is_empty()).then_some(shown.galley_pos.y + layout.first_baseline);
-    AdapterOut { layout, focused: shown.focused, tab, clicked: shown.clicked, baseline, line_break, origin: shown.galley_pos }
+    AdapterOut { layout, focused: shown.focused, tab, up_down, clicked: shown.clicked, baseline, line_break, origin: shown.galley_pos }
 }
 
 /// What [`show_selectable`] shows: the read-only text of a selection part.

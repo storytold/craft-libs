@@ -335,6 +335,7 @@ impl std::fmt::Debug for TextOptions {
             .field("live", &self.live)
             .field("complete", &self.complete.is_some())
             .field("tab", &self.tab)
+            .field("up_down_reports", &self.up_down_reports)
             .field("caret", &self.caret)
             .field("holds_drafts", &self.holds_drafts)
             .field("holds_as_typed", &self.holds_as_typed)

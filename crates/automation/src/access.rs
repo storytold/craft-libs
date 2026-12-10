@@ -117,10 +117,20 @@ fn inject_node(host: &WindowHost, viewport: ViewportId, target: &NodeTarget, act
 }
 
 /// Queues a click of the node `target` names in `viewport`, once the kept tree has it as one reported, enabled,
-/// clickable node ([`resolve`]).
+/// clickable node ([`resolve`]). A node the tree has but its clip cuts ([`AccessTree::clipped`]) is first asked to
+/// scroll into view, and the click is queued behind that request, so it lands once the node shows, as a user scrolls
+/// to a control before clicking it. A node the tree does not have stays an error: nothing here reveals what is not
+/// built.
 pub fn inject_click(host: &WindowHost, viewport: ViewportId, target: &NodeTarget) -> Result<(), String> {
-    inject_node(host, viewport, target, Declared::Click)
+    let tree = host.access_tree_view(viewport).ok_or_else(|| NO_TREE.to_owned())?;
+    let node = resolve(&tree, target, Declared::Click)?;
+    if tree.clipped(node) {
+        host.inject_access(viewport, node, Declared::ScrollIntoView);
+    }
+    host.inject_access(viewport, node, Declared::Click);
+    Ok(())
 }
+
 
 /// Queues the context menu of the node `target` names in `viewport`, once the kept tree has it as one reported,
 /// enabled node with a context menu ([`resolve`]).
@@ -309,8 +319,9 @@ impl Target {
     }
 }
 
-/// What `ui.find` answers for the control `key`: `{name, role, key?, rect or null, enabled, focused, value?,
-/// numeric?, expanded?, selected?, toggled?}`, the rect in screen points and `key` the node's automation key.
+/// What `ui.find` answers for the control `key`: `{name, role, key?, rect or null, enabled, focused, hint, value?,
+/// numeric?, expanded?, selected?, toggled?}`, the rect in screen points, `key` the node's automation key and `hint`
+/// whether the node has a tooltip or a command hint.
 pub fn describe(tree: &AccessTree, key: NodeKey) -> Value {
     let mut out = Map::new();
     out.insert("name".into(), json!(name(tree, key)));
@@ -321,6 +332,7 @@ pub fn describe(tree: &AccessTree, key: NodeKey) -> Value {
     out.insert("rect".into(), json!(tree.bounds_of(key).map(|rect| [rect.left(), rect.top(), rect.width(), rect.height()])));
     out.insert("enabled".into(), json!(!tree.is_disabled_key(key)));
     out.insert("focused".into(), json!(tree.focused_key() == key));
+    out.insert("hint".into(), json!(tree.hinted(key)));
     if let Some(value) = tree.value_of(key) {
         out.insert("value".into(), json!(value));
     }
@@ -361,7 +373,8 @@ fn find(params: &Value, host: &WindowHost, viewport: ViewportId) -> Result<Value
     Ok(describe(&tree, target.find(&tree)?))
 }
 
-/// One listed widget: `{id, role, depth, enabled, clickable, focusable}` and, where the node says, `key` (its
+/// One listed widget: `{id, role, depth, enabled, clickable, focusable, hint}` (`hint`: the node has a tooltip or a
+/// command hint) and, where the node says, `key` (its
 /// automation key, which `id` also takes), `label`, `value`, `description`, `rect` (`[x0, y0, x1, y1]` in points),
 /// `toggled` (`true`, `false` or `mixed`), `selected`, and `focused: true` for the focused node. The id is a decimal
 /// string: 64-bit ids do not survive JSON readers that use doubles.
@@ -376,6 +389,7 @@ fn widget(tree: &AccessTree, key: NodeKey, depth: usize, focused: bool) -> Value
     w.insert("enabled".into(), json!(!tree.is_disabled_key(key)));
     w.insert("clickable".into(), json!(tree.declares_key(key, Declared::Click)));
     w.insert("focusable".into(), json!(tree.declares_key(key, Declared::Focus)));
+    w.insert("hint".into(), json!(tree.hinted(key)));
     if let Some(label) = tree.name_of(key) {
         w.insert("label".into(), json!(label));
     }

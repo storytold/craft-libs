@@ -695,7 +695,8 @@ pub struct EndRegion {
     pub rule: bool,
     /// Whether the region joins the body's fit: when the body's units ask for more than the line the region leaves,
     /// the region's units that carry a `fit_rank` leave first, lowest rank first, until the body's units fit at their
-    /// ideal widths, before any body unit narrows or leaves.
+    /// ideal widths, before any body unit narrows or leaves. Ranks of units nested in the region's units count with
+    /// theirs, as `fit_rank` says.
     pub fit: bool,
 }
 
@@ -1114,7 +1115,9 @@ pub struct ContainerProps {
     /// toggle). It hangs in the room before the row's start edge (an inspector's indent under a section's disclosure),
     /// so every label of a group keeps its column whether or not its field has a lead; the room is the caller's.
     pub lead: bool,
-    /// The rank by which a body unit of a shrinking row leaves whole; unranked units never leave by rank.
+    /// The rank by which a body unit of a shrinking row leaves whole; unranked units never leave by rank. Ranks count
+    /// across nesting levels: a ranked unit of a shrinking row inside this one is ordered with this row's units, below
+    /// its group's rank it leaves first, and a group that leaves takes its nested units (`ContainerProps::fit_rank`).
     pub fit_rank: Option<u8>,
     /// How the labelled rows under the container show their labels; `None` keeps the scheme of the scope.
     pub labels: Option<LabelScheme>,
@@ -1414,6 +1417,11 @@ impl ContainerProps {
     }
 
     /// Sets the rank by which the container leaves a shrinking row whole.
+    ///
+    /// Ranks count across nesting levels: the ranked units of a shrinking row inside the container (a group's members)
+    /// join the outer row's order. The lowest rank leaves first wherever it sits; a nested unit ranked below its group
+    /// leaves before the group, and a group that leaves takes its nested units with it. Of one rank, the last in the row
+    /// leaves first, a nested unit standing at its group's place. Unranked units never leave by rank.
     pub const fn fit_rank(mut self, rank: u8) -> Self {
         self.fit_rank = Some(rank);
         self

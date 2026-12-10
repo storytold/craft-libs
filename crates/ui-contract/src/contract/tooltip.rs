@@ -23,9 +23,11 @@ use crate::runtime::access::{Access, Name};
 use crate::runtime::egui::memory as store;
 use crate::runtime::egui::{areas, pass, repaint};
 use crate::runtime::env::Env;
+use crate::runtime::frame::{PerViewport, Stamped};
 use crate::runtime::memory::{self, sub};
 use crate::runtime::motion;
 use crate::runtime::pass_state;
+use crate::runtime::reads::BindKey;
 use crate::runtime::{drag, frame, pointer};
 use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::PartRef;
@@ -78,9 +80,45 @@ fn spec_text(ctx: &egui::Context, env: &crate::runtime::env::EnvView<'_>, spec: 
 /// The text the tooltip mechanism resolves this pass for the hovered part (part tip, else member tip, else command
 /// hint), whether or not popups are on; `None` when nothing hinted is hovered. It shows no popup and asks for no
 /// repaint.
+///
+/// The record lives for the frame: a reader shown before the hovered component (a bar's hint well) notes its read
+/// here, and the write that follows reruns the pass by the value-edit rule, so the rerun reads this frame's hint.
 pub fn hovered_hint(ctx: &egui::Context) -> Option<std::sync::Arc<str>> {
-    let _ = ctx;
-    todo!("sh.F1")
+    crate::runtime::reads::note(ctx, BindKey::Record(hint_key()), egui::Id::NULL, crate::runtime::measure::active(ctx), &[]);
+    with_hint(ctx, |hint| hint.0.clone())
+}
+
+/// The hint text the pointer's subject resolved in this frame. Stamped by the frame, not the pass, so it lives through
+/// the frame's reruns (which is what lets a reader shown earlier read it) and starts empty with the next frame.
+#[derive(Default)]
+struct HoveredHint(Option<std::sync::Arc<str>>);
+
+impl frame::Stored for HoveredHint {}
+
+/// The key the hint's reads and edits share in the read record.
+fn hint_key() -> egui::Id {
+    egui::Id::new("craft tooltip hovered hint")
+}
+
+fn with_hint<R>(ctx: &egui::Context, f: impl FnOnce(&mut HoveredHint) -> R) -> R {
+    let viewport = pass::current_viewport(ctx);
+    PerViewport::<Stamped<HoveredHint>>::with_pass(ctx, viewport, pass::frame_nr(ctx, viewport), |hint, _| hint.0 = None, f)
+}
+
+/// Writes `text` as the frame's hovered hint, written by `editor`. The arena hands its hover to one hit, so one subject
+/// writes per pass; a value already present stays, which also keeps a rerun of the frame from writing it again. A
+/// write that changes the record reruns the pass when something read it earlier in the pass.
+fn note_hint(ctx: &egui::Context, editor: egui::Id, text: &str) {
+    let written = with_hint(ctx, |hint| {
+        if hint.0.is_some() {
+            return false;
+        }
+        hint.0 = Some(std::sync::Arc::from(text));
+        true
+    });
+    if written {
+        crate::runtime::inspect::edited(ctx, BindKey::Record(hint_key()), editor);
+    }
 }
 
 /// Counts a tooltip text built in this pass.
@@ -198,16 +236,14 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
     let member_pressed =
         core.member_tip.as_ref().filter(|member| part.as_ref().is_some_and(|tip| tip.part == member.part)).map(|member| member.pressed);
     let keyboard = core.state.flags.contains(Flags::FOCUS_VISIBLE);
-    let (spec, rect, hovered, subject) = match &part {
-        Some(part) => (Some(part.spec), part.rect, part.hovered || keyboard, Some(part.part)),
+    let (spec, rect, hovered, subject, pointer_on) = match &part {
+        Some(part) => (Some(part.spec), part.rect, part.hovered || keyboard, Some(part.part), part.hovered),
         // (a disabled root reports itself hovered by nothing, as egui's rule says, but it still explains itself: the
         // pointer over it counts for the tooltip, by the arena's hover of the root)
-        None => (
-            core.resolved.tooltip.map(Tooltip::spec),
-            core.rect,
-            core.response.hovered() || (!core.response.enabled() && crate::runtime::pointer::hovers(&core.ctx, core.id)) || keyboard,
-            None,
-        ),
+        None => {
+            let on = core.response.hovered() || (!core.response.enabled() && crate::runtime::pointer::hovers(&core.ctx, core.id));
+            (core.resolved.tooltip.map(Tooltip::spec), core.rect, on || keyboard, None, on)
+        }
     };
     let (shows_label, canvas_control, message) = (input.shows_label, input.canvas_control, input.message.as_deref());
     // With only the keyboard on the root of a component with parts, the root implies nothing: its rect is every part's,
@@ -229,6 +265,7 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         spec,
         at_pointer: false,
         wants_input: hovered,
+        pointer_on,
         pressed: member_pressed.unwrap_or_else(|| core.press.phase.is_press()),
         subject,
         describes: subject.is_none().then_some(core.id),
@@ -256,6 +293,7 @@ pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
         spec: Some(spec),
         at_pointer: false,
         wants_input: response.hovered() || response.has_focus(),
+        pointer_on: response.hovered(),
         pressed: crate::runtime::egui::response::is_pressed(response),
         subject: None,
         describes: Some(response.id),
@@ -285,6 +323,7 @@ pub fn at_pointer(ui: &Ui, owner: egui::Id, tip: Option<&Tooltip>, at: Option<eg
         spec,
         at_pointer: true,
         wants_input: at.is_some(),
+        pointer_on: at.is_some(),
         pressed,
         subject: None,
         describes: Some(owner),
@@ -312,6 +351,9 @@ struct TipCall<'a> {
     at_pointer: bool,
     /// The pointer rests on the subject or the keyboard is on it.
     wants_input: bool,
+    /// The pointer rests on the subject: its text is the frame's hovered hint ([`hovered_hint`]). Keyboard focus alone
+    /// writes none.
+    pointer_on: bool,
     pressed: bool,
     subject: Option<PartRef>,
     /// The node the tooltip describes; `None` for a part's tooltip.
@@ -319,13 +361,32 @@ struct TipCall<'a> {
 }
 
 fn show_tip(call: TipCall<'_>) {
-    let TipCall { ctx, owner, id, env, layer: rect_layer, rect, text: build, rich, spec, at_pointer, wants_input, pressed, subject, describes } =
-        call;
+    let TipCall {
+        ctx,
+        owner,
+        id,
+        env,
+        layer: rect_layer,
+        rect,
+        text: build,
+        rich,
+        spec,
+        at_pointer,
+        wants_input,
+        pointer_on,
+        pressed,
+        subject,
+        describes,
+    } = call;
+    let built = std::cell::OnceCell::new();
+    let text = || built.get_or_init(build).as_deref();
+    // The hovered hint is the same text whether or not popups show, so it is written before the tooltips gate.
+    if pointer_on && let Some(hint) = text() {
+        note_hint(ctx, id, hint);
+    }
     // The host turned tooltips off: none shows, and one that was showing goes as it does when the pointer leaves.
     let wants_input = wants_input && env.tooltips;
     let state_id = sub(id, "tip_state");
-    let built = std::cell::OnceCell::new();
-    let text = || built.get_or_init(build).as_deref();
     let wants = wants_input && (rich.is_some() || text().is_some());
     // A component no pointer or keyboard wants a tooltip of, with no timer or fading layer left from before, has
     // nothing to advance.

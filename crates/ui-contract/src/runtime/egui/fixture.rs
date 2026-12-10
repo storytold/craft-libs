@@ -377,7 +377,7 @@ pub(crate) fn run_frame(
     }));
     let platform_tree = crate::runtime::egui::access::tree_of(&mut output);
     // A context without the runtime keeps no settled update, and its platform update carries the bounds as laid out.
-    // P3(shell-w1): sh.F16
+    // A frame's output carries no hinted set, so the fallback reports no node hinted.
     let tree = crate::runtime::egui::access::kept_tree(ctx, viewport).or_else(|| {
         platform_tree.as_ref().map(|tree| crate::runtime::egui::access::AccessTree::new(tree.update().clone(), std::collections::HashSet::new()))
     });

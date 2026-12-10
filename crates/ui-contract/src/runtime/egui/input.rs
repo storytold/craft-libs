@@ -1280,14 +1280,6 @@ pub(crate) fn take_line_key(ctx: &Context, key: Key) -> bool {
     })
 }
 
-/// Removes this pass's plain Up and Down presses from the input events and returns the direction of the first:
-/// `Some(true)` for Up, `Some(false)` for Down.
-#[allow(dead_code)] // P3(shell-w1): sh.F6
-pub(crate) fn take_up_down(ctx: &Context) -> Option<bool> {
-    let _ = ctx;
-    todo!("sh.F6")
-}
-
 /// Removes this pass's Tab and Shift+Tab presses from the input events; returns the direction of one if there was
 /// one: `Some(true)` for Tab, `Some(false)` for Shift+Tab. A Tab with Ctrl, Cmd or Alt is the window's, not the
 /// field's, and stays.

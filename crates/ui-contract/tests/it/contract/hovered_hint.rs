@@ -1,0 +1,257 @@
+//! The hovered hint: the text the tooltip mechanism resolves for what the pointer rests on, read by a hint well whether
+//! or not tooltips show; and the hinted flag each access node carries apart from its merged description.
+
+use crate::collection::kit::{Count, Dismissed, ROW_H, RowOut};
+use craft_behavior::{PartKey, SpanLayout};
+use craft_ui::contract::tooltip::hovered_hint;
+use craft_ui::contract::{
+    Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _,
+    ShowCollection as _, TooltipSpec, item_node,
+};
+use craft_ui::runtime::commands::{CommandRef, CommandState};
+use craft_ui::runtime::env::RootEnv;
+use craft_ui::runtime::windows::WindowHost;
+use craft_ui::style::StyleCx;
+use craft_ui::testing::access::NodeKey;
+use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui_test_kit::contract::PlainStyle;
+use egui::{Id, Pos2, Rect, Vec2, ViewportId, vec2};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// The part of a spot that carries its own tooltip: the spot's left half.
+const TIPPED: PartKey = PartKey::new("tipped");
+const SPOT: Vec2 = vec2(160.0, 28.0);
+const PART_TIP: &str = "Part tip";
+const OWN_TIP: &str = "Own tip";
+const MEMBER_TIP: &str = "Member tip";
+const COMMAND_HINT: &str = "Explains the spot";
+
+/// The command the hinted spot is bound to; no binding, so its tooltip carries no chord.
+fn explained() -> CommandRef {
+    CommandRef::new("hoveredHintTrial.explain")
+}
+
+/// A plain face of `SPOT`'s size, with a tooltip part on its left half when `tipped_part` holds.
+#[derive(Component)]
+struct Spot {
+    #[common]
+    common: Common,
+    tipped_part: bool,
+}
+
+impl Spot {
+    fn new(tipped_part: bool) -> Self {
+        Spot { common: Common::new(), tipped_part }
+    }
+}
+
+impl Component for Spot {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: SpotStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        SPOT
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        if self.tipped_part {
+            let half = Rect::from_min_max(rect.min, Pos2::new(rect.center().x, rect.max.y));
+            let _ = cx.part(TIPPED, half).tooltip(TooltipSpec::new(PART_TIP));
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// A member of [`Members`] with its own tooltip.
+#[derive(Component)]
+struct Member {
+    #[common]
+    common: Common,
+}
+
+impl Component for Member {
+    const ROLE: Role = Role::LIST_ITEM;
+    type Style = PlainStyle;
+    type Output = RowOut;
+
+    fn style(_: &StyleCx<'_>, _: MemberStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        vec2(SPOT.x, ROW_H)
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> RowOut {
+        RowOut { response: cx.response.clone(), event: None }
+    }
+}
+
+/// A members collection whose members show their own tooltips through the collection's tooltip step.
+#[derive(Component)]
+#[component(collection)]
+struct Members {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    items: CollectionProps,
+}
+
+impl Component for Members {
+    const ROLE: Role = Role::LIST;
+    type Style = PlainStyle;
+    type Output = CollectionResponse<usize, Dismissed>;
+
+    fn style(_: &StyleCx<'_>, _: MembersStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
+        cx.collection_response()
+    }
+}
+
+impl Collection for Members {
+    const MEMBERS: bool = true;
+    type Key = usize;
+    type ItemLayout = SpanLayout;
+    type Selection = craft_behavior::Selection<usize>;
+    type Item<'r> = Member;
+    type ItemEvent = Dismissed;
+
+    fn items(&self) -> &CollectionProps {
+        &self.items
+    }
+
+    fn item_layout(&self, source: &dyn craft_behavior::ItemSource<usize>, width: f32, _: &StyleCx<'_>) -> SpanLayout {
+        SpanLayout::new(source, width, ROW_H)
+    }
+}
+
+/// The ids the scene's components got in the latest pass.
+#[derive(Clone, Copy)]
+struct Shown {
+    /// A spot with a tooltip part and a bound command with a hint, and no tooltip of its own.
+    parted: Id,
+    /// A spot with a tooltip of its own.
+    tipped: Id,
+    /// A spot with no tooltip, part tip or command.
+    plain: Id,
+    /// The members collection.
+    members: Id,
+}
+
+/// What the scene read of the hovered hint in the latest pass: before any component showed, and after all did.
+#[derive(Default)]
+struct Read {
+    before: Option<Arc<str>>,
+    after: Option<Arc<str>>,
+}
+
+/// The settled scene, with `root` as its root environment. The scene reads the hovered hint before its components
+/// show, as a hint well shown above them does, and again after them.
+fn scene(root: RootEnv) -> (Fixture, Rc<Cell<Option<Shown>>>, Rc<RefCell<Read>>) {
+    let shown = Rc::new(Cell::new(None));
+    let read = Rc::new(RefCell::new(Read::default()));
+    let (out, seen) = (Rc::clone(&shown), Rc::clone(&read));
+    let mut fixture = Fixture::new(move |ui| {
+        let before = hovered_hint(ui.ctx());
+        let parted = Spot::new(true).label("Parted").command(explained()).show(ui).id;
+        let tipped = Spot::new(false).label("Tipped").tooltip(TooltipSpec::new(OWN_TIP)).show(ui).id;
+        let plain = Spot::new(false).label("Plain").show(ui).id;
+        let members = Members { common: Common::new(), props: ContainerProps::new(), items: CollectionProps::new() }
+            .label("Members")
+            .id_salt("hinted members")
+            .show_items(ui, &Count(1), &mut |_, _| Member { common: Common::new() }.label("Member").tooltip(TooltipSpec::new(MEMBER_TIP)))
+            .response
+            .id;
+        let after = hovered_hint(ui.ctx());
+        out.set(Some(Shown { parted, tipped, plain, members }));
+        *seen.borrow_mut() = Read { before, after };
+    });
+    fixture.room(vec2(400.0, 400.0));
+    fixture.root(root);
+    fixture.command_state(explained(), CommandState::new().hint(COMMAND_HINT));
+    fixture.settle();
+    (fixture, shown, read)
+}
+
+/// Rests the pointer at `at` (`None`: off the window) for a frame and one idle frame, then gives the hovered hint the
+/// last pass read after its components, having checked that the read before them agrees.
+fn hint_at(fixture: &mut Fixture, read: &RefCell<Read>, at: Option<Pos2>, what: &str) -> Option<Arc<str>> {
+    let event = at.map_or_else(pointer::gone, pointer::moved);
+    fixture.frame(vec![event]);
+    fixture.frame(Vec::new());
+    let read = read.borrow();
+    assert_eq!(read.before, read.after, "{what}: a reader shown before the hovered component reads this frame's hint on the rerun");
+    read.after.clone()
+}
+
+/// Whether the node of `id` reports hinted in `fixture`'s tree and in the window host's.
+fn hinted(fixture: &Fixture, id: Id) -> (bool, bool) {
+    let key = NodeKey::of(id);
+    let host = WindowHost::of(fixture.ctx()).access_tree(ViewportId::ROOT).expect("the host keeps the settled tree");
+    (fixture.tree().hinted(key), host.hinted(key))
+}
+
+/// The hovered hint is the tooltip text of what the pointer rests on: a part's tip, else a member's, else the
+/// component's own tip or its command's hint; nothing off hover or over a component with none. It is the same with
+/// tooltips turned off, as a hint well reads it whether or not popups show.
+#[trial]
+fn the_hovered_hint_is_the_tooltip_text_with_popups_off() {
+    for tooltips in [true, false] {
+        let (mut fixture, shown, read) = scene(RootEnv::new().tooltips(tooltips));
+        let ids = shown.get().expect("the scene ran");
+        let rect = |id: Id| fixture.node_of(id).expect("the spot reports its node").rect;
+        let part = fixture.part_rect(ids.parted, TIPPED).expect("the tipped part is sensed").center();
+        let parted = rect(ids.parted);
+        // The right half of the parted spot is its root alone: no part there.
+        let root_only = Pos2::new(parted.right() - SPOT.x / 8.0, parted.center().y);
+        let tipped = rect(ids.tipped).center();
+        let plain = rect(ids.plain).center();
+        let member = fixture.target(NodeKey::of(item_node(ids.members, &0_usize))).expect("the member reports its node").center();
+        let off = format!("tooltips {}", if tooltips { "on" } else { "off" });
+
+        assert_eq!(hint_at(&mut fixture, &read, Some(part), &off).as_deref(), Some(PART_TIP), "{off}: over the tipped part, its tip");
+        let command = hint_at(&mut fixture, &read, Some(root_only), &off);
+        assert!(
+            command.as_deref().is_some_and(|text| text.ends_with(COMMAND_HINT)),
+            "{off}: beside the part, the spot's command hint: {command:?}"
+        );
+        assert_ne!(command.as_deref(), Some(PART_TIP), "{off}: the part's tip stays on the part");
+        assert_eq!(hint_at(&mut fixture, &read, Some(tipped), &off).as_deref(), Some(OWN_TIP), "{off}: over a spot with a tip, its tip");
+        assert_eq!(hint_at(&mut fixture, &read, Some(member), &off).as_deref(), Some(MEMBER_TIP), "{off}: over a member, the member's tip");
+        assert_eq!(hint_at(&mut fixture, &read, Some(plain), &off), None, "{off}: over a spot with no tip, no hint");
+        assert_eq!(hint_at(&mut fixture, &read, Some(member), &off).as_deref(), Some(MEMBER_TIP), "{off}: back over the member");
+        assert_eq!(hint_at(&mut fixture, &read, None, &off), None, "{off}: with the pointer gone, no hint is left from the last frame");
+    }
+}
+
+/// A node with a tooltip or a bound command's hint reports hinted and a plain node does not, in the tree the fixture
+/// hands out and in the one the window host keeps; turning the tip off clears the flag with the next settled tree.
+#[trial]
+fn an_access_node_with_a_tooltip_or_command_hint_reports_hinted() {
+    let (mut fixture, shown, _) = scene(RootEnv::new());
+    let ids = shown.get().expect("the scene ran");
+    assert_eq!(hinted(&fixture, ids.tipped), (true, true), "a node with its own tooltip: [fixture, host] hinted");
+    assert_eq!(hinted(&fixture, ids.parted), (true, true), "a node whose command has a hint: [fixture, host] hinted");
+    assert_eq!(hinted(&fixture, ids.plain), (false, false), "a plain node: [fixture, host] hinted");
+
+    // The set rides with its update: a hint the command no longer has leaves no flag behind.
+    fixture.command_state(explained(), CommandState::new());
+    fixture.settle();
+    let ids = shown.get().expect("the scene ran");
+    assert_eq!(hinted(&fixture, ids.parted), (false, false), "the command's hint gone: [fixture, host] hinted");
+    assert_eq!(hinted(&fixture, ids.tipped), (true, true), "the tooltip stays: [fixture, host] hinted");
+}

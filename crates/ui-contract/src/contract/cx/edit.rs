@@ -358,6 +358,7 @@ impl<C: Component> Edit for Cx<'_, C> {
         response.left_by_tab = self.core.texts.as_ref().and_then(|(_, text)| text.left_by_tab());
         response.text_lost_focus = self.core.texts.as_ref().is_some_and(|(_, text)| text.text_lost_focus());
         response.tab = self.core.texts.as_ref().and_then(|(_, text)| text.tab());
+        response.up_down = self.core.texts.as_ref().and_then(|(_, text)| text.up_down());
         response.caret = self.core.texts.as_ref().and_then(|(_, text)| text.caret());
         response.line_break = self.core.texts.as_ref().and_then(|(_, text)| text.line_break());
         response.unparsed = self.core.text_invalid;
