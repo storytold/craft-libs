@@ -5,6 +5,7 @@ use craft_geom::{PathData, SubPath};
 use craft_pathops::addons::keep_shape::simplify_keep_shape_with_origin;
 use craft_pathops::addons::pathtools::shapes::recognise_with_order;
 use craft_pathops::addons::pathtools::{Stretch, insert_at_mapped, merged_anchor};
+use craft_pathops::addons::{merge_duplicate_anchors, merge_duplicate_anchors_mapped, remove_collinear_anchors, remove_collinear_anchors_mapped};
 use craft_pathops::{
     SimplifyOptions, refitted_key_anchor, simplify_with, simplify_with_origin, smooth_level, smooth_level_with_origin, start_nearest,
     start_nearest_with_anchors,
@@ -95,6 +96,27 @@ fn a_recognized_shape_lists_the_anchors_in_its_order() {
     for ((_, _, a), from) in outline.anchors().zip(order) {
         assert!(a.p.distance(sp.anchors[from].p) < 1e-6);
     }
+}
+
+#[test]
+fn removed_collinear_anchors_shift_the_ones_after_them() {
+    let sp = line(&[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0), (100.0, 40.0), (100.0, 80.0), (0.0, 80.0)], true);
+    let (mut out, mut counted) = (sp.clone(), sp.clone());
+    assert_eq!(remove_collinear_anchors_mapped(&mut out, 0.005), [Some(0), None, Some(1), None, Some(2), Some(3)]);
+    assert_eq!((remove_collinear_anchors(&mut counted, 0.005), counted), (2, out.clone()));
+    // With nothing to remove, each anchor is where it was.
+    assert_eq!(remove_collinear_anchors_mapped(&mut out, 0.005), [Some(0), Some(1), Some(2), Some(3)]);
+    assert_eq!(remove_collinear_anchors_mapped(&mut line(&[(0.0, 0.0), (1.0, 0.0)], false), 0.005), [Some(0), Some(1)]);
+}
+
+#[test]
+fn merged_anchors_go_to_the_one_they_merge_into() {
+    let pts = [(0.0, 0.0), (50.0, 0.0), (50.0, 0.0), (100.0, 0.0), (100.0, 80.0), (0.0, 0.0), (0.0, 0.0)];
+    let (mut closed, mut open, mut counted) = (line(&pts, true), line(&pts, false), line(&pts, true));
+    assert_eq!(merge_duplicate_anchors_mapped(&mut closed, 0.01), [0, 1, 1, 2, 3, 0, 0]);
+    assert_eq!(merge_duplicate_anchors_mapped(&mut open, 0.01), [0, 1, 1, 2, 3, 4, 4]);
+    assert_eq!((merge_duplicate_anchors(&mut counted, 0.01), counted), (3, closed));
+    assert_eq!(merge_duplicate_anchors_mapped(&mut line(&[], true), 0.01), [0_usize; 0]);
 }
 
 #[test]
