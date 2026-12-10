@@ -345,33 +345,52 @@ impl AccessUnitInfo {
 /// one seen in the current GOP: within a GOP every anchor picture (I or P) presents after all
 /// pictures stored before it, so only a restarted count goes back. The second field of a frame
 /// stored as its own access unit shares the first field's reference and never opens a GOP.
+/// References count modulo 1024, so one is read as the value nearest the highest so far: a
+/// stream that runs past 1023 without a GOP header keeps its order.
 ///
 /// For containers whose index has no usable presentation order (an MXF index without temporal
 /// offsets, or with offsets that reach past a cut). `heads` is consumed one access unit at a
-/// time, and each head need only reach the picture header. `None` when some head carries no
-/// picture header at all.
+/// time.
+///
+/// Each head must reach the end of its first picture's coding extension, for frame and field
+/// pictures alike: only that extension says whether the picture is a field. An MPEG-1 picture
+/// has no such extension, and its head must reach the first slice's start code. `None` when a
+/// head has no picture header or stops short of this; read more of each picture and call again.
 pub fn presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>) -> Option<Vec<i64>> {
     let mut keys: Vec<(i64, i64)> = Vec::new();
     let mut gop = 0i64;
     let mut max_reference: Option<i64> = None;
-    // The first field of a frame whose second field has not been seen yet: (reference, structure).
-    let mut open_field: Option<(i64, u8)> = None;
+    // The first field of a frame whose second field has not been seen yet: (reference, structure,
+    // whether it is a B field).
+    let mut open_field: Option<(i64, u8, bool)> = None;
     for h in heads {
-        let au = scan_access_unit(h.as_ref());
-        let first = au.pictures.first()?;
-        let reference = first.0.temporal_reference as i64;
-        // picture_structure: 1 top field, 2 bottom field, 3 frame (also when the extension is absent)
-        let structure = first.1.as_ref().map_or(3, |e| e.picture_structure);
+        let h = h.as_ref();
+        let au = scan_access_unit(h);
+        let (picture, extension) = au.pictures.first()?;
+        // picture_structure: 1 top field, 2 bottom field, 3 frame (also MPEG-1, which has no extension)
+        let structure = match extension {
+            Some(e) => e.picture_structure,
+            None if first_picture_headers_end(h) => 3,
+            None => return None,
+        };
+        let reference = picture.temporal_reference as i64;
         let field = structure == 1 || structure == 2;
-        let second_field = field && open_field.is_some_and(|(r, s)| r == reference && s != structure);
-        let opens = !second_field && if au.gop.is_some() { !keys.is_empty() } else { au.is_intra() && max_reference.is_some_and(|m| reference <= m) };
-        if opens {
+        let b = picture.coding_type == PictureType::B;
+        // a GOP header never stands between the two fields of a frame, and both are B or neither
+        let second_field = field && au.gop.is_none() && open_field.is_some_and(|(r, s, first_b)| r == reference && s != structure && first_b == b);
+        let unwrapped = max_reference.map_or(reference, |m| m + (reference - m + 512).rem_euclid(1024) - 512);
+        let opens = if au.gop.is_some() { !keys.is_empty() } else { !second_field && au.is_intra() && max_reference.is_some_and(|m| unwrapped <= m) };
+        let key = if opens {
             gop += 1;
             max_reference = None;
-        }
-        open_field = if field && !second_field { Some((reference, structure)) } else { None };
-        max_reference = Some(max_reference.map_or(reference, |m| m.max(reference)));
-        keys.push((gop, reference));
+            reference
+        } else {
+            unwrapped
+        };
+        // an access unit that holds both fields leaves none open
+        open_field = (field && !second_field && au.pictures.len() == 1).then_some((reference, structure, b));
+        max_reference = Some(max_reference.map_or(key, |m| m.max(key)));
+        keys.push((gop, key));
     }
     let mut stored_by_key: Vec<usize> = (0..keys.len()).collect();
     stored_by_key.sort_by_key(|&s| keys[s]);
@@ -380,6 +399,12 @@ pub fn presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>) ->
         pts[s] = d as i64;
     }
     Some(pts)
+}
+
+/// Whether `head` goes past the headers of its first picture: a start code other than an
+/// extension or user data follows the picture header.
+fn first_picture_headers_end(head: &[u8]) -> bool {
+    start_codes(head).iter().skip_while(|c| c.1 != PICTURE_START).skip(1).any(|c| c.1 != EXTENSION && c.1 != headers::USER_DATA)
 }
 
 pub fn scan_access_unit(data: &[u8]) -> AccessUnitInfo {
