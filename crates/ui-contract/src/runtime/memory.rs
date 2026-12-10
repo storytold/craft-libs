@@ -96,6 +96,8 @@ pub trait Remember {
     fn saved<T: Savable>(&mut self, key: &SaveKey) -> &mut T;
     /// A read-only copy of the shown slot, for paint.
     fn recall<T: Slot>(&self) -> T;
+    /// A read-only copy of the press slot, for paint: `None` with no press holding it.
+    fn recall_press<T: Slot>(&self) -> Option<T>;
     /// The result of the job `start` returns, one per `key`: it is submitted once, cancelled when the owner is
     /// evicted, and a landed result asks for a pass.
     fn pending<K: Hash, T: Slot, E: Slot>(&mut self, key: K, start: impl FnOnce() -> Job<T, E>) -> &Pending<T, E>;
@@ -1031,6 +1033,10 @@ impl<X: StageAccess> Remember for X {
 
     fn recall<T: Slot>(&self) -> T {
         self.stage().recall(self.base())
+    }
+
+    fn recall_press<T: Slot>(&self) -> Option<T> {
+        self.stage().recall_press(self.base())
     }
 
     fn pending<K: Hash, T: Slot, E: Slot>(&mut self, key: K, start: impl FnOnce() -> Job<T, E>) -> &Pending<T, E> {

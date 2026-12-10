@@ -469,7 +469,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     spec.grid = node.grid;
     spec.sort = node.sort;
     spec.sortable = node.sortable;
-    write_states(&mut spec, flags, None, decl.enabled, false);
+    write_states(&mut spec, flags, node.selected, decl.enabled, false);
     spec.ltr_axis = node.ltr_axis;
     declare_actions(&mut spec, decl.focusable, decl.clickable, decl.context_menu, numeric, None);
     if node.steps && numeric.is_none() && decl.enabled {

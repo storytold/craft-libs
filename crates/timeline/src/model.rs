@@ -221,13 +221,16 @@ pub struct ValueLineInfo<'a> {
     pub name: Option<&'a str>,
     /// The line's automation key.
     pub key: &'a str,
-    /// A second line drawn beside the points, such as the signal the line controls; none by default.
+    /// The curve the host works out from the points and their bends, drawn (and pressed) in place of the straight
+    /// segments between the points; none by default, which draws the segments.
     pub trace: Option<&'a [(Tick, f32)]>,
-    /// The part of `trace` the signal has actually reached; with it set, `trace` is drawn muted and this over it.
+    /// The part of `trace` the signal has reached; with it set, `trace` is drawn in the muted line ink and this over it
+    /// in the line ink. None by default.
     pub heard: Option<&'a [(Tick, f32)]>,
-    /// The indices of the selected points of `points`.
+    /// The selected keys, each by its place in time order among `keys`, as the line's selection events name them;
+    /// they take the selection look. None by default.
     pub selected: &'a [usize],
-    /// The bends of the segments between points.
+    /// The bends of the segments between points, each with its handle; none by default.
     pub bends: &'a [ValueBend],
 }
 
@@ -237,25 +240,25 @@ impl<'a> ValueLineInfo<'a> {
         ValueLineInfo { points, keys, name: None, key, trace: None, heard: None, selected: &[], bends: &[] }
     }
 
-    /// The line drawn beside the points.
+    /// The curve drawn in place of the straight segments.
     pub const fn trace(mut self, trace: &'a [(Tick, f32)]) -> Self {
         self.trace = Some(trace);
         self
     }
 
-    /// The part of the trace drawn in the line ink over the muted trace.
+    /// The part of the trace the signal has reached, drawn in the line ink over the muted trace.
     pub const fn heard(mut self, heard: &'a [(Tick, f32)]) -> Self {
         self.heard = Some(heard);
         self
     }
 
-    /// The selected points, by index.
+    /// The selected keys, by their places in time order.
     pub const fn selected(mut self, selected: &'a [usize]) -> Self {
         self.selected = selected;
         self
     }
 
-    /// The bends of the segments.
+    /// The bends of the segments, each with its handle.
     pub const fn bends(mut self, bends: &'a [ValueBend]) -> Self {
         self.bends = bends;
         self
@@ -268,10 +271,12 @@ impl<'a> ValueLineInfo<'a> {
     }
 }
 
-/// The bend of one segment of a [`ValueLineInfo`]: where its midpoint stands between the two points.
+/// The bend of one segment of a [`ValueLineInfo`]: the handle the curve between two points passes through. The host
+/// keeps the curve's shape and places the handle on it; the line moves the handle up and down.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ValueBend {
-    /// The segment, counted from the first point.
+    /// The segment, counted from the first point: segment `n` runs from point `n` to point `n + 1`.
     pub segment: usize,
     /// The time of the bend handle.
     pub at: Tick,
@@ -286,10 +291,11 @@ impl ValueBend {
     }
 }
 
-/// The gain and fade handles of a clip.
+/// The gain and fade handles of a clip: the clip lane shows a gain line and a fade-length handle at each end.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ClipHandles {
-    /// The gain as a 0 to 1 position.
+    /// The gain as a 0 to 1 position over the clip's height.
     pub gain: f32,
     /// The length of the fade at the start.
     pub fade_in: Tick,

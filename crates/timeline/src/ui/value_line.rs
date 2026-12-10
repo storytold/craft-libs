@@ -5,19 +5,20 @@ use std::sync::Arc;
 
 use craft_behavior::{
     CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Mixed, PartKey, PartRef, PointerButton, PressPhase,
-    SelectionChange, Sense,
+    PressState, SelectionChange, Sense,
 };
+use craft_theme::Opacity;
 use craft_ui::contract::{Access, Component, ContentPainter, Cx, Focus as _, Name, PaintUi, PartsCx, Pointer as _, Remember as _, Role, Styled as _};
-use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
+use craft_ui::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::{Numeric, part_key};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::style::{ScrollBarKind, Stateful, States, StyleColor, StyleCx, TypeRole};
-use egui::{Pos2, Rect, Vec2, pos2, vec2};
+use egui::{CornerRadius, Pos2, Rect, Vec2, pos2, vec2};
 
 use super::clips::{LineOwner, context_menu};
 use super::keyframes::{KeyframeInterpolation, keyframe_icon};
 use super::view::TimeAxis;
-use crate::model::{ClipId, TrackId, ValueKey, ValueLineInfo};
+use crate::model::{ClipId, TrackId, ValueBend, ValueKey, ValueLineInfo};
 use crate::time::Tick;
 use crate::timecode::format_time;
 
@@ -43,7 +44,9 @@ pub enum ValueLineEdit {
         /// Its new position.
         position: f32,
         /// The moving key by the framework's own index: on a single move the held key's current index in time order;
-        /// under `Select`, the held key's place in the host's `selected` list.
+        /// under [`ValueTool::Select`], a drag of a selected key gives the held key's place in the host's `selected`
+        /// list, and the host moves the whole selection with it. A drag of a key the list lacks picks it first
+        /// ([`ValueLineEvents::select`] at the drag's start) and gives its place in the selection that pick makes.
         index: usize,
     },
     /// A key was added.
@@ -60,7 +63,7 @@ pub enum ValueLineEdit {
         /// The key's time.
         at: Tick,
     },
-    /// The curve of a segment between two points was bent.
+    /// A bend handle moved: the host reshapes the curve of its segment through the new position. It moves no key.
     #[non_exhaustive]
     Bend {
         /// The segment, counted from the first point.
@@ -68,26 +71,29 @@ pub enum ValueLineEdit {
         /// The bend handle's new position, 0 to 1.
         position: f32,
     },
-    /// A stroke of the Draw tool: the points it passed.
+    /// A stroke of the [`Draw`](ValueTool::Draw) or [`Line`](ValueTool::Line) tool: each `Update` carries the whole
+    /// stroke so far, and a click with no drag is a one-point stroke.
     #[non_exhaustive]
     Stroke {
-        /// The points, as time and position.
+        /// The points in the order the pointer passed them, as frame-snapped time and position; the Line tool's are
+        /// the press point and the pointer.
         points: Vec<(Tick, f32)>,
     },
 }
 
-/// What a drag on a [`ValueLine`] does.
+/// What a press on a [`ValueLine`] does off its keys and bend handles; on them a press drags them in every tool.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ValueTool {
-    /// Moves keys and levels.
+    /// A drag moves the line's level; with the host's adding flag a click adds a key.
     #[default]
     Edit,
-    /// Draws a stroke.
+    /// A drag draws a freehand stroke.
     Draw,
-    /// Draws a straight line between two points.
+    /// A drag draws a straight stroke from the press point to the pointer.
     Line,
-    /// Selects points.
+    /// A click picks a key (Shift adds or removes it), and a drag off the keys sweeps a box that picks the keys in it
+    /// (Shift adds them).
     Select,
 }
 
@@ -103,9 +109,10 @@ pub struct ValueLineEvents {
     /// host applies it as a click on what lies under the line at that origin, so the line's rank does not swallow a
     /// click on the clip body.
     pub passed: Option<(craft_keymap::Mods, Pos2)>,
-    /// A bend handle asked for its menu: its segment, a rect at the place to open it and the pointer's position.
+    /// A bend handle asked for its menu: its segment, the handle's rect to open it at and the pointer's position.
     pub bend_context: Option<(usize, Rect, Option<Pos2>)>,
-    /// A change of the selected points.
+    /// A change of the selected keys under [`ValueTool::Select`], each key by its place in time order: a click's
+    /// pick or a box's sweep, reported once at its release, or the pick of an unselected key whose drag starts.
     pub select: Option<SelectionChange<usize>>,
 }
 
@@ -118,14 +125,24 @@ const LINE: PartKey = PartKey::new("valueLine");
 /// A track's band while keys are being added: `BAND.at(owner_index(owner))`. A click anywhere in it adds a key at the
 /// click's time and height.
 const BAND: PartKey = PartKey::new("valueLineBand");
+/// Where a stroke or a select box starts under the Draw, Line and Select tools: `SURFACE.at(owner_index(owner))`. It
+/// stands in place of the line's part.
+const SURFACE: PartKey = PartKey::new("valueLineSurface");
 /// A key: `KEY.at(key_index(owner, n))`, `n` its place in time order.
 const KEY: PartKey = PartKey::new("valueLineKey");
-/// Keys per line that get a part of their own: the key index packs the owner above this many places.
+/// A bend handle: `BEND.at(key_index(owner, segment))`, packed as the keys are under a key of its own, so a key and a
+/// bend of one place differ.
+const BEND: PartKey = PartKey::new("valueLineBend");
+/// Keys per line that get a part of their own: the key index packs the owner above this many places. Bends of
+/// segments past it get no part either.
 const KEYS_PER_LINE: u64 = 1 << 16;
 
 /// The line ranks over the clip body (`Body, 2`) and under clip edges and keys, so an edge or a key at the same point
 /// wins the press.
 const LINE_PRIORITY: HitPriority = HitPriority::new(HitLevel::Body, 3);
+/// A bend handle ranks over the line and the clip edges and under the keys, so a press on a bend never moves a key or
+/// the level, and a key at the same point wins.
+const BEND_PRIORITY: HitPriority = HitPriority::new(HitLevel::Edge, 1);
 /// A key ranks over the line and the clip edges.
 const KEY_PRIORITY: HitPriority = HitPriority::new(HitLevel::Handle, 0);
 
@@ -143,21 +160,29 @@ pub struct ValueLineLook {
     track: StyleColor,
     /// A track line's key; hovered or pressed in the accent.
     track_key: Stateful<StyleColor>,
+    /// A selected key's glyph and ring, and a select box's edge.
+    selection: StyleColor,
     /// Between a track line's name and the lane's edges.
     pad: f32,
     /// The thickness of the floating bar a scroll area lays over its content's end edge: a track line's name that
     /// stands at the end of the view keeps clear of it.
     bar: f32,
-    /// The side of a key's glyph and of its hit area.
+    /// The side of a key's glyph and of its hit area, and of a bend handle's hit area.
     glyph: f32,
+    /// The radius of a bend handle's dot, a small handle's: it reads smaller than a key.
+    bend_dot: f32,
+    /// The least width of a segment that shows its bend handle: a narrower one leaves no room to grip the bend apart
+    /// from the keys at its ends.
+    grab: f32,
     /// The least band height the line is drawn and edited on.
     min_band: f32,
 }
 
 impl ValueLineLook {
     /// The look the tokens give: a clip's line and its keys in `text.on_strong` (they lie on the clip's strong fill, as
-    /// its name does) over a `surface.canvas` shadow, a hovered key in `accent.solid`; a track's line, a data mark over
-    /// the whole lane, in `data.yellow`.
+    /// its name does) over a `surface.canvas` shadow, a hovered or selected key in `accent.solid`; a track's line, a
+    /// data mark over the whole lane, in `data.yellow`. A bend shows on a segment at least `size.hit.grab` wide, as a
+    /// dot of `size.handle.sm` across.
     pub fn of(cx: &StyleCx<'_>) -> Self {
         let tokens = cx.tokens;
         let rest = cx.color(tokens.color.text.on_strong);
@@ -169,11 +194,24 @@ impl ValueLineLook {
             key: Stateful::new(rest).off(States::new(rest, hot, hot, rest)),
             track,
             track_key: Stateful::new(track).off(States::new(track, hot, hot, track)),
+            selection: hot,
             pad: tokens.space.gap.tight,
             bar: cx.scroll_bar_of(ScrollBarKind::Floating).thickness,
             glyph: tokens.size.icon.sm,
+            bend_dot: tokens.size.handle.sm / 2.0,
+            grab: tokens.size.hit.grab,
             min_band: cx.control().height * MIN_BAND_SHARE,
         }
+    }
+
+    /// The side of a key's glyph, for a lane that draws handles of its own at a key's size.
+    pub(super) fn glyph(&self) -> f32 {
+        self.glyph
+    }
+
+    /// A clip line's key colours, for a lane that draws handles of its own in a key's colours.
+    pub(super) fn key_color(&self) -> &Stateful<StyleColor> {
+        &self.key
     }
 }
 
@@ -183,8 +221,15 @@ enum Grab {
     /// The line's level, pressed at `y` where the line stood at `position`.
     Level { between: Option<(Tick, Tick)>, position: f32, y: f32 },
     /// A key, `n` in time order, grabbed `offset` from its centre and kept within `lo..=hi` (a frame short of its
-    /// neighbours).
-    Key { n: usize, from: Tick, offset: Vec2, lo: Option<Tick>, hi: Option<Tick> },
+    /// neighbours); `index` is the index its moves report.
+    Key { n: usize, index: usize, from: Tick, offset: Vec2, lo: Option<Tick>, hi: Option<Tick> },
+    /// The bend handle of `segment`, pressed at `y` where it stood at `position`.
+    Bend { segment: usize, position: f32, y: f32 },
+    /// A stroke, straight under the Line tool: its points so far are the drag's reached edit ([`LineDrag::now`]).
+    Stroke { straight: bool },
+    /// A select box from the press origin to the pointer the drag last reached; with `add` (Shift at the start) its
+    /// keys join the selection. It reports no edit, so its drag's gesture and edits stay at rest.
+    Sweep { add: bool, origin: Pos2, to: Pos2 },
 }
 
 /// A drag under way, kept in the host's press slot from its start to its release or cancel. The slot is the host's
@@ -201,6 +246,8 @@ struct LineDrag {
 }
 
 impl Default for LineDrag {
+    /// A resting slot: a drag writes the whole slot when it starts, except a select box, which reports no edit and
+    /// keeps this gesture and these edits.
     fn default() -> Self {
         let rest = ValueLineEdit::Level { between: None, position: 0.0 };
         LineDrag {
@@ -213,65 +260,96 @@ impl Default for LineDrag {
     }
 }
 
-/// The index of `owner`'s line part: clips even, tracks odd, so a clip and a track of one number differ.
+/// The index of `owner`'s line part: clips `3n`, tracks `3n + 1` and the strip 2, so no two owners share one.
 fn owner_index(owner: LineOwner) -> u64 {
     match owner {
-        LineOwner::Clip(clip) => clip.0.wrapping_mul(2),
-        LineOwner::Track(track) => track.0.wrapping_mul(2).wrapping_add(1),
-        // P3(editors-w3): ed.E20, an index of its own
-        LineOwner::Strip => u64::MAX,
+        LineOwner::Clip(clip) => clip.0.wrapping_mul(3),
+        LineOwner::Track(track) => track.0.wrapping_mul(3).wrapping_add(1),
+        LineOwner::Strip => 2,
     }
 }
 
-/// The owner of the value line that the part `key` at `index` belongs to, the line itself or one of its keys; `None` for
-/// a part of no value line. A host's probe names with it what a press there edits.
+/// The owner of the value line that the part `key` at `index` belongs to, the line itself, its stroke surface, one of
+/// its keys or one of its bend handles; `None` for a part of no value line. A host's probe names with it what a press
+/// there edits.
 pub fn line_part_owner(key: PartKey, index: u64) -> Option<LineOwner> {
-    let line = if key == LINE {
+    let line = if key == LINE || key == SURFACE {
         index
-    } else if key == KEY {
+    } else if key == KEY || key == BEND {
         index / KEYS_PER_LINE
     } else {
         return None;
     };
-    Some(if line % 2 == 0 { LineOwner::Clip(ClipId(line / 2)) } else { LineOwner::Track(TrackId(line / 2)) })
+    // The inverse of `owner_index`: the remainder names the kind, and 2 is the strip's alone.
+    match line % 3 {
+        0 => Some(LineOwner::Clip(ClipId(line / 3))),
+        1 => Some(LineOwner::Track(TrackId(line / 3))),
+        _ => (line == 2).then_some(LineOwner::Strip),
+    }
 }
 
 /// The index of key `n` (time order) of `owner`'s line: the owner's index times [`KEYS_PER_LINE`] plus `n`. Clip 7's
-/// line is 14, its keys 917504 (`14 << 16`), 917505 and on; track 2's line is 5, its key 1 is 327681.
+/// line is 21, its keys 1376256 (`21 << 16`), 1376257 and on; track 2's line is 7, its key 1 is 458753; the strip's
+/// line is 2, its key 0 is 131072. A bend packs its segment the same way.
 fn key_index(owner: LineOwner, n: usize) -> u64 {
     owner_index(owner).wrapping_mul(KEYS_PER_LINE).wrapping_add(n as u64)
 }
 
-/// One value line: a click with `adding` adds a frame-snapped key, a line drag moves the level, a key drag moves it in
-/// time and value, Delete removes the focused key and Escape cancels.
+/// `points` with `point` added at the end: a point at the last one's time takes its place, so each time holds one
+/// position and a still pointer adds nothing.
+fn extend_stroke(mut points: Vec<(Tick, f32)>, point: (Tick, f32)) -> Vec<(Tick, f32)> {
+    match points.last_mut() {
+        Some(last) if last.0 == point.0 => *last = point,
+        _ => points.push(point),
+    }
+    points
+}
+
+/// Strokes `points` with the line's shadow under it, when it has a segment.
+fn stroke_path(draw: &Draw<'_>, points: Vec<Pos2>, color: StyleColor, shadow: StyleColor) {
+    if points.len() >= 2 {
+        let path = PaintShape::Path(points);
+        draw.stroke(&path, StrokeWidth::Medium, shadow);
+        draw.stroke(&path, StrokeWidth::Thin, color);
+    }
+}
+
+/// One value line: what a press does depends on its [`ValueTool`].
 ///
-/// - The line ranks `Body, 3`: over the clip body, under the clip edges (`Edge`) and the keys (`Handle, 0`).
-/// - A secondary click on the line is not the line's: the line takes no context click, so it reaches the clip under
-///   it. A secondary click on a key reports [`ValueLineEvents::context`].
+/// - Under `Edit`, a click with `adding` adds a frame-snapped key, a line drag moves the level, and a primary click
+///   that adds nothing passes to what lies under the line ([`ValueLineEvents::passed`]).
+/// - Under `Draw` and `Line`, a drag off the keys and bends is a stroke and a click with no drag a one-point stroke;
+///   under `Select`, a click off the keys clears the selection (not with Shift) and a drag sweeps a box. Their
+///   surface takes the line's place: a clip's line spans its points' time, a track's or the strip's its whole band.
+/// - In every tool a key drag moves the key in time and value, a bend drag moves its bend, a secondary click on a key
+///   or a bend reports its menu, Delete removes the focused key and Escape cancels a drag. Every time the line
+///   reports is frame-snapped; the host rounds to a grid of its own.
+/// - The line ranks `Body, 3`: over the clip body, under the clip edges (`Edge, 0`), the bends (`Edge, 1`) and the keys
+///   (`Handle, 0`). A secondary click on the line is not the line's: it reaches the clip under it.
 /// - A drag is one gesture (`Begin`, `Update`, `Commit`, or `Cancel` with the edit it began from); an added or a
-///   deleted key is one `Set` whose `before` is the inverse edit.
-/// - A click with no drag changes nothing, except a primary click on the line while `adding`, which adds a key.
+///   deleted key and a one-point stroke are one `Set` whose `before` is the inverse edit.
+/// - A click with no drag changes nothing, except as said above: a click while `adding`, a stroke tool's click and a
+///   Select click.
 /// - The phases come from the host's press, one per pass; a second pass in a frame gets no new input, so it reports no
 ///   new press or release, and a drag reports an `Update` only when its edit changes: a resting drag reports nothing.
 pub struct ValueLine<'a> {
     owner: LineOwner,
     info: ValueLineInfo<'a>,
     band: Rect,
-    #[allow(dead_code)] // P3(editors-w3): ed.E25
     tool: ValueTool,
 }
 
 impl<'a> ValueLine<'a> {
-    /// The line `info` of `owner`, in `band`. The band spans the lane's width (its left is the time area's left edge,
-    /// which [`TimeAxis::x_of`] measures from) and the height the line's 0 to 1 positions span; the line itself runs
-    /// from its first point's time to its last's.
+    /// The line `info` of `owner`, in `band`, under [`ValueTool::Edit`]. The band spans the lane's width (its left is
+    /// the time area's left edge, which [`TimeAxis::x_of`] measures from) and the height the line's 0 to 1 positions
+    /// span; the line itself runs from its first point's time to its last's.
     // The signature carries no lane rect, so `band` must be lane-wide for the times to land; a clip's band is the
     // lane's width over the clip's line height.
     pub fn new(owner: LineOwner, info: ValueLineInfo<'a>, band: Rect) -> Self {
         ValueLine { owner, info, band, tool: ValueTool::Edit }
     }
 
-    /// What a drag on the line does.
+    /// What a press off the keys and bend handles does.
     #[must_use]
     pub fn tool(mut self, tool: ValueTool) -> Self {
         self.tool = tool;
@@ -290,12 +368,22 @@ impl<'a> ValueLine<'a> {
         self.band.height() >= look.min_band && self.band.height() > 0.0 && self.band.width() > 0.0
     }
 
+    /// Whether the line spans its whole band and takes the track look: a track's line and the strip's.
+    fn spans_band(&self) -> bool {
+        matches!(self.owner, LineOwner::Track(_) | LineOwner::Strip)
+    }
+
     fn y_of(&self, position: f32) -> f32 {
         self.band.bottom() - position.clamp(0.0, 1.0) * self.band.height()
     }
 
     fn position_of(&self, y: f32) -> f32 {
         ((self.band.bottom() - y) / self.band.height()).clamp(0.0, 1.0)
+    }
+
+    /// The frame-snapped time and the position of the screen point `pos`: a stroke's point.
+    fn point_at(&self, axis: &TimeAxis, pos: Pos2) -> (Tick, f32) {
+        (axis.format.rate.snap_nearest(axis.tick_at(pos.x, self.band.left())), self.position_of(pos.y))
     }
 
     /// The line's position at `t`: interpolated between its points, held at its ends; `None` without points.
@@ -315,10 +403,16 @@ impl<'a> ValueLine<'a> {
         Some(a.1 + (b.1 - a.1) * share)
     }
 
-    /// The line's points on screen, cut to the band's width.
+    /// The line as drawn on screen, cut to the band's width: the host's trace where it gives one, else the straight
+    /// segments between the points.
     fn screen_points(&self, axis: &TimeAxis) -> Vec<Pos2> {
+        self.placed(axis, self.info.trace.unwrap_or(self.info.points))
+    }
+
+    /// `points` on screen, cut to the band's width.
+    fn placed(&self, axis: &TimeAxis, points: &[(Tick, f32)]) -> Vec<Pos2> {
         let (left, right) = (self.band.left(), self.band.right());
-        let placed: Vec<Pos2> = self.info.points.iter().map(|&(t, position)| pos2(axis.x_of(t, left), self.y_of(position))).collect();
+        let placed: Vec<Pos2> = points.iter().map(|&(t, position)| pos2(axis.x_of(t, left), self.y_of(position))).collect();
         let mut out: Vec<Pos2> = Vec::new();
         let cut = |a: Pos2, b: Pos2, x: f32| {
             let across = b.x - a.x;
@@ -351,22 +445,80 @@ impl<'a> ValueLine<'a> {
         Rect::from_center_size(self.key_center(axis, key), vec2(look.glyph, look.glyph))
     }
 
-    /// Whether a key's glyph shows in the band.
+    /// Whether a key's glyph (or a bend's handle) shows in the band.
     fn key_shown(&self, rect: Rect) -> bool {
         rect.center().x >= self.band.left() - rect.width() / 2.0 && rect.center().x <= self.band.right() + rect.width() / 2.0
+    }
+
+    /// The bends whose handles show, each with its handle's rect, a key glyph's size: none on a segment narrower than
+    /// the look's `grab` on screen, which leaves no room to grip it apart from its keys, and none past the band's ends.
+    fn shown_bends(&self, axis: &TimeAxis, look: &ValueLineLook) -> Vec<(ValueBend, Rect)> {
+        let (points, left) = (self.info.points, self.band.left());
+        self.info
+            .bends
+            .iter()
+            .filter(|bend| (bend.segment as u64) < KEYS_PER_LINE)
+            .filter_map(|bend| {
+                let (a, b) = (points.get(bend.segment)?, points.get(bend.segment + 1)?);
+                let wide = (axis.x_of(b.0, left) - axis.x_of(a.0, left)).abs();
+                let center = pos2(axis.x_of(bend.at, left), self.y_of(bend.position));
+                let rect = Rect::from_center_size(center, vec2(look.glyph, look.glyph));
+                (wide >= look.grab && self.key_shown(rect)).then_some((*bend, rect))
+            })
+            .collect()
+    }
+
+    /// Where a stroke or a select box starts: a clip's line over its points' time, a track's or the strip's over its
+    /// whole band. `None` under [`ValueTool::Edit`], which has none, and for a clip's line with no points in view.
+    fn surface(&self, axis: &TimeAxis) -> Option<Rect> {
+        if self.tool == ValueTool::Edit {
+            return None;
+        }
+        if self.spans_band() {
+            return Some(self.band);
+        }
+        let left = self.band.left();
+        let (first, last) = (self.info.points.first()?, self.info.points.last()?);
+        let span = Rect::from_x_y_ranges(axis.x_of(first.0, left)..=axis.x_of(last.0, left), self.band.y_range()).intersect(self.band);
+        span.is_positive().then_some(span)
     }
 
     fn line_part(&self) -> PartRef {
         LINE.at(owner_index(self.owner))
     }
 
-    /// The band part a click adds a key in: a track's line while keys are being added, as its lane is its own band.
+    fn surface_part(&self) -> PartRef {
+        SURFACE.at(owner_index(self.owner))
+    }
+
+    /// The band part a click adds a key in: a track's or the strip's line while keys are being added under `Edit`, as
+    /// its lane is its own band.
     fn band_part(&self, adding: bool) -> Option<PartRef> {
-        (adding && matches!(self.owner, LineOwner::Track(_))).then(|| BAND.at(owner_index(self.owner)))
+        (adding && self.tool == ValueTool::Edit && self.spans_band()).then(|| BAND.at(owner_index(self.owner)))
     }
 
     fn key_part(&self, n: usize) -> PartRef {
         KEY.at(key_index(self.owner, n))
+    }
+
+    fn bend_part(&self, segment: usize) -> PartRef {
+        BEND.at(key_index(self.owner, segment))
+    }
+
+    /// The index a drag of key `n` reports, and the pick it makes first. Under `Select` the index is the key's place in
+    /// the host's `selected` list, so the host moves the selection with it: a selected key's place there, and a key the
+    /// list lacks is picked first, alone (index 0) or with `shift` added at the list's end (index the list's length).
+    /// Else `n`, its place in time order, with no pick.
+    fn held_index(&self, n: usize, shift: bool) -> (usize, Option<SelectionChange<usize>>) {
+        if self.tool != ValueTool::Select {
+            return (n, None);
+        }
+        let selected = self.info.selected;
+        match selected.iter().position(|&picked| picked == n) {
+            Some(place) => (place, None),
+            None if shift => (selected.len(), Some(SelectionChange::Toggle(n))),
+            None => (0, Some(SelectionChange::Set(vec![n]))),
+        }
     }
 
     /// The keys a line press at `t` moves the level between: the neighbours around `t`, the line's end where a side
@@ -386,7 +538,8 @@ impl<'a> ValueLine<'a> {
         self.info.name.unwrap_or(self.info.key)
     }
 
-    /// Registers the line's parts: the line and each key.
+    /// Registers the line's parts: the line (or, under the stroke and select tools, its surface), each bend handle and
+    /// each key.
     pub fn parts<C: Component>(&self, axis: &TimeAxis, look: &ValueLineLook, adding: bool, cx: &mut PartsCx<'_, C>) {
         if !self.shown(look) {
             return;
@@ -398,15 +551,31 @@ impl<'a> ValueLine<'a> {
                 .cursor(CursorIcon::Crosshair)
                 .pointer_only("the host's keyframe commands add a key without the pointer");
         }
-        let points = self.screen_points(axis);
-        if !points.is_empty() {
-            let cursor = if adding { CursorIcon::Crosshair } else { CursorIcon::ResizeVertical };
-            // No context click: a secondary click on the line reaches the clip body under it.
-            cx.part(self.line_part(), HitShape::polyline(points, false))
+        if let Some(surface) = self.surface(axis) {
+            let cursor = if self.tool == ValueTool::Select { CursorIcon::Default } else { CursorIcon::Crosshair };
+            cx.part(self.surface_part(), surface)
                 .sense(Sense::CLICK | Sense::DRAG)
                 .priority(LINE_PRIORITY)
                 .cursor(cursor)
-                .pointer_only("the host's level and keyframe commands change the line without the pointer");
+                .pointer_only("the host's keyframe and selection commands change the line without the pointer");
+        } else if self.tool == ValueTool::Edit {
+            let points = self.screen_points(axis);
+            if !points.is_empty() {
+                let cursor = if adding { CursorIcon::Crosshair } else { CursorIcon::ResizeVertical };
+                // No context click: a secondary click on the line reaches the clip body under it.
+                cx.part(self.line_part(), HitShape::polyline(points, false))
+                    .sense(Sense::CLICK | Sense::DRAG)
+                    .priority(LINE_PRIORITY)
+                    .cursor(cursor)
+                    .pointer_only("the host's level and keyframe commands change the line without the pointer");
+            }
+        }
+        for (bend, rect) in self.shown_bends(axis, look) {
+            cx.part(self.bend_part(bend.segment), rect)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
+                .priority(BEND_PRIORITY)
+                .cursor(CursorIcon::ResizeVertical)
+                .pointer_only("the host's bend commands change a bend without the pointer");
         }
         for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
             let rect = self.key_rect(axis, look, key);
@@ -422,13 +591,20 @@ impl<'a> ValueLine<'a> {
         }
     }
 
-    /// Declares the line's access node, keyed `<key>`, and each key's, keyed `<key>.kf.<n>`.
+    /// Declares the line's access node, keyed `<key>`, each key's, keyed `<key>.kf.<n>` and selected when the key is,
+    /// and each shown bend's, a
+    /// slider over its position keyed `<key>.bend.<segment>`. A line without bends declares no bend node.
     pub fn access(&self, access: &mut Access, axis: &TimeAxis, look: &ValueLineLook) {
         if !self.shown(look) {
             return;
         }
-        if !self.screen_points(axis).is_empty() {
-            let node = access.node(self.line_part(), Role::SLIDER);
+        // Under the stroke and select tools the surface stands in the line's place, and its node with it.
+        let line = match self.surface(axis) {
+            Some(_) => Some(self.surface_part()),
+            None => (self.tool == ValueTool::Edit && !self.screen_points(axis).is_empty()).then(|| self.line_part()),
+        };
+        if let Some(part) = line {
+            let node = access.node(part, Role::SLIDER);
             node.name = Name::Text(self.name().to_owned());
             let mut values = self.info.points.iter().map(|(_, value)| *value);
             let first = values.next().filter(|value| value.is_finite());
@@ -442,11 +618,20 @@ impl<'a> ValueLine<'a> {
             }
             let node = access.node(self.key_part(n), Role::BUTTON);
             node.name = Name::Text(format!("{} {}", self.name(), format_time(key.at, &axis.format)));
+            if self.info.selected.contains(&n) {
+                node.selected = Some(true);
+            }
             node.full_key(part_key(self.info.key, &format!("kf.{n}")));
+        }
+        for (bend, _) in self.shown_bends(axis, look) {
+            let node = access.node(self.bend_part(bend.segment), Role::SLIDER);
+            node.name = Name::Text(format!("{} bend {}", self.name(), bend.segment + 1));
+            node.numeric = Some(Numeric::new(f64::from(bend.position.clamp(0.0, 1.0)), 0.0..=1.0));
+            node.full_key(part_key(self.info.key, &format!("bend.{}", bend.segment)));
         }
     }
 
-    /// Turns the pass's presses on the line into the edit.
+    /// Turns the pass's presses on the line into the edit, the menus asked for and the selection change.
     pub fn update<C: Component>(&mut self, axis: &TimeAxis, look: &ValueLineLook, adding: bool, cx: &mut Cx<'_, C>) -> ValueLineEvents {
         let mut events = ValueLineEvents::default();
         if !self.shown(look) {
@@ -471,13 +656,55 @@ impl<'a> ValueLine<'a> {
             if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
                 continue;
             }
+            match press.phase {
+                PressPhase::DragStart { start, .. } => {
+                    let (lo, hi) = self.key_limits(&keys, n, axis.frame());
+                    let (index, pick) = self.held_index(n, press.mods.shift);
+                    if pick.is_some() {
+                        events.select = pick;
+                    }
+                    let grab = Grab::Key { n, index, from: key.at, offset: start.origin - self.key_center(axis, key), lo, hi };
+                    let rest = ValueLineEdit::MoveKey { from: key.at, to: key.at, position: key.position, index };
+                    events.edit = Some(self.begin(cx, grab, rest.clone(), rest, label.clone()));
+                }
+                PressPhase::Release { click: true, .. } if self.tool == ValueTool::Select => {
+                    events.select = Some(if press.mods.shift { SelectionChange::Toggle(n) } else { SelectionChange::Set(vec![n]) });
+                }
+                phase => {
+                    if let Some(edit) = self.follow(cx, phase, axis, |grab| matches!(grab, Grab::Key { n: held, .. } if held == n)) {
+                        events.edit = Some(edit);
+                    }
+                }
+            }
+        }
+        for (bend, rect) in self.shown_bends(axis, look) {
+            let part = self.bend_part(bend.segment);
+            if let Some((at, by_pointer)) = context_menu(cx, part) {
+                events.bend_context = Some((bend.segment, rect, by_pointer.then_some(at)));
+            }
+            let Some(press) = cx.part_if_declared(part).map(|result| result.press) else { continue };
+            if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
+                continue;
+            }
             if let PressPhase::DragStart { start, .. } = press.phase {
-                let (lo, hi) = self.key_limits(&keys, n, axis.frame());
-                let grab = Grab::Key { n, from: key.at, offset: start.origin - self.key_center(axis, key), lo, hi };
-                let rest = ValueLineEdit::MoveKey { from: key.at, to: key.at, position: key.position, index: n }; // P3(editors-w3): ed.E23
-                events.edit = Some(self.begin(cx, grab, rest, label.clone()));
-            } else if let Some(edit) = self.follow(cx, press.phase, axis, |grab| matches!(grab, Grab::Key { n: held, .. } if held == n)) {
+                let grab = Grab::Bend { segment: bend.segment, position: bend.position, y: start.origin.y };
+                let rest = ValueLineEdit::Bend { segment: bend.segment, position: bend.position };
+                events.edit = Some(self.begin(cx, grab, rest.clone(), rest, label.clone()));
+            } else if let Some(edit) =
+                self.follow(cx, press.phase, axis, |grab| matches!(grab, Grab::Bend { segment, .. } if segment == bend.segment))
+            {
                 events.edit = Some(edit);
+            }
+        }
+        if let Some(press) = cx.part_if_declared(self.surface_part()).map(|result| result.press) {
+            match self.tool {
+                ValueTool::Select => self.sweep(cx, axis, &keys, press, &mut events),
+                ValueTool::Draw | ValueTool::Line => {
+                    if let Some(edit) = self.stroke(cx, axis, press, label.clone()) {
+                        events.edit = Some(edit);
+                    }
+                }
+                ValueTool::Edit => {}
             }
         }
         if let Some(press) = self.band_part(adding).and_then(|band| cx.part_if_declared(band)).map(|result| result.press)
@@ -498,7 +725,8 @@ impl<'a> ValueLine<'a> {
                     let position = self.position_at(t).unwrap_or_else(|| self.position_of(start.origin.y));
                     let between = self.between(&keys, t);
                     let grab = Grab::Level { between, position, y: start.origin.y };
-                    events.edit = Some(self.begin(cx, grab, ValueLineEdit::Level { between, position }, label.clone()));
+                    let rest = ValueLineEdit::Level { between, position };
+                    events.edit = Some(self.begin(cx, grab, rest.clone(), rest, label.clone()));
                 }
                 PressPhase::Release { start, click: true, .. } if !adding => events.passed = Some((press.mods, start.origin)),
                 PressPhase::Release { start, click: true, .. } if adding => {
@@ -517,6 +745,79 @@ impl<'a> ValueLine<'a> {
         events
     }
 
+    /// A press on the surface under `Draw` or `Line`: a drag is one stroke gesture whose `Begin` restores to no stroke
+    /// and whose `Update`s carry the whole stroke so far; a click with no drag is a one-point stroke, one `Set`. A second
+    /// pass in a frame sees no new release, and its still pointer changes no stroke, so it reports nothing new.
+    fn stroke<C: Component>(&self, cx: &mut Cx<'_, C>, axis: &TimeAxis, press: PressState, label: Arc<str>) -> Option<EditEvent<ValueLineEdit>> {
+        if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
+            return None;
+        }
+        let none = ValueLineEdit::Stroke { points: Vec::new() };
+        match press.phase {
+            PressPhase::DragStart { start, pos, .. } => {
+                let straight = self.tool == ValueTool::Line;
+                let (from, to) = (self.point_at(axis, start.origin), self.point_at(axis, pos));
+                let points = if straight { vec![from, to] } else { extend_stroke(vec![from], to) };
+                Some(self.begin(cx, Grab::Stroke { straight }, none, ValueLineEdit::Stroke { points }, label))
+            }
+            PressPhase::Release { start, click: true, .. } => {
+                let point = self.point_at(axis, start.origin);
+                Some(EditEvent::set(Mixed::Same(none), ValueLineEdit::Stroke { points: vec![point] }, label, None))
+            }
+            phase => self.follow(cx, phase, axis, |grab| matches!(grab, Grab::Stroke { .. })),
+        }
+    }
+
+    /// A press on the surface under `Select`: a drag sweeps a box from its press origin, and its release reports the
+    /// keys whose centres lie in the box as one change (Shift at the start adds them to the selection); a click with no
+    /// drag clears the selection, and Shift keeps it. Escape ends the box with no change. The box is the drag's grab
+    /// in the press slot, so it ends with the press. A second pass in a frame gets no new release.
+    fn sweep<C: Component>(&self, cx: &mut Cx<'_, C>, axis: &TimeAxis, keys: &[ValueKey], press: PressState, events: &mut ValueLineEvents) {
+        let mine = |drag: &mut LineDrag| drag.owner == self.owner && matches!(drag.grab, Grab::Sweep { .. });
+        if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
+            return;
+        }
+        match press.phase {
+            PressPhase::DragStart { start, pos, .. } => {
+                let grab = Grab::Sweep { add: press.mods.shift, origin: start.origin, to: pos };
+                *cx.press_slot::<LineDrag>() = Some(LineDrag { owner: self.owner, grab, ..LineDrag::default() });
+            }
+            PressPhase::Drag { pos, .. } => {
+                if let Some(LineDrag { grab: Grab::Sweep { to, .. }, .. }) =
+                    cx.press_slot::<LineDrag>().as_mut().filter(|drag| drag.owner == self.owner)
+                {
+                    *to = pos;
+                }
+            }
+            PressPhase::Release { click: true, .. } => {
+                if !press.mods.shift && !self.info.selected.is_empty() {
+                    events.select = Some(SelectionChange::Clear);
+                }
+            }
+            PressPhase::Release { pos, click: false, .. } => {
+                let Some(LineDrag { grab: Grab::Sweep { add, origin, .. }, .. }) = cx.press_slot::<LineDrag>().take_if(mine) else { return };
+                let area = Rect::from_two_pos(origin, pos);
+                let mut picked: Vec<usize> = keys
+                    .iter()
+                    .enumerate()
+                    .take(KEYS_PER_LINE as usize)
+                    .filter(|(_, key)| area.contains(self.key_center(axis, key)))
+                    .map(|(n, _)| n)
+                    .collect();
+                if add {
+                    picked.extend(self.info.selected.iter().copied());
+                    picked.sort_unstable();
+                    picked.dedup();
+                }
+                events.select = Some(if picked.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(picked) });
+            }
+            PressPhase::Cancel { .. } => {
+                cx.press_slot::<LineDrag>().take_if(mine);
+            }
+            _ => {}
+        }
+    }
+
     /// The times key `n` may move to: a frame after the key before it and a frame before the key after it, so it never
     /// reaches or passes a neighbour; the line's ends where a side has no key.
     fn key_limits(&self, keys: &[ValueKey], n: usize, frame: Tick) -> (Option<Tick>, Option<Tick>) {
@@ -531,10 +832,17 @@ impl<'a> ValueLine<'a> {
         (lo, hi)
     }
 
-    /// Starts a drag of `grab` from `rest`: the gesture's `Begin`.
-    fn begin<C: Component>(&self, cx: &mut Cx<'_, C>, grab: Grab, rest: ValueLineEdit, label: Arc<str>) -> EditEvent<ValueLineEdit> {
+    /// Starts a drag of `grab` from `rest`, having reached `now` at its start: the gesture's `Begin`.
+    fn begin<C: Component>(
+        &self,
+        cx: &mut Cx<'_, C>,
+        grab: Grab,
+        rest: ValueLineEdit,
+        now: ValueLineEdit,
+        label: Arc<str>,
+    ) -> EditEvent<ValueLineEdit> {
         let id = next_gesture_id(&cx.response.ctx);
-        *cx.press_slot::<LineDrag>() = Some(LineDrag { owner: self.owner, grab, id, rest: rest.clone(), now: rest.clone() });
+        *cx.press_slot::<LineDrag>() = Some(LineDrag { owner: self.owner, grab, id, rest: rest.clone(), now });
         EditEvent::begin(id, Mixed::Same(rest), label, None)
     }
 
@@ -550,7 +858,7 @@ impl<'a> ValueLine<'a> {
         let drag = cx.press_slot::<LineDrag>().clone().filter(|drag| drag.owner == self.owner && mine(drag.grab))?;
         match phase {
             PressPhase::Drag { pos, .. } => {
-                let now = self.edit_at(drag.grab, pos, axis);
+                let now = self.edit_at(drag.grab, &drag.now, pos, axis);
                 // A drag at rest proposes the edit it already reached: the host is told an edit only when it changes,
                 // so a still drag doesn't redraw the host (or ask for another pass) every frame.
                 if now == drag.now {
@@ -573,38 +881,58 @@ impl<'a> ValueLine<'a> {
         }
     }
 
-    /// The edit of a drag of `grab` with the pointer at `pos`.
-    fn edit_at(&self, grab: Grab, pos: Pos2, axis: &TimeAxis) -> ValueLineEdit {
+    /// The edit of a drag of `grab` with the pointer at `pos`, having reached `reached`: a stroke goes on from the
+    /// points it holds.
+    fn edit_at(&self, grab: Grab, reached: &ValueLineEdit, pos: Pos2, axis: &TimeAxis) -> ValueLineEdit {
         match grab {
             Grab::Level { between, position, y } => {
                 let moved = (y - pos.y) / self.band.height();
                 ValueLineEdit::Level { between, position: (position + moved).clamp(0.0, 1.0) }
             }
-            Grab::Key { n, from, offset, lo, hi } => {
+            Grab::Key { index, from, offset, lo, hi, .. } => {
                 let at = pos - offset;
                 let wanted = axis.format.rate.snap_nearest(axis.tick_at(at.x, self.band.left()));
                 let to = match (lo, hi) {
                     (Some(lo), Some(hi)) if lo > hi => from,
                     (lo, hi) => wanted.max(lo.unwrap_or(wanted)).min(hi.unwrap_or(wanted)),
                 };
-                ValueLineEdit::MoveKey { from, to, position: self.position_of(at.y), index: n } // P3(editors-w3): ed.E23
+                ValueLineEdit::MoveKey { from, to, position: self.position_of(at.y), index }
             }
+            Grab::Bend { segment, position, y } => {
+                let moved = (y - pos.y) / self.band.height();
+                ValueLineEdit::Bend { segment, position: (position + moved).clamp(0.0, 1.0) }
+            }
+            Grab::Stroke { straight } => {
+                let point = self.point_at(axis, pos);
+                let so_far = match reached {
+                    ValueLineEdit::Stroke { points } => points.clone(),
+                    _ => Vec::new(),
+                };
+                let points = if straight { so_far.first().copied().into_iter().chain([point]).collect() } else { extend_stroke(so_far, point) };
+                ValueLineEdit::Stroke { points }
+            }
+            // A select box edits nothing: `sweep` follows it, never `follow`.
+            Grab::Sweep { .. } => reached.clone(),
         }
     }
 
-    /// Paints the line and its keys.
+    /// Paints the line (the host's trace where it gives one, the heard part over it), its bend handles, its keys with
+    /// the selected ones ringed, and a select box under way.
     pub fn paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, axis: &TimeAxis, look: &ValueLineLook, cx: &Cx<'_, C>) {
         if !self.shown(look) {
             return;
         }
         let draw = ui.draw();
-        let track = matches!(self.owner, LineOwner::Track(_));
+        let track = self.spans_band();
         let (line, key_look) = if track { (look.track, &look.track_key) } else { (look.line, &look.key) };
-        let points = self.screen_points(axis);
-        if points.len() >= 2 {
-            let path = PaintShape::Path(points);
-            draw.stroke(&path, StrokeWidth::Medium, look.shadow);
-            draw.stroke(&path, StrokeWidth::Thin, line);
+        match (self.info.trace, self.info.heard) {
+            (Some(trace), Some(heard)) => {
+                // The whole trace in the muted line ink, the part the signal reached over it in the line ink.
+                let muted = self.placed(axis, trace);
+                draw.faded(Opacity::DERIVED, |draw| stroke_path(draw, muted, line, look.shadow));
+                stroke_path(&draw, self.placed(axis, heard), line, look.shadow);
+            }
+            _ => stroke_path(&draw, self.screen_points(axis), line, look.shadow),
         }
         // A track's line is named at the end of the lane in view, as its header names the track.
         if track && let Some(name) = self.info.name {
@@ -616,13 +944,29 @@ impl<'a> ValueLine<'a> {
             let at = pos2(end - look.pad - layout.size().x, self.band.top() + look.pad);
             draw.galley(at, &layout);
         }
+        for (bend, rect) in self.shown_bends(axis, look) {
+            let color = cx.resolve_part(self.bend_part(bend.segment), key_look);
+            let dot = PaintShape::Circle(rect.center(), look.bend_dot);
+            draw.fill(&dot, look.shadow);
+            draw.stroke(&dot, StrokeWidth::Medium, color);
+        }
         for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
             let rect = self.key_rect(axis, look, key);
             if !self.key_shown(rect) {
                 continue;
             }
-            let color = cx.resolve_part(self.key_part(n), key_look);
+            let selected = self.info.selected.contains(&n);
+            let color = if selected { look.selection } else { cx.resolve_part(self.key_part(n), key_look) };
             draw.icon(rect, &keyframe_icon(KeyframeInterpolation::Linear).color(color));
+            // A ring as well as the colour, so the selection does not rest on colour alone.
+            if selected {
+                draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Thin, look.selection);
+            }
+        }
+        if let Some(LineDrag { owner, grab: Grab::Sweep { origin, to, .. }, .. }) = cx.recall_press::<LineDrag>()
+            && owner == self.owner
+        {
+            draw.stroke(&PaintShape::Rect(Rect::from_two_pos(origin, to), CornerRadius::ZERO), StrokeWidth::Thin, look.selection);
         }
     }
 }
