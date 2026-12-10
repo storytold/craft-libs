@@ -4,7 +4,7 @@ use craft_behavior::IconId;
 use craft_theme::Srgba;
 use craft_ui::buttons::{Button, ToggleButton};
 use craft_ui::choice::{Checkbox, Swatch};
-use craft_ui::contract::{Bind, EditResponse, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, EditResponse, Outcome, Pattern, Props as _, Remember as _, Sampler as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::requests::ColorRequest;
