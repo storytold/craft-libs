@@ -511,8 +511,9 @@ file says it is Rec. 2020, P3, PQ or HLG.
 order, as `BlockAdditionMapping` elements (RFC 9559 §5.1.4.1.17): `BlockAddIDType` and, when set,
 `BlockAddIDValue`, `BlockAddIDName` and `BlockAddIDExtraData`. `MkvWriter::new` refuses a value
 under 2, a value with type 0 (whose `BlockAddID` is 1, under the value's range) or a name that
-isn't printable ASCII, which RFC 9559 doesn't allow; a track without
-mappings has no mapping element. `BlockAdditionMapping::dolby_vision(&config)` (with the
+isn't printable ASCII, which RFC 9559 doesn't allow, and a track with more than one Dolby Vision
+mapping, which the reader reads as no configuration, since which one applies is unknown; a track
+without mappings has no mapping element. `BlockAdditionMapping::dolby_vision(&config)` (with the
 `isobmff` feature) carries an `isobmff::DolbyVisionConfig`: its box type (`dvcC`, `dvvC` or `dvwC`)
 as a big-endian integer for the type and its record, byte for byte, for the extra data, which the
 reader reads back as `Track::dolby_vision`.
