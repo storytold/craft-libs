@@ -448,3 +448,12 @@ fn damaged_files_do_not_panic() {
         }
     }
 }
+
+/// The plain reader takes a parameter's digits whole, however many: none is left over as text,
+/// and a zero-padded `\bin` count keeps its value, so its payload byte is skipped.
+#[test]
+fn long_numeric_parameters_dont_leak_digits_into_text() {
+    assert_eq!(text(br"{\rtf1\ansi\li999999999999 x}"), "x");
+    assert_eq!(text(br"{\rtf1\ansi\fs12345678901234567890 u}"), "u");
+    assert_eq!(text(br"{\rtf1\ansi\bin0000000000000001 X\par Y}"), text(br"{\rtf1\ansi\par Y}"));
+}

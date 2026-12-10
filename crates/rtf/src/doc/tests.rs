@@ -2435,3 +2435,59 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
 }
+
+/// A parameter of 11 or more digits used to stop after 10 and leave the rest to be read as text
+/// (`99` from `\li999999999999`).
+#[test]
+fn long_numeric_parameters_dont_leak_digits_into_text() {
+    for (rtf, expect) in [
+        (r"{\rtf1\ansi\li999999999999 x}", "x"),
+        (r"{\rtf1\ansi\sb9999999999999999 y}", "y"),
+        (r"{\rtf1\ansi\li-999999999999 z}", "z"),
+        (r"{\rtf1\ansi\li2147483647 w}", "w"),
+        (r"{\rtf1\ansi\li9999999999 v}", "v"),
+        (r"{\rtf1\ansi\fs12345678901234567890 u}", "u"),
+    ] {
+        let f = parse(rtf.as_bytes()).unwrap();
+        let all = texts(&f).join("|");
+        assert!(all.contains(expect), "{all}");
+        assert!(!all.chars().any(|c| c.is_ascii_digit()), "digits leaked as text: {all}");
+    }
+}
+
+/// The spacing of the first paragraph of `rtf`.
+fn first_spacing(rtf: &str) -> model::Spacing {
+    let f = parse(rtf.as_bytes()).unwrap();
+    f.blocks.iter().find_map(|b| if let FBlock::Para(p) = b { Some(p.spacing) } else { None }).unwrap()
+}
+
+/// Reading the whole run still gives the right value: a too-long value acts like the largest
+/// one, and zero padding changes nothing. (`\par` ends each paragraph, which is when its indent
+/// is applied.)
+#[test]
+fn long_numeric_parameters_keep_their_value() {
+    let li = |rtf: &str| first_spacing(rtf).left.unwrap_or_else(|| panic!("no indent: {rtf}"));
+    let sb = |rtf: &str| first_spacing(rtf).before.unwrap_or_else(|| panic!("no space before: {rtf}"));
+    assert_eq!(li(r"{\rtf1\ansi\li999999999999 x\par}"), li(r"{\rtf1\ansi\li2147483647 x\par}"));
+    assert_eq!(li(r"{\rtf1\ansi\li-999999999999 x\par}"), li(r"{\rtf1\ansi\li-2147483648 x\par}"));
+    assert_eq!(sb(r"{\rtf1\ansi\sb9999999999999999 x\par}"), sb(r"{\rtf1\ansi\sb2147483647 x\par}"));
+    let padded = li(r"{\rtf1\ansi\li0000000000000120 x\par}");
+    assert!(padded > 0.0, "{padded}");
+    assert_eq!(padded, li(r"{\rtf1\ansi\li120 x\par}"));
+}
+
+/// A zero-padded `\bin` count of 12 digits used to read as 0, so the leftover digits and the
+/// binary payload came in as text: exactly the one payload byte is skipped.
+#[test]
+fn bin_counts_of_any_length_consume_the_data() {
+    let f = parse(br"{\rtf1\ansi\bin000000000001 X\par Y}").unwrap();
+    assert_eq!(texts(&f), texts(&parse(br"{\rtf1\ansi\par Y}").unwrap()));
+}
+
+/// With 16 digits the first 15 can all be zeros: leading zeros are skipped before the length
+/// is bounded, so the count is still 1 and the payload byte doesn't leak as text.
+#[test]
+fn bin_count_padded_past_fifteen_digits() {
+    let f = parse(br"{\rtf1\ansi\bin0000000000000001 X\par Y}").unwrap();
+    assert_eq!(texts(&f), texts(&parse(br"{\rtf1\ansi\par Y}").unwrap()), "only the payload byte is skipped");
+}

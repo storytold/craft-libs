@@ -5,6 +5,19 @@ pub fn is_rtf(bytes: &[u8]) -> bool {
     bytes.trim_ascii_start().starts_with(b"{\\rtf")
 }
 
+/// The value of a control word's parameter, from its run of digits (the sign is the caller's).
+/// The run may be any length: the reader consumes all of it, so no digit is left over to be read
+/// as text. Leading zeros are skipped first, so a zero-padded value keeps its significant digits;
+/// a run of more than 15 significant digits saturates to `i64::MAX`, which the caller's `i32`
+/// clamp brings into range.
+pub(crate) fn param_value(digits: &[u8]) -> i64 {
+    let significant = digits.get(digits.iter().take_while(|b| **b == b'0').count()..).unwrap_or_default();
+    if significant.len() > 15 {
+        return i64::MAX;
+    }
+    std::str::from_utf8(significant).ok().and_then(|d| d.parse::<i64>().ok()).unwrap_or(0)
+}
+
 /// One token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Token<'a> {
@@ -65,12 +78,11 @@ impl<'a> Tokens<'a> {
         let neg = b.get(j) == Some(&b'-');
         let digits = j + usize::from(neg);
         let mut k = digits;
-        while b.get(k).is_some_and(u8::is_ascii_digit) && k - digits < 10 {
+        while b.get(k).is_some_and(u8::is_ascii_digit) {
             k += 1;
         }
         let param = if k > digits {
-            // At most 10 digits, so it fits an i64.
-            let v = b.get(digits..k).and_then(|d| std::str::from_utf8(d).ok()).and_then(|d| d.parse::<i64>().ok()).unwrap_or(0);
+            let v = param_value(b.get(digits..k).unwrap_or_default());
             let v = if neg { -v } else { v };
             let dttm = matches!(name, "revdttm" | "revdttmdel" | "crdate" | "prdate");
             let v = if dttm && v > i64::from(i32::MAX) && v <= i64::from(u32::MAX) { v - (1i64 << 32) } else { v };
@@ -191,11 +203,16 @@ mod tests {
     }
 
     #[test]
-    fn long_words_and_parameters_are_cut_not_scanned_without_end() {
+    fn long_words_are_cut_and_long_parameters_are_read_whole() {
         let long = format!("\\{}1", "a".repeat(40));
         assert_eq!(lex(long.as_bytes()), vec![w(&"a".repeat(32), None), Text(b"aaaaaaaa1")]);
-        assert_eq!(lex(br"\fs123456789012 x"), vec![w("fs", Some(1_234_567_890)), Text(b"12 x")]);
+        // A parameter's digits are all consumed, however many: none is left over as text, and a
+        // value past `i32` is clamped.
+        assert_eq!(lex(br"\fs123456789012 x"), vec![w("fs", Some(i32::MAX)), Text(b"x")]);
+        assert_eq!(lex(br"\fs12345678901234567890 x"), vec![w("fs", Some(i32::MAX)), Text(b"x")]);
         assert_eq!(lex(br"\fs9999999999\li-9999999999"), vec![w("fs", Some(i32::MAX)), w("li", Some(i32::MIN))]);
+        // Leading zeros don't count toward the length: a padded value keeps its value.
+        assert_eq!(lex(br"\li0000000000000000720 x"), vec![w("li", Some(720)), Text(b"x")]);
     }
 
     #[test]
