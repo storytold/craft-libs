@@ -254,7 +254,7 @@ impl TimeDivisions for FixedMeter {
 
 /// A time area over the stories' fixed meter under `look`, with a ruler numbering its bars and the view's options
 /// `options` sets.
-fn musical(ui: &mut Ui, data: &mut StoryData, key: &str, look: DivisionLook, options: impl FnOnce(TimelineView<'_>) -> TimelineView<'_>) -> StoryOutput {
+fn musical(ui: &mut Ui, data: &mut StoryData, key: &'static str, look: DivisionLook, options: impl FnOnce(TimelineView<'_>) -> TimelineView<'_>) -> StoryOutput {
     let meter = data.value(key, (Arc::new(FixedMeter::story()), TimeView::new(Tick::ZERO, POINTS_PER_SECOND * 2.0)));
     let (meter, view) = (Arc::clone(&meter.0) as Arc<dyn TimeDivisions>, &mut meter.1);
     let area = TimelineView::new("Time", Bind::bound(view), format(), Tick::from_seconds_f64(END_SECONDS)).divisions(meter).division_look(look);
