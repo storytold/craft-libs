@@ -131,6 +131,13 @@ fn f6_lands_on_the_shown_tab_of_a_tab_group() {
     for _ in 0..4 {
         fixture.frame(vec![key_press(Key::F6, Modifiers::NONE)]).idle(1);
         landed.push(panel_of(&fixture));
+        eprintln!(
+            "DIAG f6_lands_on_the_shown_tab_of_a_tab_group: focused {:?} node {:?} landed {:?} shown {:?}",
+            fixture.focused(),
+            fixture.tree().focused_key(),
+            landed.last(),
+            shown.borrow()
+        );
         // The release, so the next press is a fresh one.
         fixture.frame(vec![key_release(Key::F6, Modifiers::NONE)]);
     }
