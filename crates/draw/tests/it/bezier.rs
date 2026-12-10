@@ -2867,3 +2867,70 @@ fn handle_lines_lie_under_the_anchor_marks() {
         assert!(first_mark > last_line, "{what} (from triangle {first_mark}) is painted over every handle line (the last at {last_line})");
     }
 }
+
+/// An open wave of four smooth anchors. The third one's in handle is short, so its end lies within a press's reach of
+/// the anchor, as most handles do on a zoomed-out canvas.
+fn wave() -> EditPath {
+    let knots = vec![
+        Knot::smooth(p(60.0, 150.0), p(100.0, 100.0)),
+        Knot::smooth(p(200.0, 150.0), p(240.0, 200.0)),
+        Knot::new(p(340.0, 150.0), p(335.0, 146.0), p(380.0, 182.0), true),
+        Knot::smooth(p(480.0, 150.0), p(520.0, 200.0)),
+    ];
+    EditPath::new(1, vec![EditSubpath::new(knots, false)])
+}
+
+// Direct Selection's anchors and handle ends compete by distance: a press on an anchor takes it even where a shown
+// handle end reaches it, the anchor's own or another's, and a press on the handle end still takes the handle. With
+// the second anchor selected and its out handle just dragged, a click on the third anchor selects it, and the third
+// anchor's out handle, shown now, drags. Before, the handle end within reach took the press, so the neighbour stayed
+// unselected and a press where its out handle would be bent the segment instead.
+#[trial]
+fn a_press_on_an_anchor_takes_it_over_a_shown_handle_end_within_reach() {
+    let click = |h: &mut Harness, at: Pos2| {
+        h.press_at(at);
+        h.release_at(at);
+    };
+    let (second, third) = (p(200.0, 150.0), p(340.0, 150.0));
+    let short_in = p(335.0, 146.0);
+    // Where the second anchor's out handle is dragged: a little way, or to just beside the third anchor.
+    for to in [p(250.0, 210.0), p(336.0, 153.0)] {
+        let mut h = harness(vec![wave()]);
+        let at = h.screen(second);
+        click(&mut h, at);
+        let out = h.screen(p(240.0, 200.0));
+        let target = h.screen(to);
+        h.drag(out, target - out);
+        assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { knot, side: HandleSide::Out, .. }) if knot == kr(1)), "{:?}", h.last_change());
+        assert_eq!(h.state.borrow().selection, sel(1, &[(0, 1)]));
+        {
+            let st = h.state.borrow();
+            let view = st.view.expect("shown");
+            let test = |at: Point| BezierOverlay::hit_test(&st.paths, &st.selection, HandlesShown::Selected, &view, view.to_screen(at), 8.0);
+            assert!(matches!(test(third), Some(BezierHit::Anchor { knot, .. }) if knot == kr(2)), "{to:?}: {:?}", test(third));
+            assert!(
+                matches!(test(short_in), Some(BezierHit::Handle { knot, side: HandleSide::In, .. }) if knot == kr(2)),
+                "{to:?}: {:?}",
+                test(short_in)
+            );
+        }
+        let at = h.screen(third);
+        click(&mut h, at);
+        assert_eq!(h.state.borrow().selection, sel(1, &[(0, 2)]), "{to:?}: the click on the third anchor selects it");
+        let far_out = h.screen(p(380.0, 182.0));
+        h.drag(far_out, vec2(0.0, FAR));
+        assert!(
+            matches!(h.last_change(), Some(PathEdit::MoveHandle { knot, side: HandleSide::Out, .. }) if knot == kr(2)),
+            "{to:?}: the third anchor's out handle drags: {:?}",
+            h.last_change()
+        );
+    }
+
+    // The short handle's end itself still takes the press.
+    let mut h = harness(vec![wave()]);
+    h.update(|st| st.selection = sel(1, &[(0, 1)]));
+    let at = h.screen(short_in);
+    h.drag(at, vec2(-FAR, 0.0));
+    assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { knot, side: HandleSide::In, .. }) if knot == kr(2)), "{:?}", h.last_change());
+    assert_eq!(h.state.borrow().selection, sel(1, &[(0, 1)]), "a handle drag keeps the selection");
+}

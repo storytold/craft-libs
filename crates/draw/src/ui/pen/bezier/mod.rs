@@ -202,9 +202,11 @@ const fn index(path: usize, knot: KnotRef) -> u64 {
 /// What a press can do on a part.
 const PRESS: Sense = Sense::DRAG.union(Sense::CLICK).union(Sense::CONTEXT_CLICK).union(Sense::TAKE_FOCUS);
 
-/// The sub-priority of a handle end over an anchor, which wins over a segment.
-const HANDLE_SUB: u8 = 2;
-const ANCHOR_SUB: u8 = 1;
+/// The sub-priority of an anchor and of a handle end: one for both, so the arena gives a press within reach of both to
+/// the one whose centre is nearer (a handle end over its anchor at equal distances, as it is declared after it). Both
+/// win over a segment. A handle end that won wherever it reached took every press on an anchor within the reach of a
+/// short handle, its own or a neighbour's, which on a zoomed-out canvas is most of them.
+const POINT_SUB: u8 = 1;
 
 /// What a pass of the overlay reports besides the edit.
 #[derive(Clone, Debug, Default)]
@@ -359,8 +361,7 @@ impl Item {
 
     fn priority(&self) -> HitPriority {
         match self.kind {
-            Kind::Handle(_) => HitPriority::new(HitLevel::Handle, HANDLE_SUB),
-            Kind::Anchor => HitPriority::new(HitLevel::Handle, ANCHOR_SUB),
+            Kind::Handle(_) | Kind::Anchor => HitPriority::new(HitLevel::Handle, POINT_SUB),
             Kind::Segment => HitPriority::new(HitLevel::Edge, 0),
         }
     }
@@ -521,10 +522,10 @@ fn outlines(paths: &[EditPath], view: &ObjectView) -> Vec<Vec<PaintShape>> {
 /// - Look: outlines in the path's colour, flattened on the screen; a selected segment in the segment width; anchors
 ///   hollow squares, selected ones filled; direction handles a line and a dot, for the anchors
 ///   [`handles`](Self::handles) names, never retracted ones. Above [`MAX_ANCHORS`] anchors, outlines only.
-/// - Pointer: shown handles first, then anchors, then segments; the nearest of each kind, of equal distances the path
-///   drawn last. A press on a part stays with the overlay; one elsewhere reaches the host's tool, except under Direct
-///   Selection, which takes it for a marquee. [`BezierTool`] says what a press does. Past the click slop a press
-///   drags; Escape cancels the drag.
+/// - Pointer: the nearest of the anchors and shown handle ends, then segments, the nearest of them; of equal
+///   distances a handle end over its anchor and the path drawn last. A press on a part stays with the overlay; one
+///   elsewhere reaches the host's tool, except under Direct Selection, which takes it for a marquee. [`BezierTool`]
+///   says what a press does. Past the click slop a press drags; Escape cancels the drag.
 /// - Keyboard: one Tab stop. Page Down and Page Up pick the next and previous part (anchors in path order, each
 ///   followed by its shown handles, in then out), Home and End the first and last; picking an anchor selects it alone.
 ///   ⇧ Page Down and ⇧ Page Up add the next and previous anchor; ⌘A selects every anchor of the path. The arrows move
