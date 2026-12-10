@@ -58,10 +58,29 @@ impl Forward {
         std::array::from_fn(|r| std::array::from_fn(|c| columns[c][r]))
     }
 
-    /// Device colour whose result matches the Lab colour `target`, found from `seed` by damped
-    /// Newton steps clamped to the device cube. If `target` is out of gamut, the result is the
-    /// clamped solution of the last step that lowered the error.
-    fn solve(&self, target: Vec3, seed: Vec3) -> Vec3 {
+    /// Device colour whose result matches the Lab colour `target`, found from `seed` by
+    /// [`Forward::newton`]. A solve that stops where the result is flat (a flat toe or shoulder
+    /// of an input curve) is retried from points on the grey diagonal, and the closest result is
+    /// kept. Also returns whether that result still stopped on a flat region.
+    fn solve(&self, target: Vec3, seed: Vec3) -> (Vec3, bool) {
+        let mut best = self.newton(target, seed);
+        for k in 1..8u8 {
+            if !best.2 || best.1 < CONVERGED {
+                break;
+            }
+            let next = self.newton(target, [f64::from(k) / 8.0; 3]);
+            if next.1 < best.1 {
+                best = next;
+            }
+        }
+        (best.0, best.2)
+    }
+
+    /// Damped Newton steps from `seed`, clamped to the device cube. If `target` is out of gamut,
+    /// the result is the clamped solution of the last step that lowered the error. Returns the
+    /// result, its squared error, and whether the solve stopped on a singular Jacobian (every
+    /// probe around the result gives the same colour) short of `target`.
+    fn newton(&self, target: Vec3, seed: Vec3) -> (Vec3, f64, bool) {
         let norm = |e: Vec3| e[0] * e[0] + e[1] * e[1] + e[2] * e[2];
         let mut x = seed.map(|v| v.clamp(0.0, 1.0));
         let mut e = self.error(x, target);
@@ -69,7 +88,7 @@ impl Forward {
             if norm(e) < CONVERGED {
                 break;
             }
-            let Some(inverse) = math::invert(&self.jacobian(x, e, target)) else { break };
+            let Some(inverse) = math::invert(&self.jacobian(x, e, target)) else { return (x, norm(e), true) };
             let dx = math::apply(&inverse, e);
             // Damped step: halve it until the error drops.
             let mut t = 1.0;
@@ -90,7 +109,7 @@ impl Forward {
                 break;
             }
         }
-        x
+        (x, norm(e), false)
     }
 }
 
@@ -103,7 +122,8 @@ pub(crate) fn invert_a2b(forward: Vec<Stage>, pcs: Pcs) -> Result<Vec<Stage>, Cm
     }
     let f = Forward { pipe, xyz: pcs == Pcs::Xyz };
     // Nodes arrive with the last axis fastest, so each solve starts from the solution of the
-    // node before it, or of the first node of the row or plane it begins.
+    // node before it, or of the first node of the row or plane it begins. A solution stuck on a
+    // flat region is not passed on as a seed.
     let (mut prev, mut row, mut plane) = ([0.5; 3], [0.5; 3], [0.5; 3]);
     let mut clut = Clut::sample(vec![GRID; 3], 3, |u, out| {
         let target = [f64::from(u[0]) * 100.0, f64::from(u[1]) * 255.0 - 128.0, f64::from(u[2]) * 255.0 - 128.0];
@@ -116,12 +136,14 @@ pub(crate) fn invert_a2b(forward: Vec<Stage>, pcs: Pcs) -> Result<Vec<Stage>, Cm
         } else {
             [0.5; 3]
         };
-        let x = f.solve(target, seed);
-        prev = x;
-        if u[2] <= 0.0 {
-            row = x;
-            if u[1] <= 0.0 {
-                plane = x;
+        let (x, stuck) = f.solve(target, seed);
+        if !stuck {
+            prev = x;
+            if u[2] <= 0.0 {
+                row = x;
+                if u[1] <= 0.0 {
+                    plane = x;
+                }
             }
         }
         for (o, v) in out.iter_mut().zip(x) {

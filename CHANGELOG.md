@@ -6,12 +6,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-cms: RGB profiles with only an AToB table work as destinations
 
-- An RGB profile that has `A2B0` (or `A2B1`/`A2B2`) but no `B2A` table, and no matrix/TRC, can now be a transform
-  destination: `Profile::pcs_to_device` samples a numerical inverse of the AToB table (a damped Newton step per node,
-  33 points per axis) instead of returning `Unsupported`, and `Profile::can_be_destination` is true for it.
+- An RGB profile with three-channel AToB tables but no BToA table and no matrix/TRC can now be a transform
+  destination: `Profile::pcs_to_device` samples a numerical inverse of the AToB table it uses for the intent (with
+  the same `A2B0` fallback as `device_to_pcs`; a damped Newton step per node, 33 points per axis) instead of
+  returning `Unsupported`. With an `A2B0` table every intent works and `Profile::can_be_destination` is true. A
+  profile with only `A2B1` works for the colorimetric intents and one with only `A2B2` for saturation;
+  `can_be_destination`, which asks for every intent, stays false for them.
   Steps are clamped per channel to the device cube, so colours outside the device gamut land on the clamped solution
-  of that step. Matrix/TRC profiles, profiles that have
-  a BToA table, and CMYK, gray and device-link profiles are unchanged. Part of storytold/effectcraft#4675.
+  of that step. A solve that stops on a flat part of an input curve is retried from grey seeds. Matrix/TRC profiles,
+  profiles that have a BToA table, and CMYK, gray and device-link profiles are unchanged. Part of
+  storytold/effectcraft#4675.
 
 ### craft-scraft-format: recording identity on session sources (breaking)
 

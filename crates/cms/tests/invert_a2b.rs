@@ -104,6 +104,23 @@ fn colors_outside_the_a2b_gamut_come_out_as_valid_device_values() {
 }
 
 #[test]
+fn a_profile_whose_input_curves_start_flat_round_trips_as_a_destination() {
+    // Each input curve maps 0..0.25 to 0. The first node solves to device black, and the
+    // finite-difference probes of the nodes that start from there see no change.
+    let mut p = a2b_only(Pcs::Lab);
+    let toe = Curve::Table(vec![0.0, 0.0, 0.75, 0.875, 1.0]);
+    let identity = Clut::sample(vec![2; 3], 3, |u, out| out.copy_from_slice(u)).unwrap();
+    p.a2b[0] = Some(Lut {
+        kind: LutKind::Ab,
+        inputs: 3,
+        outputs: 3,
+        stages: vec![Stage::Curves(vec![toe; 3]), Stage::Clut(identity), Stage::Curves(vec![Curve::Identity; 3])],
+    });
+    let worst = worst_round_trip(&p);
+    assert!(worst < ROUND_TRIP_DELTA_E, "worst round trip ΔE*ab {worst}");
+}
+
+#[test]
 fn a_cmyk_profile_without_b2a_tables_still_cannot_be_a_destination() {
     let mut p = Builtin::CoatedCmyk.profile().clone();
     p.b2a = [None, None, None];

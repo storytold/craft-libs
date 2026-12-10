@@ -487,8 +487,9 @@ impl Profile {
 
     /// Whether colours can be converted into this profile for every intent. Input profiles with
     /// only AToB tables (Apple's Wide Color Sharing Profile on iPhone photos) can't, unless they
-    /// are RGB profiles, whose AToB tables are inverted: they describe a source but have no
-    /// PCS → device path of their own.
+    /// are RGB profiles with an AToB0 table, which [`Profile::pcs_to_device`] inverts: they
+    /// describe a source but have no PCS → device path of their own. An RGB profile with only
+    /// AToB1 or AToB2 is inverted for the intents that use that table, but not for every intent.
     pub fn can_be_destination(&self) -> bool {
         // An inverted table counts without being built: building it is the slow part.
         [Intent::Perceptual, Intent::RelativeColorimetric, Intent::Saturation]
