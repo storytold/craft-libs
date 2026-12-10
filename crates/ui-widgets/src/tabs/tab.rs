@@ -406,7 +406,7 @@ impl<'a> Tab<'a> {
             let (slot, rest) = if at_start { flow.take_start(sizes.close_box) } else { flow.take_end(sizes.close_box) };
             // The button fills its slot, which is as tall as the tab's content: on a pill tab that is
             // taller than the pill, so its hover fill spilled above and below it. Keep the button in the pill.
-            let slot = match style.pill {
+            let slot = match &style.pill {
                 Some(pill) => Rect::from_center_size(slot.center(), Vec2::new(slot.width(), slot.height().min(pill.height))),
                 None => slot,
             };
