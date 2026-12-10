@@ -1504,17 +1504,6 @@ fn run_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::Layo
     child::block(ui, None, layout, |ui| {
         let room = share_room(ui, env, axis);
         let found = layout_memory::measured(&ctx, key);
-        if axis == Axis::X
-            && ctx.input(|input| input.pointer.any_pressed())
-            && std::thread::current().name().is_some_and(|name| name.ends_with("an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour"))
-        {
-            eprintln!(
-                "DIAG an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour: row share run {id:?} pass {} room {room} record {:?} at {:?}",
-                ctx.cumulative_pass_nr(),
-                found.map(|found| found.took),
-                ui.max_rect()
-            );
-        }
         let share = found.filter(|found| found.took.y > 0.0 && room.is_finite()).map(|found| ((room - found.took.x) / found.took.y).max(0.0));
         share_sweep(ui, &mut env.clone(), id, axis, share, &mut body)
     })
@@ -1568,17 +1557,6 @@ fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::
         (inner, child.min_rect())
     };
     if !shares_along(env, axis) {
-        if axis == Axis::X
-            && ctx.input(|input| input.pointer.any_pressed())
-            && std::thread::current()
-                .name()
-                .is_some_and(|name| name.ends_with("an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour"))
-        {
-            eprintln!(
-                "DIAG an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour: row content-sized measure {id:?} pass {}",
-                ctx.cumulative_pass_nr()
-            );
-        }
         return counting_content_fills(&ctx, id, axis, || in_child(ui, body));
     }
     let key = sub(id, "share");
@@ -1594,17 +1572,6 @@ fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::
         });
         let fills = pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.remove(&id)).unwrap_or(0.0);
         let fixed = along(rect.size());
-        if axis == Axis::X
-            && ctx.input(|input| input.pointer.any_pressed())
-            && std::thread::current()
-                .name()
-                .is_some_and(|name| name.ends_with("an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour"))
-        {
-            eprintln!(
-                "DIAG an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour: row share measure {id:?} pass {} room {room} fixed {fixed} fills {fills}",
-                ctx.cumulative_pass_nr()
-            );
-        }
         layout_memory::emit_record(&ctx, key, layout_memory::Measured::new(Vec2::ZERO, Vec2::new(fixed, fills)));
         let share = (fills > 0.0 && room.is_finite()).then(|| ((room - fixed) / fills).max(0.0));
         ((inner, rect, share), share.is_some())

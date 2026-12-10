@@ -309,18 +309,6 @@ impl<'b> BodyHooks<'b> {
     pub(super) fn reusable(&self, props: &ContainerProps, ctx: &Context, id: Id, pad: Vec2, tolerance: f32) -> Option<Vec2> {
         let body = layout_memory::measured(ctx, id)?;
         if self.lacks_share(props, ctx, id, body) {
-            if ctx.input(|input| input.pointer.any_pressed())
-                && std::thread::current()
-                    .name()
-                    .is_some_and(|name| name.ends_with("an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour"))
-            {
-                eprintln!(
-                    "DIAG an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour: record of {id:?} pass {} laid out at its content serves no run that shares the width (room {:?} now {:?})",
-                    ctx.cumulative_pass_nr(),
-                    body.room,
-                    self.keyed_room()
-                );
-            }
             return None;
         }
         let region =
