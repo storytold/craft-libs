@@ -1070,8 +1070,8 @@ impl<'p> Pass<'p> {
         let short = option.short_slider();
         let mut show = |ui: &mut Ui| {
             let mut slider = SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout);
-            if let Some(codec) = truncated_range_codec(self.units, line.param) {
-                slider = slider.number_codec(codec);
+            if let Some(places) = option.truncated_range_display {
+                slider = slider.truncate_display(places);
             }
             if let Some(key) = &line.automation_key {
                 slider = slider.automation_key(key.clone());
@@ -1157,8 +1157,8 @@ impl<'p> Pass<'p> {
                 .popup_slider(range.clone())
                 .snap_popup_slider(set_step.is_some())
                 .scrub_by_label();
-                if let Some(codec) = truncated_range_codec(self.units, line.param) {
-                    field = field.codec(codec);
+                if let Some(places) = line.param.option().truncated_range_display {
+                    field = field.truncate_display(places);
                 }
                 if let Some(key) = &line.automation_key {
                     field = field.automation_key(key.clone());
@@ -2176,16 +2176,6 @@ fn bound_field(
         }
     });
     NumberField::new(name, value).codec(codec)
-}
-
-fn truncated_range_codec(units: &Units, param: &Param) -> Option<NumberCodec> {
-    let options = param.option();
-    let places = options.truncated_range_display?;
-    let reader = match options.length() {
-        Some(lengths) => units.length_reader(lengths),
-        None => units.reader(param.unit),
-    };
-    Some(NumberCodec::new(reader, places).truncate_display())
 }
 
 /// The number `value` holds, an int as a number.

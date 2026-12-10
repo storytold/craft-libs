@@ -26,7 +26,7 @@ fn stored(value: f64) -> f64 {
 
 /// Scrubs a given-bound field by its label; the host applies each event after `host` changed what it stores.
 /// Returns the cancel reasons and whether a commit arrived.
-fn scrub(host: impl Fn(f64) -> f64) -> (Vec<CancelReason>, bool) {
+fn scrub(truncate: bool, host: impl Fn(f64) -> f64) -> (Vec<CancelReason>, bool) {
     let mut frames = Frames::new();
     let mut doc = Some(START);
     let cancels = RefCell::new(Vec::new());
@@ -34,7 +34,9 @@ fn scrub(host: impl Fn(f64) -> f64) -> (Vec<CancelReason>, bool) {
     let mut show = |ui: &mut Ui| {
         Field::new("Size", SideLabel::new()).id_salt("row").show_at(ui, ROW, |ui, _| {
             let codec = NumberCodec::new(Reader::new(), DECIMALS);
-            let out = NumberField::new("Size", Bind::given(doc)).codec(codec).scrub_by_label().id_salt("scrubbed").show(ui);
+            let field = NumberField::new("Size", Bind::given(doc)).codec(codec).scrub_by_label().id_salt("scrubbed");
+            let field = if truncate { field.truncate_display(0) } else { field };
+            let out = field.show(ui);
             for event in &out.events {
                 match event {
                     EditEvent::Update { value, .. } => doc = value.map(&host),
@@ -64,10 +66,18 @@ fn scrub(host: impl Fn(f64) -> f64) -> (Vec<CancelReason>, bool) {
 /// value cancels with `HostChanged`.
 #[trial]
 fn a_write_back_at_the_codecs_precision_is_the_gestures_own() {
-    let (cancels, committed) = scrub(stored);
+    let (cancels, committed) = scrub(false, stored);
     assert!(cancels.is_empty() && committed, "rounded write-back: cancels {cancels:?}, committed {committed}");
-    let (cancels, _) = scrub(|value| value + OVERWRITE);
+    let (cancels, _) = scrub(false, |value| value + OVERWRITE);
     assert_eq!(cancels, vec![CancelReason::HostChanged], "a different value is a host change");
+}
+
+#[trial]
+fn a_shortened_number_readout_does_not_hide_a_host_change_during_a_scrub() {
+    // Keep the rounded whole number the same but replace the value at the field's normal precision.
+    let (cancels, committed) = scrub(true, |value| value + if value >= value.round() { -0.1 } else { 0.1 });
+    assert_eq!(cancels, vec![CancelReason::HostChanged]);
+    assert!(!committed, "the scrub must not commit over the host's write");
 }
 
 /// A slider field whose host keeps the value in float32 (a percentage stored as a fraction) gets each proposal back

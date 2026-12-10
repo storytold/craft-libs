@@ -539,6 +539,21 @@ fn truncated_range_readouts_keep_seeded_values_and_typed_rounding() {
     }
 }
 
+/// A popup's shortened readout still takes the same fine step as the ordinary number field.
+#[trial]
+fn a_truncated_popup_range_keeps_its_fine_key_step() {
+    for truncate in [false, true] {
+        let param = Param::new("gain", "Gain", ParamKind::range(0.0, 4.0, 1.26, SliderScale::Linear)).decimals(2).step(0.1).popup_slider();
+        let param = if truncate { param.truncated_range_display(0) } else { param };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![param], &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::ALT).settle();
+        assert_eq!(values.borrow().number("gain"), Some(1.27));
+    }
+}
+
 /// A range row with a step moves by it on the slider's arrow keys, snaps a typed value to it, and keeps it when its
 /// slider is a popup; a step that is not positive leaves the row as it was.
 #[trial]

@@ -202,7 +202,7 @@ pub struct NumberCodec {
     decimals: usize,
     /// Every decimal place is written, trailing zeros included.
     fixed: bool,
-    truncate_display: bool,
+    truncate_display: Option<usize>,
     /// The fewest decimal places written, trailing zeros included up to them ([`NumberCodec::at_least`]).
     least: Option<usize>,
     custom: Option<Custom>,
@@ -323,7 +323,7 @@ impl NumberCodec {
             reader,
             decimals,
             fixed: false,
-            truncate_display: false,
+            truncate_display: None,
             least: None,
             custom: None,
             primary: None,
@@ -369,10 +369,10 @@ impl NumberCodec {
         self
     }
 
-    /// Cuts the written value toward zero at the codec's decimal places. Parsing and round-trip f32 writing are unchanged.
+    /// Cuts the written value toward zero at `places`. The codec's normal precision, parser and round-trip f32 writing stay unchanged.
     #[must_use]
-    pub fn truncate_display(mut self) -> Self {
-        self.truncate_display = true;
+    pub fn truncate_display(mut self, places: usize) -> Self {
+        self.truncate_display = Some(places.min(12));
         self
     }
 
@@ -536,7 +536,7 @@ impl NumberCodec {
             .unwrap_or_default()
     }
 
-    /// The most decimal places the codec writes.
+    /// The codec's normal precision, before any display-only truncation.
     pub fn decimals(&self) -> usize {
         self.decimals
     }
@@ -572,18 +572,20 @@ impl Codec for NumberCodec {
             let shown = number.to_string().replace('.', &self.reader.decimal_separator().to_string());
             return if self.plus && number > 0.0 { format!("+{shown}") } else { shown };
         }
-        let written = if self.truncate_display && number.is_finite() {
+        let truncate = self.truncate_display.filter(|_| number.is_finite());
+        let places = truncate.unwrap_or(self.decimals);
+        let written = if truncate.is_some() {
             // Cut the shortest decimal spelling so binary scaling cannot turn 0.29 into 0.28.
             let plain = number.to_string();
             let (integer, fraction) = plain.split_once('.').unwrap_or((&plain, ""));
-            if self.decimals == 0 {
+            if places == 0 {
                 integer.to_owned()
             } else {
-                let fraction = &fraction[..fraction.len().min(self.decimals)];
-                format!("{integer}.{fraction:0<width$}", width = self.decimals)
+                let fraction = &fraction[..fraction.len().min(places)];
+                format!("{integer}.{fraction:0<places$}")
             }
         } else {
-            format!("{number:.*}", self.decimals)
+            format!("{number:.places$}")
         };
         // A value that displays as zero at these decimals carries no sign.
         let fixed = match written.strip_prefix('-') {
@@ -594,7 +596,7 @@ impl Codec for NumberCodec {
             fixed
         } else if let Some(point) = fixed.find('.') {
             // Trailing zeros go down to the least places the codec writes, and the mark with them when that is none.
-            let least = self.least.unwrap_or(0).min(self.decimals);
+            let least = self.least.unwrap_or(0).min(places);
             let kept = point + 1 + least;
             let cut = fixed[kept..].trim_end_matches('0').len();
             let end = kept + cut;
@@ -677,8 +679,9 @@ mod tests {
     /// was written with, and a tiny step still needs all of its own.
     #[test]
     fn truncating_the_display_keeps_decimal_boundaries_and_leaves_parsing_alone() {
-        let whole = NumberCodec::new(Reader::new(), 0).truncate_display();
-        let two = NumberCodec::new(Reader::new(), 2).truncate_display();
+        let whole = NumberCodec::new(Reader::new(), 3).truncate_display(0);
+        let two = NumberCodec::new(Reader::new(), 3).truncate_display(2);
+        assert_eq!(whole.decimals(), 3, "the written precision does not replace the normal codec precision");
         assert_eq!(whole.format(&Some(7.68)), "7");
         assert_eq!(two.format(&Some(0.5296)), "0.52");
         assert_eq!(two.format(&Some(-0.5296)), "-0.52");
