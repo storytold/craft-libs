@@ -2130,6 +2130,7 @@ dependencies = [
 name = "craft-avid-media-composer"
 version = "0.1.0"
 dependencies = [
+ "craft-timeline",
  "encoding_rs",
  "proptest",
  "serde",
