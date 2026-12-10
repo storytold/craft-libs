@@ -314,9 +314,13 @@ pub struct MxfFile {
     pub tracks: Vec<EssenceTrack>,
     /// Start timecode of the material package (file package when the material package has none).
     pub timecode: Option<Timecode>,
+    /// UMID of the material package used to resolve the timeline, in ST 330 byte order.
+    pub material_package_uid: Option<[u8; 32]>,
     pub material_package_name: Option<String>,
     pub product_name: Option<String>,
     pub company_name: Option<String>,
+    /// The version the writing product gives itself in the identification set (its version string).
+    pub product_version: Option<String>,
     /// Index of the partition whose header metadata was used.
     pub metadata_partition: usize,
     /// Problems recovered from (truncation, unresolved references…).
@@ -685,6 +689,7 @@ fn sound_info(d: &Set) -> SoundInfo {
     SoundInfo {
         sample_rate: d.rational(tag::AUDIO_SAMPLING_RATE).filter(Rational::is_valid).or_else(|| d.rational(tag::SAMPLE_RATE)).unwrap_or_default(),
         channels: d.u(tag::CHANNEL_COUNT).unwrap_or(1) as u32,
+        channels_declared: d.get(tag::CHANNEL_COUNT).is_some_and(|value| value.len() == 4),
         bits: d.u(tag::QUANTIZATION_BITS).unwrap_or(16) as u32,
         block_align: d.u(tag::BLOCK_ALIGN).unwrap_or(0) as u32,
         locked: d.u(tag::LOCKED).map(|v| v != 0),
@@ -919,6 +924,7 @@ pub fn open(src: &(impl ByteSource + ?Sized)) -> Result<MxfFile> {
     let ident = md.of_kind(st::IDENTIFICATION).last();
     let product_name = ident.and_then(|i| i.string(tag::PRODUCT_NAME));
     let company_name = ident.and_then(|i| i.string(tag::COMPANY_NAME));
+    let product_version = ident.and_then(|i| i.string(tag::VERSION_STRING));
     let (refs, timecode, material_name) = resolve_tracks(&md, &mut warnings);
     if refs.is_empty() {
         return Err(Error::Invalid("no essence tracks in the header metadata".into()));
@@ -1017,9 +1023,11 @@ pub fn open(src: &(impl ByteSource + ?Sized)) -> Result<MxfFile> {
         partitions: w.partitions.clone(),
         tracks,
         timecode,
+        material_package_uid: md.of_kind(st::MATERIAL_PACKAGE).next().and_then(|m| umid_of(m, tag::PACKAGE_UID)),
         material_package_name: material_name,
         product_name,
         company_name,
+        product_version,
         metadata_partition: *meta_partition,
         warnings,
         file_size: src.len(),
@@ -1335,6 +1343,16 @@ fn is_random_access(codec: Codec, head: &[u8]) -> bool {
 }
 
 impl MxfFile {
+    /// Identify the sole stored OP-Atom essence track by file-package UMID and kind.
+    /// An external AAF slot number can differ from the MXF track ID. For sound,
+    /// this single-channel lookup requires a mono descriptor.
+    pub fn op_atom_track_by_package(&self, uid: &[u8; 32], kind: TrackKind) -> Option<&EssenceTrack> {
+        let [track] = self.tracks.as_slice() else { return None };
+        let mono = kind != TrackKind::Sound || track.sound.as_ref().is_some_and(|s| s.channels_declared && s.channels == 1);
+        (self.operational_pattern == OperationalPattern::Atom && track.kind == kind && track.file_package_uid.as_ref() == Some(uid) && mono)
+            .then_some(track)
+    }
+
     /// The first track of a kind.
     pub fn track_of_kind(&self, kind: TrackKind) -> Option<usize> {
         self.tracks.iter().position(|t| t.kind == kind && (!t.samples.is_empty() || !t.chunks.is_empty()))
@@ -1529,9 +1547,11 @@ mod aes3_read_tests {
             index_segments: Vec::new(),
             tracks: vec![track],
             timecode: None,
+            material_package_uid: None,
             material_package_name: None,
             product_name: None,
             company_name: None,
+            product_version: None,
             metadata_partition: 0,
             warnings: Vec::new(),
             file_size: data.len() as u64,
