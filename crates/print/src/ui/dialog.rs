@@ -106,6 +106,10 @@ pub enum PrintLayout {
     /// The preset row, the printer row and the header rows above a list of sections beside the shown one, with the
     /// preview under the list.
     Sections,
+    /// The preview filling the start half; at the end half Printer Setup in two columns
+    /// ([`PrintPanelLayout::Columns`]) holding the rows of the sections marked [`PrintSection::in_printer_setup`],
+    /// the fixed sections under it, then the folding sections in a region that scrolls.
+    Panes,
 }
 
 /// What the sheet preview shows on the paper.
@@ -317,12 +321,14 @@ pub struct PrintSection {
     buttons: Vec<(String, Label, bool)>,
     /// The rows stand without the section's heading in a document dialog (`PrintLayout::Document`).
     untitled: bool,
+    /// The rows stand in Printer Setup (`PrintLayout::Panes`).
+    in_setup: bool,
 }
 
 impl PrintSection {
     /// The section titled `title` with its `params` rows.
     pub fn new(title: impl Into<Label>, params: Vec<Param>) -> Self {
-        Self { title: title.into(), params, folded: None, buttons: Vec::new(), untitled: false }
+        Self { title: title.into(), params, folded: None, buttons: Vec::new(), untitled: false, in_setup: false }
     }
 
     /// Collapses the section when `open` is false, through `Section::initially_open`.
@@ -337,6 +343,14 @@ impl PrintSection {
     #[must_use]
     pub fn untitled(mut self) -> Self {
         self.untitled = true;
+        self
+    }
+
+    /// With `PrintLayout::Panes` the section's rows stand in Printer Setup, under the Printer row, with no heading of
+    /// their own; the other layouts show the section as usual.
+    #[must_use]
+    pub fn in_printer_setup(mut self) -> Self {
+        self.in_setup = true;
         self
     }
 
@@ -485,11 +499,15 @@ pub(super) struct PrintPreview<'a> {
     /// The preview of a job that prints in grayscale (`on`): the pictures stand tinted grey, as production's do.
     #[prop(vis = "pub(super)")]
     grayscale: bool,
+    /// The preview is a dialog column wide (`size.dialog.wrap`, `PrintLayout::Panes`) instead of the theme's plot
+    /// width, so the paper stands about as tall as the settings beside it.
+    #[prop(vis = "pub(super)")]
+    wide: bool,
 }
 
 impl<'a> PrintPreview<'a> {
     pub(super) fn new(label: impl Into<Label>, sheet: &'a PrintSheet, position: Bind<'a, Pos2>) -> Self {
-        PrintPreview { common: Common::new(), sheet, position, grayscale: false }.label(label)
+        PrintPreview { common: Common::new(), sheet, position, grayscale: false, wide: false }.label(label)
     }
 
     /// The colour the pictures are multiplied by.
@@ -528,9 +546,12 @@ impl Component for PrintPreview<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let width = cx.room.unwrap_or(cx.tokens.size.plot.width).min(cx.tokens.size.plot.width).max(1.0);
+        let plot = cx.tokens.size.plot.width;
         let paper = self.sheet.paper;
         let aspect = if paper.x > 0.0 && paper.y > 0.0 { paper.y / paper.x } else { 1.0 };
+        let width =
+            if self.wide { cx.tokens.size.dialog.wrap.min(cx.room.unwrap_or(f32::INFINITY)).max(plot) } else { cx.room.unwrap_or(plot).min(plot) }
+                .max(1.0);
         // A message takes the lines it wraps to at this width, so a larger text size grows the part instead of
         // overflowing it.
         let message = match &self.sheet.content {
@@ -1210,7 +1231,10 @@ impl<'a> PrintDialog<'a> {
                             return None;
                         };
                         let position = sheet.image_box().map_or(Pos2::ZERO, |image| image.min);
-                        let preview = PrintPreview::new(words.preview.clone(), sheet, Bind::given(position)).grayscale(grayscale).show(ui);
+                        let preview = PrintPreview::new(words.preview.clone(), sheet, Bind::given(position))
+                            .grayscale(grayscale)
+                            .wide(layout == PrintLayout::Panes)
+                            .show(ui);
                         moved.extend(preview.edit.events);
                         paper_px = preview.paper_px;
                         let mut step = None;
@@ -1237,6 +1261,55 @@ impl<'a> PrintDialog<'a> {
                                     }
                                 });
                                 Stack::new().show(ui, |ui, _| printer_setup(ui, values, form.requests()));
+                            });
+                        }
+                        PrintLayout::Panes => {
+                            Row::new().show(ui, |ui, _| {
+                                Stack::new().show(ui, |ui, _| {
+                                    if preview_pager.is_none() && sheet.is_some_and(|s| s.count > 1) {
+                                        preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, &mut moved, &mut stepped);
+                                    } else {
+                                        preview_step = sheet_column(ui, &mut moved);
+                                    }
+                                });
+                                Stack::new().show(ui, |ui, _| {
+                                    let requests = form.requests();
+                                    Section::fixed(words.printer_setup.clone()).id_salt("printer").show(ui, |ui, _| {
+                                        let mut host_rows = |ui: &mut Ui| {
+                                            for section in sections.iter().filter(|section| section.in_setup) {
+                                                param_rows(ui, requests, &section.title, &section.params, values);
+                                            }
+                                        };
+                                        let panel = PrintPanel::new(settings.reborrowed(), printers)
+                                            .layout(PrintPanelLayout::Columns)
+                                            .host_rows(&mut host_rows)
+                                            .discovering(discovering)
+                                            .busy(busy)
+                                            .driver(driver)
+                                            .destinations(destinations)
+                                            .duplex_by_layout(duplex_by_layout)
+                                            .printer_search(printer_search)
+                                            .show(ui);
+                                        refresh |= panel.refresh;
+                                        settings_clicked |= panel.settings_clicked;
+                                        if panel.printer_chosen.is_some() {
+                                            printer_chosen = panel.printer_chosen;
+                                        }
+                                    });
+                                    let (folding, fixed): (Vec<_>, Vec<_>) = sections
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, section)| !section.in_setup)
+                                        .partition(|(_, section)| section.folded.is_some());
+                                    for (at, section) in fixed {
+                                        section.show(ui, at, false, values, requests);
+                                    }
+                                    Stack::new().fill_width().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                                        for &(at, section) in &folding {
+                                            section.show(ui, at, false, values, requests);
+                                        }
+                                    });
+                                });
                             });
                         }
                         PrintLayout::Document => {

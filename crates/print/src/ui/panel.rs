@@ -4,11 +4,11 @@ use super::{Destination, Duplex, Printer, Settings, shown_names};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
-    Bind, Entry, FieldLayout, Held, LabelScheme, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, SideLabel, clicked,
+    Bind, Entry, FieldLayout, Held, LabelScheme, LeastWidth, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::{Field, FieldGroup};
-use craft_ui::layout_components::Row;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::text::NumberField;
@@ -106,6 +106,9 @@ pub enum PrintPanelLayout {
     Full,
     /// The printer choice and its Refresh and Print Settings… buttons only.
     PrinterOnly,
+    /// Every control in two columns: Printer; the host's rows ([`PrintPanel::host_rows`]) and Copies, with Collate
+    /// and Grayscale in a column beside them; Two-sided. Refresh and Properties… stand in a column at the end edge.
+    Columns,
 }
 
 /// The destination choice with a Refresh button, the number of copies, collation, the grayscale option and the
@@ -160,6 +163,8 @@ pub struct PrintPanel<'a> {
     /// only a pick does, and the open list is wide enough for long names (PRINTER_LIST_WIDTH, within the screen).
     #[prop]
     printer_search: bool,
+    /// The host's rows under the Printer row, with `PrintPanelLayout::Columns`.
+    host_rows: Option<&'a mut dyn FnMut(&mut Ui)>,
 }
 
 /// How wide a searchable printer list opens, in points: room for a long network queue's name.
@@ -181,7 +186,14 @@ impl<'a> PrintPanel<'a> {
             page_error: None,
             layout: PrintPanelLayout::default(),
             printer_search: false,
+            host_rows: None,
         }
+    }
+
+    /// With `PrintPanelLayout::Columns`, `rows` draws the host's own rows (a paper choice) under the Printer row.
+    pub fn host_rows(mut self, rows: &'a mut dyn FnMut(&mut Ui)) -> Self {
+        self.host_rows = Some(rows);
+        self
     }
 
     /// Shows the panel.
@@ -199,6 +211,7 @@ impl<'a> PrintPanel<'a> {
             page_error,
             layout,
             printer_search,
+            mut host_rows,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<PrintWords>();
@@ -228,31 +241,91 @@ impl<'a> PrintPanel<'a> {
         let mut turned = None;
         let group = FieldGroup::new(words.title.clone()).enabled(!busy);
         let group = if inline { group.labels(LabelScheme::Inline) } else { group };
+        // The printer list: a pick other than the shown printer is reported as chosen.
+        let pick_printer = |ui: &mut Ui, now: &mut Settings, chosen: &mut Option<Destination>| {
+            let select =
+                Select::new(words.printer.clone(), Bind::given(now.destination.clone()), &queues).placeholder(placeholder.clone()).id_salt("queue");
+            let select = if printer_search {
+                select
+                    .searchable()
+                    .search_label(words.search_printers.clone())
+                    .no_matches(words.no_printers_match.clone())
+                    .search_kept(|destination: &Destination| *destination == Destination::File)
+                    .list_width(PRINTER_LIST_WIDTH)
+            } else {
+                select
+            };
+            if let Some(destination) = select.show(ui).value() {
+                if *destination != now.destination {
+                    *chosen = Some(destination.clone());
+                }
+                now.destination.clone_from(destination);
+            }
+        };
         let mut shown = group.show(ui, |ui, cx| {
             let before = held.read(cx)?;
             let mut now = before.clone();
+            if layout == PrintPanelLayout::Columns {
+                let free = own_dialog(printers, &now.destination).is_none();
+                Row::new().show(ui, |ui, _| {
+                    Stack::new().show(ui, |ui, _| {
+                        Field::new(words.printer.clone()).id_salt("printer").show(ui, |ui, _| pick_printer(ui, &mut now, &mut printer_chosen));
+                        Row::new().show(ui, |ui, _| {
+                            Stack::new().show(ui, |ui, _| {
+                                if let Some(rows) = host_rows.as_mut() {
+                                    rows(ui);
+                                }
+                                Field::new(words.copies.clone()).id_salt("copies").show(ui, |ui, _| {
+                                    if let Some(copies) = copies_field(&words.copies, now.copies).enabled(free).show(ui).value().copied().flatten() {
+                                        now.copies = (copies.round() as u32).clamp(1, MOST_COPIES);
+                                    }
+                                });
+                            });
+                            Stack::new().show(ui, |ui, _| {
+                                let collate =
+                                    Checkbox::new(Bind::given(now.collate)).label(words.collate.clone()).enabled(free).id_salt("collate").show(ui);
+                                if let Some(on) = collate.value().copied() {
+                                    now.collate = on;
+                                }
+                                let grayscale = Checkbox::new(Bind::given(now.grayscale))
+                                    .label(words.grayscale.clone())
+                                    .enabled(free)
+                                    .id_salt("grayscale")
+                                    .show(ui);
+                                if let Some(on) = grayscale.value().copied() {
+                                    now.grayscale = on;
+                                }
+                            });
+                        });
+                        if !duplex_by_layout {
+                            Field::new(words.duplex.clone()).id_salt("duplex").show(ui, |ui, _| {
+                                let picked =
+                                    Select::new(words.duplex.clone(), Bind::given(now.duplex), &duplexes).enabled(free).id_salt("duplex").show(ui);
+                                if let Some(duplex) = picked.value().copied() {
+                                    now.duplex = duplex;
+                                }
+                            });
+                        }
+                        if let Some(note) = own_dialog(printers, &now.destination) {
+                            Text::new(note).shade(Shade::Muted).show(ui);
+                        }
+                    });
+                    Stack::new().least_width(LeastWidth::DialogSideButton).show(ui, |ui, _| {
+                        let button = Button::new(words.refresh.clone()).enabled(!discovering).sizing(Sizing::FillWidth).id_salt("refresh").show(ui);
+                        refresh |= clicked(&button);
+                        if driver == DriverControls::Properties {
+                            let queue = matches!(&now.destination, Destination::Printer(name) if !name.is_empty());
+                            let button =
+                                Button::new(words.properties.clone()).enabled(queue).sizing(Sizing::FillWidth).id_salt("properties").show(ui);
+                            settings_clicked |= clicked(&button);
+                        }
+                    });
+                });
+                return (now != before).then_some((before, now));
+            }
             Field::new(words.printer.clone()).id_salt("printer").show(ui, |ui, _| {
                 Row::new().show(ui, |ui, _| {
-                    let select = Select::new(words.printer.clone(), Bind::given(now.destination.clone()), &queues)
-                        .placeholder(placeholder.clone())
-                        .id_salt("queue");
-                    let select = if printer_search {
-                        select
-                            .searchable()
-                            .search_label(words.search_printers.clone())
-                            .no_matches(words.no_printers_match.clone())
-                            .search_kept(|destination: &Destination| *destination == Destination::File)
-                            .list_width(PRINTER_LIST_WIDTH)
-                    } else {
-                        select
-                    };
-                    let picked = select.show(ui);
-                    if let Some(destination) = picked.value() {
-                        if *destination != now.destination {
-                            printer_chosen = Some(destination.clone());
-                        }
-                        now.destination.clone_from(destination);
-                    }
+                    pick_printer(ui, &mut now, &mut printer_chosen);
                     if !inline {
                         let button = Button::new(words.refresh.clone()).enabled(!discovering).id_salt("refresh").show(ui);
                         refresh |= clicked(&button);
@@ -272,10 +345,7 @@ impl<'a> PrintPanel<'a> {
                 return (now != before).then_some((before, now));
             }
             // The chosen printer's own dialog decides the job controls: they show the settings, disabled, with its note.
-            let own_dialog = match &now.destination {
-                Destination::Printer(name) => printers.iter().find(|printer| printer.name == *name).and_then(|printer| printer.own_dialog.clone()),
-                Destination::File => None,
-            };
+            let own_dialog = own_dialog(printers, &now.destination);
             let free = own_dialog.is_none();
             Field::new(words.copies.clone()).id_salt("copies").show(ui, |ui, _| {
                 Row::new().show(ui, |ui, cx| {
@@ -346,6 +416,14 @@ impl<'a> PrintPanel<'a> {
             }
         });
         PrintPanelOutput { response: shown.output, refresh, printer_chosen, settings_clicked, turned }
+    }
+}
+
+/// The note of `destination`'s own dialog, when that dialog decides the job controls.
+fn own_dialog(printers: &[Printer], destination: &Destination) -> Option<String> {
+    match destination {
+        Destination::Printer(name) => printers.iter().find(|printer| printer.name == *name).and_then(|printer| printer.own_dialog.clone()),
+        Destination::File => None,
     }
 }
 
