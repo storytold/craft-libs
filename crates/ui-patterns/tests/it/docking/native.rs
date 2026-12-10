@@ -728,7 +728,8 @@ fn a_native_palette_the_os_moves_on_windows_ends_where_the_pointer_let_go() {
             actions.extend(dock.frame(events).0);
         }
         assert!(!docks_window(&actions), "a move away from the main window docks nothing");
-        let ended: Vec<Rect> = actions.iter().filter_map(|action| if let Action::MoveFloating { rect, .. } = action { Some(*rect) } else { None }).collect();
+        let ended: Vec<Rect> =
+            actions.iter().filter_map(|action| if let Action::MoveFloating { rect, .. } = action { Some(*rect) } else { None }).collect();
         assert_eq!(ended.len(), 1, "the move ends once: {actions:?}");
         ended[0]
     };
