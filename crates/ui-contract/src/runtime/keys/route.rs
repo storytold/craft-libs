@@ -268,7 +268,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // The app's own widget, focused or the window's canvas, reads its keys from egui.
     let host = target.as_ref().or(canvas.as_ref()).is_some_and(|rec| rec.stop.host);
     withdraw_taken(ctx, host, &batch, &held, &withdrawn_texts, &scalar_owned);
-    let pasted = batch.paste.clone().zip(focused).map(|(content, id)| (id, content));
+    let queued_paste = current(ctx, |stage| stage.queued_paste.take());
+    let pasted = batch.paste.clone().zip(focused).map(|(content, id)| (id, content)).or(queued_paste);
     // PLAN: a repeat Tab of a held-over key is not gated; `take_nav` reads `batch.tabs` before this hook runs (owner: focus).
     // One Escape press cancels once: its repeats cancel nothing more, in the layer it closed or in what that uncovered.
     let kept: Vec<&EscapePress> = batch.escapes.iter().filter(|escape| !escape.repeat).collect();
@@ -923,6 +924,21 @@ pub(crate) fn queue_edit(ctx: &Context, command: EditCommand) -> bool {
         return false;
     };
     if command == EditCommand::Paste {
+        if let Some(content) = crate::runtime::egui::clipboard::read_host_paste(ctx) {
+            if with(ctx, viewport, |stage| {
+                if !stage.intents_read {
+                    stage.pasted = Some((id, content));
+                    push(&mut stage.routed, Some(id), Intent::Edit(EditCommand::Paste), false);
+                } else {
+                    stage.queued_paste = Some((id, content));
+                    stage.queued_edits.push(EditCommand::Paste);
+                }
+                stage.intents_read
+            }) {
+                crate::runtime::egui::repaint::request_of(ctx, viewport);
+            }
+            return true;
+        }
         crate::runtime::egui::clipboard::request_paste(ctx);
     } else if with(ctx, viewport, |stage| {
         if !stage.intents_read {
