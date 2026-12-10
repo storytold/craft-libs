@@ -85,6 +85,9 @@ pub enum DropMark {
         /// Where in it the payload goes in, such as the tab position of a panel joining a group.
         line: Option<[Pos2; 2]>,
     },
+    /// No mark: the target takes the drop but the ghost layer draws nothing and reports no mark node, as a window
+    /// that takes OS files where the app shows no veil (L-92).
+    None,
 }
 
 crate::stays!(Arc<crate::style::UiTokens>, DropOperation, TargetReach);
@@ -137,6 +140,7 @@ impl DropMark {
             DropMark::Line { from, to } => DropMark::Line { from: map(from), to: map(to) },
             DropMark::Into(target) => DropMark::Into(rect(target)),
             DropMark::Region { area, line } => DropMark::Region { area: rect(area), line: line.map(|line| line.map(&map)) },
+            DropMark::None => DropMark::None,
         }
     }
 }
@@ -1083,6 +1087,7 @@ fn report_mark_node(ui: &egui::Ui, owner: Id, layer: Layer, mark: DropMark, key:
     let rect = match mark {
         DropMark::Line { from, to } => Rect::from_two_pos(from, to),
         DropMark::Into(rect) | DropMark::Region { area: rect, .. } => rect,
+        DropMark::None => return,
     };
     let mut node = SubNode::new(MARK_NODE.at(crate::runtime::memory::key_salt(&key)), Role::GRAPHICS_OBJECT);
     let env = Env::of(ui);

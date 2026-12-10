@@ -253,6 +253,7 @@ fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
             painter.rect_filled(area, CornerRadius::ZERO, look.color.gamma_multiply(craft_theme::Opacity::WASH));
             outline(area).chain(line.map(|[from, to]| (from, to))).collect()
         }
+        DropMark::None => return,
     };
     let band = |(from, to): (Pos2, Pos2), half: f32| Rect::from_two_pos(from, to).expand(half);
     // Every halo before any band, so the halo of one side never covers the band of the side before it.
