@@ -38,7 +38,7 @@ use kurbo::ParamCurve as _;
 use hit_test::{Shown, nearest_on_screen, other_handles, shown_handles};
 pub(crate) use mark::paint_mark;
 pub use mark::{AnchorsShown, HitMark, SegmentMark};
-use mark::{Fill, Mark, MarkLooks, segment_path};
+use mark::{Fill, Halo, Mark, MarkLooks, segment_path};
 use model::SelectedAnchors;
 #[cfg(all(test, feature = "screen-testing"))]
 pub(crate) use model::reads;
@@ -1876,7 +1876,7 @@ impl Component for BezierOverlay<'_> {
         };
         let other_fill = Fill::Style(cx.resolve(handle_fill));
         marks.extend(others.iter().map(|shown| handle_mark(&paths[shown.path], shown.knot, shown.at, other_fill)));
-        let looks = MarkLooks { anchor: anchor_look.clone(), control: control_look.clone(), line: style.line, circles };
+        let looks = MarkLooks { anchor: anchor_look.clone(), control: control_look.clone(), line: style.line, halo: Halo::of(style), circles };
         let key = (looks, marks);
         draw.kept_mesh(cx.id.with("marks"), &key, |shapes| {
             let (looks, marks) = &key;

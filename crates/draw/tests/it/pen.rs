@@ -388,6 +388,90 @@ fn the_direction_lines_are_drawn_in_the_path_colour() {
     }
 }
 
+/// The colours painted in the shapes centred on `at` (fills and strokes of rects and circles).
+fn colours_at(shapes: &[egui::Shape], at: Pos2) -> Vec<egui::Color32> {
+    let mut out = Vec::new();
+    for shape in shapes {
+        let (centre, fill, stroke) = match shape {
+            egui::Shape::Rect(r) => (r.rect.center(), r.fill, r.stroke.color),
+            egui::Shape::Circle(c) => (c.center, c.fill, c.stroke.color),
+            _ => continue,
+        };
+        if centre.distance(at) < 0.5 {
+            out.extend([fill, stroke].into_iter().filter(|c| c.a() > 0));
+        }
+    }
+    out
+}
+
+/// The contrast of the (premultiplied) colour `c` laid over the opaque `backdrop`, against that backdrop.
+fn contrast_over(c: egui::Color32, backdrop: u8) -> f64 {
+    let over = |v: u8| v.saturating_add(((255 - u16::from(c.a())) * u16::from(backdrop) / 255) as u8);
+    let shown = craft_theme::Rgba::rgb(over(c.r()), over(c.g()), over(c.b()));
+    craft_theme::contrast_ratio(shown, craft_theme::Rgba::rgb(backdrop, backdrop, backdrop))
+}
+
+/// The anchors and the direction handles' ends being drawn show on a white canvas, in every built-in theme light and
+/// dark: each has a colour that stands out 3:1 from white (storytold/photocraft#22332: white marks with a thin accent
+/// rim vanished on a white canvas under a light accent). The white ones (all but the last anchor, filled in the accent)
+/// still stand out 3:1 from a black canvas.
+#[trial]
+fn the_anchors_and_handle_ends_show_on_a_white_canvas() {
+    for theme in craft_theme::builtins() {
+        for mode in [craft_theme::Mode::Light, craft_theme::Mode::Dark] {
+            let mut pen = pen();
+            pen.fixture.fixture().theme_id(theme.id.clone()).theme(mode, craft_theme::Contrast::Standard).settle();
+            pen.click_doc(60.0, 60.0);
+            let (anchor, out, back) = (pen.at(160.0, 100.0), pen.at(200.0, 140.0), pen.at(120.0, 60.0));
+            pen.drag(anchor, out, Modifiers::NONE);
+            pen.move_to(pen.at(380.0, 20.0), Modifiers::NONE);
+            let shapes = pen.fixture.fixture().frame_shapes();
+            for at in [pen.at(60.0, 60.0), anchor, out, back] {
+                let colours = colours_at(&shapes, at);
+                assert!(!colours.is_empty(), "{} {mode:?}: a mark at {at:?}", theme.id.as_str());
+                let backdrops: &[u8] = if at == anchor { &[255] } else { &[255, 0] };
+                for &backdrop in backdrops {
+                    let best = colours.iter().map(|&c| contrast_over(c, backdrop)).fold(0.0, f64::max);
+                    assert!(
+                        best >= 3.0,
+                        "{} {mode:?}: the mark at {at:?} stands out from a canvas of {backdrop} only {best:.2}:1 ({colours:?})",
+                        theme.id.as_str()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The painted runs of `shapes` with more than two points (outlines, not direction lines) whose last point is `end`.
+fn runs_ending_at(shapes: &[egui::Shape], end: Pos2) -> Vec<Vec<Pos2>> {
+    shapes
+        .iter()
+        .filter_map(|shape| if let egui::Shape::Path(p) = shape { Some(p) } else { None })
+        .filter(|p| p.points.len() > 2 && p.points.last().is_some_and(|last| last.distance(end) < 0.5))
+        .map(|p| p.points.clone())
+        .collect()
+}
+
+/// While a press on the first anchor is dragged to shape the closing curve, the closing segment into the first anchor
+/// is drawn, shaped by the drag, before the release closes the path (storytold/photocraft#22332).
+#[trial]
+fn a_drag_on_the_first_anchor_previews_the_closing_segment() {
+    let mut pen = Pen::three();
+    let first = pen.at(60.0, 60.0);
+    pen.press(first, Modifiers::NONE);
+    pen.move_to(first + vec2(-30.0, 20.0), Modifiers::NONE);
+    let shapes = pen.fixture.fixture().frame_shapes();
+    let one = runs_ending_at(&shapes, first);
+    assert!(!one.is_empty(), "an outline runs back into the first anchor while the drag is held");
+    pen.move_to(first + vec2(20.0, -40.0), Modifiers::NONE);
+    let shapes = pen.fixture.fixture().frame_shapes();
+    let two = runs_ending_at(&shapes, first);
+    assert!(!two.is_empty(), "and still does as the drag moves");
+    assert_ne!(one, two, "the closing segment follows the drag");
+    assert!(!pen.draft().closed, "the path itself closes on release");
+}
+
 #[trial]
 fn the_pen_is_a_tool_every_canvas_accepts() {
     let mut fixture = ToolFixture::with_view("Pen", PenTool::new(), view_of, |_, _| {});
