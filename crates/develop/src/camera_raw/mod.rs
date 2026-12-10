@@ -1063,8 +1063,7 @@ fn vignette(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw) {
 #[cfg(test)]
 mod tests {
 
-    /// Point Color changes the colours near its sample through the shared PointK and leaves far ones; a sample that
-    /// changes nothing leaves the stage off.
+    /// A colour no Point Color sample reaches comes out exactly as it went in, a channel below zero included.
     #[test]
     fn point_color_leaves_a_colour_no_sample_reaches_exactly_as_it_came() {
         // Gamma 1.8 decodes a negative channel to zero; Saturation can leave one below zero before Point Color.
@@ -1077,6 +1076,8 @@ mod tests {
         assert_eq!(points.apply(green), green, "a colour the sample doesn't reach keeps its negative channel");
     }
 
+    /// Point Color changes the colours near its sample through the shared PointK and leaves far ones; a sample that
+    /// changes nothing leaves the stage off.
     #[test]
     fn point_color_changes_the_colours_near_its_sample() {
         let enc = Encoding::of(0.0);
