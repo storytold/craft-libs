@@ -1,5 +1,8 @@
 //! The menu bar: what the help search finds, and the width its titles take.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_ui::contract::Show as _;
@@ -8,7 +11,7 @@ use craft_ui::menu::bar::{MenuBar, MenuHelp, MenuTitle};
 use craft_ui::menu::search::HelpEntry;
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers};
+use egui::{Id, Key, Modifiers};
 
 /// A menu bar with File, Edit and Help.
 struct Rig {
@@ -376,6 +379,153 @@ fn a_bound_alt_letter_runs_its_command_instead_of_the_mnemonic() {
     rig.fixture.key(Key::F, Modifiers::ALT);
     rig.fixture.settle();
     assert!(rig.open("New"), "unbound, Alt+F opens File");
+}
+
+/// An Alt+letter that an enabled command the app runs itself (`Dispatch::App`) binds opens no menu: the press stays in
+/// egui's input for the app's own key handling, as a shortcut comes before a mnemonic. While that command is disabled,
+/// or with no such binding, the same chord opens the menu.
+#[trial]
+fn an_alt_letter_the_app_runs_itself_comes_before_the_mnemonic() {
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandState, Dispatch, Scope};
+    use craft_ui::runtime::frame::take_output;
+    const LOOP: &str = "barTrial.loopRecord";
+    let pressed = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&pressed);
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&File", |ui| {
+            MenuItem::new("&New").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        if ui.input(|input| input.key_pressed(Key::F) && input.modifiers.alt) {
+            seen.set(true);
+        }
+    });
+    fixture.os(Os::Linux).settle();
+    let binding = Binding::parse("Alt+F").expect("the trial's chord parses");
+    let def = CommandDef::new(LOOP, "Loop Record", Scope::app()).with_default(binding).with_dispatch(Dispatch::App);
+    let catalog = AppCatalog::new(vec![def], 1).expect("the trial's catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    take_output(fixture.ctx());
+    fixture.key(Key::F, Modifiers::ALT).settle();
+    let fired: Vec<String> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
+    assert!(fired.is_empty(), "the board runs nothing for the app's command: {fired:?}");
+    assert!(pressed.get(), "Alt+F stays in egui's input, which the app reads");
+    assert!(fixture.by_label("New").is_none(), "and opens no menu");
+    assert!(fixture.focused_stop().is_none(), "nor takes the focus to the bar");
+
+    fixture.command_state(LOOP, CommandState::new().enabled(false)).settle();
+    fixture.key(Key::F, Modifiers::ALT).settle();
+    assert!(fixture.by_label("New").is_some(), "with the app's command disabled, Alt+F opens File");
+}
+
+/// A menu bar with File, and below it panel A (with a panel inside it) and the unrelated panel B, each holding one button.
+/// Panel A binds an app-run Alt+F. Returns the fixture and the ids of the buttons in A, inside A and in B, once shown.
+fn panel_rig() -> (Fixture, Rc<[Cell<Option<Id>>; 3]>) {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandScope, Dispatch};
+    const PANEL_A: CommandScope = CommandScope::new("barTrial.panelA");
+    const PANEL_B: CommandScope = CommandScope::new("barTrial.panelB");
+    const LOOP: &str = "barTrial.panelLoop";
+
+    let ids: Rc<[Cell<Option<Id>>; 3]> = Rc::new([Cell::new(None), Cell::new(None), Cell::new(None)]);
+    let shown = Rc::clone(&ids);
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&File", |ui| {
+            MenuItem::new("&New").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        Stack::new().command_scope(PANEL_A).show(ui, |ui, _| {
+            shown[0].set(Some(Button::new("In A").show(ui).id));
+            Stack::new().command_scope(CommandScope::new("barTrial.innerA")).show(ui, |ui, _| {
+                shown[1].set(Some(Button::new("Inside A").show(ui).id));
+            });
+        });
+        Stack::new().command_scope(PANEL_B).show(ui, |ui, _| {
+            shown[2].set(Some(Button::new("In B").show(ui).id));
+        });
+    });
+    fixture.os(Os::Linux).settle();
+    let scope = PANEL_A.scope().expect("the trial's scope name is valid");
+    let binding = Binding::parse("Alt+F").expect("the trial's chord parses");
+    let def = CommandDef::new(LOOP, "Loop Record", scope).with_default(binding).with_dispatch(Dispatch::App);
+    let catalog = AppCatalog::new(vec![def], 1).expect("the trial's catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    (fixture, ids)
+}
+
+/// Panel A binds an app-run Alt+F. With the focus in an unrelated panel B the binding does not apply, though panel
+/// fallthrough would run a keymap command there, so Alt+F opens the File menu by its access key. With the focus in A, or
+/// in a panel inside A, the key stays for the app and no menu opens.
+#[trial]
+fn an_app_run_alt_letter_of_a_panel_loses_to_the_access_key_outside_that_panel() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+
+    // The control that holds the focus (0 in A, 1 inside A, 2 in B), and whether File opened for Alt+F.
+    let run = |index: usize| {
+        let (mut fixture, ids) = panel_rig();
+        let id = ids[index].get().expect("the control showed");
+        request(fixture.ctx(), FocusTarget::Id(id));
+        fixture.settle();
+        let focused = fixture.ctx().memory(|memory| memory.focused()) == Some(id);
+        fixture.key(Key::F, Modifiers::ALT).settle();
+        (fixture.by_label("New").is_some(), focused)
+    };
+
+    let (opened, focused) = run(2);
+    assert!(focused, "the control in B has the focus");
+    assert!(opened, "in the unrelated panel B, Alt+F opens File by its access key");
+
+    let (opened, focused) = run(0);
+    assert!(focused, "the control in A has the focus");
+    assert!(!opened, "in panel A, the app's Alt+F comes before the access key");
+
+    let (opened, focused) = run(1);
+    assert!(focused, "the control inside A has the focus");
+    assert!(!opened, "in a panel inside A, the app's Alt+F comes before the access key");
+}
+
+/// The input hook runs before the pass that follows it, so it must read the focus the last pass ended with, not the one
+/// that pass began with: a key pressed in the frame right after the pass that moved the focus belongs to the new panel.
+#[trial]
+fn an_app_run_alt_letter_follows_a_focus_move_the_last_pass_made() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+
+    // Focus starts in `from`, moves to `to` in one frame, and Alt+F comes in the next frame, with no settling between.
+    let opened = |from: usize, to: usize| {
+        let (mut fixture, ids) = panel_rig();
+        request(fixture.ctx(), FocusTarget::Id(ids[from].get().expect("the control showed")));
+        fixture.settle();
+        request(fixture.ctx(), FocusTarget::Id(ids[to].get().expect("the control showed")));
+        fixture.frame(Vec::new());
+        fixture.key(Key::F, Modifiers::ALT).settle();
+        fixture.by_label("New").is_some()
+    };
+
+    assert!(opened(0, 2), "the focus just left panel A for B: Alt+F opens File");
+    assert!(!opened(2, 0), "the focus just left B for panel A: the app's Alt+F comes before the access key");
+}
+
+/// F10 takes the focus to the bar from the stop it held. A shortcut then belongs to the panel that stop is in, as it does with
+/// the menus closed, so the app's Alt+F of that panel still comes before the access key, and that of an unrelated panel
+/// does not.
+#[trial]
+fn an_app_run_alt_letter_of_the_panel_the_bar_took_the_focus_from_stays_the_apps() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+
+    // Focus starts in the control `index`, F10 takes it to the bar, and Alt+F comes after an idle pass.
+    let opened = |index: usize| {
+        let (mut fixture, ids) = panel_rig();
+        request(fixture.ctx(), FocusTarget::Id(ids[index].get().expect("the control showed")));
+        fixture.settle();
+        fixture.key(Key::F10, Modifiers::NONE).settle();
+        fixture.key(Key::F, Modifiers::ALT).settle();
+        fixture.by_label("New").is_some()
+    };
+
+    assert!(!opened(0), "the bar took the focus from panel A: the app's Alt+F comes before the access key");
+    assert!(opened(2), "the bar took the focus from the unrelated panel B: Alt+F opens File");
 }
 
 /// `MenuBarOutput::opened` is true in the one pass where a menu opened while none was open: a held menu, a switch from
@@ -752,5 +902,188 @@ fn a_bar_without_the_keyboard_underlines_no_mnemonic_while_alt_is_held() {
             keyboard,
             "keyboard {keyboard}: the mnemonic is underlined while Alt is held only where Alt+letter opens it"
         );
+    }
+}
+
+/// A Windows window with a File, Edit and Help bar that Alt reaches only when `alt_keys`, and a Layer button for the
+/// bar to give the keyboard back to; returns the fixture and the button's id.
+fn alt_keys_rig(alt_keys: bool) -> (Fixture, egui::Id) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let button = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&button);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(Some(craft_ui::buttons::Button::new("Layer").show(ui).response.id));
+        let titles = vec![
+            MenuTitle::new("&File", |ui| {
+                MenuItem::new("&New").show(ui);
+            }),
+            MenuTitle::new("&Edit", |ui| {
+                MenuItem::new("Cu&t").show(ui);
+            }),
+            MenuTitle::new("&Help", |ui| {
+                MenuItem::new("&About").show(ui);
+            }),
+        ];
+        MenuBar::new("Main menu", titles).alt_keys(alt_keys).show(ui);
+    });
+    fixture.os(Os::Windows);
+    fixture.settle();
+    let layer = button.get().expect("the button ran");
+    (fixture, layer)
+}
+
+/// Puts the keyboard on the button `layer`.
+fn focus_layer(fixture: &mut Fixture, layer: egui::Id) {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    request(fixture.ctx(), FocusTarget::Id(layer));
+    fixture.settle();
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(layer), "the button takes the keyboard");
+}
+
+/// Takes the keyboard off the bar and closes its menu, as two Escapes do.
+fn leave_bar(fixture: &mut Fixture) {
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.settle();
+}
+
+/// With `alt_keys` off a released lone Alt leaves the keyboard where it was and Alt with a title's letter opens no
+/// menu, while F10, a letter on the bar F10 focused and a click on a title still work. Ctrl+Alt with a letter (AltGr on
+/// Windows) opens no menu either way. With `alt_keys` on, the default, the same keys focus and open the bar.
+#[trial]
+fn a_bar_without_alt_keys_leaves_alt_to_the_app_and_keeps_f10_its_letters_and_clicks() {
+    for alt_keys in [true, false] {
+        let (mut fixture, layer) = alt_keys_rig(alt_keys);
+        focus_layer(&mut fixture, layer);
+        fixture.hold(Modifiers::ALT).settle();
+        fixture.hold(Modifiers::NONE).settle();
+        let on_bar = |fixture: &Fixture| fixture.focused_stop().is_some_and(|(id, _)| id != layer);
+        assert_eq!(on_bar(&fixture), alt_keys, "alt_keys {alt_keys}: a lone Alt focuses the bar only where Alt reaches it");
+        leave_bar(&mut fixture);
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(layer), "alt_keys {alt_keys}: the button has the keyboard again");
+
+        fixture.key(Key::F, Modifiers::ALT);
+        fixture.settle();
+        assert_eq!(fixture.by_label("New").is_some(), alt_keys, "alt_keys {alt_keys}: Alt+F opens File only where Alt reaches the bar");
+        leave_bar(&mut fixture);
+        fixture.key(Key::E, Modifiers::CTRL | Modifiers::ALT);
+        fixture.settle();
+        assert!(fixture.by_label("Cut").is_none(), "alt_keys {alt_keys}: Ctrl+Alt+E opens no menu");
+
+        fixture.key(Key::F10, Modifiers::NONE);
+        fixture.settle();
+        assert!(on_bar(&fixture), "alt_keys {alt_keys}: F10 focuses the bar");
+        fixture.key(Key::E, Modifiers::NONE);
+        fixture.settle();
+        assert!(fixture.by_label("Cut").is_some(), "alt_keys {alt_keys}: E on the focused bar opens Edit");
+        leave_bar(&mut fixture);
+
+        let help = fixture.by_label("Help").expect("the Help title");
+        fixture.click(&help).settle();
+        assert!(fixture.by_label("About").is_some(), "alt_keys {alt_keys}: a click on Help opens it");
+    }
+}
+
+/// With `alt_keys` off an Alt+letter the keymap binds to an enabled command still runs that command, once, and opens
+/// no menu.
+#[trial]
+fn a_bar_without_alt_keys_leaves_a_bound_alt_letter_to_its_command() {
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use craft_ui::runtime::frame::take_output;
+    const RULERS: &str = "barTrial.rulers";
+    let (mut fixture, _) = alt_keys_rig(false);
+    let binding = Binding::parse("Alt+F").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(vec![CommandDef::new(RULERS, "Rulers", Scope::app()).with_default(binding)], 1).expect("the trial's catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    take_output(fixture.ctx());
+    fixture.key(Key::F, Modifiers::ALT);
+    fixture.settle();
+    let fired: Vec<String> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
+    assert_eq!(fired, [RULERS], "the bound Alt+F runs its command once");
+    assert!(fixture.by_label("New").is_none(), "and opens no menu");
+}
+
+/// A bar Alt does not reach carries no access keys and underlines no mnemonic while Alt is held, since Alt+letter
+/// opens nothing there; once F10 focuses it, its letters open titles, and it carries and underlines them. A bar Alt
+/// reaches carries them throughout and underlines them while Alt is held.
+#[trial]
+fn a_bar_without_alt_keys_shows_its_access_keys_only_while_it_has_focus() {
+    for alt_keys in [true, false] {
+        let (mut fixture, layer) = alt_keys_rig(alt_keys);
+        focus_layer(&mut fixture, layer);
+        let file = fixture.by_label("File").expect("the File title");
+        assert_eq!(
+            fixture.tree().access_key_of(file.node).is_some(),
+            alt_keys,
+            "alt_keys {alt_keys}: the unfocused title carries its access key only where Alt+letter opens it"
+        );
+        fixture.hold(Modifiers::ALT);
+        assert_eq!(
+            underlines_text(&fixture.frame_shapes()),
+            alt_keys,
+            "alt_keys {alt_keys}: holding Alt underlines the mnemonics only where Alt+letter opens them"
+        );
+        fixture.hold(Modifiers::NONE).settle();
+        if !alt_keys {
+            fixture.key(Key::F10, Modifiers::NONE);
+            fixture.settle();
+        }
+        assert!(fixture.focused_stop().is_some_and(|(id, _)| id != layer), "alt_keys {alt_keys}: the bar has the keyboard");
+        let file = fixture.by_label("File").expect("the File title");
+        assert!(fixture.tree().access_key_of(file.node).is_some(), "alt_keys {alt_keys}: the focused bar's title carries its access key");
+        assert!(underlines_text(&fixture.frame_shapes()), "alt_keys {alt_keys}: the focused bar underlines its mnemonics");
+    }
+}
+
+/// A lone Alt in a field that holds drafts alerts instead of taking the keyboard to the bar. Where Alt does not reach
+/// the bar, the tap would move nothing, so it does not alert; either way the field keeps the keyboard.
+#[trial]
+fn a_lone_alt_in_a_draft_field_alerts_only_where_alt_reaches_the_bar() {
+    use craft_behavior::CanvasView;
+    use craft_behavior::kurbo::{Point, Size};
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::text::ZoomField;
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let view = CanvasView::new(canvas, Point::new(1000.0, 750.0), 1.0);
+    for alt_keys in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            let titles = vec![MenuTitle::new("&File", |ui| {
+                MenuItem::new("&New").show(ui);
+            })];
+            MenuBar::new("Main menu", titles).alt_keys(alt_keys).show(ui);
+            let _ = ZoomField::new("Zoom", Some(view), Size::new(2000.0, 1500.0)).show(ui);
+        });
+        fixture.os(Os::Windows);
+        fixture.settle();
+        let zoom = fixture.by_label("Zoom").expect("the zoom field");
+        fixture.click(&zoom).settle();
+        let field = fixture.focused_stop().expect("the click focuses the field");
+        take_output(fixture.ctx());
+        fixture.hold(Modifiers::ALT).settle();
+        fixture.hold(Modifiers::NONE).settle();
+        assert_eq!(take_output(fixture.ctx()).refused, alt_keys, "alt_keys {alt_keys}: the lone Alt alerts only where Alt reaches the bar");
+        assert_eq!(fixture.focused_stop(), Some(field), "alt_keys {alt_keys}: the field keeps the keyboard");
+    }
+}
+
+/// Alt+Tab away and back with `alt_keys` either way: that Alt release is no lone Alt, so the bar does not take the
+/// keyboard, and the next lone Alt focuses the bar only where Alt reaches it.
+#[trial]
+fn after_alt_tab_a_lone_alt_focuses_the_bar_only_where_alt_reaches_it() {
+    use egui::Event;
+    for alt_keys in [true, false] {
+        let (mut fixture, layer) = alt_keys_rig(alt_keys);
+        focus_layer(&mut fixture, layer);
+        fixture.hold(Modifiers::ALT).settle();
+        fixture.frame(vec![Event::WindowFocused(false)]);
+        fixture.hold(Modifiers::NONE);
+        fixture.frame(Vec::new());
+        fixture.frame(vec![Event::WindowFocused(true)]).settle();
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(layer), "alt_keys {alt_keys}: the Alt of Alt+Tab leaves the button the keyboard");
+        fixture.hold(Modifiers::ALT).settle();
+        fixture.hold(Modifiers::NONE).settle();
+        let on_bar = fixture.focused_stop().is_some_and(|(id, _)| id != layer);
+        assert_eq!(on_bar, alt_keys, "alt_keys {alt_keys}: the next lone Alt focuses the bar only where Alt reaches it");
     }
 }
