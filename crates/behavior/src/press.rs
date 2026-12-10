@@ -254,7 +254,7 @@ pub enum PressPhase {
         start: PressStart,
         /// The pointer position at the release.
         pos: Pos2,
-        /// A release within slop of a part that senses a click.
+        /// A release within the click distance of a part that senses a click.
         click: bool,
     },
     /// A captured press ended without a release.
@@ -296,7 +296,7 @@ impl PressPhase {
         matches!(self, PressPhase::DragStart { .. } | PressPhase::Drag { .. })
     }
 
-    /// Whether the phase is a click: a release within slop.
+    /// Whether the phase is a click: a release within the click distance.
     pub const fn is_click(&self) -> bool {
         matches!(self, PressPhase::Release { click: true, .. })
     }
@@ -491,6 +491,10 @@ pub struct PassInput<'a> {
     pub events: &'a [PointerEvent],
     /// The movement that turns a press into a drag.
     pub slop: f32,
+    /// How far a release with no move before it may land from its press and still be a click: the click
+    /// distance the caller gives (egui's `max_click_dist` in the runtime). A move past `slop` still starts a
+    /// drag, so a release the pointer reached by moving is judged at `slop`, not here.
+    pub click_dist: f32,
     /// The latest pointer position when the pass began.
     pub pos: Pos2,
     /// The pointer movement of the pass.
@@ -504,7 +508,13 @@ pub struct PassInput<'a> {
 impl<'a> PassInput<'a> {
     /// A pass with these events, no movement and no cancel.
     pub const fn new(events: &'a [PointerEvent], slop: f32, pos: Pos2, held: bool) -> Self {
-        PassInput { events, slop, pos, delta: Vec2::ZERO, held, cancel: None }
+        PassInput { events, slop, click_dist: slop, pos, delta: Vec2::ZERO, held, cancel: None }
+    }
+
+    /// How far a jump release may land from its press and still be a click.
+    pub const fn click_dist(mut self, click_dist: f32) -> Self {
+        self.click_dist = click_dist;
+        self
     }
 
     /// The pointer movement of the pass.
@@ -621,12 +631,14 @@ impl<T> Open<T> {
         !self.reported || (self.dragging && !self.drag_reported) || self.passing.is_some()
     }
 
-    /// The pointer reached `at`, by a move or by the button going up there: once past `slop` from the press, a target
-    /// that senses a drag starts one, one that clicks and passes its drag waits for its hand-over, and any other loses
-    /// its click. A release with no move before it (the pointer jumped) is judged where it went up, so only a release
-    /// within slop clicks.
-    fn reach(&mut self, at: Pos2, slop: f32) {
-        if self.released_at.is_none() && !self.dragging && !self.abandoned && self.passing.is_none() && at.distance(self.start.origin) > slop {
+    /// The pointer reached `at`, by a move (judged at the slop) or by the button going up there (judged at the
+    /// click distance): once past the limit from the press, a target that senses a drag starts one, one that clicks
+    /// and passes its drag waits for its hand-over, and any other loses its click. A release with no move before it
+    /// (the pointer jumped, or its moves were coalesced into the release) is judged where it went up, so only a
+    /// release within the click distance clicks: a hand that slips a few points between its press and its release
+    /// acts on what it pressed.
+    fn reach(&mut self, at: Pos2, limit: f32) {
+        if self.released_at.is_none() && !self.dragging && !self.abandoned && self.passing.is_none() && at.distance(self.start.origin) > limit {
             if self.sense.contains(Sense::DRAG) {
                 self.dragging = true;
                 self.silent = false;
@@ -854,7 +866,7 @@ impl<T: Copy> PressMachine<T> {
                         continue;
                     }
                     if let Some(open) = &mut self.open {
-                        open.reach(at, input.slop);
+                        open.reach(at, input.click_dist);
                     }
                     if let Some(open) = &mut self.open
                         && open.owes_phase()
@@ -1335,6 +1347,58 @@ mod tests {
         assert!(!end.dragging, "a click-only part never drags");
         assert_eq!(end.activated, None, "the abandoned click activates nothing");
         assert!(machine.target().is_none(), "the release ends the press");
+    }
+
+    /// A jump release past the slop but within the click distance is the pressed target's click, whatever it
+    /// senses: a hand that slips a few points between its press and its release acts where its press was. A move
+    /// to the same place past the slop still starts the drag, and a jump past the click distance is still no
+    /// click. The runtime gives a slop of 3 and egui's click distance of 6; 4 is between them, 7 past both.
+    #[test]
+    fn a_jump_release_within_the_click_distance_past_slop_clicks_the_pressed_target() {
+        let (slop, click_dist, slip, far) = (3.0, 6.0, 4.0, 7.0);
+        let run = |sense: Sense, passes: &[&[PointerEvent]]| {
+            let mut machine = PressMachine::new();
+            passes
+                .iter()
+                .map(|events| {
+                    let held = machine.open.is_some() || matches!(events.last(), Some(PointerEvent::Pressed { .. }));
+                    let input = PassInput::new(events, slop, pos2(0.0, 0.0), held).click_dist(click_dist);
+                    let step = machine.step(input, |_, _| Some(PressPick::new(1, sense)));
+                    match step.phase {
+                        Some(PressPhase::Down { .. }) => "D",
+                        Some(PressPhase::Held { .. }) => "H",
+                        Some(PressPhase::DragStart { .. }) => "S",
+                        Some(PressPhase::Drag { .. }) => "G",
+                        Some(PressPhase::Release { .. }) if step.activated.is_some() => "R!",
+                        Some(PressPhase::Release { .. }) => "R",
+                        _ => "-",
+                    }
+                })
+                .filter(|phase| *phase != "-")
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for sense in [Sense::CLICK | Sense::DRAG, Sense::CLICK, PASSES] {
+            assert_eq!(
+                run(sense, &[&[press(0.0, 1.0)], &[up(slip)], &[]]),
+                "D R!",
+                "{sense:?}: a jump release within the click distance clicks the pressed target"
+            );
+            let past = if sense.contains(Sense::DRAG) {
+                "D S R"
+            } else if sense.contains(Sense::PASSES_DRAG) {
+                "D H R"
+            } else {
+                "D R"
+            };
+            assert_eq!(run(sense, &[&[press(0.0, 1.0)], &[up(far)], &[]]), past, "{sense:?}: a jump release past the click distance is no click");
+        }
+        // The same slip by a move past the slop is a drag on a part that drags, as before.
+        assert_eq!(
+            run(Sense::CLICK | Sense::DRAG, &[&[press(0.0, 1.0)], &[moved(slip), up(slip)], &[]]),
+            "D S R",
+            "a move past slop starts the drag even within the click distance"
+        );
     }
 }
 
