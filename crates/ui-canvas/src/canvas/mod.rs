@@ -111,7 +111,7 @@ use crate::contract::{
     Props as _, Role, Sizing,
 };
 use crate::primitives::{EditorPurpose, ImeStamp};
-use crate::runtime::commands::{CommandRef, CommandSet as _, CommandState, Commands as _, take_key_fired};
+use crate::runtime::commands::{self, CommandRef, CommandSet as _, CommandState, Commands as _, take_key_fired};
 use crate::runtime::env::Label;
 use crate::runtime::focus::{self, EditSet, FocusRequest, KeepKeys, KeyUse, NudgeMods};
 use crate::runtime::frame;
@@ -319,6 +319,11 @@ pub struct Canvas<'a> {
     /// the document), then takes it, and leaves the focus where it is when a text field or shortcut recorder holds it.
     #[prop(name = "focus_on_show")]
     shown: Option<u64>,
+    /// Where [`MomentaryCommands`] keys go at this canvas when it runs no momentary set. `Some(keys)` overrides
+    /// [`MomentaryKeys`] for this canvas (`Canvas::momentary_keys(MomentaryKeys::PassedOn)` lets Space reach the app's
+    /// binding); `None` inherits from an enclosing `with_env` or `RootEnv::values` (default [`MomentaryKeys::Taken`]).
+    #[prop]
+    momentary_keys: Option<MomentaryKeys>,
 }
 
 /// The key a canvas with `focus_on_show` last showed, and whether it still owes itself the keyboard for it.
@@ -420,6 +425,7 @@ impl<'a> Canvas<'a> {
             picture: None,
             underlay: None,
             shown: None,
+            momentary_keys: None,
         }
         .label(label)
         .ltr_axis()
@@ -1480,6 +1486,9 @@ impl Component for Canvas<'_> {
     /// The canvas's [`CanvasSpace`] and [`ToolPass`] for its body; a canvas without a view hides an outer canvas's
     /// space.
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
+        if let Some(keys) = self.momentary_keys {
+            values.set(keys);
+        }
         let pass = self.tool_pass(cx);
         space::publish(values, pass.space);
         crate::contract::publish_canvas_underlay(values, self.underlay);
@@ -1522,6 +1531,12 @@ impl Component for Canvas<'_> {
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> CanvasOutput {
+        let momentary_keys = self.momentary_keys.unwrap_or_else(|| cx.env.get::<MomentaryKeys>());
+        if !measure::active(&cx.response.ctx) && momentary_keys == MomentaryKeys::PassedOn && !tool_host::ran_in_pass(&cx.response.ctx, cx.core.id) {
+            for command in MomentaryCommands::ALL {
+                commands::publish_around(&cx.response.ctx, cx.core.id, cx.env.command_chain(), &command.into(), CommandState::new().enabled(false));
+            }
+        }
         let children = crate::runtime::pointer::transformed_sublayers(&cx.response.ctx, cx.response.layer_id);
         remember_middle_canvas_children(&cx.response.ctx, cx.core.id, children);
         let pass = self.tool_pass(&cx);
