@@ -161,3 +161,44 @@ fn the_first_section_under_a_heading_quiet_title_draws_no_rule() {
     assert!(one < rules(&["Transform"], QuietHeader::Ruled), "no rule between the heading title and the first section");
     assert!(rules(&["Transform", "Appearance"], QuietHeader::Heads) > one, "a section after another still stands under its rule");
 }
+
+/// A titled panel's header row stands centred between the panel's top edge and the rule under it: the padding above
+/// the row repeats under it.
+#[trial]
+fn a_ruled_panel_header_stands_centred_between_the_top_edge_and_its_rule() {
+    use craft_ui::sections::HeaderAction;
+    let mut fixture = Fixture::new(|ui| {
+        Panel::new("Layers").titled().actions([HeaderAction::Close]).show(ui, |ui, _| {
+            ui.label("body");
+        });
+    });
+    fixture.settle().record_paint();
+    fixture.frame(Vec::new());
+    let row = fixture.by_role(Role::HEADING).first().map(|node| node.rect).expect("the title row");
+    let panel = fixture
+        .by_role(Role::GROUP)
+        .into_iter()
+        .map(|node| node.rect)
+        .filter(|rect| rect.contains_rect(row))
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("the panel");
+    let mut thin = Vec::new();
+    for clipped in fixture.take_paint().map(|paint| paint.shapes).unwrap_or_default() {
+        collect_thin(clipped.shape, row, &mut thin);
+    }
+    let rule = thin.into_iter().min_by(|a, b| a.top().total_cmp(&b.top())).expect("the rule under the header");
+    let (above, below) = (row.top() - panel.top(), rule.top() - row.bottom());
+    assert!((above - below).abs() <= 0.5, "the row stands centred between the top edge and the rule: {above} above, {below} below");
+}
+
+/// The thin shapes as wide as half of `row` or more that lie under it: the rules.
+fn collect_thin(shape: egui::Shape, row: egui::Rect, out: &mut Vec<egui::Rect>) {
+    if let egui::Shape::Vec(shapes) = shape {
+        shapes.into_iter().for_each(|shape| collect_thin(shape, row, out));
+        return;
+    }
+    let bounds = shape.visual_bounding_rect();
+    if bounds.is_positive() && bounds.height() <= 2.5 && bounds.width() >= row.width() / 2.0 && bounds.top() >= row.bottom() - 0.5 {
+        out.push(bounds);
+    }
+}

@@ -173,13 +173,13 @@ pub enum DialogHeaderLook {
     /// The title row on the dialog's surface, a rule under it inside the padding and the region gap before the body.
     #[default]
     Ruled,
-    /// A title bar: the title row on a band of the chrome surface (`surface.chrome`) across the dialog's top, a rule
-    /// under the band across the dialog's whole width and the row gap before the body: FilmCraft's.
+    /// A title bar: the title row on a band of the chrome surface (`surface.chrome`) across the dialog's top, the rule
+    /// under it and the row gap before the body: FilmCraft's.
     Band,
 }
 
 /// The header region of a dialog shell under the app's [`DialogHeaderLook`]: as `header` is for the ruled look; under
-/// the band look with no rule of the region's own (the band draws its rule across the whole width) and the row gap.
+/// the band look with the row gap.
 pub(crate) fn adapt_header(props: &mut ContainerProps, env: &crate::runtime::env::Env) {
     if env.get::<DialogHeaderLook>() != DialogHeaderLook::Band {
         return;
@@ -188,14 +188,13 @@ pub(crate) fn adapt_header(props: &mut ContainerProps, env: &crate::runtime::env
         && !header.inline
         && header.fill.is_none()
     {
-        header.rule = false;
         header.gap = Some(Gap::Row);
     }
 }
 
 /// Paints the band of a dialog's title bar under [`DialogHeaderLook::Band`] behind the header region `ui` fills: the
 /// chrome surface from the dialog's inner edge at the top and the sides, `pad` out from the region, down to the region's
-/// bottom, with the divider rule along that bottom across the same width.
+/// bottom, where the header's rule runs.
 fn title_band(ui: &Ui, pad: Pad) {
     let env = crate::runtime::env::Env::of(ui);
     if env.get::<DialogHeaderLook>() != DialogHeaderLook::Band || ui.is_sizing_pass() {
@@ -218,10 +217,7 @@ fn title_band(ui: &Ui, pad: Pad) {
     let corner = crate::style::UiTokens::corner(radius - edge);
     let fill = crate::style::rgba_color(colors.surface.chrome);
     let rounding = egui::CornerRadius { sw: 0, se: 0, ..corner };
-    let painter = ui.painter();
-    painter.rect_filled(band, rounding, fill);
-    let rule = crate::style::rgba_color(colors.line.divider);
-    painter.hline(band.x_range(), band.max.y + edge / 2.0, egui::Stroke::new(edge, rule));
+    ui.painter().rect_filled(band, rounding, fill);
 }
 
 /// Fills the header region: the title, the muted `note` after it when there is one and, for a closable shell, the
@@ -399,7 +395,7 @@ pub(super) const REGION_GAP: Gap = Gap::Section;
 /// The header region of a dialog shell: the title row centred between the dialog's top edge and the rule under it,
 /// and the region gap before the body.
 #[doc(hidden)]
-pub const HEADER: HeaderRegion = HeaderRegion::new().rule(true).centred(true).gap(REGION_GAP);
+pub const HEADER: HeaderRegion = HeaderRegion::new().rule(true).gap(REGION_GAP);
 
 /// The footer region of a shell that has footer content: the region gap above it, and no rule.
 #[doc(hidden)]

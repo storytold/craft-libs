@@ -133,10 +133,11 @@ pub(super) fn footer_rule_under(props: &ContainerProps) -> bool {
     props.footer.is_some_and(|footer| footer.place == FooterPlace::EndTop) && footer_in_end(props)
 }
 
-/// The room under `props`' centred stacked header: the container's padding, which stands above it; none for any other
-/// header.
+/// The room between `props`' stacked header and the rule under it: the container's padding, which stands above the
+/// header, so the header is centred between the top edge and the rule; none for a header with no rule or with a fill
+/// band, which starts at the top edge.
 pub(super) fn header_room_of(props: &ContainerProps, tokens: &UiTokens) -> f32 {
-    props.header.filter(|header| header.centred && !header.inline).map_or(0.0, |_| pad_of(tokens, props.pad))
+    props.header.filter(|header| header.rule && !header.inline && header.fill.is_none()).map_or(0.0, |_| pad_of(tokens, props.pad))
 }
 
 /// The space `props`' stacked header leaves before the body: its `HeaderRegion::gap`, none without one.
@@ -368,7 +369,7 @@ impl<'b> BodyHooks<'b> {
         comp.fill_header(&mut header_ui, bcx);
         Env::restore(&ctx, installed);
         let mut took = self.region_size(&header_ui);
-        // A centred header takes the room under its children as its own, so its rule and band end below it.
+        // A ruled header takes the room under its children as its own, so its rule ends below it.
         if took.y > 0.0 {
             took.y += self.header_room;
         }
