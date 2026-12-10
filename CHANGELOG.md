@@ -185,8 +185,9 @@ Breaking (migrate as shown):
   matching `Label` on panel items (media, generated media, adjustment layers, subclips and sequences), so each
   keeps the label Premiere shows instead of the importer's default. `Item::color_label` does the same for a
   timeline clip, which keeps the label it had when placed. `ProjectEntry` and `Item` gain a field: code that
-  builds one by hand adds `color_label: None`. When two panel entries share one media path the importer
-  files them as one item and only the first entry's label applies.
+  builds one by hand adds `color_label: None`. When two non-subclip panel entries (media, generated media
+  or adjustment layer) share one media path the importer files them as one item and only the first entry's
+  label applies; a subclip always keeps its own label.
 - A media path is `FilePath`, else `ActualMediaFilePath` (it was the other way round). Premiere opens the
   `FilePath` copy when that file exists; when it is missing its choice follows its own media cache, so the
   reader keeps a static `FilePath`-first order.
