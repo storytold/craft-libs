@@ -406,7 +406,10 @@ fn read_range<S: ByteSource + ?Sized>(src: &S, offset: u64, size: u64) -> Result
     Ok(v)
 }
 
-/// Parse an MP4/MOV file. Only box headers, `ftyp`, `moov` and `moof` boxes are read.
+/// Parse an MP4/MOV file. Only box headers, `ftyp`, `moov` and `moof` boxes, and a four-byte
+/// trailer after the last box, are read. Four zero bytes there are the QuickTime terminator; any
+/// other trailer shorter than a box header is a header the file was cut inside, so the file counts
+/// as cut short.
 pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
     let len = src.len();
     let mut offset = 0u64;
@@ -453,8 +456,13 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
         // A box that claims to run past the end of the file ends the scan.
         offset = end;
     }
-    // Fewer bytes after the last box than a box header holds: the file ends inside that header.
-    cut_short |= offset < len && len - offset < 8;
+    // Fewer bytes after the last box than a box header holds: the file ends inside that header,
+    // unless they are the QuickTime terminator.
+    if !cut_short && offset < len && len - offset < 8 {
+        // A complete QuickTime terminator is four zero bytes. Other short trailers are partial headers.
+        let mut terminator = [0; 4];
+        cut_short = len - offset != 4 || src.read_at(offset, &mut terminator).is_err() || terminator != [0; 4];
+    }
     let (moov_offset, moov) = moov.ok_or(Error::NoMoov)?;
     let mut file = Mp4File {
         major_brand: FourCc::default(),

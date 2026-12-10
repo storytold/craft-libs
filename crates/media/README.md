@@ -269,8 +269,10 @@ fragments) is capped at 2²⁶ samples.
 `Error::Unsupported`.
 
 A file cut short (a recording that stopped, a download that did not finish) opens when its `moov` is
-whole: the scan of top-level boxes ends at the box, or the box header, that the file ends inside. In a
-fragmented file, a `moof` the file ends inside is left out, since the media data its runs point to
+whole: the scan of top-level boxes ends at the box, or the box header, that the file ends inside. Four
+zero bytes after the last box are the QuickTime terminator, not a cut; any other trailer shorter than
+a box header is the start of a header the file ends inside.
+In a fragmented file, a `moof` the file ends inside is left out, since the media data its runs point to
 follows it (`fragment_count` counts only the `moof`s read). When the cut falls in the media data of the
 last `moof`, each track ends at the last of its samples in that `moof` whose bytes are in the file.
 A run there with no per-sample fields (all its samples of the default size) lists only the samples
@@ -1198,8 +1200,9 @@ than the stream's previous packet.
 - `tests/fragment_cut.rs`: a fragmented file cut at every length after its `moov` opens and lists
   exactly the samples whose `moof` and bytes are in the file, also when its last `moof` gives them
   one default size, and lasts until the last of them stops being shown, also after B-frames the cut
-  lost and even where `mdhd` and `mvhd` declare more; damage before the end of the file still fails
-  to open, or stays listed.
+  lost and even where `mdhd` and `mvhd` declare more; a whole file that ends with the four zero bytes
+  of the QuickTime terminator keeps the durations they declare, while any other trailer shorter than
+  a box header counts as a cut; damage before the end of the file still fails to open, or stays listed.
 - `tests/oracle_demux.rs` and `tests/oracle_mux.rs` compare the demuxer and muxer with ffprobe and
   ffmpeg on generated fixtures in `target/fixtures/isobmff/` (`$CRAFT_MEDIA_FIXTURES_DIR`
   overrides it). Fixtures are never committed. `chapters_are_listed_by_ffprobe` checks that

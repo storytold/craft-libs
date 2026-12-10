@@ -83,22 +83,36 @@ fn a_fragmented_file_cut_short_lasts_as_long_as_the_samples_it_holds() {
     cuts_last_as_long_as_their_samples(fragmented_file());
 }
 
-/// With `mvhd` and `mdhd` declaring twice the durations of the samples of `file`, as for a
-/// recording whose later fragments are missing, the whole file keeps the declared durations, and
-/// `file` cut at every length after its `moov`, except where a top-level box other than a `moof`
-/// ends, lasts as long as the samples it holds. (They are shown in decode order.)
+/// `d` in the media timescale of `t`, in the movie timescale of `movie`.
+fn rescaled(d: u64, t: &Track, movie: &Mp4File) -> u64 {
+    u64::try_from(u128::from(d) * u128::from(movie.timescale) / u128::from(t.timescale)).unwrap()
+}
+
+/// Sets `mvhd` and `mdhd` of `file` to declare twice the durations of its samples, as for a
+/// recording whose later fragments are missing, and returns the declared movie and track durations.
+fn declare_twice_the_durations(file: &mut [u8]) -> (u64, Vec<u64>) {
+    let whole = open(&*file).unwrap();
+    let moov_end = BoxIter::new(file).map(Result::unwrap).find(|b| b.kind == b"moov").unwrap().end();
+    let headers: Vec<usize> = (0..moov_end - 4).filter(|&i| &file[i..i + 4] == b"mvhd" || &file[i..i + 4] == b"mdhd").collect();
+    let declared: Vec<u64> = whole.tracks.iter().map(|t| 2 * duration(&t.samples)).collect();
+    let movie = whole.tracks.iter().zip(&declared).map(|(t, &d)| rescaled(d, t, &whole)).max().unwrap();
+    assert_eq!(headers.len(), 1 + declared.len());
+    set_duration(file, headers[0], movie);
+    for (&at, &d) in headers[1..].iter().zip(&declared) {
+        set_duration(file, at, d);
+    }
+    (movie, declared)
+}
+
+/// With `mvhd` and `mdhd` declaring twice the durations of the samples of `file`, the whole file
+/// keeps the declared durations, and `file` cut at every length after its `moov`, except where a
+/// top-level box other than a `moof` ends, lasts as long as the samples it holds. (They are shown
+/// in decode order.)
 fn cuts_last_as_long_as_their_samples(mut file: Vec<u8>) {
     let whole = open(file.as_slice()).unwrap();
     let moov_end = BoxIter::new(&file).map(Result::unwrap).find(|b| b.kind == b"moov").unwrap().end();
-    let headers: Vec<usize> = (0..moov_end - 4).filter(|&i| &file[i..i + 4] == b"mvhd" || &file[i..i + 4] == b"mdhd").collect();
-    let rescaled = |d: u64, t: &Track| u64::try_from(u128::from(d) * u128::from(whole.timescale) / u128::from(t.timescale)).unwrap();
-    let declared: Vec<u64> = whole.tracks.iter().map(|t| 2 * duration(&t.samples)).collect();
-    let movie = whole.tracks.iter().zip(&declared).map(|(t, &d)| rescaled(d, t)).max().unwrap();
-    assert_eq!(headers.len(), 1 + declared.len());
-    set_duration(&mut file, headers[0], movie);
-    for (&at, &d) in headers[1..].iter().zip(&declared) {
-        set_duration(&mut file, at, d);
-    }
+    let rescaled = |d: u64, t: &Track| rescaled(d, t, &whole);
+    let (movie, declared) = declare_twice_the_durations(&mut file);
     let f = open(file.as_slice()).unwrap();
     assert_eq!(f.duration, movie);
     assert_eq!(f.tracks.iter().map(|t| t.duration).collect::<Vec<_>>(), declared);
@@ -117,6 +131,45 @@ fn cuts_last_as_long_as_their_samples(mut file: Vec<u8>) {
             longest = longest.max(rescaled(held, t));
         }
         assert_eq!(f.duration, longest, "cut at {len} of {}", file.len());
+    }
+}
+
+#[test]
+fn four_zero_bytes_after_a_whole_fragmented_file_are_not_a_cut() {
+    // The QuickTime terminator: a whole file that ends with it keeps the durations `mvhd` and
+    // `mdhd` declare, as it does without it.
+    let mut file = fragmented_file();
+    let whole = open(file.as_slice()).unwrap();
+    let (movie, declared) = declare_twice_the_durations(&mut file);
+    file.extend_from_slice(&[0; 4]);
+    let f = open(file.as_slice()).unwrap();
+    assert_eq!(f.duration, movie);
+    assert_eq!(f.tracks.iter().map(|t| t.duration).collect::<Vec<_>>(), declared);
+    for (t, w) in f.tracks.iter().zip(&whole.tracks) {
+        assert_eq!(t.samples, w.samples, "track {}", t.id);
+    }
+}
+
+#[test]
+fn any_other_trailer_shorter_than_a_box_header_is_a_cut() {
+    // The start of a box header the file ends inside: one to three of its leading zero bytes, its
+    // size (not zero), or more of it, up to one byte short of a whole header. Also five to seven
+    // zero bytes.
+    let mut file = fragmented_file();
+    let whole = open(file.as_slice()).unwrap();
+    declare_twice_the_durations(&mut file);
+    let header = [0, 0, 0, 0x10, b'm', b'd', b'a', b't'];
+    let zeros = [0; 7];
+    let trailers = (1..8).map(|n| &header[..n]).chain((5..8).map(|n| &zeros[..n]));
+    for trailer in trailers {
+        let f = open([file.as_slice(), trailer].concat().as_slice()).unwrap();
+        let mut longest = 0;
+        for (t, w) in f.tracks.iter().zip(&whole.tracks) {
+            assert_eq!(t.samples, w.samples, "track {} after {trailer:?}", t.id);
+            assert_eq!(t.duration, duration(&t.samples), "track {} after {trailer:?}", t.id);
+            longest = longest.max(rescaled(t.duration, t, &whole));
+        }
+        assert_eq!(f.duration, longest, "after {trailer:?}");
     }
 }
 
