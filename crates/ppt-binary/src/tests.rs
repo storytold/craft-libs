@@ -678,6 +678,32 @@ fn an_encrypted_presentation_says_so() {
 }
 
 #[test]
+fn broken_edit_chain_shares_the_persist_word_budget_with_fallback() {
+    let mut stream = Vec::new();
+    let directory_at = 3 * 36;
+    for k in 0..3u32 {
+        let at = stream.len() as u32;
+        let mut edit = le32(&[0, 0x0300_03F4, at, directory_at + 8 * (2 - k), 1, 5]);
+        edit.extend_from_slice(&[0; 4]);
+        stream.extend_from_slice(&atom(rt::USER_EDIT, 0, &edit));
+    }
+    for _ in 0..3 {
+        stream.extend_from_slice(&0u16.to_le_bytes());
+        stream.extend_from_slice(&rt::PERSIST_DIRECTORY.to_le_bytes());
+        stream.extend_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+    }
+    stream.resize(stream.len() + 4096, 0);
+    let cu = atom(rt::CURRENT_USER, 0, &le32(&[0x14, 0xE391_C05F, 72, 0, 0]));
+    let first_directory_words = (stream.len() - directory_at as usize - 8) / 4;
+    crate::doc::PERSIST_WORDS_READ.with(|n| n.set(0));
+    let result = crate::doc::read(&cu, &stream);
+    let words = crate::doc::PERSIST_WORDS_READ.with(|n| n.get());
+    assert!(words > first_directory_words, "fallback reads a directory the looping edit did not name: {words}");
+    assert!(words <= stream.len() / 4, "the chain and fallback read {words} words from a stream of {} words", stream.len() / 4);
+    assert!(matches!(result, Err(crate::PptError::Damaged(_))));
+}
+
+#[test]
 fn other_files_are_not_ppt() {
     assert!(!crate::sniff(b"PK\x03\x04"));
     assert!(!crate::sniff(&build(&[("WordDocument", b"x")])));
