@@ -142,6 +142,27 @@ mod tests {
         let clip = resources::ImageResource::new(resources::ids::CLIPPING_PATH, vec![1, b'P']);
         let tags = tiff::resources_to_bytes(&[clip]).unwrap();
         assert!(recover(&flat, Some(&tags), u64::MAX).is_none(), "a named clipping path keeps the original composite");
+        // A little-endian resource's ID and length are reversed too. Walk past an odd-length
+        // preceding block rather than only checking the first resource's signature or ID.
+        let metadata = resources::ImageResource::new(resources::ids::XMP, b"own".to_vec());
+        for clipped in [false, true] {
+            let mut records = vec![metadata.clone()];
+            if clipped {
+                records.push(resources::ImageResource::new(resources::ids::CLIPPING_PATH, vec![1, b'P']));
+            }
+            let big = tiff::resources_to_bytes(&records).unwrap();
+            let (little, warnings) = tiff::transcode::transcode_resources(&big, tiff::ByteOrder::Big, tiff::ByteOrder::Little).unwrap();
+            assert!(warnings.is_empty());
+            assert!(little.starts_with(b"MIB8"));
+            for tags in [&big, &little] {
+                let recovered = recover(&flat, Some(tags), u64::MAX);
+                if clipped {
+                    assert!(recovered.is_none(), "a later named clipping path keeps the composite in either byte order");
+                } else {
+                    assert_eq!(recovered.as_deref(), Some(rgba.as_slice()), "ordinary metadata allows matching alpha recovery in either byte order");
+                }
+            }
+        }
         flat[6] = 129;
         assert!(recover(&flat, None, u64::MAX).is_none(), "different stored colors forbid recovery");
     }
