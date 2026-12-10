@@ -45,13 +45,16 @@ struct Rig {
     view: Rc<RefCell<TimeView>>,
     playhead: Rc<Cell<Tick>>,
     id: Rc<Cell<Option<Id>>>,
+    header_extent: Rc<Cell<f32>>,
 }
 
 fn rig(setup: Setup) -> Rig {
     let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, setup.points_per_second)));
     let playhead = Rc::new(Cell::new(Tick::ZERO));
     let id = Rc::new(Cell::new(None));
+    let header_extent = Rc::new(Cell::new(0.0));
     let (shown, at, seen) = (view.clone(), playhead.clone(), id.clone());
+    let header = header_extent.clone();
     let mut fixture = Fixture::new(move |ui| {
         let mut view = shown.borrow_mut();
         let room = ui.max_rect();
@@ -60,6 +63,7 @@ fn rig(setup: Setup) -> Rig {
         let out = TimelineView::new(AREA, Bind::bound(&mut *view), format, setup.end)
             .automation_key("time")
             .track_key("timeline.tracks")
+            .header_extent(header.get())
             .wheel_scroll(setup.wheel)
             .follow(FollowMode::Page, false, at.get())
             .show(ui, |ui, _| {
@@ -75,7 +79,7 @@ fn rig(setup: Setup) -> Rig {
     });
     fixture.room(setup.room);
     fixture.settle();
-    Rig { fixture, view, playhead, id }
+    Rig { fixture, view, playhead, id, header_extent }
 }
 
 #[trial]
@@ -292,6 +296,32 @@ fn keyboard_zoom_after_host_pan_drops_the_old_anchor_even_when_the_view_returns(
     rig.zoom_steps(TimeCommand::ZoomIn);
     assert!(same_zoom(rig.shown().points_per_second, before.points_per_second));
     assert!((rig.playhead_x() - panned_x).abs() < 0.5);
+}
+
+#[trial]
+fn keyboard_zoom_after_a_host_pan_at_zero_width_drops_the_old_anchor() {
+    let mut rig = keyboard_zoom_rig(2.0, 5.0);
+    let before = rig.shown();
+    let anchor_x = rig.playhead_x();
+    rig.zoom_steps(TimeCommand::ZoomOut);
+    let clamped = rig.shown();
+    let clamped_x = rig.playhead_x();
+    assert_eq!(clamped.start, Tick::ZERO);
+    assert!(clamped_x < anchor_x - 0.5);
+
+    // Collapse only the time area, keeping the same mounted view while the host pans it.
+    let mounted = rig.id.get().expect("the mounted view");
+    rig.header_extent.set(rig.area().width());
+    rig.view.borrow_mut().start = seconds(0.5);
+    rig.fixture.frame(vec![]);
+    assert_eq!(rig.id.get(), Some(mounted));
+    rig.header_extent.set(0.0);
+    *rig.view.borrow_mut() = clamped;
+    rig.fixture.settle();
+
+    rig.zoom_steps(TimeCommand::ZoomIn);
+    assert!(same_zoom(rig.shown().points_per_second, before.points_per_second));
+    assert!((rig.playhead_x() - clamped_x).abs() < 0.5);
 }
 
 #[trial]

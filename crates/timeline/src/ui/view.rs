@@ -931,6 +931,7 @@ impl Component for TimelineView<'_> {
         let width = self.width(cx.rect);
         let valid = target.points_per_second > 0.0 && target.points_per_second.is_finite() && width > 0.0;
         if !valid {
+            cx.memory::<Anim>().keyboard_zoom = self.anim.keyboard_zoom;
             return;
         }
         if self.press_view == PressView::Held {
