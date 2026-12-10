@@ -197,6 +197,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     visibility_key: Option<craft_keymap::Chord>,
     blend_rows: bool,
     filter_bar: bool,
+    external_filter_search_focused: bool,
     filter_enabled: bool,
     filter_types: Vec<FilterBy>,
     no_matches_message: Option<Label>,
@@ -210,6 +211,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
     footer: Option<FooterFn<'a>>,
     deletable: bool,
+    focus_rows_on_press: bool,
 }
 
 /// How a layer row is drawn.
@@ -278,6 +280,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key: None,
             blend_rows: true,
             filter_bar: true,
+            external_filter_search_focused: false,
             filter_enabled: true,
             filter_types: FilterBy::ALL.to_vec(),
             no_matches_message: None,
@@ -291,6 +294,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             drops: None,
             footer: None,
             deletable: false,
+            focus_rows_on_press: true,
         }
     }
 
@@ -331,6 +335,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Whether a pointer press in the rows takes keyboard focus (default on). Off leaves focus
+    /// where it is while pointer presses still select layers. Keyboard and accessibility focus
+    /// can still enter the rows and use their navigation keys.
+    pub fn focus_rows_on_press(mut self, on: bool) -> Self {
+        self.focus_rows_on_press = on;
+        self
+    }
+
     /// The app's key that flips the eyes of the selected layers as one gesture while the rows have focus (PhotoCraft's
     /// Cmd+, for Hide Layers), shown in the eye's tooltip.
     pub fn visibility_key(mut self, key: craft_keymap::Chord) -> Self {
@@ -348,6 +360,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     /// `children()` itself turns it off.
     pub fn filter_bar(mut self, filter_bar: bool) -> Self {
         self.filter_bar = filter_bar;
+        self
+    }
+
+    /// Reports search focus when the host draws its own filter bar.
+    /// Used by the empty-results announcement only when the panel's filter bar is off.
+    /// Report false when the external search is hidden or unfocused.
+    pub fn external_filter_search_focused(mut self, focused: bool) -> Self {
+        self.external_filter_search_focused = focused;
         self
     }
 
@@ -449,6 +469,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key,
             blend_rows,
             filter_bar,
+            external_filter_search_focused,
             filter_enabled,
             filter_types,
             no_matches_message,
@@ -462,6 +483,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             drops,
             footer: mut host_footer,
             deletable,
+            focus_rows_on_press,
         } = self;
         let tree: &T = tracked;
         let env = Env::of(ui);
@@ -488,11 +510,12 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,
             deletable,
+            focus_rows_on_press,
             drops: drops.as_deref(),
         };
         let events = RefCell::new(Vec::new());
         let current = RefCell::new(LayerFilter::default());
-        let filter_focused = Cell::new(false);
+        let filter_focused = Cell::new(!filter_bar && external_filter_search_focused);
         let unlock_label = words.unlock_layer.clone();
 
         let mut shown = Stack::new()
