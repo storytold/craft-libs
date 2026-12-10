@@ -418,3 +418,29 @@ fn a_nodes_reported_step_is_what_an_arrow_moves_its_frequency() {
     assert!(after.0 > before.0, "the arrow raises the frequency: {before:?} then {after:?}");
     assert!(near(step, after.0 - before.0, 1e-3), "the reported step {step} is the arrow's move {}", after.0 - before.0);
 }
+
+/// A spectrum paints behind the curve: its fill comes before the curve's stroke, and a louder band stands taller.
+#[trial]
+fn a_spectrum_fills_behind_the_curve_and_rises_with_its_levels() {
+    use craft_audio::ui::response::PlotSpectrum;
+    // quiet below 1 kHz, loud above it
+    let levels: Vec<[f64; 2]> =
+        [100.0, 300.0, 900.0, 1_100.0, 3_000.0, 9_000.0].iter().map(|&f| [f, if f < 1_000.0 { -80.0 } else { -10.0 }]).collect();
+    let mut fixture = Fixture::new(move |ui| {
+        ResponsePlot::new("Response", PlotAxis::LogFrequency, -30.0..=30.0)
+            .curve(PlotCurve::new(|_| Some(0.0), 0))
+            .spectrum(PlotSpectrum::new(&levels, -90.0..=0.0))
+            .show(ui);
+    });
+    fixture.room(vec2(640.0, 400.0)).settle();
+    let shapes = fixture.frame_shapes();
+    let fill = shapes.iter().position(|shape| matches!(shape, Shape::Mesh(mesh) if !mesh.vertices.is_empty())).expect("the spectrum is filled");
+    let curve = shapes.iter().rposition(|shape| matches!(shape, Shape::Path(_) | Shape::LineSegment { .. })).expect("the curve is stroked");
+    assert!(fill < curve, "the fill paints before the curve");
+    let Shape::Mesh(mesh) = &shapes[fill] else { unreachable!() };
+    let top_at =
+        |x_from: f32, x_to: f32| mesh.vertices.iter().filter(|v| (x_from..x_to).contains(&v.pos.x)).map(|v| v.pos.y).fold(f32::INFINITY, f32::min);
+    let (left, right) = mesh.vertices.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(v.pos.x), hi.max(v.pos.x)));
+    let quarter = (right - left) / 4.0;
+    assert!(top_at(right - quarter, right + 1.0) < top_at(left, left + quarter), "the loud end stands taller than the quiet end");
+}
