@@ -534,10 +534,7 @@ impl NumberCodec {
         let decimals = if self.round_trip_f32 { self.decimals } else { self.truncate_display.unwrap_or(self.decimals) };
         let place = 10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX));
         let inside = |end: f64, other: f64| (decimals > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
-        [Some(low), Some(high), inside(low, high), inside(high, low)]
-            .into_iter()
-            .flatten()
-            .map(move |number| self.format(&Some(number)))
+        [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten().map(move |number| self.format(&Some(number)))
     }
 
     /// The codec's normal precision, before any display-only truncation.
