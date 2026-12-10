@@ -3,7 +3,7 @@
 use super::button::ButtonOutput;
 use super::face::{self, tinted};
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Pointer as _, PopupKind, Props, Role, Styled as _};
-use crate::controls::disclosure::DisclosureGlyph;
+use crate::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use crate::primitives::{Draw, IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
@@ -136,7 +136,8 @@ pub enum PressFocus {
 
 type DragSource<'a> = Box<dyn Fn(&mut Cx<'_, IconButton<'a>>) + 'a>;
 
-/// An icon button, square unless it carries a popup mark beside the icon. Its label is its accessible name. A selected
+/// A square button showing only an icon. A popup arrow can extend the button at the reading end.
+/// Its label is its accessible name. A selected
 /// button (`selected(true)`) shows the on look: the host owns the state and a click is reported in the response.
 /// [`ButtonOutput::held`] reports the press from its start to its end. A button whose menu picks one of its rows (an
 /// Align To button) gives the picked row as its [`choice`](Self::choice): it then reads as a combo box named by its
@@ -308,8 +309,16 @@ impl Component for IconButton<'_> {
             let arrow_center = center + Vec2::new(direction * (side + gap) * fit / 2.0, 0.0);
             glyph = egui::Rect::from_center_size(icon_center, Vec2::splat(side * fit));
             let arrow_rect = egui::Rect::from_center_size(arrow_center, Vec2::splat(arrow * fit));
-            let face = DisclosureGlyph::dropdown_of(cx.env.get());
-            draw.icon(arrow_rect, &tinted(&face, ink));
+            match cx.env.get::<DropdownArrow>() {
+                DropdownArrow::Chevron => {
+                    let points = DisclosureGlyph::dropdown_form().path(arrow_rect, cx.env.direction());
+                    draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, ink);
+                }
+                DropdownArrow::Triangle => {
+                    let points = DisclosureGlyph::new(1.0).path(arrow_rect, cx.env.direction());
+                    draw.fill(&PaintShape::Polygon(points), ink);
+                }
+            }
         }
         draw.icon(glyph, &tinted(&self.icon, ink));
         match mark {

@@ -54,26 +54,55 @@ fn a_tool_picker_uses_one_named_button_for_its_icon_and_arrow() {
     let tool = fixture.by_label("Crop Tool").expect("the accessible picker button");
     assert_eq!(fixture.by_role(Role::BUTTON).len(), 1);
     assert_eq!(fixture.tree().expanded_of(tool.node), Some(false));
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().expanded_of(tool.node), Some(true), "Tab reaches the picker and Space opens it");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().expanded_of(tool.node), Some(false), "Space closes the picker again");
+
     let icon = egui::pos2(tool.rect.left() + tool.rect.width() * 0.25, tool.rect.center().y);
     let arrow = egui::pos2(tool.rect.right() - tool.rect.width() * 0.15, tool.rect.center().y);
 
     for (point, expanded) in [(icon, true), (arrow, false)] {
         fixture.frame(vec![moved(point)]);
         fixture.advance(craft_ui::contract::tooltip::DELAY).settle();
-        assert!(!fixture.texts().iter().any(|run| run.text == "Crop Tool"), "hover must leave the tool-name tooltip hidden");
+        assert!(fixture.by_role(Role::TOOLTIP).is_empty(), "hover must not show a tooltip, even an empty one");
         fixture.click_at(point).settle();
         assert_eq!(fixture.tree().expanded_of(tool.node), Some(expanded), "both glyphs dispatch through the picker button");
     }
-    fixture.key(Key::Space, Modifiers::NONE).settle();
-    assert_eq!(fixture.tree().expanded_of(tool.node), Some(true), "keyboard activation uses the same button");
-    fixture.key(Key::Space, Modifiers::NONE).settle();
-
     fixture.frame(vec![moved(icon)]);
     fixture.frame(vec![secondary(icon, true)]);
     fixture.frame(vec![secondary(icon, false)]);
     fixture.settle();
     assert!(fixture.by_label("Reset Tool").is_some(), "right-click still opens the host's context menu");
     assert!(!open.get(), "opening Reset does not also open the picker");
+}
+
+/// Both dropdown glyphs fit the arrow side of an icon button placed in a narrower slot.
+#[trial]
+fn a_tool_picker_arrow_fits_its_narrow_button() {
+    use craft_ui::buttons::PopupMark;
+    use craft_ui::contract::PopupKind;
+    use craft_ui::controls::disclosure::DropdownArrow;
+
+    for (look, filled) in [(DropdownArrow::Chevron, false), (DropdownArrow::Triangle, true)] {
+        let mut fixture = Fixture::new(|ui| {
+            let rect = Rect::from_min_size(ui.cursor().min + Vec2::splat(8.0), Vec2::new(12.0, 24.0));
+            IconButton::new(IconId::new("crop"))
+                .label("Crop Tool")
+                .popup(PopupKind::Dialog)
+                .popup_mark(PopupMark::Beside)
+                .show_at(ui, rect);
+        });
+        fixture.root_value(look).settle();
+        let button = fixture.by_label("Crop Tool").expect("the narrow picker button");
+        let points = fixture.frame_shapes().into_iter().find_map(|shape| match shape {
+            egui::Shape::Path(path) if path.points.len() == 3 && path.closed == filled => Some(path.points),
+            _ => None,
+        });
+        let points = points.expect("the configured arrow was painted");
+        assert!(points.iter().all(|&point| button.rect.contains(point) && point.x > button.rect.center().x));
+    }
 }
 
 /// Painted hints and over-picture bars must resolve one surface in the current theme, rather than maintaining two
