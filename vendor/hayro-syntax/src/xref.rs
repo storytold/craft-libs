@@ -23,6 +23,7 @@ use crate::sync::{Arc, FxHashMap, Mutex, RwLock, RwLockExt};
 use crate::trivia::is_white_space_character;
 use crate::util::findr_needle;
 use crate::{DecodeLimits, PdfData, object};
+use alloc::borrow::Cow;
 use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -590,6 +591,54 @@ impl XRef {
         }
     }
 
+    pub(crate) fn bounded_direct_objects(
+        &self,
+        max_entries: usize,
+        max_bytes: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<(ObjectIdentifier, Object<'_>)>> {
+        let Inner::Some(repr) = &self.0 else { return None };
+        let data = repr.data.get().as_ref();
+        if data.len() > max_bytes || self.is_encrypted() || cancelled() {
+            return None;
+        }
+        let mut entries = {
+            let map = repr.map.get();
+            if map.repaired || map.xref_map.len() > max_entries {
+                return None;
+            }
+            let mut entries = Vec::with_capacity(map.xref_map.len());
+            for (&id, entry) in &map.xref_map {
+                let EntryType::Normal(offset) = *entry else { return None };
+                entries.push((offset, id));
+            }
+            entries
+        };
+        let end = find_last_xref_pos_controlled(data, None)?;
+        if !data.get(end..)?.starts_with(b"xref") || more_than_one_startxref(data) {
+            return None;
+        }
+        let object_data = data.get(..end)?;
+        // Disjoint spans bound parse work and prevent a damaged stream from consuming the next
+        // indexed object. A gap containing another object also makes this proof ineligible.
+        entries.sort_unstable_by_key(|&(offset, _)| offset);
+        let mut prefix = Reader::new(object_data.get(..entries.first()?.0)?);
+        prefix.skip_white_spaces_and_comments();
+        if !prefix.at_end() {
+            return None;
+        }
+        let mut objects = Vec::with_capacity(entries.len());
+        for (i, &(offset, id)) in entries.iter().enumerate() {
+            if cancelled() || !offset.checked_sub(1).and_then(|at| data.get(at)).is_some_and(|b| matches!(*b, b'\n' | b'\r')) {
+                return None;
+            }
+            let next = entries.get(i + 1).map_or(end, |&(next, _)| next);
+            let span = object_data.get(offset..next)?;
+            objects.push((id, direct_object_in_span(span, id)?));
+        }
+        (!cancelled()).then_some(objects)
+    }
+
     pub(crate) fn objects(&self) -> impl IntoIterator<Item = Object<'_>> + '_ {
         match &self.0 {
             Inner::Dummy => unimplemented!(),
@@ -891,6 +940,50 @@ impl XRef {
             }
         }
     }
+}
+
+fn direct_object_in_span(span: &[u8], id: ObjectIdentifier) -> Option<Object<'_>> {
+    let mut reader = Reader::new(span);
+    if reader.read_without_context::<ObjectIdentifier>()? != id
+        || reader.peek_byte().is_some_and(crate::trivia::is_regular_character)
+    {
+        return None;
+    }
+    reader.skip_white_spaces_and_comments();
+    let start = reader.offset();
+    // A dummy context prevents stream lengths and other values from fetching or repairing the
+    // live xref. Alias objects and streams without direct lengths are ineligible.
+    let MaybeRef::NotRef(object) = reader.read_without_context::<MaybeRef<Object<'_>>>()? else { return None };
+    let body = span.get(start..reader.offset())?;
+    match &object {
+        Object::Null(_) if body != b"null" => return None,
+        Object::Stream(stream) => {
+            let dict = stream.dict();
+            if dict.contains_key(TYPE)
+                && !matches!(dict.get_raw::<Name<'_>>(TYPE), Some(MaybeRef::NotRef(kind)) if !matches!(kind.as_ref(), b"XRef" | b"ObjStm"))
+            {
+                return None;
+            }
+            let Some(MaybeRef::NotRef(length)) = dict.get_raw::<usize>(b"Length") else { return None };
+            let before_marker = body.strip_suffix(b"endstream")?;
+            let Cow::Borrowed(raw) = stream.raw_data() else { return None };
+            // A missing marker can leave the reader at the end of the payload. Require a
+            // separate marker after the declared bytes.
+            if raw.len() != length || raw.as_ptr_range().end > before_marker.as_ptr_range().end {
+                return None;
+            }
+        }
+        _ => {}
+    }
+    if matches!(&object, Object::Null(_) | Object::Number(_) | Object::Boolean(_))
+        && reader.peek_byte().is_some_and(crate::trivia::is_regular_character)
+    {
+        return None;
+    }
+    reader.skip_white_spaces_and_comments();
+    reader.forward_tag(b"endobj")?;
+    reader.skip_white_spaces_and_comments();
+    reader.at_end().then_some(object)
 }
 
 /// An input that is passed to the xref constructor so that we can fully resolve
