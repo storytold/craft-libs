@@ -6,6 +6,8 @@
 //! - OkLab and OkLCh ([`oklab`]).
 //! - Monotone tone curves and 1D lookup tables ([`curve`]).
 //! - PQ tone mapping with the reference EETF of Report ITU-R BT.2408 Annex 5 ([`tonemap`]).
+//! - HLG to SDR with the BT.2100 HLG OOTF at an SDR display's system gamma, and its reference
+//!   values; the OOTF of any display and its inverse ([`hlg`]).
 //!
 //! Frame color tags, Y'CbCr matrices and the transfer functions (sRGB, PQ, HLG) are in
 //! `craft-color`; this crate builds on them. Every function that runs per pixel works on `f32`
@@ -14,8 +16,11 @@
 
 pub mod cct;
 pub mod curve;
+pub mod hlg;
 pub mod oklab;
 mod space;
 pub mod tonemap;
 
-pub use space::{BRADFORD, D50, D65, DISPLAY_P3, Mat3, REC601_525, REC601_625, REC2020, RgbSpace, SRGB, Xy, bradford, bradford_xyz};
+pub use space::{
+    ADOBE_RGB, BRADFORD, D50, D65, DISPLAY_P3, Mat3, PROPHOTO, REC601_525, REC601_625, REC2020, RgbSpace, SRGB, Xy, bradford, bradford_xyz,
+};
