@@ -37,9 +37,10 @@ pub struct LevelMeterStyle {
     #[style(metrics)]
     metrics: Metrics,
     track: TrackLook,
-    good: Stateful<StyleColor>,
-    warn: Stateful<StyleColor>,
-    bad: Stateful<StyleColor>,
+    /// The zone tones: their rest looks, since a reading shows the same under the pointer as away from it.
+    good: StyleColor,
+    warn: StyleColor,
+    bad: StyleColor,
     thin: f32,
     /// The app's meter look ([`MeterLook`]).
     look: MeterLook,
@@ -112,7 +113,7 @@ impl Component for LevelMeter<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: LevelMeterStyleKey) -> LevelMeterStyle {
-        let fill = |tone| cx.with_variant(Variant::look(Emphasis::Solid, tone)).variant_look().fill;
+        let fill = |tone| cx.with_variant(Variant::look(Emphasis::Solid, tone)).variant_look().fill.off.rest;
         LevelMeterStyle {
             metrics: Metrics::new(),
             track: craft_ui::display::bar_track(cx),
@@ -190,7 +191,7 @@ impl Component for LevelMeter<'_> {
             } else {
                 self.clip_light.is_some_and(|threshold| self.peak.is_some_and(|peak| peak >= threshold))
             };
-            let color = if lit { cx.resolve(&cx.style.bad) } else { cx.resolve(&cx.style.track.unfilled) };
+            let color = if lit { cx.style.bad } else { cx.resolve(&cx.style.track.unfilled) };
             draw.fill(&PaintShape::Rect(cell, CornerRadius::ZERO), color);
         }
         if !self.in_well {
@@ -224,13 +225,13 @@ impl Component for LevelMeter<'_> {
             if b <= a {
                 continue;
             }
-            let top = cx.resolve(color);
+            let top = *color;
             // The zones that shade: the zone's extent and its floor tone. Video shades the good zone alone, from a darker
             // good tone; Desk shades every zone, the warn zone from the good tone and the bad zone from the warn tone.
             let shaded = match (cx.style.look, zone) {
                 (MeterLook::Video | MeterLook::Desk, 0) => Some((0.0, warn_top, top.mix(cx.style.shade, SHADE_AT_FLOOR))),
-                (MeterLook::Desk, 1) => Some((warn_top, bad_top, cx.resolve(&cx.style.good))),
-                (MeterLook::Desk, _) => Some((bad_top, 1.0, cx.resolve(&cx.style.warn))),
+                (MeterLook::Desk, 1) => Some((warn_top, bad_top, cx.style.good)),
+                (MeterLook::Desk, _) => Some((bad_top, 1.0, cx.style.warn)),
                 (MeterLook::Standard | MeterLook::Video, _) => None,
             };
             let Some((from_zone, to_zone, floor)) = shaded else {
@@ -255,8 +256,8 @@ impl Component for LevelMeter<'_> {
             if length > 0.0 {
                 let at = share(peak).max((cx.style.thin / length).min(1.0));
                 let width = (cx.style.thin / length).min(at);
-                let color = if peak > self.peak_danger { &cx.style.bad } else { &cx.style.warn };
-                draw.fill(&PaintShape::Rect(span(at - width, at), CornerRadius::ZERO), cx.resolve(color));
+                let color = if peak > self.peak_danger { cx.style.bad } else { cx.style.warn };
+                draw.fill(&PaintShape::Rect(span(at - width, at), CornerRadius::ZERO), color);
             }
         }
     }
