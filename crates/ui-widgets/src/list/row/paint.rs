@@ -530,7 +530,7 @@ fn toggle_lamp(draw: &Draw<'_>, cx: &Cx<'_, ListRow<'_>>, part: PartRef, face: R
         ToggleState::Off => 0.0,
     };
     let cell = cx.part_state(part);
-    lamp_face(draw, face, level, draw.role(|c| c.accent.solid), cell.t.hover, f32::from(u8::from(cell.state == State::Pressed)));
+    lamp_face(draw, face, level, draw.role(|c| c.accent.solid), cell.t.hover, cell.t.press);
 }
 
 /// The down-right clipping mark: a stem down from the top, then a leg toward the reading end with an arrowhead.

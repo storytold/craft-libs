@@ -161,9 +161,13 @@ pub struct IconPicker<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// ([`PictureEdge::Fill`]).
     #[prop]
     picture_edge: PictureEdge,
-    /// The search field's text, bound to the host's string so it can set and read the filter.
+    /// Binds the search field to the host's string, so the host can set and read the filter. Without a search field
+    /// the string still filters the cells.
+    #[prop]
     query: Bind<'a, String>,
-    /// The grid's automation key, which names its cells and its empty line (`<key>.empty`).
+    /// Names the picker's grid for automation: the cells' collection key, and `<key>.empty` for its empty line. A cell
+    /// keyed by its item (`IconPickerItem::automation_key`) keeps its own key.
+    #[prop(into, name = "automation_key")]
     key: Option<Arc<str>>,
 }
 
@@ -242,22 +246,6 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             query: Bind::kept(),
             key: None,
         }
-    }
-
-    /// Binds the search field to the host's string, so the host can set and read the filter. Without a search field
-    /// the string still filters the cells.
-    #[must_use]
-    pub fn query(mut self, query: Bind<'a, String>) -> Self {
-        self.query = query;
-        self
-    }
-
-    /// Names the picker's grid for automation: the cells' collection key, and `<key>.empty` for its empty line. A cell
-    /// keyed by its item (`IconPickerItem::automation_key`) keeps its own key.
-    #[must_use]
-    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
-        self.key = Some(key.into());
-        self
     }
 
     /// Shows the picker and returns what the user did this pass.
