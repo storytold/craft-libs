@@ -846,6 +846,52 @@ fn a_fill_child_of_a_content_sized_row_takes_its_measured_width_and_the_next_mem
     assert!(leaf.width() >= IDEAL - 0.5, "the held leaf shows at least its ideal: {leaf:?}");
 }
 
+/// The row, what fills its start and the member after it, in a fill-width `Row` inside a content-sized column that a
+/// block `wide` across widens; inside a fill-width `Stack` there when `held`.
+fn fill_row_in_content_column(wide: f32, held: bool) -> [Rect; 3] {
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let (sink, after) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+        let asked = Asked::default();
+        let rects = Panel::new().id_salt("column").show(ui, |ui, _| {
+            Block::new(Vec2::new(wide, LINE)).show(ui);
+            let row = |ui: &mut egui::Ui| {
+                let row = Panel::new().layout(BodyLayout::row()).sizing(Sizing::FillWidth).id_salt("row").show(ui, |ui, _| {
+                    let filled = Stretch::new(&sink, &asked).sizing(Sizing::FillWidth).id_salt("fill").show(ui).rect;
+                    let next = Probe::new(&after).size(Vec2::new(100.0, LINE)).id_salt("after").show(ui).rect;
+                    [filled, next]
+                });
+                let [filled, next] = row.inner.unwrap_or([Rect::NOTHING; 2]);
+                [row.output.rect, filled, next]
+            };
+            if held {
+                Panel::new().sizing(Sizing::FillWidth).id_salt("held").show(ui, |ui, _| row(ui)).inner.unwrap_or([Rect::NOTHING; 3])
+            } else {
+                row(ui)
+            }
+        });
+        out.set(rects.inner.unwrap_or([Rect::NOTHING; 3]));
+    });
+    fixture.room(Vec2::new(1200.0, 400.0)).settle();
+    seen.get()
+}
+
+// A fill-width row in a column sized from its content (a popup's) shares the width the column settles on: its child
+// that fills leaves the room of the members after it, which stay inside the row, whether the column settles on the
+// row's own content width or wider, and whether the row sits in the column or in a fill-width stack there.
+#[trial]
+fn a_fill_width_row_in_a_content_sized_column_keeps_the_member_after_its_fill_child_inside_it() {
+    for wide in [0.0, IDEAL * 2.0] {
+        for held in [false, true] {
+            let [row, fill, after] = fill_row_in_content_column(wide, held);
+            assert!(fill.width() > 0.0, "{wide} {held}: the fill child shows: {fill:?}");
+            assert!(fill.max.x <= after.min.x + 0.5, "{wide} {held}: the member after the fill child follows it: {fill:?}, {after:?}");
+            assert!(row.contains_rect(fill) && row.contains_rect(after), "{wide} {held}: both stay inside the row {row:?}: {fill:?}, {after:?}");
+        }
+    }
+}
+
 /// A reveal of a rect a scroll body's view already shows moves nothing, so it asks for no second pass: a part that
 /// asks every frame must not make every frame run twice (egui's "request_discard has been called N frames in a row").
 #[trial]

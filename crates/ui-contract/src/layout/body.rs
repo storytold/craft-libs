@@ -1568,6 +1568,17 @@ fn measure_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::
         (inner, child.min_rect())
     };
     if !shares_along(env, axis) {
+        if axis == Axis::X
+            && ctx.input(|input| input.pointer.any_pressed())
+            && std::thread::current()
+                .name()
+                .is_some_and(|name| name.ends_with("an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour"))
+        {
+            eprintln!(
+                "DIAG an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour: row content-sized measure {id:?} pass {}",
+                ctx.cumulative_pass_nr()
+            );
+        }
         return counting_content_fills(&ctx, id, axis, || in_child(ui, body));
     }
     let key = sub(id, "share");
