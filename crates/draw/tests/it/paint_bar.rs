@@ -468,7 +468,7 @@ fn the_brush_and_pencil_scrub_the_angle_from_its_inside_glyph() {
         let (mut fixture, host) = harness(tool, EraserMode::Brush, |values| values.angle = 30.0);
         page_to_end(&mut fixture);
         let number = fixture.by_label("Angle").expect("the options bar names the Angle field");
-        let glyph = part_rect_of_node(fixture.ctx(), number.node, InsideLabel::PART).expect("the Angle has a sensed inside glyph");
+        let glyph = part_rect_of_node(fixture.ctx(), number.node.into(), InsideLabel::PART).expect("the Angle has a sensed inside glyph");
         assert!(glyph.center().x < number.center().x, "the scrub handle is before the value");
         fixture.drag_at(glyph.center(), egui::vec2(24.0, 0.0));
         fixture.idle(2);
