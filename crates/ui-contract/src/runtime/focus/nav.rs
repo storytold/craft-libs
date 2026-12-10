@@ -46,15 +46,22 @@ enum Slot {
     Group(Id),
 }
 
-/// A roving group's members as a flat outline of enabled positions.
+/// The last pass's bounds of the stops, by stop key (`pointer::stop_bounds`).
+type StopBounds =std::collections::HashMap<StopKey, egui::Rect>;
+
+/// A roving group's members as a flat outline of enabled positions, with each member's bounds for a spatial move.
 struct Members {
     len: usize,
     first_column: Option<usize>,
+    rects: Vec<Option<egui::Rect>>,
 }
 
 impl NavOutline for Members {
     fn len(&self) -> usize {
         self.len
+    }
+    fn rect(&self, at: usize) -> Option<egui::Rect> {
+        self.rects.get(at).copied().flatten()
     }
     fn first_column(&self) -> Option<usize> {
         self.first_column
@@ -668,7 +675,7 @@ impl State {
     /// stop in the body of a group that moves with Up and Down only, which it did not join, hands the group those
     /// keys: they enter the group at its first or last member. A move a nested group does not take passes to its
     /// parent, which steps from the nested group as one member and enters a nested group at its arrival member.
-    fn roving_move(&mut self, from: StopKey, mv: NavMove, mods: MoveMods, horizontal: bool) -> Option<Vec<Act>> {
+    fn roving_move(&mut self, from: StopKey, mv: NavMove, mods: MoveMods, horizontal: bool, bounds: &StopBounds) -> Option<Vec<Act>> {
         let current = self.find_stop(from)?;
         let (mut group, member) = match current.stop.group {
             Some(group) => (self.group(group)?, true),
@@ -717,8 +724,22 @@ impl State {
         if group.row && mv == NavMove::Back && at == Some(0) {
             return Some(self.row_owner(&group).map(|rec| self.focus_stop(rec)).unwrap_or_default());
         }
+        // A member's place: a stop's own bounds, a nested group's the union of its stops'.
+        let rects = members
+            .iter()
+            .map(|slot| match slot {
+                Slot::Stop(rec) => bounds.get(&rec.stop.key()).copied(),
+                Slot::Group(id) => self
+                    .last_stops
+                    .iter()
+                    .filter(|rec| rec.stop.group == Some(*id))
+                    .filter_map(|rec| bounds.get(&rec.stop.key()).copied())
+                    .reduce(|all, next| all.union(next)),
+            })
+            .collect();
+        let outline = Members { len: members.len(), first_column: group.roving.first_column, rects };
         let mut state = group.roving.state(at);
-        match step(group.roving.shape, &Members { len: members.len(), first_column: group.roving.first_column }, &mut state, mv, mods) {
+        match step(group.roving.shape, &outline, &mut state, mv, mods) {
             NavStep::Moved(to) => {
                 let arrival = match &members[to] {
                     Slot::Stop(rec) => Some(rec.clone()),
@@ -1157,7 +1178,8 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
 /// Applies a roving move of the group that `from` belongs to. `None` when `from` is no group member or the
 /// group does not take the move; the caller then routes the move to the component.
 pub(crate) fn roving_move(ctx: &Context, from: StopKey, mv: NavMove, mods: MoveMods, horizontal: bool) -> Option<()> {
-    let acts = super::with(ctx, |state| state.roving_move(from, mv, mods, horizontal))?;
+    let bounds = crate::runtime::pointer::stop_bounds(ctx);
+    let acts = super::with(ctx, |state| state.roving_move(from, mv, mods, horizontal, &bounds))?;
     super::apply(ctx, acts);
     Some(())
 }

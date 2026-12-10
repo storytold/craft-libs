@@ -13,6 +13,7 @@ use craft_ui::contract::{
 use craft_ui::display::Lamp;
 use craft_ui::primitives::{IconSpec, PaintShape, StrokeWidth, TextRun, Wrap};
 use craft_ui::runtime::access::part_key;
+use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx, SurfaceKind, TypeRole};
@@ -346,8 +347,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for ClipLauncher<'_
             cx.part(laid.part, laid.rect)
                 .sense(Sense::CLICK | Sense::DRAG | Sense::FOCUS | Sense::CONTEXT_CLICK)
                 .focusable()
-                // Enter and Space hold the focused slot until they come up; an AccessKit click has no release.
-                .access_click(false)
                 .tooltip(slot.hint.clone());
         }
         cx.roving(Roving::new(NavShape::Spatial));
@@ -378,7 +377,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for ClipLauncher<'_
             .filter(|part| part.key == SLOT)
             .and_then(|part| laid.clips().find(|(laid, _)| laid.part == part))
             .map(|(laid, slot)| (slot.key.clone(), laid.rect));
-        let activated = cx.activation().is_some_and(|activation| activation.by_key);
+        // Enter and Space hold the focused slot until they come up. An AccessKit click on a slot, focused or not,
+        // launches that slot: no key-up follows it, so it presses and releases at once.
+        let clicked = laid
+            .clips()
+            .find(|(laid, _)| matches!(cx.part_activated(laid.part), Some(FireSource::Access)))
+            .map(|(laid, slot)| (slot.key.clone(), laid.rect));
+        let activated = clicked.is_some() || cx.activation().is_some_and(|activation| activation.by_key);
+        let lead = clicked.or(lead);
         for event in Momentary::new().read(&cx.ctx, &press, delta, |pos| laid.clip_at(pos), lead, activated) {
             events.push(match event {
                 MomentaryEvent::Strike { key, .. } => LauncherEvent::Press(key),
