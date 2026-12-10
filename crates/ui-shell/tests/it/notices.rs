@@ -413,3 +413,49 @@ fn a_card_first_shown_under_the_pointer_counts_from_the_leave() {
     fixture.advance(f64::from(TIMEOUT) * 0.5).frame(Vec::new());
     assert!(!queued(&fixture), "a full delay after the leave the card is gone");
 }
+
+/// A card first shown under the pointer whose hold ends in the second pass of that same frame was painted in that
+/// frame like any other card, so its delay counts from the next frame: a long command run between them counts nothing
+/// against it, as for a card never held.
+#[trial]
+fn a_card_first_shown_held_and_left_in_one_frame_gets_its_whole_delay() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    const TIMEOUT: f32 = 2.0;
+    const MESSAGE: &str = "poster.png was saved.";
+    let window = WindowKey::new("toast-held-one-frame");
+    let (post, split) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let (shell, asks, twice) = (window.clone(), post.clone(), split.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if asks.take() {
+            toast::post(ui.ctx(), &shell, Toast::new(MESSAGE).timeout(Some(TIMEOUT)));
+        }
+        // The host shows each card; in a split frame the first pass has it held and the second does not.
+        let first_pass = ui.ctx().current_pass_index() == 0;
+        for card in toast::cards(ui.ctx(), &shell) {
+            toast::shown(ui.ctx(), card.id, MESSAGE, twice.get() && first_pass);
+        }
+        if twice.get() && first_pass {
+            ui.ctx().request_discard("the hold ends in the frame's second pass");
+        }
+    });
+    fixture.room(egui::Vec2::new(800.0, 600.0));
+    fixture.settle();
+
+    post.set(true);
+    split.set(true);
+    fixture.frame(Vec::new());
+    split.set(false);
+    assert_eq!(fixture.passes(), 2, "the card's first frame ran twice");
+    let card = toast::cards(fixture.ctx(), &window).first().map(|card| card.id).expect("the card is queued");
+    let queued = |fixture: &Fixture| toast::cards(fixture.ctx(), &window).iter().any(|shown| shown.id == card);
+
+    // A command runs five delays before the next frame.
+    fixture.advance(f64::from(TIMEOUT) * 5.0).frame(Vec::new());
+    assert!(queued(&fixture), "the command's run counts nothing against the card");
+    fixture.advance(f64::from(TIMEOUT) * 0.75).frame(Vec::new());
+    assert!(queued(&fixture), "the card has its whole delay from the frame after it was painted");
+    fixture.advance(f64::from(TIMEOUT) * 0.5).frame(Vec::new());
+    assert!(!queued(&fixture), "a full delay later the card is gone");
+}
