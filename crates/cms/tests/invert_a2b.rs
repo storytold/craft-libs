@@ -1,0 +1,112 @@
+//! A three-channel RGB profile that has an AToB0 table but no BToA0 table can be a destination:
+//! its AToB0 table is inverted numerically.
+
+use craft_cms::clut::Clut;
+use craft_cms::math::delta_e76;
+use craft_cms::pipeline::{Pipeline, Stage};
+use craft_cms::profile::{Lut, LutKind};
+use craft_cms::{Builtin, CmsError, Curve, Intent, Pcs, Profile, Transform};
+
+const INTENT: Intent = Intent::RelativeColorimetric;
+
+/// Largest ΔE*ab between a colour and the same colour sent through the inverse and back through
+/// the AToB table, for colours inside the device gamut. The table is sampled on 33 points per
+/// axis; interpolating between its nodes is what costs the difference.
+const ROUND_TRIP_DELTA_E: f64 = 2.0;
+
+/// An RGB profile with only an AToB0 table (17 points per axis): the colours of sRGB, with the PCS
+/// of `pcs`.
+fn a2b_only(pcs: Pcs) -> Profile {
+    let srgb = Builtin::Srgb.profile();
+    let (mut stages, _) = srgb.device_to_pcs(INTENT).unwrap();
+    match pcs {
+        Pcs::Lab => stages.extend([Stage::XyzToLab, Stage::EncodeLabV2]),
+        Pcs::Xyz => stages.push(Stage::EncodeXyz),
+    }
+    let pipe = Pipeline::new(3, stages).unwrap();
+    let clut = Clut::sample(vec![17; 3], 3, |rgb, out| pipe.eval(rgb, out).unwrap()).unwrap();
+    let mut p = Profile::matrix_shaper(srgb.white_point, srgb.matrix.unwrap(), srgb.trc.clone().unwrap()).unwrap();
+    p.matrix = None;
+    p.trc = None;
+    p.pcs = pcs;
+    p.a2b[0] = Some(Lut {
+        kind: LutKind::Lut16,
+        inputs: 3,
+        outputs: 3,
+        stages: vec![Stage::Curves(vec![Curve::Identity; 3]), Stage::Clut(clut), Stage::Curves(vec![Curve::Identity; 3])],
+    });
+    p
+}
+
+fn decode_lab(v: [f32; 3]) -> [f64; 3] {
+    [f64::from(v[0]) * 100.0, f64::from(v[1]) * 255.0 - 128.0, f64::from(v[2]) * 255.0 - 128.0]
+}
+
+/// Worst ΔE*ab of device → Lab (through the AToB table) → device (through its inverse) → Lab,
+/// over colours inside the gamut.
+fn worst_round_trip(p: &Profile) -> f64 {
+    let lab = Builtin::LabD50.profile();
+    let forward = Transform::new(p, lab, INTENT, false).unwrap();
+    let inverse = Transform::new(lab, p, INTENT, false).unwrap();
+    let levels = [0.1f32, 0.3, 0.5, 0.7, 0.9];
+    let mut worst = 0.0f64;
+    for r in levels {
+        for g in levels {
+            for b in levels {
+                let (mut l, mut device, mut again) = ([0.0; 3], [0.0; 3], [0.0; 3]);
+                forward.eval(&[r, g, b], &mut l).unwrap();
+                inverse.eval(&l, &mut device).unwrap();
+                forward.eval(&device, &mut again).unwrap();
+                worst = worst.max(delta_e76(decode_lab(l), decode_lab(again)));
+            }
+        }
+    }
+    worst
+}
+
+#[test]
+fn a_lab_a2b_only_profile_written_to_bytes_round_trips_as_a_destination() {
+    let p = Profile::parse(&a2b_only(Pcs::Lab).to_bytes()).unwrap();
+    assert!(p.a2b[0].is_some() && p.b2a.iter().all(Option::is_none) && p.matrix.is_none() && p.trc.is_none());
+    assert!(p.can_be_destination());
+    let worst = worst_round_trip(&p);
+    assert!(worst < ROUND_TRIP_DELTA_E, "worst round trip ΔE*ab {worst}");
+}
+
+#[test]
+fn an_xyz_a2b_only_profile_round_trips_as_a_destination() {
+    let p = a2b_only(Pcs::Xyz);
+    let worst = worst_round_trip(&p);
+    assert!(worst < ROUND_TRIP_DELTA_E, "worst round trip ΔE*ab {worst}");
+}
+
+#[test]
+fn colors_outside_the_a2b_gamut_come_out_as_valid_device_values() {
+    let p = a2b_only(Pcs::Lab);
+    let lab = Builtin::LabD50.profile();
+    let inverse = Transform::new(lab, &p, INTENT, false).unwrap();
+    let forward = Transform::new(&p, lab, INTENT, false).unwrap();
+    let grey = {
+        let mut l = [0.0f32; 3];
+        forward.eval(&[0.5, 0.5, 0.5], &mut l).unwrap();
+        l
+    };
+    // Lab (50, 100, 0) and Lab (90, -120, 80) are far beyond sRGB's gamut.
+    for target in [[0.5f32, (100.0 + 128.0) / 255.0, 128.0 / 255.0], [0.9, 8.0 / 255.0, 208.0 / 255.0]] {
+        let mut device = [0.0f32; 3];
+        inverse.eval(&target, &mut device).unwrap();
+        assert!(device.iter().all(|v| (0.0..=1.0).contains(v)), "{device:?}");
+        let mut result = [0.0f32; 3];
+        forward.eval(&device, &mut result).unwrap();
+        let (goal, got, flat) = (decode_lab(target), decode_lab(result), decode_lab(grey));
+        assert!(delta_e76(goal, got) < delta_e76(goal, flat), "{device:?} is no closer to {goal:?} than mid-grey");
+    }
+}
+
+#[test]
+fn a_cmyk_profile_without_b2a_tables_still_cannot_be_a_destination() {
+    let mut p = Builtin::CoatedCmyk.profile().clone();
+    p.b2a = [None, None, None];
+    assert!(matches!(p.pcs_to_device(INTENT), Err(CmsError::Unsupported(_))));
+    assert!(!p.can_be_destination());
+}

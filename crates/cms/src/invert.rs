@@ -1,0 +1,141 @@
+//! Numerical inversion of an RGB `AToB` table, for profiles that have no `BToA` table.
+//!
+//! The inverse is sampled into a 3-input table indexed by v4-encoded Lab, one damped Newton solve
+//! per node. Lab spaces the nodes evenly in perceived colour, so the table stays accurate near
+//! black even when the PCS is XYZ. Each Newton step is clamped per channel to the device cube, so
+//! a colour the device cannot reproduce ends on the clamped solution of that step, not on a
+//! least-squares minimum on the cube face.
+
+use crate::CmsError;
+use crate::clut::Clut;
+use crate::math::{self, Mat3};
+use crate::pipeline::{Pipeline, Stage};
+use crate::profile::Pcs;
+
+/// Nodes per axis of the inverse table.
+const GRID: usize = 33;
+/// Most Newton steps per node.
+const ITERATIONS: usize = 24;
+/// Finite-difference step for the Jacobian. A power of two, and wide enough that `f32`
+/// rounding in the forward pipeline stays far below the difference it measures.
+const STEP: f64 = 1.0 / 128.0;
+/// Squared Lab distance (ΔE*ab²) at which a solve counts as converged.
+const CONVERGED: f64 = 1e-4;
+
+type Vec3 = [f64; 3];
+
+/// Device RGB → CIE Lab through an `AToB` pipeline, evaluated in `f32` like every pipeline.
+struct Forward {
+    pipe: Pipeline,
+    xyz: bool,
+}
+
+impl Forward {
+    fn lab(&self, rgb: Vec3) -> Vec3 {
+        let input = rgb.map(|v| v as f32);
+        let mut out = [0.0f32; 3];
+        self.pipe.run(&input, &mut out);
+        let lab = if self.xyz { math::xyz_to_lab_f32(out.map(|v| v.max(0.0))) } else { out };
+        lab.map(f64::from)
+    }
+
+    /// Lab difference from `target` at device colour `rgb`.
+    fn error(&self, rgb: Vec3, target: Vec3) -> Vec3 {
+        let lab = self.lab(rgb);
+        [lab[0] - target[0], lab[1] - target[1], lab[2] - target[2]]
+    }
+
+    /// Jacobian of the Lab result at `rgb`, given the error `e` there: one-sided differences,
+    /// pointing inward at the faces of the device cube.
+    fn jacobian(&self, rgb: Vec3, e: Vec3, target: Vec3) -> Mat3 {
+        let columns: [Vec3; 3] = std::array::from_fn(|c| {
+            let d = if rgb[c] + STEP <= 1.0 { STEP } else { -STEP };
+            let mut y = rgb;
+            y[c] += d;
+            let ey = self.error(y, target);
+            [0, 1, 2].map(|r| (ey[r] - e[r]) / d)
+        });
+        std::array::from_fn(|r| std::array::from_fn(|c| columns[c][r]))
+    }
+
+    /// Device colour whose result matches the Lab colour `target`, found from `seed` by damped
+    /// Newton steps clamped to the device cube. If `target` is out of gamut, the result is the
+    /// clamped solution of the last step that lowered the error.
+    fn solve(&self, target: Vec3, seed: Vec3) -> Vec3 {
+        let norm = |e: Vec3| e[0] * e[0] + e[1] * e[1] + e[2] * e[2];
+        let mut x = seed.map(|v| v.clamp(0.0, 1.0));
+        let mut e = self.error(x, target);
+        for _ in 0..ITERATIONS {
+            if norm(e) < CONVERGED {
+                break;
+            }
+            let Some(inverse) = math::invert(&self.jacobian(x, e, target)) else { break };
+            let dx = math::apply(&inverse, e);
+            // Damped step: halve it until the error drops.
+            let mut t = 1.0;
+            let mut next = None;
+            for _ in 0..8 {
+                let y = [0, 1, 2].map(|i| (x[i] - t * dx[i]).clamp(0.0, 1.0));
+                let ey = self.error(y, target);
+                if norm(ey) < norm(e) {
+                    next = Some((y, ey));
+                    break;
+                }
+                t *= 0.5;
+            }
+            let Some((y, ey)) = next else { break };
+            let gain = norm(e) - norm(ey);
+            (x, e) = (y, ey);
+            if gain < CONVERGED {
+                break;
+            }
+        }
+        x
+    }
+}
+
+/// Stages that map the float PCS of `pcs` to device RGB, by inverting the stages `forward`
+/// (device RGB → float PCS) of a three-channel `AToB` table.
+pub(crate) fn invert_a2b(forward: Vec<Stage>, pcs: Pcs) -> Result<Vec<Stage>, CmsError> {
+    let pipe = Pipeline::new(3, forward)?;
+    if pipe.outputs() != 3 {
+        return Err(CmsError::Unsupported(format!("RGB AToB table with {} PCS channels", pipe.outputs())));
+    }
+    let f = Forward { pipe, xyz: pcs == Pcs::Xyz };
+    // Nodes arrive with the last axis fastest, so each solve starts from the solution of the
+    // node before it, or of the first node of the row or plane it begins.
+    let (mut prev, mut row, mut plane) = ([0.5; 3], [0.5; 3], [0.5; 3]);
+    let mut clut = Clut::sample(vec![GRID; 3], 3, |u, out| {
+        let target = [f64::from(u[0]) * 100.0, f64::from(u[1]) * 255.0 - 128.0, f64::from(u[2]) * 255.0 - 128.0];
+        let seed = if u[2] > 0.0 {
+            prev
+        } else if u[1] > 0.0 {
+            row
+        } else if u[0] > 0.0 {
+            plane
+        } else {
+            [0.5; 3]
+        };
+        let x = f.solve(target, seed);
+        prev = x;
+        if u[2] <= 0.0 {
+            row = x;
+            if u[1] <= 0.0 {
+                plane = x;
+            }
+        }
+        for (o, v) in out.iter_mut().zip(x) {
+            *o = v as f32;
+        }
+    })?;
+    // The table is indexed by Lab, so it interpolates trilinearly like the other Lab-input
+    // destination tables (`Profile::pcs_to_device`).
+    clut.use_trilinear();
+    let mut stages = Vec::with_capacity(3);
+    if pcs == Pcs::Xyz {
+        stages.push(Stage::XyzToLab);
+    }
+    stages.push(Stage::EncodeLabV4);
+    stages.push(Stage::Clut(clut));
+    Ok(stages)
+}
