@@ -95,17 +95,32 @@ impl Type0Font {
             .filter(|cc| cc.family != CidFamily::AdobeIdentity)
             .or_else(|| read_cid_system_info(&descendant_font));
 
+        let adobe_collection = character_collection
+            .as_ref()
+            .is_some_and(|cc| cc.family.ucs2_cmap().is_some());
+        let true_type = descendant_font
+            .get::<Name<'_>>(SUBTYPE)
+            .is_some_and(|s| s.deref() == CID_FONT_TYPE2);
+
         let (font_type, fallback, _is_standard_fallback) = match FontType::new(&font_descriptor) {
             Some(ft) => (ft, false, false),
             None => {
-                let (query, is_standard) =
-                    if let Some((standard, _)) = select_standard_font(dict, &font_descriptor) {
+                let standard = select_standard_font(dict, &font_descriptor).map(|(s, _)| s);
+                // PdfCraft patch: the CIDs of a TrueType CID font of no Adobe collection are glyph
+                // ids in the font it names, which only that very font draws (#6340: an AutoCAD
+                // `ArialMT` of collection `PDFAUTOCAD-Indentity0`). Asked for by the standard
+                // font its name stands for, the resolver could not answer with that font; the
+                // fallback query carries the standard font for when it has none.
+                let (query, is_standard) = match standard {
+                    Some(standard) if adobe_collection || !true_type => {
                         (FontQuery::Standard(standard), true)
-                    } else {
+                    }
+                    standard => {
                         // PdfCraft patch: the style comes from the descendant's descriptor.
                         let mut query =
                             FallbackFontQuery::with_descriptor(dict, Some(font_descriptor.clone()));
                         query.character_collection = character_collection.clone();
+                        query.standard_font = standard;
 
                         warn!(
                             "unable to load CID font {} ({:?}), attempting fallback",
@@ -114,7 +129,8 @@ impl Type0Font {
                         );
 
                         (FontQuery::Fallback(query), false)
-                    };
+                    }
+                };
 
                 let (data, index) = font_resolver(&query)?;
                 let blob = OpenTypeFontBlob::new(data.clone(), index)
@@ -167,9 +183,6 @@ impl Type0Font {
             to_unicode_is_cid_indexed = true;
         }
 
-        let adobe_collection = character_collection
-            .as_ref()
-            .is_some_and(|cc| cc.family.ucs2_cmap().is_some());
         // PdfCraft patch (107): only a substitute draws a CID through its character, and so
         // loses the vertical form the CID names; an embedded program has the CID's own glyph.
         let vertical_forms = character_collection
@@ -185,9 +198,7 @@ impl Type0Font {
         // `/BaseFont` may carry the CMap's name after it.
         let mac_glyph_order = fallback
             && !adobe_collection
-            && descendant_font
-                .get::<Name<'_>>(SUBTYPE)
-                .is_some_and(|s| s.deref() == CID_FONT_TYPE2)
+            && true_type
             && descendant_font
                 .get::<Name<'_>>(BASE_FONT)
                 .is_some_and(|n| numbers_glyphs_in_mac_order(strip_subset_prefix(n.as_str())));
@@ -1246,6 +1257,70 @@ mod width_tests {
         }
         for array in ["[7 0 R [-1000 500 880]]", "[8 0 R 22 -900 400 800]", "[20 [7 0 R 500 880]]"] {
             assert!(vertical(array).is_empty(), "{array}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+    use crate::font::standard_font::StandardFont;
+    use hayro_syntax::Pdf;
+    use hayro_syntax::object::ObjectIdentifier;
+    use std::sync::Mutex;
+
+    enum Asked {
+        Standard(StandardFont),
+        Fallback(FallbackFontQuery),
+    }
+
+    /// What the resolver is asked for a non-embedded Type 0 `ArialMT` whose descendant is
+    /// `subtype`, of the collection `registry`-`ordering`, with a descriptor that calls it serif
+    /// (flags 42, as AutoCAD writes).
+    fn asked(subtype: &str, registry: &str, ordering: &str) -> Asked {
+        let pdf = format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+             3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >> endobj\n\
+             5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding /Identity-H /DescendantFonts [6 0 R] >> endobj\n\
+             6 0 obj << /Type /Font /Subtype /{subtype} /BaseFont /ArialMT /CIDSystemInfo << /Registry ({registry}) /Ordering ({ordering}) /Supplement 0 >> /FontDescriptor 7 0 R >> endobj\n\
+             7 0 obj << /Type /FontDescriptor /FontName /ArialMT /Flags 42 >> endobj\n\
+             trailer << /Root 1 0 R >>\n%%EOF\n"
+        );
+        let pdf = Pdf::new(pdf.into_bytes()).unwrap();
+        let dict = pdf.xref().get::<Dict<'_>>(ObjectIdentifier::new(5, 0)).unwrap();
+        let seen = Arc::new(Mutex::new(None));
+        let record = Arc::clone(&seen);
+        let resolver: FontResolverFn = Arc::new(move |query| {
+            *record.lock().unwrap() = Some(match query {
+                FontQuery::Standard(s) => Asked::Standard(*s),
+                FontQuery::Fallback(f) => Asked::Fallback(f.clone()),
+            });
+            None
+        });
+        let cmaps: CMapResolverFn = Arc::new(|_| None);
+        let _ = Type0Font::new(&dict, &resolver, &cmaps);
+        seen.lock().unwrap().take().expect("the resolver was asked")
+    }
+
+    /// #6340: a TrueType CID font of no Adobe collection numbers its CIDs by the glyphs of the
+    /// font it names, so the resolver is asked for that font by name, with the standard font
+    /// the name stands for as what it falls back to: Helvetica for Arial, though the descriptor
+    /// calls it serif.
+    #[test]
+    fn a_truetype_cid_font_of_no_adobe_collection_is_asked_for_by_name() {
+        for (registry, ordering) in [("PDFAUTOCAD", "Indentity0"), ("Adobe", "Identity")] {
+            let Asked::Fallback(query) = asked("CIDFontType2", registry, ordering) else {
+                panic!("{registry}-{ordering}: asked for a standard font");
+            };
+            assert_eq!(query.post_script_name.as_deref(), Some("ArialMT"));
+            assert!(query.character_collection.is_some(), "{registry}-{ordering}");
+            assert!(matches!(query.pick_standard_font(), StandardFont::Helvetica), "{registry}-{ordering}");
+        }
+        // An Adobe collection's CIDs are its own, not the named font's glyphs; a CFF CID font's
+        // are mapped by its charset. Both keep the standard font.
+        for (subtype, registry, ordering) in [("CIDFontType2", "Adobe", "Japan1"), ("CIDFontType0", "PDFAUTOCAD", "Indentity0")] {
+            assert!(matches!(asked(subtype, registry, ordering), Asked::Standard(StandardFont::Helvetica)), "{subtype} {registry}-{ordering}");
         }
     }
 }
