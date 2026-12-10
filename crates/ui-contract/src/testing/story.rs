@@ -232,6 +232,8 @@ pub struct StoryData {
     pub how: HashMap<(&'static str, TypeId), Edit>,
     /// What the story keeps about what happened in it ([`StoryData::note`]).
     notes: HashMap<(&'static str, TypeId), Box<dyn Any>>,
+    command_cursor: Option<u64>,
+    pending_commands: Vec<crate::runtime::commands::Fired>,
     /// The story's `disabled_text`.
     disabled_text: Option<&'static str>,
     /// Moves when [`StoryData::settle`] finds the values changed: the revision a memoized view of the story keys on.
@@ -361,6 +363,26 @@ impl StoryData {
     /// The data of `story`'s runs.
     pub(crate) fn of(story: &Story) -> Self {
         StoryData { disabled_text: story.disabled_text, ..StoryData::default() }
+    }
+
+    /// Delivers app-scope commands to this story without taking the host's frame output.
+    pub fn sync_commands(&mut self, ctx: &egui::Context) {
+        if crate::runtime::measure::active(ctx) {
+            return;
+        }
+        let commands = crate::runtime::commands::board::story_commands(ctx, &mut self.command_cursor);
+        if !commands.is_empty() {
+            self.pending_commands.extend(commands);
+            *self.written = ();
+        }
+    }
+
+    /// Takes commands delivered to this story since its previous run.
+    pub fn take_commands(&mut self, ui: &egui::Ui) -> Vec<crate::runtime::commands::Fired> {
+        if ui.is_sizing_pass() || crate::runtime::measure::active(ui.ctx()) {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.pending_commands)
     }
 
     /// A tooltip of `text`, with the story's `disabled_text` as the text it shows while disabled.
@@ -671,6 +693,8 @@ pub enum CollectionKind {
     Open,
     /// An item moved to another place.
     Reorder(EditKind),
+    /// A pointer began dragging an item.
+    DragStarted,
     /// The selected items of a free layout moved.
     Move(EditKind),
     /// A drop a drop kind took.
@@ -707,6 +731,7 @@ impl CollectionKind {
             CollectionEvent::Delete(_) => CollectionKind::Delete,
             CollectionEvent::Open(_) => CollectionKind::Open,
             CollectionEvent::Reorder(edit) => CollectionKind::Reorder(EditKind::of(edit)?),
+            CollectionEvent::DragStarted(_) => CollectionKind::DragStarted,
             CollectionEvent::Move(edit) => CollectionKind::Move(EditKind::of(edit)?),
             CollectionEvent::Dropped { .. } => CollectionKind::Dropped,
             CollectionEvent::Zoom { .. } => CollectionKind::Zoom,

@@ -67,6 +67,13 @@ pub trait StackDialog: Any + Send {
         None
     }
 
+    /// The key [`DialogHost::key_env`] gives the dialog its app values by: the [`key`](StackDialog::key) by default. A
+    /// dialog that answers no command but whose look an app may set apart (the Data Recovery question) names one here,
+    /// and keeps `key` `None`, so the control channel lists it with no key and its result is kept unkeyed.
+    fn look_key(&self) -> Option<&str> {
+        self.key()
+    }
+
     /// Which of several dialogs of this type this is, when the app keeps more than one open
     /// (`ParamDialog::instance`). The host replaces an open dialog
     /// only by one of the same type and instance; `None` (the default) is one dialog per type.
@@ -264,6 +271,7 @@ trait AnyStackDialog: Send {
     fn modeless(&self) -> bool;
     fn result_type(&self) -> TypeId;
     fn key(&self) -> Option<String>;
+    fn look_key(&self) -> Option<String>;
     fn instance(&self) -> Option<DialogId>;
     fn confirm_erased(&mut self, ctx: &Context) -> Option<Box<dyn Any + Send>>;
     fn held_state(&self) -> Option<HeldOk>;
@@ -304,6 +312,10 @@ impl<D: StackDialog> AnyStackDialog for D {
 
     fn key(&self) -> Option<String> {
         StackDialog::key(self).map(str::to_owned)
+    }
+
+    fn look_key(&self) -> Option<String> {
+        StackDialog::look_key(self).map(str::to_owned)
     }
 
     fn instance(&self) -> Option<DialogId> {
@@ -438,6 +450,8 @@ pub struct DialogHost {
     kept_actions: Vec<(DialogId, Vec<Value>)>,
     /// The layer the dialogs opened now are opened from ([`opened_from`](DialogHost::opened_from)).
     opening_from: Option<egui::Id>,
+    /// App values the dialogs of a key show with over the app's ([`key_env`](DialogHost::key_env)).
+    key_values: Vec<(String, crate::runtime::env::AppValues)>,
 }
 
 /// Owns an opening's identity from the time it joins the stack until its result is stored.
@@ -502,6 +516,22 @@ impl DialogHost {
     /// An empty host with no open or queued dialogs.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Shows every dialog keyed `key` ([`StackDialog::look_key`], its `key` unless it names another) with `set`'s app
+    /// values over the app's own, its frame, title and footer too: the dialogs whose look stands apart from the app's
+    /// other dialogs (an end-edge footer where the root's stands at the start). A later call for the same key adds to
+    /// its values.
+    pub fn key_env(&mut self, key: impl Into<String>, set: impl FnOnce(&mut crate::runtime::env::AppValues)) {
+        let key = key.into();
+        match self.key_values.iter_mut().find(|(at, _)| *at == key) {
+            Some((_, values)) => set(values),
+            None => {
+                let mut values = crate::runtime::env::AppValues::default();
+                set(&mut values);
+                self.key_values.push((key, values));
+            }
+        }
     }
 
     /// The routing stack: every open dialog in opening order. The top one takes the input.
@@ -592,7 +622,11 @@ impl DialogHost {
             let stack = &self.stack;
             let dialog = &mut self.open[at];
             let opener = dialog.opener;
-            let shown = crate::runtime::overlay::stack_place_from(ui, place, id, scope, opener, |ui| dialog.show_erased(ui, stack));
+            let values = dialog.look_key().and_then(|key| self.key_values.iter().find(|(at, _)| *at == key)).map(|(_, values)| values.clone());
+            let shown = crate::runtime::overlay::stack_place_from(ui, place, id, scope, opener, |ui| match values {
+                Some(values) => crate::runtime::env::with_env(ui, |overrides| overrides.values = values, |ui| dialog.show_erased(ui, stack)),
+                None => dialog.show_erased(ui, stack),
+            });
             // The child is taken after every show, so a request is never left for a later pass; a dialog that just
             // finished would close its child with it, so its request is dropped.
             let child = dialog.take_child_erased();
