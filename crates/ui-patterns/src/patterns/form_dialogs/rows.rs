@@ -1070,7 +1070,7 @@ impl<'p> Pass<'p> {
         let short = option.short_slider();
         let mut show = |ui: &mut Ui| {
             let mut slider = SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout);
-            if let Some(codec) = truncated_range_codec(&self.units, line.param) {
+            if let Some(codec) = truncated_range_codec(self.units, line.param) {
                 slider = slider.number_codec(codec);
             }
             if let Some(key) = &line.automation_key {
@@ -1157,7 +1157,7 @@ impl<'p> Pass<'p> {
                 .popup_slider(range.clone())
                 .snap_popup_slider(set_step.is_some())
                 .scrub_by_label();
-                if let Some(codec) = truncated_range_codec(&self.units, line.param) {
+                if let Some(codec) = truncated_range_codec(self.units, line.param) {
                     field = field.codec(codec);
                 }
                 if let Some(key) = &line.automation_key {
