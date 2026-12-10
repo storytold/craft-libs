@@ -1608,9 +1608,7 @@ pub fn summarize(data: &[u8], cancelled: &dyn Fn() -> bool) -> Result<Summary, F
             continue;
         };
         endpoints.add(ip.src.to_string());
-        if ip.dst != ip.src {
-            endpoints.add(ip.dst.to_string());
-        }
+        endpoints.add(ip.dst.to_string());
         if let Some((key, forward)) = d.flow_key()
             && let Some(id) = flows.id_for(key)
         {
