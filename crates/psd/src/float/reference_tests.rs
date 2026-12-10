@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::builder::{LayerSpec, MaskSpec, PixelData, PsdBuilder};
-use crate::source::Source;
+use crate::source::{ReadAt, Source};
 use crate::testgen::{MODES, merged_only, mode_depths};
 
 /// The decoder as it was before it streamed: copied unchanged except for the names and the budget.
@@ -321,6 +321,46 @@ fn a_file_left_in_its_source_matches_the_reference_and_is_charged_for_what_it_re
         assert!(lazy.layer_f32_within(0, true, peak).is_ok(), "{what}");
         assert!(matches!(lazy.layer_f32_within(0, true, peak - 1), Err(PsdError::LimitExceeded(_))), "{what}");
     }
+}
+
+/// File bytes that keep the size of the largest single read from them.
+struct LargestRead {
+    bytes: Vec<u8>,
+    largest: std::sync::atomic::AtomicU64,
+}
+
+impl ReadAt for LargestRead {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.largest.fetch_max(buf.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        self.bytes.read_at(offset, buf)
+    }
+}
+
+/// An uncompressed layer channel left in the source that says it holds more bytes than its plane
+/// reads only its plane: the layer fits the budget that charges no stream for it and decodes as
+/// before.
+#[test]
+fn an_uncompressed_channel_that_declares_too_many_bytes_reads_only_its_plane() {
+    use std::sync::atomic::Ordering;
+    let (n, extra) = (40 * 30u64, 1u64 << 16);
+    let bytes = document_bytes(ColorMode::Rgb, 8, Compression::Raw);
+    let expected = PsdFile::from_source(Source::new(bytes.clone())).unwrap().layer_f32(0, true).unwrap();
+    // The canvas-sized layer's channels each declare `extra` bytes past their plane.
+    let mut file = PsdFile::from_bytes(&bytes).unwrap();
+    for c in &mut file.layers_mut()[0].channels {
+        c.data.resize(c.data.len() + extra as usize, 0);
+    }
+    let bytes = file.to_bytes().unwrap();
+    let source = std::sync::Arc::new(LargestRead { bytes, largest: std::sync::atomic::AtomicU64::new(0) });
+    let lazy = PsdFile::from_source(Source::from_arc(source.clone())).unwrap();
+    assert!(lazy.layers()[0].channels.iter().all(|c| c.stored.as_ref().is_some_and(|s| s.len == n + extra)));
+    source.largest.store(0, Ordering::Relaxed);
+    assert!(lazy.layer_f32_within(0, true, 16 * n + n).unwrap() == expected);
+    assert_eq!(source.largest.load(Ordering::Relaxed), n);
 }
 
 /// The decode holds the result and one plane (and the PackBits row counts of every plane), so an

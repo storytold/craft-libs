@@ -213,22 +213,18 @@ impl Placement {
 }
 
 /// The decoded bytes of one layer channel (`w`×`h` samples): borrowed from the encoded data when
-/// the channel is uncompressed, decoded otherwise.
+/// the channel is uncompressed, decoded otherwise. An uncompressed channel left in the file's
+/// source reads only the bytes of its plane, however many bytes the channel says it holds.
 fn channel_bytes(c: &ChannelData, w: usize, h: usize, depth: u16, version: Version) -> Result<Cow<'_, [u8]>> {
     if c.compression != Some(Compression::Raw) {
         return c.decode(w, h, depth, version).map(Cow::Owned);
     }
     let total = PlaneLayout { planes: 1, width: w, height: h, depth, version }.decoded_len()?;
     let short = |have: usize| PsdError::UnexpectedEof { offset: have, needed: total - have };
-    match c.encoded()? {
-        Cow::Borrowed(b) => b.get(..total).map(Cow::Borrowed).ok_or_else(|| short(b.len())),
-        Cow::Owned(mut v) => {
-            if v.len() < total {
-                return Err(short(v.len()));
-            }
-            v.truncate(total);
-            Ok(Cow::Owned(v))
-        }
+    match &c.stored {
+        Some(s) if s.len < total as u64 => Err(short(s.len as usize)),
+        Some(s) => s.read_part(0, total as u64).map(Cow::Owned),
+        None => c.data.get(..total).map(Cow::Borrowed).ok_or_else(|| short(c.data.len())),
     }
 }
 
