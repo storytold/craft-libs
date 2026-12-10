@@ -303,13 +303,16 @@ fn restore(s: &Placement, monitors: &[Monitor], home: &Monitor, primary: &Monito
 }
 
 /// The room in points at `scale` of the window at `pos` (desktop pixels) of `size` points at `scale`, when it lies on
-/// two or more monitors that cover all of it between them, 8 px of slack on each side aside (Windows' snapped offset);
+/// two or more monitors that cover all of it between them, up to 8 px of slack on each side aside (Windows' snapped offset);
 /// `None` otherwise. On each axis the room is the least usable size (the work area, else the monitor less `room`) of
 /// the monitors the window lies inside on that axis, and unbounded where it crosses every one. Mirrored displays,
 /// which list the same area twice, count as one.
 fn room_across(monitors: &[Monitor], pos: [i32; 2], size: [f32; 2], scale: f32, room: [f32; 2]) -> Option<[f32; 2]> {
     const SLACK_PX: f32 = 8.0;
-    let window = Rect::from_min_size(pos2(pos[0] as f32, pos[1] as f32), vec2(size[0], size[1]) * scale).shrink(SLACK_PX);
+    let window = Rect::from_min_size(pos2(pos[0] as f32, pos[1] as f32), vec2(size[0], size[1]) * scale);
+    let inset = |extent: f32| SLACK_PX.min((extent - 1.0).max(0.0) * 0.5);
+    let slack = vec2(inset(window.width()), inset(window.height()));
+    let window = Rect::from_min_max(window.min + slack, window.max - slack);
     if !window.is_positive() {
         return None;
     }
@@ -475,6 +478,35 @@ mod tests {
         let s = saved([-1925, -5], [3970.0, 1110.0], 1.0, &primary);
         let p = place(Some(&s), &[primary, left], None, &defaults());
         assert_eq!((p.position_px, p.normal.size), (Some([-1925, -5]), [3970.0, 1110.0]));
+    }
+
+    #[test]
+    fn thin_windows_across_monitors_keep_both_axes_and_restore_again() {
+        for vertical in [false, true] {
+            for scale in [0.5, 1.0, 2.0] {
+                for thin in [1.0, 8.0, 16.0, 17.0, 32.0] {
+                    let mut monitors = side_by_side();
+                    let (pos, size) = if vertical {
+                        for monitor in &mut monitors {
+                            monitor.pos_px.swap(0, 1);
+                            monitor.size_px.swap(0, 1);
+                            monitor.key.size_px.swap(0, 1);
+                        }
+                        ([25, 0], [thin, 3968.0 / scale])
+                    } else {
+                        ([0, 25], [3968.0 / scale, thin])
+                    };
+                    let mut d = defaults();
+                    d.min = [1.0; 2];
+                    let s = saved(pos, size, scale, &monitors[0]);
+                    let p = place(Some(&s), &monitors, Some(0), &d);
+                    assert_eq!((p.position_px, p.normal.size, p.scale), (Some(pos), size, scale), "vertical={vertical}, thin={thin}, scale={scale}");
+                    let again: Placement = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+                    let restored = place(Some(&again), &monitors, Some(0), &d);
+                    assert_eq!((restored.position_px, restored.normal.size, restored.scale), (Some(pos), size, scale));
+                }
+            }
+        }
     }
 
     #[test]
