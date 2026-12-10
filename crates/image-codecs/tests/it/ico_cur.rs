@@ -68,6 +68,26 @@ fn aliased_container(kind: u16, sizes: &[(u8, u8)], frame: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A cursor container with several entries pointing at one frame, each with its own hotspot.
+fn aliased_cursor(entries: &[(u8, u8, (u16, u16))], frame: &[u8]) -> Vec<u8> {
+    let data_start = 6 + 16 * entries.len();
+    let mut out = Vec::new();
+    out.extend_from_slice(&[0, 0]); // reserved
+    out.extend_from_slice(&2u16.to_le_bytes()); // cursor
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for (width, height, (hotspot_x, hotspot_y)) in entries {
+        out.push(*width);
+        out.push(*height);
+        out.extend_from_slice(&0u16.to_le_bytes()); // reserved
+        out.extend_from_slice(&hotspot_x.to_le_bytes());
+        out.extend_from_slice(&hotspot_y.to_le_bytes());
+        out.extend_from_slice(&(frame.len() as u32).to_le_bytes()); // size
+        out.extend_from_slice(&(data_start as u32).to_le_bytes()); // offset
+    }
+    out.extend_from_slice(frame);
+    out
+}
+
 /// An icon or cursor container holding one frame.
 fn container(kind: u16, width: u8, height: u8, frame: &[u8], hotspot: (u16, u16)) -> Vec<u8> {
     multi_container(kind, &[(width, height, hotspot, frame)])
@@ -184,25 +204,44 @@ fn dib_with_extended_header(width: usize, height: usize, pixels: &[[u8; 4]], hea
     dib
 }
 
-/// A PNG carrying an iCCP chunk inflating to `profile` zero bytes.
-fn png_with_profile(profile: usize) -> Vec<u8> {
+/// An iCCP chunk body for a profile inflating to `profile` zero bytes, with the given
+/// compression method (`0` is the only method the PNG decoder reads).
+fn iccp_body(profile: usize, compression: u8) -> Vec<u8> {
     use std::io::Write;
-    let img = rgba_image(8, 6, &rgba_pixels(8, 6, 1));
-    let png = encode(&img, Format::Png, &EncodeOptions::default()).unwrap();
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
     z.write_all(&vec![0u8; profile]).unwrap();
-    let mut data = b"icc\0\0".to_vec();
+    let mut data = b"icc\0".to_vec();
+    data.push(compression);
     data.extend_from_slice(&z.finish().unwrap());
+    data
+}
+
+/// An iCCP chunk carrying `body`, with a checksum the decoder accepts.
+fn iccp_chunk(body: &[u8]) -> Vec<u8> {
     let mut crc = flate2::Crc::new();
     crc.update(b"iCCP");
-    crc.update(&data);
-    let mut chunk = (data.len() as u32).to_be_bytes().to_vec();
+    crc.update(body);
+    let mut chunk = (body.len() as u32).to_be_bytes().to_vec();
     chunk.extend_from_slice(b"iCCP");
-    chunk.extend_from_slice(&data);
+    chunk.extend_from_slice(body);
     chunk.extend_from_slice(&crc.sum().to_be_bytes());
-    // Signature (8) and IHDR (25), then the profile.
+    chunk
+}
+
+/// A PNG carrying an iCCP chunk inflating to `profile` zero bytes.
+fn png_with_profile(profile: usize) -> Vec<u8> {
+    png_with_icc_chunks(&[iccp_chunk(&iccp_body(profile, 0))])
+}
+
+/// A PNG carrying `chunks` between its header and its image data.
+fn png_with_icc_chunks(chunks: &[Vec<u8>]) -> Vec<u8> {
+    let img = rgba_image(8, 6, &rgba_pixels(8, 6, 1));
+    let png = encode(&img, Format::Png, &EncodeOptions::default()).unwrap();
+    // Signature (8) and IHDR (25), then the chunks, then the image data.
     let mut png_icc = png[..33].to_vec();
-    png_icc.extend_from_slice(&chunk);
+    for chunk in chunks {
+        png_icc.extend_from_slice(chunk);
+    }
     png_icc.extend_from_slice(&png[33..]);
     png_icc
 }
@@ -609,6 +648,32 @@ fn a_cursor_frame_with_an_out_of_frame_hotspot_falls_through() {
     let back = decode_as_with(Format::Cur, &bytes, &DecodeOptions::default()).unwrap();
     assert_eq!(back.dimensions(), (2, 2));
     assert_eq!(back.cursor_hotspot(), Some((1, 1)));
+}
+
+#[test]
+fn an_out_of_frame_hotspot_does_not_spend_a_shared_frame() {
+    // Two cursor entries name one payload. The first entry's hotspot has no pixel in it, so it is
+    // malformed for that entry alone; the second entry, valid, still gets to decode the frame
+    // instead of being dropped as an already-attempted alias.
+    let frame = encode(&rgba_image(4, 4, &rgba_pixels(4, 4, 9)), Format::Png, &EncodeOptions::default()).unwrap();
+    let bytes = aliased_cursor(&[(4, 4, (4, 0)), (4, 4, (1, 1))], &frame);
+    let back = decode_as_with(Format::Cur, &bytes, &DecodeOptions::default()).unwrap();
+    assert_eq!(back.dimensions(), (4, 4));
+    assert_eq!(back.cursor_hotspot(), Some((1, 1)));
+}
+
+#[test]
+fn an_unreadable_first_profile_is_the_one_bounded() {
+    // The PNG decoder keeps the first iCCP it sees before the image data and ignores later
+    // duplicates, whatever the first one holds. A first profile it cannot read therefore still
+    // stands in for the icon's profile: the second, oversized one is never its input, so it must
+    // not inflate it or refuse the icon.
+    let png = png_with_icc_chunks(&[iccp_chunk(&iccp_body(64, 1)), iccp_chunk(&iccp_body(255 * 65_519 + 1, 0))]);
+    let icon = container(1, 8, 6, &png, (0, 0));
+    let back = decode(&icon).unwrap_or_else(|error| panic!("the unreadable profile must not bound the frame: {error}"));
+    assert_eq!(back.dimensions(), (8, 6));
+    assert_eq!(back.icc, None, "the decoder reads no profile from the pair");
+    assert_eq!(probe_size(&icon).unwrap(), (8, 6));
 }
 
 #[test]

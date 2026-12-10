@@ -67,6 +67,7 @@ fn check_iccp(payload: &[u8], max: u64, total: &mut u64) -> Result<(), CodecErro
     use std::io::Read;
     let per_profile = max.min(MAX_ICO_ICC_BYTES);
     let mut accepted = false;
+    let mut past_idat = false;
     let mut at = PNG_SIGNATURE.len();
     loop {
         let Some(head) = payload.get(at..at.saturating_add(8)) else { return Ok(()) };
@@ -76,33 +77,39 @@ fn check_iccp(payload: &[u8], max: u64, total: &mut u64) -> Result<(), CodecErro
         let Some(end) = data.checked_add(length) else { return Ok(()) };
         let Some(chunk) = payload.get(data..end) else { return Ok(()) };
         if kind == b"iCCP"
+            && !past_idat
             && !accepted
-            && payload.get(end..end.saturating_add(4)).is_some_and(|crc| {
-                u32::from_be_bytes([crc[0], crc[1], crc[2], crc[3]]) == crc32fast::hash(&payload[at + 4..end])
-            })
-            && let Some(nul) = chunk.iter().position(|&b| b == 0)
-            // The decoder skips a profile with an unknown compression method; only an eligible
-            // one is inflated here.
-            && chunk.get(nul + 1) == Some(&0)
-            && let Some(compressed) = chunk.get(nul + 2..)
+            && payload
+                .get(end..end.saturating_add(4))
+                .is_some_and(|crc| u32::from_be_bytes([crc[0], crc[1], crc[2], crc[3]]) == crc32fast::hash(&payload[at + 4..end]))
         {
-            let limit = max.saturating_sub(*total).min(per_profile);
-            let mut decoder = flate2::read::ZlibDecoder::new(compressed);
-            let mut sink = Vec::new();
-            // Read one byte past the budget: reaching it is enough to refuse the profile.
-            match decoder.by_ref().take(limit.saturating_add(1)).read_to_end(&mut sink) {
-                Ok(got) if got as u64 > limit => {
-                    return Err(CodecError::LimitExceeded(format!("an icon frame's embedded colour profile exceeds {limit} bytes")));
+            // The decoder reads the first CRC-valid profile before the image data; a malformed
+            // first one still means later duplicates are not its input, so mark it seen before
+            // validating its contents.
+            accepted = true;
+            if let Some(nul) = chunk.iter().position(|&b| b == 0)
+                // The decoder skips a profile with an unknown compression method; only an
+                // eligible one is inflated here.
+                && chunk.get(nul + 1) == Some(&0)
+                && let Some(compressed) = chunk.get(nul + 2..)
+            {
+                let limit = max.saturating_sub(*total).min(per_profile);
+                let mut decoder = flate2::read::ZlibDecoder::new(compressed);
+                let mut sink = Vec::new();
+                // Read one byte past the budget: reaching it is enough to refuse the profile.
+                match decoder.by_ref().take(limit.saturating_add(1)).read_to_end(&mut sink) {
+                    Ok(got) if got as u64 > limit => {
+                        return Err(CodecError::LimitExceeded(format!("an icon frame's embedded colour profile exceeds {limit} bytes")));
+                    }
+                    Ok(got) => *total = (*total).saturating_add(got as u64),
+                    // A profile the decoder will reject as malformed still spent what it
+                    // inflated before failing, so later profiles stay under the budget.
+                    Err(_) => *total = (*total).saturating_add(sink.len() as u64),
                 }
-                Ok(got) => {
-                    *total = (*total).saturating_add(got as u64);
-                    // The PNG decoder keeps one profile; later iCCP chunks are not its input.
-                    accepted = true;
-                }
-                // A profile the decoder will reject as malformed still spent what it inflated
-                // before failing, so later profiles stay under the aggregate budget.
-                Err(_) => *total = (*total).saturating_add(sink.len() as u64),
             }
+        }
+        if kind == b"IDAT" {
+            past_idat = true;
         }
         if kind == b"IEND" {
             return Ok(());
@@ -198,12 +205,18 @@ fn try_frames<T>(
         let payload = entry_payload(format, bytes, &entry)?;
         // frame_dimensions refuses a header that disagrees with the entry's declared size, so
         // only the entry's own image can reach the limits: when it is over budget, refuse it.
-        match frame_dimensions(format, payload, declared_dimensions(&entry), limits) {
-            Ok(_) => {}
+        let size = match frame_dimensions(format, payload, declared_dimensions(&entry), limits) {
+            Ok(size) => size,
             // A frame the caller's limits exclude is not a reason to read a smaller one: the
             // declared image is over budget, so refuse it.
             Err(error @ CodecError::LimitExceeded(_)) => return Err(error),
             Err(_) => continue,
+        };
+        // A cursor entry whose hotspot has no pixel in this frame is malformed for that entry:
+        // skip it before recording the payload, so a later entry sharing the payload but naming
+        // a valid hotspot is still tried.
+        if format == Format::Cur && (u32::from(entry.hotspot.0) >= size.0 || u32::from(entry.hotspot.1) >= size.1) {
+            continue;
         }
         // Mark the payload as attempted only once it is accepted: an alias with a wrong
         // declaration must not stop a later entry that points at the same frame correctly.
