@@ -811,3 +811,36 @@ fn the_panes_layout_puts_the_host_rows_in_printer_setup_and_folds_the_lower_sect
     fixture.idle(4);
     assert!(fixture.by_label("Hidden mark").is_some(), "opening the section shows its rows");
 }
+
+#[trial]
+fn the_panes_folding_sections_scroll_under_a_printer_setup_that_stays() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut state = State::default();
+    state.settings.destination = Destination::Printer("Office".into());
+    state.printers = vec![Printer::new("Office")];
+    let marks = (0..40).map(|at| Param::new(format!("mark{at}"), format!("Mark {at}"), ParamKind::bool(false))).collect();
+    let sections = vec![PrintSection::new("Marks", marks).folded(true)];
+    host.borrow_mut().open(HostedPrint::new(state, DialogFields::default(), sections).layout(PrintLayout::Panes));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into());
+        on_print(&shown, |print| print.set_sheet(sheet));
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(4);
+    let at = |fixture: &Fixture, label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+    let (printer, first) = (at(&fixture, "Printer"), at(&fixture, "Mark 0"));
+    let first_mark = fixture.by_label("Mark 0").expect("the first mark");
+    fixture.click(&first_mark);
+    for _ in 0..30 {
+        fixture.key(egui::Key::Tab, egui::Modifiers::NONE);
+    }
+    fixture.settle();
+    let (printer_after, first_after) = (at(&fixture, "Printer"), at(&fixture, "Mark 0"));
+    assert!(
+        first_after.top() - printer_after.top() < first.top() - printer.top(),
+        "moving the focus down scrolls the folding sections under Printer Setup"
+    );
+    assert!((printer_after.top() - printer.top()).abs() < 1.0, "Printer Setup stays where it was");
+}
