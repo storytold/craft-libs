@@ -1,49 +1,309 @@
 //! A row of steps: toggles or bars, grouped in beats and bars.
 
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
-use craft_behavior::{EditEvent, Metrics, Sense};
-use craft_ui::contract::{Common, Component, Cx, MeasureCx, NoValue, Outcome, PaintUi, Props, Role};
+use craft_behavior::nav::NavShape;
+use craft_behavior::{CancelReason, EditEvent, GestureId, Metrics, Mixed, NavMove, PartKey, PointerButton, PressPhase, Roving, Sense, lead_step};
+use craft_theme::Flags;
+use craft_theme::variant::Tone;
+use craft_ui::contract::{
+    Access, Common, Component, Cx, Focus as _, Input, MeasureCx, Name, NoValue, Numeric, Outcome, PaintUi, PartsCx, Pointer as _, Props,
+    Remember as _, Role, WordSetCx as _,
+};
+use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, StyleCx};
-use egui::{Rect, Response, Vec2};
+use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
+use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, UiTokens};
+use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
-/// The style of a step lane.
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
+
+/// A step of the lane: `STEP.at(n)`, `n` from 0, so its automation key is `<key>.step<n>`.
+const STEP: PartKey = PartKey::new("step");
+
+/// The share of the value range one Up or Down moves a focused bar.
+const KEY_STEPS: f64 = 10.0;
+
+craft_ui::words! {
+    /// The words of the step lane.
+    pub struct StepLaneWords {
+        /// A step's place in the lane, after the lane's name: `{n}` counts from 1.
+        step: template "stepLane.step" = "step {n}";
+    }
+}
+
+/// The style of a step lane. The colours come from existing tokens: a step at rest is a control's fill, a lit step and a
+/// bar the accent, and every second beat lays the striped-list shade over both.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct StepLaneStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
+    /// A step's width: a small icon's side.
+    step_width: f32,
+    /// The room between two steps.
+    gap: f32,
+    /// The lane's height where the host gives it no more: a control's.
+    height: f32,
+    /// A step at rest, and the ground of a bar.
+    off: StyleColor,
+    /// A lit step and a bar. The app's two lit shades, `STEP_A_ON` and `STEP_B_ON`, are this accent without and with
+    /// `stripe`, so every theme gives them.
+    on: StyleColor,
+    /// Laid over the steps of every second beat of a bar.
+    stripe: StyleColor,
+    /// Laid over the step under the pointer.
+    hover: StyleColor,
+    /// Laid over the step a press is on.
+    pressed: StyleColor,
+    /// A step's edge, so a step at rest reads apart from the surface under the lane.
+    edge: StyleColor,
+    /// The centre line of a signed bar.
+    centre: StyleColor,
+    /// A step's corners.
+    radius: CornerRadius,
 }
 
 /// One row of steps, each beat a shaded group alternating within the bar, each bar restarting the shade. Each step is a
-/// focusable part with automation key `<key>.step<n>` (`n` from 0) and access name `<label>, step <n + 1>`.
+/// focusable part with automation key `<key>.step<n>` (`n` from 0) and access name `<label>, step <n + 1>`: a switch
+/// for a `Toggles` lane, a slider for a `Values` lane.
+///
+/// - A press is one gesture: `Begin` on the press with the step under it, one `Update` per pass with the steps the
+///   pointer's movement of that pass crossed and changed, `Commit` on the release, and `Cancel` (Escape, a lost window)
+///   with the values the press began from. A primary press switches steps on, a secondary press switches them off; a
+///   bar takes the primary press only, its value from where the pointer crossed the bar's centre. A pass that runs again
+///   in a frame has no movement of its own and reports nothing.
+/// - Space switches the focused toggle step; Up and Down move the focused bar by a tenth of the value range. Each key is
+///   one `Set` of its own.
+/// - The steps are members of the 2-D roving group of the body the lane is shown in, so Up and Down reach the same step
+///   of the next lane; alone the lane is its own group. Ctrl+Left and Ctrl+Right (Cmd on macOS) move one beat.
+/// - The lane keeps its steps in time order under a right-to-left interface.
 #[must_use = "show the lane"]
 #[derive(Component, Props)]
 pub struct StepLane<'a> {
     #[common]
     common: Common,
-    #[allow(dead_code)] // P3(rack-mixer-w1): rm.R1
     steps: StepCells<'a>,
     /// How the steps group into beats and bars.
     #[prop]
-    #[allow(dead_code)] // P3(rack-mixer-w1): rm.R1
     beats: BeatGroups,
     /// How a step looks.
     #[prop]
-    #[allow(dead_code)] // P3(rack-mixer-w1): rm.R1
     face: StepFace,
     /// The range a bar step's value runs over.
     #[prop]
-    #[allow(dead_code)] // P3(rack-mixer-w1): rm.R1
     value_range: RangeInclusive<f64>,
+    /// The edit of this pass.
+    edit: Option<EditEvent<StepEdit>>,
+    /// The values a running press has given its steps, which the host shows from the next pass: paint shows them now.
+    live: Vec<(usize, StepValue)>,
 }
 
 impl<'a> StepLane<'a> {
     /// A lane named `label` of `steps`.
     pub fn new(label: impl Into<Label>, steps: StepCells<'a>) -> Self {
-        let _ = (label.into(), steps);
-        todo!("rm.R1")
+        StepLane {
+            common: Common::new(),
+            steps,
+            beats: BeatGroups::new(4, 16),
+            face: StepFace::default(),
+            value_range: 0.0..=1.0,
+            edit: None,
+            live: Vec::new(),
+        }
+        .label(label)
+        .ltr_axis()
+    }
+
+    /// The number of steps.
+    fn len(&self) -> usize {
+        match self.steps {
+            StepCells::Toggles(steps) => steps.len(),
+            StepCells::Values(steps) => steps.len(),
+        }
+    }
+
+    /// Whether the steps are bars, and then whether they stand on the centre line. A `Toggles` lane is lit steps
+    /// whatever its face; a `Values` lane is bars, from the centre line with `StepFace::SignedBars`.
+    fn bars(&self) -> Option<bool> {
+        match self.steps {
+            StepCells::Toggles(_) => None,
+            StepCells::Values(_) => Some(self.face == StepFace::SignedBars),
+        }
+    }
+
+    /// The value range, read as 0 to 1 when it is empty or not finite.
+    fn range(&self) -> (f64, f64) {
+        let (lo, hi) = (*self.value_range.start(), *self.value_range.end());
+        if lo.is_finite() && hi.is_finite() && lo <= hi { (lo, hi) } else { (0.0, 1.0) }
+    }
+
+    /// Step `n`'s value as the host gives it; `None` past the end and for a step with no bar.
+    fn given(&self, n: usize) -> Option<StepValue> {
+        match self.steps {
+            StepCells::Toggles(steps) => steps.get(n).map(|on| StepValue::On(*on)),
+            StepCells::Values(steps) => steps.get(n).copied().flatten().map(StepValue::Value),
+        }
+    }
+
+    /// Step `n`'s value as shown: what a running press gave it, else the host's.
+    fn shown(&self, n: usize) -> Option<StepValue> {
+        self.live.iter().find(|(step, _)| *step == n).map(|(_, value)| *value).or_else(|| self.given(n))
+    }
+
+    /// The value of a bar at height `y` of a step `rect`: the bottom is the range's start, the top its end.
+    fn value_at(&self, rect: Rect, y: f32) -> f64 {
+        let (lo, hi) = self.range();
+        let share = if rect.height() > 0.0 { f64::from(((rect.bottom() - y) / rect.height()).clamp(0.0, 1.0)) } else { 0.0 };
+        lo + share * (hi - lo)
+    }
+
+    /// The share of the range `value` stands at, 0 to 1.
+    fn share_of(&self, value: f64) -> f32 {
+        let (lo, hi) = self.range();
+        if hi > lo { ((value.clamp(lo, hi) - lo) / (hi - lo)) as f32 } else { 0.0 }
+    }
+
+    /// The value a press of `erase` wants step `n` at, with the pointer at `y` on it; `None` for a step it leaves alone
+    /// (a bar with no value, or no step).
+    fn wanted(&self, n: usize, erase: bool, y: f32, layout: &Cells) -> Option<StepValue> {
+        match self.given(n)? {
+            StepValue::On(_) => Some(StepValue::On(!erase)),
+            StepValue::Value(_) => Some(StepValue::Value(self.value_at(layout.rect(n), y))),
+        }
+    }
+
+    /// The press's phases into the gesture: what the pointer did on the lane this pass.
+    fn read_press(&mut self, cx: &mut Cx<'_, Self>, layout: &Cells) {
+        let phase = cx.press().phase;
+        let writable = cx.resolved.enabled && !cx.resolved.read_only;
+        let label: Arc<str> = Arc::from(cx.resolved.label);
+        let running = cx.press_slot::<Sweep>().clone();
+        match (phase, running) {
+            // `Down` is reported once per press, so a pass that runs again starts no second gesture.
+            (PressPhase::Down { start, .. }, None) if writable => {
+                let erase = match (start.button, self.bars()) {
+                    (PointerButton::Primary, _) => false,
+                    (PointerButton::Secondary, None) => true,
+                    // A bar takes the primary press only; other buttons are no step's.
+                    _ => return,
+                };
+                let id = next_gesture_id(&cx.response.ctx);
+                let mut sweep = Sweep { id, erase, ..Sweep::default() };
+                if let Some(n) = layout.at(start.origin.x) {
+                    self.sweep_cell(&mut sweep, n, start.origin.y, layout);
+                }
+                self.edit = Some(EditEvent::begin(id, Mixed::Same(StepEdit { changed: sweep.before.clone() }), label, None));
+                self.live = sweep.now.clone();
+                *cx.press_slot::<Sweep>() = Some(sweep);
+            }
+            (PressPhase::DragStart { start, pos, .. }, Some(sweep)) => self.follow(cx, sweep, start.origin, pos, layout),
+            // A pass that runs again within a frame reads no movement of its own: `delta` is zero and nothing changes.
+            (PressPhase::Drag { pos, delta, .. }, Some(sweep)) if delta != Vec2::ZERO => self.follow(cx, sweep, pos - delta, pos, layout),
+            (PressPhase::Drag { .. }, Some(sweep)) => self.live = sweep.now,
+            (PressPhase::Release { .. }, Some(sweep)) => {
+                *cx.press_slot::<Sweep>() = None;
+                self.edit = Some(if sweep.now.is_empty() {
+                    // The press changed no step: there is nothing to undo.
+                    EditEvent::cancel(sweep.id, CancelReason::Unchanged, None)
+                } else {
+                    EditEvent::commit(sweep.id, Mixed::Same(StepEdit { changed: sweep.before }), StepEdit { changed: sweep.now.clone() })
+                });
+                self.live = sweep.now;
+            }
+            (PressPhase::Cancel { reason, .. }, Some(sweep)) => {
+                *cx.press_slot::<Sweep>() = None;
+                self.edit = Some(EditEvent::cancel(sweep.id, reason.into(), Some(Mixed::Same(StepEdit { changed: sweep.before }))));
+            }
+            (_, Some(sweep)) => self.live = sweep.now,
+            _ => {}
+        }
+    }
+
+    /// The pointer moved from `from` to `to` with the press `sweep` running: every step the movement crossed takes the
+    /// press's value, and the steps that changed are this pass's `Update`.
+    fn follow(&mut self, cx: &mut Cx<'_, Self>, mut sweep: Sweep, from: Pos2, to: Pos2, layout: &Cells) {
+        for n in 0..self.len() {
+            let rect = layout.rect(n);
+            let y = match self.bars() {
+                None => Rect::from_two_pos(from, to).intersects(rect).then_some(to.y),
+                Some(_) => crossing(from, to, rect),
+            };
+            if let Some(y) = y {
+                self.sweep_cell(&mut sweep, n, y, layout);
+            }
+        }
+        let owed = std::mem::take(&mut sweep.owed);
+        if !owed.is_empty() {
+            self.edit = Some(EditEvent::update(sweep.id, StepEdit { changed: owed }));
+        }
+        self.live = sweep.now.clone();
+        *cx.press_slot::<Sweep>() = Some(sweep);
+    }
+
+    /// Gives step `n` the value `sweep` wants for it at `y`, when that changes it.
+    fn sweep_cell(&self, sweep: &mut Sweep, n: usize, y: f32, layout: &Cells) {
+        let Some(wanted) = self.wanted(n, sweep.erase, y, layout) else { return };
+        let current = sweep.now.iter().find(|(step, _)| *step == n).map(|(_, value)| *value).or_else(|| self.given(n));
+        if current.is_some_and(|current| same(current, wanted)) {
+            return;
+        }
+        if let Some(before) = self.given(n).filter(|_| !sweep.before.iter().any(|(step, _)| *step == n)) {
+            sweep.before.push((n, before));
+        }
+        set(&mut sweep.now, n, wanted);
+        set(&mut sweep.owed, n, wanted);
+    }
+
+    /// The keys on the focused step: Space switches a toggle step, Up and Down move a bar, Ctrl+Left and Ctrl+Right move
+    /// the focus one beat.
+    fn read_keys(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some(n) = cx.active_part().filter(|part| part.key == STEP).and_then(|part| part.index).map(|n| n as usize).filter(|n| *n < self.len())
+        else {
+            return;
+        };
+        let per_beat = self.beats.per_beat.max(1);
+        while let Some((mv, mods)) = cx.intents().take_move_where(|mv, mods| lead_step(mv, mods).is_some()) {
+            let to = match lead_step(mv, mods) {
+                Some(NavMove::Back) => n.saturating_sub(per_beat),
+                _ => (n + per_beat).min(self.len() - 1),
+            };
+            if to != n {
+                cx.focus_part(STEP.at(to as u64));
+            }
+        }
+        let writable = cx.resolved.enabled && !cx.resolved.read_only;
+        let label: Arc<str> = Arc::from(cx.resolved.label);
+        match self.given(n) {
+            Some(StepValue::On(on)) => {
+                if writable && cx.activation().is_some_and(|activation| activation.by_key) {
+                    let before = StepEdit { changed: vec![(n, StepValue::On(on))] };
+                    self.edit = Some(EditEvent::set(Mixed::Same(before), StepEdit { changed: vec![(n, StepValue::On(!on))] }, label, None));
+                }
+            }
+            Some(StepValue::Value(value)) => {
+                let (lo, hi) = self.range();
+                let by = (hi - lo) / KEY_STEPS;
+                let mut after = value;
+                while let Some((mv, _)) = cx.intents().take_move_where(|mv, mods| matches!(mv, NavMove::Up | NavMove::Down) && !mods.lead) {
+                    let moved = if mv == NavMove::Up { after + by } else { after - by };
+                    after = moved.clamp(lo, hi);
+                }
+                if writable && after != value {
+                    let before = StepEdit { changed: vec![(n, StepValue::Value(value))] };
+                    self.edit = Some(EditEvent::set(Mixed::Same(before), StepEdit { changed: vec![(n, StepValue::Value(after))] }, label, None));
+                }
+            }
+            // A bar with no value takes no edit; its Up and Down still stay the step's, as `VerticalArrows` keeps them.
+            None => {
+                while cx.intents().take_move_where(|mv, mods| matches!(mv, NavMove::Up | NavMove::Down) && !mods.lead).is_some() {}
+            }
+        }
     }
 }
 
@@ -70,8 +330,14 @@ pub struct BeatGroups {
 impl BeatGroups {
     /// Groups of `per_beat` steps in bars of `per_bar`; zero reads as 1.
     pub fn new(per_beat: usize, per_bar: usize) -> Self {
-        let _ = (per_beat, per_bar);
-        todo!("rm.R3")
+        BeatGroups { per_beat: per_beat.max(1), per_bar: per_bar.max(1) }
+    }
+
+    /// Whether `step` is in the second shade: the beats of a bar alternate and every bar starts on the first. In 3/4
+    /// of four steps to the beat, steps 0 to 3 are plain, 4 to 7 shaded, 8 to 11 plain, and step 12 starts the next
+    /// bar plain. The fields are public, so a zero set after `new` still reads as 1.
+    fn shaded(self, step: usize) -> bool {
+        step % self.per_bar.max(1) / self.per_beat.max(1) % 2 == 1
     }
 }
 
@@ -123,28 +389,214 @@ impl Outcome for StepLaneOutput {
     }
 }
 
+/// A press under way, held in the lane's press slot from its `Down` to its release or cancel.
+#[derive(Clone, Debug, Default)]
+struct Sweep {
+    id: GestureId,
+    /// A secondary press: it switches steps off.
+    erase: bool,
+    /// The value each step the press changed had before it: a cancel restores them.
+    before: Vec<(usize, StepValue)>,
+    /// The value each step the press changed has now: the commit's.
+    now: Vec<(usize, StepValue)>,
+    /// The changes not yet reported: the press's own step until the first movement, then each pass's.
+    owed: Vec<(usize, StepValue)>,
+}
+
+/// Sets `n` to `value` in `list`, adding it when it is not there.
+fn set(list: &mut Vec<(usize, StepValue)>, n: usize, value: StepValue) {
+    match list.iter_mut().find(|(step, _)| *step == n) {
+        Some(entry) => entry.1 = value,
+        None => list.push((n, value)),
+    }
+}
+
+/// Whether two step values are the same.
+fn same(a: StepValue, b: StepValue) -> bool {
+    match (a, b) {
+        (StepValue::On(a), StepValue::On(b)) => a == b,
+        (StepValue::Value(a), StepValue::Value(b)) => (a - b).abs() <= f64::EPSILON * a.abs().max(b.abs()).max(1.0),
+        _ => false,
+    }
+}
+
+/// The height at which the pointer moving from `from` to `to` meets the bar `rect`: where it ends when it ends over the
+/// bar's column, else where it crossed the column's centre. `None` when it neither ends over nor crosses the column.
+fn crossing(from: Pos2, to: Pos2, rect: Rect) -> Option<f32> {
+    if rect.x_range().contains(to.x) {
+        return Some(to.y);
+    }
+    let across = to.x - from.x;
+    if across == 0.0 {
+        return None;
+    }
+    let along = (rect.center().x - from.x) / across;
+    (0.0..1.0).contains(&along).then(|| from.y + (to.y - from.y) * along)
+}
+
+/// Where the steps stand in the lane's rect: `count` steps `width` wide with `gap` between them, from the left edge (the
+/// lane keeps time order under a right-to-left interface), each the lane's height. The one placement rule: the parts,
+/// the press, the paint and `places` all read it.
+#[derive(Clone, Copy, Debug)]
+struct Cells {
+    rect: Rect,
+    count: usize,
+    width: f32,
+    gap: f32,
+}
+
+impl Cells {
+    /// The rect of step `n`. With a 16 point step and a 4 point gap, step 2 runs from 40 to 56 points past the left edge.
+    fn rect(&self, n: usize) -> Rect {
+        let left = self.rect.left() + n as f32 * (self.width + self.gap);
+        Rect::from_min_size(pos2(left, self.rect.top()), vec2(self.width, self.rect.height()))
+    }
+
+    /// The step whose column holds `x`; `None` in a gap or past either end. With a 16 point step and a 4 point gap, 45
+    /// points past the left edge is step 2 (5 into it), 58 points is the gap after it.
+    fn at(&self, x: f32) -> Option<usize> {
+        let pitch = self.width + self.gap;
+        let offset = x - self.rect.left();
+        if offset < 0.0 || pitch <= 0.0 {
+            return None;
+        }
+        let n = (offset / pitch).floor() as usize;
+        (n < self.count && offset - n as f32 * pitch <= self.width).then_some(n)
+    }
+}
+
 impl Component for StepLane<'_> {
     const ROLE: Role = Role::GROUP;
+    const OVERLAYS: bool = false;
+    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_moves();
     type Style = StepLaneStyle;
     type Output = StepLaneOutput;
 
-    fn style(_cx: &StyleCx<'_>, _: StepLaneStyleKey) -> StepLaneStyle {
-        todo!("rm.R1")
+    /// A bar lane keeps Up and Down for the focused bar's value, so the grid around it moves along the lane only; a
+    /// toggle lane leaves them to the grid.
+    fn keys(&self) -> KeyUse {
+        match self.bars() {
+            Some(_) => Self::KEYS.with_keep(KeepKeys::VerticalArrows).with_value(true).with_activate(ActivateKeys::Neither),
+            None => Self::KEYS,
+        }
     }
 
-    fn measure(&mut self, _cx: &MeasureCx<'_, Self>) -> Vec2 {
-        todo!("rm.R1")
+    fn style(cx: &StyleCx<'_>, _: StepLaneStyleKey) -> StepLaneStyle {
+        let tokens = cx.tokens;
+        let colors = &tokens.color;
+        StepLaneStyle {
+            metrics: Metrics::new(),
+            focus: cx.focus_look(),
+            step_width: tokens.size.icon.sm,
+            gap: tokens.space.gap.tight,
+            height: cx.control().height,
+            off: cx.color(colors.surface.control),
+            on: cx.tone(Tone::Accent),
+            stripe: cx.color(colors.state.stripe),
+            hover: cx.color(colors.state.hover),
+            pressed: cx.color(colors.state.pressed),
+            edge: cx.color(colors.line.control_edge),
+            centre: cx.color(colors.text.muted),
+            radius: UiTokens::corner(tokens.shape.radius.sm),
+        }
     }
 
+    /// `n` steps and `n - 1` gaps wide, a control high; the host's row may give it more height, which the steps take.
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let count = self.len() as f32;
+        let style = cx.style;
+        vec2(count * style.step_width + (count - 1.0).max(0.0) * style.gap, style.height)
+    }
+
+    /// The press is the lane's, so one press sweeps every step it crosses; the steps carry focus, keys and access only.
+    /// A toggle lane also takes the secondary press, which erases (the press machine gives a secondary press only to a
+    /// target that senses `CONTEXT_CLICK`, `craft_behavior::press`); a bar lane leaves it to the context target under it.
     fn sense(&self) -> Sense {
-        Sense::empty()
+        match self.bars() {
+            Some(_) => Sense::CLICK | Sense::DRAG,
+            None => Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK,
+        }
     }
 
-    fn paint(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {
-        todo!("rm.R1")
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let layout = Cells { rect, count: self.len(), width: cx.style.step_width, gap: cx.style.gap };
+        for n in 0..self.len() {
+            let part = cx.part(STEP.at(n as u64), layout.rect(n)).sense(Sense::HOVER).focusable();
+            if self.given(n) == Some(StepValue::On(true)) {
+                part.flags(Flags::CHECKED);
+            }
+        }
+        // A Flat group of the lane's own: inside a body with a 2-D roving group (the rack's) the steps are members of
+        // that group instead (`Cx::join_roving` in `update`), so Up and Down reach the next lane.
+        cx.roving(Roving::new(NavShape::Flat).keeps_lead_moves());
     }
 
-    fn finish(self, _cx: Cx<'_, Self>) -> StepLaneOutput {
-        todo!("rm.R5")
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        cx.join_roving();
+        let layout = Cells { rect: cx.rect, count: self.len(), width: cx.style.step_width, gap: cx.style.gap };
+        self.read_press(cx, &layout);
+        // Keys wait while a press runs: the press is the one edit.
+        if cx.press_slot::<Sweep>().is_none() && self.edit.is_none() {
+            self.read_keys(cx);
+        }
+    }
+
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        let words = cx.words::<StepLaneWords>();
+        let (lo, hi) = self.range();
+        let role = if self.bars().is_some() { Role::SLIDER } else { Role::SWITCH };
+        for n in 0..self.len() {
+            let place = words.step.fill(&[("n", (n + 1).to_string().as_str())]);
+            let node = access.node(STEP.at(n as u64), role);
+            node.name = if cx.resolved.label.is_empty() { Name::Text(place) } else { Name::Joined(vec![cx.resolved.label.to_owned(), place]) };
+            node.automation_key(&format!("step{n}"));
+            if self.bars().is_some() {
+                node.numeric = Some(match self.shown(n) {
+                    Some(StepValue::Value(value)) => Numeric::new(value.clamp(lo, hi), lo..=hi).step((hi - lo) / KEY_STEPS),
+                    _ => Numeric::empty(lo..=hi),
+                });
+            }
+        }
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let style = cx.style;
+        let draw = ui.draw();
+        let layout = Cells { rect: cx.rect, count: self.len(), width: style.step_width, gap: style.gap };
+        let clip = draw.clip_rect();
+        let pressing = cx.press().phase.button_down();
+        for n in 0..self.len() {
+            let rect = layout.rect(n);
+            // A long lane in a scroll area paints the steps in view only.
+            if !rect.intersects(clip) {
+                continue;
+            }
+            let face = PaintShape::Rect(rect, style.radius);
+            let value = self.shown(n);
+            draw.fill(&face, if value == Some(StepValue::On(true)) { style.on } else { style.off });
+            if let (Some(signed), Some(StepValue::Value(value))) = (self.bars(), value) {
+                let y = rect.bottom() - self.share_of(value) * rect.height();
+                let base = if signed { rect.center().y } else { rect.bottom() };
+                draw.fill(&PaintShape::Rect(Rect::from_two_pos(pos2(rect.left(), base), pos2(rect.right(), y)), CornerRadius::ZERO), style.on);
+                // The cap marks the value even where the bar has no height: the bottom, or the centre line.
+                draw.stroke(&PaintShape::Path(vec![pos2(rect.left(), y), pos2(rect.right(), y)]), StrokeWidth::Medium, style.on);
+            }
+            if self.bars() == Some(true) {
+                draw.stroke(&PaintShape::Path(vec![rect.left_center(), rect.right_center()]), StrokeWidth::Thin, style.centre);
+            }
+            if self.beats.shaded(n) {
+                draw.fill(&face, style.stripe);
+            }
+            if cx.resolved.enabled && cx.part(STEP.at(n as u64)).hovered {
+                draw.fill(&face, if pressing { style.pressed } else { style.hover });
+            }
+            draw.stroke(&face, StrokeWidth::Thin, style.edge);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> StepLaneOutput {
+        let layout = Cells { rect: cx.rect, count: self.len(), width: cx.style.step_width, gap: cx.style.gap };
+        let places = (0..self.len()).map(|n| (n, layout.rect(n))).collect();
+        StepLaneOutput { response: cx.response.clone(), edit: self.edit, places }
     }
 }
