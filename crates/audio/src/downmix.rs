@@ -10,8 +10,7 @@
 //!
 //! This differs from `craft_audio_dsp::channels`, whose 5.1 matrix is not normalised (it can reach
 //! 2.414 and clip) and which knows only 1, 2 and 6 channels. Here every count from 1 to 8 has
-//! gains, and [`stereo_gains`] and [`decoded_gains`] never give a sum above 1 for more than two
-//! channels.
+//! gains, and [`stereo_gains`] and [`decoded_gains`] never give a sum above 1.
 //!
 //! A decoded channel's gains come from where it plays. WAVE / SMPTE order by channel count is what
 //! FilmCraft's AC-3, PCM, FLAC and Opus readers deliver: 3 = L R C, 4 = quad L R Ls Rs,
@@ -42,13 +41,12 @@ const CONFIG_7: [Pair; 8] = [FC, FL, FR, SL, SR, SL, SR, LFE];
 /// AAC channel configuration 4 (C L R Cs), which FilmCraft reorders to L R C Cs.
 const CONFIG_4: [Pair; 4] = [FL, FR, FC, CS];
 
-/// `raw` scaled by the reciprocal of its larger row sum when that exceeds 1 (more than two
-/// channels): full-scale input can never exceed full scale.
+/// `raw` scaled by the reciprocal of its larger row sum when that exceeds 1: full-scale input can
+/// never exceed full scale. Plain mono and stereo already sum to 1 and are untouched.
 fn normalised(raw: &[Pair]) -> Vec<Pair> {
     let mut out = raw.to_vec();
     let peak = out.iter().map(|g| g[0]).sum::<f32>().max(out.iter().map(|g| g[1]).sum::<f32>());
-    // Mono is deliberately left at unity on both sides; so is anything already within range.
-    if out.len() > 2 && peak > 1.0 {
+    if peak > 1.0 {
         for g in &mut out {
             g[0] /= peak;
             g[1] /= peak;
@@ -190,8 +188,8 @@ mod tests {
                 let g = decoded_gains(n, &order);
                 assert_eq!(g.len(), n);
                 let (l, r) = (g.iter().map(|p| p[0]).sum::<f32>(), g.iter().map(|p| p[1]).sum::<f32>());
+                assert!(l <= 1.0001 && r <= 1.0001, "{n} channels ({order:?}): {l} {r}");
                 if n > 2 {
-                    assert!(l <= 1.0001 && r <= 1.0001, "{n} channels ({order:?}): {l} {r}");
                     assert!(l > 0.0 && r > 0.0);
                 }
             }
@@ -292,6 +290,6 @@ mod aac_tests {
 
     #[test]
     fn a_pce_decode_of_fewer_channels_takes_the_first_of_the_layout() {
-        assert_eq!(decoded_gains(2, &order(PCE_FILMCRAFT_61)), [FC, FL]);
+        assert_eq!(decoded_gains(2, &order(PCE_FILMCRAFT_61)), normalised(&[FC, FL]));
     }
 }
