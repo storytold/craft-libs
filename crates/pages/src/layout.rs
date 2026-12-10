@@ -95,6 +95,10 @@ pub struct LayoutOptions {
     pub display: PageDisplay,
     /// [`PageDisplay::TwoUp`]: the first page alone, as a cover.
     pub cover: bool,
+    /// [`PageDisplay::TwoUp`]: right-to-left reading order. The earlier page of each spread sits
+    /// on the right, and a page left alone (the last page of an odd count) keeps the right slot,
+    /// as the cover does (PdfCraft's right-to-left page order, its #2339).
+    pub rtl: bool,
     /// Every page scrolls past; off shows one row (a page or a spread) at a time ([`shown_row`]).
     pub continuous: bool,
     /// Pages keep [`PageSpacing::gap`] between them; off joins page edges (PdfCraft's Show page
@@ -110,10 +114,10 @@ pub struct LayoutOptions {
 impl LayoutOptions {
     /// PdfCraft's: single page, continuous, page gaps.
     pub const ACROBAT: LayoutOptions =
-        LayoutOptions { display: PageDisplay::Single, cover: false, continuous: true, page_gaps: true, markup: 0.0, min_columns: 1 };
+        LayoutOptions { display: PageDisplay::Single, cover: false, rtl: false, continuous: true, page_gaps: true, markup: 0.0, min_columns: 1 };
     /// WordCraft's: as many across as fit, continuous, page gaps.
     pub const WORD: LayoutOptions =
-        LayoutOptions { display: PageDisplay::Columns, cover: false, continuous: true, page_gaps: true, markup: 0.0, min_columns: 1 };
+        LayoutOptions { display: PageDisplay::Columns, cover: false, rtl: false, continuous: true, page_gaps: true, markup: 0.0, min_columns: 1 };
 }
 
 /// The spacing of a page layout: screen points, except [`white_space_pad`](Self::white_space_pad),
@@ -159,7 +163,8 @@ pub struct PagedLayout {
 ///   from `margin` at the top.
 /// - [`PageDisplay::TwoUp`]: pages in pairs, each pair centred and a shorter page centred vertically
 ///   on the taller one; with a cover the first
-///   page sits alone right of the centre line.
+///   page sits alone right of the centre line. With [`rtl`](LayoutOptions::rtl) the earlier page of
+///   a pair sits on the right, and a page alone keeps the right slot.
 /// - [`PageDisplay::Columns`]: rows of as many slots as fit (`(width - gap) / (slot + gap)`,
 ///   at least `min_columns`, at most the page count), each slot as wide as the widest page plus
 ///   the markup area; a narrower page is centred in its slot, keeping its markup area beside it.
@@ -206,11 +211,23 @@ pub fn place_pages(sizes: &[Size], scale: f64, viewport: Size, options: &LayoutO
             content_w = (rows.iter().map(|r| row_width(r)).fold(0.0, f64::max) + 2.0 * spacing.side).max(vw);
             for (index, row) in rows.into_iter().enumerate() {
                 let row_h = row.iter().map(|s| s.height).fold(0.0, f64::max);
-                let mut x = if options.cover && index == 0 {
+                let mut x = if (options.cover && index == 0) || (options.rtl && row.len() == 1) {
+                    // A page alone keeps the right slot: the cover convention, and in
+                    // right-to-left order the earlier page of its would-be pair.
                     (content_w / 2.0 + gap / 2.0).max(spacing.side)
                 } else {
                     ((content_w - row_width(row)) / 2.0).max(spacing.side)
                 };
+                if let [first, second] = row
+                    && options.rtl
+                {
+                    // The earlier page is the one a right-to-left reader meets first, so it
+                    // sits on the right. Widths can differ, so this is not a swap of origins.
+                    rects.push(Rect::from_origin_size(Point::new(x + second.width + gap, y + (row_h - first.height) / 2.0), *first));
+                    rects.push(Rect::from_origin_size(Point::new(x, y + (row_h - second.height) / 2.0), *second));
+                    y += row_h + gap;
+                    continue;
+                }
                 for size in row {
                     rects.push(Rect::from_origin_size(Point::new(x, y + (row_h - size.height) / 2.0), *size));
                     x += size.width + gap;
