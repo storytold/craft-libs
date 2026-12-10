@@ -87,7 +87,7 @@ pub use collate::Collator;
 pub use date::{
     CalendarDate, CalendarKind, DateFormat, DateLength, DateStyle, DateTime, LocalDate, NameLength, TimePrecision, TimeZone, Weekday, utc_stamp,
 };
-pub use fold::{Folded, Folder};
+pub use fold::{Folded, Folder, to_display_upper};
 pub use format::{Digits, Format};
 pub use number::{DecimalDigit, NumberError, ascii_digits, decimal_digit, parse_number};
 pub use region::{HourCycle, Measurement, Paper, Region};
