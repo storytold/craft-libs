@@ -478,3 +478,34 @@ fn an_inline_text_box_uses_its_effective_height_for_baseline_alignment() {
     assert_eq!(baseline("", r#"fo:min-height="36pt""#), fixed);
     assert_eq!(baseline(r#"svg:height="36pt""#, r#"fo:min-height="12pt""#), fixed);
 }
+
+#[test]
+fn newly_linked_frames_keep_their_connection_after_save() {
+    fn frame(name: &str, next: &str) -> String {
+        format!(r#"<text:p><draw:frame draw:name="{name}"><draw:text-box{next}><text:p>{name}</text:p></draw:text-box></draw:frame></text:p>"#)
+    }
+    for target_in_table in [false, true] {
+        let target = frame("Destination", "");
+        let target = if target_in_table {
+            format!("<table:table><table:table-row><table:table-cell>{target}</table:table-cell></table:table-row></table:table>")
+        } else {
+            target
+        };
+        let content = format!(
+            r#"<office:document-content {NS_T} {NS_D}><office:body><office:text>{}{}{}{target}</office:text></office:body></office:document-content>"#,
+            frame("Unrelated", r#" draw:chain-next-name="OriginalTarget""#),
+            frame("OriginalTarget", ""),
+            frame("Source", "")
+        );
+        let mut doc = import(&package(&content, None)).unwrap();
+        let id = |d: &Document, name: &str| *d.parts.iter().find(|(_, p)| p.blocks[0].as_para().unwrap().text == name).unwrap().0;
+        let (source, dest) = (id(&doc, "Source"), id(&doc, "Destination"));
+        doc.parts.get_mut(&source).unwrap().body.next = Some(dest);
+        let saved = export(&doc).unwrap();
+        let xml = crate::text::tests::content_of(&saved);
+        assert!(xml.contains(r#"draw:chain-next-name="OriginalTarget""#));
+        let back = import(&saved).unwrap();
+        assert_eq!(back.parts[&id(&back, "Unrelated")].body.next, Some(id(&back, "OriginalTarget")));
+        assert_eq!(back.parts[&id(&back, "Source")].body.next, Some(id(&back, "Destination")), "target in table: {target_in_table}");
+    }
+}

@@ -463,6 +463,7 @@ impl<'a> Builder<'a> {
                     part.body.inset = look.inset.map(|i| i.map(emu));
                     part.body.auto_fit = look.auto_fit;
                     part.body.vert = look.vert;
+                    part.body.anchor = look.anchor;
                 }
                 let (stroke, stroke_width) = match look.line {
                     Some((c, w)) if w.is_finite() && w > 0.0 => (Some(c), w.min(12.0)),

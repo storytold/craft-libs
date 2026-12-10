@@ -21,20 +21,26 @@ pub(in crate::text) fn box_look_attrs(look: &model::BoxLook, defs: &mut crate::t
         pt(b)
     ));
     a.push_str(&fill_attrs(look.fill.as_ref(), true, defs, prefix));
-    a.push_str(writing_mode(look.vert));
+    text_layout_attrs(&mut a, look);
     a
 }
 
-fn writing_mode(vert: craft_wordmodel::props::TextVert) -> &'static str {
+fn text_layout_attrs(out: &mut String, look: &model::BoxLook) {
+    use craft_wordmodel::props::VAlign;
+    out.push_str(match look.anchor {
+        VAlign::Top => r#" draw:textarea-vertical-align="top""#,
+        VAlign::Center => r#" draw:textarea-vertical-align="middle""#,
+        VAlign::Bottom => r#" draw:textarea-vertical-align="bottom""#,
+    });
     // Which way its text runs (§20.404; upward is LibreOffice's own `bt-lr`; stacked letters
     // have no ODF form).
-    match vert {
+    out.push_str(match look.vert {
         craft_wordmodel::props::TextVert::Vert => " style:writing-mode=\"tb-rl\"",
         craft_wordmodel::props::TextVert::Vert270 => " loext:writing-mode=\"bt-lr\"",
         craft_wordmodel::props::TextVert::VertLeftToRight => " style:writing-mode=\"tb-lr\"",
         craft_wordmodel::props::TextVert::Horz => " style:writing-mode=\"lr-tb\"",
         craft_wordmodel::props::TextVert::Stacked => "",
-    }
+    });
 }
 
 /// The graphic properties of fill `fill` (§20.118 `draw:fill`, §20.119 `draw:fill-color`,
@@ -189,7 +195,7 @@ pub(in crate::text) fn shape_look_attrs(look: &model::BoxLook, defs: &mut crate:
         _ => " draw:stroke=\"none\"".to_string(),
     };
     a.push_str(&fill_attrs(look.fill.as_ref(), false, defs, prefix));
-    a.push_str(writing_mode(look.vert));
+    text_layout_attrs(&mut a, look);
     // Its size is its own unless it resizes to fit its text (LibreOffice otherwise grows and
     // shrinks a shape with text to it).
     a.push_str(&format!(" draw:auto-grow-height=\"{}\" draw:auto-grow-width=\"false\"", look.auto_fit));

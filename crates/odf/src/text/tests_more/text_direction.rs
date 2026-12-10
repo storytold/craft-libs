@@ -124,3 +124,20 @@ fn horizontal_shape_text_overrides_a_retained_vertical_graphic_default() {
     let reopened = import(&saved).unwrap();
     assert_eq!(reopened.parts[&story(&reopened)].body.vert, TextVert::Horz);
 }
+
+#[test]
+fn editing_text_direction_preserves_inherited_vertical_alignment() {
+    use craft_wordmodel::props::VAlign;
+    let styles = r#"<style:style style:name="Centered" style:family="graphic"><style:graphic-properties draw:textarea-vertical-align="middle"/></style:style><style:style style:name="Child" style:family="graphic" style:parent-style-name="Centered"/>"#;
+    for shape in [
+        r#"<draw:frame draw:style-name="Child"><draw:text-box><text:p>Text</text:p></draw:text-box></draw:frame>"#,
+        r#"<draw:rect draw:style-name="Child"><text:p>Text</text:p></draw:rect>"#,
+    ] {
+        let mut doc = open(styles, &format!("<text:p>{shape}</text:p>"));
+        let body = &mut doc.parts.values_mut().next().unwrap().body;
+        body.vert = TextVert::Vert;
+        let back = import(&export(&doc).unwrap()).unwrap();
+        let body = &back.parts.values().next().unwrap().body;
+        assert_eq!((body.vert, body.anchor), (TextVert::Vert, VAlign::Center));
+    }
+}

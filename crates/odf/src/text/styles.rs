@@ -1577,8 +1577,15 @@ impl Styles {
     }
 
     /// A graphic style's frame placement (whole chain).
-    pub(super) fn graphic(&self, name: &str) -> super::frames::Graphic {
+    fn graphic(&self, name: &str) -> super::frames::Graphic {
         self.chain(name).iter().filter_map(|(_, s)| s.graphic.as_ref()).fold(super::frames::Graphic::default(), |g, p| g.or(p))
+    }
+
+    /// Text alignment on a frame can also come from the document's default graphic style.
+    pub(super) fn frame_graphic(&self, name: Option<&str>) -> super::frames::Graphic {
+        let mut g = name.map(|n| self.graphic(n)).unwrap_or_default();
+        g.text_align = g.text_align.or(self.default_graphic.text_align);
+        g
     }
 
     /// The graphic properties of drawing shape style `name` (none stated: the default style's),

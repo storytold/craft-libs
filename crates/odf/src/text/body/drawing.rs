@@ -105,6 +105,7 @@ impl LinkedOutline {
         *blocks = std::mem::take(body);
         look.chain = text.chain.take();
         look.vert = text.vert;
+        look.anchor = text.anchor;
         look.inset = text.inset;
         look.auto_fit = text.auto_fit;
         float.get_or_insert_with(Default::default).z = self.z;
