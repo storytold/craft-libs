@@ -10,7 +10,7 @@ use craft_ui::contract::{
     ShowContainer as _, Sizing, clicked,
 };
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::style::{ComponentStyle, StyleCx};
+use craft_ui::style::{ComponentStyle, GlyphRole, StyleCx};
 use egui::{Response, Ui};
 
 use super::{AdjustWords, AdjustmentKind};
@@ -48,12 +48,13 @@ impl Outcome for AdjustmentsPanelOutput {
 pub struct AdjustmentsPanel<'a> {
     label: Label,
     kinds: &'a [AdjustmentKind],
+    glyphs: Option<GlyphRole>,
 }
 
 impl<'a> AdjustmentsPanel<'a> {
     /// A panel named `label` offering every kind.
     pub fn new(label: impl Into<Label>) -> Self {
-        AdjustmentsPanel { label: label.into(), kinds: &AdjustmentKind::ALL }
+        AdjustmentsPanel { label: label.into(), kinds: &AdjustmentKind::ALL, glyphs: None }
     }
 
     /// Offers only `kinds`, in that order.
@@ -62,15 +63,21 @@ impl<'a> AdjustmentsPanel<'a> {
         self
     }
 
+    /// Uses this icon style for the buttons. By default they inherit their parent's glyph role.
+    pub fn glyphs(mut self, role: GlyphRole) -> Self {
+        self.glyphs = Some(role);
+        self
+    }
+
     /// Draws the grid and reports the picked kind.
     pub fn show(self, ui: &mut Ui) -> AdjustmentsPanelOutput {
-        let AdjustmentsPanel { label, kinds } = self;
+        let AdjustmentsPanel { label, kinds, glyphs } = self;
         let env = Env::of(ui);
         let words = env.words::<AdjustWords>();
         let gap = BUTTON_GAP.points(ui);
         let columns = ButtonGrid::columns(&StyleCx::of_env(ui.ctx(), &env), ui.available_width(), gap, kinds.len());
         let mut picked = None;
-        let shown = ButtonGrid::new(label, columns).show(ui, |ui, _| {
+        let shown = ButtonGrid::new(label, columns, glyphs).show(ui, |ui, _| {
             for &kind in kinds {
                 let name = kind.label(&words);
                 let button = IconButton::new(kind.icon()).id_salt(kind.key()).label(name.clone()).tooltip(name).show(ui);
@@ -110,13 +117,16 @@ impl ButtonGrid {
         (((width + gap) / (side + gap)).floor() as usize).clamp(1, count.max(1))
     }
 
-    fn new(label: Label, columns: usize) -> Self {
-        let props = ContainerProps::new()
+    fn new(label: Label, columns: usize, glyphs: Option<GlyphRole>) -> Self {
+        let mut props = ContainerProps::new()
             .pad(Pad::None)
             .sizing(Sizing::FillWidth)
             .layout(BodyLayout::row().wrap(true))
             .body_gap(BUTTON_GAP)
             .roving(Roving::new(NavShape::wrapped_grid(columns)));
+        if let Some(role) = glyphs {
+            props = props.child_glyphs(role);
+        }
         ButtonGrid { common: Common::new(), props }.label(label)
     }
 }

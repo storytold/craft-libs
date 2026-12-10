@@ -1682,6 +1682,9 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
         // Half a point: less than a pixel shows at any scale the box runs. A held child that lays its content out as a
         // column is swept again whatever it measured at: across the column's width its fill children take it. A text
         // that broke its lines at the line length is swept again across a column wider than that length.
+        // The widest label and widest control may be in different rows. The first sweep receives their combined
+        // width through report_rows_extent, independently of the body's returned natural Row width.
+        // Settle the column at that extent before sweeping held children and wrapping content across it.
         let column = rect.width().max(extent).max(env.shown_least.unwrap_or(0.0));
         let wider = line.is_some_and(|line| broke && column > line + 0.5);
         let again = narrowest < column - 0.5 || laid_out || column > rect.width() + 0.5 || wider || kept_again;
