@@ -149,6 +149,12 @@
       },
       "dark": {
         "state.text_selection": "#378ef08c"
+      },
+      "high_contrast": {
+        "dark": {
+          "state.text_selection": "#378ef060",
+          "state.text_selection_ink": "#ffffff"
+        }
       }
     }
   }

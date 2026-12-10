@@ -164,9 +164,9 @@ fn vectorcraft_classic_text_selection_stands_out_from_the_field() {
                 let field = tokens.color(ColorToken::SurfaceSunken);
                 let shown = over(tokens.color(ColorToken::StateTextSelection), field);
                 let apart = contrast_ratio(shown, field);
-                assert!(apart >= 1.5, "{id} {mode:?} {contrast:?}: the selection against the field: {apart:.2}");
+                assert!(apart >= 1.5, "{id} {mode:?} {contrast:?}: the selection against the field: {apart:.2}, field={field:?}, shown={shown:?}");
                 let ink = contrast_ratio(tokens.color(ColorToken::StateTextSelectionInk), shown);
-                assert!(ink >= text_contrast_min(Contrast::Standard), "{id} {mode:?} {contrast:?}: selected text: {ink:.2}");
+                assert!(ink >= text_contrast_min(contrast), "{id} {mode:?} {contrast:?}: selected text: {ink:.2}");
                 let (plain, others) = (resolve(theme, appearance, None).tokens, resolve(theme, appearance, Some(other)).tokens);
                 assert_eq!(others.color(ColorToken::StateTextSelection), plain.color(ColorToken::StateTextSelection), "{id} {mode:?}");
             }
