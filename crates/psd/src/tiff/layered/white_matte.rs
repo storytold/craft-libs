@@ -14,8 +14,15 @@ const MAX_OPTIONAL_TAG_BYTES: usize = 16 << 20;
 ///
 /// Returns `None` for unsupported, malformed or ambiguous layer data. In that case, keep the
 /// TIFF composite. `allowance` bounds the estimated combined pixel and temporary tag storage.
+/// This uses the existing PSD parsers and codecs; it does not guarantee recovery from every
+/// process-wide allocation failure. The output canvas reservation itself is fallible.
 pub fn recover_single_layer_alpha(
-    width: u32, height: u32, flat_rgb: &[u8], layers: &[u8], image_resources: Option<&[u8]>, allowance: u64,
+    width: u32,
+    height: u32,
+    flat_rgb: &[u8],
+    layers: &[u8],
+    image_resources: Option<&[u8]>,
+    allowance: u64,
 ) -> Option<Vec<u8>> {
     let pixels = usize::try_from(u64::from(width) * u64::from(height)).ok()?;
     if pixels == 0 || pixels.checked_mul(3)? != flat_rgb.len() {
@@ -37,8 +44,15 @@ pub fn recover_single_layer_alpha(
             return None;
         }
     }
-    let (source, _) = tiff::ImageSourceData::from_bytes(layers).ok()?;
-    let [record] = source.layer_info.as_ref()?.layers.as_slice() else { return None };
+    let (source, warnings) = tiff::ImageSourceData::from_bytes(layers).ok()?;
+    let info = source.layer_info.as_ref()?;
+    if !warnings.is_empty()
+        || source.trailing.iter().any(|&byte| byte != 0)
+        || info.padding.as_ref().is_some_and(|padding| padding.iter().any(|&byte| byte != 0))
+    {
+        return None;
+    }
+    let [record] = info.layers.as_slice() else { return None };
     let (layer_width, layer_height) = record.rect.size().ok()?;
     // Layer::rgba8 keeps the decoded color and alpha planes alongside its RGBA output.
     let layer_pixels = u64::try_from(layer_width.checked_mul(layer_height)?).ok()?;
@@ -120,6 +134,84 @@ mod tests {
     use crate::{LayerSpec, PixelData, PsdBuilder};
 
     #[test]
+    fn recovery_rejects_nonzero_tails_and_layer_padding_in_either_byte_order() {
+        let rgba = [1, 3, 5, 128];
+        let flat = [128, 129, 130];
+        let mut builder = PsdBuilder::new(1, 1).compression(Compression::Raw);
+        builder.push_layer(LayerSpec::new("Raster layer", 0, 0, 1, 1, PixelData::Rgba8(rgba.to_vec())));
+        builder.composite(PixelData::Rgba8(vec![255; 4]));
+        let source = tiff::ImageSourceData::take_from_psd(&mut builder.build().unwrap());
+        let mut body = Vec::new();
+        source.layer_info.as_ref().unwrap().write_unpadded(&mut body, source.version).unwrap();
+        for order in [tiff::ByteOrder::Big, tiff::ByteOrder::Little] {
+            let (layers, warnings) = source.to_bytes(order).unwrap();
+            assert!(warnings.is_empty());
+            let recover = |layers: &[u8]| recover_single_layer_alpha(1, 1, &flat, layers, None, u64::MAX);
+            assert_eq!(recover(&layers).as_deref(), Some(rgba.as_slice()));
+
+            let mut zero_tail = layers.clone();
+            zero_tail.extend_from_slice(&[0; 8]);
+            let (parsed, warnings) = tiff::ImageSourceData::from_bytes(&zero_tail).unwrap();
+            assert!(warnings.is_empty());
+            assert_eq!(parsed.trailing, [0; 8]);
+            assert_eq!(recover(&zero_tail).as_deref(), Some(rgba.as_slice()), "zero source tails allow recovery: {order:?}");
+
+            let mut incomplete = layers.clone();
+            incomplete.extend_from_slice(match order {
+                tiff::ByteOrder::Big => b"8BIMLayr",
+                tiff::ByteOrder::Little => b"MIB8ryaL",
+            });
+            let (parsed, warnings) = tiff::ImageSourceData::from_bytes(&incomplete).unwrap();
+            assert!(warnings.is_empty());
+            assert_eq!(parsed.trailing.len(), 8);
+            assert!(parsed.trailing.iter().any(|&byte| byte != 0));
+            assert!(recover(&incomplete).is_none(), "an incomplete additional layer block keeps the composite: {order:?}");
+
+            // Write the body directly: ImageSourceData::to_bytes replaces model padding with zeros.
+            for pad_len in 1..=3 {
+                for nonzero in [false, true] {
+                    let mut padded = body.clone();
+                    padded.resize(padded.len() + pad_len, 0);
+                    if nonzero {
+                        *padded.last_mut().unwrap() = 1;
+                    }
+                    let mut big = tiff::SIGNATURE.to_vec();
+                    crate::tagged::TaggedBlock::new(*b"Layr", padded).write(&mut big, source.version, 4).unwrap();
+                    let layers = match order {
+                        tiff::ByteOrder::Big => big,
+                        tiff::ByteOrder::Little => {
+                            let (blocks, warnings) =
+                                tiff::transcode::transcode_blocks(&big[tiff::SIGNATURE.len()..], source.version, tiff::ByteOrder::Big, order)
+                                    .unwrap();
+                            assert!(warnings.is_empty());
+                            [tiff::SIGNATURE.as_slice(), blocks.as_slice()].concat()
+                        }
+                    };
+                    let (parsed, warnings) = tiff::ImageSourceData::from_bytes(&layers).unwrap();
+                    assert!(warnings.is_empty());
+                    let padding = parsed.layer_info.unwrap().padding.unwrap_or_default();
+                    assert_eq!(padding.iter().any(|&byte| byte != 0), nonzero);
+                    if nonzero {
+                        assert!(recover(&layers).is_none(), "nonzero layer padding keeps the composite: {order:?}, {pad_len}");
+                    } else {
+                        assert_eq!(recover(&layers).as_deref(), Some(rgba.as_slice()), "zero layer padding allows recovery: {order:?}, {pad_len}");
+                    }
+                }
+            }
+
+            if order == tiff::ByteOrder::Little {
+                let mut warned = layers;
+                // A complete global block with a truncated Unicode payload is kept with a warning.
+                warned.extend_from_slice(b"MIB8inul\x01\0\0\0\x01\0\0\0");
+                let (parsed, warnings) = tiff::ImageSourceData::from_bytes(&warned).unwrap();
+                assert!(!warnings.is_empty());
+                assert!(parsed.trailing.is_empty());
+                assert!(recover(&warned).is_none(), "parse warnings keep the composite");
+            }
+        }
+    }
+
+    #[test]
     fn recovery_requires_the_matching_white_composite_and_no_clipping_path() {
         let layer = vec![12, 200, 70, 255, 1, 3, 5, 128];
         let mut builder = PsdBuilder::new(2, 2).compression(Compression::Zip);
@@ -155,7 +247,7 @@ mod tests {
             assert!(warnings.is_empty());
             assert!(little.starts_with(b"MIB8"));
             for tags in [&big, &little] {
-                let recovered = recover(&flat, Some(tags), u64::MAX);
+                let recovered = recover_single_layer_alpha(2, 2, &flat, &layers, Some(tags), u64::MAX);
                 if clipped {
                     assert!(recovered.is_none(), "a later named clipping path keeps the composite in either byte order");
                 } else {
