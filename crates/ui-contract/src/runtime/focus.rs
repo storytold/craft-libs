@@ -801,7 +801,8 @@ pub(crate) fn focus_in(ctx: &Context, range: std::ops::Range<usize>) -> bool {
 
 /// Marks the stops registered from here on in the innermost open scope as its body's: they come first in Tab
 /// order, then the footer's, then the header's, and initial focus goes to the first of them, not to the title
-/// row's close action. The first mark of a pass stands; `container` is the container whose body it is.
+/// row's close action. A pane in the page keeps reading order (`nav::order_regions`). The first mark of a pass
+/// stands; `container` is the container whose body it is.
 pub(crate) fn begin_body(ctx: &Context, container: Id) {
     take_app_widgets(ctx, None);
     with(ctx, |state| {

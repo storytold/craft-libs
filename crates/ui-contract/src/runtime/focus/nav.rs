@@ -993,13 +993,18 @@ fn cycle(entries: &[Entry], current: Option<&StopRec>, top: Option<Id>, forward:
     })
 }
 
-/// Puts the stops of the innermost open scope in Tab order: the body's, then the footer's, then the header's.
+/// Puts the stops of the innermost open scope in Tab order: the body's, then the footer's, then the header's, so a
+/// dialog's or a window's title row comes last. A pane in the page (not a layer's scope) keeps its regions in reading
+/// order, as the page around it does: its header (a dock group's tabs, a section's title row) comes before its body.
 /// Inner scopes closed already and lie within one region, so they move with it. Returns how many stops the body holds,
-/// now the scope's first ones; `None` when the scope marked no body.
+/// now the scope's first ones; `None` when the scope marked no body or keeps reading order.
 pub(super) fn order_regions(state: &mut State) -> Option<usize> {
     let (scope, first) = state.open.last().copied()?;
     let body_end = state.body_end.remove(&scope);
     let (body, _) = state.body_from.remove(&scope)?;
+    if state.scopes.get(&scope).is_some_and(|rec| rec.policy.kind == ScopeKind::Pane && rec.entering.is_none()) {
+        return None;
+    }
     let end = state.stops.len();
     let first = first.min(end);
     let body = body.clamp(first, end);
