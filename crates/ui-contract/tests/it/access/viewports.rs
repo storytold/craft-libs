@@ -27,10 +27,11 @@ fn child() -> ViewportId {
 
 #[trial]
 fn a_reader_can_keep_a_settled_tree_while_the_next_frame_changes_the_same_node() {
-    let seen = RefCell::new(Seen::default());
-    let label = std::cell::Cell::new("First");
-    let mut fixture = craft_ui::testing::Fixture::new(|ui| {
-        Probe::new(&seen).id_salt("stable").label(label.get()).show(ui);
+    let seen = std::rc::Rc::new(RefCell::new(Seen::default()));
+    let label = std::rc::Rc::new(std::cell::Cell::new("First"));
+    let (shown, name) = (seen.clone(), label.clone());
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        Probe::new(&shown).id_salt("stable").label(name.get()).show(ui);
     });
     let host = craft_ui::runtime::windows::WindowHost::of(fixture.ctx());
     host.keep_access_tree();
