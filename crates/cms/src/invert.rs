@@ -107,11 +107,12 @@ impl Forward {
             }
             let Some((y, ey)) = next else {
                 // No damped step lowers the error. Near a clamped solution (an out-of-gamut
-                // target) the smallest step stays close to `x`. If even that step (1/128 of the
-                // Newton step) still lands on a face of the cube that `x` is not on, the slope at
-                // `seed` is nearly flat and the step overshoots across the cube: count that as a
-                // stall, but only on the first step, so only a node whose own seed is unusable
-                // pays the grey-seed retries.
+                // target) the smallest step usually stays close to `x`. If even that step (1/128
+                // of the Newton step) still lands on a face of the cube that `x` is not on, the
+                // slope at `seed` may be nearly flat and the step overshoots across the cube:
+                // count that as a stall, but only on the first step. This rule usually stays
+                // close to the seed for out-of-gamut targets. When a retry does run, the closest
+                // result is kept, so that node can only improve.
                 let pinned = (0..3).any(|c| last[c] != x[c] && (last[c] == 0.0 || last[c] == 1.0));
                 return (x, norm(e), i == 0 && pinned);
             };
