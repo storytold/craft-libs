@@ -291,10 +291,10 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
         DockArea { locked: true, ..Self::new(label, Bind::given(Arc::clone(workspace)), specs, panels, config) }
     }
 
-    /// How [`floating_front_to_back`](crate::runtime::egui::areas::floating_front_to_back) names the floating window
+    /// How [`floating_front_to_back`](crate::contract::overlay::floating_front_to_back) names the floating window
     /// whose top group shows `panel`: by the panel's key, so a host tells its windows apart by their panels.
-    pub fn floating_window(panel: &P) -> crate::runtime::egui::areas::FloatingWindow {
-        crate::runtime::egui::areas::FloatingWindow::Group(Id::unique(PanelKey::of(panel)))
+    pub fn floating_window(panel: &P) -> crate::contract::overlay::FloatingWindow {
+        crate::contract::overlay::FloatingWindow::Group(crate::runtime::memory::unique(PanelKey::of(panel)))
     }
 
     /// Keeps floating windows below the top `inset` points of the window: the height of the bars (notices) the
@@ -3027,7 +3027,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             });
             self.dock = area_dock;
             let output = shown.output;
-            crate::runtime::egui::areas::note_floating_group(&ctx, DockArea::<P>::floating_window(&active), output.response.id, raised);
+            crate::contract::overlay::note_floating_group(&ctx, DockArea::<P>::floating_window(&active), output.response.id, raised);
             native::waited(&ctx, &opening, &output);
             // The window's grips, then everything it drew, in the OS window it shows in, if it has one.
             let grips = output.grip.map(|(rect, node)| DockSource::new(SourceKind::WindowGrip(anchor.clone()), rect, node));
