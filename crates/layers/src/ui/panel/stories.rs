@@ -121,7 +121,7 @@ fn layers_panel_row_kinds(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     with_readout(data, shown)
 }
 
-/// A frame selected as a whole: the brackets frame both its shape and its content.
+/// A frame selected as a whole: the target line goes round its frame cell.
 #[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
 fn layers_panel_frame_selected(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut tree = FakeLayers::row_kinds();

@@ -1,5 +1,5 @@
 //! The focus ring of focusable parts: Tab to each part of a story and the paint step rings it, as it rings a button.
-//! A collection rings its focused parts but not itself, since its lead item shows the focus.
+//! A collection rings its focused parts, and rings itself while no part is active, empty or not.
 
 use craft_behavior::PartKey;
 use craft_ui::testing::{Fixture, Registry, trial};
@@ -72,16 +72,40 @@ fn focused_parts_show_the_focus_ring() {
     assert!(unringed.is_empty(), "these focused stops show no ring: {unringed:?}");
 }
 
-/// A focused collection draws no ring around itself: its lead item shows the focus.
+/// A focused collection with no active part is ringed around itself, an empty one included.
 #[trial]
-fn a_focused_collection_draws_no_ring_around_itself() {
-    let mut ringed_whole = Vec::new();
-    for name in ["tab_strip_ribbon_end_items", "table_one", "tile_grid_insert_gaps"] {
+fn a_focused_collection_rings_itself() {
+    const COLLECTIONS: &[&str] = &[
+        "list_empty",
+        "table_empty",
+        "table_one",
+        "tab_strip_empty",
+        "tile_grid_insert_gaps",
+        "tile_grid_empty",
+        "swatch_table",
+        "swatch_table_empty",
+        "undo_list_empty",
+        "event_list_empty",
+        "findings_empty",
+    ];
+    let mut unringed = Vec::new();
+    for &name in COLLECTIONS {
         let mut fixture = story(name);
         let rect = tab_to(&mut fixture, None).unwrap_or_else(|| panic!("Tab reaches the collection in {name}"));
-        if ringed(&mut fixture, rect) {
-            ringed_whole.push(name);
+        if !ringed(&mut fixture, rect) {
+            unringed.push(name);
         }
     }
-    assert!(ringed_whole.is_empty(), "these collections ring themselves: {ringed_whole:?}");
+    assert!(unringed.is_empty(), "these focused collections show no ring: {unringed:?}");
+}
+
+/// A focused collection whose arrows move its lead while it keeps the focus stays ringed around itself.
+#[trial]
+fn a_focused_collection_stays_ringed_with_a_lead() {
+    let mut fixture = story("swatch_table");
+    let rect = tab_to(&mut fixture, None).unwrap_or_else(|| panic!("Tab reaches the swatch table"));
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    let (_, part) = fixture.focused_stop().unwrap_or_else(|| panic!("the swatch table keeps the focus"));
+    assert!(part.is_none(), "the arrows move the lead, not the focus stop");
+    assert!(ringed(&mut fixture, rect), "the swatch table is ringed around itself with a lead");
 }

@@ -58,6 +58,20 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
         }
         return;
     }
+    // One column that shares the body's height: the part that fills takes what the rows and bars under it leave, so a
+    // bar that appears (the Delete Set question, a message) pushes the table up instead of running under the footer.
+    // The dialog's body itself gives a filling child all the room left below it.
+    let lists = env.options.layout == Layout::CommandLists;
+    Stack::new().fill().show(ui, |ui, cx| column(ui, cx, now, env, state));
+    if !lists {
+        // The request outlives every run of the table's body in this frame; the frame's last line spends it.
+        state.reveal = false;
+    }
+}
+
+/// The Keyboard Shortcuts page: the set row and the app's controls under it, the header, the table beside the detail
+/// pane (or the import review in place of them, or the command lists), and the bars under them.
+fn column(ui: &mut Ui, cx: &mut BodyCx<'_>, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     if env.options.layout == Layout::CommandLists {
         lists::show(ui, cx, env, state);
         // The Reset All prompt and the messages are the bars'.
@@ -77,8 +91,6 @@ pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &
         Stack::new().fill().enabled(idle).show(ui, |ui, cx| middle(ui, cx, now, env, state));
     }
     bars::show(ui, cx, env, state);
-    // The request outlives every run of the table's body in this frame; the frame's last line spends it.
-    state.reveal = false;
 }
 
 /// The table beside the detail pane, with the keyboard pane under both, or over them with
