@@ -17,11 +17,16 @@ use crate::protocol::Params;
 /// The most `fields` one `ui.dialog.set` call takes.
 pub const MAX_DIALOG_FIELDS: usize = 256;
 
-/// The open dialogs, the top one last: `{id, parent, key, fields}`, `null` for a missing parent, key or fields. Ids
-/// are 64-bit hashes, so they are listed as decimal strings, which every JSON reader keeps exact.
+/// The open dialogs, one row per id in stack order, the top one last, matching what `"top"` names:
+/// `{id, parent, key, fields}`, `null` for a missing parent, key or fields. Each row uses the first open dialog with
+/// that id, as the by-id methods do. Ids are 64-bit hashes, so they are listed as decimal strings, which every JSON
+/// reader keeps exact. A dialog whose held OK the app accepted is not listed, nor are the dialogs over it: the host's
+/// next run closes them ([`open_ids`]).
 pub fn inspect(host: &DialogHost) -> Value {
-    host.open_dialogs()
+    let dialogs = host.open_dialogs();
+    open_ids(host)
         .into_iter()
+        .filter_map(|id| dialogs.iter().find(|dialog| dialog.id == id))
         .map(|dialog| {
             json!({
                 "id": dialog.id.value().to_string(),
@@ -33,6 +38,39 @@ pub fn inspect(host: &DialogHost) -> Value {
         .collect()
 }
 
+/// The dialogs of `host`'s stack that the `ui.dialog.*` methods reach, in stack order, the top one last: every open
+/// dialog but one whose held OK the app accepted ([`HeldOk::Accepted`]) and the dialogs opened over it, which the
+/// host's next [`DialogHost::run`] closes with the accepted answer. Empty when no dialog is open to automation.
+pub fn open_ids(host: &DialogHost) -> Vec<DialogId> {
+    split(host).0
+}
+
+/// The stack's dialogs in stack order as `(open, closing)`: [`open_ids`], and the accepted dialogs with the dialogs
+/// over them.
+fn split(host: &DialogHost) -> (Vec<DialogId>, Vec<DialogId>) {
+    let stack = host.stack();
+    let (mut open, mut closing) = (Vec::new(), Vec::new());
+    // A child is on the stack after its parent, so one pass in stack order sees each parent first.
+    for id in stack.ids() {
+        if host.held_state(id) == Some(HeldOk::Accepted) || stack.parent(id).is_some_and(|parent| closing.contains(&parent)) {
+            closing.push(id);
+        } else {
+            open.push(id);
+        }
+    }
+    (open, closing)
+}
+
+/// Whether a dialog that [`open_ids`] leaves out is over `id`: `id` is its parent, or the parent of a dialog it is
+/// over. [`dialog_method`] refuses a confirm or cancel of such a dialog; an app that sets fields before answering checks
+/// this first. The walk up the parent chain stops after as many steps as the stack has dialogs.
+pub fn closing_over(host: &DialogHost, id: DialogId) -> bool {
+    let stack = host.stack();
+    let depth = stack.ids().count();
+    let (_, closing) = split(host);
+    closing.into_iter().any(|over| std::iter::successors(stack.parent(over), |&parent| stack.parent(parent)).take(depth).any(|parent| parent == id))
+}
+
 /// Runs a `ui.dialog.*` method on `host`; `None` when `method` is not one of them.
 ///
 /// - `ui.dialog.set {dialog, field, value}` sets one field ([`DialogHost::set_json_field`]); `{dialog, fields: [{field,
@@ -42,6 +80,9 @@ pub fn inspect(host: &DialogHost) -> Value {
 ///   a second confirm while that answer waits is refused.
 /// - `ui.dialog.cancel {dialog}` closes the dialog as Escape would: a standard prompt with a button for its Escape
 ///   answer gives that answer, with its tag; any other dialog closes with its children with Cancel.
+///
+/// A confirm or cancel of a dialog that has a dialog over it whose held OK the app accepted is refused until the
+/// host's next run closes that dialog.
 pub fn dialog_method(host: &mut DialogHost, ctx: &Context, method: &str, params: &Value) -> Option<Result<Value, String>> {
     let fields: &[&str] = match method {
         "ui.dialog.set" => &["dialog", "field", "value", "fields"],
@@ -79,6 +120,11 @@ fn run(host: &mut DialogHost, ctx: &Context, method: &str, params: &Value, field
     let params = Params(params).only(None, fields)?;
     let read = Params(&params);
     let id = dialog_id(host, &params)?;
+    // A confirm waits for the dialog over it to close, and a cancel would close that dialog with Cancel in place of
+    // the answer the app accepted.
+    if method != "ui.dialog.set" && closing_over(host, id) {
+        return Err("a dialog over it closes with the app's accepted answer at the next pass".to_owned());
+    }
     match method {
         "ui.dialog.set" => match params.get("fields") {
             Some(list) => {
@@ -139,13 +185,14 @@ fn field_list(list: &Value) -> Result<Vec<(String, Value)>, String> {
 }
 
 /// The open dialog `params.dialog` names: the id `inspect` lists, as a decimal string or a number, or `"top"` for the
-/// top dialog of the stack.
+/// top dialog of the stack. A dialog [`open_ids`] leaves out is not open to these methods.
 pub fn dialog_id(host: &DialogHost, params: &Value) -> Result<DialogId, String> {
     let params = Params(params);
+    let open = open_ids(host);
     let value = match params.0.get("dialog") {
-        Some(Value::String(id)) if id == "top" => return host.stack().top().ok_or_else(|| "no hosted dialog is open".to_owned()),
+        Some(Value::String(id)) if id == "top" => return open.last().copied().ok_or_else(|| "no hosted dialog is open".to_owned()),
         Some(Value::String(id)) => id.parse().map_err(|_| format!("`dialog` {id:?} is not an id `ui.inspect` lists"))?,
         _ => params.uint_field("dialog")?.ok_or("missing `dialog`")?,
     };
-    host.stack().ids().find(|id| id.value() == value).ok_or_else(|| format!("no dialog {value}"))
+    open.into_iter().find(|id| id.value() == value).ok_or_else(|| format!("no dialog {value}"))
 }

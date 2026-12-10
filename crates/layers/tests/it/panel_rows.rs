@@ -4,9 +4,11 @@
 use craft_behavior::{EditEvent, Mixed, SelectionChange};
 use craft_layers::testing;
 use craft_layers::ui::mock::{FakeLayers, sub_row};
+use craft_layers::ui::options::LayersSettings;
 use craft_layers::ui::panel::{ActivateOn, LayerDrop, LayersEvent, LayersPanel, MaskMove};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo, SubRow, SubRowGroup, SubRows};
 use craft_ui::contract::Tracked;
+use craft_ui::list::{ThumbPoints, ThumbSize};
 use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Color32, Key, Modifiers, Pos2, Vec2};
@@ -60,11 +62,12 @@ fn apply(tree: &mut FakeLayers, event: &LayersEvent<u32>) {
 }
 
 fn rig(tree: FakeLayers) -> (Fixture, Shared) {
-    rig_with(tree, None)
+    rig_with(tree, None, None)
 }
 
-/// The panel of [`rig`], with an optional host tint for the hovered and highlighted rows.
-fn rig_with(tree: FakeLayers, tint: Option<DataColor>) -> (Fixture, Shared) {
+/// The panel of [`rig`], with an optional host tint for the hovered and highlighted rows, and the panel's saved
+/// `settings`, when given.
+fn rig_with(tree: FakeLayers, tint: Option<DataColor>, settings: Option<LayersSettings>) -> (Fixture, Shared) {
     let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new(), hovered: None }));
     let shared = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
@@ -74,7 +77,10 @@ fn rig_with(tree: FakeLayers, tint: Option<DataColor>) -> (Fixture, Shared) {
         if let Some(color) = tint {
             panel = panel.hover_tint(color);
         }
-        let out = panel.show(ui);
+        let out = match &settings {
+            Some(settings) => panel.settings(settings).show(ui),
+            None => panel.show(ui),
+        };
         for event in &out.events {
             apply(tree, event);
         }
@@ -275,6 +281,61 @@ fn a_double_click_on_a_thumbnail_activates_it_once() {
     fixture.click_at(name).settle();
     let named = take(&app);
     assert!(thumb_activations(&named).is_empty(), "a double click on the name is no thumbnail activation: {named:?}");
+}
+
+/// Whether a rename field is open in the panel.
+fn renaming(fixture: &Fixture) -> bool {
+    !fixture.by_role(craft_ui::runtime::access::Role::TEXT_INPUT).is_empty()
+}
+
+/// A double click on a layer's name opens its rename field; one on the empty part of the row after the name activates
+/// the row instead (the app opens Layer Style there), as in the reference application.
+#[trial]
+fn a_double_click_renames_only_on_the_name_and_activates_the_row_elsewhere() {
+    let (mut fixture, app) = rig(tree());
+    take(&app);
+    let row = node(&fixture, "Background").rect;
+    let text = fixture.texts().iter().find(|run| run.text == "Background").map(|run| run.rect).expect("the layer's name is painted");
+    let blank = egui::pos2((text.right() + row.right()) / 2.0, text.center().y);
+    assert!(blank.x > text.right() + 20.0 && row.contains(blank), "room after the name: {text:?} in {row:?}");
+
+    fixture.click_at(blank).settle();
+    fixture.click_at(blank).settle();
+    let events = take(&app);
+    assert!(!renaming(&fixture), "no rename field after a double click beside the name");
+    assert!(
+        events.iter().any(|event| matches!(event, LayersEvent::Activate { row: LayerRowKey::Layer(3), on: ActivateOn::Row, .. })),
+        "the double click beside the name activates the row: {events:?}"
+    );
+
+    fixture.click_at(text.center()).settle();
+    fixture.click_at(text.center()).settle();
+    let events = take(&app);
+    assert!(renaming(&fixture), "a double click on the name opens its rename field");
+    assert!(!events.iter().any(|event| matches!(event, LayersEvent::Activate { .. })), "and activates nothing: {events:?}");
+}
+
+/// In a row taller than the name's line (a large thumbnail size), a double click above the name, over its text,
+/// activates the row: only the name's line renames.
+#[trial]
+fn a_double_click_above_the_name_in_a_tall_row_activates_the_row() {
+    let mut settings = LayersSettings::default();
+    settings.options.thumbnail_size = ThumbSize::Custom(ThumbPoints::new(72));
+    let (mut fixture, app) = rig_with(tree(), None, Some(settings));
+    take(&app);
+    let row = node(&fixture, "Background").rect;
+    let text = fixture.texts().iter().find(|run| run.text == "Background").map(|run| run.rect).expect("the layer's name is painted");
+    let above = egui::pos2(text.center().x, row.top() + 2.0);
+    assert!(text.top() > above.y + 20.0, "room above the name: {text:?} in {row:?}");
+
+    fixture.click_at(above).settle();
+    fixture.click_at(above).settle();
+    let events = take(&app);
+    assert!(!renaming(&fixture), "no rename field after a double click above the name");
+    assert!(
+        events.iter().any(|event| matches!(event, LayersEvent::Activate { row: LayerRowKey::Layer(3), on: ActivateOn::Row, .. })),
+        "the double click above the name activates the row: {events:?}"
+    );
 }
 
 /// A double click whose two clicks arrive in one frame, on a Smart Filter row of a smart object that is not active,
@@ -492,7 +553,7 @@ fn fills_at(fixture: &mut Fixture, at: Pos2) -> Vec<Color32> {
 #[trial]
 fn a_hover_tint_paints_the_pointer_hovered_row_and_leaves_the_rest_clear() {
     let tree = tree();
-    let (mut fixture, _app) = rig_with(tree, Some(DataColor::new(TINT)));
+    let (mut fixture, _app) = rig_with(tree, Some(DataColor::new(TINT), None));
     let background = node(&fixture, "Visibility Background").rect;
     let smart = node(&fixture, "Visibility Smart Object").rect;
     let rest = fills_at(&mut fixture, background.center());

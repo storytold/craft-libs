@@ -67,6 +67,10 @@ fn lock(inner: &Mutex<Inner>) -> std::sync::MutexGuard<'_, Inner> {
 }
 
 fn file_error(e: std::io::Error, path: &Path) -> FileError {
+    // The file was written; the message says only its folder flush failed.
+    if craft_atomic::written_but_not_flushed(&e) {
+        return FileError::Other(e.to_string());
+    }
     match e.kind() {
         std::io::ErrorKind::NotFound => FileError::NotFound(path.to_owned()),
         std::io::ErrorKind::PermissionDenied => FileError::PermissionDenied(path.to_owned()),
@@ -1417,6 +1421,42 @@ pub(crate) mod service_tests {
         panels.pump_with(&mut host.borrow_mut(), NONE);
         assert!(!host.borrow().is_open::<FileChooser>(), "the forgotten save's chooser is closed");
         assert!(service.take_answer(id).is_none());
+    }
+
+    // An Open or Folder panel that never answers cannot be closed from outside: once its pick is
+    // forgotten, a new pick for the same purpose still shows, its answer reaches its own ticket,
+    // nothing stays queued, and the stale panel's late answer is dropped (photocraft#22246).
+    #[trial]
+    fn a_pick_after_a_forgotten_open_or_folder_panel_still_shows() {
+        for request in [PickRequest::open("image"), PickRequest::folder("export")] {
+            let (service, mut panels) = FileService::new(Wake::none());
+            panels.backend_problem = || None;
+            let replies: Rc<RefCell<Vec<crate::Reply>>> = Rc::default();
+            let kept = replies.clone();
+            panels.dialogs.set_custom(move |_, reply| {
+                kept.borrow_mut().push(reply);
+                crate::native::Shown::default()
+            });
+
+            let stale = service.pick(request.clone());
+            panels.pump(NONE);
+            assert_eq!(replies.borrow().len(), 1, "the first panel shows");
+            service.forget(stale);
+            let again = service.pick(request.clone());
+            panels.pump(NONE);
+            assert_eq!(replies.borrow().len(), 2, "the new pick shows beside the stale panel");
+            assert_eq!(panels.dialogs.queued(), 0, "no request is left waiting");
+
+            let chosen = PathBuf::from("/x/chosen");
+            replies.borrow_mut().remove(1).send(Answer::Paths(vec![chosen.clone()]));
+            panels.pump(NONE);
+            assert_eq!(answered(&service, again), Picked::Paths(vec![chosen]), "the answer reaches the new pick");
+
+            replies.borrow_mut().remove(0).send(Answer::Paths(vec![PathBuf::from("/x/late")]));
+            panels.pump(NONE);
+            assert!(service.take_answer(stale).is_none(), "the stale panel's late answer is dropped");
+            assert!(service.pending_pick().is_none(), "nothing is left pending");
+        }
     }
 
     // Saving over an existing `PHOTO.PNG` with Lowercase Extension on writes `PHOTO.PNG`, the

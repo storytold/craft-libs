@@ -51,13 +51,14 @@ pub(crate) fn bilinear(buf: &[f32], w: usize, h: usize, ch: usize, c: usize, x: 
 pub(crate) fn gauss_box_radii(sigma: f32) -> [usize; 3] {
     let n = 3.0f32;
     let w_ideal = (12.0 * sigma * sigma / n + 1.0).sqrt();
-    let mut wl = w_ideal.floor() as i32;
+    let mut wl = w_ideal.floor() as i64;
     if wl % 2 == 0 {
         wl -= 1;
     }
-    let wl = wl.max(1);
+    let wl = wl.clamp(1, i64::MAX - 2);
     let wu = wl + 2;
-    let m = ((12.0 * sigma * sigma - n * (wl * wl) as f32 - 4.0 * n * wl as f32 - 3.0 * n) / (-4.0 * wl as f32 - 4.0)).round().clamp(0.0, n) as usize;
+    let width_squared = (i128::from(wl) * i128::from(wl)) as f32;
+    let m = ((12.0 * sigma * sigma - n * width_squared - 4.0 * n * wl as f32 - 3.0 * n) / (-4.0 * wl as f32 - 4.0)).round().clamp(0.0, n) as usize;
     let mut radii = std::array::from_fn(|i| if i < m { (wl as usize - 1) / 2 } else { (wu as usize - 1) / 2 });
     if radii.iter().all(|&r| r == 0) {
         radii[0] = 1;
