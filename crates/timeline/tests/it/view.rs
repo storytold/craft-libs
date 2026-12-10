@@ -4,12 +4,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use craft_timeline::ui::view::TimeCommand;
 use craft_timeline::ui::{TimelineLook, TimelineView, WheelScroll};
 use craft_timeline::{FollowMode, FrameRate, Tick, TimeFormat, TimeView};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CommandSet, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::Stack;
-use craft_ui::runtime::commands::Commands as _;
+use craft_ui::runtime::commands::{self, Commands as _, FireSource};
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{CursorIcon, Event, Id, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2, pos2, vec2};
@@ -207,6 +208,105 @@ fn seconds(at: f64) -> Tick {
 /// Two zooms that are the same to rounding.
 fn same_zoom(a: f64, b: f64) -> bool {
     (a - b).abs() <= a.abs().max(b.abs()) * 1e-6
+}
+
+fn keyboard_zoom_rig(start: f64, playhead: f64) -> Rig {
+    let mut rig = rig(Setup::new(120.0, 128.0));
+    *rig.view.borrow_mut() = TimeView::new(seconds(start), 128.0);
+    rig.jump(seconds(playhead));
+    rig
+}
+
+impl Rig {
+    fn zoom_steps(&mut self, command: TimeCommand) {
+        for _ in 0..2 {
+            assert!(commands::fire(self.fixture.ctx(), command, FireSource::Menu));
+            self.fixture.settle();
+        }
+    }
+
+    fn playhead_x(&self) -> f32 {
+        self.shown().x_of(self.playhead.get(), 0.0)
+    }
+}
+
+#[trial]
+fn keyboard_zoom_round_trip_restores_the_playhead_after_start_clamp() {
+    let mut rig = keyboard_zoom_rig(2.0, 5.0);
+    let before = rig.shown();
+    let anchor_x = rig.playhead_x();
+    rig.zoom_steps(TimeCommand::ZoomOut);
+    assert_eq!(rig.shown().start, Tick::ZERO);
+    assert!(rig.playhead_x() < anchor_x, "the actual view must still clamp at zero");
+    rig.zoom_steps(TimeCommand::ZoomIn);
+    assert!(same_zoom(rig.shown().points_per_second, before.points_per_second));
+    assert!((rig.playhead_x() - anchor_x).abs() < 0.5);
+}
+
+#[trial]
+fn keyboard_zoom_round_trip_keeps_the_playhead_away_from_the_start() {
+    let mut rig = keyboard_zoom_rig(14.0, 17.0);
+    let before = rig.shown();
+    let anchor_x = rig.playhead_x();
+    rig.zoom_steps(TimeCommand::ZoomOut);
+    assert!(rig.shown().start > Tick::ZERO);
+    assert!((rig.playhead_x() - anchor_x).abs() < 0.5);
+    rig.zoom_steps(TimeCommand::ZoomIn);
+    assert!(same_zoom(rig.shown().points_per_second, before.points_per_second));
+    assert!((rig.playhead_x() - anchor_x).abs() < 0.5);
+}
+
+#[trial]
+fn keyboard_zoom_after_pan_uses_the_new_playhead_position() {
+    let mut rig = keyboard_zoom_rig(2.0, 5.0);
+    let before = rig.shown();
+    let anchor_x = rig.playhead_x();
+    rig.zoom_steps(TimeCommand::ZoomOut);
+    assert_eq!(rig.shown().start, Tick::ZERO);
+    let at = rig.area().center();
+    rig.turn(at, -25.0, Modifiers::COMMAND);
+    assert!(rig.shown().start > Tick::ZERO);
+    let panned_x = rig.playhead_x();
+    assert!(panned_x < anchor_x);
+    rig.zoom_steps(TimeCommand::ZoomIn);
+    assert!(same_zoom(rig.shown().points_per_second, before.points_per_second));
+    assert!((rig.playhead_x() - panned_x).abs() < 0.5);
+}
+
+#[trial]
+fn keyboard_zoom_after_host_pan_drops_the_old_anchor_even_when_the_view_returns() {
+    let mut rig = keyboard_zoom_rig(2.0, 5.0);
+    let before = rig.shown();
+    let anchor_x = rig.playhead_x();
+    rig.zoom_steps(TimeCommand::ZoomOut);
+    let clamped = rig.shown();
+    assert_eq!(clamped.start, Tick::ZERO);
+
+    // The timeline's Hand tool can change the bound view outside this component.
+    rig.view.borrow_mut().start = seconds(0.5);
+    rig.fixture.settle();
+    *rig.view.borrow_mut() = clamped;
+    rig.fixture.settle();
+    let panned_x = rig.playhead_x();
+    assert!(panned_x < anchor_x);
+    rig.zoom_steps(TimeCommand::ZoomIn);
+    assert!(same_zoom(rig.shown().points_per_second, before.points_per_second));
+    assert!((rig.playhead_x() - panned_x).abs() < 0.5);
+}
+
+#[trial]
+fn keyboard_zoom_after_a_playhead_move_uses_its_new_position() {
+    let mut rig = keyboard_zoom_rig(2.0, 5.0);
+    let before = rig.shown();
+    let anchor_x = rig.playhead_x();
+    rig.zoom_steps(TimeCommand::ZoomOut);
+    assert_eq!(rig.shown().start, Tick::ZERO);
+    rig.jump(seconds(6.0));
+    let moved_x = rig.playhead_x();
+    assert!((moved_x - anchor_x).abs() > 0.5);
+    rig.zoom_steps(TimeCommand::ZoomIn);
+    assert!(same_zoom(rig.shown().points_per_second, before.points_per_second));
+    assert!((rig.playhead_x() - moved_x).abs() < 0.5);
 }
 
 #[trial]
