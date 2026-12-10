@@ -90,14 +90,22 @@ fn a_tool_picker_arrow_fits_its_narrow_button() {
             let rect = Rect::from_min_size(ui.cursor().min + Vec2::splat(8.0), Vec2::new(12.0, 24.0));
             IconButton::new(IconId::new("crop")).label("Crop Tool").popup(PopupKind::Dialog).popup_mark(PopupMark::Beside).show_at(ui, rect);
         });
+        // Keep the triangle's three corners directly observable by omitting its feathering ring.
+        fixture.ctx().tessellation_options_mut(|options| options.feathering = false);
         fixture.root_value(look).settle();
         let button = fixture.by_label("Crop Tool").expect("the narrow picker button");
-        let points = fixture.frame_shapes().into_iter().find_map(|shape| match shape {
-            egui::Shape::Path(path) if path.points.len() == 3 && path.closed == filled => Some(path.points),
-            _ => None,
+        let in_arrow_half = |point| button.rect.contains(point) && point.x > button.rect.center().x;
+        let painted = fixture.frame_shapes().iter().any(|shape| match shape {
+            egui::Shape::Path(path) if !filled => !path.closed && path.points.len() == 3 && path.points.iter().copied().all(in_arrow_half),
+            egui::Shape::Mesh(mesh) if filled => {
+                mesh.texture_id == egui::TextureId::default()
+                    && mesh.indices.len() == 3
+                    && mesh.vertices.len() == 3
+                    && mesh.vertices.iter().all(|vertex| in_arrow_half(vertex.pos))
+            }
+            _ => false,
         });
-        let points = points.expect("the configured arrow was painted");
-        assert!(points.iter().all(|&point| button.rect.contains(point) && point.x > button.rect.center().x));
+        assert!(painted, "{look:?} is painted inside the arrow side of the narrow picker");
     }
 }
 
