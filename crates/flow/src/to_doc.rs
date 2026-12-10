@@ -442,8 +442,9 @@ impl<'a> Builder<'a> {
                 })
             }
             Inline::Shape { kind, w, h, float, blocks, look, path, .. } => {
-                // A text box always has its story; a shape only when it holds text.
-                let story = if *kind == craft_wordmodel::para::ShapeKind::TextBox || !blocks.is_empty() {
+                // An empty named shape still needs a story so text can flow into or out of it.
+                let named = look.chain.as_deref().is_some_and(|c| !c.name.is_empty());
+                let story = if *kind == craft_wordmodel::para::ShapeKind::TextBox || !blocks.is_empty() || named {
                     let story = self.blocks(blocks, 1);
                     self.doc.try_add_part(craft_wordmodel::PartKind::TextBox, story).ok()
                 } else {
