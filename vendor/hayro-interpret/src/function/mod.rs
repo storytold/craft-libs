@@ -110,7 +110,7 @@ impl Function {
     pub fn unit_2_to_4_projection(dict: &Dict<'_>, program: &[u8]) -> Option<[Option<usize>; 4]> {
         if program.len() > 512
             || dict.data().len() > 4096
-            || !matches!(dict.get_raw::<u8>(FUNCTION_TYPE), Some(MaybeRef::NotRef(4)))
+            || !matches!(dict.get_raw::<Number>(FUNCTION_TYPE), Some(MaybeRef::NotRef(kind)) if kind == Number::from_i32(4))
             || dict.contains_key(b"Filter")
             || dict.contains_key(b"F")
             || !has_unit_intervals(dict, DOMAIN, 2)

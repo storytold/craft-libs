@@ -695,26 +695,30 @@ mod tests {
     use std::f32::consts::LN_10;
     use std::sync::Arc;
 
-    use hayro_syntax::object::{Dict, FromBytes, Number};
+    use hayro_syntax::object::{Dict, FromBytes, Number, Object};
     use smallvec::smallvec;
 
     const PROJECTION_DICT: &[u8] = b"<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1] >>";
 
     #[test]
     fn calculator_projection_keeps_input_order_through_stack_operations() {
-        let unit = (0.0, 1.0);
-        let dict = Dict::from_bytes(PROJECTION_DICT).unwrap();
         for (program, expected) in [
             ("{ dup 3 -1 roll 0 4 1 roll }", [None, Some(1), Some(1), Some(0)]),
             ("{ exch % swapped inputs\n dup 3 -4 roll 0 4 5 roll }", [None, Some(0), Some(0), Some(1)]),
         ] {
-            assert_eq!(Function::unit_2_to_4_projection(&dict, program.as_bytes()), Some(expected));
-            let function = Type4 {
-                program: parse_procedure(program.as_bytes()).unwrap(),
-                clamper: Clamper { domain: smallvec![unit; 2], range: Some(smallvec![unit; 4]) },
-            };
+            let source = format!(
+                "<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1] /Length {} >>\nstream\n{program}\nendstream",
+                program.len()
+            );
+            let object = Object::from_bytes(source.as_bytes()).unwrap();
+            let Object::Stream(stream) = &object else { panic!("expected a calculator stream") };
+            assert_eq!(Function::unit_2_to_4_projection(stream.dict(), stream.raw_data().as_ref()), Some(expected));
+            let function = Function::new(&object).unwrap();
             let input = [0.25, 0.75];
-            assert_eq!(function.eval(Values::from_slice(&input)).unwrap().as_slice(), expected.map(|i| i.map_or(0.0, |i| input[i])));
+            assert_eq!(
+                function.eval(Values::from_slice(&input)).unwrap().as_slice(),
+                expected.map(|i| i.map_or(0.0, |i| input[i]))
+            );
         }
     }
 
@@ -747,12 +751,14 @@ mod tests {
     fn calculator_projection_requires_an_unfiltered_type4_with_exact_unit_intervals() {
         let program = b"{ dup 3 -1 roll 0 4 1 roll }";
         for (kind, domain, range, filter) in [
-            (0, "0 1 0 1", "0 1 0 1 0 1 0 1", ""),
-            (4, "0 1 0 1", "0 1 0 1 0 1 0 1", "/Filter /ASCIIHexDecode"),
-            (4, "0 1", "0 1 0 1 0 1 0 1", ""),
-            (4, "0 1 0 1", "0 1 0 1 0 1", ""),
-            (4, "0 1 0 0.5", "0 1 0 1 0 1 0 1", ""),
-            (4, "0 1 0 1", "0 1 0 1 0 1 0 1 /Extra", ""),
+            ("0", "0 1 0 1", "0 1 0 1 0 1 0 1", ""),
+            ("4.5", "0 1 0 1", "0 1 0 1 0 1 0 1", ""),
+            ("4.0", "0 1 0 1", "0 1 0 1 0 1 0 1", ""),
+            ("4", "0 1 0 1", "0 1 0 1 0 1 0 1", "/Filter /ASCIIHexDecode"),
+            ("4", "0 1", "0 1 0 1 0 1 0 1", ""),
+            ("4", "0 1 0 1", "0 1 0 1 0 1", ""),
+            ("4", "0 1 0 0.5", "0 1 0 1 0 1 0 1", ""),
+            ("4", "0 1 0 1", "0 1 0 1 0 1 0 1 /Extra", ""),
         ] {
             let source = format!("<< /FunctionType {kind} /Domain [{domain}] /Range [{range}] {filter} >>");
             let dict = Dict::from_bytes(source.as_bytes()).unwrap();
