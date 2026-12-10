@@ -1,7 +1,7 @@
 use super::component::{assigned, prop_guid};
 use super::paint::color;
 use super::variables::variable_value;
-use super::{Affine, BTreeMap, BTreeSet, Kv, MAX_DEPTH, Mapper, Obj, Value, View, copy_str, guid, json, rows, swap_guid};
+use super::{Affine, BTreeMap, BTreeSet, Kv, MAX_ACTION_DEPTH, MAX_DEPTH, Mapper, Obj, Value, View, copy_str, guid, json, rows, swap_guid};
 
 impl<'a> Mapper<'a> {
     /// The DOCUMENT with its pages.
@@ -91,6 +91,9 @@ impl<'a> Mapper<'a> {
                 definition.get("initialValue")?.get("guidValue").and_then(guid)
             })
             .collect();
+        // A prototype action can change a library component to another of its variants, one no
+        // instance shows: that variant is needed for the action to have a destination.
+        targets.extend(prototype_destinations(node));
         if node.get("type").and_then(Kv::str) != Some("INSTANCE") {
             return targets;
         }
@@ -103,6 +106,9 @@ impl<'a> Mapper<'a> {
                 break;
             }
             let data = row.get("symbolData");
+            if depth > 0 {
+                targets.extend(prototype_destinations(row));
+            }
             targets.extend(row.get("overriddenSymbolID").and_then(swap_guid));
             targets.extend(data.and_then(|d| d.get("symbolID")).and_then(guid));
             for assignment in row.get("componentPropAssignments").map(Kv::list).unwrap_or_default() {
@@ -330,4 +336,27 @@ fn sorted_modes(n: &Kv) -> Vec<(String, Value)> {
         .collect();
     modes.sort_by(|a, b| a.0.cmp(&b.0));
     modes
+}
+
+/// The layers `node`'s prototype interactions go to (conditional actions included, to
+/// [`MAX_ACTION_DEPTH`]).
+fn prototype_destinations(node: &Kv) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut pending: Vec<(&Kv, usize)> = node
+        .get("prototypeInteractions")
+        .map(Kv::list)
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|it| it.get("actions").map(Kv::list).unwrap_or_default())
+        .map(|a| (a, 0))
+        .collect();
+    while let Some((action, depth)) = pending.pop() {
+        out.extend(action.get("transitionNodeID").and_then(guid));
+        if depth < MAX_ACTION_DEPTH {
+            for block in action.get("conditionalActions").map(Kv::list).unwrap_or_default() {
+                pending.extend(block.get("actions").map(Kv::list).unwrap_or_default().iter().map(|a| (a, depth + 1)));
+            }
+        }
+    }
+    out
 }
