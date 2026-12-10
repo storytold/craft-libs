@@ -1852,8 +1852,9 @@ fn get_rgb_data_converted_once(
     }
 
     let mut output = vec![0; width as usize * height as usize * 3];
-    // At most this many colours are kept, so the memory stays bounded: an image with more is
-    // one whose pixels are nearly all different, which the table would convert one by one too.
+    // At most this many colours are kept, so the memory stays bounded. When that many are, they
+    // are dropped and the next colours are kept instead, so a colour that repeats later in the
+    // image is still converted once per run of the cache, not once per pixel.
     const MAX_KEPT: usize = 4096;
     let mut converted: HashMap<Vec<u32>, [u8; 3]> = HashMap::new();
     let mut key = Vec::with_capacity(n);
@@ -1867,9 +1868,10 @@ fn get_rgb_data_converted_once(
         // A failed conversion leaves black, as in `get_rgb_data`.
         let mut colour = [0_u8; 3];
         let _ = cs.convert_f32(pixel, &mut colour, false);
-        if converted.len() < MAX_KEPT {
-            converted.insert(key.clone(), colour);
+        if converted.len() >= MAX_KEPT {
+            converted.clear();
         }
+        converted.insert(key.clone(), colour);
         rgb.copy_from_slice(&colour);
     }
 
@@ -2150,11 +2152,11 @@ mod tests {
     /// converter in the units it takes on every path.
     mod matte_source_space {
         use super::super::{ImageData, ImageXObject, decode_raster};
-        use crate::color::{Ink, Plate};
+        use crate::color::{ColorSpace, Ink, Plate};
         use crate::cache::Cache;
         use crate::interpret::WarningSinkFn;
         use hayro_syntax::Pdf;
-        use hayro_syntax::object::{ObjectIdentifier, Stream};
+        use hayro_syntax::object::{Object, ObjectIdentifier, Stream};
         use std::sync::Arc;
 
         /// A PDF whose objects, from 1, are `objects`, then its catalog and an empty page tree.
@@ -2322,6 +2324,35 @@ mod tests {
             let half_l = image(space, 8, 1, "", &[255, 128, 128], None, &[stream("/N 3 /Range [0 .5 0 1 0 1]", &lab_profile())]);
             let whole = image(space, 16, 1, "", &[32768_u16.to_be_bytes(), 32896_u16.to_be_bytes(), 32896_u16.to_be_bytes()].concat(), None, &[stream("/N 3", &lab_profile())]);
             assert!(close(&half_l, &whole), "part range {half_l:?}, whole range {whole:?}");
+        }
+
+        /// A single colour in an ICC `/Lab` space whose `/Range` is part of the unit encoding
+        /// is still in that encoding, as an image sample is: the colour `.5 .502 .502` under
+        /// `/Range [0 .5 0 1 0 1]` draws as the largest L\* sample of an image in that space.
+        #[test]
+        fn a_part_unit_lab_range_draws_a_single_colour_as_an_image_sample() {
+            let profile = stream("/N 3 /Range [0 .5 0 1 0 1]", &lab_profile());
+            let pdf = pdf(&[b"[/ICCBased 2 0 R]".to_vec(), profile.clone()]);
+            let object = pdf.xref().get::<Object<'_>>(ObjectIdentifier::new(1, 0)).expect("space");
+            let space = ColorSpace::new(object, &Cache::new()).expect("ICC space");
+            let [r, g, b, _] = space.to_rgba(&[0.5, 128.0 / 255.0, 128.0 / 255.0], 1.0, false).to_rgba8();
+            let sample = image("[/ICCBased 3 0 R]", 8, 1, "", &[255, 128, 128], None, &[profile]);
+            assert!(close(&[r, g, b], &sample), "colour {:?}, image {sample:?}", [r, g, b]);
+        }
+
+        /// A matted spot-colour image whose first 4096 colours fill the converted-once cache
+        /// still converts a colour repeated after them once, not once per pixel.
+        #[test]
+        fn a_colour_repeated_after_the_cache_fills_is_converted_once() {
+            let (distinct, repeated) = (4096_usize, 20000_usize);
+            let width = distinct + repeated;
+            let space = "[/Separation /Spot /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>]";
+            let mut samples: Vec<u8> = (0..distinct as u16).flat_map(u16::to_be_bytes).collect();
+            samples.extend(4096_u16.to_be_bytes().repeat(repeated));
+            let before = crate::color::tint_transform_runs();
+            let _ = image(space, 16, width as u32, "", &samples, Some((255, "0")), &[]);
+            let runs = crate::color::tint_transform_runs() - before;
+            assert!(runs < (distinct + repeated / 2) as u64, "{runs} tint transform runs for {} colours", distinct + 1);
         }
 
         /// The RGB (film) object 1 of `objects` decodes to on the black plate.

@@ -696,6 +696,30 @@ impl<'r, 'a> DefaultColorSpaces<'r, 'a> {
 }
 
 impl ToRgb for ColorSpace {
+    fn convert_sample(&self, input: &[f32], output: &mut [u8], manual_scale: bool) -> Option<()> {
+        if self.supports_u8() {
+            let converted = input
+                .iter()
+                .copied()
+                .map(f32_to_u8)
+                .collect::<SmallVec<[u8; 4]>>();
+            if self.convert_u8(&converted, output).is_some() {
+                return Some(());
+            }
+        }
+        // Matte patch (pdfcraft #7291): an ICC `/Lab` colour off the byte path (a `/Range` that is
+        // part of the unit encoding) is still in that encoding, as the bytes would read it, while
+        // `ICCProfile::convert_f32` takes physical L\*a\*b\*.
+        if self.decodes_unit_lab(&[]) {
+            let mut physical = SmallVec::<[f32; 4]>::from_slice(input);
+            for (k, value) in physical.iter_mut().enumerate() {
+                *value = unit_lab_to_physical(k, *value);
+            }
+            return self.convert_f32(&physical, output, manual_scale);
+        }
+        self.convert_f32(input, output, manual_scale)
+    }
+
     fn convert_f32(&self, input: &[f32], output: &mut [u8], manual_scale: bool) -> Option<()> {
         match self.0.as_ref() {
             ColorSpaceType::DeviceCmyk => {
