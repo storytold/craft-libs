@@ -2199,3 +2199,139 @@ fn large_text_tabs_have_bigger_labels_and_a_wider_gap() {
     assert!(large_gap > gap, "the large tabs stand further apart: {large_gap} against {gap}");
     assert!(large_width > width, "the large labels are set larger or stronger: {large_width} against {width}");
 }
+
+/// The icon trials' tabs: each tab's name and its icon.
+const ICON_TABS: [(&str, &str); 5] = [("Folders", "folder"), ("Images", "image"), ("Search", "search"), ("Layers", "layers"), ("Settings", "settings")];
+
+/// A strip of the five icon tabs in a room `width` wide that shows the tab a click picks.
+fn icon_rig(width: f32) -> Fixture {
+    let shown = Rc::new(Cell::new(0_usize));
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2, 3, 4];
+        let source = keyed(&keys, |key: &usize| *key);
+        let strip = TabStrip::new("Views").kind(TabKind::Icon).shown(shown.get());
+        let out = strip.show_items(ui, &source, &mut |key, _| Tab::new(ICON_TABS[*key].0).icon(craft_behavior::IconId::new(ICON_TABS[*key].1)));
+        for event in &out.response.events {
+            if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+                && let Some(key) = keys.last()
+            {
+                shown.set(*key);
+            }
+        }
+    });
+    fixture.room(egui::vec2(width, 100.0)).settle();
+    fixture
+}
+
+/// The icon tabs' rects, in the order the source lists them.
+fn icon_pitches(fixture: &Fixture) -> Vec<Rect> {
+    ICON_TABS.iter().map(|(name, _)| tab_rect(fixture.tree(), name)).collect()
+}
+
+/// The stroked outlines a frame drew inside `tab` about as high as it: an icon tab's selection edge, which goes around
+/// the face that fills the tab's height, not the smaller glyph's strokes.
+fn edges_in(shapes: &[egui::Shape], tab: Rect) -> Vec<Rect> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.stroke.width > 0.0 => Some(rect.rect),
+            egui::Shape::Path(path) if path.closed && path.stroke.width > 0.0 => Some(Rect::from_points(&path.points)),
+            _ => None,
+        })
+        .filter(|edge| tab.expand(1.0).contains_rect(*edge) && edge.height() > tab.height() * 0.8)
+        .collect()
+}
+
+/// Whether the tabs keep their order side by side with no overlap.
+fn side_by_side(tabs: &[Rect]) -> bool {
+    tabs.windows(2).all(|pair| pair[0].right() <= pair[1].left() + 0.5)
+}
+
+/// Icon tabs share the strip in equal pitches: in a wide strip each pitch stops at its cap (a wider strip gives the same
+/// pitch and leaves room over); in a strip short of five pitches the pitch shrinks and every tab still shows, none
+/// overlapping. A click shows a tab, and the shown tab alone carries the selection edge, its face centred in its pitch.
+#[trial]
+fn icon_tabs_share_the_strip_in_equal_pitches_capped_at_the_face_and_centred() {
+    let mut wide = icon_rig(600.0);
+    let tabs = icon_pitches(&wide);
+    let pitch = tabs[0].width();
+    assert!(tabs.iter().all(|tab| (tab.width() - pitch).abs() < 0.5), "a wide strip's pitches are equal: {tabs:?}");
+    assert!(side_by_side(&tabs), "the tabs keep their order and do not overlap: {tabs:?}");
+    assert!(pitch * 5.0 < 600.0 - 1.0, "a wide strip's pitches stop at their cap and leave room over: {pitch}");
+    let wider = icon_pitches(&icon_rig(800.0));
+    assert!(wider.iter().all(|tab| (tab.width() - pitch).abs() < 0.5), "a wider strip keeps the capped pitch {pitch}: {wider:?}");
+
+    for (at, (name, _)) in ICON_TABS.iter().enumerate() {
+        let target = wide.by_label(name).unwrap_or_else(|| panic!("the tab {name}"));
+        wide.click(&target).settle();
+        let shapes = wide.frame_shapes();
+        for (other, tab) in tabs.iter().enumerate() {
+            let edges = edges_in(&shapes, *tab);
+            if other == at {
+                assert!(edges.len() == 1, "the shown tab {name} carries one selection edge: {edges:?} in {tab:?}");
+                let edge = edges[0];
+                assert!(
+                    (edge.center().x - tab.center().x).abs() < 0.5 && edge.width() < tab.width(),
+                    "the shown face stands in the middle of its pitch, narrower than it: {edge:?} in {tab:?}"
+                );
+            } else {
+                assert!(edges.is_empty(), "a tab not shown carries no edge while {name} is shown: {edges:?} in {tab:?}");
+            }
+        }
+    }
+
+    let room = pitch * 5.0 * 0.6;
+    let narrow = icon_rig(room);
+    let shrunk = icon_pitches(&narrow);
+    let each = shrunk[0].width();
+    assert!(each < pitch - 1.0, "short of room the pitch shrinks: {each} against {pitch}");
+    assert!(shrunk.iter().all(|tab| (tab.width() - each).abs() < 0.5), "the shrunk pitches are equal: {shrunk:?}");
+    assert!(side_by_side(&shrunk), "shrunk tabs do not overlap: {shrunk:?}");
+    assert!(narrow.by_label("More tabs").is_none(), "icon tabs never overflow to a menu");
+}
+
+/// The tabs of a fill strip of the labels `names` in a room `width` wide with tabs `width_rule`, from the reading start,
+/// and the strip's rect.
+fn fill_tabs(names: [&'static str; 5], width_rule: craft_ui::tabs::TabWidth, width: f32) -> (Vec<Rect>, Rect) {
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2, 3, 4];
+        let source = keyed(&keys, |key: &usize| *key);
+        let strip = TabStrip::new("Views").kind(TabKind::Text).width(width_rule).shown(0);
+        let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(names[*key]));
+    });
+    fixture.room(egui::vec2(width, 100.0)).settle();
+    let mut tabs: Vec<Rect> = fixture.by_role(Role::TAB).iter().map(|tab| tab.rect).collect();
+    tabs.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    let strip = fixture.by_role(Role::TAB_LIST).first().map(|node| node.rect).expect("the strip's node");
+    (tabs, strip)
+}
+
+/// Fill text tabs whose labels fit share the strip's whole width in equal pitches, from its start to its end; one label
+/// too long for its pitch sends the strip to the even fit, every tab as wide as an even strip's.
+#[trial]
+fn fill_tabs_share_the_whole_strip_and_fall_back_to_even_when_a_label_does_not_fit() {
+    use craft_ui::tabs::TabWidth;
+    const ROOM: f32 = 600.0;
+    let (tabs, strip) = fill_tabs(["One", "Two", "Three", "Four", "Five"], TabWidth::Fill, ROOM);
+    assert_eq!(tabs.len(), 5, "every fill tab shows: {tabs:?}");
+    let each = tabs[0].width();
+    assert!(tabs.iter().all(|tab| (tab.width() - each).abs() < 0.5), "the pitches are equal: {tabs:?}");
+    let sum: f32 = tabs.iter().map(Rect::width).sum();
+    assert!((sum - strip.width()).abs() < 1.0, "the pitches add up to the strip's width {}: {sum}", strip.width());
+    assert!(
+        (tabs[0].left() - strip.left()).abs() < 0.5 && (tabs[4].right() - strip.right()).abs() < 0.5,
+        "the tabs run from the strip's start to its end: {tabs:?} in {strip:?}"
+    );
+    assert!(side_by_side(&tabs), "the tabs keep their order and do not overlap: {tabs:?}");
+
+    const LONG: [&str; 5] = ["General", "Interface", "Performance, memory and the disk cache", "Files", "Keys"];
+    let (fallen, _) = fill_tabs(LONG, TabWidth::Fill, ROOM);
+    let (even, _) = fill_tabs(LONG, TabWidth::Even, ROOM);
+    let wide = fallen.first().map_or(0.0, |tab| tab.width());
+    assert!(wide > ROOM / 5.0 + 1.0, "a label too long for its pitch takes the strip off the equal pitches: {fallen:?}");
+    assert!(fallen.iter().all(|tab| (tab.width() - wide).abs() < 0.5), "the fallen-back tabs are equally wide: {fallen:?}");
+    assert!(
+        even.first().is_some_and(|tab| (tab.width() - wide).abs() < 0.5),
+        "the fallen-back tabs are as wide as an even strip's: {fallen:?} against {even:?}"
+    );
+}

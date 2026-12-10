@@ -148,9 +148,20 @@ struct Sizes {
     underlined: bool,
     /// Whether the label stands in the middle of the tab's height: a ribbon tab, whose strip is a bar.
     middle: bool,
-    /// An even text tab ([`TabWidth::Even`](super::TabWidth::Even)): the label centred across the tab's width and
-    /// the shown tab's underline across the whole tab.
-    even: bool,
+    /// The label centred across the tab's width and, where the shown tab is underlined, the underline across the whole
+    /// tab: an even or fill text tab ([`TabWidth::Even`](super::TabWidth::Even), [`TabWidth::Fill`](super::TabWidth::Fill)),
+    /// and an icon tab that has no icon to show.
+    centred: bool,
+}
+
+/// The face an icon tab ([`TabKind::Icon`]) shows its icon on, in the middle of its pitch: the tool button's square,
+/// the hover tint, and the selection edge around the shown tab's face.
+#[derive(Clone, Debug, PartialEq)]
+struct Face {
+    side: f32,
+    fill: Stateful<StyleColor>,
+    edge: StyleColor,
+    radius: egui::CornerRadius,
 }
 
 /// The look of a tab.
@@ -184,6 +195,8 @@ pub struct TabStyle {
     /// The pill a panel tab in [`PanelTabLook::Pill`] or [`PanelTabLook::PillCaption`] shows under its label in place
     /// of the surface.
     pill: Option<Pill>,
+    /// The face of an icon tab, in place of the surface: a tab's pitch is wider than its face.
+    face: Option<Face>,
     close_side: CloseSide,
     /// The close glyph's side and its ink at rest and under the pointer under [`TabCloseLook::Glyph`]; none for the icon
     /// button.
@@ -286,7 +299,7 @@ pub struct Tab<'a> {
     /// Secondary text after the label (a colour mode, a zoom).
     #[prop(into)]
     detail: Option<Label>,
-    /// An icon before the label.
+    /// An icon before the label; an icon tab ([`TabKind::Icon`]) shows it alone, its label as the tooltip.
     #[prop(into)]
     icon: Option<IconSpec<'a>>,
     /// Unsaved changes: a `*` after the detail, or after the label without one; the marker dot there under
@@ -399,6 +412,15 @@ impl<'a> Tab<'a> {
     /// here and `paint` paints here, so a tab worn as a face, which runs no `parts`, paints the same.
     fn place(&self, style: &TabStyle, content: Rect, rtl: bool, label: &str, natural: impl Fn(&TextRun<'_>) -> f32) -> Placed {
         let sizes = style.sizes;
+        if style.face.is_some() && self.icon.is_some() {
+            // An icon tab shows its icon alone in the middle of its pitch. The label shows as the tooltip over the
+            // whole tab, as a cut label's does, and stays the tab's name.
+            let middle = content.center();
+            let side = sizes.icon.min(content.width()).min(content.height()).max(0.0);
+            let icon = Rect::from_center_size(middle, Vec2::splat(side));
+            let label = Rect::from_center_size(middle, Vec2::ZERO);
+            return Placed { close: None, icon: Some(icon), label, detail: None, mark: None, marker: None, band: content, cut: true };
+        }
         let mut flow = Flow::new(content, rtl);
         let mut close = None;
         if self.shows_close() {
@@ -433,9 +455,9 @@ impl<'a> Tab<'a> {
             let top = if sizes.text_only && !sizes.middle { content.top() } else { content.center().y - height / 2.0 };
             Rect::from_x_y_ranges(rect.x_range(), top..=top + height)
         };
-        // An even tab centres its label in the room it was given.
+        // A centred tab centres its label in the room it was given.
         let flow =
-            if sizes.even { flow.take_start(((band.width() - label_width - marks - detail_gap - detail_width) / 2.0).max(0.0)).1 } else { flow };
+            if sizes.centred { flow.take_start(((band.width() - label_width - marks - detail_gap - detail_width) / 2.0).max(0.0)).1 } else { flow };
         let (label, rest) = flow.take_start(label_width);
         let (detail, after) = if detail_width > 0.0 {
             let (detail, after) = rest.take_start(detail_gap).1.take_start(detail_width);
@@ -479,6 +501,9 @@ impl Component for Tab<'_> {
         let text_only = key.kind.text_only();
         let ribbon = key.kind == TabKind::Ribbon;
         let filled = key.kind == TabKind::Filled;
+        let icon_tab = key.kind == TabKind::Icon;
+        // An icon tab's face is a tool button's square (`GlyphRole::Tool`).
+        let face_side = crate::buttons::row_height(cx, cx.control().height);
         // A filled tab is the chosen one of its categories: the fill and ink of the app's chosen option.
         let chosen = cx.env::<crate::list::ChosenOption>().fill_and_ink(colors);
         let c = |rgba: Rgba| cx.color(rgba);
@@ -498,6 +523,8 @@ impl Component for Tab<'_> {
             line(role) + space.gap.tight + stroke.thick
         } else if filled {
             size.control.sm
+        } else if icon_tab {
+            face_side
         } else if key.large {
             size.bar.tab_large
         } else if key.kind == TabKind::Panel {
@@ -506,7 +533,11 @@ impl Component for Tab<'_> {
             size.bar.tab
         };
         let even = text_only && !ribbon && key.width == super::TabWidth::Even;
-        let pad_x = side_pad(tokens, ribbon, even, text_only);
+        // A fill text tab takes its share of the strip and centres its label in it, as an even tab does.
+        let fill_share = text_only && !ribbon && key.width == super::TabWidth::Fill;
+        let centred = even || fill_share || icon_tab;
+        // An icon tab's face fills its height and stands in the middle of its pitch, so it takes no side padding.
+        let pad_x = if icon_tab { 0.0 } else { side_pad(tokens, ribbon, even || fill_share, text_only) };
         let panel = colors.surface.panel;
         let hover = c(colors.state.hover);
         // FilmCraft's panel and document tabs: bare labels, the shown one underlined.
@@ -518,7 +549,7 @@ impl Component for Tab<'_> {
         } else if filled {
             let selected = c(chosen.0);
             Stateful::new(c(clear)).off(States::new(c(clear), hover, hover, c(clear))).on(States::new(selected, selected, selected, selected))
-        } else if text_only || bare_underlined {
+        } else if text_only || bare_underlined || icon_tab {
             Stateful::new(c(clear))
         } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Block {
             let control = c(colors.surface.control);
@@ -562,6 +593,11 @@ impl Component for Tab<'_> {
             (true, _) if cx.env::<crate::buttons::RibbonLook>().tab_ink => ink(colors.text.normal, colors.accent.text),
             (true, _) => ink(colors.text.muted, colors.accent.text),
             _ if filled => ink(colors.text.normal, chosen.1),
+            // An icon tab's glyph rests muted and brightens under the pointer and on the shown tab.
+            _ if icon_tab => {
+                let normal = c(colors.text.normal);
+                cx.quiet_ink().on(States::new(normal, normal, normal, disabled))
+            }
             // With no fill to show it, a tab under the pointer takes the shown tab's ink.
             _ if bare_underlined => {
                 let (muted, normal) = (c(colors.text.muted), c(colors.text.normal));
@@ -576,10 +612,11 @@ impl Component for Tab<'_> {
         };
         let sizes = Sizes {
             gap: space.gap.inline,
-            icon: size.icon.sm,
+            // An icon tab's glyph is a tool button's.
+            icon: if icon_tab { size.icon.md } else { size.icon.sm },
             close_box: size.icon.md,
-            // Large text tabs stand further apart; a wide strip's further still.
-            tail: match (text_only && !ribbon && !even, key.spacing) {
+            // Large text tabs stand further apart; a wide strip's further still. A centred tab's room is its share.
+            tail: match (text_only && !ribbon && !centred, key.spacing) {
                 (false, _) => 0.0,
                 (true, super::TabSpacing::Wide) => space.gap.wide_tab,
                 (true, _) => space.gap.section + if key.large { space.gap.item } else { 0.0 },
@@ -593,8 +630,14 @@ impl Component for Tab<'_> {
             // A strip that slides its underline paints the one underline itself.
             underlined: (text_only && !key.kind.slides_underline()) || bare_underlined,
             middle: ribbon,
-            even,
+            centred,
         };
+        let face = icon_tab.then(|| Face {
+            side: face_side,
+            fill: Stateful::new(c(clear)).off(States::new(c(clear), hover, c(colors.state.pressed), c(clear))),
+            edge: c(colors.accent.solid),
+            radius: UiTokens::corner(tokens.shape.radius.sm),
+        });
         let marker = MarkerStyle::of(cx);
         TabStyle {
             surface,
@@ -605,9 +648,11 @@ impl Component for Tab<'_> {
             detail: TextLook::new(TypeRole::Caption, ink(colors.text.faint, if filled { chosen.1 } else { colors.text.faint })),
             icon: IconLook::new(sizes.icon, label_ink),
             underline: c(if accent_text { colors.accent.solid } else { colors.text.normal }),
-            indicator: (!text_only && (strong || cx.contrast() == Contrast::High)).then(|| c(colors.accent.solid)),
+            // An icon tab marks the shown one by its face's edge.
+            indicator: (!text_only && !icon_tab && (strong || cx.contrast() == Contrast::High)).then(|| c(colors.accent.solid)),
             divider: key.kind.trailing_divider() && !bare_underlined,
             pill,
+            face,
             close_side: close_side(cx.os, cx.direction.is_rtl()),
             close_glyph: (cx.env::<TabCloseLook>() == TabCloseLook::Glyph).then(|| (size.icon.sm, c(colors.text.muted), c(colors.text.normal))),
             sizes,
@@ -622,6 +667,10 @@ impl Component for Tab<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        // An icon tab with an icon is its face; one without measures its label as any tab does.
+        if let Some(face) = cx.style.face.as_ref().filter(|_| self.icon.is_some()) {
+            return Vec2::splat(face.side);
+        }
         let sizes = &cx.style.sizes;
         let shown = self.shown_label(cx.style, cx.resolved.label);
         let label: &str = &shown;
@@ -746,6 +795,16 @@ impl Component for Tab<'_> {
             let band = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), pill.height.min(rect.height())));
             draw.fill(&PaintShape::Rect(band, pill.radius), cx.resolve(&pill.fill));
         }
+        if let Some(face) = &style.face {
+            // The face in the middle of the pitch: the tool button's square around an icon, the whole pitch around a
+            // label, each no larger than the tab.
+            let wide = if self.icon.is_some() { face.side } else { rect.width() };
+            let square = Rect::from_center_size(rect.center(), Vec2::new(wide.min(rect.width()), face.side.min(rect.height())));
+            draw.fill(&PaintShape::Rect(square, face.radius), cx.resolve(&face.fill));
+            if selected {
+                draw.stroke(&PaintShape::Rect(square, face.radius), StrokeWidth::Thick, face.edge);
+            }
+        }
         if let (Some(color), true) = (style.indicator, selected) {
             let bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), sizes.indicator.min(rect.height())));
             draw.fill(&PaintShape::Rect(bar, egui::CornerRadius::ZERO), color);
@@ -754,7 +813,7 @@ impl Component for Tab<'_> {
             let y = placed.label.bottom() + sizes.underline_gap;
             // A wide strip's underline runs on past the label's end, at the reading end.
             let run = sizes.underline_run.min(sizes.tail);
-            let (left, right) = if sizes.even {
+            let (left, right) = if sizes.centred {
                 (rect.left(), rect.right())
             } else if cx.flow.is_rtl() {
                 (placed.label.left() - run, placed.label.right())

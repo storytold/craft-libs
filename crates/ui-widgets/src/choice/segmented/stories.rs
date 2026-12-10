@@ -1,6 +1,6 @@
 //! Stories of `Segmented`.
 
-use super::{Segmented, SegmentedLayout};
+use super::{Segmented, SegmentedLayout, SegmentedLook};
 use crate::buttons::ActiveLook;
 use crate::contract::{Entry, Props as _, Show as _, Sizing, Validity};
 use crate::runtime::env::{Message, with_env};
@@ -57,6 +57,26 @@ fn segmented(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(Segmented<'static, u8>, covers = [], drive = Drive::Custom(pick_add), group = "Text", title = "Five segments")]
 fn segmented_five(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     text_row(ui, data, 5, 2, ControlSize::Md)
+}
+
+/// Five choices as buttons (`SegmentedLook::Buttons`) sharing the row's width: each wears the button face, the picked
+/// one the toggle button's on look. Below it, the same row disabled.
+#[story(Segmented<'static, u8>, covers = [], drive = Drive::Never, group = "Text", title = "Buttons")]
+fn segmented_buttons(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = modes(5);
+    let (picked, picked_at) = data.value_at("mode", 2u8);
+    let shown: StoryOutput = Segmented::new("Combine (buttons)", picked_at.bind(&mut *picked), &entries)
+        .look(SegmentedLook::Buttons)
+        .sizing(Sizing::FillWidth)
+        .show(ui)
+        .into();
+    let readout = format!("Selected: {}", MODES[usize::from(*picked)]);
+    let _ = Segmented::new("Combine (buttons, disabled)", data.bind("disabled_mode", 2u8), &entries)
+        .look(SegmentedLook::Buttons)
+        .sizing(Sizing::FillWidth)
+        .enabled(false)
+        .show(ui);
+    shown.readout(readout)
 }
 
 /// Five segments that wrap in a room narrower than one row, as a narrow properties panel shows its subject chips: the

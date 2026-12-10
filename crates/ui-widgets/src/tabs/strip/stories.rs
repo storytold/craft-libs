@@ -161,6 +161,54 @@ fn tab_strip_text_even(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     )
 }
 
+/// Fill: five equal tabs. Text tabs (`TabWidth::Fill`) share the strip's whole width in equal pitches, each label
+/// centred in its tab.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_text_fill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    strip(ui, data, TabStrip::new("Views").shown(0).width(crate::tabs::TabWidth::Fill), &TITLES, 5, TabKind::Text)
+}
+
+/// The icon story's tabs: each tab's name, which is its accessible name and tooltip.
+const ICON_NAMES: [&str; 5] = ["Folders", "Images", "Search", "Layers", "Settings"];
+
+/// The icon each of the icon story's tabs shows, in the order of `ICON_NAMES`.
+const ICON_GLYPHS: [&str; 5] = ["folder", "image", "search", "layers", "settings"];
+
+/// The width the icon story's narrow strip is held to: short of five faces, so the pitch shrinks below a face.
+const ICON_NARROW_ROOM: f32 = 100.0;
+
+/// A strip of the icon tabs named `name`, showing the tab the story keeps under `shown_key` until a click shows another.
+fn icon_strip(ui: &mut Ui, data: &mut StoryData, name: &'static str, shown_key: &'static str) -> StoryOutput {
+    let shown = data.value(shown_key, 1_usize);
+    let keys: Vec<usize> = (0..ICON_NAMES.len()).collect();
+    let source = Documents { open: &keys, titles: &ICON_NAMES };
+    let out = TabStrip::new(name)
+        .kind(TabKind::Icon)
+        .shown(*shown)
+        .show_items(ui, &source, &mut |key, _| Tab::new(ICON_NAMES[*key]).icon(IconId::new(ICON_GLYPHS[*key])));
+    for event in &out.response.events {
+        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+            && let Some(key) = keys.last()
+        {
+            *shown = *key;
+        }
+    }
+    out.into()
+}
+
+/// Icon tabs (`TabKind::Icon`): five tabs, each its icon alone on a tool button's face, the shown one edged in the
+/// accent. In the whole width each pitch stops at the face and the tight gap; in the narrow strip below, the pitches
+/// shrink to share the room and no tab overflows.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_icon(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let out = icon_strip(ui, data, "Browser views", "shown");
+    let _ = crate::testing::memory::scoped(ui, |ui| {
+        ui.set_max_width(ICON_NARROW_ROOM);
+        icon_strip(ui, data, "Narrow browser views", "narrow_shown")
+    });
+    out
+}
+
 /// The width the narrow panel story's room is held to: the shown tab whole, the others at their first letters.
 const NARROW_ROOM: f32 = 260.0;
 

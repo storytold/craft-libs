@@ -128,14 +128,59 @@ fn even(kind: TabKind, width: super::TabWidth) -> bool {
 }
 
 /// The gap between tabs: the inline gap between shrinking document tabs, a roomy pad between even text tabs; the
-/// other kinds and looks touch.
+/// other kinds and looks touch, icon and fill tabs too, whose pitch holds the room between them.
 fn tab_gap(kind: TabKind, width: super::TabWidth, look: super::DocumentTabLook, tokens: &crate::style::UiTokens) -> f32 {
     if kind.shrinks_in(look) {
         tokens.space.gap.inline
     } else if even(kind, width) {
-        tokens.space.pad.roomy
+        even_gap(tokens)
     } else {
         0.0
+    }
+}
+
+/// The gap between even text tabs, which a fill strip takes too where it falls back to the even fit.
+fn even_gap(tokens: &crate::style::UiTokens) -> f32 {
+    tokens.space.pad.roomy
+}
+
+/// How a strip shares its room in equal pitches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pitch {
+    /// Icon tabs ([`TabKind::Icon`]): a pitch is at most the widest tab and `gap`; short of room the pitch shrinks, so
+    /// no tab overflows.
+    Capped {
+        /// The room a pitch holds beside its tab's face at most.
+        gap: f32,
+    },
+    /// Fill text tabs ([`TabWidth::Fill`](super::TabWidth::Fill)): the pitches take the whole room; a tab wider than
+    /// its pitch sends the strip to the even fit.
+    Fill,
+}
+
+/// How a strip of `kind` and `width` shares its room in equal pitches: icon tabs capped at their face and the tight
+/// gap, fill text tabs across the whole room; `None` for the strips whose tabs take their own widths.
+fn pitch(kind: TabKind, width: super::TabWidth, tokens: &crate::style::UiTokens) -> Option<Pitch> {
+    if kind == TabKind::Icon {
+        Some(Pitch::Capped { gap: tokens.space.gap.tight })
+    } else if width == super::TabWidth::Fill && kind.text_only() && kind != TabKind::Ribbon {
+        Some(Pitch::Fill)
+    } else {
+        None
+    }
+}
+
+/// The one equal-pitch fit: the pitch each of the tabs of the `natural` widths takes in `room`, or `None` where a fill
+/// strip's tab is wider than its pitch and the strip takes the even fit instead.
+fn equal_pitch(pitch: Pitch, natural: &[f32], room: f32) -> Option<f32> {
+    if natural.is_empty() {
+        return Some(0.0);
+    }
+    let share = room.max(0.0) / natural.len() as f32;
+    let widest = natural.iter().copied().fold(0.0, f32::max);
+    match pitch {
+        Pitch::Capped { gap } => Some(share.min(widest + gap)),
+        Pitch::Fill => (widest <= share).then_some(share),
     }
 }
 
@@ -268,8 +313,11 @@ pub struct StripLayout {
     height: f32,
     /// Space between document tabs; included in the fit budget but not in their hit rectangles.
     tab_gap: f32,
-    /// Every tab takes the widest tab's width ([`TabWidth::Even`](super::TabWidth::Even)).
+    /// Every tab takes the widest tab's width ([`TabWidth::Even`](super::TabWidth::Even)): an even strip, and a fill
+    /// strip whose tabs do not fit their pitches.
     even: bool,
+    /// The tabs share the room in equal pitches where the pitch allows (`equal_pitch`), ahead of the kind's fit.
+    pitch: Option<Pitch>,
     measured_height: bool,
     fitting: Fitting,
     shown: Vec<bool>,
@@ -292,6 +340,7 @@ impl StripLayout {
             height,
             tab_gap,
             even: false,
+            pitch: None,
             measured_height: false,
             fitting,
             shown: Vec::new(),
@@ -341,10 +390,17 @@ impl StripLayout {
     /// Places the tabs the fit keeps from the start edge; the others are not listed as visible, so they are not built.
     /// The end items take their room at the end edge first, and the tabs fit in what is left. The overflow button is
     /// as wide as the row is high. A contextual tab fading out takes part in the fit at the place it left, as a tab
-    /// of its width, so the row holds still until its exit ends.
+    /// of its width, so the row holds still until its exit ends. A strip that shares its room in equal pitches takes
+    /// them where they fit (`share`).
     fn refit(&mut self) {
         let count = self.ideal.len();
         let (ends_room, ends) = self.fit_ends();
+        if let Some(pitch) = self.pitch
+            && let Some(each) = equal_pitch(pitch, &self.ideal, (self.width - ends_room).max(0.0))
+        {
+            self.share(each, ends_room, ends);
+            return;
+        }
         let StripLayout { ideal, min, width, height, tab_gap, even, fitting, shown, left, wide, report, measuring, .. } = self;
         let tab_gap = *tab_gap;
         let widest = if *even { ideal.iter().copied().fold(0.0, f32::max) } else { 0.0 };
@@ -438,6 +494,33 @@ impl StripLayout {
         if !*measuring {
             *report.lock().unwrap_or_else(PoisonError::into_inner) =
                 Report { hidden, tabs_start, tabs_end: at, overflow: fit.overflow_width, placed, ends, ends_room, ghosts: slots };
+        }
+    }
+
+    /// Places every tab at the same `pitch`, side by side from the start edge or packed to the end, in the room the end
+    /// items leave; no tab overflows. Each tab is as wide as its pitch, so the room between faces is inside the tabs.
+    fn share(&mut self, pitch: f32, ends_room: f32, ends: Vec<EndSlot>) {
+        let count = self.ideal.len();
+        let run = pitch * count as f32;
+        let tabs_start = match self.fitting.align {
+            TabAlign::Start => 0.0,
+            TabAlign::End => (self.width - ends_room - run).max(0.0),
+        };
+        self.shown = vec![true; count];
+        self.left = (0..count).map(|at| tabs_start + pitch * at as f32).collect();
+        self.wide = vec![pitch; count];
+        if !self.measuring {
+            let placed = self.left.iter().enumerate().map(|(at, &left)| (at, left, pitch)).collect();
+            *self.report.lock().unwrap_or_else(PoisonError::into_inner) = Report {
+                hidden: Vec::new(),
+                tabs_start,
+                tabs_end: tabs_start + run,
+                overflow: 0.0,
+                placed,
+                ends,
+                ends_room,
+                ghosts: vec![None; self.fitting.departed],
+            };
         }
     }
 }
@@ -809,6 +892,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
     pub fn ideal_width<'r>(&self, ui: &egui::Ui, tabs: impl IntoIterator<Item = Tab<'r>>) -> f32 {
         let env = crate::runtime::env::Env::of(ui);
         let gap = tab_gap(self.kind, self.width, env.get::<super::DocumentTabLook>(), &env.tokens);
+        let pitch = pitch(self.kind, self.width, &env.tokens);
         let mut width = strip_lead(self.kind, self.width, &env.tokens);
         let (mut count, mut sum, mut widest) = (0usize, 0.0_f32, 0.0_f32);
         for tab in tabs {
@@ -817,7 +901,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             widest = widest.max(each);
             count += 1;
         }
-        width += if even(self.kind, self.width) { widest * count as f32 } else { sum };
+        // Equal pitches show every tab whole once each is as wide as the widest, an icon pitch with its gap.
+        width += match pitch {
+            Some(Pitch::Capped { gap: beside }) => (widest + beside) * count as f32,
+            Some(Pitch::Fill) => widest * count as f32,
+            None if even(self.kind, self.width) => widest * count as f32,
+            None => sum,
+        };
         width + gap * count.saturating_sub(1) as f32
     }
 
@@ -1312,11 +1402,20 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         let gap = tab_gap(self.kind, self.width, look, cx.tokens);
         let measuring = crate::runtime::measure::active(cx.frame_ctx());
         let mut layout = StripLayout::new(count, Vec2::new(width, cx.tokens.size.bar.tab), gap, fitting, self.report.clone(), measuring);
-        if even(self.kind, self.width) {
+        let pitch = pitch(self.kind, self.width, cx.tokens);
+        let fill = pitch == Some(Pitch::Fill);
+        if even(self.kind, self.width) || fill {
             // Every tab takes the widest measured width, so a tab not yet measured counts for nothing (not the even
-            // share of the row a natural strip starts from).
+            // share of the row a natural strip starts from). A fill strip keeps this even fit, with the even gap, for
+            // when its labels do not fit their pitches.
             layout.even = true;
             layout.ideal.iter_mut().for_each(|ideal| *ideal = 0.0);
+            if fill {
+                layout.tab_gap = even_gap(cx.tokens);
+            }
+        }
+        if layout.even || pitch.is_some() {
+            layout.pitch = pitch;
             layout.refit();
         }
         layout

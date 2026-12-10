@@ -228,8 +228,9 @@ pub enum TabWidth {
     /// strip's start: FilmCraft's Essential Graphics Browse and Edit. The underline's colour and the shown label's
     /// weight come from the app's [`TextTabLook`], as on every text tab.
     Even,
-    /// Every tab takes an equal share of the strip's whole width, labels centred, the strip's gap between; a label that
-    /// does not fit its share falls back to [`Even`](Self::Even).
+    /// Every tab takes an equal share of the strip's whole width, its label centred with a segment's pad on each side,
+    /// the room between labels inside the shares; where a label does not fit its share the strip falls back to
+    /// [`Even`](Self::Even)'s widths and gaps.
     Fill,
 }
 
@@ -267,10 +268,11 @@ pub enum OverflowMenu {
 }
 
 impl TabKind {
-    /// How tab widths are fitted: whole titles for document, text and ribbon tabs, shrinking for panel tabs.
+    /// How tab widths are fitted: whole titles for document, text and ribbon tabs, shrinking for panel tabs. Icon tabs
+    /// answer whole, though their strip shares its room in equal pitches and never consults this.
     pub fn fit_mode(self) -> FitMode {
         match self {
-            Self::Document | Self::Text | Self::Ribbon | Self::Filled | Self::Icon => FitMode::Whole, // P3(browser-w1): br.F1
+            Self::Document | Self::Text | Self::Ribbon | Self::Filled | Self::Icon => FitMode::Whole,
             Self::Panel => FitMode::Shrink { keep_selected: self.keeps_active_width() },
         }
     }
@@ -305,7 +307,8 @@ impl TabKind {
     /// tabs.
     pub fn overflow_place(self) -> OverflowPlace {
         match self {
-            Self::Document | Self::Text | Self::Ribbon | Self::Filled | Self::Icon => OverflowPlace::StripEnd, // P3(browser-w1): br.F1
+            // Icon tabs never overflow (their pitch shrinks instead); the arm keeps the answer total.
+            Self::Document | Self::Text | Self::Ribbon | Self::Filled | Self::Icon => OverflowPlace::StripEnd,
             Self::Panel => OverflowPlace::AfterTabs,
         }
     }
@@ -313,7 +316,7 @@ impl TabKind {
     /// Which tabs the overflow menu lists: every tab for document and text tabs, the hidden ones for panel tabs.
     pub fn overflow_menu(self) -> OverflowMenu {
         match self {
-            Self::Document | Self::Text | Self::Ribbon | Self::Filled | Self::Icon => OverflowMenu::AllTabs, // P3(browser-w1): br.F1
+            Self::Document | Self::Text | Self::Ribbon | Self::Filled | Self::Icon => OverflowMenu::AllTabs,
             Self::Panel => OverflowMenu::HiddenOnly,
         }
     }
