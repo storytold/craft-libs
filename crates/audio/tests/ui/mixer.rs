@@ -3,14 +3,15 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_audio::ui::mixer::{ChannelStrip, StripKind, StripRow};
+use craft_audio::ui::mixer::{ChannelStrip, NameTurn, RouteKind, StripKind, StripLayout, StripRoute, StripRow, StripWidth};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Gap, Scroll, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::Env;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, is_measuring, pointer, trial};
-use egui::{Pos2, Rect, Vec2};
+use egui::{Pos2, Rect, Shape, Vec2, pos2};
 
 /// The strips' rects in the last pass, shared with the fixture.
 type StripRects = Rc<RefCell<Vec<Rect>>>;
@@ -38,7 +39,7 @@ fn row_fixture(count: usize, width: f32) -> (Fixture, StripRects, Rc<Cell<usize>
                         });
                     })
                     .show(ui);
-                shown.borrow_mut()[index] = response.response.rect; // P3(rack-mixer-w2): rm.R31
+                shown.borrow_mut()[index] = response.response.rect;
             });
         });
     });
@@ -135,7 +136,7 @@ fn least_strip(surround: bool) -> (Rect, Vec<Rect>) {
                             .show(ui);
                     });
                 }
-                shown.set(strip.show(ui).response.rect); // P3(rack-mixer-w2): rm.R31
+                shown.set(strip.show(ui).response.rect);
             });
         });
     });
@@ -460,4 +461,264 @@ fn tall_strip_rects() -> (Rect, Rect) {
 fn a_strip_taller_than_the_view_keeps_its_content_height_and_scrolls() {
     let (last_slot, name) = tall_strip_rects();
     assert!(name.min.y >= last_slot.max.y, "the strip's name stands under its last slot, not over it: {name:?} against {last_slot:?}");
+}
+
+/// The bounds of the access node keyed `key` in the latest tree.
+fn keyed(fixture: &Fixture, key: &str) -> Option<Rect> {
+    fixture.tree().find_key(key).first().and_then(|node| fixture.target(*node)).map(|target| target.rect)
+}
+
+/// A sideways wheel turn of `dx` points: a negative one scrolls towards the row's end.
+fn sideways_wheel(dx: f32) -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(dx, 0.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    }
+}
+
+/// The widths of a desk row's leading strips: the master, then one of each width; the rest are narrow.
+const DESK_WIDTHS: [StripWidth; 4] = [StripWidth::Large, StripWidth::Narrow, StripWidth::Wide, StripWidth::Large];
+
+/// A desk row keyed `mixer` with its master fixed, as the desk host shows it, and what the trials read of it.
+struct DeskRow {
+    fixture: Fixture,
+    /// Each strip's rect in the latest pass; `Rect::NOTHING` for a strip the row did not run.
+    rects: StripRects,
+    /// The row's reported scroll offset.
+    scroll: Rc<Cell<f32>>,
+    /// The id of the strip to reveal, taken by the next pass: a request is sent once.
+    reveal: Rc<Cell<Option<u64>>>,
+}
+
+fn desk_row(count: usize, routes: Vec<StripRoute>) -> DeskRow {
+    let rects = Rc::new(RefCell::new(vec![Rect::NOTHING; count]));
+    let scroll = Rc::new(Cell::new(0.0));
+    let reveal = Rc::new(Cell::new(None));
+    let (shown, offset, request) = (Rc::clone(&rects), Rc::clone(&scroll), Rc::clone(&reveal));
+    let ids: Vec<u64> = (0..count as u64).collect();
+    let mut fixture = Fixture::new(move |ui| {
+        shown.borrow_mut().iter_mut().for_each(|rect| *rect = Rect::NOTHING);
+        let reveal = request.take();
+        // The row stands in a body that scrolls only along y; it scrolls its own strips sideways.
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            let mut row = StripRow::new("Mixer").automation_key("mixer").fixed(1).routes(routes.clone());
+            if let Some(id) = reveal {
+                row = row.reveal(id);
+            }
+            let out = row.show(ui, &ids, |ui, index| {
+                let width = DESK_WIDTHS.get(index).copied().unwrap_or(StripWidth::Narrow);
+                let strip = ChannelStrip::new(format!("A{index}"), format!("Channel {index}"))
+                    .layout(StripLayout::Desk)
+                    .width(width)
+                    .automation_key(format!("mixer.{index}"))
+                    .head(move |ui, _| {
+                        Text::new(format!("{index}")).show(ui);
+                    })
+                    .switches(move |ui, _| {
+                        Button::new(format!("Solo {index}")).show(ui);
+                    })
+                    .show(ui);
+                if !is_measuring(ui.ctx()) {
+                    shown.borrow_mut()[index] = strip.response.rect;
+                }
+            });
+            offset.set(out.scroll);
+        });
+    });
+    fixture.room(Vec2::new(800.0, 300.0)).settle();
+    DeskRow { fixture, rects, scroll, reveal }
+}
+
+/// Production's mixer kept its master strip still while the tracks scrolled, and scrolled a newly selected track into
+/// view; a row in the caller's scroll body would scroll the master away, and a reveal that missed left the track
+/// unseen.
+#[trial]
+fn a_fixed_strip_stays_while_the_rest_scroll_and_a_revealed_strip_comes_into_view() {
+    let DeskRow { mut fixture, rects, scroll, reveal } = desk_row(12, Vec::new());
+    let at_rest = rects.borrow().clone();
+    assert!(
+        at_rest[1].width() < at_rest[2].width() && at_rest[2].width() < at_rest[3].width(),
+        "narrow, wide and large strips widen in turn: {:?}",
+        &at_rest[1..4]
+    );
+    assert_eq!(at_rest[11], Rect::NOTHING, "the last strip starts out of view");
+    let view = keyed(&fixture, "mixer.scroll").expect("the row keyed `mixer` keys its scroll container `mixer.scroll`");
+    assert!(view.left() + 0.5 >= at_rest[0].right(), "the scrolling strips stand after the fixed one: {view:?} against {:?}", at_rest[0]);
+    assert!(scroll.get().abs() < 0.5, "the row starts unscrolled: {}", scroll.get());
+
+    fixture.frame(vec![pointer::moved(view.center()), sideways_wheel(-10000.0)]).settle();
+    let scrolled = rects.borrow().clone();
+    let offset = scroll.get();
+    assert!(offset > 0.5, "the wheel scrolls the row's own container: {offset}");
+    assert!((scrolled[0].left() - at_rest[0].left()).abs() < 0.5, "the fixed strip stays: {:?} against {:?}", scrolled[0], at_rest[0]);
+    assert!(
+        scrolled[11] != Rect::NOTHING && scrolled[11].x_range().intersects(view.x_range()),
+        "scrolling reaches the last strip: {:?} in {view:?}",
+        scrolled[11]
+    );
+    assert!(
+        scrolled[1] == Rect::NOTHING || scrolled[1].right() <= view.left() + 0.5,
+        "the first scrolling strip has left the view: {:?}",
+        scrolled[1]
+    );
+
+    reveal.set(Some(1));
+    fixture.frame(Vec::new()).settle();
+    let revealed = rects.borrow().clone();
+    assert!(scroll.get() < offset, "revealing an earlier strip scrolls back: {} against {offset}", scroll.get());
+    assert!(
+        revealed[1] != Rect::NOTHING && revealed[1].left() + 0.5 >= view.left() && revealed[1].right() <= view.right() + 0.5,
+        "the revealed strip stands in the view: {:?} in {view:?}",
+        revealed[1]
+    );
+    assert!((revealed[0].left() - at_rest[0].left()).abs() < 0.5, "the fixed strip stays: {:?} against {:?}", revealed[0], at_rest[0]);
+}
+
+/// The cables a frame painted, as their three points (the source's top, the turn onto the rail, the end), sorted from
+/// the upper rail to the lower.
+fn cables(shapes: &[Shape]) -> Vec<[Pos2; 3]> {
+    let mut cables: Vec<[Pos2; 3]> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Path(path) if !path.closed && path.points.len() == 3 => {
+                let [top, turn, end] = [path.points[0], path.points[1], path.points[2]];
+                (top.x == turn.x && turn.y == end.y && top.y < turn.y && turn.x != end.x).then_some([top, turn, end])
+            }
+            _ => None,
+        })
+        .collect();
+    cables.sort_by(|a, b| a[1].y.total_cmp(&b[1].y));
+    cables
+}
+
+/// Whether a filled mark (an arrow) covers the middle of a cable's end, between its rail and its top.
+fn arrow_at(shapes: &[Shape], cable: &[Pos2; 3]) -> bool {
+    let at = pos2(cable[2].x, (cable[0].y + cable[2].y) / 2.0);
+    shapes.iter().any(|shape| matches!(shape, Shape::Mesh(mesh) if mesh.calc_bounds().expand(0.5).contains(at)))
+}
+
+/// Production ran its cables only between strips on screen; a route to a strip the lazy row did not build (or built
+/// out of view because it holds focus) would end at a stale or empty place, or point an arrow at nothing.
+#[trial]
+fn a_route_to_a_strip_out_of_view_ends_at_the_view_edge_without_an_arrow() {
+    let routes = vec![
+        StripRoute { from: 1, to: 0, kind: RouteKind::Send, level: 1.0 },
+        StripRoute { from: 1, to: 11, kind: RouteKind::Sidechain, level: 1.0 },
+    ];
+    let DeskRow { mut fixture, rects, .. } = desk_row(12, routes);
+    let view = keyed(&fixture, "mixer.scroll").expect("the row's scroll container is keyed");
+    assert_eq!(rects.borrow()[11], Rect::NOTHING, "the destination starts out of view");
+    let check = |shapes: &[Shape], master: Rect, case: &str| {
+        let drawn = cables(shapes);
+        assert_eq!(drawn.len(), 2, "{case}: both routes are drawn: {drawn:?}");
+        let (sidechain, send) = (drawn[0], drawn[1]);
+        assert!(
+            drawn.iter().all(|cable| cable[0].y + 0.5 >= master.bottom()),
+            "{case}: the cables run under the strips, clear of their foot: {drawn:?} against {master:?}"
+        );
+        assert!(master.x_range().contains(send[2].x), "{case}: the send ends on the master: {send:?} against {master:?}");
+        assert!(arrow_at(shapes, &send), "{case}: a cable to a strip in view ends in an arrow: {send:?}");
+        assert!(
+            sidechain[2].x >= view.left() - 0.5 && sidechain[2].x <= view.right() + 0.5,
+            "{case}: the cable to the strip out of view ends inside the view: {sidechain:?} in {view:?}"
+        );
+        assert!(sidechain[2].x > sidechain[0].x, "{case}: it runs towards the view's trailing edge: {sidechain:?}");
+        assert!(!arrow_at(shapes, &sidechain), "{case}: a cable to a strip out of view has no arrow: {sidechain:?}");
+    };
+    let master = rects.borrow()[0];
+    check(&fixture.frame_shapes(), master, "unbuilt");
+
+    // Focus a switch of the last strip, then scroll back: the row still builds that strip, past the view.
+    fixture.frame(vec![pointer::moved(view.center()), sideways_wheel(-10000.0)]).settle();
+    let solo = fixture.by_label("Solo 11").expect("the last strip's switch shows once scrolled to");
+    fixture.access(AccessActionKind::Focus, &solo).settle();
+    fixture.frame(vec![pointer::moved(view.center()), sideways_wheel(10000.0)]).settle();
+    let focused = rects.borrow()[11];
+    assert!(focused != Rect::NOTHING && focused.left() >= view.right() - 0.5, "the focused strip is built out of view: {focused:?} past {view:?}");
+    let master = rects.borrow()[0];
+    check(&fixture.frame_shapes(), master, "built out of view");
+}
+
+/// A desk strip keyed `mixer.0` with a head showing its number, its `name` turned by `turn`, and a switch under the
+/// head; its rect, the press counts its head reported (one entry per pass that reported any), whether it reported a
+/// head, and the longest run of an upward name (`size.length.strip_name`).
+type DeskStrip = (Fixture, Rc<Cell<Rect>>, Rc<RefCell<Vec<u32>>>, Rc<Cell<bool>>, Rc<Cell<f32>>);
+
+fn desk_strip_fixture(name: &'static str, turn: NameTurn) -> DeskStrip {
+    let rect = Rc::new(Cell::new(Rect::NOTHING));
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let headed = Rc::new(Cell::new(false));
+    let most = Rc::new(Cell::new(0.0));
+    let (shown, log, head, run) = (Rc::clone(&rect), Rc::clone(&clicks), Rc::clone(&headed), Rc::clone(&most));
+    let mut fixture = Fixture::new(move |ui| {
+        run.set(Env::of(ui).tokens.size.length.strip_name);
+        let out = ChannelStrip::new("A7", name)
+            .layout(StripLayout::Desk)
+            .name_turn(turn)
+            .automation_key("mixer.0")
+            .head(|ui, _| {
+                Text::new("7").show(ui);
+            })
+            .switches(|ui, _| {
+                Text::new("Mute").show(ui);
+            })
+            .show(ui);
+        shown.set(out.response.rect);
+        head.set(out.head.is_some());
+        if out.head_clicks > 0 {
+            log.borrow_mut().push(out.head_clicks);
+        }
+    });
+    fixture.room(Vec2::new(400.0, 600.0)).settle();
+    (fixture, rect, clicks, headed, most)
+}
+
+const LONG_NAME: &str = "Overhead drums, left and right, second room microphone pair";
+
+/// A turned run is measured unturned: a swap of its width and height, or a wrong origin, would run the name over the
+/// section under it or out of its strip.
+#[trial]
+fn a_turned_name_takes_a_line_of_width_and_stays_inside_its_head_section() {
+    let (fixture, strip, _, _, most) = desk_strip_fixture(LONG_NAME, NameTurn::Upward);
+    let (strip, name, most) = (strip.get(), keyed(&fixture, "mixer.0.name").expect("the name part is keyed"), most.get());
+    let head = keyed(&fixture, "mixer.0.select").expect("the head is keyed");
+    let under = fixture.by_label("Mute").expect("the switch shows").rect;
+    assert!(name.height() > name.width(), "an upward name is taller than wide: {name:?}");
+    assert!(strip.expand(0.5).contains_rect(name), "an upward name stays inside its strip: {name:?} in {strip:?}");
+    assert!(head.expand(0.5).contains_rect(name), "an upward name stays inside its head: {name:?} in {head:?}");
+    assert!(name.bottom() <= under.top() + 0.5, "an upward name stands over the next section: {name:?} against {under:?}");
+    assert!(name.height() <= most + 0.5, "a long upward name is elided, no longer than its most length: {name:?} against {most}");
+    assert!(name.height() + 0.5 >= most, "a name longer than its most length runs to it before it elides: {name:?} against {most}");
+
+    let (fixture, strip, _, _, _) = desk_strip_fixture(LONG_NAME, NameTurn::Level);
+    let (strip, name) = (strip.get(), keyed(&fixture, "mixer.0.name").expect("the name part is keyed"));
+    let under = fixture.by_label("Mute").expect("the switch shows").rect;
+    assert!(name.width() > name.height(), "a level name is wider than tall: {name:?}");
+    assert!(strip.expand(0.5).contains_rect(name), "a level name stays inside its strip: {name:?} in {strip:?}");
+    assert!(name.bottom() <= under.top() + 0.5, "a level name stands over the next section: {name:?} against {under:?}");
+}
+
+/// Production selected a strip on a press anywhere in its head and renamed it on a double click; a head region or name
+/// that took the press, or a lost press count, would leave the host neither.
+#[trial]
+fn a_click_anywhere_on_the_desk_head_selects_and_a_double_click_counts_two() {
+    let (mut fixture, _, clicks, headed, _) = desk_strip_fixture(LONG_NAME, NameTurn::Upward);
+    assert!(headed.get(), "a desk strip reports its head");
+    let head = keyed(&fixture, "mixer.0.select").expect("the head is keyed `mixer.0.select`");
+    let number = fixture.by_label("7").expect("the head region shows").rect;
+    let name = keyed(&fixture, "mixer.0.name").expect("the name part is keyed");
+    let empty = pos2(head.right() - 2.0, number.center().y);
+    assert!(!number.contains(empty) && !name.contains(empty), "the empty point is on neither the region nor the name");
+    for (place, at) in [("region", number.center()), ("name", name.center()), ("empty space", empty)] {
+        assert!(head.contains(at), "the {place} lies in the head: {at:?} in {head:?}");
+        clicks.borrow_mut().clear();
+        fixture.advance(1.0).click_at(at);
+        assert_eq!(*clicks.borrow(), vec![1], "a click on the head's {place} selects once");
+    }
+    clicks.borrow_mut().clear();
+    fixture.advance(1.0).click_at(empty).click_at(empty);
+    assert_eq!(*clicks.borrow(), vec![1, 2], "a double click counts its first click, then two");
 }

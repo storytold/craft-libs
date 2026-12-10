@@ -456,6 +456,8 @@ pub struct LengthSizes {
     pub strip_wide: f32,
     /// The width of a mixer's large channel strip.
     pub strip_large: f32,
+    /// The longest run of a channel strip's name turned to read upward, before it elides.
+    pub strip_name: f32,
 }
 
 impl LengthSizes {

@@ -1,13 +1,22 @@
 //! The mixer channel strip and the row of strips.
 
+use std::f32::consts::FRAC_PI_2;
+use std::sync::Arc;
+
+use craft_behavior::{Axis, Metrics, PressPhase, Proposal, Sense};
 use craft_ui::buttons::ControlPlace;
-use craft_ui::contract::{BodyCx, Gap, Lazy, LeastHeight, LeastWidth, Pattern, Props, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{
+    BodyCx, Common, Component, Container, ContainerProps, Cx, Gap, Input, Lazy, LeastHeight, LeastWidth, MeasureCx, NoValue, Outcome, PaintUi,
+    Pattern, Pointer as _, Props, Role, Scroll, Show as _, ShowContainer as _, Sizing, scroll_position,
+};
 use craft_ui::display::{Divider, Elide, Text};
 use craft_ui::layout::{RowAlign, SectionGroup};
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
+use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::{Env, Label, with_env};
-use craft_ui::style::SurfaceKind;
-use egui::{Response, Ui};
+use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind};
+use egui::{CornerRadius, Rect, Response, Ui, Vec2, pos2};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -15,8 +24,10 @@ pub(crate) mod stories;
 /// One strip region: it draws into the strip's column and gets the body context.
 pub type Region<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 
-/// One mixer channel. Its regions stand in production's order; the fader-and-meter region takes the remaining height; an
-/// absent region takes no room.
+/// One mixer channel. Its regions stand in the order of its [`StripLayout`]: the console's inserts, routing, pan, mode,
+/// switches, fader and meter over a footer of value and name; or the desk's head (the host's region, then the name),
+/// switches, pan, value, fader and meter over a footer of routing. The fader-and-meter region takes the remaining
+/// height; an absent region takes no room.
 #[must_use = "show the strip with `show`"]
 #[derive(Pattern, Props)]
 pub struct ChannelStrip<'a> {
@@ -34,24 +45,18 @@ pub struct ChannelStrip<'a> {
     value: Option<Region<'a>>,
     /// The order of the regions: the console's or the desk's.
     #[prop]
-    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R6
     layout: StripLayout,
-    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R7
     head: Option<Region<'a>>,
     /// Whether the strip is the selected one: the framework selection fill stands behind the head section.
     #[prop]
-    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R8
     selected: bool,
     /// The strip's width role.
     #[prop]
-    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R9
     width: StripWidth,
     /// How the desk head shows the strip's name.
     #[prop]
-    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R29
     name_turn: NameTurn,
-    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R31
-    key: Option<std::sync::Arc<str>>,
+    key: Option<Arc<str>>,
 }
 
 impl<'a> ChannelStrip<'a> {
@@ -84,8 +89,8 @@ impl<'a> ChannelStrip<'a> {
         self
     }
 
-    /// Names the strip for automation: the desk head's select target is `<key>.select`.
-    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+    /// Names the strip for automation: the desk head's select target is `<key>.select` and its name `<key>.name`.
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.key = Some(key.into());
         self
     }
@@ -133,73 +138,110 @@ impl<'a> ChannelStrip<'a> {
         self
     }
 
-    /// Draws the strip.
+    /// Draws the strip, and reports the desk head's response and its activation this pass.
     pub fn show(mut self, ui: &mut Ui) -> ChannelStripOutput {
-        let name = self.name.clone();
-        let label = self.label.clone();
-        // P3(rack-mixer-w2): rm.R31
+        // A track's strip is as wide as its width role; a clip's is at most that wide and narrows to share a short row.
+        let role = self.width.role();
+        let sizing = if self.kind == StripKind::Track { Sizing::RoleWidth(role) } else { Sizing::RoleWidthAtMost(role) };
+        let mut head = None;
         let response = Row::new()
             .sizing(Sizing::FillHeight)
             .gap(Gap::None)
             .show(ui, |ui, _| {
-                let footer = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
-                    if let Some(value) = self.value.as_mut() {
-                        value(ui, cx);
-                    }
-                    Divider::horizontal().show(ui);
-                    // The track's tag and its name are two words apart, as a bar's neighbouring items.
-                    Row::new().fill_width().gap(Gap::Item).show(ui, |ui, _| {
-                        Text::new(label.clone()).show(ui);
-                        Text::new(name.clone()).elide(Elide::End).tooltip(name.clone()).show(ui);
-                    });
-                };
-                // A track's strip is a strip wide; a clip's is at most a strip wide and narrows to share a short row.
-                let sizing =
-                    if self.kind == StripKind::Track { Sizing::RoleWidth(LeastWidth::Strip) } else { Sizing::RoleWidthAtMost(LeastWidth::Strip) };
-                let column = Stack::new().label(self.label.clone()).sizing(sizing);
-                column.surface(SurfaceKind::Raised).gap(Gap::Tight).footer(footer).show(ui, |ui, _| {
-                    let track = self.kind == StripKind::Track;
-                    if track {
-                        // The inserts and sends are a rack of dense rows: their buttons stand a caption line high.
-                        with_env(
-                            ui,
-                            |overrides| {
-                                overrides.values.set(ControlPlace::Rack);
-                            },
-                            |ui| section(ui, "slots", self.slots.as_deref_mut()),
-                        );
-                        section(ui, "routing", self.routing.as_deref_mut());
-                    }
-                    // A clip's strip heads with its automation mode, over the pan; a track's mode sits under its pan.
-                    if !track {
-                        section(ui, "mode", self.mode.as_deref_mut());
-                    }
-                    section(ui, "pan", self.pan.as_deref_mut());
-                    if track {
-                        section(ui, "mode", self.mode.as_deref_mut());
-                    }
-                    // A track's switches stand centred under its mode; a clip's sit at the start, under its pan.
-                    if let Some(region) = self.switches.as_mut() {
-                        let align = if track { RowAlign::Center } else { RowAlign::Start };
-                        let mut switches = |ui: &mut Ui, _: &mut BodyCx<'_>| {
-                            Row::new().fill_width().align(align).show(ui, |ui, cx| region(ui, cx));
-                        };
-                        section(ui, "switches", Some(&mut switches));
-                    }
-                    // A track's fader keeps its least length, which the strip reports, so a room too short for it
-                    // scrolls the strips (in a body that scrolls along y) rather than cutting them. A clip's strip fits
-                    // its room's height, as the Clip Mixer's row scrolls only sideways: its fader takes what is left,
-                    // at least a control high.
-                    if let Some(region) = self.fader_meter.as_mut() {
-                        let env = Env::of(ui);
-                        let least = if track { env.tokens.size.fader.least } else { env.tokens.size.control.md };
-                        Row::new().fill().gap(Gap::None).least_height(LeastHeight::Points(least)).show(ui, |ui, cx| region(ui, cx));
-                    }
-                });
+                match self.layout {
+                    StripLayout::Console => self.console(ui, sizing),
+                    StripLayout::Desk => self.desk(ui, sizing, &mut head),
+                }
                 Divider::vertical().show(ui);
             })
             .output;
-        ChannelStripOutput { response, head: None, head_clicks: 0 }
+        let (head, head_clicks) = match head {
+            Some(HeadOutput { response, clicks }) => (Some(response), clicks),
+            None => (None, 0),
+        };
+        ChannelStripOutput { response, head, head_clicks }
+    }
+
+    /// The console's column: inserts, routing, pan, mode, switches, fader and meter, over the value and the name.
+    fn console(&mut self, ui: &mut Ui, sizing: Sizing) {
+        let name = self.name.clone();
+        let label = self.label.clone();
+        let track = self.kind == StripKind::Track;
+        let footer = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
+            if let Some(value) = self.value.as_mut() {
+                value(ui, cx);
+            }
+            Divider::horizontal().show(ui);
+            // The track's tag and its name are two words apart, as a bar's neighbouring items.
+            Row::new().fill_width().gap(Gap::Item).show(ui, |ui, _| {
+                Text::new(label.clone()).show(ui);
+                Text::new(name.clone()).elide(Elide::End).tooltip(name.clone()).show(ui);
+            });
+        };
+        let column = Stack::new().label(self.label.clone()).sizing(sizing);
+        column.surface(SurfaceKind::Raised).gap(Gap::Tight).footer(footer).show(ui, |ui, _| {
+            if track {
+                // The inserts and sends are a rack of dense rows: their buttons stand a caption line high.
+                with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(ControlPlace::Rack);
+                    },
+                    |ui| section(ui, "slots", self.slots.as_deref_mut()),
+                );
+                section(ui, "routing", self.routing.as_deref_mut());
+            }
+            // A clip's strip heads with its automation mode, over the pan; a track's mode sits under its pan.
+            if !track {
+                section(ui, "mode", self.mode.as_deref_mut());
+            }
+            section(ui, "pan", self.pan.as_deref_mut());
+            if track {
+                section(ui, "mode", self.mode.as_deref_mut());
+            }
+            // A track's switches stand centred under its mode; a clip's sit at the start, under its pan.
+            if let Some(region) = self.switches.as_mut() {
+                let align = if track { RowAlign::Center } else { RowAlign::Start };
+                let mut switches = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+                    Row::new().fill_width().align(align).show(ui, |ui, cx| region(ui, cx));
+                };
+                section(ui, "switches", Some(&mut switches));
+            }
+            fader_section(ui, self.fader_meter.as_deref_mut(), track);
+        });
+    }
+
+    /// The desk's column: the head (the host's region and the name, one select target), switches, pan, value, fader
+    /// and meter, over the routing. It has no inserts or mode region: a desk host keeps inserts in a panel of its own.
+    /// `head` takes the head's output of the column's last run, the real one.
+    fn desk(&mut self, ui: &mut Ui, sizing: Sizing, head: &mut Option<HeadOutput>) {
+        let (name, selected, turn, key) = (self.name.clone(), self.selected, self.name_turn, self.key.clone());
+        let track = self.kind == StripKind::Track;
+        let mut column = Stack::new().label(self.label.clone()).sizing(sizing).surface(SurfaceKind::Raised).gap(Gap::Tight);
+        if let Some(routing) = self.routing.as_mut() {
+            column = column.footer(move |ui, cx| routing(ui, cx));
+        }
+        column.show(ui, |ui, _| {
+            let mut head_section = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+                let shown = StripHead::new(name.clone(), selected, key.as_deref()).show(ui, |ui, cx| {
+                    if let Some(region) = self.head.as_mut() {
+                        region(ui, cx);
+                    }
+                    strip_name(ui, &name, turn, key.as_deref());
+                });
+                *head = Some(shown.output);
+            };
+            section(ui, "head", Some(&mut head_section));
+            if let Some(region) = self.switches.as_mut() {
+                let mut switches = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+                    Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, cx| region(ui, cx));
+                };
+                section(ui, "switches", Some(&mut switches));
+            }
+            section(ui, "pan", self.pan.as_deref_mut());
+            section(ui, "value", self.value.as_deref_mut());
+            fader_section(ui, self.fader_meter.as_deref_mut(), track);
+        });
     }
 }
 
@@ -209,9 +251,12 @@ impl<'a> ChannelStrip<'a> {
 pub struct ChannelStripOutput {
     /// The strip's response.
     pub response: Response,
-    /// The desk head's response, for the host to hang its context menu from; `None` in the console layout.
+    /// The desk head's response, for the host to hang its context menu from (`Menu::context`); `None` in the console
+    /// layout.
     pub head: Option<Response>,
-    /// The press count of the head's activation this pass: 0 when not activated, 1 for a click or a key.
+    /// The press count of the desk head's activation this pass: 0 when not activated, 1 for a click, a key or an
+    /// assistive technology's click, 2 for a double click. A pass applies only its own input, so a second pass of the
+    /// same frame reports 0 and a click counts once.
     pub head_clicks: u32,
 }
 
@@ -219,10 +264,12 @@ pub struct ChannelStripOutput {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StripLayout {
-    /// Production's console order: inserts, routing, pan, mode, switches, fader and meter, value, name.
+    /// The console's order: inserts, routing, pan, mode, switches, fader and meter, then the value and the name as the
+    /// foot.
     #[default]
     Console,
-    /// Production's desk order: head, switches, pan, value, fader and meter, then routing as the foot.
+    /// The desk's order: head (the host's region, then the name), switches, pan, value, fader and meter, then routing
+    /// as the foot. It shows no inserts or mode region.
     Desk,
 }
 
@@ -237,6 +284,17 @@ pub enum StripWidth {
     Wide,
     /// `size.length.strip_large`.
     Large,
+}
+
+impl StripWidth {
+    /// The width role of a strip of this width.
+    fn role(self) -> LeastWidth {
+        match self {
+            StripWidth::Narrow => LeastWidth::Strip,
+            StripWidth::Wide => LeastWidth::StripWide,
+            StripWidth::Large => LeastWidth::StripLarge,
+        }
+    }
 }
 
 /// How the desk head shows a strip's name.
@@ -260,7 +318,7 @@ pub enum RouteKind {
     Sidechain,
 }
 
-/// A cable from the strip with id `from` to the strip with id `to`, drawn behind the row's strips.
+/// A cable from the strip with id `from` to the strip with id `to`, drawn in a band under the row's strips.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StripRoute {
     /// The source strip's id.
@@ -269,7 +327,7 @@ pub struct StripRoute {
     pub to: u64,
     /// The kind of the route.
     pub kind: RouteKind,
-    /// The route's level; the cable's opacity follows it.
+    /// The route's level, 0 to 1; the cable's opacity follows it.
     pub level: f32,
 }
 
@@ -278,7 +336,7 @@ pub struct StripRoute {
 pub struct StripRowOutput {
     /// The row's response.
     pub response: Response,
-    /// The horizontal offset of the row's own scroll container; 0 without fixed strips.
+    /// The horizontal offset of the row's own scroll container, a pending jump included; 0 without fixed strips.
     pub scroll: f32,
 }
 
@@ -296,6 +354,17 @@ fn section<F: FnMut(&mut Ui, &mut BodyCx<'_>) + ?Sized>(ui: &mut Ui, name: &'sta
         let shown = Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, cx| region(ui, cx)).output;
         SectionGroup::report_shown(ui, name, &shown);
     });
+}
+
+/// Shows the fader-and-meter `region`, which takes the strip's remaining height. A track's fader keeps its least
+/// length, which the strip reports, so a room too short for it scrolls the strips (in a body that scrolls along y)
+/// rather than cutting them. A clip's strip fits its room's height, as the Clip Mixer's row scrolls only sideways: its
+/// fader takes what is left, at least a control high.
+fn fader_section<F: FnMut(&mut Ui, &mut BodyCx<'_>) + ?Sized>(ui: &mut Ui, region: Option<&mut F>, track: bool) {
+    let Some(region) = region else { return };
+    let env = Env::of(ui);
+    let least = if track { env.tokens.size.fader.least } else { env.tokens.size.control.md };
+    Row::new().fill().gap(Gap::None).least_height(LeastHeight::Points(least)).show(ui, |ui, cx| region(ui, cx));
 }
 
 /// What kind of channel a strip is.
@@ -325,9 +394,216 @@ pub fn fader_meter<'a>(mut fader: impl FnMut(&mut Ui) + 'a, mut bridge: impl FnM
     }
 }
 
-/// Strips side by side in the caller's scroll body, each `Lazy` by stable id. With `share`, surplus width is shared and a
-/// short row narrows strips before scrolling. The widths `share` works from are the strips' content width and least
-/// width, and for strips out of view `Lazy`'s kept extent; the row keeps no state of its own between passes.
+/// What the desk head reports: its response and the press count of its activation this pass.
+struct HeadOutput {
+    response: Response,
+    clicks: u32,
+}
+
+impl Outcome for HeadOutput {
+    type Value = NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
+    }
+}
+
+/// The style of the desk head: the selection fill behind a selected strip's head.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+struct StripHeadStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
+    selected: StyleColor,
+}
+
+/// The desk head of a [`ChannelStrip`]: one select target over the host's head region and the strip's name, neither of
+/// which takes a press, so a press anywhere in the head selects the strip. Shown only by `ChannelStrip`.
+#[derive(craft_ui::contract::Component)]
+#[component(container, unregistered)]
+struct StripHead {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+}
+
+impl StripHead {
+    /// The head of the strip named `name`, selected or not, keyed `<key>.select` under the strip's key; without a key
+    /// it takes the framework's derived one.
+    fn new(name: Label, selected: bool, key: Option<&str>) -> Self {
+        let head = StripHead { common: Common::new(), props: ContainerProps::new().sizing(Sizing::FillWidth).body_gap(Gap::Tight) }
+            .label(name)
+            .selected(selected);
+        match key {
+            Some(key) => head.automation_key(part_key(key, "select")),
+            None => head,
+        }
+    }
+}
+
+impl Component for StripHead {
+    // A list item reports its selected state whether or not it is selected; a button would report it as pressed.
+    const ROLE: Role = Role::LIST_ITEM;
+    const PARTS: bool = false;
+    const OVERLAYS: bool = false;
+    type Style = StripHeadStyle;
+    type Output = HeadOutput;
+
+    fn style(cx: &StyleCx<'_>, _: StripHeadStyleKey) -> StripHeadStyle {
+        StripHeadStyle { metrics: Metrics::new(), focus: cx.focus_look(), selected: cx.color(cx.tokens.color.state.selected) }
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::FOCUS
+    }
+
+    /// The selection fill, under the head's region and name.
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if cx.resolved.selected == Some(true) {
+            ui.draw().fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), cx.style.selected);
+        }
+    }
+
+    /// The press count by the button's rule: a pointer release that activated gives its press's count, a key or an
+    /// assistive technology's activation 1, no activation 0.
+    fn finish(self, cx: Cx<'_, Self>) -> HeadOutput {
+        let clicks = match (cx.activation(), cx.press().phase) {
+            (Some(activation), PressPhase::Release { start, click: true, .. }) if !activation.by_key => start.clicks,
+            (Some(_), _) => 1,
+            (None, _) => 0,
+        };
+        HeadOutput { response: cx.response.clone(), clicks }
+    }
+}
+
+impl Container for StripHead {}
+
+/// Shows the strip's name in the desk head, turned as `turn` says: an upward name stands centred across the strip.
+fn strip_name(ui: &mut Ui, name: &Label, turn: NameTurn, key: Option<&str>) {
+    match turn {
+        NameTurn::Upward => {
+            Row::new().fill_width().align(RowAlign::Center).gap(Gap::None).show(ui, |ui, _| {
+                StripName::new(name, turn, key).show(ui);
+            });
+        }
+        NameTurn::Level => {
+            StripName::new(name, turn, key).show(ui);
+        }
+    }
+}
+
+/// The style of the desk head's name: the longest an upward name stands before it elides.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+struct StripNameStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    most: f32,
+}
+
+/// The strip's name in the desk head, one line elided at its end with the full name as its tooltip: across the strip,
+/// or turned a quarter to read upward. It takes no press, so a click on it reaches the head. Shown only by
+/// `ChannelStrip`, one arrangement in every theme and density.
+#[derive(craft_ui::contract::Component)]
+#[component(unregistered)]
+struct StripName {
+    #[common]
+    common: Common,
+    turn: NameTurn,
+}
+
+impl StripName {
+    /// The part showing `name` turned as `turn` says, keyed `<key>.name` under the strip's key.
+    fn new(name: &Label, turn: NameTurn, key: Option<&str>) -> Self {
+        let part = StripName { common: Common::new(), turn }.label(name.clone()).tooltip(name.clone());
+        match key {
+            Some(key) => part.automation_key(part_key(key, "name")),
+            None => part,
+        }
+    }
+}
+
+/// The name's run, unturned: layout and measure see it so, and an upward name only paints turned.
+fn name_run(name: &str) -> TextRun<'_> {
+    TextRun::new(name).elide()
+}
+
+impl Component for StripName {
+    const ROLE: Role = Role::LABEL;
+    const INPUT: Input = Input::Display;
+    const PARTS: bool = false;
+    const STOPS: bool = false;
+    const OVERLAYS: bool = false;
+    type Style = StripNameStyle;
+    type Output = Response;
+
+    fn style(cx: &StyleCx<'_>, _: StripNameStyleKey) -> StripNameStyle {
+        StripNameStyle { metrics: Metrics::new(), most: cx.tokens.size.length.strip_name }
+    }
+
+    /// A level name is a cut line across its room; an upward one is a line high across and its run's length, at most
+    /// `most`, along the strip.
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let run = name_run(cx.resolved.label);
+        match self.turn {
+            NameTurn::Upward => {
+                let layout = cx.layout_at(&run, cx.style.most);
+                let length = if layout.elided { cx.style.most } else { layout.size().x };
+                Vec2::new(layout.size().y, length)
+            }
+            NameTurn::Level => {
+                if cx.proposal == Proposal::Min {
+                    return cx.least(&run).size();
+                }
+                let layout = cx.layout(&run);
+                match cx.room {
+                    Some(room) if layout.elided => Vec2::new(room, layout.size().y),
+                    _ => layout.size(),
+                }
+            }
+        }
+    }
+
+    fn cut_first(&self) -> bool {
+        self.turn == NameTurn::Level
+    }
+
+    /// Hover only, for the tooltip: the press goes on to the head.
+    fn sense(&self) -> Sense {
+        Sense::HOVER
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let draw = ui.draw();
+        let rect = cx.content_rect;
+        match self.turn {
+            NameTurn::Upward => {
+                let layout = draw.layout(&name_run(cx.resolved.label).rotated(-FRAC_PI_2), rect.height());
+                // The run turns about its layout's top-left corner, so that corner stands at the rect's bottom start
+                // and the turned run rises inside the rect. The rect is one line wide, so its bottom left is its
+                // bottom start in either direction.
+                draw.galley(rect.left_bottom(), &layout);
+            }
+            NameTurn::Level => {
+                draw.text(rect, &name_run(cx.resolved.label));
+            }
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// Strips side by side, each `Lazy` by stable id. Without fixed strips the row stands in the caller's scroll body;
+/// with `fixed`, the leading strips stand still and the rest scroll in the row's own horizontal scroll container, and
+/// the row stands in a body that scrolls only along y. With `share`, surplus width is shared and a short row narrows
+/// strips before scrolling. The widths `share` works from are the strips' content width and least width, and for
+/// strips out of view `Lazy`'s kept extent. The row keeps no state of its own between passes: the routes are drawn
+/// from the rects of this pass's strips and the order of `ids`, and the scroll offset is the container's own.
 #[must_use = "show the row with `show`"]
 #[derive(Pattern, Props)]
 pub struct StripRow {
@@ -337,17 +613,13 @@ pub struct StripRow {
     share: bool,
     /// How many leading strips stand fixed, before the scrolling rest.
     #[prop]
-    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R10
     fixed: usize,
-    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R10
-    key: Option<std::sync::Arc<str>>,
-    /// The id of the strip to scroll into view.
+    key: Option<Arc<str>>,
+    /// The id of the strip to scroll into view: a request, sent in the pass that asks for it.
     #[prop]
-    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R11
     reveal: Option<u64>,
-    /// The routes painted over the strips.
+    /// The routes, drawn in a band the row keeps under its strips while it has any.
     #[prop]
-    #[allow(dead_code)] // P3(rack-mixer-w2): rm.R12
     routes: Vec<StripRoute>,
 }
 
@@ -358,27 +630,248 @@ impl StripRow {
     }
 
     /// Names the row for automation: with fixed strips its scroll container is `<key>.scroll`.
-    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
         self.key = Some(key.into());
         self
     }
 
-    /// Shows one strip per id in `ids`, each drawn by `strips` with its index; strip `i` is kept by `ids[i]`.
+    /// Shows one strip per id in `ids`, each drawn by `strips` with its index; strip `i` is kept by `ids[i]`. The fixed
+    /// strips are `ids[..fixed]`.
     pub fn show(self, ui: &mut Ui, ids: &[u64], mut strips: impl FnMut(&mut Ui, usize)) -> StripRowOutput {
+        let StripRow { label, share, fixed, key, reveal, routes } = self;
+        let fixed = fixed.min(ids.len());
+        let env = Env::of(ui);
         // An unseen strip is a column of fields, so estimate its width by the field-width token until it runs.
-        let estimate = Env::of(ui).tokens.size.length.field.md;
+        let estimate = env.tokens.size.length.field.md;
+        let rtl = env.view().direction().is_rtl();
         // The strips are as tall as the row's room: in a body scrolling along y, the view's height or the strips' need,
-        // whichever is taller.
-        let row = Row::new().label(self.label).gap(Gap::Tight).sizing(if self.share { Sizing::Fill } else { Sizing::FillHeight });
-        // P3(rack-mixer-w2): rm.R13
-        let shown = row.show(ui, |ui, _| {
-            // The strips share each section's height, so their faders start level whatever sections a strip lacks.
-            SectionGroup::scope(ui, "sections", |ui| {
-                for (index, id) in ids.iter().enumerate() {
-                    Lazy::new(id, estimate).show(ui, |ui| strips(ui, index));
+        // whichever is taller. With fixed strips the row also fills the width, which its scroll container takes.
+        let sizing = if share || fixed > 0 { Sizing::Fill } else { Sizing::FillHeight };
+        // Where each strip that ran in the row's last run stands, the scroll container's view, and its id.
+        let mut placed: Vec<Option<Rect>> = vec![None; ids.len()];
+        let mut view = None;
+        let mut owner = None;
+        // The strips stand over the band of the routes' rails, which the column has only when the row has routes.
+        let column = Stack::new().gap(Gap::None).sizing(sizing);
+        let shown = column.show(ui, |ui, cx| {
+            placed.iter_mut().for_each(|rect| *rect = None);
+            view = None;
+            let scroll_owner = cx.id.with("strips");
+            let row = Row::new().label(label.clone()).gap(Gap::Tight).sizing(sizing);
+            let strips_row = row.show(ui, |ui, _| {
+                // The strips share each section's height, so their faders start level whatever sections a strip lacks.
+                SectionGroup::scope(ui, "sections", |ui| {
+                    let mut run = |ui: &mut Ui, index: usize, lazy: Lazy| {
+                        lazy.show(ui, |ui| {
+                            strips(ui, index);
+                            ui.min_rect()
+                        })
+                    };
+                    if fixed == 0 {
+                        for (index, id) in ids.iter().enumerate() {
+                            placed[index] = run(ui, index, Lazy::new(id, estimate).reveal(reveal == Some(*id)));
+                        }
+                        return;
+                    }
+                    for (index, id) in ids[..fixed].iter().enumerate() {
+                        placed[index] = run(ui, index, Lazy::new(id, estimate));
+                    }
+                    let mut scroller = Stack::new().fill().gap(Gap::None).scroll(Scroll::horizontal()).id(scroll_owner);
+                    if let Some(key) = &key {
+                        scroller = scroller.automation_key(part_key(key, "scroll"));
+                    }
+                    let scrolled = scroller.show(ui, |ui, _| {
+                        let inner = Row::new().gap(Gap::Tight).sizing(if share { Sizing::Fill } else { Sizing::FillHeight });
+                        inner.show(ui, |ui, _| {
+                            for (index, id) in ids.iter().enumerate().skip(fixed) {
+                                placed[index] = run(ui, index, Lazy::new(id, estimate).reveal(reveal == Some(*id)));
+                            }
+                        });
+                    });
+                    view = Some(scrolled.output.rect);
+                });
+            });
+            if fixed > 0 {
+                owner = Some(scroll_owner);
+            }
+            if !routes.is_empty() {
+                // Without fixed strips the view is the part of the strips the caller's scroll body shows.
+                let view = view.unwrap_or_else(|| strips_row.output.rect.intersect(ui.clip_rect()));
+                let ends = RouteEnds::new(&placed, fixed, view, rtl);
+                let cables = routes.iter().filter_map(|route| ends.cable(ids, route)).collect();
+                RouteCables { common: Common::new(), cables }.show(ui);
+            }
+        });
+        let scroll = owner.map_or(0.0, |owner| scroll_position(ui.ctx(), owner).x as f32);
+        StripRowOutput { response: shown.output, scroll }
+    }
+}
+
+/// Where routes meet the strips of one pass: the rects of the strips that ran, the scroll view and which strips are
+/// in it.
+struct RouteEnds<'p> {
+    placed: &'p [Option<Rect>],
+    fixed: usize,
+    view: Rect,
+    rtl: bool,
+    /// The first scrolling strip whose rect meets the view; past the last strip when none does.
+    first_in_view: usize,
+}
+
+impl<'p> RouteEnds<'p> {
+    fn new(placed: &'p [Option<Rect>], fixed: usize, view: Rect, rtl: bool) -> Self {
+        let meets = |rect: &Option<Rect>| rect.is_some_and(|rect| rect.x_range().intersects(view.x_range()));
+        let first_in_view = (fixed..placed.len()).find(|&index| meets(&placed[index])).unwrap_or(placed.len());
+        RouteEnds { placed, fixed, view, rtl, first_in_view }
+    }
+
+    /// Where a cable meets the strip at `index`, and whether that strip is in view. A fixed strip and a strip that ran
+    /// this pass with its rect meeting the view are met at their middle, kept inside the view. Any other strip (not
+    /// built, or built out of view because it holds focus) is met at the view's edge on its side: the leading edge
+    /// when it comes before the first strip in view in `ids`, else the trailing one.
+    fn end(&self, index: usize) -> (f32, bool) {
+        if let Some(rect) = self.placed[index] {
+            if index < self.fixed {
+                return (rect.center().x, true);
+            }
+            if rect.x_range().intersects(self.view.x_range()) {
+                return (rect.center().x.clamp(self.view.left(), self.view.right()), true);
+            }
+        }
+        let leading = index < self.first_in_view;
+        (if leading != self.rtl { self.view.left() } else { self.view.right() }, false)
+    }
+
+    /// The cable of `route` over the strips `ids`; none for a route whose ends are not both in the row, or the same.
+    fn cable(&self, ids: &[u64], route: &StripRoute) -> Option<Cable> {
+        let from = ids.iter().position(|id| *id == route.from)?;
+        let to = ids.iter().position(|id| *id == route.to)?;
+        if from == to {
+            return None;
+        }
+        let (from, from_shown) = self.end(from);
+        let (to, to_shown) = self.end(to);
+        Some(Cable { from, from_shown, to, to_shown, kind: route.kind, level: route.level })
+    }
+}
+
+/// One route as drawn: the x where it leaves its source and where it reaches its destination, and whether each is in
+/// view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cable {
+    from: f32,
+    from_shown: bool,
+    to: f32,
+    to_shown: bool,
+    kind: RouteKind,
+    level: f32,
+}
+
+/// The opacity of a route at level 0: a low send stays visible, and the cable grows opaque with its level.
+const ROUTE_FLOOR: f32 = 0.45;
+
+/// The style of a row's routes: the rails' colours, the band's height, where in the band the cables leave their sources
+/// and run along their rails, the arrowhead's half-width and the source's dot. Offsets are from the band's top.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+struct RouteCablesStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    send: StyleColor,
+    sidechain: StyleColor,
+    /// The band's height: the source's dot, both rails and the room under the lower one.
+    band: f32,
+    /// Where a cable leaves its source, at the centre of the source's dot, which stays inside the band.
+    source: f32,
+    /// The upper rail, the sidechains'.
+    sidechain_rail: f32,
+    /// The lower rail, the sends'.
+    send_rail: f32,
+    /// Half the width of an arrowhead's base.
+    arrow: f32,
+    /// The radius of the source's dot.
+    dot: f32,
+}
+
+/// The routes of a [`StripRow`], drawn in a band under its strips: each cable leaves its source's foot, drops to its
+/// rail (a sidechain on the upper rail in the accent, a send on the lower in the good status colour), runs to its
+/// destination and ends there in an arrow when the destination is in view; a dot marks a source in view. Shown only
+/// by `StripRow`.
+#[derive(craft_ui::contract::Component)]
+#[component(unregistered)]
+struct RouteCables {
+    #[common]
+    common: Common,
+    cables: Vec<Cable>,
+}
+
+impl Component for RouteCables {
+    const ROLE: Role = Role::None;
+    const INPUT: Input = Input::Display;
+    const PARTS: bool = false;
+    const STOPS: bool = false;
+    const OVERLAYS: bool = false;
+    const SHOWS_LABEL: bool = false;
+    type Style = RouteCablesStyle;
+    type Output = Response;
+
+    /// The rails stand one tight gap apart under the source's dot, with a tight gap under the lower one.
+    fn style(cx: &StyleCx<'_>, _: RouteCablesStyleKey) -> RouteCablesStyle {
+        let (gap, dot) = (cx.tokens.space.gap.tight, cx.tokens.stroke.thick);
+        let sidechain_rail = dot + gap;
+        let send_rail = sidechain_rail + gap;
+        RouteCablesStyle {
+            metrics: Metrics::new(),
+            send: cx.color(cx.tokens.color.status.good.solid),
+            sidechain: cx.color(cx.tokens.color.accent.solid),
+            band: send_rail + gap,
+            source: dot,
+            sidechain_rail,
+            send_rail,
+            arrow: gap,
+            dot,
+        }
+    }
+
+    /// As wide as its column: the band spans the strips over it.
+    fn fills(&self) -> Option<Axis> {
+        Some(Axis::X)
+    }
+
+    /// The band is as high as its rails need and asks for no width of its own.
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(0.0, cx.style.band)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let style = cx.style;
+        let draw = ui.draw();
+        let top = cx.rect.top() + style.source;
+        for cable in &self.cables {
+            let (color, rail) = match cable.kind {
+                RouteKind::Sidechain => (style.sidechain, cx.rect.top() + style.sidechain_rail),
+                RouteKind::Send => (style.send, cx.rect.top() + style.send_rail),
+            };
+            let share = ROUTE_FLOOR + (1.0 - ROUTE_FLOOR) * cable.level.clamp(0.0, 1.0);
+            draw.faded(share, |draw| {
+                let path = vec![pos2(cable.from, top), pos2(cable.from, rail), pos2(cable.to, rail)];
+                draw.stroke(&PaintShape::Path(path), StrokeWidth::Medium, color);
+                if cable.to_shown {
+                    let arrow = vec![pos2(cable.to - style.arrow, rail), pos2(cable.to + style.arrow, rail), pos2(cable.to, top)];
+                    draw.fill(&PaintShape::Polygon(arrow), color);
                 }
             });
-        });
-        StripRowOutput { response: shown.output, scroll: 0.0 }
+        }
+        for cable in self.cables.iter().filter(|cable| cable.from_shown) {
+            draw.fill(&PaintShape::Circle(pos2(cable.from, top), style.dot), style.send);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
     }
 }

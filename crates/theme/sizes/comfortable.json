@@ -86,6 +86,7 @@
         "short": 120.0,
         "strip": 98.0,
         "strip_large": 196.0,
+        "strip_name": 64.0,
         "strip_wide": 139.0,
         "track": 144.0
       },
