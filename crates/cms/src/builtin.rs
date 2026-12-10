@@ -321,6 +321,7 @@ fn rgb(desc: &str, space: RgbSpace, trc: Curve) -> Profile {
         gray_trc: None,
         a2b: [None, None, None],
         b2a: [None, None, None],
+        gamut: None,
         bytes: None,
         hash: Default::default(),
     }
@@ -344,6 +345,7 @@ fn gray(desc: &str, trc: Curve) -> Profile {
         gray_trc: Some(trc),
         a2b: [None, None, None],
         b2a: [None, None, None],
+        gamut: None,
         bytes: None,
         hash: Default::default(),
     }
@@ -368,6 +370,7 @@ fn lab() -> Profile {
         gray_trc: None,
         a2b: [Some(ident()), None, None],
         b2a: [Some(ident()), None, None],
+        gamut: None,
         bytes: None,
         hash: Default::default(),
     }
@@ -470,6 +473,7 @@ fn shipped_cmyk(bytes: &[u8], b: Builtin) -> Profile {
         gray_trc: None,
         a2b: [None, None, None],
         b2a: [None, None, None],
+        gamut: None,
         bytes: None,
         hash: Default::default(),
     })

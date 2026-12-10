@@ -9,7 +9,8 @@ use craft_ui::contract::{Bind, EditorStep, Show as _, ShowContainer as _};
 use craft_ui::primitives::{EditorPurpose, EditorState};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::{
-    AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, EditCommands, Platform, QuitCommand, Scope, TypingRule, resolve,
+    AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, EditCommands, Platform, QuitCommand, Scope, ToolWindowCommand,
+    TypingRule, resolve,
 };
 use craft_ui::runtime::focus::{self, EditSet};
 use craft_ui::runtime::frame;
@@ -368,7 +369,8 @@ fn tool_pass_editor_steps_interleaves_app_shortcuts_and_inputs_in_event_order() 
 }
 
 /// Guards `ToolPass::editor_steps` boundaries: an unfocused canvas takes no app shortcuts, non-key fires
-/// (button clicks) remain in `FrameOutput::fired`, and `QuitCommand` remains in `FrameOutput::fired`.
+/// (button clicks) remain in `FrameOutput::fired`, and `ToolWindowCommand` and `QuitCommand` remain in
+/// `FrameOutput::fired`.
 #[trial]
 fn tool_pass_editor_steps_leaves_unfocused_non_key_and_quit_commands_in_frame_output() {
     const CLOSE: &str = "canvasTrial.close";
@@ -423,6 +425,20 @@ fn tool_pass_editor_steps_leaves_unfocused_non_key_and_quit_commands_in_frame_ou
     assert!(steps_seen.borrow().is_empty(), "pointer-fired app commands are not taken by editor_steps");
     let fired: Vec<String> = frame::take_output(fixture.ctx()).fired.into_iter().map(|f| f.command.id).collect();
     assert_eq!(fired, vec![BOLD.to_owned()], "button click stays in FrameOutput::fired");
+
+    // Focused canvas + Next Tool Window (Ctrl+F6): it stays in FrameOutput::fired, where take_output moves the window
+    // focus.
+    fixture.click_at(canvas_rect.center());
+    fixture.settle();
+    frame::take_output(fixture.ctx());
+    steps_seen.borrow_mut().clear();
+    fixture.frame(vec![
+        Event::Key { key: Key::F6, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::CTRL },
+        Event::Text("x".into()),
+    ]);
+    assert_eq!(*steps_seen.borrow(), vec!["text:x"]);
+    let fired: Vec<String> = frame::take_output(fixture.ctx()).fired.into_iter().map(|f| f.command.id).collect();
+    assert_eq!(fired, vec![CommandRef::from(ToolWindowCommand::NextToolWindow).id], "Next Tool Window stays in FrameOutput::fired");
 
     // Focused canvas + QuitCommand (Cmd+Q): QuitCommand stays in FrameOutput::fired for take_output.
     fixture.click_at(canvas_rect.center());
@@ -482,4 +498,51 @@ fn tool_pass_editor_steps_keeps_fall_through_undo_order() {
         "fall-through Undo must run between earlier and later same-frame typing"
     );
     assert!(frame::take_output(fixture.ctx()).fired.is_empty(), "taken fall-through Undo must not remain in FrameOutput::fired");
+}
+
+/// Guards `Canvas::keeps_tab` with an editor part: Tab reaches the part as editor input and the canvas keeps focus, as
+/// a word processor's page types a tab; the arrows still reach it as moves. Without it, Tab moves focus on to the
+/// button after the canvas, as before.
+#[trial]
+fn a_canvas_editor_that_keeps_tab_takes_tab_as_input_and_keeps_focus() {
+    for keeps in [false, true] {
+        let seen = Rc::new(Seen::default());
+        let shown = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap().shrink2(Vec2::new(0.0, 40.0));
+            let view = CanvasView::new(room, Point::new(PAGE.width / 2.0, PAGE.height / 2.0), 1.0);
+            let output = canvas(view).keeps_tab(keeps).show_at(ui, room, |_, body| {
+                let Some(pass) = tool_pass(&body.env) else { return };
+                shown.inputs.borrow_mut().extend(pass.editor_input.iter().cloned());
+            });
+            shown.id.set(Some(output.output.response.id));
+            let _ = Button::new("After").show(ui);
+        });
+        fixture.room(ROOM);
+        fixture.settle();
+        let canvas_rect = fixture.by_role(Role::CANVAS).into_iter().next().expect("a canvas").rect;
+        fixture.click_at(canvas_rect.center());
+        let canvas_id = seen.id.get().expect("the canvas showed");
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(canvas_id), "the press focuses the canvas");
+
+        seen.inputs.borrow_mut().clear();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.settle();
+        let inputs = seen.inputs.take();
+        let focused = fixture.focused_stop().map(|(id, _)| id);
+        if keeps {
+            assert!(inputs.iter().any(|input| matches!(input, EditorInput::Tab)), "Tab reaches the editor: {inputs:?}");
+            assert_eq!(focused, Some(canvas_id), "the canvas keeps focus on Tab");
+            for key in [Key::ArrowDown, Key::ArrowRight] {
+                fixture.key(key, Modifiers::NONE);
+                fixture.settle();
+                let inputs = seen.inputs.take();
+                assert!(inputs.iter().any(|input| matches!(input, EditorInput::Move(..))), "{key:?} reaches the editor as a move: {inputs:?}");
+                assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(canvas_id), "the canvas keeps focus on {key:?}");
+            }
+        } else {
+            assert!(!inputs.iter().any(|input| matches!(input, EditorInput::Tab)), "Tab is no editor input: {inputs:?}");
+            assert_ne!(focused, Some(canvas_id), "Tab moves focus off the canvas");
+        }
+    }
 }

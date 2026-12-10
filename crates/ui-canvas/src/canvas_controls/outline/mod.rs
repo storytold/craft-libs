@@ -5,6 +5,8 @@
 mod hover;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+#[cfg(feature = "testing")]
+pub(crate) mod trials;
 
 use crate::canvas::canvas_space;
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role};
@@ -15,6 +17,7 @@ use crate::runtime::memory::Remember as _;
 use crate::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
 use craft_behavior::kurbo::{self, BezPath, PathEl, Point, Rect};
 use craft_behavior::{CanvasView, Input, Metrics};
+use craft_theme::variant::Tone;
 use egui::epaint::Vertex;
 use egui::{Color32, ColorImage, Mesh, Pos2, Response, Shape, Stroke, Vec2, pos2};
 use std::sync::Arc;
@@ -29,6 +32,137 @@ const EDGE_ALPHA: f32 = 0.95;
 
 /// How far, in screen points, a flattened curve may leave the path.
 const FLATTEN_TOLERANCE: f64 = 0.25;
+
+/// What the host asks a [`HoverShape::Mask`] tint to look like, resolved once per pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MaskLook {
+    /// The alpha the tint multiplies a texel's coverage by.
+    fill: f32,
+    /// The edge band: `None` keeps the framework's one-texel edge at [`EDGE_ALPHA`], `Some(0)` draws
+    /// no band, and `Some(depth)` makes it `depth` texels deep.
+    band: Option<usize>,
+}
+
+impl MaskLook {
+    /// The look of `opacity` (a share 0..=1 of the tint's alpha) and `edge_width` (document units of
+    /// outline along the mask's edge). A host that gives neither, or a value that is not a number,
+    /// keeps the framework's own look: the tint never vanishes or turns opaque on a wild setting.
+    fn of(mask: &HoverMask, opacity: Option<f32>, edge_width: Option<f32>) -> Self {
+        let fill = match opacity {
+            Some(v) if v.is_finite() => v.clamp(0.0, 1.0),
+            _ => FILL_ALPHA,
+        };
+        let band = match edge_width {
+            Some(w) if w.is_finite() => Some(band_depth(mask, w)),
+            _ => None,
+        };
+        MaskLook { fill, band }
+    }
+}
+
+/// The depth, in texels, of an edge `units` document units wide: at least one texel, since a width
+/// under one texel still gets the only texel the grid has, and never more than the mask is deep.
+/// 0 units asks for no band.
+fn band_depth(mask: &HoverMask, units: f32) -> usize {
+    if units <= 0.0 {
+        return 0;
+    }
+    let step = mask.texel_step();
+    let [across, down] = mask.size();
+    ((f64::from(units) / step).round() as usize).clamp(1, across.max(down))
+}
+
+/// Which covered texels of `mask` sit within `depth` texels of a texel that is not covered, or of the
+/// mask's own border. The distance is counted over the eight neighbours (Chebyshev), which costs two
+/// passes over the grid: the mask is a preview at `HoverMask::MAX_TEXELS` at most, and an exact
+/// Euclidean band would need a second grid and a square root per texel for a difference no preview
+/// shows.
+fn band_texels(mask: &HoverMask, depth: usize) -> Vec<bool> {
+    let [across, down] = mask.size();
+    let depth = depth.min(across.max(down));
+    let covered: Vec<bool> = (0..down).flat_map(|y| (0..across).map(move |x| mask.coverage(x, y) >= 0.5)).collect();
+    let far = (depth + 1) as u32;
+    let mut dist: Vec<u32> = covered.iter().map(|&on| if on { far } else { 0 }).collect();
+    // A covered texel on the grid's border is beside an uncovered one (outside the mask).
+    for y in 0..down {
+        for x in 0..across {
+            if covered[y * across + x] && (x == 0 || y == 0 || x + 1 == across || y + 1 == down) {
+                dist[y * across + x] = dist[y * across + x].min(1);
+            }
+        }
+    }
+    let near = |dist: &mut Vec<u32>, here: usize, from: usize| {
+        let through = dist[from].saturating_add(1);
+        if through < dist[here] {
+            dist[here] = through;
+        }
+    };
+    for y in 0..down {
+        for x in 0..across {
+            let here = y * across + x;
+            if y > 0 {
+                near(&mut dist, here, (y - 1) * across + x);
+                if x > 0 {
+                    near(&mut dist, here, (y - 1) * across + x - 1);
+                }
+                if x + 1 < across {
+                    near(&mut dist, here, (y - 1) * across + x + 1);
+                }
+            }
+            if x > 0 {
+                near(&mut dist, here, y * across + x - 1);
+            }
+        }
+    }
+    for y in (0..down).rev() {
+        for x in (0..across).rev() {
+            let here = y * across + x;
+            if y + 1 < down {
+                near(&mut dist, here, (y + 1) * across + x);
+                if x > 0 {
+                    near(&mut dist, here, (y + 1) * across + x - 1);
+                }
+                if x + 1 < across {
+                    near(&mut dist, here, (y + 1) * across + x + 1);
+                }
+            }
+            if x + 1 < across {
+                near(&mut dist, here, y * across + x + 1);
+            }
+        }
+    }
+    (0..dist.len()).map(|i| covered[i] && dist[i] <= depth as u32).collect()
+}
+
+fn tint(mask: &HoverMask, color: Color32, look: &MaskLook) -> ColorImage {
+    let [width, height] = mask.size();
+    // The edge, worked out once for the whole mask: no host width keeps the framework's own
+    // one-texel edge, width 0 asks for no band, and any other depth is the band's texels.
+    let band: Option<Vec<bool>> = match look.band {
+        None => None,
+        Some(0) => Some(Vec::new()),
+        Some(depth) => Some(band_texels(mask, depth)),
+    };
+    let on_edge = |x: usize, y: usize| match &band {
+        None => mask.is_edge(x, y),
+        Some(band) => band.get(y * width + x).is_some_and(|on| *on),
+    };
+    let mut pixels = Vec::with_capacity(width * height);
+    for y in 0..height {
+        for x in 0..width {
+            let covered = mask.coverage(x, y);
+            let alpha = if covered <= 0.0 {
+                0.0
+            } else if on_edge(x, y) {
+                EDGE_ALPHA
+            } else {
+                look.fill * covered
+            };
+            pixels.push(Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (alpha.clamp(0.0, 1.0) * 255.0).round() as u8));
+        }
+    }
+    ColorImage::new([width, height], pixels)
+}
 
 /// About how many points one flattened segment may have (the tolerance stays at `FLATTEN_TOLERANCE` for segments
 /// up to about 250k screen points across).
@@ -61,6 +195,28 @@ pub enum SelectionOutlineLook {
     Faint,
 }
 
+/// The colour of a selection outline: a data colour, or a tone whose ink the style resolves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum OutlineColor {
+    /// A data colour, such as a layer's colour.
+    Data(DataColor),
+    /// A tone: the outline strokes in the tone's ink.
+    Tone(Tone),
+}
+
+impl From<DataColor> for OutlineColor {
+    fn from(color: DataColor) -> Self {
+        OutlineColor::Data(color)
+    }
+}
+
+impl From<Tone> for OutlineColor {
+    fn from(tone: Tone) -> Self {
+        OutlineColor::Tone(tone)
+    }
+}
+
 /// The style of the hover and selection outlines.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -76,14 +232,18 @@ pub struct OutlineStyle {
     medium: f32,
     /// The width of a solid selection line.
     thin: f32,
+    /// The width of the key object's line.
+    heavy: f32,
     /// The length of a dash and of the gap after it.
     dash: f32,
     gap: f32,
     /// The line colour of a faint outline.
     faint: StyleColor,
+    /// The line colour of a selection outline given a tone: the tone's ink.
+    tone: Option<StyleColor>,
 }
 
-fn outline_style(cx: &StyleCx<'_>) -> OutlineStyle {
+fn outline_style(cx: &StyleCx<'_>, tone: Option<Tone>) -> OutlineStyle {
     let stroke = &cx.tokens.stroke;
     OutlineStyle {
         metrics: Metrics::new(),
@@ -92,9 +252,11 @@ fn outline_style(cx: &StyleCx<'_>) -> OutlineStyle {
         thick: stroke.thick,
         medium: stroke.medium,
         thin: stroke.thin,
+        heavy: stroke.heavy,
         dash: stroke.dash,
         gap: stroke.dash_gap,
         faint: cx.color(cx.tokens.color.overlay.grid),
+        tone: tone.map(|t| cx.tone(t)),
     }
 }
 
@@ -218,29 +380,26 @@ fn stroke_run(painter: &ContentPainterCx<'_>, style: &OutlineStyle, run: Vec<Pos
     painter.painter.extend(run_shapes(style, run, closed, color, width));
 }
 
-fn tint(mask: &HoverMask, color: Color32) -> ColorImage {
-    let [width, height] = mask.size();
-    let mut pixels = Vec::with_capacity(width * height);
-    for y in 0..height {
-        for x in 0..width {
-            let covered = mask.coverage(x, y);
-            let alpha = if covered <= 0.0 {
-                0.0
-            } else if mask.is_edge(x, y) {
-                EDGE_ALPHA
-            } else {
-                FILL_ALPHA * covered
-            };
-            pixels.push(Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (alpha.clamp(0.0, 1.0) * 255.0).round() as u8));
-        }
+/// The shapes of one run of the key object's outline: a heavy line in `color`, or with no color a heavy overlay line
+/// over a halo that extends past it as far as the halo of a medium line does.
+fn key_shapes(style: &OutlineStyle, run: Vec<Pos2>, closed: bool, color: Option<DataColor>) -> Vec<Shape> {
+    match color {
+        None => outline_with(
+            Stroke::new(style.heavy + (style.thick - style.medium), style.halo.egui()),
+            Stroke::new(style.heavy, style.line.egui()),
+            &[if closed { PaintShape::Polygon(run) } else { PaintShape::Path(run) }],
+        ),
+        Some(_) => run_shapes(style, run, closed, color, style.heavy),
     }
-    ColorImage::new([width, height], pixels)
 }
 
-fn paint_mask(painter: &ContentPainterCx<'_>, id: egui::Id, view: &CanvasView, mask: &HoverMask, color: Color32) {
+fn paint_mask(painter: &ContentPainterCx<'_>, id: egui::Id, view: &CanvasView, mask: &HoverMask, color: Color32, look: &MaskLook) {
     let ctx = painter.painter.ctx();
     let store = TextureStore::<(egui::Id, u64)>::in_context(ctx, "canvas_controls.hover_mask", TextureStoreOptions::frames());
-    let texture = store.get_or_put(ctx, (id, mask.generation()), Revision::of(&color.to_array()), || tint(mask, color));
+    // The look is part of the key: the same mask tinted at another opacity or with another edge is a
+    // different image, and `get_or_put` would otherwise keep the first one.
+    let key = (color.to_array(), look.fill.to_bits(), look.band);
+    let texture = store.get_or_put(ctx, (id, mask.generation()), Revision::of(&key), || tint(mask, color, look));
     let uvs = [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)];
     let mut mesh = Mesh::with_texture(texture.sized().id);
     for (pos, uv) in view.quad(mask.bounds()).into_iter().zip(uvs) {
@@ -263,12 +422,20 @@ pub struct HoverOutline {
     /// The line and tint colour (a layer's colour); the overlay line colour by default.
     #[prop]
     color: Option<DataColor>,
+    /// The share of the tint's alpha a mask's coverage is multiplied by (0..=1, clamped); the
+    /// framework's own fill alpha (0.42) by default.
+    #[prop(quantity = "opacity share")]
+    tint_opacity: Option<f32>,
+    /// How far, in document units, the near-opaque band along a mask's edge reaches; the
+    /// framework's one-texel edge by default, `Some(0.0)` for no band at all.
+    #[prop(quantity = "document units")]
+    edge_width: Option<f32>,
 }
 
 impl HoverOutline {
     /// The outline of `shape`, named `label`.
     pub fn new(label: impl Into<Label>, shape: Option<HoverShape>) -> Self {
-        HoverOutline { common: Common::new(), shape, color: None }.label(label)
+        HoverOutline { common: Common::new(), shape, color: None, tint_opacity: None, edge_width: None }.label(label)
     }
 }
 
@@ -283,7 +450,7 @@ impl Component for HoverOutline {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: HoverOutlineStyleKey) -> OutlineStyle {
-        outline_style(cx)
+        outline_style(cx, None)
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> egui::Vec2 {
@@ -309,7 +476,10 @@ impl Component for HoverOutline {
                     stroke_run(&painter, style, points, closed, self.color, style.medium);
                 }
             }
-            HoverShape::Mask(mask) => paint_mask(&painter, cx.id, &view, mask, self.color.map_or(style.line.egui(), |color| color.0)),
+            HoverShape::Mask(mask) => {
+                let look = MaskLook::of(mask, self.tint_opacity, self.edge_width);
+                paint_mask(&painter, cx.id, &view, mask, self.color.map_or(style.line.egui(), |color| color.0), &look);
+            }
         }
     }
 
@@ -332,10 +502,12 @@ pub struct SelectionOutline<'a> {
     common: Common,
     paths: &'a [BezPath],
     look: SelectionOutlineLook,
-    /// The line colour (a layer's colour); the overlay line colour by default.
-    #[prop]
+    /// The line colour (a layer's colour); the overlay line colour by default. Set by [`color`](Self::color).
     color: Option<DataColor>,
-    /// The key outline, stroked after the paths at `stroke.medium` in the outline colour.
+    /// The tone whose ink strokes the outline, resolved in the style function. Set by [`color`](Self::color).
+    #[style_key]
+    tone: Option<Tone>,
+    /// The key outline, stroked after the paths at `stroke.heavy` in the outline colour.
     #[prop]
     key: Option<&'a BezPath>,
     /// The revision of the paths and the key: while it holds, the view, the colour and the look, the stroked shapes
@@ -370,22 +542,46 @@ struct OutlineShapes {
 impl<'a> SelectionOutline<'a> {
     /// A solid outline of `paths` (document units), named `label`.
     pub fn solid(label: impl Into<Label>, paths: &'a [BezPath]) -> Self {
-        SelectionOutline { common: Common::new(), paths, look: SelectionOutlineLook::Solid, color: None, key: None, revision: None }.label(label)
+        SelectionOutline { common: Common::new(), paths, look: SelectionOutlineLook::Solid, color: None, tone: None, key: None, revision: None }
+            .label(label)
     }
 
     /// A thin outline of `paths` (document units) with no halo, for every editable object in an edit mode, named
     /// `label`.
     pub fn faint(label: impl Into<Label>, paths: &'a [BezPath]) -> Self {
-        SelectionOutline { common: Common::new(), paths, look: SelectionOutlineLook::Faint, color: None, key: None, revision: None }.label(label)
+        SelectionOutline { common: Common::new(), paths, look: SelectionOutlineLook::Faint, color: None, tone: None, key: None, revision: None }
+            .label(label)
     }
 
     /// A dashed outline of `paths` (document units), named `label`.
     pub fn dashed(label: impl Into<Label>, paths: &'a [BezPath]) -> Self {
-        SelectionOutline { common: Common::new(), paths, look: SelectionOutlineLook::Dashed, color: None, key: None, revision: None }.label(label)
+        SelectionOutline { common: Common::new(), paths, look: SelectionOutlineLook::Dashed, color: None, tone: None, key: None, revision: None }
+            .label(label)
     }
 }
 
 impl SelectionOutline<'_> {
+    /// Strokes the outline in `color`: a data colour (a layer's colour), or a tone, whose ink the style function
+    /// resolves. Replaces the colour or tone given before.
+    #[must_use]
+    pub fn color(mut self, color: impl Into<OutlineColor>) -> Self {
+        match color.into() {
+            OutlineColor::Data(color) => {
+                self.color = Some(color);
+                self.tone = None;
+            }
+            OutlineColor::Tone(tone) => {
+                self.tone = Some(tone);
+                self.color = None;
+            }
+        }
+        self
+    }
+
+    fn line_color(&self, style: &OutlineStyle) -> Option<DataColor> {
+        self.color.or(style.tone.map(|color| DataColor::new(color.egui())))
+    }
+
     /// The shapes of the paths, then of the key path, under `view`.
     fn build(&self, view: &CanvasView, style: &OutlineStyle) -> Vec<Shape> {
         let mut shapes = Vec::new();
@@ -394,10 +590,10 @@ impl SelectionOutline<'_> {
                 match self.look {
                     SelectionOutlineLook::Solid => {
                         let (points, closed) = line_run(points, closed);
-                        shapes.extend(run_shapes(style, points, closed, self.color, style.thin));
+                        shapes.extend(run_shapes(style, points, closed, self.line_color(style), style.thin));
                     }
                     SelectionOutlineLook::Faint => {
-                        let color = self.color.map_or(style.line.egui(), |color| color.0);
+                        let color = self.line_color(style).map_or(style.line.egui(), |color| color.0);
                         let stroke = egui::Stroke::new(style.thin, color);
                         let (points, closed) = line_run(points, closed);
                         shapes.push(if closed { Shape::closed_line(points, stroke) } else { Shape::line(points, stroke) });
@@ -406,7 +602,7 @@ impl SelectionOutline<'_> {
                         if closed {
                             points.extend(points.first().copied());
                         }
-                        let color = self.color.map_or(style.line.egui(), |color| color.0);
+                        let color = self.line_color(style).map_or(style.line.egui(), |color| color.0);
                         shapes.extend(dashed(&points, Dashes::new(style.dash, style.gap), style.medium, color));
                     }
                 }
@@ -415,7 +611,7 @@ impl SelectionOutline<'_> {
         if let Some(key) = self.key {
             for (points, closed) in path_runs(view, key) {
                 let (points, closed) = line_run(points, closed);
-                shapes.extend(run_shapes(style, points, closed, self.color, style.medium));
+                shapes.extend(key_shapes(style, points, closed, self.line_color(style)));
             }
         }
         shapes
@@ -432,8 +628,8 @@ impl Component for SelectionOutline<'_> {
     type Style = OutlineStyle;
     type Output = Response;
 
-    fn style(cx: &StyleCx<'_>, _: SelectionOutlineStyleKey) -> OutlineStyle {
-        outline_style(cx)
+    fn style(cx: &StyleCx<'_>, key: SelectionOutlineStyleKey) -> OutlineStyle {
+        outline_style(cx, key.tone)
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> egui::Vec2 {
@@ -450,7 +646,7 @@ impl Component for SelectionOutline<'_> {
         let key = OutlineKey {
             revision,
             view,
-            color: self.color.map_or(style.line.egui(), |color| color.0),
+            color: self.line_color(&style).map_or(style.line.egui(), |color| color.0),
             look: self.look,
             has_key: self.key.is_some(),
             style,

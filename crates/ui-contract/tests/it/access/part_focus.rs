@@ -71,6 +71,7 @@ impl Component for Spots {
                 enabled: true,
                 focusable: true,
                 clickable: true,
+                context_menu: false,
                 active: false,
                 face: None,
                 label: "Loose",

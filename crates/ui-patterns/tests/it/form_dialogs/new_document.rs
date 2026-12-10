@@ -208,6 +208,53 @@ fn the_orientation_turns_the_built_in_cards() {
 }
 
 #[trial]
+fn replacing_hosted_saved_presets_keeps_the_draft() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let ctx = fixture.ctx().clone();
+    let mut saved = PresetLibrary::new();
+    saved.add(&GroupPath::root(), "Accepted", DocumentOptions::default()).unwrap();
+    let dialog =
+        HostedNewDocument::new(&ctx, DocumentOptions::default(), |options| NewDocumentDialog::new(Bind::bound(options))).saved(saved.clone());
+    host.borrow_mut().open(dialog);
+    fixture.idle(30);
+    save_preset(&mut fixture, "Rejected");
+    assert_eq!(card_selected(&fixture, "Rejected"), Some(true));
+
+    let draft = {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        assert!(matches!(dialog.take_preset_events().as_slice(), [NamedPresetEvent::Create { name, .. }] if name == "Rejected"));
+        let draft = dialog.options().clone();
+        dialog.set_saved_presets(saved.clone());
+        draft
+    };
+    fixture.idle(10);
+    assert_eq!(card_selected(&fixture, "Accepted"), Some(true));
+    assert!(!shows(&fixture, "Rejected"));
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        assert_eq!(dialog.options(), &draft);
+        assert!(dialog.take_preset_events().is_empty());
+    }
+
+    save_preset(&mut fixture, "Superseded");
+    assert_eq!(card_selected(&fixture, "Superseded"), Some(true));
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        dialog.set_saved_presets(saved);
+        assert!(dialog.take_preset_events().is_empty(), "replacement drops edits to the previous library");
+    }
+    fixture.idle(10);
+    assert_eq!(card_selected(&fixture, "Accepted"), Some(true));
+    assert!(!shows(&fixture, "Superseded"));
+}
+
+#[trial]
 fn a_saved_rows_delete_button_removes_that_preset() {
     let mut options = DocumentOptions::default();
     let mut fixture = Fixture::new(move |ui| {
@@ -678,6 +725,30 @@ fn the_details_column_keeps_compact_values_and_its_buttons_under_it() {
     assert!(create.left() >= details.left() && close.left() >= details.left(), "the buttons stand under the details column");
     let dialog = fixture.by_role(Role::DIALOG).into_iter().next().expect("the dialog").rect;
     assert!(dialog.width() > dialog.height(), "the dialog opens wider than tall: {dialog:?}");
+}
+
+/// The details fields line up in columns: Height is as wide as the Width number above it, and Background Contents shares
+/// the Color Mode and Depth columns, its list as wide as Color Mode and its swatch, at its own size, under Depth.
+#[trial]
+fn the_details_fields_line_up_with_the_fields_above_them() {
+    let mut options = DocumentOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} control")).rect;
+    let same = |a: f32, b: f32| (a - b).abs() < 1.0;
+    let (width, height) = (rect("Width"), rect("Height"));
+    assert!(same(height.left(), width.left()) && same(height.right(), width.right()), "Height lines up with the Width number: {width:?} {height:?}");
+    let (mode, depth, background) = (rect("Color Mode"), rect("Depth"), rect("Background Contents"));
+    assert!(background.top() > mode.bottom(), "Background Contents is under Color Mode: {mode:?} {background:?}");
+    assert!(
+        same(background.left(), mode.left()) && same(background.right(), mode.right()),
+        "the list is as wide as Color Mode: {mode:?} {background:?}"
+    );
+    let swatch = rect("Custom background color");
+    assert!(same(swatch.left(), depth.left()), "the swatch stands under Depth: {depth:?} {swatch:?}");
+    assert!(swatch.width() < depth.width(), "the swatch keeps its own size: {depth:?} {swatch:?}");
 }
 
 /// The fields run Document Name, size, Color Mode, Background Contents, then the advanced Color Profile and Pixel Aspect
