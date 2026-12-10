@@ -7,14 +7,16 @@ use craft_behavior::kurbo::Size;
 use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
 use craft_ui::bars::{
-    Bar, BarGroup, BarKind, BreadcrumbBar, StatusItem, StatusMessage, StatusMessageLook, StatusProgress, StatusReadout, StatusValues, path_crumbs,
+    Bar, BarGroup, BarKind, BarTool, BreadcrumbBar, StatusItem, StatusMessage, StatusMessageLook, StatusProgress, StatusReadout, StatusValues,
+    path_crumbs,
 };
 use craft_ui::buttons::{Button, IconButton, Link};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Props as _, Role, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::runtime::env::LayerSize;
@@ -22,7 +24,7 @@ use craft_ui::runtime::env::with_env;
 use craft_ui::style::GlyphRole;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::layout::Block;
-use craft_ui::testing::pointer::moved;
+use craft_ui::testing::pointer::{moved, secondary};
 use craft_ui::testing::{Fixture, shrink_least_runs, trial};
 use craft_ui::text::TextField;
 use egui::{Event, Key, Modifiers, Rect, Vec2};
@@ -31,6 +33,48 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const SLACK: f32 = 0.5;
+
+/// The picker shares one focus and anchor across both glyphs, while the same response still opens Reset on right-click.
+#[trial]
+fn a_tool_picker_uses_one_named_button_for_its_icon_and_arrow() {
+    let open = Rc::new(Cell::new(false));
+    let shown_open = Rc::clone(&open);
+    let mut fixture = Fixture::new(move |ui| {
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let tool = BarTool::new(IconId::new("crop"), "Crop Tool").preset_picker(shown_open.get()).show(ui);
+            if clicked(&tool.response) {
+                shown_open.set(!shown_open.get());
+            }
+            Menu::context("Tool options", &tool.response).show(ui, |ui, _| {
+                MenuItem::new("Reset Tool").show(ui);
+            });
+        });
+    });
+    fixture.settle();
+    let tool = fixture.by_label("Crop Tool").expect("the accessible picker button");
+    assert_eq!(fixture.by_role(Role::BUTTON).len(), 1);
+    assert_eq!(fixture.tree().expanded_of(tool.node), Some(false));
+    let icon = egui::pos2(tool.rect.left() + tool.rect.width() * 0.25, tool.rect.center().y);
+    let arrow = egui::pos2(tool.rect.right() - tool.rect.width() * 0.15, tool.rect.center().y);
+
+    for (point, expanded) in [(icon, true), (arrow, false)] {
+        fixture.frame(vec![moved(point)]);
+        fixture.advance(craft_ui::contract::tooltip::DELAY).settle();
+        assert!(!fixture.texts().iter().any(|run| run.text == "Crop Tool"), "hover must leave the tool-name tooltip hidden");
+        fixture.click_at(point).settle();
+        assert_eq!(fixture.tree().expanded_of(tool.node), Some(expanded), "both glyphs dispatch through the picker button");
+    }
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().expanded_of(tool.node), Some(true), "keyboard activation uses the same button");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+
+    fixture.frame(vec![moved(icon)]);
+    fixture.frame(vec![secondary(icon, true)]);
+    fixture.frame(vec![secondary(icon, false)]);
+    fixture.settle();
+    assert!(fixture.by_label("Reset Tool").is_some(), "right-click still opens the host's context menu");
+    assert!(!open.get(), "opening Reset does not also open the picker");
+}
 
 /// Painted hints and over-picture bars must resolve one surface in the current theme, rather than maintaining two
 /// scrim recipes which can drift when the theme changes. Chrome bars keep their existing props surface.
