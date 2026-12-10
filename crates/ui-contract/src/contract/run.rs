@@ -811,7 +811,7 @@ fn stops_step(at: StopsStep<'_>, e: &mut dyn ErasedPass<'_>, facts: &TypeFacts, 
     let role = role.document(role.document || env.in_view_body());
     let role = role.type_ahead(role.type_ahead || keys.type_ahead);
     // A bound component that keeps the arrows reads them as value steps; a text value sets `steps_value` in its text options.
-    let arrows = keys.keep == crate::runtime::focus::KeepKeys::BlockArrows;
+    let arrows = keys.keep.keeps_block_arrows();
     let value = role.value || keys.value || (bound && !role.nudge && !text && arrows);
     e.core().header_stops = steps::register_stops(&StopsIn {
         ctx,
@@ -1354,9 +1354,8 @@ fn update_steps(p: &mut Pass<'_, '_, '_>, env: &Env, h: &HostStep) {
     if cfg!(debug_assertions) {
         let keys = h.text_keys.unwrap_or_else(|| e.keys());
         let held = |mv: NavMove| match keys.keep {
-            focus::KeepKeys::BlockArrows => true,
             focus::KeepKeys::InlineArrows => matches!(mv, NavMove::Back | NavMove::Forward),
-            _ => false,
+            keep => keep.keeps_block_arrows(),
         };
         debug_assert!(
             e.key_role().moves || keys.moves || e.core_ref().intents.taken_arrow_moves().iter().all(|mv| held(*mv)),

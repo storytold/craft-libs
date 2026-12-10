@@ -333,7 +333,7 @@ impl Intents {
     /// the press or text it came from, `None` for an intent of no one event.
     pub(crate) fn take_editor_input(&mut self, keep: focus::KeepKeys) -> Option<(EditorInput, Option<usize>)> {
         let kept = |item: &Intent| match item {
-            Intent::Move(NavMove::Up | NavMove::Down, _) => matches!(keep, focus::KeepKeys::BlockArrows | focus::KeepKeys::Tab),
+            Intent::Move(NavMove::Up | NavMove::Down, _) => keep.keeps_block_arrows() || keep == focus::KeepKeys::Tab,
             Intent::Move(NavMove::Back | NavMove::Forward, _) => keep != focus::KeepKeys::None,
             Intent::Move(NavMove::Start | NavMove::End | NavMove::PageUp | NavMove::PageDown, _) => keep != focus::KeepKeys::None,
             _ => true,

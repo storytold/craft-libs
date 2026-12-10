@@ -883,9 +883,9 @@ pub(super) fn focus_act(stop: &Stop) -> Act {
     // on it. Every other widget of the app's own keeps Escape by its own egui filter.
     let escape = (stop.host && !stop.automatic()) || keys.claims.iter().any(|chord| chord.key == craft_keymap::Key::Escape);
     let filter = egui_focus::filter(
-        keys.keep == super::KeepKeys::Tab,
-        roving || matches!(keys.keep, super::KeepKeys::InlineArrows | super::KeepKeys::BlockArrows),
-        roving || keys.keep == super::KeepKeys::BlockArrows,
+        keys.keep.keeps_tab(),
+        roving || keys.keep == super::KeepKeys::InlineArrows || keys.keep.keeps_block_arrows(),
+        roving || keys.keep.keeps_block_arrows(),
         escape,
     );
     Act::Focus(stop.root, filter)

@@ -83,7 +83,13 @@ impl BodyHooks<'_> {
         };
         // A unit of a row given its width, counted in no room (`mount_room`).
         let counted = matches!(scoped.shrink, Some(crate::layout::Shrink::Count(_))) && !scoped.content.0;
+        // The row whose counting sweep runs the container as a unit: a ranked row in its body hands that row its units.
+        let unit_of = match scoped.shrink {
+            Some(crate::layout::Shrink::Count(row)) => Some(row),
+            _ => None,
+        };
         scoped.start_room();
+        scoped.shrink_unit_of = unit_of;
         // A container that sized an axis itself (a rect it was shown at, a fixed layer, a role's width) bounds the room
         // along it for every region: a child that fills its header's or footer's width takes the band, never the view
         // of a body further out that scrolls. One measured in a room unbounded along an axis it does not scroll (a

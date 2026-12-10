@@ -1425,11 +1425,16 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
     let mut env = place.clone();
     let inherited = (env.unbounded.0, env.least);
     let rank_short = env.rank_short;
-    // The outer row this row is a direct unit of, while that row counts its units.
-    let nested_in = place.shrink;
+    // The outer row this row is a unit of, while that row counts its units: directly, or as the body of a container
+    // that row counts (`Scoped::shrink_unit_of`).
+    let nested_in = match place.shrink {
+        Some(Shrink::Count(outer)) => Some(outer),
+        _ => place.shrink_unit_of,
+    };
     let mut sweep = |ui: &mut Ui, shrink: Shrink, body: &mut dyn FnMut(&mut Ui) -> R| {
         let scoped = env.local_mut();
         scoped.rank_short = None;
+        scoped.shrink_unit_of = None;
         scoped.shrink = Some(shrink);
         let least = matches!(shrink, Shrink::Least(_));
         scoped.unbounded.0 = inherited.0 || least;
@@ -1493,11 +1498,22 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
     // to the outer row's rank step, with their leasts as its probe found them, when one of them carries a rank: the
     // outer row then drops them by rank among its own. A row with no ranked unit inside hands nothing, so the outer row
     // ranks as it would without it.
-    if let Some(Shrink::Count(outer)) = nested_in
+    // A row that runs more than once in the sweep (its container's measuring run, then its placing) hands its latest units.
+    if let Some(outer) = nested_in
         && leaves.iter().any(ranked_within)
     {
         let handed = leaves.iter().map(|leaf| NestedUnit { row: id, gap, unit: leaf.clone() });
-        with_nested(&ctx, |nested| nested.0.entry(outer).or_default().extend(handed));
+        with_nested(&ctx, |nested| {
+            let units = nested.0.entry(outer).or_default();
+            units.retain(|unit| unit.row != id);
+            units.extend(handed);
+        });
+    }
+    if leaves.iter().any(ranked_within) {
+        eprintln!(
+            "DIAG a_ranked_part_leaves_before_its_ranked_group: hand row={id:?} nested_in={nested_in:?} leaves={}",
+            leaves.len()
+        );
     }
     if let Some(container) = labelled {
         scope::record_row_min(&ctx, container, fixed + fills + leaves.iter().map(|leaf| leaf.widths.least).sum::<f32>());

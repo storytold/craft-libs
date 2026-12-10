@@ -602,13 +602,13 @@ fn holds_press(owner: KeyOwner, target: Option<&StopRec>, press: &Press, taken: 
     }
     let open = owner != KeyOwner::Blocked;
     let widget = open && matches!(keys.owner, OwnerClass::Widget | OwnerClass::Popup | OwnerClass::PassivePopup);
-    let kept = match keys.keep {
-        // A plain Tab routing left untaken is a scoped command's (`press_route`).
-        focus::KeepKeys::Tab => press.key == Key::Tab && (taken || !press.mods.is_none()),
+    // A plain Tab routing left untaken is a scoped command's (`press_route`).
+    let tab = keys.keep.keeps_tab() && press.key == Key::Tab && (taken || !press.mods.is_none());
+    let arrows = match keys.keep {
         focus::KeepKeys::InlineArrows => matches!(press.key, Key::Left | Key::Right),
-        focus::KeepKeys::BlockArrows => is_arrow(press.key),
-        _ => false,
-    } && (!is_arrow(press.key) || keys.keeps_arrow_mods(press.mods));
+        keep => keep.keeps_block_arrows() && is_arrow(press.key),
+    };
+    let kept = (tab || arrows) && (!is_arrow(press.key) || keys.keeps_arrow_mods(press.mods));
     (widget && (taken || typed || kept)) || (open && text && typed)
 }
 
@@ -1125,7 +1125,7 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         None if press.key == Key::Space && plain && stop.keys.activate.space() => PressRoute::Activate,
         // A control that keeps Tab from the focus order (a node graph) leaves it to a scoped command around it that binds
         // it; a text stop's Tab is its typing.
-        None if press.key == Key::Tab && plain && stop.keys.keep == focus::KeepKeys::Tab => {
+        None if press.key == Key::Tab && plain && stop.keys.keep.keeps_tab() => {
             if stop.keys.owner != OwnerClass::Text && commands::binds_scoped(ctx, &chord) {
                 PressRoute::Free
             } else {
