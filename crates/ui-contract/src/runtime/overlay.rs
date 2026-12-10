@@ -610,7 +610,10 @@ pub(crate) fn dialog_container(ctx: &Context, dialog: Id) -> Option<Id> {
     with_pass(ctx, |pass| {
         let current = &pass.current;
         let own = |id: Id| current.iter().any(|entry| entry.id == id && entry.dialog == Some(dialog));
-        current.iter().find(|entry| entry.dialog == Some(dialog) && !entry.exiting && entry.parent.is_none_or(|parent| !own(parent))).map(|entry| entry.id)
+        current
+            .iter()
+            .find(|entry| entry.dialog == Some(dialog) && !entry.exiting && entry.parent.is_none_or(|parent| !own(parent)))
+            .map(|entry| entry.id)
     })
 }
 

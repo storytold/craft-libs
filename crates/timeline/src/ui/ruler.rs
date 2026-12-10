@@ -1319,8 +1319,7 @@ impl Component for TimelineRuler<'_> {
         if video_rows {
             self.paint_video_ticks(ui, cx, &axis, &shown_ticks, rect, body);
         } else {
-            let marks: Vec<TickMark> =
-                shown_ticks.ticks.iter().map(|tick| TickMark::new(axis.x_of(tick.at, left) - left, tick.rank)).collect();
+            let marks: Vec<TickMark> = shown_ticks.ticks.iter().map(|tick| TickMark::new(axis.x_of(tick.at, left) - left, tick.rank)).collect();
             ui.content_painter(cx).ticks(body, TickEdge::Bottom, RulerFace::Edge, &marks);
         }
         for (tick, text) in shown_ticks.ticks.iter().filter(|_| !video_rows).filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {

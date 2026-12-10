@@ -1024,7 +1024,12 @@ fn a_split_field_edits_after_a_click_and_paints_its_runs_again_when_focus_leaves
     let held = value.clone();
     let mut fixture = Fixture::new(move |ui| {
         let mut guard = held.borrow_mut();
-        NumberField::new("Tempo", Bind::bound(&mut *guard)).id_salt("tempo").range(20.0..=999.999).fixed_decimals(3).face(NumberFace::SplitFraction).show(ui);
+        NumberField::new("Tempo", Bind::bound(&mut *guard))
+            .id_salt("tempo")
+            .range(20.0..=999.999)
+            .fixed_decimals(3)
+            .face(NumberFace::SplitFraction)
+            .show(ui);
         Button::new("Elsewhere").show(ui);
     });
     fixture.settle();

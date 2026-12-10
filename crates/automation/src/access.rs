@@ -131,7 +131,6 @@ pub fn inject_click(host: &WindowHost, viewport: ViewportId, target: &NodeTarget
     Ok(())
 }
 
-
 /// Queues the context menu of the node `target` names in `viewport`, once the kept tree has it as one reported,
 /// enabled node with a context menu ([`resolve`]).
 pub fn inject_context_menu(host: &WindowHost, viewport: ViewportId, target: &NodeTarget) -> Result<(), String> {

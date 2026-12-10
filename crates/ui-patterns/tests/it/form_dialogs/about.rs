@@ -123,10 +123,8 @@ fn the_about_action_reports_without_closing() {
     let (held, acted, closed) = (Rc::clone(&open), Rc::clone(&actions), Rc::clone(&closes));
     let mut fixture = Fixture::new(move |ui| {
         let mut now = held.get();
-        let shown = AboutDialog::new(&INFO, &CREDITS)
-            .opened(Bind::bound(&mut now))
-            .action(FooterButton::new("Copy diagnostics", DialogRole::Other))
-            .show(ui);
+        let shown =
+            AboutDialog::new(&INFO, &CREDITS).opened(Bind::bound(&mut now)).action(FooterButton::new("Copy diagnostics", DialogRole::Other)).show(ui);
         held.set(now);
         acted.set(acted.get() + usize::from(shown.action));
         closed.set(closed.get() + usize::from(shown.closed.is_some()));

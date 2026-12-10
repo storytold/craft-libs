@@ -9,6 +9,7 @@ use crate::clock::{Follow, FollowMode};
 use crate::grid::TimeDivisions;
 use crate::time::{Tick, TimeRange, TimeView, VIEW_EXTENT_PAST_END};
 use crate::timecode::TimeFormat;
+use craft_behavior::kurbo;
 use craft_behavior::scroll::ScrollSpan;
 use craft_behavior::{Axis, EditEvent, Granularity, Intent, Metrics, Mixed, MoveMods, NavMove, PartKey, Sense, Wheel};
 use craft_ui::contract::tooltip::TipStyle;
@@ -16,7 +17,6 @@ use craft_ui::contract::{
     Access, Bind, BindMut, CommandSet, Commands as _, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Focus as _,
     MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role, Sizing, WordSetCx as _,
 };
-use craft_behavior::kurbo;
 use craft_ui::primitives::{GridInk, GridLines, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::commands::CommandState;

@@ -778,7 +778,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let draw = ui.draw();
         let rect = cx.content_rect;
         draw.fill(&PaintShape::Rect(rect, cx.style.surface.radius), cx.resolve(&cx.style.well));
-        let run = TextRun::spans(vec![Span::new(text.to_owned()).tabular()]).role(READOUT).align(HAlign::Center).color(cx.resolve(&cx.style.readout_ink));
+        let run =
+            TextRun::spans(vec![Span::new(text.to_owned()).tabular()]).role(READOUT).align(HAlign::Center).color(cx.resolve(&cx.style.readout_ink));
         draw.text_on_line(rect, &run, READOUT);
     }
 

@@ -1217,9 +1217,11 @@ fn shrink_or_drop(
     order: ShrinkOrder,
     drops: bool,
 ) -> (Vec<ShrinkCap>, Vec<Id>) {
-    let Ranked { mut kept, units, whole, mut fixed, nested_dropped } = rank_drops(asked, whole, (ranks, nested, gone), (fixed, gap), rank_room.min(room));
+    let Ranked { mut kept, units, whole, mut fixed, nested_dropped } =
+        rank_drops(asked, whole, (ranks, nested, gone), (fixed, gap), rank_room.min(room));
     // Half a point: less than a pixel shows at any scale the box runs.
-    let fits = |kept: &[bool], fixed: f32| fixed + units.iter().zip(kept).filter(|(_, kept)| **kept).map(|(unit, _)| unit.least).sum::<f32>() - room < 0.5;
+    let fits =
+        |kept: &[bool], fixed: f32| fixed + units.iter().zip(kept).filter(|(_, kept)| **kept).map(|(unit, _)| unit.least).sum::<f32>() - room < 0.5;
     while drops && !fits(&kept, fixed) {
         let Some(at) = (0..units.len()).rev().find(|at| kept[*at] && first[*at]) else { break };
         kept[at] = false;

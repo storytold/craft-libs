@@ -266,7 +266,16 @@ pub struct ShellRegion {
 impl ShellRegion {
     /// A region with `props` and nothing else set.
     fn with_props(props: ContainerProps) -> Self {
-        ShellRegion { common: Common::new(), props, shell: None, popups: None, mode_set: None, senses_surface: false, window_files: false, dropped: Vec::new() }
+        ShellRegion {
+            common: Common::new(),
+            props,
+            shell: None,
+            popups: None,
+            mode_set: None,
+            senses_surface: false,
+            window_files: false,
+            dropped: Vec::new(),
+        }
     }
 
     /// The whole content of the window: its edges resize the window where the app draws the frame. It paints the

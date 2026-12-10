@@ -338,7 +338,6 @@ struct TransportItemsStyle {
     switch_pad: f32,
 }
 
-
 /// A word of the pattern/song switch, centred in its half.
 fn switch_run(text: &str) -> TextRun<'_> {
     TextRun::new(text).role(TypeRole::Caption).align(HAlign::Center)

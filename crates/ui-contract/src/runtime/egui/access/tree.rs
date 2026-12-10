@@ -161,7 +161,6 @@ impl AccessTree {
         self.hinted.contains(&id) && self.lookup(id).is_some()
     }
 
-
     /// The AccessKit update the tree reads, hidden nodes included.
     pub fn update(&self) -> &TreeUpdate {
         &self.update

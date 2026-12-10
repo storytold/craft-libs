@@ -225,10 +225,7 @@ fn the_hovered_hint_is_the_tooltip_text_with_popups_off() {
 
         assert_eq!(hint_at(&mut fixture, &read, Some(part), &off).as_deref(), Some(PART_TIP), "{off}: over the tipped part, its tip");
         let command = hint_at(&mut fixture, &read, Some(root_only), &off);
-        assert!(
-            command.as_deref().is_some_and(|text| text.ends_with(COMMAND_HINT)),
-            "{off}: beside the part, the spot's command hint: {command:?}"
-        );
+        assert!(command.as_deref().is_some_and(|text| text.ends_with(COMMAND_HINT)), "{off}: beside the part, the spot's command hint: {command:?}");
         assert_ne!(command.as_deref(), Some(PART_TIP), "{off}: the part's tip stays on the part");
         assert_eq!(hint_at(&mut fixture, &read, Some(tipped), &off).as_deref(), Some(OWN_TIP), "{off}: over a spot with a tip, its tip");
         assert_eq!(hint_at(&mut fixture, &read, Some(member), &off).as_deref(), Some(MEMBER_TIP), "{off}: over a member, the member's tip");
