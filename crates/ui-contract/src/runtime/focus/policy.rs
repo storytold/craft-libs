@@ -242,6 +242,16 @@ impl KeepKeys {
             KeepKeys::None | KeepKeys::Tab => false,
         }
     }
+
+    /// Whether a focused component with these keys keeps plain Tab from the focus order.
+    pub(crate) fn keeps_tab(self) -> bool {
+        matches!(self, KeepKeys::Tab | KeepKeys::TabAndBlockArrows)
+    }
+
+    /// Whether a focused component with these keys keeps all four arrows.
+    pub(crate) fn keeps_block_arrows(self) -> bool {
+        matches!(self, KeepKeys::BlockArrows | KeepKeys::TabAndBlockArrows)
+    }
 }
 
 /// The keys that activate a component.

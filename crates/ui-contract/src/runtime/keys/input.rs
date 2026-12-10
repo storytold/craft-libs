@@ -798,7 +798,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         let strip = Strip {
             os,
             layout: &stage.layout,
-            keeps_tab: keys.is_some_and(|keys| keys.keep == focus::KeepKeys::Tab),
+            keeps_tab: keys.is_some_and(|keys| keys.keep.keeps_tab()),
             shift_tab_leaves: keys.is_some_and(|keys| keys.shift_tab_leaves),
             pages: record.pages,
             records: keys.is_some_and(|keys| matches!(keys.owner, OwnerClass::Recorder)),
