@@ -3,7 +3,6 @@
 //! registry) and `output-bin` (PWG 5100.2); on Windows they are Print Schema options
 //! (`print_schema`), checked against what the driver lists.
 
-#[cfg(any(test, not(target_arch = "wasm32")))]
 use crate::Error;
 
 #[cfg(any(test, windows))]
