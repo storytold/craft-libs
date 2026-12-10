@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-flow and craft-html
+
+- A text highlight is now a highlight rather than a background colour. `craft_flow::Fmt` gains a
+  `highlight` field, and `craft_flow::FlowOpts` a `highlights` flag for the formats that have a
+  highlight of their own. The HTML importer reads `<mark>` as a highlight, and the HTML exporter
+  writes a highlight as the `<mark>` that means one, so it survives an HTML round trip. The other
+  formats keep writing the colour as a background, as before.
+- Breaking: `craft_flow::Fmt` and `craft_flow::FlowOpts` gain public fields, so a consumer that
+  names every field of either no longer compiles. This needs a minor release (0.1.x to 0.2.0); see
+  [the versioning policy](docs/versioning.md).
+
 ### craft-audio: waveform overviews saved to disk
 
 - `peak_file` (feature `peaks`): a versioned file of a source's waveform overview at several zoom levels (min, max

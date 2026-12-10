@@ -479,6 +479,21 @@ fn is_valid_bg_layer(layer: &BgLayer<'_>) -> bool {
     remaining_after.iter().all(|t| is_valid_non_slash_bg_token(t))
 }
 
+/// What an element's own background declarations say: a colour it paints, a background of its
+/// own that paints no colour (transparent), a background image alone (which paints over what is
+/// behind it), or nothing of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum OwnBackground {
+    /// Nothing of its own: it inherits what its parent paints.
+    Inherited,
+    /// A background of its own that paints no colour: transparent.
+    Transparent,
+    /// A background image alone: it paints over what is behind it.
+    Image,
+    /// A colour it paints.
+    Colour(Rgb),
+}
+
 /// Apply CSS `style` declarations to formatting and block properties, updating character and block attributes.
 pub(super) fn apply_style(
     css: &str,
@@ -488,7 +503,8 @@ pub(super) fn apply_style(
     page_break: &mut bool,
     page_break_after: &mut bool,
     parent_bg: Option<Rgb>,
-) {
+) -> OwnBackground {
+    let mut own = OwnBackground::Inherited;
     for (k, v) in decls(css) {
         let lv = v.to_ascii_lowercase();
         match k.as_str() {
@@ -516,10 +532,16 @@ pub(super) fn apply_style(
                 let lv = trimmed.to_ascii_lowercase();
                 if lv == "transparent" || lv == "none" || lv == "initial" || lv == "unset" || is_zero_alpha_color(trimmed) {
                     f.background = None;
+                    own = OwnBackground::Transparent;
                 } else if lv == "inherit" {
                     f.background = parent_bg;
+                    own = match parent_bg {
+                        Some(c) => OwnBackground::Colour(c),
+                        None => OwnBackground::Transparent,
+                    };
                 } else if let Some(c) = parse_color(trimmed) {
                     f.background = Some(c);
+                    own = OwnBackground::Colour(c);
                 }
             }
             "background" => {
@@ -533,10 +555,15 @@ pub(super) fn apply_style(
                     match first.as_str() {
                         "inherit" => {
                             f.background = parent_bg;
+                            own = match parent_bg {
+                                Some(c) => OwnBackground::Colour(c),
+                                None => OwnBackground::Transparent,
+                            };
                             continue;
                         }
                         "initial" | "unset" | "none" | "transparent" => {
                             f.background = None;
+                            own = OwnBackground::Transparent;
                             continue;
                         }
                         _ => {}
@@ -574,13 +601,20 @@ pub(super) fn apply_style(
                 if let Some(&tok) = color_tokens.first() {
                     if is_zero_alpha_color(tok) {
                         f.background = None;
+                        own = OwnBackground::Transparent;
                     } else if let Some(c) = parse_color(tok) {
                         f.background = Some(c);
+                        own = OwnBackground::Colour(c);
                     }
                 } else {
                     // A valid background shorthand without a color (such as background: url(...) or none repeat)
                     // resets background-color to transparent.
                     f.background = None;
+                    own = if final_layer.tokens.iter().any(|t| t.trim_start().to_ascii_lowercase().starts_with("url(")) {
+                        OwnBackground::Image
+                    } else {
+                        OwnBackground::Transparent
+                    };
                 }
             }
             "font-size" => {
@@ -623,4 +657,5 @@ pub(super) fn apply_style(
             _ => {}
         }
     }
+    own
 }
