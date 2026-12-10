@@ -1,5 +1,8 @@
 //! The menu bar: what the help search finds, and the width its titles take.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_ui::contract::Show as _;
@@ -8,7 +11,7 @@ use craft_ui::menu::bar::{MenuBar, MenuHelp, MenuTitle};
 use craft_ui::menu::search::HelpEntry;
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers};
+use egui::{Id, Key, Modifiers};
 
 /// A menu bar with File, Edit and Help.
 struct Rig {
@@ -376,6 +379,153 @@ fn a_bound_alt_letter_runs_its_command_instead_of_the_mnemonic() {
     rig.fixture.key(Key::F, Modifiers::ALT);
     rig.fixture.settle();
     assert!(rig.open("New"), "unbound, Alt+F opens File");
+}
+
+/// An Alt+letter that an enabled command the app runs itself (`Dispatch::App`) binds opens no menu: the press stays in
+/// egui's input for the app's own key handling, as a shortcut comes before a mnemonic. While that command is disabled,
+/// or with no such binding, the same chord opens the menu.
+#[trial]
+fn an_alt_letter_the_app_runs_itself_comes_before_the_mnemonic() {
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandState, Dispatch, Scope};
+    use craft_ui::runtime::frame::take_output;
+    const LOOP: &str = "barTrial.loopRecord";
+    let pressed = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&pressed);
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&File", |ui| {
+            MenuItem::new("&New").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        if ui.input(|input| input.key_pressed(Key::F) && input.modifiers.alt) {
+            seen.set(true);
+        }
+    });
+    fixture.os(Os::Linux).settle();
+    let binding = Binding::parse("Alt+F").expect("the trial's chord parses");
+    let def = CommandDef::new(LOOP, "Loop Record", Scope::app()).with_default(binding).with_dispatch(Dispatch::App);
+    let catalog = AppCatalog::new(vec![def], 1).expect("the trial's catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    take_output(fixture.ctx());
+    fixture.key(Key::F, Modifiers::ALT).settle();
+    let fired: Vec<String> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
+    assert!(fired.is_empty(), "the board runs nothing for the app's command: {fired:?}");
+    assert!(pressed.get(), "Alt+F stays in egui's input, which the app reads");
+    assert!(fixture.by_label("New").is_none(), "and opens no menu");
+    assert!(fixture.focused_stop().is_none(), "nor takes the focus to the bar");
+
+    fixture.command_state(LOOP, CommandState::new().enabled(false)).settle();
+    fixture.key(Key::F, Modifiers::ALT).settle();
+    assert!(fixture.by_label("New").is_some(), "with the app's command disabled, Alt+F opens File");
+}
+
+/// A menu bar with File, and below it panel A (with a panel inside it) and the unrelated panel B, each holding one button.
+/// Panel A binds an app-run Alt+F. Returns the fixture and the ids of the buttons in A, inside A and in B, once shown.
+fn panel_rig() -> (Fixture, Rc<[Cell<Option<Id>>; 3]>) {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandScope, Dispatch};
+    const PANEL_A: CommandScope = CommandScope::new("barTrial.panelA");
+    const PANEL_B: CommandScope = CommandScope::new("barTrial.panelB");
+    const LOOP: &str = "barTrial.panelLoop";
+
+    let ids: Rc<[Cell<Option<Id>>; 3]> = Rc::new([Cell::new(None), Cell::new(None), Cell::new(None)]);
+    let shown = Rc::clone(&ids);
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&File", |ui| {
+            MenuItem::new("&New").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        Stack::new().command_scope(PANEL_A).show(ui, |ui, _| {
+            shown[0].set(Some(Button::new("In A").show(ui).id));
+            Stack::new().command_scope(CommandScope::new("barTrial.innerA")).show(ui, |ui, _| {
+                shown[1].set(Some(Button::new("Inside A").show(ui).id));
+            });
+        });
+        Stack::new().command_scope(PANEL_B).show(ui, |ui, _| {
+            shown[2].set(Some(Button::new("In B").show(ui).id));
+        });
+    });
+    fixture.os(Os::Linux).settle();
+    let scope = PANEL_A.scope().expect("the trial's scope name is valid");
+    let binding = Binding::parse("Alt+F").expect("the trial's chord parses");
+    let def = CommandDef::new(LOOP, "Loop Record", scope).with_default(binding).with_dispatch(Dispatch::App);
+    let catalog = AppCatalog::new(vec![def], 1).expect("the trial's catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    (fixture, ids)
+}
+
+/// Panel A binds an app-run Alt+F. With the focus in an unrelated panel B the binding does not apply, though panel
+/// fallthrough would run a keymap command there, so Alt+F opens the File menu by its access key. With the focus in A, or
+/// in a panel inside A, the key stays for the app and no menu opens.
+#[trial]
+fn an_app_run_alt_letter_of_a_panel_loses_to_the_access_key_outside_that_panel() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+
+    // The control that holds the focus (0 in A, 1 inside A, 2 in B), and whether File opened for Alt+F.
+    let run = |index: usize| {
+        let (mut fixture, ids) = panel_rig();
+        let id = ids[index].get().expect("the control showed");
+        request(fixture.ctx(), FocusTarget::Id(id));
+        fixture.settle();
+        let focused = fixture.ctx().memory(|memory| memory.focused()) == Some(id);
+        fixture.key(Key::F, Modifiers::ALT).settle();
+        (fixture.by_label("New").is_some(), focused)
+    };
+
+    let (opened, focused) = run(2);
+    assert!(focused, "the control in B has the focus");
+    assert!(opened, "in the unrelated panel B, Alt+F opens File by its access key");
+
+    let (opened, focused) = run(0);
+    assert!(focused, "the control in A has the focus");
+    assert!(!opened, "in panel A, the app's Alt+F comes before the access key");
+
+    let (opened, focused) = run(1);
+    assert!(focused, "the control inside A has the focus");
+    assert!(!opened, "in a panel inside A, the app's Alt+F comes before the access key");
+}
+
+/// The input hook runs before the pass that follows it, so it must read the focus the last pass ended with, not the one
+/// that pass began with: a key pressed in the frame right after the pass that moved the focus belongs to the new panel.
+#[trial]
+fn an_app_run_alt_letter_follows_a_focus_move_the_last_pass_made() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+
+    // Focus starts in `from`, moves to `to` in one frame, and Alt+F comes in the next frame, with no settling between.
+    let opened = |from: usize, to: usize| {
+        let (mut fixture, ids) = panel_rig();
+        request(fixture.ctx(), FocusTarget::Id(ids[from].get().expect("the control showed")));
+        fixture.settle();
+        request(fixture.ctx(), FocusTarget::Id(ids[to].get().expect("the control showed")));
+        fixture.frame(Vec::new());
+        fixture.key(Key::F, Modifiers::ALT).settle();
+        fixture.by_label("New").is_some()
+    };
+
+    assert!(opened(0, 2), "the focus just left panel A for B: Alt+F opens File");
+    assert!(!opened(2, 0), "the focus just left B for panel A: the app's Alt+F comes before the access key");
+}
+
+/// F10 takes the focus to the bar from the stop it held. A shortcut then belongs to the panel that stop is in, as it does with
+/// the menus closed, so the app's Alt+F of that panel still comes before the access key, and that of an unrelated panel
+/// does not.
+#[trial]
+fn an_app_run_alt_letter_of_the_panel_the_bar_took_the_focus_from_stays_the_apps() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+
+    // Focus starts in the control `index`, F10 takes it to the bar, and Alt+F comes after an idle pass.
+    let opened = |index: usize| {
+        let (mut fixture, ids) = panel_rig();
+        request(fixture.ctx(), FocusTarget::Id(ids[index].get().expect("the control showed")));
+        fixture.settle();
+        fixture.key(Key::F10, Modifiers::NONE).settle();
+        fixture.key(Key::F, Modifiers::ALT).settle();
+        fixture.by_label("New").is_some()
+    };
+
+    assert!(!opened(0), "the bar took the focus from panel A: the app's Alt+F comes before the access key");
+    assert!(opened(2), "the bar took the focus from the unrelated panel B: Alt+F opens File");
 }
 
 /// `MenuBarOutput::opened` is true in the one pass where a menu opened while none was open: a held menu, a switch from
