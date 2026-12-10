@@ -76,7 +76,8 @@ fn anchor_snap_kinds() -> SnapKinds {
 pub enum BezierTool {
     /// Direct Selection: select and move anchors, turn handles, bend segments, marquee. ⌥ on a segment selects its
     /// subpath, and a drag moves a copy of it ([`PathEdit::DuplicateSubpath`]; the subpath itself with ⌘, Ctrl or ⇧
-    /// held too, or on a path that takes no copies, [`EditPath::copies`]).
+    /// held too, or on a path that takes no copies, [`EditPath::copies`]). The ⌘⌥ of the path tools is
+    /// [`BezierTool::DirectConvert`].
     #[default]
     Direct,
     /// Convert Point (also the Pen with ⌥): a click on an anchor makes a corner, a drag from it pulls out smooth
@@ -84,6 +85,15 @@ pub enum BezierTool {
     /// other where it is ([`PathEdit::Convert`] with `alone`, PhotoCraft #12740); a handle drag moves that handle
     /// alone; a drag on a straight segment bends it, or moves the whole path when every anchor is selected.
     Convert,
+    /// Direct Selection whose anchors and handles are Convert Point's: what ⌘⌥ makes of the pen and anchor tools and of
+    /// Direct Selection ([`PathMode::resolve`](super::PathMode::resolve)). A press on an anchor or a shown handle is
+    /// [`BezierTool::Convert`]'s (a click on an anchor makes a corner, a drag from it pulls out smooth handles, a handle
+    /// drag moves that handle alone), and the pointer over them shows Convert Point's cursor. Everywhere else it is
+    /// [`BezierTool::Direct`] with ⌥ held: a click on a segment selects its subpath and a drag moves a copy of it
+    /// ([`PathEdit::DuplicateSubpath`]; the subpath itself with Ctrl or ⇧ held too, or on a path that takes no copies,
+    /// [`EditPath::copies`]), since the ⌘ held is the one that made the pointer Direct Selection; the marquee, the
+    /// keys and the cursor off the parts are Direct's.
+    DirectConvert,
     /// Anchors drawn, not edited (PhotoCraft's Path Selection and Pen tools). The overlay declares no part and no
     /// AccessKit object for its anchors and handles.
     Anchors,
@@ -523,15 +533,15 @@ fn outlines(paths: &[EditPath], view: &ObjectView) -> Vec<Vec<PaintShape>> {
 ///   [`handles`](Self::handles) names, never retracted ones. Above [`MAX_ANCHORS`] anchors, outlines only.
 /// - Pointer: shown handles first, then anchors, then segments; the nearest of each kind, of equal distances the path
 ///   drawn last. A press on a part stays with the overlay; one elsewhere reaches the host's tool, except under Direct
-///   Selection, which takes it for a marquee. [`BezierTool`] says what a press does. Past the click slop a press
-///   drags; Escape cancels the drag.
+///   Selection (and [`BezierTool::DirectConvert`]), which takes it for a marquee. [`BezierTool`] says what a press
+///   does. Past the click slop a press drags; Escape cancels the drag.
 /// - Keyboard: one Tab stop. Page Down and Page Up pick the next and previous part (anchors in path order, each
 ///   followed by its shown handles, in then out), Home and End the first and last; picking an anchor selects it alone.
 ///   ⇧ Page Down and ⇧ Page Up add the next and previous anchor; ⌘A selects every anchor of the path. The arrows move
 ///   the selected anchors or the picked handle (⌥ alone); Delete and Backspace report
-///   [`delete`](BezierOutput::delete) under the tools that delete anchors (Direct, Convert, Curvature, Add Anchor,
-///   Delete Anchor), Insert [`insert`](BezierOutput::insert) halfway along the segment leaving the picked anchor;
-///   Escape leaves the selection and goes to the window.
+///   [`delete`](BezierOutput::delete) under the tools that delete anchors (Direct, DirectConvert, Convert, Curvature,
+///   Add Anchor, Delete Anchor), Insert [`insert`](BezierOutput::insert) halfway along the segment leaving the picked
+///   anchor; Escape leaves the selection and goes to the window.
 /// - The anchor tools ([`BezierTool::AddAnchor`], [`BezierTool::DeleteAnchor`], [`BezierTool::AutoAddDelete`]) and
 ///   [`BezierTool::Curvature`] take only a press that hits what they edit, and draw the [`HitMark`] of what a press
 ///   would take under the pointer. [`segment_mark`](Self::segment_mark), [`anchors`](Self::anchors) and
@@ -950,15 +960,17 @@ impl<'a> BezierOverlay<'a> {
                     Target::Nothing
                 }
             }
-            (BezierTool::Convert, BezierHit::Anchor { path, knot }) => {
+            (BezierTool::Convert | BezierTool::DirectConvert, BezierHit::Anchor { path, knot }) => {
                 self.report.select = Some(self.selecting(path, vec![knot], None));
                 // ⌥ held at a press on a corner anchor: the drag pulls out one handle and the other
                 // stays where it is (PhotoCraft #12740, measured on a closed corner square). The
                 // presses the issue lists as not measured keep today's mirrored pair: a smooth
-                // anchor, ⇧ held with ⌥, and either end anchor of an open subpath.
+                // anchor, ⇧ held with ⌥, and either end anchor of an open subpath. Under DirectConvert
+                // the ⌥ is the one of ⌘⌥ that made the tool Convert Point, so its drag pulls the pair.
                 let corner = knot_at(path, knot).is_some_and(|k| !k.smooth);
                 let interior = Self::path(paths, path).and_then(|p| p.subpaths.get(knot.subpath)).is_some_and(|s| Self::interior(s, knot));
-                Target::Convert { path, knot, alone: mods.alt && !mods.shift && corner && interior }
+                let alt_is_convert_own = self.tool == BezierTool::Convert && mods.alt;
+                Target::Convert { path, knot, alone: alt_is_convert_own && !mods.shift && corner && interior }
             }
             (_, BezierHit::Anchor { path, knot }) => {
                 let from = knot_at(path, knot).map_or(Point::ZERO, |k| k.anchor);
@@ -983,13 +995,15 @@ impl<'a> BezierOverlay<'a> {
             }
             (_, BezierHit::Segment { path, segment, t }) => {
                 let from = Self::segment_point(paths, path, segment, t);
-                if mods.alt {
+                if mods.alt || self.tool == BezierTool::DirectConvert {
                     let anchors = Self::subpath_anchors(paths, path, segment.subpath);
                     self.report.select = Some(self.selecting(path, anchors.clone(), None));
                     // pc: crates/ui-egui/src/tools/direct_select.rs `alt_duplicates` (#13211): Photoshop was not
-                    // measured with ⌘, Ctrl or ⇧ held too; those move the subpath.
-                    let copies = matches!(self.tool, BezierTool::Direct | BezierTool::AddAnchor)
-                        && !mods.cmd
+                    // measured with ⌘, Ctrl or ⇧ held too; those move the subpath. Under DirectConvert the ⌘ is the
+                    // one that made the pointer Direct Selection, and Photoshop's shortcut tables have ⌘⌥ drags of the
+                    // Pen, Path Selection and Direct Selection on a path copy it.
+                    let copies = matches!(self.tool, BezierTool::Direct | BezierTool::AddAnchor | BezierTool::DirectConvert)
+                        && (!mods.cmd || self.tool == BezierTool::DirectConvert)
                         && !mods.ctrl
                         && !mods.shift
                         && Self::path(paths, path).is_some_and(|p| p.copies);
@@ -1036,7 +1050,7 @@ impl<'a> BezierOverlay<'a> {
         // the selection; the grid was not measured and stays. Handles and the other tools snap to every kind. The point
         // snaps in the document and comes back in the object's coordinates, as `snapped` does.
         let anchor_snapped = |p: Point| match snap {
-            Some(snap) if tool == BezierTool::Direct => {
+            Some(snap) if tool.direct() => {
                 view.document_to_object(snap.point(view.to_document(p), mods, GestureSnap::default().kinds(anchor_snap_kinds())).0)
             }
             _ => snapped(p),
@@ -1049,7 +1063,7 @@ impl<'a> BezierOverlay<'a> {
             &Target::Handle { path, knot, side, from, anchor } => {
                 // ⇧ turns the handle to the nearest 45° about its anchor, as the Pen's pull does.
                 let to = if mods.shift { handle_45(anchor, from + delta) } else { snapped(from + delta) };
-                PathEdit::MoveHandle { path, knot, side, to, alone: tool == BezierTool::Convert || mods.alt }
+                PathEdit::MoveHandle { path, knot, side, to, alone: tool.converts_handles() || mods.alt }
             }
             &Target::Bend { path, segment, t, from, constrain } => PathEdit::BendSegment {
                 path,
@@ -1243,7 +1257,7 @@ impl<'a> BezierOverlay<'a> {
                 _ => {}
             }
         }
-        if self.tool == BezierTool::Direct
+        if self.tool.direct()
             && let Some(result) = cx.part_if_declared(MARQUEE)
         {
             let press = result.press;
@@ -1669,7 +1683,7 @@ impl Component for BezierOverlay<'_> {
                 }
             }
         };
-        if self.tool == BezierTool::Direct && !scene.limited {
+        if self.tool.direct() && !scene.limited {
             cx.part(MARQUEE, HitShape::Rect(rect))
                 .sense(Sense::DRAG.union(Sense::CLICK).union(Sense::TAKE_FOCUS))
                 .priority(HitPriority::new(HitLevel::Background, 0))

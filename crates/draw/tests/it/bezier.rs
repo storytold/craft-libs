@@ -1959,6 +1959,143 @@ fn the_alone_flag_latches_at_the_press_and_survives_alt_released_mid_drag() {
     assert!(near(k.out_ctrl, p(190.0, 230.0)) && near(k.in_ctrl, p(90.0, 170.0)) && k.smooth, "the mid-drag ⌥ does not latch: {k:?}");
 }
 
+/// The overlay's tool for the host's `tool` with `mods` held, as [`PathMode::resolve`] gives it; with ⌘ the pen draft,
+/// while `drawing`, shows and takes no press.
+fn resolved(tool: PathTool, mods: Mods, drawing: bool) -> BezierTool {
+    let mode = PathMode::resolve(tool, mods, drawing, true);
+    assert!(!mode.draft_senses && mode.draft.is_some() == drawing, "{tool:?}: {mode:?}");
+    mode.bezier
+}
+
+const CMD_ALT: Mods = Mods { cmd: true, alt: true, ..Mods::NONE };
+
+/// The cursor over `at` with `mods` held.
+fn cursor_over(h: &mut Harness, at: Point, mods: egui::Modifiers) -> Option<craft_behavior::Cursor> {
+    let at = h.screen(at);
+    h.fixture.hold(mods);
+    h.fixture.frame(vec![pointer::moved(at)]);
+    h.fixture.frame(Vec::new());
+    h.fixture.hold(egui::Modifiers::NONE);
+    craft_ui::runtime::cursor::current(h.fixture.ctx())
+}
+
+// The Pen with ⌘⌥ is Convert Point over anchors and handles, as Photoshop's is (⌘ makes it Direct Selection, whose
+// ⌘⌥ over an anchor is Convert Point): the cursor there is Convert Point's, a drag from a corner anchor pulls out its
+// handles and a drag of a handle moves that handle alone. With ⌘ alone the same drag moves the anchor.
+#[trial]
+fn command_option_under_the_pen_converts_anchors_and_handles() {
+    let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+    let (corner, empty) = (p(160.0, 60.0), p(320.0, 250.0));
+    let mut h = two_paths();
+    h.update(|st| (st.tool, st.canvas_tool) = (BezierTool::Convert, Some(PathTool::ConvertPoint)));
+    let convert_cursor = cursor_over(&mut h, empty, egui::Modifiers::NONE);
+    assert!(convert_cursor.is_some());
+
+    let mut h = two_paths();
+    h.update(|st| st.tool = resolved(PathTool::Pen, CMD_ALT, false));
+    assert_eq!(cursor_over(&mut h, corner, cmd_alt), convert_cursor);
+    let at = h.screen(corner);
+    h.fixture.hold(cmd_alt);
+    h.drag(at, vec2(FAR, FAR));
+    h.fixture.hold(egui::Modifiers::NONE);
+    {
+        let st = h.state.borrow();
+        assert!(matches!(st.changes.last(), Some(PathEdit::Convert { path: 1, out: Some(_), .. })), "{:?}", st.changes);
+        let k = st.paths[0].subpaths[0].knots[1];
+        assert!(near(k.anchor, corner) && !near(k.out_ctrl, corner) && !near(k.in_ctrl, corner) && k.smooth, "{k:?}");
+        assert_eq!(st.paths[1], path_b());
+    }
+
+    let (handle, other) = (p(290.0, 100.0), p(230.0, 20.0));
+    let mut h = two_paths();
+    h.update(|st| (st.tool, st.selection) = (resolved(PathTool::Pen, CMD_ALT, false), sel(1, &[(0, 2)])));
+    assert_eq!(cursor_over(&mut h, handle, cmd_alt), convert_cursor);
+    let at = h.screen(handle);
+    h.fixture.hold(cmd_alt);
+    h.drag(at, vec2(FAR, 0.0));
+    h.fixture.hold(egui::Modifiers::NONE);
+    {
+        let st = h.state.borrow();
+        assert!(matches!(st.changes.last(), Some(PathEdit::MoveHandle { path: 1, alone: true, .. })), "{:?}", st.changes);
+        let k = st.paths[0].subpaths[0].knots[2];
+        assert!(!near(k.out_ctrl, handle) && near(k.in_ctrl, other) && !k.smooth, "{k:?}");
+    }
+
+    let mut h = two_paths();
+    h.update(|st| st.tool = resolved(PathTool::Pen, Mods::CMD, false));
+    assert_ne!(cursor_over(&mut h, corner, egui::Modifiers::COMMAND), convert_cursor);
+    let at = h.screen(corner);
+    h.fixture.hold(egui::Modifiers::COMMAND);
+    h.drag(at, vec2(FAR, FAR));
+    h.fixture.hold(egui::Modifiers::NONE);
+    assert!(matches!(h.last_change(), Some(PathEdit::MoveAnchors { path: 1, anchors, .. }) if anchors == vec![kr(1)]), "{:?}", h.last_change());
+}
+
+// Direct Selection with ⌘⌥ is Convert Point over an anchor too: a click on a smooth anchor makes it a corner. So is the
+// ⌘⌥ of the Pen and the Curvature Pen on the path being drawn, which the host passes as a path that takes no copies.
+#[trial]
+fn command_option_converts_an_anchor_under_direct_selection_and_on_the_pen_draft() {
+    let smooth = p(260.0, 60.0);
+    for (tool, drawing) in [(PathTool::DirectSelection, false), (PathTool::Pen, true), (PathTool::Curvature, true)] {
+        let path = if drawing { path_a().copies(false) } else { path_a() };
+        let mut h = harness(vec![path]);
+        h.update(|st| st.tool = resolved(tool, CMD_ALT, drawing));
+        let at = h.screen(smooth);
+        h.fixture.hold(egui::Modifiers::COMMAND | egui::Modifiers::ALT);
+        h.press_at(at);
+        h.release_at(at);
+        h.fixture.hold(egui::Modifiers::NONE);
+        let st = h.state.borrow();
+        assert!(matches!(st.changes.last(), Some(PathEdit::Convert { path: 1, out: None, .. })), "{tool:?}: {:?}", st.changes);
+        let k = st.paths[0].subpaths[0].knots[2];
+        assert!(!k.smooth && near(k.in_ctrl, smooth) && near(k.out_ctrl, smooth), "{tool:?}: {k:?}");
+    }
+}
+
+// ⌘⌥ on a segment is Direct Selection's ⌥ under the Pen and under Direct Selection alike: a drag moves a copy of the
+// subpath, as Photoshop's ⌘⌥ drag copies the path (the ⌘ is the one that makes the pointer Direct Selection, not a
+// key held on top of ⌥), and a click selects the subpath. The pen draft takes no copies: its subpath moves.
+#[trial]
+fn command_option_on_a_segment_copies_its_subpath_under_the_pen_and_direct_selection() {
+    let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+    let on_square = p(100.0, 200.0);
+    for tool in [PathTool::Pen, PathTool::DirectSelection] {
+        let mut h = harness(vec![path_b()]);
+        h.update(|st| st.tool = resolved(tool, CMD_ALT, false));
+        let at = h.screen(on_square);
+        h.fixture.hold(cmd_alt);
+        h.drag(at, vec2(0.0, 80.0));
+        h.fixture.hold(egui::Modifiers::NONE);
+        let st = h.state.borrow();
+        assert!(matches!(st.changes.last(), Some(PathEdit::DuplicateSubpath { path: 2, subpath: 0, .. })), "{tool:?}: {:?}", st.changes);
+        assert_eq!(st.paths[0].subpaths.len(), 3, "{tool:?}");
+        assert_eq!(st.paths[0].subpaths[..2], path_b().subpaths[..], "{tool:?}: the source stays");
+    }
+
+    let mut h = harness(vec![path_b()]);
+    h.update(|st| st.tool = resolved(PathTool::Pen, CMD_ALT, false));
+    let at = h.screen(on_square);
+    h.fixture.hold(cmd_alt);
+    h.press_at(at);
+    h.release_at(at);
+    h.fixture.hold(egui::Modifiers::NONE);
+    {
+        let st = h.state.borrow();
+        assert_eq!(st.selection, sel(2, &[(0, 0), (0, 1), (0, 2), (0, 3)]));
+        assert_eq!(st.paths, [path_b()]);
+    }
+
+    let mut h = harness(vec![path_b().copies(false)]);
+    h.update(|st| st.tool = resolved(PathTool::Pen, CMD_ALT, true));
+    let at = h.screen(on_square);
+    h.fixture.hold(cmd_alt);
+    h.drag(at, vec2(0.0, 80.0));
+    h.fixture.hold(egui::Modifiers::NONE);
+    let st = h.state.borrow();
+    assert!(matches!(st.changes.last(), Some(PathEdit::MoveAnchors { path: 2, anchors, .. }) if anchors.len() == 4), "{:?}", st.changes);
+    assert_eq!(st.paths[0].subpaths.len(), 2);
+}
+
 // The arrow keys nudge the selected anchors, ⇧ by a larger step; each press is one edit, and with the path targeted
 // but no anchor selected they move nothing.
 #[trial]
