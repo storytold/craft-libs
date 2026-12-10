@@ -888,7 +888,12 @@ fn sense_root(ui: &Ui, member: Option<crate::runtime::env::ArenaId>, spec: RootS
 fn place_root(p: &Pass<'_, '_, '_>, ui: &mut Ui, (at, place): (ShowAt, &Env), env: &Env, size: Vec2, inert: bool, rtl: bool) -> (Rect, bool) {
     let (ctx, id) = (ui.ctx().clone(), p.resolved.id);
     if p.dropped {
-        return (Rect::from_min_size(ui.cursor().min, Vec2::ZERO), false);
+        // The cursor's min is infinite on the axis a right-to-left or bottom-up layout grows along.
+        let rect = match at {
+            ShowAt::Rect(rect) => rect,
+            ShowAt::Flow => Rect::from_min_size(ui.next_widget_position(), Vec2::ZERO),
+        };
+        return (rect, false);
     }
     let first = |height: f32| p.p.first_line(&ctx, id, height);
     // In a content-sized column a fill-width child takes its measured width in the flow and shows across the width
