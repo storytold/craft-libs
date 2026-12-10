@@ -1,4 +1,4 @@
-use super::css::{apply_style, css_len_pt, strip_important};
+use super::css::{OwnBackground, apply_style, css_len_pt, strip_important};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
@@ -155,17 +155,6 @@ fn declares_border(attrs: &[(String, String)], css: &str, is_table: bool) -> boo
         }
     }
     sides.contains(&true)
-}
-
-/// The background the element's own declarations paint, with nothing inherited: `None` when it
-/// states none, states a transparent one, or states one the CSS parser drops. A `bgcolor`
-/// attribute is not a declaration, so an inline element's never counts; `background: inherit`
-/// paints the parent's, so that is passed in.
-fn own_background(css: &str, parent_bg: Option<Rgb>) -> Option<Rgb> {
-    let mut probe = Fmt::default();
-    let (mut align, mut preserve, mut page_break, mut page_break_after) = (None, false, false, false);
-    apply_style(css, &mut probe, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent_bg);
-    probe.background
 }
 
 /// A declaration block's declarations, at most [`MAX_DECLS`]: (property in lower case, value
@@ -1256,15 +1245,22 @@ impl<'r> Builder<'r> {
             // inside a `<mark>` inherits the mark's yellow as it did when it was a background.
             e.fmt.highlight.and_then(craft_wordmodel::props::Highlight::rgb).or(e.fmt.background).or(e.block_background)
         });
-        apply_style(css, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent_bg);
+        let own = apply_style(css, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent_bg);
         if kind != ElKind::Inline {
             // A background does not inherit from an inline ancestor into a block (#1786), and
             // neither does a `<mark>`'s default highlight.
             fmt.highlight = None;
-        } else if own_background(css, parent_bg).is_some() {
-            // A background of its own replaces the one it would inherit, a `<mark>`'s default
-            // yellow included; a highlight paints over character shading, so it would hide it.
-            fmt.highlight = None;
+        } else {
+            // A background of its own replaces the highlight it would inherit, since a highlight
+            // paints over character shading: an element that paints a colour hides it, and an
+            // image paints over it. A `<mark>` whose own background is transparent shows no
+            // colour at all, as it did when its yellow was a background; a transparent child
+            // keeps the mark's colour, which shows through it.
+            match own {
+                OwnBackground::Colour(_) | OwnBackground::Image => fmt.highlight = None,
+                OwnBackground::Transparent if name == "mark" => fmt.highlight = None,
+                _ => {}
+            }
         }
         if kind == ElKind::Pre {
             preserve = true;

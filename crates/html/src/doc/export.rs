@@ -117,10 +117,20 @@ fn fmt_tags(f: &Fmt) -> (String, Vec<&'static str>) {
         close.push("</span>");
     }
     // A highlight goes out as the `<mark>` that means one, inside the styled span: HTML has no
-    // highlight of its own, and `<mark>` is what a highlight comes back as.
-    if f.highlight.is_some() {
-        open.push_str("<mark>");
-        close.push("</mark>");
+    // highlight of its own, and `<mark>` is what a highlight comes back as. Another colour needs
+    // its own background, since `<mark>` paints yellow, and `Highlight::None` is no highlight.
+    match f.highlight {
+        Some(craft_wordmodel::props::Highlight::Yellow) => {
+            open.push_str("<mark>");
+            close.push("</mark>");
+        }
+        Some(h) => {
+            if let Some(c) = h.rgb() {
+                open.push_str(&format!(r#"<mark style="background-color:#{}">"#, c.hex()));
+                close.push("</mark>");
+            }
+        }
+        None => {}
     }
     (open, close)
 }

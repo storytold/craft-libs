@@ -1295,6 +1295,9 @@ fn a_mark_that_states_its_own_background_is_not_a_highlight() {
 /// Every way a `<mark>`'s yellow meets a background, and the colour that shows: what the old
 /// code painted, with a plain `<mark>` now a highlight instead of shading
 /// (storytold/wordcraft#8694). `None` shading with a `None` highlight is uncoloured text.
+///
+/// The one row that is not parity is a transparent child: the old code cleared the mark's yellow
+/// with it, where a browser shows the mark's colour through the child.
 #[test]
 fn a_marks_yellow_meets_every_background_as_it_did() {
     use craft_wordmodel::props::Highlight::Yellow;
@@ -1316,8 +1319,9 @@ fn a_marks_yellow_meets_every_background_as_it_did() {
             "a child inheriting through the mark",
         ),
         (r#"<p><mark><mark>x</mark></mark></p>"#, None, Some(Yellow), "a nested mark"),
-        (r#"<p><mark style="background-color:transparent">x</mark></p>"#, None, Some(Yellow), "a transparent mark"),
-        (r#"<p><mark style="background:url(a.png)">x</mark></p>"#, None, Some(Yellow), "a mark with a background image"),
+        (r#"<p><mark style="background-color:transparent">x</mark></p>"#, None, None, "a transparent mark"),
+        (r#"<p><mark style="background:url(a.png)">x</mark></p>"#, None, None, "a mark with a background image"),
+        (r#"<p><mark><span style="background:url(a.png)">x</span></mark></p>"#, None, None, "a child with a background image"),
     ] {
         let doc = import(html);
         let craft_wordmodel::Block::Para(p) = &*doc.body[0] else { panic!("expected paragraph for {what}") };
@@ -1386,6 +1390,30 @@ fn a_flows_highlight_exports_as_a_mark() {
     let flow = parse("<p><mark>marked</mark></p>");
     let html = export_flow(&flow, "en");
     assert!(html.contains("<mark>marked</mark>"), "the mark goes out as a mark: {html}");
+}
+
+/// A highlight of another colour keeps it: `<mark>` paints yellow, so the colour goes with it.
+/// `Highlight::None` is no highlight and is left out (storytold/wordcraft#8694).
+#[test]
+fn a_highlight_of_another_colour_keeps_it_on_export() {
+    let doc_with = |highlight: craft_wordmodel::props::Highlight| {
+        let mut doc = craft_wordmodel::Document::new();
+        doc.body.push(std::sync::Arc::new(craft_wordmodel::Block::Para(craft_wordmodel::para::Paragraph::with_text(
+            "marked",
+            craft_wordmodel::props::CharProps { highlight: Some(highlight), ..Default::default() },
+        ))));
+        doc
+    };
+
+    let html = export(&doc_with(craft_wordmodel::props::Highlight::BrightGreen));
+    assert!(html.contains("background-color:#00FF00"), "the green keeps its colour: {html}");
+    assert!(html.contains("<mark"), "it is still a mark: {html}");
+
+    // `Highlight::None` is the value a `.docx` writes to clear a style's highlight, and it is
+    // no highlight at all.
+    let html = export(&doc_with(craft_wordmodel::props::Highlight::None));
+    assert!(!html.contains("<mark"), "no highlight writes no mark: {html}");
+    assert!(!html.contains("background-color"), "and no colour of its own: {html}");
 }
 
 /// A document's highlight survives an HTML round trip: the export writes the `<mark>` that
