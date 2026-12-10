@@ -1,4 +1,5 @@
-//! The audio widgets: level meters, faders, pan controls, the mixer strip and the response plot.
+//! The audio widgets: level meters, faders, pan controls, the mixer strip, the response plot, the load history, the pad
+//! grid, the clip launcher, the step lane, the piano keys and the piano roll.
 
 pub mod controls;
 pub mod launcher;

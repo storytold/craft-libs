@@ -1,0 +1,126 @@
+//! Trials of the piano keys' press: a sliding press in both axes, black keys hit over white ones.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use craft_audio::ui::piano_keys::{KeyEdge, PianoKeys, PianoKeysAxis};
+use craft_behavior::PartKey;
+use craft_ui::contract::Show as _;
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::{Id, Pos2, Rect, pos2, vec2};
+
+/// C, C sharp and D: a white key, the black key over it and the next white key.
+const C: u8 = 60;
+const C_SHARP: u8 = 61;
+const D: u8 = 62;
+
+/// A gutter of one octave from C5 under a host that holds what the keys report, as an app sounds them, with the edges
+/// reported (`true` a strike, `false` a release, and the key) and the gutter's id. `rerun` asks for a second pass in the
+/// frame of the next report.
+struct Keys {
+    axis: PianoKeysAxis,
+    fixture: Fixture,
+    reports: Rc<RefCell<Vec<(bool, u8)>>>,
+    id: Rc<Cell<Id>>,
+    rerun: Rc<Cell<bool>>,
+}
+
+impl Keys {
+    fn new(axis: PianoKeysAxis) -> Self {
+        let held = Rc::new(RefCell::new(Vec::<u8>::new()));
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let id = Rc::new(Cell::new(Id::NULL));
+        let rerun = Rc::new(Cell::new(false));
+        let (holding, reported, owner, request) = (held.clone(), reports.clone(), id.clone(), rerun.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let shown = holding.borrow().clone();
+            let out = PianoKeys::new("Keys", C..=71).axis(axis).held(&shown).show(ui);
+            owner.set(out.response.id);
+            let reporting = !out.edges.is_empty();
+            for edge in out.edges {
+                // The host releases the key it held and holds the one struck.
+                match edge {
+                    KeyEdge::Strike { key, .. } => {
+                        *holding.borrow_mut() = vec![key];
+                        reported.borrow_mut().push((true, key));
+                    }
+                    KeyEdge::Release { key } => {
+                        holding.borrow_mut().clear();
+                        reported.borrow_mut().push((false, key));
+                    }
+                    _ => {}
+                }
+            }
+            if reporting && request.replace(false) {
+                ui.ctx().request_discard("the trial runs the reporting pass again");
+            }
+        });
+        let room = match axis {
+            PianoKeysAxis::Horizontal => vec2(360.0, 160.0),
+            _ => vec2(120.0, 360.0),
+        };
+        fixture.room(room).settle();
+        Keys { axis, fixture, reports, id, rerun }
+    }
+
+    /// The rect of `key`'s part.
+    fn rect(&self, key: u8) -> Rect {
+        self.fixture.part(self.id.get(), PartKey::new("key").at(u64::from(key))).unwrap_or_else(|| panic!("the key {key} has a part")).rect
+    }
+
+    /// A point on the white key `key` that no black key covers: its row's middle in a vertical gutter, where each key
+    /// is a row of its own; the middle of its front, past the black keys' ends, in a horizontal keyboard.
+    fn white_point(&self, key: u8) -> Pos2 {
+        let white = self.rect(key);
+        let black = self.rect(C_SHARP);
+        let point = match self.axis {
+            PianoKeysAxis::Horizontal => pos2(white.center().x, (black.bottom() + white.bottom()) / 2.0),
+            _ => white.center(),
+        };
+        assert!(white.contains(point) && !black.contains(point), "the point {point:?} is on {key} alone");
+        point
+    }
+
+    /// The reports since the last call.
+    fn take(&self) -> Vec<(bool, u8)> {
+        std::mem::take(&mut *self.reports.borrow_mut())
+    }
+}
+
+/// A drag that moves onto another key reports the new key, the host releasing the one it held, and the let-go reports
+/// a release once, in both axes. A press where a black key stands over a white one strikes the black key, and a pass
+/// run again in the press's frame does not strike it twice.
+#[trial]
+fn a_drag_across_keys_changes_the_key_and_the_let_go_releases_once() {
+    for axis in [PianoKeysAxis::Vertical, PianoKeysAxis::Horizontal] {
+        let mut keys = Keys::new(axis);
+
+        // The black key first, where it covers a white key in a horizontal keyboard.
+        let black = keys.rect(C_SHARP).center();
+        if axis == PianoKeysAxis::Horizontal {
+            assert!(keys.rect(C).contains(black) || keys.rect(D).contains(black), "{axis:?}: the black key stands over a white key");
+        }
+        keys.rerun.set(true);
+        keys.fixture.frame(vec![pointer::moved(black)]);
+        keys.fixture.frame(vec![pointer::press(black)]);
+        assert!(keys.fixture.passes() > 1, "{axis:?}: the press frame ran again");
+        keys.fixture.release_at(black);
+        assert_eq!(keys.take(), [(true, C_SHARP), (false, C_SHARP)], "{axis:?}: the press strikes the black key once and the let-go releases it once");
+        keys.fixture.idle(60);
+
+        // A drag from C to D.
+        let (from, to) = (keys.white_point(C), keys.white_point(D));
+        keys.fixture.drag_hold_at(from, to - from);
+        let held = keys.take();
+        assert_eq!(held.first(), Some(&(true, C)), "{axis:?}: the press strikes the key under it: {held:?}");
+        assert_eq!(held.last(), Some(&(true, D)), "{axis:?}: the drag ends on the key it moved onto, struck: {held:?}");
+        let strikes: Vec<u8> = held.iter().filter(|edge| edge.0).map(|edge| edge.1).collect();
+        let releases = held.len() - strikes.len();
+        assert_eq!(releases + 1, strikes.len(), "{axis:?}: each key moved onto releases the key left, and none else: {held:?}");
+        assert!(strikes.windows(2).all(|pair| pair[0] != pair[1]), "{axis:?}: a strike changes the key: {held:?}");
+
+        keys.fixture.release_at(to);
+        keys.fixture.idle(2);
+        assert_eq!(keys.take(), [(false, D)], "{axis:?}: the let-go releases once");
+    }
+}

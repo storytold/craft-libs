@@ -1037,6 +1037,8 @@ A theme with its own shape replaces the radii or adds an offset to control, surf
 | `size.length.number.sm`, `size.length.number.md` | Number field and the number cell over a slider, one width per control size |
 | `size.length.track`, `size.length.short` | Value track, short field |
 | `size.length.strip` | A mixer's channel strip width |
+| `size.length.strip_wide` | A mixer's wide channel strip width |
+| `size.length.strip_large` | A mixer's large channel strip width |
 | `size.row.text` | A row that shows text only: one body line and `space.gap.tight`; read-only display tables take it, lists the user picks from keep control-high rows |
 | `size.row.menu` | A menu row's height at the medium control size (`MenuItem`); follows an app's `size.control.md` unless the app sets it |
 | `size.dialog.least`, `size.dialog.wrap` | A dialog's content: the least width it opens at, and the line length its paragraphs wrap at (`LeastWidth::Dialog`, `WrapWidth::Dialog`); content that cannot wrap widens it past that |
@@ -1145,11 +1147,16 @@ Audio file I/O and codecs (WAV and AIFF read and write, FLAC encoding) and wavef
 | `db` | dB value text | planned, step 8 |
 | `output` | Output stream and device setup | planned, step 8 |
 | `ui::controls` | Fader and pan knob | exists |
+| `ui::launcher` | Clip launcher: scenes, track headers and clip slots | exists |
+| `ui::load` | History of engine load readings, drawn as columns | exists |
 | `ui::meter` | Level meters and the dB-scale bridge of several (upstream's `LevelMeter` is in `craft-ui-widgets`, `meter`) | exists |
 | `ui::mixer` | Channel strip mixer | exists |
+| `ui::pads` | Pad grid that sounds while held | exists |
 | `ui::panner` | Surround panner | exists |
-| `ui::piano_roll` | Piano-roll note editor | planned, step 8 |
+| `ui::piano_keys` | Piano key gutter, vertical beside a piano roll or horizontal as a playing keyboard | exists |
+| `ui::piano_roll` | Piano-roll note editor | exists |
 | `ui::response` | Frequency response plot and editor | exists |
+| `ui::step_lane` | A row of steps, toggles or bars, grouped in beats and bars | exists |
 | `ui::waveform` | Waveform view | planned, step 8 |
 
 #### craft-automation
