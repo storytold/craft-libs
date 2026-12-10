@@ -1001,6 +1001,10 @@ pub struct PrintDialog<'a> {
     /// The printer-driver controls the panel offers.
     #[prop]
     driver: DriverControls,
+    /// The driver's paper in points, as the host last took it: with `DriverControls::Page`, Portrait or Landscape is
+    /// enabled for the turn it does not have yet.
+    #[prop(quantity = "paper size the printer driver reports, in points")]
+    page: Option<egui::Vec2>,
     /// The layout sets two-sided printing: the Two-sided row is left out.
     #[prop]
     duplex_by_layout: bool,
@@ -1046,6 +1050,9 @@ pub struct PrintDialogOutput {
     pub sheet: Option<usize>,
     /// Print Settings… was pressed this pass: the host opens the driver's own dialog.
     pub setup: bool,
+    /// Portrait (`false`) or Landscape (`true`) was pressed this pass (`DriverControls::Page`): the host turns the
+    /// driver settings.
+    pub turned: Option<bool>,
     /// The preview's page box as drawn this pass, in physical pixels: the size to render previews at. `None` before it
     /// is drawn.
     pub paper_px: Option<[u32; 2]>,
@@ -1090,6 +1097,7 @@ impl<'a> PrintDialog<'a> {
             preset_name: None,
             check_name: None,
             driver: DriverControls::None,
+            page: None,
             duplex_by_layout: false,
             preview_pager: None,
             printer_search: false,
@@ -1125,6 +1133,7 @@ impl<'a> PrintDialog<'a> {
             mut preset_name,
             check_name,
             driver,
+            page,
             duplex_by_layout,
             preview_pager,
             printer_search,
@@ -1164,6 +1173,7 @@ impl<'a> PrintDialog<'a> {
         let mut paper_px = None;
         let mut preview_step = None;
         let mut printer_chosen = None;
+        let mut turned = None;
         let shown = form.show(ui, |ui, form, values| {
             moved = EditEvents::new();
             refresh = false;
@@ -1174,6 +1184,7 @@ impl<'a> PrintDialog<'a> {
             paper_px = None;
             preview_step = None;
             printer_chosen = None;
+            turned = None;
             // A measuring run closes nothing: the real run of the same pass makes the close.
             if finish_held && !craft_ui::runtime::measure::active(ui.ctx()) {
                 form.request_close_as(CloseReason::Activated);
@@ -1208,10 +1219,15 @@ impl<'a> PrintDialog<'a> {
                                 .destinations(destinations)
                                 .duplex_by_layout(duplex_by_layout)
                                 .inline(document)
-                                .printer_search(printer_search)
-                                .show(ui);
+                                .printer_search(printer_search);
+                            let panel = match page {
+                                Some(page) => panel.page(page),
+                                None => panel,
+                            }
+                            .show(ui);
                             refresh |= panel.refresh;
                             settings_clicked |= panel.settings_clicked;
+                            turned = panel.turned.or(turned);
                             if panel.printer_chosen.is_some() {
                                 printer_chosen = panel.printer_chosen;
                             }
@@ -1303,10 +1319,15 @@ impl<'a> PrintDialog<'a> {
                                                     .driver(driver)
                                                     .destinations(destinations)
                                                     .duplex_by_layout(duplex_by_layout)
-                                                    .printer_search(printer_search)
-                                                    .show(ui);
+                                                    .printer_search(printer_search);
+                                                let panel = match page {
+                                                    Some(page) => panel.page(page),
+                                                    None => panel,
+                                                }
+                                                .show(ui);
                                                 refresh |= panel.refresh;
                                                 settings_clicked |= panel.settings_clicked;
+                                                turned = panel.turned.or(turned);
                                                 if panel.printer_chosen.is_some() {
                                                     printer_chosen = panel.printer_chosen;
                                                 }
@@ -1420,6 +1441,7 @@ impl<'a> PrintDialog<'a> {
             presets: preset_events,
             sheet: stepped,
             setup,
+            turned,
             paper_px,
             preview_step,
             printer_chosen,
@@ -1468,6 +1490,10 @@ pub struct HostedPrint {
     refresh: bool,
     /// The panel's Properties… press, not taken yet.
     settings_clicked: bool,
+    /// The driver's paper in points, for Portrait and Landscape.
+    page: Option<egui::Vec2>,
+    /// The Portrait or Landscape press, not taken yet.
+    turned: Option<bool>,
     /// The page box the preview drew, in physical pixels, not taken yet.
     paper_px: Option<[u32; 2]>,
     requests: HostRequests,
@@ -1518,6 +1544,8 @@ impl HostedPrint {
             moves: Vec::new(),
             refresh: true,
             settings_clicked: false,
+            page: None,
+            turned: None,
             paper_px: None,
             requests: HostRequests::new(),
             json_form: None,
@@ -1645,6 +1673,17 @@ impl HostedPrint {
     /// filed in the pass that receives it and taken once.
     pub fn take_settings_clicked(&mut self) -> bool {
         std::mem::take(&mut self.settings_clicked)
+    }
+
+    /// The Portrait (`false`) or Landscape (`true`) press since the last call (`DriverControls::Page`): the app turns
+    /// the driver settings and sets the new page with [`set_page`](Self::set_page). Taken once.
+    pub fn take_turned(&mut self) -> Option<bool> {
+        self.turned.take()
+    }
+
+    /// The driver's paper in points, as the app last took it, for Portrait and Landscape (`DriverControls::Page`).
+    pub fn set_page(&mut self, page: Option<egui::Vec2>) {
+        self.page = page;
     }
 
     /// The page box the preview drew, in physical pixels (width, height), for the app to render the preview at. It is
@@ -1884,6 +1923,9 @@ impl StackDialog for HostedPrint {
         if let Some(sheet) = &self.sheet {
             dialog = dialog.sheet(sheet);
         }
+        if let Some(page) = self.page {
+            dialog = dialog.page(page);
+        }
         if let Some(message) = &self.message {
             dialog = dialog.message(message.clone());
         }
@@ -1903,8 +1945,21 @@ impl StackDialog for HostedPrint {
             dialog = dialog.check_name(move |name| check(name));
         }
         let shown = dialog.show(ui);
-        let PrintDialogOutput { closed, finish, moved, refresh, settings_clicked, paper_px, requests, presets, setup, printer_chosen, held, .. } =
-            shown;
+        let PrintDialogOutput {
+            closed,
+            finish,
+            moved,
+            refresh,
+            settings_clicked,
+            paper_px,
+            requests,
+            presets,
+            setup,
+            turned,
+            printer_chosen,
+            held,
+            ..
+        } = shown;
         self.moves.extend(moved);
         if paper_px.is_some() {
             self.paper_px = paper_px;
@@ -1913,6 +1968,7 @@ impl StackDialog for HostedPrint {
         self.setup |= setup;
         self.preset_events.extend(presets);
         self.settings_clicked |= settings_clicked;
+        self.turned = turned.or(self.turned);
         if printer_chosen.is_some() {
             self.printer_chosen = printer_chosen;
         }
