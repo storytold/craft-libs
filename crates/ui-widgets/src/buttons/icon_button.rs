@@ -144,7 +144,7 @@ pub struct IconButton<'a> {
     #[common]
     common: Common,
     icon: IconSpec<'a>,
-    /// Keeps the button at least as wide and tall as its parent layout cell.
+    /// Sets the minimum side of the square button in points. To cover a rectangular cell, pass its larger dimension.
     #[prop(quantity = "side of the parent layout cell in points")]
     minimum_side: f32,
     /// Whether the button is a Tab stop; off for a button that repeats a key of the control it sits in, as a search
