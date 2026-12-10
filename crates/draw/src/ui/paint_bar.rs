@@ -19,6 +19,7 @@ use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
+use craft_ui::style::TextInk;
 use craft_ui::text::{NumberField, PopupSliderEscape, RangeAlert};
 use egui::{Response, Ui};
 
@@ -578,6 +579,7 @@ impl<M: Value> Pass<'_, M> {
                 .commit_decimals(0)
                 .whole_only(checked)
                 .tooltip(words.angle_tip.clone())
+                .handle_ink(TextInk::Normal)
                 .scrub_by_label();
             let field = if checked { field.truncate_typed().cancel_rejected_submit() } else { field }.show(ui);
             let mut sink = collected.borrow_mut();
