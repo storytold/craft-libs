@@ -128,7 +128,7 @@ pub fn import_checked(bytes: &[u8], defaults: &dyn Defaults) -> Result<(Presenta
 }
 
 /// [`import_checked`], plus warnings for content reduced or omitted during import, such as
-/// tables over the cell limit and embedded controls imported as preview pictures.
+/// tables over the cell limit and loss of embedded control behavior.
 pub fn import_report(bytes: &[u8], defaults: &dyn Defaults) -> Result<(Presentation, Vec<String>, Vec<String>), Error> {
     read::import_report(bytes, defaults)
 }

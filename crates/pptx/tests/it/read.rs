@@ -133,7 +133,12 @@ fn embedded_controls_report_passive_import_loss() {
     );
     let (p, _, warnings) = craft_pptx::import_report(&bytes, &Plain).unwrap();
     assert_eq!(warnings.len(), 2, "{warnings:?}");
-    assert!(warnings.iter().any(|warning| warning.contains(SLIDE) && warning.contains("imported as preview pictures only")), "{warnings:?}");
+    assert!(
+        warnings.iter().any(|warning| warning.contains(SLIDE)
+            && warning.contains("preview images were retained")
+            && warning.contains("Embedded control behavior was lost")),
+        "{warnings:?}"
+    );
     assert!(
         warnings.iter().any(|warning| warning.contains(SLIDE) && warning.contains("without a preview picture") && warning.contains("omitted")),
         "{warnings:?}"

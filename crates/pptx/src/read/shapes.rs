@@ -90,12 +90,12 @@ pub fn sp_tree(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, tree: &El, depth: us
     out
 }
 
-/// ActiveX controls (`p:controls`): each control's picture (`p:pic`), the image PowerPoint shows
-/// for it, as a picture above the slide's shapes. Controls without one are left out.
+/// Import each ActiveX control's preview element (`p:pic`) above the slide's shapes.
+/// Controls without a preview element are left out.
 pub fn controls(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, controls: &El) -> Vec<Shape> {
     let mut out = vec![];
-    let mut preview_imported = false;
-    let mut unreadable = false;
+    let mut preview_retained = false;
+    let mut preview_not_retained = false;
     let mut omitted = false;
     let mut capped = false;
     for c in controls.children(Local("control")) {
@@ -106,21 +106,21 @@ pub fn controls(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, controls: &El) -> V
         if let Some(p) = c.child(Local("pic")) {
             ctx.count += 1;
             let shape = pic(imp, part, ctx, p);
-            if matches!(shape.kind, ShapeKind::Picture { .. }) {
-                preview_imported = true;
+            if control_preview_retained(&shape.kind) {
+                preview_retained = true;
             } else {
-                unreadable = true;
+                preview_not_retained = true;
             }
             out.push(shape);
         } else {
             omitted = true;
         }
     }
-    if preview_imported {
-        imp.warn(format!("embedded controls in {} were imported as preview pictures only", part.name));
+    if preview_retained {
+        imp.warn(format!("preview images were retained for embedded controls in {}. Embedded control behavior was lost", part.name));
     }
-    if unreadable {
-        imp.warn(format!("embedded control previews in {} could not be imported as pictures", part.name));
+    if preview_not_retained {
+        imp.warn(format!("no preview image was retained for some embedded controls in {}", part.name));
     }
     if omitted {
         imp.warn(format!("embedded controls without a preview picture in {} were omitted", part.name));
@@ -129,6 +129,10 @@ pub fn controls(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, controls: &El) -> V
         imp.warn(format!("remaining embedded controls in {} were omitted because the shape limit was reached", part.name));
     }
     out
+}
+
+fn control_preview_retained(kind: &ShapeKind) -> bool {
+    matches!(kind, ShapeKind::Picture { .. } | ShapeKind::Media(MediaClip { poster: Some(_), .. }))
 }
 
 fn remap_connectors(shapes: &mut [Shape], ctx: &IdCtx, depth: usize) {
@@ -880,6 +884,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn control_media_preview_requires_a_poster() {
+        let mut clip = MediaClip::default();
+        assert!(!control_preview_retained(&ShapeKind::Media(clip.clone())));
+        clip.poster = Some(crate::MediaId(2));
+        assert!(control_preview_retained(&ShapeKind::Media(clip)));
+    }
+
+    #[test]
     fn controls_report_unreadable_preview_and_shape_limit() {
         const SLIDE: &str = "ppt/slides/slide1.xml";
         // Hand-authored controls with no control relationships, classes or payloads.
@@ -906,8 +918,8 @@ mod tests {
         assert!(matches!(fallback.kind, ShapeKind::Shape));
         assert_eq!(fallback.xfrm.map(|x| (x.x, x.y, x.w, x.h)), Some((3.0, 4.0, 50.0, 20.0)));
         assert_eq!(ctx.count, MAX_SHAPES);
-        let [unreadable, capped] = imp.warnings.as_slice() else { panic!("unexpected warnings: {:?}", imp.warnings) };
-        assert!(unreadable.contains("could not be imported as pictures"), "{unreadable}");
+        let [without_preview, capped] = imp.warnings.as_slice() else { panic!("unexpected warnings: {:?}", imp.warnings) };
+        assert!(without_preview.contains(SLIDE) && without_preview.contains("no preview image was retained"), "{without_preview}");
         assert!(capped.contains("shape limit"), "{capped}");
     }
 }
