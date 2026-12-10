@@ -87,16 +87,10 @@ impl Block {
         self.state = State::ReadyForRead;
     }
 
-    pub fn read(
-        &mut self,
-        reader: &mut BitReader<'_>,
-        out: &mut [u8],
-    ) -> Result<usize, BlockError> {
+    pub fn read(&mut self, reader: &mut BitReader<'_>, out: &mut [u8]) -> Result<usize, BlockError> {
         match &self.state {
             State::ReadyForRead => {
-                let magic = reader
-                    .read_u64(48)
-                    .ok_or_else(|| BlockError::new("next magic truncated"))?;
+                let magic = reader.read_u64(48).ok_or_else(|| BlockError::new("next magic truncated"))?;
                 match magic {
                     BLOCK_MAGIC => {
                         self.read_block(reader)?;
@@ -105,9 +99,7 @@ impl Block {
                         self.read(reader, out)
                     }
                     FINAL_MAGIC => {
-                        let _crc = reader
-                            .read_u32(32)
-                            .ok_or_else(|| BlockError::new("whole stream crc truncated"))?;
+                        let _crc = reader.read_u32(32).ok_or_else(|| BlockError::new("whole stream crc truncated"))?;
 
                         // TODO: check whole stream crc
 
@@ -173,11 +165,7 @@ impl Block {
             self.state = State::NotReady;
 
             let crc = self.hasher.finalyze();
-            return if self.expected_crc == crc {
-                Ok(0)
-            } else {
-                Err(BlockError::new("bad crc"))
-            };
+            return if self.expected_crc == crc { Ok(0) } else { Err(BlockError::new("bad crc")) };
         }
 
         self.hasher.update(&out[..read]);
@@ -188,39 +176,27 @@ impl Block {
         self.hasher = Hasher::new();
         self.tt.clear();
 
-        self.expected_crc = reader
-            .read_u32(32)
-            .ok_or_else(|| BlockError::new("crc truncated"))?;
+        self.expected_crc = reader.read_u32(32).ok_or_else(|| BlockError::new("crc truncated"))?;
 
-        let randomised = reader
-            .read_bool()
-            .ok_or_else(|| BlockError::new("randomised truncated"))?;
+        let randomised = reader.read_bool().ok_or_else(|| BlockError::new("randomised truncated"))?;
         if randomised {
             return Err(BlockError::new("randomised expected to be 'normal'"));
         }
 
-        let orig_ptr = reader
-            .read_u32(24)
-            .ok_or_else(|| BlockError::new("orig ptr truncated"))?;
+        let orig_ptr = reader.read_u32(24).ok_or_else(|| BlockError::new("orig ptr truncated"))?;
 
         let mut huffman_used_symbols = ArrayVec::<[u8; 16]>::new();
         let mut huffman_used_bitmaps = ArrayVec::<[u8; 256]>::new();
 
         for i in 0..16 {
-            if reader
-                .read_bool()
-                .ok_or_else(|| BlockError::new("symbol range truncated"))?
-            {
+            if reader.read_bool().ok_or_else(|| BlockError::new("symbol range truncated"))? {
                 huffman_used_symbols.push(i);
             }
         }
 
         for symbol_range in huffman_used_symbols {
             for symbol in 0..16 {
-                if reader
-                    .read_bool()
-                    .ok_or_else(|| BlockError::new("symbol range truncated"))?
-                {
+                if reader.read_bool().ok_or_else(|| BlockError::new("symbol range truncated"))? {
                     huffman_used_bitmaps.push(symbol_range * 16 + symbol);
                 }
             }
@@ -230,16 +206,12 @@ impl Block {
             return Err(BlockError::new("huffman no symbols in input"));
         }
 
-        let huffman_groups = reader
-            .read_u8(3)
-            .ok_or_else(|| BlockError::new("huffmann groups truncated"))?;
+        let huffman_groups = reader.read_u8(3).ok_or_else(|| BlockError::new("huffmann groups truncated"))?;
         if huffman_groups < 2 || huffman_groups > 6 {
             return Err(BlockError::new("invalid number of huffman trees"));
         }
 
-        let selectors_used = reader
-            .read_u16(15)
-            .ok_or_else(|| BlockError::new("selectors used truncated"))?;
+        let selectors_used = reader.read_u16(15).ok_or_else(|| BlockError::new("selectors used truncated"))?;
 
         #[cfg(feature = "nightly")]
         let mut selectors_list = ArrayVec::<[u8; 18001]>::new();
@@ -252,10 +224,7 @@ impl Block {
         for selector_item in selectors_list.iter_mut().rev() {
             let mut trees = 0;
 
-            while reader
-                .read_bool()
-                .ok_or_else(|| BlockError::new("selector truncated"))?
-            {
+            while reader.read_bool().ok_or_else(|| BlockError::new("selector truncated"))? {
                 trees += 1;
 
                 if trees >= huffman_groups {
@@ -277,9 +246,7 @@ impl Block {
         lengths.set_len(huffman_used_bitmaps.len() + 2);
 
         for _ in 0..huffman_groups {
-            let mut length = reader
-                .read_u8(5)
-                .ok_or_else(|| BlockError::new("huffman group length truncated"))?;
+            let mut length = reader.read_u8(5).ok_or_else(|| BlockError::new("huffman group length truncated"))?;
 
             for length_item in &mut *lengths {
                 loop {
@@ -287,17 +254,11 @@ impl Block {
                         return Err(BlockError::new("huffman length out of range"));
                     }
 
-                    if !reader
-                        .read_bool()
-                        .ok_or_else(|| BlockError::new("length bit1 truncated"))?
-                    {
+                    if !reader.read_bool().ok_or_else(|| BlockError::new("length bit1 truncated"))? {
                         break;
                     }
 
-                    if reader
-                        .read_bool()
-                        .ok_or_else(|| BlockError::new("length bit2 truncated"))?
-                    {
+                    if reader.read_bool().ok_or_else(|| BlockError::new("length bit2 truncated"))? {
                         length -= 1;
                     } else {
                         length += 1;
@@ -311,12 +272,8 @@ impl Block {
             huffman_trees.push(tree);
         }
 
-        let selector = selectors_list
-            .pop()
-            .ok_or_else(|| BlockError::new("no tree selectors given"))?;
-        let mut current_huffman_tree = huffman_trees
-            .get(usize::from(selector))
-            .ok_or_else(|| BlockError::new("tree selector out of range"))?;
+        let selector = selectors_list.pop().ok_or_else(|| BlockError::new("no tree selectors given"))?;
+        let mut current_huffman_tree = huffman_trees.get(usize::from(selector)).ok_or_else(|| BlockError::new("tree selector out of range"))?;
 
         let mut repeat = 0u32;
         let mut repeat_power = 0u32;
@@ -324,17 +281,12 @@ impl Block {
 
         let mut decoded = 0;
         #[cfg(target_pointer_width = "64")]
-        let mut r = CachedBitReader::new(reader)
-            .ok_or_else(|| BlockError::new("huffman bitstream truncated"))?;
+        let mut r = CachedBitReader::new(reader).ok_or_else(|| BlockError::new("huffman bitstream truncated"))?;
         loop {
             if decoded == 50 {
-                let selector = selectors_list.pop().ok_or_else(|| {
-                    BlockError::new("insufficient selector indices for number of symbols")
-                })?;
+                let selector = selectors_list.pop().ok_or_else(|| BlockError::new("insufficient selector indices for number of symbols"))?;
 
-                current_huffman_tree = huffman_trees
-                    .get(usize::from(selector))
-                    .ok_or_else(|| BlockError::new("tree selector out of range"))?;
+                current_huffman_tree = huffman_trees.get(usize::from(selector)).ok_or_else(|| BlockError::new("tree selector out of range"))?;
                 decoded = 0;
             }
 
@@ -345,8 +297,7 @@ impl Block {
 
                 if r.overflowed() {
                     r.restore(reader, read);
-                    r.refresh(reader)
-                        .ok_or_else(|| BlockError::new("huffman bitstream truncated"))?;
+                    r.refresh(reader).ok_or_else(|| BlockError::new("huffman bitstream truncated"))?;
 
                     current_huffman_tree.decode(&mut r)
                 } else {
@@ -457,10 +408,7 @@ mod tests {
 
         reader.set_ready_for_read();
         let read1 = reader.read(&mut bits, &mut out).unwrap();
-        assert!(
-            read1 > 0 && read1 < decompressed.len(),
-            "the fixture contains a second data block"
-        );
+        assert!(read1 > 0 && read1 < decompressed.len(), "the fixture contains a second data block");
         reader.set_ready_for_read();
         let read2 = reader.read(&mut bits, &mut out[read1..]).unwrap();
         assert!(read2 > 0, "the second data block produces bytes");

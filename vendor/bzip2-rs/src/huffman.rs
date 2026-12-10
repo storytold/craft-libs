@@ -32,21 +32,10 @@ impl HuffmanTree {
     pub fn new(lengths: &[u8]) -> Result<Self, &'static str> {
         assert!(lengths.len() >= 2, "too few symbols");
 
-        let mut pairs = lengths
-            .iter()
-            .enumerate()
-            .map(|(i, &length)| LengthPair {
-                value: i as u16,
-                length,
-            })
-            .collect::<ArrayVec<[LengthPair; crate::LEN_258]>>();
+        let mut pairs =
+            lengths.iter().enumerate().map(|(i, &length)| LengthPair { value: i as u16, length }).collect::<ArrayVec<[LengthPair; crate::LEN_258]>>();
 
-        pairs.sort_unstable_by(|a, b| {
-            a.length
-                .cmp(&b.length)
-                .then_with(|| a.value.cmp(&b.value))
-                .reverse()
-        });
+        pairs.sort_unstable_by(|a, b| a.length.cmp(&b.length).then_with(|| a.value.cmp(&b.value)).reverse());
 
         let mut code = 0u32;
         let mut length = 32u8;
@@ -56,10 +45,7 @@ impl HuffmanTree {
             .map(|pair| {
                 length = length.min(pair.length);
 
-                let c = HuffmanCode {
-                    code,
-                    value: pair.value,
-                };
+                let c = HuffmanCode { code, value: pair.value };
 
                 code = code.wrapping_add(1 << (32 - length));
                 c
@@ -90,19 +76,10 @@ impl HuffmanTree {
         None
     }
 
-    fn build_huffman_node(
-        nodes: &mut [HuffmanNode],
-        next_node: &mut usize,
-        codes: &[HuffmanCode],
-        level: u32,
-    ) -> Result<u16, &'static str> {
+    fn build_huffman_node(nodes: &mut [HuffmanNode], next_node: &mut usize, codes: &[HuffmanCode], level: u32) -> Result<u16, &'static str> {
         let test = 1u32.rotate_right(level);
 
-        let first_right_index = codes
-            .iter()
-            .enumerate()
-            .find(|(_, code)| code.code & test != 0)
-            .map_or(codes.len(), |(i, _)| i);
+        let first_right_index = codes.iter().enumerate().find(|(_, code)| code.code & test != 0).map_or(codes.len(), |(i, _)| i);
 
         let left = &codes[..first_right_index];
         let right = &codes[first_right_index..];
@@ -154,9 +131,7 @@ impl HuffmanTree {
 
 impl Default for HuffmanTree {
     fn default() -> Self {
-        Self {
-            nodes: [HuffmanNode::default(); 258],
-        }
+        Self { nodes: [HuffmanNode::default(); 258] }
     }
 }
 

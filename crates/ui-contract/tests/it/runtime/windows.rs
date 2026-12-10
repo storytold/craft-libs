@@ -715,7 +715,7 @@ fn a_window_pick_armed_in_an_app_modal_keeps_the_press_another_window_drops() {
     for armed in [false, true] {
         let mut frames = Frames::new();
         let clicked = Cell::new(false);
-        let mut frame = |frames: &mut Frames, events: Vec<Event>| {
+        let frame = |frames: &mut Frames, events: Vec<Event>| {
             frames.frame_in_viewport(dialog, Vec::new(), |ui| {
                 if armed {
                     arm_window_pick(ui.ctx());
