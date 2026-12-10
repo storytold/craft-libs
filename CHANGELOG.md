@@ -6,7 +6,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-audio: surround to stereo downmix
 
-- New `craft_audio::downmix`, moved over from EffectCraft (`crates/media/src/downmix.rs`) with its tests. Two deliberate fixes: two channels taken from a larger layout (such as a centre-first program config) are now scaled like every other layout and no longer clip, and AAC channel configuration 7's outside front pair (its channels 4 and 5) now plays as front left/right at unity instead of at the surround gain.
+- New `craft_audio::downmix`, moved over from EffectCraft (`crates/media/src/downmix.rs`) with its tests. Two deliberate fixes: two channels taken from a larger layout (such as a centre-first program config) are now scaled like every other layout and no longer clip, and AAC channel configuration 7's outside front pair (its channels 4 and 5) now plays as front left/right at unity (the raw gain before the normalisation, about 0.29 once the eight channels are scaled) instead of at the surround gain, and a mono program config (one front centre channel) plays duplicated at unity like indexed mono instead of 3 dB quieter.
   `stereo_gains(count)` gives the per-channel `[left, right]` gains for 0 to 8 channels in WAVE order at the BS.775
   levels (centre, surrounds and back at -3 dB, back centre at -6 dB, LFE left out), scaled by the reciprocal of the
   larger row sum so 5.1 never exceeds full scale. `downmix_into` mixes planar channels into interleaved stereo.
