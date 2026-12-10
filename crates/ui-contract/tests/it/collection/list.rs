@@ -271,6 +271,76 @@ fn an_end_aligned_list_binds_its_scroll_as_the_distance_from_its_end() {
     assert!(held.get().y > from_end, "a wheel turn toward the start writes a greater distance from the end: {from_end} to {}", held.get().y);
 }
 
+/// Rows of the given heights.
+struct Heights(Vec<f32>);
+
+impl DisplayOrder<usize> for Heights {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.0.len()).then_some(*key)
+    }
+}
+
+impl ItemSource<usize> for Heights {
+    fn size_hint(&self, at: usize) -> SizeHint {
+        SizeHint::Height(self.0[at])
+    }
+}
+
+/// Under the slight scroll fades, a list with a row's room before its first row shows no line at an end of its scroll
+/// range, however the room's fractional height rounds; a point short of the end, it still shows one.
+#[trial]
+fn slight_scroll_fades_show_no_line_at_the_end_a_list_is_scrolled_to() {
+    use craft_behavior::ScrollPos;
+    use craft_ui::contract::{ContentAlign, ScrollAnchor};
+    use craft_ui::runtime::env::with_env;
+    use craft_ui::style::ScrollFades;
+    // Whether a line lies along the top and the bottom edge of a list whose first row is `first` points high, 404 points
+    // of rows in all, scrolled to `from_end` points from its end.
+    let lines = |first: f32, from_end: f64| {
+        let source = Heights(vec![first, 404.0 - first]);
+        let view = Rect::from_min_size(ORIGIN, Vec2::new(VIEW.x, 300.0));
+        let held = Cell::new(ScrollPos::default());
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            let mut scroll = held.get();
+            with_env(
+                ui,
+                |scope| {
+                    scope.values.set(ScrollFades::Slight);
+                },
+                |ui| {
+                    in_region(ui, view, |ui| {
+                        let list = List::new(SelectMode::None).sized().placed(ScrollAnchor::End, ContentAlign::End, true);
+                        list.scrolled(Bind::bound(&mut scroll)).id_salt("list").show_items(ui, &source, &mut |_, _| Row::new());
+                    });
+                },
+            );
+            held.set(scroll);
+        };
+        frames.idle(3, &mut show);
+        held.set(ScrollPos { x: 0.0, y: from_end });
+        frames.idle(3, &mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        let thin = shapes.iter().filter(|shape| matches!(shape, egui::Shape::Rect(_))).map(egui::Shape::visual_bounding_rect);
+        let thin: Vec<Rect> = thin.filter(|rect| rect.height() <= 2.0 && rect.width() > view.width() / 2.0).collect();
+        let at = |y: f32| thin.iter().any(|rect| (rect.center().y - y).abs() <= 2.0);
+        (at(view.top()), at(view.bottom()))
+    };
+    for first in (0..10).map(|tenths| 20.0 + tenths as f32 / 10.0) {
+        assert_eq!(lines(first, 0.0), (true, false), "scrolled to its end, with {first} pt of room before the first row");
+        assert_eq!(lines(first, 1.0), (true, true), "a point short of its end ({first} pt)");
+        assert_eq!(lines(first, 100_000.0), (false, true), "scrolled to its start ({first} pt)");
+    }
+}
+
 /// One tab stop; the lead moves by arrows, Home and End, Page and type-ahead; selection by Space, Shift and Ctrl.
 #[trial]
 fn a_list_with_one_tab_stop_moves_its_lead_and_selects() {
