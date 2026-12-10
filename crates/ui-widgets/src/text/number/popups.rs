@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
 /// Whether an opted-in keep-last slider has an adopted gesture still running in its number field.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct AdoptedSliderGesture(bool);
 
 impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
