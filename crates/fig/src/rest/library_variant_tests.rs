@@ -41,3 +41,30 @@ fn a_variant_a_prototype_action_goes_to_is_kept_with_the_library_copies() {
     assert!(names.iter().any(|n| n == "State=Off"), "the variant its action changes to: {names:?}");
     assert!(!names.iter().any(|n| n == "State=Unused"), "a variant nothing reaches stays out: {names:?}");
 }
+
+/// A variant only a deleted interaction goes to stays out: the prototype leaves that interaction
+/// out, so nothing reaches the variant.
+#[test]
+fn a_variant_only_a_deleted_interaction_goes_to_stays_out() {
+    let deleted = match change_to(33) {
+        Kv::Object(mut fields) => {
+            fields.push(("isDeleted", Kv::Bool(true)));
+            Kv::Object(fields)
+        }
+        other => other,
+    };
+    let nodes = vec![
+        node(0, None, "DOCUMENT", "Document", vec![]),
+        node(1, Some((0, "!")), "CANVAS", "Page", vec![]),
+        node(2, Some((0, "~")), "CANVAS", "Internal", vec![("internalOnly", Kv::Bool(true))]),
+        node(30, Some((2, "!")), "FRAME", "Toggle", vec![]),
+        node(31, Some((30, "!")), "SYMBOL", "State=On", vec![("prototypeInteractions", arr(vec![change_to(32), deleted]))]),
+        node(32, Some((30, "\"")), "SYMBOL", "State=Off", vec![]),
+        node(33, Some((30, "#")), "SYMBOL", "State=Deleted link", vec![]),
+        node(10, Some((1, "!")), "INSTANCE", "Toggle", vec![("symbolData", o(vec![("symbolID", g(31))]))]),
+    ];
+    let mapped = to_rest(&o(vec![("nodeChanges", arr(nodes))]), "Fixture", &Options::default());
+    let names = library_names(&mapped.json);
+    assert!(names.iter().any(|n| n == "State=Off"), "the live action's destination: {names:?}");
+    assert!(!names.iter().any(|n| n == "State=Deleted link"), "only a deleted interaction goes there: {names:?}");
+}

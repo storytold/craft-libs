@@ -347,6 +347,9 @@ fn prototype_destinations(node: &Kv) -> Vec<String> {
         .map(Kv::list)
         .unwrap_or_default()
         .iter()
+        // A deleted interaction is left out of the prototype (`Mapper::prototype`), so it reaches
+        // nothing here either.
+        .filter(|it| it.get("isDeleted").and_then(Kv::bool) != Some(true))
         .flat_map(|it| it.get("actions").map(Kv::list).unwrap_or_default())
         .map(|a| (a, 0))
         .collect();
