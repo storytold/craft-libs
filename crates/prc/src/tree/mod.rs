@@ -99,7 +99,7 @@ const MAX_VISITS: usize = 1 << 20;
 pub const MAX_PLACEMENTS: usize = 1 << 20;
 /// Ceiling on the lights, and lit views, one call to [`PrcFile::lights`] or
 /// [`PrcFile::view_lights`] lists: prototypes share subtrees, so a small file can repeat one
-/// occurrence's lights many times.
+/// occurrence's lights many times. It also caps the lights the file itself stores, drawn or not.
 pub const MAX_LIGHTS: usize = 1 << 16;
 
 /// `GraphicsContent` behaviour bits [WD 7.2.4.2].
@@ -352,6 +352,7 @@ impl PrcFile {
         }
         // One allowance for the whole walk, so many sections cannot each spend a full one.
         let mut left = budget;
+        let mut light_room = lit.then_some(MAX_LIGHTS);
         let mut trees = Vec::with_capacity(self.file_structures.len());
         for fs in &self.file_structures {
             // The globals open with the schema every reader of this structure uses: read it
@@ -360,9 +361,10 @@ impl PrcFile {
             let schema = Schema::read(&mut globals_reader)?;
             left = globals_reader.budget();
             let mut ctx = Ctx::new(BitReader::with_budget(fs.section(SectionKind::Tree), left), &schema, fs.authoring_version);
-            ctx.lit = lit;
+            ctx.light_room = light_room;
             let tree = ctx.file_structure_tree()?;
             left = ctx.r.budget();
+            light_room = ctx.light_room;
             // The globals carry the coordinate systems and the colours; colours alone are not
             // worth refusing the placements over.
             let mut ctx = Ctx::new(globals_reader.with_remaining(left), &schema, fs.authoring_version);

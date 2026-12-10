@@ -4,9 +4,9 @@
 use super::light::{SceneLights, StoredView};
 use super::{
     ABSOLUTE_SCENE_FROM, BASE_WITH_GRAPHICS, CAMERA, CARTESIAN_TRANSFORMATION, ENTITY_REFERENCE, FILE_STRUCTURE, FILE_STRUCTURE_TREE, FILTER,
-    GENERAL_TRANSFORMATION, Graphics, Item, MAX_DEPTH, MODEL_FILE, Matrix, ModelFile, Override, PART_DEFINITION, PRODUCT_OCCURRENCE, Product,
-    REFERENCE_ON_PRC_BASE, REFERENCE_ON_TOPOLOGY, REMOVED, RI_BREP_MODEL, RI_COORDINATE_SYSTEM, RI_CURVE, RI_DIRECTION, RI_PLANE, RI_POINT_SET,
-    RI_POLY_BREP_MODEL, RI_POLY_WIRE, RI_SET, SCENE_DISPLAY_PARAMETERS, SHOW, SUPPRESSED, Target, Tree, UniqueId, Vec3,
+    GENERAL_TRANSFORMATION, Graphics, Item, MAX_DEPTH, MAX_LIGHTS, MODEL_FILE, Matrix, ModelFile, Override, PART_DEFINITION, PRODUCT_OCCURRENCE,
+    Product, REFERENCE_ON_PRC_BASE, REFERENCE_ON_TOPOLOGY, REMOVED, RI_BREP_MODEL, RI_COORDINATE_SYSTEM, RI_CURVE, RI_DIRECTION, RI_PLANE,
+    RI_POINT_SET, RI_POLY_BREP_MODEL, RI_POLY_WIRE, RI_SET, SCENE_DISPLAY_PARAMETERS, SHOW, SUPPRESSED, Target, Tree, UniqueId, Vec3,
 };
 use crate::PrcError;
 use crate::entity::{Ctx, malformed};
@@ -220,17 +220,21 @@ impl Ctx<'_, '_> {
         Ok(None)
     }
 
-    /// `SceneDisplayParameters` (741) [WD 7.5.19]: its lights ([`Ctx::lit`] only), whether it is active and
-    /// whether they are absolute; the camera, clipping planes and styles read past.
+    /// `SceneDisplayParameters` (741) [WD 7.5.19]: its lights (if [`Ctx::light_room`] keeps them),
+    /// whether it is active and whether they are absolute; the camera, clipping planes and styles read past.
     // prc-rs: the scene's field order, and `is_absolute` from version 8137.
     pub(super) fn scene_display_parameters(&mut self) -> Result<SceneLights, PrcError> {
         self.expect_type(SCENE_DISPLAY_PARAMETERS)?;
         self.content_prc_ref_base()?;
         let mut out = SceneLights { active: self.r.bit()?, ..SceneLights::default() };
         let n = self.count(1, "scene lights")?;
+        if let Some(room) = &mut self.light_room {
+            // Charged before any is stored; a scene with none costs one, as in `Walk::charge_lights`.
+            *room = room.checked_sub(n.max(1)).ok_or_else(|| malformed(format!("more than {MAX_LIGHTS} lights")))?;
+        }
         for _ in 0..n {
             let light = self.light()?;
-            if self.lit {
+            if self.light_room.is_some() {
                 out.lights.push(light);
             }
         }

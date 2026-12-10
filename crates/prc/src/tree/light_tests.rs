@@ -189,10 +189,10 @@ fn a_reader_keeps_lights_only_when_asked() {
     let schema = Schema::default();
     let kept = |lit| {
         let mut c = Ctx::new(BitReader::new(&bytes), &schema, 8137);
-        c.lit = lit;
+        c.light_room = lit;
         c.scene_display_parameters().unwrap().lights.len()
     };
-    assert_eq!((kept(true), kept(false)), (4, 0));
+    assert_eq!((kept(Some(4)), kept(None)), (4, 0));
 }
 
 /// A suppressed occurrence's lights are listed with the drawn ones, and each names the tree
@@ -267,4 +267,17 @@ fn empty_and_inactive_scenes_count_towards_the_ceiling() {
     let fs = Fs { globals: palette(), tree: super::tests::tree(&[], &occs), tess: two_face_square() };
     let f = PrcFile::parse(&prc(&[fs], &model(&[(0, 1)]))).unwrap();
     assert!(matches!(f.lights(), Err(PrcError::Malformed(m)) if m.contains("lights")));
+}
+
+/// Lights that no root reaches are still stored while the file is read, so the ceiling caps
+/// them too, over all its file structures together.
+#[test]
+fn stored_lights_count_towards_the_ceiling_across_file_structures() {
+    let fs = || {
+        let occs = [Occ::default(), Occ { scenes: vec![scene(&[], true, false); MAX_LIGHTS / 2 + 1], ..Occ::default() }];
+        Fs { globals: palette(), tree: super::tests::tree(&[], &occs), tess: two_face_square() }
+    };
+    let f = PrcFile::parse(&prc(&[fs(), fs()], &model(&[(0, 1)]))).unwrap();
+    assert!(matches!(f.lights(), Err(PrcError::Malformed(m)) if m.contains("lights")));
+    assert_eq!(f.model_tree().map(|n| n.len()), Ok(1));
 }
