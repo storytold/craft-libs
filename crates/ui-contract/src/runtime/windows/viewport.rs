@@ -527,10 +527,7 @@ fn note_seen(ctx: &Context, viewport: ViewportId, facts: &viewports::Facts) {
 /// be passes older than the window's own pass; sending a maximized window its normal place on their word moved it, and
 /// winit on Windows takes a window that is moved out of the maximized state (wordcraft#8838).
 fn keep_placed(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) {
-    let (known, held) = PerViewport::<Record>::with(ctx, viewport, |record| {
-        let state = record.facts.is_some_and(|facts| facts.minimized || facts.maximized || facts.fullscreen);
-        (record.known, state || record.known_held || record.moved_pointer.is_some())
-    });
+    let (known, held) = PerViewport::<Record>::with(ctx, viewport, |record| (record.known, is_held(record)));
     let Some(known) = known.filter(|_| !held) else { return };
     // Where the platform tells no window position, the known corner is no position, and none is sent.
     let pos = pos.filter(|_| base_shell(ctx).window_positions());
@@ -542,16 +539,27 @@ fn keep_placed(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>, size: Opt
     }
 }
 
-/// Whether the caller keeps the opened window at `size`, which then is the size the window was last given.
+/// Whether nothing is sent to the window: a move gesture moves it, or it is minimized, maximized or full screen.
+fn is_held(record: &Record) -> bool {
+    let state = record.facts.is_some_and(|facts| facts.minimized || facts.maximized || facts.fullscreen);
+    state || record.known_held || record.moved_pointer.is_some()
+}
+
+/// Whether the caller keeps the opened window at `size`, which then is the size the window was last given unless the
+/// window is held. A window the user once resized stays the user's, also back at the size it was given.
 fn keeps_size(ctx: &Context, viewport: ViewportId, owner: SizeOwner, size: Vec2) -> bool {
-    let (known, given) = PerViewport::<Record>::with(ctx, viewport, |record| (record.known, record.given_size));
+    let (known, given, held) = PerViewport::<Record>::with(ctx, viewport, |record| (record.known, record.given_size, is_held(record)));
     let resized = known.zip(given).is_some_and(|(known, given)| differs(ctx, viewport, known.size() - given));
+    let user_sized = PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.user_sized |= resized && !held && owner == SizeOwner::CallerUntilResized;
+        record.user_sized
+    });
     let keeps = match owner {
         SizeOwner::Caller => true,
-        SizeOwner::CallerUntilResized => !resized,
+        SizeOwner::CallerUntilResized => !resized && !user_sized,
         SizeOwner::User => false,
     };
-    if keeps {
+    if keeps && !held {
         PerViewport::<Record>::with(ctx, viewport, |record| record.given_size = Some(size));
     }
     keeps

@@ -44,6 +44,9 @@ fn escape_closes_a_cancellable_overlay_with_nothing_to_focus() {
     assert!(!open.get(), "Escape closed the overlay though nothing inside takes the focus");
 }
 
+/// A least size a caller gives a dialog, unlike the default one.
+const GIVEN_LEAST: Vec2 = Vec2::new(300.0, 200.0);
+
 #[trial]
 fn a_dialog_that_cannot_be_resized_has_no_least_size_but_one_it_is_given() {
     let least = |dialog: Dialog<'static>| {
@@ -55,8 +58,7 @@ fn a_dialog_that_cannot_be_resized_has_no_least_size_but_one_it_is_given() {
         min
     };
     assert_eq!(least(Dialog::new("Fixed").resizable(false)), Some(Vec2::ZERO));
-    let given = Vec2::new(300.0, 200.0);
-    assert_eq!(least(Dialog::new("Fixed").overlay(|o| o.min_size(given)).resizable(false)), Some(given));
+    assert_eq!(least(Dialog::new("Fixed").overlay(|o| o.min_size(GIVEN_LEAST)).resizable(false)), Some(GIVEN_LEAST));
 }
 
 #[trial]

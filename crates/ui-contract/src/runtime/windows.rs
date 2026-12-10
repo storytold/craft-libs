@@ -233,6 +233,8 @@ pub(crate) struct Record {
     seen: Option<Rect>,
     /// The size its caller last gave the window once it opened (`keeps_size`).
     given_size: Option<Vec2>,
+    /// The user resized the window, whose caller sized it until then (`keeps_size`).
+    user_sized: bool,
     /// The smallest inner size its caller asks for, as the window's builder carries it.
     min_size: Option<Vec2>,
     /// For a popup window ([`show_popup`]): the window its layer was opened from, while the layer shows.

@@ -2120,8 +2120,14 @@ impl SizedDialog {
 
     /// The window reports that it stands at `size`.
     fn report(&self, size: Vec2) {
-        let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), size);
-        let info = ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() };
+        self.report_as(size, false);
+    }
+
+    /// The window reports that it stands at `size`, and whether it is maximized.
+    fn report_as(&self, size: Vec2, maximized: bool) {
+        let rect = Some(Rect::from_min_size(Pos2::new(100.0, 100.0), size));
+        let (scale, maximized) = (Some(1.0), Some(maximized));
+        let info = ViewportInfo { inner_rect: rect, outer_rect: rect, native_pixels_per_point: scale, maximized, ..ViewportInfo::default() };
         self.windows.child_info(info);
     }
 
@@ -2155,6 +2161,25 @@ fn a_resizable_dialog_window_keeps_the_size_the_user_gives_it() {
     assert_eq!(dialog.sent(), None, "the window keeps the user's size");
     dialog.content.set(Vec2::new(340.0, 260.0));
     assert_eq!(dialog.sent(), None, "it keeps it when its content changes");
+    dialog.report(grown);
+    assert_eq!(dialog.sent(), None, "it stays the user's back at the size it was given");
+}
+
+/// Content that changes while nothing may be sent to a resizable dialog window sizes the window afterwards.
+#[trial]
+fn a_resizable_dialog_window_takes_a_content_size_that_had_to_wait() {
+    let dialog = SizedDialog::new(Vec2::new(300.0, 200.0), Vec2::new(240.0, 120.0));
+    dialog.frame();
+    dialog.report(Vec2::new(800.0, 600.0));
+    let opened = dialog.sent().expect("the window takes its content's size");
+    dialog.report(opened);
+    dialog.sent();
+    dialog.report_as(opened, true);
+    dialog.content.set(Vec2::new(340.0, 240.0));
+    assert_eq!(dialog.sent(), None, "nothing is sent to a maximized window");
+    dialog.report(opened);
+    let grown = dialog.sent().expect("the waiting size goes out");
+    assert!(grown.x > opened.x, "it is the new content's size: {opened:?} to {grown:?}");
 }
 
 /// A resizable dialog window with less content than the least size a resize leaves opens at its content's size: the
