@@ -660,6 +660,7 @@ impl ColorPickerDialog {
             }
         }
         if self.current != current {
+            self.picked_swatch = None;
             self.restored_swatch = false;
         }
         self.working_rgb = Some(Box::new(model));

@@ -1219,6 +1219,31 @@ fn restoring_a_swatch_preserves_native_values_and_later_edits_clear_it() {
 }
 
 #[trial]
+fn restored_swatch_identity_follows_working_rgb_conversion_and_later_picks() {
+    use craft_theme::FloatRgbModel;
+    for opening in [Srgba::rgb(2.0, 0.0, -0.25), Srgba::rgb(0.5, 0.0, 0.25)] {
+        let opening = opening.with_alpha(0.37);
+        let libraries = vec![PickerLibrary::new("Inks", vec![(Label::from("Blue"), SWATCH_BLUE)])];
+        let mut dialog = ColorPickerDialog::new("fill", "Fill", opening)
+            .working_rgb(FloatRgbModel::raw())
+            .web_colors_remembered(false)
+            .swatch_view(PickerSwatches::new(libraries, "No swatches"));
+        let swatch = PickedSwatch::new(0, 0);
+        assert_eq!(dialog.restore_swatch(swatch), Some(()));
+        let mut dialog = dialog.working_rgb(FloatRgbModel::bounded());
+        let ctx = egui::Context::default();
+        let answer = dialog.confirm(&ctx).unwrap();
+        let expected = Srgba::rgb(opening.r.clamp(0.0, 1.0), opening.g, opening.b.clamp(0.0, 1.0)).with_alpha(opening.a);
+        assert_eq!(answer.picked.color, expected);
+        assert_eq!(answer.swatch, (expected == opening).then_some(swatch));
+        assert_eq!(dialog.pick_swatch(swatch), Some(()));
+        let answer = dialog.confirm(&ctx).unwrap();
+        assert_eq!(answer.picked.color, SWATCH_BLUE);
+        assert_eq!(answer.swatch, Some(swatch));
+    }
+}
+
+#[trial]
 fn restoring_a_swatch_rejects_unavailable_views_without_changing_color() {
     let mut absent = ColorPickerDialog::new("fill", "Fill", SWATCH_RED);
     let mut empty = ColorPickerDialog::new("fill", "Fill", SWATCH_RED).swatch_view(PickerSwatches::new(Vec::new(), "No swatches"));
