@@ -262,6 +262,11 @@ impl Body<'_> {
         let seq = if self.member_at.is_some() || self.note.is_some() { usize::MAX } else { self.para_seq };
         let f = float.cloned().unwrap_or_default();
         self.shape_places.insert(c.id, (kind, [f.x, f.y, w, h], f, if float.is_some() { seq } else { usize::MAX }));
+        if self.note.is_some() {
+            self.story_shapes.insert(c.id);
+        } else {
+            self.story_shapes.remove(&c.id);
+        }
     }
 
     /// The connectors of paragraph `p` glued to shapes (see [`Self::conn_of`]): each end's glue
@@ -289,14 +294,17 @@ impl Body<'_> {
         }
         let Inline::Shape { kind, w, h, float, look, .. } = i else { return };
         let Some(c) = look.conn.as_deref_mut().filter(|_| kind.is_connector()) else { return };
+        // A connector in a text box's text is glued only to shapes there, and never placed in the
+        // paragraph's coordinates.
+        let in_story = self.note.is_some();
         let resolve = |e: Option<craft_wordmodel::connector::ConnEnd>| {
-            let e = e?;
+            let e = e.filter(|e| !in_story || self.story_shapes.contains(&e.id))?;
             let place = self.shape_places.get(&e.id)?;
             site_of_glue(place.0, e.site).map(|site| (craft_wordmodel::connector::ConnEnd { id: e.id, site }, place))
         };
         let (start, end) = (resolve(c.start), resolve(c.end));
         (c.start, c.end) = (start.map(|(e, _)| e), end.map(|(e, _)| e));
-        let (Some((s, sp)), Some((e, ep)), Some(f)) = (start, end, float.as_deref_mut()) else { return };
+        let (Some((s, sp)), Some((e, ep)), Some(f), false) = (start, end, float.as_deref_mut(), in_story) else { return };
         let same = |pl: &(craft_wordmodel::para::ShapeKind, [f32; 4], craft_wordmodel::para::Float, usize)| {
             pl.3 == self.para_seq && pl.2.h_rel == f.h_rel && pl.2.v_rel == f.v_rel
         };

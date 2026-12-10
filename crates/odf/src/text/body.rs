@@ -48,6 +48,9 @@ pub(super) struct Body<'a> {
     /// connectors glued to them.
     pub(super) conn_ids: HashMap<String, u32>,
     pub(super) shape_places: HashMap<u32, (craft_wordmodel::para::ShapeKind, [f32; 4], craft_wordmodel::para::Float, usize)>,
+    /// The drawing ids of those shapes in a text box's text, the only ones a connector there is
+    /// glued to.
+    pub(super) story_shapes: std::collections::HashSet<u32>,
     /// Paragraphs started so far: which paragraph a shape is in.
     pub(super) para_seq: usize,
     /// Index entries over text whose end hasn't come (in the paragraph being read): their id,
@@ -246,6 +249,7 @@ impl<'a> Body<'a> {
             index_marks: Vec::new(),
             conn_ids: HashMap::new(),
             shape_places: HashMap::new(),
+            story_shapes: std::collections::HashSet::new(),
             para_seq: 0,
             manifest: None,
             containers: vec![Vec::new()],

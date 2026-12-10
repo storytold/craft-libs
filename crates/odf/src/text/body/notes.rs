@@ -93,6 +93,8 @@ pub(in crate::text) struct OpenNote {
     pub(in crate::text) tables: usize,
     pub(in crate::text) cells: usize,
     pub(in crate::text) lists_saved: usize,
+    /// The index entries open in the paragraph put aside, which its own text doesn't end.
+    pub(in crate::text) index_marks: Vec<(String, (Option<String>, Option<String>), (usize, usize))>,
     /// The text box this one (a shape's text) is in, put aside while it is read.
     pub(in crate::text) outer: Option<Box<OpenNote>>,
 }
@@ -216,6 +218,7 @@ impl Body<'_> {
             comment: None,
             text_box: None,
             para: self.para.take(),
+            index_marks: std::mem::take(&mut self.index_marks),
             fmt: std::mem::take(&mut self.fmt),
             xml_space_end: std::mem::take(&mut self.xml_space_end),
             para_cont: std::mem::take(&mut self.para_cont),
@@ -247,6 +250,7 @@ impl Body<'_> {
         self.containers.truncate(n.containers + 1);
         let blocks = if self.containers.len() > n.containers { self.containers.pop().unwrap_or_default() } else { Vec::new() };
         self.para = n.para;
+        self.index_marks = n.index_marks;
         self.fmt = n.fmt;
         self.xml_space_end = n.xml_space_end;
         self.para_cont = n.para_cont;
