@@ -4,16 +4,24 @@
 
 #![warn(missing_docs)]
 
-/// Where the container puts one audio packet, for [`contiguous_starts`].
+/// Where the container puts one audio packet, for [`contiguous_starts`]. Build it with [`PacketTime::new`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PacketTime {
-    /// Its timestamp, in output samples.
-    pub stamp: i64,
-    /// Whether `stamp` is the packet's own. A Matroska frame after the first in a laced block
-    /// without a duration repeats the block's timestamp.
-    pub stamped: bool,
-    /// Samples it decodes to, when known.
-    pub samples: Option<i64>,
+    stamp: i64,
+    stamped: bool,
+    samples: Option<i64>,
+}
+
+impl PacketTime {
+    /// A packet with its container timestamp `stamp`, in output samples.
+    ///
+    /// `stamped` tells whether `stamp` is the packet's own. A Matroska frame after the first in a laced
+    /// block without a duration repeats the block's timestamp, so it is not. `samples` is how many
+    /// samples the packet decodes to, when known.
+    #[must_use]
+    pub const fn new(stamp: i64, stamped: bool, samples: Option<i64>) -> Self {
+        Self { stamp, stamped, samples }
+    }
 }
 
 /// Packet start positions in output samples: each packet starts where the previous one ends,
