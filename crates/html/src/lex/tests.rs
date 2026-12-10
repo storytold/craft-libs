@@ -258,3 +258,53 @@ fn html_text_mode_honors_drops_and_keeps_attribute_limits() {
         "<svg><font face=sans><textarea><b>example</b></textarea><style>sample <i>text</i></style><title>sample <b>heading</b></title><p>real</p>";
     assert_eq!(show(Lexer::with_html_text(src, opts)), ["<svg>", "<font>", "<textarea>", "T:<b>example</b>", "</textarea>", "<p>", "T:real", "</p>"],);
 }
+
+#[test]
+fn svg_ancestor_close_unwinds_integration_points_and_keeps_outer_svg() {
+    let src = "<svg><title>chart</svg></title><title><b>example</b></title><p>tail</p>";
+    assert_eq!(
+        show(Lexer::with_html_text(src, Options::default())),
+        ["<svg>", "<title>", "T:chart", "</svg>", "</title>", "<title>", "T:<b>example</b>", "</title>", "<p>", "T:tail", "</p>"],
+    );
+    let src = concat!(
+        "<svg><foreignObject><svg><title>inner</svg><textarea><b>example</b></textarea></foreignObject>",
+        "<title><b>outer diagram</b></title></svg><title><b>outside</b></title>",
+    );
+    assert_eq!(
+        show(Lexer::with_html_text(src, Options::default())),
+        [
+            "<svg>",
+            "<foreignobject>",
+            "<svg>",
+            "<title>",
+            "T:inner",
+            "</svg>",
+            "<textarea>",
+            "T:<b>example</b>",
+            "</textarea>",
+            "</foreignobject>",
+            "<title>",
+            "<b>",
+            "T:outer diagram",
+            "</b>",
+            "</title>",
+            "</svg>",
+            "<title>",
+            "T:<b>outside</b>",
+            "</title>",
+        ],
+    );
+}
+
+#[test]
+fn rcdata_closer_uses_normal_attribute_value_boundaries() {
+    let drop = Options { drop: &["textarea"], ..Options::default() };
+    for attr in ["data=can't", r#"data="a>b""#, "data='a>b'"] {
+        let src = format!("<textarea>example</textarea {attr}><p>ordinary text</p>");
+        assert_eq!(
+            show(Lexer::with_html_text(&src, Options::default())),
+            ["<textarea>", "T:example", "</textarea>", "<p>", "T:ordinary text", "</p>"],
+        );
+        assert_eq!(show(Lexer::with_html_text(&src, drop)), ["<p>", "T:ordinary text", "</p>"]);
+    }
+}
