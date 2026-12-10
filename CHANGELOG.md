@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### egui and winit: floating windows during a live resize
+
+- Repinned egui at `c513119a5abbed243f90af7acc77c8df1fac43ff` (`craft::egui_fork::REV`), with storytold/egui#111: on
+  macOS a floating window's frame is painted inside its live resize instead of being stretched until the resize ends.
+  The range also brings storytold/egui#104, #105, #109 and #110.
+- Repinned winit at `af79913e39d1d2dba01352646c7b4780cc7e7f31` (`craft::egui_fork::WINIT_REV`), with
+  storytold/winit#65: on macOS events an app queues during a live resize, a drag or a modal arrive at once instead of
+  after it ends, so the other windows keep redrawing.
+
 ### craft-audio: waveform overviews saved to disk
 
 - `peak_file` (feature `peaks`): a versioned file of a source's waveform overview at several zoom levels (min, max
