@@ -1250,8 +1250,12 @@ fn field_dirty_flag_round_trips() {
 #[test]
 fn range_toc_dirty_flag_round_trips() {
     let mut toc = Paragraph::new();
-    toc.insert_object(0, InlineObject::FieldStart { instr: r#"TOC \o "1-3" \h \z \u"#.into(), locked: false, dirty: false }, &CharProps::default())
-        .unwrap();
+    toc.insert_object(
+        0,
+        InlineObject::FieldStart { instr: r#"TOC \o "1-3" \h \z \u"#.into(), locked: false, dirty: false, form: String::new() },
+        &CharProps::default(),
+    )
+    .unwrap();
     let end = toc.len();
     toc.insert_text(end, "Placeholder: update fields (F9).", &CharProps::default()).unwrap();
     let end = toc.len();
@@ -2670,6 +2674,66 @@ fn a_corporate_author_round_trips() {
     let back = craft_docx::read(&bytes).expect("read");
     let got: Vec<(&str, &str, &str)> = back.sources.iter().map(|s| (s.corporate.as_str(), s.author.as_str(), s.editor.as_str())).collect();
     assert_eq!(got, [("World Health Organization", "", "Chadha, Shelly"), ("Harbor Guild, Inc.", "", "")]);
+}
+
+/// A translated book keeps its translators through save and open (`b:Translator`, a name list in
+/// `b:Author` like `b:Editor`), apart from its author and editor.
+#[test]
+fn a_source_translator_round_trips() {
+    let mut d = Document::new();
+    d.sources.push(Source {
+        tag: "Tra21".into(),
+        kind: "book".into(),
+        author: "Ortega, Lucia".into(),
+        editor: "Brandt, Nils".into(),
+        translator: "Park, Jamie; Moreau, Anne Claire".into(),
+        title: "Rivers in Winter".into(),
+        ..Default::default()
+    });
+    let bytes = craft_docx::write(&d).expect("write");
+    let back = craft_docx::read(&bytes).expect("read");
+    let got = &back.sources[0];
+    assert_eq!(got.translator, d.sources[0].translator);
+    assert_eq!((got.author.as_str(), got.editor.as_str()), (d.sources[0].author.as_str(), d.sources[0].editor.as_str()));
+
+    // `b:Author` containers and the roles in them may repeat (ECMA-376 `CT_SourceType`,
+    // `CT_AuthorType`): translators and editors from every one are read and saved.
+    let xml = br#"<b:Sources xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography">
+  <b:Source><b:Tag>Tra22</b:Tag><b:SourceType>Book</b:SourceType>
+    <b:Author>
+      <b:Author><b:NameList><b:Person><b:Last>Ortega</b:Last><b:First>Lucia</b:First></b:Person></b:NameList></b:Author>
+      <b:Translator><b:NameList><b:Person><b:Last>Park</b:Last><b:First>Jamie</b:First></b:Person></b:NameList></b:Translator>
+      <b:Translator><b:NameList><b:Person><b:Last>Moreau</b:Last><b:First>Anne</b:First></b:Person></b:NameList></b:Translator>
+    </b:Author>
+    <b:Author>
+      <b:Editor><b:NameList><b:Person><b:Last>Brandt</b:Last><b:First>Nils</b:First></b:Person></b:NameList></b:Editor>
+      <b:Translator><b:NameList><b:Person><b:Last>Sato</b:Last><b:First>Ren</b:First></b:Person></b:NameList></b:Translator>
+    </b:Author>
+    <b:Title>Rivers in Winter</b:Title></b:Source>
+</b:Sources>"#;
+    let mut d = Document::new();
+    d.sources = craft_docx::read_sources(xml).expect("read sources").sources;
+    let back = craft_docx::read(&craft_docx::write(&d).expect("write")).expect("read");
+    let got = &back.sources[0];
+    for name in ["Park, Jamie", "Moreau, Anne", "Sato, Ren"] {
+        assert!(got.translator.contains(name), "{name} kept as translator: {:?}", got.translator);
+    }
+    assert!(got.editor.contains("Brandt, Nils"), "an editor in a later container is kept: {:?}", got.editor);
+    assert!(!got.translator.contains("Ortega") && got.author.contains("Ortega, Lucia"), "{got:?}");
+}
+
+/// A source whose only content is its translator survives save and open, and untagged ones that
+/// differ only by translator stay apart; a source with no content at all is still dropped.
+#[test]
+fn a_translator_only_source_round_trips() {
+    let mut d = Document::new();
+    for translator in ["Park, Jamie", "Sato, Ren"] {
+        d.sources.push(Source { translator: translator.into(), ..Default::default() });
+    }
+    d.sources.push(Source::default());
+    let back = craft_docx::read(&craft_docx::write(&d).expect("write")).expect("read");
+    let got: Vec<&str> = back.sources.iter().map(|s| s.translator.as_str()).collect();
+    assert_eq!(got, ["Park, Jamie", "Sato, Ren"]);
 }
 
 fn assert_bibliography_parts(bytes: &[u8]) {

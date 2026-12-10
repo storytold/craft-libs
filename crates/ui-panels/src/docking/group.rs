@@ -238,7 +238,8 @@ impl<P: Clone + Send + Sync + 'static> Component for GroupGrip<P> {
 const GRIP: PartKey = PartKey::new("grip");
 
 /// The width of the band a group is dragged by: an icon's room with the panel padding on each side. The strip keeps it
-/// free at its end, so long tab names shrink before the band narrows, as in the old dock headers.
+/// free at its end, so long tab names shrink before the band narrows, as in the old dock headers; beside
+/// [`PanelTabLook::Underline`] tabs the band narrows first (`DockGroup::tabs_keep`).
 fn grip_width(tokens: &Tokens) -> f32 {
     tokens.size.icon.lg + 2.0 * tokens.space.pad.regular
 }
@@ -596,9 +597,26 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         IconButton::new(self.panel_menu_icon.clone()).size(ControlSize::Sm).glyphs(self.panel_menu_glyphs).popup(PopupKind::Menu).label(name)
     }
 
+    /// Whether the drag band runs on over the gap before the panel menu button: under [`PanelTabLook::Underline`], whose
+    /// band narrows to that gap alone, so a cut title reaches up to the button.
+    fn band_takes_gap(&self) -> bool {
+        self.tab_look == PanelTabLook::Underline && self.shows_menu_button()
+    }
+
+    /// The drag band's width, and the least it narrows to.
+    fn band_widths(&self, tokens: &Tokens) -> (f32, f32) {
+        let gap = tokens.space.gap.item;
+        if self.band_takes_gap() { (grip_width(tokens) + gap, gap) } else { (grip_width(tokens), grip_least(tokens)) }
+    }
+
+    /// The gap between the drag band and the panel menu button.
+    fn menu_gap(&self, tokens: &Tokens) -> f32 {
+        if self.band_takes_gap() { 0.0 } else { tokens.space.gap.item }
+    }
+
     /// The room the panel menu button takes past the drag band, with the gap before it; none when it does not show.
     fn menu_room(&self, cx: &MeasureCx<'_, Self>) -> f32 {
-        if self.shows_menu_button() { cx.tokens.space.gap.item + cx.face(self.menu_face(cx.words::<DockWords>().panel_menu.clone())).x } else { 0.0 }
+        if self.shows_menu_button() { self.menu_gap(cx.tokens) + cx.face(self.menu_face(cx.words::<DockWords>().panel_menu.clone())).x } else { 0.0 }
     }
 
     /// The least room the strip takes to show the shown tab's first letters: the tab as the strip builds it (icon,
@@ -622,6 +640,24 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         }
         let size = cx.face(face);
         if tabs.len() > 1 { size.x + size.y } else { size.x }
+    }
+
+    /// The room the header keeps for the tabs before the drag band narrows: the shown tab's least room. Under
+    /// [`PanelTabLook::Underline`], whose shown tab is cut with the rest, every tab's whole title, so the band is at
+    /// its least before any title is cut. Beside items after the tabs ([`HeaderPlace::End`]) it stays the least room:
+    /// those items fill the room the tabs leave, so a room that counts both would follow from itself.
+    fn tabs_keep(&self, cx: &MeasureCx<'_, Self>) -> f32 {
+        let items_follow = self.extra.is_some() && matches!(self.place, HeaderPlace::End { .. });
+        if self.tab_look != PanelTabLook::Underline || items_follow {
+            return self.shown_tab_least(cx);
+        }
+        let panels = self.panels.as_slice();
+        let env = crate::runtime::env::Env::of(cx.ui);
+        let (tabs, marks) = (strip_tabs(panels, self.closable), tab_marks(cx.ui.ctx(), panels));
+        let whole =
+            panel_strip(Label::default(), self.tab_look).ideal_width(cx.ui, tabs.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &[], &env)));
+        // A whole point up, so no rounding of the line leaves the strip a hair short of the titles.
+        whole.ceil()
     }
 
     /// Starts a drag of the whole group: its drop region shows the group's name.
@@ -654,13 +690,13 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         let words = cx.words::<DockWords>();
         let flow = craft_behavior::Flow::new(slot, cx.flow.is_rtl());
         // The band takes what the slot leaves past the panel menu button, which a narrowed header takes from the band.
-        let width = (slot.width() - self.menu_room(cx)).clamp(0.0, grip_width(cx.tokens));
+        let width = (slot.width() - self.menu_room(cx)).clamp(0.0, self.band_widths(cx.tokens).0);
         let (band, rest) = flow.take_start(width);
         let sense = if self.movable { Sense::CLICK | Sense::DRAG | Sense::FOCUS } else { Sense::CLICK | Sense::FOCUS };
         let _ = cx.header_part(HeaderEdge::End, GRIP, band).sense(sense).focusable();
         if self.shows_menu_button() {
             // An icon button is square: its side is the slot's room past the band and the gap.
-            let side = (slot.width() - width - cx.tokens.space.gap.item).max(0.0);
+            let side = (slot.width() - width - self.menu_gap(cx.tokens)).max(0.0);
             let end = rest.take_end(side).0;
             let height = side.min(slot.height());
             let top = if self.tab_look == PanelTabLook::Plain { slot.top() } else { slot.center().y - height / 2.0 };
@@ -848,17 +884,18 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
     }
 
     /// The drag band, then the panel menu button when it shows, at the header's end edge. In a header too narrow for
-    /// them, the host's items and the shown tab's least room, the band narrows to an icon's room, so the shown tab stays
-    /// visible. The host's items count with the width the header last handed forward for them; before it has, they
+    /// them, the host's items and the tabs' room (`tabs_keep`), the band narrows to its least (`band_widths`), so the shown
+    /// tab stays visible. The host's items count with the width the header last handed forward for them; before it has, they
     /// count as none.
     fn header_parts(&self, cx: &MeasureCx<'_, Self>) -> HeaderParts {
         let button = self.menu_room(cx);
-        let parts = HeaderParts::NONE.end(grip_width(cx.tokens) + button);
+        let (band, least) = self.band_widths(cx.tokens);
+        let parts = HeaderParts::NONE.end(band + button);
         if self.titled {
             return parts;
         }
         let host = self.extra.as_ref().and_then(|_| layout_memory::width(cx.ui.ctx(), host_items_key(sub(cx.id, "body")))).unwrap_or(0.0);
-        parts.end_narrows(grip_least(cx.tokens) + button, host + self.shown_tab_least(cx))
+        parts.end_narrows(least + button, host + self.tabs_keep(cx))
     }
 
     fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {

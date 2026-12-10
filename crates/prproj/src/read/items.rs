@@ -15,6 +15,9 @@ use std::collections::{BTreeMap, HashSet};
 
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 64;
+/// What old projects store as both boundaries of media that is not a subclip: -400,000 seconds in
+/// ticks. Later projects leave the boundaries out instead.
+const NO_BOUNDARY: &str = "-101606400000000000";
 
 /// A walk over the project panel: the object maps, base folder, work budget and report, the master
 /// clip markers the timeline left, the panel items already read, and the bins and entries found so
@@ -75,6 +78,11 @@ pub(super) fn label_index(stored: &str) -> Option<u8> {
 /// `name`, refused past 4,096 bytes.
 fn checked_name(name: &str) -> Result<&str> {
     if name.len() > 4096 { Err(error("project item name is too long")) } else { Ok(name) }
+}
+
+/// A media source content's boundary `name`; none when it stores [`NO_BOUNDARY`].
+fn boundary<'a>(content: Node<'a, '_>, name: &str) -> Option<Cow<'a, str>> {
+    child_text(content, name).filter(|b| b != NO_BOUNDARY)
 }
 
 /// Whether `n`'s child `name` is `true` or `1`.
@@ -168,11 +176,11 @@ impl<'a, 'i> Walk<'a, 'i, '_> {
         }
         // A subclip's boundaries are on the media source that has them; otherwise the first media source.
         let content = |s: Node<'a, 'i>| child(s, "MediaSource").and_then(|m| child(m, "Content"));
-        let boundary = |s: Node<'a, 'i>| content(s).is_some_and(|c| child(c, "StartBoundary").is_some() || child(c, "EndBoundary").is_some());
-        let bounded = sources.iter().find(|(s, _)| boundary(*s));
+        let has_boundary = |s: Node<'a, 'i>| content(s).is_some_and(|c| ["StartBoundary", "EndBoundary"].iter().any(|b| boundary(c, b).is_some()));
+        let bounded = sources.iter().find(|(s, _)| has_boundary(*s));
         let Some(&(source, out)) = bounded.or_else(|| sources.iter().find(|(s, _)| child(*s, "MediaSource").is_some())) else { return Ok(None) };
         if let Some(content) = content(source) {
-            match (child_text(content, "StartBoundary"), child_text(content, "EndBoundary")) {
+            match (boundary(content, "StartBoundary"), boundary(content, "EndBoundary")) {
                 (None, None) => {}
                 (Some(start), Some(end)) => {
                     let bound = |s: &str| s.parse::<i64>().ok().filter(|t| (0..=Tick::MAX.0).contains(t)).map(Tick);

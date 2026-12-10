@@ -70,8 +70,11 @@ impl Preview {
     /// bytes of a stream whose sample rate only its WAVE header gives.
     pub fn open(reader: impl Read + Seek + Send + 'static, options: &ReadOptions, report: &mut Report) -> Result<Self> {
         let cf = CompoundFile::open_reader(reader, Limits::default()).map_err(error)?;
-        let mut streams = HashMap::new();
-        let root = store::read_tree(&cf, Some(&mut streams)).map_err(error)?;
+        let mut found = Vec::new();
+        let mut root = store::read_tree(&cf, Some(&mut found)).map_err(error)?;
+        let ancestors = super::classes::built_in_ancestors(&root);
+        let streams = store::essence_streams(found, |c| ancestors.get(c).copied().unwrap_or(*c)).map_err(error)?;
+        super::classes::resolve(&mut root);
         // An embedded stream that is a whole WAVE file says its rate in its header. Only a source
         // whose rate nothing else gives asks for it, and only the header's first bytes are read.
         let rate = |id: &[u8; 32]| {

@@ -768,3 +768,104 @@ fn sectioned_print_offers_a_single_properties_action() {
     assert_eq!(on_print(&host, HostedPrint::take_setup), Some(true));
     assert_eq!(on_print(&host, HostedPrint::take_setup), Some(false));
 }
+
+/// The panes dialog: the preview fills the start half, a section marked for Printer Setup stands under the Printer row
+/// with no heading of its own, Refresh and Properties… share a column at the end, the fixed sections come before the
+/// folding ones, and a folding section that starts closed hides its rows until it is opened.
+#[trial]
+fn the_panes_layout_puts_the_host_rows_in_printer_setup_and_folds_the_lower_sections() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut state = State::default();
+    state.settings.destination = Destination::Printer("Office".into());
+    state.printers = vec![Printer::new("Office")];
+    let mark = |key: &str| Param::new(key, key.to_owned(), ParamKind::bool(false));
+    let sections = vec![
+        PrintSection::new("Paper", vec![Param::new("paper", "Paper", ParamKind::text("Letter"))]).in_printer_setup(),
+        PrintSection::new("Position", vec![mark("Center")]),
+        PrintSection::new("Open section", vec![mark("Shown mark")]).folded(true),
+        PrintSection::new("Closed section", vec![mark("Hidden mark")]).folded(false),
+    ];
+    let dialog = HostedPrint::new(state, DialogFields::default(), sections).layout(PrintLayout::Panes).driver(DriverControls::Properties);
+    host.borrow_mut().open(dialog);
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into());
+        on_print(&shown, |print| print.set_sheet(sheet));
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(4);
+    let y = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect.center().y;
+    let x = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect.center().x;
+    assert!(y("Printer") < y("Paper") && y("Paper") < y("Copies"), "the host's rows stand between Printer and Copies");
+    assert_eq!(fixture.texts().iter().filter(|run| run.text == "Paper").count(), 1, "the Paper section shows no heading of its own");
+    assert!(x("Refresh") > x("Collate") && x("Properties…") > x("Collate"), "Refresh and Properties… stand at the end");
+    assert!((x("Refresh") - x("Properties…")).abs() < 2.0, "Refresh and Properties… share a column");
+    assert!(y("Center") < y("Shown mark"), "the fixed section comes before the folding ones");
+    assert!(fixture.by_label("Hidden mark").is_none(), "a section that starts closed hides its rows");
+    let preview = fixture.by_label("Print preview image").expect("the preview").rect;
+    let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG)[0].rect;
+    assert!(preview.width() > dialog.width() / 3.0, "the preview fills its half of the dialog: {preview:?} in {dialog:?}");
+    let closed = fixture.by_label("Closed section").expect("the closed section's header");
+    fixture.click(&closed);
+    fixture.idle(4);
+    assert!(fixture.by_label("Hidden mark").is_some(), "opening the section shows its rows");
+}
+
+#[trial]
+fn the_panes_folding_sections_scroll_under_a_printer_setup_that_stays() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut state = State::default();
+    state.settings.destination = Destination::Printer("Office".into());
+    state.printers = vec![Printer::new("Office")];
+    let marks = (0..40).map(|at| Param::new(format!("mark{at}"), format!("Mark {at}"), ParamKind::bool(false))).collect();
+    let sections = vec![PrintSection::new("Marks", marks).folded(true)];
+    host.borrow_mut().open(HostedPrint::new(state, DialogFields::default(), sections).layout(PrintLayout::Panes));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into());
+        on_print(&shown, |print| print.set_sheet(sheet));
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(4);
+    let at = |fixture: &Fixture, label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+    let (printer, first) = (at(&fixture, "Printer"), at(&fixture, "Mark 0"));
+    let first_mark = fixture.by_label("Mark 0").expect("the first mark");
+    fixture.click(&first_mark);
+    for _ in 0..30 {
+        fixture.key(egui::Key::Tab, egui::Modifiers::NONE);
+    }
+    fixture.settle();
+    let (printer_after, first_after) = (at(&fixture, "Printer"), at(&fixture, "Mark 0"));
+    assert!(
+        first_after.top() - printer_after.top() < first.top() - printer.top(),
+        "moving the focus down scrolls the folding sections under Printer Setup"
+    );
+    assert!((printer_after.top() - printer.top()).abs() < 1.0, "Printer Setup stays where it was");
+}
+
+/// With the driver's page controls, a Landscape press in the panes layout reaches the app.
+#[trial]
+fn a_landscape_press_in_the_panes_layout_reaches_the_app() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut state = State::default();
+    state.settings.destination = Destination::Printer("Office".into());
+    state.printers = vec![Printer::new("Office")];
+    let mut dialog = HostedPrint::new(state, DialogFields::default(), Vec::new()).layout(PrintLayout::Panes).driver(DriverControls::Page);
+    dialog.set_page(Some(LETTER));
+    host.borrow_mut().open(dialog);
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into());
+        on_print(&shown, |print| print.set_sheet(sheet));
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(4);
+    let landscape = fixture.by_label("Landscape").expect("the Landscape button");
+    assert!(!fixture.tree().is_disabled_key(landscape.node), "a portrait page can turn to landscape");
+    fixture.click(&landscape);
+    fixture.idle(2);
+    assert_eq!(on_print(&host, HostedPrint::take_turned), Some(Some(true)), "the press reaches the app");
+}
