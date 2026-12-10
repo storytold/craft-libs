@@ -1,4 +1,4 @@
-use super::state::{CellDef, Dest, FmtRevSt, HeaderFooter, HfPages, ListLevel, MAX_OLD_WORDS, RevSt, St};
+use super::state::{CellDef, Dest, FmtRevSt, HeaderFooter, HfPages, ListLevel, MAX_OLD_WORDS, RevSt, RowFmt, St};
 use super::styles::{StyleDef, is_char_format_word, is_format_word};
 use super::{Align, Fmt, Reader, VAlign, model};
 
@@ -25,7 +25,7 @@ impl Reader {
             return;
         }
         self.note_defshp(w);
-        if self.st.dest == Dest::Skip {
+        if self.held_word(w, p, on, pv) {
             return;
         }
         if self.shape_word(w, p, first_in_group) {
@@ -212,9 +212,29 @@ impl Reader {
             "trowd" => {
                 self.defs.clear();
                 self.def_cur = CellDef::default();
-                self.row_header = false;
+                self.row_fmt = RowFmt::default();
+                self.old_row = None;
+                self.cell_side = None;
             }
-            "trhdr" => self.row_header = true,
+            "trhdr" => self.row_fmt.header = true,
+            "trkeep" => self.row_fmt.keep = true,
+            "trql" => self.row_fmt.align = Some(Align::Left),
+            "trqc" => self.row_fmt.align = Some(Align::Center),
+            "trqr" => self.row_fmt.align = Some(Align::Right),
+            "trftsWidth" => self.row_fmt.width_fts = pv,
+            "trwWidth" => self.row_fmt.width = Some(pv),
+            "trrh" => self.row_fmt.height = pv,
+            "trauth" => self.row_fmt.auth = Some(pv),
+            // DTTMs are 32-bit patterns, written signed or unsigned.
+            "trdate" => self.row_fmt.date = Some(pv as u32),
+            "trbrdrt" => self.cell_side = Some('T'),
+            "trbrdrl" => self.cell_side = Some('L'),
+            "trbrdrb" => self.cell_side = Some('B'),
+            "trbrdrr" => self.cell_side = Some('R'),
+            "trbrdrh" => self.cell_side = Some('H'),
+            "trbrdrv" => self.cell_side = Some('V'),
+            "clftsWidth" => self.def_cur.width_fts = pv,
+            "clwWidth" => self.def_cur.width = Some(pv),
             "clvmgf" => self.def_cur.vmerge = 1,
             "clvmrg" => self.def_cur.vmerge = 2,
             "clmgf" => self.def_cur.hmerge = 1,
@@ -309,6 +329,23 @@ impl Reader {
         }
     }
 
+    /// Whether word `w` goes no further: in a skipped group, or taken (or dropped) by a section's
+    /// or a row's formatting before a tracked change. Inside those only their own words count,
+    /// before anything else sees them: none opens another destination (a font table, a header, a
+    /// note, a shape) whose words would reach the document.
+    fn held_word(&mut self, w: &str, p: Option<i32>, on: bool, pv: i32) -> bool {
+        match self.st.dest {
+            Dest::Skip => true,
+            // A nested old-formatting group is skipped whole: its words would change this one's copy.
+            Dest::OldSect | Dest::OldRow if matches!(w, "oldsprops" | "oldtprops") => {
+                self.st.dest = Dest::Skip;
+                true
+            }
+            Dest::OldSect | Dest::OldRow => self.destination_word(w, p, on, pv),
+            _ => false,
+        }
+    }
+
     fn destination_for_word(&mut self, w: &str) -> Option<Dest> {
         match w {
             "fonttbl" => Some(Dest::FontTbl),
@@ -320,6 +357,17 @@ impl Reader {
             "revtbl" => Some(Dest::RevTbl),
             "oldcprops" => Some(Dest::OldProps(false)),
             "oldpprops" => Some(Dest::OldProps(true)),
+            // A section's and a row's formatting before a tracked change: read in the body only
+            // (not in a header, footer, note or another old-formatting group); skipped elsewhere.
+            "oldsprops" | "oldtprops" => Some(if self.st.dest != Dest::Body || self.overflowed() || self.hf.is_some() || self.sub.is_some() {
+                Dest::Skip
+            } else if w == "oldtprops" {
+                self.start_old_row();
+                Dest::OldRow
+            } else {
+                self.start_old_section();
+                Dest::OldSect
+            }),
             "listoverridetable" => Some(Dest::ListOverride),
             "fldinst" => Some(Dest::FldInst),
             // Transparent wrapper: read the nested pict without changing the destination.
@@ -495,6 +543,13 @@ impl Reader {
                 }
                 false
             }
+            // Only the section's formatting words count; nothing else in the group is the body's.
+            Dest::OldSect => {
+                self.section_word(word, param);
+                true
+            }
+            // Only the words of a row definition count.
+            Dest::OldRow => !(is_row_def_word(word) || (word.starts_with("brdr") && self.cell_side.is_some())),
             Dest::OldProps(true) | Dest::Body => false,
         }
     }
@@ -655,6 +710,46 @@ fn metadata_text_word(word: &str) -> bool {
             | "rdblquote"
             | "emspace"
             | "enspace"
+    )
+}
+
+/// A word of a row definition the reader reads (`\trowd`, the table's and row's words, the
+/// cells' and `\cellx`): what a row's formatting before a tracked change (`\oldtprops`) may hold.
+fn is_row_def_word(w: &str) -> bool {
+    matches!(
+        w,
+        "trowd"
+            | "trhdr"
+            | "trkeep"
+            | "trql"
+            | "trqc"
+            | "trqr"
+            | "trftsWidth"
+            | "trwWidth"
+            | "trrh"
+            | "trauth"
+            | "trdate"
+            | "trbrdrt"
+            | "trbrdrl"
+            | "trbrdrb"
+            | "trbrdrr"
+            | "trbrdrh"
+            | "trbrdrv"
+            | "clvmgf"
+            | "clvmrg"
+            | "clmgf"
+            | "clmrg"
+            | "clvertalt"
+            | "clvertalc"
+            | "clvertalb"
+            | "clcbpat"
+            | "clbrdrt"
+            | "clbrdrl"
+            | "clbrdrb"
+            | "clbrdrr"
+            | "clftsWidth"
+            | "clwWidth"
+            | "cellx"
     )
 }
 
