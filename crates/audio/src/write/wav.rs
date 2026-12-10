@@ -36,7 +36,11 @@ fn bext_chunk(bwf: &BwfInfo) -> Vec<u8> {
     c.extend_from_slice(&((bwf.time_reference & 0xFFFF_FFFF) as u32).to_le_bytes());
     c.extend_from_slice(&((bwf.time_reference >> 32) as u32).to_le_bytes());
     c.extend_from_slice(&1u16.to_le_bytes()); // version 1
-    c.resize(BEXT_MIN_LEN, 0); // UMID, loudness, reserved; no coding history
+    if let Some(umid) = &bwf.umid {
+        c.extend_from_slice(&umid.identifier);
+        c.extend_from_slice(&umid.source_pack);
+    }
+    c.resize(BEXT_MIN_LEN, 0); // unset metadata, reserved bytes and no coding history
     c
 }
 
